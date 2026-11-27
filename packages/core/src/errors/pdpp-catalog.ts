@@ -137,11 +137,17 @@ export class PdppError extends Error {
   public readonly code: PdppErrorCode;
   public readonly type: PdppErrorType;
   public readonly param?: string;
+  /**
+   * A machine-readable refusal reason, when the code alone is too broad.
+   * Not part of the §8 error body (RS item 6 keeps that body closed); routes
+   * send it as the `PDPP-Refusal-Reason` response header.
+   */
+  public readonly reason?: string;
 
   constructor(
     code: PdppErrorCode,
     message: string,
-    options?: { param?: string; status?: number },
+    options?: { param?: string; status?: number; reason?: string },
   ) {
     super(message);
     this.name = "PdppError";
@@ -168,6 +174,7 @@ export class PdppError extends Error {
       this.type = type;
     }
     this.param = options?.param;
+    this.reason = options?.reason;
   }
 
   toJSON(requestId?: string): PdppErrorBody {
