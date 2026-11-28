@@ -422,10 +422,20 @@ async function importSource(
         return { kind: "refused", reason: "invalid_record" };
       throw error;
     } finally {
-      await clearImportSnapshot(deps.db, op);
-      await deps.db.batch([
-        { sql: "DELETE FROM incoming WHERE op = ?", params: [op] },
-      ]);
+      const cleanup = async (step: () => Promise<unknown>) => {
+        try {
+          await step();
+        } catch (error) {
+          if (!receiptCommitted) throw error;
+          // This op's scratch rows are never read again after commit.
+        }
+      };
+      await cleanup(() => clearImportSnapshot(deps.db, op));
+      await cleanup(() =>
+        deps.db.batch([
+          { sql: "DELETE FROM incoming WHERE op = ?", params: [op] },
+        ]),
+      );
     }
   });
 }
