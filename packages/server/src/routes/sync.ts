@@ -258,7 +258,19 @@ export function syncRoutes(deps: SyncRouteDeps): Hono {
     const result = await sync.syncConnection(file.connectionId);
     requireStreamMode();
     if (result?.error)
-      return c.json({ error: { errorCode: "STREAM_READ_UNAVAILABLE" } }, 503);
+      return c.json(
+        {
+          error: {
+            errorCode: "STREAM_READ_UNAVAILABLE",
+            message: result.error,
+            connectionId: result.connectionId,
+            ...(result.failedStreams
+              ? { failedStreams: result.failedStreams }
+              : {}),
+          },
+        },
+        503,
+      );
     const response = await file.read();
     try {
       requireStreamMode();
