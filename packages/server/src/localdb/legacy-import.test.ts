@@ -608,56 +608,6 @@ it("an import wakes publish once when it imports, and not on a replay or a refus
   expect(wake).toHaveBeenCalledTimes(1);
 });
 
-it("wakes publishing when both post-commit tombstone counts fail", async () => {
-  const f = await fixture();
-  const wake = vi.fn();
-  Object.assign(f.deps, { recordsCommitted: wake });
-  const query = f.db.query.bind(f.db);
-  let countAttempts = 0;
-  f.db.query = (...args: Parameters<typeof query>) => {
-    if (args[0].includes("SELECT count(*) AS n FROM log_tombstones")) {
-      countAttempts += 1;
-      if (countAttempts > 1) throw new Error("tombstone count unavailable");
-    }
-    return query(...args);
-  };
-
-  await expect(f.run()).resolves.toMatchObject({
-    kind: "imported",
-    tombstoned: null,
-  });
-  expect(countAttempts).toBe(3); // Baseline plus two post-commit reads.
-  expect(wake).toHaveBeenCalledTimes(1);
-  expect(await query("SELECT * FROM import_ledger")).toHaveLength(1);
-  expect(await query("SELECT record_key FROM records")).toHaveLength(2);
-});
-
-it("wakes publishing when scratch cleanup fails after commit", async () => {
-  const f = await fixture();
-  const wake = vi.fn();
-  Object.assign(f.deps, { recordsCommitted: wake });
-  const batch = f.db.batch.bind(f.db);
-  let cleanupFailures = 0;
-  f.db.batch = async (...args: Parameters<typeof batch>) => {
-    if (
-      cleanupFailures === 0 &&
-      args[0].length === 1 &&
-      args[0][0]?.sql === "DELETE FROM incoming WHERE op = ?"
-    ) {
-      cleanupFailures += 1;
-      throw new Error("scratch cleanup unavailable");
-    }
-    return batch(...args);
-  };
-
-  await expect(f.run()).resolves.toMatchObject({ kind: "imported" });
-  expect(cleanupFailures).toBe(1);
-  expect(wake).toHaveBeenCalledTimes(1);
-  expect(await f.db.query("SELECT * FROM import_ledger")).toHaveLength(1);
-  expect((await f.run()).kind).toBe("already-imported");
-  expect(wake).toHaveBeenCalledTimes(1);
-});
-
 it("a publish wake that throws does not fail the import", async () => {
   const f = await fixture();
   const warn = vi.fn();

@@ -69,9 +69,8 @@ export type LegacyImportResult =
        * receipt). A stream with some of them still imports the rest. A
        * deletion with no full key counts as `deletion_<reason>`. */
       readonly quarantine: QuarantineCounts;
-      /** Seed tombstones this call wrote (`ImportSource.deletions`), or null
-       * when the count could not be read after the receipt committed. */
-      readonly tombstoned: number | null;
+      /** Seed tombstones this call wrote (`ImportSource.deletions`). */
+      readonly tombstoned: number;
       /** Staged rows the fill-only rules kept out because the stream holds,
        * or deleted, the key with other content. They are in `receipt.rows`
        * and are not imported: imported = `receipt.rows - blocked`. */
@@ -387,13 +386,10 @@ async function importSource(
       ]);
       receiptCommitted = true;
       // A transient read error here cannot undo the committed receipt. Retry
-      // once without re-running the write. If both reads fail, still return
-      // the committed result so the caller can wake publishing.
-      const tombstonesAfter = await countTombstones().catch(() =>
-        countTombstones().catch(() => null),
-      );
+      // exactly once for the result count, without re-running the write.
       const tombstoned =
-        tombstonesAfter === null ? null : tombstonesAfter - tombstonesBefore;
+        (await countTombstones().catch(() => countTombstones())) -
+        tombstonesBefore;
       // `already-imported` says an earlier call completed this very revision.
       // A reopened `seed_window_closed` receipt is `excluded`: it completed
       // nothing, so this call writes the first receipt that did, however few
@@ -422,20 +418,10 @@ async function importSource(
         return { kind: "refused", reason: "invalid_record" };
       throw error;
     } finally {
-      const cleanup = async (step: () => Promise<unknown>) => {
-        try {
-          await step();
-        } catch (error) {
-          if (!receiptCommitted) throw error;
-          // This op's scratch rows are never read again after commit.
-        }
-      };
-      await cleanup(() => clearImportSnapshot(deps.db, op));
-      await cleanup(() =>
-        deps.db.batch([
-          { sql: "DELETE FROM incoming WHERE op = ?", params: [op] },
-        ]),
-      );
+      await clearImportSnapshot(deps.db, op);
+      await deps.db.batch([
+        { sql: "DELETE FROM incoming WHERE op = ?", params: [op] },
+      ]);
     }
   });
 }
