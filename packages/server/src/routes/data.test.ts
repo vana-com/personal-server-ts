@@ -2806,6 +2806,66 @@ describe("DELETE /v1/data/:scope", () => {
     expect(insideHold).toEqual([true]);
   });
 
+  it.each([true, false])(
+    "decides connector ownership at delete admission (reset available: %s)",
+    async (withReset) => {
+      const open = fixedLegacyWriteSeal("unswitched");
+      let blocking = false;
+      let owned = false;
+      let reachedHold!: () => void;
+      const reached = new Promise<void>((resolve) => {
+        reachedHold = resolve;
+      });
+      let resumeHold!: () => void;
+      const resume = new Promise<void>((resolve) => {
+        resumeHold = resolve;
+      });
+      const seal: NonNullable<DataRouteDeps["legacyWriteSeal"]> = {
+        ...open,
+        commit: async (write) => {
+          if (blocking) {
+            reachedHold();
+            await resume;
+          }
+          return open.commit(write);
+        },
+      };
+      const view = { ...owningView(), ownsScope: vi.fn(() => owned) };
+      const resetConnection = vi.fn(() => {
+        owned = false;
+      });
+      const app = createApp({
+        legacyWriteSeal: seal,
+        legacyScopeView: view,
+        ...(withReset ? { resetConnection } : {}),
+      });
+      await ingestData("instagram.profile", { version: 1 }, app);
+      blocking = true;
+
+      const response = deleteWithAuth(app, "instagram.profile");
+      await Promise.race([
+        reached,
+        response.then(() => {
+          throw new Error("DELETE did not reach the hold");
+        }),
+      ]);
+      owned = true;
+      resumeHold();
+      const res = await response;
+
+      if (withReset) {
+        expect(res.status).toBe(200);
+        expect(resetConnection).toHaveBeenCalledWith("instagram:owner");
+        expect(owned).toBe(false);
+        expect(indexManager.countByScope("instagram.profile")).toBe(0);
+      } else {
+        expect(res.status).toBe(409);
+        expect((await res.json()).error).toBe("CANONICAL_DELETE_UNSUPPORTED");
+        expect(indexManager.countByScope("instagram.profile")).toBe(1);
+      }
+    },
+  );
+
   it("resets nothing when the account switched before the delete took the hold", async () => {
     const resetConnection = vi.fn();
     const writer = createApp();

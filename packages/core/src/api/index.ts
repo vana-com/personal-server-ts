@@ -4118,11 +4118,8 @@ export async function handlePersonalServerDataRequest(
       // well; Desktop, Web and Mobile delete a source's scopes together, and a
       // partial run converges on retry. Without both seams the delete is
       // refused before any change.
-      const owned = deps.legacyScopeView?.ownsScope(parsed.scope) ?? false;
       const resetServing =
-        owned &&
-        deps.resetConnection &&
-        deps.legacyScopeView?.connectionsServing
+        deps.resetConnection && deps.legacyScopeView?.connectionsServing
           ? {
               reset: deps.resetConnection,
               serving: deps.legacyScopeView.connectionsServing.bind(
@@ -4132,16 +4129,10 @@ export async function handlePersonalServerDataRequest(
                 deps.legacyScopeView?.siblingScopes?.(scope) ?? [],
             }
           : null;
-      if (owned && !resetServing) {
-        return jsonResponse(
-          {
-            error: "CANONICAL_DELETE_UNSUPPORTED",
-            message: `Scope "${parsed.scope}" has connector records that this route cannot delete. Nothing was deleted; delete the connection to erase its records.`,
-            scope: parsed.scope,
-          },
-          { status: 409 },
-        );
-      }
+      const unsupportedCanonicalDelete = new Error(
+        "CANONICAL_DELETE_UNSUPPORTED",
+      );
+      let deletedCanonicalScope = false;
 
       // Durable order: gateway tombstone -> storage blobs -> local copy. The
       // sync manager owns the remote ports; without one (sync disabled or
@@ -4164,36 +4155,42 @@ export async function handlePersonalServerDataRequest(
       // delete go too. Every serving connection is tried; the first failure
       // is rethrown (500, the file already gone) and the retry, which still
       // finds the scope owned, resets what still holds rows.
-      const commit: LegacyWriteSeal["commit"] = resetServing
-        ? (write) =>
-            seal.commit(async (hold) => {
-              const out = await write(hold);
-              const deleted = out as unknown as DeleteScopeResult;
-              if (deleted.steps.gateway.status !== "failed") {
-                const serving = resetServing.serving(parsed.scope);
-                let failure: unknown = null;
-                for (const instance of serving) {
-                  try {
-                    resetServing.reset(instance);
-                  } catch (err) {
-                    failure ??= err;
-                  }
-                }
-                if (serving.length > 0) {
-                  deps.logger?.info?.(
-                    {
-                      scope: parsed.scope,
-                      resetConnections: serving.length,
-                      failed: failure !== null,
-                    },
-                    "Reset the connections serving a deleted canonical scope",
-                  );
-                }
-                if (failure !== null) throw failure;
+      const commit: LegacyWriteSeal["commit"] = (write) =>
+        seal.commit(async (hold) => {
+          const owned = deps.legacyScopeView?.ownsScope(parsed.scope) ?? false;
+          if (owned && !resetServing) throw unsupportedCanonicalDelete;
+          deletedCanonicalScope = owned;
+
+          const out = await write(hold);
+          const deleted = out as unknown as DeleteScopeResult;
+          if (
+            owned &&
+            resetServing &&
+            deleted.steps.gateway.status !== "failed"
+          ) {
+            const serving = resetServing.serving(parsed.scope);
+            let failure: unknown = null;
+            for (const instance of serving) {
+              try {
+                resetServing.reset(instance);
+              } catch (err) {
+                failure ??= err;
               }
-              return out;
-            })
-        : seal.commit.bind(seal);
+            }
+            if (serving.length > 0) {
+              deps.logger?.info?.(
+                {
+                  scope: parsed.scope,
+                  resetConnections: serving.length,
+                  failed: failure !== null,
+                },
+                "Reset the connections serving a deleted canonical scope",
+              );
+            }
+            if (failure !== null) throw failure;
+          }
+          return out;
+        });
       const deleteDurably = (
         scope: string,
         within: LegacyWriteSeal["commit"],
@@ -4224,7 +4221,11 @@ export async function handlePersonalServerDataRequest(
         // from the inventory, where they no longer show) leaves them behind
         // on the gateway. Each is its own delete, outside the first hold (the
         // sync manager's queue does not nest); a retry deletes what is left.
-        if (resetServing && result.steps.gateway.status !== "failed") {
+        if (
+          deletedCanonicalScope &&
+          resetServing &&
+          result.steps.gateway.status !== "failed"
+        ) {
           for (const sibling of resetServing.siblings(parsed.scope)) {
             // A device may not have pulled a gateway-registered sibling yet.
             // Ask the durable delete path; only omit a receipt for a true no-op.
@@ -4249,6 +4250,16 @@ export async function handlePersonalServerDataRequest(
           }
         }
       } catch (err) {
+        if (err === unsupportedCanonicalDelete) {
+          return jsonResponse(
+            {
+              error: "CANONICAL_DELETE_UNSUPPORTED",
+              message: `Scope "${parsed.scope}" has connector records that this route cannot delete. Nothing was deleted; delete the connection to erase its records.`,
+              scope: parsed.scope,
+            },
+            { status: 409 },
+          );
+        }
         if (err instanceof LegacyWriteRefusedError) {
           return err.verdict === "switched"
             ? switchedDeleteRefusalResponse()
@@ -4322,9 +4333,12 @@ export async function handlePersonalServerDataRequest(
       }
       // `alsoDeleted` names the source's other scopes this delete took (a
       // reset of the connection serving them). Present only on that path.
-      return jsonResponse(resetServing ? { ...result, alsoDeleted } : result, {
-        status: 200,
-      });
+      return jsonResponse(
+        deletedCanonicalScope ? { ...result, alsoDeleted } : result,
+        {
+          status: 200,
+        },
+      );
     }
 
     return methodNotAllowed();
