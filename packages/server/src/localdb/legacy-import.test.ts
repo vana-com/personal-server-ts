@@ -648,6 +648,32 @@ it("a committed legacy import still wakes publishing when both result count read
   expect(warn).toHaveBeenCalledTimes(1);
 });
 
+it("wakes publishing when scratch cleanup fails after commit", async () => {
+  const f = await fixture();
+  const wake = vi.fn();
+  Object.assign(f.deps, { recordsCommitted: wake });
+  const batch = f.db.batch.bind(f.db);
+  let cleanupFailures = 0;
+  f.db.batch = async (...args: Parameters<typeof batch>) => {
+    if (
+      cleanupFailures === 0 &&
+      args[0].length === 1 &&
+      args[0][0]?.sql === "DELETE FROM incoming WHERE op = ?"
+    ) {
+      cleanupFailures += 1;
+      throw new Error("scratch cleanup unavailable");
+    }
+    return batch(...args);
+  };
+
+  await expect(f.run()).resolves.toMatchObject({ kind: "imported" });
+  expect(cleanupFailures).toBe(1);
+  expect(wake).toHaveBeenCalledTimes(1);
+  expect(await f.db.query("SELECT * FROM import_ledger")).toHaveLength(1);
+  expect((await f.run()).kind).toBe("already-imported");
+  expect(wake).toHaveBeenCalledTimes(2);
+});
+
 it("a publish wake that throws does not fail the import", async () => {
   const f = await fixture();
   const warn = vi.fn();
