@@ -2,6 +2,8 @@
 // publisher wrote: real segments, a real compaction into snapshot parts, and a
 // record whose body is stored out of line in pieces. The registry is the
 // fake gateway the publisher commits to; storage is its in-memory store.
+import { computeDataPointId } from "../../../core/src/sync/data-point-id.js";
+import { TOMBSTONE_DATA_HASH } from "../../../core/src/sync/tombstone.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   controlScope,
@@ -38,6 +40,8 @@ import {
   createCanonicalImportSource,
   type CanonicalImportPageReader,
 } from "./canonical-import-source.js";
+
+import { createFakeGateway } from "./fake-gateway.js";
 
 afterEach(closeWorldDrivers);
 
@@ -183,6 +187,51 @@ const OTHER_LOG = logScope(OTHER, "");
 // targets long is stored out of line, in pieces.
 const PART_TARGET = 65536;
 
+describe("fake gateway occupied version slots", () => {
+  it.each([true, false])(
+    "rejects a non-exclusive DELETE only when the refreshed slot is exclusive (%s)",
+    async (exclusive) => {
+      const owner = `0x${"11".repeat(20)}`;
+      const scope = LOG;
+      const gateway = createFakeGateway({
+        owner,
+        refresh: true,
+        isTombstone: (row) => row.dataHash === TOMBSTONE_DATA_HASH,
+      });
+      const previousHash = `0x${"22".repeat(32)}`;
+      const liveHash = `0x${"33".repeat(32)}`;
+      const metadataHash = `0x${"44".repeat(32)}`;
+      const origin = "https://fake-gateway.invalid";
+      gateway.write(scope, { dataHash: previousHash, metadataHash });
+      const published = await gateway.fetch(`${origin}/v1/data`, {
+        method: "POST",
+        body: JSON.stringify({
+          scope,
+          expectedVersion: "2",
+          dataHash: liveHash,
+          metadataHash,
+          exclusive,
+        }),
+      });
+      expect(published.status).toBe(201);
+
+      const response = await gateway.fetch(
+        `${origin}/v1/data/${computeDataPointId(owner, scope)}`,
+        {
+          method: "DELETE",
+          body: JSON.stringify({ scope, expectedVersion: "2" }),
+        },
+      );
+      expect(response.status).toBe(exclusive ? 409 : 200);
+      const versions = gateway.versions.get(scope);
+      expect(versions?.map((row) => row.dataHash)).toEqual([
+        previousHash,
+        exclusive ? liveHash : TOMBSTONE_DATA_HASH,
+      ]);
+    },
+  );
+});
+
 /**
  * A log that has compacted once and holds an out-of-line body, a second
  * connector's log beside it, and the delete of the first connector (fence
@@ -240,7 +289,7 @@ async function deletedCompactedLog() {
         versions: (w.gateway.versions.get(scope) ?? []).map((v, i) => ({
           expectedVersion: String(i + 1),
           dataHash: v.dataHash,
-          isTombstone: false,
+          isTombstone: v.dataHash === TOMBSTONE_DATA_HASH,
         })),
       }),
     },
@@ -251,6 +300,7 @@ async function deletedCompactedLog() {
     keys: a.deps.keys,
     retained: retainedPiecesIn(a.db),
     objects: {
+      tombstone: w.tombstone,
       deleteBlobVersions: async (scope, names) => {
         calls.push([...names]);
         const out = {
@@ -351,6 +401,7 @@ describe("erasing a log the real publisher wrote", () => {
     const failing: LogErasureDeps = {
       ...flaky,
       objects: {
+        tombstone: w.tombstone,
         deleteBlobVersions: async (scope, names) => {
           // The second request of the pass fails for every name in it.
           if (++failures === 2)
@@ -382,7 +433,7 @@ describe("erasing a log the real publisher wrote", () => {
   });
 
   it("finishes under a per-owner delete quota smaller than the log: names storage already lacks are not sent again", async () => {
-    const { keys, deps, before } = await deletedCompactedLog();
+    const { w, keys, deps, before } = await deletedCompactedLog();
     const QUOTA = 3;
     const objects = before.filter(
       (key) => key.includes("/s-") || key.includes("/q-"),
@@ -392,6 +443,7 @@ describe("erasing a log the real publisher wrote", () => {
     let used = 0;
     const limited = deps({
       objects: {
+        tombstone: w.tombstone,
         // vana-storage rate-limits DELETE per owner: every name sent costs one,
         // one storage already lacks included.
         deleteBlobVersions: async (scope, names) => {
@@ -460,7 +512,7 @@ describe("erasure wired into the connection delete", () => {
           versions: (w.gateway.versions.get(scope) ?? []).map((v, i) => ({
             expectedVersion: String(i + 1),
             dataHash: v.dataHash,
-            isTombstone: false,
+            isTombstone: v.dataHash === TOMBSTONE_DATA_HASH,
           })),
         }),
       },
@@ -471,6 +523,7 @@ describe("erasure wired into the connection delete", () => {
         }),
       },
       objects: {
+        tombstone: w.tombstone,
         deleteBlobVersions: async (scope, names) => {
           // The storage DELETE is slow: whatever happens "meanwhile" lands
           // after the pass's last look at the registry and before the DELETE.
@@ -1080,7 +1133,12 @@ describe("erasure wired into the connection delete", () => {
       return part;
     }
     const headOf = (w: World) =>
-      segmentBlobName(w.gateway.versions.get(LOG)!.at(-1)!.dataHash);
+      segmentBlobName(
+        w.gateway.versions
+          .get(LOG)!
+          .filter((v) => v.dataHash !== TOMBSTONE_DATA_HASH)
+          .at(-1)!.dataHash,
+      );
 
     /** A log of one small record: this device enumerates it whole and deletes it. */
     async function completeAndAcknowledged() {
@@ -1144,6 +1202,7 @@ describe("erasure wired into the connection delete", () => {
       const cutOff: LogErasurePorts = {
         ...erasure,
         objects: {
+          tombstone: w.tombstone,
           deleteBlobVersions: async (scope, names) =>
             names.includes(headOf(w))
               ? {

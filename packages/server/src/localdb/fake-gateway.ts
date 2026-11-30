@@ -2,7 +2,11 @@
 // implements the wire contract of POST /v1/data/batch and of `requires` on
 // POST /v1/data, in memory, so the real gateway adapter and the real publish
 // driver run against it. Signatures are not checked.
-import { computeDataPointId } from "@opendatalabs/personal-server-ts-core/sync";
+import {
+  TOMBSTONE_DATA_HASH,
+  TOMBSTONE_METADATA_HASH,
+  computeDataPointId,
+} from "@opendatalabs/personal-server-ts-core/sync";
 
 import {
   countFencedLogScopes,
@@ -10,7 +14,12 @@ import {
 } from "@opendatalabs/personal-server-ts-stream-sync";
 
 /** `signature` is the signer's; a row a test writes directly has none. */
-type Version = { dataHash: string; metadataHash: string; signature?: string };
+type Version = {
+  dataHash: string;
+  metadataHash: string;
+  signature?: string;
+  exclusive?: boolean;
+};
 
 type BatchRow = {
   scope: string;
@@ -40,6 +49,11 @@ export type GatewayCall =
   | { readonly kind: "policy" }
   | { readonly kind: "read"; readonly scope: string }
   | { readonly kind: "list" }
+  | {
+      readonly kind: "delete";
+      readonly scope: string;
+      readonly body: Record<string, unknown>;
+    }
   | {
       readonly kind: "post";
       readonly scope: string;
@@ -294,6 +308,37 @@ export function createFakeGateway(options: FakeGatewayOptions) {
       const raw = String(init?.body);
       const body = JSON.parse(raw);
 
+      if (method === "DELETE") {
+        const scope = scopeOfId.get(url.pathname.split("/").pop()!);
+        calls.push({ kind: "delete", scope: body.scope, body });
+        if (!scope) return json(404, {});
+        const rows = versions.get(scope)!;
+        const head = rows.at(-1)!;
+        if (options.isTombstone(head))
+          return json(410, { data: rowJson(scope) });
+        const version = Number(body.expectedVersion);
+        // Refresh is permitted only when neither the request nor the slot is exclusive.
+        if (
+          version !== rows.length + 1 &&
+          !(
+            options.refresh &&
+            body.exclusive !== true &&
+            head.exclusive !== true &&
+            version === rows.length
+          )
+        )
+          return json(409, { currentExpectedVersion: String(rows.length) });
+        const tombstone = {
+          dataHash: TOMBSTONE_DATA_HASH,
+          metadataHash: TOMBSTONE_METADATA_HASH,
+          signature: body.signature,
+          ...(body.exclusive === true && { exclusive: true }),
+        };
+        if (version === rows.length) gateway.replaceHead(scope, tombstone);
+        else gateway.write(scope, tombstone);
+        return json(200, { data: rowJson(scope) });
+      }
+
       if (url.pathname === "/v1/data") {
         calls.push({ kind: "post", scope: body.scope, body });
         const rows = versions.get(body.scope) ?? [];
@@ -319,6 +364,7 @@ export function createFakeGateway(options: FakeGatewayOptions) {
           dataHash: body.dataHash,
           metadataHash: body.metadataHash,
           signature: body.signature,
+          ...(body.exclusive === true && { exclusive: true }),
         });
         return json(201, { success: true });
       }
@@ -413,7 +459,9 @@ export function createFakeGateway(options: FakeGatewayOptions) {
         const applies =
           !isReplay &&
           (Number(row.expectedVersion) === rows.length + 1 ||
-            (options.refresh && Number(row.expectedVersion) === rows.length));
+            (options.refresh &&
+              head?.exclusive !== true &&
+              Number(row.expectedVersion) === rows.length));
         if (applies && fencedBy(row.scope, row, requestScopes) !== null) {
           return {
             scope: row.scope,
@@ -466,6 +514,7 @@ export function createFakeGateway(options: FakeGatewayOptions) {
         }
         if (
           options.refresh &&
+          head?.exclusive !== true &&
           !isReplay &&
           Number(row.expectedVersion) === rows.length
         ) {
