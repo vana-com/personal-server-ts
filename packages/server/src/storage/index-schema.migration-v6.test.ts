@@ -216,4 +216,76 @@ describe("initializeDatabase cas_revision migration", () => {
       await rm(dir, { recursive: true, force: true });
     }
   });
+
+  it("rolls the backfill and version stamp back together when the scope update fails, then succeeds on retry", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "ps-index-cas-atomic-"));
+    try {
+      const path = join(dir, "index.db");
+      const crashed = new Database(path);
+      createV5DataFiles(crashed);
+      crashAfterColumnAdd(crashed);
+      crashed.exec(`
+        CREATE TABLE scope_revisions (
+          scope TEXT PRIMARY KEY,
+          cas_revision INTEGER NOT NULL,
+          closed_for_writes INTEGER NOT NULL DEFAULT 0
+        );
+        INSERT INTO scope_revisions (scope, cas_revision)
+          VALUES ('instagram.profile', 1), ('oura.activity', 1);
+        CREATE TRIGGER fail_scope_update BEFORE UPDATE ON scope_revisions
+        BEGIN SELECT RAISE(ABORT, 'injected scope update failure'); END;
+      `);
+      crashed.close();
+
+      // The failure lands after the backfill statement has run.
+      expect(() => initializeDatabase(path)).toThrow(
+        /injected scope update failure/,
+      );
+
+      const inspected = new Database(path);
+      try {
+        expect(inspected.pragma("user_version", { simple: true })).toBe(5);
+        expect(
+          inspected
+            .prepare("SELECT path, cas_revision FROM data_files ORDER BY path")
+            .all(),
+        ).toEqual([
+          { path: "instagram/profile/a.json", cas_revision: 1 },
+          { path: "instagram/profile/b.json", cas_revision: 1 },
+          { path: "oura/activity/c.json", cas_revision: 1 },
+        ]);
+        inspected.exec("DROP TRIGGER fail_scope_update");
+      } finally {
+        inspected.close();
+      }
+
+      const db = initializeDatabase(path);
+      try {
+        expect(db.pragma("user_version", { simple: true })).toBe(17);
+        expect(
+          db
+            .prepare("SELECT path, cas_revision FROM data_files ORDER BY path")
+            .all(),
+        ).toEqual([
+          { path: "instagram/profile/a.json", cas_revision: 3 },
+          { path: "instagram/profile/b.json", cas_revision: 5 },
+          { path: "oura/activity/c.json", cas_revision: 2 },
+        ]);
+        expect(
+          db
+            .prepare(
+              "SELECT scope, cas_revision FROM scope_revisions ORDER BY scope",
+            )
+            .all(),
+        ).toEqual([
+          { scope: "instagram.profile", cas_revision: 5 },
+          { scope: "oura.activity", cas_revision: 2 },
+        ]);
+      } finally {
+        db.close();
+      }
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
 });

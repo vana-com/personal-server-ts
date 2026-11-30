@@ -12,14 +12,16 @@ const logger = pino({ level: "silent" });
 const SERVER_ORIGIN = "http://localhost:8080";
 const owner = createTestWallet(0);
 
+type SyncResult = Awaited<ReturnType<LocalSync["syncConnection"]>>;
+
 // A failed per-file sync: POST /file/:id must return the underlying
 // error, the connection id and the failed streams — not a bare error code.
 // Fails on the pinned code, which returns only
 // `{ error: { errorCode: "STREAM_READ_UNAVAILABLE" } }`.
 describe("POST /file/:id failed per-file sync", () => {
-  function createFailedSyncApp(result: unknown) {
+  function createFailedSyncApp(result: SyncResult) {
     const modeBox = { current: "switched" };
-    const syncConnection = vi.fn(async () => result);
+    const syncConnection = vi.fn(async (_connectionId: string) => result);
     const read = vi.fn(async () => new Response("must not be read"));
     const app = syncRoutes({
       logger,
@@ -53,7 +55,11 @@ describe("POST /file/:id failed per-file sync", () => {
     const { app, syncConnection, read } = createFailedSyncApp({
       error: "upstream sync failed",
       connectionId: "conn-1",
-      failedStreams: ["stream-a", "stream-b"],
+      published: [],
+      failedStreams: [
+        { stream: "stream-a", reason: "stream_partial" },
+        { stream: "stream-b", reason: "upstream_timeout" },
+      ],
     });
     const res = await postFile(app);
     expect(res.status).toBe(503);
@@ -63,7 +69,10 @@ describe("POST /file/:id failed per-file sync", () => {
         errorCode: "STREAM_READ_UNAVAILABLE",
         message: "upstream sync failed",
         connectionId: "conn-1",
-        failedStreams: ["stream-a", "stream-b"],
+        failedStreams: [
+          { stream: "stream-a", reason: "stream_partial" },
+          { stream: "stream-b", reason: "upstream_timeout" },
+        ],
       },
     });
     expect(syncConnection).toHaveBeenCalledWith("conn-1");
@@ -74,6 +83,7 @@ describe("POST /file/:id failed per-file sync", () => {
     const { app } = createFailedSyncApp({
       error: "upstream sync failed",
       connectionId: "conn-1",
+      published: [],
     });
     const res = await postFile(app);
     expect(res.status).toBe(503);
