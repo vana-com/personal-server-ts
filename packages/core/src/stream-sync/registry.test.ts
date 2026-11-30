@@ -1772,3 +1772,33 @@ it("passes delete-operation abort signals to gateway fetches", async () => {
   expect(seen).toHaveLength(5);
   expect(seen.every((signal) => signal.aborted)).toBe(true);
 });
+
+it("anchors from every response, preferring milliseconds and falling back to truncated Date", async () => {
+  const { createRegistryStampClock } = await import("./stamp-clock.js");
+  const clock = createRegistryStampClock({ monotonicNow: () => 0 });
+  let headers: Record<string, string> = {
+    "Registry-Time-Ms": "1730000000123",
+    Date: "Sun, 27 Oct 2024 03:33:20 GMT",
+  };
+  const registry = createGatewayStreamSyncRegistry({
+    gatewayUrl: "https://gateway.test",
+    ownerAddress: "0x" + "11".repeat(20),
+    stampClock: clock,
+    fetch: async () => new Response("{}", { status: 404, headers }),
+  });
+  await registry.read(controlScope("acme", ""));
+  expect(clock.now()).toBe(1730000000123);
+  headers = { Date: "Sun, 27 Oct 2024 03:33:21 GMT" };
+  await registry.read(controlScope("acme", ""));
+  expect(clock.now()).toBe(1730000001000);
+  headers = {};
+  const restarted = createRegistryStampClock({ monotonicNow: () => 0 });
+  const noTime = createGatewayStreamSyncRegistry({
+    gatewayUrl: "https://gateway.test",
+    ownerAddress: "0x" + "11".repeat(20),
+    stampClock: restarted,
+    fetch: async () => new Response("{}", { status: 404 }),
+  });
+  await noTime.read(controlScope("acme", ""));
+  expect(restarted.now()).toBeNull();
+});

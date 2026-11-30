@@ -17,6 +17,7 @@ import {
   parseScope,
   type ControlRead,
 } from "@opendatalabs/personal-server-ts-stream-sync";
+import type { StampClock } from "./stamp-clock.js";
 import { parseRetryAfterHeader } from "./storage-retry.js";
 import { NODE_MAX_TIMER_DELAY_MS } from "./timer.js";
 import { computeDataPointId } from "../sync/data-point-id.js";
@@ -55,6 +56,7 @@ export interface GatewayStreamSyncRegistryOptions {
   readonly fetch?: typeof fetch;
   /** Page size for the control listing. */
   readonly listPageSize?: number;
+  readonly stampClock?: StampClock;
 }
 
 interface RegistryRow {
@@ -262,6 +264,14 @@ export function createGatewayStreamSyncRegistry(
       });
     }
     const response = await baseFetch(input, init);
+    // Receive, accept and apply all share this clock. Even refusals/404s carry
+    // authority time. Missing time leaves a new epoch invalid; never use Date.now().
+    const rawMs = response.headers.get("Registry-Time-Ms");
+    const ms = rawMs !== null && /^[0-9]+$/.test(rawMs) ? Number(rawMs) : NaN;
+    const date = Date.parse(response.headers.get("Date") ?? "");
+    const sample = Number.isSafeInteger(ms) && ms >= 0 ? ms : date;
+    if (Number.isSafeInteger(sample) && sample >= 0)
+      options.stampClock?.refresh(sample);
     if (response.status === 429 || response.status === 503) {
       const delay = parseRetryAfterHeader(
         response.headers.get("retry-after"),

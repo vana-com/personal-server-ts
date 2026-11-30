@@ -1,3 +1,4 @@
+import { testStampClock } from "../../../core/src/test-utils/stamp-clock.js";
 import { createMemoryStreamSyncBlobs } from "../../../core/src/stream-sync/memory-registry.js";
 import { join } from "node:path";
 import { createReadStream } from "node:fs";
@@ -205,6 +206,7 @@ export async function importMemoryWorkload(input: {
       },
       signer: { signAddData: unused },
       logger: { info() {}, warn() {} },
+      stampClock: testStampClock(() => 123),
       now: () => 123,
       newOp: () => `memory-op-${++op}`,
     };

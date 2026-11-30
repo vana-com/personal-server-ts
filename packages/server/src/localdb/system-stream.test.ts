@@ -1,3 +1,4 @@
+import { testStampClock } from "../../../core/src/test-utils/stamp-clock.js";
 import { runCycle, runPublish } from "../../../core/src/localdb/cycle.js";
 import { createSystemStreamStore } from "../../../core/src/localdb/system-streams.js";
 import { afterEach, expect, it, vi } from "vitest";
@@ -163,6 +164,7 @@ async function fixture(path = ":memory:") {
     ownerAddress: owner,
     signer: { signAddData: async () => "0x00" },
     logger: { info: vi.fn(), warn: vi.fn() },
+    stampClock: testStampClock(() => Date.parse("2026-06-01T00:00:00.000Z")),
     now: () => Date.parse("2026-06-01T00:00:00.000Z"),
     newOp: () => crypto.randomUUID(),
   };

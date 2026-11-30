@@ -1,3 +1,4 @@
+import { testStampClock } from "../../core/src/test-utils/stamp-clock.js";
 import { startPersonalServer } from "./client.js";
 import { mkdtemp, mkdir, rm } from "node:fs/promises";
 import { homedir } from "node:os";
@@ -92,6 +93,7 @@ async function fixture() {
       auth: createBearerTokenPsLiteAuth({ ownerToken: "owner-token" }),
       active: true,
       localDb: { openDriver },
+      streamSyncStampClock: testStampClock(() => Date.now()),
       streamSyncRegistry: registry,
       streamSyncBlobs: blobs,
       streamSyncDeclarations: () => declaration,

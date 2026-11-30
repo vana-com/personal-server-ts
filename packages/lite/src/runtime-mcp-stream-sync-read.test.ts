@@ -1,3 +1,4 @@
+import { testStampClock } from "../../core/src/test-utils/stamp-clock.js";
 import {
   createModeAuthority,
   createMemoryModeRecordStore,
@@ -160,6 +161,7 @@ async function streamView(): Promise<StreamSyncReadPort> {
       keys,
       signer: { signAddData: async () => "0x00" },
       logger: { info() {}, warn() {} },
+      stampClock: testStampClock(() => 100),
       now: () => 100,
       newOp: () => String(++op),
     },

@@ -778,4 +778,10 @@ END`,
     `CREATE TABLE legacy_retire_manifests (retire_id TEXT PRIMARY KEY, manifest TEXT NOT NULL) WITHOUT ROWID`,
     `CREATE TABLE legacy_retire_receipts (retire_id TEXT NOT NULL, scope TEXT NOT NULL, version TEXT NOT NULL, PRIMARY KEY (retire_id, scope, version)) WITHOUT ROWID`,
   ],
+  [
+    // Begin must outrank every open run, even before its first row is admitted.
+    // Keep that per-connection maximum indexed; ended evidence lives in rows,
+    // tombstones and floors instead of a scan of retained run history.
+    `CREATE INDEX runs_collecting_by_stamp ON runs(connection_id, state, o DESC, run_id DESC)`,
+  ],
 ];

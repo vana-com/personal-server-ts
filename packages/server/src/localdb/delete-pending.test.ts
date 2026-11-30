@@ -1,3 +1,4 @@
+import { testStampClock } from "../../../core/src/test-utils/stamp-clock.js";
 import { afterEach, expect, it, vi } from "vitest";
 import {
   connectionQueue,
@@ -80,6 +81,7 @@ async function stuckDelete(
     ownerAddress: owner,
     signer: { signAddData: async () => "0x00" },
     logger: { info: vi.fn(), warn: vi.fn() },
+    stampClock: testStampClock(() => 1000),
     now: () => 1000,
     newOp: () => `pending-${++op}`,
   };

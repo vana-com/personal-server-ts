@@ -34,8 +34,10 @@ import {
   type ResolveArtifact,
   type RunIntake,
   type StreamSyncRegistry,
+  type StampClock,
   type StreamSyncBlobs,
   createGatewayStreamSyncRegistry,
+  createRegistryStampClock,
   createStorageStreamSyncBlobs,
   createStreamSyncKeyPorts,
   streamSyncNetwork,
@@ -163,6 +165,8 @@ export interface PsLiteSyncOptions {
    * `createMemoryStreamSyncRegistry()`).
    */
   streamSyncRegistry?: StreamSyncRegistry;
+  /** A custom registry must feed its trusted response time to this clock. */
+  streamSyncStampClock?: StampClock;
   /** Host transport for encrypted parts, heads and run blobs. */
   streamSyncBlobs?: StreamSyncBlobs;
   /** Publish while collecting, default off. See `LocalSyncDeps.publishWhileCollecting`. */
@@ -633,10 +637,12 @@ export async function createPsLiteSyncManager(
 
   // Which design flags are on: the host's list. A browser has no environment.
   const designFlags = streamSyncFlagsOn(options.streamSyncFlags);
+  const stampClock = options.streamSyncStampClock ?? createRegistryStampClock();
   // One registry client for the cycle's reads and the change probe.
   const streamSyncRegistry: StreamSyncRegistry =
     options.streamSyncRegistry ??
     createGatewayStreamSyncRegistry({
+      stampClock,
       gatewayUrl: options.config.gateway.url,
       ownerAddress: serverOwner,
     });
@@ -695,6 +701,7 @@ export async function createPsLiteSyncManager(
           streamCrypto: await wasmStreamCrypto(),
           signer,
           logger,
+          stampClock,
           now: Date.now,
           newOp: () => globalThis.crypto.randomUUID(),
           recordsCommitted: () => syncManager?.notifyRecordsCommitted(),

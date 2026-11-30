@@ -1,3 +1,4 @@
+import { testStampClock } from "../../../core/src/test-utils/stamp-clock.js";
 // Durable run publication state: "is ended run R saved?" answered from the
 // database alone, after a lost publish reply or a restart.
 import { createHash, createHmac } from "node:crypto";
@@ -90,6 +91,7 @@ async function openDeps(world: Pick<World, "dir" | "registry">, blobs: object) {
       signAddData: async () => ("0x" + "0".repeat(128)) as `0x${string}`,
     },
     logger: { info: () => {}, warn: () => {} },
+    stampClock: testStampClock(() => 1780000000000),
     now: () => 1780000000000,
     newOp: () => `op-${++op}`,
     partTargetBytes: 4096,

@@ -1,3 +1,4 @@
+import type { StampClock } from "../stream-sync/stamp-clock.js";
 import type { AttemptFailures } from "./partial-load.js";
 import type { SqlDriver } from "./driver.js";
 import type { connectionQueue } from "./queue.js";
@@ -38,6 +39,8 @@ export interface LocalSyncDeps {
     info(obj: Record<string, unknown>, msg?: string): void;
     warn(obj: Record<string, unknown>, msg?: string): void;
   };
+  /** Trusted run/outbox time; distinct from lifecycle and diagnostics time. */
+  readonly stampClock: StampClock;
   readonly now: () => number;
   /** A fresh random id for one operation (`op` in the TEMP tables). */
   readonly newOp: () => string;

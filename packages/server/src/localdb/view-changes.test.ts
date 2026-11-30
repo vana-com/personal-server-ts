@@ -1,3 +1,4 @@
+import { testStampClock } from "../../../core/src/test-utils/stamp-clock.js";
 // The view-change event: one call per committed write that moved what the
 // local database serves, none for a write that moved nothing.
 //
@@ -81,6 +82,7 @@ const dropJoinSchema = [
 ];
 // Later migrations' indexes on tables the older schema has too.
 const dropStampIndexSchema = [
+  { sql: "DROP INDEX IF EXISTS runs_collecting_by_stamp" },
   { sql: "DROP INDEX IF EXISTS log_tombstones_by_stamp" },
   { sql: "DROP INDEX IF EXISTS log_tombstones_by_record_key" },
   { sql: "DROP INDEX IF EXISTS record_changes_by_record_key" },
@@ -158,6 +160,7 @@ async function device(
     },
     signer: { signAddData: async () => "0x00" },
     logger: { info: () => {}, warn: () => {} },
+    stampClock: testStampClock(() => hooks.clock?.at ?? 1000),
     now: () => hooks.clock?.at ?? 1000,
     newOp: () => `${id}-op-${++op}`,
   };

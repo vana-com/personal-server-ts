@@ -1,3 +1,4 @@
+import { testStampClock } from "../../../core/src/test-utils/stamp-clock.js";
 import { createMemoryStreamSyncBlobs } from "../../../core/src/stream-sync/memory-registry.js";
 import { createHash } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -63,6 +64,7 @@ async function fixture(path = ":memory:") {
     },
     signer: { signAddData: unused },
     logger: { info() {}, warn() {} },
+    stampClock: testStampClock(() => 123),
     now: () => 123,
     newOp: () => `op-${++op}`,
   };

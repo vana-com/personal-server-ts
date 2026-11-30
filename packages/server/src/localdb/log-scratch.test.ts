@@ -1,3 +1,4 @@
+import { testStampClock } from "../../../core/src/test-utils/stamp-clock.js";
 // The fold workspace and the spool hold a connection's record bodies, delete
 // keys and sealed objects in the local database while an operation runs. They
 // are scratch: nothing of them may outlive the operation, a crash, or the
@@ -56,6 +57,7 @@ describe("scratch tables of the log", () => {
       queue: connectionQueue(),
       ownerAddress: "0xabc",
       logger: { info: () => undefined, warn: () => undefined },
+      stampClock: testStampClock(() => 1_700_000_000_000),
       now: () => 1_700_000_000_000,
       newOp: () => "op-purge",
     }) as unknown as LocalSyncDeps;

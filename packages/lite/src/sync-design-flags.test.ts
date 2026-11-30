@@ -1,3 +1,4 @@
+import { testStampClock } from "../../core/src/test-utils/stamp-clock.js";
 /**
  * The stream-sync design flags a host passes to PS-Lite reach `LocalSyncDeps`,
  * the one place the sync engine reads them. Default off.
@@ -71,6 +72,7 @@ async function depsFor(flags: Flags) {
     autoStartSync: false,
     localDb: { openDriver: async () => openBetterSqlite3(":memory:") },
     accountStorageMode: { owner: account.address, read: () => "switched" },
+    streamSyncStampClock: testStampClock(() => Date.now()),
     streamSyncRegistry: createMemoryStreamSyncRegistry(),
     streamSyncBlobs: createMemoryStreamSyncBlobs(),
     streamSyncDeclarations: () => null,

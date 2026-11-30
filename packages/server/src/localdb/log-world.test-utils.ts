@@ -1,3 +1,4 @@
+import { testStampClock } from "../../../core/src/test-utils/stamp-clock.js";
 import type { DeleteDataPort } from "../../../core/src/ports/index.js";
 import type { LegacyRetirePipelinePorts } from "../../../core/src/localdb/legacy-retire-pipeline.js";
 // A shared world for log-protocol tests: one fake gateway and one blob store,
@@ -280,6 +281,7 @@ export async function world(options: {
       },
       signer: { signAddData: async () => "0x00" },
       logger: { info: () => {}, warn: () => {} },
+      stampClock: testStampClock(() => clock),
       now: () => clock,
       newOp: () => `${deviceId}${options.opSalt ?? ""}-${++op}`,
       ...(options.publishWhileCollecting
@@ -356,6 +358,9 @@ export async function world(options: {
       } = {},
     ) => {
       clock++;
+      // This fixture's explicit observation times describe its authority timeline.
+      // Clock-boundary regressions inject the production clock separately.
+      deps.stampClock.refresh(Math.max(clock, opts.observedAt ?? 0));
       const connector = opts.connector ?? CONNECTOR;
       return sync.intake.begin(runId, {
         connector,

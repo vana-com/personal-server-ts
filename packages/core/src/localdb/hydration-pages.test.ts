@@ -1,3 +1,4 @@
+import { testStampClock } from "../test-utils/stamp-clock.js";
 import { expect, it, vi } from "vitest";
 import { createGatewayStreamSyncRegistry } from "../stream-sync/registry.js";
 import { connectionQueue } from "./queue.js";
@@ -40,6 +41,7 @@ it("does not mark hydration complete while a later registry page is held or fail
   const sync = createLocalSync(
     {
       ownerAddress,
+      stampClock: testStampClock(Date.now),
       now: Date.now,
       db: {
         query: async () => [],

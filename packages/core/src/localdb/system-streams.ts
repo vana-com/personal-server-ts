@@ -210,7 +210,7 @@ export function createSystemStreamStore(
               body,
               sortAt,
               deps.newOp(),
-              deps.now(),
+              await deps.stampClock.waitUntil(),
               ...params,
             ],
           },
@@ -247,10 +247,6 @@ export function createSystemStreamStore(
           [identity.connectionId, descriptor.stream, cutoff],
         );
         if (!rows.length) return 0;
-        const [floor] = await db.query<{ o: number }>(
-          "SELECT COALESCE(MAX(floor_o),0) AS o FROM stream_state WHERE connection_id=?",
-          [identity.connectionId],
-        );
         const runId = deps.newOp();
         await intake.begin(
           runId,
@@ -258,7 +254,7 @@ export function createSystemStreamStore(
             connector: descriptor.connector,
             artifactDigest: `system:${descriptor.version}`,
             owner: { address: deps.ownerAddress, leaseId: null },
-            observedAt: Math.max(deps.now(), (floor?.o ?? 0) + 1),
+            observedAt: await deps.stampClock.waitUntil(),
           },
           identity.declarations,
         );
@@ -328,7 +324,7 @@ export function createSystemStreamStore(
           if (!bodyCanonical) {
             if (run?.state === "ended") {
               row.run_id = deps.newOp();
-              row.observed_at = Math.max(deps.now(), row.observed_at + 1);
+              row.observed_at = await deps.stampClock.waitUntil();
               await db.batch([
                 {
                   sql: "UPDATE system_stream_outbox SET run_id=?,observed_at=? WHERE connection_id=? AND stream=? AND record_id=?",
@@ -343,11 +339,12 @@ export function createSystemStreamStore(
               ]);
             }
             if (!run || run.state === "ended") {
-              const [floor] = await db.query<{ o: number }>(
-                "SELECT COALESCE(MAX(floor_o),0) AS o FROM stream_state WHERE connection_id=?",
-                [identity.connectionId],
+              // The begin transaction owns the pending-inclusive lower clamp.
+              // An outbox receipt from a previous epoch may only lower time.
+              row.observed_at = Math.min(
+                row.observed_at,
+                await deps.stampClock.waitUntil(),
               );
-              row.observed_at = Math.max(row.observed_at, (floor?.o ?? 0) + 1);
               await db.batch([
                 {
                   sql: "UPDATE system_stream_outbox SET observed_at=? WHERE connection_id=? AND stream=? AND record_id=?",

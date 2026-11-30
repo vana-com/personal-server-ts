@@ -1,3 +1,4 @@
+import { testStampClock } from "../../../core/src/test-utils/stamp-clock.js";
 import { world, closeWorldDrivers } from "./log-world.test-utils.js";
 import {
   handlePersonalServerDataRequest,
@@ -189,6 +190,7 @@ async function fixture() {
     },
     signer: {},
     logger: { info: vi.fn(), warn: vi.fn() },
+    stampClock: testStampClock(() => 5000),
     now: () => 5000,
     newOp: () => "test",
   } as unknown as LocalSyncDeps;

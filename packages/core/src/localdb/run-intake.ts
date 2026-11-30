@@ -5,6 +5,7 @@ import {
 import { isReservedSystemConnector } from "../policy/reserved-scopes.js";
 import { keccakOf } from "../stream-sync/crypto-port.js";
 import { readBeginReceipt } from "./run-receipts.js";
+import { StampClockUnavailableError } from "../stream-sync/stamp-clock.js";
 import { RegistryRefusedError } from "../stream-sync/ports.js";
 import { sha256 } from "@noble/hashes/sha2";
 import {
@@ -45,6 +46,7 @@ import {
   ADMIT_ROW_OFFSET,
   admitUpserts,
   clampRunStart,
+  heldRunStamp,
   compactTombstones,
   connectorBlockedStreams,
   guardFailureMarks,
@@ -593,9 +595,18 @@ export function createRunIntakeStore(
           );
           if (Object.keys(state).length === 0) state = null;
         }
-        const o = Math.trunc(
-          Math.min(req.observedAt ?? deps.now(), deps.now() + 300_000),
-        );
+        let estimate: number;
+        try {
+          estimate = await deps.stampClock.waitUntil();
+        } catch (error) {
+          if (error instanceof StampClockUnavailableError)
+            throw new RunIntakeError(
+              "control_basis_unavailable",
+              error.message,
+            );
+          throw error;
+        }
+        const o = Math.trunc(Math.min(req.observedAt ?? estimate, estimate));
         const generation =
           synced.connection?.controlState === "active"
             ? synced.connection.generation
@@ -645,6 +656,7 @@ export function createRunIntakeStore(
             ],
           },
         ];
+        const runInsertIndex = statements.length - 1;
         for (const d of declarations.streams) {
           if (
             req.selectedStreams !== undefined &&
@@ -707,7 +719,16 @@ export function createRunIntakeStore(
           });
         // The clock proposes the stamp; the stamps the device holds are its
         // lower bound, whatever the mode.
-        statements.push(clampRunStart(runId));
+        const clampIndex = statements.length + 1;
+        const clamp = clampRunStart(runId, estimate);
+        statements.push(
+          {
+            sql: `CREATE TEMP TRIGGER intake_stamp_wait BEFORE UPDATE OF o ON main.runs
+              WHEN NEW.o IS NULL BEGIN SELECT RAISE(ABORT,'stamp_clock_wait'); END`,
+          },
+          clamp,
+          { sql: "DROP TRIGGER temp.intake_stamp_wait" },
+        );
         if (deps.publishWhileCollecting === true) {
           // The run keeps this mode to its end. Compaction counts the new run.
           statements.push(
@@ -719,14 +740,49 @@ export function createRunIntakeStore(
           );
         }
         statements.push({ sql: "DROP TRIGGER temp.intake_begin_check" });
-        try {
-          await db.batch(statements);
-        } catch (error) {
-          if (String(error).includes("control_basis_mismatch"))
-            throw new RunIntakeError("control_basis_mismatch");
-          if (String(error).includes("connection_stopped"))
-            throw new RunIntakeError("connection_stopped");
-          throw error;
+        for (let attempt = 0; ; attempt++) {
+          try {
+            await db.batch(statements);
+            break;
+          } catch (error) {
+            if (String(error).includes("stamp_clock_wait")) {
+              // Rollback includes all run rows and TEMP triggers. Nothing is
+              // collecting yet. The same begin request/id can safely retry.
+              if (attempt >= 3)
+                throw new RunIntakeError(
+                  "control_basis_unavailable",
+                  "registry clock wait exceeded begin retries",
+                );
+              try {
+                estimate = await deps.stampClock.waitUntil(
+                  await heldRunStamp(deps, id, runId),
+                );
+              } catch (cause) {
+                if (cause instanceof StampClockUnavailableError)
+                  throw new RunIntakeError(
+                    "control_basis_unavailable",
+                    cause.message,
+                  );
+                throw cause;
+              }
+              const insert = statements[runInsertIndex]!;
+              statements[runInsertIndex] = {
+                ...insert,
+                params: insert.params!.map((value, index) =>
+                  index === 2
+                    ? Math.trunc(Math.min(req.observedAt ?? estimate, estimate))
+                    : value,
+                ),
+              };
+              statements[clampIndex] = clampRunStart(runId, estimate);
+              continue;
+            }
+            if (String(error).includes("control_basis_mismatch"))
+              throw new RunIntakeError("control_basis_mismatch");
+            if (String(error).includes("connection_stopped"))
+              throw new RunIntakeError("connection_stopped");
+            throw error;
+          }
         }
         active.set(runId, { request: text, response });
         // The control row is the caller's to read once: a replay or a stored

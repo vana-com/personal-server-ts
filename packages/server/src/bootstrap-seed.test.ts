@@ -1,3 +1,4 @@
+import { testStampClock } from "../../core/src/test-utils/stamp-clock.js";
 import { createHash } from "node:crypto";
 import { access, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -37,7 +38,11 @@ async function boot(
     ownerSignature,
     accountModeStore: store,
     ...(remote
-      ? { streamSyncRegistry: remote.registry, streamSyncBlobs: remote.storage }
+      ? {
+          streamSyncStampClock: testStampClock(() => Date.now()),
+          streamSyncRegistry: remote.registry,
+          streamSyncBlobs: remote.storage,
+        }
       : {}),
   });
   contexts.push(context);

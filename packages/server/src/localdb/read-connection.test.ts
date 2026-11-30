@@ -1,3 +1,4 @@
+import { testStampClock } from "../../../core/src/test-utils/stamp-clock.js";
 import {
   linkSync,
   mkdtempSync,
@@ -80,6 +81,7 @@ describe("read connection", () => {
       queue: connectionQueue(),
       ownerAddress: "0xabc",
       logger: { info: () => undefined, warn: () => undefined },
+      stampClock: testStampClock(() => 1_700_000_000_000),
       now: () => 1_700_000_000_000,
       newOp: () => "op-read",
     }) as unknown as LocalSyncDeps;

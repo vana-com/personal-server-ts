@@ -1451,7 +1451,7 @@ async function snapshotRound(
       generation: connection.generation,
       keyCheck,
       position,
-      observedAt: observedAt || held.now(),
+      observedAt: observedAt || (await held.stampClock.waitUntil()),
       base,
       snapshot,
       refs,
