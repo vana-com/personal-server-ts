@@ -28,7 +28,7 @@ function storeHolding(value: unknown): UploadAttemptStore & {
 } {
   const written: unknown[] = [];
   return {
-    namespace: `kfx-l24:${++stores}`,
+    namespace: `upload-attempts:${++stores}`,
     written,
     async read() {
       return written.length ? written[written.length - 1] : value;
@@ -48,7 +48,7 @@ const processOver = (store: UploadAttemptStore): UploadAttemptStore => ({
   preserveCorrupt: (value, stamp) => store.preserveCorrupt(value, stamp),
 });
 
-describe("quarantine counters at the persistence boundary (L24)", () => {
+describe("quarantine counters at the persistence boundary", () => {
   it("keeps a quarantine count at the maximum safe integer parseable after the next quarantine", async () => {
     const store = storeHolding({
       version: 1,

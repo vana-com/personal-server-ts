@@ -136,7 +136,7 @@ function migrateSchema(db: Database.Database, currentVersion: number): void {
     }
   }
   if (currentVersion < 6) {
-    // L14: the column add and its backfill used to be two separately
+    // The column add and its backfill used to be two separately
     // auto-committed statements, so a crash between them left every old
     // row with cas_revision 1 while user_version still said < 6 — and the
     // hasColumn guard then skipped the backfill forever on restart.
@@ -167,11 +167,16 @@ function migrateSchema(db: Database.Database, currentVersion: number): void {
       // A previous runtime may have seeded scope_revisions with the
       // un-backfilled MAX (1) before crashing ahead of the user_version
       // stamp; recompute it from the repaired rows so the stale seed
-      // cannot outlive the repair.
+      // cannot outlive the repair. It never lowers a revision: a scope
+      // revision already above the file maximum (for example after files
+      // were deleted) keeps its value.
       db.exec(`
-      UPDATE scope_revisions SET cas_revision = (
-        SELECT MAX(df.cas_revision) FROM data_files df
-        WHERE df.scope = scope_revisions.scope
+      UPDATE scope_revisions SET cas_revision = MAX(
+        cas_revision,
+        (
+          SELECT MAX(df.cas_revision) FROM data_files df
+          WHERE df.scope = scope_revisions.scope
+        )
       ) WHERE EXISTS (
         SELECT 1 FROM data_files df WHERE df.scope = scope_revisions.scope
       )

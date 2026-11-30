@@ -12,7 +12,7 @@ const logger = pino({ level: "silent" });
 const SERVER_ORIGIN = "http://localhost:8080";
 const owner = createTestWallet(0);
 
-// A failed per-file sync (L15): POST /file/:id must return the underlying
+// A failed per-file sync: POST /file/:id must return the underlying
 // error, the connection id and the failed streams — not a bare error code.
 // Fails on the pinned code, which returns only
 // `{ error: { errorCode: "STREAM_READ_UNAVAILABLE" } }`.

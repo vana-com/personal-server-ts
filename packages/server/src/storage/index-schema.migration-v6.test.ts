@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import Database from "better-sqlite3";
 import { initializeDatabase } from "./index-schema.js";
 
-// L14: a crash after `ALTER TABLE data_files ADD COLUMN cas_revision ...`
+// A crash after `ALTER TABLE data_files ADD COLUMN cas_revision ...`
 // but before the backfill `UPDATE data_files SET cas_revision = version`
 // used to leave every old row with cas_revision 1, and the hasColumn guard
 // then skipped the backfill forever on restart.
@@ -36,7 +36,7 @@ function crashAfterColumnAdd(db: Database.Database) {
   db.pragma("user_version = 5");
 }
 
-describe("initializeDatabase cas_revision migration (L14)", () => {
+describe("initializeDatabase cas_revision migration", () => {
   it("repairs a partial v6 migration instead of serving cas_revision 1", async () => {
     const dir = await mkdtemp(join(tmpdir(), "ps-index-cas-partial-"));
     try {
@@ -167,6 +167,46 @@ describe("initializeDatabase cas_revision migration (L14)", () => {
             .all(),
         ).toEqual([
           { scope: "instagram.profile", cas_revision: 5 },
+          { scope: "oura.activity", cas_revision: 2 },
+        ]);
+      } finally {
+        db.close();
+      }
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("never lowers a scope revision that is above the file maximum", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "ps-index-cas-no-lower-"));
+    try {
+      const path = join(dir, "index.db");
+      const crashed = new Database(path);
+      createV5DataFiles(crashed);
+      crashAfterColumnAdd(crashed);
+      // The scope revision is ahead of every remaining file (for example
+      // after newer files were deleted); the recompute must keep it.
+      crashed.exec(`
+        CREATE TABLE scope_revisions (
+          scope TEXT PRIMARY KEY,
+          cas_revision INTEGER NOT NULL,
+          closed_for_writes INTEGER NOT NULL DEFAULT 0
+        );
+        INSERT INTO scope_revisions (scope, cas_revision)
+          VALUES ('instagram.profile', 8), ('oura.activity', 1);
+      `);
+      crashed.close();
+
+      const db = initializeDatabase(path);
+      try {
+        expect(
+          db
+            .prepare(
+              "SELECT scope, cas_revision FROM scope_revisions ORDER BY scope",
+            )
+            .all(),
+        ).toEqual([
+          { scope: "instagram.profile", cas_revision: 8 },
           { scope: "oura.activity", cas_revision: 2 },
         ]);
       } finally {
