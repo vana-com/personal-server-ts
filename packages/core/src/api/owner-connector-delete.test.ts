@@ -218,6 +218,27 @@ describe("handleOwnerConnectorDelete (PS-2 W6 owner-delete)", () => {
       });
     });
 
+    it("refuses a lifetime token before it deletes anything", async () => {
+      const taken = vi.fn(async () => [
+        { pendingBlobDeletion: false } as DeleteScopeResult,
+      ]);
+      const response = await handleOwnerConnectorDelete(
+        new Request(
+          "http://localhost/v1/owner/connectors/fixture?lifetime=old",
+          {
+            method: "DELETE",
+          },
+        ),
+        "fixture",
+        unswitched(taken),
+      );
+      expect(response.status).toBe(400);
+      expect(await response.json()).toMatchObject({
+        error: { errorCode: "INVALID_LIFETIME" },
+      });
+      expect(taken).not.toHaveBeenCalled();
+    });
+
     it("asks for a retry when the account switched under the delete", async () => {
       const response = await handleOwnerConnectorDelete(
         deleteRequest(),

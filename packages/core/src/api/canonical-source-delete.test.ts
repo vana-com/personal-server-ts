@@ -30,6 +30,8 @@ function setup(
     seal?: LegacyWriteSeal;
     owned?: () => boolean;
     serving?: string[];
+    tookOver?: (connector: string) => boolean;
+    failStep?: Map<string, "storage" | "local">;
     fail?: Set<string>;
     reset?: (instance: string) => void;
   } = {},
@@ -44,6 +46,7 @@ function setup(
   const view = {
     ownsScope: vi.fn(options.owned ?? (() => true)),
     connectionsOf: vi.fn(() => options.serving ?? ["oura:a"]),
+    connectorTookOver: vi.fn(options.tookOver ?? (() => true)),
   } as unknown as LegacyScopeViewPort;
   const deps: CanonicalSourceDeleteDeps = {
     storage: {} as CanonicalSourceDeleteDeps["storage"],
@@ -58,6 +61,13 @@ function setup(
           if (!failed) {
             deleted.push(scope);
             order.push(`delete:${scope}`);
+          }
+          const step = options.failStep?.get(scope);
+          if (step) {
+            options.failStep!.delete(scope);
+            const r = result(scope);
+            r.steps[step] = { status: "failed", error: "boom" } as never;
+            return r;
           }
           return result(scope, failed ? "failed" : "ok");
         }),
@@ -214,4 +224,39 @@ describe("deleteCanonicalSource", () => {
 
     expect(audit.mock.calls.map(([scope]) => scope)).toEqual(SCOPES);
   });
+
+  it("deletes nothing for a connector whose connections do not serve the scopes another connector owns", async () => {
+    const { deps, deleted, resetConnection } = setup({
+      tookOver: (connector) => connector === "oura-browser",
+    });
+
+    expect(await deleteCanonicalSource(deps, "oura")).toBeNull();
+    expect(deleted).toEqual([]);
+    expect(resetConnection).not.toHaveBeenCalled();
+
+    const own = await deleteCanonicalSource(deps, "oura-browser");
+    expect(own?.length).toBe(SCOPES.length);
+    expect(resetConnection).toHaveBeenCalledWith("oura:a");
+  });
+
+  it.each(["local", "storage"] as const)(
+    "answers 502 and resets nothing when the %s step fails, and a retry finishes",
+    async (step) => {
+      const failStep = new Map([["oura.readiness", step]]);
+      const { deps, resetConnection } = setup({ failStep });
+
+      const error = await deleteCanonicalSource(deps, "oura-browser").catch(
+        (e) => e,
+      );
+
+      expect(error.code).toBe(502);
+      expect(error.details.deleted).toEqual(["oura.activity"]);
+      expect(error.message).toContain(step);
+      expect(resetConnection).not.toHaveBeenCalled();
+
+      const retried = await deleteCanonicalSource(deps, "oura-browser");
+      expect(retried?.length).toBe(SCOPES.length);
+      expect(resetConnection).toHaveBeenCalledTimes(1);
+    },
+  );
 });

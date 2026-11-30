@@ -322,6 +322,15 @@ export interface LegacyScopeViewPort {
    * it cannot delete a taken-over source.
    */
   connectionsOf?(connector: string): string[];
+  /**
+   * True when this connector's own connections took the source over: one holds
+   * rows, was reset (generation above 1) or was deleted. A scope another
+   * connector owns (`oura-browser` owns the shared `oura.*` scopes) is not
+   * this connector's to delete, because a reset erases only its own rows.
+   * Stays true after a reset, so a delete retried after its reset is
+   * answered the same. Optional like `connectionsOf`.
+   */
+  connectorTookOver?(connector: string): boolean;
   verdictFor(scope: string): LegacyScopeVerdictRecord[];
   resetTakeover(scope: string): void;
   isReset(scope: string): boolean;
@@ -1387,6 +1396,18 @@ export function createLegacyScopeView(
               authority.hasHeldData(connection.instance, null),
           )
           .map((connection) => connection.instance),
+      );
+    },
+    connectorTookOver(connector) {
+      return authority.readSnapshot(() =>
+        authority
+          .listMethodConnections([connector])
+          .some(
+            (connection) =>
+              connection.deletedAt !== null ||
+              connection.generation > 1 ||
+              authority.hasHeldData(connection.instance, null),
+          ),
       );
     },
     verdictFor: (scope) => authority.verdictFor(scope),

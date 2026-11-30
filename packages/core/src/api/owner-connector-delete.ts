@@ -247,6 +247,16 @@ async function deleteTakenOver(
   deps: OwnerConnectorDeleteDeps,
 ): Promise<Response | null> {
   if (!deps.deleteTakenOverSource) return null;
+  // No lifetime is ever named on this path (the lifetime read answers
+  // NOT_SWITCHED), so a token here is stale or foreign: refuse it before
+  // anything is erased, as the switched path does for a lifetime it never named.
+  if (new URL(request.url).searchParams.get("lifetime") !== null) {
+    return ownerConnectorRefusal(
+      400,
+      "INVALID_LIFETIME",
+      "lifetime is not one this server named",
+    );
+  }
   try {
     const deleted = await deps.deleteTakenOverSource(connectorId, request);
     if (!deleted) return null;

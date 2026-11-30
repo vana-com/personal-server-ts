@@ -10,7 +10,7 @@
  * are erased and its next generation starts, but its id stays registered, so
  * the source can be collected again (`deleteConnection` would retire the id).
  *
- * Failure: a failed gateway tombstone stops the run before any reset, and the
+ * Failure: a failed step (gateway tombstone, storage or local copy) stops the run before any reset, and the
  * 502 names the scopes already deleted; a retry finds the source still taken
  * over and finishes. Ownership is decided inside the first scope's hold of the
  * legacy write seal, so a connector that took the source over while this
@@ -96,19 +96,33 @@ export async function deleteCanonicalSource(
           ? seal.commit.bind(seal)
           : (write) =>
               seal.commit((hold) => {
-                if (!scopes.some((owned) => view.ownsScope(owned))) {
+                // This connector's own connections must hold the source: a
+                // scope another connector owns (`oura-browser` owns the
+                // shared `oura.*` scopes) is not this connector's to delete,
+                // because the reset below erases only this connector's rows.
+                if (
+                  !scopes.some((owned) => view.ownsScope(owned)) ||
+                  !view.connectorTookOver?.(connector)
+                ) {
                   throw new NotTakenOver();
                 }
                 return write(hold);
               });
       const result = await deleteDurably(scope, within);
-      if (result.steps.gateway.status === "failed") {
+      const failedStep = (["gateway", "storage", "local"] as const).find(
+        (step) => result.steps[step].status === "failed",
+      );
+      if (failedStep) {
         const done = deleted.map((entry) => entry.scope);
         throw new DeleteTombstoneFailedError(
           { scope, result, deleted: done },
-          done.length === 0
+          done.length === 0 && failedStep === "gateway"
             ? undefined
-            : `Gateway did not acknowledge the deletion tombstone of ${scope}; ${done.join(", ")} already deleted. Retry to finish.`,
+            : `The ${failedStep} step of ${scope} failed; ${
+                done.length === 0
+                  ? "no other scope was deleted"
+                  : `${done.join(", ")} already deleted`
+              } and nothing was reset. Retry to finish.`,
         );
       }
       deleted.push(result);
