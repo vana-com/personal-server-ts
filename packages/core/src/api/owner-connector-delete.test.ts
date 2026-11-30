@@ -11,6 +11,8 @@ import {
   type ConnectionDeletePort,
   type OwnerConnectorDeleteDeps,
 } from "./owner-connector-delete.js";
+import type { DeleteScopeResult } from "../sync/workers/delete.js";
+import { LegacyWriteRefusedError } from "./legacy-write-gate.js";
 
 /**
  * The five-part additions ledger for one of the connector's streams: the
@@ -149,6 +151,109 @@ describe("handleOwnerConnectorDelete (PS-2 W6 owner-delete)", () => {
       deleteStatus: snapshot,
     });
     expect(deleteStatus).not.toHaveBeenCalled();
+  });
+
+  describe("an unswitched account", () => {
+    const unswitched = (
+      deleteTakenOverSource: OwnerConnectorDeleteDeps["deleteTakenOverSource"],
+    ) => ({
+      ...makeDeps().deps,
+      mode: { read: () => "unswitched" as const },
+      deleteTakenOverSource,
+    });
+
+    it("deletes a source a connector took over and answers 202 with every part done", async () => {
+      const taken = vi.fn(async () => [
+        { pendingBlobDeletion: false } as DeleteScopeResult,
+      ]);
+      const deps = unswitched(taken);
+
+      const response = await handleOwnerConnectorDelete(
+        deleteRequest(),
+        "fixture",
+        deps,
+      );
+
+      expect(response.status).toBe(202);
+      expect(await response.json()).toMatchObject({
+        fenced: true,
+        deleteStatus: {
+          fence: { state: "done" },
+          legacy: { state: "done" },
+          storage: { state: "done" },
+        },
+      });
+      expect(taken).toHaveBeenCalledWith("fixture", expect.any(Request));
+      expect(
+        deps.connectionDelete!.requestConnectionDelete,
+      ).not.toHaveBeenCalled();
+    });
+
+    it("reports the legacy part pending while blob deletion is still queued", async () => {
+      const deps = unswitched(async () => [
+        { pendingBlobDeletion: true } as DeleteScopeResult,
+      ]);
+      const response = await handleOwnerConnectorDelete(
+        deleteRequest(),
+        "fixture",
+        deps,
+      );
+      expect(((await response.json()) as any).deleteStatus.legacy).toEqual({
+        state: "pending",
+      });
+    });
+
+    it.each([
+      ["took nothing over", async () => null],
+      ["has no source delete wired", undefined],
+    ])("answers NOT_SWITCHED when the connector %s", async (_, port) => {
+      const response = await handleOwnerConnectorDelete(
+        deleteRequest(),
+        "fixture",
+        unswitched(port),
+      );
+      expect(response.status).toBe(409);
+      expect(await response.json()).toMatchObject({
+        error: { errorCode: "NOT_SWITCHED" },
+      });
+    });
+
+    it("refuses a lifetime token before it deletes anything", async () => {
+      const taken = vi.fn(async () => [
+        { pendingBlobDeletion: false } as DeleteScopeResult,
+      ]);
+      const response = await handleOwnerConnectorDelete(
+        new Request(
+          "http://localhost/v1/owner/connectors/fixture?lifetime=old",
+          {
+            method: "DELETE",
+          },
+        ),
+        "fixture",
+        unswitched(taken),
+      );
+      expect(response.status).toBe(400);
+      expect(await response.json()).toMatchObject({
+        error: { errorCode: "INVALID_LIFETIME" },
+      });
+      expect(taken).not.toHaveBeenCalled();
+    });
+
+    it("asks for a retry when the account switched under the delete", async () => {
+      const response = await handleOwnerConnectorDelete(
+        deleteRequest(),
+        "fixture",
+        unswitched(async () => {
+          throw new LegacyWriteRefusedError(
+            new Response(null, { status: 426 }),
+          );
+        }),
+      );
+      expect(response.status).toBe(503);
+      expect(await response.json()).toMatchObject({
+        error: { errorCode: "ACCOUNT_MODE_UNKNOWN" },
+      });
+    });
   });
 
   it("tells a caller whose delete could not reach the registry that it is still pending", async () => {

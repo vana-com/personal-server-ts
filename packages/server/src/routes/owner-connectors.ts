@@ -18,6 +18,7 @@ import {
   handleOwnerLegacyRetireStatus,
   ownerConnectorRefusal,
   type ConnectionDeletePort,
+  type OwnerConnectorDeleteDeps,
   type StorageModeRead,
 } from "@opendatalabs/personal-server-ts-core/api";
 import type { GatewayClient } from "@opendatalabs/vana-sdk/node";
@@ -33,6 +34,8 @@ export interface OwnerConnectorsRouteDeps {
   tokenStore?: TokenStore;
   /** The stream-sync writer. Absent = the route answers 503. */
   connectionDelete?: ConnectionDeletePort | null;
+  /** See `OwnerConnectorDeleteDeps.deleteTakenOverSource`. */
+  deleteTakenOverSource?: OwnerConnectorDeleteDeps["deleteTakenOverSource"];
   /** The account's storage mode: one port for every route that depends on it. */
   mode: StorageModeRead;
   /**
@@ -76,6 +79,7 @@ export function ownerConnectorsRoutes(deps: OwnerConnectorsRouteDeps): Hono {
     mode: deps.mode,
     owner: deps.serverOwner,
     connectionDelete: deps.connectionDelete,
+    deleteTakenOverSource: deps.deleteTakenOverSource,
   };
   app.delete("/:connectorId", (c) =>
     handleOwnerConnectorDelete(

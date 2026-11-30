@@ -316,6 +316,21 @@ export interface LegacyScopeViewPort {
    * `deletionHistoryOf`.
    */
   ownsScope(scope: string): boolean;
+  /**
+   * The live connections of one connector (a method id) that hold rows: what
+   * a source delete resets beside the legacy files. Optional: a view without
+   * it cannot delete a taken-over source.
+   */
+  connectionsOf?(connector: string): string[];
+  /**
+   * True when this connector's own connections took the source over: one holds
+   * rows, was reset (generation above 1) or was deleted. It checks one
+   * connector; a source delete asks it of every connector that overlaps the
+   * source.
+   * Stays true after a reset, so a delete retried after its reset is
+   * answered the same. Optional like `connectionsOf`.
+   */
+  connectorTookOver?(connector: string): boolean;
   verdictFor(scope: string): LegacyScopeVerdictRecord[];
   resetTakeover(scope: string): void;
   isReset(scope: string): boolean;
@@ -1371,6 +1386,30 @@ export function createLegacyScopeView(
     ownsScope(scope) {
       return authority.readSnapshot(() => ownsScope(scope));
     },
+    connectionsOf(connector) {
+      return authority.readSnapshot(() =>
+        authority
+          .listMethodConnections([connector])
+          .filter(
+            (connection) =>
+              connection.deletedAt === null &&
+              authority.hasHeldData(connection.instance, null),
+          )
+          .map((connection) => connection.instance),
+      );
+    },
+    connectorTookOver(connector) {
+      return authority.readSnapshot(() =>
+        authority
+          .listMethodConnections([connector])
+          .some(
+            (connection) =>
+              connection.deletedAt !== null ||
+              connection.generation > 1 ||
+              authority.hasHeldData(connection.instance, null),
+          ),
+      );
+    },
     verdictFor: (scope) => authority.verdictFor(scope),
     resetTakeover: (scope) => authority.resetTakeover(scope),
     isReset: (scope) => authority.isReset(scope),
@@ -1579,6 +1618,26 @@ function scopeMethods(scope: string): Map<string, readonly string[]> {
 function requiredStreamsOf(scope: string, method: string): readonly string[] {
   const binding = legacyBindingsForProfile(method).get(scope);
   return binding ? requiredLegacyStreams(binding) : [];
+}
+
+/**
+ * Every bound scope of each connector key (a method id), sorted: what a
+ * reset of a connector's connection erases. A binding profile maps every bound
+ * scope of every source, so a connector's scopes are those whose binding names
+ * it; with today's tables a connector maps to one source's prefix, which
+ * `legacy-scope-view-siblings.test.ts` pins.
+ */
+export function scopesByConnector(): Map<string, string[]> {
+  const byConnector = new Map<string, string[]>();
+  for (const scope of boundScopes()) {
+    for (const connector of scopeMethods(scope).keys()) {
+      byConnector.set(connector, [
+        ...(byConnector.get(connector) ?? []),
+        scope,
+      ]);
+    }
+  }
+  return byConnector;
 }
 
 function boundScopes(): string[] {

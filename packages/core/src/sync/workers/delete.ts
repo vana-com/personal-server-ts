@@ -128,6 +128,22 @@ export interface DeleteScopeResult {
   pendingBlobDeletion: boolean;
 }
 
+/**
+ * Thrown by the sync manager when a scope's delete completed (the tombstone,
+ * the blobs and the local copy are done, `result` says what) and only the
+ * cleanup after it failed. The caller must report `result` as done, never
+ * lose it behind a generic failure.
+ */
+export class DeleteCleanupFailedError extends Error {
+  constructor(
+    readonly result: DeleteScopeResult,
+    cause: unknown,
+  ) {
+    super(cause instanceof Error ? cause.message : String(cause), { cause });
+    this.name = "DeleteCleanupFailedError";
+  }
+}
+
 export interface BlobDeletionPlan {
   /**
    * Exact keys of covered local entries that lie outside the registry range:

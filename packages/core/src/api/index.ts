@@ -2414,6 +2414,10 @@ export {
 } from "./scope-delete-verdict.js";
 
 export {
+  deleteCanonicalSource,
+  type CanonicalSourceDeleteDeps,
+} from "./canonical-source-delete.js";
+export {
   handleOwnerConnectorDelete,
   handleOwnerConnectorLifetime,
   ownerConnectorRefusal,

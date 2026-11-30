@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 
+import { DeleteCleanupFailedError } from "../workers/delete.js";
 import type { UploadWorkerDeps } from "../workers/upload.js";
 import type { DownloadWorkerDeps } from "../workers/download.js";
 import type { StorageAdapter } from "../../storage/adapters/interface.js";
@@ -1087,6 +1088,32 @@ describe("SyncManager", () => {
       expect(pending.remove).toHaveBeenCalledWith([
         { scope: "chatgpt.conversations", version: null },
       ]);
+    });
+
+    it("hands back the finished result when the additions cleanup throws after the delete", async () => {
+      const uploadDeps = makeMockUploadDeps();
+      uploadDeps.storage.listVersions = vi.fn(() => []);
+      uploadDeps.storage.deleteScope = vi.fn(async () => 0);
+      uploadDeps.additions = {
+        deleteScope: vi.fn(async () => {
+          throw new Error("ledger down");
+        }),
+      } as unknown as UploadWorkerDeps["additions"];
+      const manager = createSyncManager(uploadDeps, makeMockDownloadDeps(), {
+        deleteData: makeDeleteData(),
+        pendingBlobDeletions: makePending(),
+      });
+
+      const error = await manager
+        .deleteScope("instagram.profile")
+        .catch((e) => e);
+
+      expect(error).toBeInstanceOf(DeleteCleanupFailedError);
+      expect(error.message).toBe("ledger down");
+      expect(error.result).toMatchObject({
+        scope: "instagram.profile",
+        durable: true,
+      });
     });
 
     it("re-submits a rolled-back delete inside the cycle, then reports it in status once the attempts run out", async () => {
