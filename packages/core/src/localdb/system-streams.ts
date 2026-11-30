@@ -210,7 +210,9 @@ export function createSystemStreamStore(
               body,
               sortAt,
               deps.newOp(),
-              await deps.stampClock.waitUntil(),
+              // Zero is an unassigned outbox proposal, never a run stamp.
+              // Audit payloads must remain durable even before the first response.
+              deps.stampClock.now() ?? 0,
               ...params,
             ],
           },
@@ -254,7 +256,6 @@ export function createSystemStreamStore(
             connector: descriptor.connector,
             artifactDigest: `system:${descriptor.version}`,
             owner: { address: deps.ownerAddress, leaseId: null },
-            observedAt: await deps.stampClock.waitUntil(),
           },
           identity.declarations,
         );
@@ -324,7 +325,7 @@ export function createSystemStreamStore(
           if (!bodyCanonical) {
             if (run?.state === "ended") {
               row.run_id = deps.newOp();
-              row.observed_at = await deps.stampClock.waitUntil();
+              row.observed_at = deps.stampClock.now() ?? 0;
               await db.batch([
                 {
                   sql: "UPDATE system_stream_outbox SET run_id=?,observed_at=? WHERE connection_id=? AND stream=? AND record_id=?",
@@ -338,30 +339,13 @@ export function createSystemStreamStore(
                 },
               ]);
             }
-            if (!run || run.state === "ended") {
-              // The begin transaction owns the pending-inclusive lower clamp.
-              // An outbox receipt from a previous epoch may only lower time.
-              row.observed_at = Math.min(
-                row.observed_at,
-                await deps.stampClock.waitUntil(),
-              );
-              await db.batch([
-                {
-                  sql: "UPDATE system_stream_outbox SET observed_at=? WHERE connection_id=? AND stream=? AND record_id=?",
-                  params: [
-                    row.observed_at,
-                    identity.connectionId,
-                    descriptor.stream,
-                    row.record_id,
-                  ],
-                },
-              ]);
-            }
+            // Begin owns clock acquisition and both clamps. A cold outbox
+            // proposal stays unassigned across retries until begin commits.
             const req = {
               connector: descriptor.connector,
               artifactDigest: `system:${descriptor.version}`,
               owner: { address: deps.ownerAddress, leaseId: null },
-              observedAt: row.observed_at,
+              ...(row.observed_at === 0 ? {} : { observedAt: row.observed_at }),
             };
             await intake.begin(row.run_id, req, identity.declarations);
             await intake.batch(row.run_id, {

@@ -424,7 +424,7 @@ export function createRunIntakeStore(
         let synced = await collectionBasis(
           deps,
           systemStream ? { ...req, connect: true } : req,
-          !joinedBeforeSync,
+          !joinedBeforeSync || deps.stampClock.now() === null,
         );
         // Another key's control row: this owner cannot publish what a run
         // would collect. Nothing is written for it (`syncBeforeBegin`).
@@ -606,7 +606,6 @@ export function createRunIntakeStore(
             );
           throw error;
         }
-        const o = Math.trunc(Math.min(req.observedAt ?? estimate, estimate));
         const generation =
           synced.connection?.controlState === "active"
             ? synced.connection.generation
@@ -627,6 +626,23 @@ export function createRunIntakeStore(
             mode: modes.get(d.name)!,
           })),
         };
+        const insertRunAt = (at: number): SqlStatement => ({
+          sql: "INSERT INTO runs(run_id,connection_id,o,generation,artifact_version,collection_mode,state,begin_control_version,begin_request,begin_response,selected_streams) VALUES (?,?,?,?,?,?,'collecting',?,?,?,?)",
+          params: [
+            runId,
+            id,
+            Math.trunc(Math.min(req.observedAt ?? at, at)),
+            generation,
+            declarations.version,
+            collection,
+            admittedControlVersion,
+            text,
+            JSON.stringify(response),
+            req.selectedStreams === undefined
+              ? null
+              : JSON.stringify(req.selectedStreams),
+          ],
+        });
         const statements: SqlStatement[] = [
           {
             sql: "INSERT OR IGNORE INTO connections(connection_id,connector,ns) VALUES (?,?,'')",
@@ -638,23 +654,7 @@ export function createRunIntakeStore(
                 AND EXISTS (SELECT 1 FROM connections c WHERE c.connection_id=NEW.connection_id AND c.control_version<>NEW.begin_control_version);
               SELECT RAISE(ABORT,'connection_stopped') WHERE ${STOPPED}; END`,
           },
-          {
-            sql: "INSERT INTO runs(run_id,connection_id,o,generation,artifact_version,collection_mode,state,begin_control_version,begin_request,begin_response,selected_streams) VALUES (?,?,?,?,?,?,'collecting',?,?,?,?)",
-            params: [
-              runId,
-              id,
-              o,
-              generation,
-              declarations.version,
-              collection,
-              admittedControlVersion,
-              text,
-              JSON.stringify(response),
-              req.selectedStreams === undefined
-                ? null
-                : JSON.stringify(req.selectedStreams),
-            ],
-          },
+          insertRunAt(estimate),
         ];
         const runInsertIndex = statements.length - 1;
         for (const d of declarations.streams) {
@@ -765,15 +765,7 @@ export function createRunIntakeStore(
                   );
                 throw cause;
               }
-              const insert = statements[runInsertIndex]!;
-              statements[runInsertIndex] = {
-                ...insert,
-                params: insert.params!.map((value, index) =>
-                  index === 2
-                    ? Math.trunc(Math.min(req.observedAt ?? estimate, estimate))
-                    : value,
-                ),
-              };
+              statements[runInsertIndex] = insertRunAt(estimate);
               statements[clampIndex] = clampRunStart(runId, estimate);
               continue;
             }
@@ -1017,7 +1009,8 @@ export function createRunIntakeStore(
  * control lifetime atomically. A competing commit applies the winner and
  * replans without replacing rows this collector never observed.
  * Retry admission, reconnect and repair still need an authoritative read, and
- * so does a device that has not joined the connection (`authoritative`).
+ * so does a device that has not joined the connection (`authoritative`). A
+ * cold stamp clock also needs that contact; the local shortcut cannot anchor it.
  */
 async function collectionBasis(
   deps: LocalSyncDeps,
