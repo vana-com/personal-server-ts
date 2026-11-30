@@ -1,7 +1,7 @@
 {
  "metadata":{
-  "generated_at":"2026-11-30T18:50:44.792712+00:00",
-  "source_tree_hash":"ff45529d7d6242b99fc99edcae26c8a4e237a79ff4d50dedf8756f1cbe142024",
+  "generated_at":"2026-11-30T19:24:03.822033+00:00",
+  "source_tree_hash":"8c34838db0f0cc445aaa8be7ea3411b0ce5522ed825277d6e9f86199f2165801",
   "repo_name":".codeboarding-target",
   "depth_level":2,
   "depth_cap":2,
@@ -29848,7 +29848,7 @@
    }
   },
   "packages/server/src/storage/pdpp-replication-sqlite.ts":{
-   "content_hash":"36757462b24396ea",
+   "content_hash":"9468e9f8c4b2588e",
    "module_hash":"820326c91ac76182",
    "methods":{
     "packages.server.src.storage.pdpp-replication-sqlite.BaselineConfiguration":[65,78,"INTERFACE","7e7f369a4ddb55ab","V84zLcMSWvVs"],
@@ -29869,7 +29869,7 @@
     "packages.server.src.storage.pdpp-replication-sqlite.replicaOperationDigest":[142,144,"FUNCTION","078bec0a190dcdf6","ZVmHe_D8gcRz"],
     "packages.server.src.storage.pdpp-replication-sqlite.reissueKey":[147,166,"FUNCTION","a1de36747b9cadd0","qN6_yb9KOpYA"],
     "packages.server.src.storage.pdpp-replication-sqlite.effect":[169,174,"FUNCTION","dee3c264aaac998c","KWxxB3T2Wx4i"],
-    "packages.server.src.storage.pdpp-replication-sqlite.createReplicationJournal":[177,841,"FUNCTION","5eaccbdb3a466404","2fSCUKHWcMEf"],
+    "packages.server.src.storage.pdpp-replication-sqlite.createReplicationJournal":[177,841,"FUNCTION","a3c3eba3f918fcbb","2fSCUKHWcMEf"],
     "packages.server.src.storage.pdpp-replication-sqlite.createReplicationJournal.base":[192,207,"FUNCTION","d4565ea0c4310632","s8UXQrDDMjYh"],
     "packages.server.src.storage.pdpp-replication-sqlite.createReplicationJournal.declaration":[215,224,"FUNCTION","6d57e8c94e0a23d5","z_hTtY7b_N_m"],
     "packages.server.src.storage.pdpp-replication-sqlite.createReplicationJournal.reissued":[240,254,"FUNCTION","a49de1913b23257a","dZ1ymBPBIEO6"],
@@ -29915,7 +29915,7 @@
     ],
     "packages.server.src.storage.pdpp-replication-sqlite.createReplicationJournal.bindingGeneration":[587,595,"FUNCTION","9d2ce6f038820971","iXMK5_1a9dM5"],
     "packages.server.src.storage.pdpp-replication-sqlite.createReplicationJournal.retainDeclarations":[600,614,"FUNCTION","bb462c8c86a29e52","U8K_reSbp1eT"],
-    "packages.server.src.storage.pdpp-replication-sqlite.createReplicationJournal.beginBaseline":[615,708,"FUNCTION","404b8f5a7e552019","UUK8rVwcQggI"],
+    "packages.server.src.storage.pdpp-replication-sqlite.createReplicationJournal.beginBaseline":[615,708,"FUNCTION","e97e3ad82046b390","UUK8rVwcQggI"],
     "packages.server.src.storage.pdpp-replication-sqlite.createReplicationJournal.beginBaseline.normalized.declarations.input.declarations.map() callback":[
      619,
      622,
@@ -29942,7 +29942,7 @@
      640,
      706,
      "FUNCTION",
-     "e84bc375be485c58",
+     "9ba6a3e71fbc3925",
      "PXI1OZa6a74c"
     ],
     "packages.server.src.storage.pdpp-replication-sqlite.createReplicationJournal.rebaseline":[726,753,"FUNCTION","f0f8ccf131fdb887","9NbdMtjDhEUJ"],
@@ -30795,75 +30795,75 @@
    }
   },
   "packages/server/src/ui/ps-lite-debug.ts":{
-   "content_hash":"69dd70559b73e36b",
-   "module_hash":"37ffb7216de03f60",
+   "content_hash":"aabe55fb5eeb82fd",
+   "module_hash":"47604c36bbd786b7",
    "methods":{
-    "packages.server.src.ui.ps-lite-debug.UiRequestOptions":[27,32,"INTERFACE","512d420b50cb5207","J_m_CV34Npbn"],
-    "packages.server.src.ui.ps-lite-debug.RelayOptions":[34,39,"INTERFACE","7792d7e08d9893e6","U5HPd0zDjogj"],
-    "packages.server.src.ui.ps-lite-debug.UiResult":[41,45,"INTERFACE","8e62d8f80ebe207e","Pt0bM7zNfCam"],
-    "packages.server.src.ui.ps-lite-debug.CreateGrantInput":[47,52,"INTERFACE","c63c2230b178a66c","pG1v4zANYfkS"],
-    "packages.server.src.ui.ps-lite-debug.PsLiteBootstrap":[54,57,"INTERFACE","efb12a36c78232a0","_dEQzlnfm3NT"],
-    "packages.server.src.ui.ps-lite-debug.getBootstrap":[71,81,"FUNCTION","75dad49ac6c8b330","hb8uxVA9G7U4"],
-    "packages.server.src.ui.ps-lite-debug.liteConfigDefaults":[83,94,"FUNCTION","f456dece7b9250d3","h3owJCZp2h8A"],
-    "packages.server.src.ui.ps-lite-debug.authHeaders":[96,101,"FUNCTION","512c844f2721c969","xGHXpTBSXVP0"],
-    "packages.server.src.ui.ps-lite-debug.inferAuth":[103,108,"FUNCTION","64c2aff40b3d9f2e","1aIphjLXuu4f"],
-    "packages.server.src.ui.ps-lite-debug.sampleInstagramProfileData":[110,191,"FUNCTION","4e0dfd545f2bc28b","D0kep-7ffxXb"],
-    "packages.server.src.ui.ps-lite-debug.makePersonalServer":[193,235,"FUNCTION","5582b2262adafbef","OV-NQ0TZGXtO"],
-    "packages.server.src.ui.ps-lite-debug.makePersonalServer.relayConfig":[198,215,"CLASS","2c1275de10e45d4c","mJyQ02_MBWLI"],
-    "packages.server.src.ui.ps-lite-debug.makePersonalServer.relayConfig.onStatus":[206,209,"METHOD","586754b150bbd7eb","R3LaW4Qs-U61"],
-    "packages.server.src.ui.ps-lite-debug.makePersonalServer.relayConfig.logger":[210,214,"METHOD","db26f5f9204bad9e","SrucS23Nedmd"],
-    "packages.server.src.ui.ps-lite-debug.ensurePersonalServer":[237,253,"FUNCTION","834fdf4cabc0f937","TK5rE5akqTwN"],
-    "packages.server.src.ui.ps-lite-debug.ensurePersonalServer.start":[240,249,"CLASS","46f3dfeb1d6e6635","PCgWzyFNdorO"],
-    "packages.server.src.ui.ps-lite-debug.ensurePersonalServer.start.then() callback":[241,244,"FUNCTION","9d23cf2779e65992","KgkER4-zBd4n"],
-    "packages.server.src.ui.ps-lite-debug.ensurePersonalServer.start.finally() callback":[245,249,"FUNCTION","11c061a4bf2e766e","OSiYVshmWUNZ"],
-    "packages.server.src.ui.ps-lite-debug.stopPersonalServer":[255,261,"FUNCTION","dd088f6aad3f2889","iWyL-r-YvKa0"],
-    "packages.server.src.ui.ps-lite-debug.stopPersonalServer.active":[256,257,"CLASS","ebef1066936952e3","PHQDNzqrc56m"],
+    "packages.server.src.ui.ps-lite-debug.UiRequestOptions":[23,28,"INTERFACE","512d420b50cb5207","J_m_CV34Npbn"],
+    "packages.server.src.ui.ps-lite-debug.RelayOptions":[30,35,"INTERFACE","7792d7e08d9893e6","U5HPd0zDjogj"],
+    "packages.server.src.ui.ps-lite-debug.UiResult":[37,41,"INTERFACE","8e62d8f80ebe207e","Pt0bM7zNfCam"],
+    "packages.server.src.ui.ps-lite-debug.CreateGrantInput":[43,48,"INTERFACE","c63c2230b178a66c","pG1v4zANYfkS"],
+    "packages.server.src.ui.ps-lite-debug.PsLiteBootstrap":[50,53,"INTERFACE","efb12a36c78232a0","_dEQzlnfm3NT"],
+    "packages.server.src.ui.ps-lite-debug.getBootstrap":[67,77,"FUNCTION","75dad49ac6c8b330","hb8uxVA9G7U4"],
+    "packages.server.src.ui.ps-lite-debug.liteConfigDefaults":[79,90,"FUNCTION","f456dece7b9250d3","h3owJCZp2h8A"],
+    "packages.server.src.ui.ps-lite-debug.authHeaders":[92,97,"FUNCTION","512c844f2721c969","xGHXpTBSXVP0"],
+    "packages.server.src.ui.ps-lite-debug.inferAuth":[99,104,"FUNCTION","64c2aff40b3d9f2e","1aIphjLXuu4f"],
+    "packages.server.src.ui.ps-lite-debug.sampleRecordData":[106,112,"FUNCTION","86344a952df1edb2","3Qcwm3Dxacnq"],
+    "packages.server.src.ui.ps-lite-debug.makePersonalServer":[114,156,"FUNCTION","5582b2262adafbef","OV-NQ0TZGXtO"],
+    "packages.server.src.ui.ps-lite-debug.makePersonalServer.relayConfig":[119,136,"CLASS","2c1275de10e45d4c","mJyQ02_MBWLI"],
+    "packages.server.src.ui.ps-lite-debug.makePersonalServer.relayConfig.onStatus":[127,130,"METHOD","586754b150bbd7eb","R3LaW4Qs-U61"],
+    "packages.server.src.ui.ps-lite-debug.makePersonalServer.relayConfig.logger":[131,135,"METHOD","db26f5f9204bad9e","SrucS23Nedmd"],
+    "packages.server.src.ui.ps-lite-debug.ensurePersonalServer":[158,174,"FUNCTION","834fdf4cabc0f937","TK5rE5akqTwN"],
+    "packages.server.src.ui.ps-lite-debug.ensurePersonalServer.start":[161,170,"CLASS","46f3dfeb1d6e6635","PCgWzyFNdorO"],
+    "packages.server.src.ui.ps-lite-debug.ensurePersonalServer.start.then() callback":[162,165,"FUNCTION","9d23cf2779e65992","KgkER4-zBd4n"],
+    "packages.server.src.ui.ps-lite-debug.ensurePersonalServer.start.finally() callback":[166,170,"FUNCTION","11c061a4bf2e766e","OSiYVshmWUNZ"],
+    "packages.server.src.ui.ps-lite-debug.stopPersonalServer":[176,182,"FUNCTION","dd088f6aad3f2889","iWyL-r-YvKa0"],
+    "packages.server.src.ui.ps-lite-debug.stopPersonalServer.active":[177,178,"CLASS","ebef1066936952e3","PHQDNzqrc56m"],
     "packages.server.src.ui.ps-lite-debug.stopPersonalServer.active.personalServerStart.catch() callback":[
-     257,
-     257,
+     178,
+     178,
      "FUNCTION",
      "54d9a915d877e538",
      "VLvSrKclN122"
     ],
-    "packages.server.src.ui.ps-lite-debug.parseResponse":[263,276,"FUNCTION","22c6797c3778cb91","6gcSLW1BvJ48"],
-    "packages.server.src.ui.ps-lite-debug.uiResult":[278,280,"FUNCTION","fc5a68ae95c413e2","R8atvZmkeyKv"],
-    "packages.server.src.ui.ps-lite-debug.uiError":[282,303,"FUNCTION","1189acdd70117e97","JKujKGGu1Oo2"],
-    "packages.server.src.ui.ps-lite-debug.handleUiCall":[305,311,"FUNCTION","fd2d12de559a53ad","HqDoa0ukl02c"],
-    "packages.server.src.ui.ps-lite-debug.request":[313,319,"FUNCTION","d3dbc92f71fda2cc","ah7g0kBRtOAi"],
-    "packages.server.src.ui.ps-lite-debug.requestWithServer":[321,341,"FUNCTION","1314e57c07161db5","rx2HE4MkHPq5"],
-    "packages.server.src.ui.ps-lite-debug.reset":[343,348,"FUNCTION","72d51f0239c75f1c","aJ5-QZW0NeTj"],
-    "packages.server.src.ui.ps-lite-debug.status":[350,370,"FUNCTION","d58004e08f248714","JF9eM1EaaGou"],
-    "packages.server.src.ui.ps-lite-debug.stoppedStatus":[372,387,"FUNCTION","085c90f72faf0e8f","v-0uCGlTcOXC"],
-    "packages.server.src.ui.ps-lite-debug.activate":[389,392,"FUNCTION","11a51ae37c479e5d","QAuBTzqpcb9p"],
-    "packages.server.src.ui.ps-lite-debug.deactivate":[394,398,"FUNCTION","8103f9a7a4455443","q1KFmojpgWZJ"],
-    "packages.server.src.ui.ps-lite-debug.runStorageSmoke":[400,421,"FUNCTION","7e4dd1d9f948be89","kW63lyfJAFWc"],
-    "packages.server.src.ui.ps-lite-debug.storageSmoke":[423,425,"FUNCTION","450416236584717e","-XhU_zFIAKHj"],
-    "packages.server.src.ui.ps-lite-debug.gatewaySchemaSmoke":[427,460,"FUNCTION","1e126ae575502f85","NhZ_rbzGmbJL"],
-    "packages.server.src.ui.ps-lite-debug.authSmoke":[462,484,"FUNCTION","fe7eec5b22b8f5ec","KLFut4P_6rzo"],
-    "packages.server.src.ui.ps-lite-debug.deleteSmoke":[486,506,"FUNCTION","8bfebf137c3579a6","JCz1fAcN8nMz"],
-    "packages.server.src.ui.ps-lite-debug.postData":[508,513,"FUNCTION","fbf1e7d52f9a3d90","21pcM8A35aQK"],
-    "packages.server.src.ui.ps-lite-debug.postData.handleUiCall() callback":[510,511,"FUNCTION","0faf83e4657000c1","X8Q1cELsqHlL"],
-    "packages.server.src.ui.ps-lite-debug.listData":[515,527,"FUNCTION","db11dfb6f250d469","fIK3cNRtWlu_"],
-    "packages.server.src.ui.ps-lite-debug.listData.handleUiCall() callback":[521,525,"FUNCTION","96de4082c5b0c026","IRvC2v9qEx9O"],
-    "packages.server.src.ui.ps-lite-debug.listVersions":[529,540,"FUNCTION","b2f8874f1f8882f5","7FifS_J5Aj-W"],
-    "packages.server.src.ui.ps-lite-debug.listVersions.handleUiCall() callback":[534,538,"FUNCTION","b68a8399ba9eeda7","zeyB8CXp9lPM"],
-    "packages.server.src.ui.ps-lite-debug.readData":[542,553,"FUNCTION","d2cdc4b9d39ba2d0","eE2wmspkjFJC"],
-    "packages.server.src.ui.ps-lite-debug.readData.handleUiCall() callback":[547,551,"FUNCTION","7affdd066191713e","mskSaykMuwUX"],
-    "packages.server.src.ui.ps-lite-debug.syncStatus":[555,560,"FUNCTION","b729c376a8e42261","TwMVO33H5lMD"],
-    "packages.server.src.ui.ps-lite-debug.syncStatus.handleUiCall() callback":[557,558,"FUNCTION","70868030053f0c2f","nA202G4yuMgx"],
-    "packages.server.src.ui.ps-lite-debug.syncTrigger":[562,567,"FUNCTION","5dcc8bb8467b8bda","jHSJ4gFXzyMJ"],
-    "packages.server.src.ui.ps-lite-debug.syncTrigger.handleUiCall() callback":[564,565,"FUNCTION","7b6b2417482485d0","6ERZK3BNPTzm"],
-    "packages.server.src.ui.ps-lite-debug.createGrant":[569,577,"FUNCTION","7be4a4f643cdc50a","QBHeAOLxs8Wy"],
-    "packages.server.src.ui.ps-lite-debug.createGrant.handleUiCall() callback":[571,575,"FUNCTION","0fa7d9914a4e572b","JyjXLERoUnjR"],
-    "packages.server.src.ui.ps-lite-debug.listGrants":[579,584,"FUNCTION","1379916d4fc00c75","8v0zQP8LzHOg"],
-    "packages.server.src.ui.ps-lite-debug.listGrants.handleUiCall() callback":[581,582,"FUNCTION","09d45cf9c75975f3","NmpT7AmtOkvu"],
-    "packages.server.src.ui.ps-lite-debug.revokeGrant":[586,591,"FUNCTION","13e5878b3224ed9a","9MKy4q--aPAl"],
-    "packages.server.src.ui.ps-lite-debug.revokeGrant.handleUiCall() callback":[588,589,"FUNCTION","516772cd72c1c219","tHzT4CM-qzPT"],
-    "packages.server.src.ui.ps-lite-debug.syncSmoke":[593,614,"FUNCTION","2d2d4c2bef5b5c46","B4nnbTIfewdx"],
-    "packages.server.src.ui.ps-lite-debug.authRoutesSmoke":[616,674,"FUNCTION","07008311c57bbea9","5n9gvQyEoFbu"],
-    "packages.server.src.ui.ps-lite-debug.connectRelay":[676,680,"FUNCTION","0efdc9cf72bf54af","qHFfecupkXNf"],
-    "packages.server.src.ui.ps-lite-debug.disconnectRelay":[682,686,"FUNCTION","4498107b4caa70f5","Vw5XED_U5Jiq"],
-    "packages.server.src.ui.ps-lite-debug.global.Window":[714,717,"INTERFACE","d652923815db62df","2F6n7SKC4rhY"]
+    "packages.server.src.ui.ps-lite-debug.parseResponse":[184,197,"FUNCTION","22c6797c3778cb91","6gcSLW1BvJ48"],
+    "packages.server.src.ui.ps-lite-debug.uiResult":[199,201,"FUNCTION","fc5a68ae95c413e2","R8atvZmkeyKv"],
+    "packages.server.src.ui.ps-lite-debug.uiError":[203,224,"FUNCTION","1189acdd70117e97","JKujKGGu1Oo2"],
+    "packages.server.src.ui.ps-lite-debug.handleUiCall":[226,232,"FUNCTION","fd2d12de559a53ad","HqDoa0ukl02c"],
+    "packages.server.src.ui.ps-lite-debug.request":[234,240,"FUNCTION","d3dbc92f71fda2cc","ah7g0kBRtOAi"],
+    "packages.server.src.ui.ps-lite-debug.requestWithServer":[242,262,"FUNCTION","1314e57c07161db5","rx2HE4MkHPq5"],
+    "packages.server.src.ui.ps-lite-debug.reset":[264,269,"FUNCTION","72d51f0239c75f1c","aJ5-QZW0NeTj"],
+    "packages.server.src.ui.ps-lite-debug.status":[271,291,"FUNCTION","d58004e08f248714","JF9eM1EaaGou"],
+    "packages.server.src.ui.ps-lite-debug.stoppedStatus":[293,308,"FUNCTION","085c90f72faf0e8f","v-0uCGlTcOXC"],
+    "packages.server.src.ui.ps-lite-debug.activate":[310,313,"FUNCTION","11a51ae37c479e5d","QAuBTzqpcb9p"],
+    "packages.server.src.ui.ps-lite-debug.deactivate":[315,319,"FUNCTION","8103f9a7a4455443","q1KFmojpgWZJ"],
+    "packages.server.src.ui.ps-lite-debug.runStorageSmoke":[321,342,"FUNCTION","147da990cafcec52","kW63lyfJAFWc"],
+    "packages.server.src.ui.ps-lite-debug.storageSmoke":[344,346,"FUNCTION","450416236584717e","-XhU_zFIAKHj"],
+    "packages.server.src.ui.ps-lite-debug.gatewaySchemaSmoke":[348,379,"FUNCTION","8e0c393c0a6083e5","NhZ_rbzGmbJL"],
+    "packages.server.src.ui.ps-lite-debug.authSmoke":[381,403,"FUNCTION","6981aaa4b34a1e82","KLFut4P_6rzo"],
+    "packages.server.src.ui.ps-lite-debug.deleteSmoke":[405,425,"FUNCTION","b5c198c94650b49e","JCz1fAcN8nMz"],
+    "packages.server.src.ui.ps-lite-debug.postData":[427,432,"FUNCTION","fbf1e7d52f9a3d90","21pcM8A35aQK"],
+    "packages.server.src.ui.ps-lite-debug.postData.handleUiCall() callback":[429,430,"FUNCTION","0faf83e4657000c1","X8Q1cELsqHlL"],
+    "packages.server.src.ui.ps-lite-debug.listData":[434,446,"FUNCTION","db11dfb6f250d469","fIK3cNRtWlu_"],
+    "packages.server.src.ui.ps-lite-debug.listData.handleUiCall() callback":[440,444,"FUNCTION","96de4082c5b0c026","IRvC2v9qEx9O"],
+    "packages.server.src.ui.ps-lite-debug.listVersions":[448,459,"FUNCTION","b2f8874f1f8882f5","7FifS_J5Aj-W"],
+    "packages.server.src.ui.ps-lite-debug.listVersions.handleUiCall() callback":[453,457,"FUNCTION","b68a8399ba9eeda7","zeyB8CXp9lPM"],
+    "packages.server.src.ui.ps-lite-debug.readData":[461,472,"FUNCTION","d2cdc4b9d39ba2d0","eE2wmspkjFJC"],
+    "packages.server.src.ui.ps-lite-debug.readData.handleUiCall() callback":[466,470,"FUNCTION","7affdd066191713e","mskSaykMuwUX"],
+    "packages.server.src.ui.ps-lite-debug.syncStatus":[474,479,"FUNCTION","b729c376a8e42261","TwMVO33H5lMD"],
+    "packages.server.src.ui.ps-lite-debug.syncStatus.handleUiCall() callback":[476,477,"FUNCTION","70868030053f0c2f","nA202G4yuMgx"],
+    "packages.server.src.ui.ps-lite-debug.syncTrigger":[481,486,"FUNCTION","5dcc8bb8467b8bda","jHSJ4gFXzyMJ"],
+    "packages.server.src.ui.ps-lite-debug.syncTrigger.handleUiCall() callback":[483,484,"FUNCTION","7b6b2417482485d0","6ERZK3BNPTzm"],
+    "packages.server.src.ui.ps-lite-debug.createGrant":[488,496,"FUNCTION","7be4a4f643cdc50a","QBHeAOLxs8Wy"],
+    "packages.server.src.ui.ps-lite-debug.createGrant.handleUiCall() callback":[490,494,"FUNCTION","0fa7d9914a4e572b","JyjXLERoUnjR"],
+    "packages.server.src.ui.ps-lite-debug.listGrants":[498,503,"FUNCTION","1379916d4fc00c75","8v0zQP8LzHOg"],
+    "packages.server.src.ui.ps-lite-debug.listGrants.handleUiCall() callback":[500,501,"FUNCTION","09d45cf9c75975f3","NmpT7AmtOkvu"],
+    "packages.server.src.ui.ps-lite-debug.revokeGrant":[505,510,"FUNCTION","13e5878b3224ed9a","9MKy4q--aPAl"],
+    "packages.server.src.ui.ps-lite-debug.revokeGrant.handleUiCall() callback":[507,508,"FUNCTION","516772cd72c1c219","tHzT4CM-qzPT"],
+    "packages.server.src.ui.ps-lite-debug.syncSmoke":[512,533,"FUNCTION","e5022608f3a72262","B4nnbTIfewdx"],
+    "packages.server.src.ui.ps-lite-debug.authRoutesSmoke":[535,593,"FUNCTION","07008311c57bbea9","5n9gvQyEoFbu"],
+    "packages.server.src.ui.ps-lite-debug.connectRelay":[595,599,"FUNCTION","0efdc9cf72bf54af","qHFfecupkXNf"],
+    "packages.server.src.ui.ps-lite-debug.disconnectRelay":[601,605,"FUNCTION","4498107b4caa70f5","Vw5XED_U5Jiq"],
+    "packages.server.src.ui.ps-lite-debug.global.Window":[633,636,"INTERFACE","d652923815db62df","2F6n7SKC4rhY"]
    }
   },
   "packages/server/src/upload-attempts.ts":{
@@ -51518,6 +51518,16 @@
      "key_edges":[["aPsJePmu72su","8BzzcywYIOP8","vana public read adapter raises signing unavailable error"]]
     },
     {
+     "relation":"tests localdb driver conformance with",
+     "src_name":"Key Management and Signing",
+     "dst_name":"Local Replica Database Engine",
+     "evidence":"",
+     "src_id":"1.10",
+     "dst_id":"1.14",
+     "is_static":true,
+     "key_edges":[["rloRwvNHzTnf","i6fhRXGJPo_U","Tests database driver conformance against the local SQL driver interface."]]
+    },
+    {
      "relation":"signs grantee session requests in",
      "src_name":"Key Management and Signing",
      "dst_name":"Agent Protocol and Authorization",
@@ -51668,6 +51678,16 @@
      "key_edges":[["UpvUgOJciZcN","5j8apS2Wnrr6","legacy delete test helper manages pending deletions on pending blob stores"]]
     },
     {
+     "relation":"inspects legacy database deletion state in",
+     "src_name":"Protocol Testing Utilities",
+     "dst_name":"Local Replica Database Engine",
+     "evidence":"",
+     "src_id":"1.13",
+     "dst_id":"1.14",
+     "is_static":true,
+     "key_edges":[["UpvUgOJciZcN","VZXL3fyJBezZ","Inspects scope head markers when configuring legacy test delete ports."]]
+    },
+    {
      "relation":"submits account mode evidence and configures mode stores in",
      "src_name":"Protocol Testing Utilities",
      "dst_name":"Data Synchronization Pipeline",
@@ -51708,6 +51728,116 @@
      "key_edges":[["mUfaevjUpVwM","4kCwUdqVGAay","Test wallet helpers encode Base64URL header claims"]]
     },
     {
+     "relation":"computes record keys and reads legacy envelopes via",
+     "src_name":"Local Replica Database Engine",
+     "dst_name":"Data Replication and Storage",
+     "evidence":"",
+     "src_id":"1.14",
+     "dst_id":"1.1",
+     "is_static":true,
+     "key_edges":[["aXLUVTeH-J9P","r1TbatyAjwyD","Derives storage record keys for imported snapshot rows."]]
+    },
+    {
+     "relation":"signs legacy retirement tombstones with",
+     "src_name":"Local Replica Database Engine",
+     "dst_name":"Key Management and Signing",
+     "evidence":"",
+     "src_id":"1.14",
+     "dst_id":"1.10",
+     "is_static":true,
+     "key_edges":[["4NdLVxPRwQ3b","XKGVGG3abogS","Signs remote scope retirement tombstones using server signing credentials."]]
+    },
+    {
+     "relation":"dispatches blob deletions and queries tombstone state via ports in",
+     "src_name":"Local Replica Database Engine",
+     "dst_name":"Core Ports and Publication",
+     "evidence":"",
+     "src_id":"1.14",
+     "dst_id":"1.11",
+     "is_static":true,
+     "key_edges":[["lDqFWaqO3bZ8","Qj-2RFbZrwyY","Confirms erasure by delegating blob version deletions to delete data ports."]]
+    },
+    {
+     "relation":"queries mock gateways and memory storage in",
+     "src_name":"Local Replica Database Engine",
+     "dst_name":"Protocol Testing Utilities",
+     "evidence":"",
+     "src_id":"1.14",
+     "dst_id":"1.13",
+     "is_static":true,
+     "key_edges":[["VZXL3fyJBezZ","kyqwgNaqJhi-","Reads data point heads from fake legacy gateway fixtures during deletion verification."]]
+    },
+    {
+     "relation":"executes stream sync planning and file operations through",
+     "src_name":"Local Replica Database Engine",
+     "dst_name":"Stream Synchronization Engine",
+     "evidence":"",
+     "src_id":"1.14",
+     "dst_id":"1.15",
+     "is_static":true,
+     "key_edges":[["T5igo7DfF6Tr","o6MPKuqxdNUG","Plans stream synchronization steps when admitting unblocked streams."]]
+    },
+    {
+     "relation":"resolves logical stream scopes via",
+     "src_name":"Local Replica Database Engine",
+     "dst_name":"Stream Read Routing",
+     "evidence":"",
+     "src_id":"1.14",
+     "dst_id":"1.16",
+     "is_static":true,
+     "key_edges":[["-kCcX0Jdnz6l","jF4vjhHT_ZZa","Parses logical stream scope components during local listing snapshot reads."]]
+    },
+    {
+     "relation":"filters reserved system connectors using",
+     "src_name":"Local Replica Database Engine",
+     "dst_name":"Agent Protocol and Authorization",
+     "evidence":"",
+     "src_id":"1.14",
+     "dst_id":"1.2",
+     "is_static":true,
+     "key_edges":[["aqPjGGChirCw","xKTvfjm56R3N","Checks if connectors are reserved system connectors when evaluating local history additions."]]
+    },
+    {
+     "relation":"coordinates scope deletions and feed lookups with",
+     "src_name":"Local Replica Database Engine",
+     "dst_name":"Data Synchronization Pipeline",
+     "evidence":"",
+     "src_id":"1.14",
+     "dst_id":"1.3",
+     "is_static":true,
+     "key_edges":[["lDqFWaqO3bZ8","VM1eodIG96sd","Dispatches blob version erasures through the gateway delete data port during scope deletion."]]
+    },
+    {
+     "relation":"logs local sync activity streams in",
+     "src_name":"Local Replica Database Engine",
+     "dst_name":"Server API and Ingestion",
+     "evidence":"",
+     "src_id":"1.14",
+     "dst_id":"1.7",
+     "is_static":true,
+     "key_edges":[["kNC3k7ZdOiqk","oIXYtDDOstbC","Prunes access activity entries during local sync cycles."]]
+    },
+    {
+     "relation":"applies scope locks and summaries in",
+     "src_name":"Local Replica Database Engine",
+     "dst_name":"Version Ledger and Budgets",
+     "evidence":"",
+     "src_id":"1.14",
+     "dst_id":"1.8",
+     "is_static":true,
+     "key_edges":[["aqPjGGChirCw","I_B7A-GIu5wl","Buckets additions by local day when querying history."]]
+    },
+    {
+     "relation":"emits protocol error conditions from",
+     "src_name":"Local Replica Database Engine",
+     "dst_name":"System Configuration and Errors",
+     "evidence":"",
+     "src_id":"1.14",
+     "dst_id":"1.9",
+     "is_static":true,
+     "key_edges":[["aqPjGGChirCw","FubBeu5SzFV3","Raises protocol error conditions when encountering invalid state during additions queries."]]
+    },
+    {
      "relation":"verifies and accesses blob storage via adapters in",
      "src_name":"Stream Synchronization Engine",
      "dst_name":"Data Replication and Storage",
@@ -51726,6 +51856,16 @@
      "dst_id":"1.10",
      "is_static":true,
      "key_edges":[["CMCTAqwxEkAH","NmqGlFjFoMqq","derives stream master keys for stream encryption"]]
+    },
+    {
+     "relation":"signals gateway batch refusals to",
+     "src_name":"Stream Synchronization Engine",
+     "dst_name":"Local Replica Database Engine",
+     "evidence":"",
+     "src_id":"1.15",
+     "dst_id":"1.14",
+     "is_static":true,
+     "key_edges":[["XO12LYfeO4Ab","BZbaQNNYZtsd","Constructs batch refusal responses on registry upload rejections."]]
     },
     {
      "relation":"computes data point IDs using",
@@ -51786,6 +51926,16 @@
      "dst_id":"1.13",
      "is_static":true,
      "key_edges":[["SIYG81NulOU1","xNdGq7LVkQNf","MCP read client reads scope entries from memory test storage"]]
+    },
+    {
+     "relation":"lists localdb scopes via",
+     "src_name":"Agent Protocol and Authorization",
+     "dst_name":"Local Replica Database Engine",
+     "evidence":"",
+     "src_id":"1.2",
+     "dst_id":"1.14",
+     "is_static":true,
+     "key_edges":[["SIYG81NulOU1","dXdERkDyAdm_","Queries local listing scopes to retrieve scope metadata."]]
     },
     {
      "relation":"checks physical scope routing with",
@@ -52198,6 +52348,16 @@
      "key_edges":[["dZGOOwBkpqTn","xNdGq7LVkQNf","Server data requests query test storage entries"]]
     },
     {
+     "relation":"queries local database history and additions from",
+     "src_name":"Server API and Ingestion",
+     "dst_name":"Local Replica Database Engine",
+     "evidence":"",
+     "src_id":"1.7",
+     "dst_id":"1.14",
+     "is_static":true,
+     "key_edges":[["dZGOOwBkpqTn","CuW7ponZ3DL9","Queries local database history additions and versions for personal server requests."]]
+    },
+    {
      "relation":"authorizes owner and builder access with",
      "src_name":"Server API and Ingestion",
      "dst_name":"Agent Protocol and Authorization",
@@ -52326,173 +52486,13 @@
      "dst_id":"1.10",
      "is_static":true,
      "key_edges":[["0i2V80Fl_GIW","XKGVGG3abogS","Payment challenge generator signs data access tokens"]]
-    },
-    {
-     "relation":"tests localdb driver conformance with",
-     "src_name":"Key Management and Signing",
-     "dst_name":"Local Replica Database Engine",
-     "evidence":"",
-     "src_id":"1.10",
-     "dst_id":"1.14",
-     "is_static":true,
-     "key_edges":[["rloRwvNHzTnf","i6fhRXGJPo_U","Tests database driver conformance against the local SQL driver interface."]]
-    },
-    {
-     "relation":"inspects legacy database deletion state in",
-     "src_name":"Protocol Testing Utilities",
-     "dst_name":"Local Replica Database Engine",
-     "evidence":"",
-     "src_id":"1.13",
-     "dst_id":"1.14",
-     "is_static":true,
-     "key_edges":[["UpvUgOJciZcN","VZXL3fyJBezZ","Inspects scope head markers when configuring legacy test delete ports."]]
-    },
-    {
-     "relation":"computes record keys and reads legacy envelopes via",
-     "src_name":"Local Replica Database Engine",
-     "dst_name":"Data Replication and Storage",
-     "evidence":"",
-     "src_id":"1.14",
-     "dst_id":"1.1",
-     "is_static":true,
-     "key_edges":[["aXLUVTeH-J9P","r1TbatyAjwyD","Derives storage record keys for imported snapshot rows."]]
-    },
-    {
-     "relation":"signs legacy retirement tombstones with",
-     "src_name":"Local Replica Database Engine",
-     "dst_name":"Key Management and Signing",
-     "evidence":"",
-     "src_id":"1.14",
-     "dst_id":"1.10",
-     "is_static":true,
-     "key_edges":[["4NdLVxPRwQ3b","XKGVGG3abogS","Signs remote scope retirement tombstones using server signing credentials."]]
-    },
-    {
-     "relation":"dispatches blob deletions and queries tombstone state via ports in",
-     "src_name":"Local Replica Database Engine",
-     "dst_name":"Core Ports and Publication",
-     "evidence":"",
-     "src_id":"1.14",
-     "dst_id":"1.11",
-     "is_static":true,
-     "key_edges":[["lDqFWaqO3bZ8","Qj-2RFbZrwyY","Confirms erasure by delegating blob version deletions to delete data ports."]]
-    },
-    {
-     "relation":"queries mock gateways and memory storage in",
-     "src_name":"Local Replica Database Engine",
-     "dst_name":"Protocol Testing Utilities",
-     "evidence":"",
-     "src_id":"1.14",
-     "dst_id":"1.13",
-     "is_static":true,
-     "key_edges":[["VZXL3fyJBezZ","kyqwgNaqJhi-","Reads data point heads from fake legacy gateway fixtures during deletion verification."]]
-    },
-    {
-     "relation":"executes stream sync planning and file operations through",
-     "src_name":"Local Replica Database Engine",
-     "dst_name":"Stream Synchronization Engine",
-     "evidence":"",
-     "src_id":"1.14",
-     "dst_id":"1.15",
-     "is_static":true,
-     "key_edges":[["T5igo7DfF6Tr","o6MPKuqxdNUG","Plans stream synchronization steps when admitting unblocked streams."]]
-    },
-    {
-     "relation":"resolves logical stream scopes via",
-     "src_name":"Local Replica Database Engine",
-     "dst_name":"Stream Read Routing",
-     "evidence":"",
-     "src_id":"1.14",
-     "dst_id":"1.16",
-     "is_static":true,
-     "key_edges":[["-kCcX0Jdnz6l","jF4vjhHT_ZZa","Parses logical stream scope components during local listing snapshot reads."]]
-    },
-    {
-     "relation":"filters reserved system connectors using",
-     "src_name":"Local Replica Database Engine",
-     "dst_name":"Agent Protocol and Authorization",
-     "evidence":"",
-     "src_id":"1.14",
-     "dst_id":"1.2",
-     "is_static":true,
-     "key_edges":[["aqPjGGChirCw","xKTvfjm56R3N","Checks if connectors are reserved system connectors when evaluating local history additions."]]
-    },
-    {
-     "relation":"coordinates scope deletions and feed lookups with",
-     "src_name":"Local Replica Database Engine",
-     "dst_name":"Data Synchronization Pipeline",
-     "evidence":"",
-     "src_id":"1.14",
-     "dst_id":"1.3",
-     "is_static":true,
-     "key_edges":[["lDqFWaqO3bZ8","VM1eodIG96sd","Dispatches blob version erasures through the gateway delete data port during scope deletion."]]
-    },
-    {
-     "relation":"logs local sync activity streams in",
-     "src_name":"Local Replica Database Engine",
-     "dst_name":"Server API and Ingestion",
-     "evidence":"",
-     "src_id":"1.14",
-     "dst_id":"1.7",
-     "is_static":true,
-     "key_edges":[["kNC3k7ZdOiqk","oIXYtDDOstbC","Prunes access activity entries during local sync cycles."]]
-    },
-    {
-     "relation":"applies scope locks and summaries in",
-     "src_name":"Local Replica Database Engine",
-     "dst_name":"Version Ledger and Budgets",
-     "evidence":"",
-     "src_id":"1.14",
-     "dst_id":"1.8",
-     "is_static":true,
-     "key_edges":[["aqPjGGChirCw","I_B7A-GIu5wl","Buckets additions by local day when querying history."]]
-    },
-    {
-     "relation":"emits protocol error conditions from",
-     "src_name":"Local Replica Database Engine",
-     "dst_name":"System Configuration and Errors",
-     "evidence":"",
-     "src_id":"1.14",
-     "dst_id":"1.9",
-     "is_static":true,
-     "key_edges":[["aqPjGGChirCw","FubBeu5SzFV3","Raises protocol error conditions when encountering invalid state during additions queries."]]
-    },
-    {
-     "relation":"signals gateway batch refusals to",
-     "src_name":"Stream Synchronization Engine",
-     "dst_name":"Local Replica Database Engine",
-     "evidence":"",
-     "src_id":"1.15",
-     "dst_id":"1.14",
-     "is_static":true,
-     "key_edges":[["XO12LYfeO4Ab","BZbaQNNYZtsd","Constructs batch refusal responses on registry upload rejections."]]
-    },
-    {
-     "relation":"lists localdb scopes via",
-     "src_name":"Agent Protocol and Authorization",
-     "dst_name":"Local Replica Database Engine",
-     "evidence":"",
-     "src_id":"1.2",
-     "dst_id":"1.14",
-     "is_static":true,
-     "key_edges":[["SIYG81NulOU1","dXdERkDyAdm_","Queries local listing scopes to retrieve scope metadata."]]
-    },
-    {
-     "relation":"queries local database history and additions from",
-     "src_name":"Server API and Ingestion",
-     "dst_name":"Local Replica Database Engine",
-     "evidence":"",
-     "src_id":"1.7",
-     "dst_id":"1.14",
-     "is_static":true,
-     "key_edges":[["dZGOOwBkpqTn","CuW7ponZ3DL9","Queries local database history additions and versions for personal server requests."]]
     }
    ]
   },
   {
    "name":"Backend Application Server",
    "component_id":"2",
-   "description":"Implements HTTP endpoints, authentication middleware, SQLite persistence adapters, and job workers for the personal data server.",
+   "description":"Hosts HTTP APIs, authentication middleware, SQLite persistence layers, and MCP coordination workers for the personal data server.",
    "key_entities":[
     {
      "qualified_name":"packages.server.src.bootstrap.createServer",
@@ -52643,7 +52643,7 @@
     {
      "name":"Data Storage and Replication",
      "component_id":"2.1",
-     "description":"Manages local SQLite persistence, scope data indexing, record stores, and replica state synchronization.",
+     "description":"Manages local SQLite persistence, scope indexing, record stores, and replica state synchronization.",
      "key_entities":[
       {
        "qualified_name":"packages.server.src.enclave-main.runEnclaveMain",
@@ -54649,7 +54649,7 @@
       "h3owJCZp2h8A",
       "xGHXpTBSXVP0",
       "1aIphjLXuu4f",
-      "D0kep-7ffxXb",
+      "3Qcwm3Dxacnq",
       "OV-NQ0TZGXtO",
       "mJyQ02_MBWLI",
       "R3LaW4Qs-U61",
@@ -56139,86 +56139,6 @@
    ],
    "components_relations":[
     {
-     "relation":"loads configuration and background services",
-     "src_name":"Data Storage and Replication",
-     "dst_name":"Runtime Configuration and Background Jobs",
-     "evidence":"",
-     "src_id":"2.1",
-     "dst_id":"2.3",
-     "is_static":true,
-     "key_edges":[["zITT7v8wTAVc","Hl-3QKLl-JRw","Loads configuration and stops or creates access reporters during enclave execution"]]
-    },
-    {
-     "relation":"initializes server bootstrap",
-     "src_name":"Data Storage and Replication",
-     "dst_name":"Server Bootstrap and Policy Enforcement",
-     "evidence":"",
-     "src_id":"2.1",
-     "dst_id":"2.4",
-     "is_static":true,
-     "key_edges":[["zITT7v8wTAVc","JQfbPlhUiM00","Creates personal server instance during enclave bootstrap"]]
-    },
-    {
-     "relation":"persists data and manages storage hierarchies",
-     "src_name":"HTTP API and UI Endpoints",
-     "dst_name":"Data Storage and Replication",
-     "evidence":"",
-     "src_id":"2.2",
-     "dst_id":"2.1",
-     "is_static":true,
-     "key_edges":[["s3tOPyG0B-G_","nihy5ydDe9QW","Publishes staged files and configures node data storage and unwired write seals"]]
-    },
-    {
-     "relation":"monitors worker job execution",
-     "src_name":"HTTP API and UI Endpoints",
-     "dst_name":"Runtime Configuration and Background Jobs",
-     "evidence":"",
-     "src_id":"2.2",
-     "dst_id":"2.3",
-     "is_static":true,
-     "key_edges":[["kNfLXuaocQFH","_J1gwsnSaom3","Tracks failure status of job worker processes"]]
-    },
-    {
-     "relation":"authorizes route requests with API auth",
-     "src_name":"HTTP API and UI Endpoints",
-     "dst_name":"Server Bootstrap and Policy Enforcement",
-     "evidence":"",
-     "src_id":"2.2",
-     "dst_id":"2.4",
-     "is_static":true,
-     "key_edges":[["GbZcUkD1DLqL","BOJ01j3Yx7wY","Validates incoming route requests and owner scopes using API authorization"]]
-    },
-    {
-     "relation":"applies body limits and auth middleware",
-     "src_name":"HTTP API and UI Endpoints",
-     "dst_name":"HTTP Middleware and Security Guards",
-     "evidence":"",
-     "src_id":"2.2",
-     "dst_id":"2.5",
-     "is_static":true,
-     "key_edges":[["8n6-dKcG4zo0","zotrpCTExCIp","Applies body size limits and authentication middleware to incoming requests"]]
-    },
-    {
-     "relation":"logs access events through app",
-     "src_name":"HTTP API and UI Endpoints",
-     "dst_name":"Application Setup and MCP Gateway",
-     "evidence":"",
-     "src_id":"2.2",
-     "dst_id":"2.6",
-     "is_static":true,
-     "key_edges":[["Nh4DY8KdPLBt","TxG797u58hLX","Records client read operations to the application access log"]]
-    },
-    {
-     "relation":"starts enclave main process",
-     "src_name":"Runtime Configuration and Background Jobs",
-     "dst_name":"Data Storage and Replication",
-     "evidence":"",
-     "src_id":"2.3",
-     "dst_id":"2.1",
-     "is_static":true,
-     "key_edges":[["sHZ126btqjcR","zITT7v8wTAVc","Starts enclave main routine during process entry"]]
-    },
-    {
      "relation":"initializes server components",
      "src_name":"Runtime Configuration and Background Jobs",
      "dst_name":"Server Bootstrap and Policy Enforcement",
@@ -56249,16 +56169,6 @@
      "key_edges":[["sHZ126btqjcR","2UQjR5XlZV_R","Instantiates and checks status of ingress tunnel manager"]]
     },
     {
-     "relation":"manages indexes and persistence stores",
-     "src_name":"Server Bootstrap and Policy Enforcement",
-     "dst_name":"Data Storage and Replication",
-     "evidence":"",
-     "src_id":"2.4",
-     "dst_id":"2.1",
-     "is_static":true,
-     "key_edges":[["-zzABX5PwVWo","CsIQ7gmv_mDh","Initializes and closes index managers across persistence scopes"]]
-    },
-    {
      "relation":"initializes stream sync files and crypto",
      "src_name":"Server Bootstrap and Policy Enforcement",
      "dst_name":"Stream Sync Filesystem Adapter",
@@ -56267,16 +56177,6 @@
      "dst_id":"2.10",
      "is_static":true,
      "key_edges":[["-zzABX5PwVWo","95iZBXd0lpG4","Creates stream sync filesystem abstractions and cryptographic utilities"]]
-    },
-    {
-     "relation":"coordinates import cleanup and PDPP auth dependencies",
-     "src_name":"Server Bootstrap and Policy Enforcement",
-     "dst_name":"HTTP API and UI Endpoints",
-     "evidence":"",
-     "src_id":"2.4",
-     "dst_id":"2.2",
-     "is_static":true,
-     "key_edges":[["-zzABX5PwVWo","ay95niLhKCTb","Cleans up expired chunked imports and coordinates PDPP auth dependencies"]]
     },
     {
      "relation":"loads configuration and worker jobs",
@@ -56319,26 +56219,6 @@
      "key_edges":[["-zzABX5PwVWo","uCRCB4wstzvG","Runs legacy store migrations and opens local alias spools"]]
     },
     {
-     "relation":"accesses record stores and write seals",
-     "src_name":"Application Setup and MCP Gateway",
-     "dst_name":"Data Storage and Replication",
-     "evidence":"",
-     "src_id":"2.6",
-     "dst_id":"2.1",
-     "is_static":true,
-     "key_edges":[["RGykE0l7ji4G","BcNnhmLKet4M","Inspects instance bindings and attaches legacy write seals"]]
-    },
-    {
-     "relation":"registers routes with Hono application",
-     "src_name":"Application Setup and MCP Gateway",
-     "dst_name":"HTTP API and UI Endpoints",
-     "evidence":"",
-     "src_id":"2.6",
-     "dst_id":"2.2",
-     "is_static":true,
-     "key_edges":[["RGykE0l7ji4G","GbZcUkD1DLqL","Mounts route handlers onto Hono application instance"]]
-    },
-    {
      "relation":"attaches CORS and loopback middleware",
      "src_name":"Application Setup and MCP Gateway",
      "dst_name":"HTTP Middleware and Security Guards",
@@ -56369,26 +56249,6 @@
      "key_edges":[["wub7C5DEPutC","8fqAjKpzG9XZ","Signs tunnel claims using the server signer during bootstrap"]]
     },
     {
-     "relation":"instantiates test SQLite record stores",
-     "src_name":"Testing Fixtures and Mock Clients",
-     "dst_name":"Data Storage and Replication",
-     "evidence":"",
-     "src_id":"2.8",
-     "dst_id":"2.1",
-     "is_static":true,
-     "key_edges":[["XNW_0dr8iIqI","4l0C_lyz617j","Instantiates SQLite record store instances for test fixtures"]]
-    },
-    {
-     "relation":"synchronizes indexes and record stores",
-     "src_name":"Local Database and Driver Engine",
-     "dst_name":"Data Storage and Replication",
-     "evidence":"",
-     "src_id":"2.9",
-     "dst_id":"2.1",
-     "is_static":true,
-     "key_edges":[["lhB9U5ixQYUm","RdH1MTd8Isuo","Initializes index managers and updates record clocks for legacy access"]]
-    },
-    {
      "relation":"accesses stream sync filesystem files",
      "src_name":"Local Database and Driver Engine",
      "dst_name":"Stream Sync Filesystem Adapter",
@@ -56407,6 +56267,146 @@
      "dst_id":"2.4",
      "is_static":true,
      "key_edges":[["lhB9U5ixQYUm","EcBXwpfTSCPw","Opens record store during legacy access initialization"]]
+    },
+    {
+     "relation":"loads configuration and background services",
+     "src_name":"Data Storage and Replication",
+     "dst_name":"Runtime Configuration and Background Jobs",
+     "evidence":"",
+     "src_id":"2.1",
+     "dst_id":"2.3",
+     "is_static":true,
+     "key_edges":[["zITT7v8wTAVc","Hl-3QKLl-JRw","Loads server config and initializes access reporter job during enclave startup."]]
+    },
+    {
+     "relation":"initializes server bootstrap",
+     "src_name":"Data Storage and Replication",
+     "dst_name":"Server Bootstrap and Policy Enforcement",
+     "evidence":"",
+     "src_id":"2.1",
+     "dst_id":"2.4",
+     "is_static":true,
+     "key_edges":[["zITT7v8wTAVc","JQfbPlhUiM00","Invokes server bootstrap to instantiate the server instance."]]
+    },
+    {
+     "relation":"persists data and manages storage hierarchies",
+     "src_name":"HTTP API and UI Endpoints",
+     "dst_name":"Data Storage and Replication",
+     "evidence":"",
+     "src_id":"2.2",
+     "dst_id":"2.1",
+     "is_static":true,
+     "key_edges":[["s3tOPyG0B-G_","nihy5ydDe9QW","Creates node data storage and interacts with file hierarchy for staging and imports."]]
+    },
+    {
+     "relation":"monitors worker job execution",
+     "src_name":"HTTP API and UI Endpoints",
+     "dst_name":"Runtime Configuration and Background Jobs",
+     "evidence":"",
+     "src_id":"2.2",
+     "dst_id":"2.3",
+     "is_static":true,
+     "key_edges":[["kNfLXuaocQFH","_J1gwsnSaom3","Handles enclave worker job failures within job route handlers."]]
+    },
+    {
+     "relation":"authorizes route requests with API auth",
+     "src_name":"HTTP API and UI Endpoints",
+     "dst_name":"Server Bootstrap and Policy Enforcement",
+     "evidence":"",
+     "src_id":"2.2",
+     "dst_id":"2.4",
+     "is_static":true,
+     "key_edges":[["s3tOPyG0B-G_","BOJ01j3Yx7wY","Verifies caller credentials and scopes using server API authorization helpers."]]
+    },
+    {
+     "relation":"applies body limits and auth middleware",
+     "src_name":"HTTP API and UI Endpoints",
+     "dst_name":"HTTP Middleware and Security Guards",
+     "evidence":"",
+     "src_id":"2.2",
+     "dst_id":"2.5",
+     "is_static":true,
+     "key_edges":[["8n6-dKcG4zo0","zotrpCTExCIp","Applies payload limits, Web3 authentication, and owner checks to route definitions."]]
+    },
+    {
+     "relation":"logs access events through app",
+     "src_name":"HTTP API and UI Endpoints",
+     "dst_name":"Application Setup and MCP Gateway",
+     "evidence":"",
+     "src_id":"2.2",
+     "dst_id":"2.6",
+     "is_static":true,
+     "key_edges":[["Nh4DY8KdPLBt","TxG797u58hLX","Records client read access events via the central application logger."]]
+    },
+    {
+     "relation":"starts enclave main process",
+     "src_name":"Runtime Configuration and Background Jobs",
+     "dst_name":"Data Storage and Replication",
+     "evidence":"",
+     "src_id":"2.3",
+     "dst_id":"2.1",
+     "is_static":true,
+     "key_edges":[["sHZ126btqjcR","zITT7v8wTAVc","Executes enclave main entry point from CLI index."]]
+    },
+    {
+     "relation":"manages indexes and persistence stores",
+     "src_name":"Server Bootstrap and Policy Enforcement",
+     "dst_name":"Data Storage and Replication",
+     "evidence":"",
+     "src_id":"2.4",
+     "dst_id":"2.1",
+     "is_static":true,
+     "key_edges":[["-zzABX5PwVWo","CsIQ7gmv_mDh","Initializes and controls index managers and SQLite record stores during server bootstrap."]]
+    },
+    {
+     "relation":"coordinates import cleanup and PDPP auth dependencies",
+     "src_name":"Server Bootstrap and Policy Enforcement",
+     "dst_name":"HTTP API and UI Endpoints",
+     "evidence":"",
+     "src_id":"2.4",
+     "dst_id":"2.2",
+     "is_static":true,
+     "key_edges":[["-zzABX5PwVWo","ay95niLhKCTb","Cleans up expired chunked scope imports and resolves PDPP route dependencies."]]
+    },
+    {
+     "relation":"accesses record stores and write seals",
+     "src_name":"Application Setup and MCP Gateway",
+     "dst_name":"Data Storage and Replication",
+     "evidence":"",
+     "src_id":"2.6",
+     "dst_id":"2.1",
+     "is_static":true,
+     "key_edges":[["RGykE0l7ji4G","BcNnhmLKet4M","Queries instance bindings and applies unwired legacy write seals during app initialization."]]
+    },
+    {
+     "relation":"registers routes with Hono application",
+     "src_name":"Application Setup and MCP Gateway",
+     "dst_name":"HTTP API and UI Endpoints",
+     "evidence":"",
+     "src_id":"2.6",
+     "dst_id":"2.2",
+     "is_static":true,
+     "key_edges":[["RGykE0l7ji4G","GbZcUkD1DLqL","Mounts API routes and session handlers onto the Hono app instance."]]
+    },
+    {
+     "relation":"instantiates test SQLite record stores",
+     "src_name":"Testing Fixtures and Mock Clients",
+     "dst_name":"Data Storage and Replication",
+     "evidence":"",
+     "src_id":"2.8",
+     "dst_id":"2.1",
+     "is_static":true,
+     "key_edges":[["XNW_0dr8iIqI","4l0C_lyz617j","Initializes bound test SQLite record store fixtures for tests."]]
+    },
+    {
+     "relation":"synchronizes indexes and record stores",
+     "src_name":"Local Database and Driver Engine",
+     "dst_name":"Data Storage and Replication",
+     "evidence":"",
+     "src_id":"2.9",
+     "dst_id":"2.1",
+     "is_static":true,
+     "key_edges":[["lhB9U5ixQYUm","RdH1MTd8Isuo","Interacts with index manager and replication door during legacy access operations."]]
     }
    ]
   },
@@ -63818,7 +63818,10 @@
    "src_id":"2.2",
    "dst_id":"2.4",
    "is_static":true,
-   "key_edges":[["GbZcUkD1DLqL","BOJ01j3Yx7wY","verifies access log and data request authorization"]]
+   "key_edges":[
+    ["s3tOPyG0B-G_","BOJ01j3Yx7wY","Verifies caller credentials and scopes using server API authorization helpers."],
+    ["GbZcUkD1DLqL","BOJ01j3Yx7wY","verifies access log and data request authorization"]
+   ]
   },
   {
    "relation":"applies body limits and auth middleware",
@@ -64367,8 +64370,8 @@
    "dst_id":"1.1",
    "is_static":true,
    "key_edges":[
-    ["9kiQS1Ljg3nL","DHruAWSC1DR_","Implements PDPP record store interface for persistence and batch ingestion."],
     ["9kiQS1Ljg3nL","FpF9Jfn1l1jd","Server fixtures and routes execute core storage ingest planning and record store transactions"],
+    ["9kiQS1Ljg3nL","DHruAWSC1DR_","Implements PDPP record store interface for persistence and batch ingestion."],
     ["9kiQS1Ljg3nL","46Kgs9WfXbDo","Delegates PDPP record persistence and batch ingestion to core storage interfaces."]
    ]
   },
@@ -64491,8 +64494,8 @@
    "dst_id":"6.7",
    "is_static":true,
    "key_edges":[
-    ["UAdXvI3c9-pX","XK4Yxy0XARdh","Applies fencing scopes and canonical JSON serialization in gateway and import operations"],
-    ["UAdXvI3c9-pX","otpTvCBaOpMc","Manages fenced log scopes for local database synchronization."]
+    ["UAdXvI3c9-pX","otpTvCBaOpMc","Manages fenced log scopes for local database synchronization."],
+    ["UAdXvI3c9-pX","XK4Yxy0XARdh","Applies fencing scopes and canonical JSON serialization in gateway and import operations"]
    ]
   },
   {
@@ -64587,8 +64590,8 @@
    "dst_id":"2.6",
    "is_static":true,
    "key_edges":[
-    ["OaJf2Bfn3hIv","HyYfD6-c_FM5","Enclave fleet router handles server access errors and verifies worker grants"],
-    ["PUgL0DA17ypi","sjLUX_2I-1jJ","Validates MCP grant entitlements against backend server durable state"]
+    ["PUgL0DA17ypi","sjLUX_2I-1jJ","Validates MCP grant entitlements against backend server durable state"],
+    ["OaJf2Bfn3hIv","HyYfD6-c_FM5","Enclave fleet router handles server access errors and verifies worker grants"]
    ]
   },
   {
@@ -65011,7 +65014,7 @@
    "src_id":"4.2",
    "dst_id":"2.3",
    "is_static":true,
-   "key_edges":[]
+   "key_edges":[["VrE9Zcs1S3YW","_NsCscvwjJgk","Writes runtime configuration files for test backend instances"]]
   },
   {
    "relation":"boots and exercises server instances",
@@ -71569,37 +71572,37 @@
   ["vWogq5rffNH3","8h6oSxaoPxV4",[[39,28]]],
   ["vWogq5rffNH3","4F0nRhvWDEMv",[[39,28]]],
   ["wub7C5DEPutC","8fqAjKpzG9XZ",[[80,28]]],
-  ["QBHeAOLxs8Wy","yas6Zad79wE_",[[572,18]]],
-  ["QBHeAOLxs8Wy","ZoVYBbTV9CVw",[[572,18]]],
-  ["NhZ_rbzGmbJL","yas6Zad79wE_",[[429,35]]],
-  ["NhZ_rbzGmbJL","AOrfv7b1fSDk",[[429,35]]],
-  ["fIK3cNRtWlu_","yas6Zad79wE_",[[522,18]]],
-  ["fIK3cNRtWlu_","MlmsS3bhwGHX",[[522,18]]],
-  ["8v0zQP8LzHOg","yas6Zad79wE_",[[582,18]]],
-  ["8v0zQP8LzHOg","VdhzAX0rU7vD",[[582,18]]],
-  ["7FifS_J5Aj-W","yas6Zad79wE_",[[535,18]]],
-  ["7FifS_J5Aj-W","jC6dZxbMlT6T",[[535,18]]],
-  ["OV-NQ0TZGXtO","yas6Zad79wE_",[[232,30]]],
-  ["OV-NQ0TZGXtO","AOrfv7b1fSDk",[[232,30]]],
-  ["OV-NQ0TZGXtO","VETjB-aUyPvi",[[217,20]]],
-  ["OV-NQ0TZGXtO","NmUBUfmcGBjw",[[223,11]]],
-  ["21pcM8A35aQK","yas6Zad79wE_",[[511,18]]],
-  ["21pcM8A35aQK","XubJZqTPblcm",[[511,18]]],
-  ["eE2wmspkjFJC","yas6Zad79wE_",[[548,18]]],
-  ["eE2wmspkjFJC","zSbkvUi1kuA9",[[548,18]]],
-  ["rx2HE4MkHPq5","yas6Zad79wE_",[[340,43]]],
-  ["rx2HE4MkHPq5","oyNV6B9fUhqv",[[340,43]]],
-  ["9MKy4q--aPAl","yas6Zad79wE_",[[589,18]]],
-  ["9MKy4q--aPAl","3OfQ3tH-8liD",[[589,18]]],
-  ["JF9eM1EaaGou","yas6Zad79wE_",[[355,35]]],
-  ["JF9eM1EaaGou","AOrfv7b1fSDk",[[355,35]]],
-  ["iWyL-r-YvKa0","yas6Zad79wE_",[[260,17]]],
-  ["iWyL-r-YvKa0","PUvEv_BNb8Vo",[[260,17]]],
-  ["TwMVO33H5lMD","yas6Zad79wE_",[[558,18]]],
-  ["TwMVO33H5lMD","J0CeyAoNizia",[[558,18]]],
-  ["jHSJ4gFXzyMJ","yas6Zad79wE_",[[565,18]]],
-  ["jHSJ4gFXzyMJ","ziK8O0sZfYNF",[[565,18]]],
-  ["JKujKGGu1Oo2","zgx_MFiUO7Lt",[[283,24]]],
+  ["QBHeAOLxs8Wy","yas6Zad79wE_",[[491,18]]],
+  ["QBHeAOLxs8Wy","ZoVYBbTV9CVw",[[491,18]]],
+  ["NhZ_rbzGmbJL","yas6Zad79wE_",[[350,35]]],
+  ["NhZ_rbzGmbJL","AOrfv7b1fSDk",[[350,35]]],
+  ["fIK3cNRtWlu_","yas6Zad79wE_",[[441,18]]],
+  ["fIK3cNRtWlu_","MlmsS3bhwGHX",[[441,18]]],
+  ["8v0zQP8LzHOg","yas6Zad79wE_",[[501,18]]],
+  ["8v0zQP8LzHOg","VdhzAX0rU7vD",[[501,18]]],
+  ["7FifS_J5Aj-W","yas6Zad79wE_",[[454,18]]],
+  ["7FifS_J5Aj-W","jC6dZxbMlT6T",[[454,18]]],
+  ["OV-NQ0TZGXtO","yas6Zad79wE_",[[153,30]]],
+  ["OV-NQ0TZGXtO","AOrfv7b1fSDk",[[153,30]]],
+  ["OV-NQ0TZGXtO","VETjB-aUyPvi",[[138,20]]],
+  ["OV-NQ0TZGXtO","NmUBUfmcGBjw",[[144,11]]],
+  ["21pcM8A35aQK","yas6Zad79wE_",[[430,18]]],
+  ["21pcM8A35aQK","XubJZqTPblcm",[[430,18]]],
+  ["eE2wmspkjFJC","yas6Zad79wE_",[[467,18]]],
+  ["eE2wmspkjFJC","zSbkvUi1kuA9",[[467,18]]],
+  ["rx2HE4MkHPq5","yas6Zad79wE_",[[261,43]]],
+  ["rx2HE4MkHPq5","oyNV6B9fUhqv",[[261,43]]],
+  ["9MKy4q--aPAl","yas6Zad79wE_",[[508,18]]],
+  ["9MKy4q--aPAl","3OfQ3tH-8liD",[[508,18]]],
+  ["JF9eM1EaaGou","yas6Zad79wE_",[[276,35]]],
+  ["JF9eM1EaaGou","AOrfv7b1fSDk",[[276,35]]],
+  ["iWyL-r-YvKa0","yas6Zad79wE_",[[181,17]]],
+  ["iWyL-r-YvKa0","PUvEv_BNb8Vo",[[181,17]]],
+  ["TwMVO33H5lMD","yas6Zad79wE_",[[477,18]]],
+  ["TwMVO33H5lMD","J0CeyAoNizia",[[477,18]]],
+  ["jHSJ4gFXzyMJ","yas6Zad79wE_",[[484,18]]],
+  ["jHSJ4gFXzyMJ","ziK8O0sZfYNF",[[484,18]]],
+  ["JKujKGGu1Oo2","zgx_MFiUO7Lt",[[204,24]]],
   ["RJKJ9CPJQew-","mSaoYgXptXgi",[[33,15]]],
   ["RJKJ9CPJQew-","hOTsmq43NaxS",[[33,15]]],
   ["8sB07OnNVm8J","xLXAA-1YEJdN",[[122,15]]],

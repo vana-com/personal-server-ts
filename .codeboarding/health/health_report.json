@@ -1,7 +1,7 @@
 {
   "repository_name": ".codeboarding-target",
-  "timestamp": "2026-11-30T18:47:48.058125+00:00",
-  "overall_score": 0.9713457748927784,
+  "timestamp": "2026-11-30T19:21:38.734370+00:00",
+  "overall_score": 0.9715942028985507,
   "check_summaries": [
     {
       "check_name": "function_size",
@@ -1765,10 +1765,10 @@
         "typescript"
       ],
       "check_type": "standard",
-      "total_entities_checked": 12,
-      "findings_count": 12,
+      "total_entities_checked": 10,
+      "findings_count": 10,
       "warning_count": 0,
-      "score": 0.3999999999999999,
+      "score": 0.5,
       "finding_groups": [
         {
           "severity": "info",
@@ -1787,20 +1787,6 @@
               "file_path": "packages/server/src/routes/data.ts",
               "line_start": 216,
               "line_end": 216,
-              "metric_value": 0.0
-            },
-            {
-              "entity_name": "[unused_variable] 'stream' is declared but its value is never read.",
-              "file_path": "packages/server/src/storage/pdpp-replication-receiver.ts",
-              "line_start": 443,
-              "line_end": 443,
-              "metric_value": 0.0
-            },
-            {
-              "entity_name": "[unused_variable] 'reader' is declared but its value is never read.",
-              "file_path": "packages/server/src/storage/pdpp-replication-receiver.ts",
-              "line_start": 444,
-              "line_end": 444,
               "metric_value": 0.0
             },
             {
@@ -1968,12 +1954,6 @@
       "composite_risk_score": 45.0
     },
     {
-      "file_path": "packages/server/src/storage/pdpp-replication-receiver.ts",
-      "total_findings": 3,
-      "warning_findings": 1,
-      "composite_risk_score": 35.0
-    },
-    {
       "file_path": "packages/server/src/bootstrap.ts",
       "total_findings": 2,
       "warning_findings": 2,
@@ -1981,6 +1961,12 @@
     },
     {
       "file_path": "packages/core/src/sync/engine/sync-manager.ts",
+      "total_findings": 2,
+      "warning_findings": 2,
+      "composite_risk_score": 30.0
+    },
+    {
+      "file_path": "packages/server/src/routes/pdpp-auth.ts",
       "total_findings": 2,
       "warning_findings": 2,
       "composite_risk_score": 30.0
