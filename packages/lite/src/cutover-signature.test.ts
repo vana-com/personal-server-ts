@@ -182,6 +182,19 @@ for (const runtime of ["full", "lite"] as const)
         spy.mockRestore();
       }
     });
+    it("answers 503 when the signer cannot sign a cutover", async () => {
+      const { signStreamCutover: _omitted, ...withoutCutover } = signer;
+      const built = await build(withoutCutover as typeof signer);
+      const response = await post(
+        (r) => (runtime === "full" ? built.full.fetch(r) : built.lite.fetch(r)),
+        challenge(),
+      );
+      expect(response.status).toBe(503);
+      expect((await response.json()).error).toMatchObject({
+        code: 503,
+        errorCode: "CUTOVER_SIGNER_UNAVAILABLE",
+      });
+    });
     it("requires owner authentication", async () => {
       const built = await build();
       const fetch = (r: Request) =>

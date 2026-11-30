@@ -100,7 +100,7 @@ export function buildStreamCutoverMessage(
 export async function signStreamCutoverChallenge(
   input: Record<string, unknown>,
   serverOwner: string,
-  signer: Pick<ServerSigner, "signStreamCutover">,
+  signer: Required<Pick<ServerSigner, "signStreamCutover">>,
 ) {
   const message = buildStreamCutoverMessage(input, serverOwner);
   const signature = await signer.signStreamCutover(message);

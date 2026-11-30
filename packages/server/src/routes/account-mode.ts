@@ -72,7 +72,7 @@ export interface AccountModeRouteDeps {
   accessToken?: string;
   tokenStore?: TokenStore;
   accountModeAuthority: ModeAuthority;
-  serverSigner?: Pick<ServerSigner, "signStreamCutover">;
+  serverSigner?: Partial<Pick<ServerSigner, "signStreamCutover">>;
 }
 
 export function accountModeRoutes(deps: AccountModeRouteDeps): Hono {
@@ -138,18 +138,18 @@ export function accountModeRoutes(deps: AccountModeRouteDeps): Hono {
     await auth.authorizeOwner(c.req.raw);
     const raw = await readBody(c);
     boundOwner(raw.owner);
-    if (!deps.serverSigner)
+    const signer = deps.serverSigner;
+    if (!signer?.signStreamCutover)
       throw new ProtocolError(
         503,
         "CUTOVER_SIGNER_UNAVAILABLE",
         "Server signer unavailable",
       );
     return c.json(
-      await signStreamCutoverChallenge(
-        raw,
-        deps.serverOwner!,
-        deps.serverSigner,
-      ),
+      await signStreamCutoverChallenge(raw, deps.serverOwner!, {
+        // Call on the signer so a method that reads `this` keeps its receiver.
+        signStreamCutover: (message) => signer.signStreamCutover!(message),
+      }),
     );
   });
 

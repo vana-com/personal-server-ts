@@ -29,7 +29,11 @@ import {
 } from "../sync/account-mode/cutover-signature.js";
 
 export interface ServerSigner {
-  signStreamCutover(msg: StreamCutoverMessage): Promise<`0x${string}`>;
+  /**
+   * Optional: signers written before stream-sync cutover do not implement it.
+   * Hosts answer 503 CUTOVER_SIGNER_UNAVAILABLE when it is missing.
+   */
+  signStreamCutover?(msg: StreamCutoverMessage): Promise<`0x${string}`>;
   /** Address that signs (the server account). */
   readonly address: `0x${string}`;
   signGrantRegistration(msg: GrantRegistrationMessage): Promise<`0x${string}`>;
