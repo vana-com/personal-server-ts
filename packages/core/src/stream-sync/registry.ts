@@ -331,7 +331,9 @@ export function createGatewayStreamSyncRegistry(
     const out: OwnerRow[] = [];
     const seenCursors = new Set<string>();
     let cursor: string | null = null;
+    let pageNumber = 0;
     do {
+      pageNumber += 1;
       const params = new URLSearchParams({
         user: options.ownerAddress,
         includeDeleted: "true",
@@ -353,7 +355,7 @@ export function createGatewayStreamSyncRegistry(
       if (!Array.isArray(rows)) {
         throw new Error("registry listing has no data point array");
       }
-      for (const row of rows) {
+      for (const [rowIndex, row] of rows.entries()) {
         if (!row || typeof row.scope !== "string" || row.scope.trim() === "") {
           throw new Error("registry listing has a row without a scope");
         }
@@ -366,7 +368,14 @@ export function createGatewayStreamSyncRegistry(
         // explicit and never silently drops out of a listing a destructive
         // caller relies on.
         if (parseScope(row.scope) === null) continue;
-        out.push({ scope: row.scope, read: toControlRead(row) });
+        try {
+          out.push({ scope: row.scope, read: toControlRead(row) });
+        } catch (cause) {
+          throw new Error(
+            `registry row has no valid version or hashes (owner listing page ${pageNumber}, row ${rowIndex + 1})`,
+            { cause },
+          );
+        }
       }
       // A delete depends on the whole listing: a missing or inconsistent page
       // marker must fail, not end the listing early.
