@@ -1,7 +1,7 @@
 {
  "metadata":{
-  "generated_at":"2026-11-30T18:30:35.623838+00:00",
-  "source_tree_hash":"49a6d3ec2c19b34d7dca1bc47fafe927f2b81d37c31e2a417a7fe6f4cc0488d5",
+  "generated_at":"2026-11-30T18:50:44.792712+00:00",
+  "source_tree_hash":"ff45529d7d6242b99fc99edcae26c8a4e237a79ff4d50dedf8756f1cbe142024",
   "repo_name":".codeboarding-target",
   "depth_level":2,
   "depth_cap":2,
@@ -11460,12 +11460,12 @@
    }
   },
   "packages/core/src/localdb/legacy-import.ts":{
-   "content_hash":"7f8c6f7b9d4a25ca",
-   "module_hash":"9b43808fe33ff610",
+   "content_hash":"b6621aeb897c1b45",
+   "module_hash":"4af34c7b767ee6bf",
    "methods":{
-    "packages.core.src.localdb.legacy-import.importLegacySource":[117,127,"FUNCTION","4e46718a18661243","1Vf4YGYyVDS1"],
-    "packages.core.src.localdb.legacy-import.importSource":[129,427,"FUNCTION","52634b1594bb5f4e","MNwWYkD3JOU7"],
-    "packages.core.src.localdb.legacy-import.importSource.deps.queue.run(\"end\") callback":[144,426,"FUNCTION","a5ce166aecc7f846","4f3DDFADGx34"],
+    "packages.core.src.localdb.legacy-import.importLegacySource":[117,127,"FUNCTION","99b2e22a603709c2","1Vf4YGYyVDS1"],
+    "packages.core.src.localdb.legacy-import.importSource":[129,445,"FUNCTION","c75f5d73097e0346","MNwWYkD3JOU7"],
+    "packages.core.src.localdb.legacy-import.importSource.deps.queue.run(\"end\") callback":[144,444,"FUNCTION","f9867876a7ad555c","4f3DDFADGx34"],
     "packages.core.src.localdb.legacy-import.importSource.deps.queue.run(\"end\") callback.queue.run":[152,153,"METHOD","1e17c16c356fad30","tZ94rOXxnsGU"],
     "packages.core.src.localdb.legacy-import.importSource.deps.queue.run(\"end\") callback.TEMP_TABLES.map() callback":[
      167,
@@ -11498,18 +11498,25 @@
      "86b6a193fc0347f0",
      "azQTKjFLAXeg"
     ],
-    "packages.core.src.localdb.legacy-import.deps.queue.run(\"end\") callback.tombstoned":[390,392,"CLASS","67717eee8c8a87cd","XTA745xfE-pr"],
-    "packages.core.src.localdb.legacy-import.importSource.deps.queue.run(\"end\") callback.tombstoned.catch() callback":[
-     391,
-     391,
+    "packages.core.src.localdb.legacy-import.importSource.deps.queue.run(\"end\") callback.catch() callback":[
+     393,
+     393,
      "FUNCTION",
-     "5f42c17d187ddc06",
-     "HJl0RRS9RfAj"
+     "eb978daf6e9f5658",
+     "AmM8iJ3V9k5G"
     ],
-    "packages.core.src.localdb.legacy-import.importFence":[439,492,"FUNCTION","cb46e24c8bdf923f","P4-mC1LVrEj2"],
-    "packages.core.src.localdb.legacy-import.fillOnly":[506,513,"FUNCTION","31533fd3b5335111","bnX1fQ7-X0E-"],
-    "packages.core.src.localdb.legacy-import.markBlockedRows":[536,547,"FUNCTION","585a23f412c10605","YEABys1dk1jZ"],
-    "packages.core.src.localdb.legacy-import.guardImport":[551,590,"FUNCTION","6fb77aefa90bf65b","SpXWNJrxE2b0"]
+    "packages.core.src.localdb.legacy-import.deps.queue.run(\"end\") callback.cleanup() callback":[437,437,"FUNCTION","e2df826029eea3f2","G7qaSjZpgM-F"],
+    "packages.core.src.localdb.legacy-import.importSource.deps.queue.run(\"end\") callback.cleanup() callback":[
+     438,
+     441,
+     "FUNCTION",
+     "7070a6ab77409554",
+     "oYpot24ryitC"
+    ],
+    "packages.core.src.localdb.legacy-import.importFence":[457,510,"FUNCTION","cb46e24c8bdf923f","P4-mC1LVrEj2"],
+    "packages.core.src.localdb.legacy-import.fillOnly":[524,531,"FUNCTION","31533fd3b5335111","bnX1fQ7-X0E-"],
+    "packages.core.src.localdb.legacy-import.markBlockedRows":[554,565,"FUNCTION","585a23f412c10605","YEABys1dk1jZ"],
+    "packages.core.src.localdb.legacy-import.guardImport":[569,608,"FUNCTION","6fb77aefa90bf65b","SpXWNJrxE2b0"]
    }
   },
   "packages/core/src/localdb/legacy-quarantine.ts":{
@@ -48745,9 +48752,9 @@
      "components_relations":[]
     },
     {
-     "name":"Local Database Engine",
+     "name":"Local Replica Database Engine",
      "component_id":"1.14",
-     "description":"Maintains local SQLite replica storage, transaction commit logs, alias projections, and history queries.",
+     "description":"Maintains local SQLite replica storage, transaction commit logs, legacy data imports, alias projections, and history queries.",
      "key_entities":[
       {
        "qualified_name":"packages.core.src.localdb.driver.SqlDriver",
@@ -48756,22 +48763,22 @@
        "reference_end_line":54
       },
       {
-       "qualified_name":"packages.core.src.localdb.listing.createLocalListing",
-       "reference_file":"packages/core/src/localdb/listing.ts",
-       "reference_start_line":137,
-       "reference_end_line":656
+       "qualified_name":"packages.core.src.localdb.sync.createLocalSync",
+       "reference_file":"packages/core/src/localdb/sync.ts",
+       "reference_start_line":126,
+       "reference_end_line":713
+      },
+      {
+       "qualified_name":"packages.core.src.localdb.legacy-import.importLegacySource",
+       "reference_file":"packages/core/src/localdb/legacy-import.ts",
+       "reference_start_line":117,
+       "reference_end_line":127
       },
       {
        "qualified_name":"packages.core.src.localdb.history.createLocalHistory",
        "reference_file":"packages/core/src/localdb/history.ts",
        "reference_start_line":122,
        "reference_end_line":417
-      },
-      {
-       "qualified_name":"packages.core.src.localdb.sync.createLocalSync",
-       "reference_file":"packages/core/src/localdb/sync.ts",
-       "reference_start_line":126,
-       "reference_end_line":713
       }
      ],
      "source_cluster_ids":[
@@ -49505,8 +49512,9 @@
       "AXz0VH5A2xqO",
       "3PO6tUNWAw9N",
       "azQTKjFLAXeg",
-      "XTA745xfE-pr",
-      "HJl0RRS9RfAj",
+      "AmM8iJ3V9k5G",
+      "G7qaSjZpgM-F",
+      "oYpot24ryitC",
       "P4-mC1LVrEj2",
       "bnX1fQ7-X0E-",
       "YEABys1dk1jZ",
@@ -51410,124 +51418,104 @@
    ],
    "components_relations":[
     {
-     "relation":"signs publication transactions with",
-     "src_name":"Core Ports and Publication",
+     "relation":"signs storage payloads and blob requests with",
+     "src_name":"Data Replication and Storage",
      "dst_name":"Key Management and Signing",
      "evidence":"",
-     "src_id":"1.11",
+     "src_id":"1.1",
      "dst_id":"1.10",
      "is_static":true,
-     "key_edges":[["g2JES75alUIn","XKGVGG3abogS","Version publication commits sign add data and lineage attestations"]]
+     "key_edges":[["G6Jh8BMF3KKw","yeDYmF5HcV-c","dpv2 registration signs add data using server signers"]]
     },
     {
-     "relation":"registers data point lineage via",
-     "src_name":"Core Ports and Publication",
-     "dst_name":"Data Lineage and Attestation",
-     "evidence":"",
-     "src_id":"1.11",
-     "dst_id":"1.12",
-     "is_static":true,
-     "key_edges":[["g2JES75alUIn","grQ0cLPnLjQ_","Publishing registers data point lineage with the lineage gateway"]]
-    },
-    {
-     "relation":"signs lineage gateway requests via",
-     "src_name":"Data Lineage and Attestation",
-     "dst_name":"Key Management and Signing",
-     "evidence":"",
-     "src_id":"1.12",
-     "dst_id":"1.10",
-     "is_static":true,
-     "key_edges":[["pbwsx6gUMwYa","CFoQAYH9trvZ","Lineage client signs outbound gateway requests"]]
-    },
-    {
-     "relation":"lists scopes through storage ports in",
-     "src_name":"Data Lineage and Attestation",
+     "relation":"accesses storage and feed ports via",
+     "src_name":"Data Replication and Storage",
      "dst_name":"Core Ports and Publication",
      "evidence":"",
-     "src_id":"1.12",
+     "src_id":"1.1",
      "dst_id":"1.11",
      "is_static":true,
-     "key_edges":[["PbDF7gGSs3eb","GRm2hfKt5H9F","Lineage queries list scopes across registered storage ports"]]
+     "key_edges":[["Zs3rNI3I0nPr","BFMHTlisl2K8","dpv2 transport queries feed data points by owner"]]
     },
     {
-     "relation":"signs inference and attestation payloads with",
-     "src_name":"Encrypted Derivative Computation",
-     "dst_name":"Key Management and Signing",
+     "relation":"executes test storage operations against",
+     "src_name":"Data Replication and Storage",
+     "dst_name":"Protocol Testing Utilities",
      "evidence":"",
-     "src_id":"1.4",
-     "dst_id":"1.10",
+     "src_id":"1.1",
+     "dst_id":"1.13",
      "is_static":true,
-     "key_edges":[["oPkNSsxOKtdW","CFoQAYH9trvZ","Attestation and inference helpers sign derivative requests"]]
+     "key_edges":[["7AtmF3fS26Px","MXIpDgSjJ2pB","legacy erase connector drops test scopes in memory storage"]]
     },
     {
-     "relation":"reads storage envelopes via ports in",
-     "src_name":"Encrypted Derivative Computation",
-     "dst_name":"Core Ports and Publication",
+     "relation":"evaluates storage retry policies with",
+     "src_name":"Data Replication and Storage",
+     "dst_name":"Stream Synchronization Engine",
      "evidence":"",
-     "src_id":"1.4",
-     "dst_id":"1.11",
+     "src_id":"1.1",
+     "dst_id":"1.15",
      "is_static":true,
-     "key_edges":[["8UXLarYsTGSM","GRm2hfKt5H9F","Compute workflows verify envelopes and scope entries against storage ports"]]
+     "key_edges":[["R215QHwAFnzG","2h9kW-nlzdtZ","gdrive storage adapter parses retry-after header values"]]
     },
     {
-     "relation":"enforces lineage naming and cycle prevention with",
-     "src_name":"Encrypted Derivative Computation",
-     "dst_name":"Data Lineage and Attestation",
+     "relation":"validates grantee accounts against",
+     "src_name":"Data Replication and Storage",
+     "dst_name":"Agent Protocol and Authorization",
      "evidence":"",
-     "src_id":"1.4",
-     "dst_id":"1.12",
+     "src_id":"1.1",
+     "dst_id":"1.2",
      "is_static":true,
-     "key_edges":[["8UXLarYsTGSM","7mm-ycl32LgC","Derivative calculation enforces scope naming rules and cycle prevention using lineage checks"]]
+     "key_edges":[["gSS9Cz6IVYsR","K9iJXCgVsf1I","vana audience blob requests sign auth messages using grantee accounts"]]
     },
     {
-     "relation":"parses request contracts and binary envelopes using",
-     "src_name":"Encrypted Derivative Computation",
+     "relation":"coordinates sync feeds and write seals with",
+     "src_name":"Data Replication and Storage",
+     "dst_name":"Data Synchronization Pipeline",
+     "evidence":"",
+     "src_id":"1.1",
+     "dst_id":"1.3",
+     "is_static":true,
+     "key_edges":[["Zs3rNI3I0nPr","LGx9RoE-iPhv","dpv2 replica transport lists feed points from gateway feed"]]
+    },
+    {
+     "relation":"decodes binary envelopes using",
+     "src_name":"Data Replication and Storage",
      "dst_name":"Wire Protocol Contracts",
      "evidence":"",
-     "src_id":"1.4",
+     "src_id":"1.1",
      "dst_id":"1.6",
      "is_static":true,
-     "key_edges":[["PyQv6FY5gHTg","fNEnm7UEuV3r","Derivative endpoints parse contract bodies and ingest contracts"]]
+     "key_edges":[["yf18B_xRKCDc","K7MQZBiNNf3P","legacy projection checks binary envelopes when superseding versions"]]
     },
     {
-     "relation":"signs grant registrations and revocations with",
-     "src_name":"Wire Protocol Contracts",
-     "dst_name":"Key Management and Signing",
+     "relation":"checks account storage mode and write gate via",
+     "src_name":"Data Replication and Storage",
+     "dst_name":"Server API and Ingestion",
      "evidence":"",
-     "src_id":"1.6",
-     "dst_id":"1.10",
+     "src_id":"1.1",
+     "dst_id":"1.7",
      "is_static":true,
-     "key_edges":[["4vi2I0ZZ8mOm","XKGVGG3abogS","Grant contract handlers sign registration and revocation structures"]]
+     "key_edges":[["aqGHAlzQccwr","-X5ReAk8tawA","legacy write seal admits operations based on account storage mode responses"]]
     },
     {
-     "relation":"commits envelopes to storage ports in",
-     "src_name":"Wire Protocol Contracts",
-     "dst_name":"Core Ports and Publication",
+     "relation":"enforces additions byte budgets with",
+     "src_name":"Data Replication and Storage",
+     "dst_name":"Version Ledger and Budgets",
      "evidence":"",
-     "src_id":"1.6",
-     "dst_id":"1.11",
+     "src_id":"1.1",
+     "dst_id":"1.8",
      "is_static":true,
-     "key_edges":[["4z0N-msNkvt1","wcoRekQkhBxe","Written envelope commits publish through storage ports"]]
+     "key_edges":[["hW6JQnbScl0X","5JPV8MExxYn4","dpv2 replica transport monitors addition download bounds against additions budget"]]
     },
     {
-     "relation":"stamps server lineage keys using",
-     "src_name":"Wire Protocol Contracts",
-     "dst_name":"Data Lineage and Attestation",
+     "relation":"encodes challenges and throws catalog errors from",
+     "src_name":"Data Replication and Storage",
+     "dst_name":"System Configuration and Errors",
      "evidence":"",
-     "src_id":"1.6",
-     "dst_id":"1.12",
+     "src_id":"1.1",
+     "dst_id":"1.9",
      "is_static":true,
-     "key_edges":[["6svYvdQPh9x6","N4pxM-raIVZv","Data ingestion stamps server lineage keys on payloads"]]
-    },
-    {
-     "relation":"tests localdb driver conformance with",
-     "src_name":"Key Management and Signing",
-     "dst_name":"Local Database Engine",
-     "evidence":"",
-     "src_id":"1.10",
-     "dst_id":"1.14",
-     "is_static":true,
-     "key_edges":[["rloRwvNHzTnf","i6fhRXGJPo_U","verifies SQLite driver operations against conformance test specifications"]]
+     "key_edges":[["aPsJePmu72su","8BzzcywYIOP8","vana public read adapter raises signing unavailable error"]]
     },
     {
      "relation":"signs grantee session requests in",
@@ -51548,6 +51536,36 @@
      "dst_id":"1.9",
      "is_static":true,
      "key_edges":[["6drHyezFOBYX","8BzzcywYIOP8","Public-only accounts throw server signing unavailable errors"]]
+    },
+    {
+     "relation":"writes published versions to storage adapters in",
+     "src_name":"Core Ports and Publication",
+     "dst_name":"Data Replication and Storage",
+     "evidence":"",
+     "src_id":"1.11",
+     "dst_id":"1.1",
+     "is_static":true,
+     "key_edges":[["ZK5LDq3TosrW","f31HXgmZ4hU8","publication publishing writes version payloads to storage adapters"]]
+    },
+    {
+     "relation":"signs publication transactions with",
+     "src_name":"Core Ports and Publication",
+     "dst_name":"Key Management and Signing",
+     "evidence":"",
+     "src_id":"1.11",
+     "dst_id":"1.10",
+     "is_static":true,
+     "key_edges":[["g2JES75alUIn","XKGVGG3abogS","Version publication commits sign add data and lineage attestations"]]
+    },
+    {
+     "relation":"registers data point lineage via",
+     "src_name":"Core Ports and Publication",
+     "dst_name":"Data Lineage and Attestation",
+     "evidence":"",
+     "src_id":"1.11",
+     "dst_id":"1.12",
+     "is_static":true,
+     "key_edges":[["g2JES75alUIn","grQ0cLPnLjQ_","Publishing registers data point lineage with the lineage gateway"]]
     },
     {
      "relation":"checks tombstone records in",
@@ -51580,6 +51598,26 @@
      "key_edges":[["l7PbqJvBZSoS","VniNFvV_FwM0","PDPP authorization ports wrap catalog error definitions"]]
     },
     {
+     "relation":"signs lineage gateway requests via",
+     "src_name":"Data Lineage and Attestation",
+     "dst_name":"Key Management and Signing",
+     "evidence":"",
+     "src_id":"1.12",
+     "dst_id":"1.10",
+     "is_static":true,
+     "key_edges":[["pbwsx6gUMwYa","CFoQAYH9trvZ","Lineage client signs outbound gateway requests"]]
+    },
+    {
+     "relation":"lists scopes through storage ports in",
+     "src_name":"Data Lineage and Attestation",
+     "dst_name":"Core Ports and Publication",
+     "evidence":"",
+     "src_id":"1.12",
+     "dst_id":"1.11",
+     "is_static":true,
+     "key_edges":[["PbDF7gGSs3eb","GRm2hfKt5H9F","Lineage queries list scopes across registered storage ports"]]
+    },
+    {
      "relation":"queries scopes in test storage using",
      "src_name":"Data Lineage and Attestation",
      "dst_name":"Protocol Testing Utilities",
@@ -51608,6 +51646,36 @@
      "dst_id":"1.9",
      "is_static":true,
      "key_edges":[["pbwsx6gUMwYa","HyhHFxJFZyXH","Lineage validation throws lineage invalid and unavailable errors"]]
+    },
+    {
+     "relation":"calls",
+     "src_name":"Protocol Testing Utilities",
+     "dst_name":"Data Replication and Storage",
+     "evidence":"",
+     "src_id":"1.13",
+     "dst_id":"1.1",
+     "is_static":true,
+     "key_edges":[]
+    },
+    {
+     "relation":"manages pending deletion store ports in",
+     "src_name":"Protocol Testing Utilities",
+     "dst_name":"Core Ports and Publication",
+     "evidence":"",
+     "src_id":"1.13",
+     "dst_id":"1.11",
+     "is_static":true,
+     "key_edges":[["UpvUgOJciZcN","5j8apS2Wnrr6","legacy delete test helper manages pending deletions on pending blob stores"]]
+    },
+    {
+     "relation":"submits account mode evidence and configures mode stores in",
+     "src_name":"Protocol Testing Utilities",
+     "dst_name":"Data Synchronization Pipeline",
+     "evidence":"",
+     "src_id":"1.13",
+     "dst_id":"1.3",
+     "is_static":true,
+     "key_edges":[["wBY1AsynDEbc","_5hqCeGV3cG5","account mode test utility submits evidence to mode authority"]]
     },
     {
      "relation":"mocks derivative gateway payloads using",
@@ -51640,44 +51708,14 @@
      "key_edges":[["mUfaevjUpVwM","4kCwUdqVGAay","Test wallet helpers encode Base64URL header claims"]]
     },
     {
-     "relation":"resolves logical stream scopes via",
-     "src_name":"Local Database Engine",
-     "dst_name":"Stream Read Routing",
+     "relation":"verifies and accesses blob storage via adapters in",
+     "src_name":"Stream Synchronization Engine",
+     "dst_name":"Data Replication and Storage",
      "evidence":"",
-     "src_id":"1.14",
-     "dst_id":"1.16",
+     "src_id":"1.15",
+     "dst_id":"1.1",
      "is_static":true,
-     "key_edges":[["-kCcX0Jdnz6l","jF4vjhHT_ZZa","deconstructs logical stream scopes to locate snapshot records"]]
-    },
-    {
-     "relation":"filters reserved system connectors using",
-     "src_name":"Local Database Engine",
-     "dst_name":"Agent Protocol and Authorization",
-     "evidence":"",
-     "src_id":"1.14",
-     "dst_id":"1.2",
-     "is_static":true,
-     "key_edges":[["aqPjGGChirCw","xKTvfjm56R3N","checks whether connectors represent reserved internal scopes"]]
-    },
-    {
-     "relation":"logs local sync activity streams in",
-     "src_name":"Local Database Engine",
-     "dst_name":"Server API and Ingestion",
-     "evidence":"",
-     "src_id":"1.14",
-     "dst_id":"1.7",
-     "is_static":true,
-     "key_edges":[["kNC3k7ZdOiqk","oIXYtDDOstbC","initializes activity logging during local synchronization"]]
-    },
-    {
-     "relation":"applies scope locks and summaries in",
-     "src_name":"Local Database Engine",
-     "dst_name":"Version Ledger and Budgets",
-     "evidence":"",
-     "src_id":"1.14",
-     "dst_id":"1.8",
-     "is_static":true,
-     "key_edges":[["0-9Zd-UiHCif","N9croI1-inVf","executes local seed ingestion under scope locking"]]
+     "key_edges":[["J7L3aD0xOpS6","heMA6jfYvl0G","stream sync blobs check existence against Google Drive storage adapter"]]
     },
     {
      "relation":"derives stream master keys via",
@@ -51688,16 +51726,6 @@
      "dst_id":"1.10",
      "is_static":true,
      "key_edges":[["CMCTAqwxEkAH","NmqGlFjFoMqq","derives stream master keys for stream encryption"]]
-    },
-    {
-     "relation":"signals gateway batch refusals to",
-     "src_name":"Stream Synchronization Engine",
-     "dst_name":"Local Database Engine",
-     "evidence":"",
-     "src_id":"1.15",
-     "dst_id":"1.14",
-     "is_static":true,
-     "key_edges":[["XO12LYfeO4Ab","BZbaQNNYZtsd","constructs batch refusal responses on sync registry rejection"]]
     },
     {
      "relation":"computes data point IDs using",
@@ -51760,16 +51788,6 @@
      "key_edges":[["SIYG81NulOU1","xNdGq7LVkQNf","MCP read client reads scope entries from memory test storage"]]
     },
     {
-     "relation":"lists localdb scopes via",
-     "src_name":"Agent Protocol and Authorization",
-     "dst_name":"Local Database Engine",
-     "evidence":"",
-     "src_id":"1.2",
-     "dst_id":"1.14",
-     "is_static":true,
-     "key_edges":[["SIYG81NulOU1","yzOyJ-vWWW7N","queries available scopes from local database listings"]]
-    },
-    {
      "relation":"checks physical scope routing with",
      "src_name":"Agent Protocol and Authorization",
      "dst_name":"Stream Synchronization Engine",
@@ -51810,6 +51828,26 @@
      "key_edges":[["TKYvMjd04vyq","h13kmpVioUC8","MCP read clients verify deletions and builder authorization via personal server API ports"]]
     },
     {
+     "relation":"signals authentication and protocol errors via",
+     "src_name":"Agent Protocol and Authorization",
+     "dst_name":"System Configuration and Errors",
+     "evidence":"",
+     "src_id":"1.2",
+     "dst_id":"1.9",
+     "is_static":true,
+     "key_edges":[["HLXO0P8Z0bef","FubBeu5SzFV3","auth proof ID calculation checks token expiration and raises protocol errors"]]
+    },
+    {
+     "relation":"deletes remote blobs and versions using storage adapters in",
+     "src_name":"Data Synchronization Pipeline",
+     "dst_name":"Data Replication and Storage",
+     "evidence":"",
+     "src_id":"1.3",
+     "dst_id":"1.1",
+     "is_static":true,
+     "key_edges":[["VM1eodIG96sd","_ogH__OJeKKo","delete data port removes versions through storage adapter interface"]]
+    },
+    {
      "relation":"signs data point feed and tombstone operations with",
      "src_name":"Data Synchronization Pipeline",
      "dst_name":"Key Management and Signing",
@@ -51840,6 +51878,26 @@
      "key_edges":[["_Z5PhxRL-SNg","7mm-ycl32LgC","Download worker reads stored lineage metadata from downloaded versions"]]
     },
     {
+     "relation":"tests account mode transitions against mock authorities in",
+     "src_name":"Data Synchronization Pipeline",
+     "dst_name":"Protocol Testing Utilities",
+     "evidence":"",
+     "src_id":"1.3",
+     "dst_id":"1.13",
+     "is_static":true,
+     "key_edges":[["xrqvZ45UKsV8","5Cn2YJ4iuT1U","sync import waker reads status from mock mode authority"]]
+    },
+    {
+     "relation":"probes and pushes change notifications through",
+     "src_name":"Data Synchronization Pipeline",
+     "dst_name":"Stream Synchronization Engine",
+     "evidence":"",
+     "src_id":"1.3",
+     "dst_id":"1.15",
+     "is_static":true,
+     "key_edges":[["heeseTMv7CWY","mAqTSpbEU_82","change probe probes sync registry for remote updates"]]
+    },
+    {
      "relation":"inspects reserved scope policies in",
      "src_name":"Data Synchronization Pipeline",
      "dst_name":"Agent Protocol and Authorization",
@@ -51848,6 +51906,16 @@
      "dst_id":"1.2",
      "is_static":true,
      "key_edges":[["zkrb4vXqVvHc","HG3HjTQ_1tfR","Upload workers and feed ports check reserved memory and system scopes"]]
+    },
+    {
+     "relation":"queries account storage mode states from",
+     "src_name":"Data Synchronization Pipeline",
+     "dst_name":"Server API and Ingestion",
+     "evidence":"",
+     "src_id":"1.3",
+     "dst_id":"1.7",
+     "is_static":true,
+     "key_edges":[["DRCbBMvcl7hp","3_QgIsdSVP3U","sync manager checks account storage mode state during delta passes"]]
     },
     {
      "relation":"removes addition records and durable scope data in",
@@ -51880,6 +51948,36 @@
      "key_edges":[["PyQv6FY5gHTg","jckc73AfWsN4","Compute routines inspect write seals and read legacy envelope projections"]]
     },
     {
+     "relation":"signs inference and attestation payloads with",
+     "src_name":"Encrypted Derivative Computation",
+     "dst_name":"Key Management and Signing",
+     "evidence":"",
+     "src_id":"1.4",
+     "dst_id":"1.10",
+     "is_static":true,
+     "key_edges":[["oPkNSsxOKtdW","CFoQAYH9trvZ","Attestation and inference helpers sign derivative requests"]]
+    },
+    {
+     "relation":"reads storage envelopes via ports in",
+     "src_name":"Encrypted Derivative Computation",
+     "dst_name":"Core Ports and Publication",
+     "evidence":"",
+     "src_id":"1.4",
+     "dst_id":"1.11",
+     "is_static":true,
+     "key_edges":[["8UXLarYsTGSM","GRm2hfKt5H9F","Compute workflows verify envelopes and scope entries against storage ports"]]
+    },
+    {
+     "relation":"enforces lineage naming and cycle prevention with",
+     "src_name":"Encrypted Derivative Computation",
+     "dst_name":"Data Lineage and Attestation",
+     "evidence":"",
+     "src_id":"1.4",
+     "dst_id":"1.12",
+     "is_static":true,
+     "key_edges":[["8UXLarYsTGSM","7mm-ycl32LgC","Derivative calculation enforces scope naming rules and cycle prevention using lineage checks"]]
+    },
+    {
      "relation":"simulates compute storage operations using",
      "src_name":"Encrypted Derivative Computation",
      "dst_name":"Protocol Testing Utilities",
@@ -51910,6 +52008,16 @@
      "key_edges":[["PyQv6FY5gHTg","OP7cxbKUZvRw","Compute workflows calculate data point IDs and track deleted scopes"]]
     },
     {
+     "relation":"parses request contracts and binary envelopes using",
+     "src_name":"Encrypted Derivative Computation",
+     "dst_name":"Wire Protocol Contracts",
+     "evidence":"",
+     "src_id":"1.4",
+     "dst_id":"1.6",
+     "is_static":true,
+     "key_edges":[["PyQv6FY5gHTg","fNEnm7UEuV3r","Derivative endpoints parse contract bodies and ingest contracts"]]
+    },
+    {
      "relation":"validates API authorizations via",
      "src_name":"Encrypted Derivative Computation",
      "dst_name":"Server API and Ingestion",
@@ -51938,6 +52046,36 @@
      "dst_id":"1.1",
      "is_static":true,
      "key_edges":[["LFv6ZawTCFp4","NUJR8voSxOxv","Data contract parsing verifies replica scope namespaces and block sidecars"]]
+    },
+    {
+     "relation":"signs grant registrations and revocations with",
+     "src_name":"Wire Protocol Contracts",
+     "dst_name":"Key Management and Signing",
+     "evidence":"",
+     "src_id":"1.6",
+     "dst_id":"1.10",
+     "is_static":true,
+     "key_edges":[["4vi2I0ZZ8mOm","XKGVGG3abogS","Grant contract handlers sign registration and revocation structures"]]
+    },
+    {
+     "relation":"commits envelopes to storage ports in",
+     "src_name":"Wire Protocol Contracts",
+     "dst_name":"Core Ports and Publication",
+     "evidence":"",
+     "src_id":"1.6",
+     "dst_id":"1.11",
+     "is_static":true,
+     "key_edges":[["4z0N-msNkvt1","wcoRekQkhBxe","Written envelope commits publish through storage ports"]]
+    },
+    {
+     "relation":"stamps server lineage keys using",
+     "src_name":"Wire Protocol Contracts",
+     "dst_name":"Data Lineage and Attestation",
+     "evidence":"",
+     "src_id":"1.6",
+     "dst_id":"1.12",
+     "is_static":true,
+     "key_edges":[["6svYvdQPh9x6","N4pxM-raIVZv","Data ingestion stamps server lineage keys on payloads"]]
     },
     {
      "relation":"writes test envelopes to memory storage in",
@@ -52120,6 +52258,16 @@
      "key_edges":[["ow6_eD2R0Nna","n_keWQKVqBUq","Server endpoints verify deleted state and throw catalog data errors"]]
     },
     {
+     "relation":"retrieves stored envelope data through storage adapters in",
+     "src_name":"Version Ledger and Budgets",
+     "dst_name":"Data Replication and Storage",
+     "evidence":"",
+     "src_id":"1.8",
+     "dst_id":"1.1",
+     "is_static":true,
+     "key_edges":[["vUkBHju3Ev5U","ylAE3dY184-_","durable additions reads envelope payloads via storage adapter factory"]]
+    },
+    {
      "relation":"signs inventory requests via",
      "src_name":"Version Ledger and Budgets",
      "dst_name":"Key Management and Signing",
@@ -52180,304 +52328,164 @@
      "key_edges":[["0i2V80Fl_GIW","XKGVGG3abogS","Payment challenge generator signs data access tokens"]]
     },
     {
-     "relation":"signs storage payloads and blob requests with",
-     "src_name":"Data Replication and Storage",
-     "dst_name":"Key Management and Signing",
+     "relation":"tests localdb driver conformance with",
+     "src_name":"Key Management and Signing",
+     "dst_name":"Local Replica Database Engine",
      "evidence":"",
-     "src_id":"1.1",
-     "dst_id":"1.10",
+     "src_id":"1.10",
+     "dst_id":"1.14",
      "is_static":true,
-     "key_edges":[["G6Jh8BMF3KKw","yeDYmF5HcV-c","dpv2 registration signs add data using server signers"]]
-    },
-    {
-     "relation":"accesses storage and feed ports via",
-     "src_name":"Data Replication and Storage",
-     "dst_name":"Core Ports and Publication",
-     "evidence":"",
-     "src_id":"1.1",
-     "dst_id":"1.11",
-     "is_static":true,
-     "key_edges":[["Zs3rNI3I0nPr","BFMHTlisl2K8","dpv2 transport queries feed data points by owner"]]
-    },
-    {
-     "relation":"executes test storage operations against",
-     "src_name":"Data Replication and Storage",
-     "dst_name":"Protocol Testing Utilities",
-     "evidence":"",
-     "src_id":"1.1",
-     "dst_id":"1.13",
-     "is_static":true,
-     "key_edges":[["7AtmF3fS26Px","MXIpDgSjJ2pB","legacy erase connector drops test scopes in memory storage"]]
-    },
-    {
-     "relation":"evaluates storage retry policies with",
-     "src_name":"Data Replication and Storage",
-     "dst_name":"Stream Synchronization Engine",
-     "evidence":"",
-     "src_id":"1.1",
-     "dst_id":"1.15",
-     "is_static":true,
-     "key_edges":[["R215QHwAFnzG","2h9kW-nlzdtZ","gdrive storage adapter parses retry-after header values"]]
-    },
-    {
-     "relation":"validates grantee accounts against",
-     "src_name":"Data Replication and Storage",
-     "dst_name":"Agent Protocol and Authorization",
-     "evidence":"",
-     "src_id":"1.1",
-     "dst_id":"1.2",
-     "is_static":true,
-     "key_edges":[["gSS9Cz6IVYsR","K9iJXCgVsf1I","vana audience blob requests sign auth messages using grantee accounts"]]
-    },
-    {
-     "relation":"coordinates sync feeds and write seals with",
-     "src_name":"Data Replication and Storage",
-     "dst_name":"Data Synchronization Pipeline",
-     "evidence":"",
-     "src_id":"1.1",
-     "dst_id":"1.3",
-     "is_static":true,
-     "key_edges":[["Zs3rNI3I0nPr","LGx9RoE-iPhv","dpv2 replica transport lists feed points from gateway feed"]]
-    },
-    {
-     "relation":"decodes binary envelopes using",
-     "src_name":"Data Replication and Storage",
-     "dst_name":"Wire Protocol Contracts",
-     "evidence":"",
-     "src_id":"1.1",
-     "dst_id":"1.6",
-     "is_static":true,
-     "key_edges":[["yf18B_xRKCDc","K7MQZBiNNf3P","legacy projection checks binary envelopes when superseding versions"]]
-    },
-    {
-     "relation":"checks account storage mode and write gate via",
-     "src_name":"Data Replication and Storage",
-     "dst_name":"Server API and Ingestion",
-     "evidence":"",
-     "src_id":"1.1",
-     "dst_id":"1.7",
-     "is_static":true,
-     "key_edges":[["aqGHAlzQccwr","-X5ReAk8tawA","legacy write seal admits operations based on account storage mode responses"]]
-    },
-    {
-     "relation":"enforces additions byte budgets with",
-     "src_name":"Data Replication and Storage",
-     "dst_name":"Version Ledger and Budgets",
-     "evidence":"",
-     "src_id":"1.1",
-     "dst_id":"1.8",
-     "is_static":true,
-     "key_edges":[["hW6JQnbScl0X","5JPV8MExxYn4","dpv2 replica transport monitors addition download bounds against additions budget"]]
-    },
-    {
-     "relation":"encodes challenges and throws catalog errors from",
-     "src_name":"Data Replication and Storage",
-     "dst_name":"System Configuration and Errors",
-     "evidence":"",
-     "src_id":"1.1",
-     "dst_id":"1.9",
-     "is_static":true,
-     "key_edges":[["aPsJePmu72su","8BzzcywYIOP8","vana public read adapter raises signing unavailable error"]]
-    },
-    {
-     "relation":"writes published versions to storage adapters in",
-     "src_name":"Core Ports and Publication",
-     "dst_name":"Data Replication and Storage",
-     "evidence":"",
-     "src_id":"1.11",
-     "dst_id":"1.1",
-     "is_static":true,
-     "key_edges":[["ZK5LDq3TosrW","f31HXgmZ4hU8","publication publishing writes version payloads to storage adapters"]]
-    },
-    {
-     "relation":"manages pending deletion store ports in",
-     "src_name":"Protocol Testing Utilities",
-     "dst_name":"Core Ports and Publication",
-     "evidence":"",
-     "src_id":"1.13",
-     "dst_id":"1.11",
-     "is_static":true,
-     "key_edges":[["UpvUgOJciZcN","5j8apS2Wnrr6","legacy delete test helper manages pending deletions on pending blob stores"]]
+     "key_edges":[["rloRwvNHzTnf","i6fhRXGJPo_U","Tests database driver conformance against the local SQL driver interface."]]
     },
     {
      "relation":"inspects legacy database deletion state in",
      "src_name":"Protocol Testing Utilities",
-     "dst_name":"Local Database Engine",
+     "dst_name":"Local Replica Database Engine",
      "evidence":"",
      "src_id":"1.13",
      "dst_id":"1.14",
      "is_static":true,
-     "key_edges":[["UpvUgOJciZcN","VZXL3fyJBezZ","legacy delete test helper reads legacy heads from local database deletion module"]]
-    },
-    {
-     "relation":"submits account mode evidence and configures mode stores in",
-     "src_name":"Protocol Testing Utilities",
-     "dst_name":"Data Synchronization Pipeline",
-     "evidence":"",
-     "src_id":"1.13",
-     "dst_id":"1.3",
-     "is_static":true,
-     "key_edges":[["wBY1AsynDEbc","_5hqCeGV3cG5","account mode test utility submits evidence to mode authority"]]
+     "key_edges":[["UpvUgOJciZcN","VZXL3fyJBezZ","Inspects scope head markers when configuring legacy test delete ports."]]
     },
     {
      "relation":"computes record keys and reads legacy envelopes via",
-     "src_name":"Local Database Engine",
+     "src_name":"Local Replica Database Engine",
      "dst_name":"Data Replication and Storage",
      "evidence":"",
      "src_id":"1.14",
      "dst_id":"1.1",
      "is_static":true,
-     "key_edges":[["aXLUVTeH-J9P","r1TbatyAjwyD","import snapshot generates record keys using PDPP record key hashing"]]
+     "key_edges":[["aXLUVTeH-J9P","r1TbatyAjwyD","Derives storage record keys for imported snapshot rows."]]
     },
     {
      "relation":"signs legacy retirement tombstones with",
-     "src_name":"Local Database Engine",
+     "src_name":"Local Replica Database Engine",
      "dst_name":"Key Management and Signing",
      "evidence":"",
      "src_id":"1.14",
      "dst_id":"1.10",
      "is_static":true,
-     "key_edges":[["4NdLVxPRwQ3b","yeDYmF5HcV-c","legacy retire remote tombstones scopes using server signing"]]
+     "key_edges":[["4NdLVxPRwQ3b","XKGVGG3abogS","Signs remote scope retirement tombstones using server signing credentials."]]
     },
     {
      "relation":"dispatches blob deletions and queries tombstone state via ports in",
-     "src_name":"Local Database Engine",
+     "src_name":"Local Replica Database Engine",
      "dst_name":"Core Ports and Publication",
      "evidence":"",
      "src_id":"1.14",
      "dst_id":"1.11",
      "is_static":true,
-     "key_edges":[["lDqFWaqO3bZ8","DFYEktbou9HD","local database erasure confirmation issues deletion to delete data port"]]
+     "key_edges":[["lDqFWaqO3bZ8","Qj-2RFbZrwyY","Confirms erasure by delegating blob version deletions to delete data ports."]]
     },
     {
      "relation":"queries mock gateways and memory storage in",
-     "src_name":"Local Database Engine",
+     "src_name":"Local Replica Database Engine",
      "dst_name":"Protocol Testing Utilities",
      "evidence":"",
      "src_id":"1.14",
      "dst_id":"1.13",
      "is_static":true,
-     "key_edges":[["VZXL3fyJBezZ","kyqwgNaqJhi-","legacy delete reads head datapoint from fake gateway feed"]]
+     "key_edges":[["VZXL3fyJBezZ","kyqwgNaqJhi-","Reads data point heads from fake legacy gateway fixtures during deletion verification."]]
     },
     {
      "relation":"executes stream sync planning and file operations through",
-     "src_name":"Local Database Engine",
+     "src_name":"Local Replica Database Engine",
      "dst_name":"Stream Synchronization Engine",
      "evidence":"",
      "src_id":"1.14",
      "dst_id":"1.15",
      "is_static":true,
-     "key_edges":[["T5igo7DfF6Tr","o6MPKuqxdNUG","local database admission checks blocked streams via stream sync publish planning"]]
+     "key_edges":[["T5igo7DfF6Tr","o6MPKuqxdNUG","Plans stream synchronization steps when admitting unblocked streams."]]
+    },
+    {
+     "relation":"resolves logical stream scopes via",
+     "src_name":"Local Replica Database Engine",
+     "dst_name":"Stream Read Routing",
+     "evidence":"",
+     "src_id":"1.14",
+     "dst_id":"1.16",
+     "is_static":true,
+     "key_edges":[["-kCcX0Jdnz6l","jF4vjhHT_ZZa","Parses logical stream scope components during local listing snapshot reads."]]
+    },
+    {
+     "relation":"filters reserved system connectors using",
+     "src_name":"Local Replica Database Engine",
+     "dst_name":"Agent Protocol and Authorization",
+     "evidence":"",
+     "src_id":"1.14",
+     "dst_id":"1.2",
+     "is_static":true,
+     "key_edges":[["aqPjGGChirCw","xKTvfjm56R3N","Checks if connectors are reserved system connectors when evaluating local history additions."]]
     },
     {
      "relation":"coordinates scope deletions and feed lookups with",
-     "src_name":"Local Database Engine",
+     "src_name":"Local Replica Database Engine",
      "dst_name":"Data Synchronization Pipeline",
      "evidence":"",
      "src_id":"1.14",
      "dst_id":"1.3",
      "is_static":true,
-     "key_edges":[["lDqFWaqO3bZ8","VM1eodIG96sd","local database deletion confirms erase via gateway delete port"]]
+     "key_edges":[["lDqFWaqO3bZ8","VM1eodIG96sd","Dispatches blob version erasures through the gateway delete data port during scope deletion."]]
+    },
+    {
+     "relation":"logs local sync activity streams in",
+     "src_name":"Local Replica Database Engine",
+     "dst_name":"Server API and Ingestion",
+     "evidence":"",
+     "src_id":"1.14",
+     "dst_id":"1.7",
+     "is_static":true,
+     "key_edges":[["kNC3k7ZdOiqk","oIXYtDDOstbC","Prunes access activity entries during local sync cycles."]]
+    },
+    {
+     "relation":"applies scope locks and summaries in",
+     "src_name":"Local Replica Database Engine",
+     "dst_name":"Version Ledger and Budgets",
+     "evidence":"",
+     "src_id":"1.14",
+     "dst_id":"1.8",
+     "is_static":true,
+     "key_edges":[["aqPjGGChirCw","I_B7A-GIu5wl","Buckets additions by local day when querying history."]]
     },
     {
      "relation":"emits protocol error conditions from",
-     "src_name":"Local Database Engine",
+     "src_name":"Local Replica Database Engine",
      "dst_name":"System Configuration and Errors",
      "evidence":"",
      "src_id":"1.14",
      "dst_id":"1.9",
      "is_static":true,
-     "key_edges":[["aqPjGGChirCw","FubBeu5SzFV3","local database history emits protocol error on invalid queries"]]
+     "key_edges":[["aqPjGGChirCw","FubBeu5SzFV3","Raises protocol error conditions when encountering invalid state during additions queries."]]
     },
     {
-     "relation":"verifies and accesses blob storage via adapters in",
+     "relation":"signals gateway batch refusals to",
      "src_name":"Stream Synchronization Engine",
-     "dst_name":"Data Replication and Storage",
+     "dst_name":"Local Replica Database Engine",
      "evidence":"",
      "src_id":"1.15",
-     "dst_id":"1.1",
+     "dst_id":"1.14",
      "is_static":true,
-     "key_edges":[["J7L3aD0xOpS6","heMA6jfYvl0G","stream sync blobs check existence against Google Drive storage adapter"]]
+     "key_edges":[["XO12LYfeO4Ab","BZbaQNNYZtsd","Constructs batch refusal responses on registry upload rejections."]]
     },
     {
-     "relation":"signals authentication and protocol errors via",
+     "relation":"lists localdb scopes via",
      "src_name":"Agent Protocol and Authorization",
-     "dst_name":"System Configuration and Errors",
+     "dst_name":"Local Replica Database Engine",
      "evidence":"",
      "src_id":"1.2",
-     "dst_id":"1.9",
+     "dst_id":"1.14",
      "is_static":true,
-     "key_edges":[["HLXO0P8Z0bef","FubBeu5SzFV3","auth proof ID calculation checks token expiration and raises protocol errors"]]
-    },
-    {
-     "relation":"deletes remote blobs and versions using storage adapters in",
-     "src_name":"Data Synchronization Pipeline",
-     "dst_name":"Data Replication and Storage",
-     "evidence":"",
-     "src_id":"1.3",
-     "dst_id":"1.1",
-     "is_static":true,
-     "key_edges":[["VM1eodIG96sd","_ogH__OJeKKo","delete data port removes versions through storage adapter interface"]]
-    },
-    {
-     "relation":"tests account mode transitions against mock authorities in",
-     "src_name":"Data Synchronization Pipeline",
-     "dst_name":"Protocol Testing Utilities",
-     "evidence":"",
-     "src_id":"1.3",
-     "dst_id":"1.13",
-     "is_static":true,
-     "key_edges":[["xrqvZ45UKsV8","5Cn2YJ4iuT1U","sync import waker reads status from mock mode authority"]]
-    },
-    {
-     "relation":"probes and pushes change notifications through",
-     "src_name":"Data Synchronization Pipeline",
-     "dst_name":"Stream Synchronization Engine",
-     "evidence":"",
-     "src_id":"1.3",
-     "dst_id":"1.15",
-     "is_static":true,
-     "key_edges":[["heeseTMv7CWY","mAqTSpbEU_82","change probe probes sync registry for remote updates"]]
-    },
-    {
-     "relation":"queries account storage mode states from",
-     "src_name":"Data Synchronization Pipeline",
-     "dst_name":"Server API and Ingestion",
-     "evidence":"",
-     "src_id":"1.3",
-     "dst_id":"1.7",
-     "is_static":true,
-     "key_edges":[["DRCbBMvcl7hp","3_QgIsdSVP3U","sync manager checks account storage mode state during delta passes"]]
+     "key_edges":[["SIYG81NulOU1","dXdERkDyAdm_","Queries local listing scopes to retrieve scope metadata."]]
     },
     {
      "relation":"queries local database history and additions from",
      "src_name":"Server API and Ingestion",
-     "dst_name":"Local Database Engine",
+     "dst_name":"Local Replica Database Engine",
      "evidence":"",
      "src_id":"1.7",
      "dst_id":"1.14",
      "is_static":true,
-     "key_edges":[["dZGOOwBkpqTn","-Xb9D51Yyev5","personal server data request handler queries additions and versions from local history"]]
-    },
-    {
-     "relation":"retrieves stored envelope data through storage adapters in",
-     "src_name":"Version Ledger and Budgets",
-     "dst_name":"Data Replication and Storage",
-     "evidence":"",
-     "src_id":"1.8",
-     "dst_id":"1.1",
-     "is_static":true,
-     "key_edges":[["vUkBHju3Ev5U","ylAE3dY184-_","durable additions reads envelope payloads via storage adapter factory"]]
-    },
-    {
-     "relation":"calls",
-     "src_name":"Protocol Testing Utilities",
-     "dst_name":"Data Replication and Storage",
-     "evidence":"",
-     "src_id":"1.13",
-     "dst_id":"1.1",
-     "is_static":true,
-     "key_edges":[]
+     "key_edges":[["dZGOOwBkpqTn","CuW7ponZ3DL9","Queries local database history additions and versions for personal server requests."]]
     }
    ]
   },
@@ -56131,16 +56139,6 @@
    ],
    "components_relations":[
     {
-     "relation":"attaches CORS and loopback middleware",
-     "src_name":"Application Setup and MCP Gateway",
-     "dst_name":"HTTP Middleware and Security Guards",
-     "evidence":"",
-     "src_id":"2.6",
-     "dst_id":"2.5",
-     "is_static":true,
-     "key_edges":[["RGykE0l7ji4G","ZFnY8Qa3UJCI","attaches CORS policy middleware to Hono routes"]]
-    },
-    {
      "relation":"loads configuration and background services",
      "src_name":"Data Storage and Replication",
      "dst_name":"Runtime Configuration and Background Jobs",
@@ -56339,6 +56337,16 @@
      "dst_id":"2.2",
      "is_static":true,
      "key_edges":[["RGykE0l7ji4G","GbZcUkD1DLqL","Mounts route handlers onto Hono application instance"]]
+    },
+    {
+     "relation":"attaches CORS and loopback middleware",
+     "src_name":"Application Setup and MCP Gateway",
+     "dst_name":"HTTP Middleware and Security Guards",
+     "evidence":"",
+     "src_id":"2.6",
+     "dst_id":"2.5",
+     "is_static":true,
+     "key_edges":[["RGykE0l7ji4G","ZFnY8Qa3UJCI","attaches CORS policy middleware to Hono routes"]]
     },
     {
      "relation":"queries grant blob store",
@@ -59728,10 +59736,10 @@
       "nZWKeFt2RxMz",
       "ZpKgEZxefPLk",
       "LCqzGfEA-A-n",
-      "fRhzf39LDjJJ",
       "k46a3KViG2F2",
       "AagBfK-WW-z1",
       "SoCSXMBYZdpE",
+      "fRhzf39LDjJJ",
       "t04Lwx0Ti1tV",
       "M9XZ0k5rSF0v",
       "t3yg9SwDsTVP",
@@ -62420,7 +62428,7 @@
   {
    "relation":"tests localdb driver conformance with",
    "src_name":"Key Management and Signing",
-   "dst_name":"Local Database Engine",
+   "dst_name":"Local Replica Database Engine",
    "evidence":"",
    "src_id":"1.10",
    "dst_id":"1.14",
@@ -62593,7 +62601,7 @@
   {
    "relation":"inspects legacy database deletion state in",
    "src_name":"Protocol Testing Utilities",
-   "dst_name":"Local Database Engine",
+   "dst_name":"Local Replica Database Engine",
    "evidence":"",
    "src_id":"1.13",
    "dst_id":"1.14",
@@ -62642,7 +62650,7 @@
   },
   {
    "relation":"computes record keys and reads legacy envelopes via",
-   "src_name":"Local Database Engine",
+   "src_name":"Local Replica Database Engine",
    "dst_name":"Data Replication and Storage",
    "evidence":"",
    "src_id":"1.14",
@@ -62652,27 +62660,33 @@
   },
   {
    "relation":"signs legacy retirement tombstones with",
-   "src_name":"Local Database Engine",
+   "src_name":"Local Replica Database Engine",
    "dst_name":"Key Management and Signing",
    "evidence":"",
    "src_id":"1.14",
    "dst_id":"1.10",
    "is_static":true,
-   "key_edges":[["4NdLVxPRwQ3b","yeDYmF5HcV-c","legacy retire remote tombstones scopes using server signing"]]
+   "key_edges":[
+    ["4NdLVxPRwQ3b","XKGVGG3abogS","Signs remote scope retirement tombstones using server signing credentials."],
+    ["4NdLVxPRwQ3b","yeDYmF5HcV-c","legacy retire remote tombstones scopes using server signing"]
+   ]
   },
   {
    "relation":"dispatches blob deletions and queries tombstone state via ports in",
-   "src_name":"Local Database Engine",
+   "src_name":"Local Replica Database Engine",
    "dst_name":"Core Ports and Publication",
    "evidence":"",
    "src_id":"1.14",
    "dst_id":"1.11",
    "is_static":true,
-   "key_edges":[["lDqFWaqO3bZ8","DFYEktbou9HD","local database erasure confirmation issues deletion to delete data port"]]
+   "key_edges":[
+    ["lDqFWaqO3bZ8","Qj-2RFbZrwyY","Confirms erasure by delegating blob version deletions to delete data ports."],
+    ["lDqFWaqO3bZ8","DFYEktbou9HD","local database erasure confirmation issues deletion to delete data port"]
+   ]
   },
   {
    "relation":"queries mock gateways and memory storage in",
-   "src_name":"Local Database Engine",
+   "src_name":"Local Replica Database Engine",
    "dst_name":"Protocol Testing Utilities",
    "evidence":"",
    "src_id":"1.14",
@@ -62682,7 +62696,7 @@
   },
   {
    "relation":"executes stream sync planning and file operations through",
-   "src_name":"Local Database Engine",
+   "src_name":"Local Replica Database Engine",
    "dst_name":"Stream Synchronization Engine",
    "evidence":"",
    "src_id":"1.14",
@@ -62692,7 +62706,7 @@
   },
   {
    "relation":"resolves logical stream scopes via",
-   "src_name":"Local Database Engine",
+   "src_name":"Local Replica Database Engine",
    "dst_name":"Stream Read Routing",
    "evidence":"",
    "src_id":"1.14",
@@ -62702,7 +62716,7 @@
   },
   {
    "relation":"filters reserved system connectors using",
-   "src_name":"Local Database Engine",
+   "src_name":"Local Replica Database Engine",
    "dst_name":"Agent Protocol and Authorization",
    "evidence":"",
    "src_id":"1.14",
@@ -62712,7 +62726,7 @@
   },
   {
    "relation":"coordinates scope deletions and feed lookups with",
-   "src_name":"Local Database Engine",
+   "src_name":"Local Replica Database Engine",
    "dst_name":"Data Synchronization Pipeline",
    "evidence":"",
    "src_id":"1.14",
@@ -62722,7 +62736,7 @@
   },
   {
    "relation":"logs local sync activity streams in",
-   "src_name":"Local Database Engine",
+   "src_name":"Local Replica Database Engine",
    "dst_name":"Server API and Ingestion",
    "evidence":"",
    "src_id":"1.14",
@@ -62735,17 +62749,20 @@
   },
   {
    "relation":"applies scope locks and summaries in",
-   "src_name":"Local Database Engine",
+   "src_name":"Local Replica Database Engine",
    "dst_name":"Version Ledger and Budgets",
    "evidence":"",
    "src_id":"1.14",
    "dst_id":"1.8",
    "is_static":true,
-   "key_edges":[["0-9Zd-UiHCif","N9croI1-inVf","Local seed operations synchronize under scope locks"]]
+   "key_edges":[
+    ["aqPjGGChirCw","I_B7A-GIu5wl","Buckets additions by local day when querying history."],
+    ["0-9Zd-UiHCif","N9croI1-inVf","Local seed operations synchronize under scope locks"]
+   ]
   },
   {
    "relation":"emits protocol error conditions from",
-   "src_name":"Local Database Engine",
+   "src_name":"Local Replica Database Engine",
    "dst_name":"System Configuration and Errors",
    "evidence":"",
    "src_id":"1.14",
@@ -62755,7 +62772,7 @@
   },
   {
    "relation":"formats and controls stream synchronization",
-   "src_name":"Local Database Engine",
+   "src_name":"Local Replica Database Engine",
    "dst_name":"Core Primitives and Framing",
    "evidence":"",
    "src_id":"1.14",
@@ -62765,7 +62782,7 @@
   },
   {
    "relation":"formats and controls stream synchronization",
-   "src_name":"Local Database Engine",
+   "src_name":"Local Replica Database Engine",
    "dst_name":"Log Transport and Canonical Serialization",
    "evidence":"",
    "src_id":"1.14",
@@ -62775,7 +62792,7 @@
   },
   {
    "relation":"formats and controls stream synchronization",
-   "src_name":"Local Database Engine",
+   "src_name":"Local Replica Database Engine",
    "dst_name":"Record Merging and Line Codec",
    "evidence":"",
    "src_id":"1.14",
@@ -62785,7 +62802,7 @@
   },
   {
    "relation":"formats and controls stream synchronization",
-   "src_name":"Local Database Engine",
+   "src_name":"Local Replica Database Engine",
    "dst_name":"Admission Control and Batch Planning",
    "evidence":"",
    "src_id":"1.14",
@@ -62816,7 +62833,7 @@
   {
    "relation":"signals gateway batch refusals to",
    "src_name":"Stream Synchronization Engine",
-   "dst_name":"Local Database Engine",
+   "dst_name":"Local Replica Database Engine",
    "evidence":"",
    "src_id":"1.15",
    "dst_id":"1.14",
@@ -62929,14 +62946,14 @@
   {
    "relation":"lists localdb scopes via",
    "src_name":"Agent Protocol and Authorization",
-   "dst_name":"Local Database Engine",
+   "dst_name":"Local Replica Database Engine",
    "evidence":"",
    "src_id":"1.2",
    "dst_id":"1.14",
    "is_static":true,
    "key_edges":[
-    ["SIYG81NulOU1","yzOyJ-vWWW7N","queries available scopes from local database listings"],
-    ["SIYG81NulOU1","dXdERkDyAdm_","MCP read client queries local listing service for registered scopes"]
+    ["SIYG81NulOU1","dXdERkDyAdm_","MCP read client queries local listing service for registered scopes"],
+    ["SIYG81NulOU1","yzOyJ-vWWW7N","queries available scopes from local database listings"]
    ]
   },
   {
@@ -63373,12 +63390,15 @@
   {
    "relation":"queries local database history and additions from",
    "src_name":"Server API and Ingestion",
-   "dst_name":"Local Database Engine",
+   "dst_name":"Local Replica Database Engine",
    "evidence":"",
    "src_id":"1.7",
    "dst_id":"1.14",
    "is_static":true,
-   "key_edges":[["dZGOOwBkpqTn","-Xb9D51Yyev5","personal server data request handler queries additions and versions from local history"]]
+   "key_edges":[
+    ["dZGOOwBkpqTn","CuW7ponZ3DL9","Queries local database history additions and versions for personal server requests."],
+    ["dZGOOwBkpqTn","-Xb9D51Yyev5","personal server data request handler queries additions and versions from local history"]
+   ]
   },
   {
    "relation":"authorizes owner and builder access with",
@@ -63683,7 +63703,7 @@
   {
    "relation":"executes core protocol routines and storage operations",
    "src_name":"HTTP API and UI Endpoints",
-   "dst_name":"Local Database Engine",
+   "dst_name":"Local Replica Database Engine",
    "evidence":"",
    "src_id":"2.2",
    "dst_id":"1.14",
@@ -64012,7 +64032,7 @@
   {
    "relation":"executes core protocol routines and storage operations",
    "src_name":"Server Bootstrap and Policy Enforcement",
-   "dst_name":"Local Database Engine",
+   "dst_name":"Local Replica Database Engine",
    "evidence":"",
    "src_id":"2.4",
    "dst_id":"1.14",
@@ -64228,7 +64248,7 @@
   {
    "relation":"executes core protocol and storage APIs",
    "src_name":"Application Setup and MCP Gateway",
-   "dst_name":"Local Database Engine",
+   "dst_name":"Local Replica Database Engine",
    "evidence":"",
    "src_id":"2.6",
    "dst_id":"1.14",
@@ -64347,6 +64367,7 @@
    "dst_id":"1.1",
    "is_static":true,
    "key_edges":[
+    ["9kiQS1Ljg3nL","DHruAWSC1DR_","Implements PDPP record store interface for persistence and batch ingestion."],
     ["9kiQS1Ljg3nL","FpF9Jfn1l1jd","Server fixtures and routes execute core storage ingest planning and record store transactions"],
     ["9kiQS1Ljg3nL","46Kgs9WfXbDo","Delegates PDPP record persistence and batch ingestion to core storage interfaces."]
    ]
@@ -64374,7 +64395,7 @@
   {
    "relation":"executes core protocol routines and storage operations",
    "src_name":"Local Database and Driver Engine",
-   "dst_name":"Local Database Engine",
+   "dst_name":"Local Replica Database Engine",
    "evidence":"",
    "src_id":"2.9",
    "dst_id":"1.14",
@@ -64566,8 +64587,8 @@
    "dst_id":"2.6",
    "is_static":true,
    "key_edges":[
-    ["PUgL0DA17ypi","sjLUX_2I-1jJ","Validates MCP grant entitlements against backend server durable state"],
-    ["OaJf2Bfn3hIv","HyYfD6-c_FM5","Enclave fleet router handles server access errors and verifies worker grants"]
+    ["OaJf2Bfn3hIv","HyYfD6-c_FM5","Enclave fleet router handles server access errors and verifies worker grants"],
+    ["PUgL0DA17ypi","sjLUX_2I-1jJ","Validates MCP grant entitlements against backend server durable state"]
    ]
   },
   {
@@ -65335,7 +65356,7 @@
   {
    "relation":"parses sync records and applies additions budgeting",
    "src_name":"Replication Engine and Runtime",
-   "dst_name":"Local Database Engine",
+   "dst_name":"Local Replica Database Engine",
    "evidence":"",
    "src_id":"5.1",
    "dst_id":"1.14",
@@ -65516,7 +65537,7 @@
    "src_id":"5.2",
    "dst_id":"1.8",
    "is_static":true,
-   "key_edges":[]
+   "key_edges":[["-eCYJILICq2O","W5urDwYW4wIJ","Charges decryption byte budgets during bounded additions processing."]]
   },
   {
    "relation":"coordinates additions session sync with diagnostics",
@@ -65597,7 +65618,7 @@
   {
    "relation":"parses sync records and applies additions budgeting",
    "src_name":"Browser Runtime and Storage",
-   "dst_name":"Local Database Engine",
+   "dst_name":"Local Replica Database Engine",
    "evidence":"",
    "src_id":"5.3",
    "dst_id":"1.14",
@@ -65740,7 +65761,7 @@
   {
    "relation":"parses sync records and applies additions budgeting",
    "src_name":"Owner Verification and MCP Store",
-   "dst_name":"Local Database Engine",
+   "dst_name":"Local Replica Database Engine",
    "evidence":"",
    "src_id":"5.4",
    "dst_id":"1.14",
@@ -65840,7 +65861,7 @@
   {
    "relation":"parses sync records and applies additions budgeting",
    "src_name":"Sync Management and Diagnostics",
-   "dst_name":"Local Database Engine",
+   "dst_name":"Local Replica Database Engine",
    "evidence":"",
    "src_id":"5.5",
    "dst_id":"1.14",

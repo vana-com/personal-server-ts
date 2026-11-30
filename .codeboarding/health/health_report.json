@@ -1,8 +1,60 @@
 {
   "repository_name": ".codeboarding-target",
-  "timestamp": "2026-11-30T18:23:47.912500+00:00",
-  "overall_score": 0.9713424530489218,
+  "timestamp": "2026-11-30T18:47:48.058125+00:00",
+  "overall_score": 0.9713457748927784,
   "check_summaries": [
+    {
+      "check_name": "function_size",
+      "description": "Checks that functions/methods do not exceed line count thresholds",
+      "languages": [
+        "python"
+      ],
+      "check_type": "standard",
+      "total_entities_checked": 47,
+      "findings_count": 0,
+      "warning_count": 0,
+      "score": 1.0,
+      "finding_groups": []
+    },
+    {
+      "check_name": "unused_code_diagnostics",
+      "description": "Detects unused imports, variables, functions, and dead code via LSP diagnostics",
+      "languages": [
+        "python"
+      ],
+      "check_type": "standard",
+      "total_entities_checked": 0,
+      "findings_count": 0,
+      "warning_count": 0,
+      "score": 1.0,
+      "finding_groups": []
+    },
+    {
+      "check_name": "function_size",
+      "description": "Checks that functions/methods do not exceed line count thresholds",
+      "languages": [
+        "rust"
+      ],
+      "check_type": "standard",
+      "total_entities_checked": 8,
+      "findings_count": 0,
+      "warning_count": 0,
+      "score": 1.0,
+      "finding_groups": []
+    },
+    {
+      "check_name": "unused_code_diagnostics",
+      "description": "Detects unused imports, variables, functions, and dead code via LSP diagnostics",
+      "languages": [
+        "rust"
+      ],
+      "check_type": "standard",
+      "total_entities_checked": 0,
+      "findings_count": 0,
+      "warning_count": 0,
+      "score": 1.0,
+      "finding_groups": []
+    },
     {
       "check_name": "function_size",
       "description": "Checks that functions/methods do not exceed line count thresholds",
@@ -11,10 +63,10 @@
         "typescript"
       ],
       "check_type": "standard",
-      "total_entities_checked": 8559,
+      "total_entities_checked": 8560,
       "findings_count": 240,
       "warning_count": 240,
-      "score": 0.9719593410445145,
+      "score": 0.9719626168224299,
       "finding_groups": [
         {
           "severity": "warning",
@@ -631,6 +683,13 @@
               "metric_value": 317
             },
             {
+              "entity_name": "packages.core.src.localdb.legacy-import.importSource",
+              "file_path": "packages/core/src/localdb/legacy-import.ts",
+              "line_start": 129,
+              "line_end": 445,
+              "metric_value": 316
+            },
+            {
               "entity_name": "packages.core.src.sync.workers.upload.uploadAll",
               "file_path": "packages/core/src/sync/workers/upload.ts",
               "line_start": 621,
@@ -659,11 +718,11 @@
               "metric_value": 300
             },
             {
-              "entity_name": "packages.core.src.localdb.legacy-import.importSource",
+              "entity_name": "packages.core.src.localdb.legacy-import.importSource.deps.queue.run(\"end\") callback",
               "file_path": "packages/core/src/localdb/legacy-import.ts",
-              "line_start": 129,
-              "line_end": 427,
-              "metric_value": 298
+              "line_start": 144,
+              "line_end": 444,
+              "metric_value": 300
             },
             {
               "entity_name": "packages.server.src.stream-sync.fs-files.createFsStreamSyncFiles",
@@ -734,13 +793,6 @@
               "line_start": 93,
               "line_end": 376,
               "metric_value": 283
-            },
-            {
-              "entity_name": "packages.core.src.localdb.legacy-import.importSource.deps.queue.run(\"end\") callback",
-              "file_path": "packages/core/src/localdb/legacy-import.ts",
-              "line_start": 144,
-              "line_end": 426,
-              "metric_value": 282
             },
             {
               "entity_name": "packages.core.src.replication.engine.createReplicaEngine.importRun.run",
@@ -1706,69 +1758,6 @@
       ]
     },
     {
-      "check_name": "circular_dependencies",
-      "description": "Detects circular dependencies between packages",
-      "languages": [
-        "javascript",
-        "typescript"
-      ],
-      "check_type": "circular_dependencies",
-      "cycles": [
-        "packages.enclave.src.agent -> packages.enclave.src.fleet -> packages.enclave.src.agent",
-        "packages.enclave.src.agent -> packages.enclave.src.fleet -> packages.enclave.src.central -> packages.enclave.src.mcp -> packages.enclave.src.agent",
-        "packages.enclave.src.agent -> packages.enclave.src.fleet -> packages.enclave.src.central -> packages.enclave.src.mcp -> packages.enclave.src.jobs -> packages.enclave.src.agent",
-        "packages.enclave.src.agent -> packages.enclave.src.fleet -> packages.enclave.src.jobs -> packages.enclave.src.agent",
-        "packages.enclave.src.agent -> packages.enclave.src.jobs -> packages.enclave.src.agent",
-        "packages.enclave.src.agent -> packages.enclave.src.jobs -> packages.enclave.src.fleet -> packages.enclave.src.agent",
-        "packages.enclave.src.agent -> packages.enclave.src.jobs -> packages.enclave.src.fleet -> packages.enclave.src.central -> packages.enclave.src.mcp -> packages.enclave.src.agent",
-        "packages.enclave.src.agent -> packages.enclave.src.mcp -> packages.enclave.src.agent",
-        "packages.enclave.src.agent -> packages.enclave.src.mcp -> packages.enclave.src.jobs -> packages.enclave.src.agent",
-        "packages.enclave.src.agent -> packages.enclave.src.mcp -> packages.enclave.src.jobs -> packages.enclave.src.fleet -> packages.enclave.src.agent",
-        "packages.enclave.src.mcp -> packages.enclave.src.jobs -> packages.enclave.src.fleet -> packages.enclave.src.central -> packages.enclave.src.mcp",
-        "packages.enclave.src.fleet -> packages.enclave.src.central -> packages.enclave.src.fleet",
-        "packages.enclave.src.fleet -> packages.enclave.src.jobs -> packages.enclave.src.fleet",
-        "packages.server.src.routes -> packages.server.src -> packages.server.src.localdb -> packages.server.src.pdpp -> packages.server.src.routes",
-        "packages.server.src.routes -> packages.server.src -> packages.server.src.mcp -> packages.server.src.routes",
-        "packages.server.src.routes -> packages.server.src -> packages.server.src.pdpp -> packages.server.src.routes",
-        "packages.server.src.routes -> packages.server.src -> packages.server.src.routes",
-        "packages.server.src.routes -> packages.server.src.pdpp -> packages.server.src.routes",
-        "packages.server.src.tunnel -> packages.server.src -> packages.server.src.tunnel",
-        "packages.core.src.policy -> packages.core.src.replication -> packages.core.src.additions -> packages.core.src.policy",
-        "packages.core.src.policy -> packages.core.src.replication -> packages.core.src.additions -> packages.core.src.publication -> packages.core.src.lineage -> packages.core.src.signing -> packages.core.src.mcp -> packages.core.src.api -> packages.core.src.contracts -> packages.core.src.logging -> packages.core.src.localdb -> packages.core.src.policy",
-        "packages.core.src.policy -> packages.core.src.replication -> packages.core.src.additions -> packages.core.src.publication -> packages.core.src.lineage -> packages.core.src.signing -> packages.core.src.mcp -> packages.core.src.api -> packages.core.src.contracts -> packages.core.src.logging -> packages.core.src.localdb -> packages.core.src.storage -> packages.core.src.legacy-projection -> packages.core.src.test-utils -> packages.core.src.derivatives.e2ee -> packages.core.src.derivatives -> packages.core.src.policy",
-        "packages.core.src.policy -> packages.core.src.replication -> packages.core.src.additions -> packages.core.src.publication -> packages.core.src.lineage -> packages.core.src.signing -> packages.core.src.mcp -> packages.core.src.api -> packages.core.src.contracts -> packages.core.src.logging -> packages.core.src.localdb -> packages.core.src.storage -> packages.core.src.legacy-projection -> packages.core.src.test-utils -> packages.core.src.derivatives.e2ee -> packages.core.src.derivatives -> packages.core.src.sync -> packages.core.src.policy",
-        "packages.core.src.policy -> packages.core.src.replication -> packages.core.src.additions -> packages.core.src.publication -> packages.core.src.lineage -> packages.core.src.signing -> packages.core.src.mcp -> packages.core.src.api -> packages.core.src.contracts -> packages.core.src.logging -> packages.core.src.localdb -> packages.core.src.storage -> packages.core.src.legacy-projection -> packages.core.src.test-utils -> packages.core.src.sync -> packages.core.src.policy",
-        "packages.core.src.policy -> packages.core.src.replication -> packages.core.src.additions -> packages.core.src.publication -> packages.core.src.lineage -> packages.core.src.signing -> packages.core.src.mcp -> packages.core.src.api -> packages.core.src.contracts -> packages.core.src.logging -> packages.core.src.localdb -> packages.core.src.storage -> packages.core.src.legacy-projection -> packages.core.src.test-utils -> packages.core.src.sync.workers -> packages.core.src.policy",
-        "packages.core.src.policy -> packages.core.src.replication -> packages.core.src.additions -> packages.core.src.publication -> packages.core.src.lineage -> packages.core.src.signing -> packages.core.src.mcp -> packages.core.src.api -> packages.core.src.contracts -> packages.core.src.logging -> packages.core.src.localdb -> packages.core.src.storage -> packages.core.src.legacy-projection -> packages.core.src.test-utils -> packages.core.src.sync.workers -> packages.core.src.storage.adapters -> packages.core.src.stream-sync -> packages.core.src.sync -> packages.core.src.policy",
-        "packages.core.src.policy -> packages.core.src.replication -> packages.core.src.additions -> packages.core.src.publication -> packages.core.src.lineage -> packages.core.src.signing -> packages.core.src.mcp -> packages.core.src.api -> packages.core.src.contracts -> packages.core.src.logging -> packages.core.src.localdb -> packages.core.src.storage -> packages.core.src.legacy-projection -> packages.core.src.test-utils -> packages.core.src.sync.workers -> packages.core.src.stream-sync -> packages.core.src.sync -> packages.core.src.policy",
-        "packages.core.src.policy -> packages.core.src.replication -> packages.core.src.additions -> packages.core.src.publication -> packages.core.src.lineage -> packages.core.src.signing -> packages.core.src.mcp -> packages.core.src.api -> packages.core.src.contracts -> packages.core.src.logging -> packages.core.src.localdb -> packages.core.src.storage -> packages.core.src.legacy-projection -> packages.core.src.test-utils -> packages.core.src.sync.workers -> packages.core.src.sync -> packages.core.src.policy",
-        "packages.core.src.policy -> packages.core.src.replication -> packages.core.src.additions -> packages.core.src.publication -> packages.core.src.lineage -> packages.core.src.signing -> packages.core.src.mcp -> packages.core.src.api -> packages.core.src.contracts -> packages.core.src.logging -> packages.core.src.localdb -> packages.core.src.storage -> packages.core.src.sync.account-mode -> packages.core.src.test-utils -> packages.core.src.derivatives.e2ee -> packages.core.src.derivatives -> packages.core.src.policy",
-        "packages.core.src.policy -> packages.core.src.replication -> packages.core.src.additions -> packages.core.src.publication -> packages.core.src.lineage -> packages.core.src.signing -> packages.core.src.mcp -> packages.core.src.api -> packages.core.src.contracts -> packages.core.src.logging -> packages.core.src.localdb -> packages.core.src.storage -> packages.core.src.sync.account-mode -> packages.core.src.test-utils -> packages.core.src.derivatives.e2ee -> packages.core.src.derivatives -> packages.core.src.sync -> packages.core.src.policy",
-        "packages.core.src.policy -> packages.core.src.replication -> packages.core.src.additions -> packages.core.src.publication -> packages.core.src.lineage -> packages.core.src.signing -> packages.core.src.mcp -> packages.core.src.api -> packages.core.src.contracts -> packages.core.src.logging -> packages.core.src.localdb -> packages.core.src.storage -> packages.core.src.sync.account-mode -> packages.core.src.test-utils -> packages.core.src.sync -> packages.core.src.policy",
-        "packages.core.src.policy -> packages.core.src.replication -> packages.core.src.additions -> packages.core.src.publication -> packages.core.src.lineage -> packages.core.src.signing -> packages.core.src.mcp -> packages.core.src.api -> packages.core.src.contracts -> packages.core.src.logging -> packages.core.src.localdb -> packages.core.src.storage -> packages.core.src.sync.account-mode -> packages.core.src.test-utils -> packages.core.src.sync.workers -> packages.core.src.policy",
-        "packages.core.src.policy -> packages.core.src.replication -> packages.core.src.additions -> packages.core.src.publication -> packages.core.src.lineage -> packages.core.src.signing -> packages.core.src.mcp -> packages.core.src.api -> packages.core.src.contracts -> packages.core.src.logging -> packages.core.src.localdb -> packages.core.src.storage -> packages.core.src.sync.account-mode -> packages.core.src.test-utils -> packages.core.src.sync.workers -> packages.core.src.storage.adapters -> packages.core.src.stream-sync -> packages.core.src.sync -> packages.core.src.policy",
-        "packages.core.src.policy -> packages.core.src.replication -> packages.core.src.additions -> packages.core.src.publication -> packages.core.src.lineage -> packages.core.src.signing -> packages.core.src.mcp -> packages.core.src.api -> packages.core.src.contracts -> packages.core.src.logging -> packages.core.src.localdb -> packages.core.src.storage -> packages.core.src.sync.account-mode -> packages.core.src.test-utils -> packages.core.src.sync.workers -> packages.core.src.stream-sync -> packages.core.src.sync -> packages.core.src.policy",
-        "packages.core.src.policy -> packages.core.src.replication -> packages.core.src.additions -> packages.core.src.publication -> packages.core.src.lineage -> packages.core.src.signing -> packages.core.src.mcp -> packages.core.src.api -> packages.core.src.contracts -> packages.core.src.logging -> packages.core.src.localdb -> packages.core.src.storage -> packages.core.src.sync.account-mode -> packages.core.src.test-utils -> packages.core.src.sync.workers -> packages.core.src.sync -> packages.core.src.policy",
-        "packages.core.src.policy -> packages.core.src.replication -> packages.core.src.additions -> packages.core.src.publication -> packages.core.src.lineage -> packages.core.src.signing -> packages.core.src.mcp -> packages.core.src.api -> packages.core.src.contracts -> packages.core.src.logging -> packages.core.src.localdb -> packages.core.src.storage -> packages.core.src.sync.workers -> packages.core.src.policy",
-        "packages.core.src.policy -> packages.core.src.replication -> packages.core.src.additions -> packages.core.src.publication -> packages.core.src.lineage -> packages.core.src.signing -> packages.core.src.mcp -> packages.core.src.api -> packages.core.src.contracts -> packages.core.src.logging -> packages.core.src.localdb -> packages.core.src.storage -> packages.core.src.sync.workers -> packages.core.src.storage.adapters -> packages.core.src.stream-sync -> packages.core.src.sync -> packages.core.src.policy",
-        "packages.core.src.policy -> packages.core.src.replication -> packages.core.src.additions -> packages.core.src.publication -> packages.core.src.lineage -> packages.core.src.signing -> packages.core.src.mcp -> packages.core.src.api -> packages.core.src.contracts -> packages.core.src.logging -> packages.core.src.localdb -> packages.core.src.storage -> packages.core.src.sync.workers -> packages.core.src.storage.adapters -> packages.core.src.stream-sync -> packages.core.src.sync -> packages.core.src.test-utils -> packages.core.src.derivatives.e2ee -> packages.core.src.derivatives -> packages.core.src.policy",
-        "packages.core.src.policy -> packages.core.src.replication -> packages.core.src.additions -> packages.core.src.publication -> packages.core.src.lineage -> packages.core.src.signing -> packages.core.src.mcp -> packages.core.src.api -> packages.core.src.contracts -> packages.core.src.logging -> packages.core.src.localdb -> packages.core.src.storage -> packages.core.src.sync.workers -> packages.core.src.stream-sync -> packages.core.src.sync -> packages.core.src.policy",
-        "packages.core.src.policy -> packages.core.src.replication -> packages.core.src.additions -> packages.core.src.publication -> packages.core.src.lineage -> packages.core.src.signing -> packages.core.src.mcp -> packages.core.src.api -> packages.core.src.contracts -> packages.core.src.logging -> packages.core.src.localdb -> packages.core.src.storage -> packages.core.src.sync.workers -> packages.core.src.stream-sync -> packages.core.src.sync -> packages.core.src.test-utils -> packages.core.src.derivatives.e2ee -> packages.core.src.derivatives -> packages.core.src.policy",
-        "packages.core.src.policy -> packages.core.src.replication -> packages.core.src.additions -> packages.core.src.publication -> packages.core.src.lineage -> packages.core.src.signing -> packages.core.src.mcp -> packages.core.src.api -> packages.core.src.contracts -> packages.core.src.logging -> packages.core.src.localdb -> packages.core.src.storage -> packages.core.src.sync.workers -> packages.core.src.sync -> packages.core.src.policy",
-        "packages.core.src.policy -> packages.core.src.replication -> packages.core.src.additions -> packages.core.src.publication -> packages.core.src.lineage -> packages.core.src.signing -> packages.core.src.mcp -> packages.core.src.api -> packages.core.src.contracts -> packages.core.src.logging -> packages.core.src.localdb -> packages.core.src.storage -> packages.core.src.sync.workers -> packages.core.src.sync -> packages.core.src.test-utils -> packages.core.src.derivatives.e2ee -> packages.core.src.derivatives -> packages.core.src.policy",
-        "packages.core.src.policy -> packages.core.src.replication -> packages.core.src.additions -> packages.core.src.publication -> packages.core.src.lineage -> packages.core.src.signing -> packages.core.src.mcp -> packages.core.src.api -> packages.core.src.contracts -> packages.core.src.logging -> packages.core.src.localdb -> packages.core.src.storage -> packages.core.src.sync.workers -> packages.core.src.test-utils -> packages.core.src.derivatives.e2ee -> packages.core.src.derivatives -> packages.core.src.policy",
-        "packages.core.src.policy -> packages.core.src.replication -> packages.core.src.additions -> packages.core.src.publication -> packages.core.src.lineage -> packages.core.src.signing -> packages.core.src.mcp -> packages.core.src.api -> packages.core.src.contracts -> packages.core.src.logging -> packages.core.src.localdb -> packages.core.src.storage -> packages.core.src.sync.workers -> packages.core.src.test-utils -> packages.core.src.derivatives.e2ee -> packages.core.src.derivatives -> packages.core.src.sync -> packages.core.src.policy",
-        "packages.core.src.policy -> packages.core.src.replication -> packages.core.src.additions -> packages.core.src.publication -> packages.core.src.lineage -> packages.core.src.signing -> packages.core.src.mcp -> packages.core.src.api -> packages.core.src.contracts -> packages.core.src.logging -> packages.core.src.localdb -> packages.core.src.storage -> packages.core.src.sync.workers -> packages.core.src.test-utils -> packages.core.src.sync -> packages.core.src.policy",
-        "packages.core.src.policy -> packages.core.src.replication -> packages.core.src.additions -> packages.core.src.publication -> packages.core.src.lineage -> packages.core.src.signing -> packages.core.src.mcp -> packages.core.src.api -> packages.core.src.contracts -> packages.core.src.logging -> packages.core.src.localdb -> packages.core.src.storage -> packages.core.src.test-utils -> packages.core.src.derivatives.e2ee -> packages.core.src.derivatives -> packages.core.src.policy",
-        "packages.core.src.policy -> packages.core.src.replication -> packages.core.src.additions -> packages.core.src.publication -> packages.core.src.lineage -> packages.core.src.signing -> packages.core.src.mcp -> packages.core.src.api -> packages.core.src.contracts -> packages.core.src.logging -> packages.core.src.localdb -> packages.core.src.storage -> packages.core.src.test-utils -> packages.core.src.derivatives.e2ee -> packages.core.src.derivatives -> packages.core.src.sync -> packages.core.src.policy",
-        "packages.core.src.policy -> packages.core.src.replication -> packages.core.src.additions -> packages.core.src.publication -> packages.core.src.lineage -> packages.core.src.signing -> packages.core.src.mcp -> packages.core.src.api -> packages.core.src.contracts -> packages.core.src.logging -> packages.core.src.localdb -> packages.core.src.storage -> packages.core.src.test-utils -> packages.core.src.sync -> packages.core.src.policy",
-        "packages.core.src.policy -> packages.core.src.replication -> packages.core.src.additions -> packages.core.src.publication -> packages.core.src.lineage -> packages.core.src.signing -> packages.core.src.mcp -> packages.core.src.api -> packages.core.src.contracts -> packages.core.src.logging -> packages.core.src.localdb -> packages.core.src.storage -> packages.core.src.test-utils -> packages.core.src.sync.workers -> packages.core.src.policy",
-        "packages.core.src.policy -> packages.core.src.replication -> packages.core.src.additions -> packages.core.src.publication -> packages.core.src.lineage -> packages.core.src.signing -> packages.core.src.mcp -> packages.core.src.api -> packages.core.src.contracts -> packages.core.src.logging -> packages.core.src.localdb -> packages.core.src.storage -> packages.core.src.test-utils -> packages.core.src.sync.workers -> packages.core.src.storage.adapters -> packages.core.src.stream-sync -> packages.core.src.sync -> packages.core.src.policy"
-      ],
-      "packages_checked": 98,
-      "packages_in_cycles": 32
-    },
-    {
       "check_name": "unused_code_diagnostics",
       "description": "Detects unused imports, variables, functions, and dead code via LSP diagnostics",
       "languages": [
@@ -1873,58 +1862,6 @@
           ]
         }
       ]
-    },
-    {
-      "check_name": "function_size",
-      "description": "Checks that functions/methods do not exceed line count thresholds",
-      "languages": [
-        "python"
-      ],
-      "check_type": "standard",
-      "total_entities_checked": 47,
-      "findings_count": 0,
-      "warning_count": 0,
-      "score": 1.0,
-      "finding_groups": []
-    },
-    {
-      "check_name": "unused_code_diagnostics",
-      "description": "Detects unused imports, variables, functions, and dead code via LSP diagnostics",
-      "languages": [
-        "python"
-      ],
-      "check_type": "standard",
-      "total_entities_checked": 0,
-      "findings_count": 0,
-      "warning_count": 0,
-      "score": 1.0,
-      "finding_groups": []
-    },
-    {
-      "check_name": "function_size",
-      "description": "Checks that functions/methods do not exceed line count thresholds",
-      "languages": [
-        "rust"
-      ],
-      "check_type": "standard",
-      "total_entities_checked": 8,
-      "findings_count": 0,
-      "warning_count": 0,
-      "score": 1.0,
-      "finding_groups": []
-    },
-    {
-      "check_name": "unused_code_diagnostics",
-      "description": "Detects unused imports, variables, functions, and dead code via LSP diagnostics",
-      "languages": [
-        "rust"
-      ],
-      "check_type": "standard",
-      "total_entities_checked": 0,
-      "findings_count": 0,
-      "warning_count": 0,
-      "score": 1.0,
-      "finding_groups": []
     }
   ],
   "file_summaries": [
