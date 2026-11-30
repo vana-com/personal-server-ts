@@ -193,6 +193,31 @@ it("rejects a repeated continuation without fetching a third page", async () => 
   expect(cursors).toEqual([null, "c1"]);
 });
 
+it("rejects a continuation cycle without fetching a fourth page", async () => {
+  const cursors: (string | null)[] = [];
+  const nextCursors = ["c1", "c2", "c1"] as const;
+  const registry = createGatewayStreamSyncRegistry({
+    gatewayUrl: "https://gateway.test",
+    ownerAddress: "0x" + "11".repeat(20),
+    fetch: (async (url: string) => {
+      const nextCursor = nextCursors[cursors.length];
+      cursors.push(new URL(url).searchParams.get("cursor"));
+      if (nextCursor === undefined)
+        throw new Error("fixture received an unexpected fourth fetch");
+      return new Response(
+        JSON.stringify({
+          data: { dataPoints: [row(streamScope("acme", "", "items"), 1)] },
+          pagination: { hasMore: true, nextCursor },
+        }),
+      );
+    }) as typeof fetch,
+  });
+  await expect(registry.listStreamRows("acme")).rejects.toThrow(
+    "registry listing repeated a cursor",
+  );
+  expect(cursors).toEqual([null, "c1", "c2"]);
+});
+
 /** One listing response with the given `pagination` marker. */
 function registryWithMarker(pagination: unknown) {
   return createGatewayStreamSyncRegistry({
