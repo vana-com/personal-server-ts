@@ -82,6 +82,39 @@ it("still lists control rows only", async () => {
   ).toEqual([controlScope("acme", "")]);
 });
 
+it("a partial legacy row outside the stream-sync scope grammar does not abort the listing", async () => {
+  const { registry } = registryOverPages([
+    [
+      row(streamScope("acme", "", "items"), 3),
+      // An old raw name (`pdpp.<c>.<s>`, no `~`) with no version or hashes:
+      // legacy data, not a stream-sync row.
+      { scope: "pdpp.acme.items" },
+      row(controlScope("acme", ""), 1),
+    ],
+  ]);
+  expect(
+    (await registry.listStreamRows("acme")).map((entry) => entry.scope),
+  ).toEqual([streamScope("acme", "", "items")]);
+  expect(
+    (await registry.listControlRows()).map((entry) => entry.scope),
+  ).toEqual([controlScope("acme", "")]);
+});
+
+it("a malformed in-scope row still fails the listing instead of dropping out silently", async () => {
+  const { registry } = registryOverPages([
+    [
+      row(streamScope("acme", "", "items"), 3),
+      // A stream-scope row with no version or hashes: in scope, so it must
+      // stay explicit and never silently drop out of a listing a
+      // destructive caller relies on.
+      { scope: streamScope("acme", "", "orders") },
+    ],
+  ]);
+  await expect(registry.listStreamRows("acme")).rejects.toThrow(
+    /registry row has no valid version or hashes/,
+  );
+});
+
 it.each([
   ["missing rows", { data: {}, pagination: { hasMore: false } }],
   [
@@ -158,6 +191,31 @@ it("rejects a repeated continuation without fetching a third page", async () => 
     "registry listing repeated a cursor",
   );
   expect(cursors).toEqual([null, "c1"]);
+});
+
+it("rejects a continuation cycle without fetching a fourth page", async () => {
+  const cursors: (string | null)[] = [];
+  const nextCursors = ["c1", "c2", "c1"] as const;
+  const registry = createGatewayStreamSyncRegistry({
+    gatewayUrl: "https://gateway.test",
+    ownerAddress: "0x" + "11".repeat(20),
+    fetch: (async (url: string) => {
+      const nextCursor = nextCursors[cursors.length];
+      cursors.push(new URL(url).searchParams.get("cursor"));
+      if (nextCursor === undefined)
+        throw new Error("fixture received an unexpected fourth fetch");
+      return new Response(
+        JSON.stringify({
+          data: { dataPoints: [row(streamScope("acme", "", "items"), 1)] },
+          pagination: { hasMore: true, nextCursor },
+        }),
+      );
+    }) as typeof fetch,
+  });
+  await expect(registry.listStreamRows("acme")).rejects.toThrow(
+    "registry listing repeated a cursor",
+  );
+  expect(cursors).toEqual([null, "c1", "c2"]);
 });
 
 /** One listing response with the given `pagination` marker. */
