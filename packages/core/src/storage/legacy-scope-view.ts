@@ -324,9 +324,9 @@ export interface LegacyScopeViewPort {
   connectionsOf?(connector: string): string[];
   /**
    * True when this connector's own connections took the source over: one holds
-   * rows, was reset (generation above 1) or was deleted. A scope another
-   * connector owns (`oura-browser` owns the shared `oura.*` scopes) is not
-   * this connector's to delete, because a reset erases only its own rows.
+   * rows, was reset (generation above 1) or was deleted. It checks one
+   * connector; a source delete asks it of every connector that overlaps the
+   * source.
    * Stays true after a reset, so a delete retried after its reset is
    * answered the same. Optional like `connectionsOf`.
    */

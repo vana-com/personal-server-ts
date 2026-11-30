@@ -82,6 +82,23 @@ vi.mock("@opendatalabs/personal-server-ts-core/api", async (importOriginal) => {
   };
 });
 
+// A host whose gateway holds no copy of the scope: the tombstone answers
+// "not-registered" and the registry agrees, so the delete is durable.
+const NO_REMOTE_COPY: Pick<DeleteScopeDeps, "deleteData" | "dataPointFeed"> = {
+  dataPointFeed: {
+    getDataPoint: async () => null,
+    listDataPointsByOwner: async () => ({ dataPoints: [], cursor: null }),
+  },
+  deleteData: {
+    tombstone: async () => ({ status: "not-registered" }),
+    deleteBlobVersions: async (_scope, versions) => ({
+      deleted: versions,
+      missing: [],
+      failed: [],
+    }),
+  },
+};
+
 const KNOWN_SIG =
   "0xedbb7743cce459345238442dcfb291f234a321d253485eaa58251aa0f28ea8f1410ab988bae2657b689cd24417b41e315efc22ba333024f4a6269c424ded8d361b";
 const CONTROL_PLANE_TOKEN = "canonical-read-journey-control-plane";
@@ -175,6 +192,8 @@ interface BootOptions {
   payment?: boolean;
   dataPointFeed?: CreateServerOptions["dataPointFeed"];
   pdppEnabled?: boolean;
+  /** Further methods of other sources, each with its own declaration. */
+  extraMethods?: { methodId: string; declaration: string }[];
 }
 
 async function boot(
@@ -184,12 +203,20 @@ async function boot(
     payment = false,
     dataPointFeed,
     pdppEnabled = true,
+    extraMethods = [],
   }: BootOptions = {},
 ) {
   const dir = join(tempDir, "declarations");
   await mkdir(dir, { recursive: true });
   const path = join(dir, "declaration.json");
   await writeFile(path, declaration, "utf-8");
+  const extras = await Promise.all(
+    extraMethods.map(async ({ methodId: id, declaration: text }) => {
+      const extraPath = join(dir, `${id}.json`);
+      await writeFile(extraPath, text, "utf-8");
+      return { method_id: id, declaration_path: extraPath };
+    }),
+  );
   const gateway = {
     getBuilder: vi.fn().mockResolvedValue({
       id: BUILDER_ID,
@@ -207,8 +234,8 @@ async function boot(
       payment: { enabled: payment },
       pdpp: {
         enabled: pdppEnabled,
-        declarationPaths: [path],
-        methods: [{ method_id: methodId, declaration_path: path }],
+        declarationPaths: [path, ...extras.map((e) => e.declaration_path)],
+        methods: [{ method_id: methodId, declaration_path: path }, ...extras],
       },
     }),
     {
@@ -1815,6 +1842,13 @@ describe("selectors, payment, restart and deletion around a canonical scope", ()
 // per-scope delete refuses a canonical scope: nothing could delete a source a
 // connector took over. The connector delete now deletes the whole source.
 describe("an unswitched account deletes a taken-over source through its connector", () => {
+  beforeEach(() => {
+    durableDeleteFixture = NO_REMOTE_COPY;
+  });
+  afterEach(() => {
+    durableDeleteFixture = undefined;
+  });
+
   function connectionRows(instance: string): number {
     const db = new Database(join(tempDir, "index.db"), {
       readonly: true,
@@ -2020,6 +2054,301 @@ describe("an unswitched account deletes a taken-over source through its connecto
       }
     },
   );
+});
+
+// Desktop's "Delete data" for Oura sends the legacy id first. On a stable
+// Desktop with stream sync off, oura-browser is the connector that took the
+// oura.* scopes over, so that delete must reach it.
+describe("the owner deletes Oura from Desktop on an unswitched account", () => {
+  beforeEach(() => {
+    durableDeleteFixture = NO_REMOTE_COPY;
+  });
+  afterEach(() => {
+    durableDeleteFixture = undefined;
+  });
+
+  const GITHUB_SOURCE = "https://registry.pdpp.dev/sources/github";
+  const GITHUB_DECLARATION = JSON.stringify({
+    source_id: GITHUB_SOURCE,
+    source_kind: "connector",
+    version: "1",
+    streams: [
+      {
+        name: "profile",
+        fields: ["id", "username", "profileUrl"],
+        required_fields: ["id", "username", "profileUrl"],
+        primary_key: ["id"],
+      },
+    ],
+  });
+
+  const deleteConnector = (connector: string) =>
+    ctx!.app.request(`/v1/owner/connectors/${connector}`, {
+      method: "DELETE",
+      headers: { authorization: `Bearer ${CONTROL_PLANE_TOKEN}` },
+    });
+
+  function readDb<T>(query: (db: InstanceType<typeof Database>) => T): T {
+    const db = new Database(join(tempDir, "index.db"), {
+      readonly: true,
+      fileMustExist: true,
+    });
+    try {
+      return query(db);
+    } finally {
+      db.close();
+    }
+  }
+  const rowsOf = (instance: string) =>
+    readDb(
+      (db) =>
+        (
+          db
+            .prepare(
+              "SELECT COUNT(*) AS n FROM pdpp_records WHERE instance = ?",
+            )
+            .get(instance) as { n: number }
+        ).n,
+    );
+  const bindingOf = (instance: string) =>
+    readDb((db) =>
+      db
+        .prepare(
+          "SELECT generation, deleted_at FROM pdpp_instance_binding WHERE instance = ?",
+        )
+        .get(instance),
+    );
+
+  async function write(
+    token: string,
+    method: string,
+    stream: string,
+    instance: string,
+    record: Record<string, unknown>,
+    generation = 1,
+  ) {
+    const response = await ctx!.app.request(
+      `/v1/streams/${stream}/records/replace?method=${method}&binding_generation=${generation}`,
+      {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${token}`,
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({
+          instance,
+          emitted_at: "2026-09-10T12:00:00Z",
+          source_collected_at: "2026-09-10T06:00:00Z",
+          records: [
+            {
+              key: String(record.id),
+              data: record,
+              emitted_at: "2026-09-10T07:00:00Z",
+            },
+          ],
+        }),
+      },
+    );
+    expect(response.status).toBe(200);
+  }
+
+  async function bootOuraBrowser(withGithub = false) {
+    await ctx!.cleanup();
+    await rm(tempDir, { recursive: true, force: true });
+    await mkdir(tempDir);
+    ctx = await boot("oura-browser", {
+      extraMethods: withGithub
+        ? [{ methodId: "github-browser", declaration: GITHUB_DECLARATION }]
+        : [],
+    });
+    await legacyWrite("oura.activity", COVERED_A1);
+    await legacyWrite("oura.readiness", { days: [day("r1", "2026-09-01")] });
+    await legacyWrite("notes.manual", { text: "kept" });
+    const token = await registerTestConnection(
+      ctx.app,
+      ctx.devToken!,
+      owner,
+      OURA,
+      "oura-browser",
+    );
+    await write(
+      token,
+      "oura-browser",
+      "activity",
+      accountOne,
+      day("a1", "2026-09-01"),
+    );
+    return token;
+  }
+
+  it("answers 202 for DELETE /connectors/oura, resets oura-browser, tombstones the files and serves the next collection", async () => {
+    const token = await bootOuraBrowser(true);
+    await legacyWrite("github.profile", { username: "kept" });
+    const githubToken = await registerTestConnection(
+      ctx!.app,
+      ctx!.devToken!,
+      owner,
+      GITHUB_SOURCE,
+      "github-browser",
+    );
+    const githubInstance = `github:${owner}`;
+    await write(githubToken, "github-browser", "profile", githubInstance, {
+      id: "profile",
+      username: "kept",
+      profileUrl: "https://github.com/kept",
+    });
+
+    const deletion = await deleteConnector("oura");
+    expect(deletion.status).toBe(202);
+    expect(await deletion.json()).toMatchObject({
+      fenced: true,
+      deleteStatus: { legacy: { state: "done" }, storage: { state: "done" } },
+    });
+    expect(rowsOf(accountOne)).toBe(0);
+    expect(bindingOf(accountOne)).toEqual({ generation: 2, deleted_at: null });
+    for (const gone of ["oura.activity", "oura.readiness"]) {
+      expect(ctx!.indexManager.findLatestByScope(gone)).toBeUndefined();
+    }
+    for (const kept of ["notes.manual", "github.profile"]) {
+      expect(ctx!.indexManager.findLatestByScope(kept)).toBeDefined();
+    }
+    // Another source's connection is neither reset nor emptied.
+    expect(rowsOf(githubInstance)).toBe(1);
+    expect(bindingOf(githubInstance)).toEqual({
+      generation: 1,
+      deleted_at: null,
+    });
+
+    await write(
+      token,
+      "oura-browser",
+      "activity",
+      accountOne,
+      day("a2", "2026-09-02"),
+      2,
+    );
+    const next = await ownerGet("/v1/data/oura.activity");
+    expect(next.status).toBe(200);
+    expect(ids(next.text)).toEqual(["a2"]);
+  });
+
+  it("answers 202 to a follow-up DELETE /connectors/oura-browser without a second reset", async () => {
+    await bootOuraBrowser();
+    expect((await deleteConnector("oura")).status).toBe(202);
+    expect(bindingOf(accountOne)).toEqual({ generation: 2, deleted_at: null });
+
+    expect((await deleteConnector("oura-browser")).status).toBe(202);
+    expect((await deleteConnector("oura")).status).toBe(202);
+    expect(bindingOf(accountOne)).toEqual({ generation: 2, deleted_at: null });
+  });
+
+  it("never resets a connector whose scopes are outside the named source", async () => {
+    await bootOuraBrowser(true);
+    const githubToken = await registerTestConnection(
+      ctx!.app,
+      ctx!.devToken!,
+      owner,
+      GITHUB_SOURCE,
+      "github-browser",
+    );
+    const githubInstance = `github:${owner}`;
+    await write(githubToken, "github-browser", "profile", githubInstance, {
+      id: "profile",
+      username: "kept",
+      profileUrl: "https://github.com/kept",
+    });
+
+    // GitHub took its source over; deleting Oura leaves it alone, and no
+    // Oura connector holds anything once it is reset.
+    expect((await deleteConnector("oura")).status).toBe(202);
+    expect(rowsOf(githubInstance)).toBe(1);
+    expect(bindingOf(githubInstance)).toEqual({
+      generation: 1,
+      deleted_at: null,
+    });
+  });
+
+  it("resets the connection that owns the rows now when only an older binding of the legacy id was reset", async () => {
+    // An earlier `oura` connection was reset (generation 2); oura-browser has
+    // since taken the same scopes over on another connection.
+    await legacyWrite("oura.activity", COVERED_A1);
+    await write(
+      await ownerPdppToken(),
+      "oura",
+      "activity",
+      accountOne,
+      day("a1", "2026-09-01"),
+    );
+    expect((await deleteConnector("oura")).status).toBe(202);
+    expect(bindingOf(accountOne)).toEqual({ generation: 2, deleted_at: null });
+
+    await ctx!.cleanup();
+    ctx = await boot("oura-browser");
+    const tokenResponse = await ctx.app.request("/pdpp/v1/owner/token", {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${ctx.devToken}`,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({ source_id: OURA }),
+    });
+    expect(tokenResponse.status).toBe(200);
+    const { access_token: ownerToken } = (await tokenResponse.json()) as {
+      access_token: string;
+    };
+    const registration = await ctx.app.request(
+      `/pdpp/connections/${SECOND_ACCOUNT}`,
+      {
+        method: "PUT",
+        headers: {
+          authorization: `Bearer ${ownerToken}`,
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({
+          source_id: OURA,
+          method_id: "oura-browser",
+          label: "Browser ring",
+        }),
+      },
+    );
+    expect(registration.status).toBe(200);
+    await write(
+      ownerToken,
+      "oura-browser",
+      "activity",
+      SECOND_ACCOUNT,
+      day("b1", "2026-09-03"),
+    );
+    expect(ids((await ownerGet("/v1/data/oura.activity")).text)).toEqual([
+      "b1",
+    ]);
+
+    expect((await deleteConnector("oura")).status).toBe(202);
+    expect(rowsOf(SECOND_ACCOUNT)).toBe(0);
+    expect(bindingOf(SECOND_ACCOUNT)).toEqual({
+      generation: 2,
+      deleted_at: null,
+    });
+    expect((await ownerGet("/v1/data/oura.activity")).text).not.toContain("b1");
+  });
+
+  it("answers a retryable failure and resets nothing when the host cannot delete remotely", async () => {
+    await bootOuraBrowser();
+    durableDeleteFixture = undefined;
+
+    const refused = await deleteConnector("oura");
+    expect(refused.status).toBe(502);
+    expect(await refused.json()).toMatchObject({
+      error: { errorCode: "DELETE_TOMBSTONE_FAILED" },
+    });
+    expect(rowsOf(accountOne)).toBeGreaterThan(0);
+    expect(bindingOf(accountOne)).toEqual({ generation: 1, deleted_at: null });
+
+    // With a delete port the same request finishes.
+    durableDeleteFixture = NO_REMOTE_COPY;
+    expect((await deleteConnector("oura")).status).toBe(202);
+    expect(rowsOf(accountOne)).toBe(0);
+  });
 });
 
 describe("configured methods that share one public source", () => {

@@ -33,6 +33,7 @@ function setup(
     tookOver?: (connector: string) => boolean;
     failStep?: Map<string, "storage" | "local">;
     fail?: Set<string>;
+    localOnly?: boolean;
     reset?: (instance: string) => void;
   } = {},
 ) {
@@ -69,7 +70,12 @@ function setup(
             r.steps[step] = { status: "failed", error: "boom" } as never;
             return r;
           }
-          return result(scope, failed ? "failed" : "ok");
+          const r = result(scope, failed ? "failed" : "ok");
+          if (options.localOnly) {
+            r.durable = false;
+            r.steps.gateway = { status: "skipped", reason: "sync-disabled" };
+          }
+          return r;
         }),
     },
   };
@@ -225,18 +231,38 @@ describe("deleteCanonicalSource", () => {
     expect(audit.mock.calls.map(([scope]) => scope)).toEqual(SCOPES);
   });
 
-  it("deletes nothing for a connector whose connections do not serve the scopes another connector owns", async () => {
+  it("resets the connector that took the source over when the legacy id names it", async () => {
     const { deps, deleted, resetConnection } = setup({
       tookOver: (connector) => connector === "oura-browser",
     });
 
+    const named = await deleteCanonicalSource(deps, "oura");
+    expect(named?.length).toBe(SCOPES.length);
+    expect(deleted).toEqual(SCOPES);
+    expect(resetConnection).toHaveBeenCalledWith("oura:a");
+  });
+
+  it("deletes nothing when no connector overlapping the source took it over, or the id binds nothing", async () => {
+    const { deps, deleted, resetConnection } = setup({ tookOver: () => false });
+
     expect(await deleteCanonicalSource(deps, "oura")).toBeNull();
+    expect(
+      await deleteCanonicalSource(deps, "not-a-bound-connector"),
+    ).toBeNull();
     expect(deleted).toEqual([]);
     expect(resetConnection).not.toHaveBeenCalled();
+  });
 
-    const own = await deleteCanonicalSource(deps, "oura-browser");
-    expect(own?.length).toBe(SCOPES.length);
-    expect(resetConnection).toHaveBeenCalledWith("oura:a");
+  it("resets nothing and answers 502 when a scope's delete is not durable (local copy only)", async () => {
+    const { deps, resetConnection } = setup({ localOnly: true });
+
+    const error = await deleteCanonicalSource(deps, "oura-browser").catch(
+      (e) => e,
+    );
+
+    expect(error.code).toBe(502);
+    expect(error.message).toContain("did not land");
+    expect(resetConnection).not.toHaveBeenCalled();
   });
 
   it.each(["local", "storage"] as const)(
