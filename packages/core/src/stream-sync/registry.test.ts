@@ -1655,6 +1655,28 @@ describe("the batch policy read (OPTIONS /v1/data/batch)", () => {
     expect(reads()).toBe(2);
   });
 
+  it("ignores the policy header on an error status", async () => {
+    const stale = "rows=5;bytes=1000;requires=10";
+    const { registry, reads } = gatewayAnsweringPolicy([
+      () =>
+        new Response("busy", {
+          status: 503,
+          headers: { "batch-policy": stale },
+        }),
+      withPolicy,
+    ]);
+    await expect(registry.readBatchPolicy!()).rejects.toBeInstanceOf(
+      AmbiguousRegistryReplyError,
+    );
+    expect(registry.batchPolicy!()).toBeUndefined();
+    await expect(registry.readBatchPolicy!()).resolves.toEqual({
+      rows: 36,
+      requires: 2152,
+      bytes: 3_979_801,
+    });
+    expect(reads()).toBe(2);
+  });
+
   it("asks again after a success without the header", async () => {
     const { registry, reads } = gatewayAnsweringPolicy([
       () => new Response(null, { status: 204 }),

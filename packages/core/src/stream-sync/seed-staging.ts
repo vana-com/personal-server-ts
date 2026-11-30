@@ -288,7 +288,11 @@ export function createSeedStaging(files: StreamSyncFiles): SeedStaging {
         const id = randomId();
         await files.write("install-id", encoder.encode(id));
         return id;
-      })();
+      })().catch((error: unknown) => {
+        // A failed attempt must not be the answer for every later call.
+        installIdPromise = null;
+        throw error;
+      });
       return installIdPromise;
     },
 

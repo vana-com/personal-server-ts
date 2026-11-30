@@ -222,8 +222,10 @@ describe("initializeDatabase cas_revision migration", () => {
     try {
       const path = join(dir, "index.db");
       const crashed = new Database(path);
+      // A clean v5 database: the column add, the backfill and the stamp all
+      // run inside the failure window and must roll back together.
       createV5DataFiles(crashed);
-      crashAfterColumnAdd(crashed);
+      crashed.pragma("user_version = 5");
       crashed.exec(`
         CREATE TABLE scope_revisions (
           scope TEXT PRIMARY KEY,
@@ -245,15 +247,12 @@ describe("initializeDatabase cas_revision migration", () => {
       const inspected = new Database(path);
       try {
         expect(inspected.pragma("user_version", { simple: true })).toBe(5);
-        expect(
-          inspected
-            .prepare("SELECT path, cas_revision FROM data_files ORDER BY path")
-            .all(),
-        ).toEqual([
-          { path: "instagram/profile/a.json", cas_revision: 1 },
-          { path: "instagram/profile/b.json", cas_revision: 1 },
-          { path: "oura/activity/c.json", cas_revision: 1 },
-        ]);
+        const columns = inspected.pragma("table_info(data_files)") as Array<{
+          name: string;
+        }>;
+        expect(columns.map((column) => column.name)).not.toContain(
+          "cas_revision",
+        );
         inspected.exec("DROP TRIGGER fail_scope_update");
       } finally {
         inspected.close();
