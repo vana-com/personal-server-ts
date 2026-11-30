@@ -1465,8 +1465,8 @@ export function createPsLiteRuntime(
           const body = raw as Record<string, unknown>;
           const mismatch = modeOwnerRefusal(body.owner);
           if (mismatch) return mismatch;
-          const signStreamCutover = options.serverSigner?.signStreamCutover;
-          if (!signStreamCutover)
+          const signer = options.serverSigner;
+          if (!signer?.signStreamCutover)
             return errorResponse(
               503,
               "CUTOVER_SIGNER_UNAVAILABLE",
@@ -1474,7 +1474,8 @@ export function createPsLiteRuntime(
             );
           return jsonResponse(
             await signStreamCutoverChallenge(body, options.serverOwner!, {
-              signStreamCutover,
+              signStreamCutover: (message) =>
+                signer.signStreamCutover!(message),
             }),
           );
         }

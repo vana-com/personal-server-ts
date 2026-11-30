@@ -40,7 +40,7 @@ const signer = createServerSigner(account as unknown as ServerAccount, {
     dataPortabilityServer: "0x3333333333333333333333333333333333333333",
   },
 });
-async function build() {
+async function build(configuredSigner = signer) {
   const authority = createModeAuthority({
     store: createMemoryModeRecordStore(),
   });
@@ -58,7 +58,7 @@ async function build() {
       serverOwner: owner.address,
       gateway: {} as GatewayClient,
       accountModeAuthority: authority,
-      serverSigner: signer,
+      serverSigner: configuredSigner,
     }),
   );
   const log = createMemoryPsLiteAccessLogStore();
@@ -72,7 +72,7 @@ async function build() {
     serverOwner: owner.address,
     gateway: {} as GatewayClient,
     accountModeAuthority: authority,
-    serverSigner: signer,
+    serverSigner: configuredSigner,
     auth: createWeb3SignedPsLiteAuth({
       origin,
       ownerAddress: owner.address,
@@ -203,4 +203,18 @@ it("Full and Lite serve the same account-mode paths", async () => {
     expect((await full.fetch(request())).status).toBe(405);
     expect((await lite.fetch(request())).status).toBe(405);
   }
+});
+
+it("Lite preserves a receiver-dependent custom signer", async () => {
+  const custom = {
+    ...signer,
+    key: signer,
+    signStreamCutover(message: Parameters<typeof signer.signStreamCutover>[0]) {
+      return this.key.signStreamCutover(message);
+    },
+  };
+  const built = await build(custom);
+  const response = await post((r) => built.lite.fetch(r), challenge());
+  expect(response.status).toBe(200);
+  expect((await response.json()).policyVersion).toBe(3);
 });
