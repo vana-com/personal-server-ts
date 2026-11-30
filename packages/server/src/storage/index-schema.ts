@@ -136,17 +136,56 @@ function migrateSchema(db: Database.Database, currentVersion: number): void {
     }
   }
   if (currentVersion < 6) {
-    if (!hasColumn(db, "data_files", "cas_revision")) {
-      db.exec(
-        "ALTER TABLE data_files ADD COLUMN cas_revision INTEGER NOT NULL DEFAULT 1",
-      );
-      db.exec("UPDATE data_files SET cas_revision = version");
-    }
-    db.exec(CREATE_SCOPE_REVISIONS_SQL);
-    db.exec(`
+    // The column add and its backfill used to be two separately
+    // auto-committed statements, so a crash between them left every old
+    // row with cas_revision 1 while user_version still said < 6 — and the
+    // hasColumn guard then skipped the backfill forever on restart.
+    // Run the add, the backfill and the version advance as one
+    // transaction, and repair a database a previous runtime left in
+    // that half-migrated state.
+    db.transaction(() => {
+      if (!hasColumn(db, "data_files", "cas_revision")) {
+        db.exec(
+          "ALTER TABLE data_files ADD COLUMN cas_revision INTEGER NOT NULL DEFAULT 1",
+        );
+        db.exec("UPDATE data_files SET cas_revision = version");
+      } else {
+        // Historical partial migration: the column exists but the backfill
+        // never ran, so every pre-existing row still carries the column
+        // default 1. Repair only those untouched rows; a revision that
+        // differs from the default was set deliberately and must not be
+        // overwritten.
+        db.exec(
+          "UPDATE data_files SET cas_revision = version WHERE cas_revision = 1 AND version > 1",
+        );
+      }
+      db.exec(CREATE_SCOPE_REVISIONS_SQL);
+      db.exec(`
       INSERT OR IGNORE INTO scope_revisions (scope, cas_revision)
       SELECT scope, MAX(cas_revision) FROM data_files GROUP BY scope
     `);
+      // A previous runtime may have seeded scope_revisions with the
+      // un-backfilled MAX (1) before crashing ahead of the user_version
+      // stamp; recompute it from the repaired rows so the stale seed
+      // cannot outlive the repair. It never lowers a revision: a scope
+      // revision already above the file maximum (for example after files
+      // were deleted) keeps its value.
+      db.exec(`
+      UPDATE scope_revisions SET cas_revision = MAX(
+        cas_revision,
+        (
+          SELECT MAX(df.cas_revision) FROM data_files df
+          WHERE df.scope = scope_revisions.scope
+        )
+      ) WHERE EXISTS (
+        SELECT 1 FROM data_files df WHERE df.scope = scope_revisions.scope
+      )
+    `);
+      // Advance the version stamp with the migration so a crash after
+      // this block can never re-enter it with the backfill undone.
+      // ensureSchemaVersion still stamps the final INDEX_SCHEMA_VERSION.
+      db.pragma("user_version = 6");
+    })();
   }
   if (
     currentVersion < 7 &&

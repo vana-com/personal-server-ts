@@ -42,7 +42,7 @@ export function logicalStreamScopeParts(
 export function streamReadScope(name: string): string | null {
   // A route parameter never carries a path separator, whitespace or a control
   // character, whatever the name rule allows.
-  if (/[\\/\s\u0000-\u001f\u007f]/.test(name)) return null;
+  if (/[\\/\s\p{Cc}]/u.test(name)) return null;
   const parsed = parseScope(name);
   if (parsed) {
     if (parsed.kind !== "stream" || parsed.ns !== "") return null;
