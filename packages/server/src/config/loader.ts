@@ -11,12 +11,6 @@ function isConfigObject(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
-function parseBooleanOverride(name: string, value: string): boolean {
-  if (value === "true") return true;
-  if (value === "false") return false;
-  throw new TypeError(`${name} must be "true" or "false"`);
-}
-
 /**
  * Apply environment-variable overrides to the raw config object.
  *
@@ -56,14 +50,14 @@ function applyEnvOverrides(obj: unknown): void {
     (TUNNEL_ENABLED !== undefined || TUNNEL_BINARY_PATH !== undefined)
   ) {
     if (TUNNEL_ENABLED !== undefined)
-      tunnel.enabled = parseBooleanOverride("TUNNEL_ENABLED", TUNNEL_ENABLED);
+      tunnel.enabled = TUNNEL_ENABLED === "true";
     if (TUNNEL_BINARY_PATH) tunnel.binaryPath = TUNNEL_BINARY_PATH;
     obj.tunnel = tunnel;
   }
 
   const devUi = obj.devUi ?? {};
   if (isConfigObject(devUi) && DEV_UI_ENABLED !== undefined) {
-    devUi.enabled = parseBooleanOverride("DEV_UI_ENABLED", DEV_UI_ENABLED);
+    devUi.enabled = DEV_UI_ENABLED === "true";
     obj.devUi = devUi;
   }
 }
