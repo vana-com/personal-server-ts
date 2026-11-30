@@ -32,6 +32,7 @@ const FLUSH_INTERVAL_MS = 5_000;
 const MAX_QUEUED_RECORDS = 500;
 const REQUEST_TIMEOUT_MS = 10_000;
 const HTTP_BAD_REQUEST = 400;
+const HTTP_TOO_MANY_REQUESTS = 429;
 const HTTP_SERVER_ERROR = 500;
 
 /** Delivery attempts per batch before it is given up on and logged. */
@@ -151,7 +152,7 @@ export function createAccessReporter(
    *
    *   attempt 1 --fail--> 500 ms --> attempt 2 --fail--> 1 s --> attempt 3
    *
-   * A 4xx is the agent refusing these records, not a blip, so it is not
+   * A 4xx other than a rate limit is the agent refusing these records, so it is not
    * retried. Whatever is finally undelivered goes through `drop`, which is the
    * one place an audit gap becomes visible.
    */
@@ -228,7 +229,8 @@ export function createAccessReporter(
         reason: `refused_${response.status}`,
         permanent:
           response.status >= HTTP_BAD_REQUEST &&
-          response.status < HTTP_SERVER_ERROR,
+          response.status < HTTP_SERVER_ERROR &&
+          response.status !== HTTP_TOO_MANY_REQUESTS,
         ...(await readRefusal(response, records.length)),
       };
     } catch (err) {
