@@ -647,6 +647,133 @@ supersede those obligations. After focused red/green tests, run the repo's typec
 format and relevant Core/Lite suites, then one contract run against the real gateway. No live
 user-data walk is needed to discover these bugs.
 
+## Device-anchored stamps (2026-11-30)
+
+A device can still publish a change with a future timestamp even when its clock estimate is
+exact. Two local runs begun in one clock tick are enough: the later run must increase its
+timestamp when its run ID sorts before its predecessor's. Other devices can then lose to a
+future timestamp that no fast wall clock produced.
+
+**Recommendation: build D.** The anchor candidate fails `DragAccepted`, which refined D
+passes. The requested stop rule applies; this change records the counterexample without
+adding a wait, refusal, rewrite, declaration or new ordering field to anchor. No production
+code is changed.
+
+### Candidate and first failing check
+
+Source: `70d996416d9ee379705e966f25abb8eba930edab`. `PendingQueue` now accepts
+`Design = "anchor"`. Its estimate is `anchorRegistry + monotonic - anchorMonotonic`.
+Each registry tick advances monotonic time by either zero (sleep/lag) or one (exact elapsed),
+never faster. `Refresh` represents any gateway response; `Accept` also refreshes atomically.
+Both take the maximum of the current valid estimate and response time. The begin clamp sees
+accepted and local pending predecessors. Anchor sends stored stamps without a seal clamp,
+accepts without a clock refusal, and never rewrites pending rows.
+
+Restart uses option **b**: lose the monotonic epoch and block new stamps until a fresh
+response. Durable stamps survive. Unstamped collection and its replay are outside this queue
+abstraction. The initial state has a fresh anchor at registry time 1; it does not establish
+first-ever collection behavior. Option a (wall plus persisted offset) is not selected because
+wall jumps would again permit future proposals. Its mutant was not run after the stop rule.
+
+Expect it to work because: an exact-or-slow monotonic estimate initialized from registry time
+cannot exceed registry time, and the pending-inclusive clamp preserves local begin order.
+The check separates that estimate from the **final run stamp**; the clamp invalidates the
+argument that the final stamp also cannot exceed registry time.
+
+TLC's finished counterexample is retained in
+[`traces/PendingQueueAnchor.txt`](traces/PendingQueueAnchor.txt):
+
+1. Registry time and the anchor estimate are both 1.
+2. Run 2 begins with stamp 1 and ends locally, leaving pending rows.
+3. Run 1 begins at the same tick. `clampRunStart` sees pending `(1,2)` and chooses `(2,1)`
+   so the later run wins the run-ID tie.
+4. Run 1 ends, sends, and is accepted at registry time 1 with stamp 2. `DragAccepted` fails.
+
+No tick, sleep, restart, dishonest client or fast wall clock occurs in this trace. The anchor
+estimate remains 1 throughout. Sending the predecessor first does not remove the synthesized
+future stamp; publication order is not the cause. The production SQL has exactly this branch:
+`localdb/admit.ts:392`, `ELSE h.o + 1`. The held maximum includes unpublished records and
+floors. The candidate solves the earlier equal-stamp queue tie by creating a future stamp;
+it does not remove the conflict between the two promises.
+
+### TLC results and limits
+
+Tools 1.7.4 / TLC 2.19, OpenJDK 17.0.21.1, verified jar SHA-256
+`936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88`.
+Jobs ran sequentially with `nice -n 19 ionice -c3`, two workers, `-Xmx1g`, `-fp 0`,
+`-seed 1`, a 60-second timeout, and disk-backed scratch under
+`~/.tmp/clock-anchor-tlc/`. The final runs also put Java temporary files there.
+Receipts and model/config/trace hashes are in the `deviceAnchoredStamps` object of
+[`PendingClock.results.json`](PendingClock.results.json). Its older top-level receipts retain
+their historical pins; they refer to the files before this queue extension.
+
+| Config | Result | Generated / distinct | Depth | Seconds |
+| --- | --- | ---: | ---: | ---: |
+| `PendingQueueAnchor` | FAIL `DragAccepted`, exit 12 | 3382 / 1267 | 7 | 0.87 |
+| `PendingQueueGood` (refined D control) | PASS, exhausted, exit 0 | 1074 / 540 | 12 | 0.79 |
+
+The queue bounds are one device, two ended local runs, either run-ID order, registry ticks
+1..3, one sent run at a time, and raw `(stamp, runId)` ordering. The D control exhausts the
+same 540 distinct states as its historical check. Anchor's search stops on the failure;
+its queued states are not an exhaustive pass for any other property.
+
+| Property group | Anchor status |
+| --- | --- |
+| `DragAccepted` | Finished counterexample above; D control passes. |
+| `BeginAfterPendingWins`, `AcceptedImmutable`, `AnchorBound`, `AnchorNeverBackwards` | Enabled in the failing job; no completed verdict. D control passes the first two. |
+| `Converged`, `BeginAfterWins`, `SameRunOrder`, `DeleteWinsTie`, `SeedLoses`, `CausalNoFlip`, `ConcurrentNoFlip`, `ReaderAgrees`, `DragEff` | Not checked for anchor: the stop rule prevented extending/running `PendingClock`. |
+| `RetryBound`, `RetryAccepts` | Vacuous for anchor: no refusal or retry transition. |
+
+The requested backwards-anchor, wall-instead-of-monotonic and ignore-pending-clamp mutants
+were **not run**, because the unmutated candidate already fails a property D passes. None
+is claimed killed. Sleep and restart transitions exist in the model, but their complete
+reachable graph was not checked. The full property and mutant matrix remains unperformed
+under the stop rule; these two jobs are sufficient to reject the candidate as specified.
+
+An exact-or-slow estimate can lag registry time without a bound during sleep. A fresh response
+catches up the estimate, but cannot change a run stamp already stored. A later collection
+that has not applied another device's edit may therefore rank below it; no real-time freshness
+promise follows. `BeginAfterWins` promises order after **applying** an edit, not after an
+unobserved edit happened elsewhere. This job does not settle that separate freshness question.
+Dishonest or buggy clients can ignore anchor entirely, and an unchanged gateway accepts their
+future stamps. Even for honest clients, the trace above disproves the accepted drag guarantee.
+
+### Code surface against refined D
+
+Use the preceding section's unit: a statement, call, construction or comparison that directly
+takes or reads a run stamp, excluding types, comments, tests and propagated-record comparisons.
+The earlier **43 Core / 1 Lite** inventory covers the broad run-stamp path, not 44 mandatory
+edits. Anchor keeps most of those readers and comparators. Its focused audit is **8 Core
+stamp sites**, detailed below, plus Lite's existing forwarding site (`sync.ts:707`). This is
+a source audit of a rejected design, not a complete implementation estimate.
+
+| Core file | Count | Sites and role |
+| --- | ---: | --- |
+| `localdb/run-intake.ts` | 1 | 477: `observedAt` / `deps.now()` proposal, currently permitting caller time up to `deps.now() + 300_000`. Anchor must own this choice. |
+| `localdb/admit.ts` | 2 | 345: mixed held maximum; 390: begin clamp. Both stay pending-inclusive in the candidate; their `+1` branch causes the failure. |
+| `localdb/system-streams.ts` | 5 | 213: outbox time creation; 261: deletion begin; 331: replacement outbox time; 350: floor raise; 367: forwarding the outbox stamp to begin. The floor and replacement raises can also exceed registry time. |
+
+Three outbox producer sites (213, 331, 350) are additional to the earlier 43-site list.
+Including those under the same rule makes the shared audit inventory **46 Core / 1 Lite**;
+they also matter to D. Anchor's six proposal/forwarding sites and two clamp sites form the
+8-site subset, not an 8-file estimate.
+
+Supporting work sits outside that run-stamp count: one Core response hook at
+`stream-sync/registry.ts:217` (`await baseFetch`), a new clock port/state owner, and clock
+injection in Server `bootstrap.ts:971` and Lite `sync.ts:631`, both currently `now: Date.now`.
+`deps.now()` also supplies lifecycle timestamps, so replacing the entire clock dependency
+would couple those to a stamp clock. The stamp clock needs its own port. Today the registry
+adapter reads no server-time field or `Date` header. Anchor requires trusted registry time
+on every response; availability and precision of that response time were not verified here.
+If the gateway does not supply it, anchor needs a response field/header change even though
+it adds no run declaration or refusal. Ordinary row `changedAt` is not response time.
+
+D retains its larger accepted-provenance, pending-rebuild and queue-sealing work, authenticated
+run declarations on single/batch publication, reader validation, and gateway clock refusal.
+Anchor removes that proposed declaration/refusal work, but it fails the property those changes
+protect. Any anchor-plus-wait or logical-order variant is a different design and was not built
+or checked here.
+
 ## Finality cap (proposed, checked before it is built; 2026-11-20)
 
 `FinalityCap.tla` checks a proposed **upper cap on record stamps** before anyone builds it. It is a new,

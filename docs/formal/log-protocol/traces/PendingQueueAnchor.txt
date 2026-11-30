@@ -1,0 +1,125 @@
+Error: Invariant DragAccepted is violated.
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+/\ off = -2
+/\ anchorValid = TRUE
+/\ snap = <<{}, {}>>
+/\ accepted = {}
+/\ o = <<0, 0>>
+/\ t = 1
+/\ monotonic = 0
+/\ finality = <<0, 0>>
+/\ bodyO = <<0, 0>>
+/\ anchorMonotonic = 0
+/\ anchorRegistry = 1
+/\ queue = <<>>
+/\ sent = 0
+/\ begun = {}
+/\ ended = {}
+
+State 2: <Begin module PendingQueue>
+/\ off = -2
+/\ anchorValid = TRUE
+/\ snap = <<{}, {}>>
+/\ accepted = {}
+/\ o = <<0, 1>>
+/\ t = 1
+/\ monotonic = 0
+/\ finality = <<0, 0>>
+/\ bodyO = <<0, 1>>
+/\ anchorMonotonic = 0
+/\ anchorRegistry = 1
+/\ queue = <<2>>
+/\ sent = 0
+/\ begun = {2}
+/\ ended = {}
+
+State 3: <End module PendingQueue>
+/\ off = -2
+/\ anchorValid = TRUE
+/\ snap = <<{}, {}>>
+/\ accepted = {}
+/\ o = <<0, 1>>
+/\ t = 1
+/\ monotonic = 0
+/\ finality = <<0, 0>>
+/\ bodyO = <<0, 1>>
+/\ anchorMonotonic = 0
+/\ anchorRegistry = 1
+/\ queue = <<2>>
+/\ sent = 0
+/\ begun = {2}
+/\ ended = {2}
+
+State 4: <Begin module PendingQueue>
+/\ off = -2
+/\ anchorValid = TRUE
+/\ snap = <<{2}, {}>>
+/\ accepted = {}
+/\ o = <<2, 1>>
+/\ t = 1
+/\ monotonic = 0
+/\ finality = <<0, 0>>
+/\ bodyO = <<2, 1>>
+/\ anchorMonotonic = 0
+/\ anchorRegistry = 1
+/\ queue = <<2, 1>>
+/\ sent = 0
+/\ begun = {1, 2}
+/\ ended = {2}
+
+State 5: <End module PendingQueue>
+/\ off = -2
+/\ anchorValid = TRUE
+/\ snap = <<{2}, {}>>
+/\ accepted = {}
+/\ o = <<2, 1>>
+/\ t = 1
+/\ monotonic = 0
+/\ finality = <<0, 0>>
+/\ bodyO = <<2, 1>>
+/\ anchorMonotonic = 0
+/\ anchorRegistry = 1
+/\ queue = <<2, 1>>
+/\ sent = 0
+/\ begun = {1, 2}
+/\ ended = {1, 2}
+
+State 6: <Send module PendingQueue>
+/\ off = -2
+/\ anchorValid = TRUE
+/\ snap = <<{2}, {}>>
+/\ accepted = {}
+/\ o = <<2, 1>>
+/\ t = 1
+/\ monotonic = 0
+/\ finality = <<0, 0>>
+/\ bodyO = <<2, 1>>
+/\ anchorMonotonic = 0
+/\ anchorRegistry = 1
+/\ queue = <<2, 1>>
+/\ sent = 1
+/\ begun = {1, 2}
+/\ ended = {1, 2}
+
+State 7: <Accept module PendingQueue>
+/\ off = -2
+/\ anchorValid = TRUE
+/\ snap = <<{2}, {}>>
+/\ accepted = {1}
+/\ o = <<2, 1>>
+/\ t = 1
+/\ monotonic = 0
+/\ finality = <<1, 0>>
+/\ bodyO = <<2, 1>>
+/\ anchorMonotonic = 0
+/\ anchorRegistry = 1
+/\ queue = <<2, 1>>
+/\ sent = 0
+/\ begun = {1, 2}
+/\ ended = {1, 2}
+
+3382 states generated, 1267 distinct states found, 586 states left on queue.
+The depth of the complete state graph search is 7.
+The average outdegree of the complete state graph is 2 (minimum is 0, the maximum 5 and the 95th percentile is 4).
+Finished in 00s at (2026-11-30 16:02:22)

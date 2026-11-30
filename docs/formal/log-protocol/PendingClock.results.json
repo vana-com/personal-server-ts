@@ -682,5 +682,182 @@
         "Finished in 00s at (2026-11-30 15:49:42)"
       ]
     }
-  ]
+  ],
+  "deviceAnchoredStamps": {
+    "date": "2026-11-30",
+    "sourceCommit": "70d996416d9ee379705e966f25abb8eba930edab",
+    "recommendation": "build D",
+    "stopReason": "Anchor fails DragAccepted that refined D passes: pending-inclusive clamp synthesizes a future stamp even with an exact anchor.",
+    "historicalReceipts": "Top-level model/config pins and results refer to their historical versions at sourceCommit; the changed queue model is pinned separately here.",
+    "design": "anchorRegistry + monotonicNow - anchorMonotonic; max refresh on every modeled response; pending-inclusive begin clamp; no refusal, rewrite or send clamp",
+    "restart": "option b: invalidate monotonic epoch, block new stamps until fresh contact; unstamped collection and its replay are outside this queue abstraction",
+    "coldStart": "Starts from a successful response at registry time 1; unanchored first-ever collection not explored after stop rule.",
+    "bounds": {
+      "devices": 1,
+      "runs": 2,
+      "registryTicks": [
+        1,
+        3
+      ],
+      "monotonicPerRegistryTick": [
+        0,
+        1
+      ],
+      "clockSkewForAnchor": 0,
+      "acceptedOrder": "raw (stamp, runId)",
+      "crashScope": "monotonic epoch only; durable state survives"
+    },
+    "command": "nice -n 19 ionice -c3 timeout 60 java -XX:+UseParallelGC -Xmx1g -Djava.io.tmpdir=\"$TLC_OUTPUT\" -cp \"$TLA2TOOLS\" tlc2.TLC -workers 2 -fp 0 -seed 1 -metadir \"$TLC_OUTPUT/$cfg\" -config \"$cfg.cfg\" PendingQueue",
+    "jarSha256": "936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88",
+    "java": "OpenJDK 17.0.21.1",
+    "workers": 2,
+    "heap": "1 GiB",
+    "parallelJobs": 1,
+    "fp": 0,
+    "seed": 1,
+    "modelSha256": {
+      "PendingQueue.tla": "607a3b0e2993a02aa889c231d4f9ced9f250cdfd9e6dd831064132009cdad88e"
+    },
+    "configSha256": {
+      "PendingQueueAnchor": "a342e508fa888f14b105f440402b7cbc03e6c43fe808924f648ed2e9bafc1413",
+      "PendingQueueGood": "3303381f50c6cd6785596a45ee0643ca9a92db51e1de64f7bc0694b341cd9bf4"
+    },
+    "traceSha256": {
+      "traces/PendingQueueAnchor.txt": "09bd7e07b929f597103234c5e7c6744f606d1e66e0b301f3207e88178d0b9c0f"
+    },
+    "runs": [
+      {
+        "config": "PendingQueueAnchor",
+        "model": "PendingQueue",
+        "exit": 12,
+        "seconds": 0.87,
+        "timeoutSeconds": 60,
+        "counts": [
+          "3382",
+          "1267",
+          "586"
+        ],
+        "depth": "7",
+        "failed": [
+          "DragAccepted"
+        ],
+        "result": "COUNTEREXAMPLE; stop rule triggered",
+        "receipt": [
+          "Error: Invariant DragAccepted is violated.",
+          "3382 states generated, 1267 distinct states found, 586 states left on queue.",
+          "The depth of the complete state graph search is 7.",
+          "Finished in 00s at (2026-11-30 16:02:22)"
+        ]
+      },
+      {
+        "config": "PendingQueueGood",
+        "model": "PendingQueue",
+        "exit": 0,
+        "seconds": 0.79,
+        "timeoutSeconds": 60,
+        "counts": [
+          "1074",
+          "540",
+          "0"
+        ],
+        "depth": "12",
+        "failed": [],
+        "result": "PASS; finished exhaustive search",
+        "receipt": [
+          "Model checking completed. No error has been found.",
+          "1074 states generated, 540 distinct states found, 0 states left on queue.",
+          "The depth of the complete state graph search is 12.",
+          "Finished in 00s at (2026-11-30 16:02:23)"
+        ]
+      }
+    ],
+    "notRunAfterStop": [
+      "PendingClock anchor variant and its property suite",
+      "anchor backwards mutant",
+      "wall instead of monotonic mutant",
+      "begin clamp ignores pending mutant",
+      "restart option a mutant",
+      "full sleep/restart exhaustion"
+    ],
+    "vacuous": [
+      "RetryBound",
+      "RetryAccepts"
+    ],
+    "counterexample": [
+      {
+        "action": "Initial",
+        "registry": 1,
+        "anchor": 1
+      },
+      {
+        "action": "Begin(2)",
+        "stamp": 1
+      },
+      {
+        "action": "End(2)"
+      },
+      {
+        "action": "Begin(1)",
+        "stamp": 2,
+        "cause": "run ID 1 sorts before held pending run ID 2"
+      },
+      {
+        "action": "End(1)"
+      },
+      {
+        "action": "Send(1)"
+      },
+      {
+        "action": "Accept",
+        "registry": 1,
+        "acceptedStamp": 2
+      }
+    ],
+    "codeSurface": {
+      "originalInventory": {
+        "core": 43,
+        "lite": 1
+      },
+      "anchorFocusedCoreStampSites": {
+        "localdb/run-intake.ts": [
+          477
+        ],
+        "localdb/admit.ts": [
+          345,
+          390
+        ],
+        "localdb/system-streams.ts": [
+          213,
+          261,
+          331,
+          350,
+          367
+        ]
+      },
+      "anchorFocusedCoreStampSiteCount": 8,
+      "additionalToOriginalInventory": {
+        "localdb/system-streams.ts": [
+          213,
+          331,
+          350
+        ]
+      },
+      "sharedInventoryWithAdditionalOutboxSites": {
+        "core": 46,
+        "lite": 1
+      },
+      "supportingSites": {
+        "core/stream-sync/registry.ts": [
+          217
+        ],
+        "server/bootstrap.ts": [
+          971
+        ],
+        "lite/sync.ts": [
+          631
+        ]
+      },
+      "wire": "No declaration or refusal proposed; trusted registry time on every response is still required and availability was not verified."
+    }
+  }
 }
