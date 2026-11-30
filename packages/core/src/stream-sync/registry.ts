@@ -867,7 +867,8 @@ export function parseBatchPolicy(
   if (header === null) return undefined;
   const fields = new Map<string, number>();
   for (const part of header.split(";")) {
-    const [key, value] = part.trim().split("=");
+    const [rawKey, value] = part.trim().split("=");
+    const key = rawKey?.trim();
     if (
       key !== "rows" &&
       key !== "bytes" &&
