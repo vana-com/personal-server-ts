@@ -660,17 +660,19 @@ export function createGatewayStreamSyncRegistry(
             );
           })
           .then((res) => {
+            if (res.status === 404 || res.status === 405) return undefined;
+            if (res.status < 200 || res.status >= 300) {
+              if (!signal) policyRead = undefined;
+              throw new AmbiguousRegistryReplyError(
+                `registry batch policy read answered ${res.status}`,
+              );
+            }
             const policy = parseBatchPolicy(res.headers.get("batch-policy"));
             if (policy !== undefined) {
               batchPolicy = policy;
               return policy;
             }
-            if (res.status === 404 || res.status === 405) return undefined;
             if (!signal) policyRead = undefined;
-            if (res.status < 200 || res.status >= 300)
-              throw new AmbiguousRegistryReplyError(
-                `registry batch policy read answered ${res.status}`,
-              );
             return undefined;
           })
           .catch((error: unknown) => {
