@@ -218,14 +218,15 @@ export function parseRetryAfterHeader(
   return Number.isFinite(date) ? Math.max(0, date - nowMs) : undefined;
 }
 
-const RETRY_AFTER_IN_BODY = /"retryAfter"\s*:\s*"?(\d+(?:\.\d+)?)"?/;
+const RETRY_AFTER_IN_BODY =
+  /"retryAfter"\s*:\s*(?:"(\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)"|(\d+(?:\.\d+)?(?:[eE][+-]?\d+)?))\s*(?=[,}])/;
 
 /** The JSON body's `retryAfter` (seconds), for a browser that cannot read the header. */
 export function parseRetryAfterBody(
   text: string | null | undefined,
 ): number | undefined {
   const match = text ? RETRY_AFTER_IN_BODY.exec(text) : null;
-  return match ? finiteMs(Number(match[1]) * 1000) : undefined;
+  return match ? finiteMs(Number(match[1] ?? match[2]) * 1000) : undefined;
 }
 
 /** A wait from the wire is a whole number of milliseconds or nothing. */
