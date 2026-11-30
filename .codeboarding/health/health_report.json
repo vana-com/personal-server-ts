@@ -1,60 +1,8 @@
 {
   "repository_name": ".codeboarding-target",
-  "timestamp": "2026-11-24T00:45:36.762769+00:00",
-  "overall_score": 0.9717661241711875,
+  "timestamp": "2026-11-30T18:23:47.912500+00:00",
+  "overall_score": 0.9713424530489218,
   "check_summaries": [
-    {
-      "check_name": "function_size",
-      "description": "Checks that functions/methods do not exceed line count thresholds",
-      "languages": [
-        "python"
-      ],
-      "check_type": "standard",
-      "total_entities_checked": 47,
-      "findings_count": 0,
-      "warning_count": 0,
-      "score": 1.0,
-      "finding_groups": []
-    },
-    {
-      "check_name": "unused_code_diagnostics",
-      "description": "Detects unused imports, variables, functions, and dead code via LSP diagnostics",
-      "languages": [
-        "python"
-      ],
-      "check_type": "standard",
-      "total_entities_checked": 0,
-      "findings_count": 0,
-      "warning_count": 0,
-      "score": 1.0,
-      "finding_groups": []
-    },
-    {
-      "check_name": "function_size",
-      "description": "Checks that functions/methods do not exceed line count thresholds",
-      "languages": [
-        "rust"
-      ],
-      "check_type": "standard",
-      "total_entities_checked": 8,
-      "findings_count": 0,
-      "warning_count": 0,
-      "score": 1.0,
-      "finding_groups": []
-    },
-    {
-      "check_name": "unused_code_diagnostics",
-      "description": "Detects unused imports, variables, functions, and dead code via LSP diagnostics",
-      "languages": [
-        "rust"
-      ],
-      "check_type": "standard",
-      "total_entities_checked": 0,
-      "findings_count": 0,
-      "warning_count": 0,
-      "score": 1.0,
-      "finding_groups": []
-    },
     {
       "check_name": "function_size",
       "description": "Checks that functions/methods do not exceed line count thresholds",
@@ -63,10 +11,10 @@
         "typescript"
       ],
       "check_type": "standard",
-      "total_entities_checked": 8228,
-      "findings_count": 227,
-      "warning_count": 227,
-      "score": 0.9724112785610112,
+      "total_entities_checked": 8559,
+      "findings_count": 240,
+      "warning_count": 240,
+      "score": 0.9719593410445145,
       "finding_groups": [
         {
           "severity": "warning",
@@ -84,8 +32,8 @@
               "entity_name": "packages.lite.src.canonical-store.createLiteCanonicalStore",
               "file_path": "packages/lite/src/canonical-store.ts",
               "line_start": 393,
-              "line_end": 2384,
-              "metric_value": 1991
+              "line_end": 2392,
+              "metric_value": 1999
             },
             {
               "entity_name": "packages.server.src.storage.pdpp-replica-visibility-view.createReplicaVisibilityView",
@@ -97,9 +45,9 @@
             {
               "entity_name": "packages.server.src.bootstrap.bootstrapServer",
               "file_path": "packages/server/src/bootstrap.ts",
-              "line_start": 421,
-              "line_end": 2143,
-              "metric_value": 1722
+              "line_start": 440,
+              "line_end": 2240,
+              "metric_value": 1800
             },
             {
               "entity_name": "packages.server.src.storage.pdpp-records-sqlite-store.createSqliteRecordStore",
@@ -118,23 +66,23 @@
             {
               "entity_name": "packages.core.src.api.index.handlePersonalServerDataRequest",
               "file_path": "packages/core/src/api/index.ts",
-              "line_start": 2804,
-              "line_end": 4196,
-              "metric_value": 1392
+              "line_start": 2812,
+              "line_end": 4206,
+              "metric_value": 1394
             },
             {
               "entity_name": "packages.core.src.sync.engine.sync-manager.createSyncManager",
               "file_path": "packages/core/src/sync/engine/sync-manager.ts",
-              "line_start": 395,
-              "line_end": 1784,
-              "metric_value": 1389
+              "line_start": 402,
+              "line_end": 1788,
+              "metric_value": 1386
             },
             {
               "entity_name": "packages.core.src.api.index.handlePersonalServerDataRequest.withApiErrors() callback",
               "file_path": "packages/core/src/api/index.ts",
-              "line_start": 2818,
-              "line_end": 4195,
-              "metric_value": 1377
+              "line_start": 2826,
+              "line_end": 4205,
+              "metric_value": 1379
             },
             {
               "entity_name": "scripts.e2e-x402-lite.main",
@@ -142,6 +90,13 @@
               "line_start": 510,
               "line_end": 1887,
               "metric_value": 1377
+            },
+            {
+              "entity_name": "packages.core.src.localdb.delete.createConnectionDeleter",
+              "file_path": "packages/core/src/localdb/delete.ts",
+              "line_start": 229,
+              "line_end": 1562,
+              "metric_value": 1333
             },
             {
               "entity_name": "packages.server.src.storage.pdpp-replication-receiver.createReplicaReceiver",
@@ -165,6 +120,13 @@
               "metric_value": 1039
             },
             {
+              "entity_name": "packages.lite.src.storage.createPersistentPsLiteStorage",
+              "file_path": "packages/lite/src/storage.ts",
+              "line_start": 582,
+              "line_end": 1612,
+              "metric_value": 1030
+            },
+            {
               "entity_name": "packages.core.src.storage.legacy-scope-view.createLegacyScopeView",
               "file_path": "packages/core/src/storage/legacy-scope-view.ts",
               "line_start": 371,
@@ -174,16 +136,9 @@
             {
               "entity_name": "packages.lite.src.runtime.createPsLiteRuntime",
               "file_path": "packages/lite/src/runtime.ts",
-              "line_start": 945,
-              "line_end": 1927,
-              "metric_value": 982
-            },
-            {
-              "entity_name": "packages.lite.src.storage.createPersistentPsLiteStorage",
-              "file_path": "packages/lite/src/storage.ts",
-              "line_start": 580,
-              "line_end": 1553,
-              "metric_value": 973
+              "line_start": 950,
+              "line_end": 1950,
+              "metric_value": 1000
             },
             {
               "entity_name": "packages.server.src.storage.pdpp-replica-reconciler.createReplicaReconciler",
@@ -207,13 +162,6 @@
               "metric_value": 807
             },
             {
-              "entity_name": "packages.core.src.localdb.delete.createConnectionDeleter",
-              "file_path": "packages/core/src/localdb/delete.ts",
-              "line_start": 132,
-              "line_end": 897,
-              "metric_value": 765
-            },
-            {
               "entity_name": "scripts.pdpp-replica-owner-composition.createOwnerComposition",
               "file_path": "scripts/pdpp-replica-owner-composition.ts",
               "line_start": 233,
@@ -223,9 +171,9 @@
             {
               "entity_name": "packages.core.src.localdb.run-intake.createRunIntakeStore",
               "file_path": "packages/core/src/localdb/run-intake.ts",
-              "line_start": 208,
-              "line_end": 952,
-              "metric_value": 744
+              "line_start": 209,
+              "line_end": 956,
+              "metric_value": 747
             },
             {
               "entity_name": "packages.enclave.src.fleet.placement.openFleetController",
@@ -237,8 +185,8 @@
             {
               "entity_name": "packages.lite.src.runtime.handleMcpRoute",
               "file_path": "packages/lite/src/runtime.ts",
-              "line_start": 1938,
-              "line_end": 2664,
+              "line_start": 1961,
+              "line_end": 2687,
               "metric_value": 726
             },
             {
@@ -263,6 +211,13 @@
               "metric_value": 702
             },
             {
+              "entity_name": "packages.core.src.localdb.run-end.createRunEndStore",
+              "file_path": "packages/core/src/localdb/run-end.ts",
+              "line_start": 156,
+              "line_end": 822,
+              "metric_value": 666
+            },
+            {
               "entity_name": "packages.server.src.storage.pdpp-replication-sqlite.createReplicationJournal",
               "file_path": "packages/server/src/storage/pdpp-replication-sqlite.ts",
               "line_start": 177,
@@ -270,32 +225,46 @@
               "metric_value": 664
             },
             {
-              "entity_name": "packages.core.src.localdb.run-end.createRunEndStore",
-              "file_path": "packages/core/src/localdb/run-end.ts",
-              "line_start": 155,
-              "line_end": 785,
-              "metric_value": 630
+              "entity_name": "packages.core.src.localdb.log-publish.snapshotRound",
+              "file_path": "packages/core/src/localdb/log-publish.ts",
+              "line_start": 895,
+              "line_end": 1532,
+              "metric_value": 637
             },
             {
               "entity_name": "packages.lite.src.client.startPersonalServer",
               "file_path": "packages/lite/src/client.ts",
-              "line_start": 133,
-              "line_end": 743,
-              "metric_value": 610
+              "line_start": 168,
+              "line_end": 798,
+              "metric_value": 630
             },
             {
               "entity_name": "packages.lite.src.runtime.createPsLiteRuntime.fetch",
               "file_path": "packages/lite/src/runtime.ts",
-              "line_start": 1321,
-              "line_end": 1925,
-              "metric_value": 604
+              "line_start": 1326,
+              "line_end": 1948,
+              "metric_value": 622
             },
             {
               "entity_name": "packages.lite.src.runtime.createPsLiteRuntime.fetch.withProtocolErrors() callback",
               "file_path": "packages/lite/src/runtime.ts",
-              "line_start": 1322,
-              "line_end": 1924,
-              "metric_value": 602
+              "line_start": 1327,
+              "line_end": 1947,
+              "metric_value": 620
+            },
+            {
+              "entity_name": "packages.core.src.localdb.run-end.createRunEndStore.finish.complete",
+              "file_path": "packages/core/src/localdb/run-end.ts",
+              "line_start": 172,
+              "line_end": 789,
+              "metric_value": 617
+            },
+            {
+              "entity_name": "packages.lite.src.sync.createPsLiteSyncManager",
+              "file_path": "packages/lite/src/sync.ts",
+              "line_start": 405,
+              "line_end": 1006,
+              "metric_value": 601
             },
             {
               "entity_name": "packages.lite.src.replication-engine.createLiteReplicaEngine",
@@ -312,6 +281,13 @@
               "metric_value": 592
             },
             {
+              "entity_name": "packages.core.src.localdb.sync.createLocalSync",
+              "file_path": "packages/core/src/localdb/sync.ts",
+              "line_start": 126,
+              "line_end": 713,
+              "metric_value": 587
+            },
+            {
               "entity_name": "packages.server.src.storage.import-operations.createImportOperations",
               "file_path": "packages/server/src/storage/import-operations.ts",
               "line_start": 69,
@@ -319,11 +295,11 @@
               "metric_value": 582
             },
             {
-              "entity_name": "packages.core.src.localdb.run-end.createRunEndStore.finish.complete",
-              "file_path": "packages/core/src/localdb/run-end.ts",
-              "line_start": 171,
-              "line_end": 752,
-              "metric_value": 581
+              "entity_name": "packages.core.src.storage.adapters.gdrive.createGoogleDriveStorageAdapter",
+              "file_path": "packages/core/src/storage/adapters/gdrive.ts",
+              "line_start": 84,
+              "line_end": 664,
+              "metric_value": 580
             },
             {
               "entity_name": "scripts.pdpp-replica-live-journey.openReplicaRuntime",
@@ -333,6 +309,20 @@
               "metric_value": 573
             },
             {
+              "entity_name": "packages.core.src.stream-sync.registry.createGatewayStreamSyncRegistry",
+              "file_path": "packages/core/src/stream-sync/registry.ts",
+              "line_start": 231,
+              "line_end": 793,
+              "metric_value": 562
+            },
+            {
+              "entity_name": "packages.lite.src.additions-transport.createPsLiteAdditionsTransport",
+              "file_path": "packages/lite/src/additions-transport.ts",
+              "line_start": 70,
+              "line_end": 629,
+              "metric_value": 559
+            },
+            {
               "entity_name": "packages.core.src.storage.legacy-scope-view.createLegacyScopeView.chooseBody",
               "file_path": "packages/core/src/storage/legacy-scope-view.ts",
               "line_start": 786,
@@ -340,18 +330,18 @@
               "metric_value": 558
             },
             {
-              "entity_name": "packages.core.src.localdb.log-publish.snapshotRound",
-              "file_path": "packages/core/src/localdb/log-publish.ts",
-              "line_start": 815,
-              "line_end": 1349,
-              "metric_value": 534
+              "entity_name": "packages.core.src.localdb.resolve.createLocalResolver",
+              "file_path": "packages/core/src/localdb/resolve.ts",
+              "line_start": 295,
+              "line_end": 837,
+              "metric_value": 542
             },
             {
-              "entity_name": "packages.core.src.stream-sync.registry.createGatewayStreamSyncRegistry",
-              "file_path": "packages/core/src/stream-sync/registry.ts",
-              "line_start": 184,
-              "line_end": 711,
-              "metric_value": 527
+              "entity_name": "packages.enclave.src.central.bootstrap.startFleetCentral",
+              "file_path": "packages/enclave/src/central/bootstrap.ts",
+              "line_start": 92,
+              "line_end": 618,
+              "metric_value": 526
             },
             {
               "entity_name": "packages.core.test-support.localdb.conformance.runDriverConformance",
@@ -368,25 +358,18 @@
               "metric_value": 524
             },
             {
-              "entity_name": "packages.lite.src.additions-transport.createPsLiteAdditionsTransport",
-              "file_path": "packages/lite/src/additions-transport.ts",
-              "line_start": 69,
-              "line_end": 592,
-              "metric_value": 523
+              "entity_name": "packages.core.src.localdb.log-apply.loadProgressivelyWith",
+              "file_path": "packages/core/src/localdb/log-apply.ts",
+              "line_start": 940,
+              "line_end": 1460,
+              "metric_value": 520
             },
             {
-              "entity_name": "packages.enclave.src.central.bootstrap.startFleetCentral",
-              "file_path": "packages/enclave/src/central/bootstrap.ts",
-              "line_start": 80,
-              "line_end": 598,
-              "metric_value": 518
-            },
-            {
-              "entity_name": "packages.core.src.localdb.resolve.createLocalResolver",
-              "file_path": "packages/core/src/localdb/resolve.ts",
-              "line_start": 295,
-              "line_end": 812,
-              "metric_value": 517
+              "entity_name": "packages.core.src.localdb.listing.createLocalListing",
+              "file_path": "packages/core/src/localdb/listing.ts",
+              "line_start": 137,
+              "line_end": 656,
+              "metric_value": 519
             },
             {
               "entity_name": "packages.stream-sync.src.vectors.runVectors",
@@ -410,18 +393,18 @@
               "metric_value": 507
             },
             {
+              "entity_name": "packages.server.src.localdb.legacy-access.openLegacyAccess",
+              "file_path": "packages/server/src/localdb/legacy-access.ts",
+              "line_start": 90,
+              "line_end": 594,
+              "metric_value": 504
+            },
+            {
               "entity_name": "packages.server.src.mcp.durable-state.openMcpDurableState",
               "file_path": "packages/server/src/mcp/durable-state.ts",
               "line_start": 152,
               "line_end": 645,
               "metric_value": 493
-            },
-            {
-              "entity_name": "packages.server.src.localdb.legacy-access.openLegacyAccess",
-              "file_path": "packages/server/src/localdb/legacy-access.ts",
-              "line_start": 90,
-              "line_end": 580,
-              "metric_value": 490
             },
             {
               "entity_name": "packages.core.src.replication.copies.replicaCopies",
@@ -431,52 +414,38 @@
               "metric_value": 490
             },
             {
-              "entity_name": "packages.core.src.localdb.listing.createLocalListing",
-              "file_path": "packages/core/src/localdb/listing.ts",
-              "line_start": 134,
-              "line_end": 604,
-              "metric_value": 470
-            },
-            {
               "entity_name": "packages.core.src.replication.coordinator.createAsyncReplicaCoordinator",
               "file_path": "packages/core/src/replication/coordinator.ts",
-              "line_start": 400,
-              "line_end": 869,
+              "line_start": 408,
+              "line_end": 877,
               "metric_value": 469
             },
             {
-              "entity_name": "packages.core.src.localdb.log-apply.loadProgressively",
-              "file_path": "packages/core/src/localdb/log-apply.ts",
-              "line_start": 805,
-              "line_end": 1262,
-              "metric_value": 457
-            },
-            {
-              "entity_name": "packages.lite.src.sync.createPsLiteSyncManager",
-              "file_path": "packages/lite/src/sync.ts",
-              "line_start": 393,
-              "line_end": 844,
-              "metric_value": 451
+              "entity_name": "packages.lite.src.browser-runtime.createIndexedDbPsLiteRuntime",
+              "file_path": "packages/lite/src/browser-runtime.ts",
+              "line_start": 281,
+              "line_end": 734,
+              "metric_value": 453
             },
             {
               "entity_name": "packages.server.src.client.startPersonalServer",
               "file_path": "packages/server/src/client.ts",
-              "line_start": 80,
-              "line_end": 528,
-              "metric_value": 448
+              "line_start": 81,
+              "line_end": 530,
+              "metric_value": 449
             },
             {
               "entity_name": "packages.core.src.localdb.run-intake.createRunIntakeStore.begin",
               "file_path": "packages/core/src/localdb/run-intake.ts",
-              "line_start": 288,
-              "line_end": 733,
+              "line_start": 292,
+              "line_end": 737,
               "metric_value": 445
             },
             {
               "entity_name": "packages.core.src.localdb.run-intake.createRunIntakeStore.begin.serial() callback",
               "file_path": "packages/core/src/localdb/run-intake.ts",
-              "line_start": 289,
-              "line_end": 733,
+              "line_start": 293,
+              "line_end": 737,
               "metric_value": 444
             },
             {
@@ -494,32 +463,18 @@
               "metric_value": 434
             },
             {
-              "entity_name": "packages.core.src.localdb.sync.createLocalSync",
-              "file_path": "packages/core/src/localdb/sync.ts",
-              "line_start": 115,
-              "line_end": 527,
-              "metric_value": 412
-            },
-            {
               "entity_name": "packages.core.src.localdb.log-bootstrap.runBootstrap",
               "file_path": "packages/core/src/localdb/log-bootstrap.ts",
-              "line_start": 74,
-              "line_end": 485,
-              "metric_value": 411
+              "line_start": 75,
+              "line_end": 490,
+              "metric_value": 415
             },
             {
-              "entity_name": "packages.lite.src.browser-runtime.createIndexedDbPsLiteRuntime",
-              "file_path": "packages/lite/src/browser-runtime.ts",
-              "line_start": 265,
-              "line_end": 675,
-              "metric_value": 410
-            },
-            {
-              "entity_name": "packages.server.src.storage.node-data-storage.createNodeDataStorage",
-              "file_path": "packages/server/src/storage/node-data-storage.ts",
-              "line_start": 221,
-              "line_end": 627,
-              "metric_value": 406
+              "entity_name": "packages.core.src.sync.upload-attempts.createUploadAttemptLedger",
+              "file_path": "packages/core/src/sync/upload-attempts.ts",
+              "line_start": 404,
+              "line_end": 813,
+              "metric_value": 409
             },
             {
               "entity_name": "packages.core.src.localdb.system-streams.createSystemStreamStore",
@@ -536,18 +491,18 @@
               "metric_value": 406
             },
             {
-              "entity_name": "packages.core.src.sync.upload-attempts.createUploadAttemptLedger",
-              "file_path": "packages/core/src/sync/upload-attempts.ts",
-              "line_start": 404,
-              "line_end": 809,
-              "metric_value": 405
+              "entity_name": "packages.server.src.storage.node-data-storage.createNodeDataStorage",
+              "file_path": "packages/server/src/storage/node-data-storage.ts",
+              "line_start": 221,
+              "line_end": 627,
+              "metric_value": 406
             },
             {
               "entity_name": "packages.core.src.sync.account-mode.authority.createModeAuthority",
               "file_path": "packages/core/src/sync/account-mode/authority.ts",
               "line_start": 152,
-              "line_end": 541,
-              "metric_value": 389
+              "line_end": 550,
+              "metric_value": 398
             },
             {
               "entity_name": "packages.core.src.replication.engine.createReplicaEngine.prepare.run",
@@ -578,6 +533,13 @@
               "metric_value": 370
             },
             {
+              "entity_name": "packages.lite.src.additions-transport.openSession",
+              "file_path": "packages/lite/src/additions-transport.ts",
+              "line_start": 149,
+              "line_end": 512,
+              "metric_value": 363
+            },
+            {
               "entity_name": "packages.core.src.storage.legacy-projection.withLegacyProjection",
               "file_path": "packages/core/src/storage/legacy-projection.ts",
               "line_start": 117,
@@ -592,17 +554,24 @@
               "metric_value": 353
             },
             {
-              "entity_name": "packages.server.src.routes.mcp.mcpOAuthRoutes",
-              "file_path": "packages/server/src/routes/mcp.ts",
-              "line_start": 896,
-              "line_end": 1247,
-              "metric_value": 351
+              "entity_name": "packages.core.src.api.scope-uploads.createScopeUploadRegistry",
+              "file_path": "packages/core/src/api/scope-uploads.ts",
+              "line_start": 145,
+              "line_end": 497,
+              "metric_value": 352
             },
             {
               "entity_name": "packages.core.src.derivatives.scheduler.createRecomputeScheduler",
               "file_path": "packages/core/src/derivatives/scheduler.ts",
               "line_start": 177,
               "line_end": 528,
+              "metric_value": 351
+            },
+            {
+              "entity_name": "packages.server.src.routes.mcp.mcpOAuthRoutes",
+              "file_path": "packages/server/src/routes/mcp.ts",
+              "line_start": 896,
+              "line_end": 1247,
               "metric_value": 351
             },
             {
@@ -620,32 +589,25 @@
               "metric_value": 348
             },
             {
-              "entity_name": "packages.core.src.api.scope-uploads.createScopeUploadRegistry",
-              "file_path": "packages/core/src/api/scope-uploads.ts",
-              "line_start": 145,
-              "line_end": 484,
-              "metric_value": 339
-            },
-            {
-              "entity_name": "packages.lite.src.additions-transport.openSession",
-              "file_path": "packages/lite/src/additions-transport.ts",
-              "line_start": 146,
-              "line_end": 481,
-              "metric_value": 335
-            },
-            {
-              "entity_name": "packages.core.src.sync.workers.download.downloadOne",
-              "file_path": "packages/core/src/sync/workers/download.ts",
-              "line_start": 302,
-              "line_end": 628,
-              "metric_value": 326
+              "entity_name": "packages.core.src.sync.delete-data-port.createGatewayDeleteDataPort",
+              "file_path": "packages/core/src/sync/delete-data-port.ts",
+              "line_start": 127,
+              "line_end": 455,
+              "metric_value": 328
             },
             {
               "entity_name": "packages.core.src.localdb.log-apply.applyLog",
               "file_path": "packages/core/src/localdb/log-apply.ts",
-              "line_start": 169,
-              "line_end": 492,
-              "metric_value": 323
+              "line_start": 174,
+              "line_end": 500,
+              "metric_value": 326
+            },
+            {
+              "entity_name": "packages.core.src.sync.workers.download.downloadOne",
+              "file_path": "packages/core/src/sync/workers/download.ts",
+              "line_start": 306,
+              "line_end": 632,
+              "metric_value": 326
             },
             {
               "entity_name": "packages.core.src.additions.durable.createDurableAdditions.recover",
@@ -669,10 +631,10 @@
               "metric_value": 317
             },
             {
-              "entity_name": "packages.lite.src.canonical-store.createLiteCanonicalStore.commit",
-              "file_path": "packages/lite/src/canonical-store.ts",
-              "line_start": 1083,
-              "line_end": 1387,
+              "entity_name": "packages.core.src.sync.workers.upload.uploadAll",
+              "file_path": "packages/core/src/sync/workers/upload.ts",
+              "line_start": 621,
+              "line_end": 925,
               "metric_value": 304
             },
             {
@@ -683,11 +645,32 @@
               "metric_value": 304
             },
             {
+              "entity_name": "packages.lite.src.canonical-store.createLiteCanonicalStore.commit",
+              "file_path": "packages/lite/src/canonical-store.ts",
+              "line_start": 1090,
+              "line_end": 1394,
+              "metric_value": 304
+            },
+            {
               "entity_name": "packages.server.src.routes.data.dataRoutes",
               "file_path": "packages/server/src/routes/data.ts",
               "line_start": 175,
               "line_end": 475,
               "metric_value": 300
+            },
+            {
+              "entity_name": "packages.core.src.localdb.legacy-import.importSource",
+              "file_path": "packages/core/src/localdb/legacy-import.ts",
+              "line_start": 129,
+              "line_end": 427,
+              "metric_value": 298
+            },
+            {
+              "entity_name": "packages.server.src.stream-sync.fs-files.createFsStreamSyncFiles",
+              "file_path": "packages/server/src/stream-sync/fs-files.ts",
+              "line_start": 67,
+              "line_end": 363,
+              "metric_value": 296
             },
             {
               "entity_name": "packages.core.src.localdb.history.createLocalHistory",
@@ -699,8 +682,8 @@
             {
               "entity_name": "packages.core.src.storage.canonical-legacy-projection.collectSnapshot",
               "file_path": "packages/core/src/storage/canonical-legacy-projection.ts",
-              "line_start": 424,
-              "line_end": 719,
+              "line_start": 423,
+              "line_end": 718,
               "metric_value": 295
             },
             {
@@ -711,11 +694,11 @@
               "metric_value": 294
             },
             {
-              "entity_name": "packages.server.src.stream-sync.fs-files.createFsStreamSyncFiles",
-              "file_path": "packages/server/src/stream-sync/fs-files.ts",
-              "line_start": 67,
-              "line_end": 358,
-              "metric_value": 291
+              "entity_name": "packages.core.src.localdb.legacy-retire-pipeline.createLegacyRetirePipeline",
+              "file_path": "packages/core/src/localdb/legacy-retire-pipeline.ts",
+              "line_start": 101,
+              "line_end": 390,
+              "metric_value": 289
             },
             {
               "entity_name": "packages.server.src.api-auth.createServerApiAuth",
@@ -732,6 +715,20 @@
               "metric_value": 286
             },
             {
+              "entity_name": "packages.core.src.localdb.legacy-scope-store.createLegacyScopeStore",
+              "file_path": "packages/core/src/localdb/legacy-scope-store.ts",
+              "line_start": 198,
+              "line_end": 482,
+              "metric_value": 284
+            },
+            {
+              "entity_name": "packages.core.src.sync.pdpp-import.createPdppImporter",
+              "file_path": "packages/core/src/sync/pdpp-import.ts",
+              "line_start": 452,
+              "line_end": 735,
+              "metric_value": 283
+            },
+            {
               "entity_name": "packages.server.src.mcp.tee-ingress.createTeeMcpIngress",
               "file_path": "packages/server/src/mcp/tee-ingress.ts",
               "line_start": 93,
@@ -739,11 +736,11 @@
               "metric_value": 283
             },
             {
-              "entity_name": "packages.core.src.sync.workers.upload.uploadAll",
-              "file_path": "packages/core/src/sync/workers/upload.ts",
-              "line_start": 617,
-              "line_end": 900,
-              "metric_value": 283
+              "entity_name": "packages.core.src.localdb.legacy-import.importSource.deps.queue.run(\"end\") callback",
+              "file_path": "packages/core/src/localdb/legacy-import.ts",
+              "line_start": 144,
+              "line_end": 426,
+              "metric_value": 282
             },
             {
               "entity_name": "packages.core.src.replication.engine.createReplicaEngine.importRun.run",
@@ -755,23 +752,16 @@
             {
               "entity_name": "packages.core.src.localdb.log-publish.commitRound",
               "file_path": "packages/core/src/localdb/log-publish.ts",
-              "line_start": 2039,
-              "line_end": 2317,
+              "line_start": 2276,
+              "line_end": 2554,
               "metric_value": 278
             },
             {
               "entity_name": "packages.core.src.storage.canonical-legacy-projection.projectSnapshot",
               "file_path": "packages/core/src/storage/canonical-legacy-projection.ts",
-              "line_start": 746,
-              "line_end": 1023,
+              "line_start": 745,
+              "line_end": 1022,
               "metric_value": 277
-            },
-            {
-              "entity_name": "packages.core.src.sync.pdpp-import.createPdppImporter",
-              "file_path": "packages/core/src/sync/pdpp-import.ts",
-              "line_start": 452,
-              "line_end": 727,
-              "metric_value": 275
             },
             {
               "entity_name": "packages.core.src.oura.index.importLocked",
@@ -779,6 +769,13 @@
               "line_start": 191,
               "line_end": 462,
               "metric_value": 271
+            },
+            {
+              "entity_name": "packages.core.src.test-utils.legacy-gateway-fake.createLegacyGatewayFake",
+              "file_path": "packages/core/src/test-utils/legacy-gateway-fake.ts",
+              "line_start": 47,
+              "line_end": 312,
+              "metric_value": 265
             },
             {
               "entity_name": "packages.core.src.replication.engine.createReplicaEngine.recoverRegistration",
@@ -790,22 +787,22 @@
             {
               "entity_name": "packages.lite.src.canonical-store.createLiteCanonicalStore.commit.persistence.transaction() callback",
               "file_path": "packages/lite/src/canonical-store.ts",
-              "line_start": 1123,
-              "line_end": 1386,
+              "line_start": 1130,
+              "line_end": 1393,
               "metric_value": 263
-            },
-            {
-              "entity_name": "packages.server.src.routes.mcp.mcpConnectionsRoutes",
-              "file_path": "packages/server/src/routes/mcp.ts",
-              "line_start": 608,
-              "line_end": 869,
-              "metric_value": 261
             },
             {
               "entity_name": "packages.lite.src.additions-session.createPsLiteAdditionsSession",
               "file_path": "packages/lite/src/additions-session.ts",
               "line_start": 35,
               "line_end": 296,
+              "metric_value": 261
+            },
+            {
+              "entity_name": "packages.server.src.routes.mcp.mcpConnectionsRoutes",
+              "file_path": "packages/server/src/routes/mcp.ts",
+              "line_start": 608,
+              "line_end": 869,
               "metric_value": 261
             },
             {
@@ -830,17 +827,17 @@
               "metric_value": 254
             },
             {
-              "entity_name": "packages.lite.src.additions-worker.createService",
-              "file_path": "packages/lite/src/additions-worker.ts",
-              "line_start": 105,
-              "line_end": 357,
-              "metric_value": 252
-            },
-            {
               "entity_name": "packages.core.src.pdpp.selection.validateStreamRequest",
               "file_path": "packages/core/src/pdpp/selection.ts",
               "line_start": 307,
               "line_end": 559,
+              "metric_value": 252
+            },
+            {
+              "entity_name": "packages.lite.src.additions-worker.createService",
+              "file_path": "packages/lite/src/additions-worker.ts",
+              "line_start": 105,
+              "line_end": 357,
               "metric_value": 252
             },
             {
@@ -886,18 +883,32 @@
               "metric_value": 241
             },
             {
-              "entity_name": "packages.core.src.sync.engine.sync-manager.createSyncManager.runCycle",
-              "file_path": "packages/core/src/sync/engine/sync-manager.ts",
-              "line_start": 728,
-              "line_end": 961,
-              "metric_value": 233
-            },
-            {
               "entity_name": "packages.core.src.sync.pdpp-import.importEnvelope",
               "file_path": "packages/core/src/sync/pdpp-import.ts",
               "line_start": 492,
-              "line_end": 724,
-              "metric_value": 232
+              "line_end": 732,
+              "metric_value": 240
+            },
+            {
+              "entity_name": "packages.server.src.routes.sync.syncRoutes",
+              "file_path": "packages/server/src/routes/sync.ts",
+              "line_start": 45,
+              "line_end": 285,
+              "metric_value": 240
+            },
+            {
+              "entity_name": "packages.core.src.sync.engine.sync-manager.createSyncManager.runCycle",
+              "file_path": "packages/core/src/sync/engine/sync-manager.ts",
+              "line_start": 733,
+              "line_end": 964,
+              "metric_value": 231
+            },
+            {
+              "entity_name": "packages.core.src.additions.version-inventory.createVersionInventoryClient",
+              "file_path": "packages/core/src/additions/version-inventory.ts",
+              "line_start": 118,
+              "line_end": 348,
+              "metric_value": 230
             },
             {
               "entity_name": "packages.core.src.legacy-projection.bindings.claudeConversationsBinding",
@@ -914,11 +925,11 @@
               "metric_value": 230
             },
             {
-              "entity_name": "packages.core.src.sync.delete-data-port.createGatewayDeleteDataPort",
-              "file_path": "packages/core/src/sync/delete-data-port.ts",
-              "line_start": 83,
-              "line_end": 313,
-              "metric_value": 230
+              "entity_name": "packages.core.src.localdb.legacy-seed-producer.seedLegacyStore",
+              "file_path": "packages/core/src/localdb/legacy-seed-producer.ts",
+              "line_start": 192,
+              "line_end": 421,
+              "metric_value": 229
             },
             {
               "entity_name": "packages.server.src.routes.auth-device.authDeviceRoutes",
@@ -928,11 +939,11 @@
               "metric_value": 229
             },
             {
-              "entity_name": "packages.core.src.additions.version-inventory.createVersionInventoryClient",
-              "file_path": "packages/core/src/additions/version-inventory.ts",
-              "line_start": 118,
-              "line_end": 347,
-              "metric_value": 229
+              "entity_name": "packages.core.src.publication.publish.publishPreparedVersion",
+              "file_path": "packages/core/src/publication/publish.ts",
+              "line_start": 223,
+              "line_end": 451,
+              "metric_value": 228
             },
             {
               "entity_name": "packages.server.src.storage.pdpp-replica-visibility-view.createReplicaVisibilityView.db.transaction() callback",
@@ -942,18 +953,18 @@
               "metric_value": 228
             },
             {
-              "entity_name": "packages.core.src.publication.publish.publishPreparedVersion",
-              "file_path": "packages/core/src/publication/publish.ts",
-              "line_start": 223,
-              "line_end": 451,
-              "metric_value": 228
-            },
-            {
               "entity_name": "packages.core.src.mcp.tools.getScopeFile.handler",
               "file_path": "packages/core/src/mcp/tools.ts",
               "line_start": 2022,
               "line_end": 2248,
               "metric_value": 226
+            },
+            {
+              "entity_name": "packages.lite.src.additions-transport.openSession.publish",
+              "file_path": "packages/lite/src/additions-transport.ts",
+              "line_start": 279,
+              "line_end": 503,
+              "metric_value": 224
             },
             {
               "entity_name": "scripts.pdpp-replica-owner-composition.run",
@@ -970,17 +981,45 @@
               "metric_value": 220
             },
             {
+              "entity_name": "packages.enclave.src.mcp.service.startMcpRouter",
+              "file_path": "packages/enclave/src/mcp/service.ts",
+              "line_start": 77,
+              "line_end": 296,
+              "metric_value": 219
+            },
+            {
+              "entity_name": "packages.server.src.jobs.access-reporter.createAccessReporter",
+              "file_path": "packages/server/src/jobs/access-reporter.ts",
+              "line_start": 90,
+              "line_end": 309,
+              "metric_value": 219
+            },
+            {
+              "entity_name": "packages.server.src.pdpp.records-bootstrap.createPdppRecordsDeps",
+              "file_path": "packages/server/src/pdpp/records-bootstrap.ts",
+              "line_start": 260,
+              "line_end": 479,
+              "metric_value": 219
+            },
+            {
               "entity_name": "packages.core.src.localdb.run-intake.createRunIntakeStore.batch",
               "file_path": "packages/core/src/localdb/run-intake.ts",
-              "line_start": 734,
-              "line_end": 950,
+              "line_start": 738,
+              "line_end": 954,
               "metric_value": 216
+            },
+            {
+              "entity_name": "packages.core.src.localdb.legacy-retire-intent.createLegacyRetirer",
+              "file_path": "packages/core/src/localdb/legacy-retire-intent.ts",
+              "line_start": 84,
+              "line_end": 299,
+              "metric_value": 215
             },
             {
               "entity_name": "packages.core.src.localdb.run-intake.createRunIntakeStore.batch.serial() callback",
               "file_path": "packages/core/src/localdb/run-intake.ts",
-              "line_start": 735,
-              "line_end": 950,
+              "line_start": 739,
+              "line_end": 954,
               "metric_value": 215
             },
             {
@@ -998,20 +1037,6 @@
               "metric_value": 213
             },
             {
-              "entity_name": "packages.enclave.src.mcp.service.startMcpRouter",
-              "file_path": "packages/enclave/src/mcp/service.ts",
-              "line_start": 77,
-              "line_end": 289,
-              "metric_value": 212
-            },
-            {
-              "entity_name": "packages.core.src.localdb.legacy-import.importSource",
-              "file_path": "packages/core/src/localdb/legacy-import.ts",
-              "line_start": 105,
-              "line_end": 317,
-              "metric_value": 212
-            },
-            {
               "entity_name": "packages.core.src.replication.merge-plan.planReplicaMerge",
               "file_path": "packages/core/src/replication/merge-plan.ts",
               "line_start": 142,
@@ -1024,6 +1049,13 @@
               "line_start": 89,
               "line_end": 301,
               "metric_value": 212
+            },
+            {
+              "entity_name": "packages.core.src.localdb.log-erase.eraseOne",
+              "file_path": "packages/core/src/localdb/log-erase.ts",
+              "line_start": 452,
+              "line_end": 662,
+              "metric_value": 210
             },
             {
               "entity_name": "packages.server.src.storage.pdpp-replication-transport.createReplicaTransportWorker",
@@ -1040,11 +1072,11 @@
               "metric_value": 209
             },
             {
-              "entity_name": "packages.server.src.storage.legacy-scope-authority.createLegacyScopeAuthority.confirmRead",
-              "file_path": "packages/server/src/storage/legacy-scope-authority.ts",
-              "line_start": 327,
-              "line_end": 535,
-              "metric_value": 208
+              "entity_name": "packages.core.src.localdb.legacy-scope-store.createLegacyScopeStore.streams",
+              "file_path": "packages/core/src/localdb/legacy-scope-store.ts",
+              "line_start": 271,
+              "line_end": 480,
+              "metric_value": 209
             },
             {
               "entity_name": "packages.enclave.src.fleet.worker.createFleetWorker",
@@ -1054,25 +1086,46 @@
               "metric_value": 208
             },
             {
+              "entity_name": "packages.server.src.storage.legacy-scope-authority.createLegacyScopeAuthority.confirmRead",
+              "file_path": "packages/server/src/storage/legacy-scope-authority.ts",
+              "line_start": 327,
+              "line_end": 535,
+              "metric_value": 208
+            },
+            {
               "entity_name": "packages.core.src.api.index.handleX402Cycle",
               "file_path": "packages/core/src/api/index.ts",
-              "line_start": 1463,
-              "line_end": 1670,
+              "line_start": 1470,
+              "line_end": 1677,
               "metric_value": 207
+            },
+            {
+              "entity_name": "packages.core.src.sync.workers.download.downloadAll",
+              "file_path": "packages/core/src/sync/workers/download.ts",
+              "line_start": 638,
+              "line_end": 845,
+              "metric_value": 207
+            },
+            {
+              "entity_name": "packages.core.src.localdb.legacy-retire-pipeline.createLegacyRetirePipeline.advance",
+              "file_path": "packages/core/src/localdb/legacy-retire-pipeline.ts",
+              "line_start": 182,
+              "line_end": 388,
+              "metric_value": 206
+            },
+            {
+              "entity_name": "packages.core.src.stream-sync.seed-staging.createSeedStaging",
+              "file_path": "packages/core/src/stream-sync/seed-staging.ts",
+              "line_start": 237,
+              "line_end": 443,
+              "metric_value": 206
             },
             {
               "entity_name": "packages.lite.src.canonical-store.createLiteCanonicalStore.reconcile",
               "file_path": "packages/lite/src/canonical-store.ts",
-              "line_start": 578,
-              "line_end": 784,
+              "line_start": 585,
+              "line_end": 791,
               "metric_value": 206
-            },
-            {
-              "entity_name": "packages.server.src.localdb.legacy-retire-dry-run.runLegacyRetireDryRun",
-              "file_path": "packages/server/src/localdb/legacy-retire-dry-run.ts",
-              "line_start": 90,
-              "line_end": 295,
-              "metric_value": 205
             },
             {
               "entity_name": "packages.core.src.api.pdpp-records-list.localRecordPage",
@@ -1087,6 +1140,20 @@
               "line_start": 2507,
               "line_end": 2712,
               "metric_value": 205
+            },
+            {
+              "entity_name": "packages.server.src.localdb.legacy-retire-dry-run.runLegacyRetireDryRun",
+              "file_path": "packages/server/src/localdb/legacy-retire-dry-run.ts",
+              "line_start": 90,
+              "line_end": 295,
+              "metric_value": 205
+            },
+            {
+              "entity_name": "packages.core.src.localdb.log-fold-workspace.openFoldWorkspace",
+              "file_path": "packages/core/src/localdb/log-fold-workspace.ts",
+              "line_start": 123,
+              "line_end": 325,
+              "metric_value": 202
             },
             {
               "entity_name": "packages.server.src.routes.ui-registration.uiRegistrationRoutes",
@@ -1117,20 +1184,6 @@
               "metric_value": 200
             },
             {
-              "entity_name": "packages.core.src.stream-sync.seed-staging.createSeedStaging",
-              "file_path": "packages/core/src/stream-sync/seed-staging.ts",
-              "line_start": 231,
-              "line_end": 430,
-              "metric_value": 199
-            },
-            {
-              "entity_name": "packages.server.src.jobs.access-reporter.createAccessReporter",
-              "file_path": "packages/server/src/jobs/access-reporter.ts",
-              "line_start": 90,
-              "line_end": 288,
-              "metric_value": 198
-            },
-            {
               "entity_name": "packages.core.src.localdb.query.createGrantHistory.<function>",
               "file_path": "packages/core/src/localdb/query.ts",
               "line_start": 471,
@@ -1143,13 +1196,6 @@
               "line_start": 126,
               "line_end": 324,
               "metric_value": 198
-            },
-            {
-              "entity_name": "packages.server.src.pdpp.records-bootstrap.createPdppRecordsDeps",
-              "file_path": "packages/server/src/pdpp/records-bootstrap.ts",
-              "line_start": 261,
-              "line_end": 458,
-              "metric_value": 197
             },
             {
               "entity_name": "packages.server.src.routes.pdpp-auth.pdppAuthRoutes.app.post(\"/authorize\") callback",
@@ -1166,32 +1212,18 @@
               "metric_value": 196
             },
             {
-              "entity_name": "packages.lite.src.additions-transport.openSession.publish",
-              "file_path": "packages/lite/src/additions-transport.ts",
-              "line_start": 276,
-              "line_end": 472,
-              "metric_value": 196
-            },
-            {
-              "entity_name": "packages.core.src.localdb.legacy-import.importSource.deps.queue.run(\"end\") callback",
-              "file_path": "packages/core/src/localdb/legacy-import.ts",
-              "line_start": 120,
-              "line_end": 316,
-              "metric_value": 196
+              "entity_name": "packages.core.src.localdb.resolve.createLocalResolver.read",
+              "file_path": "packages/core/src/localdb/resolve.ts",
+              "line_start": 636,
+              "line_end": 831,
+              "metric_value": 195
             },
             {
               "entity_name": "packages.core.src.sync.workers.delete.deleteScope",
               "file_path": "packages/core/src/sync/workers/delete.ts",
-              "line_start": 359,
-              "line_end": 554,
+              "line_start": 371,
+              "line_end": 566,
               "metric_value": 195
-            },
-            {
-              "entity_name": "packages.core.src.sync.workers.download.downloadAll",
-              "file_path": "packages/core/src/sync/workers/download.ts",
-              "line_start": 634,
-              "line_end": 828,
-              "metric_value": 194
             },
             {
               "entity_name": "packages.core.src.mcp.tools.readScope.handler",
@@ -1199,6 +1231,13 @@
               "line_start": 1254,
               "line_end": 1446,
               "metric_value": 192
+            },
+            {
+              "entity_name": "packages.core.src.replication.host-driver.createReplicationDriver",
+              "file_path": "packages/core/src/replication/host-driver.ts",
+              "line_start": 108,
+              "line_end": 299,
+              "metric_value": 191
             },
             {
               "entity_name": "packages.core.src.lineage.gateway.createGatewayLineageClient",
@@ -1217,8 +1256,8 @@
             {
               "entity_name": "packages.server.src.bootstrap.bootstrapServer.context.startBackgroundServices",
               "file_path": "packages/server/src/bootstrap.ts",
-              "line_start": 1949,
-              "line_end": 2138,
+              "line_start": 2046,
+              "line_end": 2235,
               "metric_value": 189
             },
             {
@@ -1226,13 +1265,6 @@
               "file_path": "packages/core/src/additions/durable.ts",
               "line_start": 897,
               "line_end": 1082,
-              "metric_value": 185
-            },
-            {
-              "entity_name": "packages.core.src.localdb.resolve.createLocalResolver.read",
-              "file_path": "packages/core/src/localdb/resolve.ts",
-              "line_start": 621,
-              "line_end": 806,
               "metric_value": 185
             },
             {
@@ -1250,13 +1282,6 @@
               "metric_value": 184
             },
             {
-              "entity_name": "packages.server.src.routes.pdpp-connections.pdppConnectionRoutes",
-              "file_path": "packages/server/src/routes/pdpp-connections.ts",
-              "line_start": 76,
-              "line_end": 259,
-              "metric_value": 183
-            },
-            {
               "entity_name": "packages.enclave.src.agent.main.startJobs",
               "file_path": "packages/enclave/src/agent/main.ts",
               "line_start": 96,
@@ -1271,6 +1296,13 @@
               "metric_value": 183
             },
             {
+              "entity_name": "packages.server.src.routes.pdpp-connections.pdppConnectionRoutes",
+              "file_path": "packages/server/src/routes/pdpp-connections.ts",
+              "line_start": 76,
+              "line_end": 259,
+              "metric_value": 183
+            },
+            {
               "entity_name": "scripts.check-dist-imports.createLoaderAnalysis",
               "file_path": "scripts/check-dist-imports.mjs",
               "line_start": 195,
@@ -1278,24 +1310,17 @@
               "metric_value": 183
             },
             {
-              "entity_name": "packages.core.src.localdb.log-erase.eraseOne",
-              "file_path": "packages/core/src/localdb/log-erase.ts",
-              "line_start": 346,
-              "line_end": 527,
-              "metric_value": 181
-            },
-            {
-              "entity_name": "packages.lite.src.canonical-store.createLiteCanonicalStore.reexport",
-              "file_path": "packages/lite/src/canonical-store.ts",
-              "line_start": 902,
-              "line_end": 1082,
-              "metric_value": 180
-            },
-            {
               "entity_name": "packages.core.src.derivatives.compute.computeQuestion",
               "file_path": "packages/core/src/derivatives/compute.ts",
               "line_start": 527,
               "line_end": 707,
+              "metric_value": 180
+            },
+            {
+              "entity_name": "packages.lite.src.canonical-store.createLiteCanonicalStore.reexport",
+              "file_path": "packages/lite/src/canonical-store.ts",
+              "line_start": 909,
+              "line_end": 1089,
               "metric_value": 180
             },
             {
@@ -1313,11 +1338,18 @@
               "metric_value": 179
             },
             {
-              "entity_name": "packages.core.src.replication.host-driver.createReplicationDriver",
-              "file_path": "packages/core/src/replication/host-driver.ts",
-              "line_start": 108,
-              "line_end": 287,
+              "entity_name": "packages.lite.src.client.openScopeUpload",
+              "file_path": "packages/lite/src/client.ts",
+              "line_start": 409,
+              "line_end": 588,
               "metric_value": 179
+            },
+            {
+              "entity_name": "packages.core.src.localdb.seed.createLocalSeed",
+              "file_path": "packages/core/src/localdb/seed.ts",
+              "line_start": 122,
+              "line_end": 300,
+              "metric_value": 178
             },
             {
               "entity_name": "packages.core.src.mcp.server.createMcpServerForConnection",
@@ -1336,8 +1368,8 @@
             {
               "entity_name": "packages.core.src.api.index.handleScopeUploadRequest",
               "file_path": "packages/core/src/api/index.ts",
-              "line_start": 2423,
-              "line_end": 2598,
+              "line_start": 2430,
+              "line_end": 2605,
               "metric_value": 175
             },
             {
@@ -1348,11 +1380,11 @@
               "metric_value": 173
             },
             {
-              "entity_name": "packages.server.src.storage.pdpp-binary-chunks.createBinaryCompactor",
-              "file_path": "packages/server/src/storage/pdpp-binary-chunks.ts",
-              "line_start": 460,
-              "line_end": 631,
-              "metric_value": 171
+              "entity_name": "packages.core.src.localdb.listing.createLocalListing.readSnapshot",
+              "file_path": "packages/core/src/localdb/listing.ts",
+              "line_start": 163,
+              "line_end": 335,
+              "metric_value": 172
             },
             {
               "entity_name": "packages.core.src.pdpp.client-identity.resolveUrlHostedClientIdentity",
@@ -1360,6 +1392,20 @@
               "line_start": 103,
               "line_end": 274,
               "metric_value": 171
+            },
+            {
+              "entity_name": "packages.server.src.storage.pdpp-binary-chunks.createBinaryCompactor",
+              "file_path": "packages/server/src/storage/pdpp-binary-chunks.ts",
+              "line_start": 472,
+              "line_end": 643,
+              "metric_value": 171
+            },
+            {
+              "entity_name": "packages.core.src.localdb.resolve.createLocalResolver.build",
+              "file_path": "packages/core/src/localdb/resolve.ts",
+              "line_start": 459,
+              "line_end": 629,
+              "metric_value": 170
             },
             {
               "entity_name": "packages.core.src.pdpp.selection.validateSelectionRequest",
@@ -1376,24 +1422,17 @@
               "metric_value": 170
             },
             {
-              "entity_name": "packages.server.src.enclave-main.createEnclaveAdditionsPorts",
-              "file_path": "packages/server/src/enclave-main.ts",
-              "line_start": 240,
-              "line_end": 409,
-              "metric_value": 169
-            },
-            {
-              "entity_name": "packages.lite.src.client.openScopeUpload",
-              "file_path": "packages/lite/src/client.ts",
-              "line_start": 374,
-              "line_end": 543,
-              "metric_value": 169
-            },
-            {
               "entity_name": "packages.enclave.src.fleet.worker-runtime.startFleetWorker",
               "file_path": "packages/enclave/src/fleet/worker-runtime.ts",
               "line_start": 44,
               "line_end": 213,
+              "metric_value": 169
+            },
+            {
+              "entity_name": "packages.server.src.enclave-main.createEnclaveAdditionsPorts",
+              "file_path": "packages/server/src/enclave-main.ts",
+              "line_start": 240,
+              "line_end": 409,
               "metric_value": 169
             },
             {
@@ -1404,6 +1443,20 @@
               "metric_value": 168
             },
             {
+              "entity_name": "packages.core.src.replication.coordinator-state.test-utils.replicaCoordinatorStateContract",
+              "file_path": "packages/core/src/replication/coordinator-state.test-utils.ts",
+              "line_start": 46,
+              "line_end": 213,
+              "metric_value": 167
+            },
+            {
+              "entity_name": "packages.lite.src.legacy-runner.createLiteLegacyStoreRunner",
+              "file_path": "packages/lite/src/legacy-runner.ts",
+              "line_start": 136,
+              "line_end": 303,
+              "metric_value": 167
+            },
+            {
               "entity_name": "packages.server.src.storage.declaration-witness.runDeclarationWitness",
               "file_path": "packages/server/src/storage/declaration-witness.ts",
               "line_start": 173,
@@ -1411,11 +1464,18 @@
               "metric_value": 167
             },
             {
-              "entity_name": "packages.core.src.replication.coordinator-state.test-utils.replicaCoordinatorStateContract",
-              "file_path": "packages/core/src/replication/coordinator-state.test-utils.ts",
-              "line_start": 46,
-              "line_end": 213,
-              "metric_value": 167
+              "entity_name": "packages.core.src.replication.evidence.createReplicaEvidenceAdapter.<function>",
+              "file_path": "packages/core/src/replication/evidence.ts",
+              "line_start": 86,
+              "line_end": 252,
+              "metric_value": 166
+            },
+            {
+              "entity_name": "packages.lite.src.additions-session.createPsLiteAdditionsSession.runLocked",
+              "file_path": "packages/lite/src/additions-session.ts",
+              "line_start": 69,
+              "line_end": 235,
+              "metric_value": 166
             },
             {
               "entity_name": "packages.server.src.storage.pdpp-records-sqlite-store.completeStreams",
@@ -1432,32 +1492,11 @@
               "metric_value": 166
             },
             {
-              "entity_name": "packages.lite.src.additions-session.createPsLiteAdditionsSession.runLocked",
-              "file_path": "packages/lite/src/additions-session.ts",
-              "line_start": 69,
-              "line_end": 235,
-              "metric_value": 166
-            },
-            {
-              "entity_name": "packages.core.src.replication.evidence.createReplicaEvidenceAdapter.<function>",
-              "file_path": "packages/core/src/replication/evidence.ts",
-              "line_start": 86,
-              "line_end": 252,
-              "metric_value": 166
-            },
-            {
               "entity_name": "scripts.e2e-read-scope.main",
               "file_path": "scripts/e2e-read-scope.ts",
               "line_start": 240,
               "line_end": 406,
               "metric_value": 166
-            },
-            {
-              "entity_name": "packages.server.src.routes.pdpp-records.pdppRecordsRoutes.app.get(\"/streams\") callback",
-              "file_path": "packages/server/src/routes/pdpp-records.ts",
-              "line_start": 952,
-              "line_end": 1117,
-              "metric_value": 165
             },
             {
               "entity_name": "packages.core.src.localdb.delta-apply.applyRegistryDelta",
@@ -1467,11 +1506,18 @@
               "metric_value": 165
             },
             {
-              "entity_name": "packages.core.src.localdb.seed.createLocalSeed",
-              "file_path": "packages/core/src/localdb/seed.ts",
-              "line_start": 114,
-              "line_end": 279,
+              "entity_name": "packages.server.src.routes.pdpp-records.pdppRecordsRoutes.app.get(\"/streams\") callback",
+              "file_path": "packages/server/src/routes/pdpp-records.ts",
+              "line_start": 952,
+              "line_end": 1117,
               "metric_value": 165
+            },
+            {
+              "entity_name": "packages.core.src.localdb.log-publish.publishRounds",
+              "file_path": "packages/core/src/localdb/log-publish.ts",
+              "line_start": 638,
+              "line_end": 802,
+              "metric_value": 164
             },
             {
               "entity_name": "packages.server.src.pdpp.declaration-registry.openDeclarationRegistry",
@@ -1483,9 +1529,16 @@
             {
               "entity_name": "packages.core.src.sync.workers.delete.retryPendingBlobDeletions",
               "file_path": "packages/core/src/sync/workers/delete.ts",
-              "line_start": 1077,
-              "line_end": 1239,
+              "line_start": 1089,
+              "line_end": 1251,
               "metric_value": 162
+            },
+            {
+              "entity_name": "packages.core.src.sync.upload-state.createUploadStateTracker",
+              "file_path": "packages/core/src/sync/upload-state.ts",
+              "line_start": 213,
+              "line_end": 373,
+              "metric_value": 160
             },
             {
               "entity_name": "packages.server.src.storage.pdpp-records-sqlite-store.createSqliteRecordStore.completeStreams.immediateConnectionMutation() callback",
@@ -1502,17 +1555,10 @@
               "metric_value": 160
             },
             {
-              "entity_name": "packages.core.src.sync.upload-state.createUploadStateTracker",
-              "file_path": "packages/core/src/sync/upload-state.ts",
-              "line_start": 213,
-              "line_end": 373,
-              "metric_value": 160
-            },
-            {
               "entity_name": "packages.core.src.replication.coordinator.createAsyncReplicaCoordinator.step",
               "file_path": "packages/core/src/replication/coordinator.ts",
-              "line_start": 700,
-              "line_end": 859,
+              "line_start": 708,
+              "line_end": 867,
               "metric_value": 159
             },
             {
@@ -1530,10 +1576,17 @@
               "metric_value": 158
             },
             {
-              "entity_name": "packages.core.src.localdb.log-publish.publishRounds",
-              "file_path": "packages/core/src/localdb/log-publish.ts",
-              "line_start": 596,
-              "line_end": 754,
+              "entity_name": "packages.core.src.sync.engine.change-push.createRegistryChangePush",
+              "file_path": "packages/core/src/sync/engine/change-push.ts",
+              "line_start": 84,
+              "line_end": 242,
+              "metric_value": 158
+            },
+            {
+              "entity_name": "packages.lite.src.legacy-runner.createLiteLegacyStoreRunner.run",
+              "file_path": "packages/lite/src/legacy-runner.ts",
+              "line_start": 143,
+              "line_end": 301,
               "metric_value": 158
             },
             {
@@ -1542,6 +1595,13 @@
               "line_start": 214,
               "line_end": 372,
               "metric_value": 158
+            },
+            {
+              "entity_name": "packages.core.src.derivatives.inference.createOpenAiCompatibleInferenceProvider",
+              "file_path": "packages/core/src/derivatives/inference.ts",
+              "line_start": 243,
+              "line_end": 400,
+              "metric_value": 157
             },
             {
               "entity_name": "packages.server.src.pdpp.replica-authorization.createReplicaAuthorizationService",
@@ -1558,32 +1618,11 @@
               "metric_value": 157
             },
             {
-              "entity_name": "packages.core.src.derivatives.inference.createOpenAiCompatibleInferenceProvider",
-              "file_path": "packages/core/src/derivatives/inference.ts",
-              "line_start": 243,
-              "line_end": 400,
-              "metric_value": 157
-            },
-            {
-              "entity_name": "packages.core.src.localdb.resolve.createLocalResolver.build",
-              "file_path": "packages/core/src/localdb/resolve.ts",
-              "line_start": 457,
-              "line_end": 614,
-              "metric_value": 157
-            },
-            {
               "entity_name": "packages.core.src.derivatives.e2ee.phala.createPhalaE2eeEncryption",
               "file_path": "packages/core/src/derivatives/e2ee/phala.ts",
               "line_start": 103,
               "line_end": 258,
               "metric_value": 155
-            },
-            {
-              "entity_name": "packages.core.src.localdb.listing.createLocalListing.readSnapshot",
-              "file_path": "packages/core/src/localdb/listing.ts",
-              "line_start": 160,
-              "line_end": 314,
-              "metric_value": 154
             },
             {
               "entity_name": "packages.core.src.localdb.view-changes.createViewChanges",
@@ -1607,6 +1646,13 @@
               "metric_value": 153
             },
             {
+              "entity_name": "packages.lite.src.storage.createPersistentPsLiteStorage.storagePort.readScopeBlocks",
+              "file_path": "packages/lite/src/storage.ts",
+              "line_start": 1046,
+              "line_end": 1198,
+              "metric_value": 152
+            },
+            {
               "entity_name": "packages.server.src.storage.index-schema.migrateSchema",
               "file_path": "packages/server/src/storage/index-schema.ts",
               "line_start": 101,
@@ -1621,11 +1667,11 @@
               "metric_value": 152
             },
             {
-              "entity_name": "packages.lite.src.storage.createPersistentPsLiteStorage.storagePort.readScopeBlocks",
-              "file_path": "packages/lite/src/storage.ts",
-              "line_start": 987,
-              "line_end": 1139,
-              "metric_value": 152
+              "entity_name": "packages.lite.src.history-probe.worker.onmessage",
+              "file_path": "packages/lite/src/history-probe.worker.ts",
+              "line_start": 70,
+              "line_end": 221,
+              "metric_value": 151
             },
             {
               "entity_name": "packages.server.src.storage.pdpp-records-sqlite-store.createSqliteRecordStore.replaceStream.connectionMutation() callback",
@@ -1639,13 +1685,6 @@
               "file_path": "packages/server/src/storage/pdpp-replica-visibility-view.ts",
               "line_start": 1466,
               "line_end": 1617,
-              "metric_value": 151
-            },
-            {
-              "entity_name": "packages.lite.src.history-probe.worker.onmessage",
-              "file_path": "packages/lite/src/history-probe.worker.ts",
-              "line_start": 70,
-              "line_end": 221,
               "metric_value": 151
             },
             {
@@ -1665,6 +1704,69 @@
           ]
         }
       ]
+    },
+    {
+      "check_name": "circular_dependencies",
+      "description": "Detects circular dependencies between packages",
+      "languages": [
+        "javascript",
+        "typescript"
+      ],
+      "check_type": "circular_dependencies",
+      "cycles": [
+        "packages.enclave.src.agent -> packages.enclave.src.fleet -> packages.enclave.src.agent",
+        "packages.enclave.src.agent -> packages.enclave.src.fleet -> packages.enclave.src.central -> packages.enclave.src.mcp -> packages.enclave.src.agent",
+        "packages.enclave.src.agent -> packages.enclave.src.fleet -> packages.enclave.src.central -> packages.enclave.src.mcp -> packages.enclave.src.jobs -> packages.enclave.src.agent",
+        "packages.enclave.src.agent -> packages.enclave.src.fleet -> packages.enclave.src.jobs -> packages.enclave.src.agent",
+        "packages.enclave.src.agent -> packages.enclave.src.jobs -> packages.enclave.src.agent",
+        "packages.enclave.src.agent -> packages.enclave.src.jobs -> packages.enclave.src.fleet -> packages.enclave.src.agent",
+        "packages.enclave.src.agent -> packages.enclave.src.jobs -> packages.enclave.src.fleet -> packages.enclave.src.central -> packages.enclave.src.mcp -> packages.enclave.src.agent",
+        "packages.enclave.src.agent -> packages.enclave.src.mcp -> packages.enclave.src.agent",
+        "packages.enclave.src.agent -> packages.enclave.src.mcp -> packages.enclave.src.jobs -> packages.enclave.src.agent",
+        "packages.enclave.src.agent -> packages.enclave.src.mcp -> packages.enclave.src.jobs -> packages.enclave.src.fleet -> packages.enclave.src.agent",
+        "packages.enclave.src.mcp -> packages.enclave.src.jobs -> packages.enclave.src.fleet -> packages.enclave.src.central -> packages.enclave.src.mcp",
+        "packages.enclave.src.fleet -> packages.enclave.src.central -> packages.enclave.src.fleet",
+        "packages.enclave.src.fleet -> packages.enclave.src.jobs -> packages.enclave.src.fleet",
+        "packages.server.src.routes -> packages.server.src -> packages.server.src.localdb -> packages.server.src.pdpp -> packages.server.src.routes",
+        "packages.server.src.routes -> packages.server.src -> packages.server.src.mcp -> packages.server.src.routes",
+        "packages.server.src.routes -> packages.server.src -> packages.server.src.pdpp -> packages.server.src.routes",
+        "packages.server.src.routes -> packages.server.src -> packages.server.src.routes",
+        "packages.server.src.routes -> packages.server.src.pdpp -> packages.server.src.routes",
+        "packages.server.src.tunnel -> packages.server.src -> packages.server.src.tunnel",
+        "packages.core.src.policy -> packages.core.src.replication -> packages.core.src.additions -> packages.core.src.policy",
+        "packages.core.src.policy -> packages.core.src.replication -> packages.core.src.additions -> packages.core.src.publication -> packages.core.src.lineage -> packages.core.src.signing -> packages.core.src.mcp -> packages.core.src.api -> packages.core.src.contracts -> packages.core.src.logging -> packages.core.src.localdb -> packages.core.src.policy",
+        "packages.core.src.policy -> packages.core.src.replication -> packages.core.src.additions -> packages.core.src.publication -> packages.core.src.lineage -> packages.core.src.signing -> packages.core.src.mcp -> packages.core.src.api -> packages.core.src.contracts -> packages.core.src.logging -> packages.core.src.localdb -> packages.core.src.storage -> packages.core.src.legacy-projection -> packages.core.src.test-utils -> packages.core.src.derivatives.e2ee -> packages.core.src.derivatives -> packages.core.src.policy",
+        "packages.core.src.policy -> packages.core.src.replication -> packages.core.src.additions -> packages.core.src.publication -> packages.core.src.lineage -> packages.core.src.signing -> packages.core.src.mcp -> packages.core.src.api -> packages.core.src.contracts -> packages.core.src.logging -> packages.core.src.localdb -> packages.core.src.storage -> packages.core.src.legacy-projection -> packages.core.src.test-utils -> packages.core.src.derivatives.e2ee -> packages.core.src.derivatives -> packages.core.src.sync -> packages.core.src.policy",
+        "packages.core.src.policy -> packages.core.src.replication -> packages.core.src.additions -> packages.core.src.publication -> packages.core.src.lineage -> packages.core.src.signing -> packages.core.src.mcp -> packages.core.src.api -> packages.core.src.contracts -> packages.core.src.logging -> packages.core.src.localdb -> packages.core.src.storage -> packages.core.src.legacy-projection -> packages.core.src.test-utils -> packages.core.src.sync -> packages.core.src.policy",
+        "packages.core.src.policy -> packages.core.src.replication -> packages.core.src.additions -> packages.core.src.publication -> packages.core.src.lineage -> packages.core.src.signing -> packages.core.src.mcp -> packages.core.src.api -> packages.core.src.contracts -> packages.core.src.logging -> packages.core.src.localdb -> packages.core.src.storage -> packages.core.src.legacy-projection -> packages.core.src.test-utils -> packages.core.src.sync.workers -> packages.core.src.policy",
+        "packages.core.src.policy -> packages.core.src.replication -> packages.core.src.additions -> packages.core.src.publication -> packages.core.src.lineage -> packages.core.src.signing -> packages.core.src.mcp -> packages.core.src.api -> packages.core.src.contracts -> packages.core.src.logging -> packages.core.src.localdb -> packages.core.src.storage -> packages.core.src.legacy-projection -> packages.core.src.test-utils -> packages.core.src.sync.workers -> packages.core.src.storage.adapters -> packages.core.src.stream-sync -> packages.core.src.sync -> packages.core.src.policy",
+        "packages.core.src.policy -> packages.core.src.replication -> packages.core.src.additions -> packages.core.src.publication -> packages.core.src.lineage -> packages.core.src.signing -> packages.core.src.mcp -> packages.core.src.api -> packages.core.src.contracts -> packages.core.src.logging -> packages.core.src.localdb -> packages.core.src.storage -> packages.core.src.legacy-projection -> packages.core.src.test-utils -> packages.core.src.sync.workers -> packages.core.src.stream-sync -> packages.core.src.sync -> packages.core.src.policy",
+        "packages.core.src.policy -> packages.core.src.replication -> packages.core.src.additions -> packages.core.src.publication -> packages.core.src.lineage -> packages.core.src.signing -> packages.core.src.mcp -> packages.core.src.api -> packages.core.src.contracts -> packages.core.src.logging -> packages.core.src.localdb -> packages.core.src.storage -> packages.core.src.legacy-projection -> packages.core.src.test-utils -> packages.core.src.sync.workers -> packages.core.src.sync -> packages.core.src.policy",
+        "packages.core.src.policy -> packages.core.src.replication -> packages.core.src.additions -> packages.core.src.publication -> packages.core.src.lineage -> packages.core.src.signing -> packages.core.src.mcp -> packages.core.src.api -> packages.core.src.contracts -> packages.core.src.logging -> packages.core.src.localdb -> packages.core.src.storage -> packages.core.src.sync.account-mode -> packages.core.src.test-utils -> packages.core.src.derivatives.e2ee -> packages.core.src.derivatives -> packages.core.src.policy",
+        "packages.core.src.policy -> packages.core.src.replication -> packages.core.src.additions -> packages.core.src.publication -> packages.core.src.lineage -> packages.core.src.signing -> packages.core.src.mcp -> packages.core.src.api -> packages.core.src.contracts -> packages.core.src.logging -> packages.core.src.localdb -> packages.core.src.storage -> packages.core.src.sync.account-mode -> packages.core.src.test-utils -> packages.core.src.derivatives.e2ee -> packages.core.src.derivatives -> packages.core.src.sync -> packages.core.src.policy",
+        "packages.core.src.policy -> packages.core.src.replication -> packages.core.src.additions -> packages.core.src.publication -> packages.core.src.lineage -> packages.core.src.signing -> packages.core.src.mcp -> packages.core.src.api -> packages.core.src.contracts -> packages.core.src.logging -> packages.core.src.localdb -> packages.core.src.storage -> packages.core.src.sync.account-mode -> packages.core.src.test-utils -> packages.core.src.sync -> packages.core.src.policy",
+        "packages.core.src.policy -> packages.core.src.replication -> packages.core.src.additions -> packages.core.src.publication -> packages.core.src.lineage -> packages.core.src.signing -> packages.core.src.mcp -> packages.core.src.api -> packages.core.src.contracts -> packages.core.src.logging -> packages.core.src.localdb -> packages.core.src.storage -> packages.core.src.sync.account-mode -> packages.core.src.test-utils -> packages.core.src.sync.workers -> packages.core.src.policy",
+        "packages.core.src.policy -> packages.core.src.replication -> packages.core.src.additions -> packages.core.src.publication -> packages.core.src.lineage -> packages.core.src.signing -> packages.core.src.mcp -> packages.core.src.api -> packages.core.src.contracts -> packages.core.src.logging -> packages.core.src.localdb -> packages.core.src.storage -> packages.core.src.sync.account-mode -> packages.core.src.test-utils -> packages.core.src.sync.workers -> packages.core.src.storage.adapters -> packages.core.src.stream-sync -> packages.core.src.sync -> packages.core.src.policy",
+        "packages.core.src.policy -> packages.core.src.replication -> packages.core.src.additions -> packages.core.src.publication -> packages.core.src.lineage -> packages.core.src.signing -> packages.core.src.mcp -> packages.core.src.api -> packages.core.src.contracts -> packages.core.src.logging -> packages.core.src.localdb -> packages.core.src.storage -> packages.core.src.sync.account-mode -> packages.core.src.test-utils -> packages.core.src.sync.workers -> packages.core.src.stream-sync -> packages.core.src.sync -> packages.core.src.policy",
+        "packages.core.src.policy -> packages.core.src.replication -> packages.core.src.additions -> packages.core.src.publication -> packages.core.src.lineage -> packages.core.src.signing -> packages.core.src.mcp -> packages.core.src.api -> packages.core.src.contracts -> packages.core.src.logging -> packages.core.src.localdb -> packages.core.src.storage -> packages.core.src.sync.account-mode -> packages.core.src.test-utils -> packages.core.src.sync.workers -> packages.core.src.sync -> packages.core.src.policy",
+        "packages.core.src.policy -> packages.core.src.replication -> packages.core.src.additions -> packages.core.src.publication -> packages.core.src.lineage -> packages.core.src.signing -> packages.core.src.mcp -> packages.core.src.api -> packages.core.src.contracts -> packages.core.src.logging -> packages.core.src.localdb -> packages.core.src.storage -> packages.core.src.sync.workers -> packages.core.src.policy",
+        "packages.core.src.policy -> packages.core.src.replication -> packages.core.src.additions -> packages.core.src.publication -> packages.core.src.lineage -> packages.core.src.signing -> packages.core.src.mcp -> packages.core.src.api -> packages.core.src.contracts -> packages.core.src.logging -> packages.core.src.localdb -> packages.core.src.storage -> packages.core.src.sync.workers -> packages.core.src.storage.adapters -> packages.core.src.stream-sync -> packages.core.src.sync -> packages.core.src.policy",
+        "packages.core.src.policy -> packages.core.src.replication -> packages.core.src.additions -> packages.core.src.publication -> packages.core.src.lineage -> packages.core.src.signing -> packages.core.src.mcp -> packages.core.src.api -> packages.core.src.contracts -> packages.core.src.logging -> packages.core.src.localdb -> packages.core.src.storage -> packages.core.src.sync.workers -> packages.core.src.storage.adapters -> packages.core.src.stream-sync -> packages.core.src.sync -> packages.core.src.test-utils -> packages.core.src.derivatives.e2ee -> packages.core.src.derivatives -> packages.core.src.policy",
+        "packages.core.src.policy -> packages.core.src.replication -> packages.core.src.additions -> packages.core.src.publication -> packages.core.src.lineage -> packages.core.src.signing -> packages.core.src.mcp -> packages.core.src.api -> packages.core.src.contracts -> packages.core.src.logging -> packages.core.src.localdb -> packages.core.src.storage -> packages.core.src.sync.workers -> packages.core.src.stream-sync -> packages.core.src.sync -> packages.core.src.policy",
+        "packages.core.src.policy -> packages.core.src.replication -> packages.core.src.additions -> packages.core.src.publication -> packages.core.src.lineage -> packages.core.src.signing -> packages.core.src.mcp -> packages.core.src.api -> packages.core.src.contracts -> packages.core.src.logging -> packages.core.src.localdb -> packages.core.src.storage -> packages.core.src.sync.workers -> packages.core.src.stream-sync -> packages.core.src.sync -> packages.core.src.test-utils -> packages.core.src.derivatives.e2ee -> packages.core.src.derivatives -> packages.core.src.policy",
+        "packages.core.src.policy -> packages.core.src.replication -> packages.core.src.additions -> packages.core.src.publication -> packages.core.src.lineage -> packages.core.src.signing -> packages.core.src.mcp -> packages.core.src.api -> packages.core.src.contracts -> packages.core.src.logging -> packages.core.src.localdb -> packages.core.src.storage -> packages.core.src.sync.workers -> packages.core.src.sync -> packages.core.src.policy",
+        "packages.core.src.policy -> packages.core.src.replication -> packages.core.src.additions -> packages.core.src.publication -> packages.core.src.lineage -> packages.core.src.signing -> packages.core.src.mcp -> packages.core.src.api -> packages.core.src.contracts -> packages.core.src.logging -> packages.core.src.localdb -> packages.core.src.storage -> packages.core.src.sync.workers -> packages.core.src.sync -> packages.core.src.test-utils -> packages.core.src.derivatives.e2ee -> packages.core.src.derivatives -> packages.core.src.policy",
+        "packages.core.src.policy -> packages.core.src.replication -> packages.core.src.additions -> packages.core.src.publication -> packages.core.src.lineage -> packages.core.src.signing -> packages.core.src.mcp -> packages.core.src.api -> packages.core.src.contracts -> packages.core.src.logging -> packages.core.src.localdb -> packages.core.src.storage -> packages.core.src.sync.workers -> packages.core.src.test-utils -> packages.core.src.derivatives.e2ee -> packages.core.src.derivatives -> packages.core.src.policy",
+        "packages.core.src.policy -> packages.core.src.replication -> packages.core.src.additions -> packages.core.src.publication -> packages.core.src.lineage -> packages.core.src.signing -> packages.core.src.mcp -> packages.core.src.api -> packages.core.src.contracts -> packages.core.src.logging -> packages.core.src.localdb -> packages.core.src.storage -> packages.core.src.sync.workers -> packages.core.src.test-utils -> packages.core.src.derivatives.e2ee -> packages.core.src.derivatives -> packages.core.src.sync -> packages.core.src.policy",
+        "packages.core.src.policy -> packages.core.src.replication -> packages.core.src.additions -> packages.core.src.publication -> packages.core.src.lineage -> packages.core.src.signing -> packages.core.src.mcp -> packages.core.src.api -> packages.core.src.contracts -> packages.core.src.logging -> packages.core.src.localdb -> packages.core.src.storage -> packages.core.src.sync.workers -> packages.core.src.test-utils -> packages.core.src.sync -> packages.core.src.policy",
+        "packages.core.src.policy -> packages.core.src.replication -> packages.core.src.additions -> packages.core.src.publication -> packages.core.src.lineage -> packages.core.src.signing -> packages.core.src.mcp -> packages.core.src.api -> packages.core.src.contracts -> packages.core.src.logging -> packages.core.src.localdb -> packages.core.src.storage -> packages.core.src.test-utils -> packages.core.src.derivatives.e2ee -> packages.core.src.derivatives -> packages.core.src.policy",
+        "packages.core.src.policy -> packages.core.src.replication -> packages.core.src.additions -> packages.core.src.publication -> packages.core.src.lineage -> packages.core.src.signing -> packages.core.src.mcp -> packages.core.src.api -> packages.core.src.contracts -> packages.core.src.logging -> packages.core.src.localdb -> packages.core.src.storage -> packages.core.src.test-utils -> packages.core.src.derivatives.e2ee -> packages.core.src.derivatives -> packages.core.src.sync -> packages.core.src.policy",
+        "packages.core.src.policy -> packages.core.src.replication -> packages.core.src.additions -> packages.core.src.publication -> packages.core.src.lineage -> packages.core.src.signing -> packages.core.src.mcp -> packages.core.src.api -> packages.core.src.contracts -> packages.core.src.logging -> packages.core.src.localdb -> packages.core.src.storage -> packages.core.src.test-utils -> packages.core.src.sync -> packages.core.src.policy",
+        "packages.core.src.policy -> packages.core.src.replication -> packages.core.src.additions -> packages.core.src.publication -> packages.core.src.lineage -> packages.core.src.signing -> packages.core.src.mcp -> packages.core.src.api -> packages.core.src.contracts -> packages.core.src.logging -> packages.core.src.localdb -> packages.core.src.storage -> packages.core.src.test-utils -> packages.core.src.sync.workers -> packages.core.src.policy",
+        "packages.core.src.policy -> packages.core.src.replication -> packages.core.src.additions -> packages.core.src.publication -> packages.core.src.lineage -> packages.core.src.signing -> packages.core.src.mcp -> packages.core.src.api -> packages.core.src.contracts -> packages.core.src.logging -> packages.core.src.localdb -> packages.core.src.storage -> packages.core.src.test-utils -> packages.core.src.sync.workers -> packages.core.src.storage.adapters -> packages.core.src.stream-sync -> packages.core.src.sync -> packages.core.src.policy"
+      ],
+      "packages_checked": 98,
+      "packages_in_cycles": 32
     },
     {
       "check_name": "unused_code_diagnostics",
@@ -1771,6 +1873,58 @@
           ]
         }
       ]
+    },
+    {
+      "check_name": "function_size",
+      "description": "Checks that functions/methods do not exceed line count thresholds",
+      "languages": [
+        "python"
+      ],
+      "check_type": "standard",
+      "total_entities_checked": 47,
+      "findings_count": 0,
+      "warning_count": 0,
+      "score": 1.0,
+      "finding_groups": []
+    },
+    {
+      "check_name": "unused_code_diagnostics",
+      "description": "Detects unused imports, variables, functions, and dead code via LSP diagnostics",
+      "languages": [
+        "python"
+      ],
+      "check_type": "standard",
+      "total_entities_checked": 0,
+      "findings_count": 0,
+      "warning_count": 0,
+      "score": 1.0,
+      "finding_groups": []
+    },
+    {
+      "check_name": "function_size",
+      "description": "Checks that functions/methods do not exceed line count thresholds",
+      "languages": [
+        "rust"
+      ],
+      "check_type": "standard",
+      "total_entities_checked": 8,
+      "findings_count": 0,
+      "warning_count": 0,
+      "score": 1.0,
+      "finding_groups": []
+    },
+    {
+      "check_name": "unused_code_diagnostics",
+      "description": "Detects unused imports, variables, functions, and dead code via LSP diagnostics",
+      "languages": [
+        "rust"
+      ],
+      "check_type": "standard",
+      "total_entities_checked": 0,
+      "findings_count": 0,
+      "warning_count": 0,
+      "score": 1.0,
+      "finding_groups": []
     }
   ],
   "file_summaries": [
