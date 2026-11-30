@@ -2,8 +2,10 @@
  * Durable per-owner mode records for the Node server: one small JSON file per
  * owner under `dir`, outside the data database and the data folder. A save
  * writes a temp file, syncs it and renames it over the record, so a restart
- * sees the old record or the new one, never half of one. A file that cannot be
- * read or does not parse is ignored (and reported): the Account answers again.
+ * sees the old record or the new one, never half of one. A post-rename
+ * directory-sync failure leaves the new record visible but crash durability
+ * uncertain; report that separately rather than claiming the write failed.
+ * A file that cannot be read or does not parse is ignored (and reported).
  */
 
 import { randomBytes } from "node:crypto";
@@ -74,11 +76,18 @@ export function createFileModeRecordStore(
         await rm(tmp, { force: true }).catch(() => undefined);
         throw error;
       }
-      const dirHandle = await open(dir, "r");
       try {
-        await dirHandle.sync();
-      } finally {
-        await dirHandle.close();
+        const dirHandle = await open(dir, "r");
+        try {
+          await dirHandle.sync();
+        } finally {
+          await dirHandle.close();
+        }
+      } catch {
+        // Rename already committed the visible value; crash persistence is not confirmed.
+        console.warn(
+          "Account mode record saved, but directory durability could not be confirmed",
+        );
       }
     },
   };

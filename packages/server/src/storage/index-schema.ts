@@ -292,20 +292,25 @@ function migrateSchema(db: Database.Database, currentVersion: number): void {
 }
 
 function ensureSchemaVersion(db: Database.Database): void {
-  const currentVersion = assertSupportedSchemaVersions(
-    db,
-    PDPP_RECORD_SCHEMA_VERSION,
-  );
-  migrateSchema(db, currentVersion);
-  // The method that earned a takeover. Added without a version bump: a
-  // runtime pinned before it opens the database unchanged and writes ''
-  // (unknown), which never counts as an opt-in method's own takeover.
-  if (!hasColumn(db, "legacy_scope_takeovers", "method")) {
-    db.exec(
-      "ALTER TABLE legacy_scope_takeovers ADD COLUMN method TEXT NOT NULL DEFAULT ''",
+  // Take the write lock before reading the version: a second process starting
+  // on the same database waits here, then reads the version the first one
+  // stamped instead of migrating from a stale read.
+  db.transaction(() => {
+    const currentVersion = assertSupportedSchemaVersions(
+      db,
+      PDPP_RECORD_SCHEMA_VERSION,
     );
-  }
-  db.pragma(`user_version = ${INDEX_SCHEMA_VERSION}`);
+    migrateSchema(db, currentVersion);
+    // The method that earned a takeover. Added without a version bump: a
+    // runtime pinned before it opens the database unchanged and writes ''
+    // (unknown), which never counts as an opt-in method's own takeover.
+    if (!hasColumn(db, "legacy_scope_takeovers", "method")) {
+      db.exec(
+        "ALTER TABLE legacy_scope_takeovers ADD COLUMN method TEXT NOT NULL DEFAULT ''",
+      );
+    }
+    db.pragma(`user_version = ${INDEX_SCHEMA_VERSION}`);
+  }).immediate();
 }
 
 /** Open/create SQLite database, run CREATE TABLE IF NOT EXISTS, set WAL mode */

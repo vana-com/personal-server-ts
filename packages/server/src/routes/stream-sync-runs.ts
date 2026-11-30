@@ -127,7 +127,8 @@ export function streamSyncRunsRoutes(deps: StreamSyncRunsRouteDeps): Hono {
           if (part.done) break;
           size += part.value.byteLength;
           if (size > limit) {
-            await reader.cancel();
+            // Cleanup of the incoming stream must not replace or delay the size refusal.
+            void reader.cancel().catch(() => undefined);
             return c.json({ error: "too_large" }, 413);
           }
           chunks.push(part.value);

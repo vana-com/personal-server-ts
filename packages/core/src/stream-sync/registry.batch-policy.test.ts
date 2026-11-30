@@ -33,3 +33,19 @@ it("still rejects malformed known bounds when unknown text fields are present", 
     parseBatchPolicy("mode=fast;rows=2;bytes=100;requires=3;lockedScopes=x"),
   ).toBeUndefined();
 });
+
+it("rejects a malformed known field whose name has spaces around it", () => {
+  expect(
+    parseBatchPolicy("rows=2;bytes=100;requires=3;lockedScopes =bogus"),
+  ).toBeUndefined();
+  expect(
+    parseBatchPolicy("rows =2;bytes=100;requires=3;lockedScopes=4"),
+  ).toEqual({ rows: 2, bytes: 100, requires: 3, lockedScopes: 4 });
+});
+
+it("rejects a known field whose value holds a second equals sign", () => {
+  expect(
+    parseBatchPolicy("rows =2=bogus;bytes=100;requires=3"),
+  ).toBeUndefined();
+  expect(parseBatchPolicy("rows=2=3;bytes=100;requires=3")).toBeUndefined();
+});
