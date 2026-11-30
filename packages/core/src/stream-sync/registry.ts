@@ -669,17 +669,19 @@ export function createGatewayStreamSyncRegistry(
             );
           })
           .then((res) => {
+            if (res.status === 404 || res.status === 405) return undefined;
+            if (res.status < 200 || res.status >= 300) {
+              if (!signal) policyRead = undefined;
+              throw new AmbiguousRegistryReplyError(
+                `registry batch policy read answered ${res.status}`,
+              );
+            }
             const policy = parseBatchPolicy(res.headers.get("batch-policy"));
             if (policy !== undefined) {
               batchPolicy = policy;
               return policy;
             }
-            if (res.status === 404 || res.status === 405) return undefined;
             if (!signal) policyRead = undefined;
-            if (res.status < 200 || res.status >= 300)
-              throw new AmbiguousRegistryReplyError(
-                `registry batch policy read answered ${res.status}`,
-              );
             return undefined;
           })
           .catch((error: unknown) => {
@@ -874,7 +876,10 @@ export function parseBatchPolicy(
   if (header === null) return undefined;
   const fields = new Map<string, number>();
   for (const part of header.split(";")) {
-    const [key, value] = part.trim().split("=");
+    const trimmed = part.trim();
+    const eq = trimmed.indexOf("=");
+    const key = (eq === -1 ? trimmed : trimmed.slice(0, eq)).trim();
+    const value = eq === -1 ? undefined : trimmed.slice(eq + 1);
     if (
       key !== "rows" &&
       key !== "bytes" &&
