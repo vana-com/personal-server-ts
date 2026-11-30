@@ -4,7 +4,7 @@ import {
   type StreamSyncRunsRouteDeps,
 } from "./stream-sync-runs.js";
 
-it("answers too large even when upstream cancellation rejects", async () => {
+async function oversizeResponse(cancel: () => Promise<void>) {
   const token = "oversize-fixture";
   const put = vi.fn();
   const app = streamSyncRunsRoutes({
@@ -22,9 +22,7 @@ it("answers too large even when upstream cancellation rejects", async () => {
     headers: { authorization: `Bearer ${token}` },
     body: "bounded fixture",
   });
-  const cancel = vi
-    .fn()
-    .mockRejectedValue(new Error("inert upstream cancel failure"));
+  const cancelSpy = vi.fn(cancel);
   const releaseLock = vi.fn();
   // This test exercises declared chunk length, not a large allocation or network upload.
   Object.defineProperty(request.body!, "getReader", {
@@ -33,14 +31,37 @@ it("answers too large even when upstream cancellation rejects", async () => {
         done: false,
         value: { byteLength: 32 * 1024 * 1024 + 1 },
       }),
-      cancel,
+      cancel: cancelSpy,
       releaseLock,
     }),
   });
   const response = await app.fetch(request);
+  return { response, cancel: cancelSpy, releaseLock, put };
+}
+
+it("answers too large even when upstream cancellation rejects", async () => {
+  const { response, cancel, releaseLock, put } = await oversizeResponse(() =>
+    Promise.reject(new Error("inert upstream cancel failure")),
+  );
   expect(response.status).toBe(413);
   expect(await response.json()).toEqual({ error: "too_large" });
   expect(cancel).toHaveBeenCalledOnce();
   expect(releaseLock).toHaveBeenCalledOnce();
+  expect(put).not.toHaveBeenCalled();
+});
+
+it("answers too large without waiting for upstream cancellation to settle", async () => {
+  const answered = Symbol("answered");
+  const outcome = await Promise.race([
+    oversizeResponse(() => new Promise<void>(() => undefined)),
+    new Promise<symbol>((resolve) => setTimeout(resolve, 1000, answered)),
+  ]);
+  expect(outcome).not.toBe(answered);
+  const { response, cancel, put } = outcome as Awaited<
+    ReturnType<typeof oversizeResponse>
+  >;
+  expect(response.status).toBe(413);
+  expect(await response.json()).toEqual({ error: "too_large" });
+  expect(cancel).toHaveBeenCalledOnce();
   expect(put).not.toHaveBeenCalled();
 });
