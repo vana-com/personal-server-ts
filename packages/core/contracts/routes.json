@@ -211,6 +211,11 @@
       "hosts": ["server"]
     },
     {
+      "path": "/v1/account-mode/cutover-signature",
+      "hosts": ["lite", "server"],
+      "methods": ["ALL", "POST"]
+    },
+    {
       "path": "/v1/account-mode/evidence",
       "hosts": ["lite", "server"],
       "methods": ["ALL", "POST"]

@@ -37,6 +37,7 @@ import {
   type DeviceSessionStore,
 } from "@opendatalabs/personal-server-ts-core/contracts";
 import {
+  signStreamCutoverChallenge,
   accountStorageModeOf,
   decisionBody,
   normalizeOwner,
@@ -225,7 +226,10 @@ export interface PsLiteRuntimeOptions {
     Partial<
       Pick<
         ServerSigner,
-        "signGrantRevocation" | "signRecordDataAccess" | "address"
+        | "signGrantRevocation"
+        | "signRecordDataAccess"
+        | "signStreamCutover"
+        | "address"
       >
     >;
   syncManager?:
@@ -1445,6 +1449,36 @@ export function createPsLiteRuntime(
 
         // Account-mode answers do not wait for activation: a host submits the
         // first Off or On, and only then starts the workers that depend on it.
+        if (
+          url.pathname === "/v1/account-mode/cutover-signature" &&
+          options.accountModeAuthority
+        ) {
+          if (request.method !== "POST") return modeMethodNotAllowed();
+          await auth.authorizeOwner(request);
+          const raw = await readModeBody(request);
+          const bad = modeBodyRefusal(
+            raw,
+            "INVALID_ACCOUNT_MODE_BODY",
+            "Body must be a flat JSON object",
+          );
+          if (bad) return bad;
+          const body = raw as Record<string, unknown>;
+          const mismatch = modeOwnerRefusal(body.owner);
+          if (mismatch) return mismatch;
+          const signStreamCutover = options.serverSigner?.signStreamCutover;
+          if (!signStreamCutover)
+            return errorResponse(
+              503,
+              "CUTOVER_SIGNER_UNAVAILABLE",
+              "Server signer unavailable",
+            );
+          return jsonResponse(
+            await signStreamCutoverChallenge(body, options.serverOwner!, {
+              signStreamCutover,
+            }),
+          );
+        }
+
         if (
           url.pathname === "/v1/account-mode/evidence" &&
           options.accountModeAuthority

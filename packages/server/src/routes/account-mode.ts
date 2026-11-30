@@ -26,12 +26,14 @@
 import { Hono, type Context } from "hono";
 import { ProtocolError } from "@opendatalabs/personal-server-ts-core/errors";
 import {
+  signStreamCutoverChallenge,
   decisionBody,
   normalizeOwner,
   parseEvidenceBody,
   type ModeAuthority,
   type ModeDecision,
 } from "@opendatalabs/personal-server-ts-core/sync/account-mode";
+import type { ServerSigner } from "@opendatalabs/personal-server-ts-core/signing";
 import type { GatewayClient } from "@opendatalabs/vana-sdk/node";
 import type { TokenStore } from "../token-store.js";
 import { createServerApiAuth } from "../api-auth.js";
@@ -70,6 +72,7 @@ export interface AccountModeRouteDeps {
   accessToken?: string;
   tokenStore?: TokenStore;
   accountModeAuthority: ModeAuthority;
+  serverSigner?: Pick<ServerSigner, "signStreamCutover">;
 }
 
 export function accountModeRoutes(deps: AccountModeRouteDeps): Hono {
@@ -127,9 +130,28 @@ export function accountModeRoutes(deps: AccountModeRouteDeps): Hono {
     return body;
   }
 
-  for (const path of ["/evidence"]) {
+  for (const path of ["/evidence", "/cutover-signature"]) {
     app.use(path, createBodyLimit(MAX_BODY_BYTES));
   }
+
+  app.post("/cutover-signature", async (c) => {
+    await auth.authorizeOwner(c.req.raw);
+    const raw = await readBody(c);
+    boundOwner(raw.owner);
+    if (!deps.serverSigner)
+      throw new ProtocolError(
+        503,
+        "CUTOVER_SIGNER_UNAVAILABLE",
+        "Server signer unavailable",
+      );
+    return c.json(
+      await signStreamCutoverChallenge(
+        raw,
+        deps.serverOwner!,
+        deps.serverSigner,
+      ),
+    );
+  });
 
   app.post("/evidence", async (c) => {
     await auth.authorizeOwner(c.req.raw);
@@ -147,7 +169,7 @@ export function accountModeRoutes(deps: AccountModeRouteDeps): Hono {
     return answer(c, await deps.accountModeAuthority.submitEvidence(body));
   });
 
-  for (const path of ["/evidence"]) {
+  for (const path of ["/evidence", "/cutover-signature"]) {
     app.all(path, (c) => {
       c.header("Allow", "POST");
       return c.json(

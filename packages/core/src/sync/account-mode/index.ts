@@ -37,3 +37,9 @@ export {
   type ImportWaker,
   type ImportWakerOptions,
 } from "./import-waker.js";
+export {
+  signStreamCutoverChallenge,
+  buildStreamCutoverMessage,
+  STREAM_CUTOVER_POLICY_HASH,
+  type StreamCutoverMessage,
+} from "./cutover-signature.js";
