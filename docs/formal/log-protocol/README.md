@@ -23,6 +23,9 @@ refinement proof from the models to its implementation.
 | Head cursor/replay, 2026-11-16                  | One stream, three devices, two heads/two rounds. Durable-obligation checks and rollback variant pass their listed properties; memory-only variants fail. Pending local writes and compaction are excluded. | [HeadCursor](#headcursor-a-per-stream-head-that-predates-the-log), [stored replay obligation](#the-stored-replay-obligation)                                 |
 | General and keyed log models, 2026-11-15/16     | Corpus/config-specific bounds; `MaxSteps=6` bounds commits/reset, not network steps. Good, LostPush temporal checking and keyed runs include unfinished checks, not established PASS results.              | [State and abstraction](#state-and-abstraction), [TLC results](#tlc-results-host-run), [key-ordered first load](#key-ordered-first-load-host-run-2026-11-16) |
 
+Fresh pending-row/gateway clock checks and the recommended build contract are recorded in
+[Pending local rows and gateway visibility](#pending-local-rows-and-gateway-visibility-2026-11-30).
+
 Fresh workspace transaction checks are recorded in [Durable bounded workspace](#durable-bounded-workspace-2026-11-19). A proposed upper cap on record stamps is checked in [Finality cap](#finality-cap-proposed-checked-before-it-is-built-2026-11-20); it is a design check, not a model of shipped code. An alternative that fixes fast clocks at the source (offset plus refusal) is checked in [Source clock](#source-clock-an-alternative-to-the-cap-checked-before-it-is-built-2026-11-21). The historical run summary above remains specific to its original checks.
 
 **Open obligations before relying on this evidence:**
@@ -210,6 +213,439 @@ and revision validation; schema migrations; stream metadata; host append offset
 and digest checks; cryptographic verification; bounded-memory ownership and
 adapter measurements. Existing uncompleted log-model obligations above remain
 open. No design claim was contradicted by the completed bounded checks.
+
+## Pending local rows and gateway visibility (2026-11-30)
+
+A fast device can make its changes win over later changes from other devices. Correcting its
+clock at upload time does not fix that if its own unpublished rows force the corrected time
+back into the future. This section checks that case before implementation.
+
+**Recommendation: build D, with accepted-only clock state, atomic pending-row correction,
+and ordered first publication of queued local runs.** Keep accepted stamps and the existing
+raw-stamp comparator. Do not build the earlier D sketch literally: it omitted pending rows
+and assumed a gateway could read a stamp from a hash. It also needs the queue rule below.
+Neither design has been implemented by this change. The checks establish bounded model
+properties, not a refinement proof of the SQL or gateway.
+
+Source reviewed: `8904713a11773335d7ce0a402ef3238e8912a432` (PR #850).
+`PendingClock.tla` extends both historical designs in one common state machine;
+`SourceClock.tla` and `FinalityCap.tla` remain unchanged so their historical receipts remain
+reproducible. `PendingQueue.tla` checks the additional queued-run seam separately. These two
+checks are **not** a proof of their composition with the workspace, recovery or omission models.
+
+### Settled contract
+
+1. **Accepted and pending are different facts.** Keep a durable maximum accepted `(o, runId)`
+   for each connection lifetime. Advance it only in the same transaction that applies an
+   accepted registry segment or records the author's authoritative acceptance. Include
+   accepted upserts, sightings, deletes, omission cutoffs, floors and compacted watermarks.
+   Never compute this maximum from the current mixed `records` table: a pending winner may
+   already have overwritten an accepted row. A local `run-end` decision called `committed`
+   is not registry acceptance. A no-op may use an existing acceptance receipt; it cannot
+   invent a new accepted stamp.
+2. **D proposes, then seals.** Use `deviceNow + offset` for a new run. Clamp against the
+   accepted maximum, never its own pending records, sightings, tombstones, floors or watermark.
+   Before the first send, seal against the accepted maximum again. An ended, unpublished local
+   predecessor must be sealed/published first in durable **begin order**, not sorted by stamps
+   that a retry can change. Later local runs may still collect offline; their stamps remain
+   provisional until sealing. For multiple never-accepted runs in one segment, seal them in
+   that order and clamp each over earlier declarations in that candidate. Once a run has any
+   accepted segment, its stamp is pinned across every stream and all later segments.
+3. **Refuse against registry time.** The first append sends an explicit authenticated run
+   declaration, bound to the candidate hash and connection lifetime. The gateway refuses
+   `stampMs > serverTimeMs` with a definitive, all-or-nothing response. Measure a new offset
+   from that response against the device clock at receipt. Re-clamp and rewrite **all** of
+   that run's never-accepted state in one local transaction, then rebuild/encrypt/hash/sign the
+   candidate. A `Date.now()` replacement alone, or an update to `runs.o` alone, is insufficient.
+   A lost response is not a refusal: reconcile the exact old hash before changing any stamp.
+4. **Rebuild pending projections.** Preserve the accepted base and pending operation inputs,
+   including losing bodies, until a stamp is pinned. Correction must recompute the affected
+   keys/floors over that base and the remaining pending operations; blindly updating only the
+   current winner can leave the wrong winner after its rank falls. Pending-only `stamp_o`,
+   `seen_o`, `first_o`, explicit-delete stamps, omission cutoffs, stream floors, tombstone
+   watermark contributions and publication-change stamps must agree with the new run stamp.
+   Keep accepted copies unchanged. A pending retry invalidates its cached plan/basis, snapshot,
+   ciphertext, hash, metadata and signature. Publication completion uses the rebuilt candidate's
+   exact change interval and identities.
+5. **Readers keep raw accepted order.** Existing `(o, runId, kind, ordinal, body)` order remains.
+   “A stored stamp is never rewritten” now means **an accepted stamp is never rewritten**.
+   A speculative local winner can change when a pending stamp is corrected. No promise of
+   monotone speculative appearance is made. `WinnerOnlyRises` below concerns accepted log
+   winners. Neither D nor the cap proves the chosen observation is the freshest upstream fact.
+
+The queue rule is necessary even with exact clocks. Run 2 ends locally with stamp 1 but has
+not uploaded. Run 1 begins at the same registry tick. An accepted-only begin clamp sees no
+accepted predecessor and also chooses 1. If both upload without a further clamp, run 1 loses
+the run-id tie to the run it followed. The queue model tries the requested minimal D first;
+its counterexample requires **no** fast clock. Stable publication order alone is insufficient:
+the first-send clamp is necessary too. The cap has the same counterexample if its begin clamp
+also ignores pending rows. The checks do not justify weakening begin-after-wins to hide it.
+The selected extra queue rule preserves it for two queued local runs in the checked model.
+
+### What the new models expose
+
+`PendingClock` has these separate transitions:
+
+| Transition              | Code obligation                                                                                                                                             |
+| ----------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `Begin`                 | Propose a run stamp and capture the accepted prefix already held.                                                                                           |
+| `Store`                 | Intake/run end stores a pending key and stamp **before** any upload. One pending segment stands for its rows and pending derived floors/tombstones.         |
+| `Send`                  | Freeze candidate bytes/hash and public metadata. The tuple used for the abstract hash is inspectable by TLC but is opaque to the gateway decision.          |
+| `Publish`               | Gateway reads only `wire.stamp`; CAS accepts, and the author installs the same accepted rank readers use. Cap requests carry only the hash and get `F = t`. |
+| `Refuse`                | Only before any accepted segment: measure, re-clamp, rewrite pending rows, discard the old request, retry.                                                  |
+| `Apply`, `Tick`, `Jump` | Another device applies a log prefix; registry time advances; a device clock can jump ahead after measuring its offset.                                      |
+
+Both designs use the same pending store/send path. The cap retains the raw immutable bytes
+and derives `min(o,F)` for accepted order, including on the author. Its good configurations
+require **strictly increasing finality per later append**, represented by one acceptance per
+tick. This is a cap requirement, not just a D search bound. A production authority must wait
+for the next real clock unit or use an explicitly defined logical time/tie rule; inventing
+`F = previousF + 1` ahead of real time would no longer prove the stated wall-time drag bound.
+
+The original accepted-order properties remain: `Converged`, `BeginAfterWins`, `SameRunOrder`,
+`DeleteWinsTie`, `SeedLoses`, `CausalNoFlip`; D additionally checks `ConcurrentNoFlip`,
+`ReaderAgrees`, `RawCausalMonotone`, `DragAccepted`, `DragEff`, `RetryBound`, `RetryAccepts`.
+The cap checks `DragRaw`, `DragSlow`, `DragEff` and intentionally fails the raw-reader/no-flip
+controls. `WinnerOnlyRises` and `AcceptedImmutable` are checked as temporal step properties,
+not eventual-publication liveness. `PendingStampMatchesRun`, `WireMatches` and
+`AcceptedRunPinned` close the new pending/wire seams. The witness `NoPendingRetry` must fail
+so the retry checks cannot pass merely by excluding the pending-refusal path.
+
+`PendingQueue` permits two ended-but-unaccepted local runs, with either run-id order. It checks
+`BeginAfterPendingWins`, accepted drag and accepted immutability. Good D and good cap seal
+in begin order and clamp at send. `minimal` omits both rules; `noSealClamp` keeps the order
+but omits the clamp. `NoTwoAccepted` must fail to establish that the good rules admit both
+runs. `rewriteAccepted` must fail the immutability property.
+
+**Bounds and exclusions.** The main completed D run has two devices, two keys, one run per
+device, at most two accepted segments per run, registry ticks 1..2, skew 2/0, no extra clock
+jump, and **no append spacing**. Its jump companion has one segment per run and one additional
+jump per device. The main cap run has the same pending rows and two-segment bound, ticks
+1..3, skew 2/0 and distinct finality. Three-run/two-segment jobs are separately identified
+below; a timeout is not evidence that their properties hold. Queue runs use one device,
+two ordered local runs, ticks 1..3 and either exact or initially stale offset; cap finality is
+strictly increasing. These are deliberately separate small models.
+
+The main model admits one active run per device and closes it at acceptance; it does not
+stand for all possible overlapping/queued collectors. The queue model covers two ended local
+runs but not progressive segments or several run declarations in one segment. Neither model
+checks real SQL transactions, hash collisions/crypto, authority failover, network ambiguity,
+crashes, compaction, clone identities, malicious owners, arbitrary clock regressions or the
+full SEEN/omission semantics. An accepted-prefix maximum represents those stamp carriers only
+if the implementation preserves their accepted provenance. Reader validation must reject
+payloads inconsistent with run declarations. Gateway refusal alone cannot inspect encrypted
+bytes or prevent a dishonest owner from declaring a false stamp.
+
+### Fresh TLC results
+
+TLC 2.19 (tools 1.7.4), OpenJDK 17.0.21.1, two TLC workers, 1 GiB heap,
+`nice -n 19 ionice -c3`, one job at a time. All jobs have a timeout; main good/jump/switch
+and three-run jobs use 180 seconds, other checks use 60 seconds. `PendingCapRawCausal`
+also used 180 seconds. Failures below are finished counterexamples, not exhaustive passes.
+Raw state counts depend on concurrent worker discovery order for failures. Full receipts and
+SHA-256 pins for every config are in [`PendingClock.results.json`](PendingClock.results.json).
+
+| Config                        | Result / property                      |    Generated / distinct | Depth | Seconds |
+| ----------------------------- | -------------------------------------- | ----------------------: | ----: | ------: |
+| `PendingDGood`                | PASS                                   |         588484 / 264060 |    22 |   55.77 |
+| `PendingDJump`                | PASS                                   |         310170 / 119988 |    16 |   17.39 |
+| `PendingDCausal`              | TIMEOUT                                | unfinished; see receipt |     — |  180.44 |
+| `PendingCapGood`              | PASS                                   |         487934 / 210138 |    19 |   55.61 |
+| `PendingCapCausal`            | TIMEOUT                                | unfinished; see receipt |     — |  180.42 |
+| `PendingDClamp`               | KILLED `RetryBound`                    |               753 / 522 |     5 |    0.77 |
+| `PendingDRewrite`             | KILLED `PendingStampMatchesRun`        |               612 / 436 |     5 |     0.8 |
+| `PendingDHashesOnly`          | KILLED `DragAccepted`                  |               706 / 486 |     5 |     0.8 |
+| `PendingDUnbound`             | KILLED `WireMatches`                   |               153 / 141 |     4 |    0.72 |
+| `PendingDRefuse`              | KILLED `DragAccepted`                  |               702 / 485 |     5 |    0.76 |
+| `PendingDRemeasure`           | KILLED `RetryAccepts`                  |             2238 / 1313 |     6 |     0.8 |
+| `PendingDOffset`              | KILLED `RetryAccepts`                  |             2108 / 1224 |     6 |    0.79 |
+| `PendingDDeviceTime`          | KILLED `DragAccepted`                  |               627 / 447 |     5 |    0.73 |
+| `PendingDSlack`               | KILLED `DragAccepted`                  |             1984 / 1186 |     6 |    0.79 |
+| `PendingDNoClamp`             | KILLED `BeginAfterWins`                |           84973 / 39529 |    10 |    1.51 |
+| `PendingDRetryClamp`          | KILLED `BeginAfterWins`                |          220878 / 95353 |    12 |    2.02 |
+| `PendingDRetryWitness`        | REACHED `NoPendingRetry`               |               534 / 364 |     5 |    0.71 |
+| `PendingDOnRetry`             | COUNTEREXAMPLE `RetryAccepts`          |         526727 / 210099 |    12 |     2.5 |
+| `PendingDOnSafe`              | PASS                                   |           58840 / 27680 |    15 |     3.9 |
+| `PendingDOffSafe`             | PASS                                   |           77912 / 37048 |    15 |    4.91 |
+| `PendingCapNoCap`             | KILLED `DragEff`                       |               630 / 448 |     5 |    0.73 |
+| `PendingCapRawClamp`          | KILLED `DragSlow`                      |             5078 / 2832 |     7 |    0.81 |
+| `PendingCapOwnRaw`            | KILLED `Converged`                     |          145049 / 61262 |    12 |    3.79 |
+| `PendingCapLocalFinality`     | KILLED `Converged`                     |          156120 / 68799 |    12 |    3.43 |
+| `PendingCapTieFinality`       | KILLED `BeginAfterWins`                |           73379 / 32176 |    10 |    1.36 |
+| `PendingCapNoClamp`           | KILLED `BeginAfterWins`                |          116017 / 50363 |    11 |    1.74 |
+| `PendingCapMidDelete`         | KILLED `DeleteWinsTie`                 |           30533 / 15762 |     9 |    1.35 |
+| `PendingCapConcurrentFlip`    | COUNTEREXAMPLE `ConcurrentNoFlip`      |           93297 / 41934 |    11 |    1.47 |
+| `PendingCapRawCausal`         | COUNTEREXAMPLE `RawCausalMonotone`     |           97146 / 43205 |    11 |    1.39 |
+| `PendingCapReader`            | COUNTEREXAMPLE `ReaderAgrees`          |           93149 / 41884 |    11 |    1.59 |
+| `PendingQueueCapGood`         | PASS                                   |               903 / 559 |    11 |    0.73 |
+| `PendingQueueCapMinimal`      | COUNTEREXAMPLE `BeginAfterPendingWins` |              1304 / 689 |    10 |     0.7 |
+| `PendingQueueCapNoSealClamp`  | COUNTEREXAMPLE `BeginAfterPendingWins` |               863 / 541 |    11 |    0.71 |
+| `PendingQueueCapWitness`      | REACHED `NoTwoAccepted`                |               809 / 498 |    10 |    0.76 |
+| `PendingQueueGood`            | PASS                                   |               992 / 540 |    12 |    0.73 |
+| `PendingQueueMinimal`         | COUNTEREXAMPLE `BeginAfterPendingWins` |              1218 / 610 |    10 |    0.73 |
+| `PendingQueueNoSealClamp`     | COUNTEREXAMPLE `BeginAfterPendingWins` |               800 / 457 |    10 |    0.74 |
+| `PendingQueueRewriteAccepted` | KILLED `AcceptedImmutable`             |               229 / 168 |     7 |     0.7 |
+| `PendingQueueWitness`         | REACHED `NoTwoAccepted`                |               800 / 449 |    10 |    0.72 |
+
+**Finished:** 37 jobs (7 exhaustive passes, 3 reachability witnesses, 27 intentional mutant
+or design/control counterexamples). **Timed out:** 2 jobs, `PendingDCausal` and
+`PendingCapCausal`; neither is PASS. Their last emitted progress was respectively
+2,093,540 generated / 961,011 distinct / 340,684 queued and 1,485,286 generated /
+668,188 distinct / 237,086 queued, both at depth 14. These are last progress snapshots,
+not final search totals. The historical `SourceClockGood` row 2 also remains incomplete.
+
+Reproduce from `docs/formal/log-protocol` with a trusted tools 1.7.4 jar. Its SHA-256 is
+`936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88`.
+Use a fresh **disk-backed** output directory; the checker scratch is disposable.
+
+```sh
+: "${TLA2TOOLS:?set the tools jar path}"
+: "${TLC_OUTPUT:?set a fresh disk-backed output directory}"
+mkdir -p "$TLC_OUTPUT"
+for file in PendingD*.cfg PendingCap*.cfg PendingQueue*.cfg; do
+  cfg=${file%.cfg}
+  model=PendingClock
+  case "$cfg" in PendingQueue*) model=PendingQueue ;; esac
+  limit=60
+  case "$cfg" in
+    PendingDGood|PendingDJump|PendingDCausal|PendingDOnSafe|PendingDOffSafe|PendingCapGood|PendingCapCausal|PendingCapRawCausal) limit=180 ;;
+  esac
+  if nice -n 19 ionice -c3 timeout "$limit" java -XX:+UseParallelGC -Xmx1g \
+      -cp "$TLA2TOOLS" tlc2.TLC -workers 2 -fp 0 -seed 1 \
+      -metadir "$TLC_OUTPUT/$cfg" -config "$file" "$model" \
+      > "$TLC_OUTPUT/$cfg.log" 2>&1
+  then status=0; else status=$?; fi
+  printf '%s exit=%s\n' "$cfg" "$status"
+done
+```
+
+Expected exits: exhaustive good/switch configs 0; invariant mutants and witnesses 12;
+`PendingQueueRewriteAccepted` action-property mutant 13; timeouts 124. Any other exit is
+an invalid check. Larger jobs may complete with a different time budget; no promised PASS
+is assigned to them here.
+
+A failed mutant is a successful sensitivity check only when TLC reports its intended property
+violation. Parser errors, runtime errors and timeouts are not mutant kills. A completed PASS
+means TLC exhausted that configuration's reachable graph. The finite-clock `RetryAccepts`
+check is enabledness after a retry, not a fairness proof that a real network eventually accepts.
+
+The pending-clamp counterexample is the reported bug in small numbers: at registry tick 1 a
+fast run stores `o = 3`; refusal measures offset -2, but reading its own pending pair clamps
+the new stamp to 4. `RetryBound` fails immediately. In real units that is the
+`3601000 -> 1000 -> 3601001` loop. The no-rewrite mutant changes `runs.o` while leaving pending
+rows at 3 and fails `PendingStampMatchesRun`. The hashes-only mutant accepts the future body
+because there is no public stamp to compare and fails `DragAccepted`. The unbound-metadata
+mutant demonstrates that merely adding a separate number without binding it to the body is
+not the intended contract.
+
+### Code surface: counted sites, not a changed-file estimate
+
+At the source pin above, the inventory is **43 Core sites and 1 Lite site**. Count one
+statement, call, object construction or comparison that directly takes/reads a run-level
+stamp, including SQL reads and the segment metadata derived from runs. Repeated parameters
+in one statement count once; a multi-line comparison counts once. Type declarations,
+comments, tests and the older independent replica Lamport clock are excluded. This does not
+count every SQL comparison of a _propagated record_ stamp as a new run call site. Those
+additional cap-sensitive paths are listed after the table.
+
+All line references are to the reviewed source pin, not to generated output.
+
+| File                                            | Count | Exact call/read lines                                                                                                                                               | D versus cap impact                                                                                                                                                                                       |
+| ----------------------------------------------- | ----: | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `packages/core/src/localdb/run-intake.ts`       |     6 | 170 (read), 228 (caller stamp validation), 477 (clock proposal), 511 (insert), 585 (clamp call), 741 (`admitUpserts`)                                               | D corrects the proposal and uses accepted-only clamp; both need pending provenance.                                                                                                                       |
+| `packages/core/src/localdb/admit.ts`            |     5 | 212 (older pending run), 297 (tombstone retention), 345 (held maximum), 390 (clamp update), 456 (`planStreamStep`)                                                  | D replaces the mixed maximum with accepted frontier; pending retention stays separate. Cap must distinguish raw and effective accepted stamps.                                                            |
+| `packages/core/src/localdb/run-end.ts`          |     9 | 174 (read), 397 (plan), 453 (incoming upserts), 463 (delete), 470 (tombstone), 483 (floor compare), 490 (floor write), 533 (replace own rows), 762 (recovery order) | Both must stop a local-end floor from masquerading as registry acceptance. D rewrites only pending contributions and retains inputs through acceptance.                                                   |
+| `packages/core/src/localdb/publish.ts`          |    12 | 189, 225, 269 (three run reads); 242, 280 (drop rows); 366 (plan); 388, 398, 443 (three metadata returns); 403, 432 (replacement cutoffs); 429 (cutoff comparison)  | D needs stable local begin sequence for the pending queue and a fresh plan after sealing. Raw accepted comparisons stay. Cap must carry effective cutoffs consistently.                                   |
+| `packages/core/src/localdb/unwrite.ts`          |     2 | 39 (read), 71 (drop rows)                                                                                                                                           | Correction must not turn old-stamp cleanup into a no-op or remove accepted rows.                                                                                                                          |
+| `packages/core/src/localdb/publication-work.ts` |     2 | 8 (eligibility), 46 (pending run order query, ordered at 49)                                                                                                        | Rebuild pending change stamps/receipts; replace mutable stamp sorting for queued first publication.                                                                                                       |
+| `packages/core/src/stream-sync/publish-plan.ts` |     1 | 73 (`stampBefore`)                                                                                                                                                  | Keep accepted commit order; separate pending queue order from a mutable provisional stamp.                                                                                                                |
+| `packages/core/src/localdb/log-publish.ts`      |     4 | 1263 (max run stamp), 1336 (candidate metadata), 2082 (metadata hash time), 2255 (stream-version time)                                                              | D rebuilds candidate metadata on retry. **The max is not a declaration of every run**; the gateway needs each first run declaration. Cap adds per-segment receipts and own acknowledgement normalization. |
+| `packages/core/src/localdb/system-streams.ts`   |     2 | 261 (new begin stamp), 367 (outbox replay stamp passed at 369)                                                                                                      | Route both through the same clock authority; do not add a second offset.                                                                                                                                  |
+| `packages/lite/src/sync.ts`                     |     1 | 707 (begin forwarding)                                                                                                                                              | Forwards Core's intake; zero independent Lite run-stamp algorithms. Its shared Core deps inject `Date.now` at 631.                                                                                        |
+
+The literal direct `run.o` search has 18 matching source lines, which collapse to 16 sites
+because the two comparisons span two lines. It is an incomplete effort estimate on its own:
+it misses SQL reads, proposals, forwarded arguments and metadata. Reproduce the narrow
+search with `rg -n '\brun\.o\b' packages/core/src packages/lite/src -g '*.ts' -g '!*.test.ts'`;
+then inspect the exact sites in the table, including `runs.o`, `r.o`, `newest?.o`,
+`newestRunObservedAt`, `observedAt` and `SELECT * FROM runs`.
+
+Both designs also reach `schema.ts` (rows at 76, changes at 83, floors at 90, runs at 106,
+local tombstones/watermark at 371/382), `merge.ts` (sightings and winner promotion at 178/226),
+and the accepted apply/acknowledgement transactions. For D, the accepted comparator and
+wire payload operation stamps stay raw. For the cap, **all** decoded upsert stamps, deletion
+stamps and omission cutoffs need one agreed effective value: `log-batch.ts:196,207,220`;
+publication re-serializes them at `log-publish.ts:1804,1833,1857`. Keyed first load and
+bootstrap also pass through `log-keyed.ts:591`, `log-bootstrap.ts:145,241,440`,
+`log-batch.ts:479`, and the compaction path in `log-compact.ts`. A cap cannot just change
+`clampRunStart` or just incoming remote rows. Raw provenance and finality must survive
+snapshots, replay, compaction and local author acknowledgement. A materialized effective
+stamp must never be re-capped with the finality of a later snapshot.
+
+### Wire and authority decision
+
+Today `SignedRegistryPost` (`stream-sync/ports.ts:26`) contains scope, two hashes, expected
+version and signature. `registry.ts:398` serializes those fields; the batch path does the same
+at 507. `log-publish.ts:2080` hashes an ISO timestamp into metadata and signs the hashes at 2086. That hash does **not** reveal a run stamp to the gateway. `RegistryRow.changedAt` is
+currently used for change-feed ordering, not a canonical retained receipt for every segment.
+
+For **D**, add a versioned run-clock declaration to log publication requests on both single
+and batch routes. One concrete contract is:
+
+```json
+{
+  "clockProtocol": 1,
+  "runClocks": [{ "runId": "opaque-run-id", "stampMs": 1000 }]
+}
+```
+
+Bind the canonical sorted declarations, owner, log scope, connection generation, key-check,
+expected position and data hash into the authenticated metadata commitment. Send its preimage
+alongside `metadataHash`; the gateway recomputes the hash before checking time. Keep other
+existing metadata inputs (scope, ISO collected time and size) in that versioned preimage too.
+Do not silently reinterpret the old hash formula. Every operation and omission cutoff must
+reference a first declaration in this candidate or a previously accepted declaration. A
+segment can contain several runs, so its aggregate `observedAt` is insufficient. Snapshot
+and compaction copies reference accepted declarations and must not create a new run stamp.
+
+The gateway stores a durable binding keyed by owner, connection lifetime and run id. For each
+new declaration, validate a nonnegative safe integer in milliseconds and refuse if it is above
+the authority's current time. A later append must match the pinned value. Commit declarations
+and the log CAS atomically. Repeat of an already accepted identical candidate returns its
+original result; duplicate requests cannot acquire different bindings. Checks against time
+apply to _new_ declarations, not a replay of an accepted history. Reject missing declarations
+on the gated log protocol, with a distinct upgrade-required response; do not treat absence as
+zero. The authority clock must not move behind already accepted time; an authority rollback
+must fail closed until it recovers. Replica readers verify decrypted operation stamps against
+the authenticated declarations before advancing local rows or cursors.
+
+A skew refusal is a distinct 422 response, for example:
+
+```json
+{
+  "error": "run_clock_ahead",
+  "serverTimeMs": 1000,
+  "runId": "opaque-run-id",
+  "stampMs": 3601000
+}
+```
+
+It guarantees that **nothing in that append/batch was written**. Include `serverTimeMs` on
+successes and authoritative reads too, and expose the capability in the registry policy.
+Do not overload 409 CAS conflicts, 429 backoff or ambiguous 5xx/network errors. In the client,
+use a typed `clock_ahead` result, retain the measured offset per gateway authority and device,
+and wait until `max(registryTime, acceptedFloorNeeded)` before retrying a clamp that is one
+millisecond ahead. Retry correction is specific to proven never-accepted runs. An uncertain
+candidate must resolve by exact hash before correction; accepted stamps remain pinned.
+
+Keep the existing encrypted operation encoding and raw stamp fields readable. Carry the new
+authenticated declarations beside the hash, with retrievable receipts, rather than making
+legacy raw readers parse a new comparator or invent finality. Write capability gating can
+therefore exclude old writers while leaving their raw read path intact. This compatibility
+claim still needs the planned old-reader contract test; the models check order, not parsers.
+
+For the **cap**, no run stamp is needed for refusal. The gateway instead returns and retains
+an immutable canonical finality receipt bound to each accepted segment hash, scope, lifetime
+and log position. All readers, including old-history replay, must recover the same receipt.
+Finality must be strictly increasing for successive positions; retries reuse the original
+receipt. A generic current-row `changedAt` or local receipt time is not this contract. Every
+client must retain raw provenance and derive effective stamps through the same path, and
+compacted snapshots must preserve each surviving operation's original cap/receipt. This is
+a wire/storage/read-model migration even though it avoids rejection and offset handling.
+
+### Comparison and switch-on cost
+
+| Concern                               | Fixed D plus queue sealing                                                                                                                                                                                                                | Cap plus the same pending separation                                                                                                                                                                                                |
+| ------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Accepted safety                       | Raw accepted order, causal and equal-stamp rules; no accepted rewrite. Completed bounded checks below.                                                                                                                                    | Same common accepted rules at the completed bounds, with strictly increasing canonical finality.                                                                                                                                    |
+| Pending state                         | Can re-rank on first-send clamp/refusal. Preserve accepted base, rewrite never-accepted inputs/projections and rebuild the candidate.                                                                                                     | Can re-rank on acknowledgement when `o > F`. Author must discard its raw speculative layer; subsequent segments may have different effective stamps within one run.                                                                 |
+| Ordering change                       | Preserves raw-reader agreement and existing accepted concurrent order. A **pending** correction can change its speculative order.                                                                                                         | Can reverse already-established raw concurrent order. Raw-reader agreement and raw causal monotonicity fail in controls.                                                                                                            |
+| Availability                          | Refusal/retry; from clean accepted history, the modeled retry needs at most one registry tick for clock admission. CAS contention is separate.                                                                                            | No clock refusal, but strict finality allocation can wait for authority time to advance.                                                                                                                                            |
+| Shipped clients                       | Old readers can still read raw accepted stamps. Old writers cannot supply declarations/retry correctly: gate writes or require upgrade. Allowing a hashes-only legacy writer through reintroduces drag.                                   | Old readers and writers disagree with new effective order. Require an epoch/version boundary and upgrades for every reader; rollback to raw order is unsafe.                                                                        |
+| Existing accepted fast stamps         | Preserve them. Wait until registry time reaches the highest accepted `(o,r)` floor (possibly one extra ms for the tie), or explicitly start a new fenced connection generation and recollect. An offset cannot make this delay disappear. | Rebuild every materialized winner/tombstone/floor/watermark and snapshot from authenticated historical finalities. Missing historical receipts cannot be recovered from the current head's time. Old concurrent winners can change. |
+| Existing **pending-only** fast stamps | Correct immediately after definitive nonacceptance, including ordinary run-end floors; no need to wait for the bogus local time.                                                                                                          | Cap at acceptance, and rebuild the author's affected view/floors then.                                                                                                                                                              |
+| Rollback                              | Raw accepted data remains readable. Turning refusal off permits future drag again; it does not undo corrected accepted stamps.                                                                                                            | Cannot safely turn off after writing cap-aware history.                                                                                                                                                                             |
+
+**Migration choice for D:** initialize accepted frontier from authoritative accepted log/snapshot
+replay, preserving never-accepted inputs separately; do not seed it from a mixed local maximum.
+Inventory the highest accepted future stamp per lifetime before enabling refusal. Wait/retry
+only until that known horizon, with a durable blocked reason and an exact deadline. If the
+horizon is operationally unacceptable, use an explicit fenced reset/recollection with a new
+lifetime; that is a product-visible migration, not a “clock repair.” Do not silently rewrite
+accepted timestamps or delete user data to make refusal pass. Already-shipped hashes-only
+writers must be excluded by the protocol gate before claiming drag protection.
+
+**Migration choice for the cap:** where complete historical receipts and original operation
+provenance exist, replay and re-materialize under a new order epoch before switching readers.
+Where compaction has dropped them, choose a documented frozen baseline/new generation; do not
+pretend to reconstruct original finalities or begin-after-wins from missing evidence. A cap
+switched on only for new segments leaves old fast winners in place and does not fix the
+reported existing-history problem. A single cutover-time cap on all old segments also loses
+the strict-finality condition and can reorder causal pairs. Historical migration is outside
+the two bounded models; its implementation needs its own red tests and owner decision.
+
+### Prior art weighed
+
+[Actual Budget's timestamp implementation](https://github.com/actualbudget/actual/blob/master/packages/crdt/src/crdt/timestamp.ts)
+sets `maxDrift` to five minutes and throws `ClockDriftError` from clock generation/receive
+when the physical/logical gap is too large. This supports rejecting drift before it propagates.
+It does **not** by itself implement Vana's registry offset and pending-row retry protocol, and
+its five-minute allowance is not evidence for a suitable Vana bound. D deliberately refuses
+any future accepted stamp rather than copying that allowance.
+
+[CockroachDB's clock-offset enforcement](https://docs.cockroachlabs.com/docs/stable/architecture/transaction-layer#max-clock-offset-enforcement)
+protects its HLC assumptions by monitoring offset and taking an unhealthy node out of service.
+Its documented default maximum is 500 ms; excessive detected drift can terminate a node.
+This is evidence for defending the ordering boundary and paying an availability cost when
+its clock assumption fails. It is not an SDK-style automatic correction of already-persisted
+application records. Conflating these mechanisms would overstate the precedent for D.
+
+[AWS SDK for .NET clock-skew correction](https://aws.amazon.com/blogs/developer/clock-skew-correction/)
+is the closest operational precedent for D's refusal/offset/retry loop: a clock-related
+signature failure yields an offset, stored as `AWSConfigs.ClockOffset`, followed by a retry
+using corrected time. Signing a request again is much simpler than re-ranking locally visible
+rows; Vana must implement that missing pending-state part explicitly. Neither Actual nor
+CockroachDB establishes that AWS's retry loop alone is sufficient for a local record database.
+
+[Spanner commit timestamps](https://docs.cloud.google.com/spanner/docs/true-time-external-consistency)
+assign transaction time at the authority with external-consistency guarantees. [Figma's
+server-mediated multiplayer design](https://www.figma.com/blog/how-figmas-multiplayer-technology-works/)
+reapplies offline edits over the current server state on reconnect. These are closer to the
+cap's authority-assigned ordering family than to trusting the client's physical clock.
+The exact `min(raw,F)` cap is still a different policy: it retains a client-time component
+and can change a run's effective time across segments. None of these sources proves that
+capping chooses the freshest scraped observation.
+
+### Build plan and red-first gates
+
+**Expect it to work because:** the completed pending model includes the exact self-clamp loop,
+freezes hash/metadata before gateway admission, and checks begin-after-wins and retry admission
+with those rows present. Its mutants break the respective properties. The queue model then
+checks the real ended-but-unpublished seam omitted by the first model. D keeps one accepted
+ordering representation, avoiding the cap's permanent raw/effective split. The remaining
+implementation risk is preserving accepted provenance while rebuilding speculative state;
+tests must attack that transaction boundary, not merely the offset arithmetic.
+
+Build in the following order. Every row begins with the failing integration/property test,
+then the smallest implementation that passes it. These are **planned**, not tests executed
+by this design change.
+
+| Gate/property                            | Red-first test                                                                                                                                                                                                                                                                                                                                                                                                                                                | Files and resulting change                                                                                                                                                                                                                                                                                                                                                                      |
+| ---------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Wire visibility and binding              | Through the real gateway routes: hashes-only gated append refuses; future declaration returns 422 and changes neither log nor declarations; changing the metadata preimage/hash/run stamp refuses; mixed valid/invalid batch writes nothing.                                                                                                                                                                                                                  | `stream-sync/ports.ts`, `registry.ts`, `memory-registry.ts`, `registry.test.ts`; protocol metadata encoding/signing in `packages/stream-sync`; gateway's external single/batch write handlers and transactional declaration table. Extend `stream-sync/ports.ts:503` signer inputs or carry a versioned metadata preimage under its existing authenticated hash; never leave metadata unsigned. |
+| Accepted-only clamp / `BeginAfterWins`   | Seed accepted upsert, seen-only newer observation, delete, omission, floor and compacted watermark separately. Store own pending rows at 3601000 with registry at 1000; refuse and correct. Assert the retried stamp is at most 1001, greater than **accepted** evidence, and no pending carrier re-inflates the clamp. Also overwrite an accepted winner locally before correction and assert its frontier survives.                                         | `localdb/schema.ts`, `admit.ts`, `run-intake.ts`, `log-batch.ts`, `log-apply.ts`, `log-bootstrap.ts`, `log-publish.ts`; new narrow accepted-clock owner used by both apply and acknowledgement transactions.                                                                                                                                                                                    |
+| Pending rewrite / projection correctness | Exercise both `publishWhileCollecting` and ordinary `intake.end`. Make a pending future body win locally, receive a newer accepted body, then correct pending time so the winner changes. Assert raw pending inputs, resulting winner, SEEN/first metadata, explicit deletes, omission cutoffs, floors, watermark and publication changes agree. Crash the correction transaction before/after commit: no half-rewritten state; retry is idempotent.          | `localdb/run-end.ts`, `admit.ts`, `merge.ts`, `publish.ts`, `unwrite.ts`, `publication-work.ts`, `log-publish.ts`, schema. Retain a separate accepted fold plus pending operation inputs through first acceptance; do not discard ended-run inputs too early (`run-end.ts:183`).                                                                                                                |
+| Queued and progressive runs              | Queue two ended runs offline with reverse-sorting ids and equal proposed times. Publish in stable begin order; clamp/seal the second after the first is accepted; later run must win. Add a third run and several declarations in one candidate. For a collecting run, accept its first segment, jump clock, publish another upsert and final delete: stamp never changes, ordinals/delete order remain correct.                                              | `schema.ts` durable begin sequence and first-acceptance status; `publish.ts`, `publication-work.ts`, `log-publish.ts`, `stream-sync/publish-plan.ts`; distinguish pending queue order from accepted rank. Already-accepted progressive runs remain pinned.                                                                                                                                      |
+| Ambiguity, replay, bootstrap and rollout | Lose the reply **after** acceptance: exact-hash reconcile pins the old stamp and never re-stamps. Definitive skew refusal permits new bytes/hash once. Race a batch/end during correction; stale plan cannot acknowledge new rows. Restart, snapshot, compaction and second device replay converge. Switch on over accepted future 3601000: report blocked until that horizon; pending-only 3601000 corrects now. Old raw reader agrees; old writer is gated. | `log-publish.ts`, `log-state.ts`, `log-rebase.ts`, `log-recommit.ts`, workspace/candidate persistence and queue fencing; `system-streams.ts` replay; `packages/lite/src/sync-stream-intake.test.ts` and Core database integration suites. Run the same scenarios through Lite's real SQL driver and the real gateway contract.                                                                  |
+
+Use a per-connection queue/transaction to fence batch, end, apply, seal and candidate replacement.
+First implement single-run declarations and reject an unrepresentable mixed candidate; enable
+multi-run packing only when its ordered sealing and atomic declaration test passes. Preserve
+the existing lifetime/key-check/delete fences. Re-run workspace late-landing/replay models
+when changing candidate identity or ambiguous-outcome settlement; the new clock models do not
+supersede those obligations. After focused red/green tests, run the repo's typecheck, ESLint,
+format and relevant Core/Lite suites, then one contract run against the real gateway. No live
+user-data walk is needed to discover these bugs.
 
 ## Finality cap (proposed, checked before it is built; 2026-11-20)
 
