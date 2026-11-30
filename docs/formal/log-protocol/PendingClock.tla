@@ -15,11 +15,11 @@ EXTENDS Integers, Sequences, FiniteSets, TLC
 \* aggregate for all its rows, pending tombstones, floors and watermarks: the code
 \* must preserve accepted provenance separately, including overwritten winners.
 CONSTANTS Design, Mode, MaxT, SkewA, SkewB, RunsA, RunsB, MaxSegs, MaxJump, Flip, OnePerTick
-ASSUME /\ Design \in {"D","cap","anchorWait"}
+ASSUME /\ Design \in {"D","cap","anchorWait","anchorBound"}
        /\ Mode \in {"good","pendingClamp","noRewrite","hashesOnly","unboundStamp",
                     "noRefuse","noRemeasure","noOffset","devTime","slack",
                     "noClamp","retakeNoClamp","noCap","rawClamp","ownRaw",
-                    "localFinality","tieFinality","midDelete","backwards","wall","future"}
+                    "localFinality","tieFinality","midDelete","backwards","wall","future","lowerRefusal"}
        /\ MaxSegs \in 1..2 /\ RunsA + RunsB \in 1..7 /\ MaxT \in 1..8
        /\ SkewA \in 0..4 /\ SkewB \in 0..4 /\ MaxJump \in 0..3
        /\ Flip \in {"none","off","on"} /\ OnePerTick \in BOOLEAN
@@ -36,8 +36,14 @@ Min2(a,b) == IF a < b THEN a ELSE b
 \* upsert, 0 for a delete), dev (author, 0 = seed), o (the run's stored start stamp), F (the
 \* registry time at which the registry accepted it), acc (the protocol was on when it was
 \* accepted). F is read by cap order; acc records whether the protocol was on.
-Seed(k) == [key |-> k, kind |-> "up", r |-> 0, ord |-> 0, dev |-> 0, o |-> IF Mode = "future" /\ k = 1 THEN 4 ELSE 0, F |-> 0,
-            acc |-> Mode # "future"]
+\* BoundTolerance and InheritedO can be overridden in dedicated boundary configs.
+BoundTolerance == 0
+ToleranceOne == 1
+ToleranceWide == 3
+InheritedO == IF Mode = "future" THEN 4 ELSE 0
+FutureStamp == 4
+Seed(k) == [key |-> k, kind |-> "up", r |-> 0, ord |-> 0, dev |-> 0, o |-> IF k = 1 THEN InheritedO ELSE 0, F |-> 0,
+            acc |-> InheritedO = 0]
 
 VARIABLES t, log, h, run, off, jmp, on, lastF,
           pending, \* One next local segment per run; stands for all rows/floors at its stamp.
@@ -47,7 +53,8 @@ VARIABLES anchorRegistry, anchorMonotonic, monotonic, anchorValid
 anchors == <<anchorRegistry, anchorMonotonic, monotonic, anchorValid>>
 vars == <<t, log, h, run, off, jmp, on, lastF, pending, wire, fin,
           anchorRegistry, anchorMonotonic, monotonic, anchorValid>>
-Anchored == Design = "anchorWait"
+Anchored == Design \in {"anchorWait","anchorBound"}
+Bounded == Design = "anchorBound"
 Empty == [present |-> FALSE, key |-> 1, kind |-> "up", o |-> 0, ord |-> 0]
 NoWire == [present |-> FALSE, hash |-> Empty, stamp |-> -1]
 NewRun == [st |-> "new", dev |-> 0, o |-> 0, bt |-> 0, n |-> 0, snap |-> 0, rt |-> 0]
@@ -61,12 +68,13 @@ ResponseAnchor(d,response) == IF Mode = "backwards" THEN response ELSE
                 Max2(IF anchorValid[d] THEN Estimate(d) ELSE 0,response)
 UseOffset == on /\ Design = "D" /\ Mode # "noOffset"
 Spaced == OnePerTick \/ (Design = "cap" /\ Mode # "tieFinality")
-Refuses == on /\ Design = "D" /\ Mode # "noRefuse"
+Refuses == on /\ Design \in {"D","anchorBound"} /\ Mode # "noRefuse"
 \* The stamp the device reads off its clock, corrected by the offset `od` when D is on.
 Raw(d,od) == IF Anchored THEN Estimate(d) ELSE IF UseOffset THEN Clk(d) + od ELSE Clk(d)
 \* The registry's check. In devTime the reference is the device's clock.
 Limit(d) == IF Mode = "devTime" THEN Clk(d) ELSE t
-Over(d,o) == Refuses /\ (IF Mode = "slack" THEN o > Limit(d) + 1 ELSE o > Limit(d))
+Over(d,o) == Refuses /\ (IF Bounded THEN o > Limit(d) + BoundTolerance
+                                ELSE IF Mode = "slack" THEN o > Limit(d) + 1 ELSE o > Limit(d))
 
 \* The stamp a device orders a position by. D uses the raw accepted stamp; cap uses one stable registry receipt.
 OrdIn(L,i) == IF Design = "cap" /\ Mode # "noCap" THEN Min2(L[i].o, L[i].F) ELSE L[i].o
@@ -166,7 +174,7 @@ Store(r,k,kind) ==
 
 \* Encryption/hash/upload/signing freezes a candidate. A hash is an opaque commitment to
 \* this tuple, NOT a numeric stamp that the gateway can inspect. D adds stamp metadata;
-\* cap and hashesOnly send no stamp (-1). Subsequent D requests use the pinned run stamp.
+\* anchorBound declares the immutable run stamp too; cap and hashesOnly send no stamp (-1). Subsequent D requests use the pinned run stamp.
 Send(r) ==
   /\ run[r].st = "open" /\ pending[r].present /\ ~wire[r].present
   /\ wire' = [wire EXCEPT ![r] = [present |-> TRUE, hash |-> pending[r],
@@ -186,6 +194,8 @@ Publish(r) ==
       body == wire[r].hash IN
   /\ run[r].st = "open" /\ wire[r].present
   /\ h[d] = Len(log) /\ ~WireOver(r)
+  \* A refused bound candidate retries at its stamp, even with positive tolerance.
+  /\ (~Bounded \/ run[r].rt = 0 \/ t >= run[r].o)
   /\ (~Spaced \/ lastF < t)
   /\ LET s == [key |-> body.key, kind |-> body.kind, r |-> r, ord |-> body.ord,
                dev |-> d, o |-> body.o, F |-> t, acc |-> on]
@@ -197,7 +207,7 @@ Publish(r) ==
   /\ run' = [run EXCEPT ![r].n = run[r].n + 1,
                         ![r].st = IF (body.kind = "del" /\ Mode # "midDelete")
                                      \/ run[r].n + 1 = MaxSegs THEN "closed" ELSE "open",
-                        ![r].rt = 0]
+                        ![r].rt = IF Bounded THEN run[r].rt ELSE 0]
   /\ pending' = [pending EXCEPT ![r] = Empty]
   /\ wire' = [wire EXCEPT ![r] = NoWire]
   /\ lastF' = IF Spaced THEN t ELSE lastF
@@ -210,10 +220,12 @@ Publish(r) ==
 \* A definitive refusal permits a new candidate. No accepted stamp is rewritten.
 \* The retry transaction rewrites ALL this run's pending rows/floors and discards old
 \* candidate bytes/hashes. There is no old request still able to land in this model.
-Refuse(r) ==
+\* anchorBound instead retains immutable pending data and waits at the registry boundary.
+RefuseD(r) ==
   LET d == run[r].dev
       od == IF Mode = "noRemeasure" THEN off[d] ELSE Meas(d)
       o == StartO(d,r,od,RetryClamp) IN
+  /\ ~Bounded
   /\ run[r].st = "open" /\ run[r].n = 0 /\ wire[r].present
   /\ h[d] = Len(log) /\ WireOver(r)
   /\ off' = [off EXCEPT ![d] = od]
@@ -223,6 +235,22 @@ Refuse(r) ==
   /\ wire' = [wire EXCEPT ![r] = NoWire]
   /\ UNCHANGED <<t, log, h, jmp, on, lastF, fin>>
   /\ UNCHANGED anchors
+
+\* A clock refusal writes NOTHING remotely. Hold freezes the local run and candidate:
+\* rt records the first refusal, retained after acceptance only as a proof receipt.
+\* lowerRefusal is the intentional mutant: lower all unaccepted carriers to t.
+RefuseBound(r) ==
+  /\ Bounded /\ run[r].st = "open" /\ wire[r].present
+  /\ run[r].rt = 0 /\ h[run[r].dev] = Len(log) /\ WireOver(r)
+  /\ run' = [run EXCEPT ![r].rt = t,
+       ![r].o = IF Mode = "lowerRefusal" THEN t ELSE run[r].o]
+  /\ pending' = IF Mode = "lowerRefusal" THEN [pending EXCEPT ![r].o = t] ELSE pending
+  /\ wire' = IF Mode = "lowerRefusal" THEN [wire EXCEPT ![r] = NoWire] ELSE wire
+  /\ UNCHANGED <<t,log,h,off,jmp,on,lastF,fin,monotonic>>
+  /\ anchorRegistry' = [anchorRegistry EXCEPT ![run[r].dev] = ResponseAnchor(run[r].dev,t)]
+  /\ anchorMonotonic' = [anchorMonotonic EXCEPT ![run[r].dev] = monotonic[run[r].dev]]
+  /\ anchorValid' = [anchorValid EXCEPT ![run[r].dev] = TRUE]
+Refuse(r) == RefuseD(r) \/ RefuseBound(r)
 
 Close(r) == /\ run[r].st = "open" /\ run[r].n >= 1 /\ ~pending[r].present /\ ~wire[r].present
             /\ run' = [run EXCEPT ![r].st = "closed"]
@@ -366,4 +394,17 @@ AnchorBound == \A d \in Devs : anchorValid[d] => Estimate(d) <= t
 AnchorNeverBackwards == [][\A d \in Devs : (anchorValid[d] /\ anchorValid'[d]) =>
   anchorRegistry'[d] + monotonic'[d] - anchorMonotonic'[d] >= Estimate(d)]_vars
 NoPendingRetry == \A r \in RunIds : run[r].rt = 0
+\* Strict DragAccepted above always concerns NEW acceptances (seed acc is false).
+DragAcceptedWithinTolerance == \A i \in 1..Len(log) :
+  log[i].acc => log[i].o <= log[i].F + BoundTolerance
+\* This is enabledness, not liveness: no finite clock promises a scheduled retry.
+HoldReady == \A r \in RunIds :
+  (run[r].rt > 0 /\ t >= run[r].o) => ~Over(run[r].dev,run[r].o)
+HoldDistance == \A r \in RunIds : run[r].rt > 0 =>
+  Max2(run[r].o-run[r].rt,0) <= Max2(InheritedO-run[r].rt,0)
+NoRefusalOnFreshData == InheritedO = 0 => \A r \in RunIds :
+  run[r].rt = 0 /\ (wire[r].present => ~WireOver(r))
+NoHeldAccepted == \A r \in RunIds : run[r].rt > 0 => run[r].n = 0
+HeldStampFixed == [][\A r \in RunIds : run[r].rt > 0 =>
+  run'[r].o = run[r].o]_vars
 =============================================================================

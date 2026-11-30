@@ -25,6 +25,8 @@ refinement proof from the models to its implementation.
 
 Fresh pending-row/gateway clock checks and the recommended build contract are recorded in
 [Pending local rows and gateway visibility](#pending-local-rows-and-gateway-visibility-2026-11-30).
+The latest anchored-clock recommendation is in
+[Anchored HLC with registry bound](#anchored-hlc-with-registry-bound-2026-11-30).
 
 Fresh workspace transaction checks are recorded in [Durable bounded workspace](#durable-bounded-workspace-2026-11-19). A proposed upper cap on record stamps is checked in [Finality cap](#finality-cap-proposed-checked-before-it-is-built-2026-11-20); it is a design check, not a model of shipped code. An alternative that fixes fast clocks at the source (offset plus refusal) is checked in [Source clock](#source-clock-an-alternative-to-the-cap-checked-before-it-is-built-2026-11-21). The historical run summary above remains specific to its original checks.
 
@@ -2105,3 +2107,340 @@ requires a trusted, sufficiently precise registry-time sample on responses. The 
 adapter does not read one, and its availability was not verified by this design task; if
 none exists, a response field/header would be needed. Thus an entirely unchanged gateway
 and wire remains conditional on that prerequisite, not established here.
+
+## Anchored HLC with registry bound (2026-11-30)
+
+An older device can leave a future timestamp in saved data. New collections must rank above
+data they already hold, so even a device with a correct clock can copy that future time. This
+design keeps those collections local until the registry can accept their unchanged timestamps.
+It does not repair the old saved data.
+
+This section supersedes the preceding recommendation to build refined D for this clock problem.
+It checks `Design = "anchorBound"`: anchor-wait's pending-inclusive begin and next-tick guard,
+plus an authenticated run-stamp declaration and an all-or-nothing registry bound. No production
+code, gateway implementation or PR is part of this change. The starting source is `a1871dcc6`;
+the receipt pins the exact checked model and configuration bytes.
+
+### Rule and assumptions
+
+Each new publication declares every run stamp it carries, including cutoffs and historical
+copies. As in D, canonical metadata binds the declarations to the data hash, owner, scope,
+connection lifetime, key-check and expected position. A gateway can read the declaration; it
+cannot read the encrypted operation stamps. Any stamp declared by a new publication above
+`registryNow + tolerance` refuses the whole append/batch, with no log or declaration write.
+Accepted history and its already bound declarations are never re-stamped or subjected to a
+fresh clock check on exact replay. An existing run binding is not a clock exemption for new
+operations in that run: a legacy partially accepted future-stamped run must hold its new
+operations too. A new snapshot or compaction publication that declares a still-future stamp
+also holds; this candidate grants no blanket historical-copy exemption. Existing accepted
+objects remain readable and unchanged. Any more permissive copy rule would need a separate
+proof tying it to already accepted operations and is outside this candidate. The initialized
+fixtures do not include an open, partly accepted legacy run; that rollout case remains an
+implementation obligation. This sharpens the older D wire section's "new declaration" rule for
+pre-enforcement history.
+
+The strict candidate uses **tolerance 0**. A definitive refusal holds the run and its pending
+rows at the same stamp; it neither remeasures and rewrites the run as D does nor rebuilds its
+projection. Retry is eligible when registry time reaches the held stamp. The immutable payload
+and declaration stay the same; ordinary CAS/lifetime changes can still require the existing
+candidate rebase. A hold must yield the publication loop rather than busy-retry or keep a
+database transaction open. Other queued runs retain anchor-wait's begin order guarantees
+without D's mandatory first-send sealing order.
+
+`PendingClock.RefuseBound` models the hold and refreshes the trusted anchor from the refusal
+response. Its `rt` records first refusal and survives acceptance only as proof history.
+`PendingQueue` additionally admits two ended local runs; `held` and `heldAt` are proof history,
+not a proposal for an accepted-provenance database. Registry acceptance reads the public
+declaration only. In the clock model the hash is an opaque commitment to the stored body tuple,
+exactly as in D. In the queue model `o[sent]` is the frozen declaration and `bodyO[sent]` the
+committed payload stamp; their equality is a producer assumption.
+
+Expect it to work because: an honest anchor-wait producer on fresh data chooses no stamp above
+its exact-or-slow anchored estimate, which stays at or below registry time. The registry bound
+therefore never refuses fresh data. An inherited future maximum can still raise a new run, but
+holding preserves its begin-after-wins rank until the authority catches up. The two uncertain
+points are progress after that hold and the equality between declared and encrypted stamps; the
+reachability and declaration checks below address them separately.
+
+The trusted authority is one nondecreasing registry clock. A delayed response samples `1..t`;
+refresh takes the maximum with a still-valid estimate. Restart loses only the monotonic epoch
+and prevents new stamps until contact. Each registry tick permits zero or one monotonic tick
+per device. These assumptions are inherited from anchor-wait, including its atomic held-maximum
+read/guard/insert and wait outside the database transaction. `NoRefusalOnFreshData` needs this
+exact-or-slow elapsed-time assumption; an ordinary monotonic clock can drift fast, and this
+task does not establish a real clock-rate bound.
+
+### TLC results
+
+| Configuration | Result | Generated / distinct | Depth | Seconds |
+| --- | --- | ---: | ---: | ---: |
+| `PendingQueueAnchorBound` | PASS, exhausted | 37,542 / 6,078 | 14 | 2.98 |
+| `PendingQueueAnchorBoundToleranceOne` | PASS, exhausted | 37,542 / 6,078 | 15 | 3.17 |
+| `PendingQueueGood` | PASS, exhausted | 1,484 / 540 | 12 | 1.86 |
+| `PendingAnchorBoundSameTick` | PASS, exhausted | 484,869 / 82,892 | 22 | 59.64 |
+| `PendingAnchorBoundOneSegment` | PASS, exhausted | 2,328,221 / 297,604 | 20 | 128.73 |
+| `PendingAnchorBoundGood` | TIMEOUT | — | — | 180.79 |
+| `PendingAnchorBoundSameTickToleranceOne` | TIMEOUT | — | — | 60.73 |
+| `PendingAnchorBoundOneSegmentToleranceOne` | PASS, exhausted | 2,328,221 / 297,604 | 20 | 173.91 |
+| `PendingAnchorBoundGoodToleranceOne` | TIMEOUT | — | — | 180.45 |
+| `PendingAnchorWaitDControl` | PASS, exhausted | 906,998 / 264,060 | 22 | 79.47 |
+| `PendingAnchorWaitDOneSegment` | PASS, exhausted | 34,340 / 10,872 | 14 | 2.72 |
+| `PendingAnchorWaitDSameTick` | PASS, exhausted | 89,530 / 25,386 | 19 | 9.22 |
+| `PendingAnchorWaitDFuture` | PASS, exhausted | 241,600 / 62,912 | 16 | 8.8 |
+| `PendingQueueDFuture` | PASS, exhausted | 750 / 258 | 13 | 0.78 |
+| `PendingQueueAnchorBoundProgress` | REACHED `NoReverseAccepted` | 18,600 / 3,642 | 10 | 0.97 |
+| `PendingQueueAnchorBoundFutureReverse` | REACHED `NoReverseAccepted` | 76,330 / 12,061 | 13 | 1.58 |
+| `PendingAnchorBoundFuture` | TIMEOUT | — | — | 180.44 |
+| `PendingQueueAnchorBoundFuture` | PASS, exhausted | 58,696 / 8,562 | 19 | 1.78 |
+| `PendingAnchorBoundFutureWitness` | REACHED `NoHeldAccepted` | 741,738 / 176,796 | 9 | 3.59 |
+| `PendingQueueAnchorBoundFutureWitness` | REACHED `NoHeldPairAccepted` | 49,192 / 7,663 | 16 | 1.17 |
+| `PendingAnchorBoundFutureEff` | FAIL `DragEff` | — | initial | 0.79 |
+| `PendingAnchorBoundFutureRetry` | FAIL `RetryBound` | 14,792 / 5,941 | 6 | 1.34 |
+| `PendingAnchorBoundLowerRefusal` | FAIL `BeginAfterWins` | 386,657 / 101,241 | 8 | 4.27 |
+| `PendingAnchorBoundNoRefusal` | FAIL `DragAccepted` | 14,526 / 5,863 | 6 | 1.17 |
+| `PendingAnchorBoundFutureToleranceOne` | TIMEOUT | — | — | 180.42 |
+| `PendingAnchorBoundStrictToleranceOne` | FAIL `DragAccepted` | 39,678 / 13,972 | 7 | 1.41 |
+| `PendingAnchorBoundFutureToleranceWide` | TIMEOUT | — | — | 180.74 |
+| `PendingAnchorBoundStrictToleranceWide` | FAIL `DragAccepted` | 15,695 / 6,330 | 6 | 2.75 |
+| `AnchorDeclarationGood` | PASS, exhausted | 3 / 3 | 3 | 2.08 |
+| `AnchorDeclarationReader` | PASS, exhausted | 2 / 2 | 2 | 1.72 |
+| `AnchorDeclarationNoReader` | FAIL `AppliedBound` | 3 / 3 | 3 | 1.7 |
+| `AnchorDeclarationCiphertext` | FAIL `NoMismatchAccepted` | 2 / 2 | 2 | 1.56 |
+| `PendingAnchorWaitFuture` | FAIL `DragAccepted` | 15,737 / 6,333 | 6 | 1.78 |
+| `PendingQueueOverlapWait` | PASS, exhausted | 50,210 / 7,384 | 14 | 1.38 |
+| `PendingQueueOverlapBound` | PASS, exhausted | 45,658 / 7,384 | 14 | 1.41 |
+| `PendingQueueOverlapWaitFuture` | PASS, exhausted | 39,588 / 5,640 | 15 | 1.21 |
+| `PendingQueueOverlapBoundFuture` | PASS, exhausted | 65,884 / 9,566 | 19 | 1.57 |
+| `PendingQueueOverlapSkipOpen` | FAIL `BeginAfterPendingWins` | 28,771 / 5,996 | 10 | 1.31 |
+| `PendingQueueOverlapWitness` | REACHED `NoTwoOpen` | 77 / 45 | 3 | 0.84 |
+| `PendingAnchorBoundGoodView` | TIMEOUT | — | — | 180.6 |
+| `PendingAnchorBoundGoodToleranceOneView` | TIMEOUT | — | — | 180.53 |
+| `PendingAnchorBoundSameTickToleranceOneView` | PASS, exhausted | 484,869 / 82,892 | 22 | 43.23 |
+| `PendingAnchorBoundFutureView` | TIMEOUT | — | — | 180.46 |
+| `PendingAnchorBoundFutureToleranceOneView` | TIMEOUT | — | — | 180.51 |
+| `PendingAnchorBoundFutureToleranceWideView` | TIMEOUT | — | — | 180.42 |
+| `PendingAnchorBoundLowerRefusalView` | FAIL `BeginAfterWins` | 100,434 / 19,566 | 8 | 1.93 |
+| `PendingAnchorBoundNoRefusalView` | FAIL `DragAccepted` | 7,336 / 2,240 | 6 | 1.01 |
+| `PendingAnchorBoundDFutureMatrix` | PASS, exhausted | 241,600 / 62,912 | 16 | 9.27 |
+| `PendingAnchorWaitDFutureEff` | FAIL `DragEff` | — | initial | 0.69 |
+| `PendingAnchorWaitDFutureRetry` | FAIL `RetryBound` | 866 / 510 | 5 | 0.82 |
+| `PendingAnchorBoundFutureSafetyView` | PASS, exhausted | 741,585 / 63,114 | 20 | 30.96 |
+| `PendingAnchorBoundFutureToleranceOneSafetyView` | PASS, relaxed bound | 1,170,857 / 100,306 | 20 | 56.45 |
+| `PendingAnchorBoundFutureToleranceWideSafetyView` | PASS, relaxed bound | 1,720,321 / 149,770 | 18 | 86.5 |
+| `PendingAnchorBoundLowerRefusalSafetyView` | FAIL `BeginAfterWins` | 39,948 / 6,284 | 8 | 2.14 |
+| `PendingAnchorBoundNoRefusalSafetyView` | FAIL `DragAccepted` | 5,357 / 1,243 | 6 | 1.17 |
+| `PendingQueueAnchorBoundFutureToleranceOne` | PASS, relaxed bound | 50,608 / 7,352 | 19 | 1.41 |
+| `PendingQueueAnchorBoundFutureToleranceWide` | PASS, relaxed bound | 32,606 / 4,892 | 15 | 1.13 |
+
+The fresh property PASS cells use the completed smaller clock checks (including the same-tick
+tolerance-1 view) and queue/overlap checks. They do not establish the combined
+two-tick/two-segment composition, which times out even with the epoch view. Inherited clock
+PASS cells use `PendingAnchorBoundFutureSafetyView` at the original two-device, two-key,
+one-segment, ticks `1..4` bounds; D's full inherited matrix uses those same bounds.
+Positive-tolerance inherited safety-view checks exhaust their relaxed property lists.
+
+Every receipt is a new run on the model hashes in
+[`PendingAnchorBound.results.json`](PendingAnchorBound.results.json), including the D controls.
+Logs are retained under `traces/*-bound-check.txt`. Initial overlapping attempts were discarded
+after finding another lane's pre-existing TLC job; reported jobs began only after that process
+exited. Jobs used tools 1.7.4 / TLC 2.19, the verified jar SHA-256
+`936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88`, two workers, `-Xmx1g`,
+`-XX:+UseParallelGC`, `-fp 0`, `-seed 1`, `nice -n 19 ionice -c3`, and one job at a time. Log
+and command paths use `<scratch>` in place of the local absolute path. To reproduce, copy the
+checked `.tla`/`.cfg` files and trusted jar into fresh disk-backed scratch, substitute its path
+for `<scratch>` in each receipt command, and run those commands sequentially with their
+recorded timeout. Java temporary files and search state were under `~/.tmp/clock-ideal-tlc/`,
+deleted after recording receipts. A timeout is not a PASS.
+
+The fresh clock bounds match anchor-wait: two devices and keys, one run per device, skew 2/0,
+no wall-clock jump, no protocol switch and no append spacing. The combined check uses ticks
+`1..2` with two segments. The smaller checks separate ticks `1..2` / one segment from one tick
+/ two segments. Queue checks have one device, two ended runs in either ID order and ticks
+`1..3`. Inherited checks start at registry time 1 with accepted stamp 4 and allow ticks `1..4`;
+the extra reverse-ID queue witness extends to tick 5 to cross the losing run-ID tie. This extra
+witness is not a larger exhaustive safety result.
+
+The epoch-only view configurations use `PendingClockView`, the same `Spec`, bounds and complete
+property lists, with an exact state quotient. It retains all non-clock variables, validity and
+each valid estimate. The omitted epoch origins affect no other action: Tick adds 0/1 to a valid
+estimate; refresh/receipt takes `max(estimate,response)` or replaces an invalid epoch; restart
+invalidates it. `monotonic[d] <= t-1` follows from Init/Tick/Restart, so the finite monotonic
+cap cannot distinguish reachable epochs at equal views. Every checked clock property observes
+those same estimates and validity. Distinct counts for these rows are equivalence classes, not
+raw clock representations. The original timeouts remain unfinished; a separate completed view
+run does not relabel them as passes.
+
+`PendingClockSafetyView` further removes `run.bt` (unused by enabled actions or requested
+properties) and retains only zero/nonzero for first-refusal time. Under anchorBound no enabled
+action reads that time numerically: begin sets zero, refusal sets positive time, and
+publish/close preserve it. All requested safety predicates observe the same bit. This view
+therefore keeps the original scenario and requested safety matrix. It deliberately omits the
+extra `HoldDistance` predicate, which observes numeric first-refusal time; the queue checks
+retain that time and exhaust the full hold-distance state graph. `RetryBound` was checked
+separately without this view; raw-begin-age limits are not part of this matrix. The lower-stamp
+and no-refusal mutants still fail under this quotient.
+
+| Property | Fresh anchorBound, tolerance 0 and 1 | Inherited anchorBound, tolerance 0 | D fresh / inherited |
+| --- | --- | --- | --- |
+| `Converged` | PASS | PASS | PASS / PASS |
+| `BeginAfterWins` | PASS | PASS | PASS / PASS |
+| `SameRunOrder` | PASS | Vacuous: one segment per run | PASS / vacuous |
+| `DeleteWinsTie` | PASS | Vacuous: one segment per run | PASS / vacuous |
+| `SeedLoses` | PASS | PASS | PASS / PASS |
+| `CausalNoFlip` | PASS | PASS | PASS / PASS |
+| `ConcurrentNoFlip` | PASS | PASS | PASS / PASS |
+| `ReaderAgrees` | PASS | PASS | PASS / PASS |
+| `DragAccepted` | PASS | PASS | PASS / PASS |
+| `DragEff` | PASS | FAIL: initial inherited row | PASS / FAIL: inherited row |
+| `AcceptedImmutable` | PASS | PASS | PASS / PASS |
+| `BeginAfterPendingWins` | PASS: queue and overlap | PASS: queue and overlap | PASS / PASS |
+| `AnchorBound` | PASS | PASS | Not applicable: D has no anchor |
+| `AnchorNeverBackwards` | PASS | PASS | Not applicable: D has no anchor |
+| `NoRefusalOnFreshData` | PASS | Not applicable: not fresh data | Not a D guarantee |
+
+`DragAccepted` always means **new acceptances**: each protocol-on accepted operation has `o <=
+F`, its registry acceptance time. The pre-enforcement future seed is excluded with `acc =
+FALSE`, as in the previous section. It is still present in every read and clamp. A fresh-only
+no-refusal property is conditional on `InheritedO = 0`; it makes no claim in the inherited
+fixtures. The queue now checks its acceptance bound against the recorded acceptance time,
+rather than merely the later current time.
+
+### Holds, progress and intentional failures
+
+`PendingAnchorBoundFutureWitness` reaches a real refusal at time 3 followed by unchanged stamp
+4 accepted at time 4. `PendingQueueAnchorBoundFutureWitness` reaches two ended runs, both
+stamped 4, both refused at time 3, then both accepted at time 4. The stamp, body and
+declaration do not decrease. `PendingQueueAnchorBoundProgress` reaches both reverse-ID runs
+accepted on fresh data; the inherited reverse-ID witness reaches both by time 5.
+
+A fixed run with stamp `s`, first refused at time `a`, is clock-eligible after exactly
+`max(s-a, 0)` registry ticks. In the fixture, stamp 4 refused at time 1 becomes eligible at
+time 4, three ticks later. `HoldDistance` checks that the needed distance is no more than
+`max(inheritedStamp-a, 0)`; `HoldReady` checks the registry cannot clock-refuse the held stamp
+after reaching it. The queue witness has both later-clamped runs held and then accepted, so
+this is not obtained by disabling all publication. The reverse-ID witness needs estimate
+greater than 4 before the losing ID can begin: reaching the inherited stamp alone is
+insufficient for that begin. A fresh authoritative response can advance a slow estimate;
+registry time advancing during sleep alone does not advance monotonic time.
+
+These are reachability and enabledness checks, **not unconditional eventual acceptance**.
+Acceptance still needs registry progress, wakeup/contact, retries to be scheduled and a
+successful CAS after catching up with the log. An unfair scheduler, permanent network loss or
+continuous CAS contention can delay acceptance forever. A run stamp does not increase during
+its hold; a new external future maximum can delay a later begin. There is no fixed one-tick
+retry promise with inherited future data. Already accepted future rows keep dominating lower
+stamps until real time catches up: both anchorBound and D retain that `DragEff` failure and
+accepted immutability.
+
+The required mutants are completed intended failures:
+
+| Mutant | Observed trace in code terms |
+| --- | --- |
+| Lower on refusal | Hold inherited 4 at time 1, rewrite the unaccepted delete and run to 1, send again, accept at 1. The delete ranks below the held row it began after: `BeginAfterWins` fails. |
+| No refusal | Begin from inherited 4, send and accept 4 at time 1: `DragAccepted` fails. The unchanged anchor-wait reference fails the same way. |
+| Tolerance 1 | First attempt declares 4 at registry time 3, which accepts it: strict `DragAccepted` fails. |
+| Tolerance 3, above skew 2 | First attempt declares 4 at time 1, which accepts it: strict `DragAccepted` fails. |
+
+The two lower/no-refusal mutants also fail with both clock quotients. D's full inherited matrix
+completes with 62,912 states, while its separate `DragEff` and `RetryBound` checks fail exactly
+as anchorBound's do. There is no unmutated strict-candidate counterexample that D passes on the
+same input.
+
+Positive tolerance changes the promise for **any** client that inherits future data, even if
+tolerance is smaller than the wall-clock skew. The correct statement is `newAcceptedStamp <=
+acceptanceTime + tolerance`. Tolerance 1 permits stamp 4 at time 3; tolerance 3 (larger than
+skew 2) permits it at time 1. Both intentionally violate strict `DragAccepted` and pass
+`DragAcceptedWithinTolerance`. An already-refused client in this design still waits until time
+reaches its stamp; it can instead be accepted early on its first attempt within tolerance.
+Fresh honest data needs no tolerance for availability in this model. Positive tolerance is a
+checked relaxation, not the recommended strict design.
+
+### Overlapping local runs
+
+Production can have two collectors open on one device, while the main clock model admits one.
+`PendingQueueOverlap` removes only the queue model's ended-before-begin guard. The held maximum
+already includes **all begun runs**, even an open run whose rows are not yet materialized. The
+rest of the anchor-wait/anchorBound transitions stay unchanged. A witness reaches two
+simultaneously open runs; it is not a vacuous extension.
+
+Both designs pass `BeginAfterPendingWins` on fresh data (7,384 distinct states each) and
+inherited-future input (5,640 for anchor-wait, 9,566 for anchorBound). The anchorBound jobs
+also pass their acceptance, anchor and hold checks. The inherited anchor-wait overlap check
+intentionally checks pending order without its already-known `DragAccepted` failure.
+
+`PendingQueueOverlapSkipOpen` replaces the held maximum with accepted plus ended runs only and
+fails `BeginAfterPendingWins`. Run 2 begins at stamp 1 and stays open. Lower-ID run 1 begins in
+the same tick at 1 because it cannot see run 2. They end and both are accepted; run 1 ranks
+below its predecessor. Including open runs forces that losing-ID begin to wait for estimate
+greater than 1. This was a separate small check; no finished job was restarted. The build must
+include begun-but-not-ended stamps in its transactional held read, regardless of whether staged
+rows have reached the materialized records table. It is part of the anchor-wait begin contract,
+not an extra registry-bound rewrite or seal.
+
+### Reader validation is required for buggy producers too
+
+A valid authenticated hash can bind a declaration of 1 to an encrypted body stamped 4. The
+signature proves that those exact bytes belong together; it does not prove their stamps agree.
+A stale payload, one stamp producer missed during migration or a wrong run association can
+produce this on an owner's honest-but-buggy device. No dishonest device is required. The
+gateway accepts the declared 1 because it cannot decrypt the body.
+
+`AnchorDeclaration` isolates this relation with a correctly bound commitment.
+`AnchorDeclarationNoReader` lets that body apply and fails `AppliedBound`;
+`AnchorDeclarationReader` blocks it before any row or cursor applies and exhausts its state
+graph. `AnchorDeclarationCiphertext` still fails `NoMismatchAccepted`, even with reader
+validation: an encrypted mismatch can be stored remotely. Thus the unconditional gateway
+guarantee concerns **declarations**. The main model's raw `DragAccepted` requires a correct
+producer. Reader validation enforces declaration equality at apply even when that producer
+assumption fails. Reader checks cannot retrospectively make a bad ciphertext never have been
+accepted, nor repair the buggy author's existing speculative local rows.
+
+Require a shared producer check before encryption/signing **and** reader equality checks before
+applying any operation, omission cutoff, floor, watermark or cursor. Pin run id to stamp within
+the connection lifetime and validate snapshot/compaction entries against their accepted
+declarations. A reader must validate equality to the declaration accepted with that data, not
+compare an old body to the reader's current clock. Pre-enforcement history needs an explicit
+compatibility policy; do not silently invent a safe declaration for it. If the threat model
+assumed perfectly correct producers, equality would follow by construction, as in
+`PendingClock`; that assumption is too weak a fault boundary for a feature intended to catch
+missed or future buggy stamp paths.
+
+### Code surface versus refined D
+
+This design retains anchor-wait's audited **8 Core stamp sites**, Lite forwarding and the clock
+response/injection work. It adds the following responsibilities; these are sites and contracts,
+not an edit-count estimate:
+
+| Addition over anchor-wait | Code owner / sites at the starting source |
+| --- | --- |
+| Versioned authenticated declarations for every run in a candidate, including all cutoffs | `packages/core/src/localdb/log-publish.ts:1262,1336,1767,2034,2080`; the current aggregate `observedAt` is insufficient. Metadata hashing at `packages/core/src/localdb/publish.ts:82`; protocol encoding in `packages/stream-sync/src`, and `packages/core/src/stream-sync/ports.ts:26,145,503` for request/result and signer types. |
+| Single/batch serialization and typed all-or-nothing clock refusal with trusted time | `packages/core/src/stream-sync/registry.ts:398,507`; memory gateway contract at `packages/core/src/stream-sync/memory-registry.ts:143`; external gateway single/batch write handlers, durable declaration binding and capability gating. The gateway is outside this repository. |
+| Hold/retry without rewriting run or rows, while retaining existing ambiguous-outcome reconciliation | `packages/core/src/localdb/log-publish.ts:343,505,591,774,2034,2438`; candidate lifecycle and scheduling must preserve the held stamp through restart/rebase. Existing CAS/lifetime checks still run at retry. |
+| Producer consistency and reader validation before materialized state/cursors | Candidate construction in `log-publish.ts`; `packages/stream-sync/src/log.ts:1419,1578` validation entry points, called from `packages/core/src/localdb/log-apply.ts:634,672`; include bootstrap/keyed loads and snapshot/compaction paths through the same boundary. |
+
+The 8-site anchor-wait subset is `localdb/run-intake.ts:477`, `admit.ts:345,390` and
+`system-streams.ts:213,261,331,350,367`; Lite forwards at `sync.ts:707`. Supporting work is
+`core/src/stream-sync/registry.ts:217`, a separate clock port/state owner and injection at
+Server `bootstrap.ts:971` / Lite `sync.ts:631`. Those supporting paths already belong to
+anchor-wait and are not additions caused by the bound. Trusted response-time availability and
+precision remain implementation prerequisites, not findings established by TLC.
+
+Refined D's audit spans **46 Core / 1 Lite** plus gateway work. Both designs need the wire
+declarations, gateway refusal and reader validation. D also corrects arbitrary pending
+wall-clock proposals, retains accepted provenance separately, rebuilds pending projection and
+seals the queued first sends in stable begin order. anchorBound does none of those because its
+pending stamps never change. Its cost for a bad inherited or buggy stamp is waiting for that
+stamp, potentially years, rather than rewriting pending-only bad time. D can correct a
+pending-only future proposal immediately; neither design can lower an already accepted future
+maximum while preserving begin-after-wins and accepted immutability.
+
+The bounded checks do not cover real SQL transactions, cryptography, lost replies, full crash
+persistence, mixed-client rollout, multiple authority clocks, compaction, SEEN and omission
+semantics, clones or a refinement to production code. Overlap is checked only in the queue
+extension, not composed with the two-device key/segment clock model. No upstream-freshness
+claim follows from ordering observations. Confidence in the checked safety distinction is
+bounded by the completed configurations; timeout rows remain open at their larger composition.
+
+**Recommendation: add the registry bound to anchor-wait with tolerance 0, immutable hold/retry,
+producer consistency checks and reader declaration validation; keep refined D's rewrite and
+accepted-provenance machinery out of this design.**

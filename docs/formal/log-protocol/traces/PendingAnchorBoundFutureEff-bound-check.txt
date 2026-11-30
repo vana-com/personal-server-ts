@@ -1,0 +1,62 @@
+TLC2 Version 2.19 of 08 August 2024 (rev: 5a47802)
+Running breadth-first search Model-Checking with fp 0 and seed 1 with 2 workers on 24 cores with 981MB heap and 64MB offheap memory [pid: 2436936] (Linux 7.0.0-38-generic amd64, Ubuntu 17.0.21.1 x86_64, MSBDiskFPSet, DiskStateQueue).
+Parsing file <scratch>/PendingClock.tla
+Parsing file <scratch>/Integers.tla
+Parsing file <scratch>/Sequences.tla
+Parsing file <scratch>/FiniteSets.tla
+Parsing file <scratch>/TLC.tla
+Parsing file <scratch>/Naturals.tla
+Semantic processing of module Naturals
+Semantic processing of module Integers
+Semantic processing of module Sequences
+Semantic processing of module FiniteSets
+Semantic processing of module TLC
+Semantic processing of module PendingClock
+Starting... (2026-11-30 16:54:39)
+Computing initial states...
+Error: Invariant DragEff is violated by the initial state:
+/\ off = <<0, 0>>
+/\ jmp = <<0, 0>>
+/\ wire = << [ present |-> FALSE,
+     hash |-> [key |-> 1, kind |-> "up", ord |-> 0, o |-> 0, present |-> FALSE],
+     stamp |-> -1 ],
+   [ present |-> FALSE,
+     hash |-> [key |-> 1, kind |-> "up", ord |-> 0, o |-> 0, present |-> FALSE],
+     stamp |-> -1 ] >>
+/\ anchorValid = <<TRUE, TRUE>>
+/\ log = << [ key |-> 1,
+     kind |-> "up",
+     r |-> 0,
+     ord |-> 0,
+     dev |-> 0,
+     o |-> 4,
+     F |-> 0,
+     acc |-> FALSE ],
+   [ key |-> 2,
+     kind |-> "up",
+     r |-> 0,
+     ord |-> 0,
+     dev |-> 0,
+     o |-> 0,
+     F |-> 0,
+     acc |-> FALSE ] >>
+/\ on = TRUE
+/\ h = <<2, 2>>
+/\ t = 1
+/\ monotonic = <<0, 0>>
+/\ pending = << [key |-> 1, kind |-> "up", ord |-> 0, o |-> 0, present |-> FALSE],
+   [key |-> 1, kind |-> "up", ord |-> 0, o |-> 0, present |-> FALSE] >>
+/\ anchorMonotonic = <<0, 0>>
+/\ lastF = 0
+/\ anchorRegistry = <<1, 1>>
+/\ fin = <<<<0, 0>>, <<0, 0>>>>
+/\ run = << [dev |-> 0, o |-> 0, st |-> "new", bt |-> 0, n |-> 0, snap |-> 0, rt |-> 0],
+   [ dev |-> 0,
+     o |-> 0,
+     st |-> "new",
+     bt |-> 0,
+     n |-> 0,
+     snap |-> 0,
+     rt |-> 0 ] >>
+
+Finished in 00s at (2026-11-30 16:54:39)

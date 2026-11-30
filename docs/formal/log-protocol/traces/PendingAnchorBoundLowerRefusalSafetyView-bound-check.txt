@@ -1,0 +1,354 @@
+TLC2 Version 2.19 of 08 August 2024 (rev: 5a47802)
+Running breadth-first search Model-Checking with fp 0 and seed 1 with 2 workers on 24 cores with 981MB heap and 64MB offheap memory [pid: 3143653] (Linux 7.0.0-38-generic amd64, Ubuntu 17.0.21.1 x86_64, MSBDiskFPSet, DiskStateQueue).
+Parsing file <scratch>/PendingClockSafetyView.tla
+Parsing file <scratch>/PendingClock.tla
+Parsing file <scratch>/Integers.tla
+Parsing file <scratch>/Sequences.tla
+Parsing file <scratch>/FiniteSets.tla
+Parsing file <scratch>/TLC.tla
+Parsing file <scratch>/Naturals.tla
+Semantic processing of module Naturals
+Semantic processing of module Integers
+Semantic processing of module Sequences
+Semantic processing of module FiniteSets
+Semantic processing of module TLC
+Semantic processing of module PendingClock
+Semantic processing of module PendingClockSafetyView
+Starting... (2026-11-30 17:20:25)
+Computing initial states...
+Finished computing initial states: 1 distinct state generated at 2026-11-30 17:20:26.
+Error: Invariant BeginAfterWins is violated.
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+/\ off = <<0, 0>>
+/\ jmp = <<0, 0>>
+/\ wire = << [ present |-> FALSE,
+     hash |-> [key |-> 1, kind |-> "up", ord |-> 0, o |-> 0, present |-> FALSE],
+     stamp |-> -1 ],
+   [ present |-> FALSE,
+     hash |-> [key |-> 1, kind |-> "up", ord |-> 0, o |-> 0, present |-> FALSE],
+     stamp |-> -1 ] >>
+/\ anchorValid = <<TRUE, TRUE>>
+/\ log = << [ r |-> 0,
+     key |-> 1,
+     kind |-> "up",
+     ord |-> 0,
+     dev |-> 0,
+     o |-> 4,
+     F |-> 0,
+     acc |-> FALSE ],
+   [ r |-> 0,
+     key |-> 2,
+     kind |-> "up",
+     ord |-> 0,
+     dev |-> 0,
+     o |-> 0,
+     F |-> 0,
+     acc |-> FALSE ] >>
+/\ on = TRUE
+/\ h = <<2, 2>>
+/\ t = 1
+/\ monotonic = <<0, 0>>
+/\ pending = << [key |-> 1, kind |-> "up", ord |-> 0, o |-> 0, present |-> FALSE],
+   [key |-> 1, kind |-> "up", ord |-> 0, o |-> 0, present |-> FALSE] >>
+/\ anchorMonotonic = <<0, 0>>
+/\ lastF = 0
+/\ anchorRegistry = <<1, 1>>
+/\ fin = <<<<0, 0>>, <<0, 0>>>>
+/\ run = << [bt |-> 0, rt |-> 0, dev |-> 0, o |-> 0, st |-> "new", n |-> 0, snap |-> 0],
+   [ bt |-> 0,
+     rt |-> 0,
+     dev |-> 0,
+     o |-> 0,
+     st |-> "new",
+     n |-> 0,
+     snap |-> 0 ] >>
+
+State 2: <Begin line 155, col 3 to line 162, col 22 of module PendingClock>
+/\ off = <<0, 0>>
+/\ jmp = <<0, 0>>
+/\ wire = << [ present |-> FALSE,
+     hash |-> [key |-> 1, kind |-> "up", ord |-> 0, o |-> 0, present |-> FALSE],
+     stamp |-> -1 ],
+   [ present |-> FALSE,
+     hash |-> [key |-> 1, kind |-> "up", ord |-> 0, o |-> 0, present |-> FALSE],
+     stamp |-> -1 ] >>
+/\ anchorValid = <<TRUE, TRUE>>
+/\ log = << [ r |-> 0,
+     key |-> 1,
+     kind |-> "up",
+     ord |-> 0,
+     dev |-> 0,
+     o |-> 4,
+     F |-> 0,
+     acc |-> FALSE ],
+   [ r |-> 0,
+     key |-> 2,
+     kind |-> "up",
+     ord |-> 0,
+     dev |-> 0,
+     o |-> 0,
+     F |-> 0,
+     acc |-> FALSE ] >>
+/\ on = TRUE
+/\ h = <<2, 2>>
+/\ t = 1
+/\ monotonic = <<0, 0>>
+/\ pending = << [key |-> 1, kind |-> "up", ord |-> 0, o |-> 0, present |-> FALSE],
+   [key |-> 1, kind |-> "up", ord |-> 0, o |-> 0, present |-> FALSE] >>
+/\ anchorMonotonic = <<0, 0>>
+/\ lastF = 0
+/\ anchorRegistry = <<1, 1>>
+/\ fin = <<<<0, 0>>, <<0, 0>>>>
+/\ run = << [bt |-> 1, rt |-> 0, dev |-> 1, o |-> 4, st |-> "open", n |-> 0, snap |-> 2],
+   [ bt |-> 0,
+     rt |-> 0,
+     dev |-> 0,
+     o |-> 0,
+     st |-> "new",
+     n |-> 0,
+     snap |-> 0 ] >>
+
+State 3: <Store line 167, col 3 to line 173, col 22 of module PendingClock>
+/\ off = <<0, 0>>
+/\ jmp = <<0, 0>>
+/\ wire = << [ present |-> FALSE,
+     hash |-> [key |-> 1, kind |-> "up", ord |-> 0, o |-> 0, present |-> FALSE],
+     stamp |-> -1 ],
+   [ present |-> FALSE,
+     hash |-> [key |-> 1, kind |-> "up", ord |-> 0, o |-> 0, present |-> FALSE],
+     stamp |-> -1 ] >>
+/\ anchorValid = <<TRUE, TRUE>>
+/\ log = << [ r |-> 0,
+     key |-> 1,
+     kind |-> "up",
+     ord |-> 0,
+     dev |-> 0,
+     o |-> 4,
+     F |-> 0,
+     acc |-> FALSE ],
+   [ r |-> 0,
+     key |-> 2,
+     kind |-> "up",
+     ord |-> 0,
+     dev |-> 0,
+     o |-> 0,
+     F |-> 0,
+     acc |-> FALSE ] >>
+/\ on = TRUE
+/\ h = <<2, 2>>
+/\ t = 1
+/\ monotonic = <<0, 0>>
+/\ pending = << [key |-> 1, kind |-> "up", ord |-> 0, o |-> 4, present |-> TRUE],
+   [key |-> 1, kind |-> "up", ord |-> 0, o |-> 0, present |-> FALSE] >>
+/\ anchorMonotonic = <<0, 0>>
+/\ lastF = 0
+/\ anchorRegistry = <<1, 1>>
+/\ fin = <<<<0, 0>>, <<0, 0>>>>
+/\ run = << [bt |-> 1, rt |-> 0, dev |-> 1, o |-> 4, st |-> "open", n |-> 0, snap |-> 2],
+   [ bt |-> 0,
+     rt |-> 0,
+     dev |-> 0,
+     o |-> 0,
+     st |-> "new",
+     n |-> 0,
+     snap |-> 0 ] >>
+
+State 4: <Send line 179, col 3 to line 184, col 22 of module PendingClock>
+/\ off = <<0, 0>>
+/\ jmp = <<0, 0>>
+/\ wire = << [ present |-> TRUE,
+     hash |-> [key |-> 1, kind |-> "up", ord |-> 0, o |-> 4, present |-> TRUE],
+     stamp |-> 4 ],
+   [ present |-> FALSE,
+     hash |-> [key |-> 1, kind |-> "up", ord |-> 0, o |-> 0, present |-> FALSE],
+     stamp |-> -1 ] >>
+/\ anchorValid = <<TRUE, TRUE>>
+/\ log = << [ r |-> 0,
+     key |-> 1,
+     kind |-> "up",
+     ord |-> 0,
+     dev |-> 0,
+     o |-> 4,
+     F |-> 0,
+     acc |-> FALSE ],
+   [ r |-> 0,
+     key |-> 2,
+     kind |-> "up",
+     ord |-> 0,
+     dev |-> 0,
+     o |-> 0,
+     F |-> 0,
+     acc |-> FALSE ] >>
+/\ on = TRUE
+/\ h = <<2, 2>>
+/\ t = 1
+/\ monotonic = <<0, 0>>
+/\ pending = << [key |-> 1, kind |-> "up", ord |-> 0, o |-> 4, present |-> TRUE],
+   [key |-> 1, kind |-> "up", ord |-> 0, o |-> 0, present |-> FALSE] >>
+/\ anchorMonotonic = <<0, 0>>
+/\ lastF = 0
+/\ anchorRegistry = <<1, 1>>
+/\ fin = <<<<0, 0>>, <<0, 0>>>>
+/\ run = << [bt |-> 1, rt |-> 0, dev |-> 1, o |-> 4, st |-> "open", n |-> 0, snap |-> 2],
+   [ bt |-> 0,
+     rt |-> 0,
+     dev |-> 0,
+     o |-> 0,
+     st |-> "new",
+     n |-> 0,
+     snap |-> 0 ] >>
+
+State 5: <RefuseBound line 243, col 3 to line 252, col 61 of module PendingClock>
+/\ off = <<0, 0>>
+/\ jmp = <<0, 0>>
+/\ wire = << [ present |-> FALSE,
+     hash |-> [key |-> 1, kind |-> "up", ord |-> 0, o |-> 0, present |-> FALSE],
+     stamp |-> -1 ],
+   [ present |-> FALSE,
+     hash |-> [key |-> 1, kind |-> "up", ord |-> 0, o |-> 0, present |-> FALSE],
+     stamp |-> -1 ] >>
+/\ anchorValid = <<TRUE, TRUE>>
+/\ log = << [ r |-> 0,
+     key |-> 1,
+     kind |-> "up",
+     ord |-> 0,
+     dev |-> 0,
+     o |-> 4,
+     F |-> 0,
+     acc |-> FALSE ],
+   [ r |-> 0,
+     key |-> 2,
+     kind |-> "up",
+     ord |-> 0,
+     dev |-> 0,
+     o |-> 0,
+     F |-> 0,
+     acc |-> FALSE ] >>
+/\ on = TRUE
+/\ h = <<2, 2>>
+/\ t = 1
+/\ monotonic = <<0, 0>>
+/\ pending = << [key |-> 1, kind |-> "up", ord |-> 0, o |-> 1, present |-> TRUE],
+   [key |-> 1, kind |-> "up", ord |-> 0, o |-> 0, present |-> FALSE] >>
+/\ anchorMonotonic = <<0, 0>>
+/\ lastF = 0
+/\ anchorRegistry = <<1, 1>>
+/\ fin = <<<<0, 0>>, <<0, 0>>>>
+/\ run = << [bt |-> 1, rt |-> 1, dev |-> 1, o |-> 1, st |-> "open", n |-> 0, snap |-> 2],
+   [ bt |-> 0,
+     rt |-> 0,
+     dev |-> 0,
+     o |-> 0,
+     st |-> "new",
+     n |-> 0,
+     snap |-> 0 ] >>
+
+State 6: <Send line 179, col 3 to line 184, col 22 of module PendingClock>
+/\ off = <<0, 0>>
+/\ jmp = <<0, 0>>
+/\ wire = << [ present |-> TRUE,
+     hash |-> [key |-> 1, kind |-> "up", ord |-> 0, o |-> 1, present |-> TRUE],
+     stamp |-> 1 ],
+   [ present |-> FALSE,
+     hash |-> [key |-> 1, kind |-> "up", ord |-> 0, o |-> 0, present |-> FALSE],
+     stamp |-> -1 ] >>
+/\ anchorValid = <<TRUE, TRUE>>
+/\ log = << [ r |-> 0,
+     key |-> 1,
+     kind |-> "up",
+     ord |-> 0,
+     dev |-> 0,
+     o |-> 4,
+     F |-> 0,
+     acc |-> FALSE ],
+   [ r |-> 0,
+     key |-> 2,
+     kind |-> "up",
+     ord |-> 0,
+     dev |-> 0,
+     o |-> 0,
+     F |-> 0,
+     acc |-> FALSE ] >>
+/\ on = TRUE
+/\ h = <<2, 2>>
+/\ t = 1
+/\ monotonic = <<0, 0>>
+/\ pending = << [key |-> 1, kind |-> "up", ord |-> 0, o |-> 1, present |-> TRUE],
+   [key |-> 1, kind |-> "up", ord |-> 0, o |-> 0, present |-> FALSE] >>
+/\ anchorMonotonic = <<0, 0>>
+/\ lastF = 0
+/\ anchorRegistry = <<1, 1>>
+/\ fin = <<<<0, 0>>, <<0, 0>>>>
+/\ run = << [bt |-> 1, rt |-> 1, dev |-> 1, o |-> 1, st |-> "open", n |-> 0, snap |-> 2],
+   [ bt |-> 0,
+     rt |-> 0,
+     dev |-> 0,
+     o |-> 0,
+     st |-> "new",
+     n |-> 0,
+     snap |-> 0 ] >>
+
+State 7: <Publish line 195, col 3 to line 218, col 24 of module PendingClock>
+/\ off = <<0, 0>>
+/\ jmp = <<0, 0>>
+/\ wire = << [ present |-> FALSE,
+     hash |-> [key |-> 1, kind |-> "up", ord |-> 0, o |-> 0, present |-> FALSE],
+     stamp |-> -1 ],
+   [ present |-> FALSE,
+     hash |-> [key |-> 1, kind |-> "up", ord |-> 0, o |-> 0, present |-> FALSE],
+     stamp |-> -1 ] >>
+/\ anchorValid = <<TRUE, TRUE>>
+/\ log = << [ r |-> 0,
+     key |-> 1,
+     kind |-> "up",
+     ord |-> 0,
+     dev |-> 0,
+     o |-> 4,
+     F |-> 0,
+     acc |-> FALSE ],
+   [ r |-> 0,
+     key |-> 2,
+     kind |-> "up",
+     ord |-> 0,
+     dev |-> 0,
+     o |-> 0,
+     F |-> 0,
+     acc |-> FALSE ],
+   [ r |-> 1,
+     key |-> 1,
+     kind |-> "up",
+     ord |-> 0,
+     dev |-> 1,
+     o |-> 1,
+     F |-> 1,
+     acc |-> TRUE ] >>
+/\ on = TRUE
+/\ h = <<3, 2>>
+/\ t = 1
+/\ monotonic = <<0, 0>>
+/\ pending = << [key |-> 1, kind |-> "up", ord |-> 0, o |-> 0, present |-> FALSE],
+   [key |-> 1, kind |-> "up", ord |-> 0, o |-> 0, present |-> FALSE] >>
+/\ anchorMonotonic = <<0, 0>>
+/\ lastF = 0
+/\ anchorRegistry = <<1, 1>>
+/\ fin = <<<<0, 0, 1>>, <<0, 0>>>>
+/\ run = << [ bt |-> 1,
+     rt |-> 1,
+     dev |-> 1,
+     o |-> 1,
+     st |-> "closed",
+     n |-> 1,
+     snap |-> 2 ],
+   [ bt |-> 0,
+     rt |-> 0,
+     dev |-> 0,
+     o |-> 0,
+     st |-> "new",
+     n |-> 0,
+     snap |-> 0 ] >>
+
+39948 states generated, 6284 distinct states found, 3253 states left on queue.
+The depth of the complete state graph search is 8.
+The average outdegree of the complete state graph is 2 (minimum is 0, the maximum 11 and the 95th percentile is 6).
+Finished in 01s at (2026-11-30 17:20:27)

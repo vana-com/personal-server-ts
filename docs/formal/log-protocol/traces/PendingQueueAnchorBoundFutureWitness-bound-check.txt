@@ -1,0 +1,327 @@
+TLC2 Version 2.19 of 08 August 2024 (rev: 5a47802)
+Running breadth-first search Model-Checking with fp 0 and seed 1 with 2 workers on 24 cores with 981MB heap and 64MB offheap memory [pid: 2436699] (Linux 7.0.0-38-generic amd64, Ubuntu 17.0.21.1 x86_64, MSBDiskFPSet, DiskStateQueue).
+Parsing file <scratch>/PendingQueue.tla
+Parsing file <scratch>/Integers.tla
+Parsing file <scratch>/Sequences.tla
+Parsing file <scratch>/FiniteSets.tla
+Parsing file <scratch>/TLC.tla
+Parsing file <scratch>/Naturals.tla
+Semantic processing of module Naturals
+Semantic processing of module Integers
+Semantic processing of module Sequences
+Semantic processing of module FiniteSets
+Semantic processing of module TLC
+Semantic processing of module PendingQueue
+Starting... (2026-11-30 16:54:38)
+Computing initial states...
+Finished computing initial states: 2 distinct states generated at 2026-11-30 16:54:38.
+Error: Invariant NoHeldPairAccepted is violated.
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+/\ off = -2
+/\ anchorValid = TRUE
+/\ snap = <<{}, {}>>
+/\ accepted = {}
+/\ o = <<0, 0>>
+/\ t = 1
+/\ monotonic = 0
+/\ finality = <<0, 0>>
+/\ bodyO = <<0, 0>>
+/\ anchorMonotonic = 0
+/\ anchorRegistry = 1
+/\ queue = <<>>
+/\ sent = 0
+/\ heldAt = <<0, 0>>
+/\ held = {}
+/\ begun = {}
+/\ ended = {}
+
+State 2: <Tick line 67, col 9 to line 71, col 20 of module PendingQueue>
+/\ off = -2
+/\ anchorValid = TRUE
+/\ snap = <<{}, {}>>
+/\ accepted = {}
+/\ o = <<0, 0>>
+/\ t = 2
+/\ monotonic = 0
+/\ finality = <<0, 0>>
+/\ bodyO = <<0, 0>>
+/\ anchorMonotonic = 0
+/\ anchorRegistry = 1
+/\ queue = <<>>
+/\ sent = 0
+/\ heldAt = <<0, 0>>
+/\ held = {}
+/\ begun = {}
+/\ ended = {}
+
+State 3: <Tick line 67, col 9 to line 71, col 20 of module PendingQueue>
+/\ off = -2
+/\ anchorValid = TRUE
+/\ snap = <<{}, {}>>
+/\ accepted = {}
+/\ o = <<0, 0>>
+/\ t = 3
+/\ monotonic = 0
+/\ finality = <<0, 0>>
+/\ bodyO = <<0, 0>>
+/\ anchorMonotonic = 0
+/\ anchorRegistry = 1
+/\ queue = <<>>
+/\ sent = 0
+/\ heldAt = <<0, 0>>
+/\ held = {}
+/\ begun = {}
+/\ ended = {}
+
+State 4: <Begin line 74, col 3 to line 84, col 20 of module PendingQueue>
+/\ off = -2
+/\ anchorValid = TRUE
+/\ snap = <<{}, {}>>
+/\ accepted = {}
+/\ o = <<4, 0>>
+/\ t = 3
+/\ monotonic = 0
+/\ finality = <<0, 0>>
+/\ bodyO = <<4, 0>>
+/\ anchorMonotonic = 0
+/\ anchorRegistry = 1
+/\ queue = <<1>>
+/\ sent = 0
+/\ heldAt = <<0, 0>>
+/\ held = {}
+/\ begun = {1}
+/\ ended = {}
+
+State 5: <End line 85, col 11 to line 88, col 20 of module PendingQueue>
+/\ off = -2
+/\ anchorValid = TRUE
+/\ snap = <<{}, {}>>
+/\ accepted = {}
+/\ o = <<4, 0>>
+/\ t = 3
+/\ monotonic = 0
+/\ finality = <<0, 0>>
+/\ bodyO = <<4, 0>>
+/\ anchorMonotonic = 0
+/\ anchorRegistry = 1
+/\ queue = <<1>>
+/\ sent = 0
+/\ heldAt = <<0, 0>>
+/\ held = {}
+/\ begun = {1}
+/\ ended = {1}
+
+State 6: <Send line 92, col 3 to line 102, col 20 of module PendingQueue>
+/\ off = -2
+/\ anchorValid = TRUE
+/\ snap = <<{}, {}>>
+/\ accepted = {}
+/\ o = <<4, 0>>
+/\ t = 3
+/\ monotonic = 0
+/\ finality = <<0, 0>>
+/\ bodyO = <<4, 0>>
+/\ anchorMonotonic = 0
+/\ anchorRegistry = 1
+/\ queue = <<1>>
+/\ sent = 1
+/\ heldAt = <<0, 0>>
+/\ held = {}
+/\ begun = {1}
+/\ ended = {1}
+
+State 7: <Begin line 74, col 3 to line 84, col 20 of module PendingQueue>
+/\ off = -2
+/\ anchorValid = TRUE
+/\ snap = <<{}, {1}>>
+/\ accepted = {}
+/\ o = <<4, 4>>
+/\ t = 3
+/\ monotonic = 0
+/\ finality = <<0, 0>>
+/\ bodyO = <<4, 4>>
+/\ anchorMonotonic = 0
+/\ anchorRegistry = 1
+/\ queue = <<1, 2>>
+/\ sent = 1
+/\ heldAt = <<0, 0>>
+/\ held = {}
+/\ begun = {1, 2}
+/\ ended = {1}
+
+State 8: <End line 85, col 11 to line 88, col 20 of module PendingQueue>
+/\ off = -2
+/\ anchorValid = TRUE
+/\ snap = <<{}, {1}>>
+/\ accepted = {}
+/\ o = <<4, 4>>
+/\ t = 3
+/\ monotonic = 0
+/\ finality = <<0, 0>>
+/\ bodyO = <<4, 4>>
+/\ anchorMonotonic = 0
+/\ anchorRegistry = 1
+/\ queue = <<1, 2>>
+/\ sent = 1
+/\ heldAt = <<0, 0>>
+/\ held = {}
+/\ begun = {1, 2}
+/\ ended = {1, 2}
+
+State 9: <RefuseBound line 126, col 16 to line 134, col 37 of module PendingQueue>
+/\ off = -2
+/\ anchorValid = TRUE
+/\ snap = <<{}, {1}>>
+/\ accepted = {}
+/\ o = <<4, 4>>
+/\ t = 3
+/\ monotonic = 0
+/\ finality = <<0, 0>>
+/\ bodyO = <<4, 4>>
+/\ anchorMonotonic = 0
+/\ anchorRegistry = 3
+/\ queue = <<1, 2>>
+/\ sent = 0
+/\ heldAt = <<3, 0>>
+/\ held = {1}
+/\ begun = {1, 2}
+/\ ended = {1, 2}
+
+State 10: <Send line 92, col 3 to line 102, col 20 of module PendingQueue>
+/\ off = -2
+/\ anchorValid = TRUE
+/\ snap = <<{}, {1}>>
+/\ accepted = {}
+/\ o = <<4, 4>>
+/\ t = 3
+/\ monotonic = 0
+/\ finality = <<0, 0>>
+/\ bodyO = <<4, 4>>
+/\ anchorMonotonic = 0
+/\ anchorRegistry = 3
+/\ queue = <<1, 2>>
+/\ sent = 2
+/\ heldAt = <<3, 0>>
+/\ held = {1}
+/\ begun = {1, 2}
+/\ ended = {1, 2}
+
+State 11: <RefuseBound line 126, col 16 to line 134, col 37 of module PendingQueue>
+/\ off = -2
+/\ anchorValid = TRUE
+/\ snap = <<{}, {1}>>
+/\ accepted = {}
+/\ o = <<4, 4>>
+/\ t = 3
+/\ monotonic = 0
+/\ finality = <<0, 0>>
+/\ bodyO = <<4, 4>>
+/\ anchorMonotonic = 0
+/\ anchorRegistry = 3
+/\ queue = <<1, 2>>
+/\ sent = 0
+/\ heldAt = <<3, 3>>
+/\ held = {1, 2}
+/\ begun = {1, 2}
+/\ ended = {1, 2}
+
+State 12: <Tick line 67, col 9 to line 71, col 20 of module PendingQueue>
+/\ off = -2
+/\ anchorValid = TRUE
+/\ snap = <<{}, {1}>>
+/\ accepted = {}
+/\ o = <<4, 4>>
+/\ t = 4
+/\ monotonic = 0
+/\ finality = <<0, 0>>
+/\ bodyO = <<4, 4>>
+/\ anchorMonotonic = 0
+/\ anchorRegistry = 3
+/\ queue = <<1, 2>>
+/\ sent = 0
+/\ heldAt = <<3, 3>>
+/\ held = {1, 2}
+/\ begun = {1, 2}
+/\ ended = {1, 2}
+
+State 13: <Send line 92, col 3 to line 102, col 20 of module PendingQueue>
+/\ off = -2
+/\ anchorValid = TRUE
+/\ snap = <<{}, {1}>>
+/\ accepted = {}
+/\ o = <<4, 4>>
+/\ t = 4
+/\ monotonic = 0
+/\ finality = <<0, 0>>
+/\ bodyO = <<4, 4>>
+/\ anchorMonotonic = 0
+/\ anchorRegistry = 3
+/\ queue = <<1, 2>>
+/\ sent = 1
+/\ heldAt = <<3, 3>>
+/\ held = {1, 2}
+/\ begun = {1, 2}
+/\ ended = {1, 2}
+
+State 14: <Accept line 105, col 11 to line 117, col 20 of module PendingQueue>
+/\ off = -2
+/\ anchorValid = TRUE
+/\ snap = <<{}, {1}>>
+/\ accepted = {1}
+/\ o = <<4, 4>>
+/\ t = 4
+/\ monotonic = 0
+/\ finality = <<4, 0>>
+/\ bodyO = <<4, 4>>
+/\ anchorMonotonic = 0
+/\ anchorRegistry = 4
+/\ queue = <<1, 2>>
+/\ sent = 0
+/\ heldAt = <<3, 3>>
+/\ held = {1, 2}
+/\ begun = {1, 2}
+/\ ended = {1, 2}
+
+State 15: <Send line 92, col 3 to line 102, col 20 of module PendingQueue>
+/\ off = -2
+/\ anchorValid = TRUE
+/\ snap = <<{}, {1}>>
+/\ accepted = {1}
+/\ o = <<4, 4>>
+/\ t = 4
+/\ monotonic = 0
+/\ finality = <<4, 0>>
+/\ bodyO = <<4, 4>>
+/\ anchorMonotonic = 0
+/\ anchorRegistry = 4
+/\ queue = <<1, 2>>
+/\ sent = 2
+/\ heldAt = <<3, 3>>
+/\ held = {1, 2}
+/\ begun = {1, 2}
+/\ ended = {1, 2}
+
+State 16: <Accept line 105, col 11 to line 117, col 20 of module PendingQueue>
+/\ off = -2
+/\ anchorValid = TRUE
+/\ snap = <<{}, {1}>>
+/\ accepted = {1, 2}
+/\ o = <<4, 4>>
+/\ t = 4
+/\ monotonic = 0
+/\ finality = <<4, 4>>
+/\ bodyO = <<4, 4>>
+/\ anchorMonotonic = 0
+/\ anchorRegistry = 4
+/\ queue = <<1, 2>>
+/\ sent = 0
+/\ heldAt = <<3, 3>>
+/\ held = {1, 2}
+/\ begun = {1, 2}
+/\ ended = {1, 2}
+
+49192 states generated, 7663 distinct states found, 710 states left on queue.
+The depth of the complete state graph search is 16.
+The average outdegree of the complete state graph is 1 (minimum is 0, the maximum 5 and the 95th percentile is 3).
+Finished in 00s at (2026-11-30 16:54:38)

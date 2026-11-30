@@ -1,0 +1,20 @@
+TLC2 Version 2.19 of 08 August 2024 (rev: 5a47802)
+Running breadth-first search Model-Checking with fp 0 and seed 1 with 2 workers on 24 cores with 981MB heap and 64MB offheap memory [pid: 2439125] (Linux 7.0.0-38-generic amd64, Ubuntu 17.0.21.1 x86_64, MSBDiskFPSet, DiskStateQueue).
+Parsing file <scratch>/PendingClock.tla
+Parsing file <scratch>/Integers.tla
+Parsing file <scratch>/Sequences.tla
+Parsing file <scratch>/FiniteSets.tla
+Parsing file <scratch>/TLC.tla
+Parsing file <scratch>/Naturals.tla
+Semantic processing of module Naturals
+Semantic processing of module Integers
+Semantic processing of module Sequences
+Semantic processing of module FiniteSets
+Semantic processing of module TLC
+Semantic processing of module PendingClock
+Starting... (2026-11-30 16:54:46)
+Computing initial states...
+Finished computing initial states: 1 distinct state generated at 2026-11-30 16:54:46.
+Progress(7) at 2026-11-30 16:54:49: 73,147 states generated (73,147 s/min), 23,536 distinct states found (23,536 ds/min), 18,479 states left on queue.
+Progress(10) at 2026-11-30 16:55:49: 2,222,115 states generated (2,148,968 s/min), 461,986 distinct states found (438,450 ds/min), 307,698 states left on queue.
+Progress(10) at 2026-11-30 16:56:49: 4,844,521 states generated (2,622,406 s/min), 889,130 distinct states found (427,144 ds/min), 550,665 states left on queue.
