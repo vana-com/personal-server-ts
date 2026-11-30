@@ -11,10 +11,12 @@ export async function drainWithTimeout(
   const timedOut = new Promise<false>((resolve) => {
     timeout = setTimeout(() => resolve(false), timeoutMs);
   });
-  const drained = drain().then(() => true as const);
-  const completed = await Promise.race([drained, timedOut]);
-  if (timeout) {
-    clearTimeout(timeout);
+  let completed: boolean;
+  try {
+    const drained = drain().then(() => true as const);
+    completed = await Promise.race([drained, timedOut]);
+  } finally {
+    if (timeout !== undefined) clearTimeout(timeout);
   }
   if (!completed) {
     logger.warn({ timeoutMs }, "Timed out while draining agent jobs");
