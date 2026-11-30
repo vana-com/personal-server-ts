@@ -1,0 +1,205 @@
+Error: Invariant NoTwoAccepted is violated.
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+/\ off = -2
+/\ anchorValid = TRUE
+/\ snap = <<{}, {}>>
+/\ accepted = {}
+/\ o = <<0, 0>>
+/\ t = 1
+/\ monotonic = 0
+/\ finality = <<0, 0>>
+/\ bodyO = <<0, 0>>
+/\ anchorMonotonic = 0
+/\ anchorRegistry = 1
+/\ queue = <<>>
+/\ sent = 0
+/\ begun = {}
+/\ ended = {}
+
+State 2: <Tick line 57, col 9 to line 60, col 82 of module PendingQueue>
+/\ off = -2
+/\ anchorValid = TRUE
+/\ snap = <<{}, {}>>
+/\ accepted = {}
+/\ o = <<0, 0>>
+/\ t = 2
+/\ monotonic = 0
+/\ finality = <<0, 0>>
+/\ bodyO = <<0, 0>>
+/\ anchorMonotonic = 0
+/\ anchorRegistry = 1
+/\ queue = <<>>
+/\ sent = 0
+/\ begun = {}
+/\ ended = {}
+
+State 3: <Tick line 57, col 9 to line 60, col 82 of module PendingQueue>
+/\ off = -2
+/\ anchorValid = TRUE
+/\ snap = <<{}, {}>>
+/\ accepted = {}
+/\ o = <<0, 0>>
+/\ t = 3
+/\ monotonic = 0
+/\ finality = <<0, 0>>
+/\ bodyO = <<0, 0>>
+/\ anchorMonotonic = 0
+/\ anchorRegistry = 1
+/\ queue = <<>>
+/\ sent = 0
+/\ begun = {}
+/\ ended = {}
+
+State 4: <Begin line 63, col 3 to line 72, col 71 of module PendingQueue>
+/\ off = -2
+/\ anchorValid = TRUE
+/\ snap = <<{}, {}>>
+/\ accepted = {}
+/\ o = <<4, 0>>
+/\ t = 3
+/\ monotonic = 0
+/\ finality = <<0, 0>>
+/\ bodyO = <<4, 0>>
+/\ anchorMonotonic = 0
+/\ anchorRegistry = 1
+/\ queue = <<1>>
+/\ sent = 0
+/\ begun = {1}
+/\ ended = {}
+
+State 5: <End line 73, col 11 to line 75, col 79 of module PendingQueue>
+/\ off = -2
+/\ anchorValid = TRUE
+/\ snap = <<{}, {}>>
+/\ accepted = {}
+/\ o = <<4, 0>>
+/\ t = 3
+/\ monotonic = 0
+/\ finality = <<0, 0>>
+/\ bodyO = <<4, 0>>
+/\ anchorMonotonic = 0
+/\ anchorRegistry = 1
+/\ queue = <<1>>
+/\ sent = 0
+/\ begun = {1}
+/\ ended = {1}
+
+State 6: <Send line 79, col 3 to line 87, col 71 of module PendingQueue>
+/\ off = -2
+/\ anchorValid = TRUE
+/\ snap = <<{}, {}>>
+/\ accepted = {}
+/\ o = <<4, 0>>
+/\ t = 3
+/\ monotonic = 0
+/\ finality = <<0, 0>>
+/\ bodyO = <<4, 0>>
+/\ anchorMonotonic = 0
+/\ anchorRegistry = 1
+/\ queue = <<1>>
+/\ sent = 1
+/\ begun = {1}
+/\ ended = {1}
+
+State 7: <Tick line 57, col 9 to line 60, col 82 of module PendingQueue>
+/\ off = -2
+/\ anchorValid = TRUE
+/\ snap = <<{}, {}>>
+/\ accepted = {}
+/\ o = <<4, 0>>
+/\ t = 4
+/\ monotonic = 0
+/\ finality = <<0, 0>>
+/\ bodyO = <<4, 0>>
+/\ anchorMonotonic = 0
+/\ anchorRegistry = 1
+/\ queue = <<1>>
+/\ sent = 1
+/\ begun = {1}
+/\ ended = {1}
+
+State 8: <Begin line 63, col 3 to line 72, col 71 of module PendingQueue>
+/\ off = -2
+/\ anchorValid = TRUE
+/\ snap = <<{}, {1}>>
+/\ accepted = {}
+/\ o = <<4, 4>>
+/\ t = 4
+/\ monotonic = 0
+/\ finality = <<0, 0>>
+/\ bodyO = <<4, 4>>
+/\ anchorMonotonic = 0
+/\ anchorRegistry = 1
+/\ queue = <<1, 2>>
+/\ sent = 1
+/\ begun = {1, 2}
+/\ ended = {1}
+
+State 9: <Accept line 88, col 11 to line 97, col 63 of module PendingQueue>
+/\ off = -2
+/\ anchorValid = TRUE
+/\ snap = <<{}, {1}>>
+/\ accepted = {1}
+/\ o = <<4, 4>>
+/\ t = 4
+/\ monotonic = 0
+/\ finality = <<4, 0>>
+/\ bodyO = <<4, 4>>
+/\ anchorMonotonic = 0
+/\ anchorRegistry = 1
+/\ queue = <<1, 2>>
+/\ sent = 0
+/\ begun = {1, 2}
+/\ ended = {1}
+
+State 10: <End line 73, col 11 to line 75, col 79 of module PendingQueue>
+/\ off = -2
+/\ anchorValid = TRUE
+/\ snap = <<{}, {1}>>
+/\ accepted = {1}
+/\ o = <<4, 4>>
+/\ t = 4
+/\ monotonic = 0
+/\ finality = <<4, 0>>
+/\ bodyO = <<4, 4>>
+/\ anchorMonotonic = 0
+/\ anchorRegistry = 1
+/\ queue = <<1, 2>>
+/\ sent = 0
+/\ begun = {1, 2}
+/\ ended = {1, 2}
+
+State 11: <Send line 79, col 3 to line 87, col 71 of module PendingQueue>
+/\ off = -2
+/\ anchorValid = TRUE
+/\ snap = <<{}, {1}>>
+/\ accepted = {1}
+/\ o = <<4, 4>>
+/\ t = 4
+/\ monotonic = 0
+/\ finality = <<4, 0>>
+/\ bodyO = <<4, 4>>
+/\ anchorMonotonic = 0
+/\ anchorRegistry = 1
+/\ queue = <<1, 2>>
+/\ sent = 2
+/\ begun = {1, 2}
+/\ ended = {1, 2}
+
+State 12: <Accept line 88, col 11 to line 97, col 63 of module PendingQueue>
+/\ off = -2
+/\ anchorValid = TRUE
+/\ snap = <<{}, {1}>>
+/\ accepted = {1, 2}
+/\ o = <<4, 4>>
+/\ t = 4
+/\ monotonic = 0
+/\ finality = <<4, 4>>
+/\ bodyO = <<4, 4>>
+/\ anchorMonotonic = 0
+/\ anchorRegistry = 1
+/\ queue = <<1, 2>>
+/\ sent = 0
+/\ begun = {1, 2}
+/\ ended = {1, 2}

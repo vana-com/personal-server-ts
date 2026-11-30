@@ -12,7 +12,7 @@ EXTENDS Integers, Sequences, FiniteSets, TLC
 \* Its new restart step loses only the monotonic epoch (not durable run data).
 \* All rows of the run are represented by bodyO. No crypto, SQL or CAS.
 CONSTANT Design, Mode, MaxT
-ASSUME Design \in {"D","cap","anchor"} /\ Mode \in {"good","minimal","noSealClamp","rewriteAccepted"} /\ MaxT \in 2..4
+ASSUME Design \in {"D","cap","anchor","anchorWait"} /\ Mode \in {"good","minimal","noSealClamp","rewriteAccepted","noPending","backwards","wall","future"} /\ MaxT \in 2..4
 Runs == {1,2}
 Max2(a,b) == IF a > b THEN a ELSE b
 Min2(a,b) == IF a < b THEN a ELSE b
@@ -21,41 +21,50 @@ VARIABLES anchorRegistry, anchorMonotonic, monotonic, anchorValid
 vars == <<t,begun,ended,accepted,o,bodyO,snap,queue,sent,off,finality,
           anchorRegistry,anchorMonotonic,monotonic,anchorValid>>
 \* Registry time at receipt plus monotonic elapsed. Tick admits sleep, never fast elapsed.
-Estimate == anchorRegistry + monotonic - anchorMonotonic
+Anchored == Design \in {"anchor","anchorWait"}
+Estimate == IF Mode = "wall" THEN t+2 ELSE anchorRegistry + monotonic - anchorMonotonic
+\* External accepted data can predate the new clock rule. It is not a new local run.
+InheritedO == IF Mode = "future" THEN 4 ELSE 0
 \* Any gateway response refreshes the estimate without moving it backwards.
-Refresh == /\ Design = "anchor"
-           /\ anchorRegistry' = Max2(IF anchorValid THEN Estimate ELSE 0,t)
+Refresh(response) == /\ Anchored /\ response \in 1..t
+           /\ anchorRegistry' = (IF Mode = "backwards" THEN response ELSE
+                Max2(IF anchorValid THEN Estimate ELSE 0,response))
            /\ anchorMonotonic' = monotonic /\ anchorValid' = TRUE
            /\ UNCHANGED <<t,begun,ended,accepted,o,bodyO,snap,queue,sent,off,finality,monotonic>>
 \* Restart option b: lose the monotonic epoch; block new stamps until contact.
 \* Existing durable run stamps survive. Unstamped collection is outside this abstraction.
-Restart == /\ Design = "anchor" /\ anchorValid
+Restart == /\ Anchored /\ anchorValid
            /\ anchorValid' = FALSE /\ monotonic' = 0 /\ anchorMonotonic' = 0
            /\ UNCHANGED <<t,begun,ended,accepted,o,bodyO,snap,queue,sent,off,finality,anchorRegistry>>
 Pair(stamp,r) == stamp * 4 + r
 Eff(r) == IF Design = "cap" THEN Min2(o[r],finality[r]) ELSE o[r]
-AcceptedPairs == {Pair(Eff(r),r) : r \in accepted} \cup {0}
+AcceptedPairs == {Pair(Eff(r),r) : r \in accepted} \cup {Pair(InheritedO,0)}
 \* Existing begin clamp includes the device's pending predecessors.
 ClampPairs == AcceptedPairs \cup
-  (IF Design = "anchor" THEN {Pair(o[r],r) : r \in begun} ELSE {})
+  (IF Anchored /\ Mode # "noPending" THEN {Pair(o[r],r) : r \in begun} ELSE {})
 Hwm == CHOOSE m \in ClampPairs : \A n \in ClampPairs : n <= m
 Clamp(r,c) == IF Pair(c,r) > Hwm THEN c
               ELSE IF r > Hwm % 4 THEN Hwm \div 4 ELSE Hwm \div 4 + 1
+\* No synthesized tick: losing the held run-id tie blocks Begin until Estimate > held.o.
+\* If held.o > Estimate and the id wins, copying held.o is allowed (checked separately).
+CanBegin(r) == Pair(Estimate,r) > Hwm \/ r > Hwm % 4
+Start(r,c) == IF Design = "anchorWait" THEN Max2(c,Hwm \div 4) ELSE Clamp(r,c)
 Init == /\ t = 1 /\ begun = {} /\ ended = {} /\ accepted = {}
         /\ o = [r \in Runs |-> 0] /\ bodyO = o /\ snap = [r \in Runs |-> {}]
         /\ queue = <<>> /\ sent = 0 /\ off \in {0,-2}
         /\ finality = [r \in Runs |-> 0]
         /\ anchorRegistry = 1 /\ anchorMonotonic = 0 /\ monotonic = 0 /\ anchorValid = TRUE
 Tick == /\ t < MaxT /\ t' = t + 1
-        /\ monotonic' \in IF Design = "anchor" THEN {monotonic,monotonic+1} ELSE {monotonic}
+        /\ monotonic' \in IF Anchored THEN {monotonic,monotonic+1} ELSE {monotonic}
         /\ UNCHANGED <<anchorRegistry,anchorMonotonic,anchorValid>>
         /\ UNCHANGED <<begun,ended,accepted,o,bodyO,snap,queue,sent,off,finality>>
 \* Begin can follow an ended-but-unaccepted run (the production retainedRuns path).
 Begin(r) ==
   /\ r \notin begun /\ begun \subseteq ended
-  /\ (Design # "anchor" \/ anchorValid)
+  /\ (~Anchored \/ anchorValid)
+  /\ (Design # "anchorWait" \/ CanBegin(r))
   /\ begun' = begun \cup {r}
-  /\ o' = [o EXCEPT ![r] = Clamp(r,IF Design = "anchor" THEN Estimate ELSE t+2+off)]
+  /\ o' = [o EXCEPT ![r] = Start(r,IF Anchored THEN Estimate ELSE t+2+off)]
   /\ bodyO' = [bodyO EXCEPT ![r] = o'[r]]
   /\ snap' = [snap EXCEPT ![r] = begun]
   /\ queue' = Append(queue,r)
@@ -68,22 +77,22 @@ End(r) == /\ r \in begun \ ended /\ ended' = ended \cup {r}
 \* cannot swap two queued runs. Seal rewrites only a never-accepted run's rows.
 Send(r) ==
   /\ r \in ended \ accepted /\ sent = 0
-  /\ (Design = "anchor" \/ Mode = "minimal" \/ \A i \in 1..Len(queue) :
+  /\ (Anchored \/ Mode = "minimal" \/ \A i \in 1..Len(queue) :
         (queue[i] = r => \A j \in 1..(i-1) : queue[j] \in accepted))
-  /\ LET c == IF Design = "anchor" \/ Mode \in {"minimal","noSealClamp"} THEN o[r] ELSE Clamp(r,o[r])
+  /\ LET c == IF Anchored \/ Mode \in {"minimal","noSealClamp"} THEN o[r] ELSE Clamp(r,o[r])
      IN /\ o' = [o EXCEPT ![r] = c]
         /\ bodyO' = [bodyO EXCEPT ![r] = c]
   /\ sent' = r
   /\ UNCHANGED <<t,begun,ended,accepted,snap,queue,off,finality>>
   /\ UNCHANGED <<anchorRegistry,anchorMonotonic,monotonic,anchorValid>>
-Accept == /\ sent # 0 /\ (Design \in {"cap","anchor"} \/ o[sent] <= t)
-          /\ (Design \in {"D","anchor"} \/ \A r \in accepted : finality[r] < t)
+Accept == /\ sent # 0 /\ (Design \in {"cap","anchor","anchorWait"} \/ o[sent] <= t)
+          /\ (Design \in {"D","anchor","anchorWait"} \/ \A r \in accepted : finality[r] < t)
           /\ accepted' = accepted \cup {sent} /\ sent' = 0
           /\ finality' = [finality EXCEPT ![sent] = t]
-          /\ anchorRegistry' = IF Design = "anchor" THEN
+          /\ anchorRegistry' = IF Anchored THEN
                Max2(IF anchorValid THEN Estimate ELSE 0,t) ELSE anchorRegistry
-          /\ anchorMonotonic' = IF Design = "anchor" THEN monotonic ELSE anchorMonotonic
-          /\ anchorValid' = IF Design = "anchor" THEN TRUE ELSE anchorValid
+          /\ anchorMonotonic' = IF Anchored THEN monotonic ELSE anchorMonotonic
+          /\ anchorValid' = IF Anchored THEN TRUE ELSE anchorValid
           /\ UNCHANGED monotonic
           /\ UNCHANGED <<t,begun,ended,o,bodyO,snap,queue,off>>
 Refuse == /\ Design = "D" /\ sent # 0 /\ o[sent] > t
@@ -99,7 +108,9 @@ Retake(r) == /\ Mode = "rewriteAccepted" /\ r \in accepted
              /\ bodyO' = [bodyO EXCEPT ![r] = o'[r]]
              /\ UNCHANGED <<t,begun,ended,accepted,snap,queue,sent,off,finality>>
   /\ UNCHANGED <<anchorRegistry,anchorMonotonic,monotonic,anchorValid>>
-Next == \/ Refresh \/ Restart \/ Tick \/ \E r \in Runs : Begin(r) \/ End(r) \/ Send(r) \/ Retake(r)
+Next == \/ (\E response \in 1..t : Refresh(response))
+        \/ Restart \/ Tick
+        \/ (\E r \in Runs : Begin(r) \/ End(r) \/ Send(r) \/ Retake(r))
         \/ Accept \/ Refuse
 Spec == Init /\ [][Next]_vars
 TypeOK == /\ t \in 1..MaxT /\ accepted \subseteq ended /\ ended \subseteq begun
@@ -113,5 +124,11 @@ AnchorBound == anchorValid => Estimate <= t
 AnchorNeverBackwards == [][(anchorValid /\ anchorValid') =>
   anchorRegistry' + monotonic' - anchorMonotonic' >= Estimate]_vars
 \* Must be reachable: two queued runs BOTH accepted, including reverse-sorting ids.
+\* Expected violation: run 2 ended, run 1 would lose a same-tick tie and is blocked.
+NoBeginWait == ~(Design = "anchorWait" /\ anchorValid /\ 2 \in ended /\ 1 \notin begun
+                 /\ Estimate = o[2] /\ ~CanBegin(1))
+\* Stronger witness: both accepted in reverse id order, so waiting can complete.
+NoReverseAccepted == ~(accepted = Runs /\ queue = <<2,1>>)
+DragEff == InheritedO <= t /\ DragAccepted
 NoTwoAccepted == Cardinality(accepted) < 2
 =============================================================================

@@ -15,11 +15,11 @@ EXTENDS Integers, Sequences, FiniteSets, TLC
 \* aggregate for all its rows, pending tombstones, floors and watermarks: the code
 \* must preserve accepted provenance separately, including overwritten winners.
 CONSTANTS Design, Mode, MaxT, SkewA, SkewB, RunsA, RunsB, MaxSegs, MaxJump, Flip, OnePerTick
-ASSUME /\ Design \in {"D","cap"}
+ASSUME /\ Design \in {"D","cap","anchorWait"}
        /\ Mode \in {"good","pendingClamp","noRewrite","hashesOnly","unboundStamp",
                     "noRefuse","noRemeasure","noOffset","devTime","slack",
                     "noClamp","retakeNoClamp","noCap","rawClamp","ownRaw",
-                    "localFinality","tieFinality","midDelete"}
+                    "localFinality","tieFinality","midDelete","backwards","wall","future"}
        /\ MaxSegs \in 1..2 /\ RunsA + RunsB \in 1..7 /\ MaxT \in 1..8
        /\ SkewA \in 0..4 /\ SkewB \in 0..4 /\ MaxJump \in 0..3
        /\ Flip \in {"none","off","on"} /\ OnePerTick \in BOOLEAN
@@ -36,14 +36,18 @@ Min2(a,b) == IF a < b THEN a ELSE b
 \* upsert, 0 for a delete), dev (author, 0 = seed), o (the run's stored start stamp), F (the
 \* registry time at which the registry accepted it), acc (the protocol was on when it was
 \* accepted). F is read by cap order; acc records whether the protocol was on.
-Seed(k) == [key |-> k, kind |-> "up", r |-> 0, ord |-> 0, dev |-> 0, o |-> 0, F |-> 0,
-            acc |-> TRUE]
+Seed(k) == [key |-> k, kind |-> "up", r |-> 0, ord |-> 0, dev |-> 0, o |-> IF Mode = "future" /\ k = 1 THEN 4 ELSE 0, F |-> 0,
+            acc |-> Mode # "future"]
 
 VARIABLES t, log, h, run, off, jmp, on, lastF,
           pending, \* One next local segment per run; stands for all rows/floors at its stamp.
           wire,    \* Immutable request: hash commitment plus explicit public run stamp for D.
           fin      \* Per-device receipt times, read only by the localFinality mutant.
-vars == <<t, log, h, run, off, jmp, on, lastF, pending, wire, fin>>
+VARIABLES anchorRegistry, anchorMonotonic, monotonic, anchorValid
+anchors == <<anchorRegistry, anchorMonotonic, monotonic, anchorValid>>
+vars == <<t, log, h, run, off, jmp, on, lastF, pending, wire, fin,
+          anchorRegistry, anchorMonotonic, monotonic, anchorValid>>
+Anchored == Design = "anchorWait"
 Empty == [present |-> FALSE, key |-> 1, kind |-> "up", o |-> 0, ord |-> 0]
 NoWire == [present |-> FALSE, hash |-> Empty, stamp |-> -1]
 NewRun == [st |-> "new", dev |-> 0, o |-> 0, bt |-> 0, n |-> 0, snap |-> 0, rt |-> 0]
@@ -51,11 +55,15 @@ NewRun == [st |-> "new", dev |-> 0, o |-> 0, bt |-> 0, n |-> 0, snap |-> 0, rt |
 \* Device clock now, and the offset it would measure now (registry time - device clock).
 Clk(d) == t + Skew(d) + jmp[d]
 Meas(d) == t - Clk(d)
+Estimate(d) == IF Mode = "wall" THEN Clk(d) ELSE
+                anchorRegistry[d] + monotonic[d] - anchorMonotonic[d]
+ResponseAnchor(d,response) == IF Mode = "backwards" THEN response ELSE
+                Max2(IF anchorValid[d] THEN Estimate(d) ELSE 0,response)
 UseOffset == on /\ Design = "D" /\ Mode # "noOffset"
 Spaced == OnePerTick \/ (Design = "cap" /\ Mode # "tieFinality")
 Refuses == on /\ Design = "D" /\ Mode # "noRefuse"
 \* The stamp the device reads off its clock, corrected by the offset `od` when D is on.
-Raw(d,od) == IF UseOffset THEN Clk(d) + od ELSE Clk(d)
+Raw(d,od) == IF Anchored THEN Estimate(d) ELSE IF UseOffset THEN Clk(d) + od ELSE Clk(d)
 \* The registry's check. In devTime the reference is the device's clock.
 Limit(d) == IF Mode = "devTime" THEN Clk(d) ELSE t
 Over(d,o) == Refuses /\ (IF Mode = "slack" THEN o > Limit(d) + 1 ELSE o > Limit(d))
@@ -84,14 +92,16 @@ HeldPair(d,i) == (IF Mode = "rawClamp" THEN log[i].o ELSE Eff(d,i)) * 8 + log[i]
 Hwm(d) == LET accepted == {HeldPair(d,i) : i \in Held(d)}
               local == {pending[q].o * 8 + q : q \in {q \in RunIds :
                           run[q].dev = d /\ pending[q].present}}
-              S == IF Mode = "pendingClamp" THEN accepted \cup local ELSE accepted
+              S == IF (Mode = "pendingClamp" \/ Anchored) THEN accepted \cup local ELSE accepted
           IN CHOOSE m \in S : \A x \in S : x <= m
 \* `clampRunStart`: keep the stamp when above the held one; at a tie on the stamp, start AT the
 \* held `o` when the run id sorts after the held run id, else one above.
 Clamp(d,r,c) ==
   LET hv == Hwm(d) IN
   IF c * 8 + r > hv THEN c ELSE IF r > hv % 8 THEN hv \div 8 ELSE hv \div 8 + 1
-StartO(d,r,od,doClamp) == LET c == Raw(d,od) IN IF doClamp THEN Clamp(d,r,c) ELSE c
+CanBegin(d,r) == LET hv == Hwm(d) IN Estimate(d)*8+r > hv \/ r > hv % 8
+StartO(d,r,od,doClamp) == LET c == Raw(d,od) IN
+  IF Anchored THEN Max2(c,Hwm(d) \div 8) ELSE IF doClamp THEN Clamp(d,r,c) ELSE c
 BeginClamp == Mode # "noClamp"
 RetryClamp == Mode \notin {"noClamp","retakeNoClamp"}
 
@@ -100,36 +110,48 @@ Init == /\ t = 1
         /\ h = [d \in Devs |-> 2]
         /\ run = [r \in RunIds |-> NewRun]
         \* A device starts with no measured offset (0) or the exact offset at time 1.
-        /\ off \in {f \in [Devs -> -4..0] : \A d \in Devs : f[d] = 0 \/ f[d] = -Skew(d)}
+        /\ off \in IF Anchored THEN {[d \in Devs |-> 0]} ELSE
+             {f \in [Devs -> -4..0] : \A d \in Devs : f[d] = 0 \/ f[d] = -Skew(d)}
         /\ jmp = [d \in Devs |-> 0]
         /\ on = (Flip # "on")
         /\ lastF = 0
         /\ pending = [r \in RunIds |-> Empty]
         /\ wire = [r \in RunIds |-> NoWire]
         /\ fin = [d \in Devs |-> <<0,0>>]
+        /\ anchorRegistry = [d \in Devs |-> 1]
+        /\ anchorMonotonic = [d \in Devs |-> 0]
+        /\ monotonic = [d \in Devs |-> 0]
+        /\ anchorValid = [d \in Devs |-> TRUE]
 
 Tick == /\ t < MaxT /\ t' = t + 1
+        /\ monotonic' \in {f \in [Devs -> 0..MaxT] : \A d \in Devs :
+              IF Anchored THEN f[d] \in {monotonic[d],monotonic[d]+1} ELSE f[d] = monotonic[d]}
         /\ UNCHANGED <<log, h, run, off, jmp, on, lastF, pending, wire, fin>>
+  /\ UNCHANGED <<anchorRegistry,anchorMonotonic,anchorValid>>
 
 \* A device clock jumps ahead by one. The offset it measured earlier is now stale.
-Jump(d) == /\ jmp[d] < MaxJump
+Jump(d) == /\ (~Anchored \/ Mode = "wall") /\ jmp[d] < MaxJump
            /\ jmp' = [jmp EXCEPT ![d] = jmp[d] + 1]
            /\ UNCHANGED <<t, log, h, run, off, on, lastF, pending, wire, fin>>
+  /\ UNCHANGED anchors
 
 \* The whole protocol is switched, once: off (Flip = "off", it starts on) or on (Flip = "on", it
 \* starts off).
 SwitchProtocol == /\ ((Flip = "off" /\ on) \/ (Flip = "on" /\ ~on))
                   /\ on' = ~on
                   /\ UNCHANGED <<t, log, h, run, off, jmp, lastF, pending, wire, fin>>
+  /\ UNCHANGED anchors
 
 \* A device begins a run; it has no other run open and has runs left.
 Begin(d,r) ==
   /\ run[r].st = "new"
+  /\ (~Anchored \/ (anchorValid[d] /\ CanBegin(d,r)))
   /\ \A q \in RunIds : ~(run[q].st = "open" /\ run[q].dev = d)
   /\ Cardinality({q \in RunIds : run[q].st # "new" /\ run[q].dev = d}) < Runs(d)
   /\ run' = [run EXCEPT ![r] = [st |-> "open", dev |-> d, o |-> StartO(d,r,off[d],BeginClamp),
                                 bt |-> t, n |-> 0, snap |-> h[d], rt |-> 0]]
   /\ UNCHANGED <<t, log, h, off, jmp, on, lastF, pending, wire, fin>>
+  /\ UNCHANGED anchors
 
 \* Local intake/run-end commits BEFORE upload; rows and floors may already be visible.
 \* Only one queued segment per run is bounded here. It can contain either key and either kind.
@@ -140,6 +162,7 @@ Store(r,k,kind) ==
        [present |-> TRUE, key |-> k, kind |-> kind, o |-> run[r].o,
         ord |-> IF kind = "up" THEN run[r].n ELSE 0]]
   /\ UNCHANGED <<t, log, h, run, off, jmp, on, lastF, wire, fin>>
+  /\ UNCHANGED anchors
 
 \* Encryption/hash/upload/signing freezes a candidate. A hash is an opaque commitment to
 \* this tuple, NOT a numeric stamp that the gateway can inspect. D adds stamp metadata;
@@ -147,9 +170,10 @@ Store(r,k,kind) ==
 Send(r) ==
   /\ run[r].st = "open" /\ pending[r].present /\ ~wire[r].present
   /\ wire' = [wire EXCEPT ![r] = [present |-> TRUE, hash |-> pending[r],
-       stamp |-> IF Design = "cap" \/ Mode = "hashesOnly" THEN -1
+       stamp |-> IF Design \in {"cap","anchorWait"} \/ Mode = "hashesOnly" THEN -1
                  ELSE IF Mode = "unboundStamp" THEN 0 ELSE run[r].o]]
   /\ UNCHANGED <<t, log, h, run, off, jmp, on, lastF, pending, fin>>
+  /\ UNCHANGED anchors
 
 \* The gateway reads ONLY the public stamp, never wire.hash.o.
 WireOver(r) == wire[r].stamp # -1 /\ Over(run[r].dev, wire[r].stamp)
@@ -169,7 +193,7 @@ Publish(r) ==
         /\ h' = [h EXCEPT ![d] = Len(log) + 1]
         /\ fin' = [fin EXCEPT ![d] = Append(fin[d],
                      IF Mode = "localFinality" THEN Clk(d) ELSE t)]
-  /\ off' = [off EXCEPT ![d] = Meas(d)]
+  /\ off' = IF Anchored THEN off ELSE [off EXCEPT ![d] = Meas(d)]
   /\ run' = [run EXCEPT ![r].n = run[r].n + 1,
                         ![r].st = IF (body.kind = "del" /\ Mode # "midDelete")
                                      \/ run[r].n + 1 = MaxSegs THEN "closed" ELSE "open",
@@ -178,6 +202,10 @@ Publish(r) ==
   /\ wire' = [wire EXCEPT ![r] = NoWire]
   /\ lastF' = IF Spaced THEN t ELSE lastF
   /\ UNCHANGED <<t, jmp, on>>
+  /\ anchorRegistry' = IF Anchored THEN [anchorRegistry EXCEPT ![d] = ResponseAnchor(d,t)] ELSE anchorRegistry
+  /\ anchorMonotonic' = IF Anchored THEN [anchorMonotonic EXCEPT ![d] = monotonic[d]] ELSE anchorMonotonic
+  /\ anchorValid' = IF Anchored THEN [anchorValid EXCEPT ![d] = TRUE] ELSE anchorValid
+  /\ UNCHANGED monotonic
 
 \* A definitive refusal permits a new candidate. No accepted stamp is rewritten.
 \* The retry transaction rewrites ALL this run's pending rows/floors and discards old
@@ -194,20 +222,42 @@ Refuse(r) ==
                 ELSE [pending EXCEPT ![r].o = o]
   /\ wire' = [wire EXCEPT ![r] = NoWire]
   /\ UNCHANGED <<t, log, h, jmp, on, lastF, fin>>
+  /\ UNCHANGED anchors
 
 Close(r) == /\ run[r].st = "open" /\ run[r].n >= 1 /\ ~pending[r].present /\ ~wire[r].present
             /\ run' = [run EXCEPT ![r].st = "closed"]
             /\ UNCHANGED <<t, log, h, off, jmp, on, lastF, pending, wire, fin>>
+  /\ UNCHANGED anchors
 
 \* A device applies the next position of the log (a read: it measures the offset).
 Apply(d) ==
   /\ h[d] < Len(log)
   /\ h' = [h EXCEPT ![d] = h[d] + 1]
-  /\ off' = [off EXCEPT ![d] = Meas(d)]
+  /\ off' = IF Anchored THEN off ELSE [off EXCEPT ![d] = Meas(d)]
   /\ fin' = [fin EXCEPT ![d] = Append(fin[d], IF Mode = "localFinality" THEN Clk(d) ELSE log[h[d]+1].F)]
   /\ UNCHANGED <<t, log, run, jmp, on, lastF, pending, wire>>
+  /\ anchorRegistry' = IF Anchored THEN [anchorRegistry EXCEPT ![d] = ResponseAnchor(d,t)] ELSE anchorRegistry
+  /\ anchorMonotonic' = IF Anchored THEN [anchorMonotonic EXCEPT ![d] = monotonic[d]] ELSE anchorMonotonic
+  /\ anchorValid' = IF Anchored THEN [anchorValid EXCEPT ![d] = TRUE] ELSE anchorValid
+  /\ UNCHANGED monotonic
+
+\* Delayed responses exercise max refresh. Restart option b blocks stamping until a response.
+Refresh(d,response) ==
+  /\ Anchored /\ response \in 1..t
+  /\ anchorRegistry' = [anchorRegistry EXCEPT ![d] = ResponseAnchor(d,response)]
+  /\ anchorMonotonic' = [anchorMonotonic EXCEPT ![d] = monotonic[d]]
+  /\ anchorValid' = [anchorValid EXCEPT ![d] = TRUE]
+  /\ UNCHANGED <<t,log,h,run,off,jmp,on,lastF,pending,wire,fin,monotonic>>
+Restart(d) ==
+  /\ Anchored /\ anchorValid[d]
+  /\ anchorValid' = [anchorValid EXCEPT ![d] = FALSE]
+  /\ monotonic' = [monotonic EXCEPT ![d] = 0]
+  /\ anchorMonotonic' = [anchorMonotonic EXCEPT ![d] = 0]
+  /\ UNCHANGED <<t,log,h,run,off,jmp,on,lastF,pending,wire,fin,anchorRegistry>>
 
 Next == \/ Tick
+        \/ \E d \in Devs, response \in 1..t : Refresh(d,response)
+        \/ \E d \in Devs : Restart(d)
         \/ \E d \in Devs : Jump(d)
         \/ SwitchProtocol
         \/ \E d \in Devs, r \in RunIds : Begin(d,r)
@@ -303,7 +353,7 @@ WinnerOnlyRises ==
 \* rows can re-rank. The original WinnerOnlyRises applies ONLY to accepted log winners.
 PendingStampMatchesRun == \A r \in RunIds : pending[r].present => pending[r].o = run[r].o
 WireMatches == \A r \in RunIds : wire[r].present =>
-  (Design = "cap" \/ (wire[r].stamp = wire[r].hash.o /\ wire[r].stamp >= 0))
+  (Design \in {"cap","anchorWait"} \/ (wire[r].stamp = wire[r].hash.o /\ wire[r].stamp >= 0))
 AcceptedRunPinned == \A i \in 1..Len(log) : log[i].r > 0 => log[i].o = run[log[i].r].o
 AcceptedImmutable == [][\A i \in 1..Len(log) : log'[i] = log[i]]_vars
 DragRaw == \A r \in RunIds : run[r].st # "new" =>
@@ -312,5 +362,8 @@ DragSlow == \A r \in RunIds :
   (run[r].st # "new" /\ Skew(run[r].dev) = Min2(SkewA,SkewB)) =>
     run[r].o <= Max2(run[r].bt + Skew(run[r].dev) + jmp[run[r].dev], run[r].bt + 1)
 \* A witness invariant: its expected violation proves the pending/refusal path is reachable.
+AnchorBound == \A d \in Devs : anchorValid[d] => Estimate(d) <= t
+AnchorNeverBackwards == [][\A d \in Devs : (anchorValid[d] /\ anchorValid'[d]) =>
+  anchorRegistry'[d] + monotonic'[d] - anchorMonotonic'[d] >= Estimate(d)]_vars
 NoPendingRetry == \A r \in RunIds : run[r].rt = 0
 =============================================================================

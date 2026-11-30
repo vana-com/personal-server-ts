@@ -771,8 +771,9 @@ it adds no run declaration or refusal. Ordinary row `changedAt` is not response 
 D retains its larger accepted-provenance, pending-rebuild and queue-sealing work, authenticated
 run declarations on single/batch publication, reader validation, and gateway clock refusal.
 Anchor removes that proposed declaration/refusal work, but it fails the property those changes
-protect. Any anchor-plus-wait or logical-order variant is a different design and was not built
-or checked here.
+protect. That result covers anchor without a wait. The follow-up
+[Anchor with next-tick wait](#anchor-with-next-tick-wait-2026-11-30) section checks the wait
+variant separately.
 
 ## Finality cap (proposed, checked before it is built; 2026-11-20)
 
@@ -1898,3 +1899,209 @@ read in full before its first apply, as before.
 
 Run: `java -XX:+UseParallelGC -cp tla2tools.jar tlc2.TLC -workers 2 -config
 PartialView.cfg PartialView` (and the other two configs), with `nice -n 19`.
+
+## Anchor with next-tick wait (2026-11-30)
+
+Waiting for the next clock tick removes the future timestamp created when two local runs
+start in one tick in reverse run-ID order. It does not stop a device from copying an already
+accepted future timestamp into a new change. Other devices can still lose to that new change
+until registry time catches up.
+
+**Recommendation: build refined D; reject anchor-wait with the inherited-maximum copy rule.**
+The fresh-data checks below cover the next-tick fix, but an inherited future maximum gives
+anchor-wait a finished `DragAccepted` counterexample while D preserves that property. This
+triggers the requested stop rule. No production code or gateway was changed.
+
+### Rule and code mapping
+
+`Design = "anchorWait"` is implemented in both `PendingQueue` and `PendingClock`.
+For estimate `e` and held maximum `(h.o,h.r)`, including pending rows:
+
+- If `(e,r) > (h.o,h.r)`, begin at `e`.
+- Otherwise, if `r > h.r`, begin at `h.o`; this copies an existing stamp without `+1`.
+- Otherwise, disable `Begin` until `e > h.o`, then begin at `e`.
+
+Thus every branch that used to require `h.o + 1` waits. Merely removing the increment and
+allowing a smaller run ID to begin at `h.o` would lose the begin-after-wins promise. The rule
+also specifies the above-estimate case: an ID that wins the tie copies the held stamp; one
+that loses waits for the estimate to exceed it. That wait need not be one tick when the held
+stamp is above the estimate. An unconditional one-tick promise in that case is false.
+
+The held read, guard and run insertion are one `Begin` transition. An implementation must
+wait outside the database transaction and recheck the held maximum inside the begin
+transaction; another apply or begin can raise it during the wait. `localdb/admit.ts:392`
+contains the current `ELSE h.o + 1` branch this guard would replace. No new ordering field,
+seal clamp, refusal or rewrite is added to anchor-wait.
+
+Both models keep restart option **b**: durable run stamps survive, the monotonic epoch is
+lost, and new stamps block until a fresh response. Each registry tick permits zero or one
+monotonic tick per device. Zero represents sleep or lag; no process begins a run while it is
+actually asleep. A waiting run does not become eligible merely because registry time passed
+with zero monotonic advance. Responses can carry any trusted sample from `1..t`, modelling
+network delay. Refresh takes `max(valid estimate, response time)`; acceptance and apply also
+refresh. `AnchorNeverBackwards` concerns a valid epoch, not continuity across a restart.
+
+Expect it to work because: removing the synthesized tick means that, when all held stamps
+are at or below the estimate, a new stamp cannot exceed the estimate. A trusted initial
+anchor plus exact-or-slow monotonic advance keeps that estimate at or below registry time.
+The full clamp still preserves run-ID order by disabling the losing begin. The
+likeliest-wrong assumption is an above-estimate held stamp; the inherited-data checks below
+settle that assumption rather than imposing it as a model precondition.
+
+### TLC results
+
+| Config | Result / property | Generated / distinct | Depth | Seconds |
+| --- | --- | ---: | ---: | ---: |
+| `PendingQueueAnchorWait` | PASS, exhausted | 37480 / 6078 | 14 | 1.02 |
+| `PendingQueueGood` | PASS, exhausted | 1348 / 540 | 12 | 1.01 |
+| `PendingQueueAnchorWaitWitness` | REACHED `NoBeginWait` | 80 / 46 | 3 | 0.81 |
+| `PendingQueueAnchorWaitProgress` | REACHED `NoReverseAccepted` | 18310 / 3670 | 10 | 1.0 |
+| `PendingQueueAnchorWaitNoPending` | FAIL `BeginAfterPendingWins` | 17399 / 3895 | 9 | 1.13 |
+| `PendingQueueAnchorWaitBackwards` | FAIL `AnchorNeverBackwards` | 44 / 28 | 3 | 0.74 |
+| `PendingQueueAnchorWaitWall` | FAIL `DragAccepted` | 1202 / 523 | 5 | 0.79 |
+| `PendingAnchorWaitGood` | TIMEOUT, unfinished | no final totals | — | 180.44 |
+| `PendingAnchorWaitDControl` | PASS, exhausted | 591366 / 264060 | 22 | 60.86 |
+| `PendingAnchorWaitDOneSegment` | PASS, exhausted | 22772 / 10872 | 14 | 3.3 |
+| `PendingAnchorWaitSameTick` | PASS, exhausted | 431365 / 82892 | 22 | 38.04 |
+| `PendingAnchorWaitDSameTick` | PASS, exhausted | 57674 / 25386 | 19 | 7.8 |
+| `PendingAnchorWaitOneSegment` | PASS, exhausted | 2134749 / 297604 | 20 | 88.61 |
+| `PendingQueueAnchorWaitPlusOne` | FAIL `DragAccepted` | 5157 / 1391 | 7 | 0.94 |
+| `PendingQueueDFuture` | PASS, exhausted | 718 / 258 | 13 | 0.88 |
+| `PendingAnchorWaitDFuture` | PASS, exhausted | 175040 / 62912 | 16 | 9.27 |
+| `PendingAnchorWaitDFutureEff` | FAIL `DragEff` | initial state | initial | 0.79 |
+| `PendingQueueDFutureWitness` | REACHED `NoTwoAccepted` | 708 / 255 | 12 | 1.06 |
+| `PendingAnchorWaitDFutureRetry` | FAIL `RetryBound` | 731 / 438 | 5 | 1.12 |
+| `PendingAnchorWaitFuture` | FAIL `DragAccepted` | 12553 / 5066 | 6 | 1.53 |
+
+The first `PendingAnchorWaitOneSegment` attempt also timed out at 60.42 seconds; the row
+above is its completed 180-second-budget rerun. Depth is the reported search depth; a
+counterexample path can be shorter.
+
+| Property | Fresh-data anchor-wait | Refined D control |
+| --- | --- | --- |
+| `Converged`, `BeginAfterWins` | PASS in both smaller clock checks | PASS at the same bounds and the combined bound |
+| `SameRunOrder`, `DeleteWinsTie` | PASS in the two-segment, single-tick check; one-segment antecedents are vacuous | PASS in the two-segment checks |
+| `SeedLoses`, `CausalNoFlip`, `ConcurrentNoFlip`, `ReaderAgrees` | PASS in both smaller clock checks | PASS at the same bounds and the combined bound |
+| `DragAccepted`, `DragEff`, `AcceptedImmutable` | PASS in both smaller clock checks; inherited-data exceptions below | PASS at the same bounds; inherited `DragEff` exception below |
+| `BeginAfterPendingWins` | PASS in the queue check | PASS in the paired queue check |
+| `AnchorBound`, `AnchorNeverBackwards` | PASS in both smaller clock checks and the queue check | Not applicable: no device anchor |
+
+Every requested property is enabled in a completed applicable check. The combined
+clock check for anchor-wait remains **incomplete**, not a larger-bound PASS.
+
+Reported jobs used tools 1.7.4 / TLC 2.19, OpenJDK 17.0.21.1, jar SHA-256
+`936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88`, two workers,
+`-Xmx1g`, `-fp 0`, `-seed 1`, `nice -n 19 ionice -c3`, and one reported job at a time. Main
+good, elapsed-time good, and D-control jobs use the existing 180-second budget; the other jobs use 60 seconds,
+except the inherited two-device D control, which also uses 180 seconds. Scratch and Java
+temporary files were under `~/.tmp/clock-anchor-tlc/` and were deleted after retaining
+receipts. A timeout is not a PASS. `anchorWaitStamps` in
+[`PendingClock.results.json`](PendingClock.results.json) pins each model/config/trace and
+records completed totals or the last partial progress snapshot.
+
+The two-device checks have two keys, one run per device, skew 2/0, no extra wall-clock jump,
+no protocol switch and no append spacing. The main job combines ticks `1..2` with two
+segments per run. The smaller checks separate ticks `1..2` with one segment from one tick
+with two segments. `SameRunOrder` and `DeleteWinsTie` need the two-segment check to exercise
+their antecedents. These separate completed checks do not establish their composition at
+the larger bound. D uses the same bounds in every paired control. The queue checks have
+one device, two ended local runs in either ID order and ticks `1..3`.
+
+The four required mutants are finished intended failures: overwriting a newer anchor with a
+delayed older response breaks `AnchorNeverBackwards`; using wall time breaks
+`DragAccepted`; ignoring pending rows breaks `BeginAfterPendingWins`; restoring `+1`
+(`Design = "anchor"`) breaks `DragAccepted`. `NoBeginWait` fails when run 2 has ended at
+the current estimate and run 1 is disabled by its losing ID. `NoReverseAccepted` also fails:
+both runs can finish and be accepted in reverse ID order. These are reachability witnesses,
+not fairness or eventual-publication proofs. Their complete traces are retained under
+`traces/PendingQueueAnchorWait*.txt`.
+
+Reproduce with a trusted jar and fresh disk-backed scratch, using the same invocation as the
+preceding section. Run `PendingAnchorWait*.cfg` with `PendingClock`, and
+`PendingQueueAnchorWait*.cfg`, `PendingQueueDFuture*.cfg`, and `PendingQueueGood.cfg` with
+`PendingQueue`. Run the inherited anchor checks last, after their D controls, to preserve
+the stop rule. The receipt lists the exact order and command arguments. Only
+`PendingAnchorWaitFuture` is the inherited anchor check; run it last. The expected inherited
+`DragEff` and `RetryBound` failures are separate D limit checks, not failures of the
+fresh-data control. Expected exits are
+0 for completed safety checks, 12 for invariant counterexamples/witnesses, 13 for the
+backwards action-property mutant, and 124 for an unfinished timeout. Parse/runtime errors
+are invalid attempts, never passes or mutant kills.
+
+### Inherited future maximum: the designs differ
+
+The inherited-data fixture starts at registry time 1 with an already accepted maximum at
+stamp 4, ahead of the fresh anchor estimate 1. `PendingClock` represents it as a seed from
+before enforcement (`acc = FALSE`); the new-run properties still apply to every newly
+accepted segment. `PendingQueue` includes the same external maximum in its held set. This
+also stands for a stamp from another device whose anchor is ahead of the authority used
+here; a fleet of independent registry clocks is not otherwise modelled.
+
+1. Anchor-wait begins a higher-ID run at 4 by copying the held maximum. It stores and sends
+   4 without synthesis or rewriting. The unchanged gateway accepts it at time 1.
+   `DragAccepted` fails for **this device's newly created change**, not just the inherited
+   row. `AnchorBound` remains true. Merely weakening the bound on inherited rows cannot fix
+   this counterexample. The weaker statement is only that no begin stamp exceeds
+   `max(estimate, held.o)`; that permits propagation of a future maximum.
+2. D can propose 4 from the same accepted maximum, but the gateway refuses it while
+   `4 > serverTime`. Re-measuring does not lower the accepted maximum. The pending proposal
+   stays at least 4 and acceptance must wait for registry time to catch up. D does not
+   accept a new future stamp. Its usual one-tick retry bound does **not** cover inherited
+   future maxima.
+3. Both designs retain the inherited future row and use raw order, so `DragEff` fails
+   immediately for that row. With authenticated declarations bound to payloads and validated
+   by readers, D prevents further future acceptance; it does not repair old
+   accepted data or make it stop dominating later lower-stamped edits. Accepted immutability
+   is preserved. An ID that loses the inherited run-ID tie must wait beyond that held stamp
+   (or D must propose above it); no constant one-tick catch-up bound follows.
+
+The five-state counterexample is retained in
+[`traces/PendingAnchorWaitFuture.txt`](traces/PendingAnchorWaitFuture.txt). The D
+old-data and retry-bound failures are in
+[`traces/PendingAnchorWaitDFutureEff.txt`](traces/PendingAnchorWaitDFutureEff.txt) and
+[`traces/PendingAnchorWaitDFutureRetry.txt`](traces/PendingAnchorWaitDFutureRetry.txt).
+`PendingQueueDFutureWitness` reaches both accepted runs at registry time 4, so the
+D acceptance bound is not obtained by forbidding all publication in the fixture.
+
+The first inherited anchor-wait failure ends design work under the stop rule. No stronger
+rule that blocks **all** above-estimate copies, migration of accepted data, or new gateway
+policy was designed or checked after it.
+
+### Guarantees, limits and code surface
+
+For held maxima at or below the estimate and a maximum that does not advance during the
+wait, a losing same-tick begin needs at most **one tick of monotonic advance**. Sleep adds
+no advance; network availability, scheduling fairness and eventual wakeup are outside this
+TLC safety check. An above-estimate maximum, restart with a delayed response, or repeated
+newly applied maxima invalidates that one-tick bound. Slow monotonic time can lag registry
+time without a wall-time bound. A later collection may rank below an edit it has not
+applied; no upstream-freshness guarantee is proved.
+
+An unchanged gateway accepts future stamps from dishonest or buggy clients. Trusted response
+time, client compliance, and all stamp producers using the clock owner are assumptions.
+The inherited counterexample shows why an honest new client alone is also insufficient
+once accepted future stamps exist. As with the earlier models, SQL, crypto, lost replies,
+CAS ambiguity, full crashes, compaction, clone identities, SEEN/omission details and
+composition with the other protocol models are not proved.
+
+Using the earlier audit's counting unit, anchor-wait has **8 Core stamp sites**:
+`run-intake.ts:477`; `admit.ts:345,390`; and `system-streams.ts:213,261,331,350,367`.
+Add **the begin wait and transactional recheck**, Lite's stamp forwarding (`sync.ts:707`),
+one response hook (`registry.ts:217`), a dedicated clock port/state owner, and clock
+injection at Server `bootstrap.ts:971` and Lite `sync.ts:631`. The wait is additional
+control flow at the existing begin boundary, not a ninth stamp-taking site. All outbox
+creation/replacement/floor producers in the eight-site subset need the same rule; leaving
+one on wall time or `+1` would evade the checked design.
+
+Refined D's comparison inventory is **46 Core / 1 Lite**, plus accepted-provenance storage,
+pending projection rebuild, queue sealing, authenticated stamp declarations, reader
+validation and gateway refusal. These are audited sites and responsibilities, not counts
+of files or mandatory edits. Anchor-wait is smaller but does not meet D's new-acceptance
+bound in the inherited-data case.
+
+The wait itself changes **nothing on the gateway or wire** relative to anchor: no run
+stamp declaration, refusal response or ordering field. The broader anchor design still
+requires a trusted, sufficiently precise registry-time sample on responses. The current
+adapter does not read one, and its availability was not verified by this design task; if
+none exists, a response field/header would be needed. Thus an entirely unchanged gateway
+and wire remains conditional on that prerequisite, not established here.

@@ -1,0 +1,154 @@
+Error: Invariant BeginAfterPendingWins is violated.
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+/\ off = -2
+/\ anchorValid = TRUE
+/\ snap = <<{}, {}>>
+/\ accepted = {}
+/\ o = <<0, 0>>
+/\ t = 1
+/\ monotonic = 0
+/\ finality = <<0, 0>>
+/\ bodyO = <<0, 0>>
+/\ anchorMonotonic = 0
+/\ anchorRegistry = 1
+/\ queue = <<>>
+/\ sent = 0
+/\ begun = {}
+/\ ended = {}
+
+State 2: <Begin line 63, col 3 to line 72, col 71 of module PendingQueue>
+/\ off = -2
+/\ anchorValid = TRUE
+/\ snap = <<{}, {}>>
+/\ accepted = {}
+/\ o = <<0, 1>>
+/\ t = 1
+/\ monotonic = 0
+/\ finality = <<0, 0>>
+/\ bodyO = <<0, 1>>
+/\ anchorMonotonic = 0
+/\ anchorRegistry = 1
+/\ queue = <<2>>
+/\ sent = 0
+/\ begun = {2}
+/\ ended = {}
+
+State 3: <End line 73, col 11 to line 75, col 79 of module PendingQueue>
+/\ off = -2
+/\ anchorValid = TRUE
+/\ snap = <<{}, {}>>
+/\ accepted = {}
+/\ o = <<0, 1>>
+/\ t = 1
+/\ monotonic = 0
+/\ finality = <<0, 0>>
+/\ bodyO = <<0, 1>>
+/\ anchorMonotonic = 0
+/\ anchorRegistry = 1
+/\ queue = <<2>>
+/\ sent = 0
+/\ begun = {2}
+/\ ended = {2}
+
+State 4: <Begin line 63, col 3 to line 72, col 71 of module PendingQueue>
+/\ off = -2
+/\ anchorValid = TRUE
+/\ snap = <<{2}, {}>>
+/\ accepted = {}
+/\ o = <<1, 1>>
+/\ t = 1
+/\ monotonic = 0
+/\ finality = <<0, 0>>
+/\ bodyO = <<1, 1>>
+/\ anchorMonotonic = 0
+/\ anchorRegistry = 1
+/\ queue = <<2, 1>>
+/\ sent = 0
+/\ begun = {1, 2}
+/\ ended = {2}
+
+State 5: <Send line 79, col 3 to line 87, col 71 of module PendingQueue>
+/\ off = -2
+/\ anchorValid = TRUE
+/\ snap = <<{2}, {}>>
+/\ accepted = {}
+/\ o = <<1, 1>>
+/\ t = 1
+/\ monotonic = 0
+/\ finality = <<0, 0>>
+/\ bodyO = <<1, 1>>
+/\ anchorMonotonic = 0
+/\ anchorRegistry = 1
+/\ queue = <<2, 1>>
+/\ sent = 2
+/\ begun = {1, 2}
+/\ ended = {2}
+
+State 6: <End line 73, col 11 to line 75, col 79 of module PendingQueue>
+/\ off = -2
+/\ anchorValid = TRUE
+/\ snap = <<{2}, {}>>
+/\ accepted = {}
+/\ o = <<1, 1>>
+/\ t = 1
+/\ monotonic = 0
+/\ finality = <<0, 0>>
+/\ bodyO = <<1, 1>>
+/\ anchorMonotonic = 0
+/\ anchorRegistry = 1
+/\ queue = <<2, 1>>
+/\ sent = 2
+/\ begun = {1, 2}
+/\ ended = {1, 2}
+
+State 7: <Accept line 88, col 11 to line 97, col 63 of module PendingQueue>
+/\ off = -2
+/\ anchorValid = TRUE
+/\ snap = <<{2}, {}>>
+/\ accepted = {2}
+/\ o = <<1, 1>>
+/\ t = 1
+/\ monotonic = 0
+/\ finality = <<0, 1>>
+/\ bodyO = <<1, 1>>
+/\ anchorMonotonic = 0
+/\ anchorRegistry = 1
+/\ queue = <<2, 1>>
+/\ sent = 0
+/\ begun = {1, 2}
+/\ ended = {1, 2}
+
+State 8: <Send line 79, col 3 to line 87, col 71 of module PendingQueue>
+/\ off = -2
+/\ anchorValid = TRUE
+/\ snap = <<{2}, {}>>
+/\ accepted = {2}
+/\ o = <<1, 1>>
+/\ t = 1
+/\ monotonic = 0
+/\ finality = <<0, 1>>
+/\ bodyO = <<1, 1>>
+/\ anchorMonotonic = 0
+/\ anchorRegistry = 1
+/\ queue = <<2, 1>>
+/\ sent = 1
+/\ begun = {1, 2}
+/\ ended = {1, 2}
+
+State 9: <Accept line 88, col 11 to line 97, col 63 of module PendingQueue>
+/\ off = -2
+/\ anchorValid = TRUE
+/\ snap = <<{2}, {}>>
+/\ accepted = {1, 2}
+/\ o = <<1, 1>>
+/\ t = 1
+/\ monotonic = 0
+/\ finality = <<1, 1>>
+/\ bodyO = <<1, 1>>
+/\ anchorMonotonic = 0
+/\ anchorRegistry = 1
+/\ queue = <<2, 1>>
+/\ sent = 0
+/\ begun = {1, 2}
+/\ ended = {1, 2}

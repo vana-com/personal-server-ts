@@ -859,5 +859,548 @@
       },
       "wire": "No declaration or refusal proposed; trusted registry time on every response is still required and availability was not verified."
     }
+  },
+  "anchorWaitStamps": {
+    "date": "2026-11-30",
+    "base": "2d68c31e8df1699832830b2312bc2b5acd1d2f1a",
+    "productionSource": "70d996416d9ee379705e966f25abb8eba930edab",
+    "recommendation": "Build refined D; reject anchor-wait with inherited-maximum copying.",
+    "stopReason": "An inherited accepted stamp of 4 at registry time 1 is copied into a new anchor-wait run and accepted at time 1. DragAccepted fails; the D control passes.",
+    "tlc": "2.19 / tools v1.7.4",
+    "java": "OpenJDK 17.0.21.1",
+    "jarSha256": "936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88",
+    "workers": 2,
+    "heap": "1 GiB",
+    "priority": "nice -n 19 ionice -c3",
+    "parallelReportedJobs": 1,
+    "fp": 0,
+    "seed": 1,
+    "commandTemplate": [
+      "nice",
+      "-n",
+      "19",
+      "ionice",
+      "-c3",
+      "timeout",
+      "${timeoutSeconds}",
+      "java",
+      "-XX:+UseParallelGC",
+      "-Xmx1g",
+      "-Djava.io.tmpdir=${TLC_OUTPUT}",
+      "-cp",
+      "${TLA2TOOLS}",
+      "tlc2.TLC",
+      "-workers",
+      "2",
+      "-fp",
+      "0",
+      "-seed",
+      "1",
+      "-metadir",
+      "${TLC_OUTPUT}/${config}",
+      "-config",
+      "${config}.cfg",
+      "${model}"
+    ],
+    "workingDirectory": "docs/formal/log-protocol",
+    "scratch": "~/.tmp/clock-anchor-tlc/ (deleted after recording)",
+    "modelSha256": {
+      "PendingClock.tla": "eae213afd12ff98507597667e9fae82efd2bf7ea216d5060540eda15554dee58",
+      "PendingQueue.tla": "9e05ffb959deeea50fd57b10bd2f220ef3aa1678cedcc897ea1bcaebdd4e0aca"
+    },
+    "configSha256": {
+      "PendingQueueAnchorWait": "e2f8376174fb25a55cecd9e7811982c06c7e275c78c5fb612a41b5d25e20ca94",
+      "PendingQueueGood": "3303381f50c6cd6785596a45ee0643ca9a92db51e1de64f7bc0694b341cd9bf4",
+      "PendingQueueAnchorWaitWitness": "67a8510abf32981fb153686fd581d483c1c17013513cfcfdefa666eaa57ffe68",
+      "PendingQueueAnchorWaitProgress": "a3f3a6df33e2baf22f9626f3cf2b5638c6a5218fdd441c55b14015112120a904",
+      "PendingQueueAnchorWaitNoPending": "8670350b933a7e5ab41ba68848613fc523e2bb2b31eae258011db3c02217c92d",
+      "PendingQueueAnchorWaitBackwards": "d2ad87a6b1a09807ec068a97c783ba18043d536bbea03628072c4711e75242dd",
+      "PendingQueueAnchorWaitWall": "544344a403f5ea129a578ecd99d94c68358ea823362592c468793130abebfa9e",
+      "PendingAnchorWaitGood": "56982193486cf39bb38206f0d9b1355693920cf191acdad48a3ecbdd4d23a13a",
+      "PendingAnchorWaitDControl": "77786c820a1cf47fc8fea74aac68e17a165332bf7f3b118434c4e16a114ec47b",
+      "PendingAnchorWaitOneSegment": "fc29f40ec23ee3988b094f06f84c26466d91245b87d1e3b78ca951406f2c10e0",
+      "PendingAnchorWaitDOneSegment": "7f7ece3745b64b915c8f4afd2dfa6de4c9dabdd8edbe366e9920b04993893cf1",
+      "PendingAnchorWaitSameTick": "49220856f1e986d1aa1ad26b040b9ae0814f0ebcc4d52b1e6a9210b5e1df46e0",
+      "PendingAnchorWaitDSameTick": "49001400a7d1ee173780af98c7b871dcc57e5db62f3f863d67e5b4d2535cfb79",
+      "PendingQueueAnchorWaitPlusOne": "a342e508fa888f14b105f440402b7cbc03e6c43fe808924f648ed2e9bafc1413",
+      "PendingQueueDFuture": "27c1f4c3443c874334894c8ed291c8a35c6554d485478d5af5bfcfb0a05468ec",
+      "PendingAnchorWaitDFuture": "8042d248b9ab597e975b89c52f13ad3805cace4f0181ab23369341767885a0a5",
+      "PendingAnchorWaitDFutureEff": "d501d8b36c72f2a8dbcb3bea496d327fcb81dcf80cd97ffbd53f0ff9bcee0488",
+      "PendingQueueDFutureWitness": "42f98e10f1340f64a2c14005c3dbdbc56dfce8c287e1ed84c05d4e11bbd9a35b",
+      "PendingAnchorWaitDFutureRetry": "3a6d4d7c29eeed2f35c0636fd7d8a166de941dcb3d673dc626a01fb90673c08a",
+      "PendingAnchorWaitFuture": "73801bd3a4fe06fa539139d9dbf577fd372ca116e6bc55fc66ab40f332d11a2e"
+    },
+    "traceSha256": {
+      "traces/PendingQueueAnchorWaitWitness.txt": "f74ce95368587e8709c830114bbb8a3b3a893e6497257ccf78c2217dd714e992",
+      "traces/PendingQueueAnchorWaitProgress.txt": "7be622e403fdf42c2d682030ec56ae3440d4a0990e987fe68fa60d4ce7375cd6",
+      "traces/PendingQueueAnchorWaitNoPending.txt": "539a56eff999f2bb7c7ac7ff294de6d02052fc360cdf384346ce1047a674b788",
+      "traces/PendingQueueAnchorWaitBackwards.txt": "62064d9869e73803c3fd56c34bea8dd227c99dd6b23cc1d12e713bce8fc1bebe",
+      "traces/PendingQueueAnchorWaitWall.txt": "72632c6004d0c5bc530460abd8be3b5e0c80d0061c86c8ee266d384a944e3dc7",
+      "traces/PendingQueueAnchorWaitPlusOne.txt": "71d97a5140cb297df4658bbaa70f4f0d75cca5e1decef71521efc56d5d15d6e5",
+      "traces/PendingAnchorWaitDFutureEff.txt": "a5ee9975ad4d86101f41a6f10a40ef2ca467fe17e83df564720601bcc206b9e9",
+      "traces/PendingQueueDFutureWitness.txt": "d585402b6370c84ff8aee29f18283c446b1f4b2f7d1535a769a00f76b2802dc1",
+      "traces/PendingAnchorWaitDFutureRetry.txt": "7d5703656429b4711e86b21c4a04ec7b38672b1a9b1145b2dfe9f789a36c1de6",
+      "traces/PendingAnchorWaitFuture.txt": "fa65e5abf47d1a275ea08d780d7b4824f0a1a64a28beaaf8c8fddb7c7b4bc962"
+    },
+    "runs": [
+      {
+        "config": "PendingQueueAnchorWait",
+        "model": "PendingQueue",
+        "exit": 0,
+        "seconds": 1.02,
+        "timeoutSeconds": 60,
+        "property": null,
+        "exhausted": true,
+        "generated": 37480,
+        "distinct": 6078,
+        "depth": 14,
+        "receipt": [
+          "Model checking completed. No error has been found.",
+          "37480 states generated, 6078 distinct states found, 0 states left on queue.",
+          "The depth of the complete state graph search is 14.",
+          "Finished in 00s at (2026-11-30 16:10:16)"
+        ],
+        "result": "PASS"
+      },
+      {
+        "config": "PendingQueueGood",
+        "model": "PendingQueue",
+        "exit": 0,
+        "seconds": 1.01,
+        "timeoutSeconds": 60,
+        "property": null,
+        "exhausted": true,
+        "generated": 1348,
+        "distinct": 540,
+        "depth": 12,
+        "receipt": [
+          "Model checking completed. No error has been found.",
+          "1348 states generated, 540 distinct states found, 0 states left on queue.",
+          "The depth of the complete state graph search is 12.",
+          "Finished in 00s at (2026-11-30 16:10:17)"
+        ],
+        "result": "PASS"
+      },
+      {
+        "config": "PendingQueueAnchorWaitWitness",
+        "model": "PendingQueue",
+        "exit": 12,
+        "seconds": 0.81,
+        "timeoutSeconds": 60,
+        "property": "NoBeginWait",
+        "exhausted": false,
+        "generated": 80,
+        "distinct": 46,
+        "depth": 3,
+        "trace": "traces/PendingQueueAnchorWaitWitness.txt",
+        "receipt": [
+          "Error: Invariant NoBeginWait is violated.",
+          "80 states generated, 46 distinct states found, 32 states left on queue.",
+          "The depth of the complete state graph search is 3.",
+          "Finished in 00s at (2026-11-30 16:10:18)"
+        ],
+        "traceLength": 3,
+        "result": "COUNTEREXAMPLE"
+      },
+      {
+        "config": "PendingQueueAnchorWaitProgress",
+        "model": "PendingQueue",
+        "exit": 12,
+        "seconds": 1.0,
+        "timeoutSeconds": 60,
+        "property": "NoReverseAccepted",
+        "exhausted": false,
+        "generated": 18310,
+        "distinct": 3670,
+        "depth": 10,
+        "trace": "traces/PendingQueueAnchorWaitProgress.txt",
+        "receipt": [
+          "Error: Invariant NoReverseAccepted is violated.",
+          "18310 states generated, 3670 distinct states found, 979 states left on queue.",
+          "The depth of the complete state graph search is 10.",
+          "Finished in 00s at (2026-11-30 16:10:19)"
+        ],
+        "traceLength": 10,
+        "result": "COUNTEREXAMPLE"
+      },
+      {
+        "config": "PendingQueueAnchorWaitNoPending",
+        "model": "PendingQueue",
+        "exit": 12,
+        "seconds": 1.13,
+        "timeoutSeconds": 60,
+        "property": "BeginAfterPendingWins",
+        "exhausted": false,
+        "generated": 17399,
+        "distinct": 3895,
+        "depth": 9,
+        "trace": "traces/PendingQueueAnchorWaitNoPending.txt",
+        "receipt": [
+          "Error: Invariant BeginAfterPendingWins is violated.",
+          "17399 states generated, 3895 distinct states found, 1439 states left on queue.",
+          "The depth of the complete state graph search is 9.",
+          "Finished in 00s at (2026-11-30 16:10:20)"
+        ],
+        "traceLength": 9,
+        "result": "COUNTEREXAMPLE"
+      },
+      {
+        "config": "PendingQueueAnchorWaitBackwards",
+        "model": "PendingQueue",
+        "exit": 13,
+        "seconds": 0.74,
+        "timeoutSeconds": 60,
+        "property": "AnchorNeverBackwards",
+        "exhausted": false,
+        "generated": 44,
+        "distinct": 28,
+        "depth": 3,
+        "trace": "traces/PendingQueueAnchorWaitBackwards.txt",
+        "receipt": [
+          "Error: Action property AnchorNeverBackwards is violated.",
+          "44 states generated, 28 distinct states found, 18 states left on queue.",
+          "The depth of the complete state graph search is 3.",
+          "Finished in 00s at (2026-11-30 16:10:21)"
+        ],
+        "traceLength": 3,
+        "result": "COUNTEREXAMPLE"
+      },
+      {
+        "config": "PendingQueueAnchorWaitWall",
+        "model": "PendingQueue",
+        "exit": 12,
+        "seconds": 0.79,
+        "timeoutSeconds": 60,
+        "property": "DragAccepted",
+        "exhausted": false,
+        "generated": 1202,
+        "distinct": 523,
+        "depth": 5,
+        "trace": "traces/PendingQueueAnchorWaitWall.txt",
+        "receipt": [
+          "Error: Invariant DragAccepted is violated.",
+          "1202 states generated, 523 distinct states found, 327 states left on queue.",
+          "The depth of the complete state graph search is 5.",
+          "Finished in 00s at (2026-11-30 16:10:22)"
+        ],
+        "traceLength": 5,
+        "result": "COUNTEREXAMPLE"
+      },
+      {
+        "config": "PendingAnchorWaitGood",
+        "model": "PendingClock",
+        "exit": 124,
+        "seconds": 180.44,
+        "timeoutSeconds": 180,
+        "property": null,
+        "exhausted": false,
+        "receipt": [
+          "Progress(8) at 2026-11-30 16:10:36: 77,220 states generated (77,220 s/min), 20,426 distinct states found (20,426 ds/min), 12,482 states left on queue.",
+          "Progress(12) at 2026-11-30 16:11:36: 1,834,142 states generated (1,756,922 s/min), 363,842 distinct states found (343,416 ds/min), 168,221 states left on queue.",
+          "Progress(13) at 2026-11-30 16:12:36: 3,335,137 states generated (1,500,995 s/min), 620,481 distinct states found (256,639 ds/min), 256,325 states left on queue."
+        ],
+        "lastProgress": {
+          "depth": 13,
+          "generated": 3335137,
+          "distinct": 620481,
+          "queued": 256325
+        },
+        "result": "TIMEOUT"
+      },
+      {
+        "config": "PendingAnchorWaitDControl",
+        "model": "PendingClock",
+        "exit": 0,
+        "seconds": 60.86,
+        "timeoutSeconds": 180,
+        "property": null,
+        "exhausted": true,
+        "generated": 591366,
+        "distinct": 264060,
+        "depth": 22,
+        "receipt": [
+          "Progress(10) at 2026-11-30 16:13:49: 44,207 states generated (44,207 s/min), 18,990 distinct states found (18,990 ds/min), 8,412 states left on queue.",
+          "Model checking completed. No error has been found.",
+          "591366 states generated, 264060 distinct states found, 0 states left on queue.",
+          "The depth of the complete state graph search is 22.",
+          "Finished in 01min 00s at (2026-11-30 16:14:46)"
+        ],
+        "result": "PASS"
+      },
+      {
+        "config": "PendingAnchorWaitOneSegment",
+        "model": "PendingClock",
+        "exit": 124,
+        "seconds": 60.42,
+        "timeoutSeconds": 60,
+        "property": null,
+        "exhausted": false,
+        "receipt": [
+          "TIMEOUT at 60 seconds; no final totals. A subsequent 180-second attempt exhausted the graph."
+        ],
+        "result": "TIMEOUT"
+      },
+      {
+        "config": "PendingAnchorWaitDOneSegment",
+        "model": "PendingClock",
+        "exit": 0,
+        "seconds": 3.3,
+        "timeoutSeconds": 60,
+        "property": null,
+        "exhausted": true,
+        "generated": 22772,
+        "distinct": 10872,
+        "depth": 14,
+        "receipt": [
+          "Model checking completed. No error has been found.",
+          "22772 states generated, 10872 distinct states found, 0 states left on queue.",
+          "The depth of the complete state graph search is 14.",
+          "Finished in 02s at (2026-11-30 16:16:07)"
+        ],
+        "result": "PASS"
+      },
+      {
+        "config": "PendingAnchorWaitSameTick",
+        "model": "PendingClock",
+        "exit": 0,
+        "seconds": 38.04,
+        "timeoutSeconds": 60,
+        "property": null,
+        "exhausted": true,
+        "generated": 431365,
+        "distinct": 82892,
+        "depth": 22,
+        "receipt": [
+          "Progress(12) at 2026-11-30 16:16:11: 39,812 states generated (39,812 s/min), 9,349 distinct states found (9,349 ds/min), 3,386 states left on queue.",
+          "Model checking completed. No error has been found.",
+          "431365 states generated, 82892 distinct states found, 0 states left on queue.",
+          "The depth of the complete state graph search is 22.",
+          "Finished in 37s at (2026-11-30 16:16:45)"
+        ],
+        "result": "PASS"
+      },
+      {
+        "config": "PendingAnchorWaitDSameTick",
+        "model": "PendingClock",
+        "exit": 0,
+        "seconds": 7.8,
+        "timeoutSeconds": 60,
+        "property": null,
+        "exhausted": true,
+        "generated": 57674,
+        "distinct": 25386,
+        "depth": 19,
+        "receipt": [
+          "Progress(14) at 2026-11-30 16:16:49: 28,930 states generated (28,930 s/min), 12,402 distinct states found (12,402 ds/min), 2,991 states left on queue.",
+          "Model checking completed. No error has been found.",
+          "57674 states generated, 25386 distinct states found, 0 states left on queue.",
+          "The depth of the complete state graph search is 19.",
+          "Finished in 07s at (2026-11-30 16:16:53)"
+        ],
+        "result": "PASS"
+      },
+      {
+        "config": "PendingAnchorWaitOneSegment",
+        "model": "PendingClock",
+        "exit": 0,
+        "seconds": 88.61,
+        "timeoutSeconds": 180,
+        "property": null,
+        "exhausted": true,
+        "generated": 2134749,
+        "distinct": 297604,
+        "depth": 20,
+        "receipt": [
+          "Progress(9) at 2026-11-30 16:16:57: 88,741 states generated (88,741 s/min), 21,794 distinct states found (21,794 ds/min), 12,402 states left on queue.",
+          "Progress(15) at 2026-11-30 16:17:57: 1,705,254 states generated (1,616,513 s/min), 255,304 distinct states found (233,510 ds/min), 31,281 states left on queue.",
+          "Model checking completed. No error has been found.",
+          "2134749 states generated, 297604 distinct states found, 0 states left on queue.",
+          "The depth of the complete state graph search is 20.",
+          "Finished in 01min 28s at (2026-11-30 16:18:21)"
+        ],
+        "result": "PASS"
+      },
+      {
+        "config": "PendingQueueAnchorWaitPlusOne",
+        "model": "PendingQueue",
+        "exit": 12,
+        "seconds": 0.94,
+        "timeoutSeconds": 60,
+        "property": "DragAccepted",
+        "exhausted": false,
+        "generated": 5157,
+        "distinct": 1391,
+        "depth": 7,
+        "trace": "traces/PendingQueueAnchorWaitPlusOne.txt",
+        "receipt": [
+          "Error: Invariant DragAccepted is violated.",
+          "5157 states generated, 1391 distinct states found, 644 states left on queue.",
+          "The depth of the complete state graph search is 7.",
+          "Finished in 00s at (2026-11-30 16:18:22)"
+        ],
+        "traceLength": 7,
+        "result": "COUNTEREXAMPLE"
+      },
+      {
+        "config": "PendingQueueDFuture",
+        "model": "PendingQueue",
+        "exit": 0,
+        "seconds": 0.88,
+        "timeoutSeconds": 60,
+        "property": null,
+        "exhausted": true,
+        "generated": 718,
+        "distinct": 258,
+        "depth": 13,
+        "receipt": [
+          "Model checking completed. No error has been found.",
+          "718 states generated, 258 distinct states found, 0 states left on queue.",
+          "The depth of the complete state graph search is 13.",
+          "Finished in 00s at (2026-11-30 16:18:23)"
+        ],
+        "result": "PASS"
+      },
+      {
+        "config": "PendingAnchorWaitDFuture",
+        "model": "PendingClock",
+        "exit": 0,
+        "seconds": 9.27,
+        "timeoutSeconds": 180,
+        "property": null,
+        "exhausted": true,
+        "generated": 175040,
+        "distinct": 62912,
+        "depth": 16,
+        "receipt": [
+          "Progress(11) at 2026-11-30 16:18:27: 60,040 states generated (60,040 s/min), 26,605 distinct states found (26,605 ds/min), 10,392 states left on queue.",
+          "Model checking completed. No error has been found.",
+          "175040 states generated, 62912 distinct states found, 0 states left on queue.",
+          "The depth of the complete state graph search is 16.",
+          "Finished in 08s at (2026-11-30 16:18:32)"
+        ],
+        "result": "PASS"
+      },
+      {
+        "config": "PendingAnchorWaitDFutureEff",
+        "model": "PendingClock",
+        "exit": 12,
+        "seconds": 0.79,
+        "timeoutSeconds": 60,
+        "property": "DragEff",
+        "exhausted": false,
+        "trace": "traces/PendingAnchorWaitDFutureEff.txt",
+        "receipt": [
+          "Error: Invariant DragEff is violated by the initial state:",
+          "Finished in 00s at (2026-11-30 16:18:33)"
+        ],
+        "traceLength": 1,
+        "result": "COUNTEREXAMPLE"
+      },
+      {
+        "config": "PendingQueueDFutureWitness",
+        "model": "PendingQueue",
+        "exit": 12,
+        "seconds": 1.06,
+        "timeoutSeconds": 60,
+        "property": "NoTwoAccepted",
+        "exhausted": false,
+        "generated": 708,
+        "distinct": 255,
+        "depth": 12,
+        "trace": "traces/PendingQueueDFutureWitness.txt",
+        "receipt": [
+          "Error: Invariant NoTwoAccepted is violated.",
+          "708 states generated, 255 distinct states found, 6 states left on queue.",
+          "The depth of the complete state graph search is 12.",
+          "Finished in 00s at (2026-11-30 16:18:48)"
+        ],
+        "traceLength": 12,
+        "result": "COUNTEREXAMPLE"
+      },
+      {
+        "config": "PendingAnchorWaitDFutureRetry",
+        "model": "PendingClock",
+        "exit": 12,
+        "seconds": 1.12,
+        "timeoutSeconds": 60,
+        "property": "RetryBound",
+        "exhausted": false,
+        "generated": 731,
+        "distinct": 438,
+        "depth": 5,
+        "trace": "traces/PendingAnchorWaitDFutureRetry.txt",
+        "receipt": [
+          "Error: Invariant RetryBound is violated.",
+          "731 states generated, 438 distinct states found, 309 states left on queue.",
+          "The depth of the complete state graph search is 5.",
+          "Finished in 00s at (2026-11-30 16:18:49)"
+        ],
+        "traceLength": 5,
+        "result": "COUNTEREXAMPLE"
+      },
+      {
+        "config": "PendingAnchorWaitFuture",
+        "model": "PendingClock",
+        "exit": 12,
+        "seconds": 1.53,
+        "timeoutSeconds": 60,
+        "property": "DragAccepted",
+        "exhausted": false,
+        "generated": 12553,
+        "distinct": 5066,
+        "depth": 6,
+        "trace": "traces/PendingAnchorWaitFuture.txt",
+        "receipt": [
+          "Error: Invariant DragAccepted is violated.",
+          "12553 states generated, 5066 distinct states found, 4192 states left on queue.",
+          "The depth of the complete state graph search is 6.",
+          "Finished in 01s at (2026-11-30 16:18:50)"
+        ],
+        "traceLength": 5,
+        "result": "COUNTEREXAMPLE"
+      }
+    ],
+    "invalidAttemptsExcluded": [
+      {
+        "config": "PendingQueueAnchorWait",
+        "exit": 75,
+        "reason": "Malformed IF expression in initial model edit",
+        "evidence": false
+      },
+      {
+        "config": "PendingAnchorWaitGood",
+        "exit": 150,
+        "reason": "Forward reference to Clk in initial model edit",
+        "evidence": false
+      }
+    ],
+    "counts": {
+      "exhaustivePasses": 9,
+      "counterexamplesAndWitnesses": 10,
+      "timeouts": 2
+    },
+    "limits": [
+      "The two-device two-segment ticks-1..2 anchor job timed out; smaller completed checks do not prove that composition.",
+      "No liveness or production-code conformance proof.",
+      "AnchorNeverBackwards is scoped to a valid monotonic epoch.",
+      "The usual one-tick wait bound assumes held.o <= estimate and a stable held maximum.",
+      "Trusted registry response time and honest exact-or-slow monotonic advance are assumptions.",
+      "Inherited future data breaks DragEff in both designs; only anchor-wait accepts new future stamps in this fixture.",
+      "D RetryBound is false with an inherited future accepted maximum."
+    ],
+    "codeSurface": {
+      "anchorCoreStampSites": 8,
+      "additionalBeginWaitAndTransactionalRecheck": 1,
+      "liteStampForwardingSites": 1,
+      "responseHooks": 1,
+      "clockOwners": 1,
+      "clockInjectionSites": 2,
+      "DInventory": {
+        "core": 46,
+        "lite": 1,
+        "gateway": "authenticated stamp declarations and future-stamp refusal; reader payload validation"
+      },
+      "wire": "Wait adds no gateway/wire changes relative to anchor. The anchor still requires trusted response time; existing availability is unverified."
+    }
   }
 }

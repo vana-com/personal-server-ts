@@ -1,0 +1,240 @@
+Error: Invariant DragAccepted is violated.
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+/\ off = <<0, 0>>
+/\ jmp = <<0, 0>>
+/\ wire = << [ present |-> FALSE,
+     hash |-> [key |-> 1, kind |-> "up", ord |-> 0, o |-> 0, present |-> FALSE],
+     stamp |-> -1 ],
+   [ present |-> FALSE,
+     hash |-> [key |-> 1, kind |-> "up", ord |-> 0, o |-> 0, present |-> FALSE],
+     stamp |-> -1 ] >>
+/\ anchorValid = <<TRUE, TRUE>>
+/\ log = << [ key |-> 1,
+     kind |-> "up",
+     r |-> 0,
+     ord |-> 0,
+     dev |-> 0,
+     o |-> 4,
+     F |-> 0,
+     acc |-> FALSE ],
+   [ key |-> 2,
+     kind |-> "up",
+     r |-> 0,
+     ord |-> 0,
+     dev |-> 0,
+     o |-> 0,
+     F |-> 0,
+     acc |-> FALSE ] >>
+/\ on = TRUE
+/\ h = <<2, 2>>
+/\ t = 1
+/\ monotonic = <<0, 0>>
+/\ pending = << [key |-> 1, kind |-> "up", ord |-> 0, o |-> 0, present |-> FALSE],
+   [key |-> 1, kind |-> "up", ord |-> 0, o |-> 0, present |-> FALSE] >>
+/\ anchorMonotonic = <<0, 0>>
+/\ lastF = 0
+/\ anchorRegistry = <<1, 1>>
+/\ fin = <<<<0, 0>>, <<0, 0>>>>
+/\ run = << [dev |-> 0, o |-> 0, st |-> "new", bt |-> 0, n |-> 0, snap |-> 0, rt |-> 0],
+   [ dev |-> 0,
+     o |-> 0,
+     st |-> "new",
+     bt |-> 0,
+     n |-> 0,
+     snap |-> 0,
+     rt |-> 0 ] >>
+
+State 2: <Begin line 147, col 3 to line 154, col 22 of module PendingClock>
+/\ off = <<0, 0>>
+/\ jmp = <<0, 0>>
+/\ wire = << [ present |-> FALSE,
+     hash |-> [key |-> 1, kind |-> "up", ord |-> 0, o |-> 0, present |-> FALSE],
+     stamp |-> -1 ],
+   [ present |-> FALSE,
+     hash |-> [key |-> 1, kind |-> "up", ord |-> 0, o |-> 0, present |-> FALSE],
+     stamp |-> -1 ] >>
+/\ anchorValid = <<TRUE, TRUE>>
+/\ log = << [ key |-> 1,
+     kind |-> "up",
+     r |-> 0,
+     ord |-> 0,
+     dev |-> 0,
+     o |-> 4,
+     F |-> 0,
+     acc |-> FALSE ],
+   [ key |-> 2,
+     kind |-> "up",
+     r |-> 0,
+     ord |-> 0,
+     dev |-> 0,
+     o |-> 0,
+     F |-> 0,
+     acc |-> FALSE ] >>
+/\ on = TRUE
+/\ h = <<2, 2>>
+/\ t = 1
+/\ monotonic = <<0, 0>>
+/\ pending = << [key |-> 1, kind |-> "up", ord |-> 0, o |-> 0, present |-> FALSE],
+   [key |-> 1, kind |-> "up", ord |-> 0, o |-> 0, present |-> FALSE] >>
+/\ anchorMonotonic = <<0, 0>>
+/\ lastF = 0
+/\ anchorRegistry = <<1, 1>>
+/\ fin = <<<<0, 0>>, <<0, 0>>>>
+/\ run = << [dev |-> 1, o |-> 4, st |-> "open", bt |-> 1, n |-> 0, snap |-> 2, rt |-> 0],
+   [ dev |-> 0,
+     o |-> 0,
+     st |-> "new",
+     bt |-> 0,
+     n |-> 0,
+     snap |-> 0,
+     rt |-> 0 ] >>
+
+State 3: <Store line 159, col 3 to line 165, col 22 of module PendingClock>
+/\ off = <<0, 0>>
+/\ jmp = <<0, 0>>
+/\ wire = << [ present |-> FALSE,
+     hash |-> [key |-> 1, kind |-> "up", ord |-> 0, o |-> 0, present |-> FALSE],
+     stamp |-> -1 ],
+   [ present |-> FALSE,
+     hash |-> [key |-> 1, kind |-> "up", ord |-> 0, o |-> 0, present |-> FALSE],
+     stamp |-> -1 ] >>
+/\ anchorValid = <<TRUE, TRUE>>
+/\ log = << [ key |-> 1,
+     kind |-> "up",
+     r |-> 0,
+     ord |-> 0,
+     dev |-> 0,
+     o |-> 4,
+     F |-> 0,
+     acc |-> FALSE ],
+   [ key |-> 2,
+     kind |-> "up",
+     r |-> 0,
+     ord |-> 0,
+     dev |-> 0,
+     o |-> 0,
+     F |-> 0,
+     acc |-> FALSE ] >>
+/\ on = TRUE
+/\ h = <<2, 2>>
+/\ t = 1
+/\ monotonic = <<0, 0>>
+/\ pending = << [key |-> 1, kind |-> "up", ord |-> 0, o |-> 4, present |-> TRUE],
+   [key |-> 1, kind |-> "up", ord |-> 0, o |-> 0, present |-> FALSE] >>
+/\ anchorMonotonic = <<0, 0>>
+/\ lastF = 0
+/\ anchorRegistry = <<1, 1>>
+/\ fin = <<<<0, 0>>, <<0, 0>>>>
+/\ run = << [dev |-> 1, o |-> 4, st |-> "open", bt |-> 1, n |-> 0, snap |-> 2, rt |-> 0],
+   [ dev |-> 0,
+     o |-> 0,
+     st |-> "new",
+     bt |-> 0,
+     n |-> 0,
+     snap |-> 0,
+     rt |-> 0 ] >>
+
+State 4: <Send line 171, col 3 to line 176, col 22 of module PendingClock>
+/\ off = <<0, 0>>
+/\ jmp = <<0, 0>>
+/\ wire = << [ present |-> TRUE,
+     hash |-> [key |-> 1, kind |-> "up", ord |-> 0, o |-> 4, present |-> TRUE],
+     stamp |-> -1 ],
+   [ present |-> FALSE,
+     hash |-> [key |-> 1, kind |-> "up", ord |-> 0, o |-> 0, present |-> FALSE],
+     stamp |-> -1 ] >>
+/\ anchorValid = <<TRUE, TRUE>>
+/\ log = << [ key |-> 1,
+     kind |-> "up",
+     r |-> 0,
+     ord |-> 0,
+     dev |-> 0,
+     o |-> 4,
+     F |-> 0,
+     acc |-> FALSE ],
+   [ key |-> 2,
+     kind |-> "up",
+     r |-> 0,
+     ord |-> 0,
+     dev |-> 0,
+     o |-> 0,
+     F |-> 0,
+     acc |-> FALSE ] >>
+/\ on = TRUE
+/\ h = <<2, 2>>
+/\ t = 1
+/\ monotonic = <<0, 0>>
+/\ pending = << [key |-> 1, kind |-> "up", ord |-> 0, o |-> 4, present |-> TRUE],
+   [key |-> 1, kind |-> "up", ord |-> 0, o |-> 0, present |-> FALSE] >>
+/\ anchorMonotonic = <<0, 0>>
+/\ lastF = 0
+/\ anchorRegistry = <<1, 1>>
+/\ fin = <<<<0, 0>>, <<0, 0>>>>
+/\ run = << [dev |-> 1, o |-> 4, st |-> "open", bt |-> 1, n |-> 0, snap |-> 2, rt |-> 0],
+   [ dev |-> 0,
+     o |-> 0,
+     st |-> "new",
+     bt |-> 0,
+     n |-> 0,
+     snap |-> 0,
+     rt |-> 0 ] >>
+
+State 5: <Publish line 187, col 3 to line 208, col 24 of module PendingClock>
+/\ off = <<0, 0>>
+/\ jmp = <<0, 0>>
+/\ wire = << [ present |-> FALSE,
+     hash |-> [key |-> 1, kind |-> "up", ord |-> 0, o |-> 0, present |-> FALSE],
+     stamp |-> -1 ],
+   [ present |-> FALSE,
+     hash |-> [key |-> 1, kind |-> "up", ord |-> 0, o |-> 0, present |-> FALSE],
+     stamp |-> -1 ] >>
+/\ anchorValid = <<TRUE, TRUE>>
+/\ log = << [ key |-> 1,
+     kind |-> "up",
+     r |-> 0,
+     ord |-> 0,
+     dev |-> 0,
+     o |-> 4,
+     F |-> 0,
+     acc |-> FALSE ],
+   [ key |-> 2,
+     kind |-> "up",
+     r |-> 0,
+     ord |-> 0,
+     dev |-> 0,
+     o |-> 0,
+     F |-> 0,
+     acc |-> FALSE ],
+   [ key |-> 1,
+     kind |-> "up",
+     r |-> 1,
+     ord |-> 0,
+     dev |-> 1,
+     o |-> 4,
+     F |-> 1,
+     acc |-> TRUE ] >>
+/\ on = TRUE
+/\ h = <<3, 2>>
+/\ t = 1
+/\ monotonic = <<0, 0>>
+/\ pending = << [key |-> 1, kind |-> "up", ord |-> 0, o |-> 0, present |-> FALSE],
+   [key |-> 1, kind |-> "up", ord |-> 0, o |-> 0, present |-> FALSE] >>
+/\ anchorMonotonic = <<0, 0>>
+/\ lastF = 0
+/\ anchorRegistry = <<1, 1>>
+/\ fin = <<<<0, 0, 1>>, <<0, 0>>>>
+/\ run = << [ dev |-> 1,
+     o |-> 4,
+     st |-> "closed",
+     bt |-> 1,
+     n |-> 1,
+     snap |-> 2,
+     rt |-> 0 ],
+   [ dev |-> 0,
+     o |-> 0,
+     st |-> "new",
+     bt |-> 0,
+     n |-> 0,
+     snap |-> 0,
+     rt |-> 0 ] >>

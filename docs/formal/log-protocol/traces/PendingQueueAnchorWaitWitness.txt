@@ -1,0 +1,52 @@
+Error: Invariant NoBeginWait is violated.
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+/\ off = -2
+/\ anchorValid = TRUE
+/\ snap = <<{}, {}>>
+/\ accepted = {}
+/\ o = <<0, 0>>
+/\ t = 1
+/\ monotonic = 0
+/\ finality = <<0, 0>>
+/\ bodyO = <<0, 0>>
+/\ anchorMonotonic = 0
+/\ anchorRegistry = 1
+/\ queue = <<>>
+/\ sent = 0
+/\ begun = {}
+/\ ended = {}
+
+State 2: <Begin line 63, col 3 to line 72, col 71 of module PendingQueue>
+/\ off = -2
+/\ anchorValid = TRUE
+/\ snap = <<{}, {}>>
+/\ accepted = {}
+/\ o = <<0, 1>>
+/\ t = 1
+/\ monotonic = 0
+/\ finality = <<0, 0>>
+/\ bodyO = <<0, 1>>
+/\ anchorMonotonic = 0
+/\ anchorRegistry = 1
+/\ queue = <<2>>
+/\ sent = 0
+/\ begun = {2}
+/\ ended = {}
+
+State 3: <End line 73, col 11 to line 75, col 79 of module PendingQueue>
+/\ off = -2
+/\ anchorValid = TRUE
+/\ snap = <<{}, {}>>
+/\ accepted = {}
+/\ o = <<0, 1>>
+/\ t = 1
+/\ monotonic = 0
+/\ finality = <<0, 0>>
+/\ bodyO = <<0, 1>>
+/\ anchorMonotonic = 0
+/\ anchorRegistry = 1
+/\ queue = <<2>>
+/\ sent = 0
+/\ begun = {2}
+/\ ended = {2}

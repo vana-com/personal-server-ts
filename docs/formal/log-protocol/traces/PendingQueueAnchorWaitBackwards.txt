@@ -1,0 +1,52 @@
+Error: Action property AnchorNeverBackwards is violated.
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+/\ off = 0
+/\ anchorValid = TRUE
+/\ snap = <<{}, {}>>
+/\ accepted = {}
+/\ o = <<0, 0>>
+/\ t = 1
+/\ monotonic = 0
+/\ finality = <<0, 0>>
+/\ bodyO = <<0, 0>>
+/\ anchorMonotonic = 0
+/\ anchorRegistry = 1
+/\ queue = <<>>
+/\ sent = 0
+/\ begun = {}
+/\ ended = {}
+
+State 2: <Tick line 57, col 9 to line 60, col 82 of module PendingQueue>
+/\ off = 0
+/\ anchorValid = TRUE
+/\ snap = <<{}, {}>>
+/\ accepted = {}
+/\ o = <<0, 0>>
+/\ t = 2
+/\ monotonic = 1
+/\ finality = <<0, 0>>
+/\ bodyO = <<0, 0>>
+/\ anchorMonotonic = 0
+/\ anchorRegistry = 1
+/\ queue = <<>>
+/\ sent = 0
+/\ begun = {}
+/\ ended = {}
+
+State 3: <Next line 111, col 13 to line 111, col 52 of module PendingQueue>
+/\ off = 0
+/\ anchorValid = TRUE
+/\ snap = <<{}, {}>>
+/\ accepted = {}
+/\ o = <<0, 0>>
+/\ t = 2
+/\ monotonic = 1
+/\ finality = <<0, 0>>
+/\ bodyO = <<0, 0>>
+/\ anchorMonotonic = 1
+/\ anchorRegistry = 1
+/\ queue = <<>>
+/\ sent = 0
+/\ begun = {}
+/\ ended = {}

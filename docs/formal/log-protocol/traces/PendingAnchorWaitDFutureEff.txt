@@ -1,0 +1,44 @@
+Error: Invariant DragEff is violated by the initial state:
+/\ off = <<-2, 0>>
+/\ jmp = <<0, 0>>
+/\ wire = << [ present |-> FALSE,
+     hash |-> [key |-> 1, kind |-> "up", ord |-> 0, o |-> 0, present |-> FALSE],
+     stamp |-> -1 ],
+   [ present |-> FALSE,
+     hash |-> [key |-> 1, kind |-> "up", ord |-> 0, o |-> 0, present |-> FALSE],
+     stamp |-> -1 ] >>
+/\ anchorValid = <<TRUE, TRUE>>
+/\ log = << [ key |-> 1,
+     kind |-> "up",
+     r |-> 0,
+     ord |-> 0,
+     dev |-> 0,
+     o |-> 4,
+     F |-> 0,
+     acc |-> FALSE ],
+   [ key |-> 2,
+     kind |-> "up",
+     r |-> 0,
+     ord |-> 0,
+     dev |-> 0,
+     o |-> 0,
+     F |-> 0,
+     acc |-> FALSE ] >>
+/\ on = TRUE
+/\ h = <<2, 2>>
+/\ t = 1
+/\ monotonic = <<0, 0>>
+/\ pending = << [key |-> 1, kind |-> "up", ord |-> 0, o |-> 0, present |-> FALSE],
+   [key |-> 1, kind |-> "up", ord |-> 0, o |-> 0, present |-> FALSE] >>
+/\ anchorMonotonic = <<0, 0>>
+/\ lastF = 0
+/\ anchorRegistry = <<1, 1>>
+/\ fin = <<<<0, 0>>, <<0, 0>>>>
+/\ run = << [dev |-> 0, o |-> 0, st |-> "new", bt |-> 0, n |-> 0, snap |-> 0, rt |-> 0],
+   [ dev |-> 0,
+     o |-> 0,
+     st |-> "new",
+     bt |-> 0,
+     n |-> 0,
+     snap |-> 0,
+     rt |-> 0 ] >>
