@@ -242,6 +242,19 @@ export class InvalidCascadeError extends ProtocolError {
   }
 }
 
+// 503 - A source delete kept losing a race with a writer
+
+export class SourceDeleteContendedError extends ProtocolError {
+  constructor(details?: Record<string, unknown>) {
+    super(
+      503,
+      "SOURCE_DELETE_CONTENDED",
+      "New data for this source kept arriving while it was being deleted. Retry shortly.",
+      details,
+    );
+  }
+}
+
 // 502 - Upstream (gateway) errors
 
 export class DeleteTombstoneFailedError extends ProtocolError {

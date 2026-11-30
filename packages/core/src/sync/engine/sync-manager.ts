@@ -13,6 +13,7 @@ import { requeueLostDataPoints } from "../workers/lost-data-points.js";
 import { downloadAll, downloadScopes } from "../workers/download.js";
 import {
   deleteScope,
+  DeleteCleanupFailedError,
   retryPendingBlobDeletions,
   type DeleteScopeOptions,
   type DeleteScopeResult,
@@ -1778,8 +1779,14 @@ export function createSyncManager(
         statusMayHaveChanged();
         return outcome;
       });
-      if (result.durable && uploadDeps.additions)
-        await uploadDeps.additions.deleteScope(scope);
+      if (result.durable && uploadDeps.additions) {
+        try {
+          await uploadDeps.additions.deleteScope(scope);
+        } catch (error) {
+          // The delete itself is done: hand its result to the caller.
+          throw new DeleteCleanupFailedError(result, error);
+        }
+      }
       return result;
     },
   };

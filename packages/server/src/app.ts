@@ -446,6 +446,9 @@ export function createApp(deps: AppDeps): Hono {
   // The one seal for the legacy writes these routes make durable: the host's
   // own, else one over the host's authority, else a seal that refuses (no
   // authority wired is unknown, never permission).
+  // Source deletions this host has audited (`scope@tombstone version`), so a
+  // retry or a sibling connector's follow-up delete writes no second entry.
+  const auditedDeletions = new Set<string>();
   const legacyWriteSeal =
     deps.legacyWriteSeal ??
     deps.dataStorage?.legacyWriteSeal ??
@@ -735,6 +738,7 @@ export function createApp(deps: AppDeps): Hono {
                     deps.pdpp!.bindingStore.resetConnection(instance);
                   },
                   syncManager: deps.syncManager,
+                  auditedDeletions,
                   audit: async (scope) => {
                     try {
                       await deps.accessLogWriter.write({

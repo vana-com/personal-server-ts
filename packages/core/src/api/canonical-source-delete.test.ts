@@ -2,7 +2,11 @@ import { describe, expect, it, vi } from "vitest";
 import type { LegacyScopeViewPort } from "../storage/legacy-scope-view.js";
 import type { LegacyWriteSeal } from "../storage/legacy-write-seal.js";
 import { fixedLegacyWriteSeal } from "../test-utils/legacy-write-seal.js";
-import type { DeleteScopeResult } from "../sync/workers/delete.js";
+import {
+  DeleteCleanupFailedError,
+  type DeleteScopeResult,
+} from "../sync/workers/delete.js";
+import { SourceDeleteContendedError } from "../errors/catalog.js";
 import { LegacyWriteRefusedError } from "./legacy-write-gate.js";
 import {
   deleteCanonicalSource,
@@ -35,8 +39,13 @@ function setup(
     fail?: Set<string>;
     localOnly?: boolean;
     reset?: (instance: string) => void;
+    /** Runs after a scope's delete; a writer may re-add a legacy file here. */
+    afterDelete?: (scope: string, readd: (scope: string) => void) => void;
+    /** The sync manager's cleanup after these scopes' deletes throws. */
+    cleanupFails?: Set<string>;
   } = {},
 ) {
+  const readded = new Set<string>();
   const seal = options.seal ?? fixedLegacyWriteSeal("unswitched");
   const deleted: string[] = [];
   const order: string[] = [];
@@ -50,7 +59,11 @@ function setup(
     connectorTookOver: vi.fn(options.tookOver ?? (() => true)),
   } as unknown as LegacyScopeViewPort;
   const deps: CanonicalSourceDeleteDeps = {
-    storage: {} as CanonicalSourceDeleteDeps["storage"],
+    storage: {
+      listVersions: (scope: string) =>
+        readded.has(scope) ? [{ id: "x" }] : [],
+    } as unknown as CanonicalSourceDeleteDeps["storage"],
+    auditedDeletions: new Set<string>(),
     seal,
     logger,
     legacyScopeView: view,
@@ -60,6 +73,7 @@ function setup(
         within!(async () => {
           const failed = options.fail?.has(scope) ?? false;
           if (!failed) {
+            readded.delete(scope);
             deleted.push(scope);
             order.push(`delete:${scope}`);
           }
@@ -71,6 +85,12 @@ function setup(
             return r;
           }
           const r = result(scope, failed ? "failed" : "ok");
+          r.steps.gateway.version = "7";
+          options.afterDelete?.(scope, (s) => readded.add(s));
+          if (options.cleanupFails?.has(scope)) {
+            options.cleanupFails.delete(scope);
+            throw new DeleteCleanupFailedError(r, new Error("ledger down"));
+          }
           if (options.localOnly) {
             r.durable = false;
             r.steps.gateway = { status: "skipped", reason: "sync-disabled" };
@@ -79,7 +99,7 @@ function setup(
         }),
     },
   };
-  return { deps, deleted, order, resetConnection };
+  return { deps, deleted, order, resetConnection, readded };
 }
 
 describe("deleteCanonicalSource", () => {
@@ -285,4 +305,70 @@ describe("deleteCanonicalSource", () => {
       expect(resetConnection).toHaveBeenCalledTimes(1);
     },
   );
+
+  it("does not answer while a writer re-added an earlier scope between deletes: it deletes again, then resets", async () => {
+    let readds = 0;
+    const { deps, order, readded, resetConnection } = setup({
+      afterDelete: (scope, readd) => {
+        if (scope === "oura.sleep" && readds++ === 0) readd("oura.activity");
+      },
+    });
+
+    const results = await deleteCanonicalSource(deps, "oura-browser");
+
+    expect(results?.map((r) => r.scope)).toEqual(SCOPES);
+    expect(readded.size).toBe(0);
+    expect(order).toEqual([
+      ...SCOPES.map((scope) => `delete:${scope}`),
+      "delete:oura.activity",
+      "reset:oura:a",
+    ]);
+    expect(resetConnection).toHaveBeenCalledTimes(1);
+  });
+
+  it("answers a retryable 503 and resets nothing when writers keep re-adding", async () => {
+    const { deps, resetConnection } = setup({
+      afterDelete: (_scope, readd) => readd("oura.activity"),
+    });
+
+    const error = await deleteCanonicalSource(deps, "oura-browser").catch(
+      (e) => e,
+    );
+
+    expect(error).toBeInstanceOf(SourceDeleteContendedError);
+    expect(error.status ?? error.code).toBe(503);
+    expect(resetConnection).not.toHaveBeenCalled();
+  });
+
+  it("reports a scope whose delete finished before its cleanup threw, and audits it", async () => {
+    const { deps, resetConnection } = setup({
+      cleanupFails: new Set(["oura.readiness"]),
+    });
+    const audit = vi.fn(async () => {});
+
+    const error = await deleteCanonicalSource(
+      { ...deps, audit },
+      "oura-browser",
+    ).catch((e) => e);
+
+    expect(error.errorCode ?? error.code).toBe("DELETE_TOMBSTONE_FAILED");
+    expect(error.details.deleted).toEqual(["oura.activity", "oura.readiness"]);
+    expect(audit.mock.calls.map(([scope]) => scope)).toEqual([
+      "oura.activity",
+      "oura.readiness",
+    ]);
+    expect(resetConnection).not.toHaveBeenCalled();
+  });
+
+  it("audits a deletion once across a retry and a sibling connector's follow-up", async () => {
+    const { deps } = setup({ cleanupFails: new Set(["oura.readiness"]) });
+    const audit = vi.fn(async () => {});
+    const shared = { ...deps, audit };
+
+    await deleteCanonicalSource(shared, "oura").catch(() => undefined);
+    await deleteCanonicalSource(shared, "oura"); // retry
+    await deleteCanonicalSource(shared, "oura-browser"); // sibling follow-up
+
+    expect(audit.mock.calls.map(([scope]) => scope)).toEqual(SCOPES);
+  });
 });
