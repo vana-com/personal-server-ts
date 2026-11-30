@@ -343,34 +343,36 @@ export function compactTombstones(connectionId: string): SqlStatement[] {
  *     not-yet-collected rows. The current begin is excluded: its proposal is
  *     not a predecessor. Ended runs leave conflicting evidence above.
  */
-const HELD_STAMP = `SELECT o, r FROM (
+function heldStamp(connection: string, run: string): string {
+  return `SELECT o, r FROM (
         WITH RECURSIVE s(stream) AS (
-          SELECT MIN(stream) FROM records WHERE connection_id = runs.connection_id
+          SELECT MIN(stream) FROM records WHERE connection_id = ${connection}
           UNION ALL
           SELECT (SELECT MIN(stream) FROM records
-                   WHERE connection_id = runs.connection_id AND stream > s.stream)
+                   WHERE connection_id = ${connection} AND stream > s.stream)
             FROM s WHERE s.stream IS NOT NULL)
         SELECT (SELECT COALESCE(x.seen_o, x.stamp_o) FROM records x
-                 WHERE x.connection_id = runs.connection_id AND x.stream = s.stream
+                 WHERE x.connection_id = ${connection} AND x.stream = s.stream
                  ORDER BY COALESCE(x.seen_o, x.stamp_o) DESC, COALESCE(x.seen_r, x.stamp_r) DESC LIMIT 1) AS o,
                (SELECT COALESCE(x.seen_r, x.stamp_r) FROM records x
-                 WHERE x.connection_id = runs.connection_id AND x.stream = s.stream
+                 WHERE x.connection_id = ${connection} AND x.stream = s.stream
                  ORDER BY COALESCE(x.seen_o, x.stamp_o) DESC, COALESCE(x.seen_r, x.stamp_r) DESC LIMIT 1) AS r
           FROM s WHERE s.stream IS NOT NULL
         UNION ALL SELECT * FROM (SELECT stamp_o, stamp_r FROM log_tombstones
-          WHERE connection_id = runs.connection_id ORDER BY stamp_o DESC, stamp_r DESC LIMIT 1)
+          WHERE connection_id = ${connection} ORDER BY stamp_o DESC, stamp_r DESC LIMIT 1)
         UNION ALL SELECT * FROM (SELECT stamp_o, stamp_r FROM record_tombstones
-          WHERE connection_id = runs.connection_id ORDER BY stamp_o DESC, stamp_r DESC LIMIT 1)
+          WHERE connection_id = ${connection} ORDER BY stamp_o DESC, stamp_r DESC LIMIT 1)
         UNION ALL SELECT * FROM (SELECT floor_o, floor_r FROM stream_state
-          WHERE connection_id = runs.connection_id AND floor_o IS NOT NULL
+          WHERE connection_id = ${connection} AND floor_o IS NOT NULL
           ORDER BY floor_o DESC, floor_r DESC LIMIT 1)
         UNION ALL SELECT * FROM (SELECT pending.o, pending.run_id FROM runs pending
-          WHERE pending.connection_id = runs.connection_id AND pending.state = 'collecting'
-            AND pending.run_id <> runs.run_id
+          WHERE pending.connection_id = ${connection} AND pending.state = 'collecting'
+            AND pending.run_id <> ${run}
           ORDER BY pending.o DESC, pending.run_id DESC LIMIT 1)
         UNION ALL SELECT tombstone_wm_o, tombstone_wm_r FROM connections
-          WHERE connection_id = runs.connection_id AND tombstone_wm_o IS NOT NULL)
+          WHERE connection_id = ${connection} AND tombstone_wm_o IS NOT NULL)
       WHERE o IS NOT NULL ORDER BY o DESC, r DESC LIMIT 1`;
+}
 
 /**
  * Clamp a proposal against accepted AND pending evidence in the begin transaction.
@@ -385,7 +387,7 @@ export function clampRunStart(runId: string, estimate: number): SqlStatement {
           WHEN runs.run_id > h.r THEN h.o
           WHEN ? > h.o THEN ?
           ELSE NULL END
-        FROM (SELECT 1) LEFT JOIN (${HELD_STAMP}) h ON 1)
+        FROM (SELECT 1) LEFT JOIN (${heldStamp("runs.connection_id", "runs.run_id")}) h ON 1)
       WHERE run_id = ?`,
     params: [estimate, estimate, runId],
   };
@@ -397,15 +399,9 @@ export async function heldRunStamp(
   connectionId: string,
   runId: string,
 ): Promise<number> {
-  const params: string[] = [];
-  const sql = HELD_STAMP.replace(
-    /runs\.(connection_id|run_id)/g,
-    (_name, column) => {
-      params.push(column === "connection_id" ? connectionId : runId);
-      return "?";
-    },
-  );
-  const [held] = await deps.db.query<{ o: number }>(sql, params);
+  const sql = `WITH held_scope AS (SELECT ? AS connection_id, ? AS run_id)
+    ${heldStamp("(SELECT connection_id FROM held_scope)", "(SELECT run_id FROM held_scope)")}`;
+  const [held] = await deps.db.query<{ o: number }>(sql, [connectionId, runId]);
   return held?.o ?? 0;
 }
 

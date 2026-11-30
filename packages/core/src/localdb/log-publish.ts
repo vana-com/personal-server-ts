@@ -314,6 +314,10 @@ export async function publishLog(
 ): Promise<readonly PublishResult[]> {
   if (!deps.registry.postBatch)
     throw new RegistryBatchRouteMissingError("this registry has no batch port");
+  // Seed-only work can need a timestamp before any run asks for one. Contact
+  // the registry before entering the publish queue, including after restart.
+  if (deps.stampClock.now() === null) await deps.registry.read(connectionId);
+
   // One publish of a connection at a time. A publish releases the queue slot
   // while it uploads, and what it sends is chosen at its snapshot and leaves
   // the pending set only at its local commit. A second publish that took its
