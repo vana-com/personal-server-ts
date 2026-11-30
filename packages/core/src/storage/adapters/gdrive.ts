@@ -131,10 +131,17 @@ export function createGoogleDriveStorageAdapter(
     if (!key) {
       throw new Error("Storage key must be non-empty");
     }
-    const subpath = key
+    const segments = key
       .split("/")
-      .map((segment) => encodeURIComponent(segment))
-      .join("/");
+      .map((segment) => encodeURIComponent(segment));
+    if (
+      segments.some(
+        (segment) => !segment || ENCODED_PATH_SEPARATOR_PATTERN.test(segment),
+      )
+    ) {
+      throw new Error("Storage key contains an invalid segment");
+    }
+    const subpath = segments.join("/");
     return `${urlPrefix}${subpath}`;
   }
 
