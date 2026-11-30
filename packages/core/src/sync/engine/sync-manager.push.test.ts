@@ -603,6 +603,73 @@ describe("the push position", () => {
     await t.manager.stop();
   });
 
+  it("makes no non-feed registry reads across 120 idle seconds with an unchanged healthy position", async () => {
+    const { push, state } = fakePush();
+    const registry = {
+      listControlRows: vi.fn(async () => []),
+      listStreamRows: vi.fn(async () => []),
+      read: vi.fn(async () => null),
+    };
+    const cycle = vi.fn(async () => {
+      await registry.listControlRows();
+      await registry.listStreamRows();
+      await registry.read();
+    });
+    const marker = vi.fn(async () => "m1");
+    const hasPendingPublication = vi.fn(async () => false);
+    const manager = build({
+      localSync: { cycle, applyDelta: deltaToCycle, hasPendingPublication },
+      changeProbe: { read: marker, intervalMs: 5_000, push },
+    });
+
+    async function unchangedFeedForTwoMinutes() {
+      for (let answer = 0; answer < 4; answer += 1) {
+        await vi.advanceTimersByTimeAsync(25_000);
+        state.handlers!.onPosition("7"); // Empty renewal; no change callback.
+      }
+      await vi.advanceTimersByTimeAsync(20_000);
+    }
+
+    try {
+      manager.start();
+      await vi.advanceTimersByTimeAsync(0);
+      state.handlers!.onHealth(true);
+      state.handlers!.onPosition("7");
+      await vi.advanceTimersByTimeAsync(60_000); // Settle at position 7.
+      expect(cycle).toHaveBeenCalled();
+      for (const mock of [
+        cycle,
+        marker,
+        ...Object.values(registry),
+        hasPendingPublication,
+      ])
+        mock.mockClear();
+
+      await unchangedFeedForTwoMinutes();
+      expect(hasPendingPublication).toHaveBeenCalledTimes(2);
+      expect(cycle).not.toHaveBeenCalled();
+      expect(marker).not.toHaveBeenCalled();
+      expect(registry.listControlRows).not.toHaveBeenCalled();
+      expect(registry.listStreamRows).not.toHaveBeenCalled();
+      expect(registry.read).not.toHaveBeenCalled();
+
+      hasPendingPublication.mockResolvedValue(true);
+      await unchangedFeedForTwoMinutes();
+      expect(cycle).toHaveBeenCalledTimes(2);
+      expect(registry.listControlRows).toHaveBeenCalledTimes(2);
+      expect(registry.listStreamRows).toHaveBeenCalledTimes(2);
+      expect(registry.read).toHaveBeenCalledTimes(2);
+      expect(marker).not.toHaveBeenCalled();
+
+      hasPendingPublication.mockResolvedValue(false);
+      state.handlers!.onHealth(false);
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(marker).toHaveBeenCalled();
+    } finally {
+      await manager.stop();
+    }
+  });
+
   it("issues no probe read in an idle minute while the push is healthy, even when the last pass left work owed", async () => {
     // A pass that leaves work (a connection error, a deferred publish) settles
     // nothing, so the timer cycle keeps its clock. The held request still
