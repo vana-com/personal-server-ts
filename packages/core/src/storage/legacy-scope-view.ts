@@ -317,17 +317,11 @@ export interface LegacyScopeViewPort {
    */
   ownsScope(scope: string): boolean;
   /**
-   * The live connections, of every method bound to the scope, that hold rows:
-   * what an unswitched account's per-scope delete resets beside the file.
-   * Optional: a view without it keeps the per-scope delete refused.
+   * The live connections of one connector (a method id) that hold rows: what
+   * a source delete resets beside the legacy files. Optional: a view without
+   * it cannot delete a taken-over source.
    */
-  connectionsServing?(scope: string): string[];
-  /**
-   * The other scopes bound to a connector method this scope is bound to:
-   * what a reset of the connection serving this scope also erases. Never
-   * another source's scopes. Sorted.
-   */
-  siblingScopes?(scope: string): string[];
+  connectionsOf?(connector: string): string[];
   verdictFor(scope: string): LegacyScopeVerdictRecord[];
   resetTakeover(scope: string): void;
   isReset(scope: string): boolean;
@@ -1383,21 +1377,18 @@ export function createLegacyScopeView(
     ownsScope(scope) {
       return authority.readSnapshot(() => ownsScope(scope));
     },
-    connectionsServing(scope) {
-      return authority.readSnapshot(() => {
-        const methods = [...scopeMethods(scope).keys()];
-        if (methods.length === 0) return [];
-        return authority
-          .listMethodConnections(methods)
+    connectionsOf(connector) {
+      return authority.readSnapshot(() =>
+        authority
+          .listMethodConnections([connector])
           .filter(
             (connection) =>
               connection.deletedAt === null &&
               authority.hasHeldData(connection.instance, null),
           )
-          .map((connection) => connection.instance);
-      });
+          .map((connection) => connection.instance),
+      );
     },
-    siblingScopes: (scope) => siblingScopesOf(scope),
     verdictFor: (scope) => authority.verdictFor(scope),
     resetTakeover: (scope) => authority.resetTakeover(scope),
     isReset: (scope) => authority.isReset(scope),
@@ -1609,25 +1600,23 @@ function requiredStreamsOf(scope: string, method: string): readonly string[] {
 }
 
 /**
- * The other bound scopes that share a connector method with `scope`: what a
- * reset of the connection serving `scope` also erases. A binding profile maps
- * every bound scope of every source, so sharing a method (not a profile) is
- * the rule; with today's tables a method maps to one source's prefix, which
+ * Every bound scope of each connector key (a method id), sorted: what a
+ * reset of a connector's connection erases. A binding profile maps every bound
+ * scope of every source, so a connector's scopes are those whose binding names
+ * it; with today's tables a connector maps to one source's prefix, which
  * `legacy-scope-view-siblings.test.ts` pins.
  */
-export function siblingScopesOf(scope: string): string[] {
-  const methods = new Set(scopeMethods(scope).keys());
-  if (methods.size === 0) return [];
-  return boundScopes().filter(
-    (other) =>
-      other !== scope &&
-      [...scopeMethods(other).keys()].some((method) => methods.has(method)),
-  );
-}
-
-/** Every scope some binding profile maps, sorted. Exported for tests. */
-export function allBoundScopes(): string[] {
-  return boundScopes();
+export function scopesByConnector(): Map<string, string[]> {
+  const byConnector = new Map<string, string[]>();
+  for (const scope of boundScopes()) {
+    for (const connector of scopeMethods(scope).keys()) {
+      byConnector.set(connector, [
+        ...(byConnector.get(connector) ?? []),
+        scope,
+      ]);
+    }
+  }
+  return byConnector;
 }
 
 function boundScopes(): string[] {

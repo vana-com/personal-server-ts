@@ -45,7 +45,10 @@ import type {
   PersonalServerReadFulfillmentReporter,
   StreamSyncReadPort,
 } from "@opendatalabs/personal-server-ts-core/api";
-import { accountStorageModeFor } from "@opendatalabs/personal-server-ts-core/api";
+import {
+  accountStorageModeFor,
+  deleteCanonicalSource,
+} from "@opendatalabs/personal-server-ts-core/api";
 import {
   accountStorageModeOf,
   type ModeAuthority,
@@ -716,6 +719,49 @@ export function createApp(deps: AppDeps): Hono {
       tokenStore: deps.tokenStore,
       connectionDelete: deps.streamSyncConnectionDelete ?? null,
       mode: accountStorageMode,
+      // An unswitched account's connector delete of a source a connector took
+      // over (without the record store or a data storage it stays refused).
+      deleteTakenOverSource:
+        deps.pdpp && deps.dataStorage && legacyScopeView
+          ? (connector, request) =>
+              deleteCanonicalSource(
+                {
+                  storage: deps.dataStorage!,
+                  seal: legacyWriteSeal,
+                  serverOwner: deps.serverOwner,
+                  logger: deps.logger,
+                  legacyScopeView,
+                  resetConnection: (instance) => {
+                    deps.pdpp!.bindingStore.resetConnection(instance);
+                  },
+                  syncManager: deps.syncManager,
+                  audit: async (scope) => {
+                    try {
+                      await deps.accessLogWriter.write({
+                        logId: randomUUID(),
+                        grantId: "owner",
+                        builder: deps.serverOwner ?? "owner",
+                        action: "delete",
+                        scope,
+                        timestamp: new Date().toISOString(),
+                        ipAddress:
+                          request.headers.get("x-forwarded-for") ??
+                          request.headers.get("x-real-ip") ??
+                          "unknown",
+                        userAgent:
+                          request.headers.get("user-agent") ?? "unknown",
+                      } as Parameters<typeof deps.accessLogWriter.write>[0]);
+                    } catch (err) {
+                      deps.logger.warn(
+                        { scope, error: String(err) },
+                        "Delete access-log entry failed; scope already deleted",
+                      );
+                    }
+                  },
+                },
+                connector,
+              )
+          : undefined,
       // Checked by the route after owner authorization.
       assertAdmitting: () => {
         if (deps.streamSyncAdmitting && !deps.streamSyncAdmitting()) {
@@ -797,16 +843,6 @@ export function createApp(deps: AppDeps): Hono {
       dataStorage: deps.dataStorage,
       legacyWriteSeal,
       legacyScopeView,
-      // An unswitched account's per-scope delete of a canonical-owned scope
-      // resets the serving connections (rows erased, id kept); without the
-      // record store it stays refused.
-      ...(deps.pdpp
-        ? {
-            resetConnection: (instance: string) => {
-              deps.pdpp!.bindingStore.resetConnection(instance);
-            },
-          }
-        : {}),
       streamSyncRead,
       history,
       // The account's storage mode (see the top of createApp).

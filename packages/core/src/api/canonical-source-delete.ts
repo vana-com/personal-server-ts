@@ -1,0 +1,148 @@
+/**
+ * Deletes a source an unswitched account's connector took over. The connector
+ * delete (`DELETE /v1/owner/connectors/:id`) calls it instead of answering
+ * `NOT_SWITCHED` when the source's rows are served by a connection.
+ *
+ * The unit is the source, not one scope: a reset erases the whole connection,
+ * so every bound scope of the connector goes. For each, the legacy file is
+ * deleted in the durable order (gateway tombstone, storage blobs, local copy).
+ * Then each connection of the connector that holds rows is reset: its rows
+ * are erased and its next generation starts, but its id stays registered, so
+ * the source can be collected again (`deleteConnection` would retire the id).
+ *
+ * Failure: a failed gateway tombstone stops the run before any reset, and the
+ * 502 names the scopes already deleted; a retry finds the source still taken
+ * over and finishes. Ownership is decided inside the first scope's hold of the
+ * legacy write seal, so a connector that took the source over while this
+ * waited is not missed, and the reset runs in a hold of its own that refuses
+ * once the account has switched.
+ */
+
+import type { Logger } from "../logger/index.js";
+import type { LegacyScopeViewPort } from "../storage/legacy-scope-view.js";
+import { scopesByConnector } from "../storage/legacy-scope-view.js";
+import type { LegacyWriteSeal } from "../storage/legacy-write-seal.js";
+import {
+  deleteScope as deleteScopeLocally,
+  type DeleteScopeResult,
+} from "../sync/workers/delete.js";
+import { DeleteTombstoneFailedError } from "../errors/catalog.js";
+
+type DeleteScopeDeps = Parameters<typeof deleteScopeLocally>[0];
+
+export interface CanonicalSourceDeleteDeps {
+  storage: DeleteScopeDeps["storage"];
+  /** The seal every legacy write of this host goes through. */
+  seal: LegacyWriteSeal;
+  serverOwner?: string;
+  logger: Logger;
+  legacyScopeView: LegacyScopeViewPort;
+  /** The record store's `resetConnection`: erases rows, keeps the id. */
+  resetConnection: (instance: string) => void;
+  /** Remote deletion lives in the sync manager; absent = local copy only. */
+  syncManager?: {
+    deleteScope?(
+      scope: string,
+      within?: LegacyWriteSeal["commit"],
+    ): Promise<DeleteScopeResult>;
+  } | null;
+  /** Called once per scope after its delete; must not throw. */
+  audit?(scope: string): Promise<void>;
+}
+
+/** Thrown inside the first hold when no connection serves the source. */
+class NotTakenOver extends Error {}
+
+/**
+ * The per-scope results, or `null` when no connector took the source over
+ * (nothing was changed; the caller refuses as before). Throws
+ * `DeleteTombstoneFailedError` on a failed tombstone and
+ * `LegacyWriteRefusedError` when the account is not unswitched.
+ */
+export async function deleteCanonicalSource(
+  deps: CanonicalSourceDeleteDeps,
+  connector: string,
+): Promise<DeleteScopeResult[] | null> {
+  const view = deps.legacyScopeView;
+  const { seal } = deps;
+  const scopes = scopesByConnector().get(connector) ?? [];
+  if (!view.connectionsOf || scopes.length === 0) return null;
+  const connectionsOf = view.connectionsOf.bind(view);
+
+  const deleteDurably = (
+    scope: string,
+    within: LegacyWriteSeal["commit"],
+  ): Promise<DeleteScopeResult> =>
+    deps.syncManager?.deleteScope
+      ? deps.syncManager.deleteScope(scope, within)
+      : within((hold) =>
+          deleteScopeLocally(
+            {
+              storage: deps.storage,
+              serverOwner: deps.serverOwner,
+              deleteData: null,
+              logger: deps.logger,
+            },
+            scope,
+            { hold },
+          ),
+        );
+
+  const deleted: DeleteScopeResult[] = [];
+  try {
+    for (const scope of scopes) {
+      const within: LegacyWriteSeal["commit"] =
+        deleted.length > 0
+          ? seal.commit.bind(seal)
+          : (write) =>
+              seal.commit((hold) => {
+                if (!scopes.some((owned) => view.ownsScope(owned))) {
+                  throw new NotTakenOver();
+                }
+                return write(hold);
+              });
+      const result = await deleteDurably(scope, within);
+      if (result.steps.gateway.status === "failed") {
+        const done = deleted.map((entry) => entry.scope);
+        throw new DeleteTombstoneFailedError(
+          { scope, result, deleted: done },
+          done.length === 0
+            ? undefined
+            : `Gateway did not acknowledge the deletion tombstone of ${scope}; ${done.join(", ")} already deleted. Retry to finish.`,
+        );
+      }
+      deleted.push(result);
+      await deps.audit?.(scope);
+    }
+  } catch (err) {
+    if (err instanceof NotTakenOver) return null;
+    throw err;
+  }
+
+  // Reset what serves the source now, in a hold that refuses a switched
+  // account. Rows that arrived during the deletes go too. Every connection is
+  // tried; the first failure is rethrown (the files are gone, and the retry
+  // resets what still holds rows).
+  await seal.commit(() => {
+    const serving = connectionsOf(connector);
+    let failure: unknown = null;
+    for (const instance of serving) {
+      try {
+        deps.resetConnection(instance);
+      } catch (err) {
+        failure ??= err;
+      }
+    }
+    deps.logger.info(
+      {
+        connector,
+        scopes: deleted.length,
+        resetConnections: serving.length,
+        failed: failure !== null,
+      },
+      "Deleted a taken-over source and reset its connections",
+    );
+    if (failure !== null) throw failure;
+  });
+  return deleted;
+}

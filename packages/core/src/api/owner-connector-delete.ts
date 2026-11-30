@@ -7,7 +7,9 @@
  * The account's storage mode is read once per request from one port
  * (`StorageModeRead`, the read shape of `AccountStorageMode`). An unswitched
  * account keeps the per-scope loop, so this route refuses it with
- * `NOT_SWITCHED` and changes nothing; a mode that cannot be read answers a
+ * `NOT_SWITCHED` and changes nothing, unless a connector took the source over:
+ * then `deleteTakenOverSource` deletes it and the route answers 202 with
+ * every part `done`. A mode that cannot be read answers a
  * retryable 503, never a guess. The per-scope DELETE refusal is not here: the
  * storage-mode change owns it, after owner authorization.
  *
@@ -36,7 +38,10 @@
  *                               `?lifetime=` names a connection the connector
  *                               no longer holds: it was connected again since
  *                               the person chose to delete. Nothing changed
- *   409 NOT_SWITCHED            the account has not moved to stream sync
+ *   409 NOT_SWITCHED            the account has not moved to stream sync and no
+ *                               connector took the source over
+ *   502 DELETE_TOMBSTONE_FAILED a taken-over source's gateway tombstone failed;
+ *                               retry finishes it
  *   503 ACCOUNT_MODE_UNKNOWN    the storage mode cannot be read yet; retry
  *   503 STREAM_SYNC_UNAVAILABLE no stream-sync writer is wired on this host
  *
@@ -69,8 +74,14 @@ import {
   ConnectionLifetimeChanged,
   InvalidConnectionLifetime,
 } from "../localdb/delete-lifetime.js";
-import type { ConnectionDeleteStatus } from "../localdb/delete-status.js";
+import {
+  PART_DONE,
+  PART_PENDING,
+  type ConnectionDeleteStatus,
+} from "../localdb/delete-status.js";
 import type { LegacyRetireStatus } from "../localdb/legacy-retire-intent.js";
+import type { DeleteScopeResult } from "../sync/workers/delete.js";
+import { LegacyWriteRefusedError } from "./legacy-write-gate.js";
 
 /**
  * What the route needs of the account's storage mode: the read shape of
@@ -120,6 +131,16 @@ export interface OwnerConnectorDeleteDeps {
   owner?: string;
   /** Absent on a host that does not run stream sync. */
   connectionDelete: ConnectionDeletePort | null | undefined;
+  /**
+   * An unswitched account's delete of a source a connector took over
+   * (`deleteCanonicalSource`): the per-scope files and the connector's
+   * connections, or `null` when the connector took nothing over. Absent =
+   * every unswitched delete answers `NOT_SWITCHED`.
+   */
+  deleteTakenOverSource?(
+    connectorId: string,
+    request: Request,
+  ): Promise<DeleteScopeResult[] | null>;
 }
 
 /** A refusal in the API's one error shape (the `ProtocolError` envelope). */
@@ -182,6 +203,8 @@ export async function refusalBeforeWriter(
   request: Request,
   connectorId: string | null,
   deps: OwnerConnectorDeleteDeps,
+  /** Answers an unswitched account's request instead of `NOT_SWITCHED`; `null` keeps the refusal. */
+  unswitchedAnswer?: () => Promise<Response | null>,
 ): Promise<Response | null> {
   await deps.authorizeOwner(request);
   if (connectorId === null || !isConnectorKey(connectorId)) {
@@ -200,13 +223,49 @@ export async function refusalBeforeWriter(
     );
   }
   if (mode !== "switched") {
-    return ownerConnectorRefusal(
-      409,
-      "NOT_SWITCHED",
-      "This account has not moved to stream sync. Delete each scope of the source instead.",
+    return (
+      (await unswitchedAnswer?.()) ??
+      ownerConnectorRefusal(
+        409,
+        "NOT_SWITCHED",
+        "This account has not moved to stream sync. Delete each scope of the source instead.",
+      )
     );
   }
   return null;
+}
+
+/**
+ * The delete of a taken-over source on an unswitched account. Its work is
+ * done in the host's seal, which re-reads the mode: an account that switched
+ * since the mode read above is told to retry (the retry takes the stream-sync
+ * path).
+ */
+async function deleteTakenOver(
+  request: Request,
+  connectorId: string,
+  deps: OwnerConnectorDeleteDeps,
+): Promise<Response | null> {
+  if (!deps.deleteTakenOverSource) return null;
+  try {
+    const deleted = await deps.deleteTakenOverSource(connectorId, request);
+    if (!deleted) return null;
+    const pending = deleted.some((scope) => scope.pendingBlobDeletion);
+    return accepted(crypto.randomUUID(), true, {
+      fence: PART_DONE,
+      legacy: pending ? PART_PENDING : PART_DONE,
+      storage: PART_DONE,
+    });
+  } catch (error) {
+    if (error instanceof LegacyWriteRefusedError) {
+      return ownerConnectorRefusal(
+        503,
+        "ACCOUNT_MODE_UNKNOWN",
+        "The account's storage mode changed or is unknown. Retry shortly.",
+      );
+    }
+    throw error;
+  }
 }
 
 export const unavailable = () =>
@@ -227,7 +286,9 @@ export async function handleOwnerConnectorDelete(
   connectorId: string | null,
   deps: OwnerConnectorDeleteDeps,
 ): Promise<Response> {
-  const refusal = await refusalBeforeWriter(request, connectorId, deps);
+  const refusal = await refusalBeforeWriter(request, connectorId, deps, () =>
+    deleteTakenOver(request, connectorId!, deps),
+  );
   if (refusal) return refusal;
   if (!deps.connectionDelete) return unavailable();
   const lifetime = new URL(request.url).searchParams.get("lifetime");

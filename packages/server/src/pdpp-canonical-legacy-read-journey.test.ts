@@ -44,56 +44,41 @@ import {
 } from "../../core/src/sync/workers/delete.js";
 import type * as CoreApi from "@opendatalabs/personal-server-ts-core/api";
 
-type PersonalServerDataApiDeps = CoreApi.PersonalServerDataApiDeps;
-
 // Keep the route, write seal, record store and deletion worker real. Only the
-// gateway/blob transport is synthetic, for these two DELETE journeys.
+// gateway/blob transport is synthetic, for the source-delete journeys below.
 let durableDeleteFixture:
   Pick<DeleteScopeDeps, "deleteData" | "dataPointFeed"> | undefined;
 vi.mock("@opendatalabs/personal-server-ts-core/api", async (importOriginal) => {
   const api = await importOriginal<typeof CoreApi>();
   return {
     ...api,
-    handlePersonalServerDataRequest: (
-      request: Request,
-      deps: PersonalServerDataApiDeps,
-      options?: Parameters<typeof api.handlePersonalServerDataRequest>[2],
-    ) => {
-      const remote =
-        request.method === "DELETE" ? durableDeleteFixture : undefined;
-      if (!remote)
-        return api.handlePersonalServerDataRequest(request, deps, options);
-      type Sync = NonNullable<PersonalServerDataApiDeps["syncManager"]>;
-      const syncManager = {
-        ...deps.syncManager,
-        deleteScope: ((scope, commit) => {
-          if (!commit)
-            throw new Error("fixture DELETE must use the legacy write seal");
-          return commit((hold) =>
-            deleteScope(
-              {
-                ...remote,
-                storage: deps.storage,
-                serverOwner: deps.serverOwner,
-                logger: {
-                  debug() {},
-                  info() {},
-                  warn() {},
-                  error() {},
-                } as DeleteScopeDeps["logger"],
+    deleteCanonicalSource: (
+      deps: CoreApi.CanonicalSourceDeleteDeps,
+      connector: string,
+    ) =>
+      api.deleteCanonicalSource(
+        durableDeleteFixture
+          ? {
+              ...deps,
+              syncManager: {
+                deleteScope: (scope, within) =>
+                  within!((hold) =>
+                    deleteScope(
+                      {
+                        ...durableDeleteFixture!,
+                        storage: deps.storage,
+                        serverOwner: deps.serverOwner,
+                        logger: deps.logger,
+                      },
+                      scope,
+                      { hold },
+                    ),
+                  ),
               },
-              scope,
-              { hold },
-            ),
-          );
-        }) satisfies NonNullable<Sync["deleteScope"]>,
-      } as Sync;
-      return api.handlePersonalServerDataRequest(
-        request,
-        { ...deps, syncManager },
-        options,
-      );
-    },
+            }
+          : deps,
+        connector,
+      ),
   };
 });
 
@@ -1791,6 +1776,45 @@ describe("selectors, payment, restart and deletion around a canonical scope", ()
     ]);
   });
 
+  it("refuses a local DELETE of a canonical scope and changes nothing", async () => {
+    await legacyWrite("oura.activity", COVERED_A1);
+    await legacyWrite("notes.manual", { text: "kept" });
+    await collectActivity();
+    const before = ctx!.indexManager.findLatestByScope("oura.activity");
+    expect(before).toBeDefined();
+
+    const deletion = await ctx!.app.request("/v1/data/oura.activity", {
+      method: "DELETE",
+      headers: { authorization: `Bearer ${CONTROL_PLANE_TOKEN}` },
+    });
+    expect(deletion.status).toBe(409);
+    expect(await deletion.json()).toMatchObject({
+      error: "CANONICAL_DELETE_UNSUPPORTED",
+      scope: "oura.activity",
+    });
+    // Nothing was deleted, and nothing claims it was: the legacy history
+    // and the canonical latest body are both as before.
+    expect(ctx!.indexManager.findLatestByScope("oura.activity")).toEqual(
+      before,
+    );
+    const latest = await ownerGet("/v1/data/oura.activity");
+    expect(latest.status).toBe(200);
+    expect(ids(latest.text)).toEqual(["a1"]);
+
+    // A scope the view does not own is still deleted as before.
+    const manual = await ctx!.app.request("/v1/data/notes.manual", {
+      method: "DELETE",
+      headers: { authorization: `Bearer ${CONTROL_PLANE_TOKEN}` },
+    });
+    expect(manual.status).toBe(200);
+    expect((await ownerGet("/v1/data/notes.manual")).status).toBe(404);
+  });
+});
+
+// An unswitched account's connector delete answered NOT_SWITCHED, and the
+// per-scope delete refuses a canonical scope: nothing could delete a source a
+// connector took over. The connector delete now deletes the whole source.
+describe("an unswitched account deletes a taken-over source through its connector", () => {
   function connectionRows(instance: string): number {
     const db = new Database(join(tempDir, "index.db"), {
       readonly: true,
@@ -1823,15 +1847,104 @@ describe("selectors, payment, restart and deletion around a canonical scope", ()
     }
   }
 
+  const deleteSource = (connector = "oura") =>
+    ctx!.app.request(`/v1/owner/connectors/${connector}`, {
+      method: "DELETE",
+      headers: { authorization: `Bearer ${CONTROL_PLANE_TOKEN}` },
+    });
+
+  async function collectActivity() {
+    const token = await ownerPdppToken();
+    await replace(
+      token,
+      "activity",
+      [day("a1", "2026-09-01")],
+      "2026-09-10T06:00:00Z",
+    );
+    return token;
+  }
+
+  it("deletes the source's legacy files and connection rows, then collects again", async () => {
+    await legacyWrite("oura.activity", COVERED_A1);
+    await legacyWrite("oura.readiness", { days: [day("r1", "2026-09-01")] });
+    await legacyWrite("notes.manual", { text: "kept" });
+    // Other bound sources: a delete of Oura must never reach them.
+    await legacyWrite("github.profile", { login: "kept" });
+    await legacyWrite("instagram.profile", { username: "kept" });
+    await collectActivity();
+    expect(connectionRows(accountOne)).toBeGreaterThan(0);
+
+    const deletion = await deleteSource();
+    expect(deletion.status).toBe(202);
+    expect(await deletion.json()).toMatchObject({
+      fenced: true,
+      deleteStatus: {
+        fence: { state: "done" },
+        legacy: { state: "done" },
+        storage: { state: "done" },
+      },
+    });
+    for (const gone of ["oura.activity", "oura.readiness"]) {
+      expect(ctx!.indexManager.findLatestByScope(gone)).toBeUndefined();
+    }
+    for (const kept of [
+      "github.profile",
+      "instagram.profile",
+      "notes.manual",
+    ]) {
+      expect(ctx!.indexManager.findLatestByScope(kept)).toBeDefined();
+      expect((await ownerGet(`/v1/data/${kept}`)).status).toBe(200);
+    }
+    expect(connectionRows(accountOne)).toBe(0);
+    // The reset connection holds no rows: the scope answers 503
+    // no_connection, never the erased rows or the deleted file.
+    const latest = await ownerGet("/v1/data/oura.activity");
+    expect(latest.status).toBe(503);
+    expect(JSON.parse(latest.text)).toMatchObject({ reason: "no_connection" });
+    expect(latest.text).not.toContain("a1");
+
+    // A repeat (Desktop's retry) answers the same and changes nothing more.
+    expect((await deleteSource()).status).toBe(202);
+
+    // The connection was reset, not retired: same id, next generation.
+    expect(binding(accountOne)).toEqual({ generation: 2, deleted_at: null });
+
+    // The person refreshes Oura later: the same connection collects again,
+    // at the generation Desktop reads from the binding.
+    await replace(
+      await ownerPdppToken(),
+      "activity",
+      [day("a2", "2026-09-02")],
+      "2026-09-11T06:00:00Z",
+      accountOne,
+      2,
+    );
+    const recollected = await ownerGet("/v1/data/oura.activity");
+    expect(recollected.status).toBe(200);
+    expect(ids(recollected.text)).toEqual(["a2"]);
+  });
+
+  it("still answers NOT_SWITCHED for a connector that took nothing over", async () => {
+    await legacyWrite("oura.activity", COVERED_A1);
+    const refused = await deleteSource("oura");
+    expect(refused.status).toBe(409);
+    expect(await refused.json()).toMatchObject({
+      error: { errorCode: "NOT_SWITCHED" },
+    });
+    expect(ctx!.indexManager.findLatestByScope("oura.activity")).toBeDefined();
+    const unbound = await deleteSource("not-a-bound-connector");
+    expect(unbound.status).toBe(409);
+  });
+
   it.each([false, true])(
-    "tombstones a gateway-only sibling (retry after first failure: %s)",
+    "tombstones a scope this device never pulled (first tombstone fails: %s)",
     async (failFirst) => {
-      const primary = "oura.activity";
-      const sibling = "oura.readiness";
+      const first = "oura.activity";
+      const unpulled = "oura.readiness";
       const deletedAt = "2026-09-11T00:00:00.000Z";
       const attempts: string[] = [];
       const published = new Set<string>();
-      const registered = new Set([primary, sibling]);
+      const registered = new Set([first, unpulled]);
       const dataPointFeed: NonNullable<DeleteScopeDeps["dataPointFeed"]> = {
         getDataPoint: async ({ ownerAddress, scope }) => {
           if (!registered.has(scope)) return null;
@@ -1851,30 +1964,19 @@ describe("selectors, payment, restart and deletion around a canonical scope", ()
       };
       await ctx!.cleanup();
       ctx = await boot("oura", { dataPointFeed });
-      await legacyWrite(primary, COVERED_A1);
+      await legacyWrite(first, COVERED_A1);
       await collectActivity();
-      expect(ctx.indexManager.findLatestByScope(sibling)).toBeUndefined();
-      expect(
-        await dataPointFeed.getDataPoint({
-          ownerAddress: owner,
-          scope: sibling,
-        }),
-      ).toMatchObject({
-        expectedVersion: "2",
-        deletedAt: null,
-      });
-      let failSibling = failFirst;
+      expect(ctx.indexManager.findLatestByScope(unpulled)).toBeUndefined();
+      let failUnpulled = failFirst;
       durableDeleteFixture = {
         dataPointFeed,
         deleteData: {
           tombstone: async (scope) => {
             attempts.push(scope);
             if (!registered.has(scope)) return { status: "not-registered" };
-            if (scope === sibling && failSibling) {
-              failSibling = false;
-              throw new Error(
-                "fixture gateway refused the first sibling tombstone",
-              );
+            if (scope === unpulled && failUnpulled) {
+              failUnpulled = false;
+              throw new Error("fixture gateway refused the first tombstone");
             }
             if (published.has(scope))
               return { status: "already-deleted", version: "3", deletedAt };
@@ -1888,132 +1990,36 @@ describe("selectors, payment, restart and deletion around a canonical scope", ()
           }),
         },
       };
-      const remove = () =>
-        ctx!.app.request("/v1/data/" + primary, {
-          method: "DELETE",
-          headers: { authorization: `Bearer ${CONTROL_PLANE_TOKEN}` },
-        });
       try {
-        let response = await remove();
+        let response = await deleteSource();
         if (failFirst) {
           expect(response.status).toBe(502);
           expect(await response.json()).toMatchObject({
             error: {
               errorCode: "DELETE_TOMBSTONE_FAILED",
-              details: { deleted: [primary] },
+              details: { deleted: [first] },
             },
           });
-          expect([...published]).toEqual([primary]);
-          expect(attempts.filter((scope) => scope === sibling)).toHaveLength(1);
-          response = await remove();
+          expect([...published]).toEqual([first]);
+          // A failed tombstone resets nothing: the rows are still there.
+          expect(connectionRows(accountOne)).toBeGreaterThan(0);
+          response = await deleteSource();
         }
-        expect(response.status).toBe(200);
-        expect(await response.json()).toMatchObject({
-          alsoDeleted: [
-            { scope: sibling, steps: { gateway: { status: "ok" } } },
-          ],
-        });
-        expect([...published]).toEqual([primary, sibling]);
-        expect(attempts.filter((scope) => scope === sibling)).toHaveLength(
+        expect(response.status).toBe(202);
+        expect([...published]).toEqual([first, unpulled]);
+        expect(attempts.filter((scope) => scope === unpulled)).toHaveLength(
           failFirst ? 2 : 1,
         );
-        expect(ctx.indexManager.findLatestByScope(sibling)).toBeUndefined();
         expect(connectionRows(accountOne)).toBe(0);
+        expect(binding(accountOne)).toEqual({
+          generation: 2,
+          deleted_at: null,
+        });
       } finally {
         durableDeleteFixture = undefined;
       }
     },
   );
-
-  // An unswitched account has no connector delete (it answers NOT_SWITCHED),
-  // so the per-scope DELETE is the only way to erase a canonical scope. It
-  // deletes the legacy file as before and erases the connection rows that
-  // serve the scope, so neither copy stays readable.
-  it("deletes a canonical scope on an unswitched account: legacy file and connection rows, then collects again", async () => {
-    await legacyWrite("oura.activity", COVERED_A1);
-    await legacyWrite("oura.readiness", { days: [day("r1", "2026-09-01")] });
-    await legacyWrite("notes.manual", { text: "kept" });
-    // Other bound sources: a delete of Oura must never reach them.
-    await legacyWrite("github.profile", { login: "kept" });
-    await legacyWrite("instagram.profile", { username: "kept" });
-    await collectActivity();
-    expect(ctx!.indexManager.findLatestByScope("oura.activity")).toBeDefined();
-    expect(connectionRows(accountOne)).toBeGreaterThan(0);
-
-    const deletion = await ctx!.app.request("/v1/data/oura.activity", {
-      method: "DELETE",
-      headers: { authorization: `Bearer ${CONTROL_PLANE_TOKEN}` },
-    });
-    expect(deletion.status).toBe(200);
-    const receipt = (await deletion.json()) as {
-      scope: string;
-      steps: { local: { status: string } };
-      alsoDeleted: { scope: string }[];
-    };
-    expect(receipt).toMatchObject({
-      scope: "oura.activity",
-      steps: { local: { status: "ok" } },
-    });
-    // The source's other file goes too (sleep has none); notes.manual is
-    // another source and stays.
-    expect(receipt.alsoDeleted.map((d) => d.scope)).toEqual(["oura.readiness"]);
-    for (const other of ["github.profile", "instagram.profile"]) {
-      expect(ctx!.indexManager.findLatestByScope(other)).toBeDefined();
-      expect((await ownerGet(`/v1/data/${other}`)).status).toBe(200);
-    }
-    expect(
-      ctx!.indexManager.findLatestByScope("oura.readiness"),
-    ).toBeUndefined();
-    expect((await ownerGet("/v1/data/notes.manual")).status).toBe(200);
-    expect(
-      ctx!.indexManager.findLatestByScope("oura.activity"),
-    ).toBeUndefined();
-    expect(connectionRows(accountOne)).toBe(0);
-    // The reset connection holds no rows: the scope answers 503
-    // no_connection (the state of a connection with no data), never the
-    // erased rows or the deleted file.
-    const latest = await ownerGet("/v1/data/oura.activity");
-    expect(latest.status).toBe(503);
-    expect(JSON.parse(latest.text)).toMatchObject({ reason: "no_connection" });
-    expect(latest.text).not.toContain("a1");
-    const listing = JSON.parse((await ownerGet("/v1/data")).text) as {
-      scopes: { scope: string }[];
-    };
-    expect(listing.scopes.map((s) => s.scope)).not.toContain("oura.activity");
-
-    // A repeat (Desktop's retry) answers the same and changes nothing more.
-    const again = await ctx!.app.request("/v1/data/oura.activity", {
-      method: "DELETE",
-      headers: { authorization: `Bearer ${CONTROL_PLANE_TOKEN}` },
-    });
-    expect(again.status).toBe(200);
-
-    // The connection was reset, not retired: same id, next generation.
-    expect(binding(accountOne)).toEqual({ generation: 2, deleted_at: null });
-
-    // The person refreshes Oura later: the same connection collects again,
-    // at the generation Desktop reads from the binding.
-    const token = await ownerPdppToken();
-    await replace(
-      token,
-      "activity",
-      [day("a2", "2026-09-02")],
-      "2026-09-11T06:00:00Z",
-      accountOne,
-      2,
-    );
-    const recollected = await ownerGet("/v1/data/oura.activity");
-    expect(recollected.status).toBe(200);
-    expect(ids(recollected.text)).toEqual(["a2"]);
-
-    // A scope the view does not own is still deleted as before.
-    const manual = await ctx!.app.request("/v1/data/notes.manual", {
-      method: "DELETE",
-      headers: { authorization: `Bearer ${CONTROL_PLANE_TOKEN}` },
-    });
-    expect(manual.status).toBe(200);
-    expect((await ownerGet("/v1/data/notes.manual")).status).toBe(404);
-  });
 });
 
 describe("configured methods that share one public source", () => {

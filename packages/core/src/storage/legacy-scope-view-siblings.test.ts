@@ -1,34 +1,31 @@
 import { describe, expect, it } from "vitest";
-import { allBoundScopes, siblingScopesOf } from "./legacy-scope-view.js";
+import { scopesByConnector } from "./legacy-scope-view.js";
 
-// An unswitched account's per-scope delete of a canonical-owned scope also
-// deletes these siblings durably. A sibling outside the scope's source would
-// delete another source's data, so the tables must keep every connector
-// method on one source prefix.
+// A source delete deletes every bound scope of the connector durably. A scope
+// outside the connector's source would delete another source's data, so the
+// tables must keep every connector on one source prefix.
 const prefix = (scope: string) => scope.split(".")[0];
 
-describe("siblingScopesOf over every bound scope", () => {
-  const bound = allBoundScopes();
+describe("scopesByConnector over every bound connector", () => {
+  const byConnector = scopesByConnector();
 
   it("covers the bound tables", () => {
-    expect(bound.length).toBeGreaterThan(10);
+    expect(byConnector.size).toBeGreaterThan(5);
   });
 
-  it.each(bound)("%s: siblings stay in its source", (scope) => {
-    for (const sibling of siblingScopesOf(scope)) {
-      expect(prefix(sibling)).toBe(prefix(scope));
-    }
-    expect(siblingScopesOf(scope)).not.toContain(scope);
+  it.each([...byConnector])("%s: scopes stay in one source", (_, scopes) => {
+    expect(new Set(scopes.map(prefix)).size).toBe(1);
   });
 
-  it("names the other Oura scopes and nothing else for oura.activity", () => {
-    expect(siblingScopesOf("oura.activity")).toEqual([
+  it("names the Oura scopes of oura-browser and nothing else", () => {
+    expect(byConnector.get("oura-browser")).toEqual([
+      "oura.activity",
       "oura.readiness",
       "oura.sleep",
     ]);
   });
 
-  it("has no siblings for an unbound scope", () => {
-    expect(siblingScopesOf("notes.manual")).toEqual([]);
+  it("has no scopes for an unbound connector", () => {
+    expect(byConnector.get("notes")).toBeUndefined();
   });
 });
