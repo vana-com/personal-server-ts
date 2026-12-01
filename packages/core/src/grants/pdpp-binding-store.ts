@@ -156,11 +156,18 @@ export function createInMemoryPdppGrantBindingStore(): PdppGrantBindingStore {
       permission: ChainPermissionRef,
     ): PdppGrantBinding[] {
       const list = byPermission.get(permissionKey(permission)) ?? [];
-      return [...list].sort(
-        (a, b) =>
-          a.boundAt.localeCompare(b.boundAt) ||
-          a.pdppGrantId.localeCompare(b.pdppGrantId),
-      );
+      // ISO 8601 offsets can make string order differ from time order.
+      return list
+        .map((binding) => {
+          const time = Date.parse(binding.boundAt);
+          return { binding, time: Number.isFinite(time) ? time : Infinity };
+        })
+        .sort(
+          (a, b) =>
+            a.time - b.time ||
+            a.binding.pdppGrantId.localeCompare(b.binding.pdppGrantId),
+        )
+        .map(({ binding }) => binding);
     },
   };
 }
