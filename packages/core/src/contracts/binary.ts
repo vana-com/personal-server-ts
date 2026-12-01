@@ -38,8 +38,11 @@ export function binaryFilename(request: Request): string | undefined {
   const explicit = request.headers.get("x-filename");
   if (explicit) return explicit;
   const disposition = request.headers.get("content-disposition");
-  const match = disposition?.match(/filename\*?=(?:UTF-8'')?"?([^";]+)"?/i);
-  return match ? decodeURIComponent(match[1]) : undefined;
+  const match = disposition?.match(/filename(\*)?="?([^";]+)"?/i);
+  if (!match) return undefined;
+  const [, extended, value] = match;
+  // Only filename* uses percent encoding. A plain filename is literal.
+  return extended ? decodeURIComponent(value.replace(/^UTF-8''/i, "")) : value;
 }
 
 export interface BinaryEnvelopeData extends Record<string, unknown> {
