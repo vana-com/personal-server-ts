@@ -324,9 +324,22 @@ export async function rebaselineKeyedLoad(
   deps: Pick<LocalSyncDeps, "db" | "logger">,
   connectionId: string,
   why: string,
+  marker?: { connector: string | null; epoch: number | null },
 ): Promise<void> {
   const { changes } = await deps.db.batch(
     withOrigin("purge", [
+      ...(marker
+        ? [
+            {
+              sql: "CREATE TEMP TABLE keyed_retire_guard(ok INTEGER CONSTRAINT keyed_marker_changed CHECK(ok=1))",
+            },
+            {
+              sql: "INSERT INTO keyed_retire_guard SELECT EXISTS(SELECT 1 FROM log_keyed_pending WHERE connection_id=? AND delete_connector IS ? AND delete_epoch IS ?)",
+              params: [connectionId, marker.connector, marker.epoch],
+            },
+            { sql: "DROP TABLE keyed_retire_guard" },
+          ]
+        : []),
       {
         sql: `DELETE FROM records
                WHERE connection_id = ?
@@ -362,7 +375,7 @@ export async function rebaselineKeyedLoad(
     ]),
   );
   deps.logger.info(
-    { connectionId, why, rowsDropped: changes[1] },
+    { connectionId, why, rowsDropped: changes[marker ? 4 : 1] },
     "rebaseline unfinished key-ordered load",
   );
 }

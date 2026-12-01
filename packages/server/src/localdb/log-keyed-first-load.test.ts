@@ -573,6 +573,41 @@ async function stoppedAfterFirstRange(w: World, id: string, hooks = {}) {
 }
 
 describe("log first load, key by key: what an unfinished load leaves", () => {
+  it("does not retire a newer marker that replaces the stale marker", async () => {
+    const w = await world({ streams: 2 });
+    await history(w);
+    const d = await stoppedAfterFirstRange(w, "keyed-marker-race");
+    await d.db.batch([
+      {
+        sql: "INSERT INTO connector_delete_epochs(connector,epoch,delete_id) VALUES ('fixture',1,'delete')",
+      },
+    ]);
+    const original = d.db.batch.bind(d.db);
+    let replaced = false;
+    d.db.batch = async (statements) => {
+      if (
+        !replaced &&
+        statements.some((s) => s.sql.includes("keyed_retire_guard"))
+      ) {
+        replaced = true;
+        await original([
+          {
+            sql: "UPDATE log_keyed_pending SET delete_epoch=1 WHERE connection_id=?",
+            params: [CONNECTION_ID],
+          },
+        ]);
+      }
+      return original(statements);
+    };
+    await expect(applyConnection(d.deps, CONNECTION_ID)).rejects.toThrow();
+    expect(replaced).toBe(true);
+    expect(
+      await d.db.query(
+        "SELECT delete_epoch FROM log_keyed_pending WHERE connection_id=?",
+        [CONNECTION_ID],
+      ),
+    ).toEqual([{ delete_epoch: 1 }]);
+  });
   it("does not resume an old keyed load after a delete and restart", async () => {
     mkdirSync(join(homedir(), ".tmp"), { recursive: true });
     const root = mkdtempSync(join(homedir(), ".tmp", "keyed-delete-epoch-"));
@@ -599,6 +634,9 @@ describe("log first load, key by key: what an unfinished load leaves", () => {
       expect(
         await restarted.db.query("SELECT position FROM log_state"),
       ).toEqual([]);
+      await expect(
+        applyConnection(restarted.deps, CONNECTION_ID),
+      ).resolves.toMatchObject({ kind: "applied" });
       await restarted.sync.close();
     } finally {
       rmSync(root, { recursive: true, force: true });

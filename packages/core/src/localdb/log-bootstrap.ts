@@ -7,6 +7,7 @@ import {
   type SegmentRef,
 } from "@opendatalabs/personal-server-ts-stream-sync";
 import type { LocalSyncDeps } from "./deps.js";
+import { fenceApply } from "./delete-epoch.js";
 import type { SqlStatement } from "./driver.js";
 import type { LogState } from "./log-state.js";
 import { writeLogState } from "./log-state.js";
@@ -86,7 +87,6 @@ async function runBootstrap(input: {
 }): Promise<number | null> {
   const { connectionId, generation, base, head, refs } = input;
   let deps = input.deps;
-  const originalDb = deps.db;
   const [binding] = await deps.db.query<{ connector: string; epoch: number }>(
     `SELECT c.connector,COALESCE((SELECT epoch FROM connector_delete_epochs e WHERE e.connector=c.connector),0) AS epoch FROM connections c WHERE c.connection_id=?`,
     [connectionId],
@@ -178,28 +178,7 @@ async function runBootstrap(input: {
     };
   }
   const bound = load;
-  deps = {
-    ...deps,
-    db: new Proxy(originalDb, {
-      get(target, property) {
-        if (property === "batch")
-          return (statements: readonly SqlStatement[]) =>
-            target.batch([
-              ...statements,
-              {
-                sql: "CREATE TEMP TABLE bootstrap_epoch_guard(ok INTEGER CONSTRAINT bootstrap_delete_epoch CHECK(ok=1))",
-              },
-              {
-                sql: `INSERT INTO bootstrap_epoch_guard SELECT ?=COALESCE((SELECT epoch FROM connector_delete_epochs WHERE connector=?),0)`,
-                params: [bound.delete_epoch, bound.delete_connector],
-              },
-              { sql: "DROP TABLE bootstrap_epoch_guard" },
-            ]);
-        const value = Reflect.get(target, property) as unknown;
-        return typeof value === "function" ? value.bind(target) : value;
-      },
-    }),
-  };
+  deps = fenceApply(deps, bound.delete_connector!, bound.delete_epoch!);
   const target = refs.at(-1)!;
   const versions = new Map(
     (

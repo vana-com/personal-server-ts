@@ -237,8 +237,22 @@ export async function applyLog(
           held.delete_epoch !== null &&
           held.delete_epoch === held.current)
       )
-    )
+    ) {
+      if (
+        held &&
+        ((held.delete_connector === context.connector &&
+          held.delete_epoch !== null &&
+          held.delete_epoch < held.current) ||
+          (held.delete_connector === null &&
+            held.delete_epoch === null &&
+            held.current > 0))
+      )
+        await rebaselineKeyedLoad(deps, connectionId, "delete epoch changed", {
+          connector: held.delete_connector,
+          epoch: held.delete_epoch,
+        });
       throw new DeleteEpochChanged(context.connector);
+    }
   }
   if (pending !== null && local.position !== 0)
     throw unfinishedKeyedLoad(pending, "this device holds a cursor above 0");
