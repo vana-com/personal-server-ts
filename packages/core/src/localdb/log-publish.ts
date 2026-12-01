@@ -1,3 +1,13 @@
+import {
+  holdPublicationClock,
+  publicationClockReady,
+} from "./log-publication-clock.js";
+import {
+  assertStreamLogDeclaration,
+  streamLogRunStamps,
+  streamLogMetadataHash,
+  type StreamLogDeclaration,
+} from "../stream-sync/log-metadata.js";
 // The writer of the stream-sync log (stream-sync/src/log.ts).
 //
 // One round publishes one batch: the changes of every stream that has work,
@@ -79,6 +89,7 @@ import {
 import {
   RegistryBatchRouteMissingError,
   RegistryRefusedError,
+  RegistryStampAheadError,
   type RegistryRequirementFailure,
   type SignedBatchRow,
 } from "../stream-sync/ports.js";
@@ -147,7 +158,6 @@ import {
   excludeSeedsIfAny,
   hasDeleteIntent,
   lifetimeHolds,
-  metadataHashFor,
   planStream,
   postBatchOnce,
   runPublicationStatements,
@@ -274,6 +284,7 @@ type Candidate = {
   readonly dataHash: `0x${string}`;
   readonly blobName: string;
   readonly cipher: Uint8Array;
+  readonly metadata: StreamLogDeclaration;
   readonly clearBytes: number;
   /** Whether the segment removes a key (`segmentRemoves`): the fact its ref carries. */
   readonly removes: boolean;
@@ -649,6 +660,10 @@ async function publishRounds(
   let attempts = 0;
   const pending = pendingOf(deps.db);
   for (;;) {
+    if (!(await publicationClockReady(deps, connectionId))) {
+      await record(await backoff(deps, connectionId));
+      break;
+    }
     let retained = pending.get(connectionId);
     if (retained) {
       const entry = retained;
@@ -780,6 +795,26 @@ async function publishRounds(
         ),
       );
     } catch (error) {
+      if (error instanceof RegistryStampAheadError) {
+        await deps.queue.run(connectionId, "publish", async () => {
+          const held = insideQueue(deps, connectionId);
+          await reconcileBeforeRefusal(held, connectionId, transfer);
+          await invalidateExpiredCandidate(held, connectionId, transfer);
+          if (isInvalidated(transfer) || transfer.state.kind === "committed")
+            return;
+          await holdPublicationClock(
+            held,
+            connectionId,
+            candidate.generation,
+            candidate.metadata.runStamps,
+            error.registryTimeMs,
+          );
+        });
+        // Retain the immutable candidate and all pending run stamps. Polling
+        // retries after an authority sample; this loop yields immediately.
+        await record(await backoff(deps, connectionId));
+        break;
+      }
       if (
         (error instanceof RegistryRefusedError ||
           error instanceof RegistryBatchRouteMissingError) &&
@@ -1480,7 +1515,26 @@ async function snapshotRound(
       segment.operations,
       target,
     );
-    const clear = encodeSegment({ ...segment, operations: outOfLine.ops });
+    const copiedStamps: number[] = [];
+    for (const part of snapshot?.parts ?? []) {
+      if (!part.runStamps)
+        throw new Error("publish: snapshot part has no declaration");
+      for (const stamp of part.runStamps) copiedStamps.push(stamp);
+    }
+    const metadata: StreamLogDeclaration = {
+      v: 2,
+      scope,
+      collectedAt: new Date(segment.observedAt).toISOString(),
+      runStamps: [
+        ...new Set([...streamLogRunStamps(outOfLine.ops), ...copiedStamps]),
+      ].sort((a, b) => a - b),
+    };
+    assertStreamLogDeclaration(metadata, scope, outOfLine.ops, copiedStamps);
+    const clear = encodeSegment({
+      ...segment,
+      metadata,
+      operations: outOfLine.ops,
+    });
     const { dataHash, blobName } = await digestSegment(
       keccakOf(held.streamCrypto),
       clear,
@@ -1519,6 +1573,7 @@ async function snapshotRound(
       dataHash,
       blobName,
       cipher,
+      metadata,
       clearBytes: clear.length,
       removes: segmentRemoves(segment.operations),
       observedAt: segment.observedAt,
@@ -2323,12 +2378,11 @@ async function commitRound(
   const control = controlScope(connection.connector, connection.ns);
   const keyCheck = await deriveKeyCheck(held.keys.namespaceHmac);
   const hashes = await controlHashes(keccakOf(held.streamCrypto), keyCheck);
-  const metadataHash = await metadataHashFor(
-    scope,
-    new Date(candidate.observedAt).toISOString(),
-    candidate.cipher.length,
-    held.streamCrypto,
-  );
+  const metadata = {
+    ...candidate.metadata,
+    sizeBytes: candidate.cipher.length,
+  };
+  const metadataHash = await streamLogMetadataHash(metadata, held.streamCrypto);
   const signature = await held.signer.signAddData({
     ownerAddress: held.ownerAddress,
     scope,
@@ -2340,6 +2394,7 @@ async function commitRound(
     scope,
     dataHash: candidate.dataHash,
     metadataHash,
+    metadata,
     expectedVersion: String(candidate.position),
     signature,
     // A reset can have no refs while retaining an older registry position.

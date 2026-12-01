@@ -1802,3 +1802,84 @@ it("anchors from every response, preferring milliseconds and falling back to tru
   await noTime.read(controlScope("acme", ""));
   expect(restarted.now()).toBeNull();
 });
+
+it.each(["single", "batch"] as const)(
+  "transports authenticated stream-log metadata and distinguishes a definitive bound refusal (%s)",
+  async (kind) => {
+    const { createRegistryStampClock } = await import("./stamp-clock.js");
+    const { RegistryStampAheadError } = await import("./ports.js");
+    const clock = createRegistryStampClock({ monotonicNow: () => 0 });
+    let body: any;
+    const registry = createGatewayStreamSyncRegistry({
+      gatewayUrl: "https://gateway.test",
+      ownerAddress: "0x" + "11".repeat(20),
+      stampClock: clock,
+      fetch: (async (_url, init) => {
+        body = JSON.parse(String(init?.body));
+        return new Response(
+          JSON.stringify({
+            code: "STAMP_AHEAD_OF_REGISTRY",
+            registryTimeMs: 1000,
+          }),
+          { status: 409 },
+        );
+      }) as typeof fetch,
+    });
+    const metadata = {
+      v: 2 as const,
+      scope: "pdpp.example~.~log",
+      collectedAt: "2026-11-30T00:00:00.000Z",
+      sizeBytes: 100,
+      runStamps: [4000],
+    };
+    const row = {
+      scope: metadata.scope,
+      dataHash: hash("aa") as `0x${string}`,
+      metadataHash: hash("bb") as `0x${string}`,
+      expectedVersion: "1",
+      signature: "0x00" as const,
+      metadata,
+    };
+    const result =
+      kind === "single"
+        ? registry.post({ ...row, ownerAddress: "0x" + "11".repeat(20) })
+        : registry.postBatch!({
+            ownerAddress: "0x" + "11".repeat(20),
+            rows: [row],
+            requires: [],
+          });
+    await expect(result).rejects.toBeInstanceOf(RegistryStampAheadError);
+    expect(kind === "single" ? body.metadata : body.rows[0].metadata).toEqual(
+      metadata,
+    );
+    expect(clock.now()).toBe(1000);
+    expect(clock.lastSample()).toBe(1000);
+  },
+);
+
+it("a malformed refusal sample holds without anchoring from local time", async () => {
+  const { createRegistryStampClock } = await import("./stamp-clock.js");
+  const clock = createRegistryStampClock();
+  const registry = createGatewayStreamSyncRegistry({
+    gatewayUrl: "https://gateway.test",
+    ownerAddress: "0x" + "11".repeat(20),
+    stampClock: clock,
+    fetch: (async () =>
+      new Response(
+        JSON.stringify({
+          code: "STAMP_AHEAD_OF_REGISTRY",
+          registryTimeMs: "device time",
+        }),
+        { status: 409 },
+      )) as typeof fetch,
+  });
+  await expect(
+    registry.postBatch!({
+      ownerAddress: "0x" + "11".repeat(20),
+      rows: [],
+      requires: [],
+    }),
+  ).rejects.toMatchObject({ registryTimeMs: null });
+  expect(clock.now()).toBeNull();
+  expect(clock.lastSample()).toBeNull();
+});

@@ -1,3 +1,4 @@
+import type { StreamLogMetadata } from "./log-metadata.js";
 /**
  * Host ports for whole-file stream sync (design revision 4.1, §2.3, §2.8).
  *
@@ -24,6 +25,7 @@ export type SeedReceipt = "merged";
 
 /** The body of an exclusive `POST /v1/data`, persisted byte-for-byte. */
 export interface SignedRegistryPost {
+  readonly metadata?: StreamLogMetadata;
   readonly ownerAddress: string;
   readonly scope: string;
   readonly dataHash: `0x${string}`;
@@ -156,6 +158,13 @@ export type RegistryBatchResult =
       readonly kind: "precondition_failed";
       readonly failure: RegistryRequirementFailure | null;
     };
+
+/** Definitive atomic refusal: retain every run stamp until authority catches up. */
+export class RegistryStampAheadError extends Error {
+  constructor(readonly registryTimeMs: number | null) {
+    super("STAMP_AHEAD_OF_REGISTRY");
+  }
+}
 
 /** Neither committed nor refused: resend the persisted request unchanged. */
 export class AmbiguousRegistryReplyError extends Error {

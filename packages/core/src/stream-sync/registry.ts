@@ -32,6 +32,7 @@ import {
   ChangeCursorRejectedError,
   ChangeFeedAbsentError,
   RegistryRefusedError,
+  RegistryStampAheadError,
   RegistryBatchRouteMissingError,
   changeCursorFromWire,
   changeCursorToWire,
@@ -477,6 +478,9 @@ export function createGatewayStreamSyncRegistry(
           scope: request.scope,
           dataHash: request.dataHash,
           metadataHash: request.metadataHash,
+          ...(request.metadata === undefined
+            ? {}
+            : { metadata: request.metadata }),
           expectedVersion: request.expectedVersion,
           exclusive: true,
           ...(requires && { requires: requires.map(wireRequirement) }),
@@ -490,6 +494,17 @@ export function createGatewayStreamSyncRegistry(
     if (res.status >= 200 && res.status < 300) return { kind: "committed" };
     if (res.status === 409) {
       const body = await jsonOf(res);
+      const record = asRecord(body);
+      if (record?.code === "STAMP_AHEAD_OF_REGISTRY") {
+        const registryTimeMs =
+          Number.isSafeInteger(record.registryTimeMs) &&
+          Number(record.registryTimeMs) >= 0
+            ? Number(record.registryTimeMs)
+            : null;
+        if (registryTimeMs !== null)
+          options.stampClock?.refresh(registryTimeMs);
+        throw new RegistryStampAheadError(registryTimeMs);
+      }
       const failure = requirementFailure(body);
       if (failure) return { kind: "precondition_failed", failure };
       const latest = asRecord(body)?.latestVersion;
@@ -585,6 +600,7 @@ export function createGatewayStreamSyncRegistry(
               scope: row.scope,
               dataHash: row.dataHash,
               metadataHash: row.metadataHash,
+              ...(row.metadata === undefined ? {} : { metadata: row.metadata }),
               expectedVersion: row.expectedVersion,
               signature: row.signature,
               ...(row.expectedHeadAbsent !== undefined && {
@@ -615,6 +631,17 @@ export function createGatewayStreamSyncRegistry(
         // A body without the detail is a failed condition: the caller reads
         // the row.
         const body = await jsonOf(res);
+        const record = asRecord(body);
+        if (record?.code === "STAMP_AHEAD_OF_REGISTRY") {
+          const registryTimeMs =
+            Number.isSafeInteger(record.registryTimeMs) &&
+            Number(record.registryTimeMs) >= 0
+              ? Number(record.registryTimeMs)
+              : null;
+          if (registryTimeMs !== null)
+            options.stampClock?.refresh(registryTimeMs);
+          throw new RegistryStampAheadError(registryTimeMs);
+        }
         if (asRecord(body)?.error === "conflict") {
           return refusedRowsOf(request, body);
         }

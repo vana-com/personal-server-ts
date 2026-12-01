@@ -1,3 +1,8 @@
+import type { SignedRegistryBatch } from "../../../core/src/stream-sync/ports.js";
+import { mkdtempSync, rmSync } from "node:fs";
+import { join } from "node:path";
+import { homedir } from "node:os";
+import { createGatewayStreamSyncRegistry } from "../../../core/src/stream-sync/registry.js";
 import { afterEach, expect, it, vi } from "vitest";
 import {
   createLocalSync,
@@ -15,15 +20,20 @@ import { endRequest } from "../../../core/src/test-utils/run-end.js";
 import { openBetterSqlite3 } from "./better-sqlite3-driver.js";
 const owner = `0x${"11".repeat(20)}` as const;
 const drivers: SqlDriver[] = [];
+const dirs: string[] = [];
 afterEach(async () => {
   vi.useRealTimers();
   for (const d of drivers.splice(0)) await d.close();
+  for (const dir of dirs.splice(0))
+    rmSync(dir, { recursive: true, force: true });
 });
 async function world(
   registry = new MemoryStreamSyncRegistry(),
   blobs = createMemoryStreamSyncBlobs(),
+  extra: Partial<LocalSyncDeps> = {},
+  path = ":memory:",
 ) {
-  const db = await openLocalDb(openBetterSqlite3(":memory:"), {
+  const db = await openLocalDb(openBetterSqlite3(path), {
     owner,
     network: "test",
     deviceId: "d",
@@ -52,6 +62,7 @@ async function world(
     signer: { signAddData: async () => "0x00" },
     logger: { info() {}, warn() {} },
     newOp: () => crypto.randomUUID(),
+    ...extra,
   };
   const sync = createLocalSync(deps, {
     resolveArtifact: () => ({
@@ -396,4 +407,220 @@ it("persists an audit event offline in a cold epoch, then stamps and drains it a
       "SELECT 1 FROM records WHERE connection_id LIKE 'pdpp.vana-system-%'",
     ),
   ).toEqual([]);
+});
+
+it("LowerRefusal: an open partly accepted legacy future run holds new operations at its original stamp", async () => {
+  const registry = new MemoryStreamSyncRegistry();
+  const w = await world(registry, undefined, { publishWhileCollecting: true });
+  const { createRunIntakeStore } =
+    await import("../../../core/src/localdb/run-intake.js");
+  const intake = createRunIntakeStore({
+    ...w.deps,
+    publishWhileCollecting: true,
+  });
+  await intake.begin(
+    "legacy",
+    {
+      connector: "fixture",
+      join: true,
+      streams: [{ name: "items" }],
+      artifactDigest: "fixture",
+      owner: { address: owner, leaseId: null },
+    },
+    {
+      connector: "fixture",
+      version: "1",
+      streams: [
+        { name: "items", primaryKey: ["id"], semantics: "mutable_state" },
+      ],
+    },
+  );
+  await w.db.batch([
+    { sql: "UPDATE runs SET o=4000 WHERE run_id='legacy'", params: [] },
+  ]);
+  await intake.batch("legacy", {
+    batch: 0,
+    records: [{ stream: "items", data: { id: "1", value: "accepted" } }],
+  });
+  await w.sync.publish();
+  const accepted = registry.log.length;
+  expect(accepted).toBeGreaterThan(0);
+  await intake.batch("legacy", {
+    batch: 1,
+    records: [{ stream: "items", data: { id: "2", value: "held" } }],
+  });
+  let sends = 0;
+  let registryTimeMs = 1000;
+  const originalPost = registry.postBatch.bind(registry);
+  const refusedBodies: unknown[] = [];
+  const gateway = createGatewayStreamSyncRegistry({
+    gatewayUrl: "https://gateway.test",
+    ownerAddress: owner,
+    stampClock: w.stampClock,
+    fetch: (async (_url, init) => {
+      refusedBodies.push(JSON.parse(String(init?.body)));
+      return new Response(
+        JSON.stringify({ code: "STAMP_AHEAD_OF_REGISTRY", registryTimeMs }),
+        { status: 409 },
+      );
+    }) as typeof fetch,
+  });
+  registry.postBatch = async (request) => {
+    sends++;
+    return registryTimeMs < 4000
+      ? gateway.postBatch!(request)
+      : originalPost(request);
+  };
+  registry.beforeRead = async () => w.stampClock.refresh(registryTimeMs);
+  await expect(w.sync.publish()).resolves.toBeDefined();
+  expect(await w.stamp("legacy")).toBe(4000);
+  expect(registry.log.length).toBe(accepted);
+  expect(sends).toBe(1);
+  await w.sync.publish();
+  expect(sends).toBe(1);
+  // Monotonic elapsed time may make the estimate eligible, but cannot release
+  // a refusal before an authority response reaches the unchanged held stamp.
+  for (let i = 0; i < 5000; i++) w.tick();
+  registryTimeMs = 3999;
+  await w.sync.publish();
+  expect(sends).toBe(1);
+  registryTimeMs = 4000;
+  await w.sync.publish();
+  expect(registry.log.length).toBeGreaterThan(accepted);
+  expect(await w.stamp("legacy")).toBe(4000);
+  expect(refusedBodies).toHaveLength(1);
+  expect(refusedBodies[0]).toMatchObject({
+    rows: [{ metadata: { v: 2, runStamps: [4000] } }],
+  });
+});
+
+it("restart preserves held run and pending stamps and bounds rebuilt publications including later intake", async () => {
+  const dir = mkdtempSync(join(homedir(), ".tmp/anchor-bound-restart-"));
+  dirs.push(dir);
+  const path = join(dir, "device.sqlite");
+  const registry = new MemoryStreamSyncRegistry();
+  const blobs = createMemoryStreamSyncBlobs();
+  const first = await world(
+    registry,
+    blobs,
+    { publishWhileCollecting: true },
+    path,
+  );
+  await first.sync.intake.begin("legacy", {
+    connector: "fixture",
+    artifactDigest: "fixture",
+    join: true,
+    streams: [{ name: "items" }],
+    owner: { address: owner, leaseId: null },
+  });
+  await first.db.batch([
+    { sql: "UPDATE runs SET o=4000 WHERE run_id='legacy'" },
+  ]);
+  await first.sync.intake.batch("legacy", {
+    batch: 0,
+    records: [{ stream: "items", data: { id: "accepted" } }],
+  });
+  await first.sync.publish();
+  expect(registry.log.length).toBeGreaterThan(0);
+  await first.sync.intake.batch("legacy", {
+    batch: 1,
+    records: [{ stream: "items", data: { id: "held" } }],
+  });
+  let authority = 1000;
+  let sends = 0;
+  const published: SignedRegistryBatch[] = [];
+  const originalPost = registry.postBatch.bind(registry);
+  let clock = first.deps.stampClock;
+  const gateway = createGatewayStreamSyncRegistry({
+    gatewayUrl: "https://gateway.test",
+    ownerAddress: owner,
+    fetch: (async (_url, init) => {
+      sends++;
+      const request = JSON.parse(String(init?.body));
+      published.push(request);
+      const max = Math.max(
+        0,
+        ...request.rows.flatMap(
+          (row: { metadata?: { runStamps: number[] } }) =>
+            row.metadata?.runStamps ?? [],
+        ),
+      );
+      if (max > authority)
+        return new Response(
+          JSON.stringify({
+            code: "STAMP_AHEAD_OF_REGISTRY",
+            registryTimeMs: authority,
+          }),
+          { status: 409 },
+        );
+      await originalPost(request);
+      return new Response(JSON.stringify({ success: true }), { status: 200 });
+    }) as typeof fetch,
+  });
+  registry.postBatch = (request) => gateway.postBatch!(request);
+  registry.beforeRead = async () => clock.refresh(authority);
+  await first.sync.publish();
+  expect(sends).toBe(1);
+  // Further intake in the still-open run keeps the held stamp before restart.
+  await first.sync.intake.batch("legacy", {
+    batch: 2,
+    records: [{ stream: "items", data: { id: "later" } }],
+  });
+  const pendingBefore = await first.db.query(
+    "SELECT stamp_o,stamp_r FROM record_changes ORDER BY seq",
+  );
+  await first.db.close();
+  drivers.splice(drivers.indexOf(first.db), 1);
+  clock = createRegistryStampClock({
+    monotonicNow: () => 0,
+    waitTimeoutMs: 20,
+  });
+  const restarted = await world(
+    registry,
+    blobs,
+    { publishWhileCollecting: true, stampClock: clock },
+    path,
+  );
+  expect(await restarted.stamp("legacy")).toBe(4000);
+  expect(
+    await restarted.db.query(
+      "SELECT stamp_o,stamp_r FROM record_changes ORDER BY seq",
+    ),
+  ).toEqual(pendingBefore);
+  expect(
+    await restarted.db.query("SELECT not_before FROM publication_clock_holds"),
+  ).toEqual([{ not_before: 4000 }]);
+  await restarted.sync.publish();
+  expect(sends).toBe(1);
+  expect(
+    await restarted.db.query(
+      "SELECT DISTINCT stamp_o,stamp_r FROM record_changes",
+    ),
+  ).toEqual([{ stamp_o: 4000, stamp_r: "legacy" }]);
+  authority = 4000;
+  await restarted.sync.publish();
+  expect(sends).toBeGreaterThan(1);
+  const rebuilt = published
+    .slice(1)
+    .flatMap((request) => request.rows)
+    .filter((row) => row.scope === "pdpp.fixture~.~log");
+  expect(rebuilt.length).toBeGreaterThan(0);
+  for (const row of rebuilt)
+    expect(row.metadata).toMatchObject({ v: 2, runStamps: [4000] });
+  expect(await restarted.stamp("legacy")).toBe(4000);
+  expect(
+    await restarted.db.query("SELECT not_before FROM publication_clock_holds"),
+  ).toEqual([]);
+  const reader = await world(registry, blobs);
+  const applied = await reader.sync.cycle();
+  expect(applied.connections.every((c) => c.error === null)).toBe(true);
+  expect(
+    await reader.db.query(
+      "SELECT record_key FROM records WHERE stream='items' ORDER BY record_key",
+    ),
+  ).toEqual([
+    { record_key: "accepted" },
+    { record_key: "held" },
+    { record_key: "later" },
+  ]);
 });

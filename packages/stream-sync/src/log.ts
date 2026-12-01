@@ -383,6 +383,8 @@ export interface SegmentRef {
 
 /** One snapshot part, as the head names it. */
 export interface SnapshotPartRef {
+  /** Stamps copied by this part, authenticated by the enclosing segment. */
+  readonly runStamps?: readonly number[];
   /** Keccak-256 of the clear part: blob `q-<hex>` (`snapshotPartBlobName`). */
   readonly dataHash: `0x${string}`;
   /** The CLEAR length. */
@@ -408,7 +410,16 @@ export type WireOperation = LogOperation | LogUpsertByRef;
  * `WireSegment` is the form encoded and decoded, whose upserts may name their
  * bodies out of line.
  */
+/** Encrypted declaration authenticated by the registry metadata commitment. */
+export interface LogPublicationDeclaration {
+  readonly v: 2;
+  readonly scope: string;
+  readonly collectedAt: string;
+  readonly runStamps: readonly number[];
+}
+
 export interface Segment<Op extends WireOperation = LogOperation> {
+  readonly metadata?: LogPublicationDeclaration;
   readonly format: LogFormat;
   readonly connector: string;
   readonly ns: string;
@@ -482,6 +493,7 @@ export type LogEntry = LogUpsert | LogDelete | LogOmitted;
 export type WireEntry = LogEntry | LogUpsertByRef;
 
 export interface SnapshotPart<E extends WireEntry = LogEntry> {
+  readonly metadata?: LogPublicationDeclaration;
   readonly format: LogFormat;
   readonly connector: string;
   readonly ns: string;
@@ -1174,7 +1186,10 @@ function streamsProblem(
 }
 
 function segmentProblem(value: Record<string, unknown>): string | null {
-  if (!exactKeys(value, SEGMENT_FIELDS))
+  if (
+    !exactKeys(value, SEGMENT_FIELDS) &&
+    !exactKeys(value, [...SEGMENT_FIELDS, "metadata"].sort())
+  )
     return `fields must be exactly: ${SEGMENT_FIELDS.join(", ")}`;
   const v = value;
   if (typeof v["connector"] !== "string" || v["connector"] === "")
@@ -1213,7 +1228,8 @@ function segmentProblem(value: Record<string, unknown>): string | null {
       parts.some(
         (h) =>
           !isPlainObject(h) ||
-          !exactKeys(h, SNAPSHOT_PART_REF_FIELDS) ||
+          (!exactKeys(h, SNAPSHOT_PART_REF_FIELDS) &&
+            !exactKeys(h, [...SNAPSHOT_PART_REF_FIELDS, "runStamps"])) ||
           typeof h["dataHash"] !== "string" ||
           !REGISTRY_HASH.test(h["dataHash"]) ||
           !isCount(h["bytes"], 1),
@@ -1312,6 +1328,7 @@ function metaToWire(m: LogStreamMeta): Record<string, unknown> {
 
 function toWire(segment: WireSegment): Record<string, unknown> {
   return {
+    ...(segment.metadata === undefined ? {} : { metadata: segment.metadata }),
     base: segment.base,
     connector: segment.connector,
     format: segment.format,
@@ -1332,6 +1349,7 @@ function toWire(segment: WireSegment): Record<string, unknown> {
           parts: segment.snapshot.parts.map((h) => ({
             bytes: h.bytes,
             dataHash: h.dataHash,
+            ...(h.runStamps === undefined ? {} : { runStamps: h.runStamps }),
           })),
           position: segment.snapshot.position,
         }
@@ -1448,6 +1466,9 @@ export function decodeSegment(bytes: Uint8Array): DecodedSegment {
   return {
     kind: "ok",
     segment: {
+      ...(hasOwn(p, "metadata")
+        ? { metadata: p["metadata"] as LogPublicationDeclaration }
+        : {}),
       format: format as LogFormat,
       connector: p["connector"] as string,
       ns: p["ns"] as string,
@@ -1515,7 +1536,10 @@ export async function verifySegment(
 // ---------------------------------------------------------------------------
 
 function partProblem(value: Record<string, unknown>): string | null {
-  if (!exactKeys(value, SNAPSHOT_PART_FIELDS))
+  if (
+    !exactKeys(value, SNAPSHOT_PART_FIELDS) &&
+    !exactKeys(value, [...SNAPSHOT_PART_FIELDS, "metadata"].sort())
+  )
     return `fields must be exactly: ${SNAPSHOT_PART_FIELDS.join(", ")}`;
   if (typeof value["connector"] !== "string" || value["connector"] === "")
     return "connector must be non-empty";
@@ -1559,6 +1583,7 @@ function partProblem(value: Record<string, unknown>): string | null {
 /** Canonical clear part bytes. Throws on a part that would not decode. */
 export function encodeSnapshotPart(part: WireSnapshotPart): Uint8Array {
   const wire = {
+    ...(part.metadata === undefined ? {} : { metadata: part.metadata }),
     connector: part.connector,
     entries: part.entries.map(opToWire),
     format: part.format,
@@ -1615,6 +1640,9 @@ export function decodeSnapshotPart(bytes: Uint8Array): DecodedSnapshotPart {
   return {
     kind: "ok",
     part: {
+      ...(hasOwn(p, "metadata")
+        ? { metadata: p["metadata"] as LogPublicationDeclaration }
+        : {}),
       format: format as LogFormat,
       connector: p["connector"] as string,
       ns: p["ns"] as string,

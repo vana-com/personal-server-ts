@@ -82,6 +82,7 @@ export async function rebaseOnLog(
           context,
           part.dataHash,
           snapshot!.position,
+          part.runStamps,
         ),
       );
     for (const ref of lost)

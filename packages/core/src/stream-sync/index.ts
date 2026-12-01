@@ -29,3 +29,5 @@ export {
 } from "./normalize-raw-end.js";
 
 export * from "./stamp-clock.js";
+
+export * from "./log-metadata.js";

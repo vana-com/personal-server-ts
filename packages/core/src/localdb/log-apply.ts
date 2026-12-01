@@ -1,4 +1,8 @@
 import {
+  assertStreamLogDeclaration,
+  streamLogMetadataHash,
+} from "../stream-sync/log-metadata.js";
+import {
   loadBootstrap,
   discardBootstrap,
   FalseRemovalFact,
@@ -254,6 +258,16 @@ export async function applyLog(
         read.dataHash,
         read.version,
       );
+      if (
+        !named.segment.metadata ||
+        (
+          await streamLogMetadataHash(
+            { ...named.segment.metadata, sizeBytes: named.cipherBytes },
+            deps.streamCrypto,
+          )
+        ).toLowerCase() !== read.metadataHash.toLowerCase()
+      )
+        throw new Error("apply: stream-log metadata hash mismatch");
       return rebase(
         [
           ...named.segment.refs,
@@ -283,6 +297,16 @@ export async function applyLog(
     read.version,
   );
   const head = newest.segment;
+  if (
+    !head.metadata ||
+    (
+      await streamLogMetadataHash(
+        { ...head.metadata, sizeBytes: newest.cipherBytes },
+        deps.streamCrypto,
+      )
+    ).toLowerCase() !== read.metadataHash.toLowerCase()
+  )
+    throw new Error("apply: stream-log metadata hash mismatch");
   if (head.generation < context.generation) {
     if (pending !== null)
       throw unfinishedKeyedLoad(pending, "the log is of an earlier lifetime");
@@ -609,6 +633,7 @@ function snapshotItems(
         context,
         ref.dataHash,
         snapshot.position,
+        ref.runStamps,
       );
       if (part.index !== index)
         throw new Error("apply: invalid log snapshot part (inconsistent)");
@@ -709,6 +734,20 @@ export async function fetchWireSegment(
     throw new Error(
       `apply: invalid log segment ${position} (${verified.kind})`,
     );
+  // The current head is checked against the registry metadataHash. Historical
+  // declarations are authenticated transitively by refs' enclosing dataHash.
+  const copiedStamps: number[] = [];
+  for (const ref of verified.segment.snapshot?.parts ?? []) {
+    if (!ref.runStamps)
+      throw new Error("apply: snapshot ref has no declaration");
+    for (const stamp of ref.runStamps) copiedStamps.push(stamp);
+  }
+  assertStreamLogDeclaration(
+    verified.segment.metadata,
+    scope,
+    verified.segment.operations,
+    copiedStamps,
+  );
   return {
     segment: verified.segment,
     bytes: verified.bytes,
@@ -726,6 +765,7 @@ export async function fetchSnapshotPart(
   context: Pick<LogApplyContext, "connector" | "ns" | "keyCheck">,
   dataHash: string,
   position: number,
+  declaredStamps: readonly number[] | undefined,
   deletionsOnly = false,
 ): Promise<SnapshotPart> {
   const part = await fetchWireSnapshotPart(
@@ -734,6 +774,7 @@ export async function fetchSnapshotPart(
     context,
     dataHash,
     position,
+    declaredStamps,
   );
   return {
     ...part,
@@ -754,6 +795,7 @@ export async function fetchWireSnapshotPart(
   context: Pick<LogApplyContext, "connector" | "ns" | "keyCheck">,
   dataHash: string,
   position: number,
+  declaredStamps: readonly number[] | undefined,
 ): Promise<WireSnapshotPart> {
   const cipher = await deps.blobs.get(
     `${scope}/${snapshotPartBlobName(dataHash)}`,
@@ -777,6 +819,17 @@ export async function fetchWireSnapshotPart(
     );
   if (verified.kind !== "ok")
     throw new Error(`apply: invalid log snapshot part (${verified.kind})`);
+  assertStreamLogDeclaration(
+    verified.part.metadata,
+    scope,
+    verified.part.entries,
+  );
+  if (
+    !declaredStamps ||
+    JSON.stringify(declaredStamps) !==
+      JSON.stringify(verified.part.metadata.runStamps)
+  )
+    throw new Error("apply: snapshot part differs from enclosing declaration");
   return verified.part;
 }
 
@@ -962,6 +1015,7 @@ async function loadProgressivelyWith(
         context,
         partRefs[index]!.dataHash,
         snapshot!.position,
+        partRefs[index]!.runStamps,
       );
       fetching.catch(() => undefined);
       parts[index] = fetching;
@@ -1307,6 +1361,7 @@ async function loadProgressivelyWith(
         context,
         pointer.parts[0]!.dataHash,
         pointer.position,
+        pointer.parts[0]!.runStamps,
       );
       for (const meta of part.streams)
         if (streams.includes(meta.stream) && !found.has(meta.stream))

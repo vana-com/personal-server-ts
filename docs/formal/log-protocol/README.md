@@ -944,3 +944,30 @@ read in full before its first apply, as before.
 
 Run: `java -XX:+UseParallelGC -cp tla2tools.jar tlc2.TLC -workers 2 -config
 PartialView.cfg PartialView` (and the other two configs), with `nice -n 19`.
+
+## Anchored HLC with registry bound (2026-11-30)
+
+Stream-log publications use the v2 canonical metadata preimage `{v:2, scope,
+collectedAt, sizeBytes, runStamps}`. The encrypted segment or snapshot part holds
+`{v, scope, collectedAt, runStamps}`; ciphertext length supplies `sizeBytes` after
+encryption and on download. Additions and root publications retain their existing
+metadata contract. The checked design and its bounded results are recorded at
+[design/clock-anchor c344f3698](https://github.com/vana-com/personal-server-ts/blob/c344f36985779ca4caad0649f84c71a0c40da762/docs/formal/log-protocol/README.md#anchored-hlc-with-registry-bound-2026-11-30).
+
+A reader compares the current head's reconstructed metadata hash with the registry
+row; historical declarations are authenticated transitively by their enclosing
+data hashes. Each snapshot-part reference carries its part's declared stamps, so
+the head declares their union without downloading later parts before progressive
+loading can start; a part must match both its own entries and its enclosing
+reference before materialization.
+
+A definitive `STAMP_AHEAD_OF_REGISTRY` refusal retains the run and pending rows at
+their original stamps, persists the publication hold, and yields the loop. Only a
+trusted registry response at or above the held stamp releases that hold; elapsed
+monotonic time alone does not. After restart the existing planner may rebuild the
+candidate, including later intake from the still-open run at the same held stamp;
+its complete declaration is checked and bounded again without rewriting stamps or
+rebuilding the projection. Exact candidate ciphertext is not durable.
+
+The larger anchor-wait TLC rerun was stopped by the lead, not run to completion;
+it remains owed. No TLC result for this implementation is claimed here.

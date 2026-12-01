@@ -7,6 +7,7 @@ import type { StampClock } from "../stream-sync/stamp-clock.js";
 export function testStampClock(registryNow: () => number): StampClock {
   let tick = 0;
   return {
+    lastSample: () => Math.max(tick, Math.trunc(registryNow())),
     now: () => Math.max(tick, Math.trunc(registryNow())),
     refresh: (ms) => {
       tick = Math.max(tick, ms);

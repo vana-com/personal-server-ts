@@ -8,14 +8,17 @@ it("uses registry time and monotonic elapsed, never a fast device wall clock", a
   let monotonic = 10;
   const clock = createRegistryStampClock({ monotonicNow: () => monotonic });
   expect(clock.now()).toBeNull();
+  expect(clock.lastSample()).toBeNull();
   clock.refresh(1000);
   expect(clock.now()).toBe(1000);
   monotonic = 12.9;
   expect(clock.now()).toBe(1002);
+  expect(clock.lastSample()).toBe(1000);
   clock.refresh(999);
   expect(clock.now()).toBe(1002);
   monotonic = 14;
   expect(clock.now()).toBe(1004);
+  expect(clock.lastSample()).toBe(1000);
   vi.restoreAllMocks();
 });
 

@@ -784,4 +784,9 @@ END`,
     // tombstones and floors instead of a scan of retained run history.
     `CREATE INDEX runs_collecting_by_stamp ON runs(connection_id, state, o DESC, run_id DESC)`,
   ],
+  [
+    `CREATE TABLE publication_clock_holds (
+      connection_id TEXT PRIMARY KEY REFERENCES connections(connection_id) ON DELETE CASCADE,
+      generation INTEGER NOT NULL, not_before INTEGER NOT NULL) WITHOUT ROWID`,
+  ],
 ];

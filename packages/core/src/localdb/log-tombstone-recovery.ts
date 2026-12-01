@@ -65,13 +65,14 @@ export async function recoverLogTombstones(
       );
       if (statements.length > 0) await deps.db.batch(statements);
     };
-    for (const { dataHash } of log.snapshot?.parts ?? []) {
+    for (const { dataHash, runStamps } of log.snapshot?.parts ?? []) {
       const part = await fetchSnapshotPart(
         deps,
         scope,
         context,
         dataHash,
         log.snapshot!.position,
+        runStamps,
         true,
       );
       await write(part.streams, part.entries as (LogOperation | LogOmitted)[]);
