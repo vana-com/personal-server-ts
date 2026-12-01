@@ -19,3 +19,6 @@ packages/core/src/legacy-projection/legacy-schemas
 packages/core/src/legacy-projection/declarations
 packages/core/src/legacy-projection/github-browser-0.2.0-oracle.mjs
 packages/core/parity-oracle
+
+# Suite evidence, hashed byte-for-byte into evidence.json.
+docs/pdpp-core-conformance/run-*/

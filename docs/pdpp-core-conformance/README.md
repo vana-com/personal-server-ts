@@ -49,3 +49,26 @@ identity appears only as digests. `private-diagnostics.json` holds raw captures
 and must not be published or committed. `evidence.json` lists every case with
 its outcome and the digests of the reports, the deployment manifest and the
 adapter fixture manifest.
+
+## Result on `main` plus this adapter
+
+Run `run-2c23859/` binds to target commit
+`2c23859763dc7354170451c35bf666ef77ddc97d` (the adapter commit on top of `main`
+at `3fc28f67f`) and suite commit `b9bd815ff70dac5ac5b1d35c7abc18bcbe823613`.
+The suite exited `1`: a failure was observed. Of 273 registered case outcomes,
+3 passed, 5 failed, 253 were skipped and 12 were unsupported.
+
+The failures are the locked-Core wire changes that `main` does not carry yet:
+`PDPP-Version: 0.1` negotiation (RS-11) and the `{ type, grant }` authorization
+result in token and introspection responses (AS-3, AS-11, AS-32). Draft PR #895
+implements those. Because the suite confirms version negotiation first, most
+resource-server cases are skipped on `main`, not passed.
+
+Most skips name a hook this adapter does not supply yet (selection and
+declaration fixtures, staged approval, the lifecycle deployment). Skipped is
+not passed; the suite counts it as incomplete evidence.
+
+Check the digests with `sha256sum` against `evidence.json`:
+`report.json`, `deployment-manifest.json` and `adapter-fixture-manifest.json`.
+The manifests are the exact bytes the suite hashed into its review identity.
+`requirements.json` and the private diagnostics are not committed.
