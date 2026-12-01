@@ -356,6 +356,40 @@ export function createGatewayStreamSyncRegistry(
 
   type OwnerRow = { scope: string; read: ControlRead };
 
+  /** Listing and change probes accept exactly the same owner-page envelope. */
+  function parseOwnerPage(body: unknown): {
+    dataPoints: RegistryRow[];
+    streamRows: OwnerRow[];
+    nextCursor: string | null;
+  } {
+    const envelope = body as {
+      data?: { dataPoints?: RegistryRow[] };
+      pagination?: { hasMore?: boolean; nextCursor?: string | null };
+    } | null;
+    const dataPoints = envelope?.data?.dataPoints;
+    if (!Array.isArray(dataPoints))
+      throw new Error("registry listing has no data point array");
+    const streamRows: OwnerRow[] = [];
+    for (const row of dataPoints) {
+      if (!row || typeof row.scope !== "string" || row.scope.trim() === "")
+        throw new Error("registry listing has a row without a scope");
+      // Legacy rows outside the stream-sync grammar are kept in the owner's
+      // raw page but do not need the stream-sync row contract.
+      if (parseScope(row.scope) !== null)
+        streamRows.push({ scope: row.scope, read: toControlRead(row) });
+    }
+    const page = envelope?.pagination;
+    if (typeof page?.hasMore !== "boolean")
+      throw new Error("registry listing has no valid pagination marker");
+    if (page.hasMore === false)
+      return { dataPoints, streamRows, nextCursor: null };
+    if (typeof page.nextCursor !== "string" || page.nextCursor === "")
+      throw new Error(
+        "registry listing says more rows follow but gives no cursor",
+      );
+    return { dataPoints, streamRows, nextCursor: page.nextCursor };
+  }
+
   /** Page through every owner row. */
   async function fetchOwnerRows(signal?: AbortSignal): Promise<OwnerRow[]> {
     const out: OwnerRow[] = [];
@@ -375,50 +409,13 @@ export function createGatewayStreamSyncRegistry(
       if (!res.ok) {
         throw new Error(`registry listing failed: ${res.status}`);
       }
-      const envelope = (await bodyForRead(res)) as {
-        data?: { dataPoints?: RegistryRow[] };
-        pagination?: { hasMore?: boolean; nextCursor?: string | null };
-      } | null;
-      const rows = envelope?.data?.dataPoints;
-      if (!Array.isArray(rows)) {
-        throw new Error("registry listing has no data point array");
-      }
-      for (const row of rows) {
-        if (!row || typeof row.scope !== "string" || row.scope.trim() === "") {
-          throw new Error("registry listing has a row without a scope");
-        }
-        // A row outside the stream-sync scope grammar is not a stream-sync
-        // row at all: old raw names (`pdpp.<c>.<s>`, no `~`) and any other
-        // owner's rows never parse, so a partial legacy row of that kind
-        // must not abort the whole listing. Skip it before strict decoding.
-        // A row whose scope does parse but whose version or hashes are
-        // invalid still throws below, so a malformed in-scope row stays
-        // explicit and never silently drops out of a listing a destructive
-        // caller relies on.
-        if (parseScope(row.scope) === null) continue;
-        out.push({ scope: row.scope, read: toControlRead(row) });
-      }
-      // A delete depends on the whole listing: a missing or inconsistent page
-      // marker must fail, not end the listing early.
-      const page = envelope?.pagination;
-      if (typeof page?.hasMore !== "boolean") {
-        throw new Error("registry listing has no valid pagination marker");
-      }
-      if (page.hasMore === false) {
-        cursor = null;
-      } else if (
-        typeof page.nextCursor === "string" &&
-        page.nextCursor !== ""
-      ) {
-        if (seenCursors.has(page.nextCursor)) {
+      const page = parseOwnerPage(await bodyForRead(res));
+      out.push(...page.streamRows);
+      cursor = page.nextCursor;
+      if (cursor !== null) {
+        if (seenCursors.has(cursor))
           throw new Error("registry listing repeated a cursor");
-        }
-        seenCursors.add(page.nextCursor);
-        cursor = page.nextCursor;
-      } else {
-        throw new Error(
-          "registry listing says more rows follow but gives no cursor",
-        );
+        seenCursors.add(cursor);
       }
       sampleValidatedResponse(res);
     } while (cursor !== null);
@@ -786,35 +783,23 @@ export function createGatewayStreamSyncRegistry(
       if (!res.ok) {
         throw new Error(`registry change probe failed: ${res.status}`);
       }
-      const envelope = (await res.json()) as {
-        data?: { dataPoints?: RegistryRow[] };
-        pagination?: { hasMore?: unknown };
-      };
-      const rows = envelope.data?.dataPoints ?? [];
-      if (
-        Array.isArray(envelope.data?.dataPoints) &&
-        typeof envelope.pagination?.hasMore === "boolean" &&
-        rows.every((row) => {
-          try {
-            toControlRead(row);
-            return typeof row.scope === "string";
-          } catch {
-            return false;
-          }
-        })
-      )
+      const page = parseOwnerPage(await bodyForRead(res));
+      const newest = page.dataPoints[0];
+      if (newest === undefined) {
         sampleValidatedResponse(res);
-      if (rows.length === 0) return null;
+        return null;
+      }
       // Newest change first (`changedAt`, then id): the gateway stamps it on
       // every write, tombstone and revive of a row. The marker fingerprints
       // this one row. Another row stamped in the same millisecond leaves it
       // unchanged, so equal markers are not proof of "nothing changed": the
       // caller's timer cycle, or the push's position, is the completeness guarantee.
-      const newest = rows[0] as RegistryRow & { id?: unknown };
       if (typeof newest.changedAt !== "string" || newest.changedAt === "") {
         return undefined;
       }
-      return `${newest.changedAt}|${String(newest.id)}|${String(newest.expectedVersion)}`;
+      const marker = `${newest.changedAt}|${String(asRecord(newest)?.id)}|${String(newest.expectedVersion)}`;
+      sampleValidatedResponse(res);
+      return marker;
     },
 
     async waitForChange(after, waitMs, signal, since) {
