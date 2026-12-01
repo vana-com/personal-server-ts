@@ -102,9 +102,11 @@ export async function readBoundedResponse(
   response: Response,
   budget: ByteBudget,
 ): Promise<Uint8Array> {
-  budget.charge();
   const body = response.body;
-  if (!body) return new Uint8Array();
+  if (!body) {
+    budget.charge();
+    return new Uint8Array();
+  }
   const reader = body.getReader();
   const abort = () => {
     void reader.cancel(budget.signal?.reason).catch(() => {});
