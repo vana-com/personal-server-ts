@@ -338,62 +338,71 @@ export function compactTombstones(connectionId: string): SqlStatement[] {
  *   - a delete or omission the log carried (`log_tombstones_by_stamp`);
  *   - a tombstone an open run needs, and the watermark of those compaction
  *     dropped;
- *   - a stream's floor, which refuses a run that starts below it.
- * An earlier run of this device leaves its stamp in one of these (a row, a
- * tombstone or a floor) when it changed anything, so it needs no scan of `runs`.
+ *   - a stream's floor, which refuses a run that starts below it;
+ *   - every other collecting run of this connection, including its staged or
+ *     not-yet-collected rows. The current begin is excluded: its proposal is
+ *     not a predecessor. Ended runs leave conflicting evidence above.
  */
-const HELD_STAMP = `SELECT o, r FROM (
+function heldStamp(connection: string, run: string): string {
+  return `SELECT o, r FROM (
         WITH RECURSIVE s(stream) AS (
-          SELECT MIN(stream) FROM records WHERE connection_id = runs.connection_id
+          SELECT MIN(stream) FROM records WHERE connection_id = ${connection}
           UNION ALL
           SELECT (SELECT MIN(stream) FROM records
-                   WHERE connection_id = runs.connection_id AND stream > s.stream)
+                   WHERE connection_id = ${connection} AND stream > s.stream)
             FROM s WHERE s.stream IS NOT NULL)
         SELECT (SELECT COALESCE(x.seen_o, x.stamp_o) FROM records x
-                 WHERE x.connection_id = runs.connection_id AND x.stream = s.stream
+                 WHERE x.connection_id = ${connection} AND x.stream = s.stream
                  ORDER BY COALESCE(x.seen_o, x.stamp_o) DESC, COALESCE(x.seen_r, x.stamp_r) DESC LIMIT 1) AS o,
                (SELECT COALESCE(x.seen_r, x.stamp_r) FROM records x
-                 WHERE x.connection_id = runs.connection_id AND x.stream = s.stream
+                 WHERE x.connection_id = ${connection} AND x.stream = s.stream
                  ORDER BY COALESCE(x.seen_o, x.stamp_o) DESC, COALESCE(x.seen_r, x.stamp_r) DESC LIMIT 1) AS r
           FROM s WHERE s.stream IS NOT NULL
         UNION ALL SELECT * FROM (SELECT stamp_o, stamp_r FROM log_tombstones
-          WHERE connection_id = runs.connection_id ORDER BY stamp_o DESC, stamp_r DESC LIMIT 1)
+          WHERE connection_id = ${connection} ORDER BY stamp_o DESC, stamp_r DESC LIMIT 1)
         UNION ALL SELECT * FROM (SELECT stamp_o, stamp_r FROM record_tombstones
-          WHERE connection_id = runs.connection_id ORDER BY stamp_o DESC, stamp_r DESC LIMIT 1)
+          WHERE connection_id = ${connection} ORDER BY stamp_o DESC, stamp_r DESC LIMIT 1)
         UNION ALL SELECT * FROM (SELECT floor_o, floor_r FROM stream_state
-          WHERE connection_id = runs.connection_id AND floor_o IS NOT NULL
+          WHERE connection_id = ${connection} AND floor_o IS NOT NULL
           ORDER BY floor_o DESC, floor_r DESC LIMIT 1)
+        UNION ALL SELECT * FROM (SELECT pending.o, pending.run_id FROM runs pending
+          WHERE pending.connection_id = ${connection} AND pending.state = 'collecting'
+            AND pending.run_id <> ${run}
+          ORDER BY pending.o DESC, pending.run_id DESC LIMIT 1)
         UNION ALL SELECT tombstone_wm_o, tombstone_wm_r FROM connections
-          WHERE connection_id = runs.connection_id AND tombstone_wm_o IS NOT NULL)
+          WHERE connection_id = ${connection} AND tombstone_wm_o IS NOT NULL)
       WHERE o IS NOT NULL ORDER BY o DESC, r DESC LIMIT 1`;
+}
 
 /**
- * Raise a new run's `o` until its stamp `(o, run_id)` is above every stamp this
- * device holds for the connection (`HELD_STAMP`, which includes the tombstone
- * watermark). This is the one place a run's start stamp is set from local
- * state; the device clock only proposes it.
- *
- * The bound is a hybrid logical clock, `max(clock, held)` with the run id as
- * the tie-break: a run that begins after this device applied a version never
- * loses to it because the clock that wrote it ran fast. A tombstone below the
- * watermark is gone, so a run that stamped below it (a caller-supplied old
- * `observedAt`) could also admit back a row a newer run deleted. A run that
- * ties the held stamp keeps `o` when its id sorts after the stamp's, and
- * starts one above otherwise. A device that holds no newer stamp keeps `o`.
- *
- * Runs in the begin batch, after the run row is inserted and before compaction
- * counts it.
+ * Clamp a proposal against accepted AND pending evidence in the begin transaction.
+ * NULL means the id loses the tie and time must advance: the begin trigger rolls
+ * back the batch, then its caller waits outside the transaction and retries.
+ * No logical +1 is generated. Existing future evidence is preserved as specified.
  */
-export function clampRunStart(runId: string): SqlStatement {
+export function clampRunStart(runId: string, estimate: number): SqlStatement {
   return {
-    sql: `UPDATE runs SET o = COALESCE((SELECT CASE
-          WHEN (runs.o, runs.run_id) > (h.o, h.r) THEN runs.o
+    sql: `UPDATE runs SET o = (SELECT CASE
+          WHEN h.o IS NULL OR (runs.o, runs.run_id) > (h.o, h.r) THEN runs.o
           WHEN runs.run_id > h.r THEN h.o
-          ELSE h.o + 1 END
-        FROM (${HELD_STAMP}) h), runs.o)
+          WHEN ? > h.o THEN ?
+          ELSE NULL END
+        FROM (SELECT 1) LEFT JOIN (${heldStamp("runs.connection_id", "runs.run_id")}) h ON 1)
       WHERE run_id = ?`,
-    params: [runId],
+    params: [estimate, estimate, runId],
   };
+}
+
+/** Read after a rolled-back begin, solely to choose the wait; the transaction rechecks it. */
+export async function heldRunStamp(
+  deps: LocalSyncDeps,
+  connectionId: string,
+  runId: string,
+): Promise<number> {
+  const sql = `WITH held_scope AS (SELECT ? AS connection_id, ? AS run_id)
+    ${heldStamp("(SELECT connection_id FROM held_scope)", "(SELECT run_id FROM held_scope)")}`;
+  const [held] = await deps.db.query<{ o: number }>(sql, [connectionId, runId]);
+  return held?.o ?? 0;
 }
 
 /**

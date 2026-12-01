@@ -1,3 +1,4 @@
+import { testStampClock } from "../../../core/src/test-utils/stamp-clock.js";
 import { mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -74,6 +75,7 @@ function history(db: SqlDriver, behind?: (id: string) => boolean) {
   );
   const deps = {
     db,
+    stampClock: testStampClock(() => NOW),
     now: () => NOW,
     queue: forbidden,
     registry: forbidden,

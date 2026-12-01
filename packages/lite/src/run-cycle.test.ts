@@ -1,3 +1,4 @@
+import { testStampClock } from "../../core/src/test-utils/stamp-clock.js";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -110,6 +111,7 @@ async function world() {
       autoStartSync: false,
       localDb: { openDriver: async () => openBetterSqlite3(dbPath) },
       accountStorageMode: { owner: account.address, read: () => "switched" },
+      streamSyncStampClock: testStampClock(() => Date.now()),
       streamSyncRegistry: registry,
       streamSyncBlobs: blobs,
       streamSyncDeclarations: () => declaration,
@@ -146,6 +148,7 @@ async function world() {
       keys: createStreamSyncKeyPorts(signature),
       signer: { signAddData: async () => "0x00" },
       logger: { info: vi.fn(), warn: vi.fn() },
+      stampClock: testStampClock(() => 2000),
       now: () => 2000,
       newOp: () => crypto.randomUUID(),
     },

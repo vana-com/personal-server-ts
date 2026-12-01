@@ -1,3 +1,4 @@
+import { testStampClock } from "../../../core/src/test-utils/stamp-clock.js";
 import { createMemoryStreamSyncBlobs } from "../../../core/src/stream-sync/memory-registry.js";
 import { createHash } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -55,6 +56,7 @@ async function fresh() {
     },
     signer: { signAddData: vi.fn() },
     logger: { info: vi.fn(), warn: vi.fn() },
+    stampClock: testStampClock(() => 100),
     now: () => 100,
     newOp: () => "op",
   };

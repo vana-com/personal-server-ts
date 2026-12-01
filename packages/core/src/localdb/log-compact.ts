@@ -1,3 +1,9 @@
+import {
+  streamLogRunStamps,
+  streamLogRunStampsDigest,
+  snapshotPartDeclaration,
+  assertStreamLogDeclaration,
+} from "../stream-sync/log-metadata.js";
 // Compaction of the stream-sync log (stream-sync/src/log.ts, "Compaction").
 //
 // The writer that is about to commit a segment first asks whether the log has
@@ -145,6 +151,7 @@ export async function compactLog(
               context,
               source.part.dataHash,
               log.snapshot!.position,
+              snapshotPartDeclaration(source.part),
             )
           : (
               await fetchWireSegment(
@@ -178,14 +185,41 @@ export async function compactLog(
       },
       target,
     );
-    const pointer: { dataHash: `0x${string}`; bytes: number }[] = [];
+    const pointer: {
+      dataHash: `0x${string}`;
+      bytes: number;
+      maxRunStamp: number;
+      runStampsDigest: `0x${string}`;
+    }[] = [];
     const seal = async (part: WireSnapshotPart) => {
-      const clear = encodeSnapshotPart(part);
+      const metadata = {
+        v: 2 as const,
+        scope: input.scope,
+        collectedAt: new Date(await deps.stampClock.waitUntil()).toISOString(),
+        maxRunStamp: streamLogRunStamps(part.entries).at(-1) ?? 0,
+        runStampsDigest: streamLogRunStampsDigest(
+          streamLogRunStamps(part.entries),
+          deps.streamCrypto,
+        ),
+      };
+      assertStreamLogDeclaration(
+        metadata,
+        input.scope,
+        part.entries,
+        0,
+        deps.streamCrypto,
+      );
+      const clear = encodeSnapshotPart({ ...part, metadata });
       const { dataHash } = await digestSnapshotPart(
         keccakOf(deps.streamCrypto),
         clear,
       );
-      pointer.push({ dataHash, bytes: clear.length });
+      pointer.push({
+        dataHash,
+        bytes: clear.length,
+        maxRunStamp: metadata.maxRunStamp,
+        runStampsDigest: metadata.runStampsDigest,
+      });
       await spool.add(
         snapshotPartBlobName(dataHash),
         await deps.keys.encryptPart(input.scope, clear),

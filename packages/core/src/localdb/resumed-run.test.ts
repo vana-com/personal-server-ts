@@ -1,3 +1,4 @@
+import { testStampClock } from "../test-utils/stamp-clock.js";
 // A run that resumes a stream from a cursor read before the run (the
 // connection's checkpoint, `intake.checkpoint()`, handed to a remote collector
 // as its start state) is begun by the collector's host with `connect: true`,
@@ -120,6 +121,7 @@ describe("a run resumed from a cursor read before it began", () => {
         },
         signer: { signAddData: async () => "0x00" },
         logger: { info: vi.fn(), warn: vi.fn() },
+        stampClock: testStampClock(() => 1000),
         now: () => 1000,
         newOp: () => `op-${++op}`,
       },

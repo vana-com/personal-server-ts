@@ -944,3 +944,71 @@ read in full before its first apply, as before.
 
 Run: `java -XX:+UseParallelGC -cp tla2tools.jar tlc2.TLC -workers 2 -config
 PartialView.cfg PartialView` (and the other two configs), with `nice -n 19`.
+
+## Anchored HLC with registry bound (2026-11-30)
+
+New stream-log publications use the v2 canonical metadata preimage `{v:2, scope,
+collectedAt, sizeBytes, maxRunStamp, runStampsDigest}`. The encrypted segment or
+snapshot part holds the same fields except `sizeBytes`; writers and readers
+measure ciphertext length after encryption and on download. Additions and root
+publications retain their existing metadata contract. The checked design and its
+bounded results are recorded at
+[design/clock-anchor c344f3698](https://github.com/vana-com/personal-server-ts/blob/c344f36985779ca4caad0649f84c71a0c40da762/docs/formal/log-protocol/README.md#anchored-hlc-with-registry-bound-2026-11-30).
+
+`runStampsDigest` is lowercase keccak256 of RFC 8785 JCS of the sorted unique array
+of run times physically carried by this object's entries, including cutoffs and
+historical first-seen checkpoints. `maxRunStamp` is the maximum of those entries
+and every snapshot-part reference the segment carries. Each reference carries its
+part's own `{maxRunStamp, runStampsDigest}` pair. An empty object's own maximum is
+zero and its digest is keccak256 of `[]`. The metadata size is independent of the
+number of run times, so stamp count cannot exhaust the registry's request budget.
+
+For every fetched object, a reader recomputes its own entry digest and maximum;
+for a segment it also includes every part reference's maximum. A part must match
+both its own entries and its enclosing reference before materialization. The
+current declared head's reconstructed metadata hash must match the registry row;
+historical declarations are authenticated transitively by their enclosing data
+hashes. No later part must be fetched before progressive loading can start.
+
+A definitive `STAMP_AHEAD_OF_REGISTRY` refusal retains the run and pending rows at
+their original stamps, persists the publication hold, and yields the loop. Only a
+trusted registry response at or above the held `maxRunStamp` releases that hold; elapsed
+monotonic time alone does not. After restart the existing planner may rebuild the
+candidate, including later intake from the still-open run at the same held stamp;
+its complete declaration is checked and bounded again without rewriting stamps or
+rebuilding the projection. Exact candidate ciphertext is not durable.
+
+The larger anchor-wait TLC rerun was stopped by the lead, not run to completion;
+it remains owed. No TLC result for this implementation is claimed here.
+
+### Pre-enforcement compatibility policy
+
+The declaration boundary belongs to the retained log chain and the boundary a
+device has already observed. An entirely undeclared prefix remains readable with
+its original stamps and has no bound semantics. Readers inspect unmarked retained
+references and legacy snapshot parts; after the first declared segment, every
+successor and every part a declared segment references must declare and validate.
+A declared head's authenticated boundary is persisted before any dependent body,
+snapshot-part or legacy-prefix fetch, even if that first load is interrupted. It
+persists across restart, and a reader that has seen it rejects an undeclared
+successor or a rewind below it. New segment references mark
+that a declaration is required; fetching the segment verifies that fact. New
+compaction always produces declared parts, including when copying legacy data.
+
+Before gateway enforcement, a non-conforming producer could compact all retained
+declared history into wholly undeclared objects. A device that observed the prior
+boundary rejects that downgrade; a fresh device treats it as legacy history. The
+gateway's `STREAM_LOG_REQUIRE_METADATA` flag closes this residual case by refusing
+every undeclared non-tombstone `~log` publication after the minimum supported
+client declares. Readers do not traverse registry version history.
+
+Only a valid `Registry-Time-Ms` header on a successful gateway response, or the
+`registryTimeMs` body of its definitive `STAMP_AHEAD_OF_REGISTRY` refusal, anchors
+the clock. TLS to the configured gateway origin is the trust boundary: the final
+response origin, status and route-specific body must validate before sampling;
+clock refresh requires its expected empty 204, and redirects are refused.
+HTTP `Date` headers and proxy errors supply no samples. Without a valid
+sample the epoch stays cold; there is no device-wall-clock fallback. Deploy the
+gateway's millisecond header and preimage support before enabling these clients.
+Cold begins and publication holds contact a fresh successful preflight, bypassing
+cached batch policy, so an absent log's 404 cannot prevent clock progress.

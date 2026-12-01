@@ -1,3 +1,4 @@
+import { testStampClock } from "../../../core/src/test-utils/stamp-clock.js";
 /**
  * A registry, a blob store and an author for Node composition and read tests.
  *
@@ -191,6 +192,7 @@ export async function remoteFixture(
         ownerAddress: `0x${"22".repeat(20)}`,
         signer: { signAddData: async () => "0x00" },
         logger: { info() {}, warn() {} },
+        stampClock: testStampClock(() => 100),
         now: () => 100,
         newOp: () => `author-${++op}`,
       },

@@ -1,3 +1,4 @@
+import { testStampClock } from "../../../core/src/test-utils/stamp-clock.js";
 import { mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -39,6 +40,7 @@ async function fresh(
     logger: { info: vi.fn(), warn },
     ownerAddress: "0xabc",
     blobs: { governor: createStorageAccess(DEFAULT_STORAGE_ACCESS_POLICY) },
+    stampClock: testStampClock(() => 2000),
     now: () => 2000,
     newOp: () => "listing-op",
   } as unknown as LocalSyncDeps;

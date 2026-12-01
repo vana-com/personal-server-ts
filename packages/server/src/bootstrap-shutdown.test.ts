@@ -1,3 +1,4 @@
+import { testStampClock } from "../../core/src/test-utils/stamp-clock.js";
 /**
  * Shutdown stops every component, however an earlier stop ended. A rejecting
  * stop used to jump past the sync manager's, leaving its push request and
@@ -102,6 +103,7 @@ async function world(): Promise<ServerContext> {
       rootPath: root,
       ownerSignature: signature,
       accountModeStore: createMemoryModeRecordStore(),
+      streamSyncStampClock: testStampClock(() => Date.now()),
       streamSyncRegistry: remote.registry,
       streamSyncBlobs: remote.storage,
     },

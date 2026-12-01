@@ -238,7 +238,10 @@ describe("fake gateway occupied version slots", () => {
  * landed).
  */
 async function deletedCompactedLog() {
-  const w = await world({ streams: 1, partTargetBytes: PART_TARGET });
+  // Leave room for declaration/ref bytes in the first compaction cost window.
+  // This fixture exercises erasure after a real snapshot; it does not pin the
+  // cost policy to the old codec's narrow window at a 64 KiB target.
+  const w = await world({ streams: 1, partTargetBytes: PART_TARGET * 2 });
   const a = await w.device("a");
   await a.run(
     "run-1",

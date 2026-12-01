@@ -1,3 +1,4 @@
+import { snapshotPartDeclaration } from "../stream-sync/log-metadata.js";
 // What a late seed needs to know about deletions this device made before it
 // wrote its own tombstones.
 //
@@ -65,13 +66,14 @@ export async function recoverLogTombstones(
       );
       if (statements.length > 0) await deps.db.batch(statements);
     };
-    for (const { dataHash } of log.snapshot?.parts ?? []) {
+    for (const ref of log.snapshot?.parts ?? []) {
       const part = await fetchSnapshotPart(
         deps,
         scope,
         context,
-        dataHash,
+        ref.dataHash,
         log.snapshot!.position,
+        snapshotPartDeclaration(ref),
         true,
       );
       await write(part.streams, part.entries as (LogOperation | LogOmitted)[]);

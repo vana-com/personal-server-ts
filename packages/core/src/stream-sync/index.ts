@@ -27,3 +27,7 @@ export {
   type RawEndBegin,
   type DurableRecordEvidence,
 } from "./normalize-raw-end.js";
+
+export * from "./stamp-clock.js";
+
+export * from "./log-metadata.js";

@@ -1,3 +1,4 @@
+import { testStampClock } from "../../../core/src/test-utils/stamp-clock.js";
 import { vi, expect } from "vitest";
 import {
   createImportLedger,
@@ -46,6 +47,7 @@ function newDeps(
     },
     signer: { signAddData: async () => "0x00" },
     logger: { info: vi.fn(), warn: vi.fn() },
+    stampClock: testStampClock(() => clock.now),
     now: () => clock.now,
     newOp: () => `${id}-${++op}`,
   };

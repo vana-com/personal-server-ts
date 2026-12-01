@@ -1,3 +1,4 @@
+import { testStampClock } from "../test-utils/stamp-clock.js";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -79,6 +80,7 @@ describe.each(modes)("orphan recovery %j", ({ log, publish, progressive }) => {
           },
           signer: { signAddData: async () => "0x00" },
           logger: { info: vi.fn(), warn: vi.fn() },
+          stampClock: testStampClock(() => 1000),
           now: () => 1000,
           newOp: () => `op-${++op}`,
           publishWhileCollecting: publish || flags.publishWhileCollecting,

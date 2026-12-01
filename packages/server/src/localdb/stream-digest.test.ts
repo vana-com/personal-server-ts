@@ -1,3 +1,4 @@
+import { testStampClock } from "../../../core/src/test-utils/stamp-clock.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { sha256 } from "@noble/hashes/sha2";
 import {
@@ -114,6 +115,7 @@ async function summary(db: SqlDriver) {
     queue: connectionQueue(),
     ownerAddress: "0xabc",
     logger: { info: vi.fn(), warn: vi.fn() },
+    stampClock: testStampClock(() => 9000),
     now: () => 9000,
   } as unknown as LocalSyncDeps);
   const status = await listing.status({ audit: true });
@@ -270,6 +272,7 @@ describe("status reporting", () => {
       queue: connectionQueue(),
       ownerAddress: "0xabc",
       logger: { info: vi.fn(), warn: vi.fn() },
+      stampClock: testStampClock(() => 9000),
       now: () => 9000,
     } as unknown as LocalSyncDeps);
   }
@@ -370,6 +373,7 @@ describe("status reporting", () => {
       queue: connectionQueue(),
       ownerAddress: "0xabc",
       logger: { info: vi.fn(), warn },
+      stampClock: testStampClock(() => 9000),
       now: () => 9000,
     } as unknown as LocalSyncDeps);
     const [row] = liveStreamCounts(await listing.status({ audit: true }));

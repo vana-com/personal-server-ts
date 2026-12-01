@@ -1,3 +1,4 @@
+import { testStampClock } from "../../core/src/test-utils/stamp-clock.js";
 import type { LegacyWriteSeal } from "@opendatalabs/personal-server-ts-core/storage/legacy-write-seal";
 import { createPersistentPsLiteStorage } from "./storage.js";
 import {
@@ -573,6 +574,7 @@ describe("createIndexedDbPsLiteRuntime own-write reads", () => {
       }),
       active: true,
       localDb: { openDriver: async () => openBetterSqlite3(":memory:") },
+      streamSyncStampClock: testStampClock(() => Date.now()),
       streamSyncRegistry: createMemoryStreamSyncRegistry(),
       streamSyncBlobs: createMemoryStreamSyncBlobs(),
       streamSyncDeclarations: () => ({
@@ -981,6 +983,7 @@ describe("the legacy import wake of a runtime", () => {
           builderToken: "builder-token",
         }),
         active: true,
+        streamSyncStampClock: testStampClock(() => Date.now()),
         streamSyncRegistry: createMemoryStreamSyncRegistry(),
         streamSyncBlobs: createMemoryStreamSyncBlobs(),
         configDefaults: {
@@ -1033,6 +1036,7 @@ describe("startPersonalServer publication receipts", () => {
           };
         },
       },
+      streamSyncStampClock: testStampClock(() => Date.now()),
       streamSyncRegistry: createMemoryStreamSyncRegistry(),
       streamSyncBlobs: createMemoryStreamSyncBlobs(),
       streamSyncDeclarations: (connector: string) => ({

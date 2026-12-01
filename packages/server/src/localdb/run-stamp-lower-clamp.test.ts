@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { clampRunStart } from "../../../core/src/localdb/admit.js";
 import { closeWorldDrivers, sName, world } from "./log-world.test-utils.js";
 
-// A run's start stamp `o` comes from the device clock, and the newest stamp
+// A run's start stamp `o` comes from the fixture's authority clock. The newest stamp
 // wins. A run that begins on a device that already holds a stamp must start
 // above it, or a correct clock loses to a fast one and its body is dropped
 // without a report.
@@ -76,7 +76,7 @@ describe.each([false, true])(
       expect(await bodies(a)).toEqual([body(3)]);
       expect(await bodies(b)).toEqual([body(3)]);
       // b's run began above the delete's stamp, which it holds only as a
-      // tombstone. Its id sorts before a's, so `o` is one above.
+      // tombstone. Its id sorts before a's, so the fixture advances authority time.
       expect(await runStart(b, "0b")).toBe((await runStart(a, "a1")) + 1);
     });
   },
@@ -129,7 +129,7 @@ describe("the stamps a device holds are read from indexes", () => {
     await a.run("a1", [{ stream: S0, id: "K", v: 1 }]);
     await a.run("a2", [{ stream: S0, id: "K", remove: true }]);
     await a.cycle();
-    const { sql, params } = clampRunStart("a2");
+    const { sql, params } = clampRunStart("a2", T);
     const plan = (
       await a.db.query<{ detail: string }>(
         `EXPLAIN QUERY PLAN ${sql}`,
@@ -143,6 +143,7 @@ describe("the stamps a device holds are read from indexes", () => {
       expect.arrayContaining([
         expect.stringContaining("records_by_observation"),
         expect.stringContaining("log_tombstones_by_stamp"),
+        expect.stringContaining("runs_collecting_by_stamp"),
       ]),
     );
   });

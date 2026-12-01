@@ -1,3 +1,4 @@
+import { testStampClock } from "../../../core/src/test-utils/stamp-clock.js";
 /**
  * Run intake over HTTP (contract v2 §2): the route over the real adapter and
  * the real SQLite intake/apply/publish owners and exclusive-version registry. Status codes are §2.6.
@@ -82,6 +83,7 @@ async function build(
         },
         signer: { signAddData: async () => "0x00" },
         logger: { info: vi.fn(), warn: vi.fn() },
+        stampClock: testStampClock(() => T0),
         now: () => T0,
         newOp: () => crypto.randomUUID(),
       },

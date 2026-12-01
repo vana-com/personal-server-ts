@@ -1,3 +1,4 @@
+import { testStampClock } from "../../../core/src/test-utils/stamp-clock.js";
 import { createMemoryStreamSyncBlobs } from "../../../core/src/stream-sync/memory-registry.js";
 import { fixtureProjections } from "./import-projection.test-utils.js";
 import { readBackLegacyImport } from "../../../core/src/localdb/import-readback.js";
@@ -396,6 +397,7 @@ it.each(["after-unlink", "before-receipt"])(
       },
       signer: { signAddData: unexpected },
       logger: { info() {}, warn() {} },
+      stampClock: testStampClock(() => 2),
       now: () => 2,
       newOp: () => `op-${++op}`,
     };

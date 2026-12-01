@@ -1,3 +1,4 @@
+import { testStampClock } from "../../core/src/test-utils/stamp-clock.js";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { endRequest } from "@opendatalabs/personal-server-ts-core/test-utils";
 import { privateKeyToAccount } from "viem/accounts";
@@ -70,6 +71,7 @@ async function fixture(
     autoStartSync: false,
     localDb: { openDriver },
     accountStorageMode: { owner: account.address, read: mode },
+    streamSyncStampClock: testStampClock(() => Date.now()),
     streamSyncRegistry: registry,
     streamSyncBlobs: blobs,
     streamSyncDeclarations: () => declaration,
@@ -106,6 +108,7 @@ async function fixture(
       keys: createStreamSyncKeyPorts(signature),
       signer: { signAddData: async () => "0x00" },
       logger: { info: vi.fn(), warn: vi.fn() },
+      stampClock: testStampClock(() => 2000),
       now: () => 2000,
       newOp: () => crypto.randomUUID(),
     },

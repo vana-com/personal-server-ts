@@ -1,3 +1,4 @@
+import { testStampClock } from "../../../core/src/test-utils/stamp-clock.js";
 // An unchanged refresh makes no new stream version and uploads no bytes; a
 // changed record still re-uploads only its own part; and the newest
 // observation still wins a conflict, whether or not the other surface had
@@ -66,6 +67,7 @@ async function world() {
       ownerAddress: owner,
       signer: { signAddData: async () => "0x00" },
       logger: { info() {}, warn() {} },
+      stampClock: testStampClock(() => now),
       now: () => now,
       newOp: () => `${name}-${++op}`,
       partTargetBytes: 2048,

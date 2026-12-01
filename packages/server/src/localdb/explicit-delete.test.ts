@@ -1,3 +1,4 @@
+import { testStampClock } from "../../../core/src/test-utils/stamp-clock.js";
 import { afterEach, expect, it, vi } from "vitest";
 import {
   createLocalSync,
@@ -34,6 +35,7 @@ async function world(
     });
     drivers.push(db);
     let op = 0;
+    const stampClock = testStampClock(() => now);
     const sync = createLocalSync(
       {
         db,
@@ -49,6 +51,7 @@ async function world(
         },
         signer: { signAddData: async () => "0x00" },
         logger: { info: vi.fn(), warn: vi.fn() },
+        stampClock,
         now: () => now,
         newOp: () => `${deviceId}-${++op}`,
       },
@@ -82,6 +85,7 @@ async function world(
         } = {},
       ) {
         now++;
+        stampClock.refresh(Math.max(now, options.observedAt ?? 0));
         await sync.intake.begin(id, {
           connector: options.connector ?? "fixture",
           artifactDigest: options.connector ?? "fixture",

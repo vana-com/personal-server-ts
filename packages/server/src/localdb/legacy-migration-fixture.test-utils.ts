@@ -1,3 +1,4 @@
+import { testStampClock } from "../../../core/src/test-utils/stamp-clock.js";
 /**
  * A real legacy store (`index.db` and `data/` files) and a real server booted
  * over it, for the legacy-migration tests. The connector is a registry one the
@@ -299,6 +300,7 @@ export async function boot(
     ...(options.accountModeStore
       ? { accountModeStore: options.accountModeStore }
       : {}),
+    streamSyncStampClock: testStampClock(() => Date.now()),
     streamSyncRegistry: remote.registry,
     streamSyncBlobs: remote.storage,
     ...(options.dataDir ? { dataDir: options.dataDir } : {}),
@@ -487,6 +489,7 @@ export async function direct(
         options.onLog?.(String(message));
       },
     },
+    stampClock: testStampClock(() => 1),
     now: () => 1,
     newOp: () => `op-${++op}`,
   };

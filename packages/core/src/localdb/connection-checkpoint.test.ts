@@ -1,3 +1,4 @@
+import { testStampClock } from "../test-utils/stamp-clock.js";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -114,6 +115,7 @@ describe("connection checkpoint read", () => {
         },
         signer: { signAddData: async () => "0x00" },
         logger: { info: vi.fn(), warn: vi.fn() },
+        stampClock: testStampClock(() => 1000),
         now: () => 1000,
         newOp: () => `op-${++op}`,
       },

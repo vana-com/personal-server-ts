@@ -1,3 +1,4 @@
+import { testStampClock } from "../../../core/src/test-utils/stamp-clock.js";
 import { createMemoryStreamSyncBlobs } from "../../../core/src/stream-sync/memory-registry.js";
 import { importProjection } from "./sync.js";
 import { afterEach, expect, it } from "vitest";
@@ -110,6 +111,7 @@ it.each([false, true])(
           },
           signer: { signAddData: unavailable },
           logger: { info() {}, warn() {} },
+          stampClock: testStampClock(() => 1),
           now: () => 1,
           newOp: () => "op",
         };
