@@ -1,3 +1,19 @@
+import {
+  declarationBoundaryStatement,
+  readDeclarationBoundary,
+} from "./log-declaration-chain.js";
+import {
+  holdPublicationClock,
+  publicationClockReady,
+} from "./log-publication-clock.js";
+import {
+  assertStreamLogDeclaration,
+  streamLogRunStamps,
+  streamLogRunStampsDigest,
+  snapshotPartDeclaration,
+  streamLogMetadataHash,
+  type StreamLogDeclaration,
+} from "../stream-sync/log-metadata.js";
 // The writer of the stream-sync log (stream-sync/src/log.ts).
 //
 // One round publishes one batch: the changes of every stream that has work,
@@ -79,6 +95,7 @@ import {
 import {
   RegistryBatchRouteMissingError,
   RegistryRefusedError,
+  RegistryStampAheadError,
   type RegistryRequirementFailure,
   type SignedBatchRow,
 } from "../stream-sync/ports.js";
@@ -115,7 +132,7 @@ import {
   hasChangedKeys,
   untypedDeletePages,
 } from "./log-changed-keys.js";
-import { planCompaction } from "./log-compact.js";
+import { planCompaction, compactLog } from "./log-compact.js";
 import {
   openSpool,
   SpooledObjectGoneError,
@@ -147,7 +164,6 @@ import {
   excludeSeedsIfAny,
   hasDeleteIntent,
   lifetimeHolds,
-  metadataHashFor,
   planStream,
   postBatchOnce,
   runPublicationStatements,
@@ -274,6 +290,7 @@ type Candidate = {
   readonly dataHash: `0x${string}`;
   readonly blobName: string;
   readonly cipher: Uint8Array;
+  readonly metadata: StreamLogDeclaration;
   readonly clearBytes: number;
   /** Whether the segment removes a key (`segmentRemoves`): the fact its ref carries. */
   readonly removes: boolean;
@@ -314,6 +331,30 @@ export async function publishLog(
 ): Promise<readonly PublishResult[]> {
   if (!deps.registry.postBatch)
     throw new RegistryBatchRouteMissingError("this registry has no batch port");
+  // Seed-only work can need a timestamp before any run asks for one. Contact
+  // the registry before entering the publish queue, including after restart.
+  if (deps.stampClock.now() === null) {
+    if (deps.registry.refreshStampClock)
+      await deps.registry.refreshStampClock();
+    else await deps.registry.read(connectionId);
+  }
+
+  const local = await readLogState(deps, connectionId);
+  if (local.position > 0) {
+    const [connection] = await deps.db.query<{ generation: number }>(
+      "SELECT generation FROM connections WHERE connection_id=?",
+      [connectionId],
+    );
+    if (
+      connection &&
+      !(await readDeclarationBoundary(
+        deps,
+        connectionId,
+        connection.generation,
+      ))
+    )
+      await applyConnection(deps, connectionId);
+  }
   // One publish of a connection at a time. A publish releases the queue slot
   // while it uploads, and what it sends is chosen at its snapshot and leaves
   // the pending set only at its local commit. A second publish that took its
@@ -645,6 +686,10 @@ async function publishRounds(
   let attempts = 0;
   const pending = pendingOf(deps.db);
   for (;;) {
+    if (!(await publicationClockReady(deps, connectionId))) {
+      await record(await backoff(deps, connectionId));
+      break;
+    }
     let retained = pending.get(connectionId);
     if (retained) {
       const entry = retained;
@@ -776,6 +821,26 @@ async function publishRounds(
         ),
       );
     } catch (error) {
+      if (error instanceof RegistryStampAheadError) {
+        await deps.queue.run(connectionId, "publish", async () => {
+          const held = insideQueue(deps, connectionId);
+          await reconcileBeforeRefusal(held, connectionId, transfer);
+          await invalidateExpiredCandidate(held, connectionId, transfer);
+          if (isInvalidated(transfer) || transfer.state.kind === "committed")
+            return;
+          await holdPublicationClock(
+            held,
+            connectionId,
+            candidate.generation,
+            candidate.metadata.maxRunStamp,
+            error.registryTimeMs,
+          );
+        });
+        // Retain the immutable candidate and all pending run stamps. Polling
+        // retries after an authority sample; this loop yields immediately.
+        await record(await backoff(deps, connectionId));
+        break;
+      }
       if (
         (error instanceof RegistryRefusedError ||
           error instanceof RegistryBatchRouteMissingError) &&
@@ -1416,7 +1481,13 @@ async function snapshotRound(
     );
     // The log is folded into a snapshot when that is cheaper than replaying it
     // (or it is at the head's bound), and this segment carries the result.
-    const compaction = await planCompaction(
+    // A new publication cannot carry undeclared legacy snapshot copies.
+    const compact = log.snapshot?.parts.some(
+      (part) => part.maxRunStamp === undefined,
+    )
+      ? compactLog
+      : planCompaction;
+    const compaction = await compact(
       held,
       {
         connectionId,
@@ -1451,7 +1522,7 @@ async function snapshotRound(
       generation: connection.generation,
       keyCheck,
       position,
-      observedAt: observedAt || held.now(),
+      observedAt: observedAt || (await held.stampClock.waitUntil()),
       base,
       snapshot,
       refs,
@@ -1476,7 +1547,33 @@ async function snapshotRound(
       segment.operations,
       target,
     );
-    const clear = encodeSegment({ ...segment, operations: outOfLine.ops });
+    let copiedMax = 0;
+    for (const part of snapshot?.parts ?? []) {
+      const declaration = snapshotPartDeclaration(part);
+      if (!declaration)
+        throw new Error("publish: snapshot part has no declaration");
+      copiedMax = Math.max(copiedMax, declaration.maxRunStamp);
+    }
+    const ownStamps = streamLogRunStamps(outOfLine.ops);
+    const metadata: StreamLogDeclaration = {
+      v: 2,
+      scope,
+      collectedAt: new Date(segment.observedAt).toISOString(),
+      maxRunStamp: Math.max(ownStamps.at(-1) ?? 0, copiedMax),
+      runStampsDigest: streamLogRunStampsDigest(ownStamps, held.streamCrypto),
+    };
+    assertStreamLogDeclaration(
+      metadata,
+      scope,
+      outOfLine.ops,
+      copiedMax,
+      held.streamCrypto,
+    );
+    const clear = encodeSegment({
+      ...segment,
+      metadata,
+      operations: outOfLine.ops,
+    });
     const { dataHash, blobName } = await digestSegment(
       keccakOf(held.streamCrypto),
       clear,
@@ -1515,6 +1612,7 @@ async function snapshotRound(
       dataHash,
       blobName,
       cipher,
+      metadata,
       clearBytes: clear.length,
       removes: segmentRemoves(segment.operations),
       observedAt: segment.observedAt,
@@ -2319,12 +2417,11 @@ async function commitRound(
   const control = controlScope(connection.connector, connection.ns);
   const keyCheck = await deriveKeyCheck(held.keys.namespaceHmac);
   const hashes = await controlHashes(keccakOf(held.streamCrypto), keyCheck);
-  const metadataHash = await metadataHashFor(
-    scope,
-    new Date(candidate.observedAt).toISOString(),
-    candidate.cipher.length,
-    held.streamCrypto,
-  );
+  const metadata = {
+    ...candidate.metadata,
+    sizeBytes: candidate.cipher.length,
+  };
+  const metadataHash = await streamLogMetadataHash(metadata, held.streamCrypto);
   const signature = await held.signer.signAddData({
     ownerAddress: held.ownerAddress,
     scope,
@@ -2336,6 +2433,7 @@ async function commitRound(
     scope,
     dataHash: candidate.dataHash,
     metadataHash,
+    metadata,
     expectedVersion: String(candidate.position),
     signature,
     // A reset can have no refs while retaining an older registry position.
@@ -2433,6 +2531,7 @@ async function commitRound(
 
   // The registry took the segment: record it, in one batch.
   const newRef: SegmentRef = {
+    declared: true,
     position: candidate.position,
     dataHash: candidate.dataHash,
     bytes: candidate.clearBytes,
@@ -2441,6 +2540,16 @@ async function commitRound(
   const statements: SqlStatement[] = candidate.createControl
     ? [markControlActive(connectionId, connection)]
     : [];
+  statements.push(
+    declarationBoundaryStatement(
+      connectionId,
+      candidate.generation,
+      candidate.position,
+      candidate.position,
+      candidate.dataHash,
+      metadataHash,
+    ),
+  );
   const touched = candidate.planned.filter((p) => p.included);
   for (const p of touched) {
     if (p.replace)

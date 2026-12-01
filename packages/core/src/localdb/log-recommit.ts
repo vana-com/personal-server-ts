@@ -1,3 +1,9 @@
+import {
+  holdPublicationClock,
+  publicationClockReady,
+} from "./log-publication-clock.js";
+import { RegistryStampAheadError } from "../stream-sync/ports.js";
+import { streamLogMetadataHash } from "../stream-sync/log-metadata.js";
 // A registry behind this device (a rollback, or a restore from a backup) lost
 // the log rows of its newest positions. The segments those rows named are
 // still in storage: a segment is content-addressed and never deleted (see
@@ -20,7 +26,7 @@ import { settleRow } from "./batch-commit.js";
 import type { LocalSyncDeps } from "./deps.js";
 import { fetchSegment, type LogApplyContext } from "./log-apply.js";
 import { LogDivergedError, type LogState } from "./log-state.js";
-import { metadataHashFor, postBatchOnce } from "./publish.js";
+import { postBatchOnce } from "./publish.js";
 
 /**
  * Commit again, in order, the segments this device applied above the
@@ -61,6 +67,7 @@ export async function recommitApplied(
     { connectionId, registry: read.version, device: local.position },
     "stream sync: the log registry is behind this device; committing the segments it lost again",
   );
+  if (!(await publicationClockReady(deps, connectionId))) return;
   let head = named.dataHash;
   for (const ref of lost) {
     const fetched = await fetchSegment(
@@ -74,10 +81,16 @@ export async function recommitApplied(
       throw new LogDivergedError(
         `apply: the log segment at position ${ref.position} this device applied is of another lifetime`,
       );
-    const metadataHash = await metadataHashFor(
-      scope,
-      new Date(deps.now()).toISOString(),
-      fetched.cipherBytes,
+    if (!fetched.segment.metadata)
+      throw new LogDivergedError(
+        "apply: lost legacy history needs a declared replacement publication",
+      );
+    const metadata = {
+      ...fetched.segment.metadata,
+      sizeBytes: fetched.cipherBytes,
+    };
+    const metadataHash = await streamLogMetadataHash(
+      metadata,
       deps.streamCrypto,
     );
     const signature = await deps.signer.signAddData({
@@ -91,22 +104,36 @@ export async function recommitApplied(
       scope,
       dataHash: ref.dataHash,
       metadataHash,
+      metadata,
       expectedVersion: String(ref.position),
       signature,
       expectedHeadDataHash: head,
     };
-    const answer = await postBatchOnce(deps.registry, {
-      ownerAddress: deps.ownerAddress,
-      rows: [row],
-      requires: [
-        {
-          scope: controlScope(context.connector, context.ns),
-          expectedVersion: String(context.generation),
-          notDeleted: true,
-          expectedDataHash: context.hashes.activeData,
-        },
-      ],
-    });
+    let answer;
+    try {
+      answer = await postBatchOnce(deps.registry, {
+        ownerAddress: deps.ownerAddress,
+        rows: [row],
+        requires: [
+          {
+            scope: controlScope(context.connector, context.ns),
+            expectedVersion: String(context.generation),
+            notDeleted: true,
+            expectedDataHash: context.hashes.activeData,
+          },
+        ],
+      });
+    } catch (error) {
+      if (!(error instanceof RegistryStampAheadError)) throw error;
+      await holdPublicationClock(
+        deps,
+        connectionId,
+        context.generation,
+        metadata.maxRunStamp,
+        error.registryTimeMs,
+      );
+      return;
+    }
     // The connection changed (deleted, another lifetime): the next apply
     // reads that first.
     if (answer.kind === "precondition_failed") return;

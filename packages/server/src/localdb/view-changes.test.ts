@@ -1,3 +1,4 @@
+import { testStampClock } from "../../../core/src/test-utils/stamp-clock.js";
 // The view-change event: one call per committed write that moved what the
 // local database serves, none for a write that moved nothing.
 //
@@ -64,6 +65,8 @@ const dropBootstrapSchema = [
   })),
 ];
 const dropRawEndSchema = [
+  { sql: "ALTER TABLE runs DROP COLUMN delete_connector" },
+  { sql: "ALTER TABLE runs DROP COLUMN delete_epoch" },
   { sql: "DROP TRIGGER IF EXISTS run_rows_evidence" },
   { sql: "DROP TABLE IF EXISTS run_record_evidence" },
   { sql: "ALTER TABLE runs DROP COLUMN selected_streams" },
@@ -81,12 +84,19 @@ const dropJoinSchema = [
 ];
 // Later migrations' indexes on tables the older schema has too.
 const dropStampIndexSchema = [
+  { sql: "DROP INDEX IF EXISTS runs_collecting_by_stamp" },
   { sql: "DROP INDEX IF EXISTS log_tombstones_by_stamp" },
   { sql: "DROP INDEX IF EXISTS log_tombstones_by_record_key" },
   { sql: "DROP INDEX IF EXISTS record_changes_by_record_key" },
 ];
 // A later migration's table of the body pieces an erasure left in storage.
 const dropRetainedPiecesSchema = [
+  { sql: "DROP TABLE IF EXISTS connector_delete_epochs" },
+  { sql: "DROP TABLE IF EXISTS import_delete_epochs" },
+  { sql: "ALTER TABLE log_keyed_pending DROP COLUMN delete_connector" },
+  { sql: "ALTER TABLE log_keyed_pending DROP COLUMN delete_epoch" },
+  { sql: "DROP TABLE IF EXISTS log_declaration_boundaries" },
+  { sql: "DROP TABLE IF EXISTS publication_clock_holds" },
   { sql: "DROP TABLE IF EXISTS retained_log_pieces" },
   { sql: "DROP TABLE IF EXISTS enumerated_logs" },
   { sql: "DROP TABLE IF EXISTS delete_tombstones" },
@@ -158,6 +168,7 @@ async function device(
     },
     signer: { signAddData: async () => "0x00" },
     logger: { info: () => {}, warn: () => {} },
+    stampClock: testStampClock(() => hooks.clock?.at ?? 1000),
     now: () => hooks.clock?.at ?? 1000,
     newOp: () => `${id}-op-${++op}`,
   };
@@ -847,7 +858,7 @@ describe("view changes", () => {
     onlyConnection(seen, "pdpp.c0~");
   });
 
-  it("(q) an intent hides what a reader sees without changing the connection; a clear restores it; once a read has marked the connection deleted, a clear restores nothing", async () => {
+  it("(q) an intent hides a connection until the intent is cleared, even after a read", async () => {
     const a = await device(shared(), "a");
     await collect(a, "c0");
     await a.cycle();
@@ -869,24 +880,24 @@ describe("view changes", () => {
     onlyConnection(seen, "pdpp.c0~"); // restored, and told
     expect(await listed(a)).toEqual(shown);
 
-    // The same intent, but a resolver read meets it first. That read is the
-    // production path (apply.ts), and it marks the connection deleted.
+    // A resolver read while the intent is pending cannot apply registry data
+    // or change the connection. Clearing the intent restores visibility.
     await a.db.batch([{ sql: intent("second") }]);
     await a.views.settled();
     seen.length = 0;
     const answer = await a.resolver.resolve(scopeOf("c0", "s0"));
     if ("body" in answer) await answer.body.cancel();
     await a.views.settled();
-    expect(await stateOf(a, "pdpp.c0~")).toBe("deleted");
-    onlyConnection(seen, "pdpp.c0~"); // the mark is a change of its own
+    expect(await stateOf(a, "pdpp.c0~")).toBe("active");
+    expect(seen).toEqual([]);
     seen.length = 0;
     await a.db.batch([
       { sql: "DELETE FROM delete_intents WHERE connector = 'c0'" },
     ]);
     await a.views.settled();
-    expect(seen).toEqual([]); // nothing came back, so nothing is announced
-    expect(await stateOf(a, "pdpp.c0~")).toBe("deleted");
-    expect((await listed(a)).c0).toBe(0);
+    onlyConnection(seen, "pdpp.c0~");
+    expect(await stateOf(a, "pdpp.c0~")).toBe("active");
+    expect(await listed(a)).toEqual(shown);
   });
 
   it("(q) a purge that fails keeps its intent and its hide signal, and the rolled-back writes tell nothing", async () => {

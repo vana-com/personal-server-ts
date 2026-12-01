@@ -1,3 +1,4 @@
+import { testStampClock } from "../../../core/src/test-utils/stamp-clock.js";
 import { createMemoryStreamSyncBlobs } from "../../../core/src/stream-sync/memory-registry.js";
 import { importProjection } from "./sync.js";
 import Database from "better-sqlite3";
@@ -140,6 +141,7 @@ async function fixture(missing = false, createTemp = mkdtempSync) {
         },
         signer: { signAddData: unavailable },
         logger: { info() {}, warn() {} },
+        stampClock: testStampClock(() => 1),
         now: () => 1,
         newOp: () => `op-${++op}`,
       };

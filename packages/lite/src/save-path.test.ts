@@ -1,3 +1,4 @@
+import { testStampClock } from "../../core/src/test-utils/stamp-clock.js";
 // The save path of a Web write: begin, batch and end a run on a Personal Server
 // that has the log protocol and publish-while-collecting on, a sync manager
 // running, then `handle.publish()`: what a connect-sheet save awaits.
@@ -148,6 +149,7 @@ async function savePathWorld(autoStartSync = true) {
     relay: false as const,
     logger,
     localDb: { openDriver: async () => openBetterSqlite3(":memory:") },
+    streamSyncStampClock: testStampClock(() => Date.now()),
     streamSyncRegistry: createGatewayStreamSyncRegistry({
       gatewayUrl: "https://gateway.test",
       ownerAddress,

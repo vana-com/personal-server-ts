@@ -1,3 +1,4 @@
+import { testStampClock } from "../../../core/src/test-utils/stamp-clock.js";
 import { afterEach, expect, it, vi } from "vitest";
 import {
   createLocalSync,
@@ -48,6 +49,7 @@ async function world(
         },
         signer: { signAddData: async () => "0x00" },
         logger: { info: vi.fn(), warn: vi.fn() },
+        stampClock: testStampClock(() => now),
         now: () => now,
         newOp: () => `${deviceId}-${++op}`,
       },

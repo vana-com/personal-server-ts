@@ -1,3 +1,4 @@
+import { testStampClock } from "../../core/src/test-utils/stamp-clock.js";
 /**
  * A run that ends with rows wakes the sync manager, so publish starts at once
  * and does not wait for the notify debounce or the 60 s poll.
@@ -113,6 +114,7 @@ async function world() {
       rootPath: root,
       ownerSignature: signature,
       accountModeStore: createMemoryModeRecordStore(),
+      streamSyncStampClock: testStampClock(() => Date.now()),
       streamSyncRegistry: remote.registry,
       streamSyncBlobs: remote.storage,
     },

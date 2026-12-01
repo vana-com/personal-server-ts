@@ -1,3 +1,4 @@
+import { testStampClock } from "../../../core/src/test-utils/stamp-clock.js";
 import { afterEach, expect, it, vi } from "vitest";
 import {
   applyConnection,
@@ -55,6 +56,7 @@ it("an unavailable error thrown from the stream-sync entry is the class apply an
     ownerAddress: "0xabc",
     signer: { signAddData: async () => "0x00" },
     logger: { info: vi.fn(), warn: vi.fn() },
+    stampClock: testStampClock(() => 1000),
     now: () => 1000,
     newOp: () => "entry-1",
   };

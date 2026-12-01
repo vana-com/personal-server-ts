@@ -57,7 +57,11 @@ function delta(
 
 function setup(
   opts: {
-    applyDelta?: (d: RegistryChangeDelta) => Promise<DeltaApplyResult>;
+    applyDelta?: (
+      d: RegistryChangeDelta,
+      epochs?: ReadonlyMap<string, number>,
+    ) => Promise<DeltaApplyResult>;
+    captureDeltaEpochs?: () => Promise<ReadonlyMap<string, number>>;
     mode?: () => string;
   } = {},
 ) {
@@ -83,7 +87,13 @@ function setup(
         read: (opts.mode ?? (() => "switched")) as () => "switched",
       },
       pollInterval: 60_000,
-      localSync: { cycle, applyDelta },
+      localSync: {
+        cycle,
+        applyDelta,
+        ...(opts.captureDeltaEpochs && {
+          captureDeltaEpochs: opts.captureDeltaEpochs,
+        }),
+      },
       changeProbe: { read: async () => "m1", intervalMs: 5_000, push },
       canSync,
     } as SyncManagerOptions,
@@ -129,6 +139,27 @@ afterEach(() => {
 });
 
 describe("a change delta", () => {
+  it("runs a full sync when a queued delta belongs to an older delete epoch", async () => {
+    let epoch = 0;
+    const capture = vi.fn(async () => new Map([["fixture", epoch]]));
+    const t = setup({
+      captureDeltaEpochs: capture,
+      applyDelta: async (_delta, captured) =>
+        captured?.get("fixture") === epoch
+          ? APPLIED
+          : { outcome: "cycle", reason: "a queued delta predates a delete" },
+    });
+    await settled(t);
+    epoch = 1;
+    await answer(t, delta("7", "8"), "8");
+    expect(t.applyDelta).toHaveBeenCalledWith(
+      expect.anything(),
+      new Map([["fixture", 0]]),
+    );
+    expect(t.cycle).toHaveBeenCalledTimes(1);
+    expect(capture).toHaveBeenCalledTimes(2);
+    await t.manager.stop();
+  });
   it("the held request asks from the position the last clean pass started under (mutation: since from the push cursor)", async () => {
     const t = setup();
     t.manager.start();

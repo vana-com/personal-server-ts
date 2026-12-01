@@ -120,6 +120,7 @@ export function cursorApplied(
 export async function foldAppliedCursors(
   db: SqlDriver,
   connectionId: string,
+  runId?: string,
 ): Promise<void> {
   const applied = await db.query<{ stream: string; cursor_applied: string }>(
     "SELECT stream, cursor_applied FROM stream_state WHERE connection_id = ? AND cursor_applied IS NOT NULL AND cursor_unpublished IS NULL",
@@ -143,6 +144,18 @@ export async function foldAppliedCursors(
   for (const { stream, cursor } of cursors) next[stream] = cursor.state;
   const checkpoint = JSON.stringify(next);
   await db.batch([
+    ...(runId === undefined
+      ? []
+      : [
+          {
+            sql: "CREATE TEMP TABLE cursor_epoch_guard(ok INTEGER CONSTRAINT cursor_delete_epoch CHECK(ok=1))",
+          },
+          {
+            sql: `INSERT INTO cursor_epoch_guard SELECT EXISTS(SELECT 1 FROM runs r WHERE r.run_id=? AND r.delete_connector IS NOT NULL AND r.delete_epoch=COALESCE((SELECT epoch FROM connector_delete_epochs e WHERE e.connector=r.delete_connector),0))`,
+            params: [runId],
+          },
+          { sql: "DROP TABLE cursor_epoch_guard" },
+        ]),
     {
       sql: "UPDATE connections SET checkpoint = ? WHERE connection_id = ? AND checkpoint IS ?",
       params: [checkpoint, connectionId, connection.checkpoint],

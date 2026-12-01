@@ -1,3 +1,4 @@
+import { testStampClock } from "../test-utils/stamp-clock.js";
 // A run that resumes a stream from a cursor read before the run (the
 // connection's checkpoint, `intake.checkpoint()`, handed to a remote collector
 // as its start state) is begun by the collector's host with `connect: true`,
@@ -80,14 +81,16 @@ describe("a run resumed from a cursor read before it began", () => {
     shared: {
       registry?: ReturnType<typeof createMemoryStreamSyncRegistry>;
       blobs?: ReturnType<typeof createMemoryStreamSyncBlobs>;
+      root?: string;
       /** The connector's streams; the sheet writes one of them per run. */
       streams?: readonly ("items" | "notes")[];
     } = {},
   ) {
     // The runner has no `~/.tmp` of its own: make it before the first run.
     mkdirSync(join(homedir(), ".tmp"), { recursive: true });
-    const root = mkdtempSync(join(homedir(), ".tmp", "resumed-run-"));
-    roots.push(root);
+    const root =
+      shared.root ?? mkdtempSync(join(homedir(), ".tmp", "resumed-run-"));
+    if (!shared.root) roots.push(root);
     const db = await openLocalDb(driver(join(root, "data.db")), {
       owner,
       network: "test",
@@ -120,12 +123,13 @@ describe("a run resumed from a cursor read before it began", () => {
         },
         signer: { signAddData: async () => "0x00" },
         logger: { info: vi.fn(), warn: vi.fn() },
+        stampClock: testStampClock(() => 1000),
         now: () => 1000,
         newOp: () => `op-${++op}`,
       },
       { resolveArtifact },
     );
-    return { db, sync, names, resolveArtifact };
+    return { db, sync, names, resolveArtifact, root };
   }
 
   type Opened = Awaited<ReturnType<typeof open>>;
@@ -208,6 +212,371 @@ describe("a run resumed from a cursor read before it began", () => {
         "SELECT record_key FROM records WHERE stream = 'items' ORDER BY record_key",
       )
     ).map((r) => r.record_key);
+
+  it("advances the durable fence for every empty-plan delete", async () => {
+    const here = await open();
+    try {
+      await here.sync.deleter.requestConnectionDelete("fixture");
+      await here.sync.intake.begin("between-deletes", connect);
+      await here.sync.deleter.requestConnectionDelete("fixture");
+      const epochs = await here.db.query<{ epoch: number }>(
+        "SELECT epoch FROM connector_delete_epochs WHERE connector = ?",
+        ["fixture"],
+      );
+      expect(epochs).toEqual([{ epoch: 2 }]);
+      await expect(
+        here.sync.intake.batch("between-deletes", {
+          batch: 0,
+          records: [{ stream: "items", data: { id: "late" } }],
+        }),
+      ).rejects.toBeInstanceOf(RunIntakeError);
+    } finally {
+      await here.sync.close();
+    }
+  });
+
+  it("refuses a batch if the delete lands after its preflight", async () => {
+    const here = await open();
+    try {
+      await here.sync.intake.begin("raced-batch", connect);
+      const original = here.db.batch.bind(here.db);
+      let bumped = false;
+      const intercepted = vi
+        .spyOn(here.db, "batch")
+        .mockImplementation(async (statements) => {
+          if (
+            !bumped &&
+            statements.some(({ sql }) => sql.includes("intake_batch_check"))
+          ) {
+            bumped = true;
+            await original([
+              {
+                sql: "INSERT INTO connector_delete_epochs VALUES ('fixture',1,'delete')",
+              },
+            ]);
+          }
+          return original(statements);
+        });
+      try {
+        await expect(
+          here.sync.intake.batch("raced-batch", {
+            batch: 0,
+            records: [{ stream: "items", data: { id: "late" } }],
+          }),
+        ).rejects.toBeInstanceOf(RunIntakeError);
+        expect(bumped).toBe(true);
+        expect(await itemKeys(here)).toEqual([]);
+      } finally {
+        intercepted.mockRestore();
+      }
+    } finally {
+      await here.sync.close();
+    }
+  });
+
+  it("does not fence a run when a different connector is deleted", async () => {
+    const here = await open();
+    try {
+      await here.sync.intake.begin("other-connector", connect);
+      await here.sync.deleter.requestConnectionDelete("other");
+      const result = await here.sync.intake.batch("other-connector", {
+        batch: 0,
+        records: [{ stream: "items", data: { id: "allowed" } }],
+      });
+      expect(result.applied).toBe(true);
+    } finally {
+      await here.sync.close();
+    }
+  });
+
+  it("deletes without waiting for an abandoned run to finish", async () => {
+    const here = await open();
+    try {
+      await here.sync.intake.begin("abandoned", connect);
+      expect(
+        (await here.sync.deleter.requestConnectionDelete("fixture")).fenced,
+      ).toBe(true);
+    } finally {
+      await here.sync.close();
+    }
+  });
+
+  it("keeps the bound epoch across a database restart", async () => {
+    const registry = createMemoryStreamSyncRegistry();
+    const blobs = createMemoryStreamSyncBlobs();
+    const first = await open({ registry, blobs });
+    await first.sync.intake.begin("restart-run", connect);
+    await first.db.batch([
+      {
+        sql: "INSERT INTO connector_delete_epochs VALUES ('fixture',1,'delete')",
+      },
+    ]);
+    await first.sync.close();
+    const reopened = await open({ root: first.root, registry, blobs });
+    try {
+      expect(
+        await reopened.db.query(
+          "SELECT state,delete_epoch FROM runs WHERE run_id='restart-run'",
+        ),
+      ).toEqual([{ state: "collecting", delete_epoch: 0 }]);
+      await expect(
+        reopened.sync.intake.batch("restart-run", {
+          batch: 0,
+          records: [{ stream: "items", data: { id: "late" } }],
+        }),
+      ).rejects.toBeInstanceOf(RunIntakeError);
+      expect(await itemKeys(reopened)).toEqual([]);
+    } finally {
+      await reopened.sync.close();
+    }
+  });
+
+  it("does not merge a run when the epoch changes before end commits", async () => {
+    const here = await open();
+    try {
+      await here.sync.intake.begin("raced-epoch-end", connect);
+      await here.sync.intake.batch("raced-epoch-end", {
+        batch: 0,
+        records: [{ stream: "items", data: { id: "late" } }],
+      });
+      const original = here.db.batch.bind(here.db);
+      let bumped = false;
+      const intercepted = vi
+        .spyOn(here.db, "batch")
+        .mockImplementation(async (statements) => {
+          if (
+            !bumped &&
+            statements.some(({ sql }) => sql.includes("run_end_intent_check"))
+          ) {
+            bumped = true;
+            await original([
+              {
+                sql: "INSERT INTO connector_delete_epochs VALUES ('fixture',1,'delete')",
+              },
+            ]);
+          }
+          return original(statements);
+        });
+      try {
+        const ended = await here.sync.intake.end("raced-epoch-end", {
+          finish: "completed",
+          streams: { items: observed(true) },
+          checkpoints: { items: { cursor: "late" } },
+          lastBatch: 0,
+        });
+        expect(bumped).toBe(true);
+        expect(ended.result).toBe("discarded");
+        expect(await itemKeys(here)).toEqual([]);
+        expect((await storedCheckpoint(here))?.items).not.toEqual({
+          cursor: "late",
+        });
+      } finally {
+        intercepted.mockRestore();
+      }
+    } finally {
+      await here.sync.close();
+    }
+  });
+
+  it("does not fold an applied cursor across a delete", async () => {
+    const here = await open();
+    try {
+      await seeded(here);
+      await here.sync.intake.begin("cursor-race", connect);
+      await here.sync.intake.batch("cursor-race", {
+        batch: 0,
+        records: [{ stream: "items", data: { id: "row" } }],
+      });
+      await here.db.batch([
+        {
+          sql: "UPDATE stream_state SET cursor_applied=?, cursor_unpublished=NULL WHERE stream='items'",
+          params: [
+            JSON.stringify({
+              state: { cursor: "old" },
+              connectorVersion: "1.2.0",
+            }),
+          ],
+        },
+      ]);
+      const original = here.db.batch.bind(here.db);
+      let bumped = false;
+      const intercepted = vi
+        .spyOn(here.db, "batch")
+        .mockImplementation(async (statements) => {
+          if (
+            !bumped &&
+            statements.some(({ sql }) => sql.includes("cursor_epoch_guard"))
+          ) {
+            bumped = true;
+            await original([
+              {
+                sql: "INSERT INTO connector_delete_epochs VALUES ('fixture',1,'delete')",
+              },
+              { sql: "UPDATE connections SET checkpoint=NULL" },
+            ]);
+          }
+          return original(statements);
+        });
+      try {
+        const ended = await here.sync.intake.end("cursor-race", {
+          finish: "completed",
+          streams: { items: observed(true) },
+          checkpoints: {},
+          lastBatch: 0,
+        });
+        expect(bumped, JSON.stringify(ended)).toBe(true);
+        expect(ended.result).toBe("discarded");
+        expect(await storedCheckpoint(here)).toBeNull();
+      } finally {
+        intercepted.mockRestore();
+      }
+    } finally {
+      await here.sync.close();
+    }
+  });
+
+  it("does not fold a cursor if a delete lands before begin binds its run", async () => {
+    const here = await open();
+    try {
+      await seeded(here);
+      await here.db.batch([
+        { sql: "UPDATE connections SET checkpoint=NULL" },
+        {
+          sql: "UPDATE stream_state SET cursor_applied=?,cursor_unpublished=NULL WHERE stream='items'",
+          params: [
+            JSON.stringify({
+              state: { cursor: "old" },
+              connectorVersion: "1.2.0",
+            }),
+          ],
+        },
+      ]);
+      const original = here.db.batch.bind(here.db);
+      let deleted = false;
+      const intercept = vi
+        .spyOn(here.db, "batch")
+        .mockImplementation(async (statements) => {
+          if (
+            !deleted &&
+            statements.some(({ sql }) =>
+              sql.startsWith("UPDATE connections SET checkpoint = ? WHERE"),
+            )
+          ) {
+            deleted = true;
+            await original([
+              {
+                sql: "INSERT INTO connector_delete_epochs(connector,epoch,delete_id) VALUES ('fixture',1,'delete')",
+              },
+              { sql: "UPDATE connections SET checkpoint=NULL" },
+              { sql: "DELETE FROM records" },
+            ]);
+          }
+          return original(statements);
+        });
+      try {
+        await expect(
+          here.sync.intake.begin("begin-delete-race", connect),
+        ).rejects.toBeInstanceOf(RunIntakeError);
+        expect(deleted).toBe(true);
+        expect(await storedCheckpoint(here)).toBeNull();
+      } finally {
+        intercept.mockRestore();
+      }
+    } finally {
+      await here.sync.close();
+    }
+  });
+
+  it("does not return a folded checkpoint if deletion lands during the read", async () => {
+    const here = await open();
+    try {
+      await seeded(here);
+      await here.db.batch([
+        { sql: "UPDATE connections SET checkpoint=NULL" },
+        {
+          sql: "UPDATE stream_state SET cursor_applied=?,cursor_unpublished=NULL WHERE stream='items'",
+          params: [
+            JSON.stringify({
+              state: { cursor: "old" },
+              connectorVersion: "1.2.0",
+            }),
+          ],
+        },
+      ]);
+      const original = here.db.batch.bind(here.db);
+      let deleted = false;
+      const intercept = vi
+        .spyOn(here.db, "batch")
+        .mockImplementation(async (statements) => {
+          if (
+            !deleted &&
+            statements.some(({ sql }) =>
+              sql.startsWith("UPDATE connections SET checkpoint = ? WHERE"),
+            )
+          ) {
+            deleted = true;
+            await original([
+              {
+                sql: "INSERT INTO connector_delete_epochs(connector,epoch,delete_id) VALUES ('fixture',1,'delete')",
+              },
+              { sql: "UPDATE connections SET checkpoint=NULL" },
+              { sql: "DELETE FROM records" },
+            ]);
+          }
+          return original(statements);
+        });
+      try {
+        expect(await here.sync.intake.checkpoint?.("fixture")).toBeNull();
+        expect(deleted).toBe(true);
+        expect(await storedCheckpoint(here)).toBeNull();
+      } finally {
+        intercept.mockRestore();
+      }
+    } finally {
+      await here.sync.close();
+    }
+  });
+
+  it("refuses begin when deletion lands before its run is inserted", async () => {
+    const here = await open();
+    try {
+      const original = here.db.batch.bind(here.db);
+      let deleted = false;
+      const intercept = vi
+        .spyOn(here.db, "batch")
+        .mockImplementation(async (statements) => {
+          if (
+            !deleted &&
+            statements.some(({ sql }) =>
+              sql.includes("CREATE TEMP TRIGGER intake_begin_check"),
+            )
+          ) {
+            deleted = true;
+            await original([
+              {
+                sql: "INSERT INTO connector_delete_epochs(connector,epoch,delete_id) VALUES ('fixture',1,'delete')",
+              },
+            ]);
+          }
+          return original(statements);
+        });
+      try {
+        await expect(
+          here.sync.intake.begin("begin-insert-race", connect),
+        ).rejects.toBeInstanceOf(RunIntakeError);
+        expect(deleted).toBe(true);
+        expect(
+          await here.db.query(
+            "SELECT run_id FROM runs WHERE run_id='begin-insert-race'",
+          ),
+        ).toEqual([]);
+      } finally {
+        intercept.mockRestore();
+      }
+    } finally {
+      await here.sync.close();
+    }
+  });
 
   it("marks the stream as not read in full, where a plain connect marks every stream full", async () => {
     const here = await open();

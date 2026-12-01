@@ -17,6 +17,7 @@ import {
   parseScope,
   type ControlRead,
 } from "@opendatalabs/personal-server-ts-stream-sync";
+import type { StampClock } from "./stamp-clock.js";
 import { parseRetryAfterHeader } from "./storage-retry.js";
 import { NODE_MAX_TIMER_DELAY_MS } from "./timer.js";
 import { computeDataPointId } from "../sync/data-point-id.js";
@@ -31,6 +32,7 @@ import {
   ChangeCursorRejectedError,
   ChangeFeedAbsentError,
   RegistryRefusedError,
+  RegistryStampAheadError,
   RegistryBatchRouteMissingError,
   changeCursorFromWire,
   changeCursorToWire,
@@ -55,6 +57,7 @@ export interface GatewayStreamSyncRegistryOptions {
   readonly fetch?: typeof fetch;
   /** Page size for the control listing. */
   readonly listPageSize?: number;
+  readonly stampClock?: StampClock;
 }
 
 interface RegistryRow {
@@ -233,6 +236,33 @@ export function createGatewayStreamSyncRegistry(
 ): StreamSyncRegistry {
   const base = options.gatewayUrl.replace(/\/+$/, "");
   const baseFetch = options.fetch ?? globalThis.fetch;
+  const gatewayOrigin = new URL(base).origin;
+  // TLS to the configured origin is the registry trust boundary. A synthetic
+  // response without a final URL supplies no authenticated time sample.
+  function fromGateway(response: Response): boolean {
+    try {
+      return new URL(response.url).origin === gatewayOrigin;
+    } catch {
+      return false;
+    }
+  }
+  // Call only after this route's response has parsed and validated.
+  function sampleValidatedResponse(response: Response): void {
+    if (!fromGateway(response) || !response.ok) return;
+    const raw = response.headers.get("Registry-Time-Ms");
+    const ms = raw !== null && /^[0-9]+$/.test(raw) ? Number(raw) : NaN;
+    if (Number.isSafeInteger(ms) && ms >= 0) options.stampClock?.refresh(ms);
+  }
+  function sampleRefusal(
+    response: Response,
+    record: Record<string, unknown>,
+  ): number | null {
+    const ms = record.registryTimeMs;
+    if (!fromGateway(response) || !Number.isSafeInteger(ms) || Number(ms) < 0)
+      return null;
+    options.stampClock?.refresh(Number(ms));
+    return Number(ms);
+  }
   let resumeAt = 0;
   // One deadline covers every registry route, including concurrent probes and
   // writes. A later overload can extend it while another caller is waiting.
@@ -261,7 +291,7 @@ export function createGatewayStreamSyncRegistry(
         signal?.addEventListener("abort", abort, { once: true });
       });
     }
-    const response = await baseFetch(input, init);
+    const response = await baseFetch(input, { ...init, redirect: "error" });
     if (response.status === 429 || response.status === 503) {
       const delay = parseRetryAfterHeader(
         response.headers.get("retry-after"),
@@ -326,6 +356,53 @@ export function createGatewayStreamSyncRegistry(
 
   type OwnerRow = { scope: string; read: ControlRead };
 
+  /** Listing and change probes accept exactly the same owner-page envelope. */
+  function parseOwnerPage(
+    body: unknown,
+    pageNumber?: number,
+  ): {
+    dataPoints: RegistryRow[];
+    streamRows: OwnerRow[];
+    nextCursor: string | null;
+  } {
+    const envelope = body as {
+      data?: { dataPoints?: RegistryRow[] };
+      pagination?: { hasMore?: boolean; nextCursor?: string | null };
+    } | null;
+    const dataPoints = envelope?.data?.dataPoints;
+    if (!Array.isArray(dataPoints))
+      throw new Error("registry listing has no data point array");
+    const streamRows: OwnerRow[] = [];
+    for (const [rowIndex, row] of dataPoints.entries()) {
+      if (!row || typeof row.scope !== "string" || row.scope.trim() === "")
+        throw new Error("registry listing has a row without a scope");
+      // Legacy rows outside the stream-sync grammar are kept in the owner's
+      // raw page but do not need the stream-sync row contract.
+      if (parseScope(row.scope) === null) continue;
+      try {
+        streamRows.push({ scope: row.scope, read: toControlRead(row) });
+      } catch (cause) {
+        // Name the page and row, so a bad in-scope row can be found.
+        throw pageNumber === undefined
+          ? cause
+          : new Error(
+              `registry row has no valid version or hashes (owner listing page ${pageNumber}, row ${rowIndex + 1})`,
+              { cause },
+            );
+      }
+    }
+    const page = envelope?.pagination;
+    if (typeof page?.hasMore !== "boolean")
+      throw new Error("registry listing has no valid pagination marker");
+    if (page.hasMore === false)
+      return { dataPoints, streamRows, nextCursor: null };
+    if (typeof page.nextCursor !== "string" || page.nextCursor === "")
+      throw new Error(
+        "registry listing says more rows follow but gives no cursor",
+      );
+    return { dataPoints, streamRows, nextCursor: page.nextCursor };
+  }
+
   /** Page through every owner row. */
   async function fetchOwnerRows(signal?: AbortSignal): Promise<OwnerRow[]> {
     const out: OwnerRow[] = [];
@@ -347,58 +424,15 @@ export function createGatewayStreamSyncRegistry(
       if (!res.ok) {
         throw new Error(`registry listing failed: ${res.status}`);
       }
-      const envelope = (await bodyForRead(res)) as {
-        data?: { dataPoints?: RegistryRow[] };
-        pagination?: { hasMore?: boolean; nextCursor?: string | null };
-      } | null;
-      const rows = envelope?.data?.dataPoints;
-      if (!Array.isArray(rows)) {
-        throw new Error("registry listing has no data point array");
-      }
-      for (const [rowIndex, row] of rows.entries()) {
-        if (!row || typeof row.scope !== "string" || row.scope.trim() === "") {
-          throw new Error("registry listing has a row without a scope");
-        }
-        // A row outside the stream-sync scope grammar is not a stream-sync
-        // row at all: old raw names (`pdpp.<c>.<s>`, no `~`) and any other
-        // owner's rows never parse, so a partial legacy row of that kind
-        // must not abort the whole listing. Skip it before strict decoding.
-        // A row whose scope does parse but whose version or hashes are
-        // invalid still throws below, so a malformed in-scope row stays
-        // explicit and never silently drops out of a listing a destructive
-        // caller relies on.
-        if (parseScope(row.scope) === null) continue;
-        try {
-          out.push({ scope: row.scope, read: toControlRead(row) });
-        } catch (cause) {
-          throw new Error(
-            `registry row has no valid version or hashes (owner listing page ${pageNumber}, row ${rowIndex + 1})`,
-            { cause },
-          );
-        }
-      }
-      // A delete depends on the whole listing: a missing or inconsistent page
-      // marker must fail, not end the listing early.
-      const page = envelope?.pagination;
-      if (typeof page?.hasMore !== "boolean") {
-        throw new Error("registry listing has no valid pagination marker");
-      }
-      if (page.hasMore === false) {
-        cursor = null;
-      } else if (
-        typeof page.nextCursor === "string" &&
-        page.nextCursor !== ""
-      ) {
-        if (seenCursors.has(page.nextCursor)) {
+      const page = parseOwnerPage(await bodyForRead(res), pageNumber);
+      out.push(...page.streamRows);
+      cursor = page.nextCursor;
+      if (cursor !== null) {
+        if (seenCursors.has(cursor))
           throw new Error("registry listing repeated a cursor");
-        }
-        seenCursors.add(page.nextCursor);
-        cursor = page.nextCursor;
-      } else {
-        throw new Error(
-          "registry listing says more rows follow but gives no cursor",
-        );
+        seenCursors.add(cursor);
       }
+      sampleValidatedResponse(res);
     } while (cursor !== null);
     return out;
   }
@@ -476,6 +510,9 @@ export function createGatewayStreamSyncRegistry(
           scope: request.scope,
           dataHash: request.dataHash,
           metadataHash: request.metadataHash,
+          ...(request.metadata === undefined
+            ? {}
+            : { metadata: request.metadata }),
           expectedVersion: request.expectedVersion,
           exclusive: true,
           ...(requires && { requires: requires.map(wireRequirement) }),
@@ -486,9 +523,24 @@ export function createGatewayStreamSyncRegistry(
         `registry POST of ${request.scope} got no reply: ${(cause as Error).message}`,
       );
     }
-    if (res.status >= 200 && res.status < 300) return { kind: "committed" };
+    if (res.status >= 200 && res.status < 300) {
+      const body = asRecord(await jsonOf(res));
+      if (
+        body?.success === true &&
+        body.dataPointId ===
+          computeDataPointId(request.ownerAddress, request.scope) &&
+        String(body.expectedVersion) === request.expectedVersion
+      )
+        sampleValidatedResponse(res);
+      return { kind: "committed" };
+    }
     if (res.status === 409) {
       const body = await jsonOf(res);
+      const record = asRecord(body);
+      if (record?.code === "STAMP_AHEAD_OF_REGISTRY") {
+        const registryTimeMs = sampleRefusal(res, record);
+        throw new RegistryStampAheadError(registryTimeMs);
+      }
       const failure = requirementFailure(body);
       if (failure) return { kind: "precondition_failed", failure };
       const latest = asRecord(body)?.latestVersion;
@@ -544,7 +596,9 @@ export function createGatewayStreamSyncRegistry(
       if (res.status !== 200) {
         throw new Error(`registry read of ${scope} failed: ${res.status}`);
       }
-      return toControlRead(unwrap(await bodyForRead(res)));
+      const read = toControlRead(unwrap(await bodyForRead(res)));
+      sampleValidatedResponse(res);
+      return read;
     },
 
     async post(
@@ -584,6 +638,7 @@ export function createGatewayStreamSyncRegistry(
               scope: row.scope,
               dataHash: row.dataHash,
               metadataHash: row.metadataHash,
+              ...(row.metadata === undefined ? {} : { metadata: row.metadata }),
               expectedVersion: row.expectedVersion,
               signature: row.signature,
               ...(row.expectedHeadAbsent !== undefined && {
@@ -614,6 +669,11 @@ export function createGatewayStreamSyncRegistry(
         // A body without the detail is a failed condition: the caller reads
         // the row.
         const body = await jsonOf(res);
+        const record = asRecord(body);
+        if (record?.code === "STAMP_AHEAD_OF_REGISTRY") {
+          const registryTimeMs = sampleRefusal(res, record);
+          throw new RegistryStampAheadError(registryTimeMs);
+        }
         if (asRecord(body)?.error === "conflict") {
           return refusedRowsOf(request, body);
         }
@@ -648,7 +708,29 @@ export function createGatewayStreamSyncRegistry(
           `${what} answered ${res.status} without a commit of every row`,
         );
       }
+      sampleValidatedResponse(res);
       return { kind: "committed" };
+    },
+
+    async refreshStampClock() {
+      // A missing log answers 404, which supplies no trusted clock sample.
+      // A fresh preflight is successful even before the first publication;
+      // unlike readBatchPolicy it must not return the cached policy.
+      let response: Response;
+      try {
+        response = await fetchImpl(`${base}/v1/data/batch`, {
+          method: "OPTIONS",
+        });
+      } catch (cause) {
+        throw new RegistryUnavailableError(
+          `registry clock contact got no reply: ${(cause as Error).message}`,
+        );
+      }
+      if (response.status !== 204 || (await response.text()) !== "")
+        throw new RegistryUnavailableError(
+          `registry clock contact answered ${response.status}`,
+        );
+      sampleValidatedResponse(response);
     },
 
     batchPolicy: () => batchPolicy,
@@ -668,7 +750,7 @@ export function createGatewayStreamSyncRegistry(
               `registry batch policy read got no reply: ${(cause as Error).message}`,
             );
           })
-          .then((res) => {
+          .then(async (res) => {
             if (res.status === 404 || res.status === 405) return undefined;
             if (res.status < 200 || res.status >= 300) {
               if (!signal) policyRead = undefined;
@@ -678,6 +760,8 @@ export function createGatewayStreamSyncRegistry(
             }
             const policy = parseBatchPolicy(res.headers.get("batch-policy"));
             if (policy !== undefined) {
+              if (res.status === 204 && (await res.text()) === "")
+                sampleValidatedResponse(res);
               batchPolicy = policy;
               return policy;
             }
@@ -714,21 +798,23 @@ export function createGatewayStreamSyncRegistry(
       if (!res.ok) {
         throw new Error(`registry change probe failed: ${res.status}`);
       }
-      const envelope = (await res.json()) as {
-        data?: { dataPoints?: RegistryRow[] };
-      };
-      const rows = envelope.data?.dataPoints ?? [];
-      if (rows.length === 0) return null;
+      const page = parseOwnerPage(await bodyForRead(res));
+      const newest = page.dataPoints[0];
+      if (newest === undefined) {
+        sampleValidatedResponse(res);
+        return null;
+      }
       // Newest change first (`changedAt`, then id): the gateway stamps it on
       // every write, tombstone and revive of a row. The marker fingerprints
       // this one row. Another row stamped in the same millisecond leaves it
       // unchanged, so equal markers are not proof of "nothing changed": the
       // caller's timer cycle, or the push's position, is the completeness guarantee.
-      const newest = rows[0] as RegistryRow & { id?: unknown };
       if (typeof newest.changedAt !== "string" || newest.changedAt === "") {
         return undefined;
       }
-      return `${newest.changedAt}|${String(newest.id)}|${String(newest.expectedVersion)}`;
+      const marker = `${newest.changedAt}|${String(asRecord(newest)?.id)}|${String(newest.expectedVersion)}`;
+      sampleValidatedResponse(res);
+      return marker;
     },
 
     async waitForChange(after, waitMs, signal, since) {
@@ -789,13 +875,16 @@ export function createGatewayStreamSyncRegistry(
       // database epoch. One that does not, or carries another request's, or
       // one this client cannot read, fails the request: the push then pokes a
       // full pull on its next answer.
-      if (!body.changed || since === undefined)
+      if (!body.changed || since === undefined) {
+        sampleValidatedResponse(res);
         return { cursor, changed: body.changed };
+      }
       const delta = parseDelta(body.delta, since, cursor);
       if (delta === undefined)
         throw new Error(
           `registry change answer has no readable delta for since=${changeCursorToWire(since)}`,
         );
+      sampleValidatedResponse(res);
       return { cursor, changed: true, delta };
     },
 

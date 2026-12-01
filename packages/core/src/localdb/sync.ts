@@ -7,6 +7,7 @@ import type {
   StreamSyncFiles,
 } from "../stream-sync/ports.js";
 import { applyRegistryDelta } from "./delta-apply.js";
+import { captureDeleteEpochs } from "./delete-epoch.js";
 import {
   readBeginReceipt,
   readEndReceipt,
@@ -34,6 +35,8 @@ import {
 } from "./cycle.js";
 import {
   createConnectionDeleter,
+  RESUME_RETRY_FIRST_MS,
+  RESUME_RETRY_MAX_MS,
   type ConnectionDeleter,
   type PendingDelete,
 } from "./delete.js";
@@ -111,17 +114,17 @@ export interface LocalSync {
    * cycle must run (`applyRegistryDelta`). The host serializes answers and
    * advances its cursor only after this promise or that cycle completes.
    */
-  applyDelta(delta: RegistryChangeDelta): Promise<DeltaApplyResult>;
+  captureDeltaEpochs(): Promise<ReadonlyMap<string, number>>;
+  applyDelta(
+    delta: RegistryChangeDelta,
+    epochs?: ReadonlyMap<string, number>,
+  ): Promise<DeltaApplyResult>;
   /** `/sync/file/:id`: apply and publish that connection, then read. */
   syncConnection(
     connectionId: string,
   ): Promise<CycleReport["connections"][number]>;
   close(): Promise<void>;
 }
-
-/** Default waits before a failed delete is resumed again; the wait doubles. */
-const RESUME_RETRY_FIRST_MS = 5_000;
-const RESUME_RETRY_MAX_MS = 5 * 60_000;
 
 export function createLocalSync(
   deps: LocalSyncDeps,
@@ -326,9 +329,14 @@ export function createLocalSync(
         },
       }),
       ...(options.legacyDelete && { legacy: options.legacyDelete }),
+      ...((options.erasure || options.legacyDelete) && {
+        erasureFinality: () =>
+          options.erasure?.()?.finality ?? options.legacyDelete?.()?.finality,
+      }),
       // A request waits for the fence no longer than the loop waits to look
       // at a delete that has not landed.
       fenceWaitMs: retryFirst,
+      discoveryRetryMaxMs: retryMax,
       // A connector's run or landing that ends asks the retry loop to look
       // again: a sibling still waiting on storage does not delay it.
       onRetryStateChange: () => kickRetryLoop(),
@@ -360,8 +368,10 @@ export function createLocalSync(
   let owed = false;
   // Set by every event; cleared when a pass starts.
   let dirty = false;
-  // A tick or a resume asked for the work to run, not only for a fresh look.
-  let workDue = false;
+  // A publish can resume local deletes. Account discovery runs on sync,
+  // explicit recovery, or a retry timer carrying work from one of those.
+  type DeleteWork = "local" | "discovery";
+  let workDue: DeleteWork | undefined;
   interface Waiter {
     readonly done: (pending: readonly PendingDelete[]) => void;
     readonly fail: (error: unknown) => void;
@@ -385,7 +395,7 @@ export function createLocalSync(
     retryDelay = Math.min(retryDelay * 2, retryMax);
     retryTimer = setTimeout(() => {
       retryTimer = undefined;
-      kickRetryLoop(true);
+      kickRetryLoop("discovery");
     }, delay);
     retryTimer.unref?.();
   };
@@ -405,7 +415,10 @@ export function createLocalSync(
    * once what it started has ended and the loop has gone idle, so the timer it
    * reads is the one decided after that work ended.
    */
-  const retryPass = async (due: boolean, takers: readonly Waiter[]) => {
+  const retryPass = async (
+    due: DeleteWork | undefined,
+    takers: readonly Waiter[],
+  ) => {
     let landings: readonly Promise<PendingDelete | null>[] = [];
     let erasures: readonly Promise<void>[] = [];
     try {
@@ -415,7 +428,9 @@ export function createLocalSync(
           // later read is awaited: a run that fails while one is pending must
           // not be reported unhandled.
           landings = handled(await deletes().startDeletes());
-          erasures = handled(await deletes().startErasures());
+          erasures = handled(
+            await deletes().startErasures({ discover: due === "discovery" }),
+          );
         }
         owed = await deletes().retryOwed();
         if (due) resumeFailed = false;
@@ -453,9 +468,9 @@ export function createLocalSync(
         (error) => takers.forEach((taker) => taker.fail(error)),
       );
   };
-  const kickRetryLoop = (due = false) => {
+  const kickRetryLoop = (due?: DeleteWork) => {
     dirty = true;
-    if (due) workDue = true;
+    if (due === "discovery" || workDue === undefined) workDue = due;
     if (looping) return;
     looping = (async () => {
       try {
@@ -463,9 +478,9 @@ export function createLocalSync(
           dirty = false;
           const takers = waiters;
           waiters = [];
-          const run = workDue || takers.length > 0;
-          workDue = false;
-          await retryPass(run, takers);
+          const due = workDue;
+          workDue = undefined;
+          await retryPass(due, takers);
           if (!dirty) break;
         }
         syncRetryTimer();
@@ -487,7 +502,8 @@ export function createLocalSync(
   const resume = () =>
     new Promise<readonly PendingDelete[]>((done, fail) => {
       waiters.push({ done, fail });
-      kickRetryLoop(true);
+      deletes().noteDiscoveryOwed("startup");
+      kickRetryLoop("discovery");
     });
   // A connection purged here, by a delete made here or one adopted from
   // another device, may be erased from storage once its delete has settled;
@@ -508,11 +524,13 @@ export function createLocalSync(
       : () => {};
   // Start recovery without holding unrelated connections. The apply and
   // publish paths check their own connector's durable intent before work.
-  const kickDeletes = async () => {
+  const kickDeletes = async (discover = false) => {
+    if (discover) deletes().noteDiscoveryOwed("sync");
     const rows = await deps.db.query<{ connector: string }>(
       "SELECT connector FROM delete_intents ORDER BY connector",
     );
-    if (rows.length || deletes().erasureOwed()) kickRetryLoop(true);
+    if (rows.length || deletes().erasureOwed())
+      kickRetryLoop(discover ? "discovery" : "local");
     return rows;
   };
   const deleter: ConnectionDeleter = {
@@ -625,7 +643,7 @@ export function createLocalSync(
     },
     blobs: createBlobStore(deps),
     async cycle(scope) {
-      await kickDeletes();
+      await kickDeletes(true);
       // A restart resumes an open legacy retirement from its intent row.
       await legacyRetirer.resume().catch((error: unknown) => {
         deps.logger.warn(
@@ -656,23 +674,28 @@ export function createLocalSync(
       await accessActivity.project();
       return report;
     },
-    async applyDelta(delta) {
+    captureDeltaEpochs: () => captureDeleteEpochs(deps.db),
+    async applyDelta(delta, epochs) {
       if ((await kickDeletes()).length > 0)
         return { outcome: "cycle", reason: "a delete is pending" };
-      const result = await applyRegistryDelta(deps, delta);
+      const result = await applyRegistryDelta(deps, delta, epochs);
       await accessActivity.project();
       return result;
     },
     async apply() {
-      await kickDeletes();
+      await kickDeletes(true);
+      const planned = {
+        ...deps,
+        deleteEpochs: await captureDeleteEpochs(deps.db),
+      };
       const listed = await deps.registry.listOwnerRows();
       let failed = false;
       let allApplied = true;
       let firstError: unknown;
-      for (const connection of await bootstrapConnections(deps, listed)) {
+      for (const connection of await bootstrapConnections(planned, listed)) {
         try {
           const outcome = await applyConnection(
-            deps,
+            planned,
             connection.connectionId,
             listed,
             listed.find((row) => row.scope === connection.connectionId)?.read,

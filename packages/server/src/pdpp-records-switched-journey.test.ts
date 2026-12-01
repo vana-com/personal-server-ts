@@ -1,3 +1,4 @@
+import { testStampClock } from "../../core/src/test-utils/stamp-clock.js";
 /**
  * A switched owner's stream pages through the PDPP records route on a REAL
  * bootstrapped Node server: mint an owner bearer with the dev token at
@@ -97,6 +98,7 @@ async function boot() {
       rootPath: root,
       ownerSignature: signature,
       accountModeStore: createMemoryModeRecordStore(),
+      streamSyncStampClock: testStampClock(() => Date.now()),
       streamSyncRegistry: remote.registry,
       streamSyncBlobs: remote.storage,
     },

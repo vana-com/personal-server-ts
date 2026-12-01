@@ -1,6 +1,8 @@
+import { testStampClock } from "../../../core/src/test-utils/stamp-clock.js";
 import { createMemoryStreamSyncBlobs } from "../../../core/src/stream-sync/memory-registry.js";
 import { createHash } from "node:crypto";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { homedir } from "node:os";
 import { join } from "node:path";
 import { controlScope } from "@opendatalabs/personal-server-ts-stream-sync";
 import { afterEach, expect, it, vi } from "vitest";
@@ -63,6 +65,7 @@ async function fixture(path = ":memory:") {
     },
     signer: { signAddData: unused },
     logger: { info() {}, warn() {} },
+    stampClock: testStampClock(() => 123),
     now: () => 123,
     newOp: () => `op-${++op}`,
   };
@@ -447,6 +450,86 @@ it("import-transaction-fence-closes-check-commit-race", async () => {
   });
   expect(await f.db.query("SELECT * FROM records")).toEqual([]);
   expect(await f.db.query("SELECT * FROM import_ledger")).toEqual([]);
+});
+it("refuses an import landing when a delete advances its epoch", async () => {
+  const f = await fixture();
+  const batch = f.db.batch.bind(f.db);
+  let changed = false;
+  f.db.batch = async (statements) => {
+    if (
+      !changed &&
+      statements.some((s) => s.sql.startsWith("INSERT INTO records"))
+    ) {
+      changed = true;
+      await batch([
+        {
+          sql: "INSERT INTO connector_delete_epochs(connector,epoch,delete_id) VALUES ('fixture',1,'delete')",
+        },
+      ]);
+    }
+    return batch(statements);
+  };
+  expect(await f.run()).toEqual({
+    kind: "refused",
+    reason: "connection_deleted",
+  });
+  expect(changed).toBe(true);
+  expect(await f.db.query("SELECT * FROM records")).toEqual([]);
+  expect(await f.db.query("SELECT * FROM import_ledger")).toEqual([]);
+});
+it("keeps an unfinished import's epoch through a restart", async () => {
+  mkdirSync(join(homedir(), ".tmp"), { recursive: true });
+  const dir = mkdtempSync(join(homedir(), ".tmp", "import-delete-epoch-"));
+  dirs.push(dir);
+  const path = join(dir, "local.sqlite");
+  const first = await fixture(path);
+  const batch = first.db.batch.bind(first.db);
+  let stopped = false;
+  first.db.batch = async (statements) => {
+    if (
+      !stopped &&
+      statements.some((s) => s.sql.startsWith("INSERT INTO records"))
+    ) {
+      stopped = true;
+      throw new Error("interrupted");
+    }
+    return batch(statements);
+  };
+  await expect(first.run()).rejects.toThrow("interrupted");
+  await batch([
+    {
+      sql: "INSERT INTO connector_delete_epochs(connector,epoch,delete_id) VALUES ('fixture',1,'delete')",
+    },
+  ]);
+  await first.db.close();
+  dbs.splice(dbs.indexOf(first.db), 1);
+  const reopened = await fixture(path);
+  expect(await reopened.run()).toEqual({
+    kind: "refused",
+    reason: "connection_deleted",
+  });
+  expect(await reopened.db.query("SELECT * FROM records")).toEqual([]);
+});
+it("does not fence an import for another connector", async () => {
+  const f = await fixture();
+  const batch = f.db.batch.bind(f.db);
+  let changed = false;
+  f.db.batch = async (statements) => {
+    if (
+      !changed &&
+      statements.some((s) => s.sql.startsWith("INSERT INTO records"))
+    ) {
+      changed = true;
+      await batch([
+        {
+          sql: "INSERT INTO connector_delete_epochs(connector,epoch,delete_id) VALUES ('other',1,'delete')",
+        },
+      ]);
+    }
+    return batch(statements);
+  };
+  expect((await f.run()).kind).toBe("imported");
+  expect(changed).toBe(true);
 });
 it("import-declaration-drift-refuses", async () => {
   const f = await fixture();

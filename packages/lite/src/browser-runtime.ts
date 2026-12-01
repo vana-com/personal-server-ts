@@ -167,6 +167,7 @@ export interface IndexedDbPsLiteRuntimeOptions extends Omit<
    */
   streamSyncDeclarations?: PsLiteSyncOptions["streamSyncDeclarations"];
   streamSyncRegistry?: PsLiteSyncOptions["streamSyncRegistry"];
+  streamSyncStampClock?: PsLiteSyncOptions["streamSyncStampClock"];
   streamSyncBlobs?: PsLiteSyncOptions["streamSyncBlobs"];
   /** Retained manifest documents for the delete fence; see `PsLiteSyncOptions`. */
   streamSyncRetainedManifests?: PsLiteSyncOptions["streamSyncRetainedManifests"];
@@ -473,6 +474,7 @@ export async function createIndexedDbPsLiteRuntime(
       scopeDeletions,
       streamSyncDeclarations: options.streamSyncDeclarations,
       streamSyncRegistry: options.streamSyncRegistry,
+      streamSyncStampClock: options.streamSyncStampClock,
       streamSyncBlobs: options.streamSyncBlobs,
       streamSyncRetainedManifests: options.streamSyncRetainedManifests,
       streamSyncPublishWhileCollecting:

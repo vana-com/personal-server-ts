@@ -1,3 +1,4 @@
+import { testStampClock } from "../../../core/src/test-utils/stamp-clock.js";
 // What one sync cycle asks the registry when nothing changed anywhere.
 //
 // The timer runs this cycle every poll interval on every device, so its
@@ -99,6 +100,7 @@ async function world(connectors: number, streamsPer: number) {
     },
     signer: { signAddData: async () => "0x00" },
     logger: { info: () => {}, warn: () => {} },
+    stampClock: testStampClock(() => 1000),
     now: () => 1000,
     newOp: () => `op-${++op}`,
   };

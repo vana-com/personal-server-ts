@@ -1,3 +1,4 @@
+import { testStampClock } from "../../../core/src/test-utils/stamp-clock.js";
 import { vi, expect } from "vitest";
 import {
   createImportLedger,
@@ -46,6 +47,7 @@ function newDeps(
     },
     signer: { signAddData: async () => "0x00" },
     logger: { info: vi.fn(), warn: vi.fn() },
+    stampClock: testStampClock(() => clock.now),
     now: () => clock.now,
     newOp: () => `${id}-${++op}`,
   };
@@ -159,11 +161,18 @@ export async function openDevice(
       };
       return importLegacySource(deps, createImportLedger(db), source);
     },
-    /** Import a source as a host would: the control row first, then the import. */
+    /** Refresh first unless an intent makes the import's own refusal authoritative. */
     async importEntry(
       source: ImportSource,
     ): Promise<ReturnType<typeof importLegacySource>> {
-      await syncBeforeBegin(deps, "fixture");
+      if (
+        !(
+          await db.query("SELECT 1 FROM delete_intents WHERE connector=?", [
+            "fixture",
+          ])
+        ).length
+      )
+        await syncBeforeBegin(deps, "fixture");
       return importLegacySource(deps, createImportLedger(db), source);
     },
     /** Import a source built from the fixture's own identity, as a host would. */

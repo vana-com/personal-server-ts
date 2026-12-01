@@ -778,4 +778,42 @@ END`,
     `CREATE TABLE legacy_retire_manifests (retire_id TEXT PRIMARY KEY, manifest TEXT NOT NULL) WITHOUT ROWID`,
     `CREATE TABLE legacy_retire_receipts (retire_id TEXT NOT NULL, scope TEXT NOT NULL, version TEXT NOT NULL, PRIMARY KEY (retire_id, scope, version)) WITHOUT ROWID`,
   ],
+  [
+    // Begin must outrank every open run, even before its first row is admitted.
+    // Keep that per-connection maximum indexed; ended evidence lives in rows,
+    // tombstones and floors instead of a scan of retained run history.
+    `CREATE INDEX runs_collecting_by_stamp ON runs(connection_id, state, o DESC, run_id DESC)`,
+  ],
+  [
+    `CREATE TABLE publication_clock_holds (
+      connection_id TEXT PRIMARY KEY REFERENCES connections(connection_id) ON DELETE CASCADE,
+      generation INTEGER NOT NULL, not_before INTEGER NOT NULL) WITHOUT ROWID`,
+  ],
+  [
+    `CREATE TABLE log_declaration_boundaries (
+      connection_id TEXT NOT NULL REFERENCES connections(connection_id) ON DELETE CASCADE,
+      generation INTEGER NOT NULL, first_position INTEGER,
+      checked_position INTEGER NOT NULL, checked_hash TEXT NOT NULL,
+      checked_metadata_hash TEXT NOT NULL, PRIMARY KEY(connection_id,generation)) WITHOUT ROWID`,
+  ],
+  [
+    `CREATE TABLE connector_delete_epochs (connector TEXT PRIMARY KEY, epoch INTEGER NOT NULL, delete_id TEXT NOT NULL) WITHOUT ROWID`,
+    `ALTER TABLE runs ADD COLUMN delete_connector TEXT`,
+    `ALTER TABLE runs ADD COLUMN delete_epoch INTEGER NOT NULL DEFAULT 0`,
+    `UPDATE runs SET delete_connector=(SELECT connector FROM connections c WHERE c.connection_id=runs.connection_id)`,
+  ],
+  [
+    `ALTER TABLE bootstrap_load ADD COLUMN delete_connector TEXT`,
+    `ALTER TABLE bootstrap_load ADD COLUMN delete_epoch INTEGER`,
+  ],
+  [
+    `CREATE TABLE import_delete_epochs (
+      source TEXT NOT NULL, revision TEXT NOT NULL, connection_id TEXT NOT NULL,
+      stream TEXT NOT NULL, connector TEXT NOT NULL, epoch INTEGER NOT NULL,
+      PRIMARY KEY(source,revision,connection_id,stream)) WITHOUT ROWID`,
+  ],
+  [
+    `ALTER TABLE log_keyed_pending ADD COLUMN delete_connector TEXT`,
+    `ALTER TABLE log_keyed_pending ADD COLUMN delete_epoch INTEGER`,
+  ],
 ];

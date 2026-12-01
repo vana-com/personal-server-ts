@@ -46,7 +46,7 @@ async function fixture() {
   const stage = async (runId: string, version: string, observedAt: number) => {
     await db.batch([
       {
-        sql: "INSERT INTO runs (run_id, connection_id, o, generation, artifact_version, collection_mode, state, last_batch) VALUES (?, ?, ?, 1, ?, 'incremental', 'collecting', 0)",
+        sql: "INSERT INTO runs (run_id, connection_id, o, generation, artifact_version, collection_mode, state, last_batch, delete_connector, delete_epoch) VALUES (?, ?, ?, 1, ?, 'incremental', 'collecting', 0, 'source', 0)",
         params: [runId, "connection", observedAt, version],
       },
       {

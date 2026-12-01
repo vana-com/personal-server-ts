@@ -1,3 +1,4 @@
+import { testStampClock } from "../../../core/src/test-utils/stamp-clock.js";
 import { keccak_256 } from "@noble/hashes/sha3";
 import { afterEach, expect, it } from "vitest";
 import {
@@ -82,6 +83,7 @@ async function world(options: {
       },
       signer: { signAddData: async () => "0x00" },
       logger: { info: () => {}, warn: () => {} },
+      stampClock: testStampClock(() => clock),
       now: () => clock,
       newOp: () => `${deviceId}-${++op}`,
       ...(options.admit ? { publishWhileCollecting: true } : {}),

@@ -1,3 +1,4 @@
+import { testStampClock } from "../../../core/src/test-utils/stamp-clock.js";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -137,6 +138,7 @@ async function switchedFixture(
       keys: poison,
       signer: poison,
       logger: { info() {}, warn() {} },
+      stampClock: testStampClock(() => 5000),
       now: () => 5000,
       newOp: () => "op",
     } as unknown as LocalSyncDeps,

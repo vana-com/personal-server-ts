@@ -1,3 +1,4 @@
+import { testStampClock } from "../../../core/src/test-utils/stamp-clock.js";
 import { createHash } from "node:crypto";
 import { afterEach, expect, it, vi } from "vitest";
 import {
@@ -44,6 +45,7 @@ async function fixture(late = false) {
       },
       signer: { signAddData: async () => "0x00" },
       logger: { info: vi.fn(), warn: vi.fn() },
+      stampClock: testStampClock(() => 1000),
       now: () => 1000,
       newOp: () => `${deviceId}-${++op}`,
     };

@@ -184,7 +184,9 @@ import {
   type RunIntake,
   type StreamSyncBlobs,
   type StreamSyncRegistry,
+  type StampClock,
   createGatewayStreamSyncRegistry,
+  createRegistryStampClock,
   manifestArtifactResolver,
   createStorageStreamSyncBlobs,
   createStreamSyncKeyPorts,
@@ -356,6 +358,8 @@ export interface CreateServerOptions {
    * `createMemoryStreamSyncRegistry()`).
    */
   streamSyncRegistry?: StreamSyncRegistry;
+  /** A custom registry must feed its trusted response time to this clock. */
+  streamSyncStampClock?: StampClock;
   /**
    * The `fetch` for every request to the data gateway and to storage. Default:
    * one that keeps connections open between requests (`createKeepAliveFetch`),
@@ -939,12 +943,15 @@ async function bootstrapServer(
   }
   // Which design flags are on: the host's list, then the environment.
   const designFlags = streamSyncFlagsOn(options?.streamSyncFlags, process.env);
+  const stampClock =
+    options?.streamSyncStampClock ?? createRegistryStampClock();
   // One registry client for the cycle's reads and the change probe.
   let streamSyncRegistryClient: StreamSyncRegistry | undefined;
   function streamSyncRegistry(): StreamSyncRegistry {
     return (streamSyncRegistryClient ??=
       options?.streamSyncRegistry ??
       createGatewayStreamSyncRegistry({
+        stampClock,
         gatewayUrl: config.gateway.url,
         ownerAddress: serverOwner!,
         fetch: outboundFetch,
@@ -1011,6 +1018,7 @@ async function bootstrapServer(
           streamCrypto: nodeStreamCrypto,
           signer: serverSigner!,
           logger,
+          stampClock,
           now: Date.now,
           newOp: randomUUID,
           recordsCommitted: () => syncManager?.notifyRecordsCommitted(),
@@ -1395,8 +1403,10 @@ async function bootstrapServer(
           hasPendingPublication: async () =>
             (await localSyncSource()).hasPendingPublication(),
           cycle: async (scope) => (await localSyncSource()).cycle(scope),
-          applyDelta: async (delta) =>
-            (await localSyncSource()).applyDelta(delta),
+          captureDeltaEpochs: async () =>
+            (await localSyncSource()).captureDeltaEpochs(),
+          applyDelta: async (delta, epochs) =>
+            (await localSyncSource()).applyDelta(delta, epochs),
         },
       }),
       deleteData,

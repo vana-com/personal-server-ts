@@ -164,7 +164,8 @@ it("writer metadata hashing uses the supplied port", async () => {
       const value = JSON.parse(new TextDecoder().decode(bytes));
       return value &&
         typeof value === "object" &&
-        Object.keys(value).join(",") === "scope,collectedAt,sizeBytes"
+        Object.keys(value).join(",") ===
+          "collectedAt,maxRunStamp,runStampsDigest,scope,sizeBytes,v"
         ? [value]
         : [];
     } catch {
@@ -176,6 +177,14 @@ it("writer metadata hashing uses the supplied port", async () => {
   expect(metadata[0].scope.length).toBeGreaterThan(0);
   expect(metadata[0].collectedAt).toBe(new Date(1001).toISOString());
   expect(metadata[0].sizeBytes).toBeGreaterThan(0);
+  expect(metadata[0].v).toBe(2);
+  expect(metadata[0].maxRunStamp).toBe(1001);
+  expect(metadata[0].runStampsDigest).toBe(
+    "0x" +
+      Buffer.from(
+        nobleStreamCrypto.keccak256(new TextEncoder().encode("[1001]")),
+      ).toString("hex"),
+  );
 });
 
 it("metadata hash returns the injected digest and retains the no-host fallback", async () => {

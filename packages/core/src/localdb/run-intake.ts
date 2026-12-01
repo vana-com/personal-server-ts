@@ -5,7 +5,11 @@ import {
 import { isReservedSystemConnector } from "../policy/reserved-scopes.js";
 import { keccakOf } from "../stream-sync/crypto-port.js";
 import { readBeginReceipt } from "./run-receipts.js";
-import { RegistryRefusedError } from "../stream-sync/ports.js";
+import { StampClockUnavailableError } from "../stream-sync/stamp-clock.js";
+import {
+  RegistryRefusedError,
+  RegistryUnavailableError,
+} from "../stream-sync/ports.js";
 import { sha256 } from "@noble/hashes/sha2";
 import {
   canonicalJson,
@@ -35,6 +39,11 @@ import {
 } from "../stream-sync/intake.js";
 import { syncBeforeBegin } from "./bootstrap.js";
 import { foldAppliedCursors } from "./cursor.js";
+import {
+  captureDeleteEpochs,
+  DeleteEpochChanged,
+  fenceApply,
+} from "./delete-epoch.js";
 import { compareSemver } from "../stream-sync/semver.js";
 import type { ConnectionRow } from "./deps.js";
 import { announceRecordsCommitted, type LocalSyncDeps } from "./deps.js";
@@ -45,6 +54,7 @@ import {
   ADMIT_ROW_OFFSET,
   admitUpserts,
   clampRunStart,
+  heldRunStamp,
   compactTombstones,
   connectorBlockedStreams,
   guardFailureMarks,
@@ -86,8 +96,18 @@ async function readConnectionCheckpoint(
 ): Promise<ConnectionCheckpoint | null> {
   const { db } = deps;
   const id = controlScope(connector, "");
-  const synced = await syncBeforeBegin(deps, connector, { foreign: "report" });
+  const epochs = await captureDeleteEpochs(db);
+  const epoch = epochs.get(connector) ?? 0;
+  const synced = await syncBeforeBegin(
+    { ...deps, deleteEpochs: epochs },
+    connector,
+    { foreign: "report" },
+  ).catch((error: unknown) => {
+    if (error instanceof DeleteEpochChanged) return null;
+    throw error;
+  });
   if (
+    synced === null ||
     synced.unreachable ||
     !synced.connection ||
     synced.connection.controlState === "deleted" ||
@@ -96,7 +116,12 @@ async function readConnectionCheckpoint(
     synced.control?.kind === "deleted"
   )
     return null;
-  await foldAppliedCursors(db, id);
+  try {
+    await foldAppliedCursors(fenceApply(deps, connector, epoch).db, id);
+  } catch (error) {
+    if (error instanceof DeleteEpochChanged) return null;
+    throw error;
+  }
   // No cursors at all while a stream is flagged `needs_full`: `begin` reads
   // the whole connection in full then.
   const [row] = await db.query<{
@@ -177,8 +202,10 @@ const replay: BatchResponse = {
 // No schema or driver-specific transaction API is needed (SQLite 3.22).
 const STOPPED = `EXISTS (SELECT 1 FROM connections c WHERE c.connection_id = NEW.connection_id
   AND (c.control_state='deleted' OR EXISTS (SELECT 1 FROM delete_intents d WHERE d.connector=c.connector)))`;
-const FENCED = `EXISTS (SELECT 1 FROM runs r JOIN connections c ON c.connection_id=r.connection_id
-  WHERE r.run_id=NEW.run_id AND (c.control_state='deleted'
+const FENCED = `EXISTS (SELECT 1 FROM runs r LEFT JOIN connections c ON c.connection_id=r.connection_id
+  WHERE r.run_id=NEW.run_id AND (c.connection_id IS NULL OR r.delete_connector IS NULL
+    OR r.delete_epoch <> COALESCE((SELECT epoch FROM connector_delete_epochs e WHERE e.connector=r.delete_connector),0)
+    OR c.control_state='deleted'
     OR EXISTS (SELECT 1 FROM delete_intents d WHERE d.connector=c.connector)
     OR (r.generation IS NOT NULL AND c.generation > r.generation)
     OR EXISTS (SELECT 1 FROM run_streams rs JOIN stream_state s
@@ -335,8 +362,20 @@ export function createRunIntakeStore(
             req.expectedControlVersion < 0)
         )
           throw invalid("invalid expectedControlVersion");
+        const epochs = await captureDeleteEpochs(db);
+        const beginEpoch = epochs.get(req.connector) ?? 0;
+        const beginDeps = { ...deps, deleteEpochs: epochs };
         const receipt = await readBeginReceipt(db, runId, req);
         if (receipt) return receipt;
+        // The first control read can be a 404, which is not clock authority.
+        // Contact the successful preflight before acquiring any begin stamp.
+        if (deps.stampClock.now() === null && deps.registry.refreshStampClock) {
+          try {
+            await deps.registry.refreshStampClock();
+          } catch (error) {
+            if (!(error instanceof RegistryUnavailableError)) throw error;
+          }
+        }
         if (declarations.connector !== req.connector)
           throw invalid("connector does not match artifact");
         const seen = new Set<string>();
@@ -420,9 +459,9 @@ export function createRunIntakeStore(
           ).length > 0;
         const joinedBeforeSync = await participates();
         let synced = await collectionBasis(
-          deps,
+          beginDeps,
           systemStream ? { ...req, connect: true } : req,
-          !joinedBeforeSync,
+          !joinedBeforeSync || deps.stampClock.now() === null,
         );
         // Another key's control row: this owner cannot publish what a run
         // would collect. Nothing is written for it (`syncBeforeBegin`).
@@ -477,7 +516,7 @@ export function createRunIntakeStore(
           reconnected = true;
           // The successful compare-and-set is the control observation. Reuse
           // it while applying the log; a second GET adds no admission safety.
-          synced = await syncBeforeBegin(deps, req.connector, {
+          synced = await syncBeforeBegin(beginDeps, req.connector, {
             foreign: "report",
             committedControl: {
               found: true,
@@ -514,7 +553,10 @@ export function createRunIntakeStore(
             throw new RunIntakeError("join_required");
         }
         // The cursors of the segments just applied are the stream's entries.
-        await foldAppliedCursors(db, id);
+        await foldAppliedCursors(
+          fenceApply(deps, req.connector, beginEpoch).db,
+          id,
+        );
         const [cached] = await db.query<{
           checkpoint: string | null;
           needs_full: number;
@@ -593,9 +635,17 @@ export function createRunIntakeStore(
           );
           if (Object.keys(state).length === 0) state = null;
         }
-        const o = Math.trunc(
-          Math.min(req.observedAt ?? deps.now(), deps.now() + 300_000),
-        );
+        let estimate: number;
+        try {
+          estimate = await deps.stampClock.waitUntil();
+        } catch (error) {
+          if (error instanceof StampClockUnavailableError)
+            throw new RunIntakeError(
+              "control_basis_unavailable",
+              error.message,
+            );
+          throw error;
+        }
         const generation =
           synced.connection?.controlState === "active"
             ? synced.connection.generation
@@ -616,6 +666,25 @@ export function createRunIntakeStore(
             mode: modes.get(d.name)!,
           })),
         };
+        const insertRunAt = (at: number): SqlStatement => ({
+          sql: "INSERT INTO runs(run_id,connection_id,o,generation,artifact_version,collection_mode,state,begin_control_version,begin_request,begin_response,selected_streams,delete_connector,delete_epoch) VALUES (?,?,?,?,?,?,'collecting',?,?,?,?,?,?)",
+          params: [
+            runId,
+            id,
+            Math.trunc(Math.min(req.observedAt ?? at, at)),
+            generation,
+            declarations.version,
+            collection,
+            admittedControlVersion,
+            text,
+            JSON.stringify(response),
+            req.selectedStreams === undefined
+              ? null
+              : JSON.stringify(req.selectedStreams),
+            req.connector,
+            beginEpoch,
+          ],
+        });
         const statements: SqlStatement[] = [
           {
             sql: "INSERT OR IGNORE INTO connections(connection_id,connector,ns) VALUES (?,?,'')",
@@ -623,28 +692,14 @@ export function createRunIntakeStore(
           },
           {
             sql: `CREATE TEMP TRIGGER intake_begin_check BEFORE INSERT ON main.runs BEGIN
+              SELECT RAISE(ABORT,'connection_stopped') WHERE NEW.delete_epoch<>COALESCE((SELECT epoch FROM connector_delete_epochs WHERE connector=NEW.delete_connector),0);
               SELECT RAISE(ABORT,'control_basis_mismatch') WHERE NEW.begin_control_version IS NOT NULL
                 AND EXISTS (SELECT 1 FROM connections c WHERE c.connection_id=NEW.connection_id AND c.control_version<>NEW.begin_control_version);
               SELECT RAISE(ABORT,'connection_stopped') WHERE ${STOPPED}; END`,
           },
-          {
-            sql: "INSERT INTO runs(run_id,connection_id,o,generation,artifact_version,collection_mode,state,begin_control_version,begin_request,begin_response,selected_streams) VALUES (?,?,?,?,?,?,'collecting',?,?,?,?)",
-            params: [
-              runId,
-              id,
-              o,
-              generation,
-              declarations.version,
-              collection,
-              admittedControlVersion,
-              text,
-              JSON.stringify(response),
-              req.selectedStreams === undefined
-                ? null
-                : JSON.stringify(req.selectedStreams),
-            ],
-          },
+          insertRunAt(estimate),
         ];
+        const runInsertIndex = statements.length - 1;
         for (const d of declarations.streams) {
           if (
             req.selectedStreams !== undefined &&
@@ -707,7 +762,16 @@ export function createRunIntakeStore(
           });
         // The clock proposes the stamp; the stamps the device holds are its
         // lower bound, whatever the mode.
-        statements.push(clampRunStart(runId));
+        const clampIndex = statements.length + 1;
+        const clamp = clampRunStart(runId, estimate);
+        statements.push(
+          {
+            sql: `CREATE TEMP TRIGGER intake_stamp_wait BEFORE UPDATE OF o ON main.runs
+              WHEN NEW.o IS NULL BEGIN SELECT RAISE(ABORT,'stamp_clock_wait'); END`,
+          },
+          clamp,
+          { sql: "DROP TRIGGER temp.intake_stamp_wait" },
+        );
         if (deps.publishWhileCollecting === true) {
           // The run keeps this mode to its end. Compaction counts the new run.
           statements.push(
@@ -719,14 +783,41 @@ export function createRunIntakeStore(
           );
         }
         statements.push({ sql: "DROP TRIGGER temp.intake_begin_check" });
-        try {
-          await db.batch(statements);
-        } catch (error) {
-          if (String(error).includes("control_basis_mismatch"))
-            throw new RunIntakeError("control_basis_mismatch");
-          if (String(error).includes("connection_stopped"))
-            throw new RunIntakeError("connection_stopped");
-          throw error;
+        for (let attempt = 0; ; attempt++) {
+          try {
+            await db.batch(statements);
+            break;
+          } catch (error) {
+            if (String(error).includes("stamp_clock_wait")) {
+              // Rollback includes all run rows and TEMP triggers. Nothing is
+              // collecting yet. The same begin request/id can safely retry.
+              if (attempt >= 3)
+                throw new RunIntakeError(
+                  "control_basis_unavailable",
+                  "registry clock wait exceeded begin retries",
+                );
+              try {
+                estimate = await deps.stampClock.waitUntil(
+                  await heldRunStamp(deps, id, runId),
+                );
+              } catch (cause) {
+                if (cause instanceof StampClockUnavailableError)
+                  throw new RunIntakeError(
+                    "control_basis_unavailable",
+                    cause.message,
+                  );
+                throw cause;
+              }
+              statements[runInsertIndex] = insertRunAt(estimate);
+              statements[clampIndex] = clampRunStart(runId, estimate);
+              continue;
+            }
+            if (String(error).includes("control_basis_mismatch"))
+              throw new RunIntakeError("control_basis_mismatch");
+            if (String(error).includes("connection_stopped"))
+              throw new RunIntakeError("connection_stopped");
+            throw error;
+          }
         }
         active.set(runId, { request: text, response });
         // The control row is the caller's to read once: a replay or a stored
@@ -734,6 +825,10 @@ export function createRunIntakeStore(
         return observed === undefined
           ? response
           : { ...response, control: observed };
+      }).catch((error: unknown) => {
+        if (error instanceof DeleteEpochChanged)
+          throw new RunIntakeError("connection_stopped");
+        throw error;
       }),
     batch: (runId, req) =>
       serial(runId, async () => {
@@ -961,7 +1056,8 @@ export function createRunIntakeStore(
  * control lifetime atomically. A competing commit applies the winner and
  * replans without replacing rows this collector never observed.
  * Retry admission, reconnect and repair still need an authoritative read, and
- * so does a device that has not joined the connection (`authoritative`).
+ * so does a device that has not joined the connection (`authoritative`). A
+ * cold stamp clock also needs that contact; the local shortcut cannot anchor it.
  */
 async function collectionBasis(
   deps: LocalSyncDeps,

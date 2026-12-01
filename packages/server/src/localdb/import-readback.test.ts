@@ -1,3 +1,4 @@
+import { testStampClock } from "../../../core/src/test-utils/stamp-clock.js";
 import { createMemoryStreamSyncBlobs } from "../../../core/src/stream-sync/memory-registry.js";
 import { afterEach, expect, it } from "vitest";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -66,6 +67,7 @@ async function fixture(path = ":memory:") {
     },
     signer: { signAddData: unexpected },
     logger: { info() {}, warn() {} },
+    stampClock: testStampClock(() => 1),
     now: () => 1,
     newOp: () => `proof-${++op}`,
   };

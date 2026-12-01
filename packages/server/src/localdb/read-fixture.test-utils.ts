@@ -1,3 +1,4 @@
+import { testStampClock } from "../../../core/src/test-utils/stamp-clock.js";
 /** Real SQLite apply/resolver fixture for HTTP and paid MCP journeys. */
 import { afterEach } from "vitest";
 import {
@@ -38,6 +39,7 @@ export async function databaseReadFixture(connector: string) {
       keys,
       signer: { signAddData: async () => "0x00" },
       logger: { info() {}, warn() {} },
+      stampClock: testStampClock(() => 100),
       now: () => 100,
       newOp: () => String(++op),
     },

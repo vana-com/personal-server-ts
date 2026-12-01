@@ -1,3 +1,4 @@
+import { testStampClock } from "../../../core/src/test-utils/stamp-clock.js";
 import { createHash } from "node:crypto";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -83,6 +84,7 @@ async function world() {
       rootPath: root,
       ownerSignature: signature,
       accountModeStore: createMemoryModeRecordStore(),
+      streamSyncStampClock: testStampClock(() => Date.now()),
       streamSyncRegistry: remote.registry,
       streamSyncBlobs: remote.storage,
     },

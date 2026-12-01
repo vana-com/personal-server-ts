@@ -1,3 +1,4 @@
+import { testStampClock } from "../../../core/src/test-utils/stamp-clock.js";
 import {
   mkdir,
   mkdtemp,
@@ -167,6 +168,7 @@ async function fixture(limit: number, spoolOption?: StreamSyncFiles | false) {
     keys: poison,
     signer: poison,
     logger: { info() {}, warn() {} },
+    stampClock: testStampClock(() => NOW_MS),
     now: () => NOW_MS,
     newOp: () => "op",
   } as unknown as LocalSyncDeps;

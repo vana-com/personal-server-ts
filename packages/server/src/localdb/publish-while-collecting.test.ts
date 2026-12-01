@@ -1,3 +1,4 @@
+import { testStampClock } from "../../../core/src/test-utils/stamp-clock.js";
 import { afterEach, expect, it, vi } from "vitest";
 import {
   createLocalSync,
@@ -72,6 +73,7 @@ async function world(
       },
       signer: { signAddData: async () => "0x00" },
       logger: { info: vi.fn(), warn: vi.fn() },
+      stampClock: testStampClock(() => now),
       now: () => now,
       newOp: () => `${deviceId}-${++op}`,
       recordsCommitted: wake,
@@ -103,6 +105,7 @@ async function world(
       } = {},
     ) => {
       now++;
+      deps.stampClock.refresh(Math.max(now, options.observedAt ?? 0));
       return sync.intake.begin(id, {
         connector: "fixture",
         artifactDigest: options.digest ?? "fixture",
@@ -599,7 +602,7 @@ it("a run that begins with an old observedAt after a delete's tombstone was comp
     "SELECT run_id, o FROM runs WHERE run_id IN ('late','alpha') ORDER BY run_id",
   );
   // 'late' sorts after 'deleter': o is raised to the watermark's o.
-  // 'alpha' sorts before it: o goes one above.
+  // 'alpha' sorts before it: it waits until the fixture advances authority time.
   expect(stamps).toEqual([
     { run_id: "alpha", o: 3001 },
     { run_id: "late", o: 3000 },

@@ -135,7 +135,11 @@ export interface SyncManagerOptions {
      * Apply a change delta without the cycle's registry reads, when it can
      * (`applyRegistryDelta`).
      */
-    applyDelta(delta: RegistryChangeDelta): Promise<DeltaApplyResult>;
+    captureDeltaEpochs?(): Promise<ReadonlyMap<string, number>>;
+    applyDelta(
+      delta: RegistryChangeDelta,
+      epochs?: ReadonlyMap<string, number>,
+    ): Promise<DeltaApplyResult>;
   };
 
   /** Polling interval in milliseconds (default: 60_000 = 1 minute) */
@@ -426,7 +430,10 @@ export function createSyncManager(
   // What the running cycle owes beyond `rerunRequested`, for a request that
   // arrived with change deltas. The next pass takes the queued deltas in
   // order; a request without one requires a full pass instead.
-  let queuedDeltas: RegistryChangeDelta[] = [];
+  let queuedDeltas: {
+    delta: RegistryChangeDelta;
+    epochs?: ReadonlyMap<string, number>;
+  }[] = [];
   let deltaBarred = false;
   // The position the cycle in flight will settle at if it ends clean: the
   // position its pass started under. The held request asks from it (see
@@ -464,6 +471,8 @@ export function createSyncManager(
   // how to end the subscription of this run.
   let pushHealthy = false;
   let stopPush: (() => void) | null = null;
+  let pushGeneration = 0;
+  let refreshDeltaQueue = false;
   // Positions (see `ChangePush`). `knownPosition` is the push's latest answer.
   // `syncedPosition` is the position the last cleanly finished pass started
   // under; it is undefined while a pass runs or when the last one did not
@@ -649,6 +658,7 @@ export function createSyncManager(
     delta: RegistryChangeDelta,
     heldUpTo: ChangeCursor | undefined,
     startedUnder: ChangeCursor | undefined,
+    epochs?: ReadonlyMap<string, number>,
   ): Promise<"settle" | "owed" | "full"> {
     const localSync = options?.localSync;
     if (
@@ -663,7 +673,10 @@ export function createSyncManager(
     const started = Date.now();
     let result: DeltaApplyResult;
     try {
-      result = await localSync.applyDelta(delta);
+      result =
+        epochs === undefined
+          ? await localSync.applyDelta(delta)
+          : await localSync.applyDelta(delta, epochs);
     } catch (error) {
       // Whatever failed is the full pass's to meet and report.
       downloadDeps.logger.warn(
@@ -673,6 +686,12 @@ export function createSyncManager(
       return "full";
     }
     if (result.outcome !== "applied") {
+      if (
+        result.reason === "a queued delta predates a delete" ||
+        result.reason === "a connection the delta cannot finish here" ||
+        result.reason === "a delete is pending"
+      )
+        refreshDeltaQueue = true;
       downloadDeps.logger.debug(
         { reason: result.reason },
         "Change delta needs a full cycle",
@@ -737,6 +756,7 @@ export function createSyncManager(
       readonly connections: readonly string[];
       readonly position: ChangeCursor;
     },
+    deltaEpochs?: ReadonlyMap<string, number>,
   ): Promise<void> {
     // Prevent concurrent cycles
     if (cycleInFlight) {
@@ -749,7 +769,8 @@ export function createSyncManager(
       if (delta === undefined) {
         deltaBarred = true;
         queuedDeltas = [];
-      } else if (!deltaBarred) queuedDeltas.push(delta);
+      } else if (!deltaBarred)
+        queuedDeltas.push({ delta, epochs: deltaEpochs });
       return cycleInFlight;
     }
 
@@ -761,7 +782,11 @@ export function createSyncManager(
         // streak ends at that boundary, not when the whole cycle returns, or a
         // failure in a pass that follows a success would back off as a repeat.
         if (!first) cycleFailures = 0;
-        const passDeltas = first ? (delta ? [delta] : []) : queuedDeltas;
+        const passDeltas = first
+          ? delta
+            ? [{ delta, epochs: deltaEpochs }]
+            : []
+          : queuedDeltas;
         first = false;
         rerunRequested = false;
         queuedDeltas = [];
@@ -800,9 +825,9 @@ export function createSyncManager(
           passDeltas.length === 0 ? "full" : "settle";
         let held = heldUpTo;
         for (let i = 0; i < passDeltas.length && byDelta !== "full"; i++) {
-          const d = passDeltas[i]!;
+          const { delta: d, epochs } = passDeltas[i]!;
           const target = i === passDeltas.length - 1 ? startedUnder : d.cursor;
-          const result = await deltaPass(d, held, target);
+          const result = await deltaPass(d, held, target, epochs);
           if (result === "full") byDelta = "full";
           else if (result === "owed") byDelta = "owed";
           held = d.cursor;
@@ -837,7 +862,14 @@ export function createSyncManager(
               const debt = await drainPendingBlobDeletions("switched");
               const owed = connectionsOwingWork(report);
               reportOwed(owed, debt.owed);
-              if (owed.length === 0 && !debt.owed) settle();
+              if (owed.length === 0 && !debt.owed) {
+                settle();
+                if (refreshDeltaQueue) {
+                  refreshDeltaQueue = false;
+                  stopChangePush();
+                  startChangePush();
+                }
+              }
               // Only a pass that named every owed connection can be retried
               // for those alone; any other outcome retries in full.
               if (
@@ -1462,66 +1494,91 @@ export function createSyncManager(
     const push = options?.changeProbe?.push;
     if (!push || stopPush !== null) return;
     const run = lifecycle;
-    // A cycle the push asks for. It does not wait for the optional probe or
-    // join a timed probe read in flight, so a probe that never answers cannot
-    // hold it up; `runCycle` still runs one cycle at a time. It reads no marker
-    // and publishes none: see `pulledMarker`.
-    const cycleNow = (delta?: RegistryChangeDelta) => {
-      if (retryTimer !== null) {
-        // Cooling down after a failed cycle: the request is owed, and the
-        // retry timer runs it. A push neither skips nor restarts the wait.
-        rerunRequested = true;
-        return;
-      }
-      runCycle(delta).catch(() => {
-        // Errors already captured in ring buffer
+    const generation = ++pushGeneration;
+    const subscribe = (epochs?: ReadonlyMap<string, number>) => {
+      // A cycle the push asks for. It does not wait for the optional probe or
+      // join a timed probe read in flight, so a probe that never answers cannot
+      // hold it up; `runCycle` still runs one cycle at a time. It reads no marker
+      // and publishes none: see `pulledMarker`.
+      const cycleNow = (delta?: RegistryChangeDelta) => {
+        if (retryTimer !== null) {
+          // Cooling down after a failed cycle: the request is owed, and the
+          // retry timer runs it. A push neither skips nor restarts the wait.
+          rerunRequested = true;
+          return;
+        }
+        runCycle(delta, undefined, epochs).catch(() => {
+          // Errors already captured in ring buffer
+        });
+      };
+      stopPush = push.subscribe({
+        onChange(delta) {
+          if (run !== lifecycle || generation !== pushGeneration || !isRunning)
+            return;
+          // A reset always owes a listing: the gateway sends one when it cannot
+          // say what changed, a replaced database included. A delta that reaches
+          // the position the last clean pass started under is already held.
+          // Positions have no order here, so only that equal one is skipped.
+          if (delta && !delta.reset && delta.cursor === syncedPosition) return;
+          cycleNow(delta);
+        },
+        // The position this device holds the registry up to once its work in
+        // flight ends: the target of the pass running, or of the follow-up a
+        // request queued (it starts under the latest position the push gave).
+        // Between cycles that is the last clean pass's. A pass that does not
+        // end clean leaves no position (`syncedPosition` is cleared when a pass
+        // starts), so after it the request asks from none.
+        since: () =>
+          options?.accountStorageMode?.read() !== "switched"
+            ? undefined
+            : cycleInFlight === null
+              ? syncedPosition
+              : rerunRequested
+                ? knownPosition
+                : inFlightTarget,
+        onHealth(healthy) {
+          if (run !== lifecycle || generation !== pushGeneration) return;
+          const wasHealthy = pushHealthy;
+          pushHealthy = healthy;
+          // While the push was silent its position could not vouch for the
+          // registry, and a change committed in that time is not in any
+          // position. Read once now rather than wait for the timer, which may
+          // have skipped its last tick on the strength of that position.
+          if (wasHealthy && !healthy && isRunning) cycleNow();
+        },
+        // The push answers one request at a time, so the latest answer is the
+        // newest the gateway gave; there is no order to check, and none to
+        // check it with.
+        onPosition(position) {
+          if (run !== lifecycle || generation !== pushGeneration || !isRunning)
+            return;
+          knownPosition = position;
+        },
       });
     };
-    stopPush = push.subscribe({
-      onChange(delta) {
-        if (run !== lifecycle || !isRunning) return;
-        // A reset always owes a listing: the gateway sends one when it cannot
-        // say what changed, a replaced database included. A delta that reaches
-        // the position the last clean pass started under is already held.
-        // Positions have no order here, so only that equal one is skipped.
-        if (delta && !delta.reset && delta.cursor === syncedPosition) return;
-        cycleNow(delta);
+    const capture = options?.localSync?.captureDeltaEpochs;
+    if (!capture) {
+      subscribe();
+      return;
+    }
+    let cancelled = false;
+    stopPush = () => {
+      cancelled = true;
+    };
+    void capture().then(
+      (epochs) => {
+        if (!cancelled && run === lifecycle && generation === pushGeneration)
+          subscribe(epochs);
       },
-      // The position this device holds the registry up to once its work in
-      // flight ends: the target of the pass running, or of the follow-up a
-      // request queued (it starts under the latest position the push gave).
-      // Between cycles that is the last clean pass's. A pass that does not
-      // end clean leaves no position (`syncedPosition` is cleared when a pass
-      // starts), so after it the request asks from none.
-      since: () =>
-        options?.accountStorageMode?.read() !== "switched"
-          ? undefined
-          : cycleInFlight === null
-            ? syncedPosition
-            : rerunRequested
-              ? knownPosition
-              : inFlightTarget,
-      onHealth(healthy) {
-        if (run !== lifecycle) return;
-        const wasHealthy = pushHealthy;
-        pushHealthy = healthy;
-        // While the push was silent its position could not vouch for the
-        // registry, and a change committed in that time is not in any
-        // position. Read once now rather than wait for the timer, which may
-        // have skipped its last tick on the strength of that position.
-        if (wasHealthy && !healthy && isRunning) cycleNow();
+      () => {
+        if (!cancelled && run === lifecycle && generation === pushGeneration)
+          subscribe();
       },
-      // The push answers one request at a time, so the latest answer is the
-      // newest the gateway gave; there is no order to check, and none to
-      // check it with.
-      onPosition(position) {
-        if (run !== lifecycle || !isRunning) return;
-        knownPosition = position;
-      },
-    });
+    );
   }
 
   function stopChangePush(): void {
+    pushGeneration++;
     stopPush?.();
     stopPush = null;
     pushHealthy = false;

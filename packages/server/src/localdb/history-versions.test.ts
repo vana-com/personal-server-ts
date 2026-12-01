@@ -1,3 +1,4 @@
+import { testStampClock } from "../../../core/src/test-utils/stamp-clock.js";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -59,6 +60,7 @@ describe("local history versions", () => {
       keys: poison as LocalSyncDeps["keys"],
       signer: poison as LocalSyncDeps["signer"],
       logger: { info() {}, warn() {} },
+      stampClock: testStampClock(() => NOW),
       now: () => NOW,
       newOp: () => "history-op",
     };

@@ -369,7 +369,15 @@ describe("ops since", () => {
 
 describe("bounds and stamps", () => {
   it("derives the ref bound from the head limit", () => {
-    expect(maxSegmentRefs()).toBe(Math.floor((1024 * 1024) / 160));
+    expect(maxSegmentRefs()).toBe(Math.floor((1024 * 1024) / 225));
+    expect(maxSegmentRefs(false)).toBe(Math.floor((1024 * 1024) / 160));
+    const ref = {
+      bytes: Number.MAX_SAFE_INTEGER,
+      dataHash: `0x${"f".repeat(64)}`,
+      maxRunStamp: Number.MAX_SAFE_INTEGER,
+      runStampsDigest: `0x${"f".repeat(64)}`,
+    };
+    expect(JSON.stringify(ref).length + 1).toBe(225);
     expect(compactionRequired(maxSegmentRefs() - 1)).toBe(false);
     expect(compactionRequired(maxSegmentRefs())).toBe(true);
   });
@@ -544,13 +552,51 @@ describe("snapshot part codec", () => {
 });
 
 describe("when to compact", () => {
+  it("compacts dense folds at the measured boundary", () => {
+    for (const partTargetBytes of [2 * 1024 * 1024, 4 * 1024 * 1024]) {
+      const input = (n: number) => ({
+        tailSegments: n,
+        tailBytes: n * 322_160,
+        snapshotBytes: 0,
+        partTargetBytes,
+        folded: { bytes: 322_160, parts: 1 },
+      });
+      expect(shouldCompact(input(28))).toBe(false);
+      expect(shouldCompact(input(29))).toBe(true);
+      expect(
+        shouldCompact({
+          ...input(29),
+          folded: { bytes: 29 * 322_160, parts: 5 },
+        }),
+      ).toBe(false);
+    }
+  });
+
   it("compacts when replaying the tail costs more than a snapshot fetch plus building it", () => {
     const small = (n: number) =>
       shouldCompact({ tailSegments: n, tailBytes: n * 2000, snapshotBytes: 0 });
     // Derived from the measured primitives, not a constant: the first n at
     // which the saving per catch-up exceeds the one-time cost.
     const first = Array.from({ length: 200 }, (_, i) => i + 1).find(small)!;
-    expect(first).toBeGreaterThan(1);
+    expect(first).toBe(26);
+    for (const partTargetBytes of [2 * 1024 * 1024, 4 * 1024 * 1024]) {
+      expect(
+        shouldCompact({
+          tailSegments: 25,
+          tailBytes: 50_000,
+          snapshotBytes: 0,
+          partTargetBytes,
+        }),
+      ).toBe(false);
+      expect(
+        shouldCompact({
+          tailSegments: 26,
+          tailBytes: 52_000,
+          snapshotBytes: 0,
+          partTargetBytes,
+        }),
+      ).toBe(true);
+    }
     expect(small(first - 1)).toBe(false);
     for (let n = first; n <= 200; n++) expect(small(n)).toBe(true);
     const cost = compactionCost({

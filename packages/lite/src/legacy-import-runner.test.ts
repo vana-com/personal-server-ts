@@ -1,3 +1,4 @@
+import { testStampClock } from "../../core/src/test-utils/stamp-clock.js";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -81,6 +82,7 @@ async function fixture() {
         openDriver: async (): Promise<SqlDriver> =>
           openBetterSqlite3(join(root, "store.sqlite")),
       },
+      streamSyncStampClock: testStampClock(() => Date.now()),
       streamSyncRegistry: registry,
       streamSyncBlobs: blobs,
       streamSyncDeclarations: () => declaration,

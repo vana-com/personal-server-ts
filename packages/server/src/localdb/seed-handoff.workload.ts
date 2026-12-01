@@ -1,3 +1,4 @@
+import { testStampClock } from "../../../core/src/test-utils/stamp-clock.js";
 // Bench of one Desktop seed handoff on the Personal Server side: the body of
 // `PUT /v1/stream-sync/seed/<connector>/<stream>` (a descriptor line, then one
 // record per line) is staged to disk, then imported into the local database.
@@ -166,6 +167,7 @@ export async function benchHandoff(options: {
     },
     signer: { signAddData: async () => "0x00" },
     logger: { info: () => {}, warn: () => {} },
+    stampClock: testStampClock(() => 1_000),
     now: () => 1_000,
     newOp: () => `handoff-${++op}`,
   };

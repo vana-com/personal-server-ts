@@ -1,3 +1,4 @@
+import { testStampClock } from "../../../core/src/test-utils/stamp-clock.js";
 import { createMemoryStreamSyncBlobs } from "../../../core/src/stream-sync/memory-registry.js";
 import { createHash } from "node:crypto";
 import {
@@ -245,6 +246,7 @@ it("upload-d6-p7-close-reopen-readback", async () => {
     },
     signer: { signAddData: unused },
     logger: { info() {}, warn() {} },
+    stampClock: testStampClock(() => 1),
     now: () => 1,
     newOp: () => `op-${++op}`,
   };

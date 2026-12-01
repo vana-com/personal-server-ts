@@ -1,3 +1,4 @@
+import { testStampClock } from "../../../core/src/test-utils/stamp-clock.js";
 import { mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -66,6 +67,7 @@ async function fresh(complete = 1) {
     keys: {} as LocalSyncDeps["keys"],
     signer: {} as LocalSyncDeps["signer"],
     logger: { info() {}, warn() {} },
+    stampClock: testStampClock(() => 100),
     now: () => 100,
     newOp: () => `operation-${++serial}`,
   };
@@ -83,8 +85,8 @@ async function begin(
   await db.batch([
     {
       sql: `INSERT INTO runs
-          (run_id, connection_id, o, generation, artifact_version, collection_mode, state, last_batch)
-          VALUES (?, 'c1', ?, 1, '1.0.0', 'incremental', 'collecting', 0)`,
+          (run_id, connection_id, o, generation, artifact_version, collection_mode, state, last_batch, delete_connector, delete_epoch)
+          VALUES (?, 'c1', ?, 1, '1.0.0', 'incremental', 'collecting', 0, 'example', 0)`,
       params: [runId, o],
     },
     {

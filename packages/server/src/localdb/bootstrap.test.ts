@@ -1,3 +1,4 @@
+import { testStampClock } from "../../../core/src/test-utils/stamp-clock.js";
 import { createMemoryStreamSyncBlobs } from "../../../core/src/stream-sync/memory-registry.js";
 import { mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";
@@ -68,6 +69,7 @@ function deps(db: SqlDriver, registry: StreamSyncRegistry): LocalSyncDeps {
     },
     signer: { signAddData: unused },
     logger: { info() {}, warn() {} },
+    stampClock: testStampClock(() => 1000),
     now: () => 1000,
     newOp: () => "bootstrap-op",
   };

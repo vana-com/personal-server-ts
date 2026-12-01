@@ -1,3 +1,4 @@
+import type { StampClock } from "../stream-sync/stamp-clock.js";
 import type { AttemptFailures } from "./partial-load.js";
 import type { SqlDriver } from "./driver.js";
 import type { connectionQueue } from "./queue.js";
@@ -18,6 +19,8 @@ export type ConnectionQueue = ReturnType<typeof connectionQueue>;
  * Spec: B.1, C.0-C.4.
  */
 export interface LocalSyncDeps {
+  /** Connector epochs captured before this sync plan's remote reads. */
+  readonly deleteEpochs?: ReadonlyMap<string, number>;
   /** Disk-backed first loads; defaults on for progressive hosts. False keeps the ordinary reference path. */
   readonly bootstrapFirstLoad?: boolean;
   /** Force the shared-table finish for a measured shadow comparison. */
@@ -38,6 +41,8 @@ export interface LocalSyncDeps {
     info(obj: Record<string, unknown>, msg?: string): void;
     warn(obj: Record<string, unknown>, msg?: string): void;
   };
+  /** Trusted run/outbox time; distinct from lifecycle and diagnostics time. */
+  readonly stampClock: StampClock;
   readonly now: () => number;
   /** A fresh random id for one operation (`op` in the TEMP tables). */
   readonly newOp: () => string;
