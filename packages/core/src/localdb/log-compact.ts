@@ -77,16 +77,16 @@ interface CompactionInput {
   readonly log: LogState;
 }
 
-/**
- * The compaction to carry in the next segment, or `null` when the log should
- * not be compacted yet.
- */
 // A rejected probe is retried after three more refs, or immediately on a new lineage.
 const rejectedProbes = new WeakMap<
   object,
   Map<string, { base: number; count: number; hash: string }>
 >();
 
+/**
+ * The compaction to carry in the next segment, or `null` when the log should
+ * not be compacted yet.
+ */
 export async function planCompaction(
   deps: LocalSyncDeps,
   input: CompactionInput,
