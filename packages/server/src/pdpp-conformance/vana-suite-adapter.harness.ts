@@ -19,6 +19,28 @@
  * what this process can show, and `client` is not claimed. Hooks the server
  * cannot honestly supply are left out, so the suite reports those cases as
  * skipped rather than judging them.
+ *
+ * Hooks supplied, and where each reads from:
+ * - `issueGrant`, `stageApproval`, `reviewedStreams`: the ordinary authorize,
+ *   review, approve and token routes. The review is the server's own, passed
+ *   through; no grant is rebuilt from the request.
+ * - `submitSelection`, `submitRetentionSelection`: the authorization endpoint,
+ *   approving nothing.
+ * - `selectionFixture`: the declaration the suite documents, configured as a
+ *   second source with its own owner connection. `submit` posts details
+ *   verbatim. `choose` and `approve` use the owner review and approve routes
+ *   with the owner's choices. A refusal the server gives on those owner routes
+ *   is reported as the outcome, because this server returns it there and
+ *   redirects the client only when an owner declines.
+ * - `sparseProjectionFixture`, `expectedOwnerMetadata`: values seeded or
+ *   declared by this file. The client's instance handle is read from the
+ *   grant the server resolved.
+ * - `submitDeclaration`, `submitDeclarationDocument`: the operator
+ *   submission route, with a per-run credential.
+ *
+ * Not supplied (reported as skipped): the shared declaration the suite calls
+ * public, lifecycle and separated deployments, blobs, multiple instances,
+ * record-operator fixtures, and the grant artifact in the approval response.
  */
 
 import { createHash, randomBytes } from "node:crypto";
@@ -70,6 +92,7 @@ const DECLARATION = {
           genres: { type: "array", items: { type: "string" } },
           source_created_at: { type: "string", format: "date-time" },
         },
+        required: ["id"],
       },
       primary_key: ["id"],
     },
@@ -113,6 +136,25 @@ interface GrantRequest {
   timeConstraint?: { field: string; from?: string; to?: string };
 }
 
+interface SelectionRequest {
+  processingPermissions?: readonly string[];
+  purposeCode?: string;
+  purposeDescription?: string;
+  selectionPreset?: string;
+  streams?: readonly {
+    name: string;
+    fields?: readonly string[];
+    view?: string;
+  }[];
+  timeRange?: { since?: string; until?: string };
+}
+
+interface SelectionOutcome {
+  body: string;
+  errorCode?: string;
+  status: number;
+}
+
 interface PreconditionFailedCtor {
   new (message: string, options?: { cause?: unknown }): Error;
 }
@@ -134,9 +176,25 @@ interface SuiteRequest {
   ): Promise<unknown>;
 }
 
+/** The names the suite asks a disposable target to provision for selection cases. */
+interface SelectionNames {
+  readonly source: string;
+  readonly revision: string;
+  readonly stream: string;
+  readonly optional: string;
+  readonly dateTime: string;
+  readonly floor: string;
+  readonly minimum: string;
+  readonly removable: string;
+  readonly outside: string;
+  readonly timeField: string;
+  readonly instantField: string;
+}
+
 async function loadSuiteHelpers(): Promise<{
   PreconditionFailed: PreconditionFailedCtor;
   request: SuiteRequest;
+  selectionNames: SelectionNames;
 }> {
   const suite = process.env.PDPP_CONFORMANCE_SUITE_DIR;
   if (!suite) {
@@ -150,14 +208,72 @@ async function loadSuiteHelpers(): Promise<{
   const http = (await import(
     pathToFileURL(join(suite, "src/harness/http.ts")).href
   )) as { request: SuiteRequest };
+  const fixture = (await import(
+    pathToFileURL(join(suite, "src/harness/selection-fixture.ts")).href
+  )) as { SELECTION_FIXTURE: SelectionNames };
   return {
     PreconditionFailed: adapter.PreconditionFailed,
     request: http.request,
+    selectionNames: fixture.SELECTION_FIXTURE,
+  };
+}
+
+/**
+ * The owner-independent declaration the suite documents for selection cases:
+ * a main stream with one date consent field and a floor of `id`, an optional
+ * stream with no consent field, and a date-time stream. The main stream gets
+ * no records, so the fixture owner has exactly one eligible instance with none.
+ */
+function selectionDeclaration(names: SelectionNames) {
+  const text = { type: "string" };
+  const stream = (
+    name: string,
+    properties: Record<string, unknown>,
+    consentTimeField?: string,
+  ) => ({
+    name,
+    fields: Object.keys(properties),
+    required_fields: [names.floor],
+    ...(consentTimeField === undefined
+      ? {}
+      : { consent_time_field: consentTimeField }),
+    schema: { properties, required: [names.floor] },
+    selection: { fields: true },
+    primary_key: [names.floor],
+  });
+  return {
+    source_id: names.source,
+    source_kind: "connector",
+    version: names.revision,
+    streams: [
+      stream(
+        names.stream,
+        {
+          [names.floor]: text,
+          [names.minimum]: text,
+          [names.removable]: text,
+          [names.outside]: text,
+          [names.timeField]: { type: "string", format: "date" },
+        },
+        names.timeField,
+      ),
+      stream(names.optional, { [names.floor]: text }),
+      stream(
+        names.dateTime,
+        {
+          [names.floor]: text,
+          [names.minimum]: text,
+          [names.instantField]: { type: "string", format: "date-time" },
+        },
+        names.instantField,
+      ),
+    ],
   };
 }
 
 export default async function createVanaSuiteAdapter() {
-  const { PreconditionFailed, request } = await loadSuiteHelpers();
+  const { PreconditionFailed, request, selectionNames } =
+    await loadSuiteHelpers();
 
   process.env.VANA_MASTER_KEY_SIGNATURE = TEST_KEY_SIGNATURE;
   const scratchRoot = join(homedir(), ".tmp");
@@ -170,13 +286,23 @@ export default async function createVanaSuiteAdapter() {
   const declarationPath = join(tempDir, "spotify.json");
   const declarationText = JSON.stringify(DECLARATION);
   writeFileSync(declarationPath, declarationText);
+  const selectionPath = join(tempDir, "selection.json");
+  const selectionText = JSON.stringify(selectionDeclaration(selectionNames));
+  writeFileSync(selectionPath, selectionText);
+
+  // An operator credential for declaration submission, private to this run.
+  const operatorToken = `pdpp-suite-operator-${randomBytes(24).toString("hex")}`;
+  process.env.PS_ACCESS_TOKEN = operatorToken;
 
   const config = ServerConfigSchema.parse({
     tunnel: { enabled: false },
     pdpp: {
       enabled: true,
-      declarationPaths: [declarationPath],
-      methods: [{ method_id: "spotify", declaration_path: declarationPath }],
+      declarationPaths: [declarationPath, selectionPath],
+      methods: [
+        { method_id: "spotify", declaration_path: declarationPath },
+        { method_id: "selection", declaration_path: selectionPath },
+      ],
       clients: [{ clientId: CLIENT_ID, redirectUris: [REDIRECT] }],
     },
   });
@@ -203,6 +329,18 @@ export default async function createVanaSuiteAdapter() {
     SOURCE_ID,
   );
   const ownerAuth = { authorization: `Bearer ${owner}` };
+  // The selection fixture's source has its own owner connection and token.
+  const selectionOwner = await registerTestConnection(
+    ctx.app,
+    ctx.devToken,
+    subject,
+    selectionNames.source,
+  );
+  const selectionAuth = { authorization: `Bearer ${selectionOwner}` };
+  const reviewedBySession = new Map<
+    string,
+    { name: string; fields: string[] }[]
+  >();
 
   async function seed(): Promise<void> {
     for (const [stream, rows] of Object.entries(SEED)) {
@@ -273,11 +411,8 @@ export default async function createVanaSuiteAdapter() {
     return JSON.parse(text) as Record<string, unknown>;
   }
 
-  async function issueGrant(wanted: GrantRequest) {
-    // Views are not declared by this server's fixture; leave those cases skipped.
-    if (wanted.streams.some((stream) => stream.view !== undefined)) {
-      return null;
-    }
+  /** A started authorization: the session, and the PKCE verifier only this client holds. */
+  async function startAuthorization(details: Record<string, unknown>) {
     const verifier = randomBytes(32).toString("base64url");
     const authorized = await step(
       "authorize",
@@ -290,30 +425,30 @@ export default async function createVanaSuiteAdapter() {
           code_challenge: computeS256Challenge(verifier),
           code_challenge_method: "S256",
           client_display: { name: "pdpp-conformance-suite" },
-          authorization_details: [authorizationDetail(wanted)],
+          authorization_details: [details],
         }),
       }),
     );
-    const sessionId = String(authorized.session_id);
-    const review = (await step(
+    return { sessionId: String(authorized.session_id), verifier };
+  }
+
+  /** The server's own consent review for a started authorization, exactly as published. */
+  async function reviewAuthorization(sessionId: string) {
+    return (await step(
       "review",
       await fetch(`${baseUrl}/pdpp/v1/authorize/${sessionId}/review`, {
         headers: ownerAuth,
       }),
-    )) as { review?: { review_digest?: string } };
-    const approval = (await step(
-      "approve",
-      await fetch(`${baseUrl}/pdpp/v1/authorize/${sessionId}/approve`, {
-        method: "POST",
-        headers: { ...ownerAuth, "content-type": "application/json" },
-        body: JSON.stringify({ review_digest: review.review?.review_digest }),
-      }),
-    )) as { redirect_uri: string; grant_id: string };
-    const code = new URL(approval.redirect_uri).searchParams.get("code");
-    if (!code) {
-      throw new PreconditionFailed("approval returned no authorization code");
-    }
-    const tokenResponse = await fetch(`${baseUrl}/pdpp/v1/token`, {
+    )) as {
+      review?: {
+        data?: { streams?: { name?: string; fields?: string[] }[] };
+        review_digest?: string;
+      };
+    };
+  }
+
+  function redeemCode(code: string, verifier: string): Promise<Response> {
+    return fetch(`${baseUrl}/pdpp/v1/token`, {
       method: "POST",
       headers: { "content-type": "application/x-www-form-urlencoded" },
       body: new URLSearchParams({
@@ -324,17 +459,511 @@ export default async function createVanaSuiteAdapter() {
         code_verifier: verifier,
       }).toString(),
     });
+  }
+
+  /**
+   * Approve a started authorization with the digest the owner reviewed, then
+   * redeem the code. Returns the refusal (as a Response) when approval is
+   * refused, so a stale digest is observable rather than thrown away.
+   */
+  async function approveAuthorization(
+    wanted: GrantRequest,
+    started: { sessionId: string; verifier: string },
+    reviewDigest: string | undefined,
+  ) {
+    const approved = await fetch(
+      `${baseUrl}/pdpp/v1/authorize/${started.sessionId}/approve`,
+      {
+        method: "POST",
+        headers: { ...ownerAuth, "content-type": "application/json" },
+        body: JSON.stringify({ review_digest: reviewDigest }),
+      },
+    );
+    if (!approved.ok) return null;
+    const approval = (await approved.json()) as {
+      redirect_uri: string;
+      grant_id: string;
+    };
+    const code = new URL(approval.redirect_uri).searchParams.get("code");
+    if (!code) {
+      throw new PreconditionFailed("approval returned no authorization code");
+    }
+    const tokenResponse = await redeemCode(code, started.verifier);
+    const tokenResponseHeaders = Object.fromEntries(
+      [...tokenResponse.headers].map(([name, value]) => [
+        name.toLowerCase(),
+        value,
+      ]),
+    );
     const body = (await step("token", tokenResponse)) as {
       access_token: string;
       grant?: unknown;
     };
     return {
-      grantId: approval.grant_id,
-      accessToken: body.access_token,
-      streams: wanted.streams.map(({ name, fields }) => ({ name, fields })),
-      tokenResponseBody: body,
-      ...(body.grant === undefined ? {} : { rawGrant: body.grant }),
+      code,
+      grant: {
+        grantId: approval.grant_id,
+        accessToken: body.access_token,
+        streams: wanted.streams.map(({ name, fields }) => ({ name, fields })),
+        tokenResponseBody: body,
+        tokenResponseHeaders,
+        ...(body.grant === undefined ? {} : { rawGrant: body.grant }),
+      },
     };
+  }
+
+  async function issueGrant(wanted: GrantRequest) {
+    // Views are not declared by this server's fixture; leave those cases skipped.
+    if (wanted.streams.some((stream) => stream.view !== undefined)) {
+      return null;
+    }
+    const started = await startAuthorization(authorizationDetail(wanted));
+    const review = await reviewAuthorization(started.sessionId);
+    const approved = await approveAuthorization(
+      wanted,
+      started,
+      review.review?.review_digest,
+    );
+    if (!approved) {
+      throw new PreconditionFailed(
+        "approve answered a refusal for this grant shape",
+      );
+    }
+    return approved.grant;
+  }
+
+  /**
+   * Stage an authorization short of approval. The review is the server's own
+   * published review, and the digest is the one it bound the reviewed terms to.
+   */
+  async function stageApproval(wanted: GrantRequest) {
+    if (wanted.streams.some((stream) => stream.view !== undefined)) {
+      return null;
+    }
+    const started = await startAuthorization(authorizationDetail(wanted));
+    const review = await reviewAuthorization(started.sessionId);
+    reviewedBySession.set(
+      started.sessionId,
+      (review.review?.data?.streams ?? []).flatMap((s) =>
+        typeof s.name === "string"
+          ? [{ name: s.name, fields: s.fields ?? [] }]
+          : [],
+      ),
+    );
+    let lastCode: { code: string; verifier: string } | null = null;
+    return {
+      handle: started.sessionId,
+      approvalArtifact: () => Promise.resolve(review),
+      reviewRevision: review.review?.review_digest,
+      approve: async (revision?: string) => {
+        const approved = await approveAuthorization(
+          wanted,
+          started,
+          revision ?? review.review?.review_digest,
+        );
+        if (!approved) return null;
+        lastCode = { code: approved.code, verifier: started.verifier };
+        return approved.grant;
+      },
+      replayLastCode: async () => {
+        if (!lastCode) return null;
+        const replay = await redeemCode(lastCode.code, lastCode.verifier);
+        const replayBody = (await replay.json().catch(() => null)) as {
+          error?: string;
+          access_token?: string;
+        } | null;
+        return {
+          status: replay.status,
+          ...(replayBody?.error === undefined
+            ? {}
+            : { errorCode: replayBody.error }),
+          ...(typeof replayBody?.access_token === "string"
+            ? { accessToken: replayBody.access_token }
+            : {}),
+        };
+      },
+    };
+  }
+
+  /**
+   * The instance handle a client sees for a stream under this grant. A server
+   * that hands clients its own handle for the ingested instance lists it in the
+   * resolved grant's `instance_ids`; one that does not shows the instance the
+   * owner ingest named. The handle is an opaque id the server assigns, so it is
+   * read from the grant it resolved, not guessed.
+   */
+  async function clientInstanceHandle(
+    grant: { accessToken: string },
+    stream: string,
+  ): Promise<string> {
+    const introspected = await request(baseUrl, "/pdpp/v1/introspect", {
+      method: "POST",
+      token: owner,
+      headers: { "content-type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({ token: grant.accessToken }).toString(),
+    });
+    const details = (
+      introspected as {
+        json?: {
+          authorization_details?: {
+            grant?: { streams?: { name?: string; instance_ids?: string[] }[] };
+          }[];
+        };
+      }
+    ).json?.authorization_details;
+    const handle = details
+      ?.flatMap((detail) => detail.grant?.streams ?? [])
+      .find((entry) => entry.name === stream)?.instance_ids?.[0];
+    return handle ?? `spotify:${subject}`;
+  }
+
+  /** Offer one declaration document to the operator submission route and report the decision. */
+  async function offerDeclaration(document: string) {
+    const response = await fetch(`${baseUrl}/pdpp/declarations`, {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${operatorToken}`,
+        "content-type": "application/json",
+      },
+      body: document,
+    });
+    const outcome = await outcomeOf(response);
+    return {
+      accepted: response.ok,
+      status: response.status,
+      body: outcome.body,
+      ...(outcome.errorCode === undefined
+        ? {}
+        : { errorCode: outcome.errorCode }),
+    };
+  }
+
+  /** Carry a selection request to the authorization endpoint and report the answer, approving nothing. */
+  async function submitSelection(
+    request: SelectionRequest,
+    retention?: Record<string, unknown>,
+  ): Promise<SelectionOutcome> {
+    const detail = {
+      type: DATA_ACCESS,
+      source: { id: SOURCE_ID },
+      purpose_code: request.purposeCode ?? DEFAULT_PURPOSE,
+      ...(request.purposeDescription === undefined
+        ? {}
+        : { purpose_description: request.purposeDescription }),
+      ...(request.processingPermissions === undefined
+        ? {}
+        : { processing_permissions: [...request.processingPermissions] }),
+      access_mode: "continuous",
+      ...(retention === undefined ? {} : { retention }),
+      ...(request.selectionPreset === undefined
+        ? {}
+        : { selection_preset: request.selectionPreset }),
+      ...(request.streams === undefined
+        ? {}
+        : {
+            streams: request.streams.map((stream) => ({
+              name: stream.name,
+              ...(stream.fields === undefined
+                ? {}
+                : { fields: [...stream.fields] }),
+              ...(stream.view === undefined ? {} : { view: stream.view }),
+              ...(request.timeRange === undefined
+                ? {}
+                : { time_range: { ...request.timeRange } }),
+            })),
+          }),
+    };
+    const response = await fetch(`${baseUrl}/pdpp/v1/authorize`, {
+      method: "POST",
+      headers: { ...ownerAuth, "content-type": "application/json" },
+      body: JSON.stringify({
+        client_id: CLIENT_ID,
+        redirect_uri: REDIRECT,
+        code_challenge: computeS256Challenge(
+          randomBytes(32).toString("base64url"),
+        ),
+        code_challenge_method: "S256",
+        client_display: { name: "pdpp-conformance-suite" },
+        authorization_details: [detail],
+      }),
+    });
+    const text = await response.text();
+    let errorCode: string | undefined;
+    try {
+      const parsed = JSON.parse(text) as { error?: unknown };
+      if (typeof parsed.error === "string") errorCode = parsed.error;
+    } catch {
+      // A non-JSON body carries no error code.
+    }
+    return {
+      status: response.status,
+      body: text,
+      ...(errorCode === undefined ? {} : { errorCode }),
+    };
+  }
+
+  type Json = Record<string, unknown>;
+  const asObject = (value: unknown): Json | undefined =>
+    typeof value === "object" && value !== null && !Array.isArray(value)
+      ? (value as Json)
+      : undefined;
+
+  /**
+   * What the target answered to one request, as the suite's selection outcome.
+   * A JSON body is parsed (the suite reads grant members from it); anything
+   * else stays text.
+   */
+  async function outcomeOf(response: Response) {
+    const text = await response.text();
+    let body: unknown = text;
+    let errorCode: string | undefined;
+    try {
+      body = JSON.parse(text) as unknown;
+      const error = asObject(body)?.error;
+      if (typeof error === "string") errorCode = error;
+    } catch {
+      // A non-JSON body carries no error code.
+    }
+    return {
+      status: response.status,
+      body,
+      ...(errorCode === undefined ? {} : { errorCode }),
+    };
+  }
+
+  /** The decision fields of the server's own review, copied as published. */
+  function reviewTerms(review: Json | undefined) {
+    const requester = asObject(review?.requester);
+    const data = asObject(review?.data);
+    const policy = asObject(review?.policy);
+    const text = (value: unknown) =>
+      typeof value === "string" ? value : undefined;
+    return {
+      ...(text(requester?.client_id) === undefined
+        ? {}
+        : { clientId: text(requester?.client_id) }),
+      ...(text(requester?.display_name) === undefined
+        ? {}
+        : { requesterLabel: text(requester?.display_name) }),
+      ...(text(policy?.purpose_code) === undefined
+        ? {}
+        : { purposeCode: text(policy?.purpose_code) }),
+      ...(text(policy?.purpose_description) === undefined
+        ? {}
+        : { purposeDescription: text(policy?.purpose_description) }),
+      ...(policy?.retention === undefined
+        ? {}
+        : { retention: policy.retention }),
+      ...(data?.streams === undefined ? {} : { streams: data.streams }),
+      ...(text(data?.expires_at) === undefined
+        ? {}
+        : { expiresAt: text(data?.expires_at) }),
+    };
+  }
+
+  interface OwnerChoice {
+    proposedCondition?: string;
+    proposedRetention?: { max_duration: string; on_expiry: string };
+    streams: readonly {
+      name: string;
+      fields?: readonly string[];
+      timeRange?: { since: string; until?: string };
+    }[];
+  }
+
+  /** Redeem an authorization code at the token endpoint and report the client's result. */
+  async function redeemOutcome(code: string, verifier: string) {
+    return outcomeOf(await redeemCode(code, verifier));
+  }
+
+  /**
+   * One ordinary owner interaction over a started authorization: review with
+   * the owner's choices, then approve exactly that review. Whatever the owner
+   * routes answer is what is reported; nothing is corrected on the way.
+   */
+  function ownerInteraction(
+    started: { sessionId: string; verifier: string },
+    requested: readonly { name?: unknown; necessity?: unknown }[],
+  ) {
+    return async (choice: OwnerChoice) => {
+      if (choice.proposedCondition !== undefined) return null;
+      const kept = new Map(choice.streams.map((entry) => [entry.name, entry]));
+      const query = new URLSearchParams();
+      const ownerChoices: {
+        declined_streams: string[];
+        approved_streams: string[];
+        fields: Record<string, string[]>;
+        time_ranges: Record<string, { since?: string; until?: string }>;
+      } = {
+        declined_streams: [],
+        approved_streams: [],
+        fields: {},
+        time_ranges: {},
+      };
+      for (const entry of requested) {
+        const name = String(entry.name);
+        const keep = kept.get(name);
+        if (!keep) {
+          query.append(`decline[${name}]`, "true");
+          ownerChoices.declined_streams.push(name);
+          continue;
+        }
+        if (entry.necessity !== "required") {
+          query.append(`approve[${name}]`, "true");
+          ownerChoices.approved_streams.push(name);
+        }
+        for (const field of keep.fields ?? []) {
+          query.append(`field[${name}]`, field);
+        }
+        if (keep.fields) ownerChoices.fields[name] = [...keep.fields];
+        if (keep.timeRange) {
+          query.append(`since[${name}]`, keep.timeRange.since);
+          if (keep.timeRange.until) {
+            query.append(`until[${name}]`, keep.timeRange.until);
+          }
+          ownerChoices.time_ranges[name] = { ...keep.timeRange };
+        }
+      }
+      const conditions = choice.proposedRetention;
+      if (conditions) {
+        query.append("retention_max_duration", conditions.max_duration);
+        query.append("retention_on_expiry", conditions.on_expiry);
+      }
+      const reviewed = await fetch(
+        `${baseUrl}/pdpp/v1/authorize/${started.sessionId}/review?${query}`,
+        { headers: selectionAuth },
+      );
+      if (!reviewed.ok)
+        return { refusal: { outcome: await outcomeOf(reviewed) } };
+      const reviewBody = (await reviewed.json()) as Json;
+      const review = asObject(reviewBody.review);
+      return {
+        review: {
+          shown: reviewTerms(review),
+          approve: async () => {
+            const approved = await fetch(
+              `${baseUrl}/pdpp/v1/authorize/${started.sessionId}/approve`,
+              {
+                method: "POST",
+                headers: {
+                  ...selectionAuth,
+                  "content-type": "application/json",
+                },
+                body: JSON.stringify({
+                  review_digest: review?.review_digest,
+                  owner_choices: ownerChoices,
+                  ...(conditions
+                    ? {
+                        owner_conditions: {
+                          retention: {
+                            max_duration: conditions.max_duration,
+                            on_expiry: conditions.on_expiry,
+                          },
+                        },
+                      }
+                    : {}),
+                }),
+              },
+            );
+            if (!approved.ok) return { outcome: await outcomeOf(approved) };
+            const result = (await approved.json()) as { redirect_uri: string };
+            const code = new URL(result.redirect_uri).searchParams.get("code");
+            if (!code) return null;
+            return { outcome: await redeemOutcome(code, started.verifier) };
+          },
+        },
+      };
+    };
+  }
+
+  /**
+   * Submit authorization details to the selection fixture's source, verbatim,
+   * in a fresh transaction. An owner interaction exists only when the
+   * authorization endpoint accepted the request.
+   */
+  async function submitFixtureDetails(
+    details: readonly unknown[],
+    options?: { readonly clientDisplay: Readonly<Record<string, string>> },
+  ) {
+    const verifier = randomBytes(32).toString("base64url");
+    const response = await fetch(`${baseUrl}/pdpp/v1/authorize`, {
+      method: "POST",
+      headers: { ...selectionAuth, "content-type": "application/json" },
+      body: JSON.stringify({
+        client_id: CLIENT_ID,
+        redirect_uri: REDIRECT,
+        code_challenge: computeS256Challenge(verifier),
+        code_challenge_method: "S256",
+        client_display: options?.clientDisplay ?? {
+          name: "pdpp-conformance-suite",
+        },
+        authorization_details: details,
+      }),
+    });
+    const outcome = await outcomeOf(response);
+    if (response.status !== 201) return { outcome };
+    const sessionId = String(asObject(outcome.body)?.session_id);
+    const requested = (asObject(details[0])?.streams ?? []) as {
+      name?: unknown;
+      necessity?: unknown;
+    }[];
+    return {
+      outcome,
+      choose: ownerInteraction({ sessionId, verifier }, requested),
+    };
+  }
+
+  /**
+   * The main stream's instance handle as this client receives it. A server
+   * that gives each client its own handle shows it only in an issued grant, so
+   * one ordinary grant is issued and then revoked; the handle is read from the
+   * grant the server resolved. A server whose grants carry no handle list
+   * falls back to the instance its own review showed the owner.
+   */
+  async function fixtureInstanceHandle(): Promise<string | null> {
+    const attempt = await submitFixtureDetails([
+      {
+        type: DATA_ACCESS,
+        source: { id: selectionNames.source },
+        purpose_code: DEFAULT_PURPOSE,
+        access_mode: "continuous",
+        streams: [
+          { name: selectionNames.stream, fields: [selectionNames.floor] },
+        ],
+      },
+    ]);
+    const reviewed = await attempt.choose?.({
+      streams: [{ name: selectionNames.stream }],
+    });
+    if (!reviewed || !("review" in reviewed)) return null;
+    const shown = asObject(
+      (reviewed.review.shown.streams as unknown[] | undefined)?.[0],
+    );
+    const stored = (shown?.instance_ids as string[] | undefined)?.[0];
+    const decision = await reviewed.review.approve();
+    const body = decision ? asObject(decision.outcome.body) : undefined;
+    const grant = asObject(
+      asObject((body?.authorization_details as unknown[] | undefined)?.[0])
+        ?.grant,
+    );
+    const handle = (
+      asObject((grant?.streams as unknown[] | undefined)?.[0])?.instance_ids as
+        string[] | undefined
+    )?.[0];
+    if (typeof body?.grant_id === "string") {
+      await fetch(`${baseUrl}/pdpp/v1/revoke`, {
+        method: "POST",
+        headers: {
+          ...selectionAuth,
+          "content-type": "application/x-www-form-urlencoded",
+        },
+        body: new URLSearchParams({
+          grant_id: body.grant_id,
+          disposition: "keep",
+        }).toString(),
+      });
+    }
+    return handle ?? stored ?? null;
   }
 
   const streams = [
@@ -346,6 +975,17 @@ export default async function createVanaSuiteAdapter() {
       consentTimeFieldFormat: "date-time" as const,
       semantics: "mutable_state" as const,
       recordCount: SEED.top_artists.length,
+      // What the declaration above says, not what the metadata route answers.
+      expectedOwnerMetadata: {
+        schemaFieldTypes: {
+          id: "string",
+          name: "string",
+          genres: "array",
+          source_created_at: "string",
+        },
+        schemaFieldItemTypes: { genres: "string" },
+        schemaRequired: ["id"],
+      },
     },
     {
       name: "plays",
@@ -373,6 +1013,7 @@ export default async function createVanaSuiteAdapter() {
       readFileSync(fileURLToPath(import.meta.url), "utf8"),
     ),
     declaration_sha256: sha256(declarationText),
+    selection_declaration_sha256: sha256(selectionText),
     seed_sha256: sha256(JSON.stringify(SEED)),
     roles,
     capabilities,
@@ -387,6 +1028,8 @@ export default async function createVanaSuiteAdapter() {
     targetId: "personal-server-ts-loopback",
     targetVersion: process.env.PDPP_TARGET_REVISION ?? "unpinned",
     baseUrl,
+    // The AS endpoints live under this path of the same listener.
+    authorizationServerUrl: `${baseUrl}/pdpp/v1`,
     roles,
     capabilities,
     reviewIdentity: process.env.PDPP_TARGET_DEPLOYMENT_SHA256
@@ -406,6 +1049,116 @@ export default async function createVanaSuiteAdapter() {
       rmSync(tempDir, { recursive: true, force: true });
     },
     issueGrant,
+    stageApproval,
+    async selectionFixture() {
+      const instanceId = await fixtureInstanceHandle();
+      if (instanceId === null) return null;
+      return {
+        clientId: CLIENT_ID,
+        instanceId,
+        submit: submitFixtureDetails,
+      };
+    },
+    /**
+     * One real grant over three fields and the record the owner ingest seeded
+     * (`SEED`), so expected data comes from the seed and the declaration, not
+     * from any read. The floor is the declaration's `required_fields`.
+     */
+    async sparseProjectionFixture() {
+      const [seeded] = SEED.top_artists;
+      const grant = await issueGrant({
+        streams: [{ name: "top_artists", fields: ["id", "name", "genres"] }],
+      });
+      if (!seeded || !grant) return null;
+      return {
+        grant,
+        stream: "top_artists",
+        record: {
+          id: seeded.id,
+          instanceId: await clientInstanceHandle(grant, "top_artists"),
+          data: seeded,
+        },
+        requestedField: "name",
+        omittedField: "genres",
+        requiredFields: ["id"],
+      };
+    },
+    /**
+     * Offer a declaration to the operator submission route. The document is
+     * this server's own declaration shape: names, fields, keys and schema as
+     * offered; a missing primary key defaults to `id`, the one this server
+     * requires of every stream.
+     */
+    submitDeclaration(declaration: {
+      declarationVersion: string;
+      selectionPresets?: readonly {
+        name: string;
+        streams: readonly string[];
+      }[];
+      source: { kind: string; id: string };
+      streams: readonly {
+        consentTimeField?: string;
+        cursorField?: string;
+        fields: readonly string[];
+        name: string;
+        primaryKey?: readonly string[];
+        schema?: unknown;
+      }[];
+    }) {
+      return offerDeclaration(
+        JSON.stringify({
+          source_id: declaration.source.id,
+          source_kind: declaration.source.kind,
+          version: declaration.declarationVersion,
+          streams: declaration.streams.map((stream) => ({
+            name: stream.name,
+            fields: [...stream.fields],
+            required_fields: [],
+            primary_key: stream.primaryKey ? [...stream.primaryKey] : ["id"],
+            ...(stream.cursorField === undefined
+              ? {}
+              : { cursor_field: stream.cursorField }),
+            ...(stream.consentTimeField === undefined
+              ? {}
+              : { consent_time_field: stream.consentTimeField }),
+            ...(stream.schema === undefined ? {} : { schema: stream.schema }),
+          })),
+          ...(declaration.selectionPresets === undefined
+            ? {}
+            : {
+                selection_presets: declaration.selectionPresets.map(
+                  (preset) => ({
+                    name: preset.name,
+                    streams: preset.streams.map((name) => ({
+                      name,
+                      fields: ["id"],
+                    })),
+                  }),
+                ),
+              }),
+        }),
+      );
+    },
+    /**
+     * Offer the exact document. A refusal for authority (a source this server
+     * holds no data for) is not a validity decision, so it reports nothing.
+     */
+    async submitDeclarationDocument(document: Record<string, unknown>) {
+      const outcome = await offerDeclaration(JSON.stringify(document));
+      return outcome.errorCode === "untrusted_source" ? null : outcome;
+    },
+    reviewedStreams(handle: string) {
+      return Promise.resolve(reviewedBySession.get(handle) ?? null);
+    },
+    submitSelection(request: SelectionRequest) {
+      return submitSelection(request);
+    },
+    submitRetentionSelection(request: SelectionRequest, maxDuration: unknown) {
+      return submitSelection(request, {
+        max_duration: maxDuration,
+        on_expiry: "delete",
+      });
+    },
     async revokeGrant(grantId: string) {
       const response = await fetch(`${baseUrl}/pdpp/v1/revoke`, {
         method: "POST",

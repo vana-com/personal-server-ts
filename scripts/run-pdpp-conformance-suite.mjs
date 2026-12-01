@@ -4,7 +4,16 @@
  * a loopback socket, then write digest-bound, shareable evidence.
  *
  *   PDPP_CONFORMANCE_SUITE_DIR=<suite checkout>/packages/conformance-suite \
- *   node scripts/run-pdpp-conformance-suite.mjs --out <new empty dir> [--allow-dirty]
+ *   node scripts/run-pdpp-conformance-suite.mjs --out <new empty dir> \
+ *     [--suite-commit <sha>] [--adapter-commit <sha>] [--allow-dirty]
+ *
+ * The product under test is the checkout this script runs in. The adapter and
+ * this script may be copied into that checkout untracked, so the run records
+ * them separately: `product_commit` is the checkout's HEAD, `adapter_commit`
+ * is the commit that holds this adapter and script. With `--adapter-commit`
+ * the script refuses to run unless both files equal that commit's bytes, and
+ * with `--suite-commit` it refuses unless the suite checkout is clean at that
+ * commit before and after the run.
  *
  * Run it with Node 24 (the suite requires it). Everything the run touches is
  * synthetic and disposable. The suite's exit code is passed through: 0 means
@@ -35,6 +44,12 @@ if (!suiteDir || outIndex < 0 || !args[outIndex + 1]) {
   );
   process.exit(64);
 }
+const flag = (name) => {
+  const index = args.indexOf(name);
+  return index >= 0 ? args[index + 1] : undefined;
+};
+const expectedSuiteCommit = flag("--suite-commit");
+const adapterCommit = flag("--adapter-commit");
 const out = resolve(args[outIndex + 1]);
 mkdirSync(out, { recursive: true });
 if (readdirSync(out).length > 0) {
@@ -58,6 +73,40 @@ const sorted = (value) =>
 const canonical = (value) => `${JSON.stringify(sorted(value))}\n`;
 
 const commit = git("rev-parse", "HEAD");
+const suiteGit = (...a) =>
+  spawnSync("git", a, { cwd: suiteDir, encoding: "utf8" }).stdout.trim();
+const suiteCommitBefore = suiteGit("rev-parse", "HEAD");
+const suiteDirtyBefore = suiteGit("status", "--porcelain") !== "";
+if (
+  (expectedSuiteCommit && expectedSuiteCommit !== suiteCommitBefore) ||
+  (expectedSuiteCommit && suiteDirtyBefore)
+) {
+  console.error(
+    `Suite checkout is ${suiteCommitBefore}${suiteDirtyBefore ? " (dirty)" : ""}, not clean ${expectedSuiteCommit}.`,
+  );
+  process.exit(64);
+}
+
+const adapterRel =
+  "packages/server/src/pdpp-conformance/vana-suite-adapter.harness.ts";
+const runnerRel = "scripts/run-pdpp-conformance-suite.mjs";
+const adapterSha256 = sha256(readFileSync(join(root, adapterRel)));
+const runnerSha256 = sha256(readFileSync(join(root, runnerRel)));
+if (adapterCommit) {
+  for (const [rel, digest] of [
+    [adapterRel, adapterSha256],
+    [runnerRel, runnerSha256],
+  ]) {
+    const held = spawnSync("git", ["show", `${adapterCommit}:${rel}`], {
+      cwd: root,
+      encoding: "buffer",
+    });
+    if (held.status !== 0 || sha256(held.stdout) !== digest) {
+      console.error(`${rel} does not equal its bytes at ${adapterCommit}.`);
+      process.exit(64);
+    }
+  }
+}
 const dirty = git("status", "--porcelain", "--untracked-files=no") !== "";
 const pinned = !dirty && !allowDirty;
 
@@ -179,7 +228,14 @@ const evidence = {
       cwd: suiteDir,
       encoding: "utf8",
     }).stdout.trim() !== "",
+  product_commit: commit,
+  // Kept for readers of earlier runs: the same value as product_commit.
   target_commit: commit,
+  adapter_commit: adapterCommit ?? null,
+  adapter_matches_commit: adapterCommit !== undefined,
+  adapter_source_sha256: adapterSha256,
+  runner_source_sha256: runnerSha256,
+  suite_commit_after: suiteGit("rev-parse", "HEAD"),
   pinned,
   report_sha256: sha256(readFileSync(join(out, "report.json"))),
   requirements_sha256: sha256(readFileSync(join(out, "requirements.json"))),
@@ -210,4 +266,8 @@ console.log(
     out,
   }),
 );
+if (evidence.suite_commit_after !== suiteCommitBefore) {
+  console.error("The suite checkout moved during the run; discard this run.");
+  process.exit(65);
+}
 process.exit(run.status ?? 1);
