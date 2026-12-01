@@ -85,12 +85,10 @@ export interface LocalHistory {
     /** Only zero is accepted; continue with cursor instead of an offset. */
     readonly offset: number;
     readonly cursor?: number;
-    readonly publicOnly?: boolean;
   }): Promise<HistoryResult<HistoryVersionsPage>>;
   lineage(input: {
     readonly scope: string;
     readonly version?: number;
-    readonly publicOnly?: boolean;
   }): Promise<HistoryResult<HistoryLineage>>;
 }
 
@@ -153,34 +151,22 @@ export function createLocalHistory(
    * rule and the same selection (`read-selection.ts`) as the resolver. Any
    * other name is a logical stream read or an exact physical scope, with or without `pdpp.`.
    */
-  async function locate(scope: string, publicOnly: boolean): Promise<Located> {
+  async function locate(scope: string): Promise<Located> {
     const names = new Set(options.aliasScopes?.() ?? []);
     if (!names.has(scope)) {
       const qualified = scope.startsWith(SCOPE_PREFIX)
         ? scope
         : SCOPE_PREFIX + scope;
       const stored = parseScope(qualified);
-      if (!publicOnly && stored?.kind === "stream") return stored;
+      if (stored?.kind === "stream") return stored;
       scope = qualified;
     }
-    const scopeResolver = options.streamScopes?.();
     const targets = targetsForScope(
       scope,
       names,
       options.aliasTargets,
-      scopeResolver,
-      publicOnly,
+      options.streamScopes?.(),
     );
-    // A connector-only history name historically addresses its default namespace.
-    // A public name uses the same candidate ranking as an ordinary read.
-    if (
-      scopeResolver?.resolvePublic(scope) == null &&
-      targets.length === 1 &&
-      !targets[0]!.alias
-    ) {
-      const { connector, streams } = targets[0]!;
-      return { connector, stream: streams[0]!, ns: "" };
-    }
     const picks: Candidate[] = [];
     let sawDeleted = false;
     for (const target of targets) {
@@ -325,7 +311,7 @@ GROUP BY c.connection_id, c.connector, r.stream, r.first_o`);
           })),
       };
     },
-    async versions({ scope, limit, offset, cursor, publicOnly = false }) {
+    async versions({ scope, limit, offset, cursor }) {
       if (
         !Number.isSafeInteger(limit) ||
         limit < 1 ||
@@ -340,7 +326,7 @@ GROUP BY c.connection_id, c.connector, r.stream, r.first_o`);
         );
       }
       limit = Math.min(limit, HISTORY_PAGE_LIMIT);
-      const located = await locate(scope, publicOnly);
+      const located = await locate(scope);
       if ("gone" in located) return { ok: false, reason: located.gone };
       const { connector, ns, stream } = located;
       // A stream shows one version, its head: one statement gives control,
@@ -401,8 +387,8 @@ GROUP BY c.connection_id, c.connector, r.stream, r.first_o`);
         },
       };
     },
-    async lineage({ scope, version, publicOnly = false }) {
-      const located = await locate(scope, publicOnly);
+    async lineage({ scope, version }) {
+      const located = await locate(scope);
       if ("gone" in located) return { ok: false, reason: located.gone };
       const { connector, ns, stream } = located;
       const [row] = await reads.db.query<{

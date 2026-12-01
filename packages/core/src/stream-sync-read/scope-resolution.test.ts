@@ -41,16 +41,16 @@ describe("public source scope conformance", () => {
     const declaration = manifestSourceStreams(JSON.stringify(manifest));
     expect(declaration).not.toBeNull();
     const catalog = createStreamScopeResolver([declaration!]);
-    expect(catalog.resolve("pdpp.example.activity")).toEqual([
-      { connector: "example-export", stream: "activity" },
-    ]);
-    expect(catalog.resolve("pdpp.example.events")).not.toContainEqual({
+    expect(catalog.resolve("pdpp.example.activity")).toContainEqual({
       connector: "example-export",
       stream: "activity",
     });
+    expect(catalog.resolve("pdpp.example.events")).toEqual([
+      { connector: "example", stream: "events" },
+    ]);
   });
 
-  it("uses the declared public source when a different connector key collides", () => {
+  it("includes both declared aliases and the native connector when keys collide", () => {
     const catalog = createStreamScopeResolver([
       {
         connector: "first-method",
@@ -64,6 +64,7 @@ describe("public source scope conformance", () => {
       },
     ]);
     expect(catalog.resolve("pdpp.shared.profile")).toEqual([
+      { connector: "shared", stream: "profile" },
       { connector: "first-method", stream: "profile" },
     ]);
     expect(catalog.resolve("pdpp.shared~.profile")).toEqual([

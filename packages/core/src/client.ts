@@ -144,7 +144,7 @@ export interface PersonalServerScopeUpload {
 
 export interface PersonalServerListDataOptions {
   scopePrefix?: string;
-  /** List only manifest-backed logical streams and readable legacy aliases. */
+  /** Use the same complete-scope inventory as grantees. */
   publicScopes?: boolean;
   limit?: number;
   offset?: number;

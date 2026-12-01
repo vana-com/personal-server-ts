@@ -655,7 +655,6 @@ export function createLocalResolver(
       new Set(parts.aliasScopes?.() ?? []),
       parts.aliasTargets,
       parts.streamScopes?.(),
-      !input.isOwnerView || input.requireComplete === true,
     );
     if (
       targets.some(

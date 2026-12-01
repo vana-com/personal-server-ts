@@ -86,7 +86,7 @@ export type Readability = "complete" | "partial" | "incomplete" | "none";
 /**
  * The name rule: which connector streams a scope name reads. A logical
  * stream name names the manifest-declared connector streams for its public
- * source, or an older connector-key read. A legacy alias uses its own
+ * source and any native connector streams of the same name. A legacy alias uses its own
  * projection binding. Any other name reads nothing. The resolver, the scope listing
  * and the history routes all answer from this one rule, so a name that one
  * lists is a name the others serve.
@@ -96,9 +96,8 @@ export function targetsForScope(
   aliasNames: ReadonlySet<string>,
   aliasTargets: AliasTargets | undefined,
   scopeResolver: StreamScopeResolver = connectorOnlyReads,
-  publicOnly = false,
 ): readonly Target[] {
-  const physical = scopeResolver.resolve(scope, publicOnly);
+  const physical = scopeResolver.resolve(scope);
   if (physical) {
     return physical.map(({ connector, stream }) => ({
       connector,

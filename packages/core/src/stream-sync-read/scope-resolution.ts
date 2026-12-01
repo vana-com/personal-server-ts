@@ -7,7 +7,6 @@ import {
   logicalStreamScopeParts,
   legacyConnectorOfReadName,
   sourceKeyFromId,
-  streamReadScope,
   sourceStreamReadName,
   type ConnectorKey,
   type SourceKey,
@@ -82,35 +81,9 @@ export function createStreamScopeResolver(
     }
   }
 
-  function resolvePublic(
-    name: string,
-  ): readonly ResolvedPhysicalScope[] | null {
-    const scope = logicalStreamScopeParts(name);
-    if (!scope) return null;
-    const declared = connectorsBySource.get(scope.source)?.get(scope.stream);
-    if (!declared) return null;
-    return (
-      [...declared]
-        // Conflicting verified versions leave no unambiguous source for this stream.
-        .filter(
-          (connector) =>
-            sourcesByConnector.get(connector)?.get(scope.stream)?.size === 1,
-        )
-        .map((connector) => physical(connector, scope.stream))
-    );
-  }
-
   return {
-    resolvePublic,
-    /** Connector-key fallback is reserved for the owner's inventory and inspection. */
-    resolve(
-      name: string,
-      publicOnly = false,
-    ): readonly ResolvedPhysicalScope[] | null {
-      if (publicOnly) {
-        const logical = streamReadScope(name);
-        return logical ? (resolvePublic(logical) ?? []) : null;
-      }
+    /** A logical name addresses its native connector and its verified aliases. */
+    resolve(name: string): readonly ResolvedPhysicalScope[] | null {
       const stored = parseScope(name);
       if (stored?.kind === "stream" && stored.ns === "") {
         const connector = connectorKey(stored.connector);
@@ -118,28 +91,22 @@ export function createStreamScopeResolver(
       }
       const scope = logicalStreamScopeParts(name);
       if (!scope) return null;
-      const declared = resolvePublic(name);
-      if (declared !== null) return declared;
-      // Older owner and grant clients also use the connector-key read name.
-      // Interpret the original wire name explicitly as such for compatibility.
+      const connectors = new Set<ConnectorKey>();
       const connector = legacyConnectorOfReadName(name);
-      if (connector === null) return [];
-      // When the spelling is shared by a public source and a connector for a
-      // different source, the public name must never grant that connector's data.
-      if (
-        connectorsBySource.has(scope.source) &&
-        sourcesByConnector.get(connector)?.has(scope.stream)
-      )
-        return [];
-      return [physical(connector, scope.stream)];
+      if (connector !== null) connectors.add(connector);
+      for (const alias of connectorsBySource
+        .get(scope.source)
+        ?.get(scope.stream) ?? [])
+        connectors.add(alias);
+      return [...connectors].map((key) => physical(key, scope.stream));
     },
 
     namesFor(connector: ConnectorKey, stream: string): readonly string[] {
-      const direct = connectorStreamReadName(connector, stream);
+      const names = new Set([connectorStreamReadName(connector, stream)]);
       const sources = sourcesByConnector.get(connector)?.get(stream);
-      const source = sources?.size === 1 ? [...sources][0] : undefined;
-      const scoped = source && sourceStreamReadName(source, stream);
-      return scoped && scoped !== direct ? [direct, scoped] : [direct];
+      for (const source of sources ?? [])
+        names.add(sourceStreamReadName(source, stream));
+      return [...names];
     },
   };
 }
