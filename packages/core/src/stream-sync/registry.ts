@@ -396,6 +396,7 @@ export function createGatewayStreamSyncRegistry(
     const seenCursors = new Set<string>();
     let cursor: string | null = null;
     do {
+      signal?.throwIfAborted();
       const params = new URLSearchParams({
         user: options.ownerAddress,
         includeDeleted: "true",
@@ -410,6 +411,7 @@ export function createGatewayStreamSyncRegistry(
         throw new Error(`registry listing failed: ${res.status}`);
       }
       const page = parseOwnerPage(await bodyForRead(res));
+      signal?.throwIfAborted();
       out.push(...page.streamRows);
       cursor = page.nextCursor;
       if (cursor !== null) {
@@ -431,8 +433,24 @@ export function createGatewayStreamSyncRegistry(
   // each taken after the call of every caller that uses it.
   let listingOut: Promise<OwnerRow[]> | undefined;
   let listingNext: Promise<OwnerRow[]> | undefined;
+  // Allow 30 seconds for the entire paginated listing before retrying.
+  const LISTING_DEADLINE_MS = 30_000;
   function startListing(): Promise<OwnerRow[]> {
-    const listing = fetchOwnerRows();
+    const controller = new AbortController();
+    let timer: ReturnType<typeof setTimeout>;
+    const expired = new Promise<never>((_resolve, reject) => {
+      timer = setTimeout(() => {
+        const error = new RegistryUnavailableError(
+          "registry listing deadline exceeded",
+        );
+        controller.abort(error);
+        reject(error);
+      }, LISTING_DEADLINE_MS);
+    });
+    const listing = Promise.race([
+      fetchOwnerRows(controller.signal),
+      expired,
+    ]).finally(() => clearTimeout(timer));
     listingOut = listing;
     const done = () => {
       if (listingOut === listing) listingOut = undefined;

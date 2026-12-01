@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   controlScope,
   streamScope,
@@ -1329,6 +1329,47 @@ describe("listings of concurrent callers", () => {
       ownerAddress: owner,
       fetch,
     });
+
+  it.each(["headers", "body"])(
+    "times out a stalled %s and starts the waiting caller's listing",
+    async (stalled) => {
+      vi.useFakeTimers();
+      try {
+        let calls = 0;
+        let firstSignal: AbortSignal | null | undefined;
+        const fetch = (async (
+          _input: RequestInfo | URL,
+          init?: RequestInit,
+        ) => {
+          if (++calls === 1) {
+            firstSignal = init?.signal;
+            if (stalled === "headers") return new Promise<Response>(() => {});
+            return new Response(new ReadableStream({ start() {} }));
+          }
+          return new Response(
+            JSON.stringify({
+              data: { dataPoints: [] },
+              pagination: { hasMore: false },
+            }),
+          );
+        }) as typeof globalThis.fetch;
+        const registry = registryOver(fetch);
+        let firstError: unknown;
+        const first = registry.listControlRows().catch((error: unknown) => {
+          firstError = error;
+        });
+        const second = registry.listControlRows();
+        await vi.advanceTimersByTimeAsync(30_001);
+        expect(firstError).toBeInstanceOf(RegistryUnavailableError);
+        expect(firstSignal?.aborted).toBe(true);
+        expect(calls).toBe(2);
+        await first;
+        await expect(second).resolves.toEqual([]);
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
 
   it("a call made while a listing is out waits for a listing that begins after it, and callers that arrive meanwhile share that one", async () => {
     const { begun, fetch, started } = held();
