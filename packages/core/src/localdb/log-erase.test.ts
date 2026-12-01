@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   LOG_FORMAT,
   controlHashes,
@@ -1069,6 +1069,64 @@ describe("eraseDeletedConnectionLogs", () => {
         kind: "erased",
         witnessed: true,
       });
+    });
+
+    it.each(["absent", "newer tombstone", "older live head"] as const)(
+      "keeps a scheduled delete pending when the exact control read sees %s",
+      async (head) => {
+        const w = world();
+        await w.compactedLog("alpha", NS);
+        if (head === "newer tombstone") w.setControl("alpha", NS, 4, true);
+        if (head === "older live head") w.setControl("alpha", NS, 1, false);
+        const read = vi.spyOn(w.deps.registry, "read");
+
+        const report = await eraseDeletedConnectionLogs(w.deps, {
+          connector: "alpha",
+          tombstones: new Map([[NS, 2]]),
+        });
+
+        expect(report.connections[0]?.outcome).toMatchObject({
+          kind: "pending",
+        });
+        expect(report.pending).toBe(true);
+        expect(read).toHaveBeenCalledWith(controlScope("alpha", NS), undefined);
+        expect(w.calls).toEqual([]);
+      },
+    );
+
+    it("recovers a scheduled tombstone omitted from the listing by reading its scope", async () => {
+      const w = world();
+      await w.compactedLog("alpha", NS);
+      w.setControl("alpha", NS, 2, true);
+      vi.spyOn(w.deps.registry, "listControlRows").mockResolvedValue([]);
+
+      const report = await eraseDeletedConnectionLogs(w.deps, {
+        connector: "alpha",
+        tombstones: new Map([[NS, 2]]),
+      });
+
+      expect(report.connections[0]?.outcome).toMatchObject({ kind: "erased" });
+      expect(w.erasable("alpha", NS)).toEqual([]);
+    });
+
+    it("reads the current control after finality and erases if a reconnect has rolled back", async () => {
+      const w = world();
+      await w.compactedLog("alpha", NS);
+      w.setControl("alpha", NS, 3, false);
+      vi.spyOn(w.deps.finality, "tombstoneState").mockImplementationOnce(
+        async () => {
+          w.setControl("alpha", NS, 2, true);
+          return { finalized: "2", rolledBack: null };
+        },
+      );
+
+      const report = await eraseDeletedConnectionLogs(w.deps, {
+        connector: "alpha",
+        tombstones: new Map([[NS, 2]]),
+      });
+
+      expect(report.connections[0]?.outcome).toMatchObject({ kind: "erased" });
+      expect(w.erasable("alpha", NS)).toEqual([]);
     });
 
     it("a tombstone a reconnect ended before the pass reports the lifetime as re-added, and deletes nothing", async () => {

@@ -621,6 +621,7 @@ export interface TombstoneFinalityPort {
   tombstoneState(
     scope: string,
     atOrAbove: string,
+    signal?: AbortSignal,
   ): Promise<TombstoneFinalityState>;
   /**
    * A new tombstone of `scope` was just queued: drop any recheck backoff so

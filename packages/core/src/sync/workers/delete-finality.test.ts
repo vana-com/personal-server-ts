@@ -994,6 +994,25 @@ describe("createInventoryTombstoneFinality", () => {
     });
   });
 
+  it("passes cancellation through every finality inventory page", async () => {
+    const page = pages([row(4, "finalized")], [row(5, "finalized")]);
+    const finality = createInventoryTombstoneFinality({ page });
+    const { signal } = new AbortController();
+
+    await finality.tombstoneState(SCOPE, "4", signal);
+
+    expect(page).toHaveBeenNthCalledWith(1, SCOPE, {
+      after: "3",
+      limit: 1000,
+      signal,
+    });
+    expect(page).toHaveBeenNthCalledWith(2, SCOPE, {
+      after: "4",
+      limit: 1000,
+      signal,
+    });
+  });
+
   it("does not count confirmed, pending or failed tombstones, or finalized data", async () => {
     const finality = createInventoryTombstoneFinality({
       page: pages([

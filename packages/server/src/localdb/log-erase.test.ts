@@ -745,6 +745,7 @@ describe("erasure wired into the connection delete", () => {
     expect(finality).toHaveBeenCalledWith(
       controlScope(CONNECTOR, TOMBSTONE.ns),
       String(TOMBSTONE.version),
+      expect.any(AbortSignal),
     );
     expect(
       (await b.sync.deleter.deleteStatusSnapshot(CONNECTOR)).storage,
@@ -754,6 +755,88 @@ describe("erasure wired into the connection delete", () => {
     await b.cycle();
     expect(await b.records()).toEqual(await c.records());
     expect(await b.records()).toHaveLength(1);
+  });
+
+  it("bounds concurrent finality reads during account discovery", async () => {
+    const w = await remoteDelete();
+    const { erasure } = ports(w, { finalized: null });
+    const b = await w.device("b", { erasure: () => erasure });
+    const read = await b.deps.registry.read(controlScope(CONNECTOR, ""));
+    const count = 20;
+    vi.spyOn(b.deps.registry, "listControlRows").mockResolvedValue(
+      Array.from({ length: count }, (_, index) => ({
+        scope: controlScope(`fixture-${index}`, ""),
+        read,
+      })),
+    );
+    let active = 0;
+    let peak = 0;
+    const finality = vi
+      .spyOn(erasure.finality, "tombstoneState")
+      .mockImplementation(async () => {
+        peak = Math.max(peak, ++active);
+        await Promise.resolve();
+        active--;
+        return { finalized: null, rolledBack: null };
+      });
+
+    await b.sync.deleter.resumeDeletes();
+
+    expect(finality).toHaveBeenCalledTimes(count);
+    expect(peak).toBeGreaterThan(1);
+    expect(peak).toBeLessThanOrEqual(4);
+  });
+
+  it("backs off failed discovery reads by control version across syncs", async () => {
+    const w = await remoteDelete();
+    const { erasure } = ports(w, { finalized: null });
+    const first = 10_000;
+    const b = await w.device("b", {
+      erasure: () => erasure,
+      deleteRetryMs: { first, max: first * 4 },
+    });
+    const now = b.deps.now();
+    const scope = controlScope(CONNECTOR, "");
+    const read = await b.deps.registry.read(scope);
+    if (!read.found) throw new Error("fixture lacked a control tombstone");
+    const listing = vi.spyOn(b.deps.registry, "listControlRows");
+    const finality = vi
+      .spyOn(erasure.finality, "tombstoneState")
+      .mockRejectedValue(new Error("inventory is unavailable"));
+
+    await b.sync.deleter.resumeDeletes();
+    await b.cycle();
+    await b.sync.deleter.resumeDeletes();
+    expect(finality).toHaveBeenCalledTimes(1);
+    expect(finality).toHaveBeenLastCalledWith(
+      scope,
+      String(read.version),
+      expect.any(AbortSignal),
+    );
+
+    listing.mockResolvedValue([
+      { scope, read: { ...read, version: read.version + 2 } },
+    ]);
+    await b.cycle();
+    await b.sync.deleter.resumeDeletes();
+    expect(finality).toHaveBeenCalledTimes(2);
+    expect(finality).toHaveBeenLastCalledWith(
+      scope,
+      String(read.version + 2),
+      expect.any(AbortSignal),
+    );
+
+    w.setClock(now + first);
+    await b.sync.deleter.resumeDeletes();
+    expect(finality).toHaveBeenCalledTimes(3);
+
+    w.setClock(now + first * 3 - 1);
+    await b.sync.deleter.resumeDeletes();
+    expect(finality).toHaveBeenCalledTimes(3);
+
+    w.setClock(now + first * 3);
+    await b.sync.deleter.resumeDeletes();
+    expect(finality).toHaveBeenCalledTimes(4);
   });
 
   it("waits for a remote delete's control tombstone to finalize before scheduling erasure", async () => {
@@ -769,6 +852,7 @@ describe("erasure wired into the connection delete", () => {
     expect(finality).toHaveBeenCalledWith(
       controlScope(CONNECTOR, TOMBSTONE.ns),
       String(TOMBSTONE.version),
+      expect.any(AbortSignal),
     );
     expect(await tombstonesOf(b)).toEqual([]);
     expect(list).not.toHaveBeenCalled();

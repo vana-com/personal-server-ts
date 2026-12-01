@@ -3,6 +3,9 @@
 // gateway that enforces cutover policy v3 (an exact tombstone over a live head,
 // signed by the owner or a registered server) and a fake storage.
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { createGatewayDataPointFeed } from "../../../core/src/sync/data-point-feed.js";
+import { createVersionInventoryClient } from "../../../core/src/additions/version-inventory.js";
+import { computeDataPointId } from "../../../core/src/sync/data-point-id.js";
 import { TOMBSTONE_DATA_HASH } from "../../../core/src/sync/tombstone.js";
 import {
   controlScope,
@@ -11,6 +14,8 @@ import {
 import { LegacyWriteRefusedError } from "../../../core/src/api/legacy-write-gate.js";
 import {
   createConnectionDeleter,
+  inventoryVersionLister,
+  legacyHeadFrom,
   type ConnectionDeleteStatus,
   type DeleteBlockReason,
   type LegacyDeletePorts,
@@ -577,7 +582,7 @@ describe("the legacy stage of a connection delete after the switch", () => {
     const bothGone = (fake: ReturnType<typeof createLegacyGatewayFake>) =>
       SCOPES.map((scope) => fake.blobCount(scope));
 
-    it("finishes a discovered legacy delete from gateway history on a device with no local rows", async () => {
+    async function deleteWithLegacyCopies() {
       const w = await world({ streams: 1 });
       const fake = createLegacyGatewayFake({ owner: OWNER, cutover: "v3" });
       for (const scope of SCOPES) fake.seed(scope, 2);
@@ -590,7 +595,11 @@ describe("the legacy stage of a connection delete after the switch", () => {
         true,
       );
       await a.sync.close();
+      return { w, fake };
+    }
 
+    it("finishes a discovered legacy delete from gateway history on a device with no local rows", async () => {
+      const { w, fake } = await deleteWithLegacyCopies();
       const { ports, pendingBlobDeletions } = await legacyPortsOver(fake);
       const b = await w.device("b", {
         erasure: () => erasurePorts(w),
@@ -610,6 +619,67 @@ describe("the legacy stage of a connection delete after the switch", () => {
       expect(bothGone(fake)).toEqual(SCOPES.map(() => 0));
       for (const scope of SCOPES)
         expect(fake.tombstones.get(scope)).toEqual([3]);
+    });
+
+    it.each([
+      "transport failure",
+      "HTTP 503",
+      "incomplete pagination",
+    ] as const)("keeps legacy pending on %s", async (failure) => {
+      const { w, fake } = await deleteWithLegacyCopies();
+      const scope = SCOPES[0]!;
+      fake.foreignTombstone(scope);
+      const { ports } = await legacyPortsOver(fake);
+      const initial = fake.blobCount(scope);
+      const fetch = vi.fn(async () => {
+        if (failure === "transport failure")
+          throw new Error("connection reset");
+        if (failure === "HTTP 503") return new Response(null, { status: 503 });
+        return Response.json({
+          data: {
+            dataPointId: computeDataPointId(OWNER, scope),
+            ownerAddress: OWNER,
+            scope,
+            head: null,
+            versions: [],
+          },
+          pagination: { limit: 100, hasMore: true, nextAfter: null },
+        });
+      });
+      const b = await w.device("b", {
+        legacyDelete: () => ({
+          ...ports,
+          scopesOf: () => [scope],
+          ...(failure === "incomplete pagination"
+            ? {
+                versions: inventoryVersionLister(
+                  createVersionInventoryClient({
+                    gatewayUrl: FAKE_GATEWAY,
+                    ownerAddress: OWNER,
+                    ownerSigner: { signRequest: async () => "fixture" },
+                    fetch,
+                  }),
+                ),
+              }
+            : {
+                head: legacyHeadFrom(
+                  createGatewayDataPointFeed({
+                    gatewayUrl: FAKE_GATEWAY,
+                    fetch,
+                  }),
+                  OWNER,
+                ),
+              }),
+        }),
+      });
+
+      await b.sync.deleter.resumeDeletes();
+
+      expect(fetch).toHaveBeenCalledTimes(1);
+      expect((await b.sync.deleter.deleteStatusSnapshot(GH)).legacy).toEqual(
+        PENDING,
+      );
+      expect(fake.blobCount(scope)).toBe(initial);
     });
 
     it("does not read done on a device with an empty queue while the deleting device's blobs are still in storage, and finishes them itself", async () => {

@@ -81,7 +81,6 @@ import {
   verifySegment,
   verifySnapshotPart,
   type ControlHashes,
-  type ControlRead,
   type WireEntry,
   type WireOperation,
   type WireSegment,
@@ -122,6 +121,7 @@ export interface TombstoneFinality {
   tombstoneState(
     scope: string,
     atOrAbove: string,
+    signal?: AbortSignal,
   ): Promise<{
     /** The highest finalized tombstone at or above the asked version. */
     readonly finalized: string | null;
@@ -300,8 +300,8 @@ export type ErasureOutcome =
   | {
       readonly kind: "stopped";
       /**
-       * `re-added`: the control row moved, or a reconnect ended the delete's
-       * tombstone before the pass could start. The log scope is shared with
+       * `re-added`: a newer active control row names a reconnect. The log
+       * scope is shared with
        * the new lifetime, so nothing is deleted and nothing is known gone.
        * `rolled-back`: the tombstone failed; the connection is live again.
        * `head-unreadable`: the newest segment does not open with this key.
@@ -352,8 +352,8 @@ export async function eraseDeletedConnectionLogs(
     /**
      * The control tombstone of the delete being erased, by namespace (see
      * `LegacyMemory.tombstones`). A nonempty map limits erasure to these
-     * exact tombstones. A namespace whose head moved is judged by its
-     * scheduled tombstone's finality: rolled back or replaced by a re-add.
+     * exact tombstones. A missing or different listed head is checked by
+     * reading its control scope directly before judging the scheduled delete.
      */
     readonly tombstones?: ReadonlyMap<string, number>;
     readonly signal?: AbortSignal;
@@ -365,56 +365,64 @@ export async function eraseDeletedConnectionLogs(
     const keyCheck = await deriveKeyCheck((m) => deps.keys.namespaceHmac(m));
     const hashes = await controlHashes(keccakOf(deps.streamCrypto), keyCheck);
     const rows = await deps.registry.listControlRows(options.signal);
-    const deletedAt = new Map<string, number>();
     const targets =
-      options.connector !== undefined && options.tombstones?.size
-        ? options.tombstones
-        : undefined;
-    for (const { scope, read } of rows) {
-      const parsed = parseScope(scope);
-      if (parsed?.kind !== "control") continue;
-      if (
-        options.connector !== undefined &&
-        parsed.connector !== options.connector
-      )
-        continue;
-      const state = classifyControl(read, hashes);
-      if (state.kind === "deleted") deletedAt.set(parsed.ns, state.version);
-      if (state.kind !== "deleted") continue;
-      const { connector, ns } = parsed;
-      if (targets && targets.get(ns) !== state.version) continue;
+      options.connector === undefined ? undefined : options.tombstones;
+    const checked = new Set<string>();
+    const erase = async (connector: string, ns: string, tombstone: number) => {
       if (options.skipNamespaces?.has(ns)) {
         skipped.push(ns);
-        continue;
+        return;
       }
       const outcome = await eraseOne(
         deps,
-        { connector, ns, keyCheck, hashes, tombstone: state.version },
+        { connector, ns, keyCheck, hashes, tombstone },
         options.signal,
       );
       report(deps, connector, outcome);
       connections.push({ connector, ns, outcome });
+    };
+    for (const { scope, read } of rows) {
+      const parsed = parseScope(scope);
+      if (parsed?.kind !== "control") continue;
+      const { connector, ns } = parsed;
+      if (options.connector !== undefined && connector !== options.connector)
+        continue;
+      const state = classifyControl(read, hashes);
+      if (state.kind !== "deleted") continue;
+      if (targets?.size && targets.get(ns) !== state.version) continue;
+      checked.add(ns);
+      await erase(connector, ns, state.version);
     }
-    // A tombstone the delete confirmed whose head is not deleted any more:
-    // rolled back (the live head came back) or ended by a reconnect.
-    if (options.connector !== undefined)
-      for (const [ns, version] of options.tombstones ?? []) {
-        if (deletedAt.get(ns) === version) continue;
+    const connector = options.connector;
+    if (connector !== undefined)
+      for (const [ns, version] of targets ?? []) {
+        if (checked.has(ns)) continue;
+        const scope = controlScope(connector, ns);
         const finality = await deps.finality.tombstoneState(
-          controlScope(options.connector, ns),
+          scope,
           String(version),
         );
-        // A final tombstone under a head that is not deleted: a reconnect
-        // ended the lifetime before this pass could erase it. Its objects
-        // stay: the log scope belongs to the new lifetime too, so nothing here
-        // can tell them apart or delete them.
+        const current = classifyControl(
+          await deps.registry.read(scope, options.signal),
+          hashes,
+        );
+        if (current.kind === "deleted" && current.version === version) {
+          await erase(connector, ns, version);
+          continue;
+        }
         const outcome: ErasureOutcome = finality.rolledBack
           ? { kind: "stopped", why: "rolled-back" }
-          : finalizedAtOrAbove(finality.finalized, version)
-            ? { kind: "stopped", why: "re-added" }
-            : { kind: "pending", why: "finality" };
-        report(deps, options.connector, outcome);
-        connections.push({ connector: options.connector, ns, outcome });
+          : !finalizedAtOrAbove(finality.finalized, version)
+            ? { kind: "pending", why: "finality" }
+            : current.kind === "active" && current.generation > version
+              ? { kind: "stopped", why: "re-added" }
+              : {
+                  kind: "pending",
+                  why: "inventory",
+                  detail: "scheduled control tombstone was not found",
+                };
+        report(deps, connector, outcome);
+        connections.push({ connector, ns, outcome });
       }
   } catch (error) {
     deps.logger.warn(
@@ -457,7 +465,7 @@ interface Target {
   readonly tombstone: number;
 }
 
-class Moved extends Error {}
+class ReAdded extends Error {}
 
 async function eraseOne(
   deps: LogErasureDeps,
@@ -721,7 +729,7 @@ async function eraseOne(
       witnessed,
     };
   } catch (error) {
-    if (error instanceof Moved) return { kind: "stopped", why: "re-added" };
+    if (error instanceof ReAdded) return { kind: "stopped", why: "re-added" };
     return {
       kind: "pending",
       why: "error",
@@ -730,19 +738,21 @@ async function eraseOne(
   }
 }
 
-/** Throws `Moved` unless the control row is still the tombstone the pass began from. */
+/** A batch may proceed only under the same control tombstone. */
 async function stillTombstoned(
   deps: LogErasureDeps,
   target: Target,
   signal?: AbortSignal,
 ): Promise<void> {
-  const read: ControlRead = await deps.registry.read(
+  const read = await deps.registry.read(
     controlScope(target.connector, target.ns),
     signal,
   );
   const state = classifyControl(read, target.hashes);
+  if (state.kind === "active" && state.generation > target.tombstone)
+    throw new ReAdded();
   if (state.kind !== "deleted" || state.version !== target.tombstone)
-    throw new Moved();
+    throw new Error("scheduled control tombstone was not found");
 }
 
 /** A decrypted object, `"absent"` when storage has none, `"unreadable"` when it does not open. */

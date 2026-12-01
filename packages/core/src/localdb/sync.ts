@@ -35,6 +35,8 @@ import {
 } from "./cycle.js";
 import {
   createConnectionDeleter,
+  RESUME_RETRY_FIRST_MS,
+  RESUME_RETRY_MAX_MS,
   type ConnectionDeleter,
   type PendingDelete,
 } from "./delete.js";
@@ -123,10 +125,6 @@ export interface LocalSync {
   ): Promise<CycleReport["connections"][number]>;
   close(): Promise<void>;
 }
-
-/** Default waits before a failed delete is resumed again; the wait doubles. */
-const RESUME_RETRY_FIRST_MS = 5_000;
-const RESUME_RETRY_MAX_MS = 5 * 60_000;
 
 export function createLocalSync(
   deps: LocalSyncDeps,
@@ -338,6 +336,7 @@ export function createLocalSync(
       // A request waits for the fence no longer than the loop waits to look
       // at a delete that has not landed.
       fenceWaitMs: retryFirst,
+      discoveryRetryMaxMs: retryMax,
       // A connector's run or landing that ends asks the retry loop to look
       // again: a sibling still waiting on storage does not delay it.
       onRetryStateChange: () => kickRetryLoop(),

@@ -100,6 +100,11 @@ function storagePartOf(
 }
 const rankOf = (p: DeletePart) =>
   p.state === "blocked" ? 2 : p.state === "pending" ? 1 : 0;
+/** Retry policy shared by delete resumption and failed discovery reads. */
+export const RESUME_RETRY_FIRST_MS = 5_000;
+export const RESUME_RETRY_MAX_MS = 5 * 60_000;
+const DISCOVERY_FINALITY_CONCURRENCY = 4;
+
 const KEEP_TOMBSTONE_SQL = `INSERT INTO delete_tombstones(connector, ns, version) VALUES (?, ?, ?)
    ${KEEP_TOMBSTONE_CONFLICT}`;
 /** The stages of an erasure pass. */
@@ -262,6 +267,8 @@ export function createConnectionDeleter(
      * takes (tests only).
      */
     readonly fenceWaitMs?: number;
+    /** Ceiling for retry backoff on a failed discovery finality read. */
+    readonly discoveryRetryMaxMs?: number;
     /**
      * What the retry loop owes may have changed: a connector's erasure run is
      * over (its verdict read, and no longer in flight) or a landing ended.
@@ -361,6 +368,12 @@ export function createConnectionDeleter(
   let sweepOwed = owesErasure;
   let discoveryOwed = owesErasure && options.erasureFinality !== undefined;
   const erasureOwed = () => discoveryOwed || sweepOwed || erasing.size > 0;
+  const failedFinality = new Map<
+    string,
+    { version: number; retryAt: number; delay: number }
+  >();
+  const retryFirst = options.fenceWaitMs ?? RESUME_RETRY_FIRST_MS;
+  const retryMax = options.discoveryRetryMaxMs ?? RESUME_RETRY_MAX_MS;
   /**
    * What the last pass here judged of each connector's delete. Dropped when a
    * newer delete's tombstone is learned (`learnTombstone`): the pass that
@@ -540,18 +553,22 @@ export function createConnectionDeleter(
         params: [connector, id],
       },
     ]);
-  /** The connector's control rows in a listing, each read as the control head it is. */
+  /** Control heads in one listing, optionally scoped to a connector. */
   function* controlRowsOf(
-    connector: string,
+    connector: string | undefined,
     entries: Awaited<ReturnType<LocalSyncDeps["registry"]["listControlRows"]>>,
     hashes: Hashes,
   ) {
     for (const entry of entries) {
       const parsed = parseScope(entry.scope);
-      if (parsed?.kind !== "control" || parsed.connector !== connector)
+      if (
+        parsed?.kind !== "control" ||
+        (connector !== undefined && parsed.connector !== connector)
+      )
         continue;
       yield {
         entry,
+        connector: parsed.connector,
         ns: parsed.ns,
         current: classifyControl(entry.read, hashes),
       };
@@ -595,89 +612,127 @@ export function createConnectionDeleter(
     if (owesErasure && options.owe !== false) owe(connector);
     return true;
   }
+  async function finalizedForDiscovery(
+    finality: TombstoneFinality,
+    scope: string,
+    version: number,
+  ): Promise<boolean> {
+    const previous = failedFinality.get(scope);
+    const failure = previous?.version === version ? previous : undefined;
+    if (failure && deps.now() < failure.retryAt) {
+      discoveryOwed = true;
+      return false;
+    }
+    try {
+      const result = await bounded((signal) =>
+        finality.tombstoneState(scope, String(version), signal),
+      );
+      failedFinality.delete(scope);
+      if (result.rolledBack) return false;
+      if (finalizedAtOrAbove(result.finalized, version)) return true;
+    } catch (error) {
+      if (stop.signal.aborted) throw error;
+      const delay = failure
+        ? Math.min(failure.delay * 2, retryMax)
+        : retryFirst;
+      failedFinality.set(scope, {
+        version,
+        delay,
+        retryAt: deps.now() + delay,
+      });
+    }
+    discoveryOwed = true;
+    return false;
+  }
+
   /**
-   * `adoptEnded` for connectors whose delete is known here, from one fresh
-   * listing. A registry that cannot be listed leaves what is known standing:
-   * the newest tombstone this device can see is the one it already holds.
+   * Refresh known deletes or discover account deletes from the same listing.
+   * Discovery requires finality before admitting new work. A scoped refresh
+   * preserves the local delete lifecycle, which already has a finality gate.
    */
   async function refreshTombstones(
-    connectors: Iterable<string>,
-    options: { readonly owe?: boolean } = {},
+    connectors: Iterable<string> | undefined,
+    refresh: { readonly owe?: boolean } = {},
   ): Promise<ReadonlySet<string>> {
     const newer = new Set<string>();
     try {
       await hydrated();
-      const known = [...connectors].filter((c) => tombstones.has(c));
-      if (known.length === 0) return newer;
+      const finality =
+        connectors === undefined ? options.erasureFinality?.() : undefined;
+      const known = finality
+        ? undefined
+        : new Set(
+            [...(connectors ?? tombstones.keys())].filter((c) =>
+              tombstones.has(c),
+            ),
+          );
+      if (known?.size === 0) return newer;
       const [hashes, entries] = await Promise.all([
         hashesOf(),
         deps.registry.listControlRows(),
       ]);
-      for (const connector of known) {
-        const ended = new Map<string, number>();
-        for (const { ns, current } of controlRowsOf(connector, entries, hashes))
-          if (current.kind === "deleted") ended.set(ns, current.version);
-        if (await adoptEnded(connector, ended, options)) newer.add(connector);
+      const candidates = [];
+      for (const { entry, connector, ns, current } of controlRowsOf(
+        undefined,
+        entries,
+        hashes,
+      )) {
+        if (known && !known.has(connector)) continue;
+        if (
+          current.kind !== "deleted" ||
+          current.version <= (tombstones.get(connector)?.get(ns) ?? 0)
+        ) {
+          if (finality) failedFinality.delete(entry.scope);
+          continue;
+        }
+        candidates.push({
+          scope: entry.scope,
+          connector,
+          ns,
+          version: current.version,
+        });
+      }
+
+      const ended = new Map<string, Map<string, number>>();
+      for (
+        let at = 0;
+        at < candidates.length;
+        at += DISCOVERY_FINALITY_CONCURRENCY
+      ) {
+        const batch = candidates.slice(at, at + DISCOVERY_FINALITY_CONCURRENCY);
+        const finalized = finality
+          ? await Promise.all(
+              batch.map(({ scope, version }) =>
+                finalizedForDiscovery(finality, scope, version),
+              ),
+            )
+          : undefined;
+        for (const [index, { connector, ns, version }] of batch.entries()) {
+          if (finalized && !finalized[index]) continue;
+          const versions = ended.get(connector) ?? new Map<string, number>();
+          versions.set(ns, version);
+          ended.set(connector, versions);
+        }
+      }
+      stop.signal.throwIfAborted();
+      for (const [connector, versions] of ended) {
+        if (
+          await adoptEnded(connector, versions, {
+            ...refresh,
+            ...(finality && { discovered: true }),
+          })
+        )
+          newer.add(connector);
       }
     } catch (error) {
+      if (stop.signal.aborted) return newer;
+      if (connectors === undefined) discoveryOwed = true;
       deps.logger.warn(
         { error: error instanceof Error ? error.message : String(error) },
         "stream sync: the registry's newest delete tombstones could not be read",
       );
     }
     return newer;
-  }
-  /**
-   * Discover finalized control tombstones from the owner's registry, even
-   * when no local connection exists. Persist them before owing an erasure.
-   * A tombstone still settling is checked again by the same retry loop.
-   */
-  async function discoverErasures(): Promise<void> {
-    try {
-      const finality = options.erasureFinality?.();
-      if (!finality) return;
-      await hydrated();
-      const [hashes, entries] = await Promise.all([
-        hashesOf(),
-        deps.registry.listControlRows(),
-      ]);
-      const discovered = new Map<string, Map<string, number>>();
-      await Promise.all(
-        entries.map(async ({ scope, read }) => {
-          const parsed = parseScope(scope);
-          if (parsed?.kind !== "control") return;
-          const { connector, ns } = parsed;
-          const state = classifyControl(read, hashes);
-          if (
-            state.kind !== "deleted" ||
-            state.version <= (tombstones.get(connector)?.get(ns) ?? 0)
-          )
-            return;
-
-          const result = await bounded(() =>
-            finality.tombstoneState(scope, String(state.version)),
-          ).catch(() => null);
-          if (result?.rolledBack) return;
-          if (!result || !finalizedAtOrAbove(result.finalized, state.version)) {
-            discoveryOwed = !stop.signal.aborted;
-            return;
-          }
-          const ended = discovered.get(connector) ?? new Map<string, number>();
-          ended.set(ns, state.version);
-          discovered.set(connector, ended);
-        }),
-      );
-      stop.signal.throwIfAborted();
-      for (const [connector, ended] of discovered)
-        await adoptEnded(connector, ended, { discovered: true });
-    } catch (error) {
-      if (stop.signal.aborted) return;
-      discoveryOwed = true;
-      deps.logger.warn(
-        { error: error instanceof Error ? error.message : String(error) },
-        "stream sync: account deletion erasure discovery failed",
-      );
-    }
   }
   /**
    * The pins, from one listing of the control rows. A listing is as fresh as a
@@ -1513,7 +1568,7 @@ export function createConnectionDeleter(
         await loadTombstones();
         // A final verdict is read against the registry too: another device
         // may have deleted again while this process was off.
-        await refreshTombstones(tombstones.keys());
+        if (!discoveryOwed) await refreshTombstones(tombstones.keys());
         const rows = await deps.db.query<{ connector: string }>(
           "SELECT DISTINCT connector FROM connections WHERE control_state='deleted' ORDER BY connector",
         );
@@ -1532,7 +1587,7 @@ export function createConnectionDeleter(
     }
     if (discoveryOwed) {
       discoveryOwed = false;
-      await discoverErasures();
+      await refreshTombstones(undefined);
     }
     return [...erasing.keys()]
       .filter((connector) => !erasures.has(connector))
