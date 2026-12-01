@@ -24,7 +24,8 @@ import { RegistryRefusedError } from "../stream-sync/ports.js";
 import { commitFences } from "./delete-batch.js";
 import type { LocalSyncDeps } from "./deps.js";
 import type { SqlStatement } from "./driver.js";
-import type { ErasureReport } from "./log-erase.js";
+import { finalizedAtOrAbove } from "./log-erase.js";
+import type { ErasureReport, TombstoneFinality } from "./log-erase.js";
 import {
   blocked,
   PART_DONE,
@@ -191,7 +192,7 @@ export interface ConnectionDeleter {
   deleteStatusSnapshot(connector: string): Promise<ConnectionDeleteStatus>;
   /**
    * Whether work is queued that can change a part now reading `pending`: an
-   * erasure pass owed here (the start sweep, or one a pass left unfinished).
+   * erasure pass owed here (discovery, the start sweep, or unfinished work).
    * A delete still landing is not counted: its intent row is its queue.
    */
   erasureOwed(): boolean;
@@ -243,6 +244,8 @@ export function createConnectionDeleter(
      * and once at the first call after a start, for deletes settled before it.
      */
     readonly eraseLogs?: EraseLogs;
+    /** Finality evidence for discovering deletes with no local purge or intent. */
+    readonly erasureFinality?: () => TombstoneFinality | undefined;
     /**
      * The legacy stage's ports (`legacy-delete.ts`), read when a pass runs. It
      * runs in the same pass as `eraseLogs`, under the same settled-delete rule
@@ -356,6 +359,8 @@ export function createConnectionDeleter(
   /** The start sweep (deletes settled before this process) is still owed. */
   const owesErasure = options.eraseLogs !== undefined || !!options.legacy;
   let sweepOwed = owesErasure;
+  let discoveryOwed = owesErasure && options.erasureFinality !== undefined;
+  const erasureOwed = () => discoveryOwed || sweepOwed || erasing.size > 0;
   /**
    * What the last pass here judged of each connector's delete. Dropped when a
    * newer delete's tombstone is learned (`learnTombstone`): the pass that
@@ -560,24 +565,20 @@ export function createConnectionDeleter(
    * clears the connector's verdicts), learned, and owed to both stages. Every
    * path that reads a verdict (a status, a request, an erasure pass, the
    * start sweep) calls this first, so none can answer for a delete the
-   * registry has already moved past. A connector with no delete known here
-   * is not this device's to adopt: a sync of the control row does that, and
-   * names the tombstone. For a connector with a delete on record, a tombstone
-   * in any namespace counts, one this device holds no row or connection for
-   * too: the connector's delete is what the verdict speaks for, and the
-   * erasure pass judges every deleted namespace the registry lists.
+   * registry has already moved past. A first tombstone is learned from a
+   * local purge, a landed fence, or finalized account discovery.
    */
   async function adoptEnded(
     connector: string,
     ended: ReadonlyMap<string, number>,
-    options: { readonly owe?: boolean } = {},
+    options: { readonly owe?: boolean; readonly discovered?: true } = {},
   ): Promise<boolean> {
     if (ended.size === 0) return false;
     await hydrated();
     const held = tombstones.get(connector);
-    if (!held) return false;
+    if (!held && !options.discovered) return false;
     const newer = [...ended].filter(
-      ([ns, version]) => version > (held.get(ns) ?? 0),
+      ([ns, version]) => version > (held?.get(ns) ?? 0),
     );
     if (newer.length === 0) return false;
     await deps.db.batch([
@@ -625,6 +626,58 @@ export function createConnectionDeleter(
       );
     }
     return newer;
+  }
+  /**
+   * Discover finalized control tombstones from the owner's registry, even
+   * when no local connection exists. Persist them before owing an erasure.
+   * A tombstone still settling is checked again by the same retry loop.
+   */
+  async function discoverErasures(): Promise<void> {
+    try {
+      const finality = options.erasureFinality?.();
+      if (!finality) return;
+      await hydrated();
+      const [hashes, entries] = await Promise.all([
+        hashesOf(),
+        deps.registry.listControlRows(),
+      ]);
+      const discovered = new Map<string, Map<string, number>>();
+      await Promise.all(
+        entries.map(async ({ scope, read }) => {
+          const parsed = parseScope(scope);
+          if (parsed?.kind !== "control") return;
+          const { connector, ns } = parsed;
+          const state = classifyControl(read, hashes);
+          if (
+            state.kind !== "deleted" ||
+            state.version <= (tombstones.get(connector)?.get(ns) ?? 0)
+          )
+            return;
+
+          const result = await bounded(() =>
+            finality.tombstoneState(scope, String(state.version)),
+          ).catch(() => null);
+          if (result?.rolledBack) return;
+          if (!result || !finalizedAtOrAbove(result.finalized, state.version)) {
+            discoveryOwed = !stop.signal.aborted;
+            return;
+          }
+          const ended = discovered.get(connector) ?? new Map<string, number>();
+          ended.set(ns, state.version);
+          discovered.set(connector, ended);
+        }),
+      );
+      stop.signal.throwIfAborted();
+      for (const [connector, ended] of discovered)
+        await adoptEnded(connector, ended, { discovered: true });
+    } catch (error) {
+      if (stop.signal.aborted) return;
+      discoveryOwed = true;
+      deps.logger.warn(
+        { error: error instanceof Error ? error.message : String(error) },
+        "stream sync: account deletion erasure discovery failed",
+      );
+    }
   }
   /**
    * The pins, from one listing of the control rows. A listing is as fresh as a
@@ -1439,7 +1492,8 @@ export function createConnectionDeleter(
   /**
    * Start the owed erasures: first, once, every connector with a connection
    * deleted here (a delete settled before this process started, or adopted
-   * from another device); then every connector whose erasure is queued. Only
+   * from another device) or with an unfinished tombstone. Discover account
+   * deletes on start and sync, then start queued connectors. Only
    * the connectors queued and not in flight start, and only their runs are
    * returned: a pass in flight is never joined, since a caller that joined it
    * would stay pending as long as that connector's storage does, and would
@@ -1475,6 +1529,10 @@ export function createConnectionDeleter(
         sweepOwed = true;
         throw error;
       }
+    }
+    if (discoveryOwed) {
+      discoveryOwed = false;
+      await discoverErasures();
     }
     return [...erasing.keys()]
       .filter((connector) => !erasures.has(connector))
@@ -1538,8 +1596,11 @@ export function createConnectionDeleter(
     noteSweepOwed() {
       if (owesErasure) sweepOwed = true;
     },
-    /** Whether erasure work is owed: the start sweep, or an unfinished erasure. */
-    erasureOwed: () => sweepOwed || erasing.size > 0,
+    noteDiscoveryOwed() {
+      if (owesErasure && options.erasureFinality) discoveryOwed = true;
+    },
+    /** Whether the next pass has discovery, a local sweep, or erasure to run. */
+    erasureOwed,
     /**
      * Whether the retry loop has work to come back to: a delete not landed (its
      * intent row is still there: the one durable fact, read now, that a landing
@@ -1552,7 +1613,7 @@ export function createConnectionDeleter(
       const intents = await deps.db.query(
         "SELECT 1 FROM delete_intents LIMIT 1",
       );
-      return intents.length > 0 || sweepOwed || erasing.size > 0;
+      return intents.length > 0 || erasureOwed();
     },
     startErasures,
     /**
@@ -1563,7 +1624,10 @@ export function createConnectionDeleter(
      */
     async resumeErasures(): Promise<boolean> {
       await Promise.all(await startErasures());
-      return [...erasing.keys()].some((connector) => !erasures.has(connector));
+      return (
+        discoveryOwed ||
+        [...erasing.keys()].some((connector) => !erasures.has(connector))
+      );
     },
     async close() {
       stop.abort(new Error("sync closed"));

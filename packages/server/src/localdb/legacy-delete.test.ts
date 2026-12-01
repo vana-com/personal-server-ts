@@ -577,6 +577,41 @@ describe("the legacy stage of a connection delete after the switch", () => {
     const bothGone = (fake: ReturnType<typeof createLegacyGatewayFake>) =>
       SCOPES.map((scope) => fake.blobCount(scope));
 
+    it("finishes a discovered legacy delete from gateway history on a device with no local rows", async () => {
+      const w = await world({ streams: 1 });
+      const fake = createLegacyGatewayFake({ owner: OWNER, cutover: "v3" });
+      for (const scope of SCOPES) fake.seed(scope, 2);
+      const a = await w.device("a");
+      await a.run("run-1", [{ stream: sName(0), id: "x" }], {
+        connector: GH,
+      });
+      await a.cycle();
+      expect((await a.sync.deleter.requestConnectionDelete(GH)).fenced).toBe(
+        true,
+      );
+      await a.sync.close();
+
+      const { ports, pendingBlobDeletions } = await legacyPortsOver(fake);
+      const b = await w.device("b", {
+        erasure: () => erasurePorts(w),
+        legacyDelete: () => ports,
+      });
+      expect(await pendingBlobDeletions.list()).toEqual([]);
+      expect(bothGone(fake).every((n) => n > 0)).toBe(true);
+
+      await b.sync.deleter.resumeDeletes();
+
+      expect(await b.sync.deleter.deleteStatusSnapshot(GH)).toEqual({
+        fence: DONE,
+        legacy: DONE,
+        storage: DONE,
+      });
+      expect(await b.db.query("SELECT 1 FROM connections")).toEqual([]);
+      expect(bothGone(fake)).toEqual(SCOPES.map(() => 0));
+      for (const scope of SCOPES)
+        expect(fake.tombstones.get(scope)).toEqual([3]);
+    });
+
     it("does not read done on a device with an empty queue while the deleting device's blobs are still in storage, and finishes them itself", async () => {
       const { w, fake, a } = await collected();
       // Device b has the connection too, and has not seen the delete.

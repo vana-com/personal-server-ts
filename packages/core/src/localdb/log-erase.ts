@@ -351,10 +351,9 @@ export async function eraseDeletedConnectionLogs(
     readonly skipNamespaces?: ReadonlySet<string>;
     /**
      * The control tombstone of the delete being erased, by namespace (see
-     * `LegacyMemory.tombstones`). A namespace named here whose head is no
-     * longer deleted is judged by its tombstone's own finality: rolled back
-     * and re-added (the tombstone is final, a reconnect replaced it) are both
-     * reported, and neither erases anything.
+     * `LegacyMemory.tombstones`). A nonempty map limits erasure to these
+     * exact tombstones. A namespace whose head moved is judged by its
+     * scheduled tombstone's finality: rolled back or replaced by a re-add.
      */
     readonly tombstones?: ReadonlyMap<string, number>;
     readonly signal?: AbortSignal;
@@ -367,6 +366,10 @@ export async function eraseDeletedConnectionLogs(
     const hashes = await controlHashes(keccakOf(deps.streamCrypto), keyCheck);
     const rows = await deps.registry.listControlRows(options.signal);
     const deletedAt = new Map<string, number>();
+    const targets =
+      options.connector !== undefined && options.tombstones?.size
+        ? options.tombstones
+        : undefined;
     for (const { scope, read } of rows) {
       const parsed = parseScope(scope);
       if (parsed?.kind !== "control") continue;
@@ -379,6 +382,7 @@ export async function eraseDeletedConnectionLogs(
       if (state.kind === "deleted") deletedAt.set(parsed.ns, state.version);
       if (state.kind !== "deleted") continue;
       const { connector, ns } = parsed;
+      if (targets && targets.get(ns) !== state.version) continue;
       if (options.skipNamespaces?.has(ns)) {
         skipped.push(ns);
         continue;
@@ -395,7 +399,7 @@ export async function eraseDeletedConnectionLogs(
     // rolled back (the live head came back) or ended by a reconnect.
     if (options.connector !== undefined)
       for (const [ns, version] of options.tombstones ?? []) {
-        if ((deletedAt.get(ns) ?? 0) >= version) continue;
+        if (deletedAt.get(ns) === version) continue;
         const finality = await deps.finality.tombstoneState(
           controlScope(options.connector, ns),
           String(version),
@@ -810,7 +814,7 @@ async function openPart(
 }
 
 /** Whether `finalized` is a version at or above `tombstone`. */
-function finalizedAtOrAbove(
+export function finalizedAtOrAbove(
   finalized: string | null,
   tombstone: number,
 ): boolean {

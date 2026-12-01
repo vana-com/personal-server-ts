@@ -331,6 +331,10 @@ export function createLocalSync(
         },
       }),
       ...(options.legacyDelete && { legacy: options.legacyDelete }),
+      ...((options.erasure || options.legacyDelete) && {
+        erasureFinality: () =>
+          options.erasure?.()?.finality ?? options.legacyDelete?.()?.finality,
+      }),
       // A request waits for the fence no longer than the loop waits to look
       // at a delete that has not landed.
       fenceWaitMs: retryFirst,
@@ -513,7 +517,8 @@ export function createLocalSync(
       : () => {};
   // Start recovery without holding unrelated connections. The apply and
   // publish paths check their own connector's durable intent before work.
-  const kickDeletes = async () => {
+  const kickDeletes = async (discover = false) => {
+    if (discover) deletes().noteDiscoveryOwed();
     const rows = await deps.db.query<{ connector: string }>(
       "SELECT connector FROM delete_intents ORDER BY connector",
     );
@@ -630,7 +635,7 @@ export function createLocalSync(
     },
     blobs: createBlobStore(deps),
     async cycle(scope) {
-      await kickDeletes();
+      await kickDeletes(true);
       // A restart resumes an open legacy retirement from its intent row.
       await legacyRetirer.resume().catch((error: unknown) => {
         deps.logger.warn(
@@ -670,7 +675,7 @@ export function createLocalSync(
       return result;
     },
     async apply() {
-      await kickDeletes();
+      await kickDeletes(true);
       const planned = {
         ...deps,
         deleteEpochs: await captureDeleteEpochs(deps.db),
