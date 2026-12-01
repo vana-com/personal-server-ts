@@ -167,6 +167,12 @@ export function createLocalHistory(
       options.aliasTargets,
       options.streamScopes?.(),
     );
+    // A single direct target is the native connector. Preserve history's
+    // default namespace and let the history query check its head and frontier.
+    if (targets.length === 1 && !targets[0]!.alias) {
+      const { connector, streams } = targets[0]!;
+      return { connector, stream: streams[0]!, ns: "" };
+    }
     const picks: Candidate[] = [];
     let sawDeleted = false;
     for (const target of targets) {
