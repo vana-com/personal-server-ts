@@ -50,25 +50,43 @@ and must not be published or committed. `evidence.json` lists every case with
 its outcome and the digests of the reports, the deployment manifest and the
 adapter fixture manifest.
 
-## Result on `main` plus this adapter
+## Results
 
-Run `run-2c23859/` binds to target commit
-`2c23859763dc7354170451c35bf666ef77ddc97d` (the adapter commit on top of `main`
-at `3fc28f67f`) and suite commit `b9bd815ff70dac5ac5b1d35c7abc18bcbe823613`.
-The suite exited `1`: a failure was observed. Of 273 registered case outcomes,
-3 passed, 5 failed, 253 were skipped and 12 were unsupported.
+All runs use suite commit `b9bd815ff70dac5ac5b1d35c7abc18bcbe823613`, Node 24,
+the same adapter source, and 290 registered cases. The suite lists 17 of them
+under clauses only; the evidence includes both lists. The suite exit code is
+the verdict: `1` a failure was observed, `2` evidence incomplete, no failure.
 
-The failures are the locked-Core wire changes that `main` does not carry yet:
-`PDPP-Version: 0.1` negotiation (RS-11) and the `{ type, grant }` authorization
-result in token and introspection responses (AS-3, AS-11, AS-32). Draft PR #895
-implements those. Because the suite confirms version negotiation first, most
-resource-server cases are skipped on `main`, not passed.
+| Run              | Target                                                                                | Exit | Pass | Fail | Skip | Unsupported |
+| ---------------- | ------------------------------------------------------------------------------------- | ---- | ---- | ---- | ---- | ----------- |
+| `main-04bb3c1/`  | `main` `3fc28f67f` plus the adapter, commit `04bb3c139`                               | 1    | 3    | 6    | 269  | 12          |
+| `pr895-8a51763/` | draft #895 at `8a517632b22f85c55e86c81587be5ad82f5da919`, adapter copied in untracked | 2    | 41   | 0    | 236  | 13          |
 
-Most skips name a hook this adapter does not supply yet (selection and
-declaration fixtures, staged approval, the lifecycle deployment). Skipped is
-not passed; the suite counts it as incomplete evidence.
+**`main`:** fails AS-3, AS-11, AS-32 and RS-11. These are the locked-Core wire
+changes `main` lacks: `PDPP-Version` 0.1 negotiation and the `{ type, grant }`
+authorization result. Most RS cases skip because the suite confirms version
+negotiation first.
 
-Check the digests with `sha256sum` against `evidence.json`:
-`report.json`, `deployment-manifest.json` and `adapter-fixture-manifest.json`.
-The manifests are the exact bytes the suite hashed into its review identity.
+**#895:** no failures. 41 cases pass; the rest skip or are unsupported. The AS
+role shows no requirement fully tested, because the remaining AS cases need
+hooks this adapter does not supply: selection and declaration fixtures, staged
+approval, the lifecycle deployment (76 cases) and the separated AS/RS boundary
+(14). Skipped is incomplete evidence, not a pass. This run does not clear the
+consent-screen items that need the Vana Account, AS-54 timing, or the RS-18 and
+RS-23 reading that the spec owner has not confirmed.
+
+Adapter differences for the locked rules: the declaration carries a date-time
+schema for the consent time field (locked AS item 27) and revocation sends
+`disposition=keep`. Older servers ignore both. Without them #895 refused every
+grant review, and an earlier sample judged almost nothing there.
+
+Reproduce #895 without touching its branch: `git worktree add --detach <dir>
+<head sha>`, `npm ci && npm run build`, copy
+`packages/server/src/pdpp-conformance/vana-suite-adapter.harness.ts` and
+`scripts/run-pdpp-conformance-suite.mjs` in as untracked files, then run the
+command above. Untracked files do not unpin the run; the adapter source digest
+is in the fixture manifest.
+
+Check the digests with `sha256sum` against each `evidence.json`. The manifests
+are the exact bytes the suite hashed into its review identity.
 `requirements.json` and the private diagnostics are not committed.

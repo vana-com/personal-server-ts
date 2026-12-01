@@ -4,12 +4,12 @@
   "suite_exit_meaning": "a failure was observed",
   "suite_commit": "b9bd815ff70dac5ac5b1d35c7abc18bcbe823613",
   "suite_checkout_dirty": false,
-  "target_commit": "2c23859763dc7354170451c35bf666ef77ddc97d",
+  "target_commit": "04bb3c1394df2f17fef7b70fac30c1535152db82",
   "pinned": true,
-  "report_sha256": "64944f9599ecda926171390fd3b46ab7077c9f9aca136cecfaba939857a649c0",
-  "requirements_sha256": "b5e140aeb34e34429ed8401386ae7b12d484ead99328831dcb6c94b3688e0b3b",
-  "deployment_manifest_sha256": "e768244a8bc4f086cabdebed3614d5765fe612636c4a7f18b858cac377f79f5a",
-  "adapter_fixture_manifest_sha256": "d48743abc1aa94854b6ffa1ca9ed95cd68197d8e1072c63f862cc5a5aa09e24c",
+  "report_sha256": "609aa021a423bc2605c61f02a58d08bb97b4a6d7126ba849c28b579bd5e68322",
+  "requirements_sha256": "4795828be29bf4d3f76b30ba5c6b7f22c1214a94e767a805fe1a25f4be262669",
+  "deployment_manifest_sha256": "179674947b4cc83fd84af7bd5ff7b93237baedf3c5e3e1543b88e36a9471d7b3",
+  "adapter_fixture_manifest_sha256": "e36e50d5fcf692db979a15035116489a30d7f86e8394de9d48ab2b7252f7532c",
   "suite": {
     "name": "pdpp-conformance-suite",
     "version": "0.2.0",
@@ -46,10 +46,11 @@
       "notTested": 23
     }
   ],
+  "private_case_count": 290,
   "case_outcomes": {
-    "skip": 253,
+    "skip": 269,
     "unsupported": 12,
-    "fail": 5,
+    "fail": 6,
     "pass": 3
   },
   "failed_requirements": [
@@ -90,12 +91,12 @@
     "skip: The target's approval response carried no grant artifact, so Section 7's full field tables are unobserved. The suite wil": 1,
     "skip: The target's approval surface returned no grant artifact, so whether client claims reached the resolved grant is unobser": 1,
     "skip: The adapter has no stageApproval hook, so the resolved grant cannot be read before approval.": 2,
-    "skip: Requires a disposable OAuth/RAR selectionFixture with an independently provisioned public declaration.": 7,
+    "skip: Requires a disposable OAuth/RAR selectionFixture with an independently provisioned public declaration.": 11,
     "skip: The adapter publishes no authorizationServerUrl, so the RFC 8414 metadata document cannot be located and the registratio": 1,
     "skip: Requires the disposable OAuth/RAR selectionFixture.": 26,
     "skip: The adapter has no offerUrlHostedClientIdentity hook, so no client identity document can be presented to this AS and the": 2,
     "skip: The adapter does not surface the token endpoint's response headers (IssuedGrant.tokenResponseHeaders), so this deploymen": 1,
-    "skip: This case observes only the separated AS/RS boundary.": 12,
+    "skip: This case observes only the separated AS/RS boundary.": 14,
     "skip: The adapter has no reissueAgainstConsumedGrant hook for the same consumed grant.": 1,
     "skip: UNVERIFIED: No declared isolated lifecycle deployment and failure domains.": 76,
     "skip: A seeded stream and submitSelection are needed to observe the reserved permission refusal.": 1,
@@ -105,7 +106,7 @@
     "skip: The adapter did not establish the accepted resource identifier for a provider-native positive control.": 1,
     "skip: The adapter has no submitDeclaration hook, so what this AS accepts as a source declaration cannot be observed. Closing t": 5,
     "skip: The adapter cannot stage an authorization request short of approval, so code redemption is not observable.": 1,
-    "skip: Requires an admission surface that submits the exact Core declaration document.": 5,
+    "skip: Requires an admission surface that submits the exact Core declaration document.": 8,
     "skip: UNVERIFIED: No normal authorization request accepting a raw retention fixture.": 1,
     "fail: The token response must carry one complete { type, grant } element for the bound grant.": 1,
     "skip: UNVERIFIED: No observable normal refresh family setup.": 1,
@@ -117,7 +118,7 @@
     "skip: Requires paired ordinary PAR captures from a disposable authorized fixture.": 1,
     "skip: Requires ordinary OIDC prompt=none captures with and without an authenticated fixture owner.": 1,
     "skip: Requires captured client-visible transcripts for ordinary synthetic consent flows in authorizationPrivacyFixture.": 1,
-    "skip: Core HTTP 0.1 was not confirmed on HTTP 400 (different or invalid PDPP-Version). The version-negotiation cases assess th": 31,
+    "skip: Core HTTP 0.1 was not confirmed on HTTP 400 (different or invalid PDPP-Version). The version-negotiation cases assess th": 32,
     "skip: The adapter implements no blobFixture hook, so RS-1's blob-fetch endpoint has no known blob to check.": 2,
     "skip: The adapter implements no blobFixture hook, so there is no record known to carry a blob_ref to check.": 1,
     "skip: The adapter implements no blobFixture hook, so RS-1's blob-authorization boundary has no known blob to check.": 2,
@@ -154,7 +155,13 @@
     "skip: Requires a sparseProjectionFixture whose persisted row has an unavailable frozen-required field and a nullable requested": 1,
     "skip: Requires a disposable mutable record through the normal producer path.": 1,
     "skip: Requires sparseProjectionFixture.": 1,
-    "skip: Requires fieldRefusalFixture with a frozen same-client grant and three distinct generated pdpp_fixture_ field names.": 3
+    "skip: Requires fieldRefusalFixture with a frozen same-client grant and three distinct generated pdpp_fixture_ field names.": 3,
+    "skip: Requires an ordinary rendered owner review for the field-restricted fixture stream.": 1,
+    "skip: Requires an ordinary owner decision fixture with a separately issuable control stream.": 1,
+    "skip: Requires an independently observed empty append-only instance using the normal producer path.": 2,
+    "skip: Requires an independently observed empty mutable instance using the normal producer path.": 1,
+    "skip: Requires an independent control that removes the original horizon's stored history.": 1,
+    "fail: The protected resource metadata default contract must be the JSON string 0.1.": 1
   },
   "cases": [
     {
@@ -1793,6 +1800,91 @@
       "requirement": "RS-32",
       "role": "resource-server",
       "case": "RS-32/field-denial-precedes-source-schema-and-record-reads",
+      "outcome": "skip"
+    },
+    {
+      "clause": "4.6-10",
+      "case": "4.6-10/emission-time-stays-in-owner-envelope",
+      "outcome": "skip"
+    },
+    {
+      "clause": "4.3-5",
+      "case": "4.3-5/owner-review-explains-envelope-identity-outside-fields",
+      "outcome": "skip"
+    },
+    {
+      "clause": "4.3-6",
+      "case": "4.3-6/declined-envelope-omits-optional-stream-or-blocks-required-stream",
+      "outcome": "skip"
+    },
+    {
+      "clause": "4.2-1",
+      "case": "4.2-1/append-only-retry-preserves-record-and-history",
+      "outcome": "skip"
+    },
+    {
+      "clause": "4.2-2",
+      "case": "4.2-2/conflicting-append-only-write-reports-producer-conflict",
+      "outcome": "skip"
+    },
+    {
+      "clause": "4.6-6",
+      "case": "4.6-6/invalid-producer-key-cannot-enter-storage",
+      "outcome": "skip"
+    },
+    {
+      "clause": "4.4-7",
+      "case": "4.4-7/unavailable-history-refuses-the-original-checkpoint",
+      "outcome": "skip"
+    },
+    {
+      "clause": "8.5-5",
+      "case": "8.5-5/advertised-default-resolves-at-query-base",
+      "outcome": "fail"
+    },
+    {
+      "clause": "8.15-10",
+      "case": "8.15-10/positive-client-context-includes-known-expiry",
+      "outcome": "skip"
+    },
+    {
+      "clause": "7.4-6",
+      "case": "7.4-6/separated-client-records-omit-internal-subject",
+      "outcome": "skip"
+    },
+    {
+      "clause": "6.0-1",
+      "case": "6.0-1/unsupported-detail-type",
+      "outcome": "skip"
+    },
+    {
+      "clause": "6.6-6",
+      "case": "6.6-6/unknown-detail-member",
+      "outcome": "skip"
+    },
+    {
+      "clause": "6.11-4",
+      "case": "6.11-4/wildcard-must-stand-alone",
+      "outcome": "skip"
+    },
+    {
+      "clause": "6.11-5",
+      "case": "6.11-5/resources-require-single-instance",
+      "outcome": "skip"
+    },
+    {
+      "clause": "5.3-8",
+      "case": "5.3-8/invalid-embedded-schema-refused",
+      "outcome": "skip"
+    },
+    {
+      "clause": "5.3-9",
+      "case": "5.3-9/undeclared-root-required-field-refused",
+      "outcome": "skip"
+    },
+    {
+      "clause": "5.4-4",
+      "case": "5.4-4/undeclared-display-field-key-refused",
       "outcome": "skip"
     }
   ]
