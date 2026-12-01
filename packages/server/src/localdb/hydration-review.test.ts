@@ -1,6 +1,11 @@
 import { afterEach, expect, it } from "vitest";
 import { createLocalSync } from "../../../core/src/localdb/sync.js";
-import { closeWorldDrivers, sName, world } from "./log-world.test-utils.js";
+import {
+  closeWorldDrivers,
+  CONNECTOR,
+  sName,
+  world,
+} from "./log-world.test-utils.js";
 
 afterEach(closeWorldDrivers);
 
@@ -31,6 +36,27 @@ it("hydrates only after every connection succeeds", async () => {
   expect(await here.rows()).toEqual(await peer.rows());
   expect((await here.sync.listing.status()).accountHydrated).toBe(true);
 });
+
+it.each(["apply", "cycle"] as const)(
+  "hydrates a fresh database with a deleted connection through %s",
+  async (sync) => {
+    const w = await world({ streams: 1 });
+    const peer = await w.device("peer");
+    await peer.run("first", [{ stream: sName(0), id: "first" }]);
+    await peer.cycle();
+    await peer.sync.deleter.requestConnectionDelete(CONNECTOR);
+    expect(await peer.sync.deleter.resumeDeletes()).toEqual([]);
+
+    const here = await w.device("fresh");
+    await here.sync[sync]();
+
+    const status = await here.sync.listing.status();
+    expect(status.connections).toMatchObject([
+      { connector: CONNECTOR, control: "deleted" },
+    ]);
+    expect(status.accountHydrated).toBe(true);
+  },
+);
 
 it("starts unhydrated when a runtime reopens the same database", async () => {
   const w = await world({ streams: 1 });
