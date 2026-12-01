@@ -123,7 +123,7 @@ export function resolveRequesterIdentity(
 
   return {
     client_id: input.client_id,
-    display_name: display?.name ?? input.client_id,
+    display_name: display?.name?.trim() ? display.name : input.client_id,
     ...(display && { display }),
     // Named, not asserted as blanket verification.
     ...(verification && { verified_domain: verification.verifiedDomain }),
