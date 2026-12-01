@@ -2,6 +2,10 @@ import { testStampClock } from "../test-utils/stamp-clock.js";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import {
+  controlScope,
+  logScope,
+} from "@opendatalabs/personal-server-ts-stream-sync";
 import Database from "better-sqlite3";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
@@ -70,13 +74,20 @@ describe("connection checkpoint read", () => {
     shared: {
       registry?: ReturnType<typeof createMemoryStreamSyncRegistry>;
       blobs?: ReturnType<typeof createMemoryStreamSyncBlobs>;
+      file?: string;
     } = {},
   ) {
-    // The runner has no `~/.tmp` of its own: make it before the first run.
-    mkdirSync(join(homedir(), ".tmp"), { recursive: true });
-    const root = mkdtempSync(join(homedir(), ".tmp", "connection-checkpoint-"));
-    roots.push(root);
-    const db = await openLocalDb(driver(join(root, "data.db")), {
+    let file = shared.file;
+    if (!file) {
+      // The runner has no `~/.tmp` of its own: make it before the first run.
+      mkdirSync(join(homedir(), ".tmp"), { recursive: true });
+      const root = mkdtempSync(
+        join(homedir(), ".tmp", "connection-checkpoint-"),
+      );
+      roots.push(root);
+      file = join(root, "data.db");
+    }
+    const db = await openLocalDb(driver(file), {
       owner,
       network: "test",
       deviceId: "device",
@@ -121,7 +132,7 @@ describe("connection checkpoint read", () => {
       },
       { resolveArtifact },
     );
-    return { db, sync, resolveArtifact };
+    return { db, file, sync, resolveArtifact };
   }
 
   const request = {
@@ -130,6 +141,98 @@ describe("connection checkpoint read", () => {
     owner: { address: owner, leaseId: null },
     connect: true as const,
   };
+
+  it("hydrates after restart when a checkpoint lookup found no connection", async () => {
+    const registry = createMemoryStreamSyncRegistry();
+    const first = await open("1", { registry });
+    try {
+      expect(await first.sync.intake.checkpoint?.("fixture")).toBeNull();
+    } finally {
+      await first.sync.close();
+    }
+
+    const reopened = await open("1", { registry, file: first.file });
+    try {
+      expect((await reopened.sync.listing.status()).accountHydrated).toBe(
+        false,
+      );
+      vi.spyOn(registry, "read").mockRejectedValueOnce(
+        new Error("Control read unavailable"),
+      );
+      await reopened.sync.cycle();
+      expect((await reopened.sync.listing.status()).accountHydrated).toBe(
+        false,
+      );
+
+      await reopened.sync.cycle();
+      expect((await reopened.sync.listing.status()).accountHydrated).toBe(true);
+    } finally {
+      await reopened.sync.close();
+    }
+  });
+
+  it.each(["cycle", "apply"] as const)(
+    "%s waits for a connection published after its absent control read",
+    async (method) => {
+      const registry = createMemoryStreamSyncRegistry();
+      const blobs = createMemoryStreamSyncBlobs();
+      const control = controlScope(request.connector, "");
+      const log = logScope(request.connector, "");
+      const writer = await open("1", { registry, blobs });
+      await writer.sync.intake.begin("concurrent", request);
+      await writer.sync.intake.batch("concurrent", {
+        batch: 0,
+        records: [
+          { stream: "items", data: { id: "from-writer" } },
+          { stream: "notes", data: { id: "published-note" } },
+        ],
+      });
+
+      const observedAbsence = Promise.withResolvers<void>();
+      let race = false;
+      const reader = await open("1", { registry, blobs });
+      const read = registry.read.bind(registry);
+      vi.spyOn(registry, "read").mockImplementation(async (scope, signal) => {
+        if (race && scope === log) {
+          await observedAbsence.promise;
+          race = false;
+          await writer.sync.intake.end("concurrent", {
+            finish: "completed",
+            streams: { items: observed(true), notes: observed(true) },
+            checkpoints: { items: { cursor: "a" }, notes: { cursor: "b" } },
+            lastBatch: 0,
+          });
+          await writer.sync.publish();
+        }
+        const row = await read(scope, signal);
+        if (race && scope === control) {
+          expect(row).toEqual({ found: false });
+          observedAbsence.resolve();
+        }
+        return row;
+      });
+      try {
+        expect(
+          await reader.sync.intake.checkpoint?.(request.connector),
+        ).toBeNull();
+        race = true;
+        await reader.sync[method]();
+        expect(await registry.read(log)).toMatchObject({ found: true });
+        expect((await reader.sync.listing.status()).accountHydrated).toBe(
+          false,
+        );
+
+        await reader.sync[method]();
+        expect(await reader.sync.listing.status()).toMatchObject({
+          accountHydrated: true,
+          connections: [{ streams: { items: { records: 1 } } }],
+        });
+      } finally {
+        await reader.sync.close();
+        await writer.sync.close();
+      }
+    },
+  );
 
   it("sees a connection another device deleted, through the registry, instead of its own stale checkpoint", async () => {
     const registry = createMemoryStreamSyncRegistry();
