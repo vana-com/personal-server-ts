@@ -1,10 +1,16 @@
 import {
+  declarationBoundaryStatement,
+  readDeclarationBoundary,
+} from "./log-declaration-chain.js";
+import {
   holdPublicationClock,
   publicationClockReady,
 } from "./log-publication-clock.js";
 import {
   assertStreamLogDeclaration,
   streamLogRunStamps,
+  streamLogRunStampsDigest,
+  snapshotPartDeclaration,
   streamLogMetadataHash,
   type StreamLogDeclaration,
 } from "../stream-sync/log-metadata.js";
@@ -126,7 +132,7 @@ import {
   hasChangedKeys,
   untypedDeletePages,
 } from "./log-changed-keys.js";
-import { planCompaction } from "./log-compact.js";
+import { planCompaction, compactLog } from "./log-compact.js";
 import {
   openSpool,
   SpooledObjectGoneError,
@@ -327,8 +333,28 @@ export async function publishLog(
     throw new RegistryBatchRouteMissingError("this registry has no batch port");
   // Seed-only work can need a timestamp before any run asks for one. Contact
   // the registry before entering the publish queue, including after restart.
-  if (deps.stampClock.now() === null) await deps.registry.read(connectionId);
+  if (deps.stampClock.now() === null) {
+    if (deps.registry.refreshStampClock)
+      await deps.registry.refreshStampClock();
+    else await deps.registry.read(connectionId);
+  }
 
+  const local = await readLogState(deps, connectionId);
+  if (local.position > 0) {
+    const [connection] = await deps.db.query<{ generation: number }>(
+      "SELECT generation FROM connections WHERE connection_id=?",
+      [connectionId],
+    );
+    if (
+      connection &&
+      !(await readDeclarationBoundary(
+        deps,
+        connectionId,
+        connection.generation,
+      ))
+    )
+      await applyConnection(deps, connectionId);
+  }
   // One publish of a connection at a time. A publish releases the queue slot
   // while it uploads, and what it sends is chosen at its snapshot and leaves
   // the pending set only at its local commit. A second publish that took its
@@ -806,7 +832,7 @@ async function publishRounds(
             held,
             connectionId,
             candidate.generation,
-            candidate.metadata.runStamps,
+            candidate.metadata.maxRunStamp,
             error.registryTimeMs,
           );
         });
@@ -1455,7 +1481,13 @@ async function snapshotRound(
     );
     // The log is folded into a snapshot when that is cheaper than replaying it
     // (or it is at the head's bound), and this segment carries the result.
-    const compaction = await planCompaction(
+    // A new publication cannot carry undeclared legacy snapshot copies.
+    const compact = log.snapshot?.parts.some(
+      (part) => part.maxRunStamp === undefined,
+    )
+      ? compactLog
+      : planCompaction;
+    const compaction = await compact(
       held,
       {
         connectionId,
@@ -1515,21 +1547,28 @@ async function snapshotRound(
       segment.operations,
       target,
     );
-    const copiedStamps: number[] = [];
+    let copiedMax = 0;
     for (const part of snapshot?.parts ?? []) {
-      if (!part.runStamps)
+      const declaration = snapshotPartDeclaration(part);
+      if (!declaration)
         throw new Error("publish: snapshot part has no declaration");
-      for (const stamp of part.runStamps) copiedStamps.push(stamp);
+      copiedMax = Math.max(copiedMax, declaration.maxRunStamp);
     }
+    const ownStamps = streamLogRunStamps(outOfLine.ops);
     const metadata: StreamLogDeclaration = {
       v: 2,
       scope,
       collectedAt: new Date(segment.observedAt).toISOString(),
-      runStamps: [
-        ...new Set([...streamLogRunStamps(outOfLine.ops), ...copiedStamps]),
-      ].sort((a, b) => a - b),
+      maxRunStamp: Math.max(ownStamps.at(-1) ?? 0, copiedMax),
+      runStampsDigest: streamLogRunStampsDigest(ownStamps, held.streamCrypto),
     };
-    assertStreamLogDeclaration(metadata, scope, outOfLine.ops, copiedStamps);
+    assertStreamLogDeclaration(
+      metadata,
+      scope,
+      outOfLine.ops,
+      copiedMax,
+      held.streamCrypto,
+    );
     const clear = encodeSegment({
       ...segment,
       metadata,
@@ -2492,6 +2531,7 @@ async function commitRound(
 
   // The registry took the segment: record it, in one batch.
   const newRef: SegmentRef = {
+    declared: true,
     position: candidate.position,
     dataHash: candidate.dataHash,
     bytes: candidate.clearBytes,
@@ -2500,6 +2540,16 @@ async function commitRound(
   const statements: SqlStatement[] = candidate.createControl
     ? [markControlActive(connectionId, connection)]
     : [];
+  statements.push(
+    declarationBoundaryStatement(
+      connectionId,
+      candidate.generation,
+      candidate.position,
+      candidate.position,
+      candidate.dataHash,
+      metadataHash,
+    ),
+  );
   const touched = candidate.planned.filter((p) => p.included);
   for (const p of touched) {
     if (p.replace)

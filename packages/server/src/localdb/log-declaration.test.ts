@@ -4,7 +4,11 @@ import {
   encodeSegment,
 } from "@opendatalabs/personal-server-ts-stream-sync";
 import { keccak_256 } from "@noble/hashes/sha3";
-import { streamLogMetadataHash } from "../../../core/src/stream-sync/log-metadata.js";
+import {
+  streamLogMetadataHash,
+  streamLogRunStampsDigest,
+  snapshotPartDeclaration,
+} from "../../../core/src/stream-sync/log-metadata.js";
 import {
   closeWorldDrivers,
   LOG,
@@ -24,8 +28,12 @@ for (const mutation of [
     const producer = await w.device("producer");
     await producer.run("run", [{ stream: sName(0), id: "private" }]);
     await producer.cycle();
-    const original = (await w.segments()).get(1)!;
-    expect(original.metadata?.runStamps.length).toBeGreaterThan(0);
+    if (mutation === "NoReader") {
+      await producer.run("successor", [{ stream: sName(0), id: "successor" }]);
+      await producer.cycle();
+    }
+    const original = (await w.segments()).get(mutation === "NoReader" ? 2 : 1)!;
+    expect(original.metadata?.maxRunStamp).toBeGreaterThan(0);
     const segment = {
       ...original,
       metadata:
@@ -33,12 +41,16 @@ for (const mutation of [
           ? undefined
           : {
               ...original.metadata!,
-              runStamps:
+              maxRunStamp:
                 mutation === "Ciphertext"
-                  ? []
+                  ? 0
                   : mutation === "extra declaration"
-                    ? [...original.metadata!.runStamps, 999999]
-                    : original.metadata!.runStamps,
+                    ? 999999
+                    : original.metadata!.maxRunStamp,
+              runStampsDigest:
+                mutation === "Ciphertext"
+                  ? streamLogRunStampsDigest([])
+                  : original.metadata!.runStampsDigest,
             },
     };
     const bytes = encodeSegment(segment);
@@ -113,10 +125,10 @@ it("a snapshot copy matches both its entries and the declaration authenticated b
       context,
       ref.dataHash,
       plan.snapshot.position,
-      ref.runStamps,
+      snapshotPartDeclaration(ref),
     );
-    expect(part.metadata?.runStamps).toEqual(ref.runStamps);
-    expect(ref.runStamps?.length).toBeGreaterThan(0);
+    expect(part.metadata).toMatchObject(snapshotPartDeclaration(ref)!);
+    expect(ref.maxRunStamp).toBeGreaterThan(0);
     await expect(
       fetchWireSnapshotPart(
         a.deps,
@@ -124,7 +136,7 @@ it("a snapshot copy matches both its entries and the declaration authenticated b
         context,
         ref.dataHash,
         plan.snapshot.position,
-        [],
+        { maxRunStamp: 0, runStampsDigest: streamLogRunStampsDigest([]) },
       ),
     ).rejects.toThrow("enclosing declaration");
     const decoded = decodeSnapshotPart(
@@ -135,7 +147,11 @@ it("a snapshot copy matches both its entries and the declaration authenticated b
     if (decoded.kind !== "ok") throw new Error("invalid fixture");
     const clear = encodeSnapshotPart({
       ...decoded.part,
-      metadata: { ...decoded.part.metadata!, runStamps: [] },
+      metadata: {
+        ...decoded.part.metadata!,
+        maxRunStamp: 0,
+        runStampsDigest: streamLogRunStampsDigest([]),
+      },
     });
     const forged = await digestSnapshotPart(
       async (bytes) => keccak_256(bytes),
@@ -149,7 +165,7 @@ it("a snapshot copy matches both its entries and the declaration authenticated b
         context,
         forged.dataHash,
         plan.snapshot.position,
-        [],
+        { maxRunStamp: 0, runStampsDigest: streamLogRunStampsDigest([]) },
       ),
     ).rejects.toThrow("payload stamps");
   } finally {

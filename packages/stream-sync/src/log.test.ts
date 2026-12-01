@@ -369,7 +369,15 @@ describe("ops since", () => {
 
 describe("bounds and stamps", () => {
   it("derives the ref bound from the head limit", () => {
-    expect(maxSegmentRefs()).toBe(Math.floor((1024 * 1024) / 160));
+    expect(maxSegmentRefs()).toBe(Math.floor((1024 * 1024) / 225));
+    expect(maxSegmentRefs(false)).toBe(Math.floor((1024 * 1024) / 160));
+    const ref = {
+      bytes: Number.MAX_SAFE_INTEGER,
+      dataHash: `0x${"f".repeat(64)}`,
+      maxRunStamp: Number.MAX_SAFE_INTEGER,
+      runStampsDigest: `0x${"f".repeat(64)}`,
+    };
+    expect(JSON.stringify(ref).length + 1).toBe(225);
     expect(compactionRequired(maxSegmentRefs() - 1)).toBe(false);
     expect(compactionRequired(maxSegmentRefs())).toBe(true);
   });

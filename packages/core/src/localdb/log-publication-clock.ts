@@ -11,8 +11,11 @@ export async function publicationClockReady(
   );
   if (!hold) return true;
   // Network contact and waiting never hold a database transaction.
-  if ((deps.stampClock.lastSample() ?? -1) < hold.not_before)
-    await deps.registry.read(`${connectionId}.~log`);
+  if ((deps.stampClock.lastSample() ?? -1) < hold.not_before) {
+    if (deps.registry.refreshStampClock)
+      await deps.registry.refreshStampClock();
+    else await deps.registry.read(`${connectionId}.~log`);
+  }
   if ((deps.stampClock.lastSample() ?? -1) < hold.not_before) return false;
   await deps.db.batch([
     {
@@ -28,11 +31,11 @@ export async function holdPublicationClock(
   deps: LocalSyncDeps,
   connectionId: string,
   generation: number,
-  stamps: readonly number[],
+  maxRunStamp: number,
   registryTimeMs: number | null,
 ): Promise<void> {
   if (registryTimeMs !== null) deps.stampClock.refresh(registryTimeMs);
-  const notBefore = stamps.reduce((max, stamp) => Math.max(max, stamp), 0);
+  const notBefore = maxRunStamp;
   await deps.db.batch([
     {
       sql: "INSERT OR REPLACE INTO publication_clock_holds(connection_id,generation,not_before) SELECT ?,?,MAX(?,COALESCE((SELECT not_before FROM publication_clock_holds WHERE connection_id=? AND generation=?),0)) FROM connections WHERE connection_id=? AND generation=?",

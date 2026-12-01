@@ -2,15 +2,19 @@ import {
   canonicalJson,
   type WireOperation,
   type WireEntry,
+  type SnapshotPartRef,
 } from "@opendatalabs/personal-server-ts-stream-sync";
-import { keccakOf, type StreamCryptoPort } from "./crypto-port.js";
+import { nobleStreamCrypto, type StreamCryptoPort } from "./crypto-port.js";
 
-/** Encrypted stream-log declaration; size is measured after encryption. */
-export interface StreamLogDeclaration {
+export interface RunStampDeclaration {
+  readonly maxRunStamp: number;
+  readonly runStampsDigest: `0x${string}`;
+}
+/** Encrypted declaration; ciphertext size is measured outside the envelope. */
+export interface StreamLogDeclaration extends RunStampDeclaration {
   readonly v: 2;
   readonly scope: string;
   readonly collectedAt: string;
-  readonly runStamps: readonly number[];
 }
 export type StreamLogMetadata = StreamLogDeclaration & {
   readonly sizeBytes: number;
@@ -22,7 +26,6 @@ export function streamLogRunStamps(
   const stamps = new Set<number>();
   for (const op of operations) {
     stamps.add(op.kind === "complete" ? op.cutoff.o : op.stamp.o);
-    // A first-seen checkpoint is a historical run time copied by an upsert.
     if (
       (op.kind === "upsert" || op.kind === "upsert-ref") &&
       op.firstSeen !== null
@@ -31,45 +34,75 @@ export function streamLogRunStamps(
   }
   return [...stamps].sort((a, b) => a - b);
 }
-
+function hashJson(value: unknown, port?: StreamCryptoPort): `0x${string}` {
+  const digest = (port ?? nobleStreamCrypto).keccak256(
+    new TextEncoder().encode(canonicalJson(value)),
+  );
+  return `0x${Array.from(digest, (b) => b.toString(16).padStart(2, "0")).join("")}`;
+}
+/** Digest only the entries physically in this object, in numeric set order. */
+export function streamLogRunStampsDigest(
+  stamps: readonly number[],
+  port?: StreamCryptoPort,
+): `0x${string}` {
+  if (stamps.some((stamp) => !Number.isSafeInteger(stamp) || stamp < 0))
+    throw new Error("invalid run stamp");
+  return hashJson(
+    [...new Set(stamps)].sort((a, b) => a - b),
+    port,
+  );
+}
 export async function streamLogMetadataHash(
   metadata: StreamLogMetadata,
   port?: StreamCryptoPort,
 ): Promise<`0x${string}`> {
-  const bytes = await keccakOf(port)(
-    new TextEncoder().encode(canonicalJson(metadata)),
-  );
-  return `0x${Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("")}`;
+  return hashJson(metadata, port);
 }
-
+export function snapshotPartDeclaration(
+  ref: SnapshotPartRef,
+): RunStampDeclaration | undefined {
+  if (ref.maxRunStamp === undefined && ref.runStampsDigest === undefined)
+    return undefined;
+  if (
+    !Number.isSafeInteger(ref.maxRunStamp) ||
+    ref.maxRunStamp! < 0 ||
+    typeof ref.runStampsDigest !== "string" ||
+    !/^0x[0-9a-f]{64}$/.test(ref.runStampsDigest)
+  )
+    throw new Error("invalid snapshot ref declaration");
+  return {
+    maxRunStamp: ref.maxRunStamp!,
+    runStampsDigest: ref.runStampsDigest,
+  };
+}
 export function assertStreamLogDeclaration(
   declaration: unknown,
   scope: string,
   operations: readonly (WireOperation | WireEntry)[],
-  copiedStamps: readonly number[] = [],
+  copiedMax = 0,
+  port?: StreamCryptoPort,
 ): asserts declaration is StreamLogDeclaration {
   const m = declaration as Partial<StreamLogDeclaration> | null;
   if (
     !m ||
     typeof m !== "object" ||
     Array.isArray(m) ||
-    Object.keys(m).sort().join(",") !== "collectedAt,runStamps,scope,v" ||
+    Object.keys(m).sort().join(",") !==
+      "collectedAt,maxRunStamp,runStampsDigest,scope,v" ||
     m.v !== 2 ||
     m.scope !== scope ||
     typeof m.collectedAt !== "string" ||
     !Number.isFinite(Date.parse(m.collectedAt)) ||
-    !Array.isArray(m.runStamps) ||
-    m.runStamps.some(
-      (stamp, i, all) =>
-        !Number.isSafeInteger(stamp) ||
-        stamp < 0 ||
-        (i > 0 && stamp <= all[i - 1]!),
-    )
+    !Number.isSafeInteger(m.maxRunStamp) ||
+    m.maxRunStamp! < 0 ||
+    typeof m.runStampsDigest !== "string" ||
+    !/^0x[0-9a-f]{64}$/.test(m.runStampsDigest)
   )
     throw new Error("invalid stream-log declaration");
-  const expected = [
-    ...new Set([...streamLogRunStamps(operations), ...copiedStamps]),
-  ].sort((a, b) => a - b);
-  if (canonicalJson(expected) !== canonicalJson(m.runStamps))
+  const stamps = streamLogRunStamps(operations);
+  if (
+    streamLogRunStampsDigest(stamps, port) !== m.runStampsDigest ||
+    Math.max(stamps.at(-1) ?? 0, copiedMax) !== m.maxRunStamp
+  )
     throw new Error("stream-log declaration differs from payload stamps");
 }

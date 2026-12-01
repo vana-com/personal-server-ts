@@ -1,6 +1,12 @@
 import {
+  readDeclarationBoundary,
+  validateDeclarationChain,
+} from "./log-declaration-chain.js";
+import {
   assertStreamLogDeclaration,
   streamLogMetadataHash,
+  snapshotPartDeclaration,
+  type RunStampDeclaration,
 } from "../stream-sync/log-metadata.js";
 import {
   loadBootstrap,
@@ -33,6 +39,7 @@ import {
 
 import {
   classifyStreamRow,
+  controlScope,
   digestSegment,
   digestSnapshotPart,
   encodeSegment,
@@ -240,6 +247,17 @@ export async function applyLog(
     return { applied: 0 };
   }
 
+  const boundary = await readDeclarationBoundary(
+    deps,
+    connectionId,
+    context.generation,
+  );
+  if (
+    boundary?.first_position !== null &&
+    boundary?.first_position !== undefined &&
+    read.version < boundary.first_position
+  )
+    throw new Error("apply: log rewound before its declared boundary");
   // A registry behind this device is a rollback or a restore. The segments
   // above its position are still in storage, and this device applied them: it
   // commits them again, in order (`recommitApplied`), so the log is the one
@@ -259,7 +277,7 @@ export async function applyLog(
         read.version,
       );
       if (
-        !named.segment.metadata ||
+        named.segment.metadata &&
         (
           await streamLogMetadataHash(
             { ...named.segment.metadata, sizeBytes: named.cipherBytes },
@@ -268,6 +286,32 @@ export async function applyLog(
         ).toLowerCase() !== read.metadataHash.toLowerCase()
       )
         throw new Error("apply: stream-log metadata hash mismatch");
+      await validateDeclarationChain(
+        deps,
+        connectionId,
+        named.segment,
+        read.dataHash,
+        read.metadataHash,
+        async (ref) =>
+          (
+            await fetchWireSegment(
+              deps,
+              scope,
+              context,
+              ref.dataHash,
+              ref.position,
+            )
+          ).segment,
+        (ref) =>
+          fetchWireSnapshotPart(
+            deps,
+            scope,
+            context,
+            ref.dataHash,
+            named.segment.snapshot!.position,
+            snapshotPartDeclaration(ref),
+          ),
+      );
       return rebase(
         [
           ...named.segment.refs,
@@ -285,7 +329,10 @@ export async function applyLog(
   const lastRef = local.refs.at(-1);
   if (
     read.version === local.position &&
-    lastRef?.dataHash.toLowerCase() === read.dataHash.toLowerCase()
+    lastRef?.dataHash.toLowerCase() === read.dataHash.toLowerCase() &&
+    boundary?.checked_position === read.version &&
+    boundary.checked_hash === read.dataHash.toLowerCase() &&
+    boundary.checked_metadata_hash === read.metadataHash.toLowerCase()
   )
     return { applied: 0 };
 
@@ -298,7 +345,7 @@ export async function applyLog(
   );
   const head = newest.segment;
   if (
-    !head.metadata ||
+    head.metadata &&
     (
       await streamLogMetadataHash(
         { ...head.metadata, sizeBytes: newest.cipherBytes },
@@ -331,13 +378,33 @@ export async function applyLog(
   if (local.position === 0 && pending === null)
     await seedFromRecords(deps, connectionId);
 
+  const verifiedRefs = await validateDeclarationChain(
+    deps,
+    connectionId,
+    head,
+    read.dataHash,
+    read.metadataHash,
+    async (ref) =>
+      (await fetchWireSegment(deps, scope, context, ref.dataHash, ref.position))
+        .segment,
+    (ref) =>
+      fetchWireSnapshotPart(
+        deps,
+        scope,
+        context,
+        ref.dataHash,
+        head.snapshot!.position,
+        snapshotPartDeclaration(ref),
+      ),
+  );
   const headRef: SegmentRef = {
+    ...(head.metadata ? { declared: true as const } : {}),
     position: head.position,
     dataHash: read.dataHash.toLowerCase() as `0x${string}`,
     bytes: newest.bytes,
     removes: segmentRemoves(head.operations),
   };
-  const allRefs: SegmentRef[] = [...head.refs, headRef];
+  const allRefs: SegmentRef[] = [...verifiedRefs, headRef];
   // The segment this device applied last must be the one the log names at that
   // position. Another history that reuses the position (a rolled-back log that
   // grew again) is not a tail to apply on top of what this device holds.
@@ -633,7 +700,7 @@ function snapshotItems(
         context,
         ref.dataHash,
         snapshot.position,
-        ref.runStamps,
+        snapshotPartDeclaration(ref),
       );
       if (part.index !== index)
         throw new Error("apply: invalid log snapshot part (inconsistent)");
@@ -734,20 +801,36 @@ export async function fetchWireSegment(
     throw new Error(
       `apply: invalid log segment ${position} (${verified.kind})`,
     );
-  // The current head is checked against the registry metadataHash. Historical
-  // declarations are authenticated transitively by refs' enclosing dataHash.
-  const copiedStamps: number[] = [];
-  for (const ref of verified.segment.snapshot?.parts ?? []) {
-    if (!ref.runStamps)
-      throw new Error("apply: snapshot ref has no declaration");
-    for (const stamp of ref.runStamps) copiedStamps.push(stamp);
-  }
-  assertStreamLogDeclaration(
-    verified.segment.metadata,
-    scope,
-    verified.segment.operations,
-    copiedStamps,
+  const boundary = await readDeclarationBoundary(
+    deps,
+    controlScope(context.connector, context.ns),
+    verified.segment.generation,
   );
+  if (verified.segment.metadata === undefined) {
+    if (
+      boundary?.first_position !== null &&
+      boundary?.first_position !== undefined &&
+      position >= boundary.first_position
+    )
+      throw new Error("apply: undeclared successor of a declared segment");
+  } else {
+    // The current head is checked against the registry metadataHash. Historical
+    // declarations are authenticated transitively by refs' enclosing dataHash.
+    let copiedMax = 0;
+    for (const ref of verified.segment.snapshot?.parts ?? []) {
+      const declaration = snapshotPartDeclaration(ref);
+      if (!declaration)
+        throw new Error("apply: snapshot ref has no declaration");
+      copiedMax = Math.max(copiedMax, declaration.maxRunStamp);
+    }
+    assertStreamLogDeclaration(
+      verified.segment.metadata,
+      scope,
+      verified.segment.operations,
+      copiedMax,
+      deps.streamCrypto,
+    );
+  }
   return {
     segment: verified.segment,
     bytes: verified.bytes,
@@ -765,7 +848,7 @@ export async function fetchSnapshotPart(
   context: Pick<LogApplyContext, "connector" | "ns" | "keyCheck">,
   dataHash: string,
   position: number,
-  declaredStamps: readonly number[] | undefined,
+  expectedDeclaration: RunStampDeclaration | undefined,
   deletionsOnly = false,
 ): Promise<SnapshotPart> {
   const part = await fetchWireSnapshotPart(
@@ -774,7 +857,7 @@ export async function fetchSnapshotPart(
     context,
     dataHash,
     position,
-    declaredStamps,
+    expectedDeclaration,
   );
   return {
     ...part,
@@ -795,7 +878,7 @@ export async function fetchWireSnapshotPart(
   context: Pick<LogApplyContext, "connector" | "ns" | "keyCheck">,
   dataHash: string,
   position: number,
-  declaredStamps: readonly number[] | undefined,
+  expectedDeclaration: RunStampDeclaration | undefined,
 ): Promise<WireSnapshotPart> {
   const cipher = await deps.blobs.get(
     `${scope}/${snapshotPartBlobName(dataHash)}`,
@@ -819,17 +902,27 @@ export async function fetchWireSnapshotPart(
     );
   if (verified.kind !== "ok")
     throw new Error(`apply: invalid log snapshot part (${verified.kind})`);
-  assertStreamLogDeclaration(
-    verified.part.metadata,
-    scope,
-    verified.part.entries,
-  );
-  if (
-    !declaredStamps ||
-    JSON.stringify(declaredStamps) !==
-      JSON.stringify(verified.part.metadata.runStamps)
-  )
-    throw new Error("apply: snapshot part differs from enclosing declaration");
+  if (verified.part.metadata === undefined) {
+    if (expectedDeclaration !== undefined)
+      throw new Error("apply: declared snapshot ref names an undeclared part");
+  } else {
+    assertStreamLogDeclaration(
+      verified.part.metadata,
+      scope,
+      verified.part.entries,
+      0,
+      deps.streamCrypto,
+    );
+    if (
+      expectedDeclaration !== undefined &&
+      (expectedDeclaration.maxRunStamp !== verified.part.metadata.maxRunStamp ||
+        expectedDeclaration.runStampsDigest !==
+          verified.part.metadata.runStampsDigest)
+    )
+      throw new Error(
+        "apply: snapshot part differs from enclosing declaration",
+      );
+  }
   return verified.part;
 }
 
@@ -1015,7 +1108,7 @@ async function loadProgressivelyWith(
         context,
         partRefs[index]!.dataHash,
         snapshot!.position,
-        partRefs[index]!.runStamps,
+        snapshotPartDeclaration(partRefs[index]!),
       );
       fetching.catch(() => undefined);
       parts[index] = fetching;
@@ -1361,7 +1454,7 @@ async function loadProgressivelyWith(
         context,
         pointer.parts[0]!.dataHash,
         pointer.position,
-        pointer.parts[0]!.runStamps,
+        snapshotPartDeclaration(pointer.parts[0]!),
       );
       for (const meta of part.streams)
         if (streams.includes(meta.stream) && !found.has(meta.stream))

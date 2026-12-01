@@ -6,7 +6,10 @@ import { isReservedSystemConnector } from "../policy/reserved-scopes.js";
 import { keccakOf } from "../stream-sync/crypto-port.js";
 import { readBeginReceipt } from "./run-receipts.js";
 import { StampClockUnavailableError } from "../stream-sync/stamp-clock.js";
-import { RegistryRefusedError } from "../stream-sync/ports.js";
+import {
+  RegistryRefusedError,
+  RegistryUnavailableError,
+} from "../stream-sync/ports.js";
 import { sha256 } from "@noble/hashes/sha2";
 import {
   canonicalJson,
@@ -339,6 +342,15 @@ export function createRunIntakeStore(
           throw invalid("invalid expectedControlVersion");
         const receipt = await readBeginReceipt(db, runId, req);
         if (receipt) return receipt;
+        // The first control read can be a 404, which is not clock authority.
+        // Contact the successful preflight before acquiring any begin stamp.
+        if (deps.stampClock.now() === null && deps.registry.refreshStampClock) {
+          try {
+            await deps.registry.refreshStampClock();
+          } catch (error) {
+            if (!(error instanceof RegistryUnavailableError)) throw error;
+          }
+        }
         if (declarations.connector !== req.connector)
           throw invalid("connector does not match artifact");
         const seen = new Set<string>();

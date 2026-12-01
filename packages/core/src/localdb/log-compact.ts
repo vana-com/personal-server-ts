@@ -1,5 +1,7 @@
 import {
   streamLogRunStamps,
+  streamLogRunStampsDigest,
+  snapshotPartDeclaration,
   assertStreamLogDeclaration,
 } from "../stream-sync/log-metadata.js";
 // Compaction of the stream-sync log (stream-sync/src/log.ts, "Compaction").
@@ -149,7 +151,7 @@ export async function compactLog(
               context,
               source.part.dataHash,
               log.snapshot!.position,
-              source.part.runStamps,
+              snapshotPartDeclaration(source.part),
             )
           : (
               await fetchWireSegment(
@@ -186,16 +188,27 @@ export async function compactLog(
     const pointer: {
       dataHash: `0x${string}`;
       bytes: number;
-      runStamps: readonly number[];
+      maxRunStamp: number;
+      runStampsDigest: `0x${string}`;
     }[] = [];
     const seal = async (part: WireSnapshotPart) => {
       const metadata = {
         v: 2 as const,
         scope: input.scope,
         collectedAt: new Date(await deps.stampClock.waitUntil()).toISOString(),
-        runStamps: streamLogRunStamps(part.entries),
+        maxRunStamp: streamLogRunStamps(part.entries).at(-1) ?? 0,
+        runStampsDigest: streamLogRunStampsDigest(
+          streamLogRunStamps(part.entries),
+          deps.streamCrypto,
+        ),
       };
-      assertStreamLogDeclaration(metadata, input.scope, part.entries);
+      assertStreamLogDeclaration(
+        metadata,
+        input.scope,
+        part.entries,
+        0,
+        deps.streamCrypto,
+      );
       const clear = encodeSnapshotPart({ ...part, metadata });
       const { dataHash } = await digestSnapshotPart(
         keccakOf(deps.streamCrypto),
@@ -204,7 +217,8 @@ export async function compactLog(
       pointer.push({
         dataHash,
         bytes: clear.length,
-        runStamps: metadata.runStamps,
+        maxRunStamp: metadata.maxRunStamp,
+        runStampsDigest: metadata.runStampsDigest,
       });
       await spool.add(
         snapshotPartBlobName(dataHash),

@@ -373,6 +373,8 @@ export class RegistryBatchRouteMissingError extends Error {
 }
 
 export interface StreamSyncRegistry {
+  /** Fresh successful no-write contact; bypasses cached batch policy. */
+  refreshStampClock?(): Promise<void>;
   /** Authoritative read: `GET /v1/data/:id?includeDeleted=true`. */
   read(scope: string, signal?: AbortSignal): Promise<ControlRead>;
   /** `POST /v1/data` with `exclusive: true`. Throws `AmbiguousRegistryReplyError`. */

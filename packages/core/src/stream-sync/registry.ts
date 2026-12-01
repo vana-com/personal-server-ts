@@ -265,14 +265,18 @@ export function createGatewayStreamSyncRegistry(
       });
     }
     const response = await baseFetch(input, init);
-    // Receive, accept and apply all share this clock. Even refusals/404s carry
-    // authority time. Missing time leaves a new epoch invalid; never use Date.now().
+    // A proxy may generate errors and its own Date header. Only successful
+    // gateway responses provide header samples; the definitive bound refusal
+    // is parsed separately from its registryTimeMs body on the write paths.
     const rawMs = response.headers.get("Registry-Time-Ms");
     const ms = rawMs !== null && /^[0-9]+$/.test(rawMs) ? Number(rawMs) : NaN;
-    const date = Date.parse(response.headers.get("Date") ?? "");
-    const sample = Number.isSafeInteger(ms) && ms >= 0 ? ms : date;
-    if (Number.isSafeInteger(sample) && sample >= 0)
-      options.stampClock?.refresh(sample);
+    if (
+      response.status >= 200 &&
+      response.status < 300 &&
+      Number.isSafeInteger(ms) &&
+      ms >= 0
+    )
+      options.stampClock?.refresh(ms);
     if (response.status === 429 || response.status === 503) {
       const delay = parseRetryAfterHeader(
         response.headers.get("retry-after"),
@@ -677,6 +681,26 @@ export function createGatewayStreamSyncRegistry(
         );
       }
       return { kind: "committed" };
+    },
+
+    async refreshStampClock() {
+      // A missing log answers 404, which supplies no trusted clock sample.
+      // A fresh preflight is successful even before the first publication;
+      // unlike readBatchPolicy it must not return the cached policy.
+      let response: Response;
+      try {
+        response = await fetchImpl(`${base}/v1/data/batch`, {
+          method: "OPTIONS",
+        });
+      } catch (cause) {
+        throw new RegistryUnavailableError(
+          `registry clock contact got no reply: ${(cause as Error).message}`,
+        );
+      }
+      if (response.status < 200 || response.status >= 300)
+        throw new RegistryUnavailableError(
+          `registry clock contact answered ${response.status}`,
+        );
     },
 
     batchPolicy: () => batchPolicy,

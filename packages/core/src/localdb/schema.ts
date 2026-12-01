@@ -789,4 +789,11 @@ END`,
       connection_id TEXT PRIMARY KEY REFERENCES connections(connection_id) ON DELETE CASCADE,
       generation INTEGER NOT NULL, not_before INTEGER NOT NULL) WITHOUT ROWID`,
   ],
+  [
+    `CREATE TABLE log_declaration_boundaries (
+      connection_id TEXT NOT NULL REFERENCES connections(connection_id) ON DELETE CASCADE,
+      generation INTEGER NOT NULL, first_position INTEGER,
+      checked_position INTEGER NOT NULL, checked_hash TEXT NOT NULL,
+      checked_metadata_hash TEXT NOT NULL, PRIMARY KEY(connection_id,generation)) WITHOUT ROWID`,
+  ],
 ];

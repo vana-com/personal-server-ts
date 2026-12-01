@@ -82,7 +82,9 @@ export async function recommitApplied(
         `apply: the log segment at position ${ref.position} this device applied is of another lifetime`,
       );
     if (!fetched.segment.metadata)
-      throw new Error("recommit: missing stream-log declaration");
+      throw new LogDivergedError(
+        "apply: lost legacy history needs a declared replacement publication",
+      );
     const metadata = {
       ...fetched.segment.metadata,
       sizeBytes: fetched.cipherBytes,
@@ -127,7 +129,7 @@ export async function recommitApplied(
         deps,
         connectionId,
         context.generation,
-        metadata.runStamps,
+        metadata.maxRunStamp,
         error.registryTimeMs,
       );
       return;

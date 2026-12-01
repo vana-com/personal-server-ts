@@ -89,6 +89,7 @@ const dropStampIndexSchema = [
 ];
 // A later migration's table of the body pieces an erasure left in storage.
 const dropRetainedPiecesSchema = [
+  { sql: "DROP TABLE IF EXISTS log_declaration_boundaries" },
   { sql: "DROP TABLE IF EXISTS publication_clock_holds" },
   { sql: "DROP TABLE IF EXISTS retained_log_pieces" },
   { sql: "DROP TABLE IF EXISTS enumerated_logs" },

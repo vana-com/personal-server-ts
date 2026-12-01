@@ -1,3 +1,4 @@
+import { snapshotPartDeclaration } from "../stream-sync/log-metadata.js";
 // A registry whose log this device cannot continue: it names another segment
 // at a position this device applied (a registry restored from a backup, then
 // written by another device), or it holds none of the segments this device
@@ -82,7 +83,7 @@ export async function rebaseOnLog(
           context,
           part.dataHash,
           snapshot!.position,
-          part.runStamps,
+          snapshotPartDeclaration(part),
         ),
       );
     for (const ref of lost)

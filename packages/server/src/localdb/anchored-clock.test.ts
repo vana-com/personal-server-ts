@@ -490,7 +490,7 @@ it("LowerRefusal: an open partly accepted legacy future run holds new operations
   expect(await w.stamp("legacy")).toBe(4000);
   expect(refusedBodies).toHaveLength(1);
   expect(refusedBodies[0]).toMatchObject({
-    rows: [{ metadata: { v: 2, runStamps: [4000] } }],
+    rows: [{ metadata: { v: 2, maxRunStamp: 4000 } }],
   });
 });
 
@@ -540,9 +540,9 @@ it("restart preserves held run and pending stamps and bounds rebuilt publication
       published.push(request);
       const max = Math.max(
         0,
-        ...request.rows.flatMap(
-          (row: { metadata?: { runStamps: number[] } }) =>
-            row.metadata?.runStamps ?? [],
+        ...request.rows.map(
+          (row: { metadata?: { maxRunStamp: number } }) =>
+            row.metadata?.maxRunStamp ?? 0,
         ),
       );
       if (max > authority)
@@ -554,7 +554,16 @@ it("restart preserves held run and pending stamps and bounds rebuilt publication
           { status: 409 },
         );
       await originalPost(request);
-      return new Response(JSON.stringify({ success: true }), { status: 200 });
+      return new Response(
+        JSON.stringify({
+          success: true,
+          results: request.rows.map((row: { scope: string }) => ({
+            scope: row.scope,
+            status: 201,
+          })),
+        }),
+        { status: 200 },
+      );
     }) as typeof fetch,
   });
   registry.postBatch = (request) => gateway.postBatch!(request);
@@ -598,7 +607,10 @@ it("restart preserves held run and pending stamps and bounds rebuilt publication
     ),
   ).toEqual([{ stamp_o: 4000, stamp_r: "legacy" }]);
   authority = 4000;
-  await restarted.sync.publish();
+  const resumed = await restarted.sync.publish();
+  expect(
+    resumed.connections.every((connection) => connection.error === null),
+  ).toBe(true);
   expect(sends).toBeGreaterThan(1);
   const rebuilt = published
     .slice(1)
@@ -606,7 +618,7 @@ it("restart preserves held run and pending stamps and bounds rebuilt publication
     .filter((row) => row.scope === "pdpp.fixture~.~log");
   expect(rebuilt.length).toBeGreaterThan(0);
   for (const row of rebuilt)
-    expect(row.metadata).toMatchObject({ v: 2, runStamps: [4000] });
+    expect(row.metadata).toMatchObject({ v: 2, maxRunStamp: 4000 });
   expect(await restarted.stamp("legacy")).toBe(4000);
   expect(
     await restarted.db.query("SELECT not_before FROM publication_clock_holds"),
@@ -623,4 +635,94 @@ it("restart preserves held run and pending stamps and bounds rebuilt publication
     { record_key: "held" },
     { record_key: "later" },
   ]);
+});
+
+it("a refused first publication obtains a fresh successful sample even while its log is absent and policy is cached", async () => {
+  const { publishLog } =
+    await import("../../../core/src/localdb/log-publish.js");
+  const registry = new MemoryStreamSyncRegistry();
+  const w = await world(registry);
+  let authority = 1000;
+  let posts = 0;
+  let preflights = 0;
+  const originalPost = registry.postBatch.bind(registry);
+  const gateway = createGatewayStreamSyncRegistry({
+    gatewayUrl: "https://gateway.test",
+    ownerAddress: owner,
+    stampClock: w.stampClock,
+    fetch: (async (_url, init) => {
+      if (init?.method === "OPTIONS") {
+        preflights++;
+        return new Response(null, {
+          status: 204,
+          headers: {
+            "Registry-Time-Ms": String(authority),
+            "Batch-Policy": "rows=16;bytes=65536;requires=16",
+          },
+        });
+      }
+      if (init?.method !== "POST")
+        return new Response("{}", {
+          status: 404,
+          headers: { "Registry-Time-Ms": String(authority) },
+        });
+      posts++;
+      const request = JSON.parse(String(init.body));
+      if (
+        request.rows.some(
+          (row: { metadata?: { maxRunStamp: number } }) =>
+            (row.metadata?.maxRunStamp ?? 0) > authority,
+        )
+      )
+        return new Response(
+          JSON.stringify({
+            code: "STAMP_AHEAD_OF_REGISTRY",
+            registryTimeMs: authority,
+          }),
+          { status: 409 },
+        );
+      await originalPost(request);
+      return new Response(
+        JSON.stringify({
+          success: true,
+          results: request.rows.map(
+            (row: { scope: string; expectedVersion: string }) => ({
+              scope: row.scope,
+              status: 201,
+              version: row.expectedVersion,
+            }),
+          ),
+        }),
+        { status: 200, headers: { "Registry-Time-Ms": String(authority) } },
+      );
+    }) as typeof fetch,
+  });
+  Object.assign(registry, {
+    refreshStampClock: () => gateway.refreshStampClock!(),
+  });
+  registry.postBatch = (request) => gateway.postBatch!(request);
+  await gateway.readBatchPolicy!();
+  await w.sync.intake.begin("future", {
+    connector: "fixture",
+    artifactDigest: "fixture",
+    join: true,
+    owner: { address: owner, leaseId: null },
+  });
+  await w.db.batch([{ sql: "UPDATE runs SET o=4000 WHERE run_id='future'" }]);
+  await w.sync.intake.batch("future", {
+    batch: 0,
+    records: [{ stream: "items", data: { id: "future" } }],
+  });
+  await w.sync.intake.end(
+    "future",
+    endRequest({ lastBatch: 0, live: ["items"] }),
+  );
+  await publishLog(w.deps, "pdpp.fixture~");
+  expect(registry.log).toEqual([]);
+  expect(posts).toBe(1);
+  authority = 4000;
+  await publishLog(w.deps, "pdpp.fixture~");
+  expect(registry.log.length).toBeGreaterThan(0);
+  expect(posts).toBe(2);
+  expect(preflights).toBeGreaterThan(1);
 });
