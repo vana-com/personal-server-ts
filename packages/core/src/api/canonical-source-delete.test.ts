@@ -156,7 +156,7 @@ describe("deleteCanonicalSource", () => {
       manifestSourceStreams(JSON.stringify(manifest))!,
     ]);
     const { deps, deleted } = setup({
-      storedScopes: ["meta.profile", "instagram.profile", "meta.unlisted"],
+      storedScopes: ["meta.profile", "instagram.profile"],
     });
 
     const results = await deleteCanonicalSource(
@@ -165,14 +165,27 @@ describe("deleteCanonicalSource", () => {
     );
 
     expect(results?.map(({ scope }) => scope)).toEqual(
-      expect.arrayContaining([
-        "instagram.profile",
-        "meta.profile",
-        "meta.unlisted",
-      ]),
+      expect.arrayContaining(["instagram.profile", "meta.profile"]),
     );
     expect(deleted).toContain("instagram.profile");
     expect(deleted).toContain("meta.profile");
+  });
+
+  it("whole-source deletion includes every verified sibling connector scope", async () => {
+    const streamScopes = createStreamScopeResolver(
+      ["oura", "oura-browser"].map((connector) => ({
+        connector,
+        sourceId: "https://registry.pdpp.dev/sources/oura",
+        streams: ["sleep"],
+      })),
+    );
+    const { deps, deleted } = setup({
+      storedScopes: ["oura.sleep", "oura-browser.sleep", "spotify.playlists"],
+    });
+
+    await deleteCanonicalSource({ ...deps, streamScopes }, "oura");
+
+    expect(deleted.sort()).toEqual(["oura-browser.sleep", "oura.sleep"]);
   });
 
   it("decides ownership inside the first hold, not when the request arrived", async () => {

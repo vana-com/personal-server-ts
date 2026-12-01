@@ -1075,6 +1075,7 @@ async function bootstrapServer(
           eraseLegacy: (connector) =>
             eraseConnectorLeftovers(connector, {
               storage: rawDataStorage,
+              seal: legacyWriteSeal,
               pdpp: pdppConnections,
               manifests: pdppAuth?.retainedManifests ?? [],
             }),

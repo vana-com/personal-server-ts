@@ -123,15 +123,52 @@ export function createStreamScopeResolver(
       return [...names];
     },
 
+    /** Destructive connector attribution; ambiguous source-key names are excluded. */
+    connectorDeleteScopeNamesFor(connectorName: string): readonly string[] {
+      const connector = connectorKey(connectorName);
+      if (connector === null) return [];
+      const names = new Set<string>();
+      for (const [stream, sources] of sourcesByConnector.get(connector) ?? []) {
+        for (const source of sources) {
+          const declarers = connectorsBySource.get(source)?.get(stream);
+          if (String(source) !== String(connector))
+            names.add(`${connector}.${stream}`);
+          if (declarers?.size === 1) names.add(`${source}.${stream}`);
+        }
+      }
+      return [...names];
+    },
+
+    /** Destructive whole-source attribution includes every verified sibling. */
+    wholeSourceDeleteScopeNamesFor(connectorName: string): readonly string[] {
+      const connector = connectorKey(connectorName);
+      if (connector === null) return [];
+      const names = new Set<string>();
+      for (const [stream, sources] of sourcesByConnector.get(connector) ?? []) {
+        for (const source of sources) {
+          names.add(`${source}.${stream}`);
+          for (const declarer of connectorsBySource.get(source)?.get(stream) ??
+            [])
+            names.add(`${declarer}.${stream}`);
+        }
+      }
+      return [...names];
+    },
+
     /** Whether a stored legacy name resolves to this connector under the same ownership rules. */
     ownsScopeName(connectorName: string, scopeName: string): boolean {
       const connector = connectorKey(connectorName);
       if (connector === null) return false;
-      return (
-        resolve(`pdpp.${scopeName}`)?.some(
-          (physicalScope) => physicalScope.connector === connector,
-        ) ?? false
-      );
+      const names = new Set<string>();
+      for (const [stream, sources] of sourcesByConnector.get(connector) ?? []) {
+        for (const source of sources) {
+          const declarers = connectorsBySource.get(source)?.get(stream);
+          if (String(source) !== String(connector))
+            names.add(`${connector}.${stream}`);
+          if (declarers?.size === 1) names.add(`${source}.${stream}`);
+        }
+      }
+      return names.has(scopeName);
     },
 
     /** Every connector represented by the verified declarations. */

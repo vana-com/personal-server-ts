@@ -40,6 +40,9 @@ function fakeRecords(
 }
 
 describe("eraseConnectorLeftovers", () => {
+  const seal = {
+    remove: async <T>(work: () => T | Promise<T>) => work(),
+  } as never;
   it("deletes both source-key and connector-key scopes for an Instagram manifest", async () => {
     const deleted: string[] = [];
     const scopes = new Set(["meta.profile", "instagram.profile"]);
@@ -64,6 +67,7 @@ describe("eraseConnectorLeftovers", () => {
 
     await eraseConnectorLeftovers("meta", {
       storage,
+      seal,
       pdpp: fakeRecords({}, [manifest.source.id]).pdpp,
       manifests: [JSON.stringify(manifest)],
     });
@@ -94,9 +98,63 @@ describe("eraseConnectorLeftovers", () => {
     await expect(
       eraseConnectorLeftovers("meta", {
         storage,
+        seal,
         manifests: [JSON.stringify(manifest)],
       }),
     ).rejects.toThrow("still has stored scopes after deletion: meta.profile");
+  });
+
+  it("holds the removal seal across the raw re-read and local deletes", async () => {
+    const phases: string[] = [];
+    let held = false;
+    let present = true;
+    const storage = {
+      deleteScope: async () => {
+        expect(held).toBe(true);
+        phases.push("delete");
+        present = false;
+        return 0;
+      },
+      listVersions: () => {
+        expect(held).toBe(true);
+        phases.push("verify");
+        return [];
+      },
+      listScopes: () => {
+        expect(held).toBe(true);
+        phases.push("list");
+        return {
+          scopes: present ? [{ scope: "meta.profile" } as never] : [],
+          total: Number(present),
+        };
+      },
+    };
+    const seal = {
+      remove: async <T>(work: () => T | Promise<T>) => {
+        held = true;
+        try {
+          return await work();
+        } finally {
+          held = false;
+        }
+      },
+    } as never;
+
+    await eraseConnectorLeftovers("meta", {
+      storage,
+      seal,
+      manifests: [
+        JSON.stringify({
+          connector_key: "meta",
+          version: "1",
+          source: { id: "https://registry.pdpp.dev/sources/instagram" },
+          streams: [{ name: "profile", primary_key: ["id"] }],
+        }),
+      ],
+    });
+
+    expect(phases).toContain("delete");
+    expect(phases).toContain("verify");
   });
 
   it("leaves a stored scope whose prefix no verified manifest claims", async () => {
@@ -123,11 +181,73 @@ describe("eraseConnectorLeftovers", () => {
 
     await eraseConnectorLeftovers("meta", {
       storage,
+      seal,
       manifests: [JSON.stringify(manifest)],
     });
 
     expect(deleted).not.toContain("stranger.profile");
     expect(scopes.has("stranger.profile")).toBe(true);
+  });
+
+  it("connector deletion preserves a source scope shared by verified siblings", async () => {
+    const scopes = new Set([
+      "oura.sleep",
+      "oura-browser.sleep",
+      "spotify.playlists",
+    ]);
+    const storage = {
+      deleteScope: async (scope: string) => {
+        scopes.delete(scope);
+        return 1;
+      },
+      listVersions: (scope: string) => (scopes.has(scope) ? [{ id: 1 }] : []),
+      listScopes: () => ({
+        scopes: [...scopes].map((scope) => ({ scope }) as never),
+        total: scopes.size,
+      }),
+    };
+    const manifests = ["oura", "oura-browser"].map((connector_key) =>
+      JSON.stringify({
+        connector_key,
+        version: "1",
+        source: { id: "https://registry.pdpp.dev/sources/oura" },
+        streams: [{ name: "sleep", primary_key: ["id"] }],
+      }),
+    );
+
+    await eraseConnectorLeftovers("oura-browser", { storage, seal, manifests });
+
+    expect([...scopes].sort()).toEqual(["oura.sleep", "spotify.playlists"]);
+  });
+
+  it("does not delete scopes from an unverified declaration", async () => {
+    const scopes = new Set(["oura.sleep"]);
+    const storage = {
+      deleteScope: async (scope: string) => {
+        scopes.delete(scope);
+        return 1;
+      },
+      listVersions: (scope: string) => (scopes.has(scope) ? [{ id: 1 }] : []),
+      listScopes: () => ({
+        scopes: [...scopes].map((scope) => ({ scope }) as never),
+        total: scopes.size,
+      }),
+    };
+
+    await eraseConnectorLeftovers("oura", {
+      storage,
+      seal,
+      manifests: [
+        JSON.stringify({
+          connector_key: "oura",
+          version: "1",
+          source: { id: "https://untrusted.invalid/sources/oura" },
+          streams: [{ name: "sleep", primary_key: ["id"] }],
+        }),
+      ],
+    });
+
+    expect([...scopes]).toEqual(["oura.sleep"]);
   });
 
   it("erases the live connections of the connector's sources, and no other connector's", async () => {
@@ -142,6 +262,8 @@ describe("eraseConnectorLeftovers", () => {
     );
     await eraseConnectorLeftovers("oura", {
       storage: storage.storage,
+      seal,
+      seal,
       pdpp: records.pdpp,
     });
     expect(records.erased).toEqual(["oura-1", "oura-2"]);
@@ -151,6 +273,7 @@ describe("eraseConnectorLeftovers", () => {
     const storage = fakeStorage();
     await eraseConnectorLeftovers("oura", {
       storage: storage.storage,
+      seal,
       manifests: [
         JSON.stringify({
           connector_key: "oura",
@@ -174,6 +297,7 @@ describe("eraseConnectorLeftovers", () => {
     await expect(
       eraseConnectorLeftovers("spotify", {
         storage: storage.storage,
+        seal,
         manifests: [
           JSON.stringify({
             connector_key: "spotify",

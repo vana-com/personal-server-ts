@@ -76,6 +76,30 @@ describe("public source scope conformance", () => {
     ]);
   });
 
+  it("separates connector deletion attribution from whole-source read aliases", () => {
+    const resolver = createStreamScopeResolver([
+      {
+        connector: "oura",
+        sourceId: "https://registry.pdpp.dev/sources/oura",
+        streams: ["sleep"],
+      },
+      {
+        connector: "oura-browser",
+        sourceId: "https://registry.pdpp.dev/sources/oura",
+        streams: ["sleep"],
+      },
+    ]);
+
+    expect(resolver.connectorDeleteScopeNamesFor("oura")).toEqual([]);
+    expect(resolver.connectorDeleteScopeNamesFor("oura-browser")).toEqual([
+      "oura-browser.sleep",
+    ]);
+    expect(resolver.wholeSourceDeleteScopeNamesFor("oura")).toEqual([
+      "oura.sleep",
+      "oura-browser.sleep",
+    ]);
+  });
+
   it("keeps source and connector names distinct in scope construction", () => {
     const source = sourceKeyFromId(
       "https://registry.pdpp.dev/sources/example",

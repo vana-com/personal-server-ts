@@ -11,12 +11,13 @@ import { LEGACY_SCOPE_BINDINGS, legacyBindingsForProfile } from "./index.js";
 import type { DataStoragePort } from "../ports/index.js";
 import type { StreamScopeResolver } from "../stream-sync-read/scope-resolution.js";
 
-/** Legacy scope names owned by `connector` under retained declarations, or the legacy bindings without a resolver. */
+/** Connector-specific destructive scope names under verified declarations. */
 export function legacyScopesOfConnector(
   connector: string,
-  streamScopes?: Pick<StreamScopeResolver, "scopeNamesFor">,
+  streamScopes?: Pick<StreamScopeResolver, "connectorDeleteScopeNamesFor">,
 ): string[] {
-  if (streamScopes) return [...streamScopes.scopeNamesFor(connector)];
+  if (streamScopes)
+    return [...streamScopes.connectorDeleteScopeNamesFor(connector)];
   const scopes = new Set(legacyBindingsForProfile(connector).keys());
   for (const [scope, binding] of LEGACY_SCOPE_BINDINGS) {
     if (binding.pdppSource.endsWith(`/${connector}`)) scopes.add(scope);
@@ -43,7 +44,7 @@ export function legacyStreamsOfScope(
 export async function eraseLegacyScopesOf(
   connector: string,
   storage: Pick<DataStoragePort, "deleteScope">,
-  streamScopes?: Pick<StreamScopeResolver, "scopeNamesFor">,
+  streamScopes?: Pick<StreamScopeResolver, "connectorDeleteScopeNamesFor">,
   storedScopes: Iterable<string> = [],
 ): Promise<void> {
   const scopes = new Set([

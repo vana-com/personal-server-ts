@@ -413,6 +413,7 @@ describe("DELETE /v1/owner/connectors/:connectorId", () => {
         async requestConnectionDelete(connector) {
           await eraseConnectorLeftovers(connector, {
             storage,
+            seal: { remove: async (work) => work() } as never,
             manifests: [JSON.stringify(manifest)],
           });
           return { deleteId: `delete-${connector}`, fenced: true };

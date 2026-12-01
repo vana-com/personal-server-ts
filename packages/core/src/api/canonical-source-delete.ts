@@ -74,7 +74,7 @@ export interface CanonicalSourceDeleteDeps {
   /** Verified manifest ownership used by the stream-sync scope resolver. */
   streamScopes?: Pick<
     StreamScopeResolver,
-    "scopeNamesFor" | "connectorNames" | "ownsScopeName"
+    "wholeSourceDeleteScopeNamesFor" | "connectorNames"
   >;
   /** The record store's `resetConnection`: erases rows, keeps the id. */
   resetConnection: (instance: string) => void;
@@ -107,7 +107,7 @@ function sourceOf(
   id: string,
   streamScopes?: Pick<
     StreamScopeResolver,
-    "scopeNamesFor" | "connectorNames" | "ownsScopeName"
+    "wholeSourceDeleteScopeNamesFor" | "connectorNames"
   >,
   storedScopes: readonly string[] = [],
 ): { scopes: string[]; candidates: string[] } {
@@ -126,10 +126,7 @@ function sourceOf(
     ]);
     for (const connector of knownConnectors) {
       const owned = new Set([
-        ...streamScopes.scopeNamesFor(connector),
-        ...storedScopes.filter((scope) =>
-          streamScopes.ownsScopeName(connector, scope),
-        ),
+        ...streamScopes.wholeSourceDeleteScopeNamesFor(connector),
       ]);
       if (owned.size > 0) byConnector.set(connector, [...owned]);
     }
@@ -305,7 +302,11 @@ export async function deleteCanonicalSource(
         const streamScopes = deps.streamScopes;
         const latestStoredScopes = streamScopes
           ? readStoredScopeNames(deps.storage).filter((scope) =>
-              candidates.some((key) => streamScopes.ownsScopeName(key, scope)),
+              candidates.some((key) =>
+                streamScopes
+                  .wholeSourceDeleteScopeNamesFor(key)
+                  .includes(scope),
+              ),
             )
           : [];
         const verifyScopes = new Set([...scopes, ...latestStoredScopes]);
