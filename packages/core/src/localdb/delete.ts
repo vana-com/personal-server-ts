@@ -366,8 +366,9 @@ export function createConnectionDeleter(
   /** The start sweep (deletes settled before this process) is still owed. */
   const owesErasure = options.eraseLogs !== undefined || !!options.legacy;
   let sweepOwed = owesErasure;
-  let discoveryOwed = owesErasure && options.erasureFinality !== undefined;
-  const erasureOwed = () => discoveryOwed || sweepOwed || erasing.size > 0;
+  let discovery: "unrequested" | "owed" | "idle" = "unrequested";
+  const erasureOwed = () =>
+    discovery === "owed" || sweepOwed || erasing.size > 0;
   const failedFinality = new Map<
     string,
     { version: number; retryAt: number; delay: number }
@@ -620,7 +621,7 @@ export function createConnectionDeleter(
     const previous = failedFinality.get(scope);
     const failure = previous?.version === version ? previous : undefined;
     if (failure && deps.now() < failure.retryAt) {
-      discoveryOwed = true;
+      discovery = "owed";
       return false;
     }
     try {
@@ -641,7 +642,7 @@ export function createConnectionDeleter(
         retryAt: deps.now() + delay,
       });
     }
-    discoveryOwed = true;
+    discovery = "owed";
     return false;
   }
 
@@ -726,7 +727,7 @@ export function createConnectionDeleter(
       }
     } catch (error) {
       if (stop.signal.aborted) return newer;
-      if (connectors === undefined) discoveryOwed = true;
+      if (connectors === undefined) discovery = "owed";
       deps.logger.warn(
         { error: error instanceof Error ? error.message : String(error) },
         "stream sync: the registry's newest delete tombstones could not be read",
@@ -1556,7 +1557,9 @@ export function createConnectionDeleter(
    * runs (`again`) and tells the host when it is over (`onRetryStateChange`).
    * A run that throws queues its connector again.
    */
-  async function startErasures(): Promise<readonly Promise<void>[]> {
+  async function startErasures({
+    discover = true,
+  }: { readonly discover?: boolean } = {}): Promise<readonly Promise<void>[]> {
     if (!owesErasure || stop.signal.aborted) return [];
     if (sweepOwed) {
       // Claimed before the reads: a purge that arrives while they run sets
@@ -1568,7 +1571,7 @@ export function createConnectionDeleter(
         await loadTombstones();
         // A final verdict is read against the registry too: another device
         // may have deleted again while this process was off.
-        if (!discoveryOwed) await refreshTombstones(tombstones.keys());
+        if (discovery !== "owed") await refreshTombstones(tombstones.keys());
         const rows = await deps.db.query<{ connector: string }>(
           "SELECT DISTINCT connector FROM connections WHERE control_state='deleted' ORDER BY connector",
         );
@@ -1585,13 +1588,17 @@ export function createConnectionDeleter(
         throw error;
       }
     }
-    if (discoveryOwed) {
-      discoveryOwed = false;
+    if (discover && discovery === "owed") {
+      discovery = "idle";
       await refreshTombstones(undefined);
     }
     return [...erasing.keys()]
       .filter((connector) => !erasures.has(connector))
       .map((connector) => eraseLogsOf(connector));
+  }
+  function noteDiscoveryOwed(reason: "startup" | "sync") {
+    if (!owesErasure || !options.erasureFinality) return;
+    if (reason === "sync" || discovery === "unrequested") discovery = "owed";
   }
   return {
     requestConnectionDelete(
@@ -1651,9 +1658,7 @@ export function createConnectionDeleter(
     noteSweepOwed() {
       if (owesErasure) sweepOwed = true;
     },
-    noteDiscoveryOwed() {
-      if (owesErasure && options.erasureFinality) discoveryOwed = true;
-    },
+    noteDiscoveryOwed,
     /** Whether the next pass has discovery, a local sweep, or erasure to run. */
     erasureOwed,
     /**
@@ -1678,9 +1683,10 @@ export function createConnectionDeleter(
      * `retryOwed()` when the timer is decided.
      */
     async resumeErasures(): Promise<boolean> {
+      noteDiscoveryOwed("startup");
       await Promise.all(await startErasures());
       return (
-        discoveryOwed ||
+        discovery === "owed" ||
         [...erasing.keys()].some((connector) => !erasures.has(connector))
       );
     },

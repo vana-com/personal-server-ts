@@ -2,6 +2,7 @@ import { testStampClock } from "../../../core/src/test-utils/stamp-clock.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { LocalSyncDeps } from "../../../core/src/localdb/deps.js";
 import type { SqlDriver } from "../../../core/src/localdb/driver.js";
+import type * as deleteModule from "../../../core/src/localdb/delete.js";
 import type {
   BeginRequest,
   IntakeDeclarations,
@@ -33,7 +34,8 @@ vi.mock("../../../core/src/localdb/replace.js", () => ({
 vi.mock("../../../core/src/localdb/blobs.js", () => ({
   createBlobStore: () => ({ put: vi.fn(), get: vi.fn() }),
 }));
-vi.mock("../../../core/src/localdb/delete.js", () => ({
+vi.mock("../../../core/src/localdb/delete.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof deleteModule>()),
   createConnectionDeleter: () => ({
     requestConnectionDelete: vi.fn(),
     resumeDeletes: vi.fn(async () => []),
@@ -45,6 +47,7 @@ vi.mock("../../../core/src/localdb/delete.js", () => ({
     resumeErasures: vi.fn(async () => false),
     noteSettled: vi.fn(),
     noteSweepOwed: vi.fn(),
+    noteDiscoveryOwed: vi.fn(),
   }),
 }));
 vi.mock("../../../core/src/localdb/listing.js", () => ({
