@@ -309,9 +309,14 @@ export async function handleOwnerConnectorDelete(
         : await deps.connectionDelete.requestConnectionDelete(connectorId!, {
             lifetime,
           });
-    const deleteStatus = await deps.connectionDelete.deleteStatusSnapshot?.(
-      connectorId!,
-    );
+    let deleteStatus: ConnectionDeleteStatus | undefined;
+    try {
+      deleteStatus = await deps.connectionDelete.deleteStatusSnapshot?.(
+        connectorId!,
+      );
+    } catch {
+      // The delete intent is already durable. The caller can poll for status.
+    }
     return accepted(started.deleteId, started.fenced, deleteStatus);
   } catch (error) {
     if (error instanceof ConnectionLifetimeChanged) {
