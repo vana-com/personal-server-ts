@@ -218,6 +218,9 @@ export function renderAccountPage(options: AccountPageOptions): string {
   const description = options.description
     ? `\n        <p class="unity-header-description" id="page-description">${escapeHtml(options.description)}</p>`
     : "";
+  const describedBy = options.description
+    ? ` aria-describedby="page-description"`
+    : "";
   const body = options.bodyHtml
     ? `\n      <div class="unity-content">${options.bodyHtml}\n      </div>`
     : "";
@@ -236,7 +239,7 @@ export function renderAccountPage(options: AccountPageOptions): string {
 <body>
   <main class="unity-shell">
     <div class="unity-shell-container">
-    <section class="${panelClass}" aria-labelledby="page-heading">
+    <section class="${panelClass}" aria-labelledby="page-heading"${describedBy}>
       <header class="unity-header">
         <div class="unity-header-block">
           ${VANA_LOGOTYPE_SVG}
