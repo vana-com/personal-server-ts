@@ -70,13 +70,20 @@ describe("connection checkpoint read", () => {
     shared: {
       registry?: ReturnType<typeof createMemoryStreamSyncRegistry>;
       blobs?: ReturnType<typeof createMemoryStreamSyncBlobs>;
+      file?: string;
     } = {},
   ) {
-    // The runner has no `~/.tmp` of its own: make it before the first run.
-    mkdirSync(join(homedir(), ".tmp"), { recursive: true });
-    const root = mkdtempSync(join(homedir(), ".tmp", "connection-checkpoint-"));
-    roots.push(root);
-    const db = await openLocalDb(driver(join(root, "data.db")), {
+    let file = shared.file;
+    if (!file) {
+      // The runner has no `~/.tmp` of its own: make it before the first run.
+      mkdirSync(join(homedir(), ".tmp"), { recursive: true });
+      const root = mkdtempSync(
+        join(homedir(), ".tmp", "connection-checkpoint-"),
+      );
+      roots.push(root);
+      file = join(root, "data.db");
+    }
+    const db = await openLocalDb(driver(file), {
       owner,
       network: "test",
       deviceId: "device",
@@ -121,7 +128,7 @@ describe("connection checkpoint read", () => {
       },
       { resolveArtifact },
     );
-    return { db, sync, resolveArtifact };
+    return { db, file, sync, resolveArtifact };
   }
 
   const request = {
@@ -130,6 +137,35 @@ describe("connection checkpoint read", () => {
     owner: { address: owner, leaseId: null },
     connect: true as const,
   };
+
+  it("hydrates after restart when a checkpoint lookup found no connection", async () => {
+    const registry = createMemoryStreamSyncRegistry();
+    const first = await open("1", { registry });
+    try {
+      expect(await first.sync.intake.checkpoint?.("fixture")).toBeNull();
+    } finally {
+      await first.sync.close();
+    }
+
+    const reopened = await open("1", { registry, file: first.file });
+    try {
+      expect((await reopened.sync.listing.status()).accountHydrated).toBe(
+        false,
+      );
+      vi.spyOn(registry, "read").mockRejectedValueOnce(
+        new Error("Control read unavailable"),
+      );
+      await reopened.sync.cycle();
+      expect((await reopened.sync.listing.status()).accountHydrated).toBe(
+        false,
+      );
+
+      await reopened.sync.cycle();
+      expect((await reopened.sync.listing.status()).accountHydrated).toBe(true);
+    } finally {
+      await reopened.sync.close();
+    }
+  });
 
   it("sees a connection another device deleted, through the registry, instead of its own stale checkpoint", async () => {
     const registry = createMemoryStreamSyncRegistry();

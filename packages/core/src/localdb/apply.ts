@@ -286,6 +286,9 @@ async function runJob(
     ]);
     if (initialResult.status === "rejected") throw initialResult.reason;
     const initial = initialResult.value;
+    // A successful registry read on a local placeholder can confirm there
+    // is no connection to hydrate. Other inactive controls still defer.
+    if (initial.kind === "absent") return { kind: "applied" };
     if (initial.kind !== "active") {
       if (initial.kind === "deleted")
         await clearPartial(
