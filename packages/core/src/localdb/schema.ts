@@ -778,4 +778,10 @@ END`,
     `CREATE TABLE legacy_retire_manifests (retire_id TEXT PRIMARY KEY, manifest TEXT NOT NULL) WITHOUT ROWID`,
     `CREATE TABLE legacy_retire_receipts (retire_id TEXT NOT NULL, scope TEXT NOT NULL, version TEXT NOT NULL, PRIMARY KEY (retire_id, scope, version)) WITHOUT ROWID`,
   ],
+  [
+    `CREATE TABLE connector_delete_epochs (connector TEXT PRIMARY KEY, epoch INTEGER NOT NULL, delete_id TEXT NOT NULL) WITHOUT ROWID`,
+    `ALTER TABLE runs ADD COLUMN delete_connector TEXT`,
+    `ALTER TABLE runs ADD COLUMN delete_epoch INTEGER NOT NULL DEFAULT 0`,
+    `UPDATE runs SET delete_connector=(SELECT connector FROM connections c WHERE c.connection_id=runs.connection_id)`,
+  ],
 ];

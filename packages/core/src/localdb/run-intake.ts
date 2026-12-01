@@ -177,8 +177,10 @@ const replay: BatchResponse = {
 // No schema or driver-specific transaction API is needed (SQLite 3.22).
 const STOPPED = `EXISTS (SELECT 1 FROM connections c WHERE c.connection_id = NEW.connection_id
   AND (c.control_state='deleted' OR EXISTS (SELECT 1 FROM delete_intents d WHERE d.connector=c.connector)))`;
-const FENCED = `EXISTS (SELECT 1 FROM runs r JOIN connections c ON c.connection_id=r.connection_id
-  WHERE r.run_id=NEW.run_id AND (c.control_state='deleted'
+const FENCED = `EXISTS (SELECT 1 FROM runs r LEFT JOIN connections c ON c.connection_id=r.connection_id
+  WHERE r.run_id=NEW.run_id AND (c.connection_id IS NULL OR r.delete_connector IS NULL
+    OR r.delete_epoch <> COALESCE((SELECT epoch FROM connector_delete_epochs e WHERE e.connector=r.delete_connector),0)
+    OR c.control_state='deleted'
     OR EXISTS (SELECT 1 FROM delete_intents d WHERE d.connector=c.connector)
     OR (r.generation IS NOT NULL AND c.generation > r.generation)
     OR EXISTS (SELECT 1 FROM run_streams rs JOIN stream_state s
@@ -628,7 +630,7 @@ export function createRunIntakeStore(
               SELECT RAISE(ABORT,'connection_stopped') WHERE ${STOPPED}; END`,
           },
           {
-            sql: "INSERT INTO runs(run_id,connection_id,o,generation,artifact_version,collection_mode,state,begin_control_version,begin_request,begin_response,selected_streams) VALUES (?,?,?,?,?,?,'collecting',?,?,?,?)",
+            sql: "INSERT INTO runs(run_id,connection_id,o,generation,artifact_version,collection_mode,state,begin_control_version,begin_request,begin_response,selected_streams,delete_connector,delete_epoch) VALUES (?,?,?,?,?,?,'collecting',?,?,?,?,?,COALESCE((SELECT epoch FROM connector_delete_epochs WHERE connector=?),0))",
             params: [
               runId,
               id,
@@ -642,6 +644,8 @@ export function createRunIntakeStore(
               req.selectedStreams === undefined
                 ? null
                 : JSON.stringify(req.selectedStreams),
+              req.connector,
+              req.connector,
             ],
           },
         ];

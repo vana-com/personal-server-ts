@@ -23,6 +23,7 @@ import {
 import { RegistryRefusedError } from "../stream-sync/ports.js";
 import { commitFences } from "./delete-batch.js";
 import type { LocalSyncDeps } from "./deps.js";
+import type { SqlStatement } from "./driver.js";
 import type { ErasureReport } from "./log-erase.js";
 import {
   blocked,
@@ -505,8 +506,19 @@ export function createConnectionDeleter(
   };
   // Each fence the intent holds is a tombstone the delete confirmed: written
   // in the transaction that records the fence, so the two never part.
-  const save = (connector: string, intent: DeleteIntent) =>
+  const bump = (connector: string, id: string): SqlStatement[] => [
+    {
+      sql: "INSERT OR IGNORE INTO connector_delete_epochs(connector,epoch,delete_id) VALUES (?,0,?)",
+      params: [connector, id],
+    },
+    {
+      sql: "UPDATE connector_delete_epochs SET epoch=epoch+1,delete_id=? WHERE connector=?",
+      params: [id, connector],
+    },
+  ];
+  const save = (connector: string, intent: DeleteIntent, requestId?: string) =>
     deps.db.batch([
+      ...(requestId ? bump(connector, requestId) : []),
       {
         sql: "INSERT OR REPLACE INTO delete_intents(connector,delete_id,intent) VALUES (?,?,?)",
         params: [connector, intent.id!, JSON.stringify(intent)],
@@ -1354,13 +1366,19 @@ export function createConnectionDeleter(
           // names no row is not an ended lifetime: it was read for a
           // connection with no control row (never published), and a delete
           // of that one is a local purge, as with no token.
-          if (named && named.size > 0 && empty)
+          if (named && named.size > 0 && empty) {
+            await deps.db.batch(bump(connector, planned.intent.id!));
             return open &&
               open.pins.every((pin) => named.get(pin.ns) === pin.version)
               ? open
               : null;
-          if (open && (empty || samePlan(open, planned.intent))) return open;
+          }
+          if (open && (empty || samePlan(open, planned.intent))) {
+            await deps.db.batch(bump(connector, planned.intent.id!));
+            return open;
+          }
           if (empty) {
+            await deps.db.batch(bump(connector, planned.intent.id!));
             await purgeLocal(connector, planned.intent, held, planned.ended);
             await options.eraseLegacy?.(connector);
             return null;
@@ -1368,7 +1386,7 @@ export function createConnectionDeleter(
           const next = named
             ? { ...planned.intent, pinned: true as const }
             : planned.intent;
-          await save(connector, next);
+          await save(connector, next, planned.intent.id!);
           listings.set(next.id!, planned.listing);
           await purgeLocal(connector, next, held);
           return next;
