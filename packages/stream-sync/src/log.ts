@@ -848,6 +848,10 @@ export function partitionFold(
 // makes the rule late, never early: whenever it fires, the real snapshot is no
 // larger than the estimate, so the saving is at least as large.
 //
+// Dense tails can exceed the average-size ceiling at which that bound can
+// ever repay itself. For those tails only, an optional measured fold supplies
+// the actual replacement size and part count, and charges their upload too.
+//
 // What this leaves out, on purpose: the apply cost per record (a replay
 // applies superseded versions that the snapshot does not, so ignoring it
 // favours waiting), and the TTFB of each ref GET beyond the first (they run in
@@ -879,6 +883,13 @@ export interface CompactionInputs {
   /** The current snapshot's clear bytes; 0 if there is none. */
   readonly snapshotBytes: number;
   readonly partTargetBytes?: number;
+  /** Exact encoded fold and part count from the writer’s partition plan. */
+  readonly folded?: {
+    readonly bytes: number;
+    readonly parts: number;
+    readonly bodyPieces?: number;
+    readonly bodyBytes?: number;
+  };
 }
 
 export interface CompactionCost {
@@ -908,7 +919,34 @@ export function compactionCost(input: CompactionInputs): CompactionCost {
 export function shouldCompact(input: CompactionInputs): boolean {
   if (input.tailSegments === 0) return false;
   const cost = compactionCost(input);
-  return cost.replayMs - cost.snapshotMs > cost.compactMs;
+  if (cost.replayMs - cost.snapshotMs > cost.compactMs) return true;
+  const folded = input.folded;
+  if (
+    !folded ||
+    !denseCompactionCandidate(input) ||
+    input.tailBytes < 4 * folded.bytes
+  )
+    return false;
+  const snapshotMs =
+    GET_TTFB_MS +
+    folded.bytes / BLOB_BYTES_PER_MS +
+    folded.parts * APPLY_MS_PER_SEGMENT;
+  const writeMs =
+    GET_TTFB_MS +
+    (input.snapshotBytes + input.tailBytes) / BLOB_BYTES_PER_MS +
+    (folded.parts + (folded.bodyPieces ?? 0)) * PUT_MS +
+    (folded.bytes + (folded.bodyBytes ?? 0)) / BLOB_BYTES_PER_MS;
+  return cost.replayMs - snapshotMs > writeMs;
+}
+
+/** Only probe where the old upper-bound model cannot repay a constant-size tail. */
+export function denseCompactionCandidate(input: CompactionInputs): boolean {
+  const target = input.partTargetBytes ?? DEFAULT_PART_TARGET_BYTES;
+  const ceiling =
+    APPLY_MS_PER_SEGMENT / (1 / BLOB_BYTES_PER_MS + PUT_MS / target);
+  return (
+    input.tailSegments > 0 && input.tailBytes / input.tailSegments > ceiling
+  );
 }
 
 // ---------------------------------------------------------------------------
