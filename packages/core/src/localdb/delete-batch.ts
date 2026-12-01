@@ -28,6 +28,7 @@ import {
 import { requireBatchPolicy } from "./batch-commit.js";
 
 export type FenceTurn = "committed" | "not_written";
+const FENCE_POST_CONCURRENCY = 4;
 
 /** One turn per row, in the order of `rows`. */
 export async function commitFences(options: {
@@ -41,9 +42,23 @@ export async function commitFences(options: {
   const chunks: number[][] = [];
   for (let at = 0; at < indexes.length; at += bound)
     chunks.push(indexes.slice(at, at + bound));
-  // Each fence is a compare-and-set on its own row, so the requests go
-  // together.
-  await Promise.all(chunks.map((chunk) => send(chunk)));
+  let next = 0;
+  let failed = false;
+  let failure: unknown;
+  await Promise.all(
+    Array.from({ length: Math.min(FENCE_POST_CONCURRENCY, chunks.length) }, async () => {
+      while (!failed && next < chunks.length) {
+        const chunk = chunks[next++]!;
+        try {
+          await send(chunk);
+        } catch (error) {
+          if (!failed) failure = error;
+          failed = true;
+        }
+      }
+    }),
+  );
+  if (failed) throw failure;
   return turns;
 
   async function send(chunk: readonly number[]) {
