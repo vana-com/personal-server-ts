@@ -236,7 +236,21 @@ export function createRecordQuery(db: SqlReader): AliasRecordQuery {
   return {
     async listRecords({ connectionId, stream, cursor, limit, withTotal }) {
       const size = pageLimit(limit);
-      const after = cursor === undefined ? null : parseListCursor(cursor);
+      const legacyCollision =
+        cursor?.startsWith(LIST_CURSOR_PREFIX) &&
+        (
+          await db.query<{ present: number }>(
+            `SELECT 1 AS present FROM records
+             WHERE connection_id = ? AND stream = ? AND record_key = ? LIMIT 1`,
+            [connectionId, stream, cursor],
+          )
+        ).length > 0;
+      const after =
+        cursor === undefined
+          ? null
+          : legacyCollision
+            ? { recordKey: cursor, pkHash: null }
+            : parseListCursor(cursor);
       const pageSql = `SELECT ${RECORD_COLUMNS} FROM records
          WHERE connection_id = ? AND stream = ?
            ${
@@ -360,6 +374,16 @@ export function createRecordQuery(db: SqlReader): AliasRecordQuery {
     },
 
     async *streamRecords(connectionId, stream) {
+      // A record edit between page queries could otherwise mix two views.
+      // Stop the scan if the connection's reader-visible version moves.
+      const readVersion = async () => {
+        const [row] = await db.query<{ version: number }>(
+          "SELECT COALESCE((SELECT version FROM view_versions WHERE connection_id=?),0) AS version",
+          [connectionId],
+        );
+        return Number(row?.version ?? 0);
+      };
+      const version = await readVersion();
       let cursor: string | undefined;
       for (;;) {
         const page = await db.query<RecordRow>(
@@ -371,6 +395,8 @@ export function createRecordQuery(db: SqlReader): AliasRecordQuery {
             ? [connectionId, stream, STREAM_PAGE_SIZE]
             : [connectionId, stream, cursor, STREAM_PAGE_SIZE],
         );
+        if ((await readVersion()) !== version)
+          throw new Error("record stream changed during scan");
         for (const row of page) yield stored(row);
         if (page.length < STREAM_PAGE_SIZE) return;
         cursor = page[page.length - 1]!.pk_hash;
