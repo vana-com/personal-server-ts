@@ -99,7 +99,7 @@ export async function applyRegistryDelta(
   let stale = false;
   for (const [id, rows] of byConnection) {
     const now = current.get(rows.connector) ?? 0;
-    if (captured ? (captured.get(rows.connector) ?? 0) !== now : now !== 0) {
+    if (captured && (captured.get(rows.connector) ?? 0) !== now) {
       byConnection.delete(id);
       stale = true;
     }
@@ -191,7 +191,17 @@ export async function applyRegistryDelta(
     ...deletes.map(({ id, rows, read }) =>
       deps.queue
         .run(id, "end", () =>
-          applyDelete(insideQueue(planned, id), id, rows, read, hashes),
+          applyDelete(
+            fenceApply(
+              insideQueue(planned, id),
+              rows.connector,
+              epochs.get(rows.connector) ?? 0,
+            ),
+            id,
+            rows,
+            read,
+            hashes,
+          ),
         )
         .catch((error: unknown) => {
           if (error instanceof DeleteEpochChanged) return false;
@@ -211,7 +221,11 @@ export async function applyRegistryDelta(
             );
             if (present.length > 0) return false;
             await saveControl(
-              insideQueue(planned, id),
+              fenceApply(
+                insideQueue(planned, id),
+                rows.connector,
+                epochs.get(rows.connector) ?? 0,
+              ),
               rows.connector,
               rows.ns,
               create,

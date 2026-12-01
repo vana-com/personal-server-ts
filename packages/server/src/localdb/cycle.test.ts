@@ -63,6 +63,7 @@ const OWNER_ROWS = ["own", "sibling", "A", "B", "C"].map((scope) => ({
 const dependencies = () =>
   ({
     queue: connectionQueue(),
+    db: { query: async () => [] },
     registry: { listOwnerRows: async () => LISTED },
     logger: { info: vi.fn(), warn: vi.fn() },
   }) as unknown as LocalSyncDeps;
@@ -504,7 +505,7 @@ describe("local database cycle", () => {
     ]);
     expect(bootstrapConnections).toHaveBeenCalledTimes(1);
     expect(bootstrapConnections).toHaveBeenCalledWith(
-      deps,
+      { ...deps, deleteEpochs: new Map() },
       LISTED,
       expect.any(Map),
     );

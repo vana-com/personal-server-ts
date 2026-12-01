@@ -21,6 +21,7 @@ import {
 } from "../../../core/src/localdb/index.js";
 import { applyConnection } from "../../../core/src/localdb/apply.js";
 import { applyRegistryDelta } from "../../../core/src/localdb/delta-apply.js";
+import { fenceApply } from "../../../core/src/localdb/delete-epoch.js";
 import { runCycle } from "../../../core/src/localdb/cycle.js";
 import {
   CONNECTION_ID,
@@ -108,6 +109,35 @@ it("does not apply a delta queued before a connector delete", async () => {
   const result = await here.sync.applyDelta(delta, epochs);
   expect(result.outcome).toBe("cycle");
   expect(await here.rows()).toEqual([]);
+});
+
+it("applies an uncaptured delta using the current epoch after an earlier delete", async () => {
+  const { here } = await peerCommitted();
+  const delta = await deltaOf(here, [LOG]);
+  await here.db.batch([
+    {
+      sql: "INSERT INTO connector_delete_epochs(connector,epoch,delete_id) VALUES (?,1,'delete')",
+      params: [CONNECTOR],
+    },
+  ]);
+  expect((await here.sync.applyDelta(delta)).outcome).toBe("applied");
+  expect((await here.rows()).some((row) => row.includes("late"))).toBe(true);
+});
+
+it("rolls back the temporary epoch guard after a refused batch", async () => {
+  const { here } = await peerCommitted();
+  await here.db.batch([
+    {
+      sql: "INSERT INTO connector_delete_epochs(connector,epoch,delete_id) VALUES (?,1,'delete')",
+      params: [CONNECTOR],
+    },
+  ]);
+  await expect(
+    fenceApply(here.deps, CONNECTOR, 0).db.batch([{ sql: "SELECT 1" }]),
+  ).rejects.toThrow("delete epoch changed");
+  await expect(
+    fenceApply(here.deps, CONNECTOR, 1).db.batch([{ sql: "SELECT 1" }]),
+  ).resolves.toBeDefined();
 });
 
 it("does not apply a full sync while a connector delete remains unfinished", async () => {
@@ -1024,6 +1054,43 @@ describe("a peer's connection delete", () => {
     await here.cycle();
     expect(here.gets.slice(gets)).toEqual([]);
     expect(await localState(here)).toEqual(await localState(twin));
+  });
+
+  it("does not purge a recreated connection after its epoch changes during a stale delete delta", async () => {
+    const { here, scopes } = await peerDeleted();
+    const delta = await deltaOf(here, scopes);
+    const before = await here.rows();
+    const query = here.db.query.bind(here.db);
+    let raced = false;
+    here.db.query = async (sql, params) => {
+      if (
+        !raced &&
+        sql === "SELECT connector FROM connections WHERE connection_id=?"
+      ) {
+        raced = true;
+        await here.db.batch([
+          {
+            sql: "INSERT INTO connector_delete_epochs(connector,epoch,delete_id) VALUES (?,1,'delete')",
+            params: [CONNECTOR],
+          },
+          {
+            sql: "UPDATE connections SET control_state='active',generation=3,control_version=3 WHERE connection_id=?",
+            params: [CONNECTION_ID],
+          },
+        ]);
+        return [];
+      }
+      return query(sql, params);
+    };
+    expect((await here.sync.applyDelta(delta)).outcome).toBe("cycle");
+    expect(raced).toBe(true);
+    expect(await here.rows()).toEqual(before);
+    expect(
+      await here.db.query(
+        "SELECT control_state,generation FROM connections WHERE connection_id=?",
+        [CONNECTION_ID],
+      ),
+    ).toEqual([{ control_state: "active", generation: 3 }]);
   });
 
   it("a connection left partly applied hands to the cycle, which finishes it (mutation: no partial check)", async () => {

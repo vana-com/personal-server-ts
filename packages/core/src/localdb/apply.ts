@@ -464,7 +464,7 @@ async function control(
     return { kind: "deleted" as const, version: local.control_version };
   if (state.kind === "deleted") {
     await markPartial(writer, id, reuse);
-    await purgeConnection(deps, id, { controlVersion: state.version });
+    await purgeConnection(writer, id, { controlVersion: state.version });
   }
   if (state.kind === "active") {
     const old = await deps.db.query<{ generation: number }>(
@@ -473,7 +473,9 @@ async function control(
     );
     if (connection.generation !== state.generation || old.length > 0) {
       await markPartial(writer, id, reuse);
-      await purgeConnection(deps, id, { controlVersion: state.generation - 1 });
+      await purgeConnection(writer, id, {
+        controlVersion: state.generation - 1,
+      });
       await writer.db.batch([
         {
           sql: `UPDATE stream_state SET head_version=0, head_generation=NULL, head_data_hash=NULL, head_blob=NULL, complete=0, last_delete_version=0, floor_version=NULL, floor_o=NULL, floor_r=NULL WHERE connection_id=?`,

@@ -177,16 +177,22 @@ async function importSource(
     const refused = await importFence(deps, source, binding.epoch);
     if (refused) return { kind: "refused", reason: refused };
     if (connectionId === controlScope(connector, IDENTITYLESS_NS)) {
-      await syncBeforeBegin(
-        {
-          ...deps,
-          queue: {
-            run: (id, kind, work) =>
-              id === connectionId ? work() : deps.queue.run(id, kind, work),
+      try {
+        await syncBeforeBegin(
+          {
+            ...deps,
+            queue: {
+              run: (id, kind, work) =>
+                id === connectionId ? work() : deps.queue.run(id, kind, work),
+            },
           },
-        },
-        connector,
-      );
+          connector,
+        );
+      } catch (error) {
+        if (error instanceof DeleteEpochChanged)
+          return { kind: "refused", reason: "connection_deleted" };
+        throw error;
+      }
     }
     const refreshed = await importFence(deps, source, binding.epoch);
     if (refreshed) return { kind: "refused", reason: refreshed };

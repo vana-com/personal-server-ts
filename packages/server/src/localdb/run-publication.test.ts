@@ -171,14 +171,15 @@ async function collect(
   const statements = [
     {
       sql: `INSERT INTO runs (run_id, connection_id, o, generation, artifact_version, collection_mode,
-              state, last_batch, begin_request, begin_response)
-            VALUES (?, ?, ?, 1, '1.0.0', 'incremental', 'collecting', 0, ?, ?)`,
+              state, last_batch, begin_request, begin_response, delete_connector, delete_epoch)
+            VALUES (?, ?, ?, 1, '1.0.0', 'incremental', 'collecting', 0, ?, ?, ?, 0)`,
       params: [
         runId,
         CONNECTION_ID,
         o,
         BEGIN_REQUEST,
         JSON.stringify({ runId, status: "collecting" }),
+        CONNECTOR,
       ],
     },
   ];
@@ -645,7 +646,11 @@ describe("run publication state", () => {
   it("leaves a run from before the column unknown, even after a later publication", async () => {
     const dir = mkdtempSync(join(process.cwd(), ".run-publication-"));
     const old = openBetterSqlite3(join(dir, "db.sqlite"));
-    const last = MIGRATIONS.length - 1;
+    const last = MIGRATIONS.findIndex((statements) =>
+      statements.some((sql) =>
+        sql.includes("ALTER TABLE run_streams ADD COLUMN publication_state"),
+      ),
+    );
     for (const [index, sqls] of MIGRATIONS.slice(0, last).entries())
       await old.batch([
         ...sqls.map((sql) => ({ sql })),
@@ -709,9 +714,9 @@ describe("run publication state", () => {
     const bare = await makeWorld();
     await bare.deps.db.batch([
       {
-        sql: `INSERT INTO runs (run_id, connection_id, o, generation, artifact_version, collection_mode, state, last_batch)
-              VALUES ('r1', ?, 1000, 1, '1.0.0', 'incremental', 'collecting', 0)`,
-        params: [CONNECTION_ID],
+        sql: `INSERT INTO runs (run_id, connection_id, o, generation, artifact_version, collection_mode, state, last_batch, delete_connector, delete_epoch)
+              VALUES ('r1', ?, 1000, 1, '1.0.0', 'incremental', 'collecting', 0, ?, 0)`,
+        params: [CONNECTION_ID, CONNECTOR],
       },
     ]);
     await createRunEndStore(bare.deps).end(
