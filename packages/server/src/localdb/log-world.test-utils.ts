@@ -304,6 +304,13 @@ export async function world(options: {
       ...(hooks.deleteRetryMs ? { deleteRetryMs: hooks.deleteRetryMs } : {}),
       // A digest `<connector>@<version>` names a connector version; a bare
       // connector name is version 1.
+      streamScopeDeclarations: [
+        {
+          connector: CONNECTOR,
+          sourceId: `https://registry.pdpp.dev/sources/${CONNECTOR}`,
+          streams: names,
+        },
+      ],
       resolveArtifact: (digest) => ({
         connector: digest.split("@")[0]!,
         version: digest.split("@")[1] ?? "1",

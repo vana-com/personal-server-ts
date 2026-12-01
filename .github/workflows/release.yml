@@ -9,6 +9,7 @@ permissions:
   issues: write
   pull-requests: write
   id-token: write
+  checks: read
 
 jobs:
   release:
@@ -25,7 +26,27 @@ jobs:
           registry-url: https://registry.npmjs.org
       - run: npm ci
       - run: npm run build
-      - run: npm test
+      # The merged pull request's head already passed "Test (Node 22)" under
+      # strict up-to-date branch protection, so the same tree is not tested
+      # twice. Any doubt (no PR, no passing check) runs the full suite.
+      - name: Confirm CI passed on the merged pull request
+        id: ci
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+        run: |
+          ok=no
+          pr=$(gh api "repos/$REPO/commits/$SHA/pulls" -q '.[0].number' 2>/dev/null || true)
+          if [ -n "$pr" ]; then
+            head=$(gh api "repos/$REPO/pulls/$pr" -q .head.sha)
+            n=$(gh api "repos/$REPO/commits/$head/check-runs?check_name=Test%20(Node%2022)" -q '[.check_runs[]|select(.conclusion=="success")]|length' 2>/dev/null || echo 0)
+            if [ "${n:-0}" -gt 0 ]; then ok=yes; fi
+          fi
+          echo "PR=${pr:-none} passed=$ok"
+          echo "passed=$ok" >> "$GITHUB_OUTPUT"
+      - if: steps.ci.outputs.passed != 'yes'
+        run: npm test
       - run: npx semantic-release
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

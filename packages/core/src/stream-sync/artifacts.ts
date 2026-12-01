@@ -26,6 +26,7 @@ import type {
 export interface VerifiedArtifact {
   /** The exact bytes the host verified. The resolver hashes them. */
   readonly document: string;
+  readonly sourceId?: string;
   readonly declarations: IntakeDeclarations;
 }
 
@@ -198,7 +199,12 @@ export function manifestArtifact(document: string): VerifiedArtifact | null {
       }),
     );
   }
-  return { document, declarations: { connector, version, streams: declared } };
+  const sourceId = isRecord(parsed.source) ? parsed.source.id : undefined;
+  return {
+    document,
+    ...(typeof sourceId === "string" && sourceId !== "" ? { sourceId } : {}),
+    declarations: { connector, version, streams: declared },
+  };
 }
 
 /** The resolver for connector manifest documents a host verified. */

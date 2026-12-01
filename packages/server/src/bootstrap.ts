@@ -193,6 +193,7 @@ import {
   streamSyncNetwork,
   streamSyncFlagsOn,
 } from "@opendatalabs/personal-server-ts-core/stream-sync";
+import { streamScope } from "@opendatalabs/personal-server-ts-stream-sync";
 import { eraseConnectorLeftovers } from "./stream-sync/erase-connector-leftovers.js";
 import { nodeStreamCrypto } from "./stream-sync/node-stream-crypto.js";
 import {
@@ -1042,6 +1043,7 @@ async function bootstrapServer(
           ...(aliasSpool ? { aliasSpool } : {}),
           resolveArtifact: (digest) =>
             manifestArtifactResolver(pdppAuth?.retainedManifests ?? [])(digest),
+          streamScopeManifests: () => pdppAuth?.retainedManifests ?? [],
           eraseLegacy: (connector) =>
             eraseConnectorLeftovers(connector, {
               storage: rawDataStorage,
@@ -1868,7 +1870,7 @@ async function bootstrapServer(
             connectionId: row.connection_id,
             read: async () => {
               const decision = await local.resolver.resolve({
-                scope: `pdpp.${row.connector}.${row.stream}`,
+                scope: streamScope(row.connector, "", row.stream),
                 connection: row.ns,
                 cursor: null,
                 legacyFile: false,

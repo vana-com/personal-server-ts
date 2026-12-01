@@ -1,3 +1,4 @@
+import type { SourceStreamDeclaration } from "@opendatalabs/personal-server-ts-core/stream-sync-read";
 import type { PsLiteStoragePort } from "./storage.js";
 import { createLegacyRetireRemote } from "@opendatalabs/personal-server-ts-core/localdb";
 import { createPsLiteSeedStaging } from "./seed-staging.js";
@@ -155,10 +156,12 @@ export interface PsLiteSyncOptions {
    */
   streamSyncDeclarations?: ResolveArtifact;
   /**
-   * Verified manifests retained for seed-descriptor admission. Seed profiles
-   * and primary keys must match one of these documents. Default: none.
+   * Verified manifests retained for seed-descriptor admission and public source
+   * scope reads. Seed profiles and primary keys must match one of these documents.
    */
   streamSyncRetainedManifests?: () => readonly string[];
+  /** The public scope declarations extracted from the host's verified manifest catalog. */
+  streamSyncSourceStreams?: readonly SourceStreamDeclaration[];
   /**
    * The stream-sync registry. Default: the gateway client at `config.gateway.url`.
    * A host or test that has no gateway passes its own registry (for example
@@ -718,6 +721,8 @@ export async function createPsLiteSyncManager(
         localSync = createLocalSync(localSyncDeps, {
           aliasScopes: () => LEGACY_SCOPE_BINDINGS.keys(),
           aliasTargets: legacyAliasScopes,
+          streamScopeManifests: options.streamSyncRetainedManifests,
+          streamScopeDeclarations: options.streamSyncSourceStreams,
           // A held registration confers no write authority, whoever asks:
           // the worker reads this before every host call.
           legacyWriteReady: retirementWriteReady,

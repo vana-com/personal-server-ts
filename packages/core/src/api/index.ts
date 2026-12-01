@@ -2856,13 +2856,14 @@ export async function handlePersonalServerDataRequest(
             "STREAM_LIST_UNAVAILABLE",
             "Stream scope listing is not available",
           );
+        const ownerInspection =
+          !listAuth && url.searchParams.get("publicScopes") !== "true";
         const scopes = await deps.streamSyncRead.listScopes({
           canRead: (scope) =>
             !isSystemScope(scope) &&
             (!listAuth || listAuthCovers(listAuth, scope)),
-          // No grant on the request: the owner's view, which serves loads in progress.
-          includeLoading: !listAuth,
-          includeIncomplete: !listAuth,
+          includeLoading: ownerInspection,
+          includeIncomplete: ownerInspection,
         });
         const prefix = url.searchParams.get("scopePrefix") ?? "";
         const filtered = scopes.filter((row) => row.scope.startsWith(prefix));
@@ -3440,6 +3441,7 @@ export async function handlePersonalServerDataRequest(
           legacyFile: false,
           isOwnerView: isOwnerView(authResult),
           includeIncomplete: !inProcess && isOwnerView(authResult),
+          requireComplete: url.searchParams.get("requireComplete") === "true",
           requireRegistered: charge !== null,
           signal: request.signal,
         };

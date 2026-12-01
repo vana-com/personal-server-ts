@@ -171,6 +171,7 @@ export interface IndexedDbPsLiteRuntimeOptions extends Omit<
   streamSyncBlobs?: PsLiteSyncOptions["streamSyncBlobs"];
   /** Retained manifest documents for the delete fence; see `PsLiteSyncOptions`. */
   streamSyncRetainedManifests?: PsLiteSyncOptions["streamSyncRetainedManifests"];
+  streamSyncSourceStreams?: PsLiteSyncOptions["streamSyncSourceStreams"];
   /** Stream-sync design flags, default off; see `PsLiteSyncOptions`. */
   streamSyncPublishWhileCollecting?: PsLiteSyncOptions["streamSyncPublishWhileCollecting"];
   streamSyncProgressiveFirstLoad?: PsLiteSyncOptions["streamSyncProgressiveFirstLoad"];
@@ -477,6 +478,7 @@ export async function createIndexedDbPsLiteRuntime(
       streamSyncStampClock: options.streamSyncStampClock,
       streamSyncBlobs: options.streamSyncBlobs,
       streamSyncRetainedManifests: options.streamSyncRetainedManifests,
+      streamSyncSourceStreams: options.streamSyncSourceStreams,
       streamSyncPublishWhileCollecting:
         options.streamSyncPublishWhileCollecting,
       streamSyncProgressiveFirstLoad: options.streamSyncProgressiveFirstLoad,

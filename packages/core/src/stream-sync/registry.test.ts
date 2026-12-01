@@ -1175,6 +1175,14 @@ describe("an unreachable registry is told apart from a refusing one", () => {
       await expect(read).rejects.toThrow(/valid version/);
     },
   );
+  it("bypasses the fetch cache when confirming a control row is absent", async () => {
+    const fetch = vi.fn(refuse(404));
+    await expect(over(fetch).read(scope)).resolves.toEqual({ found: false });
+    expect(fetch).toHaveBeenCalledExactlyOnceWith(
+      expect.any(String),
+      expect.objectContaining({ cache: "no-store" }),
+    );
+  });
   it("a 4xx is not unavailability", async () => {
     for (const status of [400, 401, 403]) {
       const error = await over(refuse(status))

@@ -144,6 +144,8 @@ export interface PersonalServerScopeUpload {
 
 export interface PersonalServerListDataOptions {
   scopePrefix?: string;
+  /** Use the same complete-scope inventory as grantees. */
+  publicScopes?: boolean;
   limit?: number;
   offset?: number;
   auth?: PersonalServerOwnerAuth;
@@ -198,6 +200,8 @@ export interface PersonalServerReadDataOptions {
   grantId?: string;
   fileId?: string;
   at?: string;
+  /** Only serve a complete stream head, including for an owner. */
+  requireComplete?: boolean;
   auth?: PersonalServerOwnerAuth;
   headers?: Record<string, string>;
 }
@@ -555,6 +559,7 @@ export function dataListPath(
 ): string {
   const params = new URLSearchParams();
   if (options.scopePrefix) params.set("scopePrefix", options.scopePrefix);
+  if (options.publicScopes) params.set("publicScopes", "true");
   if (options.limit !== undefined) params.set("limit", String(options.limit));
   if (options.offset !== undefined)
     params.set("offset", String(options.offset));
@@ -595,6 +600,7 @@ export function dataReadPath(
   if (options.grantId) params.set("grantId", options.grantId);
   if (options.fileId) params.set("fileId", options.fileId);
   if (options.at) params.set("at", options.at);
+  if (options.requireComplete) params.set("requireComplete", "true");
   const query = params.toString();
   return `/v1/data/${encodeURIComponent(scope)}${query ? `?${query}` : ""}`;
 }

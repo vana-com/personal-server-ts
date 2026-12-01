@@ -323,7 +323,7 @@ export function createGatewayStreamSyncRegistry(
   ): Promise<Response> {
     let res: Response;
     try {
-      res = await fetchImpl(url, { signal });
+      res = await fetchImpl(url, { cache: "no-store", signal });
     } catch (cause) {
       throw new RegistryUnavailableError(
         `registry unreachable: ${cause instanceof Error ? cause.message : String(cause)}`,

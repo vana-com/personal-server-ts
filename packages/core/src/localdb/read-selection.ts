@@ -1,7 +1,11 @@
 import {
-  logicalStreamScopeParts,
-  streamReadScope,
+  connectorKey,
+  type ConnectorKey,
 } from "../stream-sync-read/routing.js";
+import {
+  createStreamScopeResolver,
+  type StreamScopeResolver,
+} from "../stream-sync-read/scope-resolution.js";
 import type { SqlReader } from "./driver.js";
 import type { AliasTargets, LocalAliasTarget } from "./resolve.js";
 
@@ -58,7 +62,7 @@ export type Stream = {
   kind: string | null;
 };
 export type Target = {
-  readonly connector: string;
+  readonly connector: ConnectorKey;
   readonly streams: readonly string[];
   readonly alias?: LocalAliasTarget;
 };
@@ -81,9 +85,9 @@ export type Readability = "complete" | "partial" | "incomplete" | "none";
 
 /**
  * The name rule: which connector streams a scope name reads. A logical
- * stream name (`pdpp.<connector>.<stream>`) names one stream of one
- * connector; a name the host admits as a legacy alias names what the host
- * binds it to; any other name reads nothing. The resolver, the scope listing
+ * stream name names the manifest-declared connector streams for its public
+ * source and any native connector streams of the same name. A legacy alias uses its own
+ * projection binding. Any other name reads nothing. The resolver, the scope listing
  * and the history routes all answer from this one rule, so a name that one
  * lists is a name the others serve.
  */
@@ -91,18 +95,25 @@ export function targetsForScope(
   scope: string,
   aliasNames: ReadonlySet<string>,
   aliasTargets: AliasTargets | undefined,
+  scopeResolver: StreamScopeResolver = connectorOnlyReads,
 ): readonly Target[] {
-  const logical = logicalStreamScopeParts(streamReadScope(scope) ?? "");
-  if (logical) {
-    return [{ connector: logical.connector, streams: [logical.stream] }];
+  const physical = scopeResolver.resolve(scope);
+  if (physical) {
+    return physical.map(({ connector, stream }) => ({
+      connector,
+      streams: [stream],
+    }));
   }
   if (!aliasNames.has(scope)) return [];
-  return (aliasTargets?.(scope) ?? []).map((alias) => ({
-    connector: alias.connector,
-    streams: alias.streams,
-    alias,
-  }));
+  return (aliasTargets?.(scope) ?? []).flatMap((alias) => {
+    const connector = connectorKey(alias.connector);
+    return connector === null
+      ? []
+      : [{ connector, streams: alias.streams, alias }];
+  });
 }
+
+export const connectorOnlyReads = createStreamScopeResolver([]);
 
 /** Whether `target` serves without `stream`: the alias names it outside `requiredStreams`. */
 const isOptionalStream = (target: Target, stream: string): boolean =>

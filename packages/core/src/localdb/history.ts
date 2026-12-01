@@ -5,6 +5,11 @@ import {
   bucketAdditionsByLocalDay,
   type AdditionsSummary,
 } from "../additions/summary.js";
+import {
+  parseScope,
+  SCOPE_PREFIX,
+} from "@opendatalabs/personal-server-ts-stream-sync";
+import type { StreamScopeResolver } from "../stream-sync-read/scope-resolution.js";
 import { ProtocolError } from "../errors/catalog.js";
 import type { LocalSyncDeps } from "./deps.js";
 import { readerOf } from "./driver.js";
@@ -127,6 +132,7 @@ export function createLocalHistory(
     /** The host's legacy alias ports; the ones the read route resolves with. */
     readonly aliasScopes?: AliasScopes;
     readonly aliasTargets?: AliasTargets;
+    readonly streamScopes?: () => StreamScopeResolver;
   },
 ): LocalHistory {
   // Every history read is a query: it takes the read connection.
@@ -143,24 +149,44 @@ export function createLocalHistory(
    * The stream a history route reads for `scope`. A legacy alias reads the
    * stream its read serves, from the connection its read picks: the same name
    * rule and the same selection (`read-selection.ts`) as the resolver. Any
-   * other name is `<connector>[~<ns>].<stream>`, with or without `pdpp.`.
+   * other name is a logical stream read or an exact physical scope, with or without `pdpp.`.
    */
   async function locate(scope: string): Promise<Located> {
+    const names = new Set(options.aliasScopes?.() ?? []);
+    if (!names.has(scope)) {
+      const qualified = scope.startsWith(SCOPE_PREFIX)
+        ? scope
+        : SCOPE_PREFIX + scope;
+      const stored = parseScope(qualified);
+      if (stored?.kind === "stream") return stored;
+      scope = qualified;
+    }
     const targets = targetsForScope(
       scope,
-      new Set(options.aliasScopes?.() ?? []),
+      names,
       options.aliasTargets,
-    ).filter((target) => target.alias);
-    if (targets.length === 0) {
-      const name = scope.startsWith("pdpp.") ? scope.slice(5) : scope;
-      const match = /^([^.~]+)(?:~([a-f0-9]{16}|))?\.(.+)$/.exec(name);
-      return match
-        ? { connector: match[1]!, ns: match[2] ?? "", stream: match[3]! }
-        : { gone: "not_found" };
+      options.streamScopes?.(),
+    );
+    let eligible = targets;
+    const [native, ...aliases] = targets;
+    if (native && !native.alias) {
+      // Existing native connectors use the default namespace and keep
+      // their history semantics, including deleted and incomplete heads.
+      if (
+        aliases.length === 0 ||
+        (await connectionsOf(reads, native.connector)).length > 0
+      ) {
+        return {
+          connector: native.connector,
+          stream: native.streams[0]!,
+          ns: "",
+        };
+      }
+      eligible = aliases;
     }
     const picks: Candidate[] = [];
     let sawDeleted = false;
-    for (const target of targets) {
+    for (const target of eligible) {
       const rows = await connectionsOf(reads, target.connector);
       sawDeleted ||= rows.some(
         (c) => c.control_state === "deleted" || c.deleted_at !== null,
