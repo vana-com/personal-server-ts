@@ -112,7 +112,15 @@ export function runStateMigrations(
   // `new Set(...)` / spread throw and brick boot.
   const applied = new Set(Array.isArray(prior?.applied) ? prior.applied : []);
   const log: StateMigrationRunLogEntry[] = Array.isArray(prior?.log)
-    ? [...prior.log]
+    ? prior.log.filter(
+        (entry) =>
+          entry !== null &&
+          typeof entry === "object" &&
+          typeof entry.id === "string" &&
+          typeof entry.ranAt === "string" &&
+          typeof entry.changed === "boolean" &&
+          (entry.detail === undefined || typeof entry.detail === "string"),
+      )
     : [];
 
   for (const migration of migrations) {
