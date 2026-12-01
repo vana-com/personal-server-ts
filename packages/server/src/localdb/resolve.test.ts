@@ -27,7 +27,8 @@ import { openLocalDb } from "../../../core/src/localdb/open.js";
 import { connectionQueue } from "../../../core/src/localdb/queue.js";
 import { createLocalHistory } from "../../../core/src/localdb/history.js";
 import { createLocalListing } from "../../../core/src/localdb/listing.js";
-import { createLocalResolver } from "../../../core/src/localdb/resolve.js";
+import { createStreamScopeResolver } from "../../../core/src/stream-sync-read/scope-resolution.js";
+import { createLocalResolver as createResolver } from "../../../core/src/localdb/resolve.js";
 import type { LocalSyncDeps } from "../../../core/src/localdb/deps.js";
 import { readerOf, type SqlDriver } from "../../../core/src/localdb/driver.js";
 import {
@@ -114,6 +115,22 @@ afterEach(async () => {
   for (const dir of dirs.splice(0))
     rmSync(dir, { recursive: true, force: true });
 });
+const fixtureScopeResolver = createStreamScopeResolver([
+  {
+    connector: CONNECTOR,
+    sourceId: `https://registry.pdpp.dev/sources/${CONNECTOR}`,
+    streams: ["items", "parents", "children", "x", "y"],
+  },
+]);
+function createLocalResolver(
+  deps: Parameters<typeof createResolver>[0],
+  parts: Parameters<typeof createResolver>[1],
+) {
+  return createResolver(deps, {
+    streamScopes: () => fixtureScopeResolver,
+    ...parts,
+  });
+}
 const input = (
   scope = "pdpp.fixture-source.items",
   extra: Partial<ResolveInput> = {},

@@ -7,6 +7,7 @@ import {
   logicalStreamScopeParts,
   legacyConnectorOfReadName,
   sourceKeyFromId,
+  streamReadScope,
   sourceStreamReadName,
   type ConnectorKey,
   type SourceKey,
@@ -101,8 +102,15 @@ export function createStreamScopeResolver(
 
   return {
     resolvePublic,
-    /** Public source names take precedence over old connector-key read names. */
-    resolve(name: string): readonly ResolvedPhysicalScope[] | null {
+    /** Connector-key fallback is reserved for the owner's inventory and inspection. */
+    resolve(
+      name: string,
+      publicOnly = false,
+    ): readonly ResolvedPhysicalScope[] | null {
+      if (publicOnly) {
+        const logical = streamReadScope(name);
+        return logical ? (resolvePublic(logical) ?? []) : null;
+      }
       const stored = parseScope(name);
       if (stored?.kind === "stream" && stored.ns === "") {
         const connector = connectorKey(stored.connector);

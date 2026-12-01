@@ -96,8 +96,9 @@ export function targetsForScope(
   aliasNames: ReadonlySet<string>,
   aliasTargets: AliasTargets | undefined,
   scopeResolver: StreamScopeResolver = connectorOnlyReads,
+  publicOnly = false,
 ): readonly Target[] {
-  const physical = scopeResolver.resolve(scope);
+  const physical = scopeResolver.resolve(scope, publicOnly);
   if (physical) {
     return physical.map(({ connector, stream }) => ({
       connector,

@@ -18,4 +18,7 @@ export type {
   ImportProblem,
 } from "./service.js";
 
-export type { SourceStreamDeclaration } from "./scope-resolution.js";
+export {
+  createStreamScopeResolver,
+  type SourceStreamDeclaration,
+} from "./scope-resolution.js";

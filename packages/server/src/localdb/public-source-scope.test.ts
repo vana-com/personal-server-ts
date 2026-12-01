@@ -76,3 +76,48 @@ describe("synced data requested under a public source key", () => {
     expect(grantListing.map((entry) => entry.scope)).toEqual([scope]);
   });
 });
+
+it.each([
+  ["a different declared source", ["https://registry.pdpp.dev/sources/other"]],
+  ["no manifest at cold start", []],
+] as const)(
+  "does not widen a public grant with %s",
+  async (_name, sourceIds) => {
+    const { remote, local } = await databaseReadFixture(
+      "github",
+      sourceIds.map((id) =>
+        JSON.stringify({
+          connector_key: "github",
+          source: { id },
+          version: "1",
+          streams: [{ name: "profile", primary_key: ["id"] }],
+        }),
+      ),
+    );
+    await remote.head("profile", [{ id: "other-account-data" }]);
+    await local.apply();
+    const scope = "pdpp.github.profile";
+    expect(
+      await local.listing.listScopes({
+        canRead: (name) => name === scope,
+        publicOnly: true,
+      }),
+    ).toEqual([]);
+    expect(
+      await local.history.versions({
+        scope,
+        limit: 1,
+        offset: 0,
+        publicOnly: true,
+      }),
+    ).toEqual({ ok: false, reason: "not_found" });
+    for (const input of [
+      resolveInput(scope, false),
+      { ...resolveInput(scope, true), requireComplete: true },
+    ]) {
+      const read = await local.resolver.resolve(input);
+      if ("body" in read) await read.body.cancel();
+      expect(read).toMatchObject({ kind: "unavailable", reason: "no_data" });
+    }
+  },
+);

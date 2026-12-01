@@ -2863,6 +2863,9 @@ export async function handlePersonalServerDataRequest(
           // No grant on the request: the owner's view, which serves loads in progress.
           includeLoading: !listAuth,
           includeIncomplete: !listAuth,
+          ...((listAuth || url.searchParams.get("publicScopes") === "true") && {
+            publicOnly: true,
+          }),
         });
         const prefix = url.searchParams.get("scopePrefix") ?? "";
         const filtered = scopes.filter((row) => row.scope.startsWith(prefix));
@@ -3124,6 +3127,7 @@ export async function handlePersonalServerDataRequest(
         }
         const result = await deps.history.versions({
           scope: scopeResult.scope,
+          ...(listAuth && { publicOnly: true }),
           limit,
           offset,
           ...(cursor === undefined ? {} : { cursor }),
@@ -3225,6 +3229,7 @@ export async function handlePersonalServerDataRequest(
         }
         const result = await deps.history.lineage({
           scope: scopeResult.scope,
+          ...(!isOwnerView(authResult) && { publicOnly: true }),
           version: historyVersion,
         });
         if (!result.ok) {

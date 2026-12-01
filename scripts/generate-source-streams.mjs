@@ -1,11 +1,14 @@
 import { execFileSync } from "node:child_process";
-import { writeFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { format } from "prettier";
 
-const [repository, ref] = process.argv.slice(2);
+const check = process.argv.includes("--check");
+const [repository, ref] = process.argv
+  .slice(2)
+  .filter((arg) => arg !== "--check");
 if (!repository || !ref)
   throw new Error(
-    "Usage: node scripts/generate-source-streams.mjs <data-connectors checkout> <ref>",
+    "Usage: node scripts/generate-source-streams.mjs <data-connectors checkout> <ref> [--check]",
   );
 
 const git = (...args) =>
@@ -48,10 +51,17 @@ import type { SourceStreamDeclaration } from "../scope-resolution.js";
 export const sourceStreams: readonly SourceStreamDeclaration[] =
   ${JSON.stringify(declarations, null, 2)};
 `;
-writeFileSync(
-  new URL(
-    "../packages/core/src/stream-sync-read/declarations/source-streams.generated.test-helper.ts",
-    import.meta.url,
-  ),
-  await format(contents, { parser: "typescript" }),
+const output = new URL(
+  "../packages/core/src/stream-sync-read/declarations/source-streams.generated.test-helper.ts",
+  import.meta.url,
 );
+const formatted = await format(contents, { parser: "typescript" });
+if (check) {
+  if (readFileSync(output, "utf8") !== formatted) {
+    throw new Error(
+      `Source stream fixture drifts from data-connectors at ${revision}`,
+    );
+  }
+} else {
+  writeFileSync(output, formatted);
+}

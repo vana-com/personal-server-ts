@@ -94,6 +94,8 @@ export interface LocalListing {
     readonly includeLoading?: boolean;
     /** Owner inspection of installed incomplete logical streams; never grant listings. */
     readonly includeIncomplete?: boolean;
+    /** Logical streams require public manifest evidence. */
+    readonly publicOnly?: boolean;
   }): Promise<readonly ListedScope[]>;
   /**
    * `audit` adds what two devices are compared by: a digest of each live,
@@ -169,6 +171,7 @@ export function createLocalListing(
   async function readSnapshot(
     progressive: boolean,
     includeIncomplete: boolean,
+    publicOnly: boolean,
   ): Promise<readonly Entry[]> {
     const rows = await reads.db.query<SelectionConnection>(
       `SELECT connection_id, connector, ns, generation,
@@ -262,7 +265,13 @@ export function createLocalListing(
     }
     const aliasNames = new Set(deps.aliasScopes?.() ?? []);
     const targets = (scope: string): readonly Target[] =>
-      targetsForScope(scope, aliasNames, deps.aliasTargets, scopeResolver);
+      targetsForScope(
+        scope,
+        aliasNames,
+        deps.aliasTargets,
+        scopeResolver,
+        publicOnly,
+      );
     for (const scope of aliasNames) {
       if (targets(scope).some(({ connector }) => byConnector.has(connector)))
         candidates.add(scope);
@@ -463,11 +472,15 @@ export function createLocalListing(
   // Overlapping calls share one read of local state; the next call after it
   // settles starts a new one, so nothing is served from a cache.
   const inflight = new Map<string, Promise<readonly Entry[]>>();
-  const snapshot = (progressive: boolean, includeIncomplete: boolean) => {
-    const key = `${progressive}:${includeIncomplete}`;
+  const snapshot = (
+    progressive: boolean,
+    includeIncomplete: boolean,
+    publicOnly: boolean,
+  ) => {
+    const key = `${progressive}:${includeIncomplete}:${publicOnly}`;
     const running =
       inflight.get(key) ??
-      readSnapshot(progressive, includeIncomplete).finally(() => {
+      readSnapshot(progressive, includeIncomplete, publicOnly).finally(() => {
         if (inflight.get(key) === running) inflight.delete(key);
       });
     inflight.set(key, running);
@@ -475,13 +488,19 @@ export function createLocalListing(
   };
 
   return {
-    async listScopes({ canRead, includeLoading, includeIncomplete }) {
+    async listScopes({
+      canRead,
+      includeLoading,
+      includeIncomplete,
+      publicOnly,
+    }) {
       const out: ListedScope[] = [];
       const progressive =
         includeLoading === true && deps.progressiveFirstLoad === true;
       for (const entry of await snapshot(
         progressive,
         includeIncomplete === true,
+        publicOnly === true,
       )) {
         try {
           if (!(await canRead(entry.scope))) continue;

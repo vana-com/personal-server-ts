@@ -144,6 +144,8 @@ export interface PersonalServerScopeUpload {
 
 export interface PersonalServerListDataOptions {
   scopePrefix?: string;
+  /** List only manifest-backed logical streams and readable legacy aliases. */
+  publicScopes?: boolean;
   limit?: number;
   offset?: number;
   auth?: PersonalServerOwnerAuth;
@@ -557,6 +559,7 @@ export function dataListPath(
 ): string {
   const params = new URLSearchParams();
   if (options.scopePrefix) params.set("scopePrefix", options.scopePrefix);
+  if (options.publicScopes) params.set("publicScopes", "true");
   if (options.limit !== undefined) params.set("limit", String(options.limit));
   if (options.offset !== undefined)
     params.set("offset", String(options.offset));
