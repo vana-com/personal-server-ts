@@ -293,19 +293,21 @@ async function runJob(
       !logResult.value.found
     )
       return { kind: "applied" } as const;
-    if (initial.kind !== "active") {
-      if (initial.kind === "deleted")
-        await clearPartial(
-          fenceApply(
-            deps,
-            connection.connector,
-            epochs.get(connection.connector) ?? 0,
-          ),
-          id,
-          reuse,
-        );
-      return { kind: "deferred", reason: "inactive-control" } as const;
+    if (initial.kind === "deleted") {
+      await clearPartial(
+        fenceApply(
+          deps,
+          connection.connector,
+          epochs.get(connection.connector) ?? 0,
+        ),
+        id,
+        reuse,
+      );
+      // The authoritative tombstone has already purged this connection.
+      return { kind: "applied" } as const;
     }
+    if (initial.kind !== "active")
+      return { kind: "deferred", reason: "inactive-control" } as const;
     // A reserved row this build cannot read is the answer, whatever the
     // current log's fetch did: check the listing first.
     if (flight.listed) refuseReservedRows(flight.listed, connection, hashes);
