@@ -95,6 +95,17 @@ export function runStateMigrations(
   const migrations = options.migrations ?? STATE_MIGRATIONS;
   const now = options.now ?? (() => new Date().toISOString());
   const maxLog = options.maxLog ?? DEFAULT_MAX_LOG;
+  const diagnose = (
+    level: keyof StateMigrationLogger,
+    obj: unknown,
+    message: string,
+  ) => {
+    try {
+      ctx.logger?.[level](obj, message);
+    } catch {
+      // Diagnostics do not change the migration outcome or prevent boot.
+    }
+  };
 
   // Defensive: state.json is parsed untyped, so a corrupt or hand-edited file
   // can carry non-array `applied`/`log` (e.g. `{}`). Coerce rather than let
@@ -112,14 +123,15 @@ export function runStateMigrations(
       needed = migration.check(ctx);
     } catch (err) {
       // Leave unmarked so a transient failure retries on the next boot.
-      try {
-        ctx.logger?.warn(
-          { migration: migration.id, error: (err as Error).message },
-          "State migration check failed; skipping",
-        );
-      } catch {
-        // A diagnostic failure must not prevent the next migration check.
-      }
+      diagnose(
+        "warn",
+        {
+          migration: migration.id,
+          error:
+            err instanceof Error ? err.message : "Unknown migration failure",
+        },
+        "State migration check failed; skipping",
+      );
       continue;
     }
 
@@ -148,7 +160,8 @@ export function runStateMigrations(
             detail: result.detail,
           });
         }
-        ctx.logger?.info(
+        diagnose(
+          "info",
           {
             migration: migration.id,
             changed: result.changed,
@@ -158,8 +171,13 @@ export function runStateMigrations(
         );
       } catch (err) {
         // A failed repair must not be recorded as applied — retry next boot.
-        ctx.logger?.warn(
-          { migration: migration.id, error: (err as Error).message },
+        diagnose(
+          "warn",
+          {
+            migration: migration.id,
+            error:
+              err instanceof Error ? err.message : "Unknown migration failure",
+          },
           "State migration failed; leaving state unchanged",
         );
         continue;
