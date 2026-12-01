@@ -82,7 +82,7 @@ export function createStreamScopeResolver(
   }
 
   return {
-    /** A logical name addresses its native connector and its verified aliases. */
+    /** A logical name addresses its native connector first, then its verified aliases. */
     resolve(name: string): readonly ResolvedPhysicalScope[] | null {
       const stored = parseScope(name);
       if (stored?.kind === "stream" && stored.ns === "") {

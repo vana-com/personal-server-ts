@@ -495,11 +495,7 @@ export function createLocalResolver(
       return deleted();
     }
     if (connection.control_state === "foreign") return { kind: "key_mismatch" };
-    const includeIncomplete =
-      input.isOwnerView &&
-      input.includeIncomplete === true &&
-      !input.requireRegistered &&
-      !candidate.target.alias;
+    const includeIncomplete = input.includeIncomplete === true && !alias;
     const all = await streams(connection.connection_id, includeIncomplete);
     const { streams: installed, missingRequired } = servedStreams(
       candidate.target,
@@ -812,7 +808,7 @@ export function createLocalResolver(
       const built = await deps.queue.run(
         chosen.connection.connection_id,
         "end",
-        () => build({ ...input, scope }, chosen, spool),
+        () => build({ ...input, scope, includeIncomplete }, chosen, spool),
       );
       // An alias is projected outside the queue: its check may wait for
       // memory that a paused client holds, and the queue must not wait with

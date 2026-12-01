@@ -167,15 +167,26 @@ export function createLocalHistory(
       options.aliasTargets,
       options.streamScopes?.(),
     );
-    // A single direct target is the native connector. Preserve history's
-    // default namespace and let the history query check its head and frontier.
-    if (targets.length === 1 && !targets[0]!.alias) {
-      const { connector, streams } = targets[0]!;
-      return { connector, stream: streams[0]!, ns: "" };
+    let eligible = targets;
+    const [native, ...aliases] = targets;
+    if (native && !native.alias) {
+      // Existing native connectors use the default namespace and keep
+      // their history semantics, including deleted and incomplete heads.
+      if (
+        aliases.length === 0 ||
+        (await connectionsOf(reads, native.connector)).length > 0
+      ) {
+        return {
+          connector: native.connector,
+          stream: native.streams[0]!,
+          ns: "",
+        };
+      }
+      eligible = aliases;
     }
     const picks: Candidate[] = [];
     let sawDeleted = false;
-    for (const target of targets) {
+    for (const target of eligible) {
       const rows = await connectionsOf(reads, target.connector);
       sawDeleted ||= rows.some(
         (c) => c.control_state === "deleted" || c.deleted_at !== null,
