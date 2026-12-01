@@ -52,6 +52,8 @@ interface Load extends Record<string, string | number> {
   generation: number;
   base: number;
   preview_done: number;
+  delete_connector: string;
+  delete_epoch: number;
 }
 const bodyColumns = [
   "connection_id",
@@ -82,11 +84,35 @@ async function runBootstrap(input: {
   fetch: (ref: SegmentRef) => Promise<Segment>;
   state: LogState;
 }): Promise<number | null> {
-  const { deps, connectionId, generation, base, head, refs } = input;
+  const { connectionId, generation, base, head, refs } = input;
+  let deps = input.deps;
+  const originalDb = deps.db;
+  const [binding] = await deps.db.query<{ connector: string; epoch: number }>(
+    `SELECT c.connector,COALESCE((SELECT epoch FROM connector_delete_epochs e WHERE e.connector=c.connector),0) AS epoch FROM connections c WHERE c.connection_id=?`,
+    [connectionId],
+  );
+  if (!binding) throw new Error("bootstrap: connection gone");
   let [load] = await deps.db.query<Load>(
     "SELECT * FROM bootstrap_load WHERE id=1",
   );
   if (load && load.connection_id !== connectionId) return 0;
+  if (load) {
+    if (
+      load.delete_connector == null ||
+      load.delete_epoch == null ||
+      binding.connector !== load.delete_connector ||
+      binding.epoch !== load.delete_epoch
+    ) {
+      await deps.db.batch([
+        { sql: "DROP TABLE IF EXISTS bootstrap_records" },
+        { sql: "DELETE FROM bootstrap_preview" },
+        { sql: "DELETE FROM bootstrap_deletions" },
+        { sql: "DELETE FROM bootstrap_segments" },
+        { sql: "DELETE FROM bootstrap_load" },
+      ]);
+      throw new Error("bootstrap: delete epoch changed");
+    }
+  }
   if (!load) {
     const [held] = await deps.db.query<{ n: number }>(
       `SELECT
@@ -120,13 +146,60 @@ async function runBootstrap(input: {
   if (!load) {
     await deps.db.batch([
       {
-        sql: "INSERT INTO bootstrap_load(id,connection_id,generation,base) VALUES(1,?,?,?)",
-        params: [connectionId, generation, base],
+        sql: `INSERT INTO bootstrap_load(id,connection_id,generation,base,delete_connector,delete_epoch)
+          SELECT 1,?,?,?,?,? WHERE COALESCE((SELECT epoch FROM connector_delete_epochs WHERE connector=?),0)=?`,
+        params: [
+          connectionId,
+          generation,
+          base,
+          binding.connector,
+          binding.epoch,
+          binding.connector,
+          binding.epoch,
+        ],
       },
+      {
+        sql: "CREATE TEMP TABLE bootstrap_begin_guard(ok INTEGER CONSTRAINT bootstrap_delete_epoch CHECK(ok=1))",
+      },
+      {
+        sql: "INSERT INTO bootstrap_begin_guard SELECT EXISTS(SELECT 1 FROM bootstrap_load WHERE id=1 AND connection_id=?)",
+        params: [connectionId],
+      },
+      { sql: "DROP TABLE bootstrap_begin_guard" },
       { sql: schema.table },
     ]);
-    load = { connection_id: connectionId, generation, base, preview_done: 0 };
+    load = {
+      connection_id: connectionId,
+      generation,
+      base,
+      preview_done: 0,
+      delete_connector: binding.connector,
+      delete_epoch: binding.epoch,
+    };
   }
+  const bound = load;
+  deps = {
+    ...deps,
+    db: new Proxy(originalDb, {
+      get(target, property) {
+        if (property === "batch")
+          return (statements: readonly SqlStatement[]) =>
+            target.batch([
+              ...statements,
+              {
+                sql: "CREATE TEMP TABLE bootstrap_epoch_guard(ok INTEGER CONSTRAINT bootstrap_delete_epoch CHECK(ok=1))",
+              },
+              {
+                sql: `INSERT INTO bootstrap_epoch_guard SELECT ?=COALESCE((SELECT epoch FROM connector_delete_epochs WHERE connector=?),0)`,
+                params: [bound.delete_epoch, bound.delete_connector],
+              },
+              { sql: "DROP TABLE bootstrap_epoch_guard" },
+            ]);
+        const value = Reflect.get(target, property) as unknown;
+        return typeof value === "function" ? value.bind(target) : value;
+      },
+    }),
+  };
   const target = refs.at(-1)!;
   const versions = new Map(
     (

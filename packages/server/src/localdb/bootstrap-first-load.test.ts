@@ -1,4 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
 import type * as StreamSync from "@opendatalabs/personal-server-ts-stream-sync";
 import {
   applyConnection,
@@ -138,6 +141,124 @@ async function history(w: World) {
   return p;
 }
 describe("disk-backed bootstrap swap", () => {
+  it("refuses a bootstrap landing after its connector epoch advances", async () => {
+    const w = await world({ streams: 1 });
+    await history(w);
+    const d = await connect(w, "epoch-race");
+    const batch = d.db.batch.bind(d.db);
+    let bumped = false;
+    d.db.batch = async (statements) => {
+      if (
+        !bumped &&
+        statements.some((s) =>
+          s.sql.includes("CREATE TEMP TABLE bootstrap_guard"),
+        )
+      ) {
+        bumped = true;
+        await batch([
+          {
+            sql: "INSERT INTO connector_delete_epochs(connector,epoch,delete_id) VALUES (?,1,'delete')",
+            params: [CONNECTOR],
+          },
+          {
+            sql: "DELETE FROM records WHERE connection_id=?",
+            params: [CONNECTION_ID],
+          },
+        ]);
+      }
+      return batch(statements);
+    };
+    await expect(applyConnection(d.deps, CONNECTION_ID)).rejects.toThrow();
+    expect(bumped).toBe(true);
+    expect(await d.rows()).toEqual([]);
+  });
+  it("continues bootstrap when another connector's epoch advances", async () => {
+    const w = await world({ streams: 1 });
+    const publisher = await history(w);
+    const d = await connect(w, "other-epoch");
+    const batch = d.db.batch.bind(d.db);
+    let bumped = false;
+    d.db.batch = async (statements) => {
+      if (
+        !bumped &&
+        statements.some((s) =>
+          s.sql.includes("CREATE TEMP TABLE bootstrap_guard"),
+        )
+      ) {
+        bumped = true;
+        await batch([
+          {
+            sql: "INSERT INTO connector_delete_epochs(connector,epoch,delete_id) VALUES ('other',1,'delete')",
+          },
+        ]);
+      }
+      return batch(statements);
+    };
+    await applyConnection(d.deps, CONNECTION_ID);
+    expect(bumped).toBe(true);
+    expect(await d.rows()).toEqual(await publisher.rows());
+  });
+  it("does not resume a bootstrap from an earlier delete epoch after restart", async () => {
+    mkdirSync(join(homedir(), ".tmp"), { recursive: true });
+    const root = mkdtempSync(join(homedir(), ".tmp", "bootstrap-epoch-"));
+    const w = await world({ streams: 1 });
+    await history(w);
+    const d = await w.device("epoch-restart", {
+      progressiveFirstLoad: true,
+      keyedFirstLoad: false,
+      dbFile: join(root, "db.sqlite"),
+    });
+    Object.assign(d.deps, { bootstrapFirstLoad: true });
+    await d.db.batch([
+      {
+        sql: "INSERT INTO connections(connection_id,connector,ns,generation,control_state,control_version) VALUES (?,?,'',1,'active',1)",
+        params: [CONNECTION_ID, CONNECTOR],
+      },
+    ]);
+    const batch = d.db.batch.bind(d.db);
+    let interrupted = false;
+    d.db.batch = async (statements) => {
+      if (
+        !interrupted &&
+        statements.some((s) =>
+          s.sql.includes("CREATE TEMP TABLE bootstrap_guard"),
+        )
+      ) {
+        interrupted = true;
+        throw new Error("interrupted");
+      }
+      return batch(statements);
+    };
+    try {
+      await expect(applyConnection(d.deps, CONNECTION_ID)).rejects.toThrow(
+        "interrupted",
+      );
+      expect(
+        await d.db.query("SELECT delete_epoch FROM bootstrap_load"),
+      ).toEqual([{ delete_epoch: 0 }]);
+      await batch([
+        {
+          sql: "INSERT INTO connector_delete_epochs(connector,epoch,delete_id) VALUES (?,1,'delete')",
+          params: [CONNECTOR],
+        },
+        {
+          sql: "DELETE FROM records WHERE connection_id=?",
+          params: [CONNECTION_ID],
+        },
+      ]);
+      const restarted = await d.restart();
+      await expect(
+        applyConnection(restarted.deps, CONNECTION_ID),
+      ).rejects.toThrow("delete epoch changed");
+      expect(await restarted.db.query("SELECT * FROM records")).toEqual([]);
+      expect(await restarted.db.query("SELECT * FROM bootstrap_load")).toEqual(
+        [],
+      );
+      await restarted.sync.close();
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
   it("starts tail reads after preview commits and overlaps them with a heap commit", async () => {
     const w = await world({ streams: 1 });
     const p = await history(w);

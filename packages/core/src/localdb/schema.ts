@@ -784,4 +784,8 @@ END`,
     `ALTER TABLE runs ADD COLUMN delete_epoch INTEGER NOT NULL DEFAULT 0`,
     `UPDATE runs SET delete_connector=(SELECT connector FROM connections c WHERE c.connection_id=runs.connection_id)`,
   ],
+  [
+    `ALTER TABLE bootstrap_load ADD COLUMN delete_connector TEXT`,
+    `ALTER TABLE bootstrap_load ADD COLUMN delete_epoch INTEGER`,
+  ],
 ];

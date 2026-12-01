@@ -19,9 +19,13 @@ The model abstracts each write as one atomic action. It does not model SQL
 schema, cursor updates, multiple deletes or connectors, restart, or the separate
 storage and publication systems. It does not prove that the code implements
 the model. Intake binds the epoch in `runs` and checks it in batch, end, and
-cursor-fold transactions. This does not cover all record writers:
+cursor-fold transactions. Bootstrap saves the epoch in `bootstrap_load` and
+checks each of its transactions, including after restart. The surrounding sync
+plan is not yet bound before its network reads, so this is not a complete
+fence against a plan that predates the delete. Other record writers also need
+work:
 
-- Segment and keyed log application, bootstrap hydration, seed and legacy
+- Segment and keyed log application, seed and legacy
   import, and delete recovery are not yet bound to this epoch. Their work can
   span transactions and, in some cases, restart. Do not treat intake fencing
   as complete protection against local resurrection.
