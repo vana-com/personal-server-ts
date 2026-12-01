@@ -245,6 +245,7 @@ export interface ResolveLineageSourcesInput {
 export async function resolveLineageSources(
   input: ResolveLineageSourcesInput,
 ): Promise<ResolvedLineageSource[]> {
+  if (input.sources.length === 0) return [];
   const ownId = computeDataPointId(input.serverOwner, input.scope);
   const self = input.sources.find((id) => id === ownId);
   if (self) {
