@@ -25,6 +25,7 @@ import {
   type LogStreamMeta,
 } from "@opendatalabs/personal-server-ts-stream-sync";
 import type { LocalSyncDeps } from "./deps.js";
+import { scratchDriver } from "./delete-epoch.js";
 import { fetchSegment, fetchSnapshotPart } from "./log-apply.js";
 import { prepareOperations, tombstoneStatements } from "./log-batch.js";
 import { readLogState } from "./log-state.js";
@@ -40,8 +41,9 @@ export async function recoverLogTombstones(
   deps: LocalSyncDeps,
   connectionId: string,
 ): Promise<void> {
-  const done = recovered.get(deps.db) ?? new Set<string>();
-  recovered.set(deps.db, done);
+  const db = scratchDriver(deps.db);
+  const done = recovered.get(db) ?? new Set<string>();
+  recovered.set(db, done);
   if (done.has(connectionId)) return;
   const log = await readLogState(deps, connectionId);
   const [connection] = await deps.db.query<{ connector: string; ns: string }>(

@@ -5,6 +5,7 @@ import {
 import { syncBeforeBegin } from "./bootstrap.js";
 import { EXPLICIT_DELETE_RANK } from "./log-batch.js";
 import { recoverLogTombstones } from "./log-tombstone-recovery.js";
+import { DeleteEpochChanged, fenceApply } from "./delete-epoch.js";
 import { TEMP_TABLES, mergeIncoming, withOrigin } from "./merge.js";
 import {
   stageImportSnapshot,
@@ -132,8 +133,13 @@ async function importSource(
   source: ImportSource,
 ): Promise<LegacyImportResult> {
   const { connectionId, connector, stream } = source.target;
-  const [meta] = await deps.db.query<{ owner: string; network: string }>(
-    "SELECT owner, network FROM db_meta WHERE id = 1",
+  const [meta] = await deps.db.query<{
+    owner: string;
+    network: string;
+    epoch: number;
+  }>(
+    "SELECT owner, network, COALESCE((SELECT epoch FROM connector_delete_epochs WHERE connector=?),0) AS epoch FROM db_meta WHERE id = 1",
+    [connector],
   );
   if (
     meta?.owner !== source.owner.toLowerCase() ||
@@ -141,28 +147,69 @@ async function importSource(
     meta.network !== source.network
   )
     return { kind: "refused", reason: "owner_mismatch" };
+  await deps.db.batch([
+    {
+      sql: `INSERT OR IGNORE INTO import_delete_epochs(source,revision,connection_id,stream,connector,epoch)
+      SELECT ?,?,?,?,?,? WHERE COALESCE((SELECT epoch FROM connector_delete_epochs WHERE connector=?),0)=?`,
+      params: [
+        source.source,
+        source.revision,
+        connectionId,
+        stream,
+        connector,
+        meta.epoch,
+        connector,
+        meta.epoch,
+      ],
+    },
+  ]);
+  const [binding] = await deps.db.query<{ connector: string; epoch: number }>(
+    "SELECT connector,epoch FROM import_delete_epochs WHERE source=? AND revision=? AND connection_id=? AND stream=?",
+    [source.source, source.revision, connectionId, stream],
+  );
+  if (
+    !binding ||
+    binding.connector !== connector ||
+    binding.epoch !== meta.epoch
+  )
+    return { kind: "refused", reason: "connection_deleted" };
   return deps.queue.run(connectionId, "end", async () => {
-    const refused = await importFence(deps, source);
+    const refused = await importFence(deps, source, binding.epoch);
     if (refused) return { kind: "refused", reason: refused };
     if (connectionId === controlScope(connector, IDENTITYLESS_NS)) {
-      await syncBeforeBegin(
-        {
-          ...deps,
-          queue: {
-            run: (id, kind, work) =>
-              id === connectionId ? work() : deps.queue.run(id, kind, work),
+      try {
+        await syncBeforeBegin(
+          {
+            ...deps,
+            queue: {
+              run: (id, kind, work) =>
+                id === connectionId ? work() : deps.queue.run(id, kind, work),
+            },
           },
-        },
-        connector,
-      );
+          connector,
+        );
+      } catch (error) {
+        if (error instanceof DeleteEpochChanged)
+          return { kind: "refused", reason: "connection_deleted" };
+        throw error;
+      }
     }
-    const refreshed = await importFence(deps, source);
+    const refreshed = await importFence(deps, source, binding.epoch);
     if (refreshed) return { kind: "refused", reason: refreshed };
     if (source.exclusions.length > 0)
       return { kind: "refused", reason: "invalid_record" };
     // A fill needs every deletion this device has made. The build before
     // `late-seed` kept none of its own published ones; the log still has them.
-    await recoverLogTombstones(deps, connectionId);
+    try {
+      await recoverLogTombstones(
+        fenceApply(deps, connector, binding.epoch),
+        connectionId,
+      );
+    } catch (error) {
+      if (error instanceof DeleteEpochChanged)
+        return { kind: "refused", reason: "connection_deleted" };
+      throw error;
+    }
     const op = deps.newOp();
     await deps.db.batch(TEMP_TABLES.map((sql) => ({ sql })));
     let receiptCommitted = false;
@@ -195,7 +242,7 @@ async function importSource(
           )
         )[0]!.n;
       let lastRow: ImportRow | null = null;
-      const guard = guardImport(source, op);
+      const guard = guardImport(source, op, binding.epoch);
       const merge = [
         ...fillOnly(op, connectionId),
         ...mergeIncoming(op, connectionId),
@@ -258,7 +305,7 @@ async function importSource(
           todo.push(row);
         }
         if (todo.length === 0) return null;
-        const fence = await importFence(deps, source);
+        const fence = await importFence(deps, source, binding.epoch);
         if (fence) return fence;
         await deps.db.batch(
           withOrigin("import", [
@@ -344,7 +391,7 @@ async function importSource(
         }
         await stageImportDeletions(deps.db, op, keys);
       }
-      const fence = await importFence(deps, source);
+      const fence = await importFence(deps, source, binding.epoch);
       if (fence) return { kind: "refused", reason: fence };
       const [high] = await deps.db.query<{ seq: number }>(
         "SELECT coalesce(max(seq),0) AS seq FROM record_changes WHERE connection_id = ? AND stream = ?",
@@ -414,7 +461,7 @@ async function importSource(
       };
     } catch (error) {
       if (receiptCommitted) throw error;
-      const fence = await importFence(deps, source);
+      const fence = await importFence(deps, source, binding.epoch);
       if (fence) return { kind: "refused", reason: fence };
       if (
         error instanceof Error &&
@@ -457,7 +504,13 @@ const RETIRED_SCOPE =
 async function importFence(
   deps: LocalSyncDeps,
   source: ImportSource,
+  epoch: number,
 ): Promise<Extract<LegacyImportResult, { kind: "refused" }>["reason"] | null> {
+  const [current] = await deps.db.query<{ epoch: number }>(
+    "SELECT COALESCE((SELECT epoch FROM connector_delete_epochs WHERE connector=?),0) AS epoch",
+    [source.target.connector],
+  );
+  if (current?.epoch !== epoch) return "connection_deleted";
   const [row] = await deps.db.query<{
     generation: number;
     control_state: string;
@@ -566,7 +619,11 @@ function markBlockedRows(op: string, connectionId: string): SqlStatement[] {
 
 /** Enforce the fence in the merge transaction too, closing the read/commit gap.
  * This TEMP assertion is operation-scoped and never authorizes deletion. */
-function guardImport(source: ImportSource, op: string): SqlStatement[] {
+function guardImport(
+  source: ImportSource,
+  op: string,
+  epoch: number,
+): SqlStatement[] {
   const {
     connectionId,
     connector,
@@ -580,9 +637,11 @@ function guardImport(source: ImportSource, op: string): SqlStatement[] {
       sql: "CREATE TEMP TABLE IF NOT EXISTS import_guard (op TEXT PRIMARY KEY, ok INTEGER NOT NULL CHECK(ok = 1))",
     },
     {
-      sql: `INSERT INTO import_guard SELECT ?, CASE WHEN EXISTS(SELECT 1 FROM connections c WHERE c.connection_id = ? AND c.connector = ? AND c.generation = 1 AND c.control_state IN ('active','absent') AND c.deleted_at IS NULL AND NOT EXISTS(SELECT 1 FROM delete_intents d WHERE d.connector = c.connector) AND NOT EXISTS(SELECT 1 FROM legacy_retirements r WHERE r.connector = c.connector AND (r.state = 'open' OR ${RETIRED_SCOPE}))) AND NOT EXISTS(SELECT 1 FROM stream_state s WHERE s.connection_id = ? AND s.stream = ? AND (s.last_delete_version <> 0 OR s.primary_key <> ? OR s.semantics <> ? OR s.incremental <> ?)) THEN 1 ELSE 0 END`,
+      sql: `INSERT INTO import_guard SELECT ?, CASE WHEN ? = COALESCE((SELECT epoch FROM connector_delete_epochs WHERE connector=?),0) AND EXISTS(SELECT 1 FROM connections c WHERE c.connection_id = ? AND c.connector = ? AND c.generation = 1 AND c.control_state IN ('active','absent') AND c.deleted_at IS NULL AND NOT EXISTS(SELECT 1 FROM delete_intents d WHERE d.connector = c.connector) AND NOT EXISTS(SELECT 1 FROM legacy_retirements r WHERE r.connector = c.connector AND (r.state = 'open' OR ${RETIRED_SCOPE}))) AND NOT EXISTS(SELECT 1 FROM stream_state s WHERE s.connection_id = ? AND s.stream = ? AND (s.last_delete_version <> 0 OR s.primary_key <> ? OR s.semantics <> ? OR s.incremental <> ?)) THEN 1 ELSE 0 END`,
       params: [
         op,
+        epoch,
+        connector,
         connectionId,
         connector,
         source.target.stream,

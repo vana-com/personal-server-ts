@@ -911,7 +911,10 @@ export async function createPsLiteSyncManager(
             }
             return sync.cycle(scope);
           },
-          applyDelta: async (delta) => (await getLocalSync()).applyDelta(delta),
+          captureDeltaEpochs: async () =>
+            (await getLocalSync()).captureDeltaEpochs(),
+          applyDelta: async (delta, epochs) =>
+            (await getLocalSync()).applyDelta(delta, epochs),
         },
         ...(changeProbe && { changeProbe }),
         deleteData,

@@ -22,6 +22,7 @@ import {
 import { computeRecordKeyFromData } from "../storage/pdpp-records/record-key.js";
 import { cursorApplied } from "./cursor.js";
 import type { LocalSyncDeps } from "./deps.js";
+import { scratchDriver } from "./delete-epoch.js";
 import type { SqlStatement } from "./driver.js";
 import type { LogState } from "./log-state.js";
 import { writeLogState } from "./log-state.js";
@@ -648,7 +649,7 @@ export async function commitStaged(
     // must not turn a committed operation into a failure, nor replace the
     // error that ended the commit.
     try {
-      await deps.db.batch(
+      await scratchDriver(deps.db).batch(
         batches.map((batch) => ({
           sql: "DELETE FROM temp.incoming WHERE op = ?",
           params: [batch.op],

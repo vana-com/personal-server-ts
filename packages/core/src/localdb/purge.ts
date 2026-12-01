@@ -1,5 +1,6 @@
 import { forgetUploadedBlobs } from "./blobs.js";
 import type { LocalSyncDeps } from "./deps.js";
+import { fenceApply } from "./delete-epoch.js";
 import type { SqlStatement } from "./driver.js";
 import { endParticipation } from "./lifetime.js";
 import { scratchDeletes } from "./log-scratch.js";
@@ -177,7 +178,21 @@ export async function purgeConnection(
   deleted: PurgedTombstone,
 ): Promise<void> {
   await deps.queue.run(connectionId, "purge", async () => {
-    const { changes } = await deps.db.batch(
+    const [connection] = deps.deleteEpochs
+      ? await deps.db.query<{ connector: string }>(
+          "SELECT connector FROM connections WHERE connection_id=?",
+          [connectionId],
+        )
+      : [];
+    const writer =
+      connection && deps.deleteEpochs
+        ? fenceApply(
+            deps,
+            connection.connector,
+            deps.deleteEpochs.get(connection.connector) ?? 0,
+          )
+        : deps;
+    const { changes } = await writer.db.batch(
       withOrigin("purge", [
         {
           sql: "DELETE FROM records WHERE connection_id = ?",

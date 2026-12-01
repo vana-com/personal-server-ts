@@ -19,6 +19,7 @@ import type { ConnectionRow, LocalSyncDeps } from "./deps.js";
 import { installControl } from "./lifetime.js";
 import { purgeConnection } from "./purge.js";
 import { insideQueue } from "./slot.js";
+import { captureDeleteEpochs, fenceApply } from "./delete-epoch.js";
 import { UpdateRequiredError } from "./update-required.js";
 
 // A connection id is its canonical control scope: pdpp.<connector>~<ns>.
@@ -59,7 +60,10 @@ export async function saveControl(
   const state = classifyControl(read, control);
   const version = read.found ? read.version : 0;
   const generation = state.kind === "active" ? state.generation : 1;
-  await deps.db.batch([
+  const writer = deps.deleteEpochs
+    ? fenceApply(deps, connector, deps.deleteEpochs.get(connector) ?? 0)
+    : deps;
+  await writer.db.batch([
     {
       sql: `INSERT OR IGNORE INTO connections
         (connection_id, connector, ns, generation, control_state, control_version)
@@ -123,8 +127,12 @@ export async function bootstrapConnections(
   /** Receives the failure of each connection whose save or purge threw. */
   failures?: Map<string, unknown>,
 ): Promise<readonly ConnectionRow[]> {
-  const control = await hashes(deps);
-  const rows = listed ?? (await deps.registry.listControlRows());
+  const planned = {
+    ...deps,
+    deleteEpochs: deps.deleteEpochs ?? (await captureDeleteEpochs(deps.db)),
+  };
+  const control = await hashes(planned);
+  const rows = listed ?? (await planned.registry.listControlRows());
   const failed = failures ?? new Map<string, unknown>();
   for (const row of rows) {
     const parsed = parseScope(row.scope);
@@ -132,7 +140,16 @@ export async function bootstrapConnections(
     const id = connectionId(parsed.connector, parsed.ns);
     try {
       await deps.queue.run(id, "end", async () => {
-        const locked = insideQueue(deps, id);
+        const locked = insideQueue(planned, id);
+        if (
+          (
+            await deps.db.query(
+              "SELECT 1 FROM delete_intents WHERE connector=?",
+              [parsed.connector],
+            )
+          ).length
+        )
+          return;
         const connection = await saveControl(
           locked,
           parsed.connector,
@@ -218,8 +235,12 @@ export async function syncBeforeBegin(
   // The pinned intake contract has no account identity (R23).
   const ns = IDENTITYLESS_NS;
   const id = connectionId(connector, ns);
+  const planned = {
+    ...deps,
+    deleteEpochs: deps.deleteEpochs ?? (await captureDeleteEpochs(deps.db)),
+  };
   return deps.queue.run(id, "end", async () => {
-    const locked = insideQueue(deps, id);
+    const locked = insideQueue(planned, id);
     const control = await hashes(locked);
     let read: ControlRead;
     try {

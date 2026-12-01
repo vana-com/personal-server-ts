@@ -341,7 +341,18 @@ export function createRunEndStore(deps: LocalSyncDeps): RunEndStore {
         if (plan.outcome === "failed")
           return discard("failed", plan.unconfirmed, plan.streamStatus);
         // A cursor applied during the run is the entry this run's own merges onto.
-        await foldAppliedCursors(db, run.connection_id);
+        try {
+          await foldAppliedCursors(db, run.connection_id, runId);
+        } catch (error) {
+          if (String(error).includes("cursor_delete_epoch"))
+            return settleFence(
+              streams.map(({ stream }) => ({
+                stream,
+                trip: "control_deleted",
+              })),
+            );
+          throw error;
+        }
         const [connection] = await db.query<{
           connector: string;
           generation: number;
@@ -351,7 +362,10 @@ export function createRunEndStore(deps: LocalSyncDeps): RunEndStore {
           "SELECT connector, generation, control_state, checkpoint FROM connections WHERE connection_id = ?",
           [run.connection_id],
         );
-        if (!connection) throw new RunIntakeError("gone");
+        if (!connection)
+          return settleFence(
+            streams.map(({ stream }) => ({ stream, trip: "control_deleted" })),
+          );
         const [before] = await db.query<{ seq: number }>(
           "SELECT COALESCE(MAX(seq),0) AS seq FROM record_changes",
         );
@@ -746,10 +760,12 @@ export function createRunEndStore(deps: LocalSyncDeps): RunEndStore {
             sql: "CREATE TEMP TABLE run_end_intent_check(ok INTEGER CONSTRAINT run_end_delete_intent CHECK(ok=1))",
           },
           {
-            sql: `INSERT INTO run_end_intent_check SELECT NOT EXISTS(
+            sql: `INSERT INTO run_end_intent_check SELECT EXISTS(
+              SELECT 1 FROM runs r WHERE r.run_id=? AND r.delete_connector IS NOT NULL
+              AND r.delete_epoch=COALESCE((SELECT epoch FROM connector_delete_epochs e WHERE e.connector=r.delete_connector),0)) AND NOT EXISTS(
               SELECT 1 FROM delete_intents d JOIN connections c ON c.connector=d.connector
               WHERE c.connection_id=?)`,
-            params: [run.connection_id],
+            params: [runId, run.connection_id],
           },
           { sql: "DROP TABLE run_end_intent_check" },
         ];

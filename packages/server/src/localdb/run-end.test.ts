@@ -85,8 +85,8 @@ async function begin(
   await db.batch([
     {
       sql: `INSERT INTO runs
-          (run_id, connection_id, o, generation, artifact_version, collection_mode, state, last_batch)
-          VALUES (?, 'c1', ?, 1, '1.0.0', 'incremental', 'collecting', 0)`,
+          (run_id, connection_id, o, generation, artifact_version, collection_mode, state, last_batch, delete_connector, delete_epoch)
+          VALUES (?, 'c1', ?, 1, '1.0.0', 'incremental', 'collecting', 0, 'example', 0)`,
       params: [runId, o],
     },
     {

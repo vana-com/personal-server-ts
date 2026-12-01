@@ -1492,7 +1492,7 @@ it("a resend that names a lifetime another device has since replaced is refused,
   expect(await f.a.db.query("SELECT * FROM delete_intents")).toEqual([]);
 });
 
-it("a resend of a lifetime this delete already ended is done: it writes nothing and refuses nothing", async () => {
+it("a resend of an ended lifetime is done without another registry write", async () => {
   const f = await world();
   const lifetime = await f.a.deleter.readConnectionLifetime("fixture-source");
   await f.a.deleter.requestConnectionDelete("fixture-source", { lifetime });
@@ -1509,7 +1509,7 @@ it("a resend of a lifetime this delete already ended is done: it writes nothing 
   });
 });
 
-it("a resend of a lifetime this delete already ended writes nothing here either: no purge, no legacy erase, no intent", async () => {
+it("a resend of an ended lifetime advances the fence without another purge", async () => {
   const f = await world();
   const eraseLegacy = vi.fn(async () => {});
   const deleter = createConnectionDeleter(f.a.deps, { eraseLegacy });
@@ -1517,16 +1517,68 @@ it("a resend of a lifetime this delete already ended writes nothing here either:
   await deleter.requestConnectionDelete("fixture-source", { lifetime });
   expect(await deleter.resumeDeletes()).toEqual([]);
   eraseLegacy.mockClear();
-  const batch = vi.spyOn(f.a.db, "batch");
+  const [before] = await f.a.db.query<{ epoch: number }>(
+    "SELECT epoch FROM connector_delete_epochs WHERE connector=?",
+    ["fixture-source"],
+  );
   const registryWrites = f.registry.log.length;
   const again = await deleter.requestConnectionDelete("fixture-source", {
     lifetime,
   });
   expect(again.fenced).toBe(true);
-  expect(batch).not.toHaveBeenCalled();
+  expect(
+    await f.a.db.query(
+      "SELECT epoch FROM connector_delete_epochs WHERE connector=?",
+      ["fixture-source"],
+    ),
+  ).toEqual([{ epoch: before!.epoch + 1 }]);
   expect(eraseLegacy).not.toHaveBeenCalled();
   expect(f.registry.log.length).toBe(registryWrites);
   expect(await f.a.db.query("SELECT * FROM delete_intents")).toEqual([]);
+});
+
+it("a new run succeeds after an ended lifetime's delete fences an unpinned run", async () => {
+  const f = await world(undefined, [], false, [WORK]);
+  const lifetime = await f.a.deleter.readConnectionLifetime("fixture-source");
+  await f.a.deleter.requestConnectionDelete("fixture-source", { lifetime });
+  expect(await f.a.deleter.resumeDeletes()).toEqual([]);
+  const { createRunIntakeStore } =
+    await import("../../../core/src/localdb/run-intake.js");
+  const intake = createRunIntakeStore(f.a.deps);
+  const decl = {
+    connector: "fixture-source",
+    version: "1",
+    streams: [
+      {
+        name: "items",
+        semantics: "mutable_state" as const,
+        primaryKey: ["id"],
+      },
+    ],
+  };
+  const request = {
+    connector: "fixture-source",
+    artifactDigest: "fixture",
+    owner: { address: owner, leaseId: null },
+    observedAt: 2000,
+    connect: true as const,
+  };
+  expect((await intake.begin("unrelated-before", request, decl)).status).toBe(
+    "collecting",
+  );
+  await f.a.deleter.requestConnectionDelete("fixture-source", { lifetime });
+  await expect(
+    intake.batch("unrelated-before", { batch: 0, records: [] }),
+  ).rejects.toMatchObject({ code: "connection_stopped" });
+  expect((await intake.begin("unrelated-retry", request, decl)).status).toBe(
+    "collecting",
+  );
+  await expect(
+    intake.batch("unrelated-retry", {
+      batch: 0,
+      records: [{ stream: "items", data: { id: "new" } }],
+    }),
+  ).resolves.toMatchObject({ applied: true, accepted: 1 });
 });
 
 it("a delete that names a lifetime purges the connections its pins name, and leaves a local connection no pin names", async () => {
