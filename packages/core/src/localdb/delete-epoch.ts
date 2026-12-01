@@ -1,0 +1,69 @@
+import type { LocalSyncDeps } from "./deps.js";
+import type { SqlDriver, SqlStatement } from "./driver.js";
+
+/** A plan takes this snapshot before its remote reads. Missing connectors are at epoch zero. */
+export async function captureDeleteEpochs(
+  db: SqlDriver,
+): Promise<ReadonlyMap<string, number>> {
+  return new Map(
+    (
+      await db.query<{ connector: string; epoch: number }>(
+        "SELECT connector,epoch FROM connector_delete_epochs",
+      )
+    ).map(({ connector, epoch }) => [connector, epoch]),
+  );
+}
+
+export class DeleteEpochChanged extends Error {
+  constructor(readonly connector: string) {
+    super(`delete epoch changed for ${connector}`);
+    this.name = "DeleteEpochChanged";
+  }
+}
+
+const unfencedDrivers = new WeakMap<SqlDriver, SqlDriver>();
+
+/** Scratch cleanup may run after a fence trips; it cannot publish rows. */
+export function scratchDriver(db: SqlDriver): SqlDriver {
+  return unfencedDrivers.get(db) ?? db;
+}
+
+/** The check runs inside each landing batch; a failure rolls the whole batch back. */
+export function fenceApply(
+  deps: LocalSyncDeps,
+  connector: string,
+  epoch: number,
+): LocalSyncDeps {
+  const db = deps.db;
+  const scoped = new Proxy(db, {
+    get(target, property) {
+      if (property === "batch")
+        return async (statements: readonly SqlStatement[]) => {
+          try {
+            return await target.batch([
+              ...statements,
+              {
+                sql: "CREATE TEMP TABLE apply_epoch_guard(ok INTEGER CONSTRAINT apply_delete_epoch CHECK(ok=1))",
+              },
+              {
+                sql: "INSERT INTO apply_epoch_guard SELECT ?=COALESCE((SELECT epoch FROM connector_delete_epochs WHERE connector=?),0) AND NOT EXISTS(SELECT 1 FROM delete_intents WHERE connector=?)",
+                params: [epoch, connector, connector],
+              },
+              { sql: "DROP TABLE apply_epoch_guard" },
+            ]);
+          } catch (error) {
+            if (String(error).includes("apply_delete_epoch"))
+              throw new DeleteEpochChanged(connector);
+            throw error;
+          }
+        };
+      const value = Reflect.get(target, property) as unknown;
+      return typeof value === "function" ? value.bind(target) : value;
+    },
+  });
+  unfencedDrivers.set(scoped, scratchDriver(db));
+  return {
+    ...deps,
+    db: scoped,
+  };
+}

@@ -109,13 +109,15 @@ export function writeKeyedPending(
   target: LogState,
 ): SqlStatement {
   return {
-    sql: `INSERT OR REPLACE INTO log_keyed_pending (connection_id, position, base, refs)
-          VALUES (?, ?, ?, ?)`,
+    sql: `INSERT OR REPLACE INTO log_keyed_pending (connection_id, position, base, refs, delete_connector, delete_epoch)
+          SELECT ?, ?, ?, ?, c.connector, COALESCE((SELECT epoch FROM connector_delete_epochs WHERE connector=c.connector),0)
+          FROM connections c WHERE c.connection_id=?`,
     params: [
       connectionId,
       target.position,
       target.base,
       JSON.stringify(target.refs),
+      connectionId,
     ],
   };
 }

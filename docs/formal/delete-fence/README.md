@@ -19,16 +19,17 @@ The model abstracts each write as one atomic action. It does not model SQL
 schema, cursor updates, multiple deletes or connectors, restart, or the separate
 storage and publication systems. It does not prove that the code implements
 the model. Intake binds the epoch in `runs` and checks it in batch, end, and
-cursor-fold transactions. Bootstrap saves the epoch in `bootstrap_load` and
-checks each of its transactions, including after restart. The surrounding sync
-plan is not yet bound before its network reads, so this is not a complete
-fence against a plan that predates the delete. Other record writers also need
-work:
+cursor-fold transactions. Sync snapshots connector epochs before its registry
+listing and checks each local apply transaction. Bootstrap and keyed loads keep
+their captured epoch with their progress across restart. Legacy imports bind an
+immutable source revision to an epoch and check it in each merge transaction.
+The change stream binds queued deltas to the epoch snapshot taken before the
+subscription opens. A mismatch falls back to a full sync; an unfinished delete
+blocks that connector's local apply until its intent clears. Other record
+writers also need work:
 
-- Segment and keyed log application, seed and legacy
-  import, and delete recovery are not yet bound to this epoch. Their work can
-  span transactions and, in some cases, restart. Do not treat intake fencing
-  as complete protection against local resurrection.
+- Delete recovery is not yet bound to this epoch. Its work spans transactions
+  and may restart. The local fence is not yet complete.
 - PDPP storage and Oura use a separate store; replication and publication
   cross remote boundaries; legacy file imports use filesystem and index
   operations. Those require the later cross-store work.

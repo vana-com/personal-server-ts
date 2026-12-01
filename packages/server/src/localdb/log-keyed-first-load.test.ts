@@ -6,6 +6,9 @@
 // ends right when it runs again. Real publisher, real gateway adapter, real
 // SQLite (log-world.test-utils.ts).
 import { afterEach, describe, expect, it } from "vitest";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
 import { keccak_256 } from "@noble/hashes/sha3";
 import {
   controlHashes,
@@ -570,6 +573,37 @@ async function stoppedAfterFirstRange(w: World, id: string, hooks = {}) {
 }
 
 describe("log first load, key by key: what an unfinished load leaves", () => {
+  it("does not resume an old keyed load after a delete and restart", async () => {
+    mkdirSync(join(homedir(), ".tmp"), { recursive: true });
+    const root = mkdtempSync(join(homedir(), ".tmp", "keyed-delete-epoch-"));
+    const w = await world({ streams: 2 });
+    try {
+      await history(w);
+      const d = await stoppedAfterFirstRange(w, "keyed-restart-epoch", {
+        dbFile: join(root, "data.sqlite"),
+      });
+      expect(
+        await d.db.query(
+          "SELECT delete_connector,delete_epoch FROM log_keyed_pending",
+        ),
+      ).toEqual([{ delete_connector: "fixture", delete_epoch: 0 }]);
+      await d.db.batch([
+        {
+          sql: "INSERT INTO connector_delete_epochs(connector,epoch,delete_id) VALUES ('fixture',1,'delete')",
+        },
+      ]);
+      const restarted = await d.restart();
+      await expect(
+        applyConnection(restarted.deps, CONNECTION_ID),
+      ).rejects.toThrow("delete epoch changed");
+      expect(
+        await restarted.db.query("SELECT position FROM log_state"),
+      ).toEqual([]);
+      await restarted.sync.close();
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
   it("publishes nothing from a retry that holds a shorter prefix than the rows it left", async () => {
     const w = await world({ streams: 2 });
     await history(w);

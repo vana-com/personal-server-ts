@@ -58,6 +58,7 @@ import { seedFromRecords } from "./log-seed.js";
 import { announceApplied } from "./apply-progress.js";
 import { cursorApplied } from "./cursor.js";
 import type { LocalSyncDeps } from "./deps.js";
+import { DeleteEpochChanged } from "./delete-epoch.js";
 import type { SqlStatement } from "./driver.js";
 import {
   applyBatch,
@@ -217,6 +218,28 @@ export async function applyLog(
   // A log that cannot finish that load (`keyedLoadBlocked`) ends it instead:
   // the marker and its rows go, and the first load starts again from the log.
   let pending = await readKeyedPending(deps, connectionId);
+  if (pending !== null) {
+    const [held] = await deps.db.query<{
+      delete_connector: string | null;
+      delete_epoch: number | null;
+      current: number;
+    }>(
+      `SELECT delete_connector,delete_epoch,COALESCE((SELECT epoch FROM connector_delete_epochs WHERE connector=?),0) AS current FROM log_keyed_pending WHERE connection_id=?`,
+      [context.connector, connectionId],
+    );
+    if (
+      !held ||
+      !(
+        (held.delete_connector === null &&
+          held.delete_epoch === null &&
+          held.current === 0) ||
+        (held.delete_connector === context.connector &&
+          held.delete_epoch !== null &&
+          held.delete_epoch === held.current)
+      )
+    )
+      throw new DeleteEpochChanged(context.connector);
+  }
   if (pending !== null && local.position !== 0)
     throw unfinishedKeyedLoad(pending, "this device holds a cursor above 0");
 

@@ -16,6 +16,7 @@ import { keccakOf } from "../stream-sync/crypto-port.js";
 import type { OwnerRows } from "./bootstrap.js";
 import type { ConnectionQueue, LocalSyncDeps } from "./deps.js";
 import { createApplyMeter } from "./apply-meter.js";
+import { captureDeleteEpochs, fenceApply } from "./delete-epoch.js";
 import { readLogState } from "./log-state.js";
 import { applyLog } from "./log-apply.js";
 import { installControl } from "./lifetime.js";
@@ -193,13 +194,20 @@ function runFlight(deps: LocalSyncDeps, id: string, flight: Flight) {
         deps.logger.info({ connectionId: id, ...timing }, "apply timing");
     });
 }
-function runJob(deps: LocalSyncDeps, id: string, flight: Flight, reuse: Reuse) {
+async function runJob(
+  deps: LocalSyncDeps,
+  id: string,
+  flight: Flight,
+  reuse: Reuse,
+) {
+  const epochs = deps.deleteEpochs ?? (await captureDeleteEpochs(deps.db));
   return deps.queue.run(id, "apply", async () => {
     flight.closed = true;
 
     // Purge is a nested operation; this job already holds this connection.
     const locked: LocalSyncDeps = {
       ...deps,
+      deleteEpochs: epochs,
       queue: {
         run: (other, kind, work) =>
           other === id ? work() : deps.queue.run(other, kind, work),
@@ -221,7 +229,11 @@ function runJob(deps: LocalSyncDeps, id: string, flight: Flight, reuse: Reuse) {
     ) {
       // Only the pinned delete owner may purge this intent. Another device
       // can have reconnected after its pins were captured.
-      await deps.db.batch([
+      await fenceApply(
+        deps,
+        connection.connector,
+        epochs.get(connection.connector) ?? 0,
+      ).db.batch([
         {
           sql: "UPDATE connections SET control_state='deleted',checkpoint=NULL WHERE connection_id=?",
           params: [id],
@@ -285,7 +297,16 @@ function runJob(deps: LocalSyncDeps, id: string, flight: Flight, reuse: Reuse) {
     if (initialResult.status === "rejected") throw initialResult.reason;
     const initial = initialResult.value;
     if (initial.kind !== "active") {
-      if (initial.kind === "deleted") await clearPartial(deps, id, reuse);
+      if (initial.kind === "deleted")
+        await clearPartial(
+          fenceApply(
+            deps,
+            connection.connector,
+            epochs.get(connection.connector) ?? 0,
+          ),
+          id,
+          reuse,
+        );
       return { kind: "deferred", reason: "inactive-control" } as const;
     }
     // A reserved row this build cannot read is the answer, whatever the
@@ -293,18 +314,22 @@ function runJob(deps: LocalSyncDeps, id: string, flight: Flight, reuse: Reuse) {
     if (flight.listed) refuseReservedRows(flight.listed, connection, hashes);
     if (logResult.status === "rejected") throw logResult.reason;
     await applyLog(
-      {
-        ...locked,
-        blobs: {
-          ...locked.blobs,
-          get: (key) => {
-            if (!prefetched.has(key)) return locked.blobs.get(key);
-            const bytes = prefetched.get(key)!;
-            prefetched.delete(key);
-            return Promise.resolve(bytes);
+      fenceApply(
+        {
+          ...locked,
+          blobs: {
+            ...locked.blobs,
+            get: (key) => {
+              if (!prefetched.has(key)) return locked.blobs.get(key);
+              const bytes = prefetched.get(key)!;
+              prefetched.delete(key);
+              return Promise.resolve(bytes);
+            },
           },
         },
-      },
+        connection.connector,
+        epochs.get(connection.connector) ?? 0,
+      ),
       id,
       {
         connector: connection.connector,
@@ -317,7 +342,15 @@ function runJob(deps: LocalSyncDeps, id: string, flight: Flight, reuse: Reuse) {
     );
     // A pass that ran to its end has applied the log through the position it
     // read, which is what the mark waits for.
-    await clearPartial(deps, id, reuse);
+    await clearPartial(
+      fenceApply(
+        deps,
+        connection.connector,
+        epochs.get(connection.connector) ?? 0,
+      ),
+      id,
+      reuse,
+    );
     return { kind: "applied" } as const;
   });
 }
@@ -395,6 +428,13 @@ async function control(
   reuse: Reuse,
   observedControl?: ControlRead,
 ) {
+  const writer = deps.deleteEpochs
+    ? fenceApply(
+        deps,
+        connection.connector,
+        deps.deleteEpochs.get(connection.connector) ?? 0,
+      )
+    : deps;
   // A cycle's listing already observed control. A local commit/reconnect
   // after that snapshot makes it stale; only that case needs a fresh read.
   if (observedControl) {
@@ -433,7 +473,7 @@ async function control(
   )
     return { kind: "deleted" as const, version: local.control_version };
   if (state.kind === "deleted") {
-    await markPartial(deps, id, reuse);
+    await markPartial(writer, id, reuse);
     await purgeConnection(deps, id, { controlVersion: state.version });
   }
   if (state.kind === "active") {
@@ -442,9 +482,9 @@ async function control(
       [id, state.generation],
     );
     if (connection.generation !== state.generation || old.length > 0) {
-      await markPartial(deps, id, reuse);
+      await markPartial(writer, id, reuse);
       await purgeConnection(deps, id, { controlVersion: state.generation - 1 });
-      await deps.db.batch([
+      await writer.db.batch([
         {
           sql: `UPDATE stream_state SET head_version=0, head_generation=NULL, head_data_hash=NULL, head_blob=NULL, complete=0, last_delete_version=0, floor_version=NULL, floor_o=NULL, floor_r=NULL WHERE connection_id=?`,
           params: [id],
@@ -455,7 +495,9 @@ async function control(
   }
   // The same install as `saveControl`: it ends the participation of a lifetime
   // whose generation this replaces.
-  await deps.db.batch(installControl(id, state, read.found ? read.version : 0));
+  await writer.db.batch(
+    installControl(id, state, read.found ? read.version : 0),
+  );
   return state;
 }
 

@@ -11,6 +11,7 @@ import { publishLog } from "./log-publish.js";
 import type { AttemptFailures } from "./partial-load.js";
 import type { PublishResult } from "./publish.js";
 import { insideQueue } from "./slot.js";
+import { captureDeleteEpochs } from "./delete-epoch.js";
 import { UpdateRequiredError } from "./update-required.js";
 
 export interface CycleReport {
@@ -81,7 +82,13 @@ export async function runCycle(
   if (scope) return runScoped(deps, scope);
   const early = made ?? (await publishEarly(deps, await earlyCandidates(deps)));
   // One listing after early publish, shared by bootstrap and all applies.
-  return cycleOver(deps, await deps.registry.listOwnerRows(), early, onApply);
+  const planned = { ...deps, deleteEpochs: await captureDeleteEpochs(deps.db) };
+  return cycleOver(
+    planned,
+    await deps.registry.listOwnerRows(),
+    early,
+    onApply,
+  );
 }
 
 /**
@@ -174,10 +181,11 @@ async function runScoped(
     active: candidates.active.filter((row) => only.has(row.connectionId)),
     fresh: candidates.fresh.filter((row) => only.has(row.connectionId)),
   });
+  const planned = { ...deps, deleteEpochs: await captureDeleteEpochs(deps.db) };
   const listed = await deps.registry.listOwnerRows();
   return {
     connections: await Promise.all(
-      ids.map((id) => syncConnection(deps, id, early.get(id), listed)),
+      ids.map((id) => syncConnection(planned, id, early.get(id), listed)),
     ),
   };
 }
@@ -277,9 +285,13 @@ export async function runPublish(
   let cycleError: string | undefined;
   try {
     if (discoveryError) throw discoveryError.cause;
+    const planned = {
+      ...deps,
+      deleteEpochs: await captureDeleteEpochs(deps.db),
+    };
     cycle = (
       await cycleOver(
-        deps,
+        planned,
         await deps.registry.listOwnerRows(),
         early,
         undefined,

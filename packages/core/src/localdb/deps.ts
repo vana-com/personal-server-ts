@@ -18,6 +18,8 @@ export type ConnectionQueue = ReturnType<typeof connectionQueue>;
  * Spec: B.1, C.0-C.4.
  */
 export interface LocalSyncDeps {
+  /** Connector epochs captured before this sync plan's remote reads. */
+  readonly deleteEpochs?: ReadonlyMap<string, number>;
   /** Disk-backed first loads; defaults on for progressive hosts. False keeps the ordinary reference path. */
   readonly bootstrapFirstLoad?: boolean;
   /** Force the shared-table finish for a measured shadow comparison. */

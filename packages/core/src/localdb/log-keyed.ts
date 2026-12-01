@@ -96,6 +96,7 @@ import {
   type LogStreamMeta,
 } from "@opendatalabs/personal-server-ts-stream-sync";
 import type { LocalSyncDeps } from "./deps.js";
+import { scratchDriver } from "./delete-epoch.js";
 import type { SqlStatement, SqlValue } from "./driver.js";
 import { scratchDeletes } from "./log-scratch.js";
 import { withOrigin } from "./merge.js";
@@ -416,7 +417,7 @@ async function dropStages(
     [`log\\_stage\\_${tag}\\_%`],
   );
   if (stale.length > 0)
-    await deps.db.batch(
+    await scratchDriver(deps.db).batch(
       stale.map(({ name }) => ({
         sql: `DROP TABLE IF EXISTS ${name}`,
         params: [],

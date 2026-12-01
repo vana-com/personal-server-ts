@@ -7,6 +7,7 @@ import type {
   StreamSyncFiles,
 } from "../stream-sync/ports.js";
 import { applyRegistryDelta } from "./delta-apply.js";
+import { captureDeleteEpochs } from "./delete-epoch.js";
 import {
   readBeginReceipt,
   readEndReceipt,
@@ -111,7 +112,11 @@ export interface LocalSync {
    * cycle must run (`applyRegistryDelta`). The host serializes answers and
    * advances its cursor only after this promise or that cycle completes.
    */
-  applyDelta(delta: RegistryChangeDelta): Promise<DeltaApplyResult>;
+  captureDeltaEpochs(): Promise<ReadonlyMap<string, number>>;
+  applyDelta(
+    delta: RegistryChangeDelta,
+    epochs?: ReadonlyMap<string, number>,
+  ): Promise<DeltaApplyResult>;
   /** `/sync/file/:id`: apply and publish that connection, then read. */
   syncConnection(
     connectionId: string,
@@ -656,23 +661,28 @@ export function createLocalSync(
       await accessActivity.project();
       return report;
     },
-    async applyDelta(delta) {
+    captureDeltaEpochs: () => captureDeleteEpochs(deps.db),
+    async applyDelta(delta, epochs) {
       if ((await kickDeletes()).length > 0)
         return { outcome: "cycle", reason: "a delete is pending" };
-      const result = await applyRegistryDelta(deps, delta);
+      const result = await applyRegistryDelta(deps, delta, epochs);
       await accessActivity.project();
       return result;
     },
     async apply() {
       await kickDeletes();
+      const planned = {
+        ...deps,
+        deleteEpochs: await captureDeleteEpochs(deps.db),
+      };
       const listed = await deps.registry.listOwnerRows();
       let failed = false;
       let allApplied = true;
       let firstError: unknown;
-      for (const connection of await bootstrapConnections(deps, listed)) {
+      for (const connection of await bootstrapConnections(planned, listed)) {
         try {
           const outcome = await applyConnection(
-            deps,
+            planned,
             connection.connectionId,
             listed,
             listed.find((row) => row.scope === connection.connectionId)?.read,

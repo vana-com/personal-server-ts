@@ -788,4 +788,14 @@ END`,
     `ALTER TABLE bootstrap_load ADD COLUMN delete_connector TEXT`,
     `ALTER TABLE bootstrap_load ADD COLUMN delete_epoch INTEGER`,
   ],
+  [
+    `CREATE TABLE import_delete_epochs (
+      source TEXT NOT NULL, revision TEXT NOT NULL, connection_id TEXT NOT NULL,
+      stream TEXT NOT NULL, connector TEXT NOT NULL, epoch INTEGER NOT NULL,
+      PRIMARY KEY(source,revision,connection_id,stream)) WITHOUT ROWID`,
+  ],
+  [
+    `ALTER TABLE log_keyed_pending ADD COLUMN delete_connector TEXT`,
+    `ALTER TABLE log_keyed_pending ADD COLUMN delete_epoch INTEGER`,
+  ],
 ];
