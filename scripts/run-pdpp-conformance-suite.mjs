@@ -156,6 +156,16 @@ const run = spawnSync(process.execPath, cliArgs, {
   stdio: ["ignore", log, log],
 });
 
+const suiteCommitAfter = suiteGit("rev-parse", "HEAD");
+const suiteDirtyAfter = suiteGit("status", "--porcelain") !== "";
+if (
+  suiteCommitAfter !== suiteCommitBefore ||
+  (expectedSuiteCommit && suiteDirtyAfter)
+) {
+  console.error("The suite checkout changed during the run; discard this run.");
+  process.exit(65);
+}
+
 const report = JSON.parse(readFileSync(join(out, "report.json"), "utf8"));
 const privateReport = JSON.parse(
   readFileSync(join(out, "private-diagnostics.json"), "utf8"),
@@ -184,27 +194,18 @@ for (const c of report.clauseCases ?? []) {
   }
 }
 const cases = [...byId.values()];
-// Skip and failure reasons come from the private run, by case id. Only the
-// suite's own wording and counts are kept.
-const privateCases = new Map();
+// Count the original cases without copying any private observations.
+const privateCaseIds = new Set();
 const walk = (node) => {
   if (Array.isArray(node)) node.forEach(walk);
   else if (node && typeof node === "object") {
     if (typeof node.caseId === "string" && "durationMs" in node) {
-      privateCases.set(node.caseId, node);
+      privateCaseIds.add(node.caseId);
     }
     Object.values(node).forEach(walk);
   }
 };
 walk(privateReport);
-const reasons = {};
-for (const c of privateCases.values()) {
-  if (c.outcome === "pass") continue;
-  const key = `${c.outcome}: ${String(c.detail ?? "")
-    .replace(/\s+/g, " ")
-    .slice(0, 120)}`;
-  reasons[key] = (reasons[key] ?? 0) + 1;
-}
 const count = (list, key) =>
   list.reduce(
     (acc, item) => ({ ...acc, [item[key]]: (acc[item[key]] ?? 0) + 1 }),
@@ -219,15 +220,8 @@ const evidence = {
     1: "a failure was observed",
     2: "evidence incomplete",
   }[run.status],
-  suite_commit: spawnSync("git", ["rev-parse", "HEAD"], {
-    cwd: suiteDir,
-    encoding: "utf8",
-  }).stdout.trim(),
-  suite_checkout_dirty:
-    spawnSync("git", ["status", "--porcelain"], {
-      cwd: suiteDir,
-      encoding: "utf8",
-    }).stdout.trim() !== "",
+  suite_commit: suiteCommitBefore,
+  suite_checkout_dirty: suiteDirtyBefore || suiteDirtyAfter,
   product_commit: commit,
   // Kept for readers of earlier runs: the same value as product_commit.
   target_commit: commit,
@@ -235,7 +229,7 @@ const evidence = {
   adapter_matches_commit: adapterCommit !== undefined,
   adapter_source_sha256: adapterSha256,
   runner_source_sha256: runnerSha256,
-  suite_commit_after: suiteGit("rev-parse", "HEAD"),
+  suite_commit_after: suiteCommitAfter,
   pinned,
   report_sha256: sha256(readFileSync(join(out, "report.json"))),
   requirements_sha256: sha256(readFileSync(join(out, "requirements.json"))),
@@ -247,11 +241,10 @@ const evidence = {
   spec_sha256: report.spec?.sha256 ?? null,
   roles_claimed: report.target.roles,
   coverage: report.coverage,
-  private_case_count: privateCases.size,
+  private_case_count: privateCaseIds.size,
   case_outcomes: count(cases, "outcome"),
   failed_requirements: report.summary.failedRequirements,
   failed_must_clauses: report.summary.failedMustClauses,
-  incomplete_reasons: reasons,
   cases,
 };
 writeFileSync(
@@ -266,8 +259,4 @@ console.log(
     out,
   }),
 );
-if (evidence.suite_commit_after !== suiteCommitBefore) {
-  console.error("The suite checkout moved during the run; discard this run.");
-  process.exit(65);
-}
 process.exit(run.status ?? 1);

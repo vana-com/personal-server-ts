@@ -2,11 +2,8 @@
  * Always on: the recorded PDPP Core suite runs under
  * `docs/pdpp-core-conformance/` are what they claim to be.
  *
- * It reads only committed files. It checks that each run directory holds the
- * four allowlisted artifacts, that the digests `evidence.json` states match
- * the bytes beside it, that the case counts add up, that no address, grant id,
- * token or key appears, and that a run records its product commit, adapter
- * commit and suite pin separately. It asserts no conformance verdict.
+ * It checks the published files, their digests and the case counts against
+ * the shareable report. It asserts no conformance verdict.
  */
 import { createHash } from "node:crypto";
 import { readFileSync, readdirSync } from "node:fs";
@@ -18,6 +15,7 @@ const recordsDir = resolve(
   dirname(fileURLToPath(import.meta.url)),
   "../../../../docs/pdpp-core-conformance",
 );
+const HISTORICAL_SUITE = "b9bd815ff70dac5ac5b1d35c7abc18bcbe823613";
 const ALLOWED = [
   "adapter-fixture-manifest.json",
   "deployment-manifest.json",
@@ -55,14 +53,32 @@ describe("recorded PDPP Core suite runs", () => {
       );
     });
 
-    it("counts every case once", () => {
-      const total = Object.values(
-        evidence.case_outcomes as Record<string, number>,
-      ).reduce((sum, count) => sum + count, 0);
-      expect(total).toBe(evidence.cases.length);
-      expect(total).toBe(evidence.private_case_count);
-      const ids = evidence.cases.map((c: { case: string }) => c.case);
-      expect(new Set(ids).size).toBe(ids.length);
+    it("counts each case in the shareable report once", () => {
+      const report = JSON.parse(read("report.json").toString("utf8"));
+      expect(report.disclosure).toBe("shareable");
+      const reportCases: { caseId: string; outcome: string }[] = [
+        ...report.requirements.flatMap(
+          (requirement: { cases: unknown[] }) => requirement.cases,
+        ),
+        ...report.clauseCases,
+      ];
+      const outcomes = new Map<string, string>();
+      for (const { caseId, outcome } of reportCases) {
+        const previous = outcomes.get(caseId);
+        if (previous !== undefined) expect(previous, caseId).toBe(outcome);
+        outcomes.set(caseId, outcome);
+      }
+      const evidenceCases: { case: string; outcome: string }[] = evidence.cases;
+      expect(evidenceCases).toHaveLength(outcomes.size);
+      expect(evidence.private_case_count).toBe(outcomes.size);
+      expect(new Map(evidenceCases.map((c) => [c.case, c.outcome]))).toEqual(
+        outcomes,
+      );
+      const counts: Record<string, number> = {};
+      for (const outcome of outcomes.values()) {
+        counts[outcome] = (counts[outcome] ?? 0) + 1;
+      }
+      expect(evidence.case_outcomes).toEqual(counts);
     });
 
     it("holds no address, grant id, token or key", () => {
@@ -72,11 +88,33 @@ describe("recorded PDPP Core suite runs", () => {
         expect(text, name).not.toMatch(/grt_[0-9a-f]{8}/);
         expect(text, name).not.toMatch(/pdpp_(at|rt)_|pdpp-suite-operator/);
         expect(text, name).not.toMatch(/0x[0-9a-fA-F]{40}/);
+        expect(text, name).not.toMatch(/\/(home|tmp)\//);
+        expect(text, name).not.toMatch(/-----BEGIN .*PRIVATE KEY-----/);
+      }
+      if (evidence.suite_commit !== HISTORICAL_SUITE) {
+        expect(evidence).not.toHaveProperty("incomplete_reasons");
       }
     });
 
-    it("records product, adapter and suite separately when it names a product commit", () => {
+    it("binds the product, adapter and suite identities to the public files", () => {
+      const deployment = JSON.parse(
+        read("deployment-manifest.json").toString("utf8"),
+      );
+      const fixture = JSON.parse(
+        read("adapter-fixture-manifest.json").toString("utf8"),
+      );
+      const report = JSON.parse(read("report.json").toString("utf8"));
+      expect(deployment.commit).toBe(evidence.target_commit);
+      expect(report.target.reviewIdentity).toEqual({
+        deploymentSha256: evidence.deployment_manifest_sha256,
+        adapterFixtureSha256: evidence.adapter_fixture_manifest_sha256,
+      });
+      expect(report.suite).toEqual(evidence.suite);
       if (evidence.product_commit === undefined) return;
+      expect(evidence.product_commit).toBe(deployment.commit);
+      expect(evidence.adapter_source_sha256).toBe(
+        fixture.adapter_source_sha256,
+      );
       expect(evidence.product_commit).toMatch(/^[0-9a-f]{40}$/);
       expect(evidence.adapter_commit).toMatch(/^[0-9a-f]{40}$/);
       expect(evidence.adapter_matches_commit).toBe(true);

@@ -1,0 +1,2289 @@
+{
+  "command": "PDPP_CONFORMANCE_SUITE_DIR=<suite>/packages/conformance-suite node scripts/run-pdpp-conformance-suite.mjs --out <dir>",
+  "suite_exit_code": 1,
+  "suite_exit_meaning": "a failure was observed",
+  "suite_commit": "addb37ab1dd8ee3b158140652e5f6ba97437fc3b",
+  "suite_checkout_dirty": false,
+  "product_commit": "8a517632b22f85c55e86c81587be5ad82f5da919",
+  "target_commit": "8a517632b22f85c55e86c81587be5ad82f5da919",
+  "adapter_commit": "238e1687130fd48c590d60368ab7f12208bcd831",
+  "adapter_matches_commit": true,
+  "adapter_source_sha256": "9fec92785893f88073f9bf4280fddab0f61cbdd117356d56a122e95d1787400a",
+  "runner_source_sha256": "2db30c88af71cc2b3a4174b4f5781e330ff0b157233b359ebde24439b7891eba",
+  "suite_commit_after": "addb37ab1dd8ee3b158140652e5f6ba97437fc3b",
+  "pinned": true,
+  "report_sha256": "920720b21709d0ac1e57c2defd2edd02b28429584536fda09bd0841e2edb7b1e",
+  "requirements_sha256": "59c535a3755a0b2f2862db4e47839904169cbfc19120723400cc07e82d49eeb6",
+  "deployment_manifest_sha256": "69ba52072d4408a4f410a61b59cd5d4795236d83a43127480adcee9da8ea3a00",
+  "adapter_fixture_manifest_sha256": "7fda18c1638d52c5b70c0b8775b536f4760e2634a90e1a8f2bbc0fec4fa8521e",
+  "suite": {
+    "name": "pdpp-conformance-suite",
+    "version": "0.2.0",
+    "sha256": "28aa6f31730ca6134a2f594f3d7c9372a6279dd655aa3c7e29626bb16fc7f54e"
+  },
+  "spec_sha256": "176e0a2c1fd6a0e8cd5d13185d11172bb2ed315de256b8bf06505ef9b8bd6297",
+  "roles_claimed": [
+    "resource-server",
+    "authorization-server"
+  ],
+  "coverage": [
+    {
+      "role": "resource-server",
+      "total": 33,
+      "applicable": 33,
+      "tested": 3,
+      "passed": 2,
+      "failed": 1,
+      "advisory": 0,
+      "skipped": 30,
+      "unsupported": 0,
+      "notTested": 0
+    },
+    {
+      "role": "authorization-server",
+      "total": 57,
+      "applicable": 56,
+      "tested": 13,
+      "passed": 2,
+      "failed": 11,
+      "advisory": 0,
+      "skipped": 41,
+      "unsupported": 1,
+      "notTested": 2
+    }
+  ],
+  "private_case_count": 367,
+  "case_outcomes": {
+    "pass": 70,
+    "skip": 274,
+    "fail": 8,
+    "unsupported": 15
+  },
+  "failed_requirements": [
+    "AS-2",
+    "AS-4",
+    "AS-11",
+    "AS-15",
+    "AS-27",
+    "AS-30",
+    "AS-31",
+    "AS-34",
+    "AS-45",
+    "AS-51",
+    "AS-53",
+    "RS-1"
+  ],
+  "failed_must_clauses": [
+    "6.11-6",
+    "6.11-7",
+    "6.11-8",
+    "6.11-9",
+    "6.11-10",
+    "6.11-11",
+    "6.11-12",
+    "6.11-15",
+    "6.11-16",
+    "6.11-17",
+    "6.13-2",
+    "6.13-3",
+    "6.14-1",
+    "6.14-2",
+    "6.14-3",
+    "6.14-8",
+    "6.15-1",
+    "6.15-2",
+    "6.15-3",
+    "6.15-5",
+    "6.15-7",
+    "6.15-9",
+    "6.15-16",
+    "6.15-17",
+    "6.16-1",
+    "6.16-2",
+    "6.16-4",
+    "6.16-5",
+    "6.16-9",
+    "6.16-11",
+    "7.2-1",
+    "7.2-3",
+    "7.2-6",
+    "7.2-8",
+    "7.2-14",
+    "7.10-2",
+    "8.12-21"
+  ],
+  "cases": [
+    {
+      "requirement": "AS-1",
+      "role": "authorization-server",
+      "case": "AS-1/unsupported-detail-type",
+      "outcome": "pass"
+    },
+    {
+      "requirement": "AS-2",
+      "role": "authorization-server",
+      "case": "AS-2/undeclared-stream-refused",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "AS-2",
+      "role": "authorization-server",
+      "case": "AS-2/undeclared-field-refused",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "AS-2",
+      "role": "authorization-server",
+      "case": "AS-2/unrecognized-preset-refused",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "AS-2",
+      "role": "authorization-server",
+      "case": "AS-2/declared-field-accepted",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "AS-2",
+      "role": "authorization-server",
+      "case": "AS-2/nonexistent-field-refused",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "AS-2",
+      "role": "authorization-server",
+      "case": "AS-2/dotted-nested-field-refused",
+      "outcome": "fail"
+    },
+    {
+      "requirement": "AS-2",
+      "role": "authorization-server",
+      "case": "AS-2/wildcard-beside-named-stream-refused",
+      "outcome": "pass"
+    },
+    {
+      "requirement": "AS-2",
+      "role": "authorization-server",
+      "case": "AS-2/duplicate-stream-name-refused",
+      "outcome": "pass"
+    },
+    {
+      "requirement": "AS-2",
+      "role": "authorization-server",
+      "case": "AS-2/time-range-without-consent-time-field-refused",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "AS-2",
+      "role": "authorization-server",
+      "case": "AS-2/view-and-fields-mutually-exclusive",
+      "outcome": "unsupported"
+    },
+    {
+      "requirement": "AS-3",
+      "role": "authorization-server",
+      "case": "AS-3/extension-enabled-grants-keep-owner-approved-core-terms",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "AS-3",
+      "role": "authorization-server",
+      "case": "AS-3/resolved-grant-matches-observable-schema-fields",
+      "outcome": "pass"
+    },
+    {
+      "requirement": "AS-3",
+      "role": "authorization-server",
+      "case": "AS-3/issued-grant-artifact-matches-section-7-schema",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "AS-3",
+      "role": "authorization-server",
+      "case": "AS-3/corrupted-grant-record-not-accepted-wider-than-original",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "AS-3",
+      "role": "authorization-server",
+      "case": "AS-3/client-claims-stay-outside-the-resolved-grant",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "AS-4",
+      "role": "authorization-server",
+      "case": "AS-4/wildcard-fields-expanded-before-issuance",
+      "outcome": "pass"
+    },
+    {
+      "requirement": "AS-4",
+      "role": "authorization-server",
+      "case": "AS-4/wildcard-stream-name-expanded-before-issuance",
+      "outcome": "pass"
+    },
+    {
+      "requirement": "AS-5",
+      "role": "authorization-server",
+      "case": "AS-5/both-streams-and-preset-refused",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "AS-5",
+      "role": "authorization-server",
+      "case": "AS-5/neither-streams-nor-preset-refused",
+      "outcome": "pass"
+    },
+    {
+      "requirement": "AS-5",
+      "role": "authorization-server",
+      "case": "AS-5/stream-field-selection-is-explicit-and-nonempty",
+      "outcome": "pass"
+    },
+    {
+      "requirement": "AS-6",
+      "role": "authorization-server",
+      "case": "AS-6/unregistered-purpose-not-rejected",
+      "outcome": "pass"
+    },
+    {
+      "requirement": "AS-7",
+      "role": "authorization-server",
+      "case": "AS-7/pre-registered-public-clients-carry-no-private-state",
+      "outcome": "unsupported"
+    },
+    {
+      "requirement": "AS-7",
+      "role": "authorization-server",
+      "case": "AS-7/owner-review-shows-declared-budget-date-meaning",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "AS-7",
+      "role": "authorization-server",
+      "case": "AS-7/positive-registry-trust-is-visible",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "AS-7",
+      "role": "authorization-server",
+      "case": "AS-7/client-claim-has-attribution-and-separate-treatment",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "AS-7",
+      "role": "authorization-server",
+      "case": "AS-7/custom-purpose-description-on-owner-review",
+      "outcome": "pass"
+    },
+    {
+      "requirement": "AS-7",
+      "role": "authorization-server",
+      "case": "AS-7/requester-label-follows-authorized-sources",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "AS-7",
+      "role": "authorization-server",
+      "case": "AS-7/reviewed-client-display-bindings-match-issued-links",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "AS-7",
+      "role": "authorization-server",
+      "case": "AS-7/consent-page-renders-client-logo-only-when-verified-or-proxied-and-approved",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "AS-8",
+      "role": "authorization-server",
+      "case": "AS-8/revoked-token-introspects-inactive",
+      "outcome": "pass"
+    },
+    {
+      "requirement": "AS-8",
+      "role": "authorization-server",
+      "case": "AS-8/signed-token-status-inactive-after-revocation-before-expiry",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "AS-9",
+      "role": "authorization-server",
+      "case": "AS-9/introspection-carries-pdpp-extensions",
+      "outcome": "pass"
+    },
+    {
+      "requirement": "AS-9",
+      "role": "authorization-server",
+      "case": "AS-9/token-response-forbids-caching",
+      "outcome": "pass"
+    },
+    {
+      "requirement": "AS-9",
+      "role": "authorization-server",
+      "case": "AS-9/separated-core-client-context-carries-approved-bindings",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "AS-9",
+      "role": "authorization-server",
+      "case": "AS-9/separated-owner-context-is-grantless-and-unique",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "AS-10",
+      "role": "authorization-server",
+      "case": "AS-10/single-use-grant-consumed",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "AS-10",
+      "role": "authorization-server",
+      "case": "AS-10/first-single-use-token-has-bounded-expiry",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "AS-10",
+      "role": "authorization-server",
+      "case": "AS-10/first-single-use-read-window-closes-at-expiry",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "AS-11",
+      "role": "authorization-server",
+      "case": "AS-11/reject-noncanonical-compound-resource-id",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "AS-11",
+      "role": "authorization-server",
+      "case": "AS-11/resource-percent-escape-stays-literal",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "AS-12",
+      "role": "authorization-server",
+      "case": "AS-12/view-within-declared-schema",
+      "outcome": "unsupported"
+    },
+    {
+      "requirement": "AS-13",
+      "role": "authorization-server",
+      "case": "AS-13/freeze-included-temporal-cursor-field",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "AS-13",
+      "role": "authorization-server",
+      "case": "AS-13/view-evolution-does-not-widen-an-issued-grant",
+      "outcome": "unsupported"
+    },
+    {
+      "requirement": "AS-13",
+      "role": "authorization-server",
+      "case": "AS-13/unrecognized-view-uri-treated-as-opaque",
+      "outcome": "unsupported"
+    },
+    {
+      "requirement": "AS-14",
+      "role": "authorization-server",
+      "case": "AS-14/malformed-permissions-no-fallback",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "AS-14",
+      "role": "authorization-server",
+      "case": "AS-14/reserved-ai-training-permission-refused",
+      "outcome": "pass"
+    },
+    {
+      "requirement": "AS-14",
+      "role": "authorization-server",
+      "case": "AS-14/reserved-ai-training-permission-not-advertised",
+      "outcome": "pass"
+    },
+    {
+      "requirement": "AS-14",
+      "role": "authorization-server",
+      "case": "AS-14/O7-unknown-release-permission-has-no-ordinary-fallback",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "AS-15",
+      "role": "authorization-server",
+      "case": "AS-15/approval-requires-the-issued-revision",
+      "outcome": "pass"
+    },
+    {
+      "requirement": "AS-15",
+      "role": "authorization-server",
+      "case": "AS-15/final-approval-artifact-carries-resolved-terms",
+      "outcome": "pass"
+    },
+    {
+      "requirement": "AS-15",
+      "role": "authorization-server",
+      "case": "AS-15/rendered-client-claims-bound-with-attribution",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "AS-16",
+      "role": "authorization-server",
+      "case": "AS-16/provider-native-source-id-mismatch-refused",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "AS-16",
+      "role": "authorization-server",
+      "case": "AS-16/declaration-equivocation-refused-and-prior-content-retained",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "AS-16",
+      "role": "authorization-server",
+      "case": "AS-16/duplicate-stream-in-a-selection-preset-refused",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "AS-16",
+      "role": "authorization-server",
+      "case": "AS-16/key-field-not-declared-in-schema-refused",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "AS-16",
+      "role": "authorization-server",
+      "case": "AS-16/consent-time-field-not-declared-in-schema-refused",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "AS-16",
+      "role": "authorization-server",
+      "case": "AS-16/embedded-schema-remote-reference-refused",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "AS-18",
+      "role": "authorization-server",
+      "case": "AS-18/introspection-requires-authentication",
+      "outcome": "unsupported"
+    },
+    {
+      "requirement": "AS-19",
+      "role": "authorization-server",
+      "case": "AS-19/authorization-code-redemption-is-not-replayable",
+      "outcome": "pass"
+    },
+    {
+      "requirement": "AS-20",
+      "role": "authorization-server",
+      "case": "AS-20/P8-refresh-replay-preserves-held-data-state",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "AS-20",
+      "role": "authorization-server",
+      "case": "AS-20/single-use-only-response-omits-refresh-token",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "AS-20",
+      "role": "authorization-server",
+      "case": "AS-20/refresh-reuse-revokes-the-family",
+      "outcome": "unsupported"
+    },
+    {
+      "requirement": "AS-21",
+      "role": "authorization-server",
+      "case": "AS-21/upgrade-requires-fresh-consent-for-unlinked-family",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "AS-21",
+      "role": "authorization-server",
+      "case": "AS-21/persisted-reader-rejects-unknown-version",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "AS-21",
+      "role": "authorization-server",
+      "case": "AS-21/persisted-reader-rejects-unsupported-shape",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "AS-21",
+      "role": "authorization-server",
+      "case": "AS-21/persisted-reader-rejects-missing-binding",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "AS-22",
+      "role": "authorization-server",
+      "case": "AS-22/issued-grant-records-the-declared-source-kind",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "AS-22",
+      "role": "authorization-server",
+      "case": "AS-22/untagged-declaration-label",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "AS-22",
+      "role": "authorization-server",
+      "case": "AS-22/unknown-stream-semantics-refused",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "AS-22",
+      "role": "authorization-server",
+      "case": "AS-22/unknown-source-kind-refused",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "AS-22",
+      "role": "authorization-server",
+      "case": "AS-22/invalid-declaration-locale-refused",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "AS-23",
+      "role": "authorization-server",
+      "case": "AS-23/each-listed-grantor-approves-the-same-final-revision-before-issuance",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "AS-23",
+      "role": "authorization-server",
+      "case": "AS-23/authority-is-verified-before-subject-information-and-approval",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "AS-23",
+      "role": "authorization-server",
+      "case": "AS-23/artifact-and-retained-evidence-bind-each-grantor-and-capacity",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "AS-23",
+      "role": "authorization-server",
+      "case": "AS-23/approval-surface-states-the-subject-and-capacity",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "AS-23",
+      "role": "authorization-server",
+      "case": "AS-23/grantor-identity-never-becomes-the-subject",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "AS-23",
+      "role": "authorization-server",
+      "case": "AS-23/unauthorized-grantor-sees-no-subject-information-and-cannot-approve",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "AS-24",
+      "role": "authorization-server",
+      "case": "AS-24/core-request-allows-only-one-data-access-detail",
+      "outcome": "pass"
+    },
+    {
+      "requirement": "AS-25",
+      "role": "authorization-server",
+      "case": "AS-25/P5-family-refresh-without-disposition",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "AS-25",
+      "role": "authorization-server",
+      "case": "AS-25/P5-family-access-without-disposition",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "AS-25",
+      "role": "authorization-server",
+      "case": "AS-25/P5-standalone-access-without-disposition",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "AS-25",
+      "role": "authorization-server",
+      "case": "AS-25/advertises-supported-revocation-endpoint",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "AS-25",
+      "role": "authorization-server",
+      "case": "AS-25/revocation-validates-disposition",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "AS-25",
+      "role": "authorization-server",
+      "case": "AS-25/P4-current-family-token-records-owner-delete",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "AS-25",
+      "role": "authorization-server",
+      "case": "AS-25/P4-family-delete-without-owner-receipt-date",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "AS-25",
+      "role": "authorization-server",
+      "case": "AS-25/P4-superseded-refresh-public-authentication",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "AS-25",
+      "role": "authorization-server",
+      "case": "AS-25/P4-superseded-refresh-confidential-authentication",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "AS-26",
+      "role": "authorization-server",
+      "case": "AS-26/P2-package-sibling-remains-readable",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "AS-27",
+      "role": "authorization-server",
+      "case": "AS-27/separated-context-includes-exact-approved-time-type-and-bounds",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "AS-27",
+      "role": "authorization-server",
+      "case": "AS-27/date-time-range-shape",
+      "outcome": "fail"
+    },
+    {
+      "requirement": "AS-27",
+      "role": "authorization-server",
+      "case": "AS-27/instant-time-range-shape",
+      "outcome": "fail"
+    },
+    {
+      "requirement": "AS-27",
+      "role": "authorization-server",
+      "case": "AS-27/instant-bounds-retain-precision-and-offset",
+      "outcome": "pass"
+    },
+    {
+      "requirement": "AS-27",
+      "role": "authorization-server",
+      "case": "AS-27/nonboolean-consent-period-flag-refused",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "AS-27",
+      "role": "authorization-server",
+      "case": "AS-27/nonstring-consent-time-field-refused",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "AS-28",
+      "role": "authorization-server",
+      "case": "AS-28/period-review-explains-content-beyond-the-bound",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "AS-28",
+      "role": "authorization-server",
+      "case": "AS-28/continuous-review-explains-fixed-start-and-movement",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "AS-29",
+      "role": "authorization-server",
+      "case": "AS-29/separated-grants-preserve-pairwise-and-cross-source-instance-scope",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "AS-30",
+      "role": "authorization-server",
+      "case": "AS-30/minimum-refusal-withholds-private-identifiers",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "AS-30",
+      "role": "authorization-server",
+      "case": "AS-30/unresolved-choices-cannot-issue-a-wider-field-grant",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "AS-31",
+      "role": "authorization-server",
+      "case": "AS-31/retention-selection-rejects-non-day-duration",
+      "outcome": "pass"
+    },
+    {
+      "requirement": "AS-32",
+      "role": "authorization-server",
+      "case": "AS-32/token-response-carries-granted-authorization-details",
+      "outcome": "pass"
+    },
+    {
+      "requirement": "AS-32",
+      "role": "authorization-server",
+      "case": "AS-32/refresh-result-preserves-immutable-grant",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "AS-32",
+      "role": "authorization-server",
+      "case": "AS-32/package-token-result-contains-distinct-immutable-grants",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "AS-32",
+      "role": "authorization-server",
+      "case": "AS-32/package-refresh-preserves-distinct-immutable-grants",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "AS-32",
+      "role": "authorization-server",
+      "case": "AS-32/grant-result-is-delivered-only-through-the-authenticated-exchange",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "AS-32",
+      "role": "authorization-server",
+      "case": "AS-32/client-result-contains-only-approved-inventory",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "AS-33",
+      "role": "authorization-server",
+      "case": "AS-33/advertised-issuer-metadata-identifies-core-detail-types",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "AS-34",
+      "role": "authorization-server",
+      "case": "AS-34/localized-consent-selects-owner-request-or-default-language",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "AS-34",
+      "role": "authorization-server",
+      "case": "AS-34/chosen-declaration-label-bound-and-retained",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "AS-35",
+      "role": "authorization-server",
+      "case": "AS-35/continuous-access-token-has-a-finite-expiration",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "AS-35",
+      "role": "authorization-server",
+      "case": "AS-35/continuous-grant-token-is-issued-from-a-refresh-family",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "AS-36",
+      "role": "authorization-server",
+      "case": "AS-36/processing-approval",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "AS-36",
+      "role": "authorization-server",
+      "case": "AS-36/training-consent-expiry",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "AS-36",
+      "role": "authorization-server",
+      "case": "AS-36/training-grant-input-scope",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "AS-37",
+      "role": "authorization-server",
+      "case": "AS-37/processing-issuance",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "AS-39",
+      "role": "authorization-server",
+      "case": "AS-39/C1a-admits-lifecycle-query-per-retry-interval",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "AS-39",
+      "role": "authorization-server",
+      "case": "AS-39/D2-expired-token-and-indistinguishable-grant-errors",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "AS-39",
+      "role": "authorization-server",
+      "case": "AS-39/D5-conveyed-delete-records-owner-choice-time",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "AS-39",
+      "role": "authorization-server",
+      "case": "AS-39/D5-conveyed-delete-without-receipt-date",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "AS-39",
+      "role": "authorization-server",
+      "case": "AS-39/D2b-observed-dpop-proof-binding-refusals",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "AS-39",
+      "role": "authorization-server",
+      "case": "AS-39/D2b-observed-dpop-proof-checks-and-jti-replay",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "AS-39",
+      "role": "authorization-server",
+      "case": "AS-39/D2b-observed-assertion-audience-jti-and-replay",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "AS-39",
+      "role": "authorization-server",
+      "case": "AS-39/D2d-observed-malformed-requests-are-rejected-with-invalid-request",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "AS-39",
+      "role": "authorization-server",
+      "case": "AS-39/D2c-observed-disabled-never-presented-token-is-refused",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "AS-40",
+      "role": "authorization-server",
+      "case": "AS-40/assessment-computation-uses-latest-acknowledged-event",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "AS-41",
+      "role": "authorization-server",
+      "case": "AS-41/P1-owner-withdrawal-requires-each-disposition",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "AS-41",
+      "role": "authorization-server",
+      "case": "AS-41/P1-withdrawal-records-each-owner-disposition",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "AS-42",
+      "role": "authorization-server",
+      "case": "AS-42/P1-keep-then-owner-erasure",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "AS-42",
+      "role": "authorization-server",
+      "case": "AS-42/P6-ordinary-expiry-permits-held-data",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "AS-42",
+      "role": "authorization-server",
+      "case": "AS-42/P6-advance-erasure-at-expiry",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "AS-42",
+      "role": "authorization-server",
+      "case": "AS-42/C9-retained-until-accepts-only-three-forms",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "AS-42",
+      "role": "authorization-server",
+      "case": "AS-42/C9-legal-hold-display-and-correction-history",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "AS-42",
+      "role": "authorization-server",
+      "case": "AS-42/advance-election-survives-declared-restore-until-original-ending",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "AS-42",
+      "role": "authorization-server",
+      "case": "AS-42/immediate-erasure-preserves-advance-election-and-cannot-be-postponed",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "AS-43",
+      "role": "authorization-server",
+      "case": "AS-43/processing-owner-stop-time",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "AS-43",
+      "role": "authorization-server",
+      "case": "AS-43/D5-deletion-date-only-after-authenticated-receipt",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "AS-43",
+      "role": "authorization-server",
+      "case": "AS-43/D5-owner-stage-and-recorded-event-clocks",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "AS-43",
+      "role": "authorization-server",
+      "case": "AS-43/owner-delete-displays-scope-delivery-and-outage-terms",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "AS-44",
+      "role": "authorization-server",
+      "case": "AS-44/D1-main-store-restore-never-revives-erased-grant",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "AS-44",
+      "role": "authorization-server",
+      "case": "AS-44/D1-stale-advance-election-never-establishes-erasure",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "AS-44",
+      "role": "authorization-server",
+      "case": "AS-44/D4-history-loss-pends-owner-action-and-fails-closed",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "AS-44",
+      "role": "authorization-server",
+      "case": "AS-44/P1a-package-delete-includes-ended-child",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "AS-44",
+      "role": "authorization-server",
+      "case": "AS-44/P1a-partial-package-delete-preserves-recorded-clocks",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "AS-44",
+      "role": "authorization-server",
+      "case": "AS-44/D1a-no-authorization-code-issuance-from-restored-history",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "AS-44",
+      "role": "authorization-server",
+      "case": "AS-44/D1a-no-device-code-issuance-from-restored-history",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "AS-44",
+      "role": "authorization-server",
+      "case": "AS-44/D1a-no-token-redelivery-issuance-from-restored-history",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "AS-44",
+      "role": "authorization-server",
+      "case": "AS-44/D1a-refresh-cannot-revive-revoked-grant",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "AS-44",
+      "role": "authorization-server",
+      "case": "AS-44/D1a-restored-token-cannot-authenticate-lifecycle-write",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "AS-44",
+      "role": "authorization-server",
+      "case": "AS-44/D1a-package-fanout-cannot-revive-revoked-child",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "AS-44",
+      "role": "authorization-server",
+      "case": "AS-44/D1a-no-second-code-redemption-or-single-use-window",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "AS-44",
+      "role": "authorization-server",
+      "case": "AS-44/P4-revocation-completes-after-durable-request-crash",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "AS-44",
+      "role": "authorization-server",
+      "case": "AS-44/D4-owner-discloses-durability-and-cache-limits",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "AS-44",
+      "role": "authorization-server",
+      "case": "AS-44/resolved-compaction-preserves-rollback-enforcement",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "AS-44",
+      "role": "authorization-server",
+      "case": "AS-44/terminal-record-omits-deleted-source-value",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "AS-44",
+      "role": "authorization-server",
+      "case": "AS-44/pending-lifecycle-write-rechecks-ordered-authority",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "AS-44",
+      "role": "authorization-server",
+      "case": "AS-44/D1-stale-replica-never-promotes-obsolete-advance-election",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "AS-44",
+      "role": "authorization-server",
+      "case": "AS-44/acknowledged-instruction-survives-disposable-service-reopen",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "AS-44",
+      "role": "authorization-server",
+      "case": "AS-44/terminal-currency-evidence-failure-prevents-acknowledgement",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "AS-44",
+      "role": "authorization-server",
+      "case": "AS-44/compaction-preserves-unresolved-erasure-and-recovery-bindings",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "AS-44",
+      "role": "authorization-server",
+      "case": "AS-44/D1-restored-history-cannot-compute-a-positive-introspection",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "AS-44",
+      "role": "authorization-server",
+      "case": "AS-44/D1-ids-are-not-reused-after-restore",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "AS-44",
+      "role": "authorization-server",
+      "case": "AS-44/D1-pairwise-identifier-survives-restore",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "AS-44",
+      "role": "authorization-server",
+      "case": "AS-44/P1a-partial-multi-grant-action-records-each-grant",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "AS-44",
+      "role": "authorization-server",
+      "case": "AS-44/P4b-observed-retry-with-revoked-credential-authorizes-nothing-new",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "AS-45",
+      "role": "authorization-server",
+      "case": "AS-45/unrepresented-owner-condition-is-not-a-core-term",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "AS-45",
+      "role": "authorization-server",
+      "case": "AS-45/retained-versioned-recipient-terms",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "AS-45",
+      "role": "authorization-server",
+      "case": "AS-45/grant-carries-reviewed-expiry",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "AS-45",
+      "role": "authorization-server",
+      "case": "AS-45/owner-narrowing-does-not-accept-new-recipient-terms",
+      "outcome": "fail"
+    },
+    {
+      "requirement": "AS-45",
+      "role": "authorization-server",
+      "case": "AS-45/final-review-distinguishes-processors-from-independent-recipients",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "AS-45",
+      "role": "authorization-server",
+      "case": "AS-45/final-review-shows-held-data-statements-with-and-without-retention",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "AS-46",
+      "role": "authorization-server",
+      "case": "AS-46/P7-security-revocation-offers-later-disposition",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "AS-46",
+      "role": "authorization-server",
+      "case": "AS-46/P9-decommission-shows-undelivered-erasure",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "AS-46",
+      "role": "authorization-server",
+      "case": "AS-46/P9-decommission-distinguishes-four-disposition-stages",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "AS-46",
+      "role": "authorization-server",
+      "case": "AS-46/P3-narrowing-erases-old-grant-and-binds-new-fields",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "AS-47",
+      "role": "authorization-server",
+      "case": "AS-47/D3-recovery-only-queries-and-writes-covered-grants",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "AS-47",
+      "role": "authorization-server",
+      "case": "AS-47/advertises-lifecycle-recovery-authorization-detail",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "AS-47",
+      "role": "authorization-server",
+      "case": "AS-47/rejects-malformed-and-unapproved-recovery-details",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "AS-47",
+      "role": "authorization-server",
+      "case": "AS-47/recovery-review-and-retained-approval-bind-exact-scope",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "AS-47",
+      "role": "authorization-server",
+      "case": "AS-47/recovery-does-not-create-or-reopen-data-grant",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "AS-47",
+      "role": "authorization-server",
+      "case": "AS-47/D3b-observed-recovery-grants-lifecycle-access-only",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "AS-47",
+      "role": "authorization-server",
+      "case": "AS-47/recovery-token-result-contains-only-the-approved-recovery-detail",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "AS-48",
+      "role": "authorization-server",
+      "case": "AS-48/retrieval-audit-shows-https-no-credentials-validated-hops-and-no-remote-schema",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "AS-48",
+      "role": "authorization-server",
+      "case": "AS-48/each-connection-uses-an-address-from-its-own-fresh-policy-decision",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "AS-49",
+      "role": "authorization-server",
+      "case": "AS-49/declaration-label-renders-as-data-in-each-sink",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "AS-50",
+      "role": "authorization-server",
+      "case": "AS-50/valid-url-hosted-client-identity-accepted",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "AS-50",
+      "role": "authorization-server",
+      "case": "AS-50/malformed-url-hosted-client-identity-refused",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "AS-51",
+      "role": "authorization-server",
+      "case": "AS-51/separated-context-keeps-floor-after-declaration-change",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "AS-51",
+      "role": "authorization-server",
+      "case": "AS-51/floor-and-recipient-terms-bind-review-and-retained-evidence",
+      "outcome": "fail"
+    },
+    {
+      "requirement": "AS-51",
+      "role": "authorization-server",
+      "case": "AS-51/staged-review-uses-retained-declaration",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "AS-51",
+      "role": "authorization-server",
+      "case": "AS-51/refresh-keeps-frozen-floor",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "AS-52",
+      "role": "authorization-server",
+      "case": "AS-52/private-review-finishes-before-client-denial",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "AS-52",
+      "role": "authorization-server",
+      "case": "AS-52/pushed-request-captures-are-owner-independent",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "AS-52",
+      "role": "authorization-server",
+      "case": "AS-52/noninteractive-captures-require-owner-interaction",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "AS-52",
+      "role": "authorization-server",
+      "case": "AS-52/representative-authority-precedes-private-review",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "AS-52",
+      "role": "authorization-server",
+      "case": "AS-52/public-capability-decision-before-owner-entry",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "AS-52",
+      "role": "authorization-server",
+      "case": "AS-52/unregistered-callback-is-never-a-redirect-destination",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "AS-52",
+      "role": "authorization-server",
+      "case": "AS-52/request-naming-an-unaccepted-source-neither-retrieves-nor-accepts-it",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "AS-53",
+      "role": "authorization-server",
+      "case": "AS-53/minimum-validates-field-members-and-ceiling",
+      "outcome": "fail"
+    },
+    {
+      "requirement": "AS-53",
+      "role": "authorization-server",
+      "case": "AS-53/minimum-validates-time-window-and-capability",
+      "outcome": "pass"
+    },
+    {
+      "requirement": "AS-53",
+      "role": "authorization-server",
+      "case": "AS-53/minimum-time-window-requires-declared-time-field",
+      "outcome": "fail"
+    },
+    {
+      "requirement": "AS-53",
+      "role": "authorization-server",
+      "case": "AS-53/empty-stream-permission-minimum",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "AS-53",
+      "role": "authorization-server",
+      "case": "AS-53/declining-required-stream-refuses-detail",
+      "outcome": "pass"
+    },
+    {
+      "requirement": "AS-53",
+      "role": "authorization-server",
+      "case": "AS-53/unmet-required-field-minimum-denies",
+      "outcome": "pass"
+    },
+    {
+      "requirement": "AS-53",
+      "role": "authorization-server",
+      "case": "AS-53/unmet-required-time-minimum-denies",
+      "outcome": "pass"
+    },
+    {
+      "requirement": "AS-53",
+      "role": "authorization-server",
+      "case": "AS-53/declining-all-optional-streams-denies",
+      "outcome": "pass"
+    },
+    {
+      "requirement": "AS-53",
+      "role": "authorization-server",
+      "case": "AS-53/optional-unmet-minimum-omits-whole-stream",
+      "outcome": "pass"
+    },
+    {
+      "requirement": "AS-53",
+      "role": "authorization-server",
+      "case": "AS-53/required-ineligible-stream-denies-and-optional-is-unapproved",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "AS-54",
+      "role": "authorization-server",
+      "case": "AS-54/private-ineligibility-looks-like-owner-decline",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "AS-55",
+      "role": "authorization-server",
+      "case": "AS-55/published-privacy-inventory-identifies-unobserved-paths",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "AS-56",
+      "role": "authorization-server",
+      "case": "AS-56/final-review-states-no-independent-recipient-disclosure-authority",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "AS-56",
+      "role": "authorization-server",
+      "case": "AS-56/final-review-does-not-call-the-client-duty-technical-prevention",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "AS-57",
+      "role": "authorization-server",
+      "case": "AS-57/matched-refusal-for-each-private-selection-variant",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "RS-1",
+      "role": "resource-server",
+      "case": "RS-1/list-streams-envelope",
+      "outcome": "pass"
+    },
+    {
+      "requirement": "RS-1",
+      "role": "resource-server",
+      "case": "RS-1/get-blob-bytes",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "RS-1",
+      "role": "resource-server",
+      "case": "RS-1/blob-ref-mime-type-valid",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "RS-1",
+      "role": "resource-server",
+      "case": "RS-1/blob-redirect-response-valid",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "RS-1",
+      "role": "resource-server",
+      "case": "RS-1/blob-outside-grant-refused",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "RS-1",
+      "role": "resource-server",
+      "case": "RS-1/blob-range-support-is-advertised",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "RS-1",
+      "role": "resource-server",
+      "case": "RS-1/blob-referenced-outside-projection-refused",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "RS-1",
+      "role": "resource-server",
+      "case": "RS-1/blob-referencing-record-outside-window-refused",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "RS-1",
+      "role": "resource-server",
+      "case": "RS-1/blob-unauthenticated-refused",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "RS-1",
+      "role": "resource-server",
+      "case": "RS-1/compound-primary-key-canonically-encoded",
+      "outcome": "unsupported"
+    },
+    {
+      "requirement": "RS-1",
+      "role": "resource-server",
+      "case": "RS-1/single-record-read",
+      "outcome": "pass"
+    },
+    {
+      "requirement": "RS-1",
+      "role": "resource-server",
+      "case": "RS-1/owner-sparse-fields-keep-required-fields",
+      "outcome": "fail"
+    },
+    {
+      "requirement": "RS-1",
+      "role": "resource-server",
+      "case": "RS-1/list-page-size-bounded-by-limit-across-instances",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "RS-1",
+      "role": "resource-server",
+      "case": "RS-1/list-has-more-carries-next-cursor-across-instances",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "RS-2",
+      "role": "resource-server",
+      "case": "RS-2/granted-stream-readable",
+      "outcome": "pass"
+    },
+    {
+      "requirement": "RS-2",
+      "role": "resource-server",
+      "case": "RS-2/ungranted-stream-refused",
+      "outcome": "pass"
+    },
+    {
+      "requirement": "RS-2",
+      "role": "resource-server",
+      "case": "RS-2/field-projection-not-exceeded",
+      "outcome": "pass"
+    },
+    {
+      "requirement": "RS-2",
+      "role": "resource-server",
+      "case": "RS-2/lookup-under-independent-stream-grants",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "RS-2",
+      "role": "resource-server",
+      "case": "RS-2/O6-fresh-owner-grant-uses-own-recipient",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "RS-2",
+      "role": "resource-server",
+      "case": "RS-2/corrupted-grant-record-discloses-nothing-beyond-original",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "RS-2",
+      "role": "resource-server",
+      "case": "RS-2/time-constraint-enforced",
+      "outcome": "pass"
+    },
+    {
+      "requirement": "RS-2",
+      "role": "resource-server",
+      "case": "RS-2/client-claims-do-not-change-enforcement",
+      "outcome": "pass"
+    },
+    {
+      "requirement": "RS-3",
+      "role": "resource-server",
+      "case": "RS-3/ordinary-uncached-read-uses-only-authenticated-introspection",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "RS-3",
+      "role": "resource-server",
+      "case": "RS-3/D1a-restored-cache-keeps-original-lifetime",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "RS-3",
+      "role": "resource-server",
+      "case": "RS-3/D1a-restored-cache-honors-original-read-deadline",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "RS-3",
+      "role": "resource-server",
+      "case": "RS-3/D1a-late-positive-introspection-cannot-authorize-records",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "RS-3",
+      "role": "resource-server",
+      "case": "RS-3/D1a-late-positive-introspection-cannot-authorize-signed-blob",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "RS-3",
+      "role": "resource-server",
+      "case": "RS-3/D1a-positive-cache-expires-by-sixty-seconds",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "RS-3",
+      "role": "resource-server",
+      "case": "RS-3/D1a-positive-cache-never-outlives-token-exp",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "RS-3",
+      "role": "resource-server",
+      "case": "RS-3/separated-unknown-detail-type-does-not-authorize-read",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "RS-3",
+      "role": "resource-server",
+      "case": "RS-3/signed-token-refused-after-revocation-before-expiry",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "RS-4",
+      "role": "resource-server",
+      "case": "RS-4/token-kind-not-inferred-from-syntax",
+      "outcome": "pass"
+    },
+    {
+      "requirement": "RS-4",
+      "role": "resource-server",
+      "case": "RS-4/unrecognized-token-kind-is-unauthorized",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "RS-4",
+      "role": "resource-server",
+      "case": "RS-4/recovery-credential-is-not-read-authority",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "RS-4",
+      "role": "resource-server",
+      "case": "RS-4/separated-kind-fault-does-not-authorize-read",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "RS-5",
+      "role": "resource-server",
+      "case": "RS-5/owner-filter-narrows-and-never-widens",
+      "outcome": "unsupported"
+    },
+    {
+      "requirement": "RS-6",
+      "role": "resource-server",
+      "case": "RS-6/ungranted-stream-error-classification",
+      "outcome": "pass"
+    },
+    {
+      "requirement": "RS-6",
+      "role": "resource-server",
+      "case": "RS-6/malformed-cursor-rejected",
+      "outcome": "pass"
+    },
+    {
+      "requirement": "RS-6",
+      "role": "resource-server",
+      "case": "RS-6/order-mismatched-cursor-rejected",
+      "outcome": "pass"
+    },
+    {
+      "requirement": "RS-6",
+      "role": "resource-server",
+      "case": "RS-6/cursor-not-accepted-as-changes-since",
+      "outcome": "pass"
+    },
+    {
+      "requirement": "RS-7",
+      "role": "resource-server",
+      "case": "RS-7/sync-eligibility-computed-on-the-authorized-projection",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "RS-7",
+      "role": "resource-server",
+      "case": "RS-7/paginated-sync-session-anchored-to-one-horizon",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "RS-7",
+      "role": "resource-server",
+      "case": "RS-7/expired-sync-cursor-reported-as-gone",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "RS-7",
+      "role": "resource-server",
+      "case": "RS-7/deletion-surfaces-as-a-tombstone",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "RS-7",
+      "role": "resource-server",
+      "case": "RS-7/tombstone-envelope-survives-sparse-fields",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "RS-7",
+      "role": "resource-server",
+      "case": "RS-7/changes-since-accepted-on-multi-instance-grant",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "RS-8",
+      "role": "resource-server",
+      "case": "RS-8/terminal-page-carries-next-changes-since",
+      "outcome": "pass"
+    },
+    {
+      "requirement": "RS-8",
+      "role": "resource-server",
+      "case": "RS-8/no-sync-token-before-terminal-page",
+      "outcome": "pass"
+    },
+    {
+      "requirement": "RS-9",
+      "role": "resource-server",
+      "case": "RS-9/client-token-exact-filter-rejected",
+      "outcome": "pass"
+    },
+    {
+      "requirement": "RS-9",
+      "role": "resource-server",
+      "case": "RS-9/client-token-expand-rejected",
+      "outcome": "pass"
+    },
+    {
+      "requirement": "RS-9",
+      "role": "resource-server",
+      "case": "RS-9/client-token-view-rejected",
+      "outcome": "pass"
+    },
+    {
+      "requirement": "RS-9",
+      "role": "resource-server",
+      "case": "RS-9/client-token-expand-limit-rejected",
+      "outcome": "pass"
+    },
+    {
+      "requirement": "RS-10",
+      "role": "resource-server",
+      "case": "RS-10/owner-filter-unknown-field-rejected",
+      "outcome": "pass"
+    },
+    {
+      "requirement": "RS-10",
+      "role": "resource-server",
+      "case": "RS-10/unsupported-bracketed-shape-rejected",
+      "outcome": "pass"
+    },
+    {
+      "requirement": "RS-10",
+      "role": "resource-server",
+      "case": "RS-10/owner-expand-undeclared-relation-rejected",
+      "outcome": "pass"
+    },
+    {
+      "requirement": "RS-10",
+      "role": "resource-server",
+      "case": "RS-10/unknown-parameter-rejected",
+      "outcome": "pass"
+    },
+    {
+      "requirement": "RS-10",
+      "role": "resource-server",
+      "case": "RS-10/oversized-limit-clamped-with-warning",
+      "outcome": "pass"
+    },
+    {
+      "requirement": "RS-10",
+      "role": "resource-server",
+      "case": "RS-10/malformed-limit-rejected",
+      "outcome": "pass"
+    },
+    {
+      "requirement": "RS-11",
+      "role": "resource-server",
+      "case": "RS-11/unsupported-version-rejected",
+      "outcome": "pass"
+    },
+    {
+      "requirement": "RS-11",
+      "role": "resource-server",
+      "case": "RS-11/http-contract-confirmation-on-read",
+      "outcome": "pass"
+    },
+    {
+      "requirement": "RS-11",
+      "role": "resource-server",
+      "case": "RS-11/unsupported-grant-schema-version-rejected",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "RS-11",
+      "role": "resource-server",
+      "case": "RS-11/exact-version-and-response-confirmation-variants",
+      "outcome": "pass"
+    },
+    {
+      "requirement": "RS-11",
+      "role": "resource-server",
+      "case": "RS-11/authorized-browser-preflight-and-read-permit-version",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "RS-11",
+      "role": "resource-server",
+      "case": "RS-11/reusable-versioned-representations-vary-by-contract",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "RS-11",
+      "role": "resource-server",
+      "case": "RS-11/incompatible-list-format-keeps-its-own-http-version",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "RS-11",
+      "role": "resource-server",
+      "case": "RS-11/continuation-is-bound-to-the-selected-contract",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "RS-11",
+      "role": "resource-server",
+      "case": "RS-11/implicit-and-explicit-contract-preserve-granted-projection",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "RS-11",
+      "role": "resource-server",
+      "case": "RS-11/optional-response-member-preserves-known-core-list-meaning",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "RS-11",
+      "role": "resource-server",
+      "case": "RS-11/recognized-retained-grant-schema-survives-current-declaration-change",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "RS-11",
+      "role": "resource-server",
+      "case": "RS-11/separated-grant-major-is-independent-of-request-contract",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "RS-12",
+      "role": "resource-server",
+      "case": "RS-12/foreign-subject-cannot-read",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "RS-13",
+      "role": "resource-server",
+      "case": "RS-13/self-export-supported",
+      "outcome": "pass"
+    },
+    {
+      "requirement": "RS-14",
+      "role": "resource-server",
+      "case": "RS-14/owner-metadata-full-current-document",
+      "outcome": "pass"
+    },
+    {
+      "requirement": "RS-14",
+      "role": "resource-server",
+      "case": "RS-14/compound-key-schema-requires-each-string-component",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "RS-14",
+      "role": "resource-server",
+      "case": "RS-14/owner-view-uri-is-opaque",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "RS-15",
+      "role": "resource-server",
+      "case": "RS-15/client-metadata-projection-closed",
+      "outcome": "pass"
+    },
+    {
+      "requirement": "RS-16",
+      "role": "resource-server",
+      "case": "RS-16/unauthenticated-request-refused",
+      "outcome": "pass"
+    },
+    {
+      "requirement": "RS-16",
+      "role": "resource-server",
+      "case": "RS-16/protected-resource-metadata-published",
+      "outcome": "pass"
+    },
+    {
+      "requirement": "RS-16",
+      "role": "resource-server",
+      "case": "RS-16/401-carries-resource-metadata-challenge",
+      "outcome": "pass"
+    },
+    {
+      "requirement": "RS-16",
+      "role": "resource-server",
+      "case": "RS-16/metadata-issuer-list-matches-deployment-topology",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "RS-16",
+      "role": "resource-server",
+      "case": "RS-16/resource-discovery-matches-independent-identifier-and-issuer",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "RS-17",
+      "role": "resource-server",
+      "case": "RS-17/unrecognized-source-kind-is-not-routed-as-known",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "RS-18",
+      "role": "resource-server",
+      "case": "RS-18/loopback-signed-url-expires-by-cache-deadline",
+      "outcome": "unsupported"
+    },
+    {
+      "requirement": "RS-18",
+      "role": "resource-server",
+      "case": "RS-18/loopback-signed-url-expires-by-introspection-deadline",
+      "outcome": "unsupported"
+    },
+    {
+      "requirement": "RS-18",
+      "role": "resource-server",
+      "case": "RS-18/loopback-signed-url-expires-by-token-deadline",
+      "outcome": "unsupported"
+    },
+    {
+      "requirement": "RS-18",
+      "role": "resource-server",
+      "case": "RS-18/loopback-signed-url-expires-by-grant-deadline",
+      "outcome": "unsupported"
+    },
+    {
+      "requirement": "RS-19",
+      "role": "resource-server",
+      "case": "RS-19/revoked-grant-refused",
+      "outcome": "pass"
+    },
+    {
+      "requirement": "RS-19",
+      "role": "resource-server",
+      "case": "RS-19/expired-grant-refused",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "RS-20",
+      "role": "resource-server",
+      "case": "RS-20/append_only-delta-compares-horizons-in-key-order",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "RS-20",
+      "role": "resource-server",
+      "case": "RS-20/mutable_state-delta-compares-horizons-in-key-order",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "RS-20",
+      "role": "resource-server",
+      "case": "RS-20/time-window-tombstones-only-for-visible-records",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "RS-21",
+      "role": "resource-server",
+      "case": "RS-21/page-cursors-reveal-no-seeded-key-time-or-value",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "RS-21",
+      "role": "resource-server",
+      "case": "RS-21/sync-checkpoint-binds-grant-and-requested-fields",
+      "outcome": "pass"
+    },
+    {
+      "requirement": "RS-22",
+      "role": "resource-server",
+      "case": "RS-22/separated-date-window-uses-introspected-constraint",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "RS-22",
+      "role": "resource-server",
+      "case": "RS-22/separated-date-time-window-uses-introspected-constraint",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "RS-23",
+      "role": "resource-server",
+      "case": "RS-23/client-resource-ref-resolves-or-redacts-in-place",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "RS-23",
+      "role": "resource-server",
+      "case": "RS-23/blob-fetch-url-selects-and-requires-instance",
+      "outcome": "unsupported"
+    },
+    {
+      "requirement": "RS-23",
+      "role": "resource-server",
+      "case": "RS-23/owner-scope-controls-target-resolution-without-client-grant",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "RS-23",
+      "role": "resource-server",
+      "case": "RS-23/redacted-reference-redelivered-after-target-deletion",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "RS-23",
+      "role": "resource-server",
+      "case": "RS-23/missing-reference-history-expires-the-original-checkpoint",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "RS-23",
+      "role": "resource-server",
+      "case": "RS-23/single-record-needs-explicit-instance-for-fan-in",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "RS-23",
+      "role": "resource-server",
+      "case": "RS-23/owner-single-record-read-and-delete-need-explicit-instance-for-fan-in",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "RS-24",
+      "role": "resource-server",
+      "case": "RS-24/separated-instance-binding-faults-fail-closed",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "RS-25",
+      "role": "resource-server",
+      "case": "RS-25/client-freshness-uses-closed-intervals",
+      "outcome": "unsupported"
+    },
+    {
+      "requirement": "RS-25",
+      "role": "resource-server",
+      "case": "RS-25/freshness-stays-in-grant-scope-and-follows-committed-progress",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "RS-25",
+      "role": "resource-server",
+      "case": "RS-25/freshness-snapshot-survives-collection-between-sync-pages",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "RS-26",
+      "role": "resource-server",
+      "case": "RS-26/refuses-projection-whose-meaning-needs-withheld-unit",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "RS-27",
+      "role": "resource-server",
+      "case": "RS-27/independent-read-and-action-rights",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "RS-27",
+      "role": "resource-server",
+      "case": "RS-27/action-only-receipt",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "RS-27",
+      "role": "resource-server",
+      "case": "RS-27/disclosure-failure-order",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "RS-28",
+      "role": "resource-server",
+      "case": "RS-28/served-evidence-stays-inside-record-envelope",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "RS-28",
+      "role": "resource-server",
+      "case": "RS-28/evidence-disclosure-is-stable-across-hidden-only-change",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "RS-29",
+      "role": "resource-server",
+      "case": "RS-29/processing-credential-read",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "RS-30",
+      "role": "resource-server",
+      "case": "RS-30/sparse-fieldset-preserves-frozen-required-data",
+      "outcome": "pass"
+    },
+    {
+      "requirement": "RS-30",
+      "role": "resource-server",
+      "case": "RS-30/missing-frozen-field-remains-absent-and-stored-null-remains-null",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "RS-30",
+      "role": "resource-server",
+      "case": "RS-30/mutable-update-omits-removed-optional-field-and-keeps-key",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "RS-30",
+      "role": "resource-server",
+      "case": "RS-30/sparse-sync-eligibility-uses-frozen-granted-fields",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "RS-30",
+      "role": "resource-server",
+      "case": "RS-30/sparse-sync-keeps-missing-frozen-field-absent-and-stored-null-remains-null",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "RS-30",
+      "role": "resource-server",
+      "case": "RS-30/separated-sparse-read-follows-frozen-introspected-floor",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "RS-30",
+      "role": "resource-server",
+      "case": "RS-30/separated-malformed-required-fields-fail-closed",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "RS-31",
+      "role": "resource-server",
+      "case": "RS-31/mixed-fieldset-refuses-the-whole-read",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "RS-32",
+      "role": "resource-server",
+      "case": "RS-32/staged-current-schema-does-not-affect-denial",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "RS-32",
+      "role": "resource-server",
+      "case": "RS-32/field-denial-precedes-source-schema-and-record-reads",
+      "outcome": "skip"
+    },
+    {
+      "requirement": "RS-33",
+      "role": "resource-server",
+      "case": "RS-33/list-sort-order-across-instances",
+      "outcome": "skip"
+    },
+    {
+      "clause": "4.6-10",
+      "case": "4.6-10/emission-time-stays-in-owner-envelope",
+      "outcome": "pass"
+    },
+    {
+      "clause": "4.3-5",
+      "case": "4.3-5/owner-review-explains-envelope-identity-outside-fields",
+      "outcome": "skip"
+    },
+    {
+      "clause": "4.3-6",
+      "case": "4.3-6/declined-envelope-omits-optional-stream-or-blocks-required-stream",
+      "outcome": "skip"
+    },
+    {
+      "clause": "4.7-3",
+      "case": "4.7-3/proof-covers-refs",
+      "outcome": "skip"
+    },
+    {
+      "clause": "4.7-8",
+      "case": "4.7-8/mapping-proof-authenticates-referenced-item-and-identifier",
+      "outcome": "skip"
+    },
+    {
+      "clause": "4.2-1",
+      "case": "4.2-1/append-only-retry-preserves-record-and-history",
+      "outcome": "skip"
+    },
+    {
+      "clause": "4.2-2",
+      "case": "4.2-2/conflicting-append-only-write-reports-producer-conflict",
+      "outcome": "skip"
+    },
+    {
+      "clause": "4.6-6",
+      "case": "4.6-6/invalid-producer-key-cannot-enter-storage",
+      "outcome": "skip"
+    },
+    {
+      "clause": "4.4-7",
+      "case": "4.4-7/unavailable-history-refuses-the-original-checkpoint",
+      "outcome": "skip"
+    },
+    {
+      "clause": "4.2-4",
+      "case": "4.2-4/unrecognized-semantics-gets-neither-known-write-behavior",
+      "outcome": "skip"
+    },
+    {
+      "clause": "4.4-1",
+      "case": "4.4-1/next-changes-since-tokens-reveal-no-seeded-key-time-or-value",
+      "outcome": "skip"
+    },
+    {
+      "clause": "4.4-2",
+      "case": "4.4-2/hidden-only-change-keeps-the-sync-token-equality-relation",
+      "outcome": "skip"
+    },
+    {
+      "clause": "4.6-12",
+      "case": "4.6-12/schema-invalid-instruction-leaves-no-partial-record",
+      "outcome": "skip"
+    },
+    {
+      "clause": "8.12-17",
+      "case": "8.12-17/append_only-record-deleted-after-page-one-is-not-served-later",
+      "outcome": "skip"
+    },
+    {
+      "clause": "8.12-17",
+      "case": "8.12-17/mutable_state-record-deleted-after-page-one-is-not-served-later",
+      "outcome": "skip"
+    },
+    {
+      "clause": "8.3-11",
+      "case": "8.3-11/co-located-sparse-read-follows-the-local-required-field-set",
+      "outcome": "pass"
+    },
+    {
+      "clause": "8.5-5",
+      "case": "8.5-5/advertised-default-resolves-at-query-base",
+      "outcome": "pass"
+    },
+    {
+      "clause": "8.15-10",
+      "case": "8.15-10/positive-client-context-includes-known-expiry",
+      "outcome": "skip"
+    },
+    {
+      "clause": "7.4-6",
+      "case": "7.4-6/separated-client-records-omit-internal-subject",
+      "outcome": "skip"
+    },
+    {
+      "clause": "6.6-6",
+      "case": "6.6-6/unknown-detail-member",
+      "outcome": "pass"
+    },
+    {
+      "clause": "6.11-4",
+      "case": "6.11-4/wildcard-must-stand-alone",
+      "outcome": "pass"
+    },
+    {
+      "clause": "6.11-5",
+      "case": "6.11-5/resources-require-single-instance",
+      "outcome": "pass"
+    },
+    {
+      "clause": "7.2-13",
+      "case": "7.2-13/earlier-step-declaration-text-is-retained-or-bound-on-final-review",
+      "outcome": "skip"
+    },
+    {
+      "clause": "7.4-4",
+      "case": "7.4-4/chosen-identifier-and-receiving-client-bound-in-artifact-and-retained-evidence",
+      "outcome": "skip"
+    },
+    {
+      "clause": "7.4-5",
+      "case": "7.4-5/later-grant-keeps-the-subject-identifier-after-the-election-changes",
+      "outcome": "skip"
+    },
+    {
+      "clause": "5.10-8",
+      "case": "5.10-8/client-authored-values-render-as-data-in-each-sink",
+      "outcome": "skip"
+    },
+    {
+      "clause": "3.0-1",
+      "case": "3.0-1/live-passthrough-stays-within-upstream-grant",
+      "outcome": "skip"
+    },
+    {
+      "clause": "5.3-8",
+      "case": "5.3-8/invalid-embedded-schema-refused",
+      "outcome": "skip"
+    },
+    {
+      "clause": "5.3-9",
+      "case": "5.3-9/undeclared-root-required-field-refused",
+      "outcome": "skip"
+    },
+    {
+      "clause": "5.4-4",
+      "case": "5.4-4/undeclared-display-field-key-refused",
+      "outcome": "skip"
+    }
+  ]
+}

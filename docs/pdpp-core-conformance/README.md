@@ -1,92 +1,80 @@
-# Running the PDPP Core conformance suite against the Personal Server
+# Personal Server checks against locked PDPP Core v0.1.0
 
-If you run the Personal Server's PDPP side, this check shows which parts of the
-locked PDPP Core v0.1.0 a real client would see working today, and which parts
-it would not. It starts a throwaway server on your own machine, with made-up
-data and a made-up owner, and never touches a personal or deployed account.
-
-## Run it
-
-Use Node 24. Check out the suite at the pinned commit
-`b9bd815ff70dac5ac5b1d35c7abc18bcbe823613` of `PDP-Connect/pdpp`, then:
-
-```sh
-PDPP_CONFORMANCE_SUITE_DIR=<suite checkout>/packages/conformance-suite \
-  node scripts/run-pdpp-conformance-suite.mjs --out <new empty directory>
-```
-
-The script exits with the suite's own code: `0` complete, `1` a failure was
-observed, `2` evidence incomplete. Read `evidence.json` in the output directory.
-A clean checkout is pinned by a deployment manifest; a dirty tree or
-`--allow-dirty` runs unpinned diagnostics.
-
-An opt-in test runs the same script and checks the evidence is consistent. It
-does not assert a verdict:
-
-```sh
-PDPP_CONFORMANCE_SUITE_DIR=<suite>/packages/conformance-suite \
-  npx vitest run packages/server/src/pdpp-conformance
-```
-
-## What the run covers
-
-How it works: `packages/server/src/pdpp-conformance/vana-suite-adapter.harness.ts`
-is a target adapter. It boots `createServer` on `127.0.0.1` port 0 with a fresh
-SQLite store, seeds synthetic records through the owner ingest route, and issues
-every grant through the ordinary authorize, review, approve, PKCE token flow.
-The owner proof is the public dev key signature from `.env.example`.
-
-Scope claimed: `resource-server` and `authorization-server`, meaning this
-server's own `/pdpp/v1` and `/v1` endpoints. Not claimed: `client`, and the
-consent-screen obligations that need the Vana Account (the consent web, "CW").
-Hooks the server cannot honestly supply are left out, so the suite reports
-those cases as skipped, not passed.
-
-## What the output contains
-
-`report.json` and `requirements.json` are the suite's shareable reports: target
-identity appears only as digests. `private-diagnostics.json` holds raw captures
-and must not be published or committed. `evidence.json` lists every case with
-its outcome and the digests of the reports, the deployment manifest and the
-adapter fixture manifest.
+The loopback check shows which Core authorization and read behaviors a client
+can observe in Personal Server. It starts a disposable server with synthetic
+records and uses ordinary authorization, owner review, approval and PKCE.
+It covers the co-located authorization and resource server. The Vana Account
+consent screen and deployed production configuration are outside this check.
 
 ## Results
 
-All runs use suite commit `b9bd815ff70dac5ac5b1d35c7abc18bcbe823613`, Node 24,
-the same adapter source, and 290 registered cases. The suite lists 17 of them
-under clauses only; the evidence includes both lists. The suite exit code is
-the verdict: `1` a failure was observed, `2` evidence incomplete, no failure.
+The four runs used Node v24.14.1 and
+[PDPP suite `addb37ab1d`](https://github.com/PDP-Connect/pdpp/tree/addb37ab1dd8ee3b158140652e5f6ba97437fc3b/packages/conformance-suite).
+Each run covers 367 unique cases across the two server roles, including cases
+the suite reports by clause. The product and the adapter were checked out at
+separate revisions.
 
-| Run              | Target                                                                                | Exit | Pass | Fail | Skip | Unsupported |
-| ---------------- | ------------------------------------------------------------------------------------- | ---- | ---- | ---- | ---- | ----------- |
-| `main-7197808/`  | `main` `3fc28f67f` plus the adapter, commit `7197808c7`                               | 1    | 3    | 6    | 269  | 12          |
-| `pr895-8a51763/` | draft #895 at `8a517632b22f85c55e86c81587be5ad82f5da919`, adapter copied in untracked | 2    | 41   | 0    | 236  | 13          |
+| Product revision       | Adapter revision                                                    | Exit | Pass | Fail | Skip | Unsupported |
+| ---------------------- | ------------------------------------------------------------------- | ---: | ---: | ---: | ---: | ----------: |
+| `main` `3fc28f67f`     | [`039f381d5`](addb37a-main-3fc28f67-adapter-039f381/evidence.json)  |    1 |    3 |    6 |  346 |          12 |
+| `main` `3fc28f67f`     | [`238e16871`](addb37a-main-3fc28f67-adapter-238e168/evidence.json)  |    1 |   11 |   30 |  313 |          13 |
+| Draft #895 `8a517632b` | [`039f381d5`](addb37a-pr895-8a517632-adapter-039f381/evidence.json) |    2 |   40 |    0 |  313 |          14 |
+| Draft #895 `8a517632b` | [`238e16871`](addb37a-pr895-8a517632-adapter-238e168/evidence.json) |    1 |   70 |    8 |  274 |          15 |
 
-**`main`:** fails AS-3, AS-11, AS-32 and RS-11. These are the locked-Core wire
-changes `main` lacks: `PDPP-Version` 0.1 negotiation and the `{ type, grant }`
-authorization result. Most RS cases skip because the suite confirms version
-negotiation first.
+The expanded adapter let the suite judge ordinary selection, staged approval
+and projected reads that previously skipped. For #895, 30 skipped cases moved
+to pass, eight to fail and one to unsupported. Failures in the expanded run
+include selection validation, approval terms and a required field on an owner
+read. These are suite observations for the pinned loopback fixture. They leave
+full conformance unestablished.
 
-**#895:** no failures. 41 cases pass; the rest skip or are unsupported. The AS
-role shows no requirement fully tested, because the remaining AS cases need
-hooks this adapter does not supply: selection and declaration fixtures, staged
-approval, the lifecycle deployment (76 cases) and the separated AS/RS boundary
-(14). Skipped is incomplete evidence, not a pass. This run does not clear the
-consent-screen items that need the Vana Account, AS-54 timing, or the RS-18 and
-RS-23 reading that the spec owner has not confirmed.
+The suite exits with `0` for complete evidence without a blocking failure,
+`1` when it observes a blocking failure and `2` for incomplete evidence
+without a blocking failure. Lifecycle and separated AS/RS checks still lack
+the deployment they require. Some selection and declaration cases also lack
+the observations their positive controls require.
 
-Adapter differences for the locked rules: the declaration carries a date-time
-schema for the consent time field (locked AS item 27) and revocation sends
-`disposition=keep`. Older servers ignore both. Without them #895 refused every
-grant review, and an earlier sample judged almost nothing there.
+The earlier 290-case runs are retained for
+[main](main-7197808/evidence.json) and [draft #895](pr895-8a51763/evidence.json)
+at suite commit `b9bd815ff70dac5ac5b1d35c7abc18bcbe823613`.
 
-Reproduce #895 without touching its branch: `git worktree add --detach <dir>
-<head sha>`, `npm ci && npm run build`, copy
-`packages/server/src/pdpp-conformance/vana-suite-adapter.harness.ts` and
-`scripts/run-pdpp-conformance-suite.mjs` in as untracked files, then run the
-command above. Untracked files do not unpin the run; the adapter source digest
-is in the fixture manifest.
+## Reproduce a run
 
-Check the digests with `sha256sum` against each `evidence.json`. The manifests
-are the exact bytes the suite hashed into its review identity.
-`requirements.json` and the private diagnostics are not committed.
+Use Node 24 and a clean suite checkout at
+`addb37ab1dd8ee3b158140652e5f6ba97437fc3b`. Install the suite's dependencies.
+In a clean Personal Server checkout at the product revision under test, run
+`npm ci && npm run build`. To reproduce an expanded run, copy the two harness
+files from the adapter revision into the product checkout. They are untracked
+there. The runner verifies their bytes against the named adapter commit.
+
+```sh
+suite_checkout=/path/to/pdpp
+out_dir=/path/to/empty-output
+adapter_commit=238e1687130fd48c590d60368ab7f12208bcd831
+adapter_path=packages/server/src/pdpp-conformance/vana-suite-adapter.harness.ts
+runner_path=scripts/run-pdpp-conformance-suite.mjs
+
+mkdir -p "$(dirname "$adapter_path")"
+git show "$adapter_commit:$adapter_path" > "$adapter_path"
+git show "$adapter_commit:$runner_path" > "$runner_path"
+
+PDPP_CONFORMANCE_SUITE_DIR="$suite_checkout/packages/conformance-suite" \
+  node "$runner_path" --out "$out_dir" \
+    --adapter-commit "$adapter_commit" \
+    --suite-commit addb37ab1dd8ee3b158140652e5f6ba97437fc3b
+```
+
+The earlier adapter `039f381d5` predates the two commit flags. Its fixture
+manifest records the adapter source hash. Each deployment manifest records
+the product checkout commit, tree, lockfile digest and Node version.
+
+## Evidence files
+
+Each published run contains `evidence.json`, the shareable `report.json`,
+and two manifests. The evidence lists the cases and outcomes and binds the
+report and manifests by SHA-256. The original runs' private diagnostics,
+logs and private diagnostic wording stay out of the new published receipts.
+
+```sh
+npm test -- packages/server/src/pdpp-conformance/pdpp-conformance-evidence.test.ts
+```
