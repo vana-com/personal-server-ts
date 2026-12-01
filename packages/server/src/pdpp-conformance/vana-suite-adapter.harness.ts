@@ -271,6 +271,29 @@ function selectionDeclaration(names: SelectionNames) {
   };
 }
 
+/** Return the approved redirect and grant, or null for a refused revision. */
+export async function readApprovalDecision(
+  response: Response,
+  PreconditionFailed: PreconditionFailedCtor,
+): Promise<{ redirect_uri: string; grant_id: string } | null> {
+  const body = await response.json().catch(() => null);
+  if (response.status === 409 && body?.error === "stale_review") return null;
+  if (!response.ok) {
+    throw new PreconditionFailed(
+      `approval answered HTTP ${response.status} without a stale-review decision`,
+    );
+  }
+  if (
+    typeof body?.redirect_uri !== "string" ||
+    typeof body?.grant_id !== "string"
+  ) {
+    throw new PreconditionFailed(
+      "approval omitted its redirect or grant identifier",
+    );
+  }
+  return { redirect_uri: body.redirect_uri, grant_id: body.grant_id };
+}
+
 export default async function createVanaSuiteAdapter() {
   const { PreconditionFailed, request, selectionNames } =
     await loadSuiteHelpers();
@@ -463,8 +486,8 @@ export default async function createVanaSuiteAdapter() {
 
   /**
    * Approve a started authorization with the digest the owner reviewed, then
-   * redeem the code. Returns the refusal (as a Response) when approval is
-   * refused, so a stale digest is observable rather than thrown away.
+   * redeem the code. Only the server's stale-review decision establishes
+   * that it refused the supplied revision.
    */
   async function approveAuthorization(
     wanted: GrantRequest,
@@ -479,11 +502,8 @@ export default async function createVanaSuiteAdapter() {
         body: JSON.stringify({ review_digest: reviewDigest }),
       },
     );
-    if (!approved.ok) return null;
-    const approval = (await approved.json()) as {
-      redirect_uri: string;
-      grant_id: string;
-    };
+    const approval = await readApprovalDecision(approved, PreconditionFailed);
+    if (!approval) return null;
     const code = new URL(approval.redirect_uri).searchParams.get("code");
     if (!code) {
       throw new PreconditionFailed("approval returned no authorization code");

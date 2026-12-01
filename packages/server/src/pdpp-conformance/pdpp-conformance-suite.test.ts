@@ -15,6 +15,55 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, describe, expect, it } from "vitest";
 
+import { readApprovalDecision } from "./vana-suite-adapter.harness.js";
+
+describe("Personal Server approval observations", () => {
+  class PreconditionFailed extends Error {}
+
+  it("recognizes the server's stale review decision", async () => {
+    await expect(
+      readApprovalDecision(
+        Response.json({ error: "stale_review" }, { status: 409 }),
+        PreconditionFailed,
+      ),
+    ).resolves.toBeNull();
+  });
+  it.each([
+    [503, "stale_review"],
+    [409, "unrelated_error"],
+    [401, "unauthorized"],
+  ] as const)("leaves HTTP %i %s unverified", async (status, error) => {
+    await expect(
+      readApprovalDecision(
+        Response.json({ error }, { status }),
+        PreconditionFailed,
+      ),
+    ).rejects.toBeInstanceOf(PreconditionFailed);
+  });
+  it("leaves an unreadable approval unverified", async () => {
+    await expect(
+      readApprovalDecision(
+        new Response("service unavailable", { status: 409 }),
+        PreconditionFailed,
+      ),
+    ).rejects.toBeInstanceOf(PreconditionFailed);
+  });
+  it("leaves a successful response without a grant unverified", async () => {
+    await expect(
+      readApprovalDecision(Response.json({}), PreconditionFailed),
+    ).rejects.toBeInstanceOf(PreconditionFailed);
+  });
+  it("reads the redirect and grant from an approved decision", async () => {
+    const decision = {
+      redirect_uri: "https://app.example/callback",
+      grant_id: "synthetic-grant",
+    };
+    await expect(
+      readApprovalDecision(Response.json(decision), PreconditionFailed),
+    ).resolves.toEqual(decision);
+  });
+});
+
 const suiteDir = process.env.PDPP_CONFORMANCE_SUITE_DIR;
 const enabled =
   Boolean(suiteDir) && Number(process.versions.node.split(".")[0]) >= 24;
