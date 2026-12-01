@@ -1,10 +1,8 @@
 // The registry change push as the manager uses it.
 //
-// A poke is only a request to pull (`requestPull`); the pull still compares the
-// registry's change marker and runs the cycle, so a poke can be lost, doubled
-// or late without a wrong result. While the subscription is healthy the timed
-// probe stretches to a minute; when it is not, the short probe returns, so the
-// push can only ever make the system faster than it was.
+// A poke starts a cycle immediately. A healthy push with a known position
+// suppresses timed probes. The cycle timer also skips when the position is
+// settled, and resumes when the position moves or the cycle leaves work owed.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Logger } from "../../logger/index.js";
 import type { DownloadWorkerDeps } from "../workers/download.js";

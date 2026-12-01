@@ -204,6 +204,23 @@ describe("a change delta", () => {
     await t.manager.stop();
   });
 
+  it("does not settle a delta that finishes after stop", async () => {
+    let finish!: (result: DeltaApplyResult) => void;
+    const pending = new Promise<DeltaApplyResult>((resolve) => {
+      finish = resolve;
+    });
+    const t = setup({ applyDelta: () => pending });
+    await settled(t);
+    await answer(t, delta("7", "8"), "8");
+    expect(t.applyDelta).toHaveBeenCalledOnce();
+
+    const stopping = t.manager.stop();
+    finish(APPLIED);
+    await stopping;
+
+    expect(t.handlers().since()).toBeUndefined();
+  });
+
   it("from another position runs the cycle (mutation: no since check)", async () => {
     const t = setup();
     await settled(t);

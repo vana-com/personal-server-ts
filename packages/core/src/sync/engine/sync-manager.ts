@@ -61,9 +61,9 @@ export interface ChangeProbe {
    */
   intervalMs: number;
   /**
-   * A server push that tells the manager when to pull. While it is healthy and
-   * its position is the one the last clean cycle started under, the timer's
-   * cycle and the timed probe are skipped; otherwise nothing differs.
+   * A server push that tells the manager when to pull. A healthy push with a
+   * known position replaces timed probes. The timer's cycle also skips when
+   * that position is the one the last clean cycle started under.
    */
   push?: ChangePush;
 }
@@ -79,18 +79,17 @@ export interface ChangeProbe {
  * and it does not wait for the probe: a probe that never answers cannot hold
  * it up. A failed attempt is not a poke.
  *
- * The position lets the manager skip work. A cycle reads the registry after
- * the position it started under, so when the push is healthy and its position
- * is still the one the last clean cycle started under, that cycle already
- * holds everything the registry has, and the timer's cycle and the probe would
- * only repeat it. Both resume the moment the push is not healthy, the position
- * moved, or the last cycle was not clean. Every answer of the held request,
- * an empty one at the end of its wait included, carries the current position.
- * An answer whose position moved also says `changed`, so a wake that was lost
- * on the way is found by the next answer: `onChange` runs a cycle at once.
- * `onPosition` only records the position. A moved position that arrives
- * without `onChange` ends the skip, and the next timer tick or probe runs the
- * cycle.
+ * A healthy push with a known position covers registry changes, so timed
+ * probes are skipped. The timer's cycle also skips once the position matches
+ * the last clean cycle, since that cycle read the registry after the position
+ * arrived. If the position moves, or a cycle leaves work owed, the cycle
+ * timer runs. If push becomes unhealthy or supplies no position, probes run
+ * too.
+ *
+ * Every answer of the held request carries the current position, even an
+ * empty answer at the end of its wait. A moved position also says `changed`,
+ * so the next answer recovers a lost wake and `onChange` starts a cycle at
+ * once. If only `onPosition` arrives, the next cycle timer handles the move.
  *
  * A clean cycle threw nothing, was not blocked and left no work behind (see
  * `connectionsOwingWork`). A legacy (unswitched) cycle is never clean: its retries
@@ -794,6 +793,7 @@ export function createSyncManager(
         // Sample before anything is read: every change up to this position is
         // in the registry when the pass reads. Nothing is settled until it
         // ends clean.
+        const run = lifecycle;
         const startedUnder = knownPosition;
         const errorsBefore = errorSeq;
         const heldUpTo = syncedPosition;
@@ -813,6 +813,7 @@ export function createSyncManager(
           // The update-required block is a diagnostic of a refusal no retry
           // changes (`connectionsOwingWork`); any other block means no cycle ran.
           if (
+            run !== lifecycle ||
             (blocked !== null && blocked.reason !== "update_required") ||
             errorSeq !== errorsBefore
           )
@@ -860,6 +861,7 @@ export function createSyncManager(
               // waits on a tombstone's finality, a version-row change no
               // position announces. Nothing is settled while any is left.
               const debt = await drainPendingBlobDeletions("switched");
+              if (run !== lifecycle) continue;
               const owed = connectionsOwingWork(report);
               reportOwed(owed, debt.owed);
               if (owed.length === 0 && !debt.owed) {
