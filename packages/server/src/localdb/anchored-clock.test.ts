@@ -646,6 +646,13 @@ it("a refused first publication obtains a fresh successful sample even while its
   let posts = 0;
   let preflights = 0;
   const originalPost = registry.postBatch.bind(registry);
+  const gatewayResponse = (body: BodyInit | null, init?: ResponseInit) => {
+    const response = new Response(body, init);
+    Object.defineProperty(response, "url", {
+      value: "https://gateway.test/v1/data/batch",
+    });
+    return response;
+  };
   const gateway = createGatewayStreamSyncRegistry({
     gatewayUrl: "https://gateway.test",
     ownerAddress: owner,
@@ -653,7 +660,7 @@ it("a refused first publication obtains a fresh successful sample even while its
     fetch: (async (_url, init) => {
       if (init?.method === "OPTIONS") {
         preflights++;
-        return new Response(null, {
+        return gatewayResponse(null, {
           status: 204,
           headers: {
             "Registry-Time-Ms": String(authority),
@@ -662,7 +669,7 @@ it("a refused first publication obtains a fresh successful sample even while its
         });
       }
       if (init?.method !== "POST")
-        return new Response("{}", {
+        return gatewayResponse("{}", {
           status: 404,
           headers: { "Registry-Time-Ms": String(authority) },
         });
@@ -674,7 +681,7 @@ it("a refused first publication obtains a fresh successful sample even while its
             (row.metadata?.maxRunStamp ?? 0) > authority,
         )
       )
-        return new Response(
+        return gatewayResponse(
           JSON.stringify({
             code: "STAMP_AHEAD_OF_REGISTRY",
             registryTimeMs: authority,
@@ -682,7 +689,7 @@ it("a refused first publication obtains a fresh successful sample even while its
           { status: 409 },
         );
       await originalPost(request);
-      return new Response(
+      return gatewayResponse(
         JSON.stringify({
           success: true,
           results: request.rows.map(

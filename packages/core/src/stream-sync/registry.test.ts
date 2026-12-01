@@ -1773,6 +1773,14 @@ it("passes delete-operation abort signals to gateway fetches", async () => {
   expect(seen.every((signal) => signal.aborted)).toBe(true);
 });
 
+function gatewayResponse(body: BodyInit | null, init?: ResponseInit): Response {
+  const response = new Response(body, init);
+  Object.defineProperty(response, "url", {
+    value: "https://gateway.test/v1/data",
+  });
+  return response;
+}
+
 it("anchors only from a successful gateway response with millisecond time", async () => {
   const { createRegistryStampClock } = await import("./stamp-clock.js");
   const clock = createRegistryStampClock({ monotonicNow: () => 0 });
@@ -1781,7 +1789,7 @@ it("anchors only from a successful gateway response with millisecond time", asyn
     ownerAddress: "0x" + "11".repeat(20),
     stampClock: clock,
     fetch: async () =>
-      new Response(
+      gatewayResponse(
         JSON.stringify({
           data: { dataPoints: [] },
           pagination: { hasMore: false, nextCursor: null },
@@ -1804,7 +1812,7 @@ it.each([false, true])(
       ownerAddress: "0x" + "11".repeat(20),
       stampClock: clock,
       fetch: async () =>
-        new Response("proxy error", {
+        gatewayResponse("proxy error", {
           status: 502,
           headers: {
             Date: "Wed, 01 Jan 2098 00:00:00 GMT",
@@ -1826,7 +1834,7 @@ it("a successful response without Registry-Time-Ms stays cold even with a future
     ownerAddress: "0x" + "11".repeat(20),
     stampClock: clock,
     fetch: async () =>
-      new Response(
+      gatewayResponse(
         JSON.stringify({
           data: { dataPoints: [] },
           pagination: { hasMore: false, nextCursor: null },
@@ -1852,7 +1860,7 @@ it.each(["single", "batch"] as const)(
       stampClock: clock,
       fetch: (async (_url, init) => {
         body = JSON.parse(String(init?.body));
-        return new Response(
+        return gatewayResponse(
           JSON.stringify({
             code: "STAMP_AHEAD_OF_REGISTRY",
             registryTimeMs: 1000,
@@ -1902,7 +1910,7 @@ it("a malformed refusal sample holds without anchoring from local time", async (
     ownerAddress: "0x" + "11".repeat(20),
     stampClock: clock,
     fetch: (async () =>
-      new Response(
+      gatewayResponse(
         JSON.stringify({
           code: "STAMP_AHEAD_OF_REGISTRY",
           registryTimeMs: "device time",
@@ -1919,4 +1927,125 @@ it("a malformed refusal sample holds without anchoring from local time", async (
   ).rejects.toMatchObject({ registryTimeMs: null });
   expect(clock.now()).toBeNull();
   expect(clock.lastSample()).toBeNull();
+});
+
+it.each([
+  [
+    "invalid route body",
+    "https://gateway.test/v1/data",
+    { data: { dataPoints: [] } },
+    false,
+  ],
+  [
+    "cross-origin redirect",
+    "https://proxy.test/v1/data",
+    {
+      data: { dataPoints: [] },
+      pagination: { hasMore: false, nextCursor: null },
+    },
+    false,
+  ],
+  [
+    "valid gateway route",
+    "https://gateway.test/v1/data",
+    {
+      data: { dataPoints: [] },
+      pagination: { hasMore: false, nextCursor: null },
+    },
+    true,
+  ],
+] as const)(
+  "validates origin and route before anchoring: %s",
+  async (_case, url, body, valid) => {
+    const { createRegistryStampClock } = await import("./stamp-clock.js");
+    const clock = createRegistryStampClock({ monotonicNow: () => 0 });
+    const registry = createGatewayStreamSyncRegistry({
+      gatewayUrl: "https://gateway.test",
+      ownerAddress: "0x" + "11".repeat(20),
+      stampClock: clock,
+      fetch: async () => {
+        const response = new Response(JSON.stringify(body), {
+          status: 200,
+          headers: { "Registry-Time-Ms": "4039372800000" },
+        });
+        Object.defineProperty(response, "url", { value: url });
+        return response;
+      },
+    });
+    await registry.listControlRows().catch(() => undefined);
+    expect(clock.now()).toBe(valid ? 4039372800000 : null);
+  },
+);
+
+it.each(["read", "post", "batch", "probe", "changes", "refresh"] as const)(
+  "does not anchor from an invalid successful %s response",
+  async (route) => {
+    const { createRegistryStampClock } = await import("./stamp-clock.js");
+    const clock = createRegistryStampClock({ monotonicNow: () => 0 });
+    const registry = createGatewayStreamSyncRegistry({
+      gatewayUrl: "https://gateway.test",
+      ownerAddress: "0x" + "11".repeat(20),
+      stampClock: clock,
+      fetch: async () =>
+        gatewayResponse("{}", {
+          status: 200,
+          headers: { "Registry-Time-Ms": "4039372800000" },
+        }),
+    });
+    const post = {
+      ownerAddress: "0x" + "11".repeat(20),
+      scope: controlScope("acme", ""),
+      dataHash: hash("aa") as `0x${string}`,
+      metadataHash: hash("bb") as `0x${string}`,
+      expectedVersion: "1",
+      signature: "0x00" as const,
+    };
+    const calls = {
+      read: () => registry.read(post.scope),
+      post: () => registry.post(post),
+      batch: () =>
+        registry.postBatch!({
+          ownerAddress: post.ownerAddress,
+          rows: [post],
+          requires: [],
+        }),
+      probe: () => registry.probeChange!(),
+      changes: () =>
+        registry.waitForChange!(undefined, 0, new AbortController().signal),
+      refresh: () => registry.refreshStampClock!(),
+    };
+    await calls[route]().catch(() => undefined);
+    expect(clock.now()).toBeNull();
+  },
+);
+
+it("does not propagate a redirected refusal's time to the durable hold", async () => {
+  const { createRegistryStampClock } = await import("./stamp-clock.js");
+  const clock = createRegistryStampClock({ monotonicNow: () => 0 });
+  const registry = createGatewayStreamSyncRegistry({
+    gatewayUrl: "https://gateway.test",
+    ownerAddress: "0x" + "11".repeat(20),
+    stampClock: clock,
+    fetch: async () => {
+      const response = new Response(
+        JSON.stringify({
+          code: "STAMP_AHEAD_OF_REGISTRY",
+          registryTimeMs: 4039372800000,
+        }),
+        { status: 409 },
+      );
+      Object.defineProperty(response, "url", {
+        value: "https://proxy.test/v1/data/batch",
+      });
+      return response;
+    },
+  });
+  await expect(
+    registry.postBatch!({
+      ownerAddress: "0x" + "11".repeat(20),
+      rows: [],
+      requires: [],
+    }),
+  ).rejects.toMatchObject({ registryTimeMs: null });
+  expect(clock.now()).toBeNull();
 });

@@ -988,9 +988,10 @@ device has already observed. An entirely undeclared prefix remains readable with
 its original stamps and has no bound semantics. Readers inspect unmarked retained
 references and legacy snapshot parts; after the first declared segment, every
 successor and every part a declared segment references must declare and validate.
-The first declared position is latched before legacy-prefix network reads, even
-if that first load is interrupted. It persists across restart, and a reader that has seen it
-rejects an undeclared successor or a rewind below it. New segment references mark
+A declared head's authenticated boundary is persisted before any dependent body,
+snapshot-part or legacy-prefix fetch, even if that first load is interrupted. It
+persists across restart, and a reader that has seen it rejects an undeclared
+successor or a rewind below it. New segment references mark
 that a declaration is required; fetching the segment verifies that fact. New
 compaction always produces declared parts, including when copying legacy data.
 
@@ -1003,7 +1004,10 @@ client declares. Readers do not traverse registry version history.
 
 Only a valid `Registry-Time-Ms` header on a successful gateway response, or the
 `registryTimeMs` body of its definitive `STAMP_AHEAD_OF_REGISTRY` refusal, anchors
-the clock. HTTP `Date` headers and proxy errors supply no samples. Without a valid
+the clock. TLS to the configured gateway origin is the trust boundary: the final
+response origin, status and route-specific body must validate before sampling;
+clock refresh requires its expected empty 204, and redirects are refused.
+HTTP `Date` headers and proxy errors supply no samples. Without a valid
 sample the epoch stays cold; there is no device-wall-clock fallback. Deploy the
 gateway's millisecond header and preimage support before enabling these clients.
 Cold begins and publication holds contact a fresh successful preflight, bypassing

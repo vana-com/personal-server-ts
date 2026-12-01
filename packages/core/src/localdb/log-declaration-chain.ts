@@ -52,7 +52,7 @@ export function declarationBoundaryStatement(
 }
 
 /** Latch an observed declaration before any later network read can fail. */
-async function observeDeclaration(
+export async function observeDeclaration(
   deps: LocalSyncDeps,
   connectionId: string,
   generation: number,

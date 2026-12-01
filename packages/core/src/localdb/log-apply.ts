@@ -1,5 +1,6 @@
 import {
   readDeclarationBoundary,
+  observeDeclaration,
   validateDeclarationChain,
 } from "./log-declaration-chain.js";
 import {
@@ -264,6 +265,16 @@ export async function applyLog(
   // this device's rows are the fold of. A registry row this device did not
   // apply is another history, which this device rebases onto.
   if (local.position > read.version) {
+    // Authenticate and latch the presented head before recovery reads any of
+    // its predecessors, parts or out-of-line bodies.
+    await fetchWireSegment(
+      deps,
+      scope,
+      context,
+      read.dataHash,
+      read.version,
+      read.metadataHash,
+    );
     try {
       await recommitApplied(deps, connectionId, context, local, read);
       return { applied: 0 };
@@ -275,17 +286,9 @@ export async function applyLog(
         context,
         read.dataHash,
         read.version,
+        false,
+        read.metadataHash,
       );
-      if (
-        named.segment.metadata &&
-        (
-          await streamLogMetadataHash(
-            { ...named.segment.metadata, sizeBytes: named.cipherBytes },
-            deps.streamCrypto,
-          )
-        ).toLowerCase() !== read.metadataHash.toLowerCase()
-      )
-        throw new Error("apply: stream-log metadata hash mismatch");
       await validateDeclarationChain(
         deps,
         connectionId,
@@ -342,18 +345,10 @@ export async function applyLog(
     context,
     read.dataHash,
     read.version,
+    false,
+    read.metadataHash,
   );
   const head = newest.segment;
-  if (
-    head.metadata &&
-    (
-      await streamLogMetadataHash(
-        { ...head.metadata, sizeBytes: newest.cipherBytes },
-        deps.streamCrypto,
-      )
-    ).toLowerCase() !== read.metadataHash.toLowerCase()
-  )
-    throw new Error("apply: stream-log metadata hash mismatch");
   if (head.generation < context.generation) {
     if (pending !== null)
       throw unfinishedKeyedLoad(pending, "the log is of an earlier lifetime");
@@ -742,6 +737,7 @@ export async function fetchSegment(
   dataHash: string,
   position: number,
   deletionsOnly = false,
+  metadataHash?: string,
 ): Promise<{ segment: Segment; bytes: number; cipherBytes: number }> {
   const { segment, bytes, cipherBytes } = await fetchWireSegment(
     deps,
@@ -749,6 +745,7 @@ export async function fetchSegment(
     context,
     dataHash,
     position,
+    metadataHash,
   );
   return {
     segment: {
@@ -777,6 +774,7 @@ export async function fetchWireSegment(
   context: Pick<LogApplyContext, "connector" | "ns" | "keyCheck">,
   dataHash: string,
   position: number,
+  metadataHash?: string,
 ): Promise<{ segment: WireSegment; bytes: number; cipherBytes: number }> {
   const cipher = await deps.blobs.get(`${scope}/${segmentBlobName(dataHash)}`);
   if (cipher === null)
@@ -830,6 +828,21 @@ export async function fetchWireSegment(
       copiedMax,
       deps.streamCrypto,
     );
+    if (metadataHash !== undefined) {
+      const hash = await streamLogMetadataHash(
+        { ...verified.segment.metadata, sizeBytes: cipher.length },
+        deps.streamCrypto,
+      );
+      if (hash.toLowerCase() !== metadataHash.toLowerCase())
+        throw new Error("apply: stream-log metadata hash mismatch");
+      // A verified head is an observation even if a later body or part fails.
+      await observeDeclaration(
+        deps,
+        controlScope(context.connector, context.ns),
+        verified.segment.generation,
+        position,
+      );
+    }
   }
   return {
     segment: verified.segment,

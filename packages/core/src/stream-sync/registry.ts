@@ -236,6 +236,33 @@ export function createGatewayStreamSyncRegistry(
 ): StreamSyncRegistry {
   const base = options.gatewayUrl.replace(/\/+$/, "");
   const baseFetch = options.fetch ?? globalThis.fetch;
+  const gatewayOrigin = new URL(base).origin;
+  // TLS to the configured origin is the registry trust boundary. A synthetic
+  // response without a final URL supplies no authenticated time sample.
+  function fromGateway(response: Response): boolean {
+    try {
+      return new URL(response.url).origin === gatewayOrigin;
+    } catch {
+      return false;
+    }
+  }
+  // Call only after this route's response has parsed and validated.
+  function sampleValidatedResponse(response: Response): void {
+    if (!fromGateway(response) || !response.ok) return;
+    const raw = response.headers.get("Registry-Time-Ms");
+    const ms = raw !== null && /^[0-9]+$/.test(raw) ? Number(raw) : NaN;
+    if (Number.isSafeInteger(ms) && ms >= 0) options.stampClock?.refresh(ms);
+  }
+  function sampleRefusal(
+    response: Response,
+    record: Record<string, unknown>,
+  ): number | null {
+    const ms = record.registryTimeMs;
+    if (!fromGateway(response) || !Number.isSafeInteger(ms) || Number(ms) < 0)
+      return null;
+    options.stampClock?.refresh(Number(ms));
+    return Number(ms);
+  }
   let resumeAt = 0;
   // One deadline covers every registry route, including concurrent probes and
   // writes. A later overload can extend it while another caller is waiting.
@@ -264,19 +291,7 @@ export function createGatewayStreamSyncRegistry(
         signal?.addEventListener("abort", abort, { once: true });
       });
     }
-    const response = await baseFetch(input, init);
-    // A proxy may generate errors and its own Date header. Only successful
-    // gateway responses provide header samples; the definitive bound refusal
-    // is parsed separately from its registryTimeMs body on the write paths.
-    const rawMs = response.headers.get("Registry-Time-Ms");
-    const ms = rawMs !== null && /^[0-9]+$/.test(rawMs) ? Number(rawMs) : NaN;
-    if (
-      response.status >= 200 &&
-      response.status < 300 &&
-      Number.isSafeInteger(ms) &&
-      ms >= 0
-    )
-      options.stampClock?.refresh(ms);
+    const response = await baseFetch(input, { ...init, redirect: "error" });
     if (response.status === 429 || response.status === 503) {
       const delay = parseRetryAfterHeader(
         response.headers.get("retry-after"),
@@ -405,6 +420,7 @@ export function createGatewayStreamSyncRegistry(
           "registry listing says more rows follow but gives no cursor",
         );
       }
+      sampleValidatedResponse(res);
     } while (cursor !== null);
     return out;
   }
@@ -495,18 +511,22 @@ export function createGatewayStreamSyncRegistry(
         `registry POST of ${request.scope} got no reply: ${(cause as Error).message}`,
       );
     }
-    if (res.status >= 200 && res.status < 300) return { kind: "committed" };
+    if (res.status >= 200 && res.status < 300) {
+      const body = asRecord(await jsonOf(res));
+      if (
+        body?.success === true &&
+        body.dataPointId ===
+          computeDataPointId(request.ownerAddress, request.scope) &&
+        String(body.expectedVersion) === request.expectedVersion
+      )
+        sampleValidatedResponse(res);
+      return { kind: "committed" };
+    }
     if (res.status === 409) {
       const body = await jsonOf(res);
       const record = asRecord(body);
       if (record?.code === "STAMP_AHEAD_OF_REGISTRY") {
-        const registryTimeMs =
-          Number.isSafeInteger(record.registryTimeMs) &&
-          Number(record.registryTimeMs) >= 0
-            ? Number(record.registryTimeMs)
-            : null;
-        if (registryTimeMs !== null)
-          options.stampClock?.refresh(registryTimeMs);
+        const registryTimeMs = sampleRefusal(res, record);
         throw new RegistryStampAheadError(registryTimeMs);
       }
       const failure = requirementFailure(body);
@@ -564,7 +584,9 @@ export function createGatewayStreamSyncRegistry(
       if (res.status !== 200) {
         throw new Error(`registry read of ${scope} failed: ${res.status}`);
       }
-      return toControlRead(unwrap(await bodyForRead(res)));
+      const read = toControlRead(unwrap(await bodyForRead(res)));
+      sampleValidatedResponse(res);
+      return read;
     },
 
     async post(
@@ -637,13 +659,7 @@ export function createGatewayStreamSyncRegistry(
         const body = await jsonOf(res);
         const record = asRecord(body);
         if (record?.code === "STAMP_AHEAD_OF_REGISTRY") {
-          const registryTimeMs =
-            Number.isSafeInteger(record.registryTimeMs) &&
-            Number(record.registryTimeMs) >= 0
-              ? Number(record.registryTimeMs)
-              : null;
-          if (registryTimeMs !== null)
-            options.stampClock?.refresh(registryTimeMs);
+          const registryTimeMs = sampleRefusal(res, record);
           throw new RegistryStampAheadError(registryTimeMs);
         }
         if (asRecord(body)?.error === "conflict") {
@@ -680,6 +696,7 @@ export function createGatewayStreamSyncRegistry(
           `${what} answered ${res.status} without a commit of every row`,
         );
       }
+      sampleValidatedResponse(res);
       return { kind: "committed" };
     },
 
@@ -697,10 +714,11 @@ export function createGatewayStreamSyncRegistry(
           `registry clock contact got no reply: ${(cause as Error).message}`,
         );
       }
-      if (response.status < 200 || response.status >= 300)
+      if (response.status !== 204 || (await response.text()) !== "")
         throw new RegistryUnavailableError(
           `registry clock contact answered ${response.status}`,
         );
+      sampleValidatedResponse(response);
     },
 
     batchPolicy: () => batchPolicy,
@@ -720,7 +738,7 @@ export function createGatewayStreamSyncRegistry(
               `registry batch policy read got no reply: ${(cause as Error).message}`,
             );
           })
-          .then((res) => {
+          .then(async (res) => {
             if (res.status === 404 || res.status === 405) return undefined;
             if (res.status < 200 || res.status >= 300) {
               if (!signal) policyRead = undefined;
@@ -730,6 +748,8 @@ export function createGatewayStreamSyncRegistry(
             }
             const policy = parseBatchPolicy(res.headers.get("batch-policy"));
             if (policy !== undefined) {
+              if (res.status === 204 && (await res.text()) === "")
+                sampleValidatedResponse(res);
               batchPolicy = policy;
               return policy;
             }
@@ -768,8 +788,22 @@ export function createGatewayStreamSyncRegistry(
       }
       const envelope = (await res.json()) as {
         data?: { dataPoints?: RegistryRow[] };
+        pagination?: { hasMore?: unknown };
       };
       const rows = envelope.data?.dataPoints ?? [];
+      if (
+        Array.isArray(envelope.data?.dataPoints) &&
+        typeof envelope.pagination?.hasMore === "boolean" &&
+        rows.every((row) => {
+          try {
+            toControlRead(row);
+            return typeof row.scope === "string";
+          } catch {
+            return false;
+          }
+        })
+      )
+        sampleValidatedResponse(res);
       if (rows.length === 0) return null;
       // Newest change first (`changedAt`, then id): the gateway stamps it on
       // every write, tombstone and revive of a row. The marker fingerprints
@@ -841,13 +875,16 @@ export function createGatewayStreamSyncRegistry(
       // database epoch. One that does not, or carries another request's, or
       // one this client cannot read, fails the request: the push then pokes a
       // full pull on its next answer.
-      if (!body.changed || since === undefined)
+      if (!body.changed || since === undefined) {
+        sampleValidatedResponse(res);
         return { cursor, changed: body.changed };
+      }
       const delta = parseDelta(body.delta, since, cursor);
       if (delta === undefined)
         throw new Error(
           `registry change answer has no readable delta for since=${changeCursorToWire(since)}`,
         );
+      sampleValidatedResponse(res);
       return { cursor, changed: true, delta };
     },
 

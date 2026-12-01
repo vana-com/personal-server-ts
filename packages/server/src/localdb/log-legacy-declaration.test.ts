@@ -366,3 +366,41 @@ it("remembers a declared head even when a missing legacy predecessor interrupts 
     refused.connections.some((c) => c.error?.includes("undeclared successor")),
   ).toBe(true);
 });
+
+it("latches a verified head before its own body fails and rejects a legacy rewind after restart", async () => {
+  const w = await world({ streams: 1 });
+  const old = await w.device("old");
+  await old.run("old", [{ stream: sName(0), id: "old" }]);
+  await old.cycle();
+  await makeLegacy(w);
+  const upgraded = await w.device("upgraded");
+  await upgraded.cycle();
+  await upgraded.run("new", [
+    { stream: sName(0), id: "big", pad: 6 * 1024 * 1024 },
+  ]);
+  await upgraded.cycle();
+  const [piece] = w.innerBlobs.keys().filter((k) => k.startsWith(`${LOG}/v-`));
+  expect(piece).toBeDefined();
+  await w.innerBlobs.delete(piece!);
+  const dir = mkdtempSync(join(homedir(), ".tmp/ps-boundary-body-"));
+  directories.push(dir);
+  const reader = await w.device("reader", {
+    dbFile: join(dir, "reader.sqlite"),
+  });
+  const failed = await reader.sync.cycle();
+  expect(
+    failed.connections.some((c) => c.error?.includes("missing a piece")),
+  ).toBe(true);
+  expect(
+    await reader.db.query(
+      "SELECT first_position FROM log_declaration_boundaries WHERE connection_id=?",
+      [CONNECTION_ID],
+    ),
+  ).toEqual([{ first_position: 2 }]);
+  const restarted = await reader.restart();
+  w.gateway.versions.get(LOG)!.splice(1);
+  const rewind = await restarted.sync.cycle();
+  expect(
+    rewind.connections.some((c) => c.error?.includes("rewound before")),
+  ).toBe(true);
+}, 60000);
