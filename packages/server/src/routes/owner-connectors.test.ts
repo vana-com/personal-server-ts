@@ -413,7 +413,19 @@ describe("DELETE /v1/owner/connectors/:connectorId", () => {
         async requestConnectionDelete(connector) {
           await eraseConnectorLeftovers(connector, {
             storage,
-            seal: { remove: async (work) => work() } as never,
+            syncManager: {
+              deleteScope: async (scope: string) => {
+                await storage.deleteScope(scope);
+                return {
+                  durable: true,
+                  steps: {
+                    gateway: { status: "ok" },
+                    storage: { status: "ok" },
+                    local: { status: "ok", deletedCount: 1 },
+                  },
+                };
+              },
+            } as never,
             manifests: [JSON.stringify(manifest)],
           });
           return { deleteId: `delete-${connector}`, fenced: true };

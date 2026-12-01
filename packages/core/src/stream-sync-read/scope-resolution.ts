@@ -100,8 +100,40 @@ export function createStreamScopeResolver(
     return [...connectors].map((key) => physical(key, scope.stream));
   };
 
+  /** Verified claimers for a stored legacy spelling: connector-id or source-key prefix. */
+  const claimersForLegacyScope = (scopeName: string): ReadonlySet<string> => {
+    const separator = scopeName.indexOf(".");
+    if (separator <= 0) return new Set();
+    const prefix = scopeName.slice(0, separator);
+    const stream = scopeName.slice(separator + 1);
+    const claimers = new Set<string>();
+    const connector = connectorKey(prefix);
+    if (connector !== null && sourcesByConnector.get(connector)?.has(stream))
+      claimers.add(connector);
+    const source = sourceKeyFromId(
+      `https://registry.pdpp.dev/sources/${prefix}`,
+    );
+    if (source !== null) {
+      for (const claimer of connectorsBySource.get(source)?.get(stream) ?? [])
+        claimers.add(claimer);
+    }
+    return claimers;
+  };
+
+  const candidateLegacyScopes = (connectorName: string): Set<string> => {
+    const connector = connectorKey(connectorName);
+    const candidates = new Set<string>();
+    if (connector === null) return candidates;
+    for (const [stream, sources] of sourcesByConnector.get(connector) ?? []) {
+      candidates.add(`${connector}.${stream}`);
+      for (const source of sources) candidates.add(`${source}.${stream}`);
+    }
+    return candidates;
+  };
+
   return {
     resolve,
+    claimersForLegacyScope,
 
     namesFor(connector: ConnectorKey, stream: string): readonly string[] {
       const names = new Set([connectorStreamReadName(connector, stream)]);
@@ -125,50 +157,43 @@ export function createStreamScopeResolver(
 
     /** Destructive connector attribution; ambiguous source-key names are excluded. */
     connectorDeleteScopeNamesFor(connectorName: string): readonly string[] {
-      const connector = connectorKey(connectorName);
-      if (connector === null) return [];
-      const names = new Set<string>();
-      for (const [stream, sources] of sourcesByConnector.get(connector) ?? []) {
-        for (const source of sources) {
-          const declarers = connectorsBySource.get(source)?.get(stream);
-          if (String(source) !== String(connector))
-            names.add(`${connector}.${stream}`);
-          if (declarers?.size === 1) names.add(`${source}.${stream}`);
-        }
-      }
-      return [...names];
+      return [...candidateLegacyScopes(connectorName)].filter((scope) => {
+        const claimers = claimersForLegacyScope(scope);
+        return claimers.size === 1 && claimers.has(connectorName);
+      });
     },
 
     /** Destructive whole-source attribution includes every verified sibling. */
     wholeSourceDeleteScopeNamesFor(connectorName: string): readonly string[] {
       const connector = connectorKey(connectorName);
       if (connector === null) return [];
-      const names = new Set<string>();
+      const candidates = new Map<string, Set<string>>();
       for (const [stream, sources] of sourcesByConnector.get(connector) ?? []) {
         for (const source of sources) {
-          names.add(`${source}.${stream}`);
-          for (const declarer of connectorsBySource.get(source)?.get(stream) ??
-            [])
-            names.add(`${declarer}.${stream}`);
+          const sourceMembers = new Set(
+            connectorsBySource.get(source)?.get(stream) ?? [],
+          );
+          const names = [`${source}.${stream}`];
+          for (const declarer of sourceMembers)
+            names.push(`${declarer}.${stream}`);
+          for (const name of names) candidates.set(name, sourceMembers);
         }
       }
-      return [...names];
+      return [...candidates]
+        .filter(([scope, sourceMembers]) => {
+          const claimers = claimersForLegacyScope(scope);
+          return (
+            claimers.size > 0 &&
+            [...claimers].every((claimer) => sourceMembers.has(claimer))
+          );
+        })
+        .map(([scope]) => scope);
     },
 
     /** Whether a stored legacy name resolves to this connector under the same ownership rules. */
     ownsScopeName(connectorName: string, scopeName: string): boolean {
-      const connector = connectorKey(connectorName);
-      if (connector === null) return false;
-      const names = new Set<string>();
-      for (const [stream, sources] of sourcesByConnector.get(connector) ?? []) {
-        for (const source of sources) {
-          const declarers = connectorsBySource.get(source)?.get(stream);
-          if (String(source) !== String(connector))
-            names.add(`${connector}.${stream}`);
-          if (declarers?.size === 1) names.add(`${source}.${stream}`);
-        }
-      }
-      return names.has(scopeName);
+      const claimers = claimersForLegacyScope(scopeName);
+      return claimers.size === 1 && claimers.has(connectorName);
     },
 
     /** Every connector represented by the verified declarations. */

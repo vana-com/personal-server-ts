@@ -13,6 +13,12 @@ import { sourceStreams } from "./declarations/source-streams.generated.test-help
 
 describe("public source scope conformance", () => {
   const resolver = createStreamScopeResolver(sourceStreams);
+  const manifest = (connector_key: string, source: string, stream: string) => ({
+    connector_key,
+    version: "1",
+    source: { id: `https://registry.pdpp.dev/sources/${source}` },
+    streams: [{ name: stream, primary_key: ["id"] }],
+  });
   it.each(sourceStreams)(
     "resolves every declared stream from $connector",
     (manifest) => {
@@ -98,6 +104,148 @@ describe("public source scope conformance", () => {
       "oura.sleep",
       "oura-browser.sleep",
     ]);
+  });
+
+  it.each([
+    {
+      name: "strava connector id shared with sibling source key",
+      manifests: [
+        manifest("strava", "strava-data", "activity"),
+        manifest("strava-browser", "strava", "activity"),
+      ],
+      connector: "strava",
+      wholeSourceConnector: "strava-browser",
+      connectorScopes: ["strava-data.activity"],
+      sourceScopes: ["strava-browser.activity"],
+      storedScopes: [
+        "strava-data.activity",
+        "strava.activity",
+        "strava-browser.activity",
+        "spotify.playlists",
+      ],
+      connectorRemaining: [
+        "strava.activity",
+        "strava-browser.activity",
+        "spotify.playlists",
+      ],
+      sourceRemaining: [
+        "strava-data.activity",
+        "strava.activity",
+        "spotify.playlists",
+      ],
+    },
+    {
+      name: "oura siblings",
+      manifests: [
+        manifest("oura", "oura", "sleep"),
+        manifest("oura-browser", "oura", "sleep"),
+      ],
+      connector: "oura",
+      wholeSourceConnector: "oura",
+      connectorScopes: [],
+      sourceScopes: ["oura.sleep", "oura-browser.sleep"],
+      storedScopes: ["oura.sleep", "oura-browser.sleep", "spotify.playlists"],
+      connectorRemaining: [
+        "oura.sleep",
+        "oura-browser.sleep",
+        "spotify.playlists",
+      ],
+      sourceRemaining: ["spotify.playlists"],
+    },
+    {
+      name: "anthropic siblings",
+      manifests: [
+        manifest("anthropic", "anthropic", "conversations"),
+        manifest("anthropic-live", "anthropic", "conversations"),
+      ],
+      connector: "anthropic",
+      wholeSourceConnector: "anthropic",
+      connectorScopes: [],
+      sourceScopes: ["anthropic-live.conversations", "anthropic.conversations"],
+      storedScopes: [
+        "anthropic-live.conversations",
+        "anthropic.conversations",
+        "spotify.playlists",
+      ],
+      connectorRemaining: [
+        "anthropic-live.conversations",
+        "anthropic.conversations",
+        "spotify.playlists",
+      ],
+      sourceRemaining: ["spotify.playlists"],
+    },
+    {
+      name: "Instagram connector and source spellings",
+      manifests: [manifest("meta", "instagram", "profile")],
+      connector: "meta",
+      wholeSourceConnector: "meta",
+      connectorScopes: ["instagram.profile", "meta.profile"],
+      sourceScopes: ["instagram.profile", "meta.profile"],
+      storedScopes: ["instagram.profile", "meta.profile", "spotify.playlists"],
+      connectorRemaining: ["spotify.playlists"],
+      sourceRemaining: ["spotify.playlists"],
+    },
+    {
+      name: "unverified declaration claims no scope",
+      manifests: [
+        {
+          ...manifest("oura", "oura", "sleep"),
+          source: { id: "https://untrusted.invalid/sources/oura" },
+        },
+      ],
+      connector: "oura",
+      wholeSourceConnector: "oura",
+      connectorScopes: [],
+      sourceScopes: [],
+      storedScopes: ["oura.sleep", "spotify.playlists"],
+      connectorRemaining: ["oura.sleep", "spotify.playlists"],
+      sourceRemaining: ["oura.sleep", "spotify.playlists"],
+    },
+    {
+      name: "unknown prefix stays unclaimed",
+      manifests: [manifest("spotify", "spotify", "playlists")],
+      connector: "spotify",
+      wholeSourceConnector: "spotify",
+      connectorScopes: ["spotify.playlists"],
+      sourceScopes: ["spotify.playlists"],
+      storedScopes: ["spotify.playlists", "unknown.profile", "youtube.videos"],
+      connectorRemaining: ["unknown.profile", "youtube.videos"],
+      sourceRemaining: ["unknown.profile", "youtube.videos"],
+    },
+  ])("attributes connector and source deletes for $name", (fixture) => {
+    const resolver = createStreamScopeResolver(
+      fixture.manifests.flatMap(
+        (document) => manifestSourceStreams(JSON.stringify(document)) ?? [],
+      ),
+    );
+    const connectorDelete = new Set(
+      resolver.connectorDeleteScopeNamesFor(fixture.connector),
+    );
+    const wholeSourceDelete = new Set(
+      resolver.wholeSourceDeleteScopeNamesFor(fixture.wholeSourceConnector),
+    );
+
+    expect([...connectorDelete].sort()).toEqual(
+      [...fixture.connectorScopes].sort(),
+    );
+    expect([...wholeSourceDelete].sort()).toEqual(
+      [...fixture.sourceScopes].sort(),
+    );
+    expect(
+      fixture.storedScopes
+        .filter((scope) => !connectorDelete.has(scope))
+        .sort(),
+    ).toEqual([...fixture.connectorRemaining].sort());
+    expect(
+      fixture.storedScopes
+        .filter((scope) => !wholeSourceDelete.has(scope))
+        .sort(),
+    ).toEqual([...fixture.sourceRemaining].sort());
+    if (fixture.name === "unknown prefix stays unclaimed") {
+      expect(resolver.connectorDeleteScopeNamesFor("unknown")).toEqual([]);
+      expect(resolver.wholeSourceDeleteScopeNamesFor("unknown")).toEqual([]);
+      expect(resolver.ownsScopeName("spotify", "unknown.profile")).toBe(false);
+    }
   });
 
   it("keeps source and connector names distinct in scope construction", () => {

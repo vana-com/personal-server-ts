@@ -18,6 +18,24 @@ function fakeStorage() {
   };
 }
 
+function fakeSyncManager(storage: {
+  deleteScope(scope: string): Promise<unknown>;
+}) {
+  return {
+    deleteScope: async (scope: string) => {
+      await storage.deleteScope(scope);
+      return {
+        durable: true,
+        steps: {
+          gateway: { status: "ok" },
+          storage: { status: "ok" },
+          local: { status: "ok", deletedCount: 1 },
+        },
+      };
+    },
+  } as never;
+}
+
 function fakeRecords(
   connections: Record<string, string[]>,
   sourceIds: string[],
@@ -40,9 +58,6 @@ function fakeRecords(
 }
 
 describe("eraseConnectorLeftovers", () => {
-  const seal = {
-    remove: async <T>(work: () => T | Promise<T>) => work(),
-  } as never;
   it("deletes both source-key and connector-key scopes for an Instagram manifest", async () => {
     const deleted: string[] = [];
     const scopes = new Set(["meta.profile", "instagram.profile"]);
@@ -67,7 +82,7 @@ describe("eraseConnectorLeftovers", () => {
 
     await eraseConnectorLeftovers("meta", {
       storage,
-      seal,
+      syncManager: fakeSyncManager(storage),
       pdpp: fakeRecords({}, [manifest.source.id]).pdpp,
       manifests: [JSON.stringify(manifest)],
     });
@@ -98,51 +113,46 @@ describe("eraseConnectorLeftovers", () => {
     await expect(
       eraseConnectorLeftovers("meta", {
         storage,
-        seal,
+        syncManager: fakeSyncManager(storage),
         manifests: [JSON.stringify(manifest)],
       }),
     ).rejects.toThrow("still has stored scopes after deletion: meta.profile");
   });
 
-  it("holds the removal seal across the raw re-read and local deletes", async () => {
+  it("routes connector cleanup through the durable sync delete path", async () => {
     const phases: string[] = [];
-    let held = false;
-    let present = true;
+    const present = new Set(["meta.profile", "instagram.profile"]);
     const storage = {
-      deleteScope: async () => {
-        expect(held).toBe(true);
-        phases.push("delete");
-        present = false;
-        return 0;
-      },
-      listVersions: () => {
-        expect(held).toBe(true);
-        phases.push("verify");
-        return [];
+      listVersions: (scope: string) => {
+        phases.push(`verify:${scope}`);
+        return present.has(scope) ? [{ id: 1 }] : [];
       },
       listScopes: () => {
-        expect(held).toBe(true);
         phases.push("list");
         return {
-          scopes: present ? [{ scope: "meta.profile" } as never] : [],
-          total: Number(present),
+          scopes: [...present].map((scope) => ({ scope }) as never),
+          total: present.size,
         };
       },
     };
-    const seal = {
-      remove: async <T>(work: () => T | Promise<T>) => {
-        held = true;
-        try {
-          return await work();
-        } finally {
-          held = false;
-        }
+    const syncManager = {
+      deleteScope: async (scope: string) => {
+        phases.push(`durable-delete:${scope}`);
+        present.delete(scope);
+        return {
+          durable: true,
+          steps: {
+            gateway: { status: "ok" },
+            storage: { status: "ok" },
+            local: { status: "ok", deletedCount: 1 },
+          },
+        };
       },
     } as never;
 
     await eraseConnectorLeftovers("meta", {
       storage,
-      seal,
+      syncManager,
       manifests: [
         JSON.stringify({
           connector_key: "meta",
@@ -153,8 +163,39 @@ describe("eraseConnectorLeftovers", () => {
       ],
     });
 
-    expect(phases).toContain("delete");
-    expect(phases).toContain("verify");
+    expect(
+      phases.filter((phase) => phase.startsWith("durable-delete:")),
+    ).toEqual([
+      "durable-delete:meta.profile",
+      "durable-delete:instagram.profile",
+    ]);
+    expect(phases.slice(-3)).toEqual([
+      "list",
+      "verify:meta.profile",
+      "verify:instagram.profile",
+    ]);
+  });
+
+  it("does not fall back to local-only deletion when the sync manager is absent", async () => {
+    const manifest = {
+      connector_key: "meta",
+      version: "1",
+      source: { id: "https://registry.pdpp.dev/sources/instagram" },
+      streams: [{ name: "profile", primary_key: ["id"] }],
+    };
+    const storage = {
+      listVersions: () => [],
+      listScopes: () => ({ scopes: [], total: 0 }),
+    };
+
+    await expect(
+      eraseConnectorLeftovers("meta", {
+        storage,
+        manifests: [JSON.stringify(manifest)],
+      }),
+    ).rejects.toThrow(
+      "Sync manager is unavailable for durable connector deletion",
+    );
   });
 
   it("leaves a stored scope whose prefix no verified manifest claims", async () => {
@@ -181,7 +222,7 @@ describe("eraseConnectorLeftovers", () => {
 
     await eraseConnectorLeftovers("meta", {
       storage,
-      seal,
+      syncManager: fakeSyncManager(storage),
       manifests: [JSON.stringify(manifest)],
     });
 
@@ -215,7 +256,15 @@ describe("eraseConnectorLeftovers", () => {
       }),
     );
 
-    await eraseConnectorLeftovers("oura-browser", { storage, seal, manifests });
+    await expect(
+      eraseConnectorLeftovers("oura-browser", {
+        storage,
+        syncManager: fakeSyncManager(storage),
+        manifests,
+      }),
+    ).rejects.toThrow(
+      "has shared stored scopes that remain after connector deletion",
+    );
 
     expect([...scopes].sort()).toEqual(["oura.sleep", "spotify.playlists"]);
   });
@@ -236,7 +285,6 @@ describe("eraseConnectorLeftovers", () => {
 
     await eraseConnectorLeftovers("oura", {
       storage,
-      seal,
       manifests: [
         JSON.stringify({
           connector_key: "oura",
@@ -262,8 +310,6 @@ describe("eraseConnectorLeftovers", () => {
     );
     await eraseConnectorLeftovers("oura", {
       storage: storage.storage,
-      seal,
-      seal,
       pdpp: records.pdpp,
     });
     expect(records.erased).toEqual(["oura-1", "oura-2"]);
@@ -273,7 +319,7 @@ describe("eraseConnectorLeftovers", () => {
     const storage = fakeStorage();
     await eraseConnectorLeftovers("oura", {
       storage: storage.storage,
-      seal,
+      syncManager: fakeSyncManager(storage.storage),
       manifests: [
         JSON.stringify({
           connector_key: "oura",
@@ -297,7 +343,7 @@ describe("eraseConnectorLeftovers", () => {
     await expect(
       eraseConnectorLeftovers("spotify", {
         storage: storage.storage,
-        seal,
+        syncManager: fakeSyncManager(storage.storage),
         manifests: [
           JSON.stringify({
             connector_key: "spotify",

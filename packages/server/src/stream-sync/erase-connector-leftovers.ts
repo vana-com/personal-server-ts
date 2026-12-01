@@ -2,26 +2,26 @@
  * What a connection delete erases of one connector from this device, beyond
  * its stream-sync state: locally stored scopes the verified resolver assigns
  * to the connector and the `pdpp_records` rows of its live connections. This
- * callback removes local residue only. `legacyDelete` owns gateway tombstones
- * and blob deletion. The local read and deletes run under `seal.remove`, the
- * linearization point against legacy writers; this callback does not claim
- * gateway or storage finality.
+ * callback uses the sync manager's durable delete path, which orders the
+ * gateway tombstone, blob removal, and local deletion under its seal and
+ * per-scope lock.
+ *
+ * The final raw-storage read confirms no owned scope remained after those
+ * deletes completed. It is a post-delete snapshot; a later writer can add a
+ * scope after the manager releases that scope's lock.
  *
  * A PDPP source key is the last path segment of its id (the rule the
  * declaration registry uses). `listConnections` already hides
  * deleted connections, and `deleteConnection` is idempotent.
  */
 
-import {
-  eraseLegacyScopesOf,
-  legacyScopesOfConnector,
-} from "@opendatalabs/personal-server-ts-core/legacy-projection";
+import { legacyScopesOfConnector } from "@opendatalabs/personal-server-ts-core/legacy-projection";
 import {
   createStreamScopeResolver,
   manifestSourceStreams,
 } from "@opendatalabs/personal-server-ts-core/stream-sync-read";
 import type { DataStoragePort } from "@opendatalabs/personal-server-ts-core/ports";
-import type { LegacyWriteSeal } from "@opendatalabs/personal-server-ts-core/storage/legacy-write-seal";
+import type { SyncManager } from "@opendatalabs/personal-server-ts-core/sync";
 
 export interface PdppRecordsForErase {
   /** The PDPP source ids this server knows. */
@@ -43,29 +43,22 @@ function sourceKeyOf(sourceId: string): string | null {
   }
 }
 
-function ownedStoredScopes(
-  connector: string,
+function storedScopeNames(
   storage: Pick<DataStoragePort, "listScopes">,
-  resolver: ReturnType<typeof createStreamScopeResolver>,
 ): string[] {
-  const owned = new Set<string>();
+  const scopes = new Set<string>();
   for (let offset = 0; ; offset += 200) {
     const page = storage.listScopes({ limit: 200, offset });
-    for (const { scope } of page.scopes) {
-      if (resolver.ownsScopeName(connector, scope)) owned.add(scope);
-    }
-    if (page.scopes.length < 200) return [...owned];
+    for (const { scope } of page.scopes) scopes.add(scope);
+    if (page.scopes.length < 200) return [...scopes];
   }
 }
 
 export async function eraseConnectorLeftovers(
   connector: string,
   deps: {
-    readonly storage: Pick<
-      DataStoragePort,
-      "deleteScope" | "listScopes" | "listVersions"
-    >;
-    readonly seal: LegacyWriteSeal;
+    readonly storage: Pick<DataStoragePort, "listScopes" | "listVersions">;
+    readonly syncManager?: Pick<SyncManager, "deleteScope">;
     readonly pdpp?: PdppRecordsForErase;
     /** Documents retained by the host's manifest verification authority. */
     readonly manifests?: Iterable<string>;
@@ -76,35 +69,51 @@ export async function eraseConnectorLeftovers(
       (document) => manifestSourceStreams(document) ?? [],
     ),
   );
-  await deps.seal.remove(async () => {
-    const storedScopes = ownedStoredScopes(
-      connector,
-      deps.storage,
-      streamScopes,
+  const storedScopes = storedScopeNames(deps.storage).filter((scope) =>
+    streamScopes.ownsScopeName(connector, scope),
+  );
+  const scopes = new Set([
+    ...legacyScopesOfConnector(connector, streamScopes),
+    ...storedScopes,
+  ]);
+  if (scopes.size > 0 && !deps.syncManager) {
+    throw new Error(
+      "Sync manager is unavailable for durable connector deletion",
     );
-    const scopes = new Set([
-      ...legacyScopesOfConnector(connector, streamScopes),
-      ...storedScopes,
-    ]);
-    await eraseLegacyScopesOf(
-      connector,
-      deps.storage,
-      streamScopes,
-      storedScopes,
-    );
-    const remaining = new Set([
-      ...ownedStoredScopes(connector, deps.storage, streamScopes),
-      ...[...scopes].filter(
-        (scope) =>
-          deps.storage.listVersions(scope, { limit: 1, offset: 0 }).length > 0,
-      ),
-    ]);
-    if (remaining.size > 0) {
-      throw new Error(
-        `Connector ${connector} still has stored scopes after deletion: ${[...remaining].join(", ")}`,
-      );
+  }
+  for (const scope of scopes) {
+    const result = await deps.syncManager!.deleteScope(scope);
+    if (
+      !result.durable ||
+      Object.values(result.steps).some((step) => step.status !== "ok")
+    ) {
+      throw new Error(`Durable deletion of ${scope} did not complete`);
     }
+  }
+  const remainingStoredScopes = storedScopeNames(deps.storage);
+  const remaining = new Set([
+    ...remainingStoredScopes.filter((scope) =>
+      streamScopes.ownsScopeName(connector, scope),
+    ),
+    ...[...scopes].filter(
+      (scope) =>
+        deps.storage.listVersions(scope, { limit: 1, offset: 0 }).length > 0,
+    ),
+  ]);
+  if (remaining.size > 0) {
+    throw new Error(
+      `Connector ${connector} still has stored scopes after deletion: ${[...remaining].join(", ")}`,
+    );
+  }
+  const shared = remainingStoredScopes.filter((scope) => {
+    const claimers = streamScopes.claimersForLegacyScope(scope);
+    return claimers.size > 1 && claimers.has(connector);
   });
+  if (shared.length > 0) {
+    throw new Error(
+      `Connector ${connector} has shared stored scopes that remain after connector deletion: ${shared.join(", ")}`,
+    );
+  }
   if (!deps.pdpp) return;
   for (const sourceId of deps.pdpp.sourceIds) {
     if (sourceKeyOf(sourceId) !== connector) continue;
