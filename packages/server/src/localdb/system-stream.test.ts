@@ -531,6 +531,10 @@ it("retention deletes old activity canonically and persists its deletion waterma
   const { createAccessActivity } =
     await import("../../../core/src/logging/activity-stream.js");
   const f = await fixture();
+  let op = 0;
+  Object.assign(f.deps, {
+    newOp: () => `00000000-0000-4000-8000-${String(++op).padStart(12, "0")}`,
+  });
   const activity = createAccessActivity(f.deps);
   await activity.write({
     logId: crypto.randomUUID(),
@@ -546,15 +550,26 @@ it("retention deletes old activity canonically and persists its deletion waterma
   expect(await f.db.query("SELECT count(*) AS n FROM records")).toEqual([
     { n: 1 },
   ]);
+  const [before] = await f.db.query<{ stamp_o: number; stamp_r: string }>(
+    "SELECT stamp_o,stamp_r FROM records",
+  );
   await activity.prune();
   expect(await f.db.query("SELECT * FROM records")).toEqual([]);
   expect(
     await f.db.query("SELECT op FROM record_changes ORDER BY seq"),
   ).toEqual([{ op: "upsert" }, { op: "remove" }]);
-  const [deleted] = await f.db.query<{ tombstone_wm_o: number }>(
-    "SELECT tombstone_wm_o FROM connections WHERE connector='vana-system-access-v1'",
+  const [deleted] = await f.db.query<{
+    tombstone_wm_o: number;
+    tombstone_wm_r: string;
+  }>(
+    "SELECT tombstone_wm_o,tombstone_wm_r FROM connections WHERE connector='vana-system-access-v1'",
   );
-  expect(deleted!.tombstone_wm_o).toBeGreaterThan(f.deps.now());
+  expect(
+    deleted!.tombstone_wm_o > before!.stamp_o ||
+      (deleted!.tombstone_wm_o === before!.stamp_o &&
+        deleted!.tombstone_wm_r > before!.stamp_r),
+  ).toBe(true);
+  expect(deleted!.tombstone_wm_o).toBeLessThanOrEqual(f.deps.stampClock.now()!);
 });
 
 it("rejects incomplete access activity attribution", async () => {
