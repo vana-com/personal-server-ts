@@ -19,17 +19,15 @@
  *                               in the writer and retries until it lands. The
  *                               delete is the control tombstone (the fence),
  *                               and the request waits for it: `fenced: true`
- *                               means the registry confirmed it, so every
- *                               other surface already sees the source as
- *                               deleted. `fenced: false` means the registry
- *                               has not confirmed it (unreachable, refused,
- *                               or slower than the writer's first resume
- *                               wait, 5 s by default): the delete is only
- *                               saved here, other surfaces still see the
- *                               source, and what they publish before the
- *                               fence lands ends with its lifetime. When the
- *                               registry lists no control row of the
- *                               connector, the writer purges this device's
+ *                               means this server confirmed the fence.
+ *                               Other surfaces see the delete when they
+ *                               next read the control row. `fenced: false`
+ *                               means this server answered without
+ *                               confirmation. The fence may already have landed
+ *                               if the registry accepted it before this server
+ *                               could confirm it. Use deleteStatus to track
+ *                               progress. When the registry lists no control
+ *                               row for the connector, the writer purges this device's
  *                               local state and the delete is already done
  *                               (`fenced: true`)
  *   400 INVALID_CONNECTOR       the id is not a connector key
