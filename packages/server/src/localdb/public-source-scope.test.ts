@@ -1,0 +1,78 @@
+import { describe, expect, it } from "vitest";
+import { sourceStreams } from "../../../core/src/stream-sync-read/declarations/source-streams.generated.test-helper.js";
+import { databaseReadFixture } from "./read-fixture.test-utils.js";
+
+const completeStreams = [
+  "profile",
+  "repositories",
+  "events",
+  "contributions",
+  "history",
+];
+const githubManifest = JSON.stringify({
+  connector_key: "github-browser",
+  source: { id: "https://registry.pdpp.dev/sources/github" },
+  version: "0.3.11",
+  streams: [...completeStreams, "starred"].map((name) => ({
+    name,
+    primary_key: ["id"],
+  })),
+});
+
+async function importedGitHub(retained = false) {
+  const { remote, local } = await databaseReadFixture(
+    "github-browser",
+    retained ? [githubManifest] : [],
+    retained ? [] : sourceStreams,
+  );
+  for (const name of completeStreams)
+    await remote.head(name, [{ id: name, login: "octocat" }]);
+  await local.apply();
+  return local;
+}
+
+function resolveInput(scope: string, isOwnerView: boolean) {
+  return {
+    scope,
+    isOwnerView,
+    connection: null,
+    cursor: null,
+    legacyFile: false,
+  };
+}
+
+describe("synced data requested under a public source key", () => {
+  it("lists every complete requested stream and leaves the held-back stream missing", async () => {
+    const local = await importedGitHub();
+    const listing = await local.listing.listScopes({ canRead: () => true });
+    const held = new Set(listing.map(({ scope }) => scope));
+    const requested = completeStreams.map((stream) => `pdpp.github.${stream}`);
+    expect(requested.filter((scope) => !held.has(scope))).toEqual([]);
+    expect(
+      [...requested, "pdpp.github.starred"].filter((scope) => !held.has(scope)),
+    ).toEqual(["pdpp.github.starred"]);
+    expect(
+      await local.resolver.resolve(resolveInput("pdpp.github.starred", true)),
+    ).toMatchObject({ kind: "unavailable", reason: "no_data" });
+  });
+
+  it("reads the same imported data as owner and grantee", async () => {
+    const local = await importedGitHub(true);
+    const scope = "pdpp.github.profile";
+    for (const isOwnerView of [true, false]) {
+      const read = await local.resolver.resolve(
+        resolveInput(scope, isOwnerView),
+      );
+      expect(read.kind).toBe("view");
+      if (read.kind === "view") {
+        expect(await new Response(read.body as BodyInit).text()).toContain(
+          "octocat",
+        );
+      }
+    }
+    const grantListing = await local.listing.listScopes({
+      canRead: (requested) => requested === scope,
+    });
+    expect(grantListing.map((entry) => entry.scope)).toEqual([scope]);
+  });
+});

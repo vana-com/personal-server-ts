@@ -3440,6 +3440,7 @@ export async function handlePersonalServerDataRequest(
           legacyFile: false,
           isOwnerView: isOwnerView(authResult),
           includeIncomplete: !inProcess && isOwnerView(authResult),
+          requireComplete: url.searchParams.get("requireComplete") === "true",
           requireRegistered: charge !== null,
           signal: request.signal,
         };

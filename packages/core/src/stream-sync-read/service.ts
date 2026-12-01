@@ -96,6 +96,8 @@ export interface ResolveInput {
   readonly isOwnerView: boolean;
   /** Explicit owner inspection only; never enables grantee or paid reads. */
   readonly includeIncomplete?: boolean;
+  /** Owner read-back for sharing uses the same completeness gate as grants. */
+  readonly requireComplete?: boolean;
 }
 
 /**

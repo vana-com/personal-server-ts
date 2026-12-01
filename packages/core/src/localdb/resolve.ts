@@ -8,6 +8,7 @@ import {
   type SpooledView,
   type StreamedReadDecision,
 } from "../stream-sync-read/service.js";
+import type { StreamScopeResolver } from "../stream-sync-read/scope-resolution.js";
 import { streamReadScope } from "../stream-sync-read/routing.js";
 import {
   RegistryUnavailableBeforeWriteError,
@@ -269,7 +270,9 @@ interface PinnedAlias {
  * `projectAlias`). A host without one (a phone or a browser) builds alias
  * bodies in memory, and refuses one above `ARRAY_BUDGET`, as before alias paging.
  */
-export type LocalResolverParts =
+export type LocalResolverParts = {
+  readonly streamScopes?: () => StreamScopeResolver;
+} & (
   | {
       readonly query: RecordQuery;
       readonly aliasQuery?: undefined;
@@ -290,7 +293,8 @@ export type LocalResolverParts =
       readonly aliasScopes?: AliasScopes;
       readonly aliasTargets?: AliasTargets;
       readonly aliasSpool?: StreamSyncFiles;
-    };
+    }
+);
 
 export function createLocalResolver(
   deps: LocalSyncDeps,
@@ -647,9 +651,10 @@ export function createLocalResolver(
       return { kind: "invalid_cursor" };
     const scope = streamReadScope(input.scope) ?? input.scope;
     const targets = targetsForScope(
-      scope,
+      input.scope,
       new Set(parts.aliasScopes?.() ?? []),
       parts.aliasTargets,
+      parts.streamScopes?.(),
     );
     if (
       targets.some(
@@ -658,9 +663,10 @@ export function createLocalResolver(
     )
       return { kind: "invalid_binding" };
     // A stream that is still loading is served to its owner alone.
-    const progressive = progressiveFirstLoad && input.isOwnerView;
+    const ownerInspection = input.isOwnerView && !input.requireComplete;
+    const progressive = progressiveFirstLoad && ownerInspection;
     const includeIncomplete =
-      input.isOwnerView &&
+      ownerInspection &&
       input.includeIncomplete === true &&
       !input.requireRegistered;
     const candidates: Candidate[] = [];

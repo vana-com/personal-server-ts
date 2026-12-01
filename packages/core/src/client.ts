@@ -198,6 +198,8 @@ export interface PersonalServerReadDataOptions {
   grantId?: string;
   fileId?: string;
   at?: string;
+  /** Only serve a complete stream head, including for an owner. */
+  requireComplete?: boolean;
   auth?: PersonalServerOwnerAuth;
   headers?: Record<string, string>;
 }
@@ -595,6 +597,7 @@ export function dataReadPath(
   if (options.grantId) params.set("grantId", options.grantId);
   if (options.fileId) params.set("fileId", options.fileId);
   if (options.at) params.set("at", options.at);
+  if (options.requireComplete) params.set("requireComplete", "true");
   const query = params.toString();
   return `/v1/data/${encodeURIComponent(scope)}${query ? `?${query}` : ""}`;
 }

@@ -69,6 +69,17 @@ it("syncs an uncertified first collection between two real databases and lets ea
       expect((await new Response(read.body).json()).data.records).toEqual([
         { id: record.id },
       ]);
+      expect(
+        await resolver.resolve({
+          scope: `pdpp.${CONNECTOR}.${record.stream}`,
+          connection: null,
+          cursor: null,
+          legacyFile: false,
+          isOwnerView: true,
+          includeIncomplete: true,
+          requireComplete: true,
+        }),
+      ).toMatchObject({ kind: "unavailable", reason: "no_data" });
     }
   }
 });
