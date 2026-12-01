@@ -58,7 +58,7 @@ const sorted = (value) =>
 const canonical = (value) => `${JSON.stringify(sorted(value))}\n`;
 
 const commit = git("rev-parse", "HEAD");
-const dirty = git("status", "--porcelain") !== "";
+const dirty = git("status", "--porcelain", "--untracked-files=no") !== "";
 const pinned = !dirty && !allowDirty;
 
 const env = {
@@ -111,23 +111,50 @@ const report = JSON.parse(readFileSync(join(out, "report.json"), "utf8"));
 const privateReport = JSON.parse(
   readFileSync(join(out, "private-diagnostics.json"), "utf8"),
 );
-const cases = report.requirements.flatMap((entry) =>
-  entry.cases.map((c) => ({
-    requirement: entry.requirement.id,
-    role: entry.requirement.role,
-    case: c.caseId,
-    outcome: c.outcome,
-  })),
-);
-const reasons = {};
-for (const requirement of privateReport.requirements ?? []) {
-  for (const c of requirement.cases ?? []) {
-    if (c.outcome === "pass") continue;
-    const key = `${c.outcome}: ${String(c.detail ?? "")
-      .replace(/\s+/g, " ")
-      .slice(0, 120)}`;
-    reasons[key] = (reasons[key] ?? 0) + 1;
+// A case appears either under a Section 9 requirement or, for clause-only
+// cases, in `clauseCases`. Collect both, once per case id, or the totals
+// understate the run.
+const byId = new Map();
+for (const entry of report.requirements) {
+  for (const c of entry.cases) {
+    byId.set(c.caseId, {
+      requirement: entry.requirement.id,
+      role: entry.requirement.role,
+      case: c.caseId,
+      outcome: c.outcome,
+    });
   }
+}
+for (const c of report.clauseCases ?? []) {
+  if (!byId.has(c.caseId)) {
+    byId.set(c.caseId, {
+      clause: c.clauseId,
+      case: c.caseId,
+      outcome: c.outcome,
+    });
+  }
+}
+const cases = [...byId.values()];
+// Skip and failure reasons come from the private run, by case id. Only the
+// suite's own wording and counts are kept.
+const privateCases = new Map();
+const walk = (node) => {
+  if (Array.isArray(node)) node.forEach(walk);
+  else if (node && typeof node === "object") {
+    if (typeof node.caseId === "string" && "durationMs" in node) {
+      privateCases.set(node.caseId, node);
+    }
+    Object.values(node).forEach(walk);
+  }
+};
+walk(privateReport);
+const reasons = {};
+for (const c of privateCases.values()) {
+  if (c.outcome === "pass") continue;
+  const key = `${c.outcome}: ${String(c.detail ?? "")
+    .replace(/\s+/g, " ")
+    .slice(0, 120)}`;
+  reasons[key] = (reasons[key] ?? 0) + 1;
 }
 const count = (list, key) =>
   list.reduce(
@@ -164,6 +191,7 @@ const evidence = {
   spec_sha256: report.spec?.sha256 ?? null,
   roles_claimed: report.target.roles,
   coverage: report.coverage,
+  private_case_count: privateCases.size,
   case_outcomes: count(cases, "outcome"),
   failed_requirements: report.summary.failedRequirements,
   failed_must_clauses: report.summary.failedMustClauses,

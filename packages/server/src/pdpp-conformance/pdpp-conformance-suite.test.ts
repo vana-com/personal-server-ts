@@ -57,6 +57,8 @@ describe.skipIf(!enabled)("PDPP Core suite over loopback", () => {
     ).reduce((a, b) => a + b, 0);
     expect(total).toBe(evidence.cases.length);
     expect(total).toBeGreaterThan(0);
+    // Every case the suite ran is in the evidence, including clause-only cases.
+    expect(evidence.private_case_count).toBe(total);
 
     // The shareable report carries digests of the target, never its address or
     // credentials. The suite also writes private diagnostics, which this

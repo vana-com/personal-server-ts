@@ -22,11 +22,17 @@
  */
 
 import { createHash, randomBytes } from "node:crypto";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import type { AddressInfo } from "node:net";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { ServerConfigSchema } from "@opendatalabs/personal-server-ts-core/schemas";
 import { computeS256Challenge } from "@opendatalabs/personal-server-ts-core/pdpp";
 import { recoverServerOwner } from "@opendatalabs/vana-sdk/node";
@@ -354,6 +360,9 @@ export default async function createVanaSuiteAdapter() {
   };
   const fixtureManifest = JSON.stringify({
     adapter: "vana-suite-adapter.harness.ts",
+    adapter_source_sha256: sha256(
+      readFileSync(fileURLToPath(import.meta.url), "utf8"),
+    ),
     declaration_sha256: sha256(declarationText),
     seed_sha256: sha256(JSON.stringify(SEED)),
     roles,
