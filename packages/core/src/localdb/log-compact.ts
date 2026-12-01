@@ -32,8 +32,10 @@ import {
 
 import {
   DEFAULT_PART_TARGET_BYTES,
+  LOG_FORMAT,
   compactionRequired,
   createPartitioner,
+  denseCompactionCandidate,
   digestSnapshotPart,
   encodeSnapshotPart,
   shouldCompact,
@@ -79,6 +81,12 @@ interface CompactionInput {
  * The compaction to carry in the next segment, or `null` when the log should
  * not be compacted yet.
  */
+// A rejected probe is retried after three more refs, or immediately on a new lineage.
+const rejectedProbes = new WeakMap<
+  object,
+  Map<string, { base: number; count: number; hash: string }>
+>();
+
 export async function planCompaction(
   deps: LocalSyncDeps,
   input: CompactionInput,
@@ -88,18 +96,38 @@ export async function planCompaction(
   if (log.refs.length === 0) return null;
   const previous = log.snapshot?.parts ?? [];
   const target = deps.partTargetBytes ?? DEFAULT_PART_TARGET_BYTES;
-  const required = compactionRequired(log.refs.length, previous.length);
+  const cost = {
+    tailSegments: log.refs.length,
+    tailBytes: log.refs.reduce((sum, ref) => sum + ref.bytes, 0),
+    snapshotBytes: previous.reduce((sum, part) => sum + part.bytes, 0),
+    partTargetBytes: target,
+  };
   if (
-    !required &&
-    !shouldCompact({
-      tailSegments: log.refs.length,
-      tailBytes: log.refs.reduce((sum, ref) => sum + ref.bytes, 0),
-      snapshotBytes: previous.reduce((sum, part) => sum + part.bytes, 0),
-      partTargetBytes: target,
-    })
+    compactionRequired(log.refs.length, previous.length) ||
+    shouldCompact(cost)
+  )
+    return compactLog(deps, input, spool);
+  // Even a zero-byte one-part snapshot cannot repay the writer before 26 refs.
+  if (log.refs.length < 26 || !denseCompactionCandidate(cost)) return null;
+  const prior = rejectedProbes.get(deps.db)?.get(input.connectionId);
+  if (
+    prior &&
+    prior.base === log.base &&
+    log.refs[prior.count - 1]?.dataHash === prior.hash &&
+    log.refs.length < prior.count + 3
   )
     return null;
-  return compactLog(deps, input, spool);
+  const result = await compactLogInternal(deps, input, spool, cost);
+  if (!result) {
+    let byConnection = rejectedProbes.get(deps.db);
+    if (!byConnection) rejectedProbes.set(deps.db, (byConnection = new Map()));
+    byConnection.set(input.connectionId, {
+      base: log.base,
+      count: log.refs.length,
+      hash: log.refs.at(-1)!.dataHash,
+    });
+  }
+  return result;
 }
 
 /**
@@ -121,6 +149,20 @@ export async function compactLog(
   input: CompactionInput,
   spool: Spool,
 ): Promise<CompactionPlan> {
+  return (await compactLogInternal(deps, input, spool))!;
+}
+
+async function compactLogInternal(
+  deps: LocalSyncDeps,
+  input: CompactionInput,
+  spool: Spool,
+  probe?: {
+    tailSegments: number;
+    tailBytes: number;
+    snapshotBytes: number;
+    partTargetBytes: number;
+  },
+): Promise<CompactionPlan | null> {
   const { log } = input;
   const previous = log.snapshot?.parts ?? [];
   const target = deps.partTargetBytes ?? DEFAULT_PART_TARGET_BYTES;
@@ -174,6 +216,60 @@ export async function compactLog(
     } finally {
       reader.close();
     }
+    let plannedCounts: number[] | undefined;
+    if (probe) {
+      plannedCounts = [];
+      const measure = createPartitioner(
+        workspace.streams(),
+        {
+          connector: input.connector,
+          ns: input.ns,
+          generation: input.generation,
+          keyCheck: input.keyCheck,
+          position: log.position,
+        },
+        target,
+      );
+      let bytes = 0,
+        parts = 0,
+        bodyPieces = 0,
+        bodyBytes = 0;
+      const count = (part: WireSnapshotPart) => {
+        // Declaration fields have fixed encoded widths, independent of their values.
+        bytes += encodeSnapshotPart({
+          ...part,
+          metadata: {
+            v: 2,
+            scope: input.scope,
+            collectedAt: "2000-01-01T00:00:00.000Z",
+            maxRunStamp: streamLogRunStamps(part.entries).at(-1) ?? 0,
+            runStampsDigest: `0x${"0".repeat(64)}`,
+          },
+        }).length;
+        parts++;
+        plannedCounts!.push(part.entries.length);
+      };
+      for await (const page of workspace.pages()) {
+        const out = await putBodiesOutOfLine(deps, input.scope, page, target);
+        bodyPieces += out.pieces.length;
+        bodyBytes += out.pieces.reduce(
+          (sum, piece) => sum + piece.cipher.length,
+          0,
+        );
+        for (const entry of out.ops) {
+          const closed = measure.push(entry);
+          if (closed) count(closed);
+        }
+      }
+      count(measure.finish());
+      if (
+        !shouldCompact({
+          ...probe,
+          folded: { bytes, parts, bodyPieces, bodyBytes },
+        })
+      )
+        return null;
+    }
     const partitioner = createPartitioner(
       workspace.streams(),
       {
@@ -225,6 +321,22 @@ export async function compactLog(
         await deps.keys.encryptPart(input.scope, clear),
       );
     };
+    let plannedIndex = 0;
+    let plannedEntries: WireSnapshotPart["entries"][number][] = [];
+    const sealPlanned = async () => {
+      await seal({
+        format: LOG_FORMAT,
+        connector: input.connector,
+        ns: input.ns,
+        generation: input.generation,
+        keyCheck: input.keyCheck,
+        position: log.position,
+        index: plannedIndex++,
+        streams: workspace.streams(),
+        entries: plannedEntries,
+      });
+      plannedEntries = [];
+    };
     for await (const page of workspace.pages()) {
       const outOfLine = await putBodiesOutOfLine(
         deps,
@@ -235,11 +347,21 @@ export async function compactLog(
       for (const piece of outOfLine.pieces)
         await spool.add(piece.name, piece.cipher);
       for (const entry of outOfLine.ops) {
-        const closed = partitioner.push(entry);
-        if (closed) await seal(closed);
+        if (plannedCounts) {
+          plannedEntries.push(entry);
+          if (plannedEntries.length === plannedCounts[plannedIndex])
+            await sealPlanned();
+        } else {
+          const closed = partitioner.push(entry);
+          if (closed) await seal(closed);
+        }
       }
     }
-    await seal(partitioner.finish());
+    if (plannedCounts) {
+      if (plannedCounts[plannedIndex] === 0) await sealPlanned();
+      if (plannedIndex !== plannedCounts.length || plannedEntries.length !== 0)
+        throw new Error("compaction: folded partition plan changed");
+    } else await seal(partitioner.finish());
     return {
       snapshot: { position: log.position, parts: pointer },
       objects: spool.objects(),
