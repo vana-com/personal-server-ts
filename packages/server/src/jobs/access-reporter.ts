@@ -96,7 +96,7 @@ export function createAccessReporter(
   const logger = options.logger ?? consoleAccessReporterLogger;
   const queue: AccessRecordPayload[] = [];
   let timer: ReturnType<typeof setTimeout> | undefined;
-  let sending: Promise<void> = Promise.resolve();
+  let sending: Promise<void> | undefined;
   // Shutdown must not wait out the backoff; a stopping reporter sends once.
   let stopping = false;
   let wakeBackoff: (() => void) | undefined;
@@ -110,6 +110,9 @@ export function createAccessReporter(
       const overflow = queue.splice(0, queue.length - MAX_QUEUED_RECORDS);
       drop(overflow, { reason: "queue_full" });
     }
+
+    // The active drain will take new records as soon as its current send settles.
+    if (sending) return;
 
     if (queue.length >= MAX_BATCH_RECORDS) {
       void flush();
@@ -134,16 +137,21 @@ export function createAccessReporter(
     timer = undefined;
   }
 
-  // Serialized so two flushes never interleave batches on the wire.
+  // One shared drain: notifications and repeated flushes do not queue promises
+  // behind a slow delivery. The drain also sees records added while it sends.
   function flush(): Promise<void> {
     clearFlushTimer();
-    sending = sending.then(async () => {
-      while (queue.length > 0) {
-        const batch = queue.splice(0, MAX_BATCH_RECORDS);
-        await send(batch);
+    if (sending) return sending;
+    sending = Promise.resolve().then(async () => {
+      try {
+        while (queue.length > 0) {
+          const batch = queue.splice(0, MAX_BATCH_RECORDS);
+          await send(batch);
+        }
+      } finally {
+        sending = undefined;
       }
     });
-
     return sending;
   }
 
