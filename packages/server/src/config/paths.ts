@@ -1,5 +1,5 @@
 import { homedir } from "node:os";
-import { resolve } from "node:path";
+import { join, resolve } from "node:path";
 import { DEFAULT_ROOT_PATH } from "./defaults.js";
 
 /**
@@ -10,7 +10,8 @@ export function expandHomePath(input: string): string {
     return homedir();
   }
   if (input.startsWith("~/")) {
-    return resolve(homedir(), input.slice(2));
+    // Join the tail so a repeated slash after ~ cannot reset the home prefix.
+    return join(homedir(), input.slice(2));
   }
   return input;
 }
