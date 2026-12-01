@@ -1,6 +1,6 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";
-import { homedir } from "node:os";
+import { tmpdir } from "node:os";
 import { afterEach, expect, it } from "vitest";
 import { keccak_256 } from "@noble/hashes/sha3";
 import {
@@ -224,7 +224,7 @@ it("persists the observed boundary across restart and rejects an undeclared comp
   await a.run("old", [{ stream: sName(0), id: "old" }]);
   await a.cycle();
   await makeLegacy(w);
-  const dir = mkdtempSync(join(homedir(), ".tmp/ps-boundary-"));
+  const dir = mkdtempSync(join(tmpdir(), "ps-boundary-"));
   directories.push(dir);
   const seen = await w.device("seen", { dbFile: join(dir, "seen.sqlite") });
   await seen.cycle();
@@ -327,7 +327,7 @@ it("remembers a declared head even when a missing legacy predecessor interrupts 
   const key = `${LOG}/s-${head.refs[0]!.dataHash.slice(2)}`;
   const saved = await w.innerBlobs.get(key);
   await w.innerBlobs.delete(key);
-  const dir = mkdtempSync(join(homedir(), ".tmp/ps-boundary-interrupt-"));
+  const dir = mkdtempSync(join(tmpdir(), "ps-boundary-interrupt-"));
   directories.push(dir);
   const reader = await w.device("reader", {
     dbFile: join(dir, "reader.sqlite"),
@@ -382,7 +382,7 @@ it("latches a verified head before its own body fails and rejects a legacy rewin
   const [piece] = w.innerBlobs.keys().filter((k) => k.startsWith(`${LOG}/v-`));
   expect(piece).toBeDefined();
   await w.innerBlobs.delete(piece!);
-  const dir = mkdtempSync(join(homedir(), ".tmp/ps-boundary-body-"));
+  const dir = mkdtempSync(join(tmpdir(), "ps-boundary-body-"));
   directories.push(dir);
   const reader = await w.device("reader", {
     dbFile: join(dir, "reader.sqlite"),

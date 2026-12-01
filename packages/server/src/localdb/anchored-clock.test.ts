@@ -1,7 +1,7 @@
 import type { SignedRegistryBatch } from "../../../core/src/stream-sync/ports.js";
 import { mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";
-import { homedir } from "node:os";
+import { tmpdir } from "node:os";
 import { createGatewayStreamSyncRegistry } from "../../../core/src/stream-sync/registry.js";
 import { afterEach, expect, it, vi } from "vitest";
 import {
@@ -495,7 +495,7 @@ it("LowerRefusal: an open partly accepted legacy future run holds new operations
 });
 
 it("restart preserves held run and pending stamps and bounds rebuilt publications including later intake", async () => {
-  const dir = mkdtempSync(join(homedir(), ".tmp/anchor-bound-restart-"));
+  const dir = mkdtempSync(join(tmpdir(), "anchor-bound-restart-"));
   dirs.push(dir);
   const path = join(dir, "device.sqlite");
   const registry = new MemoryStreamSyncRegistry();
