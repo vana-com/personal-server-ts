@@ -62,6 +62,16 @@ const DECLARATION = {
       fields: ["id", "name", "genres", "source_created_at"],
       required_fields: ["id"],
       consent_time_field: "source_created_at",
+      // Locked Core (AS item 27) needs the consent time field declared as a
+      // date-time string. Older servers ignore a declared schema.
+      schema: {
+        properties: {
+          id: { type: "string" },
+          name: { type: "string" },
+          genres: { type: "array", items: { type: "string" } },
+          source_created_at: { type: "string", format: "date-time" },
+        },
+      },
       primary_key: ["id"],
     },
     {
@@ -404,7 +414,11 @@ export default async function createVanaSuiteAdapter() {
           ...ownerAuth,
           "content-type": "application/x-www-form-urlencoded",
         },
-        body: new URLSearchParams({ grant_id: grantId }).toString(),
+        // `disposition` is required by locked Core's revocation; older servers ignore it.
+        body: new URLSearchParams({
+          grant_id: grantId,
+          disposition: "keep",
+        }).toString(),
       });
       if (!response.ok) {
         throw new PreconditionFailed(`revoke answered HTTP ${response.status}`);
