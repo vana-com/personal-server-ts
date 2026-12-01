@@ -51,6 +51,8 @@ import {
   type StreamSyncRegistry,
 } from "./ports.js";
 
+const OWNER_LISTING_TIMEOUT_MS = 30_000;
+
 export interface GatewayStreamSyncRegistryOptions {
   readonly gatewayUrl: string;
   readonly ownerAddress: string;
@@ -253,6 +255,17 @@ export function createGatewayStreamSyncRegistry(
     const ms = raw !== null && /^[0-9]+$/.test(raw) ? Number(raw) : NaN;
     if (Number.isSafeInteger(ms) && ms >= 0) options.stampClock?.refresh(ms);
   }
+  async function validBatchPreflight(
+    response: Response,
+    policy: RegistryBatchPolicy | undefined,
+  ): Promise<boolean> {
+    return (
+      response.ok &&
+      (response.status === 204
+        ? (await response.text()) === ""
+        : policy !== undefined)
+    );
+  }
   function sampleRefusal(
     response: Response,
     record: Record<string, unknown>,
@@ -391,7 +404,7 @@ export function createGatewayStreamSyncRegistry(
   }
 
   /** Page through every owner row. */
-  async function fetchOwnerRows(signal?: AbortSignal): Promise<OwnerRow[]> {
+  async function fetchOwnerRows(signal: AbortSignal): Promise<OwnerRow[]> {
     const out: OwnerRow[] = [];
     const seenCursors = new Set<string>();
     let cursor: string | null = null;
@@ -406,10 +419,13 @@ export function createGatewayStreamSyncRegistry(
         `${base}/v1/data?${params.toString()}`,
         signal,
       );
+      signal.throwIfAborted();
       if (!res.ok) {
         throw new Error(`registry listing failed: ${res.status}`);
       }
-      const page = parseOwnerPage(await bodyForRead(res));
+      const body = await bodyForRead(res);
+      signal.throwIfAborted();
+      const page = parseOwnerPage(body);
       out.push(...page.streamRows);
       cursor = page.nextCursor;
       if (cursor !== null) {
@@ -432,7 +448,23 @@ export function createGatewayStreamSyncRegistry(
   let listingOut: Promise<OwnerRow[]> | undefined;
   let listingNext: Promise<OwnerRow[]> | undefined;
   function startListing(): Promise<OwnerRow[]> {
-    const listing = fetchOwnerRows();
+    const controller = new AbortController();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const deadline = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => {
+        const error = new RegistryUnavailableError(
+          "registry owner listing timed out",
+        );
+        controller.abort(error);
+        reject(error);
+      }, OWNER_LISTING_TIMEOUT_MS);
+    });
+    // The abort stops native Fetch through the body read. The race also
+    // releases the next cohort if an injected transport ignores the signal.
+    const listing = Promise.race([
+      fetchOwnerRows(controller.signal),
+      deadline,
+    ]).finally(() => clearTimeout(timer));
     listingOut = listing;
     const done = () => {
       if (listingOut === listing) listingOut = undefined;
@@ -465,7 +497,7 @@ export function createGatewayStreamSyncRegistry(
   }
 
   let batchPolicy: RegistryBatchPolicy | undefined;
-  /** The one policy read of this process; cleared when it got no answer. */
+  /** The shared policy request while it is in flight. */
   let policyRead: Promise<RegistryBatchPolicy | undefined> | undefined;
 
   const absentFeed = (status?: number) =>
@@ -711,7 +743,8 @@ export function createGatewayStreamSyncRegistry(
           `registry clock contact got no reply: ${(cause as Error).message}`,
         );
       }
-      if (response.status !== 204 || (await response.text()) !== "")
+      const policy = parseBatchPolicy(response.headers.get("batch-policy"));
+      if (!(await validBatchPreflight(response, policy)))
         throw new RegistryUnavailableError(
           `registry clock contact answered ${response.status}`,
         );
@@ -722,12 +755,8 @@ export function createGatewayStreamSyncRegistry(
 
     readBatchPolicy(signal) {
       if (batchPolicy !== undefined) return Promise.resolve(batchPolicy);
-      // The route sets `Batch-Policy` before it answers a preflight, so an
-      // OPTIONS request reads it without writing. Only two answers are kept
-      // for the process's lifetime: the header, and a 404 or 405 (no batch
-      // route). Any other answer says nothing lasting, so the next call asks
-      // again: an error status is no answer, and a success without the header
-      // is no policy for now.
+      // Share an OPTIONS request in flight and keep a valid policy. If a
+      // gateway has no route or policy yet, later calls can discover a rollout.
       const read = () =>
         fetchImpl(`${base}/v1/data/batch`, { method: "OPTIONS", signal })
           .catch((cause: unknown) => {
@@ -737,28 +766,23 @@ export function createGatewayStreamSyncRegistry(
           })
           .then(async (res) => {
             if (res.status === 404 || res.status === 405) return undefined;
-            if (res.status < 200 || res.status >= 300) {
-              if (!signal) policyRead = undefined;
+            if (!res.ok) {
               throw new AmbiguousRegistryReplyError(
                 `registry batch policy read answered ${res.status}`,
               );
             }
             const policy = parseBatchPolicy(res.headers.get("batch-policy"));
             if (policy !== undefined) {
-              if (res.status === 204 && (await res.text()) === "")
+              if (await validBatchPreflight(res, policy))
                 sampleValidatedResponse(res);
               batchPolicy = policy;
-              return policy;
             }
-            if (!signal) policyRead = undefined;
-            return undefined;
-          })
-          .catch((error: unknown) => {
-            if (!signal) policyRead = undefined;
-            throw error;
+            return policy;
           });
       if (signal) return read();
-      policyRead ??= read();
+      policyRead ??= read().finally(() => {
+        policyRead = undefined;
+      });
       return policyRead;
     },
 

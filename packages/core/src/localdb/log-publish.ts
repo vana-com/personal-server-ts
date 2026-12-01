@@ -378,7 +378,7 @@ export async function publishLog(
         completedResults(insideQueue(deps, connectionId), connectionId, work),
       );
     } finally {
-      logPublishPhases(deps, connectionId, clock);
+      logPublishPhases(deps, clock);
     }
   })();
   const chain = inFlightOf(deps.db);
@@ -1863,13 +1863,20 @@ async function controlFailed(
   held: LocalSyncDeps,
   connectionId: string,
   control: string,
+  hashes: ControlHashes,
   failure: RegistryRequirementFailure | null,
 ): Promise<"purged" | "deferred"> {
-  const verdict = failure ? settleRequirementFailure(failure, control) : null;
-  if (verdict?.kind !== "purge") return "deferred";
-  await adoptDelete(held, connectionId, {
-    controlVersion: verdict.controlVersion,
-  });
+  let controlVersion: number;
+  if (failure === null) {
+    const state = classifyControl(await held.registry.read(control), hashes);
+    if (state.kind !== "deleted") return "deferred";
+    controlVersion = state.version;
+  } else {
+    const verdict = settleRequirementFailure(failure, control);
+    if (verdict.kind !== "purge") return "deferred";
+    controlVersion = verdict.controlVersion;
+  }
+  await adoptDelete(held, connectionId, { controlVersion });
   return "purged";
 }
 
@@ -1890,7 +1897,7 @@ async function commitControl(
     requires: [controlCondition(control, connection, hashes)],
   });
   if (answer.kind === "precondition_failed")
-    return controlFailed(held, connectionId, control, answer.failure);
+    return controlFailed(held, connectionId, control, hashes, answer.failure);
   const state =
     answer.kind === "committed"
       ? "active"
@@ -2479,7 +2486,7 @@ async function commitRound(
     await reconcileBeforeRefusal(held, connectionId, entry);
     if (entry.state.kind === "uploaded") transition(entry, "refused");
     return results(
-      await controlFailed(held, connectionId, control, answer.failure),
+      await controlFailed(held, connectionId, control, hashes, answer.failure),
     );
   }
   if (!(await lifetimeHolds(held, connectionId, connection.generation))) {

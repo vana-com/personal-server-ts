@@ -77,7 +77,7 @@ export function checkBatchRoom(
 
 /**
  * The gateway's batch bounds, for a caller that commits only in batches (a
- * connection delete, a log publish). Read once per process. Throws
+ * connection delete, a log publish). A valid policy is cached. Throws
  * `RegistryBatchRouteMissingError` when the gateway serves no batch contract,
  * and `AmbiguousRegistryReplyError` when the policy read got no answer.
  */

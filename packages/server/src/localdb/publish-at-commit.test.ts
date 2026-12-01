@@ -31,6 +31,23 @@ describe("publish", () => {
     expect(w.gateway.batches()).toHaveLength(1);
   });
 
+  it("records publish timings without identifying the connection", async () => {
+    const w = await world({ streams: 1 });
+    const d = await w.device("d1");
+    const info = vi.spyOn(d.deps.logger, "info");
+    await d.run("r1", [{ stream: "s0", id: "a" }]);
+    await d.sync.publish();
+    const timings = info.mock.calls.filter(
+      ([, message]) => message === "stream sync: log publish timings",
+    );
+    expect(timings).toEqual([
+      [
+        { totalMs: expect.any(Number), phases: expect.any(Array) },
+        "stream sync: log publish timings",
+      ],
+    ]);
+  });
+
   it("publishes what the cycle would, so the next cycle finds nothing to send", async () => {
     const w = await world({ streams: 1 });
     const d = await w.device("d1");
@@ -55,6 +72,28 @@ describe("publish", () => {
     // the route: the report says so and does not come back empty.
     expect(report.connections).toHaveLength(1);
     expect(report.connections[0]!.error).toMatch(/no batch contract/);
+  });
+
+  it("adopts a confirmed tombstone after a detail-free batch refusal", async () => {
+    const w = await world({ streams: 1, failureBody: "none" });
+    const d = await w.device("d1");
+    await d.run("r1", [{ stream: "s0", id: "a" }]);
+    await d.sync.publish();
+    await d.run("r2", [{ stream: "s0", id: "b" }], { full: false });
+    w.gateway.beforeBatch = async () => {
+      w.gateway.beforeBatch = undefined;
+      expect((await w.tombstone(CONNECTION_ID)).status).toBe("tombstoned");
+    };
+
+    const result = await publishLog(d.deps, CONNECTION_ID);
+    expect(result.map((stream) => stream.outcome)).toEqual(["purged"]);
+    expect(await d.records()).toEqual([]);
+    expect(await d.db.query("SELECT control_state FROM connections")).toEqual([
+      { control_state: "deleted" },
+    ]);
+    expect(await d.db.query("SELECT version FROM delete_tombstones")).toEqual([
+      { version: 2 },
+    ]);
   });
 
   it("reconciles a timed-out commit before re-uploading its segment", async () => {

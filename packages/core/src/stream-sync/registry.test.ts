@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   controlScope,
   streamScope,
@@ -1388,6 +1388,43 @@ describe("listings of concurrent callers", () => {
     expect(begun).toHaveLength(3);
   });
 
+  it.each(["fetch", "body"])(
+    "a stalled listing %s times out and frees the callers waiting for a fresh listing",
+    async (stalled) => {
+      vi.useFakeTimers();
+      try {
+        let calls = 0;
+        let firstSignal: AbortSignal | null | undefined;
+        const registry = registryOver(async (_input, init) => {
+          if (++calls === 1) {
+            firstSignal = init?.signal;
+            // Both stand-ins deliberately ignore cancellation.
+            if (stalled === "fetch") return new Promise<Response>(() => {});
+            return new Response(new ReadableStream<Uint8Array>());
+          }
+          return Response.json({
+            data: { dataPoints: [row("pdpp.acme~", 1)] },
+            pagination: { hasMore: false },
+          });
+        });
+        const first = registry
+          .listControlRows()
+          .catch((error: unknown) => error);
+        const second = registry.listOwnerRows();
+        expect(calls).toBe(1);
+        await vi.advanceTimersByTimeAsync(30_000);
+        expect(calls).toBe(2);
+        expect(firstSignal?.aborted).toBe(true);
+        expect(await first).toBeInstanceOf(RegistryUnavailableError);
+        expect((await second).map((entry) => entry.scope)).toEqual([
+          "pdpp.acme~",
+        ]);
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
+
   it("a failed listing fails its own callers and not the ones waiting for the next", async () => {
     let calls = 0;
     const fetch = (async () => {
@@ -1721,15 +1758,20 @@ describe("the batch policy read (OPTIONS /v1/data/batch)", () => {
   });
 
   it.each([404, 405])(
-    "keeps a %i (no batch route) for the process's lifetime",
+    "can detect the batch route after an earlier %i",
     async (status) => {
       const { registry, reads } = gatewayAnsweringPolicy([
         () => new Response(null, { status }),
         withPolicy,
       ]);
       await expect(registry.readBatchPolicy!()).resolves.toBeUndefined();
-      await expect(registry.readBatchPolicy!()).resolves.toBeUndefined();
-      expect(reads()).toBe(1);
+      await expect(registry.readBatchPolicy!()).resolves.toMatchObject({
+        rows: 36,
+      });
+      await expect(registry.readBatchPolicy!()).resolves.toMatchObject({
+        rows: 36,
+      });
+      expect(reads()).toBe(2);
     },
   );
 
@@ -1793,6 +1835,29 @@ function gatewayResponse(body: BodyInit | null, init?: ResponseInit): Response {
   });
   return response;
 }
+
+it("refreshes the stamp clock on a successful 200 batch preflight with a valid policy", async () => {
+  const { createRegistryStampClock } = await import("./stamp-clock.js");
+  const clock = createRegistryStampClock({ monotonicNow: () => 0 });
+  const registry = createGatewayStreamSyncRegistry({
+    gatewayUrl: "https://gateway.test",
+    ownerAddress: OWNER,
+    stampClock: clock,
+    fetch: async (input, init) => {
+      expect(input).toBe("https://gateway.test/v1/data/batch");
+      expect(init?.method).toBe("OPTIONS");
+      return gatewayResponse(null, {
+        status: 200,
+        headers: {
+          "Batch-Policy": "rows=36;requires=2152;bytes=3979801",
+          "Registry-Time-Ms": "1000",
+        },
+      });
+    },
+  });
+  await expect(registry.refreshStampClock!()).resolves.toBeUndefined();
+  expect(clock.now()).toBe(1000);
+});
 
 it("anchors only from a successful gateway response with millisecond time", async () => {
   const { createRegistryStampClock } = await import("./stamp-clock.js");

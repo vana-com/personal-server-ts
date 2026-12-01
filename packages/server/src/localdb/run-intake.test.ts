@@ -16,7 +16,10 @@ import {
 } from "../../../core/src/localdb/run-intake.js";
 import { openLocalDb } from "../../../core/src/localdb/open.js";
 import { createRunEndStore } from "../../../core/src/localdb/run-end.js";
-import { RegistryUnavailableError } from "../../../core/src/stream-sync/ports.js";
+import {
+  RegistryStampAheadError,
+  RegistryUnavailableError,
+} from "../../../core/src/stream-sync/ports.js";
 import { endRequest } from "../../../core/src/test-utils/run-end.js";
 import { openBetterSqlite3 } from "./better-sqlite3-driver.js";
 import { remoteFixture } from "./apply-fixture.test-utils.js";
@@ -413,6 +416,22 @@ it("only an explicit connect starts a deleted connection, bound to its new gener
     { generation: 3 },
   ]);
   await f.store.batch("connected", { batch: 0, records: [] });
+});
+
+it("a registry clock refusal during reconnect returns a retryable admission error", async () => {
+  const f = await fixture();
+  f.setControl(2, true);
+  const post = vi
+    .spyOn(f.registry, "post")
+    .mockRejectedValueOnce(new RegistryStampAheadError(80));
+  await expect(
+    f.store.begin("reconnect", { ...request, connect: true }, declaration),
+  ).rejects.toMatchObject({ code: "control_basis_unavailable" });
+  expect(post).toHaveBeenCalledOnce();
+  expect(await f.db.query("SELECT * FROM runs")).toEqual([]);
+  expect(await f.db.query("SELECT control_state FROM connections")).toEqual([
+    { control_state: "deleted" },
+  ]);
 });
 
 it("cannot lift an unfinished delete intent by asking to reconnect", async () => {

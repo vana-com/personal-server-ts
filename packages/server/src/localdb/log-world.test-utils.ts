@@ -102,6 +102,7 @@ export async function world(options: {
   trace?: RequestTrace;
   /** The `Batch-Policy` the gateway advertises and enforces (`FakeGatewayOptions.policy`). */
   policy?: FakeGatewayOptions["policy"];
+  failureBody?: FakeGatewayOptions["failureBody"];
   /** Each stream's declared state parents (none: no parents). */
   stateParents?: Readonly<Record<string, readonly string[]>>;
   /**
@@ -127,6 +128,7 @@ export async function world(options: {
     refresh: true,
     connectionLogFence: options.connectionLogFence ?? true,
     ...(options.policy && { policy: options.policy }),
+    ...(options.failureBody && { failureBody: options.failureBody }),
     isTombstone: (v) =>
       v.dataHash === hashes.tombstoneData &&
       v.metadataHash === hashes.tombstoneMetadata,

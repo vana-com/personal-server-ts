@@ -8,6 +8,7 @@ import { readBeginReceipt } from "./run-receipts.js";
 import { StampClockUnavailableError } from "../stream-sync/stamp-clock.js";
 import {
   RegistryRefusedError,
+  RegistryStampAheadError,
   RegistryUnavailableError,
 } from "../stream-sync/ports.js";
 import { sha256 } from "@noble/hashes/sha2";
@@ -508,6 +509,11 @@ export function createRunIntakeStore(
             if (posted.kind === "conflict")
               throw new RunIntakeError("control_basis_mismatch");
           } catch (error) {
+            if (error instanceof RegistryStampAheadError)
+              throw new RunIntakeError(
+                "control_basis_unavailable",
+                error.message,
+              );
             if (error instanceof RegistryRefusedError && error.status === 409)
               throw new RunIntakeError("control_basis_mismatch");
             throw error;

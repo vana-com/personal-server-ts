@@ -54,7 +54,6 @@ export function openPhases(deps: Pick<LocalSyncDeps, "now">): PhaseClock {
  */
 export function logPublishPhases(
   deps: Pick<LocalSyncDeps, "logger">,
-  connectionId: string,
   clock: PhaseClock,
 ): void {
   if (
@@ -65,7 +64,6 @@ export function logPublishPhases(
     return;
   deps.logger.info(
     {
-      connectionId,
       totalMs: clock.totalMs(),
       phases: clock.phases.map((p) => `${p.name}@${p.atMs}+${p.ms}`),
     },
