@@ -179,7 +179,6 @@ export function createGoogleDriveStorageAdapter(
       });
       if (!token) {
         const message = "Google Drive access token is missing";
-        params.credentials.onAuthRevoked?.(GDRIVE_PROVIDER, message);
         throw new StorageAuthRevokedError(GDRIVE_PROVIDER, message);
       }
       return token;
