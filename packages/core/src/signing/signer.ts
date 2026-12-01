@@ -23,7 +23,17 @@ import {
   type LineageAttestationMessage,
 } from "../lineage/attestation.js";
 
+import {
+  STREAM_CUTOVER_TYPES,
+  type StreamCutoverMessage,
+} from "../sync/account-mode/cutover-signature.js";
+
 export interface ServerSigner {
+  /**
+   * Optional: signers written before stream-sync cutover do not implement it.
+   * Hosts answer 503 CUTOVER_SIGNER_UNAVAILABLE when it is missing.
+   */
+  signStreamCutover?(msg: StreamCutoverMessage): Promise<`0x${string}`>;
   /** Address that signs (the server account). */
   readonly address: `0x${string}`;
   signGrantRegistration(msg: GrantRegistrationMessage): Promise<`0x${string}`>;
@@ -86,6 +96,15 @@ export function createServerSigner(
         types: GRANT_REVOCATION_TYPES,
         primaryType: "GrantRevocation",
         message: msg as unknown as Record<string, unknown>,
+      });
+    },
+
+    async signStreamCutover(msg: StreamCutoverMessage): Promise<`0x${string}`> {
+      return account.signTypedData({
+        domain: dataRegistryDomain(gatewayConfig),
+        types: STREAM_CUTOVER_TYPES,
+        primaryType: "ActivateOwnerStreamSync",
+        message: { ...msg },
       });
     },
 

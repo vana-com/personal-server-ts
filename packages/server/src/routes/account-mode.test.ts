@@ -8,6 +8,9 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { privateKeyToAccount } from "viem/accounts";
+import { createServerSigner } from "@opendatalabs/personal-server-ts-core/signing";
+import type { ServerAccount } from "@opendatalabs/personal-server-ts-core/keys";
 import { pino } from "pino";
 import type { GatewayClient } from "@opendatalabs/vana-sdk/node";
 import {
@@ -61,6 +64,18 @@ describe("POST /v1/account-mode/evidence", () => {
       gateway: {} as GatewayClient,
       accessLogWriter: { write: async () => undefined },
       accountModeAuthority: authority,
+      serverSigner: createServerSigner(
+        privateKeyToAccount(`0x${"11".repeat(32)}`) as unknown as ServerAccount,
+        {
+          chainId: 14800,
+          contracts: {
+            dataRegistry: "0x1111111111111111111111111111111111111111",
+            dataPortabilityPermissions:
+              "0x2222222222222222222222222222222222222222",
+            dataPortabilityServer: "0x3333333333333333333333333333333333333333",
+          },
+        },
+      ),
     });
   });
   afterEach(async () => {
@@ -114,6 +129,35 @@ describe("POST /v1/account-mode/evidence", () => {
       },
       body: '{"v":1}',
     });
+
+  it("mounts the owner-only cutover signer with the server signing capability", async () => {
+    const path = "/v1/account-mode/cutover-signature";
+    const text = JSON.stringify({
+      owner: owner.address,
+      policyVersion: 3,
+      deadline: String(Math.floor(Date.now() / 1000) + 600),
+    });
+    const response = await app.request(path, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        authorization: await buildWeb3SignedHeader({
+          wallet: owner,
+          aud: ORIGIN,
+          method: "POST",
+          uri: path,
+          body: new TextEncoder().encode(text),
+        }),
+      },
+      body: text,
+    });
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({
+      ownerAddress: owner.address,
+      policyVersion: 3,
+      signature: expect.stringMatching(/^0x[0-9a-f]{130}$/),
+    });
+  });
 
   // UNKNOWN_AS_OFF
   it("answers 503 to a legacy write before the Account has answered", async () => {

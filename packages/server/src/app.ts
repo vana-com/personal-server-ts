@@ -700,6 +700,7 @@ export function createApp(deps: AppDeps): Hono {
         accessToken: deps.accessToken,
         tokenStore: deps.tokenStore,
         accountModeAuthority: deps.accountModeAuthority,
+        serverSigner: deps.serverSigner,
       }),
     );
   }
