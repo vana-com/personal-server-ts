@@ -6,10 +6,10 @@
   "suite_checkout_dirty": false,
   "target_commit": "8a517632b22f85c55e86c81587be5ad82f5da919",
   "pinned": true,
-  "report_sha256": "7ad64c9c077e97726ef2421adac9fb5f1e71b6eb8d4a04507e5bf1c601a7ad5f",
-  "requirements_sha256": "c38335159787ef0c1fcc35f984af0b53bfd18c25cf27d8a999ca7e36e03addb0",
+  "report_sha256": "56a573de32de2d1351fa5823479fe78650c7354eb7966a77367822a8e0c8639f",
+  "requirements_sha256": "44ad3b7a21ef6c5bb116c6c56e943a66f48c5cbe81e42d39c835fbbd2119dd70",
   "deployment_manifest_sha256": "b9a864ab09aa9e72accf85542c8c88b59a29955bca3f63777273daf1972701dd",
-  "adapter_fixture_manifest_sha256": "e36e50d5fcf692db979a15035116489a30d7f86e8394de9d48ab2b7252f7532c",
+  "adapter_fixture_manifest_sha256": "6b8d23bc9dade957c857f6d087e997a941c6a7ae31b0f2c6564425fd7d248edd",
   "suite": {
     "name": "pdpp-conformance-suite",
     "version": "0.2.0",

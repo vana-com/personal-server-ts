@@ -59,7 +59,7 @@ the verdict: `1` a failure was observed, `2` evidence incomplete, no failure.
 
 | Run              | Target                                                                                | Exit | Pass | Fail | Skip | Unsupported |
 | ---------------- | ------------------------------------------------------------------------------------- | ---- | ---- | ---- | ---- | ----------- |
-| `main-04bb3c1/`  | `main` `3fc28f67f` plus the adapter, commit `04bb3c139`                               | 1    | 3    | 6    | 269  | 12          |
+| `main-7197808/`  | `main` `3fc28f67f` plus the adapter, commit `7197808c7`                               | 1    | 3    | 6    | 269  | 12          |
 | `pr895-8a51763/` | draft #895 at `8a517632b22f85c55e86c81587be5ad82f5da919`, adapter copied in untracked | 2    | 41   | 0    | 236  | 13          |
 
 **`main`:** fails AS-3, AS-11, AS-32 and RS-11. These are the locked-Core wire
