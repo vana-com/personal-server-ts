@@ -35,7 +35,6 @@ import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { ServerConfigSchema } from "@opendatalabs/personal-server-ts-core/schemas";
 import { computeS256Challenge } from "@opendatalabs/personal-server-ts-core/pdpp";
-import { recoverServerOwner } from "@opendatalabs/vana-sdk/node";
 import { createUnswitchedServer } from "../account-mode/unswitched-server.test-utils.js";
 import type { ServerContext } from "../bootstrap.js";
 import { listenHttpServer, type NodeServer } from "../listen.js";
@@ -196,7 +195,7 @@ export default async function createVanaSuiteAdapter() {
   });
   const baseUrl = `http://127.0.0.1:${bound!.port}`;
 
-  const subject = (await recoverServerOwner(TEST_KEY_SIGNATURE)).toLowerCase();
+  const subject = (ctx.serverOwner ?? "").toLowerCase();
   const owner = await registerTestConnection(
     ctx.app,
     ctx.devToken,
