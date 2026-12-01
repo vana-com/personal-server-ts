@@ -254,12 +254,11 @@ async function runJob(
           (row) =>
             row.scope === controlScope(connection.connector, connection.ns),
         )?.read;
-      if (
-        hint &&
-        classifyControl(hint, hashes).kind !== "active" &&
-        (await initialRead).kind !== "active"
-      )
-        return { found: false as const };
+      if (hint && classifyControl(hint, hashes).kind !== "active") {
+        const { kind } = await initialRead;
+        if (kind === "deleted" || kind === "foreign")
+          return { found: false as const };
+      }
       const scope = logScope(connection.connector, connection.ns);
       const read =
         (flight.listed && logRowOf(flight.listed, connection)) ??
@@ -286,9 +285,14 @@ async function runJob(
     ]);
     if (initialResult.status === "rejected") throw initialResult.reason;
     const initial = initialResult.value;
-    // A successful registry read on a local placeholder can confirm there
-    // is no connection to hydrate. Other inactive controls still defer.
-    if (initial.kind === "absent") return { kind: "applied" } as const;
+    // A concurrent first publish can land between the control and log reads.
+    // Hydration can count this placeholder as empty only if both reads agree.
+    if (
+      initial.kind === "absent" &&
+      logResult.status === "fulfilled" &&
+      !logResult.value.found
+    )
+      return { kind: "applied" } as const;
     if (initial.kind !== "active") {
       if (initial.kind === "deleted")
         await clearPartial(

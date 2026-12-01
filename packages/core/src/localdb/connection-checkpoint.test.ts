@@ -2,6 +2,10 @@ import { testStampClock } from "../test-utils/stamp-clock.js";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import {
+  controlScope,
+  logScope,
+} from "@opendatalabs/personal-server-ts-stream-sync";
 import Database from "better-sqlite3";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
@@ -166,6 +170,69 @@ describe("connection checkpoint read", () => {
       await reopened.sync.close();
     }
   });
+
+  it.each(["cycle", "apply"] as const)(
+    "%s waits for a connection published after its absent control read",
+    async (method) => {
+      const registry = createMemoryStreamSyncRegistry();
+      const blobs = createMemoryStreamSyncBlobs();
+      const control = controlScope(request.connector, "");
+      const log = logScope(request.connector, "");
+      const writer = await open("1", { registry, blobs });
+      await writer.sync.intake.begin("concurrent", request);
+      await writer.sync.intake.batch("concurrent", {
+        batch: 0,
+        records: [
+          { stream: "items", data: { id: "from-writer" } },
+          { stream: "notes", data: { id: "published-note" } },
+        ],
+      });
+
+      const observedAbsence = Promise.withResolvers<void>();
+      let race = false;
+      const reader = await open("1", { registry, blobs });
+      const read = registry.read.bind(registry);
+      vi.spyOn(registry, "read").mockImplementation(async (scope, signal) => {
+        if (race && scope === log) {
+          await observedAbsence.promise;
+          race = false;
+          await writer.sync.intake.end("concurrent", {
+            finish: "completed",
+            streams: { items: observed(true), notes: observed(true) },
+            checkpoints: { items: { cursor: "a" }, notes: { cursor: "b" } },
+            lastBatch: 0,
+          });
+          await writer.sync.publish();
+        }
+        const row = await read(scope, signal);
+        if (race && scope === control) {
+          expect(row).toEqual({ found: false });
+          observedAbsence.resolve();
+        }
+        return row;
+      });
+      try {
+        expect(
+          await reader.sync.intake.checkpoint?.(request.connector),
+        ).toBeNull();
+        race = true;
+        await reader.sync[method]();
+        expect(await registry.read(log)).toMatchObject({ found: true });
+        expect((await reader.sync.listing.status()).accountHydrated).toBe(
+          false,
+        );
+
+        await reader.sync[method]();
+        expect(await reader.sync.listing.status()).toMatchObject({
+          accountHydrated: true,
+          connections: [{ streams: { items: { records: 1 } } }],
+        });
+      } finally {
+        await reader.sync.close();
+        await writer.sync.close();
+      }
+    },
+  );
 
   it("sees a connection another device deleted, through the registry, instead of its own stale checkpoint", async () => {
     const registry = createMemoryStreamSyncRegistry();
