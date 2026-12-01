@@ -1,3 +1,4 @@
+import { testStampClock } from "../../../core/src/test-utils/stamp-clock.js";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { retireLegacyCopies } from "../../../core/src/localdb/legacy-retire.js";
 import type { LegacyRetireAccess } from "../../../core/src/localdb/legacy-retire.js";
@@ -130,6 +131,7 @@ async function fixture(
     keys: {} as LocalSyncDeps["keys"],
     signer: {} as LocalSyncDeps["signer"],
     logger: { info() {}, warn() {} },
+    stampClock: testStampClock(() => 100),
     now: () => 100,
     newOp: () => "fixture-op",
   };

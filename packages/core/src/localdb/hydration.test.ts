@@ -1,3 +1,4 @@
+import { testStampClock } from "../test-utils/stamp-clock.js";
 import { expect, it, vi } from "vitest";
 import { createLocalSync } from "./sync.js";
 import { connectionQueue } from "./queue.js";
@@ -15,6 +16,7 @@ function fixture() {
         close: async () => {},
       },
       ownerAddress: `0x${"11".repeat(20)}`,
+      stampClock: testStampClock(() => 100),
       now: () => 100,
       newOp: () => crypto.randomUUID(),
       queue: connectionQueue(),

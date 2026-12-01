@@ -1,3 +1,4 @@
+import { testStampClock } from "../../../core/src/test-utils/stamp-clock.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   connectionQueue,
@@ -57,6 +58,7 @@ async function fixture() {
     ownerAddress: owner,
     signer: { signAddData: async () => "0x00" },
     logger: { info: vi.fn(), warn: vi.fn() },
+    stampClock: testStampClock(() => 100),
     now: () => 100,
     newOp: () => `intake-${++op}`,
   };

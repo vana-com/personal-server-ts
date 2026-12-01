@@ -1,3 +1,4 @@
+import { testStampClock } from "../../../core/src/test-utils/stamp-clock.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   connectionQueue,
@@ -63,6 +64,7 @@ async function fixture() {
     ownerAddress: owner,
     signer: { signAddData: async () => "0x00" },
     logger: { info: vi.fn(), warn: vi.fn() },
+    stampClock: testStampClock(() => 100),
     now: () => 100,
     newOp: () => `intake-${++op}`,
   };
@@ -445,7 +447,7 @@ it("rejects restricted scopes before syncing and clamps a future producer clock"
     { ...request, observedAt: 900000 },
     declaration,
   );
-  expect(await f.db.query("SELECT o FROM runs")).toEqual([{ o: 300100 }]);
+  expect(await f.db.query("SELECT o FROM runs")).toEqual([{ o: 100 }]);
 });
 
 describe("run intake staging cost", () => {

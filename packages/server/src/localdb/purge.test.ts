@@ -1,3 +1,4 @@
+import { testStampClock } from "../../../core/src/test-utils/stamp-clock.js";
 import { mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -40,6 +41,7 @@ describe("purgeConnection", () => {
       queue: connectionQueue(),
       ownerAddress: "0xabc",
       logger: { info: () => undefined, warn: () => undefined },
+      stampClock: testStampClock(() => 1_700_000_000_000),
       now: () => 1_700_000_000_000,
       newOp: () => "op-purge",
     }) as unknown as LocalSyncDeps;

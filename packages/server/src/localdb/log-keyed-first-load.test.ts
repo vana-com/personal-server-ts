@@ -402,7 +402,9 @@ describe("log first load, key by key", () => {
       expect(got.heads).toEqual(expected.heads);
       expect(got.state).toEqual(expected.state);
     }
-  });
+    // Each durable checkpoint adds a stop/restart pass to this matrix. Keep all
+    // interruption points while allowing four workers to share a busy runner.
+  }, 60_000);
 
   it("keeps what precedes a segment it cannot fetch, raises the error, and goes on when it is there", async () => {
     const w = await world({ streams: 2 });

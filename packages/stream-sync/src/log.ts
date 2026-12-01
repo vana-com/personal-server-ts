@@ -365,6 +365,8 @@ export function followMeta(
 
 /** One older segment of the log. */
 export interface SegmentRef {
+  /** A v2 declaration is required when this referenced segment is fetched. */
+  readonly declared?: true;
   readonly position: number;
   /** Keccak-256 of the clear segment: its registry data hash and blob name. */
   readonly dataHash: `0x${string}`;
@@ -383,6 +385,9 @@ export interface SegmentRef {
 
 /** One snapshot part, as the head names it. */
 export interface SnapshotPartRef {
+  /** Stamps copied by this part, authenticated by the enclosing segment. */
+  readonly maxRunStamp?: number;
+  readonly runStampsDigest?: `0x${string}`;
   /** Keccak-256 of the clear part: blob `q-<hex>` (`snapshotPartBlobName`). */
   readonly dataHash: `0x${string}`;
   /** The CLEAR length. */
@@ -408,7 +413,17 @@ export type WireOperation = LogOperation | LogUpsertByRef;
  * `WireSegment` is the form encoded and decoded, whose upserts may name their
  * bodies out of line.
  */
+/** Encrypted declaration authenticated by the registry metadata commitment. */
+export interface LogPublicationDeclaration {
+  readonly v: 2;
+  readonly scope: string;
+  readonly collectedAt: string;
+  readonly maxRunStamp: number;
+  readonly runStampsDigest: `0x${string}`;
+}
+
 export interface Segment<Op extends WireOperation = LogOperation> {
+  readonly metadata?: LogPublicationDeclaration;
   readonly format: LogFormat;
   readonly connector: string;
   readonly ns: string;
@@ -438,9 +453,11 @@ export type WireSegment = Segment<WireOperation>;
  * The most segments a head may list: the head limit over the largest encoded
  * ref. A derived bound (the head's own byte limit), not a tuned count.
  */
-const REF_ENCODED_BOUND = 160;
-export function maxSegmentRefs(): number {
-  return Math.floor(HEAD_LIMIT_BYTES / REF_ENCODED_BOUND);
+// A declared snapshot ref holds two bytes32 hashes, two safe integers and
+// its field names, plus the separating comma. Legacy refs retain their limit.
+const REF_ENCODED_BOUND = 225;
+export function maxSegmentRefs(declared = true): number {
+  return Math.floor(HEAD_LIMIT_BYTES / (declared ? REF_ENCODED_BOUND : 160));
 }
 
 /** Why a head cannot take another segment without compaction, or `null`. */
@@ -482,6 +499,7 @@ export type LogEntry = LogUpsert | LogDelete | LogOmitted;
 export type WireEntry = LogEntry | LogUpsertByRef;
 
 export interface SnapshotPart<E extends WireEntry = LogEntry> {
+  readonly metadata?: LogPublicationDeclaration;
   readonly format: LogFormat;
   readonly connector: string;
   readonly ns: string;
@@ -1004,9 +1022,16 @@ const isStamp = (o: unknown, r: unknown): boolean =>
 function refProblem(ref: unknown, at: string): string | null {
   if (
     !isPlainObject(ref) ||
-    !(exactKeys(ref, REF_FIELDS) || exactKeys(ref, REF_FIELDS_WITH_REMOVES))
+    !(
+      exactKeys(ref, REF_FIELDS) ||
+      exactKeys(ref, REF_FIELDS_WITH_REMOVES) ||
+      exactKeys(ref, [...REF_FIELDS, "declared"].sort()) ||
+      exactKeys(ref, [...REF_FIELDS_WITH_REMOVES, "declared"].sort())
+    )
   )
     return `${at} must have exactly ${REF_FIELDS.join(", ")}, and may have removes`;
+  if ("declared" in ref && ref["declared"] !== true)
+    return `${at} declared must be true`;
   if ("removes" in ref && typeof ref["removes"] !== "boolean")
     return `${at} removes must be a boolean`;
   if (!isCount(ref["position"], 1)) return `${at} position must be >= 1`;
@@ -1174,7 +1199,10 @@ function streamsProblem(
 }
 
 function segmentProblem(value: Record<string, unknown>): string | null {
-  if (!exactKeys(value, SEGMENT_FIELDS))
+  if (
+    !exactKeys(value, SEGMENT_FIELDS) &&
+    !exactKeys(value, [...SEGMENT_FIELDS, "metadata"].sort())
+  )
     return `fields must be exactly: ${SEGMENT_FIELDS.join(", ")}`;
   const v = value;
   if (typeof v["connector"] !== "string" || v["connector"] === "")
@@ -1213,7 +1241,16 @@ function segmentProblem(value: Record<string, unknown>): string | null {
       parts.some(
         (h) =>
           !isPlainObject(h) ||
-          !exactKeys(h, SNAPSHOT_PART_REF_FIELDS) ||
+          (!exactKeys(h, SNAPSHOT_PART_REF_FIELDS) &&
+            !exactKeys(h, [
+              ...SNAPSHOT_PART_REF_FIELDS,
+              "maxRunStamp",
+              "runStampsDigest",
+            ])) ||
+          (hasOwn(h, "maxRunStamp") &&
+            (!isCount(h["maxRunStamp"], 0) ||
+              typeof h["runStampsDigest"] !== "string" ||
+              !/^0x[0-9a-f]{64}$/.test(h["runStampsDigest"]))) ||
           typeof h["dataHash"] !== "string" ||
           !REGISTRY_HASH.test(h["dataHash"]) ||
           !isCount(h["bytes"], 1),
@@ -1222,7 +1259,7 @@ function segmentProblem(value: Record<string, unknown>): string | null {
       return "snapshot parts must be a non-empty list of {dataHash, bytes}";
     snapshotParts = parts.length;
   }
-  if (refs.length + snapshotParts > maxSegmentRefs())
+  if (refs.length + snapshotParts > maxSegmentRefs(hasOwn(v, "metadata")))
     return "refs and snapshot parts exceed the head bound";
   const checked = streamsProblem(v["streams"], v["format"]);
   if (checked.problem) return checked.problem;
@@ -1312,6 +1349,7 @@ function metaToWire(m: LogStreamMeta): Record<string, unknown> {
 
 function toWire(segment: WireSegment): Record<string, unknown> {
   return {
+    ...(segment.metadata === undefined ? {} : { metadata: segment.metadata }),
     base: segment.base,
     connector: segment.connector,
     format: segment.format,
@@ -1322,6 +1360,7 @@ function toWire(segment: WireSegment): Record<string, unknown> {
     operations: segment.operations.map(opToWire),
     position: segment.position,
     refs: segment.refs.map((r) => ({
+      ...(r.declared === true ? { declared: true } : {}),
       bytes: r.bytes,
       dataHash: r.dataHash,
       position: r.position,
@@ -1332,6 +1371,12 @@ function toWire(segment: WireSegment): Record<string, unknown> {
           parts: segment.snapshot.parts.map((h) => ({
             bytes: h.bytes,
             dataHash: h.dataHash,
+            ...(h.maxRunStamp === undefined
+              ? {}
+              : {
+                  maxRunStamp: h.maxRunStamp,
+                  runStampsDigest: h.runStampsDigest,
+                }),
           })),
           position: segment.snapshot.position,
         }
@@ -1448,6 +1493,9 @@ export function decodeSegment(bytes: Uint8Array): DecodedSegment {
   return {
     kind: "ok",
     segment: {
+      ...(hasOwn(p, "metadata")
+        ? { metadata: p["metadata"] as LogPublicationDeclaration }
+        : {}),
       format: format as LogFormat,
       connector: p["connector"] as string,
       ns: p["ns"] as string,
@@ -1515,7 +1563,10 @@ export async function verifySegment(
 // ---------------------------------------------------------------------------
 
 function partProblem(value: Record<string, unknown>): string | null {
-  if (!exactKeys(value, SNAPSHOT_PART_FIELDS))
+  if (
+    !exactKeys(value, SNAPSHOT_PART_FIELDS) &&
+    !exactKeys(value, [...SNAPSHOT_PART_FIELDS, "metadata"].sort())
+  )
     return `fields must be exactly: ${SNAPSHOT_PART_FIELDS.join(", ")}`;
   if (typeof value["connector"] !== "string" || value["connector"] === "")
     return "connector must be non-empty";
@@ -1559,6 +1610,7 @@ function partProblem(value: Record<string, unknown>): string | null {
 /** Canonical clear part bytes. Throws on a part that would not decode. */
 export function encodeSnapshotPart(part: WireSnapshotPart): Uint8Array {
   const wire = {
+    ...(part.metadata === undefined ? {} : { metadata: part.metadata }),
     connector: part.connector,
     entries: part.entries.map(opToWire),
     format: part.format,
@@ -1615,6 +1667,9 @@ export function decodeSnapshotPart(bytes: Uint8Array): DecodedSnapshotPart {
   return {
     kind: "ok",
     part: {
+      ...(hasOwn(p, "metadata")
+        ? { metadata: p["metadata"] as LogPublicationDeclaration }
+        : {}),
       format: format as LogFormat,
       connector: p["connector"] as string,
       ns: p["ns"] as string,

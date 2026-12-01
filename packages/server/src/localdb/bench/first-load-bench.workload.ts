@@ -1,3 +1,4 @@
+import { testStampClock } from "../../../../core/src/test-utils/stamp-clock.js";
 // Local reproduction of a large first load: one publisher, then N fresh
 // readers (own file DB each) over the same published blobs. Generic synthetic
 // stream, no connector knowledge. Usage:
@@ -186,6 +187,7 @@ function makeDeps(
     },
     signer: { signAddData: async () => "0x00" },
     logger: { info: () => {}, warn: () => {} },
+    stampClock: testStampClock(() => Date.now()),
     now: () => Date.now(),
     newOp: () => `${deviceId}-${++op}`,
     ...(NODE_CRYPTO ? { streamCrypto: nodeStreamCrypto } : {}),

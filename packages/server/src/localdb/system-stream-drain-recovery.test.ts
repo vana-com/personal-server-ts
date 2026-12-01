@@ -1,3 +1,4 @@
+import { testStampClock } from "../../../core/src/test-utils/stamp-clock.js";
 import { afterEach, expect, it, vi } from "vitest";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -51,6 +52,7 @@ async function fixture(path: string) {
     ownerAddress: owner,
     signer: { signAddData: async () => "0x00" },
     logger: { info: vi.fn(), warn: vi.fn() },
+    stampClock: testStampClock(() => Date.parse("2026-06-01T00:00:00.000Z")),
     now: () => Date.parse("2026-06-01T00:00:00.000Z"),
     newOp: () => crypto.randomUUID(),
   };

@@ -18,6 +18,11 @@ import {
   encodeSegment,
   digestSegment,
 } from "@opendatalabs/personal-server-ts-stream-sync";
+import {
+  streamLogMetadataHash,
+  streamLogRunStamps,
+  streamLogRunStampsDigest,
+} from "../../../core/src/stream-sync/log-metadata.js";
 import { sha256 } from "@noble/hashes/sha2";
 import { keccak_256 } from "@noble/hashes/sha3";
 import { bootstrapSchema } from "../../../core/src/localdb/bootstrap-swap.js";
@@ -54,6 +59,38 @@ afterEach(async () => {
 type World = Awaited<ReturnType<typeof world>>;
 type Device = Awaited<ReturnType<World["device"]>>;
 const scope = `pdpp.${CONNECTOR}.${sName(0)}`;
+
+/** Positive rewrites use the real writer's declaration and signed-hash contract. */
+async function storeDeclaredSegment(w: World, segment: StreamSync.WireSegment) {
+  const stamps = streamLogRunStamps(segment.operations);
+  const metadata = {
+    v: 2 as const,
+    scope: LOG,
+    collectedAt: new Date(segment.observedAt).toISOString(),
+    maxRunStamp: Math.max(
+      stamps.at(-1) ?? 0,
+      ...(segment.snapshot?.parts ?? []).map((part) => part.maxRunStamp ?? 0),
+    ),
+    runStampsDigest: streamLogRunStampsDigest(stamps),
+  };
+  const clear = encodeSegment({
+    ...segment,
+    metadata,
+    // These fixtures carry declared predecessors, just as the writer does.
+    refs: segment.refs.map((ref) => ({ ...ref, declared: true as const })),
+  });
+  const digest = await digestSegment(async (bytes) => keccak_256(bytes), clear);
+  await w.innerBlobs.put(`${LOG}/${digest.blobName}`, clear);
+  return {
+    ...digest,
+    bytes: clear.length,
+    metadataHash: await streamLogMetadataHash({
+      ...metadata,
+      sizeBytes: clear.length,
+    }),
+  };
+}
+
 const deferred = () => {
   let resolve!: () => void;
   const promise = new Promise<void>((r) => (resolve = r));
@@ -464,11 +501,11 @@ describe("disk-backed bootstrap swap", () => {
         return unknown;
       }),
     };
-    const bytes = encodeSegment(rewritten);
-    const hash = await digestSegment(async (value) => keccak_256(value), bytes);
-    await w.innerBlobs.put(`${LOG}/${hash.blobName}`, bytes);
-    const metadataHash = w.gateway.versions.get(LOG)!.at(-1)!.metadataHash;
-    w.gateway.replaceHead(LOG, { dataHash: hash.dataHash, metadataHash });
+    const hash = await storeDeclaredSegment(w, rewritten);
+    w.gateway.replaceHead(LOG, {
+      dataHash: hash.dataHash,
+      metadataHash: hash.metadataHash,
+    });
     const keys = await w.segmentKeys();
     const removalStarted = deferred(),
       releaseRemoval = deferred(),
@@ -946,29 +983,21 @@ describe("disk-backed bootstrap swap", () => {
           : op,
       ),
     };
-    const firstBytes = encodeSegment(replacement);
-    const firstHash = await digestSegment(
-      async (bytes) => keccak_256(bytes),
-      firstBytes,
-    );
-    await w.innerBlobs.put(`${LOG}/${firstHash.blobName}`, firstBytes);
+    const firstHash = await storeDeclaredSegment(w, replacement);
     const head = segments.get(5)!;
     const rewritten = {
       ...head,
       refs: head.refs.map((ref) =>
         ref.position === 1
-          ? { ...ref, dataHash: firstHash.dataHash, bytes: firstBytes.length }
+          ? { ...ref, dataHash: firstHash.dataHash, bytes: firstHash.bytes }
           : ref,
       ),
     };
-    const headBytes = encodeSegment(rewritten);
-    const headHash = await digestSegment(
-      async (bytes) => keccak_256(bytes),
-      headBytes,
-    );
-    await w.innerBlobs.put(`${LOG}/${headHash.blobName}`, headBytes);
-    const metadataHash = w.gateway.versions.get(LOG)!.at(-1)!.metadataHash;
-    w.gateway.replaceHead(LOG, { dataHash: headHash.dataHash, metadataHash });
+    const headHash = await storeDeclaredSegment(w, rewritten);
+    w.gateway.replaceHead(LOG, {
+      dataHash: headHash.dataHash,
+      metadataHash: headHash.metadataHash,
+    });
     await d.cycle();
     const fresh = await connect(w, "fresh-rewritten");
     await fresh.cycle();
@@ -1246,7 +1275,6 @@ describe("disk-backed bootstrap swap", () => {
       await publisher.run("seed", [{ stream: sName(0), id: "seed" }]);
       await publisher.cycle();
       const template = (await w.segments()).get(1)!;
-      const metadataHash = w.gateway.versions.get(LOG)!.at(-1)!.metadataHash;
       const hash = await pkHash(async (bytes) => sha256(bytes), { id: "tie" }, [
         "id",
       ]);
@@ -1287,14 +1315,10 @@ describe("disk-backed bootstrap swap", () => {
           operations,
           refs: [...refs],
         } as StreamSync.Segment;
-        const bytes = encodeSegment(segment);
-        const digest = await digestSegment(
-          async (value) => keccak_256(value),
-          bytes,
-        );
+        const digest = await storeDeclaredSegment(w, segment);
+        const metadataHash = digest.metadataHash;
         const key = `${LOG}/${digest.blobName}`;
         keys.set(position, key);
-        await w.innerBlobs.put(key, bytes);
         if (position === 1)
           w.gateway.replaceHead(LOG, {
             dataHash: digest.dataHash,
@@ -1304,7 +1328,8 @@ describe("disk-backed bootstrap swap", () => {
         refs.push({
           position,
           dataHash: digest.dataHash,
-          bytes: bytes.length,
+          bytes: digest.bytes,
+          declared: true,
           removes: false,
         });
       }
@@ -1521,7 +1546,6 @@ describe("disk-backed bootstrap swap", () => {
       await publisher.run("seed-control", [{ stream: sName(0), id: "seed" }]);
       await publisher.cycle();
       const template = (await w.segments()).get(1)!;
-      const metadataHash = w.gateway.versions.get(LOG)!.at(-1)!.metadataHash;
       const refs: StreamSync.SegmentRef[] = [];
       for (const [i, operation] of [
         op(test.first, test.a),
@@ -1533,18 +1557,17 @@ describe("disk-backed bootstrap swap", () => {
           operations: [operation],
           refs: [...refs],
         } as StreamSync.Segment;
-        const bytes = encodeSegment(segment);
-        const { dataHash, blobName } = await digestSegment(
-          async (b) => keccak_256(b),
-          bytes,
+        const { dataHash, metadataHash, bytes } = await storeDeclaredSegment(
+          w,
+          segment,
         );
-        await w.innerBlobs.put(`${LOG}/${blobName}`, bytes);
         if (i === 0) w.gateway.replaceHead(LOG, { dataHash, metadataHash });
         else w.gateway.write(LOG, { dataHash, metadataHash });
         refs.push({
           position: i + 1,
           dataHash,
-          bytes: bytes.length,
+          bytes,
+          declared: true,
           ...(test.unknown && i === 0
             ? {}
             : { removes: operation.kind === "delete" }),

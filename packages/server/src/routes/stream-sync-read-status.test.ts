@@ -1,3 +1,4 @@
+import { testStampClock } from "../../../core/src/test-utils/stamp-clock.js";
 import { describe, expect, it, vi } from "vitest";
 import { Hono } from "hono";
 import type { GatewayClient } from "@opendatalabs/vana-sdk/node";
@@ -50,6 +51,7 @@ describe("stream-sync read status route", () => {
     const localSync = createLocalSync(
       {
         ownerAddress: OWNER,
+        stampClock: testStampClock(Date.now),
         now: Date.now,
         db: {
           query: async () => [],

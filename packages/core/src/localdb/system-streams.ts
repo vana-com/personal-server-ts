@@ -210,7 +210,9 @@ export function createSystemStreamStore(
               body,
               sortAt,
               deps.newOp(),
-              deps.now(),
+              // Zero is an unassigned outbox proposal, never a run stamp.
+              // Audit payloads must remain durable even before the first response.
+              deps.stampClock.now() ?? 0,
               ...params,
             ],
           },
@@ -247,10 +249,6 @@ export function createSystemStreamStore(
           [identity.connectionId, descriptor.stream, cutoff],
         );
         if (!rows.length) return 0;
-        const [floor] = await db.query<{ o: number }>(
-          "SELECT COALESCE(MAX(floor_o),0) AS o FROM stream_state WHERE connection_id=?",
-          [identity.connectionId],
-        );
         const runId = deps.newOp();
         await intake.begin(
           runId,
@@ -258,7 +256,6 @@ export function createSystemStreamStore(
             connector: descriptor.connector,
             artifactDigest: `system:${descriptor.version}`,
             owner: { address: deps.ownerAddress, leaseId: null },
-            observedAt: Math.max(deps.now(), (floor?.o ?? 0) + 1),
           },
           identity.declarations,
         );
@@ -328,7 +325,7 @@ export function createSystemStreamStore(
           if (!bodyCanonical) {
             if (run?.state === "ended") {
               row.run_id = deps.newOp();
-              row.observed_at = Math.max(deps.now(), row.observed_at + 1);
+              row.observed_at = deps.stampClock.now() ?? 0;
               await db.batch([
                 {
                   sql: "UPDATE system_stream_outbox SET run_id=?,observed_at=? WHERE connection_id=? AND stream=? AND record_id=?",
@@ -342,29 +339,13 @@ export function createSystemStreamStore(
                 },
               ]);
             }
-            if (!run || run.state === "ended") {
-              const [floor] = await db.query<{ o: number }>(
-                "SELECT COALESCE(MAX(floor_o),0) AS o FROM stream_state WHERE connection_id=?",
-                [identity.connectionId],
-              );
-              row.observed_at = Math.max(row.observed_at, (floor?.o ?? 0) + 1);
-              await db.batch([
-                {
-                  sql: "UPDATE system_stream_outbox SET observed_at=? WHERE connection_id=? AND stream=? AND record_id=?",
-                  params: [
-                    row.observed_at,
-                    identity.connectionId,
-                    descriptor.stream,
-                    row.record_id,
-                  ],
-                },
-              ]);
-            }
+            // Begin owns clock acquisition and both clamps. A cold outbox
+            // proposal stays unassigned across retries until begin commits.
             const req = {
               connector: descriptor.connector,
               artifactDigest: `system:${descriptor.version}`,
               owner: { address: deps.ownerAddress, leaseId: null },
-              observedAt: row.observed_at,
+              ...(row.observed_at === 0 ? {} : { observedAt: row.observed_at }),
             };
             await intake.begin(row.run_id, req, identity.declarations);
             await intake.batch(row.run_id, {

@@ -1,3 +1,4 @@
+import { testStampClock } from "../../../core/src/test-utils/stamp-clock.js";
 import { mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -54,6 +55,7 @@ describe("GET /v1/data/:scope/versions with a logical stream name", () => {
         keys: poison,
         signer: poison,
         logger: { info() {}, warn() {} },
+        stampClock: testStampClock(() => OBSERVED),
         now: () => OBSERVED,
         newOp: () => "op",
       } as LocalSyncDeps,

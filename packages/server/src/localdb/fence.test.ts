@@ -1,3 +1,4 @@
+import { testStampClock } from "../../../core/src/test-utils/stamp-clock.js";
 import { mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -43,6 +44,7 @@ describe("fence", () => {
     keys: {} as LocalSyncDeps["keys"],
     signer: {} as LocalSyncDeps["signer"],
     logger: { info: () => undefined, warn: () => undefined },
+    stampClock: testStampClock(() => 1000),
     now: () => 1000,
     newOp: () => "op-test",
   });

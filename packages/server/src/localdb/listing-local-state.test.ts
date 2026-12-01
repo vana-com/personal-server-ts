@@ -1,3 +1,4 @@
+import { testStampClock } from "../../../core/src/test-utils/stamp-clock.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createLocalHistory } from "../../../core/src/localdb/history.js";
 import { openLocalDb } from "../../../core/src/localdb/open.js";
@@ -79,6 +80,7 @@ async function fixture() {
     keys: forbidden("keys", portCalls),
     signer: forbidden("signer", portCalls),
     logger: { info: vi.fn(), warn },
+    stampClock: testStampClock(() => 9000),
     now: () => 9000,
     newOp: () => "op",
   } as unknown as LocalSyncDeps;

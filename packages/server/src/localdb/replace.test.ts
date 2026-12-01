@@ -1,3 +1,4 @@
+import { testStampClock } from "../../../core/src/test-utils/stamp-clock.js";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   createLocalSync,
@@ -50,6 +51,7 @@ async function world(seed = true) {
       ownerAddress: owner,
       signer: { signAddData: async () => "0x00" },
       logger: { info() {}, warn() {} },
+      stampClock: testStampClock(() => now),
       now: () => now,
       newOp: () => `device-${device}-${++op}`,
     };

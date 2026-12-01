@@ -1,3 +1,5 @@
+import { createLocalSync } from "../../../core/src/localdb/index.js";
+import { createRegistryStampClock } from "../../../core/src/stream-sync/stamp-clock.js";
 import { createHash } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";
@@ -881,4 +883,33 @@ it("a stage and a drop of one stream are serialized: a stage during a drop is no
   for await (const row of source.records("fixture", "items", b.upload))
     rows.push(row);
   expect(rows).toEqual([{ id: "B" }]);
+});
+
+it("the first cycle after restart publishes pending seed-only work on an active connection", async () => {
+  const w = await world();
+  const a = await w.device("a");
+  await a.run("real", ["A"]);
+  await a.sync.cycle();
+  await a.seed("legacy", ["B"]);
+  const before = w.registry.log.length;
+  const clock = createRegistryStampClock({
+    monotonicNow: () => 0,
+    waitTimeoutMs: 5,
+  });
+  w.registry.beforeRead = async () => clock.refresh(1000);
+  const restarted = createLocalSync(
+    { ...a.deps, stampClock: clock },
+    {
+      resolveArtifact: () => ({
+        connector: "fixture",
+        version: "1",
+        streams: [
+          { name: "items", primaryKey: ["id"], semantics: "mutable_state" },
+        ],
+      }),
+    },
+  );
+  const report = await restarted.cycle();
+  expect(report.connections.every((c) => c.error === null)).toBe(true);
+  expect(w.registry.log.length).toBeGreaterThan(before);
 });

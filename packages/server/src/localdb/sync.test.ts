@@ -1,3 +1,4 @@
+import { testStampClock } from "../../../core/src/test-utils/stamp-clock.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { LocalSyncDeps } from "../../../core/src/localdb/deps.js";
 import type { SqlDriver } from "../../../core/src/localdb/driver.js";
@@ -115,6 +116,7 @@ describe("local sync intake adapter", () => {
       db,
       ownerAddress: owner,
       queue: connectionQueue(),
+      stampClock: testStampClock(() => ++now),
       now: () => ++now,
       newOp: () => String(++op),
       logger: { info: vi.fn(), warn: vi.fn() },

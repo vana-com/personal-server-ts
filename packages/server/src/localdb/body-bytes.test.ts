@@ -1,3 +1,4 @@
+import { testStampClock } from "../../../core/src/test-utils/stamp-clock.js";
 // The stored size of a row (`records.body_bytes`), which the log's snapshot
 // pages read to cut pages without reading bodies. A file database and the real
 // driver.
@@ -49,6 +50,7 @@ async function world() {
     },
     signer: { signAddData: async () => "0x00" },
     logger: { info: vi.fn(), warn: vi.fn() },
+    stampClock: testStampClock(() => ++clock),
     now: () => ++clock,
     newOp: () => `op-${++op}`,
   };

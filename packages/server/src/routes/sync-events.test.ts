@@ -1,3 +1,4 @@
+import { testStampClock } from "../../../core/src/test-utils/stamp-clock.js";
 // The owner's change feed: GET /v1/sync/events.
 //
 // A real database, device and registry (as in `view-changes.test.ts`). Device
@@ -66,6 +67,7 @@ async function device(
       },
       signer: { signAddData: async () => "0x00" },
       logger: { info: () => {}, warn: () => {} },
+      stampClock: testStampClock(() => 1000),
       now: () => 1000,
       newOp: () => `${id}-op-${++op}`,
     },

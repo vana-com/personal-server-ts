@@ -1,3 +1,4 @@
+import { testStampClock } from "../../../core/src/test-utils/stamp-clock.js";
 import { mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -66,6 +67,7 @@ async function fresh(complete = 1) {
     keys: {} as LocalSyncDeps["keys"],
     signer: {} as LocalSyncDeps["signer"],
     logger: { info() {}, warn() {} },
+    stampClock: testStampClock(() => 100),
     now: () => 100,
     newOp: () => `operation-${++serial}`,
   };
