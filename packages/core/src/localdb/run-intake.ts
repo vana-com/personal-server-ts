@@ -35,6 +35,11 @@ import {
 } from "../stream-sync/intake.js";
 import { syncBeforeBegin } from "./bootstrap.js";
 import { foldAppliedCursors } from "./cursor.js";
+import {
+  captureDeleteEpochs,
+  DeleteEpochChanged,
+  fenceApply,
+} from "./delete-epoch.js";
 import { compareSemver } from "../stream-sync/semver.js";
 import type { ConnectionRow } from "./deps.js";
 import { announceRecordsCommitted, type LocalSyncDeps } from "./deps.js";
@@ -86,8 +91,18 @@ async function readConnectionCheckpoint(
 ): Promise<ConnectionCheckpoint | null> {
   const { db } = deps;
   const id = controlScope(connector, "");
-  const synced = await syncBeforeBegin(deps, connector, { foreign: "report" });
+  const epochs = await captureDeleteEpochs(db);
+  const epoch = epochs.get(connector) ?? 0;
+  const synced = await syncBeforeBegin(
+    { ...deps, deleteEpochs: epochs },
+    connector,
+    { foreign: "report" },
+  ).catch((error: unknown) => {
+    if (error instanceof DeleteEpochChanged) return null;
+    throw error;
+  });
   if (
+    synced === null ||
     synced.unreachable ||
     !synced.connection ||
     synced.connection.controlState === "deleted" ||
@@ -96,7 +111,12 @@ async function readConnectionCheckpoint(
     synced.control?.kind === "deleted"
   )
     return null;
-  await foldAppliedCursors(db, id);
+  try {
+    await foldAppliedCursors(fenceApply(deps, connector, epoch).db, id);
+  } catch (error) {
+    if (error instanceof DeleteEpochChanged) return null;
+    throw error;
+  }
   // No cursors at all while a stream is flagged `needs_full`: `begin` reads
   // the whole connection in full then.
   const [row] = await db.query<{
@@ -337,6 +357,9 @@ export function createRunIntakeStore(
             req.expectedControlVersion < 0)
         )
           throw invalid("invalid expectedControlVersion");
+        const epochs = await captureDeleteEpochs(db);
+        const beginEpoch = epochs.get(req.connector) ?? 0;
+        const beginDeps = { ...deps, deleteEpochs: epochs };
         const receipt = await readBeginReceipt(db, runId, req);
         if (receipt) return receipt;
         if (declarations.connector !== req.connector)
@@ -422,7 +445,7 @@ export function createRunIntakeStore(
           ).length > 0;
         const joinedBeforeSync = await participates();
         let synced = await collectionBasis(
-          deps,
+          beginDeps,
           systemStream ? { ...req, connect: true } : req,
           !joinedBeforeSync,
         );
@@ -479,7 +502,7 @@ export function createRunIntakeStore(
           reconnected = true;
           // The successful compare-and-set is the control observation. Reuse
           // it while applying the log; a second GET adds no admission safety.
-          synced = await syncBeforeBegin(deps, req.connector, {
+          synced = await syncBeforeBegin(beginDeps, req.connector, {
             foreign: "report",
             committedControl: {
               found: true,
@@ -516,7 +539,10 @@ export function createRunIntakeStore(
             throw new RunIntakeError("join_required");
         }
         // The cursors of the segments just applied are the stream's entries.
-        await foldAppliedCursors(db, id);
+        await foldAppliedCursors(
+          fenceApply(deps, req.connector, beginEpoch).db,
+          id,
+        );
         const [cached] = await db.query<{
           checkpoint: string | null;
           needs_full: number;
@@ -625,12 +651,13 @@ export function createRunIntakeStore(
           },
           {
             sql: `CREATE TEMP TRIGGER intake_begin_check BEFORE INSERT ON main.runs BEGIN
+              SELECT RAISE(ABORT,'connection_stopped') WHERE NEW.delete_epoch<>COALESCE((SELECT epoch FROM connector_delete_epochs WHERE connector=NEW.delete_connector),0);
               SELECT RAISE(ABORT,'control_basis_mismatch') WHERE NEW.begin_control_version IS NOT NULL
                 AND EXISTS (SELECT 1 FROM connections c WHERE c.connection_id=NEW.connection_id AND c.control_version<>NEW.begin_control_version);
               SELECT RAISE(ABORT,'connection_stopped') WHERE ${STOPPED}; END`,
           },
           {
-            sql: "INSERT INTO runs(run_id,connection_id,o,generation,artifact_version,collection_mode,state,begin_control_version,begin_request,begin_response,selected_streams,delete_connector,delete_epoch) VALUES (?,?,?,?,?,?,'collecting',?,?,?,?,?,COALESCE((SELECT epoch FROM connector_delete_epochs WHERE connector=?),0))",
+            sql: "INSERT INTO runs(run_id,connection_id,o,generation,artifact_version,collection_mode,state,begin_control_version,begin_request,begin_response,selected_streams,delete_connector,delete_epoch) VALUES (?,?,?,?,?,?,'collecting',?,?,?,?,?,?)",
             params: [
               runId,
               id,
@@ -645,7 +672,7 @@ export function createRunIntakeStore(
                 ? null
                 : JSON.stringify(req.selectedStreams),
               req.connector,
-              req.connector,
+              beginEpoch,
             ],
           },
         ];
@@ -738,6 +765,10 @@ export function createRunIntakeStore(
         return observed === undefined
           ? response
           : { ...response, control: observed };
+      }).catch((error: unknown) => {
+        if (error instanceof DeleteEpochChanged)
+          throw new RunIntakeError("connection_stopped");
+        throw error;
       }),
     batch: (runId, req) =>
       serial(runId, async () => {

@@ -127,8 +127,12 @@ export async function bootstrapConnections(
   /** Receives the failure of each connection whose save or purge threw. */
   failures?: Map<string, unknown>,
 ): Promise<readonly ConnectionRow[]> {
-  const control = await hashes(deps);
-  const rows = listed ?? (await deps.registry.listControlRows());
+  const planned = {
+    ...deps,
+    deleteEpochs: deps.deleteEpochs ?? (await captureDeleteEpochs(deps.db)),
+  };
+  const control = await hashes(planned);
+  const rows = listed ?? (await planned.registry.listControlRows());
   const failed = failures ?? new Map<string, unknown>();
   for (const row of rows) {
     const parsed = parseScope(row.scope);
@@ -136,7 +140,16 @@ export async function bootstrapConnections(
     const id = connectionId(parsed.connector, parsed.ns);
     try {
       await deps.queue.run(id, "end", async () => {
-        const locked = insideQueue(deps, id);
+        const locked = insideQueue(planned, id);
+        if (
+          (
+            await deps.db.query(
+              "SELECT 1 FROM delete_intents WHERE connector=?",
+              [parsed.connector],
+            )
+          ).length
+        )
+          return;
         const connection = await saveControl(
           locked,
           parsed.connector,

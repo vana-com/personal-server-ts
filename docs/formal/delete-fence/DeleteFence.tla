@@ -1,31 +1,45 @@
 ----------------------------- MODULE DeleteFence -----------------------------
 EXTENDS Integers, FiniteSets
-CONSTANTS Writers, Broken
-VARIABLES epoch, phase, bound, alive, records, lastOldWrite, desktop
-vars == <<epoch, phase, bound, alive, records, lastOldWrite, desktop>>
-Init == /\ epoch = 0 /\ phase = "idle" /\ bound = [w \in Writers |-> -1]
+CONSTANTS w1, w2, s1, s2, Broken, BrokenScope
+Writers == {w1, w2}
+Scopes == {s1, s2}
+Scope(w) == IF w = w1 THEN s1 ELSE s2
+VARIABLES global, epoch, phase, target, bound, alive, records, lastOldWrite, desktop
+vars == <<global, epoch, phase, target, bound, alive, records, lastOldWrite, desktop>>
+Init == /\ global = 0 /\ epoch = [s \in Scopes |-> 0]
+        /\ phase = "idle" /\ target = "none"
+        /\ bound = [w \in Writers |-> <<-1, -1>>]
         /\ alive = Writers /\ records = {} /\ lastOldWrite = FALSE /\ desktop = FALSE
-Begin(w) == /\ w \in alive /\ bound[w] = -1 /\ phase = "idle"
-            /\ bound' = [bound EXCEPT ![w] = epoch]
-            /\ UNCHANGED <<epoch, phase, alive, records, lastOldWrite, desktop>>
+Begin(w) == /\ w \in alive /\ bound[w][1] = -1 /\ phase = "idle"
+            /\ bound' = [bound EXCEPT ![w] = <<global, epoch[Scope(w)]>>]
+            /\ UNCHANGED <<global, epoch, phase, target, alive, records, lastOldWrite, desktop>>
 Vanish(w) == /\ w \in alive /\ alive' = alive \ {w}
-             /\ UNCHANGED <<epoch, phase, bound, records, lastOldWrite, desktop>>
-Write(w) == /\ w \in alive /\ bound[w] >= 0
-            /\ (bound[w] = epoch \/ Broken)
-            /\ records' = records \cup {bound[w]}
-            /\ lastOldWrite' = (bound[w] < epoch)
-            /\ UNCHANGED <<epoch, phase, bound, alive, desktop>>
-Bump == /\ phase = "idle" /\ epoch' = epoch + 1 /\ phase' = "purge"
-        /\ lastOldWrite' = FALSE /\ UNCHANGED <<bound, alive, records, desktop>>
-Purge == /\ phase = "purge" /\ records' = {} /\ phase' = "finish"
-         /\ UNCHANGED <<epoch, bound, alive, lastOldWrite, desktop>>
+             /\ UNCHANGED <<global, epoch, phase, target, bound, records, lastOldWrite, desktop>>
+Write(w) == /\ w \in alive /\ bound[w][1] >= 0
+            /\ ((bound[w][1] = global /\ bound[w][2] = epoch[Scope(w)]) \/ Broken)
+            /\ records' = records \cup {<<Scope(w), bound[w][1], bound[w][2]>>}
+            /\ lastOldWrite' = (bound[w][1] < global \/ bound[w][2] < epoch[Scope(w)])
+            /\ UNCHANGED <<global, epoch, phase, target, bound, alive, desktop>>
+Bump(t) == /\ phase = "idle" /\ t \in Scopes \cup {"all"}
+           /\ global' = IF t = "all" \/ BrokenScope THEN global + 1 ELSE global
+           /\ epoch' = IF t = "all" THEN epoch ELSE [epoch EXCEPT ![t] = @ + 1]
+           /\ phase' = "purge" /\ target' = t /\ lastOldWrite' = FALSE
+           /\ UNCHANGED <<bound, alive, records, desktop>>
+Purge == /\ phase = "purge"
+         /\ records' = IF target = "all" THEN {} ELSE {r \in records : r[1] # target}
+         /\ phase' = "finish"
+         /\ UNCHANGED <<global, epoch, target, bound, alive, lastOldWrite, desktop>>
 Finish == /\ phase = "finish" /\ phase' = "done"
-          /\ UNCHANGED <<epoch, bound, alive, records, lastOldWrite, desktop>>
+          /\ UNCHANGED <<global, epoch, target, bound, alive, records, lastOldWrite, desktop>>
 Desktop == /\ phase = "done" /\ ~desktop /\ desktop' = TRUE
-           /\ UNCHANGED <<epoch, phase, bound, alive, records, lastOldWrite>>
-Next == (\E w \in Writers : Begin(w) \/ Vanish(w) \/ Write(w)) \/ Bump \/ Purge \/ Finish \/ Desktop
-Spec == Init /\ [][Next]_vars /\ WF_vars(Bump) /\ WF_vars(Purge) /\ WF_vars(Finish) /\ WF_vars(Desktop)
-NoOldAfterFinish == phase = "done" => \A r \in records : r >= epoch
+           /\ UNCHANGED <<global, epoch, phase, target, bound, alive, records, lastOldWrite>>
+AnyBump == \E t \in Scopes \cup {"all"} : Bump(t)
+Next == (\E w \in Writers : Begin(w) \/ Vanish(w) \/ Write(w)) \/ AnyBump \/ Purge \/ Finish \/ Desktop
+Spec == Init /\ [][Next]_vars /\ WF_vars(AnyBump) /\ WF_vars(Purge) /\ WF_vars(Finish) /\ WF_vars(Desktop)
+NoOldAfterFinish == phase = "done" => \A r \in records : r[2] = global /\ r[3] = epoch[r[1]]
 NoStaleWrite == ~lastOldWrite
+UnrelatedStillCurrent == \A w \in Writers :
+  (phase # "idle" /\ target # "all" /\ target # Scope(w) /\ bound[w][1] >= 0)
+    => (bound[w][1] = global /\ bound[w][2] = epoch[Scope(w)])
 EventuallyDone == <> desktop
 =============================================================================

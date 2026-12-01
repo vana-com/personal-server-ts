@@ -229,16 +229,6 @@ async function runJob(
     ) {
       // Only the pinned delete owner may purge this intent. Another device
       // can have reconnected after its pins were captured.
-      await fenceApply(
-        deps,
-        connection.connector,
-        epochs.get(connection.connector) ?? 0,
-      ).db.batch([
-        {
-          sql: "UPDATE connections SET control_state='deleted',checkpoint=NULL WHERE connection_id=?",
-          params: [id],
-        },
-      ]);
       return { kind: "deferred", reason: "pending-delete" } as const;
     }
     const keyCheck = await deriveKeyCheck((m) => deps.keys.namespaceHmac(m));
