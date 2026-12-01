@@ -37,7 +37,15 @@ export async function isOwnAppRead(input: {
     signal: AbortSignal.timeout(6000),
   });
   if (!response.ok) throw new Error("Account own-app evidence unavailable");
-  const body: unknown = await response.json();
+  let body: unknown;
+  try {
+    body = await response.json();
+  } catch (error) {
+    // Malformed response contents are not a useful payment diagnostic.
+    if (error instanceof SyntaxError)
+      throw new Error("Invalid own-app evidence");
+    throw error;
+  }
   if (!body || typeof body !== "object")
     throw new Error("Invalid own-app evidence");
   const evidence = body as Record<string, unknown>;
