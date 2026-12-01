@@ -1,6 +1,10 @@
 import { sha256 } from "@noble/hashes/sha2";
 import type { StreamSyncReadStatus } from "../stream-sync-read/service.js";
-import { logicalStreamScopeParts } from "../stream-sync-read/routing.js";
+import {
+  connectorKey,
+  connectorStreamReadName,
+} from "../stream-sync-read/routing.js";
+import type { StreamScopeResolver } from "../stream-sync-read/scope-resolution.js";
 import type { StreamSyncFiles } from "../stream-sync/ports.js";
 import type { LocalSyncDeps } from "./deps.js";
 import { readerOf } from "./driver.js";
@@ -12,6 +16,7 @@ import { readAliasEpochs } from "./alias-view.js";
 import { createRecordQuery } from "./query.js";
 import {
   chooseCandidate,
+  connectorOnlyReads,
   effectiveControl,
   loadStreams,
   selectForTarget,
@@ -138,6 +143,7 @@ export function createLocalListing(
   deps: LocalSyncDeps & {
     readonly aliasScopes?: AliasScopes;
     readonly aliasTargets?: AliasTargets;
+    readonly streamScopes?: () => StreamScopeResolver;
     /**
      * The host's alias spool, as the resolver has it: the check of a body
      * decides as its read does (see `checkAlias`).
@@ -245,22 +251,21 @@ export function createLocalListing(
     }
 
     const candidates = new Set<string>();
+    const scopeResolver = deps.streamScopes?.() ?? connectorOnlyReads;
     for (const c of rows) {
+      const connector = connectorKey(c.connector);
+      if (connector === null) continue;
       for (const stream of streamsOf.get(c.connection_id) ?? []) {
-        candidates.add(`pdpp.${c.connector}.${stream.stream}`);
+        for (const scope of scopeResolver.namesFor(connector, stream.stream))
+          candidates.add(scope);
       }
     }
     const aliasNames = new Set(deps.aliasScopes?.() ?? []);
     const targets = (scope: string): readonly Target[] =>
-      targetsForScope(scope, aliasNames, deps.aliasTargets);
+      targetsForScope(scope, aliasNames, deps.aliasTargets, scopeResolver);
     for (const scope of aliasNames) {
-      const logical = logicalStreamScopeParts(scope);
-      const wanted = logical
-        ? [logical.connector]
-        : (deps.aliasTargets?.(scope) ?? []).map((t) => t.connector);
-      if (wanted.some((connector) => byConnector.has(connector))) {
+      if (targets(scope).some(({ connector }) => byConnector.has(connector)))
         candidates.add(scope);
-      }
     }
 
     const entries: Entry[] = [];
@@ -286,16 +291,11 @@ export function createLocalListing(
         if (picked.candidate) picks.push(picked.candidate);
       }
       const chosen = invalidBinding ? undefined : chooseCandidate(picks);
-      const target = chosen
-        ? targets(scope).find(
-            (entry) => entry.connector === chosen.connection.connector,
-          )
-        : undefined;
-      if (!chosen || !target || target.streams.length === 0) {
+      if (!chosen || chosen.target.streams.length === 0) {
         entries.push({ scope, listed: null, bodyBuilds: async () => false });
         continue;
       }
-      const owner = chosen.connection;
+      const { connection: owner, target } = chosen;
       let records = 0;
       const times: number[] = [];
       for (const { stream } of chosen.streams) {
@@ -306,6 +306,10 @@ export function createLocalListing(
         if (head !== undefined) times.push(head);
       }
       const updatedAt = times.length === 0 ? null : Math.max(...times);
+      const storedName = connectorStreamReadName(
+        target.connector,
+        servedStreamOf(target),
+      );
       let projection: Promise<boolean> | undefined;
       entries.push({
         scope,
@@ -313,7 +317,7 @@ export function createLocalListing(
           scope,
           connector: owner.connector,
           ns: owner.ns,
-          records: logicalStreamScopeParts(scope) ? records : null,
+          records: target.alias ? null : records,
           updatedAt,
           ...collectedAt(updatedAt),
           ...(chosen.incompleteStreams?.length
@@ -322,11 +326,9 @@ export function createLocalListing(
           ...(chosen.partialStreams?.length
             ? { dataStatus: "indexing" as const }
             : {}),
-          ...(target.alias
-            ? {
-                aliasOf: `pdpp.${owner.connector}.${servedStreamOf(target)}`,
-              }
-            : {}),
+          ...((target.alias || scope !== storedName) && {
+            aliasOf: storedName,
+          }),
         },
         bodyBuilds: () => (projection ??= aliasBodyBuilds(target, chosen)),
       });

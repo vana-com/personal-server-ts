@@ -1,3 +1,7 @@
+import {
+  connectorKey,
+  connectorStreamReadName,
+} from "../../../../core/src/stream-sync-read/routing.js";
 import { testStampClock } from "../../../../core/src/test-utils/stamp-clock.js";
 // Local reproduction of a large first load: one publisher, then N fresh
 // readers (own file DB each) over the same published blobs. Generic synthetic
@@ -21,6 +25,7 @@ import { Session } from "node:inspector/promises";
 import { readFileSync, writeFileSync } from "node:fs";
 import {
   controlHashes,
+  controlScope,
   deriveKeyCheck,
 } from "@opendatalabs/personal-server-ts-stream-sync";
 import {
@@ -94,8 +99,9 @@ const realKeys = REAL_CRYPTO
   : null;
 const OWNER = `0x${"11".repeat(20)}` as const;
 const CONNECTOR = "fixture";
-const CONNECTION_ID = `pdpp.${CONNECTOR}~`;
+const CONNECTION_ID = controlScope(CONNECTOR, "");
 const STREAM = "memories";
+const READ_SCOPE = connectorStreamReadName(connectorKey(CONNECTOR)!, STREAM);
 
 // deterministic text with ~realistic entropy
 let seed = 12345;
@@ -516,18 +522,13 @@ for (let r = 0; r < READERS; r++) {
           canRead: () => true,
           includeLoading: true,
         });
-        if (
-          scopes.some((scope) => scope.scope === `pdpp.${CONNECTOR}.${STREAM}`)
-        ) {
+        if (scopes.some((scope) => scope.scope === READ_SCOPE)) {
           listed = true;
           timing.mark("listed_at");
         }
       }
       if (!row) {
-        const ownerRow = await firstOwnerRow(
-          deps,
-          `pdpp.${CONNECTOR}.${STREAM}`,
-        );
+        const ownerRow = await firstOwnerRow(deps, READ_SCOPE);
         if (ownerRow !== null) {
           if (typeof ownerRow.id !== "string" || !ownerRow.id.startsWith("m-"))
             throw new Error("unexpected owner row");

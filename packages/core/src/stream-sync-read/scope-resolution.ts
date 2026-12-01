@@ -1,0 +1,114 @@
+import { parseScope } from "@opendatalabs/personal-server-ts-stream-sync";
+import { isReservedSystemConnector } from "../policy/reserved-scopes.js";
+import { manifestArtifact } from "../stream-sync/artifacts.js";
+import {
+  connectorKey,
+  connectorStreamReadName,
+  logicalStreamScopeParts,
+  legacyConnectorOfReadName,
+  sourceKeyFromId,
+  sourceStreamReadName,
+  type ConnectorKey,
+  type SourceKey,
+} from "./routing.js";
+
+declare const physicalScopeBrand: unique symbol;
+export type ResolvedPhysicalScope = {
+  readonly connector: ConnectorKey;
+  readonly stream: string;
+  readonly [physicalScopeBrand]: true;
+};
+
+/** The identity and exact stream names declared by a verified manifest. */
+export interface SourceStreamDeclaration {
+  readonly sourceId: string;
+  readonly connector: string;
+  readonly streams: readonly string[];
+}
+
+export function manifestSourceStreams(
+  document: string,
+): SourceStreamDeclaration | null {
+  const artifact = manifestArtifact(document);
+  if (!artifact?.sourceId) return null;
+  return {
+    sourceId: artifact.sourceId,
+    connector: artifact.declarations.connector,
+    streams: artifact.declarations.streams.map(({ name }) => name),
+  };
+}
+
+function physical(
+  connector: ConnectorKey,
+  stream: string,
+): ResolvedPhysicalScope {
+  return { connector, stream } as ResolvedPhysicalScope;
+}
+
+export function createStreamScopeResolver(
+  declarations: Iterable<SourceStreamDeclaration>,
+) {
+  const connectorsBySource = new Map<
+    SourceKey,
+    Map<string, Set<ConnectorKey>>
+  >();
+  const sourcesByConnector = new Map<
+    ConnectorKey,
+    Map<string, Set<SourceKey>>
+  >();
+
+  for (const declaration of declarations) {
+    const source = sourceKeyFromId(declaration.sourceId);
+    const connector = connectorKey(declaration.connector);
+    if (
+      source === null ||
+      connector === null ||
+      isReservedSystemConnector(connector)
+    )
+      continue;
+
+    const connectorsByStream = connectorsBySource.get(source) ?? new Map();
+    connectorsBySource.set(source, connectorsByStream);
+    const sourcesByStream = sourcesByConnector.get(connector) ?? new Map();
+    sourcesByConnector.set(connector, sourcesByStream);
+    for (const stream of declaration.streams) {
+      const connectors = connectorsByStream.get(stream) ?? new Set();
+      connectors.add(connector);
+      connectorsByStream.set(stream, connectors);
+      const sources = sourcesByStream.get(stream) ?? new Set();
+      sources.add(source);
+      sourcesByStream.set(stream, sources);
+    }
+  }
+
+  return {
+    /** A logical name addresses its native connector first, then its verified aliases. */
+    resolve(name: string): readonly ResolvedPhysicalScope[] | null {
+      const stored = parseScope(name);
+      if (stored?.kind === "stream" && stored.ns === "") {
+        const connector = connectorKey(stored.connector);
+        return connector === null ? [] : [physical(connector, stored.stream)];
+      }
+      const scope = logicalStreamScopeParts(name);
+      if (!scope) return null;
+      const connectors = new Set<ConnectorKey>();
+      const connector = legacyConnectorOfReadName(name);
+      if (connector !== null) connectors.add(connector);
+      for (const alias of connectorsBySource
+        .get(scope.source)
+        ?.get(scope.stream) ?? [])
+        connectors.add(alias);
+      return [...connectors].map((key) => physical(key, scope.stream));
+    },
+
+    namesFor(connector: ConnectorKey, stream: string): readonly string[] {
+      const names = new Set([connectorStreamReadName(connector, stream)]);
+      const sources = sourcesByConnector.get(connector)?.get(stream);
+      for (const source of sources ?? [])
+        names.add(sourceStreamReadName(source, stream));
+      return [...names];
+    },
+  };
+}
+
+export type StreamScopeResolver = ReturnType<typeof createStreamScopeResolver>;

@@ -45,7 +45,7 @@ export async function referenceListScopes(
   const targets = (scope: string) => {
     const logical = logicalStreamScopeParts(scope);
     return logical
-      ? [{ connector: logical.connector, streams: [logical.stream] }]
+      ? [{ connector: logical.source, streams: [logical.stream] }]
       : (deps.aliasTargets?.(scope) ?? []);
   };
   for (const scope of aliasNames) {

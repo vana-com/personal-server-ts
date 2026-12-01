@@ -1,3 +1,8 @@
+import {
+  createStreamScopeResolver,
+  manifestSourceStreams,
+  type SourceStreamDeclaration,
+} from "../stream-sync-read/scope-resolution.js";
 import type { LegacyRetirePipelinePorts } from "./legacy-retire-pipeline.js";
 import { createAccessActivity } from "../logging/activity-stream.js";
 import { isReservedSystemConnector } from "../policy/reserved-scopes.js";
@@ -131,6 +136,8 @@ export function createLocalSync(
   options: {
     readonly aliasScopes?: AliasScopes;
     readonly aliasTargets?: AliasTargets;
+    readonly streamScopeManifests?: () => readonly string[];
+    readonly streamScopeDeclarations?: readonly SourceStreamDeclaration[];
     /** A file space for the bodies of windowed aliases (`projectAlias`). */
     readonly aliasSpool?: StreamSyncFiles;
     readonly resolveArtifact: ResolveArtifact;
@@ -562,8 +569,26 @@ export function createLocalSync(
     ...(options.legacyWriteReady && { writeReady: options.legacyWriteReady }),
     retryMs: { first: retryFirst, max: retryMax },
   });
+  const declarations = options.streamScopeDeclarations ?? [];
+  let knownDocuments: readonly string[] = [];
+  let streamScopes = createStreamScopeResolver(declarations);
+  function currentStreamScopes() {
+    const documents = options.streamScopeManifests?.() ?? [];
+    if (
+      documents.length !== knownDocuments.length ||
+      documents.some((document, index) => document !== knownDocuments[index])
+    ) {
+      knownDocuments = [...documents];
+      const retained = documents.flatMap(
+        (document) => manifestSourceStreams(document) ?? [],
+      );
+      streamScopes = createStreamScopeResolver([...declarations, ...retained]);
+    }
+    return streamScopes;
+  }
   const listingDeps = {
     ...deps,
+    streamScopes: currentStreamScopes,
     aliasScopes: options.aliasScopes,
     aliasTargets: options.aliasTargets,
     aliasSpool: options.aliasSpool,
@@ -590,6 +615,7 @@ export function createLocalSync(
     resolver: createLocalResolver(deps, {
       query,
       aliasQuery: query,
+      streamScopes: currentStreamScopes,
       aliasScopes: options.aliasScopes,
       aliasTargets: options.aliasTargets,
       aliasSpool: options.aliasSpool,
@@ -604,6 +630,7 @@ export function createLocalSync(
     recordsFor: (link) => createLinkedRecordQuery(readerOf(deps.db), link),
     changesFor: (link) => createGrantHistory(readerOf(deps.db), link),
     history: createLocalHistory(deps, {
+      streamScopes: currentStreamScopes,
       aliasScopes: options.aliasScopes,
       aliasTargets: options.aliasTargets,
     }),
