@@ -596,6 +596,279 @@ describe("erasure wired into the connection delete", () => {
   const intents = (a: Awaited<ReturnType<World["device"]>>) =>
     a.db.query("SELECT 1 FROM delete_intents");
 
+  async function publishOnA() {
+    const w = await world({ streams: 1 });
+    const a = await w.device("a");
+    await a.run("run-1", [{ stream: sName(0), id: "x", v: 0 }], {
+      observedAt: 1100,
+    });
+    await a.cycle();
+    expect(erasable(w, LOG)).toHaveLength(1);
+    return { w, a };
+  }
+
+  async function deleteOnAThenClose(a: Awaited<ReturnType<World["device"]>>) {
+    const result = await a.sync.deleter.requestConnectionDelete(CONNECTOR);
+    expect(result.fenced).toBe(true);
+    await a.sync.close();
+  }
+
+  async function remoteDelete() {
+    const { w, a } = await publishOnA();
+    await deleteOnAThenClose(a);
+    return w;
+  }
+
+  async function tombstonesOf(b: Awaited<ReturnType<World["device"]>>) {
+    return b.db.query("SELECT connector, ns, version FROM delete_tombstones");
+  }
+
+  it("erases a finalized remote delete on a device with no connection row", async () => {
+    const w = await remoteDelete();
+    const { erasure } = ports(w, { finalized: "99" });
+    const b = await w.device("b", { erasure: () => erasure });
+    // A is closed and never provided erasure ports. The log may already be
+    // tombstoned, while storage still holds its last segment.
+    const head = await b.deps.registry.read(LOG);
+    if (!head.found) throw new Error("fixture lacked a log head");
+    expect(
+      await w.tombstone(LOG, {
+        head: {
+          expectedVersion: String(head.version),
+          dataHash: head.dataHash,
+          metadataHash: head.metadataHash,
+        },
+      }),
+    ).toMatchObject({ status: "tombstoned" });
+    const before = erasable(w, LOG);
+    expect(before).toHaveLength(1);
+
+    await b.sync.deleter.resumeDeletes();
+
+    expect(
+      (await b.sync.deleter.deleteStatusSnapshot(CONNECTOR)).storage,
+    ).toEqual({ state: "done" });
+    expect(erasable(w, LOG)).toEqual([]);
+    expect(await b.db.query("SELECT 1 FROM connections")).toEqual([]);
+    expect(await tombstonesOf(b)).toEqual([
+      { connector: CONNECTOR, ...TOMBSTONE },
+    ]);
+  });
+
+  it("discovers a remote delete on a later sync without a prior connection row", async () => {
+    const { w, a } = await publishOnA();
+    const { erasure } = ports(w, { finalized: "99" });
+    const b = await w.device("b", { erasure: () => erasure });
+    await b.sync.deleter.resumeDeletes();
+    expect(await b.db.query("SELECT 1 FROM connections")).toEqual([]);
+
+    await deleteOnAThenClose(a);
+    await b.cycle();
+
+    await vi.waitFor(async () =>
+      expect(
+        (await b.sync.deleter.deleteStatusSnapshot(CONNECTOR)).storage,
+      ).toEqual({ state: "done" }),
+    );
+    expect(erasable(w, LOG)).toEqual([]);
+  });
+
+  it("erases a remote delete during sync on a device with a prior local row", async () => {
+    const { w, a } = await publishOnA();
+    const { erasure } = ports(w, { finalized: "99" });
+    const b = await w.device("b", { erasure: () => erasure });
+    await b.sync.deleter.resumeDeletes(); // Its start sweep ran before A's delete.
+    await b.cycle();
+    expect(await b.records()).toHaveLength(1);
+
+    await deleteOnAThenClose(a);
+    await b.cycle();
+    await b.sync.deleter.resumeDeletes(); // Run the work the local purge woke.
+
+    await vi.waitFor(async () =>
+      expect(
+        (await b.sync.deleter.deleteStatusSnapshot(CONNECTOR)).storage,
+      ).toEqual({ state: "done" }),
+    );
+    expect(erasable(w, LOG)).toEqual([]);
+    expect(await b.records()).toEqual([]);
+  });
+
+  it("keeps a discovered remote delete pending with incomplete inventory", async () => {
+    const w = await remoteDelete();
+    const { erasure, deleted } = ports(w, { finalized: "99" });
+    const list = vi.spyOn(erasure.versions, "list");
+    list.mockResolvedValueOnce({ complete: false, versions: [] });
+    const b = await w.device("b", {
+      dbFile: dbFile(),
+      erasure: () => erasure,
+    });
+
+    await b.sync.deleter.resumeDeletes();
+
+    expect(list).toHaveBeenCalledWith(LOG, expect.anything());
+    expect(
+      (await b.sync.deleter.deleteStatusSnapshot(CONNECTOR)).storage,
+    ).toEqual({ state: "pending" });
+    expect(await tombstonesOf(b)).toEqual([
+      { connector: CONNECTOR, ...TOMBSTONE },
+    ]);
+    expect(deleted).toEqual([]);
+    expect(erasable(w, LOG)).toHaveLength(1);
+
+    const next = await b.restart();
+    await next.sync.deleter.resumeDeletes();
+    expect(
+      (await next.sync.deleter.deleteStatusSnapshot(CONNECTOR)).storage,
+    ).toEqual({ state: "done" });
+    expect(erasable(w, LOG)).toEqual([]);
+  });
+
+  it("reports re_added when a remote delete's namespace is reconnected during discovery", async () => {
+    const w = await remoteDelete();
+    const { erasure, deleted } = ports(w, { finalized: "99" });
+    const c = await w.device("c");
+    const b = await w.device("b", { erasure: () => erasure });
+    const finality = vi.spyOn(erasure.finality, "tombstoneState");
+    finality.mockImplementationOnce(async () => {
+      // B already listed the control tombstone, but has not queued erasure.
+      await c.run("run-2", [{ stream: sName(0), id: "y", v: 1 }], {
+        connect: true,
+        observedAt: 1200,
+      });
+      await c.cycle();
+      return { finalized: "99", rolledBack: null };
+    });
+
+    await b.sync.deleter.resumeDeletes();
+
+    expect(finality).toHaveBeenCalledWith(
+      controlScope(CONNECTOR, TOMBSTONE.ns),
+      String(TOMBSTONE.version),
+      expect.any(AbortSignal),
+    );
+    expect(
+      (await b.sync.deleter.deleteStatusSnapshot(CONNECTOR)).storage,
+    ).toEqual({ state: "blocked", reason: "re_added" });
+    expect(deleted).toEqual([]);
+    expect(erasable(w, LOG)).toHaveLength(2);
+    await b.cycle();
+    expect(await b.records()).toEqual(await c.records());
+    expect(await b.records()).toHaveLength(1);
+  });
+
+  it("bounds concurrent finality reads during account discovery", async () => {
+    const w = await remoteDelete();
+    const { erasure } = ports(w, { finalized: null });
+    const b = await w.device("b", { erasure: () => erasure });
+    const read = await b.deps.registry.read(controlScope(CONNECTOR, ""));
+    const count = 20;
+    vi.spyOn(b.deps.registry, "listControlRows").mockResolvedValue(
+      Array.from({ length: count }, (_, index) => ({
+        scope: controlScope(`fixture-${index}`, ""),
+        read,
+      })),
+    );
+    let active = 0;
+    let peak = 0;
+    const finality = vi
+      .spyOn(erasure.finality, "tombstoneState")
+      .mockImplementation(async () => {
+        peak = Math.max(peak, ++active);
+        await Promise.resolve();
+        active--;
+        return { finalized: null, rolledBack: null };
+      });
+
+    await b.sync.deleter.resumeDeletes();
+
+    expect(finality).toHaveBeenCalledTimes(count);
+    expect(peak).toBeGreaterThan(1);
+    expect(peak).toBeLessThanOrEqual(4);
+  });
+
+  it("backs off failed discovery reads by control version across syncs", async () => {
+    const w = await remoteDelete();
+    const { erasure } = ports(w, { finalized: null });
+    const first = 10_000;
+    const b = await w.device("b", {
+      erasure: () => erasure,
+      deleteRetryMs: { first, max: first * 4 },
+    });
+    const now = b.deps.now();
+    const scope = controlScope(CONNECTOR, "");
+    const read = await b.deps.registry.read(scope);
+    if (!read.found) throw new Error("fixture lacked a control tombstone");
+    const listing = vi.spyOn(b.deps.registry, "listControlRows");
+    const finality = vi
+      .spyOn(erasure.finality, "tombstoneState")
+      .mockRejectedValue(new Error("inventory is unavailable"));
+
+    await b.sync.deleter.resumeDeletes();
+    await b.cycle();
+    await b.sync.deleter.resumeDeletes();
+    expect(finality).toHaveBeenCalledTimes(1);
+    expect(finality).toHaveBeenLastCalledWith(
+      scope,
+      String(read.version),
+      expect.any(AbortSignal),
+    );
+
+    listing.mockResolvedValue([
+      { scope, read: { ...read, version: read.version + 2 } },
+    ]);
+    await b.cycle();
+    await b.sync.deleter.resumeDeletes();
+    expect(finality).toHaveBeenCalledTimes(2);
+    expect(finality).toHaveBeenLastCalledWith(
+      scope,
+      String(read.version + 2),
+      expect.any(AbortSignal),
+    );
+
+    w.setClock(now + first);
+    await b.sync.deleter.resumeDeletes();
+    expect(finality).toHaveBeenCalledTimes(3);
+
+    w.setClock(now + first * 3 - 1);
+    await b.sync.deleter.resumeDeletes();
+    expect(finality).toHaveBeenCalledTimes(3);
+
+    w.setClock(now + first * 3);
+    await b.sync.deleter.resumeDeletes();
+    expect(finality).toHaveBeenCalledTimes(4);
+  });
+
+  it("waits for a remote delete's control tombstone to finalize before scheduling erasure", async () => {
+    const w = await remoteDelete();
+    const state: { finalized: string | null } = { finalized: null };
+    const { erasure, deleted } = ports(w, state);
+    const finality = vi.spyOn(erasure.finality, "tombstoneState");
+    const list = vi.spyOn(erasure.versions, "list");
+    const b = await w.device("b", { erasure: () => erasure });
+
+    await b.sync.deleter.resumeDeletes();
+
+    expect(finality).toHaveBeenCalledWith(
+      controlScope(CONNECTOR, TOMBSTONE.ns),
+      String(TOMBSTONE.version),
+      expect.any(AbortSignal),
+    );
+    expect(await tombstonesOf(b)).toEqual([]);
+    expect(list).not.toHaveBeenCalled();
+    expect(deleted).toEqual([]);
+    expect(
+      (await b.sync.deleter.deleteStatusSnapshot(CONNECTOR)).storage,
+    ).toEqual({ state: "pending" });
+
+    state.finalized = "99";
+    await b.sync.deleter.resumeDeletes();
+    expect(
+      (await b.sync.deleter.deleteStatusSnapshot(CONNECTOR)).storage,
+    ).toEqual({ state: "done" });
+    expect(erasable(w, LOG)).toEqual([]);
+  });
+
   it("erases the deleted connection's log objects once its delete settles, and no other connection's", async () => {
     const { w, a } = await collected({ finalized: "99" });
     const otherBefore = logKeys(w, OTHER_LOG);

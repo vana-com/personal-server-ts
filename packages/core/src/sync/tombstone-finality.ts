@@ -60,6 +60,7 @@ export function createInventoryTombstoneFinality(
   async function read(
     scope: string,
     from: bigint,
+    signal?: AbortSignal,
   ): Promise<TombstoneFinalityState> {
     let after = (from > 0n ? from - 1n : 0n).toString();
     let finalized: bigint | null = null;
@@ -76,7 +77,12 @@ export function createInventoryTombstoneFinality(
     } | null = null;
     let complete = false;
     for (let count = 0; count < MAX_PAGES; count++) {
-      const result = await inventory.page(scope, { after, limit: PAGE_LIMIT });
+      signal?.throwIfAborted();
+      const result = await inventory.page(scope, {
+        after,
+        limit: PAGE_LIMIT,
+        ...(signal && { signal }),
+      });
       head = result.data.head ?? null;
       for (const version of result.data.versions) {
         const value = BigInt(version.expectedVersion);
@@ -144,10 +150,11 @@ export function createInventoryTombstoneFinality(
   }
 
   return {
-    async tombstoneState(scope, atOrAbove) {
+    async tombstoneState(scope, atOrAbove, signal) {
+      signal?.throwIfAborted();
       const waiting = recheck.get(scope);
       if (waiting && now() < waiting.at) return idle;
-      const state = await read(scope, BigInt(atOrAbove));
+      const state = await read(scope, BigInt(atOrAbove), signal);
       if (state.finalized !== null || state.settling) {
         recheck.delete(scope);
         return state;
