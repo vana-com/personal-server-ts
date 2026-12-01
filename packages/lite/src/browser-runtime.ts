@@ -16,7 +16,10 @@ import {
   withCancellableRegistration,
 } from "@opendatalabs/personal-server-ts-core/sync";
 import type { RunIntake } from "@opendatalabs/personal-server-ts-core/stream-sync";
-import type { SyncStatus } from "@opendatalabs/personal-server-ts-core/sync";
+import {
+  createInventoryWriters,
+  type SyncStatus,
+} from "@opendatalabs/personal-server-ts-core/sync";
 import {
   createLiteReplication,
   liteVanaReplicaObjects,
@@ -281,6 +284,10 @@ export interface IndexedDbPsLiteRuntime {
 export async function createIndexedDbPsLiteRuntime(
   options: IndexedDbPsLiteRuntimeOptions,
 ): Promise<IndexedDbPsLiteRuntime> {
+  const inventoryWriters =
+    options.inventoryWriters ??
+    options.syncManager?.inventoryWriters ??
+    createInventoryWriters();
   const dbName = options.dbName ?? "personal-server-lite";
   const injected = options.persistence;
   if (injected !== undefined)
@@ -451,6 +458,7 @@ export async function createIndexedDbPsLiteRuntime(
   }
   if (!syncManager && (config.sync.enabled || options.localDb)) {
     const sync = await createPsLiteSyncManager({
+      inventoryWriters,
       config,
       autoStartSync: config.sync.enabled,
       localDb: options.localDb,
@@ -500,6 +508,7 @@ export async function createIndexedDbPsLiteRuntime(
   const replicationHost = options.replicaHost
     ? await createLiteReplication({
         ...options.replicaHost,
+        inventoryWriters,
         door: replication,
         serverAccount: identity.account,
         objects: liteVanaReplicaObjects({
@@ -575,6 +584,7 @@ export async function createIndexedDbPsLiteRuntime(
     });
   const runtime = createPsLiteRuntime({
     ...options,
+    inventoryWriters,
     accountModeAuthority,
     replication: replicationHost?.runtime ?? options.replication,
     auth,
@@ -680,7 +690,16 @@ export async function createIndexedDbPsLiteRuntime(
     importWaker = createImportWaker({
       authority: accountModeAuthority,
       owner: serverOwner,
-      importer: legacyImporter,
+      importer: {
+        async run(signal) {
+          const release = inventoryWriters.beginInventoryWrite("legacy-import");
+          try {
+            await legacyImporter.run(signal);
+          } finally {
+            release();
+          }
+        },
+      },
       onWarning: (message, detail) => console.warn(message, detail),
     });
   }

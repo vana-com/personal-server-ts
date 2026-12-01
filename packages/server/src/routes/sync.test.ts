@@ -6,6 +6,7 @@ import {
 } from "@opendatalabs/personal-server-ts-core/test-utils";
 import type { SyncManager } from "@opendatalabs/personal-server-ts-core/sync";
 import type { SyncStatus } from "@opendatalabs/personal-server-ts-core/sync";
+import { createInventoryWriters } from "@opendatalabs/personal-server-ts-core/sync";
 import type { OwnedAccountStorageMode } from "@opendatalabs/personal-server-ts-core/api";
 import type { LocalSync } from "@opendatalabs/personal-server-ts-core/localdb";
 import { syncRoutes } from "./sync.js";
@@ -38,6 +39,34 @@ function createMockSyncManager(overrides?: Partial<SyncManager>): SyncManager {
 }
 
 describe("syncRoutes", () => {
+  it("returns inventory activity from the switched status route", async () => {
+    const inventoryWriters = createInventoryWriters();
+    const app = syncRoutes({
+      logger,
+      serverOrigin: SERVER_ORIGIN,
+      serverOwner: owner.address,
+      gateway: undefined as never,
+      syncManager: null,
+      inventoryWriters,
+      accountStorageMode: { owner: owner.address, read: () => "switched" },
+      localSync: {
+        listing: { status: async () => ({ listed: true }) },
+      } as unknown as LocalSync,
+    });
+    const auth = await buildWeb3SignedHeader({
+      wallet: owner,
+      aud: SERVER_ORIGIN,
+      method: "GET",
+      uri: "/status",
+    });
+    const release = inventoryWriters.beginInventoryWrite("test");
+    const res = await app.request("/status", {
+      headers: { authorization: auth },
+    });
+    expect(res.status).toBe(200);
+    expect((await res.json()).inventory).toEqual(inventoryWriters.snapshot());
+    release();
+  });
   describe("with syncManager (sync enabled)", () => {
     const mockSyncManager = createMockSyncManager();
     const app = syncRoutes({
@@ -237,6 +266,7 @@ describe("syncRoutes", () => {
         expect(res.status).toBe(200);
         const json = await res.json();
         expect(json).toEqual({
+          inventory: { active: 0, generation: expect.any(String) },
           enabled: false,
           running: false,
           syncing: false,

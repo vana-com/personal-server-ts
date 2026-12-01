@@ -141,6 +141,66 @@ async function collect(
   );
 }
 describe("Lite database intake", () => {
+  it("reports an active connector run across status reads", async () => {
+    const { lite } = await fixture();
+    await lite.streamSyncIntake!.begin("active-run", request(2000));
+    const status = () =>
+      lite.syncManager.getStatus() as unknown as {
+        inventory: { active: number; generation: string };
+      };
+    const before = status().inventory;
+    const after = status().inventory;
+    expect(before.active).toBeGreaterThan(0);
+    expect(after.active).toBeGreaterThan(0);
+    expect(after.generation).toBe(before.generation);
+    await lite.streamSyncIntake!.abort("active-run", "cancelled");
+  });
+
+  it("changes generation when a connector run starts and finishes between reads", async () => {
+    const { lite } = await fixture();
+    const before = lite.syncManager.getStatus().inventory;
+    await collect(lite.streamSyncIntake!, "finished-run", "one", 2000);
+    const after = lite.syncManager.getStatus().inventory;
+    expect(before.active).toBe(0);
+    expect(after.active).toBe(0);
+    expect(after.generation).not.toBe(before.generation);
+  });
+
+  it("keeps the generation stable while idle and changes it for a new runtime", async () => {
+    const first = (await fixture()).lite.syncManager;
+    const before = first.getStatus().inventory;
+    expect(first.getStatus().inventory).toEqual(before);
+    const restarted = (await fixture()).lite.syncManager.getStatus().inventory;
+    expect(restarted.active).toBe(0);
+    expect(restarted.generation).not.toBe(before.generation);
+  });
+
+  it("releases an intake attempt that fails admission", async () => {
+    const { lite } = await fixture();
+    const before = lite.syncManager.getStatus().inventory;
+    await expect(
+      lite.streamSyncIntake!.begin("bad", {
+        ...request(2000),
+        owner: { address: "invalid", leaseId: null },
+      }),
+    ).rejects.toBeDefined();
+    const after = lite.syncManager.getStatus().inventory;
+    expect(after.active).toBe(0);
+    expect(after.generation).not.toBe(before.generation);
+  });
+
+  it("keeps a failed batch's run active until it is aborted", async () => {
+    const { lite } = await fixture();
+    const intake = lite.streamSyncIntake!;
+    await intake.begin("retryable", request(2000));
+    await expect(
+      intake.batch("retryable", { batch: -1, records: [] }),
+    ).rejects.toBeDefined();
+    expect(lite.syncManager.getStatus().inventory.active).toBeGreaterThan(0);
+    await intake.abort("retryable", "cancelled");
+    expect(lite.syncManager.getStatus().inventory.active).toBe(0);
+  });
+
   it("uses the same model in both directions across Lite and Node", async () => {
     vi.stubGlobal(
       "fetch",

@@ -1,4 +1,8 @@
 export type { SyncStatus, SyncError } from "./types.js";
+export {
+  createInventoryWriters,
+  type InventoryWriters,
+} from "./inventory-writers.js";
 export type { SyncCursor } from "./cursor.js";
 export {
   classifySyncFailure,

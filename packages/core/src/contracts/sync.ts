@@ -1,5 +1,7 @@
 import type { SyncManager, SyncStatus } from "../sync/index.js";
+import { createInventoryWriters } from "../sync/inventory-writers.js";
 import { contractOk, type ContractResult } from "./http.js";
+const disabledInventory = createInventoryWriters();
 
 export interface SyncFileContractInput {
   syncManager: Pick<SyncManager, "trigger"> | null;
@@ -35,9 +37,11 @@ export async function triggerSyncContract(
 
 export function getSyncStatusContract(
   syncManager: Pick<SyncManager, "getStatus"> | null,
+  inventoryWriters?: typeof disabledInventory,
 ): ContractResult<SyncStatus> {
   if (!syncManager) {
     return contractOk({
+      inventory: (inventoryWriters ?? disabledInventory).snapshot(),
       enabled: false,
       running: false,
       syncing: false,
@@ -48,7 +52,12 @@ export function getSyncStatusContract(
       errors: [],
     });
   }
-  return contractOk(syncManager.getStatus());
+  const status = syncManager.getStatus();
+  return contractOk(
+    inventoryWriters
+      ? { ...status, inventory: inventoryWriters.snapshot() }
+      : status,
+  );
 }
 
 export async function syncFileContract(

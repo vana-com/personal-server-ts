@@ -1,3 +1,4 @@
+import type { InventoryWriters } from "@opendatalabs/personal-server-ts-core/sync";
 import type { LiteLegacyImportReport } from "./legacy-runner.js";
 import type { SeedIntake } from "@opendatalabs/personal-server-ts-core/localdb";
 import type {
@@ -6,6 +7,7 @@ import type {
 } from "@opendatalabs/personal-server-ts-core/localdb";
 import { liveStreamCounts } from "@opendatalabs/personal-server-ts-core/stream-sync-read";
 import { RunIntakeError } from "@opendatalabs/personal-server-ts-core/stream-sync";
+import { createInventoryWriters } from "@opendatalabs/personal-server-ts-core/sync";
 import { importOuraBrowserRecords } from "./oura-import.js";
 import type { DurableAdditionsService } from "@opendatalabs/personal-server-ts-core/additions";
 import {
@@ -30,6 +32,7 @@ import {
 import {
   approveDeviceSessionContract,
   createMemoryDeviceSessionStore,
+  getSyncStatusContract,
   initiateDeviceSessionContract,
   pollDeviceSessionContract,
   provisionDeviceTokenContract,
@@ -181,6 +184,7 @@ export interface PsLiteAuthAdapter extends PersonalServerApiAuthPort {
 export type { PsLiteActivitySource } from "./pull-signals.js";
 
 export interface PsLiteRuntimeOptions {
+  inventoryWriters?: InventoryWriters;
   /** Aggregate host activity, independent of service availability. */
   activity?: PsLiteActivitySource;
   localSync?: () => Promise<LocalSync>;
@@ -244,6 +248,7 @@ export interface PsLiteRuntimeOptions {
             | "pause"
             | "resume"
             | "subscribeStatus"
+            | "inventoryWriters"
           >
         >)
     | null;
@@ -954,6 +959,13 @@ function warnLegacyProjectionIssue(issue: LegacyProjectionIssue): void {
 export function createPsLiteRuntime(
   options: PsLiteRuntimeOptions,
 ): PsLiteRuntime {
+  options = {
+    ...options,
+    inventoryWriters:
+      options.inventoryWriters ??
+      options.syncManager?.inventoryWriters ??
+      createInventoryWriters(),
+  };
   let active = options.active ?? false;
   // Page signals start a pull while the runtime is active (D4-SYNC-TRIGGERS).
   let stopPullSignals: (() => void) | undefined;
@@ -1607,6 +1619,8 @@ export function createPsLiteRuntime(
           } catch {
             return errorResponse(400, "INVALID_BODY", "Body must be JSON");
           }
+          const releaseImport =
+            options.inventoryWriters?.beginInventoryWrite("oura-import");
           try {
             const result = await importOuraBrowserRecords(
               toDataStoragePort(options.storage),
@@ -1629,6 +1643,8 @@ export function createPsLiteRuntime(
           } catch (error) {
             if (error instanceof LegacyWriteRefusedError) return error.response;
             throw error;
+          } finally {
+            releaseImport?.();
           }
         }
 
@@ -1664,6 +1680,7 @@ export function createPsLiteRuntime(
             request,
             {
               storage: dataStorage,
+              inventoryWriters: options.inventoryWriters,
               accountStorageMode,
               auth,
               logger: options.logger,
@@ -1900,9 +1917,13 @@ export function createPsLiteRuntime(
               "METHOD_NOT_ALLOWED",
               "Method not allowed",
             );
-          return jsonResponse(
-            await (await options.localSync()).listing.status(),
+          const listing = await (await options.localSync()).listing.status();
+          const base = getSyncStatusContract(
+            options.syncManager ?? null,
+            options.inventoryWriters,
           );
+          if (!base.ok) throw new Error("Could not read sync status");
+          return jsonResponse({ ...base.body, ...listing });
         }
         if (
           url.pathname === `${syncPrefix}/trigger` ||
@@ -1911,7 +1932,11 @@ export function createPsLiteRuntime(
         ) {
           return handlePersonalServerSyncRequest(
             request,
-            { auth, syncManager: options.syncManager ?? null },
+            {
+              auth,
+              syncManager: options.syncManager ?? null,
+              inventoryWriters: options.inventoryWriters,
+            },
             { basePath: syncPrefix },
           );
         }

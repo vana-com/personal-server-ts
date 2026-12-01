@@ -1,3 +1,4 @@
+import type { InventoryWriters } from "../sync/inventory-writers.js";
 import { gatewayPaymentReasonCode } from "../payment/x402.js";
 import { decodeBase64UrlUtf8 } from "../encoding/base64url.js";
 import type { LocalListing } from "../localdb/listing.js";
@@ -381,6 +382,7 @@ export interface StreamSyncReadPort {
 }
 
 export interface PersonalServerDataApiDeps {
+  inventoryWriters?: InventoryWriters;
   /**
    * The account's storage mode: the one answer the write gate and the read
    * selector share (see `account-storage-mode.ts`). Absent = unknown: every
@@ -550,6 +552,7 @@ export interface PersonalServerAccessLogsApiDeps {
 }
 
 export interface PersonalServerSyncApiDeps {
+  inventoryWriters?: InventoryWriters;
   auth: Pick<PersonalServerApiAuthPort, "authorizeOwner">;
   syncManager:
     | (Pick<SyncManager, "trigger" | "getStatus"> &
@@ -2818,6 +2821,22 @@ export async function handlePersonalServerDataRequest(
   deps: PersonalServerDataApiDeps,
   options: PersonalServerApiDispatchOptions = {},
 ): Promise<Response> {
+  const release =
+    request.method === "POST" || request.method === "PUT"
+      ? deps.inventoryWriters?.beginInventoryWrite("data")
+      : undefined;
+  try {
+    return await handlePersonalServerDataRequestInner(request, deps, options);
+  } finally {
+    release?.();
+  }
+}
+
+async function handlePersonalServerDataRequestInner(
+  request: Request,
+  deps: PersonalServerDataApiDeps,
+  options: PersonalServerApiDispatchOptions,
+): Promise<Response> {
   // Filled in as the dispatch narrows, so a 500 thrown deep in a read is
   // logged against the route that served it rather than a generic label. It
   // is mutable for exactly that reason: the route is not known until the path
@@ -4254,7 +4273,9 @@ export async function handlePersonalServerSyncRequest(
       if (pathname === "/status") {
         if (request.method !== "GET") return methodNotAllowed();
         await deps.auth.authorizeOwner(request);
-        return contractResponse(getSyncStatusContract(deps.syncManager));
+        return contractResponse(
+          getSyncStatusContract(deps.syncManager, deps.inventoryWriters),
+        );
       }
 
       if (pathname.startsWith("/file/")) {

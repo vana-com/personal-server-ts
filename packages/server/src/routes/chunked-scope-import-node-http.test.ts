@@ -18,6 +18,7 @@ import {
   cacheRequestBodyBytes,
 } from "@opendatalabs/personal-server-ts-core/auth";
 import { ContentTooLargeError } from "@opendatalabs/personal-server-ts-core/errors";
+import { createInventoryWriters } from "@opendatalabs/personal-server-ts-core/sync";
 import {
   buildDataFilePath,
   type HierarchyManagerOptions,
@@ -152,6 +153,7 @@ describe("chunked scope imports over the @hono/node-server HTTP adapter", () => 
   });
 
   it("begins with Content-Length, accepts a signed chunk, and finalizes", async () => {
+    const inventoryWriters = createInventoryWriters();
     const dataDir = await mkdtemp(join(tmpdir(), "scope-import-node-http-"));
     const db = initializeDatabase(":memory:");
     const indexManager = createIndexManager(db);
@@ -160,6 +162,7 @@ describe("chunked scope imports over the @hono/node-server HTTP adapter", () => 
     app.route(
       "/v1/data",
       dataRoutes({
+        inventoryWriters,
         accountStorageMode: fixedOwnedAccountStorageMode("unswitched"),
         legacyWriteSeal: fixedLegacyWriteSeal("unswitched"),
         indexManager,
@@ -203,6 +206,7 @@ describe("chunked scope imports over the @hono/node-server HTTP adapter", () => 
         },
       });
       expect(begin.status, begin.body).toBe(201);
+      expect(inventoryWriters.snapshot().active).toBe(1);
       const { importId } = JSON.parse(begin.body) as { importId: string };
       expect(importId).toEqual(expect.any(String));
 
@@ -235,10 +239,24 @@ describe("chunked scope imports over the @hono/node-server HTTP adapter", () => 
         },
       });
       expect(finalize.status, finalize.body).toBe(201);
+      expect(inventoryWriters.snapshot().active).toBe(0);
       expect(JSON.parse(finalize.body)).toMatchObject({
         importId,
         sha256: createHash("sha256").update(chunk).digest("hex"),
       });
+      const invalid = new TextEncoder().encode("{}");
+      const refused = await sendHttp(port, {
+        method: "POST",
+        path,
+        body: invalid,
+        headers: {
+          "content-type": "application/json",
+          "content-length": String(invalid.byteLength),
+          ...(await signedHeaders({ method: "POST", path, body: invalid })),
+        },
+      });
+      expect(refused.status).toBe(400);
+      expect(inventoryWriters.snapshot().active).toBe(0);
     } finally {
       await new Promise<void>((resolve, reject) =>
         server.close((error) => (error ? reject(error) : resolve())),

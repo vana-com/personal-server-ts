@@ -119,11 +119,16 @@ export async function importLegacySource(
   ledger: ImportLedger,
   source: ImportSource,
 ): Promise<LegacyImportResult> {
-  const result = await importSource(deps, ledger, source);
-  // One wake per import, not per chunk: a wake per chunk would start a publish
-  // cycle every debounce while the import is still merging.
-  if (result.kind !== "refused") announceRecordsCommitted(deps);
-  return result;
+  const release = deps.inventoryWriters?.beginInventoryWrite("import");
+  try {
+    const result = await importSource(deps, ledger, source);
+    // One wake per import, not per chunk: a wake per chunk would start a publish
+    // cycle every debounce while the import is still merging.
+    if (result.kind !== "refused") announceRecordsCommitted(deps);
+    return result;
+  } finally {
+    release?.();
+  }
 }
 
 async function importSource(

@@ -1,3 +1,4 @@
+import type { InventoryWriters } from "../sync/inventory-writers.js";
 import {
   controlScope,
   IDENTITYLESS_NS,
@@ -20,6 +21,7 @@ import {
 import type { SeedReceipt } from "../stream-sync/ports.js";
 
 export interface LocalSeedCapability {
+  readonly inventoryWriters?: InventoryWriters;
   readonly writer: {
     importStaged(connector: string): Promise<void>;
     seedStatus(connector: string): Promise<{
@@ -101,14 +103,26 @@ export function createSeedIntake(seed: LocalSeedCapability): SeedIntake {
   // Serialize the whole receipt-check/stage/import sequence. The inner SQL
   // and staging lock has a separate key, because scope locks are not reentrant.
   return {
-    status: (connector) =>
-      withScopeLock(`stream-seed-request:${connector}`, () =>
-        intake.status(connector),
-      ),
-    put: (connector, stream, body, options) =>
-      withScopeLock(`stream-seed-request:${connector}`, () =>
-        intake.put(connector, stream, body, options),
-      ),
+    status: async (connector) => {
+      const release = seed.inventoryWriters?.beginInventoryWrite("seed");
+      try {
+        return await withScopeLock(`stream-seed-request:${connector}`, () =>
+          intake.status(connector),
+        );
+      } finally {
+        release?.();
+      }
+    },
+    put: async (connector, stream, body, options) => {
+      const release = seed.inventoryWriters?.beginInventoryWrite("seed");
+      try {
+        return await withScopeLock(`stream-seed-request:${connector}`, () =>
+          intake.put(connector, stream, body, options),
+        );
+      } finally {
+        release?.();
+      }
+    },
   };
 }
 
@@ -120,6 +134,7 @@ const isFinalReceipt = (receipt: ImportReceipt) =>
  * legacy access. The host supplies its one open database and verified artifacts.
  * The staging lock keeps a stream's immutable upload alive across both passes. */
 export function createLocalSeed(options: {
+  inventoryWriters?: InventoryWriters;
   getDeps(): Promise<LocalSyncDeps>;
   manifests(): Iterable<string>;
   staging: SeedStaging;
@@ -277,6 +292,7 @@ export function createLocalSeed(options: {
     });
   }
   return {
+    inventoryWriters: options.inventoryWriters,
     writer: {
       seedStatus: (connector) => lock(connector, () => status(connector)),
       importStaged: (connector) =>

@@ -55,6 +55,10 @@ import {
   type SyncManager,
 } from "@opendatalabs/personal-server-ts-core/sync/manager";
 import {
+  createInventoryWriters,
+  type InventoryWriters,
+} from "@opendatalabs/personal-server-ts-core/sync";
+import {
   createGatewayDataPointFeed,
   createGatewayDeleteDataPort,
   createRegistryChangeProbe,
@@ -138,6 +142,7 @@ export interface PsLiteOwnerSyncSigner
 }
 
 export interface PsLiteSyncOptions {
+  inventoryWriters?: InventoryWriters;
   /** Host registration gate: while closed, switched sync only pulls owner data. */
   registrationReady?: () => boolean;
   accountStorageMode?: OwnedAccountStorageMode;
@@ -422,6 +427,7 @@ export async function createPsLiteSyncManager(
   streamSyncRead?: StreamSyncReadPort;
   getLocalSync(): Promise<LocalSync>;
 }> {
+  const inventoryWriters = options.inventoryWriters ?? createInventoryWriters();
   const additionsTimeBudgetMs = options.additionsTimeBudgetMs ?? 10_000;
   const additionsByteBudget = options.additionsByteBudget ?? 8 * 1024 * 1024;
   if (
@@ -682,6 +688,7 @@ export async function createPsLiteSyncManager(
       );
       if (localDb) {
         localSyncDeps = {
+          inventoryWriters,
           db: localDb,
           queue: connectionQueue(),
           ownerAddress: serverOwner.toLowerCase() as `0x${string}`,
@@ -839,6 +846,7 @@ export async function createPsLiteSyncManager(
     }
     const streamSyncSeed = createSeedIntake(
       createLocalSeed({
+        inventoryWriters,
         getDeps: async () => {
           await getLocalSync();
           return localSyncDeps!;
@@ -890,6 +898,7 @@ export async function createPsLiteSyncManager(
         localSync: { apply: async () => (await getLocalSync()).apply() },
       },
       {
+        inventoryWriters,
         accountStorageMode: mode,
         localSync: {
           hasPendingPublication: async () =>

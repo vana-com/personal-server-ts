@@ -1,3 +1,4 @@
+import type { InventoryWriters } from "@opendatalabs/personal-server-ts-core/sync";
 /**
  * PS-Lite's replication runtime (host contract §4.4): the trigger and status
  * surface a phone host drives. It decides nothing about retries or phase
@@ -69,6 +70,7 @@ export interface LiteReplicationRuntime {
  * says why.
  */
 export function createLiteReplicationRuntime(input: {
+  inventoryWriters?: InventoryWriters;
   door: ReplicationDoorStatus;
   config?: ReplicationBootConfig;
   engine?: LiteReplicationEngine;
@@ -94,6 +96,7 @@ export function createLiteReplicationRuntime(input: {
   if (!input.engine) return inert({ state: "blocked", reason: "no_engine" });
   const { step } = input.config.limits;
   const driver: ReplicationDriver = createReplicationDriver({
+    inventoryWriters: input.inventoryWriters,
     stepper: input.engine,
     budget: { units: step.units, bytes: step.bytes },
     deadlineMs: step.deadlineMs,

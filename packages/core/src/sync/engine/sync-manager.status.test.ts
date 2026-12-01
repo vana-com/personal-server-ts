@@ -151,12 +151,19 @@ describe("subscribeStatus", () => {
     expect(events).toEqual([]);
     manager.start();
     await settle();
-    // running, cycle started, a pass finished, cycle ended.
-    expect(shape(events)).toEqual([
-      [true, false, false],
-      [true, true, false],
-      [true, true, true],
-      [true, false, true],
+    // The inventory lease changes with the cycle start and end.
+    expect(
+      events.map((s) => [
+        s.running,
+        s.syncing,
+        s.lastSync !== null,
+        s.inventory.active,
+      ]),
+    ).toEqual([
+      [true, false, false, 0],
+      [true, true, false, 1],
+      [true, true, true, 1],
+      [true, false, true, 0],
     ]);
     await manager.stop();
   });

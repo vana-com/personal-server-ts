@@ -1,3 +1,4 @@
+import type { InventoryWriters } from "../sync/inventory-writers.js";
 /**
  * The host side of replication scheduling (host contract §4.4).
  *
@@ -106,6 +107,7 @@ export function replicaWakeDelay(
 }
 
 export function createReplicationDriver(input: {
+  inventoryWriters?: InventoryWriters;
   stepper: ReplicationStepper;
   budget: ReplicaBudget;
   /**
@@ -159,6 +161,7 @@ export function createReplicationDriver(input: {
   }
 
   async function run(): Promise<ProgressReport | undefined> {
+    const release = input.inventoryWriters?.beginInventoryWrite("replication");
     const step = (controller = new AbortController());
     deadline =
       input.deadlineMs === undefined
@@ -193,6 +196,8 @@ export function createReplicationDriver(input: {
       nextDelay = REPLICA_STEP_ERROR_DELAY_MS;
       input.onError?.(error);
       return undefined;
+    } finally {
+      release?.();
     }
   }
 

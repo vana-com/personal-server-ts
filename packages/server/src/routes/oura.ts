@@ -41,6 +41,7 @@ type OuraRouteDeps = Pick<
   | "scopeDeletions"
   | "additions"
   | "derivativeCompute"
+  | "inventoryWriters"
 > & {
   /** Bound to this server's owner by createApp. */
   accountStorageMode?: OwnedAccountStorageMode;
@@ -49,6 +50,17 @@ const SCOPES = ["oura.sleep", "oura.readiness", "oura.activity"];
 
 export function ouraRoutes(deps: OuraRouteDeps): Hono {
   const app = new Hono();
+  app.use("*", async (c, next) => {
+    const release =
+      c.req.method === "POST"
+        ? deps.inventoryWriters?.beginInventoryWrite("oura-import")
+        : undefined;
+    try {
+      await next();
+    } finally {
+      release?.();
+    }
+  });
   app.use("*", createBodyLimit(DATA_INGEST_MAX_SIZE));
   const storage =
     deps.dataStorage ??

@@ -1,3 +1,4 @@
+import type { InventoryWriters } from "@opendatalabs/personal-server-ts-core/sync";
 import { withStrictMcpGrantRegistration } from "@opendatalabs/personal-server-ts-core/mcp";
 import { grantBlobStore } from "./localdb/grant-blobs.js";
 import type {
@@ -111,6 +112,7 @@ import type {
   ScopeDeletionTracker,
   SyncManager,
 } from "@opendatalabs/personal-server-ts-core/sync";
+import { createInventoryWriters } from "@opendatalabs/personal-server-ts-core/sync";
 import type { ServerSigner } from "@opendatalabs/personal-server-ts-core/signing";
 import type { LineageGatewayPort } from "@opendatalabs/personal-server-ts-core/lineage";
 import type {
@@ -150,6 +152,7 @@ export interface IdentityInfo {
 }
 
 export interface AppDeps {
+  inventoryWriters?: InventoryWriters;
   additions?: DurableAdditionsService;
   logger: Logger;
   version: string;
@@ -390,7 +393,27 @@ function streamSyncClosing(): ProtocolError {
 }
 
 export function createApp(deps: AppDeps): Hono {
+  deps = {
+    ...deps,
+    inventoryWriters:
+      deps.inventoryWriters ??
+      deps.syncManager?.inventoryWriters ??
+      createInventoryWriters(),
+  };
   const app = new Hono();
+  for (const path of ["/v1/streams/*", "/v1/records/*"]) {
+    app.use(path, async (c, next) => {
+      const release =
+        c.req.method === "POST" || c.req.method === "PUT"
+          ? deps.inventoryWriters?.beginInventoryWrite("record")
+          : undefined;
+      try {
+        await next();
+      } finally {
+        release?.();
+      }
+    });
+  }
   // One mode for every read and legacy write this server serves, derived
   // from the account-mode module and nothing else; with no module, the mode
   // is unknown and legacy writes refuse. Bound to this server's owner once,
@@ -830,6 +853,7 @@ export function createApp(deps: AppDeps): Hono {
   app.route(
     "/v1/data",
     dataRoutes({
+      inventoryWriters: deps.inventoryWriters,
       additions: deps.additions,
       indexManager: deps.indexManager,
       hierarchyOptions: deps.hierarchyOptions,
@@ -969,6 +993,7 @@ export function createApp(deps: AppDeps): Hono {
   app.route(
     "/v1/sync",
     syncRoutes({
+      inventoryWriters: deps.inventoryWriters,
       logger: deps.logger,
       serverOrigin: deps.serverOrigin,
       serverOwner: deps.serverOwner,

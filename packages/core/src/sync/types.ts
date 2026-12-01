@@ -2,6 +2,12 @@ import type { TombstoneResubmitSnapshot } from "./tombstone-resubmits.js";
 import type { UploadStateSnapshot } from "./upload-state.js";
 /** Sync engine status for GET /v1/sync/status */
 export interface SyncStatus {
+  /** Local inventory writers and their runtime-scoped change marker. */
+  inventory: {
+    active: number;
+    /** Opaque: compare for equality only. Changes on each start and restart. */
+    generation: string;
+  };
   enabled: boolean;
   /** Background sync manager lifecycle state. */
   running: boolean;

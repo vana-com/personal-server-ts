@@ -4,6 +4,7 @@ import {
   approveMcpConnection,
 } from "@opendatalabs/personal-server-ts-core/mcp";
 import { expect, it, vi } from "vitest";
+import { createInventoryWriters } from "@opendatalabs/personal-server-ts-core/sync";
 import {
   createMemoryModeRecordStore,
   createModeAuthority,
@@ -17,6 +18,7 @@ import {
 } from "./test-support/memory.js";
 
 it("Lite HTTP history and status use the same database facade and its counters", async () => {
+  const inventoryWriters = createInventoryWriters();
   const owner = `0x${"1".repeat(40)}`;
   const authority = createModeAuthority({
     store: createMemoryModeRecordStore(),
@@ -36,6 +38,7 @@ it("Lite HTTP history and status use the same database facade and its counters",
   const accessLog = createMemoryPsLiteAccessLogStore();
   const connections = createInMemoryMcpConnectionStore();
   const runtime = createPsLiteRuntime({
+    inventoryWriters,
     accessLogReader: accessLog,
     accessLogWriter: accessLog,
     tokenStore: createMemoryPsLiteTokenStore(),
@@ -66,7 +69,15 @@ it("Lite HTTP history and status use the same database facade and its counters",
         headers: { authorization: "Bearer owner-fixture" },
       }),
     );
-  expect(await (await get("/v1/sync/status")).json()).toEqual(status);
+  expect(await (await get("/v1/sync/status")).json()).toMatchObject({
+    ...status,
+    inventory: inventoryWriters.snapshot(),
+  });
+  const release = inventoryWriters.beginInventoryWrite("test");
+  expect((await (await get("/v1/sync/status")).json()).inventory.active).toBe(
+    1,
+  );
+  release();
   expect(await (await get("/v1/stream-sync/read-status")).json()).toEqual({
     listed: true,
     streams: expect.any(Object),

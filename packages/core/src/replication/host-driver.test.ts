@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { createInventoryWriters } from "../sync/inventory-writers.js";
 import type { ProgressReport } from "./coordinator.js";
 import {
   createReplicationDriver,
@@ -96,6 +97,26 @@ describe("replicaWakeDelay", () => {
 });
 
 describe("createReplicationDriver", () => {
+  it("tracks an active replication step and releases it on failure", async () => {
+    const inventoryWriters = createInventoryWriters();
+    const { stepper, steps } = manualStepper();
+    const { timers } = fakeTimers();
+    const before = inventoryWriters.snapshot();
+    const driver = createReplicationDriver({
+      stepper,
+      timers,
+      budget,
+      inventoryWriters,
+    });
+    driver.start();
+    expect(inventoryWriters.snapshot().active).toBe(1);
+    steps[0]!.done.reject(new Error("replication failed"));
+    await flush();
+    const after = inventoryWriters.snapshot();
+    expect(after.active).toBe(0);
+    expect(after.generation).not.toBe(before.generation);
+    await driver.stop(0);
+  });
   it("rejects an invalid budget before any step", () => {
     const { stepper, steps } = manualStepper();
     for (const bad of [

@@ -1,3 +1,4 @@
+import type { InventoryWriters } from "@opendatalabs/personal-server-ts-core/sync";
 import type { OwnedAccountStorageMode } from "@opendatalabs/personal-server-ts-core/api";
 /**
  * Sync routes — endpoints for triggering and monitoring the sync engine.
@@ -11,6 +12,7 @@ import type {
 import { Hono } from "hono";
 import { streamSSE } from "hono/streaming";
 import { ProtocolError } from "@opendatalabs/personal-server-ts-core/errors";
+import { getSyncStatusContract } from "@opendatalabs/personal-server-ts-core/contracts";
 import type { Logger } from "pino";
 import type { SyncManager } from "@opendatalabs/personal-server-ts-core/sync";
 import {
@@ -23,6 +25,7 @@ import { createFeedWriter } from "./sync-event-writer.js";
 import type { GatewayClient } from "@opendatalabs/vana-sdk/node";
 
 export interface SyncRouteDeps {
+  inventoryWriters?: InventoryWriters;
   logger: Logger;
   serverOrigin: string | (() => string);
   serverOwner?: `0x${string}`;
@@ -168,9 +171,12 @@ export function syncRoutes(deps: SyncRouteDeps): Hono {
     requireStreamMode();
     const status = await sync.listing.status();
     requireStreamMode();
+    const base = getSyncStatusContract(deps.syncManager, deps.inventoryWriters);
+    if (!base.ok) throw new Error("Could not read sync status");
     // The probe period is how a client learns this server answers
     // `?when=changed` with a pull and not a full cycle.
     return c.json({
+      ...base.body,
       ...status,
       changeProbeMs: deps.syncManager?.getStatus().changeProbeMs ?? 0,
     });
@@ -286,6 +292,7 @@ export function syncRoutes(deps: SyncRouteDeps): Hono {
       c.req.raw,
       {
         auth,
+        inventoryWriters: deps.inventoryWriters,
         syncManager: deps.syncManager,
         logger: deps.logger,
       },

@@ -2,6 +2,10 @@ import type { OwnedAccountStorageMode } from "../../api/account-storage-mode.js"
 import type { UploadWorkerDeps } from "../workers/upload.js";
 import type { DownloadWorkerDeps } from "../workers/download.js";
 import type { SyncStatus, SyncError, SyncBlockedReason } from "../types.js";
+import {
+  createInventoryWriters,
+  type InventoryWriters,
+} from "../inventory-writers.js";
 import { uploadAll } from "../workers/upload.js";
 import { createUploadStateTracker } from "../upload-state.js";
 import {
@@ -124,6 +128,7 @@ export interface ChangePush {
 }
 
 export interface SyncManagerOptions {
+  inventoryWriters?: InventoryWriters;
   /** Personal Server hosts always supply their owner-bound Account mode. */
   accountStorageMode?: Pick<OwnedAccountStorageMode, "read">;
   localSync?: {
@@ -191,6 +196,7 @@ export type SyncCanRunResult =
   { ok: true } | { ok: false; reason: string; message: string };
 
 export interface SyncManager {
+  readonly inventoryWriters?: InventoryWriters;
   /** Start the background sync loop */
   start(): void;
 
@@ -405,6 +411,8 @@ export function createSyncManager(
   downloadDeps: DownloadWorkerDeps,
   options?: SyncManagerOptions,
 ): SyncManager {
+  const inventoryWriters =
+    options?.inventoryWriters ?? createInventoryWriters();
   const pollInterval = timerPeriod(options?.pollInterval);
   const uploadBatchSize = options?.uploadBatchSize ?? 50;
   const notifyDebounceMs = options?.notifyDebounceMs ?? 500;
@@ -950,6 +958,7 @@ export function createSyncManager(
     // error and queued mutations run. A follow-up it still owes (the dirty
     // flag) waits out a cooldown first: see `scheduleRetry`.
     cycleInFlight = exclusive(passes);
+    const releaseInventory = inventoryWriters.beginInventoryWrite("sync");
     statusMayHaveChanged(); // syncing: true
 
     try {
@@ -960,6 +969,7 @@ export function createSyncManager(
       throw error;
     } finally {
       cycleInFlight = null;
+      releaseInventory();
       statusMayHaveChanged(); // syncing: false, and whatever the cycle moved
     }
   }
@@ -1543,6 +1553,7 @@ export function createSyncManager(
   }
 
   const manager: SyncManager = {
+    inventoryWriters,
     get running() {
       return isRunning;
     },
@@ -1676,6 +1687,7 @@ export function createSyncManager(
             uploadDeps.storage.findUnsynced().length);
 
       return {
+        inventory: inventoryWriters.snapshot(),
         enabled: true,
         running: isRunning,
         syncing: cycleInFlight !== null,
@@ -1702,34 +1714,39 @@ export function createSyncManager(
       };
     },
 
-    hydrateScopes(scopes) {
-      return exclusive(async () => {
-        const canRun = await (options?.canSync?.() ?? { ok: true });
-        if (!canRun.ok) {
-          blocked = { reason: canRun.reason, message: canRun.message };
-          downloadDeps.logger.warn(blocked, "Scope hydration blocked");
-          statusMayHaveChanged();
-          return;
-        }
-        const mode = options?.accountStorageMode?.read();
-        clearBlockBeforePass(mode);
-        statusMayHaveChanged();
-        if (options?.accountStorageMode && mode !== undefined) {
-          if (mode !== "unswitched") {
-            if (mode === "switched" && options.localSync)
-              await runLocalCycle(options.localSync);
-            else {
-              blocked = {
-                reason: "account_mode_unknown",
-                message: "Waiting for the account or its stream database",
-              };
-              statusMayHaveChanged();
-            }
+    async hydrateScopes(scopes) {
+      const release = inventoryWriters.beginInventoryWrite("hydrate");
+      try {
+        return await exclusive(async () => {
+          const canRun = await (options?.canSync?.() ?? { ok: true });
+          if (!canRun.ok) {
+            blocked = { reason: canRun.reason, message: canRun.message };
+            downloadDeps.logger.warn(blocked, "Scope hydration blocked");
+            statusMayHaveChanged();
             return;
           }
-        }
-        await hydrateScopesExclusive(scopes);
-      });
+          const mode = options?.accountStorageMode?.read();
+          clearBlockBeforePass(mode);
+          statusMayHaveChanged();
+          if (options?.accountStorageMode && mode !== undefined) {
+            if (mode !== "unswitched") {
+              if (mode === "switched" && options.localSync)
+                await runLocalCycle(options.localSync);
+              else {
+                blocked = {
+                  reason: "account_mode_unknown",
+                  message: "Waiting for the account or its stream database",
+                };
+                statusMayHaveChanged();
+              }
+              return;
+            }
+          }
+          await hydrateScopesExclusive(scopes);
+        });
+      } finally {
+        release();
+      }
     },
 
     notifyNewData() {
@@ -1791,5 +1808,6 @@ export function createSyncManager(
     },
   };
 
+  inventoryWriters.subscribe(statusMayHaveChanged);
   return manager;
 }

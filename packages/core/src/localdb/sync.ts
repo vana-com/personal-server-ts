@@ -169,6 +169,11 @@ export function createLocalSync(
     string,
     { readonly connector: string; readonly leaseId: string | null }
   >();
+  const inventoryRuns = new Map<string, () => void>();
+  const finishInventoryRun = (runId: string) => {
+    inventoryRuns.get(runId)?.();
+    inventoryRuns.delete(runId);
+  };
   const checkBinding = async (binding: {
     readonly connector: string;
     readonly leaseId: string | null;
@@ -190,12 +195,15 @@ export function createLocalSync(
   let orphans: readonly string[] | undefined;
   let sweeping: Promise<void> = Promise.resolve();
   const sweepOnce = (): Promise<void> => {
+    const release =
+      deps.inventoryWriters?.beginInventoryWrite("orphan-recovery");
     const sweep = sweeping.then(async () => {
       orphans ??= await endStore.orphans();
       if (orphans.length > 0) orphans = await endStore.endOrphans(orphans);
     });
-    sweeping = sweep.catch(() => {});
-    return sweep;
+    const tracked = sweep.finally(() => release?.());
+    sweeping = tracked.catch(() => {});
+    return tracked;
   };
   sweepOnce().catch((error) =>
     deps.logger.warn({ error: String(error) }, "orphaned-run sweep failed"),
@@ -207,73 +215,110 @@ export function createLocalSync(
   };
   const runIntake: RunIntake = {
     async begin(runId, req) {
-      if (
-        !req ||
-        !req.owner ||
-        typeof req.owner.address !== "string" ||
-        !/^0x[0-9a-fA-F]{40}$/.test(req.owner.address)
-      ) {
-        throw new RunIntakeError("invalid_request");
-      }
-      if (req.owner.address.toLowerCase() !== deps.ownerAddress.toLowerCase()) {
-        throw new RunIntakeError("owner_mismatch");
-      }
-      if (isReservedSystemConnector(req.connector))
-        throw new RunIntakeError(
-          "invalid_request",
-          "reserved system connector",
-        );
-      await sweepOnce();
-      const receipt = await readBeginReceipt(deps.db, runId, req);
-      if (receipt) return receipt;
-      const binding = {
-        connector: req.connector,
-        leaseId: req.owner.leaseId,
-      };
-      await checkBinding(binding);
-      const declarations = await options.resolveArtifact(req.artifactDigest);
-      if (!declarations) throw new RunIntakeError("unknown_artifact");
-      // Artifact resolution can yield while the owner changes the write lease.
-      await checkBinding(binding);
-      // An unfinished delete fences every run. Try to finish it first; if it
-      // cannot finish, say so, so the host can show why the connection waits.
-      const unfinished = await deps.db.query(
-        "SELECT 1 FROM delete_intents WHERE connector=?",
-        [req.connector],
-      );
-      if (req.connect === true || unfinished.length > 0) {
-        const stuck = await deletes().resumeDelete(req.connector);
-        kickRetryLoop();
-        await checkBinding(binding);
-        if (stuck)
+      const release =
+        deps.inventoryWriters?.beginInventoryWrite("intake-begin");
+      try {
+        if (
+          !req ||
+          !req.owner ||
+          typeof req.owner.address !== "string" ||
+          !/^0x[0-9a-fA-F]{40}$/.test(req.owner.address)
+        ) {
+          throw new RunIntakeError("invalid_request");
+        }
+        if (
+          req.owner.address.toLowerCase() !== deps.ownerAddress.toLowerCase()
+        ) {
+          throw new RunIntakeError("owner_mismatch");
+        }
+        if (isReservedSystemConnector(req.connector))
           throw new RunIntakeError(
-            "delete_pending",
-            "delete_pending",
-            undefined,
-            stuck.why,
+            "invalid_request",
+            "reserved system connector",
           );
+        await sweepOnce();
+        const receipt = await readBeginReceipt(deps.db, runId, req);
+        if (receipt) return receipt;
+        const binding = {
+          connector: req.connector,
+          leaseId: req.owner.leaseId,
+        };
+        await checkBinding(binding);
+        const declarations = await options.resolveArtifact(req.artifactDigest);
+        if (!declarations) throw new RunIntakeError("unknown_artifact");
+        // Artifact resolution can yield while the owner changes the write lease.
+        await checkBinding(binding);
+        // An unfinished delete fences every run. Try to finish it first; if it
+        // cannot finish, say so, so the host can show why the connection waits.
+        const unfinished = await deps.db.query(
+          "SELECT 1 FROM delete_intents WHERE connector=?",
+          [req.connector],
+        );
+        if (req.connect === true || unfinished.length > 0) {
+          const stuck = await deletes().resumeDelete(req.connector);
+          kickRetryLoop();
+          await checkBinding(binding);
+          if (stuck)
+            throw new RunIntakeError(
+              "delete_pending",
+              "delete_pending",
+              undefined,
+              stuck.why,
+            );
+        }
+        const response = await intake().begin(runId, req, declarations);
+        if (response.status === "collecting") {
+          bindings.set(runId, binding);
+          if (!inventoryRuns.has(runId) && deps.inventoryWriters)
+            inventoryRuns.set(
+              runId,
+              deps.inventoryWriters.beginInventoryWrite("intake"),
+            );
+        }
+        return response;
+      } finally {
+        release?.();
       }
-      const response = await intake().begin(runId, req, declarations);
-      if (response.status === "collecting") bindings.set(runId, binding);
-      return response;
     },
     async batch(runId, req) {
-      await checkRun(runId);
-      return intake().batch(runId, req);
+      const release =
+        deps.inventoryWriters?.beginInventoryWrite("intake-batch");
+      try {
+        await checkRun(runId);
+        return await intake().batch(runId, req);
+      } finally {
+        release?.();
+      }
     },
     async end(runId, req) {
-      const receipt = await readEndReceipt(deps.db, runId);
-      if (receipt) return { ...receipt, stuck: false };
-      await checkRun(runId);
-      // The store owns the atomic merge/checkpoint rule, including retry_pending.
-      const result = await endStore.end(runId, req);
-      bindings.delete(runId);
-      return { ...result, stuck: false };
+      const release = deps.inventoryWriters?.beginInventoryWrite("intake-end");
+      try {
+        const receipt = await readEndReceipt(deps.db, runId);
+        if (receipt) {
+          finishInventoryRun(runId);
+          return { ...receipt, stuck: false };
+        }
+        await checkRun(runId);
+        // The store owns the atomic merge/checkpoint rule, including retry_pending.
+        const result = await endStore.end(runId, req);
+        bindings.delete(runId);
+        finishInventoryRun(runId);
+        return { ...result, stuck: false };
+      } finally {
+        release?.();
+      }
     },
     async abort(runId, reason) {
-      await checkRun(runId);
-      await endStore.abort(runId, reason);
-      bindings.delete(runId);
+      const release =
+        deps.inventoryWriters?.beginInventoryWrite("intake-abort");
+      try {
+        await checkRun(runId);
+        await endStore.abort(runId, reason);
+        bindings.delete(runId);
+        finishInventoryRun(runId);
+      } finally {
+        release?.();
+      }
     },
     checkpoint(connector) {
       return intake().checkpoint(connector);
@@ -625,30 +670,35 @@ export function createLocalSync(
     },
     blobs: createBlobStore(deps),
     async cycle(scope) {
-      await kickDeletes();
-      // A restart resumes an open legacy retirement from its intent row.
-      await legacyRetirer.resume().catch((error: unknown) => {
-        deps.logger.warn(
-          { error },
-          "stream sync: the legacy retirement sweep failed",
-        );
-      });
-      let allApplied = true;
-      const report = await runCycle(deps, scope, undefined, (outcome) => {
-        if (outcome.kind !== "applied") allApplied = false;
-      });
-      if (
-        !scope &&
-        allApplied &&
-        report.connections.every((connection) => connection.error === null)
-      )
-        accountHydrated = true;
-      // Maintenance stages activity for a later publish. It must not delay
-      // the early publish between a collection's admitted batch and its end.
-      await accessActivity.drain();
-      await accessActivity.prune();
-      await accessActivity.project();
-      return report;
+      const release = deps.inventoryWriters?.beginInventoryWrite("sync");
+      try {
+        await kickDeletes();
+        // A restart resumes an open legacy retirement from its intent row.
+        await legacyRetirer.resume().catch((error: unknown) => {
+          deps.logger.warn(
+            { error },
+            "stream sync: the legacy retirement sweep failed",
+          );
+        });
+        let allApplied = true;
+        const report = await runCycle(deps, scope, undefined, (outcome) => {
+          if (outcome.kind !== "applied") allApplied = false;
+        });
+        if (
+          !scope &&
+          allApplied &&
+          report.connections.every((connection) => connection.error === null)
+        )
+          accountHydrated = true;
+        // Maintenance stages activity for a later publish. It must not delay
+        // the early publish between a collection's admitted batch and its end.
+        await accessActivity.drain();
+        await accessActivity.prune();
+        await accessActivity.project();
+        return report;
+      } finally {
+        release?.();
+      }
     },
     async publish(awaited) {
       await kickDeletes();
@@ -657,44 +707,59 @@ export function createLocalSync(
       return report;
     },
     async applyDelta(delta) {
-      if ((await kickDeletes()).length > 0)
-        return { outcome: "cycle", reason: "a delete is pending" };
-      const result = await applyRegistryDelta(deps, delta);
-      await accessActivity.project();
-      return result;
+      const release = deps.inventoryWriters?.beginInventoryWrite("sync");
+      try {
+        if ((await kickDeletes()).length > 0)
+          return { outcome: "cycle", reason: "a delete is pending" };
+        const result = await applyRegistryDelta(deps, delta);
+        await accessActivity.project();
+        return result;
+      } finally {
+        release?.();
+      }
     },
     async apply() {
-      await kickDeletes();
-      const listed = await deps.registry.listOwnerRows();
-      let failed = false;
-      let allApplied = true;
-      let firstError: unknown;
-      for (const connection of await bootstrapConnections(deps, listed)) {
-        try {
-          const outcome = await applyConnection(
-            deps,
-            connection.connectionId,
-            listed,
-            listed.find((row) => row.scope === connection.connectionId)?.read,
-          );
-          if (outcome.kind !== "applied") allApplied = false;
-        } catch (error) {
-          if (!failed) firstError = error;
-          failed = true;
+      const release = deps.inventoryWriters?.beginInventoryWrite("sync");
+      try {
+        await kickDeletes();
+        const listed = await deps.registry.listOwnerRows();
+        let failed = false;
+        let allApplied = true;
+        let firstError: unknown;
+        for (const connection of await bootstrapConnections(deps, listed)) {
+          try {
+            const outcome = await applyConnection(
+              deps,
+              connection.connectionId,
+              listed,
+              listed.find((row) => row.scope === connection.connectionId)?.read,
+            );
+            if (outcome.kind !== "applied") allApplied = false;
+          } catch (error) {
+            if (!failed) firstError = error;
+            failed = true;
+          }
         }
+        if (failed)
+          throw firstError instanceof Error
+            ? firstError
+            : new Error(String(firstError));
+        await accessActivity.project();
+        if (allApplied) accountHydrated = true;
+      } finally {
+        release?.();
       }
-      if (failed)
-        throw firstError instanceof Error
-          ? firstError
-          : new Error(String(firstError));
-      await accessActivity.project();
-      if (allApplied) accountHydrated = true;
     },
     async syncConnection(connectionId) {
-      await kickDeletes();
-      const report = await syncConnection(deps, connectionId);
-      await accessActivity.project();
-      return report;
+      const release = deps.inventoryWriters?.beginInventoryWrite("sync");
+      try {
+        await kickDeletes();
+        const report = await syncConnection(deps, connectionId);
+        await accessActivity.project();
+        return report;
+      } finally {
+        release?.();
+      }
     },
     close: () => {
       closed = true;

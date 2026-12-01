@@ -1,3 +1,4 @@
+import type { InventoryWriters } from "@opendatalabs/personal-server-ts-core/sync";
 /**
  * Node host wiring for record replication (plan item A9).
  *
@@ -68,6 +69,7 @@ export type NodeReplication =
  * and a host with a receiver reads through `receiver.readStore`.
  */
 export function createNodeReplication(input: {
+  inventoryWriters?: InventoryWriters;
   db: Database;
   owner: `0x${string}`;
   chainId: number;
@@ -193,6 +195,7 @@ export function createNodeReplication(input: {
     onDependencyChanged: (key) => worker.onDependencyChanged(key),
   };
   const driver = createReplicationDriver({
+    inventoryWriters: input.inventoryWriters,
     stepper,
     budget: input.budget ?? NODE_REPLICATION_BUDGET,
     timers: input.timers,

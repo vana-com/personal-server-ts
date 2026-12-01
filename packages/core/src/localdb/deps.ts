@@ -1,3 +1,4 @@
+import type { InventoryWriters } from "../sync/inventory-writers.js";
 import type { AttemptFailures } from "./partial-load.js";
 import type { SqlDriver } from "./driver.js";
 import type { connectionQueue } from "./queue.js";
@@ -18,6 +19,7 @@ export type ConnectionQueue = ReturnType<typeof connectionQueue>;
  * Spec: B.1, C.0-C.4.
  */
 export interface LocalSyncDeps {
+  readonly inventoryWriters?: InventoryWriters;
   /** Disk-backed first loads; defaults on for progressive hosts. False keeps the ordinary reference path. */
   readonly bootstrapFirstLoad?: boolean;
   /** Force the shared-table finish for a measured shadow comparison. */

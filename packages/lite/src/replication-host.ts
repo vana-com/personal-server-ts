@@ -1,3 +1,4 @@
+import type { InventoryWriters } from "@opendatalabs/personal-server-ts-core/sync";
 /**
  * PS-Lite host wiring for record replication: the counterpart of Node's
  * `createNodeReplication` (packages/server/src/storage/pdpp-replication-host.ts).
@@ -81,6 +82,7 @@ export function liteVanaReplicaObjects(input: {
 }
 
 export interface LiteReplicationInput {
+  inventoryWriters?: InventoryWriters;
   /** This boot's door (`resolveLiteReplication`). */
   door: ReplicationDoorStatus;
   /** The host's boot config (§4.1). Absent means off. */
@@ -211,6 +213,7 @@ export async function createLiteReplication(
     ? await rotateAtBoot(engine)
     : "not_requested";
   const runtime = createLiteReplicationRuntime({
+    inventoryWriters: input.inventoryWriters,
     door,
     config,
     engine,

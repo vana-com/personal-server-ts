@@ -114,6 +114,12 @@ All authenticated endpoints use `Authorization: Web3Signed <base64url(json)>.<si
 | `/v1/sync/status`                      | GET    | Owner           | Sync status                    |
 | `/v1/sync/file/{fileId}`               | POST   | Owner           | Sync specific file             |
 
+`GET /v1/sync/status` includes `inventory.active`, the number of active local
+inventory writers, and `inventory.generation`, an opaque string. Compare the
+generation for equality only: it changes when a writer starts and when the
+server restarts. Two status reads with zero active writers and equal generations
+show that no tracked writer started between those reads.
+
 ### Owner import acceptance
 
 `PUT /v1/data/{scope}/imports/{operation}` accepts an owner root JSON object up to the data-ingest limit (512 MiB). `operation` is a stable 64-character lowercase hexadecimal identifier for one intended import; derive it from the owner, saved run identity and scope, excluding the body digest and server port. Ordinary `POST` continues to create a distinct write on each request. Binary, lineage and query parameters (including `supersede`) are refused on import PUT.

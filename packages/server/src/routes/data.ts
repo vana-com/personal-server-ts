@@ -1,3 +1,4 @@
+import type { InventoryWriters } from "@opendatalabs/personal-server-ts-core/sync";
 import type { LocalHistory } from "@opendatalabs/personal-server-ts-core/localdb";
 import { parseScope } from "@opendatalabs/personal-server-ts-stream-sync";
 import type { DurableAdditionsService } from "@opendatalabs/personal-server-ts-core/additions";
@@ -56,6 +57,7 @@ import {
   abortScopeImport,
   beginScopeImport,
   finalizeScopeImport,
+  listOpenScopeImports,
   putScopeImportChunk,
   LegacyWriteRefused,
   ScopeImportError,
@@ -64,6 +66,7 @@ import {
 } from "./chunked-scope-import.js";
 
 export interface DataRouteDeps {
+  inventoryWriters?: InventoryWriters;
   additions?: DurableAdditionsService;
   indexManager: IndexManager;
   hierarchyOptions: HierarchyManagerOptions;
@@ -247,6 +250,43 @@ export function dataRoutes(deps: DataRouteDeps): Hono {
     },
   };
 
+  const imports = new Map<
+    string,
+    { release: () => void; timer: ReturnType<typeof setTimeout> }
+  >();
+  const finishImport = (id: string) => {
+    const entry = imports.get(id);
+    if (!entry) return;
+    clearTimeout(entry.timer);
+    entry.release();
+    imports.delete(id);
+  };
+  const trackImport = (id: string, expiresAt: number) => {
+    if (!deps.inventoryWriters || imports.has(id)) return;
+    const release = deps.inventoryWriters.beginInventoryWrite("chunked-import");
+    const timer = setTimeout(
+      () => finishImport(id),
+      Math.max(0, expiresAt - Date.now()),
+    );
+    timer.unref();
+    imports.set(id, { release, timer });
+  };
+  let importsReady = Promise.resolve(true);
+  if (deps.inventoryWriters) {
+    const releaseRecovery =
+      deps.inventoryWriters.beginInventoryWrite("import-recovery");
+    importsReady = listOpenScopeImports(importDeps)
+      .then((open) => {
+        for (const entry of open) trackImport(entry.id, entry.expiresAt);
+        releaseRecovery();
+        return true;
+      })
+      .catch((error: unknown) => {
+        deps.logger.error({ error }, "Could not load pending imports");
+        return false;
+      });
+  }
+
   const importRoute = async (
     c: Context,
     action: () => Promise<unknown>,
@@ -297,6 +337,16 @@ export function dataRoutes(deps: DataRouteDeps): Hono {
     }
   };
 
+  app.post("/:scope/imports", async (c, next) => {
+    const release = deps.inventoryWriters?.beginInventoryWrite(
+      "chunked-import-request",
+    );
+    try {
+      await next();
+    } finally {
+      release?.();
+    }
+  });
   app.post("/:scope/imports", createBodyLimit(4096), (c) =>
     importRoute(
       c,
@@ -319,7 +369,22 @@ export function dataRoutes(deps: DataRouteDeps): Hono {
             "Request body must be valid JSON",
           );
         }
-        return beginScopeImport(importDeps, c.req.raw, parsedScope.scope, body);
+        const release =
+          deps.inventoryWriters?.beginInventoryWrite("chunked-import");
+        try {
+          if (!(await importsReady))
+            throw new Error("Pending imports are unavailable");
+          const result = await beginScopeImport(
+            importDeps,
+            c.req.raw,
+            parsedScope.scope,
+            body,
+          );
+          trackImport(result.importId, Date.parse(result.expiresAt));
+          return result;
+        } finally {
+          release?.();
+        }
       },
       201,
     ),
@@ -357,25 +422,40 @@ export function dataRoutes(deps: DataRouteDeps): Hono {
   app.post("/:scope/imports/:id/finalize", (c) =>
     importRoute(
       c,
-      () =>
-        finalizeScopeImport(
-          importDeps,
-          c.req.raw,
-          c.req.param("scope"),
-          c.req.param("id"),
-        ),
+      async () => {
+        const release =
+          deps.inventoryWriters?.beginInventoryWrite("chunked-import");
+        try {
+          if (!(await importsReady))
+            throw new Error("Pending imports are unavailable");
+          const result = await finalizeScopeImport(
+            importDeps,
+            c.req.raw,
+            c.req.param("scope"),
+            c.req.param("id"),
+          );
+          finishImport(c.req.param("id"));
+          return result;
+        } finally {
+          release?.();
+        }
+      },
       201,
     ),
   );
   app.delete("/:scope/imports/:id", (c) =>
-    importRoute(c, () =>
-      abortScopeImport(
+    importRoute(c, async () => {
+      if (!(await importsReady))
+        throw new Error("Pending imports are unavailable");
+      const result = await abortScopeImport(
         importDeps,
         c.req.raw,
         c.req.param("scope"),
         c.req.param("id"),
-      ),
-    ),
+      );
+      finishImport(c.req.param("id"));
+      return result;
+    }),
   );
 
   app.get("/:scope/takeover", (c) =>
@@ -435,6 +515,7 @@ export function dataRoutes(deps: DataRouteDeps): Hono {
     handlePersonalServerDataRequest(
       c.req.raw,
       {
+        inventoryWriters: deps.inventoryWriters,
         additions: deps.additions,
         storage: dataStorage,
         legacyScopeView: deps.legacyScopeView,

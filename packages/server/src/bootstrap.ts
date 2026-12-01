@@ -22,6 +22,7 @@ import { ProtocolError } from "@opendatalabs/personal-server-ts-core/errors";
 import { accountStorageModeFor } from "@opendatalabs/personal-server-ts-core/api";
 import { accountStorageModeOf } from "@opendatalabs/personal-server-ts-core/sync/account-mode";
 import { createServerLocalSync } from "./localdb/sync.js";
+import { createInventoryWriters } from "@opendatalabs/personal-server-ts-core/sync";
 import { createKeepAliveFetch } from "./outbound-fetch.js";
 import {
   createLegacyStoreRunner,
@@ -442,6 +443,7 @@ async function bootstrapServer(
   options: CreateServerOptions | undefined,
 ): Promise<ServerContext> {
   const logger = createLogger(config.logging);
+  const inventoryWriters = createInventoryWriters();
   const startedAt = new Date();
   const isEnclave = options?.profile === "enclave";
   // The host's own pool, closed at cleanup. An injected fetch belongs to its
@@ -668,57 +670,62 @@ async function bootstrapServer(
   // dropped, and while the mode is unknown they are left in place, with the
   // reindex marker kept, for the pass that runs once the mode is heard.
   const recoverLegacyFiles = async (): Promise<void> => {
-    await recoverStagedDataFiles({
-      indexManager,
-      hierarchyOptions,
-      legacyWriteSeal,
-    });
-    let needsRecoveryScan = false;
-    for (const scope of indexManager.listIndexedScopes()) {
-      const closed = await hasScopeClosedMarker(scope);
-      if (resumeReindex || closed) {
-        indexManager.closeScopeForWrites(scope);
-      }
-      if (!closed && !indexManager.hasTrustedRevisionJournal(scope)) {
-        needsRecoveryScan = true;
-        indexManager.closeScopeForWrites(scope);
-      }
-    }
-    const indexedCount = db
-      .prepare("SELECT COUNT(*) AS count FROM data_files")
-      .get() as { count: number };
-    if (indexedCount.count === 0 || resumeReindex || needsRecoveryScan) {
-      // The marker is a legacy file like any other: only an unswitched account
-      // gets a new one. An existing marker is left as it is, and a refused
-      // account (switched, or mode unknown) has nothing marked on its behalf.
-      if (!resumeReindex) {
-        await legacyWriteSeal
-          .commit(() => markReindexInProgress())
-          .catch((err: unknown) => {
-            if (!(err instanceof LegacyWriteRefusedError)) throw err;
-          });
-      }
-      await reindexLegacyDataFiles({
+    const release = inventoryWriters.beginInventoryWrite("recovery");
+    try {
+      await recoverStagedDataFiles({
         indexManager,
         hierarchyOptions,
         legacyWriteSeal,
-        closeRecoveredScopeForWrites: async (scope) =>
-          resumeReindex ||
-          (await hasScopeClosedMarker(scope)) ||
-          !indexManager.hasTrustedRevisionJournal(scope),
       });
-      // Files left unindexed because the mode was unknown are still owed.
-      if (legacyWriteSeal.verdict() !== "unknown") {
-        await legacyWriteSeal.remove(() => clearReindexInProgress());
+      let needsRecoveryScan = false;
+      for (const scope of indexManager.listIndexedScopes()) {
+        const closed = await hasScopeClosedMarker(scope);
+        if (resumeReindex || closed) {
+          indexManager.closeScopeForWrites(scope);
+        }
+        if (!closed && !indexManager.hasTrustedRevisionJournal(scope)) {
+          needsRecoveryScan = true;
+          indexManager.closeScopeForWrites(scope);
+        }
       }
+      const indexedCount = db
+        .prepare("SELECT COUNT(*) AS count FROM data_files")
+        .get() as { count: number };
+      if (indexedCount.count === 0 || resumeReindex || needsRecoveryScan) {
+        // The marker is a legacy file like any other: only an unswitched account
+        // gets a new one. An existing marker is left as it is, and a refused
+        // account (switched, or mode unknown) has nothing marked on its behalf.
+        if (!resumeReindex) {
+          await legacyWriteSeal
+            .commit(() => markReindexInProgress())
+            .catch((err: unknown) => {
+              if (!(err instanceof LegacyWriteRefusedError)) throw err;
+            });
+        }
+        await reindexLegacyDataFiles({
+          indexManager,
+          hierarchyOptions,
+          legacyWriteSeal,
+          closeRecoveredScopeForWrites: async (scope) =>
+            resumeReindex ||
+            (await hasScopeClosedMarker(scope)) ||
+            !indexManager.hasTrustedRevisionJournal(scope),
+        });
+        // Files left unindexed because the mode was unknown are still owed.
+        if (legacyWriteSeal.verdict() !== "unknown") {
+          await legacyWriteSeal.remove(() => clearReindexInProgress());
+        }
+      }
+      // Operations acknowledged before the last stop and not yet published
+      // finish (or, on a switched account, are dropped) before they are read.
+      await recoverImportOperations({
+        indexManager,
+        hierarchyOptions,
+        legacyWriteSeal,
+      });
+    } finally {
+      release();
     }
-    // Operations acknowledged before the last stop and not yet published
-    // finish (or, on a switched account, are dropped) before they are read.
-    await recoverImportOperations({
-      indexManager,
-      hierarchyOptions,
-      legacyWriteSeal,
-    });
   };
   let rerunWhenModeHeard = true;
   let recoveryPass: Promise<void> = recoverLegacyFiles();
@@ -1001,6 +1008,7 @@ async function bootstrapServer(
           fallbackReadToVana: config.storage.backend === "gdrive",
         });
         const deps: LocalSyncDeps = {
+          inventoryWriters,
           db,
           ownerAddress: serverOwner!,
           queue: connectionQueue(),
@@ -1388,6 +1396,7 @@ async function bootstrapServer(
       });
 
     syncManager = createSyncManager(uploadDeps, downloadDeps, {
+      inventoryWriters,
       accountStorageMode,
       ...(changeProbe && { changeProbe }),
       ...(localSyncSource && {
@@ -1609,6 +1618,7 @@ async function bootstrapServer(
       serverSigner &&
       pdppAuth
         ? createNodeReplication({
+            inventoryWriters,
             db,
             owner: serverOwner,
             chainId: config.gateway.chainId,
@@ -1765,13 +1775,23 @@ async function bootstrapServer(
     importWaker = createImportWaker({
       authority: accountModeAuthority,
       owner: serverOwner,
-      importer: legacyStoreRunner,
+      importer: {
+        async run(signal) {
+          const release = inventoryWriters.beginInventoryWrite("legacy-import");
+          try {
+            await legacyStoreRunner!.run(signal);
+          } finally {
+            release();
+          }
+        },
+      },
       onWarning: (message, detail) => logger.warn({ detail }, message),
     });
   }
 
   const streamSyncSeed = localSyncSource
     ? createLocalSeed({
+        inventoryWriters,
         getDeps: async () => {
           await localSyncSource();
           return localSyncDeps!;
@@ -1784,6 +1804,7 @@ async function bootstrapServer(
     : null;
 
   const app = createApp({
+    inventoryWriters,
     accountModeAuthority,
     legacyWriteSeal,
     pdppAuth,

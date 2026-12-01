@@ -565,6 +565,24 @@ export async function cleanupExpiredScopeImports(
   }
 }
 
+/** Import sessions survive restarts and may still finalize. */
+export async function listOpenScopeImports(
+  deps: Pick<ScopeImportDeps, "hierarchyOptions">,
+): Promise<Array<{ id: string; expiresAt: number }>> {
+  const root = importsDir(deps);
+  await mkdir(root, { recursive: true });
+  const result: Array<{ id: string; expiresAt: number }> = [];
+  for (const entry of await readdir(root, { withFileTypes: true })) {
+    if (!entry.isDirectory() || entry.name === "receipts") continue;
+    const metadata = JSON.parse(
+      await readFile(join(root, entry.name, "metadata.json"), "utf8"),
+    ) as ImportMetadata;
+    const expiresAt = metadata.createdAt + SCOPE_IMPORT_TTL_MS;
+    if (expiresAt > Date.now()) result.push({ id: entry.name, expiresAt });
+  }
+  return result;
+}
+
 export async function beginScopeImport(
   deps: ScopeImportDeps,
   request: Request,

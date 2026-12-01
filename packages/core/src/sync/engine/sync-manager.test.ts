@@ -99,6 +99,33 @@ describe("SyncManager", () => {
     vi.useRealTimers();
   });
 
+  it("tracks a sync cycle until a failed download settles", async () => {
+    let started!: () => void;
+    let fail!: (error: Error) => void;
+    const entered = new Promise<void>((resolve) => {
+      started = resolve;
+    });
+    vi.mocked(downloadAll).mockImplementation(async () => {
+      started();
+      return await new Promise<never>((_, reject) => {
+        fail = reject;
+      });
+    });
+    const manager = createSyncManager(
+      makeMockUploadDeps(),
+      makeMockDownloadDeps(),
+    );
+    const before = manager.getStatus().inventory;
+    const cycle = manager.trigger();
+    await entered;
+    expect(manager.getStatus().inventory.active).toBeGreaterThan(0);
+    fail(new Error("download failed"));
+    await cycle;
+    const after = manager.getStatus().inventory;
+    expect(after.active).toBe(0);
+    expect(after.generation).not.toBe(before.generation);
+  });
+
   it("keeps an explicit Off on the legacy download path when a database hook exists", async () => {
     const download = makeMockDownloadDeps();
     const apply = vi.fn(async () => {});
