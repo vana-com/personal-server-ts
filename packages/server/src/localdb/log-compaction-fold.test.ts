@@ -151,6 +151,19 @@ describe("dense compaction probes", () => {
   it("compacts repeated updates into the same fold as replay", async () => {
     const w = await world({ streams: 1, partTargetBytes: 2 * 1024 * 1024 });
     const a = await w.device("dense-updates");
+    let reads = 0;
+    const deps = {
+      ...a.deps,
+      db: { ...a.db },
+      blobs: {
+        ...a.deps.blobs,
+        get: async (key: string) => {
+          reads++;
+          return a.deps.blobs.get(key);
+        },
+      },
+    };
+    const probes: number[] = [];
     for (let i = 0; i < 29; i++) {
       await a.run(
         `dense-${i}`,
@@ -158,14 +171,15 @@ describe("dense compaction probes", () => {
         { full: false, observedAt: 2000 + i },
       );
       await a.cycle();
-      if (i === 25) {
+      if (i === 25 || i === 27) {
         const log = await readLogState(a.deps, CONNECTION_ID);
         const spool = openSpool(a.db, CONNECTION_ID);
         const keyCheck = await deriveKeyCheck(async () => new Uint8Array(32));
         const { planCompaction } =
           await import("../../../core/src/localdb/log-compact.js");
+        const before = reads;
         const rejected = await planCompaction(
-          a.deps,
+          deps,
           {
             connectionId: CONNECTION_ID,
             connector: CONNECTOR,
@@ -178,6 +192,7 @@ describe("dense compaction probes", () => {
           spool,
         );
         expect(rejected).toBeNull();
+        if (reads > before) probes.push(i + 1);
         await spool.discard();
       }
     }
@@ -186,8 +201,9 @@ describe("dense compaction probes", () => {
     const keyCheck = await deriveKeyCheck(async () => new Uint8Array(32));
     const { planCompaction } =
       await import("../../../core/src/localdb/log-compact.js");
+    const before = reads;
     const plan = await planCompaction(
-      a.deps,
+      deps,
       {
         connectionId: CONNECTION_ID,
         connector: CONNECTOR,
@@ -200,6 +216,8 @@ describe("dense compaction probes", () => {
       spool,
     );
     expect(plan).not.toBeNull();
+    if (reads > before) probes.push(29);
+    expect(probes).toEqual([26, 29]);
     const parts = [];
     for (const part of plan!.snapshot.parts) {
       const object = plan!.objects.find((o) =>
@@ -215,6 +233,61 @@ describe("dense compaction probes", () => {
     );
     await spool.discard();
   }, 120_000);
+
+  it("probes a growing distinct-key tail only a handful of times", async () => {
+    const w = await world({ streams: 1, partTargetBytes: 2 * 1024 * 1024 });
+    const a = await w.device("distinct-probe-growth");
+    let reads = 0;
+    const deps = {
+      ...a.deps,
+      db: { ...a.db },
+      blobs: {
+        ...a.deps.blobs,
+        get: async (key: string) => {
+          reads++;
+          return a.deps.blobs.get(key);
+        },
+      },
+    };
+    const keyCheck = await deriveKeyCheck(async () => new Uint8Array(32));
+    const { planCompaction } =
+      await import("../../../core/src/localdb/log-compact.js");
+    const probes: number[] = [];
+    for (let i = 0; i < 100; i++) {
+      await a.run(
+        `distinct-${i}`,
+        [{ stream: sName(0), id: `k${i}`, pad: 90_000 }],
+        { full: false, observedAt: 2000 + i },
+      );
+      await a.cycle();
+      if (i < 25) continue;
+      const log = await readLogState(a.deps, CONNECTION_ID);
+      expect(log.refs.length).toBe(i + 1);
+      const spool = openSpool(a.db, CONNECTION_ID);
+      const before = reads;
+      const plan = await planCompaction(
+        deps,
+        {
+          connectionId: CONNECTION_ID,
+          connector: CONNECTOR,
+          ns: "",
+          generation: 1,
+          keyCheck,
+          scope: LOG,
+          log,
+        },
+        spool,
+      );
+      expect(plan).toBeNull();
+      if (reads > before) probes.push(i + 1);
+      await spool.discard();
+    }
+    expect(probes[0]).toBe(26);
+    expect(
+      probes.length,
+      `probe positions: ${probes.join(", ")}`,
+    ).toBeLessThanOrEqual(3);
+  }, 180_000);
 
   it("rejects a unique-key tail without spooling or publishing", async () => {
     const w = await world({ streams: 1, partTargetBytes: 2 * 1024 * 1024 });

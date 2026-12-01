@@ -40,6 +40,7 @@ import {
   encodeSnapshotPart,
   shouldCompact,
   snapshotPartBlobName,
+  type CompactionInputs,
   type SnapshotPointer,
   type WireSegment,
   type WireSnapshotPart,
@@ -77,10 +78,18 @@ interface CompactionInput {
   readonly log: LogState;
 }
 
-// A rejected probe is retried after three more refs, or immediately on a new lineage.
+// Keep the last measured fold until its lineage changes or its predicted cost pays.
 const rejectedProbes = new WeakMap<
   object,
-  Map<string, { base: number; count: number; hash: string }>
+  Map<
+    string,
+    {
+      base: number;
+      count: number;
+      hash: string;
+      folded: NonNullable<CompactionInputs["folded"]>;
+    }
+  >
 >();
 
 /**
@@ -107,27 +116,32 @@ export async function planCompaction(
     shouldCompact(cost)
   )
     return compactLog(deps, input, spool);
-  // Even a zero-byte one-part snapshot cannot repay the writer before 26 refs.
-  if (log.refs.length < 26 || !denseCompactionCandidate(cost)) return null;
+  // Skip probes until even the smallest possible fold would repay its cost.
+  if (
+    !denseCompactionCandidate(cost) ||
+    !shouldCompact({ ...cost, folded: { bytes: 0, parts: 1 } })
+  )
+    return null;
   const prior = rejectedProbes.get(deps.db)?.get(input.connectionId);
   if (
     prior &&
     prior.base === log.base &&
     log.refs[prior.count - 1]?.dataHash === prior.hash &&
-    log.refs.length < prior.count + 3
+    !shouldCompact({ ...cost, folded: prior.folded })
   )
     return null;
   const result = await compactLogInternal(deps, input, spool, cost);
-  if (!result) {
+  if ("folded" in result) {
     let byConnection = rejectedProbes.get(deps.db);
     if (!byConnection) rejectedProbes.set(deps.db, (byConnection = new Map()));
     byConnection.set(input.connectionId, {
       base: log.base,
       count: log.refs.length,
       hash: log.refs.at(-1)!.dataHash,
+      folded: result.folded,
     });
   }
-  return result;
+  return "folded" in result ? null : result;
 }
 
 /**
@@ -149,7 +163,10 @@ export async function compactLog(
   input: CompactionInput,
   spool: Spool,
 ): Promise<CompactionPlan> {
-  return (await compactLogInternal(deps, input, spool))!;
+  const result = await compactLogInternal(deps, input, spool);
+  if ("folded" in result)
+    throw new Error("compaction: unexpected rejected probe");
+  return result;
 }
 
 async function compactLogInternal(
@@ -162,7 +179,9 @@ async function compactLogInternal(
     snapshotBytes: number;
     partTargetBytes: number;
   },
-): Promise<CompactionPlan | null> {
+): Promise<
+  CompactionPlan | { folded: NonNullable<CompactionInputs["folded"]> }
+> {
   const { log } = input;
   const previous = log.snapshot?.parts ?? [];
   const target = deps.partTargetBytes ?? DEFAULT_PART_TARGET_BYTES;
@@ -262,13 +281,8 @@ async function compactLogInternal(
         }
       }
       count(measure.finish());
-      if (
-        !shouldCompact({
-          ...probe,
-          folded: { bytes, parts, bodyPieces, bodyBytes },
-        })
-      )
-        return null;
+      const folded = { bytes, parts, bodyPieces, bodyBytes };
+      if (!shouldCompact({ ...probe, folded })) return { folded };
     }
     const partitioner = createPartitioner(
       workspace.streams(),
