@@ -58,6 +58,27 @@ import { privateKeyToAccount } from "viem/accounts";
 const require = createRequire(import.meta.url);
 const pkg = require("../package.json") as { version: string };
 
+function manifestScopeResolver(documents: Iterable<string>) {
+  return createStreamScopeResolver(
+    [...documents].flatMap((document) => manifestSourceStreams(document) ?? []),
+  );
+}
+
+function storedScopesOfConnector(
+  connector: string,
+  storage: Pick<DataStoragePort, "listScopes">,
+  resolver: ReturnType<typeof createStreamScopeResolver>,
+): string[] {
+  const scopes = new Set(legacyScopesOfConnector(connector, resolver));
+  for (let offset = 0; ; offset += 200) {
+    const page = storage.listScopes({ limit: 200, offset });
+    for (const { scope } of page.scopes) {
+      if (resolver.ownsScopeName(connector, scope)) scopes.add(scope);
+    }
+    if (page.scopes.length < 200) return [...scopes];
+  }
+}
+
 function takeoverLimit(name: string, fallback: number): number {
   const raw = process.env[name];
   if (raw === undefined) return fallback;
@@ -96,6 +117,10 @@ import {
   legacyScopesOfConnector,
   legacyStreamsOfScope,
 } from "@opendatalabs/personal-server-ts-core/legacy-projection";
+import {
+  createStreamScopeResolver,
+  manifestSourceStreams,
+} from "@opendatalabs/personal-server-ts-core/stream-sync-read";
 import { withLegacyProjection } from "@opendatalabs/personal-server-ts-core/storage/legacy-projection";
 import {
   createGatewayClient,
@@ -136,7 +161,10 @@ import {
   type PdppImporter,
   type SyncManager,
 } from "@opendatalabs/personal-server-ts-core/sync";
-import type { DataPointFeedPort } from "@opendatalabs/personal-server-ts-core/ports";
+import type {
+  DataPointFeedPort,
+  DataStoragePort,
+} from "@opendatalabs/personal-server-ts-core/ports";
 import {
   createSyncStorageAdapter,
   resolveVanaStorageEndpoint,
@@ -1048,6 +1076,7 @@ async function bootstrapServer(
             eraseConnectorLeftovers(connector, {
               storage: rawDataStorage,
               pdpp: pdppConnections,
+              manifests: pdppAuth?.retainedManifests ?? [],
             }),
           // A deleted connection's encrypted log objects leave storage once
           // its delete settled. Only a server that deletes from storage can
@@ -1445,7 +1474,12 @@ async function bootstrapServer(
     if (deleteData && tombstoneFinality && logErasurePorts) {
       const manager = syncManager;
       legacyDeletePorts = {
-        scopesOf: legacyScopesOfConnector,
+        scopesOf: (connector) =>
+          storedScopesOfConnector(
+            connector,
+            rawDataStorage,
+            manifestScopeResolver(pdppAuth?.retainedManifests ?? []),
+          ),
         mode: modeFrom(legacyWriteSeal),
         head: legacyHeadFrom(dataPointFeed, serverOwner),
         retire: (scope, head) =>
@@ -1460,7 +1494,12 @@ async function bootstrapServer(
     }
     if (legacyDeletePorts && tombstoneFinality && logErasurePorts)
       legacyRetirePorts = {
-        scopesOf: legacyScopesOfConnector,
+        scopesOf: (connector) =>
+          storedScopesOfConnector(
+            connector,
+            rawDataStorage,
+            manifestScopeResolver(pdppAuth?.retainedManifests ?? []),
+          ),
         streamsOf: legacyStreamsOfScope,
         mode: modeFrom(legacyWriteSeal),
         head: legacyHeadFrom(dataPointFeed, serverOwner),
@@ -1955,6 +1994,8 @@ async function bootstrapServer(
             (await localSyncSource()).legacyRetirer.status(connector),
         }
       : null,
+    streamScopeResolver: () =>
+      manifestScopeResolver(pdppAuth?.retainedManifests ?? []),
     // Shutdown stops admission before the database closes.
     streamSyncAdmitting: () => !backgroundClosed,
     serverSigner,

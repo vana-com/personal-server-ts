@@ -9,6 +9,10 @@ import {
 import { SourceDeleteContendedError } from "../errors/catalog.js";
 import { LegacyWriteRefusedError } from "./legacy-write-gate.js";
 import {
+  createStreamScopeResolver,
+  manifestSourceStreams,
+} from "../stream-sync-read/scope-resolution.js";
+import {
   deleteCanonicalSource,
   type CanonicalSourceDeleteDeps,
 } from "./canonical-source-delete.js";
@@ -43,6 +47,7 @@ function setup(
     afterDelete?: (scope: string, readd: (scope: string) => void) => void;
     /** The sync manager's cleanup after these scopes' deletes throws. */
     cleanupFails?: Set<string>;
+    storedScopes?: string[];
   } = {},
 ) {
   const readded = new Set<string>();
@@ -62,6 +67,12 @@ function setup(
     storage: {
       listVersions: (scope: string) =>
         readded.has(scope) ? [{ id: "x" }] : [],
+      listScopes: () => ({
+        scopes: (options.storedScopes ?? []).map(
+          (scope) => ({ scope }) as never,
+        ),
+        total: options.storedScopes?.length ?? 0,
+      }),
     } as unknown as CanonicalSourceDeleteDeps["storage"],
     auditedDeletions: new Set<string>(),
     seal,
@@ -132,6 +143,36 @@ describe("deleteCanonicalSource", () => {
 
     expect(await deleteCanonicalSource(deps, "unbound")).toBeNull();
     expect(deleted).toEqual([]);
+  });
+
+  it("deletes both stored spellings owned by a verified source manifest", async () => {
+    const manifest = {
+      connector_key: "meta",
+      version: "1",
+      source: { id: "https://registry.pdpp.dev/sources/instagram" },
+      streams: [{ name: "profile", primary_key: ["id"] }],
+    };
+    const streamScopes = createStreamScopeResolver([
+      manifestSourceStreams(JSON.stringify(manifest))!,
+    ]);
+    const { deps, deleted } = setup({
+      storedScopes: ["meta.profile", "instagram.profile", "meta.unlisted"],
+    });
+
+    const results = await deleteCanonicalSource(
+      { ...deps, streamScopes },
+      "meta",
+    );
+
+    expect(results?.map(({ scope }) => scope)).toEqual(
+      expect.arrayContaining([
+        "instagram.profile",
+        "meta.profile",
+        "meta.unlisted",
+      ]),
+    );
+    expect(deleted).toContain("instagram.profile");
+    expect(deleted).toContain("meta.profile");
   });
 
   it("decides ownership inside the first hold, not when the request arrived", async () => {

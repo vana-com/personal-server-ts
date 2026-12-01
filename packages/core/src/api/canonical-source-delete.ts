@@ -3,8 +3,8 @@
  * delete (`DELETE /v1/owner/connectors/:id`) calls it instead of answering
  * `NOT_SWITCHED` when the source's rows are served by a connection.
  *
- * The unit is the source, not one scope: the connector id names the scope set
- * its bindings read (`sourceOf`). Every connector
+ * The unit is the source, not one scope: the verified scope resolver names
+ * both the connector-key and source-key scopes the connector owns. Every connector
  * whose scopes overlap the source and took it over is reset, so a delete named
  * `oura` resets `oura-browser`. A reset erases the whole connection,
  * so every bound scope of those connectors goes. For each, the legacy file is
@@ -49,8 +49,20 @@ import {
   SourceDeleteContendedError,
 } from "../errors/catalog.js";
 import { LegacyWriteRefusedError } from "./legacy-write-gate.js";
+import type { StreamScopeResolver } from "../stream-sync-read/scope-resolution.js";
 
 type DeleteScopeDeps = Parameters<typeof deleteScopeLocally>[0];
+
+function readStoredScopeNames(
+  storage: Pick<DeleteScopeDeps["storage"], "listScopes">,
+): string[] {
+  const scopes: string[] = [];
+  for (let offset = 0; ; offset += 200) {
+    const page = storage.listScopes({ limit: 200, offset });
+    scopes.push(...page.scopes.map(({ scope }) => scope));
+    if (page.scopes.length < 200) return scopes;
+  }
+}
 
 export interface CanonicalSourceDeleteDeps {
   storage: DeleteScopeDeps["storage"];
@@ -59,6 +71,11 @@ export interface CanonicalSourceDeleteDeps {
   serverOwner?: string;
   logger: Logger;
   legacyScopeView: LegacyScopeViewPort;
+  /** Verified manifest ownership used by the stream-sync scope resolver. */
+  streamScopes?: Pick<
+    StreamScopeResolver,
+    "scopeNamesFor" | "connectorNames" | "ownsScopeName"
+  >;
   /** The record store's `resetConnection`: erases rows, keeps the id. */
   resetConnection: (instance: string) => void;
   /** Remote deletion lives in the sync manager; absent = local copy only. */
@@ -81,14 +98,42 @@ export interface CanonicalSourceDeleteDeps {
 
 /**
  * The source a connector id names, and the connectors that may hold it.
- * A bound connector key names the scopes its bindings read (the legacy
- * `oura` binds `oura.*`, the same scopes `oura-browser` binds). The
- * candidates are every bound connector whose scopes overlap the source;
+ * A connector's declared source and streams name its owned scopes. The
+ * candidates are every connector whose resolved scopes overlap the source;
  * their scopes join the delete so a reset never erases rows whose scope
  * file stays. A connector outside the source is never a candidate.
  */
-function sourceOf(id: string): { scopes: string[]; candidates: string[] } {
-  const byConnector = scopesByConnector();
+function sourceOf(
+  id: string,
+  streamScopes?: Pick<
+    StreamScopeResolver,
+    "scopeNamesFor" | "connectorNames" | "ownsScopeName"
+  >,
+  storedScopes: readonly string[] = [],
+): { scopes: string[]; candidates: string[] } {
+  const byConnector = streamScopes
+    ? new Map<string, string[]>()
+    : scopesByConnector();
+  if (streamScopes) {
+    const storedKeys = storedScopes.flatMap((scope) => {
+      const separator = scope.indexOf(".");
+      return separator > 0 ? [scope.slice(0, separator)] : [];
+    });
+    const knownConnectors = new Set([
+      id,
+      ...streamScopes.connectorNames(),
+      ...storedKeys,
+    ]);
+    for (const connector of knownConnectors) {
+      const owned = new Set([
+        ...streamScopes.scopeNamesFor(connector),
+        ...storedScopes.filter((scope) =>
+          streamScopes.ownsScopeName(connector, scope),
+        ),
+      ]);
+      if (owned.size > 0) byConnector.set(connector, [...owned]);
+    }
+  }
   const named = byConnector.get(id) ?? [];
   const source = new Set(named);
   const candidates = [...byConnector]
@@ -120,7 +165,12 @@ export async function deleteCanonicalSource(
 ): Promise<DeleteScopeResult[] | null> {
   const view = deps.legacyScopeView;
   const { seal } = deps;
-  const { scopes, candidates } = sourceOf(connector);
+  const storedScopes = readStoredScopeNames(deps.storage);
+  const { scopes, candidates } = sourceOf(
+    connector,
+    deps.streamScopes,
+    storedScopes,
+  );
   if (!view.connectionsOf || scopes.length === 0) return null;
   const connectionsOf = view.connectionsOf.bind(view);
 
@@ -252,7 +302,14 @@ export async function deleteCanonicalSource(
       // rethrown (the files are gone, and the retry resets what still holds
       // rows).
       const stale = await seal.commit(() => {
-        const regained = scopes.filter(hasLegacyVersions);
+        const streamScopes = deps.streamScopes;
+        const latestStoredScopes = streamScopes
+          ? readStoredScopeNames(deps.storage).filter((scope) =>
+              candidates.some((key) => streamScopes.ownsScopeName(key, scope)),
+            )
+          : [];
+        const verifyScopes = new Set([...scopes, ...latestStoredScopes]);
+        const regained = [...verifyScopes].filter(hasLegacyVersions);
         if (regained.length > 0) return regained;
         const serving = [...new Set(candidates.flatMap(connectionsOf))];
         let failure: unknown = null;

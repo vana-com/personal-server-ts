@@ -12,6 +12,8 @@ function fakeStorage() {
         deleted.push(scope);
         return 0;
       },
+      listVersions: () => [],
+      listScopes: () => ({ scopes: [], total: 0 }),
     },
   };
 }
@@ -38,6 +40,96 @@ function fakeRecords(
 }
 
 describe("eraseConnectorLeftovers", () => {
+  it("deletes both source-key and connector-key scopes for an Instagram manifest", async () => {
+    const deleted: string[] = [];
+    const scopes = new Set(["meta.profile", "instagram.profile"]);
+    const storage = {
+      deleteScope: async (scope: string) => {
+        deleted.push(scope);
+        scopes.delete(scope);
+        return 1;
+      },
+      listVersions: (scope: string) => (scopes.has(scope) ? [{ id: 1 }] : []),
+      listScopes: () => ({
+        scopes: [...scopes].map((scope) => ({ scope }) as never),
+        total: scopes.size,
+      }),
+    };
+    const manifest = {
+      connector_key: "meta",
+      version: "1",
+      source: { id: "https://registry.pdpp.dev/sources/instagram" },
+      streams: [{ name: "profile", primary_key: ["id"] }],
+    };
+
+    await eraseConnectorLeftovers("meta", {
+      storage,
+      pdpp: fakeRecords({}, [manifest.source.id]).pdpp,
+      manifests: [JSON.stringify(manifest)],
+    });
+
+    expect(deleted).toEqual(
+      expect.arrayContaining(["meta.profile", "instagram.profile"]),
+    );
+    expect(scopes.size).toBe(0);
+  });
+
+  it("does not report deletion success while an owned scope remains in raw storage", async () => {
+    const manifest = {
+      connector_key: "meta",
+      version: "1",
+      source: { id: "https://registry.pdpp.dev/sources/instagram" },
+      streams: [{ name: "profile", primary_key: ["id"] }],
+    };
+    const storage = {
+      deleteScope: async () => 0,
+      listVersions: (scope: string) =>
+        scope === "meta.profile" ? [{ id: 1 }] : [],
+      listScopes: () => ({
+        scopes: [{ scope: "meta.profile" } as never],
+        total: 1,
+      }),
+    };
+
+    await expect(
+      eraseConnectorLeftovers("meta", {
+        storage,
+        manifests: [JSON.stringify(manifest)],
+      }),
+    ).rejects.toThrow("still has stored scopes after deletion: meta.profile");
+  });
+
+  it("leaves a stored scope whose prefix no verified manifest claims", async () => {
+    const manifest = {
+      connector_key: "meta",
+      version: "1",
+      source: { id: "https://registry.pdpp.dev/sources/instagram" },
+      streams: [{ name: "profile", primary_key: ["id"] }],
+    };
+    const scopes = new Set(["stranger.profile"]);
+    const deleted: string[] = [];
+    const storage = {
+      deleteScope: async (scope: string) => {
+        deleted.push(scope);
+        scopes.delete(scope);
+        return 1;
+      },
+      listVersions: (scope: string) => (scopes.has(scope) ? [{ id: 1 }] : []),
+      listScopes: () => ({
+        scopes: [...scopes].map((scope) => ({ scope }) as never),
+        total: scopes.size,
+      }),
+    };
+
+    await eraseConnectorLeftovers("meta", {
+      storage,
+      manifests: [JSON.stringify(manifest)],
+    });
+
+    expect(deleted).not.toContain("stranger.profile");
+    expect(scopes.has("stranger.profile")).toBe(true);
+  });
+
   it("erases the live connections of the connector's sources, and no other connector's", async () => {
     const storage = fakeStorage();
     const records = fakeRecords(
@@ -55,9 +147,22 @@ describe("eraseConnectorLeftovers", () => {
     expect(records.erased).toEqual(["oura-1", "oura-2"]);
   });
 
-  it("erases the legacy scope files the connector's bindings name, and no other connector's", async () => {
+  it("erases the verified manifest's legacy scopes and no other connector's", async () => {
     const storage = fakeStorage();
-    await eraseConnectorLeftovers("oura", { storage: storage.storage });
+    await eraseConnectorLeftovers("oura", {
+      storage: storage.storage,
+      manifests: [
+        JSON.stringify({
+          connector_key: "oura",
+          version: "1",
+          source: { id: "https://registry.pdpp.dev/sources/oura" },
+          streams: ["sleep", "activity"].map((name) => ({
+            name,
+            primary_key: ["id"],
+          })),
+        }),
+      ],
+    });
     expect(storage.deleted).toEqual(
       expect.arrayContaining(["oura.sleep", "oura.activity"]),
     );
@@ -67,7 +172,17 @@ describe("eraseConnectorLeftovers", () => {
   it("with no PDPP records on this host, erases only the legacy files", async () => {
     const storage = fakeStorage();
     await expect(
-      eraseConnectorLeftovers("spotify", { storage: storage.storage }),
+      eraseConnectorLeftovers("spotify", {
+        storage: storage.storage,
+        manifests: [
+          JSON.stringify({
+            connector_key: "spotify",
+            version: "1",
+            source: { id: "https://registry.pdpp.dev/sources/spotify" },
+            streams: [{ name: "playlists", primary_key: ["id"] }],
+          }),
+        ],
+      }),
     ).resolves.toBeUndefined();
     expect(storage.deleted).toContain("spotify.playlists");
   });

@@ -49,6 +49,7 @@ import {
   accountStorageModeFor,
   deleteCanonicalSource,
 } from "@opendatalabs/personal-server-ts-core/api";
+import type { StreamScopeResolver } from "@opendatalabs/personal-server-ts-core/stream-sync-read";
 import {
   accountStorageModeOf,
   type ModeAuthority,
@@ -197,6 +198,8 @@ export interface AppDeps {
   history?: LocalHistory;
   /** The stream-sync writer's connection delete (`DELETE /v1/owner/connectors/:id`). */
   streamSyncConnectionDelete?: ConnectionDeletePort | null;
+  /** Verified manifest ownership for canonical source deletion. */
+  streamScopeResolver?: () => StreamScopeResolver;
   /**
    * False once the host is shutting down: stream-sync requests then answer
    * 503 before they start a file operation, so the home can close and drain.
@@ -735,6 +738,7 @@ export function createApp(deps: AppDeps): Hono {
                   serverOwner: deps.serverOwner,
                   logger: deps.logger,
                   legacyScopeView,
+                  streamScopes: deps.streamScopeResolver?.(),
                   resetConnection: (instance) => {
                     deps.pdpp!.bindingStore.resetConnection(instance);
                   },

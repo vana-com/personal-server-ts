@@ -48,6 +48,10 @@ describe("public source scope conformance", () => {
     expect(catalog.resolve("pdpp.example.events")).toEqual([
       { connector: "example", stream: "events" },
     ]);
+    expect(catalog.scopeNamesFor("example-export")).toEqual([
+      "example-export.activity",
+      "example.activity",
+    ]);
   });
 
   it("includes both declared aliases and the native connector when keys collide", () => {

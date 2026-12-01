@@ -81,25 +81,27 @@ export function createStreamScopeResolver(
     }
   }
 
+  /** A logical name addresses its native connector first, then its verified aliases. */
+  const resolve = (name: string): readonly ResolvedPhysicalScope[] | null => {
+    const stored = parseScope(name);
+    if (stored?.kind === "stream" && stored.ns === "") {
+      const connector = connectorKey(stored.connector);
+      return connector === null ? [] : [physical(connector, stored.stream)];
+    }
+    const scope = logicalStreamScopeParts(name);
+    if (!scope) return null;
+    const connectors = new Set<ConnectorKey>();
+    const connector = legacyConnectorOfReadName(name);
+    if (connector !== null) connectors.add(connector);
+    for (const alias of connectorsBySource
+      .get(scope.source)
+      ?.get(scope.stream) ?? [])
+      connectors.add(alias);
+    return [...connectors].map((key) => physical(key, scope.stream));
+  };
+
   return {
-    /** A logical name addresses its native connector first, then its verified aliases. */
-    resolve(name: string): readonly ResolvedPhysicalScope[] | null {
-      const stored = parseScope(name);
-      if (stored?.kind === "stream" && stored.ns === "") {
-        const connector = connectorKey(stored.connector);
-        return connector === null ? [] : [physical(connector, stored.stream)];
-      }
-      const scope = logicalStreamScopeParts(name);
-      if (!scope) return null;
-      const connectors = new Set<ConnectorKey>();
-      const connector = legacyConnectorOfReadName(name);
-      if (connector !== null) connectors.add(connector);
-      for (const alias of connectorsBySource
-        .get(scope.source)
-        ?.get(scope.stream) ?? [])
-        connectors.add(alias);
-      return [...connectors].map((key) => physical(key, scope.stream));
-    },
+    resolve,
 
     namesFor(connector: ConnectorKey, stream: string): readonly string[] {
       const names = new Set([connectorStreamReadName(connector, stream)]);
@@ -107,6 +109,34 @@ export function createStreamScopeResolver(
       for (const source of sources ?? [])
         names.add(sourceStreamReadName(source, stream));
       return [...names];
+    },
+
+    /** Stored legacy scope spellings owned by a connector, from its verified declarations. */
+    scopeNamesFor(connectorName: string): readonly string[] {
+      const connector = connectorKey(connectorName);
+      if (connector === null) return [];
+      const names = new Set<string>();
+      for (const [stream, sources] of sourcesByConnector.get(connector) ?? []) {
+        names.add(`${connector}.${stream}`);
+        for (const source of sources) names.add(`${source}.${stream}`);
+      }
+      return [...names];
+    },
+
+    /** Whether a stored legacy name resolves to this connector under the same ownership rules. */
+    ownsScopeName(connectorName: string, scopeName: string): boolean {
+      const connector = connectorKey(connectorName);
+      if (connector === null) return false;
+      return (
+        resolve(`pdpp.${scopeName}`)?.some(
+          (physicalScope) => physicalScope.connector === connector,
+        ) ?? false
+      );
+    },
+
+    /** Every connector represented by the verified declarations. */
+    connectorNames(): readonly string[] {
+      return [...sourcesByConnector.keys()];
     },
   };
 }
