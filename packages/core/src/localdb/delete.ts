@@ -1487,10 +1487,13 @@ export function createConnectionDeleter(
             return open;
           }
           if (empty) {
-            await deps.db.batch(bump(connector, planned.intent.id!));
+            // Keep a zero-pin intent until the landing erases legacy scopes.
+            // It runs after holdingConnections releases local queues, and
+            // resumeDeletes retries it after a crash before that cleanup.
+            // save also advances the durable fence, in one database batch.
+            await save(connector, planned.intent, planned.intent.id!);
             await purgeLocal(connector, planned.intent, held, planned.ended);
-            await options.eraseLegacy?.(connector);
-            return null;
+            return planned.intent;
           }
           const next = named
             ? { ...planned.intent, pinned: true as const }

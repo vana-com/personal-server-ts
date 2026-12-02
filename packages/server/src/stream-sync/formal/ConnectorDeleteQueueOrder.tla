@@ -1,9 +1,11 @@
 ---------------- MODULE ConnectorDeleteQueueOrder ----------------
 EXTENDS FiniteSets
 
-(* Code map for this model (checked against the 2d5d7a0 checkout):
-   DeleteLocal / DeletePersistAndRelease: localdb/delete.ts:812-825 and
-     :1514-1516 (holdingConnections and its empty-plan callback).
+(* Code map:
+   DeleteLocal: localdb/delete.ts:812-825 and :1517-1519
+     (holdingConnections wraps the empty-plan decide callback).
+   DeletePersistAndRelease: localdb/delete.ts:1489-1496 (bump, purge, save
+     the zero-pin intent, return; holdingConnections then releases the queue).
    DeleteManager: sync/engine/sync-manager.ts:1816-1837 (deleteScope enters
      exclusive mutation queue).
    DeleteSeal / DeleteScope: sync/workers/delete.ts:267 and :384 (seal and
