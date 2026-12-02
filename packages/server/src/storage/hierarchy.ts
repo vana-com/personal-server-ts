@@ -29,7 +29,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { Readable } from "node:stream";
-import { dirname, join, relative, resolve } from "node:path";
+import { basename, dirname, join, relative, resolve } from "node:path";
 import { randomUUID } from "node:crypto";
 import {
   DataFileEnvelopeSchema,
@@ -188,11 +188,15 @@ export function deleteFirstSeenLedgerSync(
   options: HierarchyManagerOptions,
   scope: string,
 ): void {
-  try {
-    rmSync(buildFirstSeenLedgerPath(options.dataDir, scope), { force: true });
-  } catch {
-    /* Derived sidecar cleanup must not block data deletion. */
+  const path = buildFirstSeenLedgerPath(options.dataDir, scope);
+  const directory = dirname(path);
+  if (!existsSync(directory)) return;
+  const file = basename(path);
+  for (const entry of readdirSync(directory)) {
+    if (entry === file || entry.startsWith(`${file}.tmp.`))
+      rmSync(join(directory, entry), { force: true });
   }
+  syncDirectory(directory);
 }
 
 export function snapshotScopeFiles(

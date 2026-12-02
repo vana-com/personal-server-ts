@@ -519,6 +519,50 @@ async function removeImportArtifacts(
   });
 }
 
+/** Call only after the source journal has drained this scope's writers. */
+export async function eraseScopeImportSessions(
+  hierarchyOptions: HierarchyManagerOptions,
+  scope: string,
+): Promise<void> {
+  const root = importsDir({ hierarchyOptions });
+  async function entries(directory: string) {
+    try {
+      return await readdir(directory, { withFileTypes: true });
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
+      throw error;
+    }
+  }
+  async function eraseOwned(path: string, identity: string) {
+    let value: { scope: string };
+    try {
+      value = JSON.parse(await readFile(identity, "utf8")) as { scope: string };
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
+      throw error;
+    }
+    if (value.scope !== scope) return;
+    await rm(path, { recursive: true, force: true });
+    const parent = await open(dirname(path), "r");
+    try {
+      await parent.sync();
+    } finally {
+      await parent.close();
+    }
+  }
+  for (const entry of await entries(root)) {
+    if (!entry.isDirectory() || !/^[0-9a-f-]{36}$/i.test(entry.name)) continue;
+    const path = join(root, entry.name);
+    await eraseOwned(path, join(path, "metadata.json"));
+  }
+  const receipts = join(root, "receipts");
+  for (const entry of await entries(receipts)) {
+    if (!entry.isFile()) continue;
+    const path = join(receipts, entry.name);
+    await eraseOwned(path, path);
+  }
+}
+
 export async function cleanupExpiredScopeImports(
   deps: ImportArtifactDeps,
   now = Date.now(),
@@ -574,6 +618,15 @@ export async function beginScopeImport(
 ): Promise<{ importId: string; chunkBytes: number; expiresAt: string }> {
   await deps.authorizeOwner(request, scope);
   await refuseIfLegacy(deps);
+  const write = () => beginScopeImportData(deps, scope, body);
+  return deps.legacyWriteSeal.admitScopeWork?.(scope, write) ?? write();
+}
+
+async function beginScopeImportData(
+  deps: ScopeImportDeps,
+  scope: string,
+  body: unknown,
+) {
   if (!deps.serverOwner) {
     throw new ScopeImportError(
       500,
@@ -734,6 +787,17 @@ export async function putScopeImportChunk(
 ): Promise<{ accepted: true; index: number; bytes: number; sha256: string }> {
   await deps.authorizeOwner(request, scope);
   await refuseIfLegacy(deps, id);
+  const write = () => putScopeImportChunkData(deps, request, scope, id, index);
+  return deps.legacyWriteSeal.admitScopeWork?.(scope, write) ?? write();
+}
+
+async function putScopeImportChunkData(
+  deps: ScopeImportDeps,
+  request: Request,
+  scope: string,
+  id: string,
+  index: number,
+) {
   const bodyBytes = await cacheRequestBodyBytes(
     request,
     SCOPE_IMPORT_CHUNK_BYTES,
@@ -848,7 +912,7 @@ export async function putScopeImportChunk(
           "Chunk index already has different content",
         );
       }
-      return { accepted: true, index, ...existing };
+      return { accepted: true as const, index, ...existing };
     }
     await rename(temp, target);
     const directoryHandle = await open(directory, "r");
@@ -859,7 +923,7 @@ export async function putScopeImportChunk(
     }
     metadata.chunks[String(index)] = received;
     await saveMetadata(deps, metadata);
-    return { accepted: true, index, ...received };
+    return { accepted: true as const, index, ...received };
   } finally {
     activeChunkWrites--;
     activeChunkIndexes.delete(chunkKey);
@@ -874,26 +938,29 @@ export async function finalizeScopeImport(
 ): Promise<Record<string, unknown>> {
   await deps.authorizeOwner(request, scope);
   await refuseIfLegacy(deps, id);
-  if (abortingImports.has(id)) {
-    throw new ScopeImportError(
-      409,
-      "IMPORT_ABORTING",
-      "Import is being aborted",
-    );
-  }
-  if (finalizingImports.has(id)) {
-    throw new ScopeImportError(
-      409,
-      "IMPORT_FINALIZING",
-      "Import is already being finalized",
-    );
-  }
-  finalizingImports.add(id);
-  try {
-    return await finalizeScopeImportAuthorized(deps, scope, id);
-  } finally {
-    finalizingImports.delete(id);
-  }
+  const work = async () => {
+    if (abortingImports.has(id)) {
+      throw new ScopeImportError(
+        409,
+        "IMPORT_ABORTING",
+        "Import is being aborted",
+      );
+    }
+    if (finalizingImports.has(id)) {
+      throw new ScopeImportError(
+        409,
+        "IMPORT_FINALIZING",
+        "Import is already being finalized",
+      );
+    }
+    finalizingImports.add(id);
+    try {
+      return await finalizeScopeImportAuthorized(deps, scope, id);
+    } finally {
+      finalizingImports.delete(id);
+    }
+  };
+  return deps.legacyWriteSeal.admitScopeWork?.(scope, work) ?? work();
 }
 
 export async function abortScopeImport(
@@ -903,6 +970,15 @@ export async function abortScopeImport(
   id: string,
 ): Promise<Record<string, unknown>> {
   await deps.authorizeOwner(request, scope);
+  const work = () => abortScopeImportAuthorized(deps, scope, id);
+  return deps.legacyWriteSeal.admitScopeWork?.(scope, work) ?? work();
+}
+
+async function abortScopeImportAuthorized(
+  deps: ScopeImportDeps,
+  scope: string,
+  id: string,
+): Promise<Record<string, unknown>> {
   if (finalizingImports.has(id)) {
     throw new ScopeImportError(
       409,

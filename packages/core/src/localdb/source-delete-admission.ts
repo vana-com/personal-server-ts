@@ -12,7 +12,8 @@ export interface SourceDeleteIntent {
 export type SourceWriteTarget =
   | { readonly sourceId: string | null; readonly instance: string }
   | { readonly scope: string }
-  | { readonly connector: string };
+  | { readonly connector: string }
+  | { readonly allSources: true };
 
 export class SourceWriteFencedError extends ProtocolError {
   constructor(readonly deleteId: string) {
@@ -28,6 +29,7 @@ function covers(
   intent: SourceDeleteIntent,
   target: SourceWriteTarget,
 ): boolean {
+  if ("allSources" in target) return true;
   if ("scope" in target) return intent.scopes.includes(target.scope);
   if ("connector" in target)
     return intent.candidates.includes(target.connector);

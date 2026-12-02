@@ -689,6 +689,7 @@ export function createSqliteRecordStore(
   deleteConnection(instance: string): PdppInstanceBinding;
   resetConnection(instance: string): PdppInstanceBinding;
   listHeldStreams(instance: string): string[];
+  hasHeldSourceData(instance: string): boolean;
   assertSourceWriteOpen(instance: string, sourceId?: string): void;
   sourceWriteOpen(instance: string): boolean;
   backfillSourceForDelete(instance: string, sourceId: string): void;
@@ -1536,6 +1537,13 @@ export function createSqliteRecordStore(
         ),
       ),
     ];
+  }
+
+  function hasHeldSourceData(instance: string): boolean {
+    if (listHeldStreams(instance).length > 0) return true;
+    return !!db
+      .prepare("SELECT 1 FROM pdpp_blob_claims WHERE instance = ? LIMIT 1")
+      .get(instance);
   }
 
   // The source journal's prepare transaction has classified the entire binding.
@@ -2404,6 +2412,7 @@ export function createSqliteRecordStore(
     deleteConnection,
     resetConnection,
     listHeldStreams,
+    hasHeldSourceData,
     assertSourceWriteOpen,
     sourceWriteOpen,
     backfillSourceForDelete,

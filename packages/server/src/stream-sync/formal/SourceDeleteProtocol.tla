@@ -1,142 +1,173 @@
 -------------------- MODULE SourceDeleteProtocol --------------------
 EXTENDS FiniteSets
 
-(* Both configurations check the fence before writing. DrainWriters controls
-   whether deletion waits for the critical sections of admitted writers.
-   A writer spends "admitted" through commit inside its transaction, seal, or
-   connection queue. The two synchronous SQLite writers share the transaction. *)
-CONSTANT DrainWriters
+(* Each initial state chooses the writer to interleave with the delete.
+   Enrollment and durable store erasure are separate checks. The fault
+   configs omit a writer, a store, or the drain independently. *)
+CONSTANTS DrainWriters, UnenrolledWriter, SkippedStore
 
 Selected == "selected"
 Other == "other"
 Sources == {Selected, Other}
-Writers == {"canonical", "registration", "legacy", "local"}
-Sections == [canonical |-> "sqlite", registration |-> "sqlite",
-             legacy |-> "seal", local |-> "queue"]
-Phases == {"start", "fenced", "drained", "pass1", "pass2", "reset",
-           "crashed", "success", "refused"}
+Effects == [canonical |-> {"records"},
+            registration |-> {"binding"},
+            legacy |-> {"files"},
+            chunk |-> {"upload"},
+            finalize |-> {"files", "upload"},
+            attachment |-> {"attachments"},
+            replica |-> {"replicaHistory", "replicaBytes"},
+            replicaStage |-> {"replicaStaging", "replicaBytes"},
+            additions |-> {"additions"},
+            ledger |-> {"sidecar"},
+            local |-> {"localRows"},
+            localBlob |-> {"localBlobs"},
+            seed |-> {"seedStaging"}]
+Writers == DOMAIN Effects
+Stores == UNION {Effects[w] : w \in Writers}
+ReplicaWriters == {"replica", "replicaStage"}
+LocalWriters == {"local", "localBlob", "seed"}
+SQLiteWriters == {"canonical", "registration", "attachment"} \cup ReplicaWriters
+ReplicaStores == UNION {Effects[w] : w \in ReplicaWriters}
+LocalStores == UNION {Effects[w] : w \in LocalWriters}
+ScopeStores == {"files", "upload", "additions", "sidecar"}
+RecordStores == {"records", "binding", "attachments"}
+Phases == {"start", "fenced", "drained", "scopes", "reset", "crashed", "success", "refused"}
 
-VARIABLES phase, intent, writers, data, nullBinding, nullHeldSources, repairRequired
-vars == <<phase, intent, writers, data, nullBinding, nullHeldSources, repairRequired>>
+VARIABLES phase, intent, writer, status, data, nullBinding, nullHeld,
+  ambiguous, replicaMounted, switched
+vars == <<phase, intent, writer, status, data, nullBinding, nullHeld,
+  ambiguous, replicaMounted, switched>>
+WriterAllowed ==
+  /\ (writer \in ReplicaWriters => replicaMounted)
+  /\ (writer \in LocalWriters => switched)
 
 Init ==
   /\ phase = "start"
   /\ intent = FALSE
-  /\ writers = [w \in Writers |-> "ready"]
-  /\ data = [w \in Writers |-> IF w = "legacy" THEN Sources ELSE {Other}]
+  /\ writer \in Writers
+  /\ status = "ready"
+  /\ ambiguous \in BOOLEAN
+  /\ replicaMounted \in BOOLEAN
+  /\ switched \in BOOLEAN
+  /\ data = [s \in Stores |->
+        IF (s \in ReplicaStores /\ ~replicaMounted) \/
+           (s \in LocalStores /\ ~switched)
+        THEN {Other} ELSE Sources]
   /\ nullBinding = "unbound"
-  /\ repairRequired \in BOOLEAN
-  /\ nullHeldSources = IF repairRequired THEN Sources ELSE {Selected}
+  /\ nullHeld = IF ambiguous THEN Sources ELSE {Selected}
 
-(* Inspect held streams and verified declarations before any durable action.
-   An unambiguous binding is backed by existing selected-source records.
-   A mixed/unknown one leaves the binding, data and intent unchanged. *)
 RefuseBeforeWrite ==
   /\ phase = "start"
-  /\ repairRequired
+  /\ ambiguous \/ replicaMounted \/ switched
   /\ phase' = "refused"
-  /\ UNCHANGED <<intent, writers, data, nullBinding, nullHeldSources, repairRequired>>
+  /\ UNCHANGED <<intent, writer, status, data, nullBinding, nullHeld, ambiguous, replicaMounted, switched>>
 
 PersistIntentAndFence ==
   /\ phase = "start"
-  /\ ~repairRequired
-  /\ (~DrainWriters \/
-      (writers["canonical"] # "admitted" /\ writers["registration"] # "admitted"))
+  /\ ~(ambiguous \/ replicaMounted \/ switched)
+  /\ (~DrainWriters \/ writer \notin SQLiteWriters \/ status # "admitted")
   /\ intent' = TRUE
   /\ nullBinding' = "selected"
   /\ phase' = "fenced"
-  /\ UNCHANGED <<writers, data, nullHeldSources, repairRequired>>
+  /\ UNCHANGED <<writer, status, data, nullHeld, ambiguous, replicaMounted, switched>>
+
+(* A saved delete can outlive the storage-mode switch. Local writers become
+   eligible but their new admission still has to check that same intent. *)
+EnableLocal ==
+  /\ intent
+  /\ ~switched
+  /\ switched' = TRUE
+  /\ UNCHANGED <<phase, intent, writer, status, data, nullBinding, nullHeld, ambiguous, replicaMounted>>
 
 DrainCriticalSections ==
   /\ phase = "fenced"
-  /\ (~DrainWriters \/ \A w \in Writers: writers[w] # "admitted")
+  /\ (~DrainWriters \/ status # "admitted" \/ writer = UnenrolledWriter)
   /\ phase' = "drained"
-  /\ UNCHANGED <<intent, writers, data, nullBinding, nullHeldSources, repairRequired>>
+  /\ UNCHANGED <<intent, writer, status, data, nullBinding, nullHeld, ambiguous, replicaMounted, switched>>
 
-DeletePass1 ==
+Erase(stores) ==
+  [s \in Stores |-> IF s \in stores \ {SkippedStore} THEN data[s] \ {Selected} ELSE data[s]]
+
+EraseScopeStores ==
   /\ phase = "drained"
-  /\ data' = [data EXCEPT !["legacy"] = @ \ {Selected}]
-  /\ phase' = "pass1"
-  /\ UNCHANGED <<intent, writers, nullBinding, nullHeldSources, repairRequired>>
-
-DeletePass2 ==
-  /\ phase = "pass1"
-  /\ data' = [data EXCEPT !["legacy"] = @ \ {Selected}]
-  /\ phase' = "pass2"
-  /\ UNCHANGED <<intent, writers, nullBinding, nullHeldSources, repairRequired>>
+  /\ data' = Erase(ScopeStores)
+  /\ phase' = "scopes"
+  /\ UNCHANGED <<intent, writer, status, nullBinding, nullHeld, ambiguous, replicaMounted, switched>>
 
 FinalReset ==
-  /\ phase = "pass2"
-  /\ data' = [w \in Writers |-> IF w = "legacy" THEN data[w] ELSE data[w] \ {Selected}]
+  /\ phase = "scopes"
+  /\ data' = Erase(RecordStores)
   /\ nullBinding' = "reset"
-  /\ nullHeldSources' = nullHeldSources \ {Selected}
+  /\ nullHeld' = nullHeld \ {Selected}
   /\ phase' = "reset"
-  /\ UNCHANGED <<intent, writers, repairRequired>>
+  /\ UNCHANGED <<intent, writer, status, ambiguous, replicaMounted, switched>>
 
 CompleteAndRelease ==
   /\ phase = "reset"
   /\ phase' = "success"
   /\ intent' = FALSE
-  /\ UNCHANGED <<writers, data, nullBinding, nullHeldSources, repairRequired>>
+  /\ UNCHANGED <<writer, status, data, nullBinding, nullHeld, ambiguous, replicaMounted, switched>>
 
-CheckWriter(w) ==
-  /\ writers[w] = "ready"
+CheckWriter ==
+  /\ status = "ready"
   /\ phase \notin {"crashed", "success", "refused"}
-  /\ ~intent
-  /\ \A p \in Writers: Sections[p] = Sections[w] => writers[p] # "admitted"
-  /\ writers' = [writers EXCEPT ![w] = "admitted"]
-  /\ UNCHANGED <<phase, intent, data, nullBinding, nullHeldSources, repairRequired>>
+  /\ WriterAllowed
+  /\ ~intent \/ writer = UnenrolledWriter
+  /\ status' = "admitted"
+  /\ UNCHANGED <<phase, intent, writer, data, nullBinding, nullHeld, ambiguous, replicaMounted, switched>>
 
-CommitWriter(w) ==
-  /\ writers[w] = "admitted"
+CommitWriter ==
+  /\ status = "admitted"
   /\ phase # "success"
-  /\ data' = [data EXCEPT ![w] = @ \cup {Selected}]
-  /\ writers' = [writers EXCEPT ![w] = "done"]
-  /\ UNCHANGED <<phase, intent, nullBinding, nullHeldSources, repairRequired>>
+  /\ data' = [s \in Stores |-> IF s \in Effects[writer] THEN data[s] \cup {Selected} ELSE data[s]]
+  /\ status' = "done"
+  /\ UNCHANGED <<phase, intent, writer, nullBinding, nullHeld, ambiguous, replicaMounted, switched>>
 
 Crash ==
-  /\ phase \in {"fenced", "drained", "pass1", "pass2", "reset"}
+  /\ phase \in {"fenced", "drained", "scopes", "reset"}
   /\ phase' = "crashed"
-  /\ writers' = [w \in Writers |-> IF writers[w] = "admitted" THEN "ready" ELSE writers[w]]
-  /\ UNCHANGED <<intent, data, nullBinding, nullHeldSources, repairRequired>>
+  /\ status' = IF status = "admitted" THEN "ready" ELSE status
+  /\ UNCHANGED <<intent, writer, data, nullBinding, nullHeld, ambiguous, replicaMounted, switched>>
 
 Restart ==
   /\ phase = "crashed"
   /\ phase' = "fenced"
-  /\ UNCHANGED <<intent, writers, data, nullBinding, nullHeldSources, repairRequired>>
+  /\ UNCHANGED <<intent, writer, status, data, nullBinding, nullHeld, ambiguous, replicaMounted, switched>>
 
 Next ==
-  \/ PersistIntentAndFence \/ RefuseBeforeWrite \/ DrainCriticalSections
-  \/ DeletePass1 \/ DeletePass2 \/ FinalReset \/ CompleteAndRelease
-  \/ Crash \/ Restart
-  \/ \E w \in Writers: CheckWriter(w) \/ CommitWriter(w)
+  \/ PersistIntentAndFence \/ RefuseBeforeWrite \/ EnableLocal
+  \/ DrainCriticalSections \/ EraseScopeStores \/ FinalReset \/ CompleteAndRelease
+  \/ Crash \/ Restart \/ CheckWriter \/ CommitWriter
 
 TypeOK ==
   /\ phase \in Phases
   /\ intent \in BOOLEAN
-  /\ writers \in [Writers -> {"ready", "admitted", "done"}]
-  /\ data \in [Writers -> SUBSET Sources]
+  /\ writer \in Writers
+  /\ status \in {"ready", "admitted", "done"}
+  /\ data \in [Stores -> SUBSET Sources]
   /\ nullBinding \in {"unbound", "selected", "reset"}
-  /\ repairRequired \in BOOLEAN
-  /\ nullHeldSources \in SUBSET Sources
+  /\ nullHeld \in SUBSET Sources
+  /\ ambiguous \in BOOLEAN
+  /\ replicaMounted \in BOOLEAN
+  /\ switched \in BOOLEAN
 
 SelectedSourceOnly ==
-  /\ \A w \in Writers: Other \in data[w]
-  /\ repairRequired => Other \in nullHeldSources
+  /\ \A s \in Stores: Other \in data[s]
+  /\ ambiguous => Other \in nullHeld
+
 CleanSuccess ==
   phase = "success" =>
     /\ ~intent
     /\ nullBinding = "reset"
-    /\ Selected \notin nullHeldSources
-    /\ \A w \in Writers: Selected \notin data[w]
+    /\ Selected \notin nullHeld
+    /\ \A s \in Stores: Selected \notin data[s]
+
 RefusalBeforeDurableChange ==
   phase = "refused" =>
     /\ ~intent
     /\ nullBinding = "unbound"
-    /\ repairRequired
-    /\ nullHeldSources = Sources
-FenceHasIntent ==
-  intent <=> phase \in {"fenced", "drained", "pass1", "pass2", "reset", "crashed"}
+    /\ ScopeStores \cup RecordStores \subseteq {s \in Stores: Selected \in data[s]}
 
+FenceHasIntent == intent <=> phase \in {"fenced", "drained", "scopes", "reset", "crashed"}
 Spec == Init /\ [][Next]_vars
 =====================================================================

@@ -53,17 +53,6 @@ import type { StreamScopeResolver } from "../stream-sync-read/scope-resolution.j
 
 type DeleteScopeDeps = Parameters<typeof deleteScopeLocally>[0];
 
-function readStoredScopeNames(
-  storage: Pick<DeleteScopeDeps["storage"], "listScopes">,
-): string[] {
-  const scopes: string[] = [];
-  for (let offset = 0; ; offset += 200) {
-    const page = storage.listScopes({ limit: 200, offset });
-    scopes.push(...page.scopes.map(({ scope }) => scope));
-    if (page.scopes.length < 200) return scopes;
-  }
-}
-
 export interface CanonicalSourceDeleteDeps {
   storage: DeleteScopeDeps["storage"];
   /** The seal every legacy write of this host goes through. */
@@ -78,6 +67,7 @@ export interface CanonicalSourceDeleteDeps {
     | "wholeSourceDeleteSourceIdsFor"
     | "connectorNames"
     | "sourceIdsForStream"
+    | "wholeSourceDeleteAmbiguousScopesFor"
   >;
   /** The record store's `resetConnection`: erases rows, keeps the id. */
   resetConnection: (instance: string) => void;
@@ -93,6 +83,9 @@ export interface CanonicalSourceDeleteDeps {
     };
     heldStreams(instance: string): readonly string[];
     backfill(instance: string, sourceId: string): void;
+    hasHeldData(instance: string): boolean;
+    assertEraseAvailable?(): void;
+    eraseScopeArtifacts?(scope: string): Promise<void>;
   };
   /** Remote deletion lives in the sync manager; absent = local copy only. */
   syncManager?: {
@@ -127,21 +120,12 @@ function sourceOf(
     | "wholeSourceDeleteSourceIdsFor"
     | "connectorNames"
   >,
-  storedScopes: readonly string[] = [],
 ): { scopes: string[]; candidates: string[] } {
   const byConnector = streamScopes
     ? new Map<string, string[]>()
     : scopesByConnector();
   if (streamScopes) {
-    const storedKeys = storedScopes.flatMap((scope) => {
-      const separator = scope.indexOf(".");
-      return separator > 0 ? [scope.slice(0, separator)] : [];
-    });
-    const knownConnectors = new Set([
-      id,
-      ...streamScopes.connectorNames(),
-      ...storedKeys,
-    ]);
+    const knownConnectors = new Set([id, ...streamScopes.connectorNames()]);
     for (const connector of knownConnectors) {
       const owned = new Set([
         ...streamScopes.wholeSourceDeleteScopeNamesFor(connector),
@@ -195,8 +179,7 @@ export async function deleteCanonicalSource(
 ): Promise<DeleteScopeResult[] | null> {
   const view = deps.legacyScopeView;
   const { seal } = deps;
-  const storedScopes = readStoredScopeNames(deps.storage);
-  const ownership = sourceOf(connector, deps.streamScopes, storedScopes);
+
   const selected = deps.streamScopes?.wholeSourceDeleteSourceIdsFor(connector);
   const protocol = deps.sourceDelete;
   const journal = protocol?.journal;
@@ -210,7 +193,18 @@ export async function deleteCanonicalSource(
           (selected?.length === intent.sourceIds.length &&
             intent.sourceIds.every((sourceId) => selected.includes(sourceId))),
       );
-  const { scopes, candidates } = active ?? ownership;
+  const ambiguous = active
+    ? []
+    : (deps.streamScopes?.wholeSourceDeleteAmbiguousScopesFor(connector) ?? []);
+  if (ambiguous.length)
+    throw new ProtocolError(
+      409,
+      "SOURCE_DELETE_SCOPE_AMBIGUOUS",
+      "Some scopes are shared with another source. Repair their ownership before deleting this source.",
+      { connector, scopes: ambiguous },
+    );
+  const { scopes, candidates } =
+    active ?? sourceOf(connector, deps.streamScopes);
   const source = new Set(scopes);
   const sourceIds = active?.sourceIds ?? selected;
   if (!view.connectionsOf || scopes.length === 0) return null;
@@ -291,7 +285,7 @@ export async function deleteCanonicalSource(
       for (const sourceId of sourceIds)
         for (const { instance } of protocol.listConnections(sourceId)) {
           const binding = protocol.binding(instance);
-          if (!binding.empty || binding.generation === 1)
+          if (protocol.hasHeldData(instance) || binding.generation === 1)
             instances.add(instance);
         }
       for (const [instance, sourceId] of backfills)
@@ -406,33 +400,33 @@ export async function deleteCanonicalSource(
           // Erase unindexed files and prepared imports too. The version
           // worker only erases versions covered by the tombstone.
           await within((hold) => deps.storage.deleteScope(scope, hold));
+          await protocol?.eraseScopeArtifacts?.(scope);
         }
         await complete(result);
       }
 
-      // One hold: re-read every scope, and only when none gained a legacy
-      // version reset what serves the source (rows that arrived during the
-      // deletes go too). Every connection is tried; the first failure is
-      // rethrown (the files are gone, and the retry resets what still holds
-      // rows).
-      const verifyAndReset = () => {
-        const streamScopes = deps.streamScopes;
-        const latestStoredScopes = streamScopes
-          ? readStoredScopeNames(deps.storage).filter((scope) =>
-              source.has(scope),
-            )
-          : [];
-        const verifyScopes = new Set([...scopes, ...latestStoredScopes]);
-        const regained = [...verifyScopes].filter(hasLegacyVersions);
-        if (regained.length > 0) return regained;
-        const connectionsToReset = serving ?? [];
-        if (intent && journal) {
+      if (
+        intent &&
+        [...deleted.values()].some((result) => result.pendingBlobDeletion)
+      )
+        throw new DeleteTombstoneFailedError(
+          { scopes, deleted: doneNames() },
+          "Storage still holds some of this source's data. Retry after cleanup finishes.",
+        );
+      const connectionsToReset = serving ?? [];
+      if (intent && journal) {
+        await seal.remove(() =>
           journal.complete(intent, () => {
             for (const instance of connectionsToReset)
               deps.resetConnection(instance);
-          });
-          return [];
-        }
+          }),
+        );
+        break;
+      }
+      // Compatibility for standalone callers that do not supply a journal.
+      const verifyAndReset = () => {
+        const regained = scopes.filter(hasLegacyVersions);
+        if (regained.length > 0) return regained;
         let failure: unknown = null;
         for (const instance of connectionsToReset) {
           try {
@@ -453,9 +447,7 @@ export async function deleteCanonicalSource(
         if (failure !== null) throw failure;
         return [];
       };
-      const stale = intent
-        ? await seal.remove(verifyAndReset)
-        : await seal.commit(verifyAndReset);
+      const stale = await seal.commit(verifyAndReset);
       if (stale.length === 0) break;
       if (round >= MAX_ROUNDS) {
         throw new SourceDeleteContendedError({ scopes: stale });
@@ -477,6 +469,7 @@ export async function deleteCanonicalSource(
           )
             return null;
           if (!sourceIds?.length) return null;
+          protocol.assertEraseAvailable?.();
           if (sourceIds.length !== 1)
             throw new ProtocolError(
               409,
@@ -504,7 +497,12 @@ export async function deleteCanonicalSource(
         }),
       ));
     if (!intent) return null;
-    return (await journal.run(intent, () => run(intent))) ?? [];
+    return (
+      (await journal.run(intent, () => {
+        protocol.assertEraseAvailable?.();
+        return run(intent);
+      })) ?? []
+    );
   } catch (err) {
     if (err instanceof NotTakenOver) return null;
     throw err;

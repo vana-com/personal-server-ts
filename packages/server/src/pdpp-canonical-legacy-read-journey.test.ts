@@ -43,6 +43,8 @@ import {
   deleteScope,
   type DeleteScopeDeps,
 } from "../../core/src/sync/workers/delete.js";
+import { ensureReplicaSchema } from "./storage/pdpp-replica-canonical-port.js";
+import { createSqliteRecordStore } from "./storage/pdpp-records-sqlite-store.js";
 import { writeDataFile } from "./storage/hierarchy.js";
 import type * as CoreApi from "@opendatalabs/personal-server-ts-core/api";
 
@@ -1995,6 +1997,155 @@ describe("an unswitched account deletes a taken-over source through its connecto
     const recollected = await ownerGet("/v1/data/oura.activity");
     expect(recollected.status).toBe(200);
     expect(ids(recollected.text)).toEqual(["a2"]);
+  });
+
+  it.each(["off", "on"] as const)(
+    "refuses erasure when replica history is retained (account mode %s)",
+    async (mode) => {
+      await collectActivity();
+      await legacyWrite("oura.activity", COVERED_A1);
+      indexDb((db) => {
+        ensureReplicaSchema(db);
+        db.prepare(
+          `INSERT INTO pdpp_replica_own_writes(
+        operation_id, writer_id, source_id, connection_id, method, generation,
+        stream, record_key, operation, value_json, blob_ids_json
+      ) VALUES ('own-oura', 'fixture', ?, ?, 'oura', 1, 'activity', 'one',
+        'upsert', '{"data":{"payload":"retained"}}', '[]')`,
+        ).run(OURA, accountOne);
+      });
+
+      if (mode === "on") {
+        await ctx!.accountModeAuthority.submitEvidence({
+          owner: ctx!.serverOwner!,
+          state: "on",
+        });
+      }
+      const response = await deleteSource();
+      expect(response.status).toBe(409);
+      expect(await response.json()).toMatchObject({
+        error: { errorCode: "SOURCE_DELETE_REPLICA_ERASURE_UNAVAILABLE" },
+      });
+      expect(pendingIntents()).toEqual([]);
+      expect(connectionRows(accountOne)).toBeGreaterThan(0);
+      expect(
+        ctx!.indexManager.findLatestByScope("oura.activity"),
+      ).toBeDefined();
+    },
+  );
+
+  it("retries a source intent after a transient failure during boot recovery", async () => {
+    await collectActivity();
+    beforeSourceScopeDelete = () => {
+      throw new Error("interrupted before startup");
+    };
+    expect((await deleteSource()).status).toBeGreaterThanOrEqual(500);
+    expect(pendingIntents()).toHaveLength(1);
+    await ctx!.cleanup();
+    let failed = false;
+    beforeSourceScopeDelete = () => {
+      if (failed) return;
+      failed = true;
+      throw new Error("transient gateway failure during startup");
+    };
+    ctx = await boot();
+    await vi.waitFor(() => expect(pendingIntents()).toEqual([]), {
+      timeout: 3000,
+    });
+    expect(failed).toBe(true);
+    expect(connectionRows(accountOne)).toBe(0);
+  });
+
+  it("erases an attachment uploaded after a prior source reset", async () => {
+    await collectActivity();
+    expect((await deleteSource()).status).toBe(202);
+    const db = new Database(join(tempDir, "index.db"));
+    const store = createSqliteRecordStore(db);
+    try {
+      const attachment = store.storeBlobBytesForInstance({
+        instance: accountOne,
+        method: "oura",
+        generation: 2,
+        bytes: new Uint8Array([177, 4, 59]),
+        mimeType: "application/octet-stream",
+      });
+      expect((await deleteSource()).status).toBe(202);
+      expect(store.getBlobBytes(attachment.blobId)).toBeUndefined();
+    } finally {
+      store.close();
+    }
+  });
+
+  it("refuses chunks during deletion and erases the old upload session", async () => {
+    await collectActivity();
+    const payload = JSON.stringify({ days: [day("before", "2026-09-01")] });
+    const hash = createHash("sha256").update(payload).digest("hex");
+    const authorization = `Bearer ${CONTROL_PLANE_TOKEN}`;
+    const root = "/v1/data/oura.activity/imports";
+    const begin = await ctx!.app.request(root, {
+      method: "POST",
+      headers: { authorization, "content-type": "application/json" },
+      body: JSON.stringify({
+        totalBytes: Buffer.byteLength(payload),
+        totalChunks: 1,
+        sha256: hash,
+      }),
+    });
+    expect(begin.status).toBe(201);
+    const { importId } = (await begin.json()) as { importId: string };
+    const putChunk = () =>
+      ctx!.app.request(`${root}/${importId}/chunks/0`, {
+        method: "PUT",
+        headers: {
+          authorization,
+          "content-type": "application/octet-stream",
+          "x-chunk-sha256": hash,
+        },
+        body: payload,
+      });
+    expect((await putChunk()).status).toBe(200);
+
+    let writeStatus: number | undefined;
+    let abortStatus: number | undefined;
+    afterSourceScopeDelete = async (scope) => {
+      if (scope !== "oura.activity") return;
+      writeStatus = (await putChunk()).status;
+      abortStatus = (
+        await ctx!.app.request(`${root}/${importId}`, {
+          method: "DELETE",
+          headers: { authorization },
+        })
+      ).status;
+    };
+    expect((await deleteSource()).status).toBe(202);
+    expect(writeStatus).toBe(409);
+    expect(abortStatus).toBe(409);
+    expect(
+      (
+        await ctx!.app.request(`${root}/${importId}/finalize`, {
+          method: "POST",
+          headers: { authorization },
+        })
+      ).status,
+    ).toBe(404);
+    await expect(
+      readFile(
+        join(tempDir, "data", ".scope-imports", importId, "metadata.json"),
+      ),
+    ).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
+  it("erases a first-seen stage left by an interrupted rename", async () => {
+    await collectActivity();
+    const directory = join(tempDir, "data", "first-seen");
+    await mkdir(directory, { recursive: true });
+    const stage = join(
+      directory,
+      "oura.activity.json.tmp.966efa18-55ce-47aa-a620-c2a2dd20d1f0",
+    );
+    await writeFile(stage, "staged Oura ledger");
+    expect((await deleteSource()).status).toBe(202);
+    await expect(readFile(stage)).rejects.toMatchObject({ code: "ENOENT" });
   });
 
   it("leaves no first records written to a pre-registered empty connection between scope passes", async () => {

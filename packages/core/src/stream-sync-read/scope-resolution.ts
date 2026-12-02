@@ -143,6 +143,46 @@ export function createStreamScopeResolver(
     return sources;
   };
 
+  function wholeSourcePlan(connectorName: string) {
+    const selected = selectedSources(connectorName);
+    const candidates = new Map<string, Set<string>>();
+    for (const source of selected) {
+      for (const [stream, sourceMembers] of connectorsBySource.get(source) ??
+        []) {
+        for (const name of [
+          `${source}.${stream}`,
+          ...[...sourceMembers].map((key) => `${key}.${stream}`),
+        ]) {
+          const members = candidates.get(name) ?? new Set<string>();
+          for (const member of sourceMembers) members.add(member);
+          candidates.set(name, members);
+        }
+      }
+    }
+    const safe = [...candidates]
+      .filter(([scope, sourceMembers]) => {
+        const claimers = claimersForLegacyScope(scope);
+        const dot = scope.indexOf(".");
+        const prefix = connectorKey(scope.slice(0, dot));
+        const stream = scope.slice(dot + 1);
+        const connectorSources =
+          prefix && sourcesByConnector.get(prefix)?.get(stream);
+        return (
+          [...(connectorSources || [])].every((source) =>
+            selected.has(source),
+          ) &&
+          claimers.size > 0 &&
+          [...claimers].every((claimer) => sourceMembers.has(claimer))
+        );
+      })
+      .map(([scope]) => scope);
+    const safeSet = new Set(safe);
+    return {
+      scopes: safe,
+      ambiguous: [...candidates.keys()].filter((scope) => !safeSet.has(scope)),
+    };
+  }
+
   return {
     resolve,
     claimersForLegacyScope,
@@ -177,38 +217,26 @@ export function createStreamScopeResolver(
 
     /** Destructive whole-source attribution includes every verified sibling. */
     wholeSourceDeleteScopeNamesFor(connectorName: string): readonly string[] {
-      const selected = selectedSources(connectorName);
-      const candidates = new Map<string, Set<string>>();
-      for (const source of selected) {
-        for (const [stream, sourceMembers] of connectorsBySource.get(source) ??
-          []) {
-          for (const name of [
-            `${source}.${stream}`,
-            ...[...sourceMembers].map((key) => `${key}.${stream}`),
-          ]) {
-            const members = candidates.get(name) ?? new Set<string>();
-            for (const member of sourceMembers) members.add(member);
-            candidates.set(name, members);
-          }
-        }
-      }
-      return [...candidates]
-        .filter(([scope, sourceMembers]) => {
-          const claimers = claimersForLegacyScope(scope);
-          const dot = scope.indexOf(".");
-          const prefix = connectorKey(scope.slice(0, dot));
-          const stream = scope.slice(dot + 1);
-          const connectorSources =
-            prefix && sourcesByConnector.get(prefix)?.get(stream);
-          return (
-            [...(connectorSources || [])].every((source) =>
-              selected.has(source),
-            ) &&
-            claimers.size > 0 &&
-            [...claimers].every((claimer) => sourceMembers.has(claimer))
-          );
-        })
-        .map(([scope]) => scope);
+      return wholeSourcePlan(connectorName).scopes;
+    },
+    wholeSourceDeleteAmbiguousScopesFor(
+      connectorName: string,
+    ): readonly string[] {
+      return wholeSourcePlan(connectorName).ambiguous;
+    },
+    sourceIdsDeclaredByConnector(connectorName: string): readonly string[] {
+      const connector = connectorKey(connectorName);
+      if (connector === null) return [];
+      return [
+        ...new Set(
+          [...(sourcesByConnector.get(connector)?.values() ?? [])].flatMap(
+            (sources) =>
+              [...sources].map(
+                (source) => `https://registry.pdpp.dev/sources/${source}`,
+              ),
+          ),
+        ),
+      ];
     },
 
     /** Source IDs represented by a connector's verified whole-source scopes. */

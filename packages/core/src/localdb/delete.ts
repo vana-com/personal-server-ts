@@ -527,7 +527,7 @@ export function createConnectionDeleter(
   // Each fence the intent holds is a tombstone the delete confirmed: written
   // in the transaction that records the fence, so the two never part.
   const bump = (connector: string, id: string): SqlStatement[] => [
-    bumpDeleteEpoch("connector", connector, id),
+    bumpDeleteEpoch(connector, id),
   ];
   const save = (connector: string, intent: DeleteIntent, requestId?: string) =>
     deps.db.batch([

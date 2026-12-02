@@ -44,14 +44,8 @@ export function legacyStreamsOfScope(
 export async function eraseLegacyScopesOf(
   connector: string,
   storage: Pick<DataStoragePort, "deleteScope">,
-  streamScopes?: Pick<StreamScopeResolver, "connectorDeleteScopeNamesFor">,
-  storedScopes: Iterable<string> = [],
 ): Promise<void> {
-  const scopes = new Set([
-    ...legacyScopesOfConnector(connector, streamScopes),
-    ...storedScopes,
-  ]);
-  for (const scope of scopes) {
+  for (const scope of legacyScopesOfConnector(connector)) {
     await storage.deleteScope(scope);
   }
 }

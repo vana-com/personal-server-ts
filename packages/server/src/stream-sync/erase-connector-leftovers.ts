@@ -10,9 +10,9 @@
  * deletes completed. It is a post-delete snapshot; a later writer can add a
  * scope after the manager releases that scope's lock.
  *
- * A PDPP source key is the last path segment of its id (the rule the
- * declaration registry uses). `listConnections` already hides
- * deleted connections, and `deleteConnection` is idempotent.
+ * The verified connector manifest identifies canonical source bindings.
+ * A source-id suffix is the compatibility fallback for an older connector
+ * without retained declarations.
  */
 
 import { legacyScopesOfConnector } from "@opendatalabs/personal-server-ts-core/legacy-projection";
@@ -81,11 +81,19 @@ export async function eraseConnectorLeftovers(
       "Sync manager is unavailable for durable connector deletion",
     );
   }
+  const declaredSources = streamScopes.sourceIdsDeclaredByConnector(connector);
   for (const scope of scopes) {
     const result = await deps.syncManager!.deleteScope(scope);
     if (
       !result.durable ||
-      Object.values(result.steps).some((step) => step.status !== "ok")
+      result.pendingBlobDeletion ||
+      (result.steps.gateway.status !== "ok" &&
+        !(
+          result.steps.gateway.status === "skipped" &&
+          result.steps.gateway.reason === "not-registered"
+        )) ||
+      result.steps.storage.status !== "ok" ||
+      result.steps.local.status !== "ok"
     ) {
       throw new Error(`Durable deletion of ${scope} did not complete`);
     }
@@ -116,7 +124,12 @@ export async function eraseConnectorLeftovers(
   }
   if (!deps.pdpp) return;
   for (const sourceId of deps.pdpp.sourceIds) {
-    if (sourceKeyOf(sourceId) !== connector) continue;
+    if (
+      declaredSources.length > 0
+        ? !declaredSources.includes(sourceId)
+        : sourceKeyOf(sourceId) !== connector
+    )
+      continue;
     for (const binding of deps.pdpp.store.listConnections(sourceId)) {
       deps.pdpp.store.deleteConnection(binding.instance);
     }

@@ -1,3 +1,4 @@
+import type { SourceDeleteAdmission } from "../localdb/source-delete-admission.js";
 import {
   AdditionsBudget,
   AdditionsBudgetExceeded as BudgetExceeded,
@@ -107,6 +108,7 @@ export class AdditionsRecoveryError extends Error {
 }
 
 export interface DurableAdditionsOptions {
+  readonly sourceAdmission?: SourceDeleteAdmission;
   /** Transient operator observation; never persisted in ledgers or summaries. */
   onRecoveryDiagnostic?: (event: AdditionsRecoveryDiagnostic) => void;
   ownerAddress: string;
@@ -893,8 +895,10 @@ export function createDurableAdditions(
     };
   }
 
-  return {
-    async summarize(input) {
+  const recoveries = {
+    async summarize(
+      input: Parameters<DurableAdditionsService["summarize"]>[0],
+    ) {
       const budget = new ReadBudget(options);
       if (
         budget.limited &&
@@ -1080,7 +1084,9 @@ export function createDurableAdditions(
       }
       return result;
     },
-    async recordUpload(version, proof) {
+    async recordUpload(
+      ...[version, proof]: Parameters<DurableAdditionsService["recordUpload"]>
+    ) {
       if (isSystemScope(version.scope)) return;
       // Optional optimization only. Correctness always comes from read recovery.
       try {
@@ -1125,6 +1131,18 @@ export function createDurableAdditions(
         /* Next reader retries. */
       }
     },
+  };
+  return {
+    summarize: (input) =>
+      options.sourceAdmission?.write({ allSources: true }, () =>
+        recoveries.summarize(input),
+      ) ?? recoveries.summarize(input),
+    recordUpload: (version, proof) =>
+      options.sourceAdmission
+        ?.write({ scope: version.scope }, () =>
+          recoveries.recordUpload(version, proof),
+        )
+        .catch(() => undefined) ?? recoveries.recordUpload(version, proof),
     async deleteScope(scope, deletion) {
       deletion?.signal?.throwIfAborted();
       options.signal?.throwIfAborted();

@@ -898,6 +898,8 @@ export function createReplicaReceiver(deps: {
             throw new Error("corrupt replica blob bytes");
         const id = input.copy.id;
         return copyTransaction(input.credential, () => {
+          for (const op of envelope.operations)
+            store.assertSourceWriteOpen(op.connectionId, op.sourceId);
           const held = (blobId: string, size: number) =>
             verifyBinary(
               db,
@@ -1021,6 +1023,8 @@ export function createReplicaReceiver(deps: {
         })),
       ]);
       view.exclusive(() => {
+        for (const op of envelope.operations)
+          store.assertSourceWriteOpen(op.connectionId, op.sourceId);
         const previous = db
           .prepare("SELECT * FROM pdpp_replica_pending_batches WHERE id=?")
           .get(input.id) as PendingBatch | undefined;

@@ -74,6 +74,8 @@ export interface LegacyWriteSeal {
    * (and runs nothing) when refused.
    */
   commit<T>(write: (hold: LegacyWriteHold) => T | Promise<T>): Promise<T>;
+  /** Enroll staging that calls back into the seal when it publishes. */
+  admitScopeWork?<T>(scope: string, work: () => Promise<T>): Promise<T>;
   /** Run a pure removal with proof of the seal for nested storage calls. */
   commitRemoval?<T>(
     work: (hold: LegacyWriteHold) => T | Promise<T>,
@@ -146,6 +148,8 @@ export function createLegacyWriteSeal(
         );
       return result.value;
     },
+    admitScopeWork: (scope, work) =>
+      input.sourceAdmission?.write({ scope }, work) ?? work(),
     commitRemoval: (work) =>
       input.authority.commitRemoval(() => work(holdFor(false))),
     remove: (work) => input.authority.commitRemoval(work),

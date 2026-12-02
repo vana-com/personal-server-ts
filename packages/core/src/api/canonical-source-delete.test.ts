@@ -180,6 +180,24 @@ describe("deleteCanonicalSource", () => {
     expect(deleted).toContain("meta.profile");
   });
 
+  it("refuses Instagram deletion before touching a scope claimed by Facebook", async () => {
+    const streamScopes = createStreamScopeResolver(
+      ["instagram", "facebook"].map((source) => ({
+        connector: "meta",
+        sourceId: `https://registry.pdpp.dev/sources/${source}`,
+        streams: ["profile"],
+      })),
+    );
+    const { deps, deleted, resetConnection } = setup({
+      storedScopes: ["instagram.profile", "meta.profile"],
+    });
+    await expect(
+      deleteCanonicalSource({ ...deps, streamScopes }, "instagram"),
+    ).rejects.toMatchObject({ errorCode: "SOURCE_DELETE_SCOPE_AMBIGUOUS" });
+    expect(deleted).toEqual([]);
+    expect(resetConnection).not.toHaveBeenCalled();
+  });
+
   it("whole-source deletion includes every verified sibling connector scope", async () => {
     const streamScopes = createStreamScopeResolver(
       ["oura", "oura-browser"].map((connector) => ({

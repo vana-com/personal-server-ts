@@ -93,6 +93,55 @@ describe("eraseConnectorLeftovers", () => {
     expect(scopes.size).toBe(0);
   });
 
+  it("erases Instagram bindings when the verified method key is Meta", async () => {
+    const sourceId = "https://registry.pdpp.dev/sources/instagram";
+    const { storage } = fakeStorage();
+    const { pdpp, erased } = fakeRecords({ [sourceId]: ["instagram:owner"] }, [
+      sourceId,
+    ]);
+    await eraseConnectorLeftovers("meta", {
+      storage,
+      pdpp,
+      syncManager: fakeSyncManager(storage),
+      manifests: [
+        JSON.stringify({
+          connector_key: "meta",
+          version: "1",
+          source: { id: sourceId },
+          streams: [{ name: "profile", primary_key: ["id"] }],
+        }),
+      ],
+    });
+    expect(erased).toEqual(["instagram:owner"]);
+  });
+
+  it("settles a declared scope that was never registered", async () => {
+    const { storage } = fakeStorage();
+    await expect(
+      eraseConnectorLeftovers("meta", {
+        storage,
+        manifests: [
+          JSON.stringify({
+            connector_key: "meta",
+            version: "1",
+            source: { id: "https://registry.pdpp.dev/sources/instagram" },
+            streams: [{ name: "profile", primary_key: ["id"] }],
+          }),
+        ],
+        syncManager: {
+          deleteScope: async () => ({
+            durable: true,
+            steps: {
+              gateway: { status: "skipped", reason: "not-registered" },
+              storage: { status: "ok" },
+              local: { status: "ok", deletedCount: 0 },
+            },
+          }),
+        } as never,
+      }),
+    ).resolves.toBeUndefined();
+  });
+
   it("does not report deletion success while an owned scope remains in raw storage", async () => {
     const manifest = {
       connector_key: "meta",

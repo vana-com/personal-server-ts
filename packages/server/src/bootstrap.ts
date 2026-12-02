@@ -179,7 +179,10 @@ import { createFilePendingBlobDeletionStore } from "./pending-blob-deletions.js"
 import { createFileUploadAttemptStore } from "./upload-attempts.js";
 import type { Hono } from "hono";
 import { createApp, type IdentityInfo } from "./app.js";
-import { cleanupExpiredScopeImports } from "./routes/chunked-scope-import.js";
+import {
+  cleanupExpiredScopeImports,
+  eraseScopeImportSessions,
+} from "./routes/chunked-scope-import.js";
 import { createPdppAuthDeps } from "./pdpp/bootstrap.js";
 import {
   createPdppRecordsDeps,
@@ -662,6 +665,23 @@ async function bootstrapServer(
 
   const db = initializeDatabase(indexPath);
   const sourceDeletes = sourceDeleteJournal(db);
+  function assertEraseAvailable(): void {
+    // A replica installation retains source payloads outside canonical
+    // rows, including operations that a peer may still need to recover.
+    if (
+      db
+        .prepare(
+          "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'pdpp_replica_own_writes'",
+        )
+        .get()
+    ) {
+      throw new ProtocolError(
+        409,
+        "SOURCE_DELETE_REPLICA_ERASURE_UNAVAILABLE",
+        "This server cannot erase the source's retained replica history.",
+      );
+    }
+  }
   // The one seal every legacy file and row is made durable through. It asks
   // the authority above under the module's lock; nothing else decides.
   const legacyWriteSeal = createLegacyWriteSeal({
@@ -949,6 +969,8 @@ async function bootstrapServer(
   const viewChanges = createViewChanges();
   let openingLocalSync: Promise<LocalSync> | undefined;
   let resumingSourceDeletes: Promise<void> | undefined;
+  let sourceDeleteRetry: ReturnType<typeof setTimeout> | undefined;
+  let sourceDeleteDelay = 250;
   let resumeSourceDeletes = async (): Promise<void> => {};
   const accountStorageMode = accountStorageModeFor(
     accountStorageModeOf(accountModeAuthority),
@@ -1104,13 +1126,15 @@ async function bootstrapServer(
           resolveArtifact: (digest) =>
             manifestArtifactResolver(pdppAuth?.retainedManifests ?? [])(digest),
           streamScopeManifests: () => pdppAuth?.retainedManifests ?? [],
-          eraseLegacy: (connector) =>
-            eraseConnectorLeftovers(connector, {
+          eraseLegacy: (connector) => {
+            assertEraseAvailable();
+            return eraseConnectorLeftovers(connector, {
               storage: rawDataStorage,
               ...(syncManager && { syncManager }),
               pdpp: pdppConnections,
               manifests: pdppAuth?.retainedManifests ?? [],
-            }),
+            });
+          },
           // A deleted connection's encrypted log objects leave storage once
           // its delete settled. Only a server that deletes from storage can
           // (see `logErasurePorts`); the ports are read when an erasure runs.
@@ -1277,6 +1301,7 @@ async function bootstrapServer(
     serverSigner
   ) {
     additions = createDurableAdditions({
+      sourceAdmission: sourceDeletes.admission,
       onPublicationBlocked: (error) =>
         logger.warn(
           { code: error.code, retryable: error.retryable },
@@ -1916,6 +1941,10 @@ async function bootstrapServer(
         listConnections: sourceStore.listConnections,
         binding: sourceStore.getInstanceBinding,
         heldStreams: sourceStore.listHeldStreams,
+        assertEraseAvailable,
+        hasHeldData: sourceStore.hasHeldSourceData,
+        eraseScopeArtifacts: (scope) =>
+          eraseScopeImportSessions(hierarchyOptions, scope),
         backfill: sourceStore.backfillSourceForDelete,
       },
       syncManager,
@@ -1923,6 +1952,8 @@ async function bootstrapServer(
     };
   resumeSourceDeletes = () => {
     if (backgroundClosed || !canonicalSourceDelete) return Promise.resolve();
+    clearTimeout(sourceDeleteRetry);
+    sourceDeleteRetry = undefined;
     return (resumingSourceDeletes ??= (async () => {
       for (const intent of sourceDeletes.pending()) {
         try {
@@ -1940,6 +1971,17 @@ async function bootstrapServer(
       }
     })().finally(() => {
       resumingSourceDeletes = undefined;
+      if (backgroundClosed) return;
+      if (!sourceDeletes.pending().length) {
+        sourceDeleteDelay = 250;
+        return;
+      }
+      sourceDeleteRetry = setTimeout(
+        () => void resumeSourceDeletes(),
+        sourceDeleteDelay,
+      );
+      sourceDeleteRetry.unref();
+      sourceDeleteDelay = Math.min(sourceDeleteDelay * 2, 30_000);
     }));
   };
 
@@ -2058,11 +2100,13 @@ async function bootstrapServer(
     streamSyncIntake,
     streamSyncConnectionDelete: localSyncSource
       ? {
-          requestConnectionDelete: async (connector, request) =>
-            (await localSyncSource()).deleter.requestConnectionDelete(
+          requestConnectionDelete: async (connector, request) => {
+            assertEraseAvailable();
+            return (await localSyncSource()).deleter.requestConnectionDelete(
               connector,
               request,
-            ),
+            );
+          },
           readConnectionLifetime: async (connector) =>
             (await localSyncSource()).deleter.readConnectionLifetime(connector),
           deleteStatus: async (connector) =>
@@ -2111,6 +2155,7 @@ async function bootstrapServer(
     };
     // The importer writes through the stores that close below.
     await attempt(() => importWaker?.stop());
+    clearTimeout(sourceDeleteRetry);
     await attempt(() => resumingSourceDeletes);
     await attempt(() => clearRegistrationPoll());
     // Before the database closes: abort the running step and let it settle.

@@ -1,6 +1,5 @@
 import type { Database } from "better-sqlite3";
 import {
-  bumpDeleteEpoch,
   createSourceDeleteAdmission,
   SourceWriteFencedError,
   type SourceDeleteIntent,
@@ -36,11 +35,6 @@ export function sourceDeleteJournal(db: Database): SourceDeleteJournal {
       intent TEXT NOT NULL
     );
     CREATE INDEX IF NOT EXISTS pending_source_delete ON source_delete_intents(delete_id);
-    CREATE TABLE IF NOT EXISTS source_delete_epochs (
-      source_id TEXT PRIMARY KEY,
-      epoch INTEGER NOT NULL,
-      delete_id TEXT NOT NULL
-    );
   `);
   return attachJournal(db);
 }
@@ -70,11 +64,8 @@ function attachJournal(db: Database): SourceDeleteJournal {
             "INSERT INTO source_delete_intents VALUES (?, ?, ?)",
           );
           const body = JSON.stringify(intent);
-          for (const sourceId of intent.sourceIds) {
-            const bump = bumpDeleteEpoch("source", sourceId, intent.id);
-            db.prepare(bump.sql).run(...(bump.params ?? []));
+          for (const sourceId of intent.sourceIds)
             save.run(sourceId, intent.id, body);
-          }
           return intent;
         })
         .immediate(),
