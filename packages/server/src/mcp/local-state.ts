@@ -28,9 +28,6 @@ export async function openLocalMcpState(options: {
   try {
     return await openMcpDurableState({ path: options.path, key });
   } catch (error) {
-    // Operating-system I/O failures do not establish that the file is
-    // corrupt. Report them without moving the owner's saved connections.
-    if (error && typeof error === "object" && "syscall" in error) throw error;
     const aside = `${options.path}.unreadable-${Date.now()}`;
     await rename(options.path, aside);
     options.logger?.warn(

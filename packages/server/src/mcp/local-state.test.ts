@@ -1,4 +1,4 @@
-import { mkdtemp, readdir, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomBytes } from "node:crypto";
@@ -104,5 +104,18 @@ describe("openLocalMcpState", () => {
     expect(files.some((f) => f.startsWith("mcp-state.json.unreadable-"))).toBe(
       true,
     );
+  });
+
+  it("starts empty and moves an unreadable directory aside", async () => {
+    const directory = await tempDir();
+    const path = join(directory, "mcp-state.json");
+    await mkdir(path);
+
+    const state = await openLocalMcpState({ path, masterKey: randomBytes(32) });
+
+    expect(await state.connections.list()).toEqual([]);
+    const files = await readdir(directory);
+    expect(files).toHaveLength(1);
+    expect(files[0]).toMatch(/^mcp-state\.json\.unreadable-/);
   });
 });
