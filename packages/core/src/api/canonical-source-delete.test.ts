@@ -188,6 +188,38 @@ describe("deleteCanonicalSource", () => {
     expect(deleted.sort()).toEqual(["oura-browser.sleep", "oura.sleep"]);
   });
 
+  it("does not expand a whole-source deletion into an overlapping connector's other source", async () => {
+    const streamScopes = createStreamScopeResolver([
+      {
+        connector: "oura",
+        sourceId: "https://registry.pdpp.dev/sources/oura",
+        streams: ["sleep"],
+      },
+      {
+        connector: "oura-browser",
+        sourceId: "https://registry.pdpp.dev/sources/oura",
+        streams: ["sleep"],
+      },
+      {
+        connector: "oura-browser",
+        sourceId: "https://registry.pdpp.dev/sources/browser-history",
+        streams: ["visits"],
+      },
+    ]);
+    const { deps, deleted } = setup({
+      storedScopes: [
+        "oura.sleep",
+        "oura-browser.sleep",
+        "browser-history.visits",
+        "oura-browser.visits",
+      ],
+    });
+
+    await deleteCanonicalSource({ ...deps, streamScopes }, "oura");
+
+    expect(deleted.sort()).toEqual(["oura-browser.sleep", "oura.sleep"]);
+  });
+
   it("decides ownership inside the first hold, not when the request arrived", async () => {
     const open = fixedLegacyWriteSeal("unswitched");
     let owned = false;

@@ -138,7 +138,8 @@ function sourceOf(
     .map(([key]) => key);
   const scopes = new Set(named);
   for (const key of candidates) {
-    for (const scope of byConnector.get(key) ?? []) scopes.add(scope);
+    for (const scope of byConnector.get(key) ?? [])
+      if (source.has(scope)) scopes.add(scope);
   }
   return { scopes: [...scopes].sort(), candidates };
 }
