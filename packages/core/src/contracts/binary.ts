@@ -38,11 +38,33 @@ export function binaryFilename(request: Request): string | undefined {
   const explicit = request.headers.get("x-filename");
   if (explicit) return explicit;
   const disposition = request.headers.get("content-disposition");
-  const match = disposition?.match(/filename(\*)?="?([^";]+)"?/i);
-  if (!match) return undefined;
-  const [, extended, value] = match;
-  // Only filename* uses percent encoding. A plain filename is literal.
-  return extended ? decodeURIComponent(value.replace(/^UTF-8''/i, "")) : value;
+  if (!disposition) return undefined;
+  const parameters = Array.from(
+    disposition.matchAll(
+      /(?:^|;)\s*filename(\*)?\s*=\s*(?:"([^"]*)"|([^;]*))/gi,
+    ),
+  );
+  const extended = parameters.find((match) => match[1]);
+  const selected = extended ?? parameters.find((match) => !match[1]);
+  if (!selected) return undefined;
+  const value = (selected[2] ?? selected[3] ?? "").trim();
+  if (!selected[1]) return value;
+  const encoded = value.replace(/^UTF-8''/i, "");
+  try {
+    return decodeURIComponent(encoded);
+  } catch {
+    return undefined;
+  }
+}
+
+/** Build a safe download disposition with an ASCII fallback and UTF-8 name. */
+export function binaryContentDisposition(filename: string): string {
+  const fallback = filename.replace(/[\u0000-\u001f\u007f-\uffff%"\\]/g, "_");
+  const encoded = encodeURIComponent(filename).replace(
+    /['()*]/g,
+    (character) => `%${character.charCodeAt(0).toString(16).toUpperCase()}`,
+  );
+  return `attachment; filename="${fallback}"; filename*=UTF-8''${encoded}`;
 }
 
 export interface BinaryEnvelopeData extends Record<string, unknown> {

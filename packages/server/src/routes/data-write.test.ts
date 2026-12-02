@@ -319,6 +319,17 @@ describe("POST /v1/data/:scope with a write session", () => {
     );
   });
 
+  it("accepts a signed upload when filename* overrides a plain filename", async () => {
+    const bytes = new TextEncoder().encode("signed binary payload");
+    const filename = "budget € report.pdf";
+    const res = await sessionBinaryWrite(app, SCOPE, bytes, {
+      contentType: "application/pdf",
+      filename,
+      contentDisposition: `attachment; filename="budget report.pdf"; filename*=UTF-8''budget%20%E2%82%AC%20report.pdf`,
+    });
+    expect(res.status).toBe(201);
+  });
+
   it("rejects a binary session write whose headers differ from the signed representation", async () => {
     const bytes = new TextEncoder().encode("%PDF-1.7 fake report");
     const signedBytes = await binaryWriteSignedBytes({

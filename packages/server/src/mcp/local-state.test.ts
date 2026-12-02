@@ -1,8 +1,15 @@
-import { mkdir, mkdtemp, readdir, rm } from "node:fs/promises";
+import {
+  mkdir,
+  mkdtemp,
+  readdir,
+  rm,
+  writeFile,
+  readFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomBytes } from "node:crypto";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { createMcpConnection } from "@opendatalabs/personal-server-ts-core/mcp";
 import { openLocalMcpState } from "./local-state.js";
 
@@ -15,6 +22,7 @@ async function tempDir(): Promise<string> {
 }
 
 afterEach(async () => {
+  vi.restoreAllMocks();
   await Promise.all(
     directories.splice(0).map((d) => rm(d, { recursive: true, force: true })),
   );
@@ -117,5 +125,32 @@ describe("openLocalMcpState", () => {
     const files = await readdir(directory);
     expect(files).toHaveLength(1);
     expect(files[0]).toMatch(/^mcp-state\.json\.unreadable-/);
+  });
+
+  it("preserves both unreadable backups when recoveries share a timestamp", async () => {
+    const directory = await tempDir();
+    const path = join(directory, "mcp-state.json");
+    const original = "first damaged connection state";
+    await writeFile(path, original);
+    vi.spyOn(Date, "now").mockReturnValue(123456789);
+    const first = await openLocalMcpState({ path, masterKey: randomBytes(32) });
+    await first.close();
+
+    await writeFile(path, "second damaged connection state");
+    const second = await openLocalMcpState({
+      path,
+      masterKey: randomBytes(32),
+    });
+    await second.close();
+
+    const backups = (await readdir(directory)).filter((name) =>
+      name.startsWith("mcp-state.json.unreadable-"),
+    );
+    expect(backups).toHaveLength(2);
+    expect(
+      await Promise.all(
+        backups.map((name) => readFile(join(directory, name), "utf8")),
+      ),
+    ).toContain(original);
   });
 });

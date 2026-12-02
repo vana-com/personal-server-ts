@@ -493,6 +493,47 @@ describe("§9 AS item 20 — refresh reuse burns the family", () => {
 });
 
 describe("§9 AS item 5 — Source validation failures map to RFC 9396", () => {
+  it.each(["", "   "])("rejects blank client_display.name %j", async (name) => {
+    const body = selectionBody() as Record<string, unknown>;
+    body.client_display = { name };
+    const response = await post("/pdpp/v1/authorize", body);
+    expect(response.status).toBe(400);
+    expect((await response.json()).error_description).toMatch(/name/i);
+  });
+
+  it.each(
+    [
+      "client_display.uri",
+      "client_display.logo_uri",
+      "client_display.policy_uri",
+      "client_display.tos_uri",
+    ].flatMap((field) =>
+      [42, {}, [], null, "", "  "].map((value) => [field, value] as const),
+    ),
+  )("rejects invalid %s value %j", async (field, value) => {
+    const body = selectionBody() as Record<string, unknown>;
+    const clientDisplay = { name: "Concert Finder" } as Record<string, unknown>;
+    clientDisplay[field.split(".")[1]!] = value;
+    body.client_display = clientDisplay;
+    const response = await post("/pdpp/v1/authorize", body);
+    expect(response.status).toBe(400);
+    expect((await response.json()).error_description).toMatch(
+      /client_display/i,
+    );
+  });
+
+  it("accepts a name and valid client display URLs", async () => {
+    const body = selectionBody() as Record<string, unknown>;
+    body.client_display = {
+      name: "Concert Finder",
+      uri: "https://app.example/",
+      logo_uri: "https://app.example/logo.png",
+      policy_uri: "https://app.example/privacy",
+      tos_uri: "https://app.example/terms",
+    };
+    expect((await post("/pdpp/v1/authorize", body)).status).toBe(201);
+  });
+
   it("returns 400 when client_display.name is not a string", async () => {
     const body = selectionBody() as Record<string, unknown>;
     body.client_display = { name: 42 };

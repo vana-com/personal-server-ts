@@ -1,5 +1,5 @@
-import { createHash } from "node:crypto";
-import { rename } from "node:fs/promises";
+import { createHash, randomBytes } from "node:crypto";
+import { lstat, link, rename, unlink } from "node:fs/promises";
 import type { Logger } from "../logger/index.js";
 import { openMcpDurableState, type McpDurableState } from "./durable-state.js";
 
@@ -28,12 +28,36 @@ export async function openLocalMcpState(options: {
   try {
     return await openMcpDurableState({ path: options.path, key });
   } catch (error) {
-    const aside = `${options.path}.unreadable-${Date.now()}`;
-    await rename(options.path, aside);
+    const aside = await moveUnreadableStateAside(options.path);
     options.logger?.warn(
       { err: error, movedTo: aside },
       "MCP state could not be read; starting with no MCP connections",
     );
     return openMcpDurableState({ path: options.path, key });
+  }
+}
+
+async function moveUnreadableStateAside(path: string): Promise<string> {
+  for (;;) {
+    const aside = `${path}.unreadable-${Date.now()}-${randomBytes(6).toString("hex")}`;
+    try {
+      if ((await lstat(path)).isDirectory()) {
+        try {
+          await lstat(aside);
+          continue;
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+        }
+        await rename(path, aside);
+      } else {
+        // link creates the backup only if its name is still unused.
+        await link(path, aside);
+        await unlink(path);
+      }
+      return aside;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "EEXIST") continue;
+      throw error;
+    }
   }
 }

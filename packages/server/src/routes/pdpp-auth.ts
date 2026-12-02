@@ -432,6 +432,39 @@ export function pdppAsMetadataHandler(
   };
 }
 
+const CLIENT_DISPLAY_FIELDS = [
+  "name",
+  "uri",
+  "logo_uri",
+  "policy_uri",
+  "tos_uri",
+] as const;
+
+function validateClientDisplay(value: unknown): string | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    return "client_display must be an object";
+  }
+  const display = value as Record<string, unknown>;
+  for (const field of CLIENT_DISPLAY_FIELDS) {
+    if (!Object.hasOwn(display, field)) continue;
+    const fieldValue = display[field];
+    if (typeof fieldValue !== "string" || fieldValue.trim() === "") {
+      return `client_display.${field} must be a non-empty string`;
+    }
+    if (field !== "name") {
+      try {
+        const url = new URL(fieldValue);
+        if (url.protocol !== "https:" || url.username || url.password) {
+          throw new Error("invalid URL");
+        }
+      } catch {
+        return `client_display.${field} must be a valid https URL`;
+      }
+    }
+  }
+  return null;
+}
+
 export function pdppAuthRoutes(deps: PdppAuthRouteDeps): Hono {
   const app = new Hono();
 
@@ -648,7 +681,13 @@ export function pdppAuthRoutes(deps: PdppAuthRouteDeps): Hono {
       state?: string;
       code_challenge?: string;
       code_challenge_method?: string;
-      client_display?: { name: string };
+      client_display?: {
+        name: string;
+        uri?: string;
+        logo_uri?: string;
+        policy_uri?: string;
+        tos_uri?: string;
+      };
     };
     try {
       body = await c.req.json();
@@ -656,16 +695,12 @@ export function pdppAuthRoutes(deps: PdppAuthRouteDeps): Hono {
       return errorResponse(c, 400, "invalid_request", "body must be JSON");
     }
 
-    if (
-      body.client_display !== undefined &&
-      typeof body.client_display?.name !== "string"
-    ) {
-      return errorResponse(
-        c,
-        400,
-        "invalid_request",
-        "client_display.name must be a string",
-      );
+    const clientDisplayFailure =
+      body.client_display === undefined
+        ? null
+        : validateClientDisplay(body.client_display);
+    if (clientDisplayFailure) {
+      return errorResponse(c, 400, "invalid_request", clientDisplayFailure);
     }
 
     const details = body.authorization_details;
