@@ -1041,20 +1041,22 @@ async function bootstrapServer(
    */
   let legacyDeletePorts: LegacyDeletePorts | undefined;
   let legacyRetirePorts: LegacyRetirePipelinePorts | undefined;
+  /** The stream-sync database of this owner; it exists once a sync opened it. */
+  const localDatabaseFile = () =>
+    join(
+      storageRoot,
+      "localdb",
+      encodeURIComponent(
+        localDatabaseName(serverOwner!, streamSyncNetwork(config.gateway)),
+      ) + ".sqlite",
+    );
   async function getLocalSync(): Promise<LocalSync> {
     requireStreamMode();
     if (localSync) return localSync;
     openingLocalSync ??= (async () => {
-      const directory = join(storageRoot, "localdb");
-      await mkdir(directory, { recursive: true });
+      await mkdir(dirname(localDatabaseFile()), { recursive: true });
       const network = streamSyncNetwork(config.gateway);
-      const driver = openBetterSqlite3(
-        join(
-          directory,
-          encodeURIComponent(localDatabaseName(serverOwner!, network)) +
-            ".sqlite",
-        ),
-      );
+      const driver = openBetterSqlite3(localDatabaseFile());
       try {
         // Every write the sync engine makes goes through the driver this
         // returns, so the recorder sees each commit.
@@ -1705,6 +1707,40 @@ async function bootstrapServer(
       "Replica writer identity rotation requested by the host",
     );
 
+  // Replica history cannot be erased, so a source delete accepted before this
+  // boot turned replication on (admission refuses a new one) must finish
+  // before the first baseline copies the source into that history. Intents in
+  // this database are read by the replication host itself. A switched
+  // account keeps its intent in the stream-sync database, which only a
+  // client's sync cycle resumes, so asking also runs it here. An account
+  // whose mode is unknown is asked again until it is known.
+  let driveSwitchedDeletes: Promise<unknown> | undefined;
+  const switchedSourceDeletesOwed = async (): Promise<boolean> => {
+    if (!localSyncSource) return false;
+    const mode = accountStorageMode.read();
+    if (mode === "unknown")
+      // Nothing can be asked of a database that was never opened.
+      return access(localDatabaseFile()).then(
+        () => true,
+        () => false,
+      );
+    if (mode !== "switched") return false;
+    const { deleter } = await localSyncSource();
+    if (!(await deleter.deletesOwed())) return false;
+    driveSwitchedDeletes ??= deleter
+      .resumeDeletes()
+      .catch((error: unknown) =>
+        logger.warn(
+          { error },
+          "Switched source deletion still needs to finish",
+        ),
+      )
+      .finally(() => {
+        driveSwitchedDeletes = undefined;
+      });
+    return true;
+  };
+
   // The replication runtime: receiver, transport worker and coordinator
   // driver. Only behind an open door; a flag-off boot constructs none of it.
   // It needs the owner, this server's registered key and the retained
@@ -1743,6 +1779,7 @@ async function bootstrapServer(
                 signer: serverSigner,
               }),
             logger,
+            sourceDeletesOwed: switchedSourceDeletesOwed,
           })
         : { state: "blocked", reason: "missing_owner_key_or_declarations" };
     if (nodeReplication.state === "blocked")

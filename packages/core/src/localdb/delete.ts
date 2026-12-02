@@ -184,6 +184,12 @@ export interface ConnectionDeleter {
   readConnectionLifetime(connector: string): Promise<string>;
   resumeDeletes(): Promise<readonly PendingDelete[]>;
   /**
+   * Whether a delete's intent row is still stored here: a delete that was
+   * accepted and has not run to its end, `eraseLegacy` included. Reads no
+   * registry and starts nothing.
+   */
+  deletesOwed(): Promise<boolean>;
+  /**
    * What is left of the connector's delete here, in three parts
    * (`delete-status.ts`). A fact of this device's last pass, not a guess: a
    * part no pass has judged yet is `pending`.
@@ -1619,6 +1625,11 @@ export function createConnectionDeleter(
     },
     resumeDelete,
     startDeletes,
+    async deletesOwed() {
+      return (
+        (await deps.db.query("SELECT 1 FROM delete_intents LIMIT 1")).length > 0
+      );
+    },
     deleteStatus,
     deleteStatusSnapshot,
     /**

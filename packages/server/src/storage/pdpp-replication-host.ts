@@ -35,6 +35,7 @@ import {
 import { createReplicaReceiver } from "./pdpp-replication-receiver.js";
 import { createReplicaTransportWorker } from "./pdpp-replication-transport.js";
 import { enableReplicaWriterIdentity } from "./pdpp-replica-writer-identity.js";
+import { existingSourceDeleteJournal } from "./source-delete-journal.js";
 
 /**
  * Desktop step bound (host contract §6): 50 units, 64 MiB. Bytes stay
@@ -43,6 +44,8 @@ import { enableReplicaWriterIdentity } from "./pdpp-replica-writer-identity.js";
  * defer it forever.
  */
 export const NODE_REPLICATION_BUDGET: ReplicaBudget = { units: 50 };
+/** How long the first baseline waits before it asks again whether a delete is owed. */
+export const NODE_REPLICATION_SOURCE_DELETE_WAIT_MS = 5_000;
 /** How long shutdown waits for an aborted step before closing storage. */
 export const NODE_REPLICATION_STOP_GRACE_MS = 5_000;
 
@@ -82,6 +85,13 @@ export function createNodeReplication(input: {
   timers?: ReplicationTimers;
   /** Worker options for tests (e.g. `now`, chunk sizes). */
   worker?: Partial<Parameters<typeof createReplicaTransportWorker>[0]>;
+  /**
+   * Whether a source delete that no `source_delete_intents` row records is
+   * still unfinished: a switched account keeps its intent in the stream-sync
+   * database, which this host cannot read. Intents in this database are
+   * always checked, with or without this.
+   */
+  sourceDeletesOwed?: () => boolean | Promise<boolean>;
 }): NodeReplication {
   const plan = planReplicationHost(input);
   if (plan.state === "blocked") return plan;
@@ -158,9 +168,23 @@ export function createNodeReplication(input: {
     unsupported: [],
     nextWake: undefined,
   });
+  // The first baseline copies every canonical row into replica history, and
+  // peers can only write after it. A source delete accepted before this boot
+  // turned replication on is refused no more once it is durable (it may run
+  // to the end), and it cannot erase replica history. So that history must
+  // not begin while the delete is unfinished, or the delete would report
+  // done with the source's payload still held.
+  const deletesOwed = async (): Promise<boolean> =>
+    (existingSourceDeleteJournal(input.db)?.pending().length ?? 0) > 0 ||
+    (await input.sourceDeletesOwed?.()) === true;
   const stepper: ReplicationStepper = {
     async step(step) {
       if (!ready) {
+        if (await deletesOwed())
+          return {
+            ...idle(),
+            nextWake: now() + NODE_REPLICATION_SOURCE_DELETE_WAIT_MS,
+          };
         const own = await enableReplicaWriterIdentity({
           db: input.db,
           owner,

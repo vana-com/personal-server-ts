@@ -128,6 +128,10 @@ it("flag on: the runtime starts with the background services and stops on cleanu
   expect(report?.waits).toEqual([
     expect.objectContaining({ id: "writer-identity" }),
   ]);
+  // `trigger` joined the step `start` began, and that step's own re-run
+  // (`again`) may still be in flight: the wake is armed once it settles.
+  while (runtime.driver.status().stepping)
+    await new Promise((resolve) => setImmediate(resolve));
   expect(runtime.driver.status().nextWakeAt).toBeDefined();
   await context.cleanup();
   ctx = undefined;

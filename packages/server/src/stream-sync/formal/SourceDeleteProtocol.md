@@ -47,10 +47,18 @@ data even when a connection has no records.
 Replica history is still a separate protocol obligation. The existing replica
 journal and own-write log reject deletes. The replica host contract retains
 published operations and received custody for rebaseline, completion
-dependencies, and peer merge. Source deletion refuses before any mutation
-when it finds that store. The successful path is available only to the
-unswitched full server. If the Account switches while an intent is pending,
-the same gate also covers local sync apply, seed staging and blob writes.
+dependencies, and peer merge. Source deletion refuses at admission, before
+any mutation, when it finds that store. Once an intent is durable the run
+no longer asks, so a delete accepted before replication was enabled can
+finish. That is safe only if replica history for the source cannot begin
+while the delete is pending. Replica history begins at the first baseline,
+which copies every canonical row, and peers write only after it. The host
+therefore holds the first baseline while a delete is owed: an intent in
+`source_delete_intents`, or a switched delete's intent in the stream-sync
+database (`deleter.deletesOwed`; with the mode unknown, held if that
+database exists). The successful path is available only to the unswitched
+full server. If the Account switches while an intent is pending, the same
+gate also covers local sync apply, seed staging and blob writes.
 
 ## Writer boundaries
 
@@ -62,6 +70,7 @@ same commit boundaries.
 | Canonical ingest, replace, batch replace, record tombstones, completion receipts and blob claims | `server/src/storage/pdpp-records-sqlite-store.ts`, `connectionMutation`                                                     | The mutation defaults to a gated write. Pure removals opt in to their own path. Writes check the registered source before running; the batch holds one enclosing transaction.                        |
 | Registration and bootstrap repair, including Oura and the connection route                       | `server/src/storage/pdpp-records-sqlite-store.ts`, `registerConnection`                                                     | Checks the incoming source ID and any existing binding in the same transaction as registration.                                                                                                      |
 | Replica import, preview, direct and copy staging, and reconciliation                             | `server/src/storage/pdpp-replication-receiver.ts`, `importParsed` and `preview.show`; `pdpp-replica-reconciler.ts`, `drain` | Import, preview and both staging routes check each operation's source within the replica transaction. Reconciliation holds fenced instances in its queue.                                            |
+| First replica baseline                                                                           | `server/src/storage/pdpp-replication-host.ts`, `stepper.step`                                                               | Before the writer identity and the baseline, asks whether a delete is owed (journal intent or stream-sync `deletesOwed`) and waits. Not covered by the TLA+ model.                                   |
 | Legacy owner ingest, download, staged-file recovery and index rebuild                            | `server/src/storage/node-data-storage.ts` and `import-operations.ts`                                                        | `commitLegacyScope` obtains a scope-specific hold inside the seal. The index and synchronous file writer check scope admission and the asynchronous file publisher requires the scope-specific hold. |
 | Block manifests and first-seen ledgers                                                           | `server/src/storage/node-data-storage.ts`, `writeBlockManifest` and `writeFirstSeenLedger`                                  | Block writes take the seal then the scope lock. Ledger writes enroll under the caller's scope lock. Both verify retained index evidence before publishing.                                           |
 | Chunked import sessions and gateway legacy upload/registration                                   | `server/src/routes/chunked-scope-import.ts` and `core/src/publication/publish.ts`                                           | Chunk session mutations and finalize enroll before touching staging; final publication takes the legacy seal. Gateway publication uses a scope-specific hold.                                        |

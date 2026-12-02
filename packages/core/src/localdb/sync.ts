@@ -555,6 +555,7 @@ export function createLocalSync(
       return result;
     },
     resumeDeletes: resume,
+    deletesOwed: () => deletes().deletesOwed(),
     deleteStatusSnapshot: (connector) =>
       deletes().deleteStatusSnapshot(connector),
     async deleteStatus(connector) {
