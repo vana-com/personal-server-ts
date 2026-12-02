@@ -178,6 +178,11 @@ export function createReplicaReceiver(deps: {
     )
       throw new Error("replica connection source or method mismatch");
   }
+  // These assertions run inside the same write transaction as the payload.
+  function assertSourceWritesOpen(operations: readonly ReplicaOperation[]) {
+    for (const op of operations)
+      store.assertSourceWriteOpen(op.connectionId, op.sourceId);
+  }
   /** Hide one key. Raises the connection's integrity epoch only when newly hidden. */
   function quarantineKey(
     instance: string,
@@ -369,6 +374,7 @@ export function createReplicaReceiver(deps: {
     declarations: deps.declarations,
     effects: {
       binding,
+      sourceWriteOpen: store.sourceWriteOpen,
       write,
       quarantineKey,
       quarantineConnection,
@@ -717,6 +723,7 @@ export function createReplicaReceiver(deps: {
     input: ImportBlobs,
   ): ReplicaMergePlan {
     for (const op of envelope.operations) validateMapping(op);
+    assertSourceWritesOpen(envelope.operations);
     for (const blob of input.blobs ?? []) {
       if (hash(blob.bytes) !== blob.blobId)
         throw new Error("corrupt replica blob bytes");
@@ -808,6 +815,7 @@ export function createReplicaReceiver(deps: {
     },
     preview: {
       show(id, envelope, blobsJson) {
+        assertSourceWritesOpen(envelope.operations);
         const encoded = canonicalJson(envelope);
         const row = db
           .prepare(
@@ -892,6 +900,7 @@ export function createReplicaReceiver(deps: {
             throw new Error("corrupt replica blob bytes");
         const id = input.copy.id;
         return copyTransaction(input.credential, () => {
+          assertSourceWritesOpen(envelope.operations);
           const held = (blobId: string, size: number) =>
             verifyBinary(
               db,
@@ -1015,6 +1024,7 @@ export function createReplicaReceiver(deps: {
         })),
       ]);
       view.exclusive(() => {
+        assertSourceWritesOpen(envelope.operations);
         const previous = db
           .prepare("SELECT * FROM pdpp_replica_pending_batches WHERE id=?")
           .get(input.id) as PendingBatch | undefined;
@@ -1349,6 +1359,9 @@ export function createReplicaReceiver(deps: {
     atomically<T>(run: () => T): T {
       return view.exclusive(run);
     },
+    /** Shared payload admission for transport writers that have no decoded source yet. */
+    assertSourceWriteOpen: store.assertSourceWriteOpen,
+    sourceWriteOpen: store.sourceWriteOpen,
     /** A full reconcile pass over retained history, finished in this call. */
     retry(input: { credential: unknown }): ReplicaMergePlan {
       authorize(input.credential);

@@ -178,3 +178,11 @@ export {
   type RetirementRows,
   type RetirementAuthority,
 } from "./legacy-retire-pipeline.js";
+export {
+  createSourceDeleteAdmission,
+  SourceWriteFencedError,
+  type SourceDeleteAdmission,
+  type SourceDeleteIntent,
+  type SourceDeleteJournal,
+} from "./source-delete-admission.js";
+export { bumpDeleteEpoch } from "./delete-epoch.js";

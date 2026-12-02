@@ -519,13 +519,16 @@ export function createIndexManager(
   // The `hold` parameters are compile-time proof that the caller is inside the
   // legacy-write seal; the row insert itself needs nothing from them.
   const manager: IndexManager = {
-    insert(_hold, entry) {
+    insert(hold, entry) {
+      hold.checkScope(entry.scope);
       const result = insertIfCurrentTransaction(entry);
       if (!result.ok) throw new Error("Unconditional insert was rejected");
       return result.entry;
     },
-    insertIfCurrent: (_hold, entry, precondition) =>
-      insertIfCurrentTransaction(entry, precondition),
+    insertIfCurrent(hold, entry, precondition) {
+      hold.checkScope(entry.scope);
+      return insertIfCurrentTransaction(entry, precondition);
+    },
     closeScopeForWrites(scope) {
       ensureScopeRevisionStmt.run({ scope });
       // Durable fail-closed marker. There is no HTTP reset path; clearing this
@@ -537,7 +540,8 @@ export function createIndexManager(
       closeScopeForWritesStmt.run({ scope });
     },
     hasTrustedRevisionJournal,
-    insertRecovered(_hold, entry) {
+    insertRecovered(hold, entry) {
+      hold.checkScope(entry.scope);
       return insertRow(entry);
     },
 

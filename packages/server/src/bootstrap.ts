@@ -19,9 +19,15 @@ import {
   type SqlDriver,
 } from "@opendatalabs/personal-server-ts-core/localdb";
 import { ProtocolError } from "@opendatalabs/personal-server-ts-core/errors";
-import { accountStorageModeFor } from "@opendatalabs/personal-server-ts-core/api";
+import {
+  accountStorageModeFor,
+  deleteCanonicalSource,
+  type CanonicalSourceDeleteDeps,
+} from "@opendatalabs/personal-server-ts-core/api";
+import { sourceDeleteJournal } from "./storage/source-delete-journal.js";
 import { accountStorageModeOf } from "@opendatalabs/personal-server-ts-core/sync/account-mode";
 import { createServerLocalSync } from "./localdb/sync.js";
+import { createSwitchedSourceDeleteHold } from "./localdb/switched-source-delete.js";
 import { createKeepAliveFetch } from "./outbound-fetch.js";
 import {
   createLegacyStoreRunner,
@@ -58,6 +64,27 @@ import { privateKeyToAccount } from "viem/accounts";
 const require = createRequire(import.meta.url);
 const pkg = require("../package.json") as { version: string };
 
+function manifestScopeResolver(documents: Iterable<string>) {
+  return createStreamScopeResolver(
+    [...documents].flatMap((document) => manifestSourceStreams(document) ?? []),
+  );
+}
+
+function storedScopesOfConnector(
+  connector: string,
+  storage: Pick<DataStoragePort, "listScopes">,
+  resolver: ReturnType<typeof createStreamScopeResolver>,
+): string[] {
+  const scopes = new Set(legacyScopesOfConnector(connector, resolver));
+  for (let offset = 0; ; offset += 200) {
+    const page = storage.listScopes({ limit: 200, offset });
+    for (const { scope } of page.scopes) {
+      if (resolver.ownsScopeName(connector, scope)) scopes.add(scope);
+    }
+    if (page.scopes.length < 200) return [...scopes];
+  }
+}
+
 function takeoverLimit(name: string, fallback: number): number {
   const raw = process.env[name];
   if (raw === undefined) return fallback;
@@ -84,6 +111,7 @@ import {
 import { createFileModeRecordStore } from "./account-mode/file-record-store.js";
 import { DEFAULT_ROOT_PATH, resolveRootPath } from "./config/index.js";
 import { createLogger, type Logger } from "./logger/index.js";
+import { eraseFirstSeenLedgerSync } from "./storage/hierarchy.js";
 import { initializeDatabase } from "./storage/index-schema.js";
 import {
   createIndexManager,
@@ -96,6 +124,10 @@ import {
   legacyScopesOfConnector,
   legacyStreamsOfScope,
 } from "@opendatalabs/personal-server-ts-core/legacy-projection";
+import {
+  createStreamScopeResolver,
+  manifestSourceStreams,
+} from "@opendatalabs/personal-server-ts-core/stream-sync-read";
 import { withLegacyProjection } from "@opendatalabs/personal-server-ts-core/storage/legacy-projection";
 import {
   createGatewayClient,
@@ -136,7 +168,10 @@ import {
   type PdppImporter,
   type SyncManager,
 } from "@opendatalabs/personal-server-ts-core/sync";
-import type { DataPointFeedPort } from "@opendatalabs/personal-server-ts-core/ports";
+import type {
+  DataPointFeedPort,
+  DataStoragePort,
+} from "@opendatalabs/personal-server-ts-core/ports";
 import {
   createSyncStorageAdapter,
   resolveVanaStorageEndpoint,
@@ -146,7 +181,10 @@ import { createFilePendingBlobDeletionStore } from "./pending-blob-deletions.js"
 import { createFileUploadAttemptStore } from "./upload-attempts.js";
 import type { Hono } from "hono";
 import { createApp, type IdentityInfo } from "./app.js";
-import { cleanupExpiredScopeImports } from "./routes/chunked-scope-import.js";
+import {
+  cleanupExpiredScopeImports,
+  eraseScopeImportSessions,
+} from "./routes/chunked-scope-import.js";
 import { createPdppAuthDeps } from "./pdpp/bootstrap.js";
 import {
   createPdppRecordsDeps,
@@ -193,7 +231,10 @@ import {
   streamSyncNetwork,
   streamSyncFlagsOn,
 } from "@opendatalabs/personal-server-ts-core/stream-sync";
-import { streamScope } from "@opendatalabs/personal-server-ts-stream-sync";
+import {
+  parseScope,
+  streamScope,
+} from "@opendatalabs/personal-server-ts-stream-sync";
 import { eraseConnectorLeftovers } from "./stream-sync/erase-connector-leftovers.js";
 import { nodeStreamCrypto } from "./stream-sync/node-stream-crypto.js";
 import {
@@ -564,12 +605,6 @@ async function bootstrapServer(
       return decision;
     },
   };
-  // The one seal every legacy file and row is made durable through. It asks
-  // the authority above under the module's lock; nothing else decides.
-  const legacyWriteSeal = createLegacyWriteSeal({
-    authority: accountModeAuthority,
-    owner: serverOwner,
-  });
   const reindexInProgressPath = join(storageRoot, "reindex-in-progress");
   const hasReindexInProgress = async (): Promise<boolean> => {
     return pathExists(reindexInProgressPath);
@@ -631,6 +666,31 @@ async function bootstrapServer(
   };
 
   const db = initializeDatabase(indexPath);
+  const sourceDeletes = sourceDeleteJournal(db);
+  function assertEraseAvailable(): void {
+    // A replica installation retains source payloads outside canonical
+    // rows, including operations that a peer may still need to recover.
+    if (
+      db
+        .prepare(
+          "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'pdpp_replica_own_writes'",
+        )
+        .get()
+    ) {
+      throw new ProtocolError(
+        409,
+        "SOURCE_DELETE_REPLICA_ERASURE_UNAVAILABLE",
+        "This server cannot erase the source's retained replica history.",
+      );
+    }
+  }
+  // The one seal every legacy file and row is made durable through. It asks
+  // the authority above under the module's lock; nothing else decides.
+  const legacyWriteSeal = createLegacyWriteSeal({
+    authority: accountModeAuthority,
+    owner: serverOwner,
+    sourceAdmission: sourceDeletes.admission,
+  });
   await migrateLocalState({
     storageRoot,
     dataDir,
@@ -739,7 +799,12 @@ async function bootstrapServer(
   // Sync moves stored bytes and must see them unchanged (the upload hashes
   // them). Every reader gets the served port, which projects legacy scope
   // bodies from stored PDPP records.
-  const storageDeps = { indexManager, hierarchyOptions, legacyWriteSeal };
+  const storageDeps = {
+    indexManager,
+    hierarchyOptions,
+    legacyWriteSeal,
+    sourceAdmission: sourceDeletes.admission,
+  };
   const rawDataStorage = createNodeDataStorage(storageDeps);
   const dataStorage = withLegacyProjection(rawDataStorage, {
     onIssue: (issue) =>
@@ -905,6 +970,10 @@ async function bootstrapServer(
   // owner's change feed can subscribe at once (`GET /v1/sync/events`).
   const viewChanges = createViewChanges();
   let openingLocalSync: Promise<LocalSync> | undefined;
+  let resumingSourceDeletes: Promise<void> | undefined;
+  let sourceDeleteRetry: ReturnType<typeof setTimeout> | undefined;
+  let sourceDeleteDelay = 250;
+  let resumeSourceDeletes = async (): Promise<void> => {};
   const accountStorageMode = accountStorageModeFor(
     accountStorageModeOf(accountModeAuthority),
     serverOwner,
@@ -973,20 +1042,22 @@ async function bootstrapServer(
    */
   let legacyDeletePorts: LegacyDeletePorts | undefined;
   let legacyRetirePorts: LegacyRetirePipelinePorts | undefined;
+  /** The stream-sync database of this owner; it exists once a sync opened it. */
+  const localDatabaseFile = () =>
+    join(
+      storageRoot,
+      "localdb",
+      encodeURIComponent(
+        localDatabaseName(serverOwner!, streamSyncNetwork(config.gateway)),
+      ) + ".sqlite",
+    );
   async function getLocalSync(): Promise<LocalSync> {
     requireStreamMode();
     if (localSync) return localSync;
     openingLocalSync ??= (async () => {
-      const directory = join(storageRoot, "localdb");
-      await mkdir(directory, { recursive: true });
+      await mkdir(dirname(localDatabaseFile()), { recursive: true });
       const network = streamSyncNetwork(config.gateway);
-      const driver = openBetterSqlite3(
-        join(
-          directory,
-          encodeURIComponent(localDatabaseName(serverOwner!, network)) +
-            ".sqlite",
-        ),
-      );
+      const driver = openBetterSqlite3(localDatabaseFile());
       try {
         // Every write the sync engine makes goes through the driver this
         // returns, so the recorder sees each commit.
@@ -1011,7 +1082,22 @@ async function bootstrapServer(
         const deps: LocalSyncDeps = {
           db,
           ownerAddress: serverOwner!,
-          queue: connectionQueue(),
+          queue: connectionQueue(async (connectionId, kind, work) => {
+            if (kind === "apply" || kind === "purge") return work();
+            const connector =
+              parseScope(connectionId)?.connector ??
+              (
+                await db.query<{ connector: string }>(
+                  "SELECT connector FROM connections WHERE connection_id = ?",
+                  [connectionId],
+                )
+              )[0]?.connector;
+            return connector
+              ? sourceDeletes.admission.write({ connector }, work)
+              : work();
+          }),
+          sourceAdmission: sourceDeletes.admission,
+          resumeSourceDeletes: () => resumeSourceDeletes(),
           registry: streamSyncRegistry(),
           blobs:
             options?.streamSyncBlobs ?? createStorageStreamSyncBlobs(storage),
@@ -1039,15 +1125,19 @@ async function bootstrapServer(
         // response. Without it (its startup sweep failed) aliases are read in
         // memory, capped, as before.
         const aliasSpool = await openAliasSpool(storageRoot, logger);
-        const facade = createServerLocalSync(deps, {
+        const sync = createServerLocalSync(deps, {
           ...(aliasSpool ? { aliasSpool } : {}),
           resolveArtifact: (digest) =>
             manifestArtifactResolver(pdppAuth?.retainedManifests ?? [])(digest),
           streamScopeManifests: () => pdppAuth?.retainedManifests ?? [],
+          // Replica erasure is refused only at request admission, before the
+          // first write. A delete that is already durable runs to the end.
           eraseLegacy: (connector) =>
             eraseConnectorLeftovers(connector, {
               storage: rawDataStorage,
+              ...(syncManager && { syncManager }),
               pdpp: pdppConnections,
+              manifests: pdppAuth?.retainedManifests ?? [],
             }),
           // A deleted connection's encrypted log objects leave storage once
           // its delete settled. Only a server that deletes from storage can
@@ -1059,8 +1149,23 @@ async function bootstrapServer(
         });
         localSyncDeps = deps;
         localDb = db;
-        localSync = facade;
-        return facade;
+        localSync = {
+          ...sync,
+          deleter: {
+            ...sync.deleter,
+            // Both the owner route and embedded callers use this facade.
+            // Hold the exclusive stream-sync writer before the final check.
+            requestConnectionDelete: (connector, request) =>
+              switchedSourceDelete.requestDelete(
+                () => {
+                  requireStreamMode();
+                  assertEraseAvailable();
+                },
+                () => sync.deleter.requestConnectionDelete(connector, request),
+              ),
+          },
+        };
+        return localSync;
       } catch (error) {
         // A worker whose open failed answers every op, close included, with
         // that open error. The cleanup must not replace the error we report.
@@ -1083,6 +1188,12 @@ async function bootstrapServer(
   }
   const localSyncSource =
     !isEnclave && serverOwner && masterKeySignature ? getLocalSync : undefined;
+  const switchedSourceDelete = createSwitchedSourceDeleteHold({
+    mode: accountStorageMode.read,
+    modeGeneration: () => rawModeAuthority.generation(accountStorageMode.owner),
+    databaseFile: localDatabaseFile,
+    getDeleter: async () => (await getLocalSync()).deleter,
+  });
   /**
    * Late-bound PDPP importer.
    *
@@ -1215,6 +1326,7 @@ async function bootstrapServer(
     serverSigner
   ) {
     additions = createDurableAdditions({
+      sourceAdmission: sourceDeletes.admission,
       onPublicationBlocked: (error) =>
         logger.warn(
           { code: error.code, retryable: error.retryable },
@@ -1445,7 +1557,12 @@ async function bootstrapServer(
     if (deleteData && tombstoneFinality && logErasurePorts) {
       const manager = syncManager;
       legacyDeletePorts = {
-        scopesOf: legacyScopesOfConnector,
+        scopesOf: (connector) =>
+          storedScopesOfConnector(
+            connector,
+            rawDataStorage,
+            manifestScopeResolver(pdppAuth?.retainedManifests ?? []),
+          ),
         mode: modeFrom(legacyWriteSeal),
         head: legacyHeadFrom(dataPointFeed, serverOwner),
         retire: (scope, head) =>
@@ -1460,7 +1577,12 @@ async function bootstrapServer(
     }
     if (legacyDeletePorts && tombstoneFinality && logErasurePorts)
       legacyRetirePorts = {
-        scopesOf: legacyScopesOfConnector,
+        scopesOf: (connector) =>
+          storedScopesOfConnector(
+            connector,
+            rawDataStorage,
+            manifestScopeResolver(pdppAuth?.retainedManifests ?? []),
+          ),
         streamsOf: legacyStreamsOfScope,
         mode: modeFrom(legacyWriteSeal),
         head: legacyHeadFrom(dataPointFeed, serverOwner),
@@ -1645,6 +1767,7 @@ async function bootstrapServer(
                 signer: serverSigner,
               }),
             logger,
+            switchedSourceDelete,
           })
         : { state: "blocked", reason: "missing_owner_key_or_declarations" };
     if (nodeReplication.state === "blocked")
@@ -1795,6 +1918,101 @@ async function bootstrapServer(
       })
     : null;
 
+  const legacyScopeView = createLegacyScopeView({
+    logger,
+    authority: createLegacyScopeAuthority(db),
+    records: pdppRecords && legacyScopeRecords(pdppRecords),
+    // Reuse the source-scoped declarations selected by the record server.
+    // Declaration schema identity participates in projection revisions and
+    // takeover cache keys; staging an upgrade takes effect on the next boot.
+    declarations: pdppRecords?.declarations,
+    configuredMethods: (sourceId) =>
+      pdppRecords?.configuredMethods.get(sourceId) ?? [],
+    optInMethods: new Set(config.pdpp.optInMethods),
+    readLegacyHead: async (head) => {
+      if (
+        head.path.startsWith("/") ||
+        head.path.split(/[\\/]/).includes("..")
+      ) {
+        throw new Error("Unsafe indexed legacy path");
+      }
+      return DataFileEnvelopeSchema.passthrough().parse(
+        JSON.parse(await readFile(join(dataDir, head.path), "utf8")),
+      );
+    },
+    coverageThresholds: {
+      maxPayloadRatio: takeoverLimit("PDPP_TAKEOVER_MAX_PAYLOAD_RATIO", 1.5),
+      maxExtraBytes: takeoverLimit("PDPP_TAKEOVER_MAX_EXTRA_BYTES", 256 * 1024),
+    },
+  });
+  const streamScopeResolver = () =>
+    manifestScopeResolver(pdppAuth?.retainedManifests ?? []);
+  const sourceStore =
+    pdppRecords?.bindingStore ??
+    (sourceDeletes.pending().length > 0
+      ? (replicaHost?.store ?? openRecordStore(db, replication.enabled))
+      : undefined);
+  const canonicalSourceDelete: CanonicalSourceDeleteDeps | undefined =
+    sourceStore && {
+      storage: rawDataStorage,
+      seal: legacyWriteSeal,
+      serverOwner,
+      logger,
+      legacyScopeView,
+      streamScopes: streamScopeResolver(),
+      resetConnection: sourceStore.resetConnection,
+      sourceDelete: {
+        journal: sourceDeletes,
+        newId: randomUUID,
+        listConnections: sourceStore.listConnections,
+        binding: sourceStore.getInstanceBinding,
+        heldStreams: sourceStore.listHeldStreams,
+        assertEraseAvailable,
+        hasHeldData: sourceStore.hasHeldSourceData,
+        eraseScopeArtifacts: (scope) => {
+          eraseFirstSeenLedgerSync(hierarchyOptions, scope);
+          return eraseScopeImportSessions(hierarchyOptions, scope);
+        },
+        backfill: sourceStore.backfillSourceForDelete,
+      },
+      syncManager,
+      auditedDeletions: new Set(),
+    };
+  resumeSourceDeletes = () => {
+    if (backgroundClosed || !canonicalSourceDelete) return Promise.resolve();
+    clearTimeout(sourceDeleteRetry);
+    sourceDeleteRetry = undefined;
+    return (resumingSourceDeletes ??= (async () => {
+      for (const intent of sourceDeletes.pending()) {
+        try {
+          await deleteCanonicalSource(
+            canonicalSourceDelete,
+            intent.connector,
+            intent,
+          );
+        } catch (error) {
+          logger.warn(
+            { error, deleteId: intent.id },
+            "Source deletion still needs to finish",
+          );
+        }
+      }
+    })().finally(() => {
+      resumingSourceDeletes = undefined;
+      if (backgroundClosed) return;
+      if (!sourceDeletes.pending().length) {
+        sourceDeleteDelay = 250;
+        return;
+      }
+      sourceDeleteRetry = setTimeout(
+        () => void resumeSourceDeletes(),
+        sourceDeleteDelay,
+      );
+      sourceDeleteRetry.unref();
+      sourceDeleteDelay = Math.min(sourceDeleteDelay * 2, 30_000);
+    }));
+  };
+
   const app = createApp({
     accountModeAuthority,
     legacyWriteSeal,
@@ -1894,36 +2112,8 @@ async function bootstrapServer(
     // configured methods the RS enforces. Composed with or without the RS,
     // so a scope whose data moved there is refused, not read from its stale
     // file, on a boot that does not mount the RS.
-    legacyScopeView: createLegacyScopeView({
-      logger,
-      authority: createLegacyScopeAuthority(db),
-      records: pdppRecords && legacyScopeRecords(pdppRecords),
-      // Reuse the source-scoped declarations selected by the record server.
-      // Declaration schema identity participates in projection revisions and
-      // takeover cache keys; staging an upgrade takes effect on the next boot.
-      declarations: pdppRecords?.declarations,
-      configuredMethods: (sourceId) =>
-        pdppRecords?.configuredMethods.get(sourceId) ?? [],
-      optInMethods: new Set(config.pdpp.optInMethods),
-      readLegacyHead: async (head) => {
-        if (
-          head.path.startsWith("/") ||
-          head.path.split(/[\\/]/).includes("..")
-        ) {
-          throw new Error("Unsafe indexed legacy path");
-        }
-        return DataFileEnvelopeSchema.passthrough().parse(
-          JSON.parse(await readFile(join(dataDir, head.path), "utf8")),
-        );
-      },
-      coverageThresholds: {
-        maxPayloadRatio: takeoverLimit("PDPP_TAKEOVER_MAX_PAYLOAD_RATIO", 1.5),
-        maxExtraBytes: takeoverLimit(
-          "PDPP_TAKEOVER_MAX_EXTRA_BYTES",
-          256 * 1024,
-        ),
-      },
-    }),
+    legacyScopeView,
+    canonicalSourceDelete: pdppRecords && canonicalSourceDelete,
     scopeDeletions,
     cloudMode,
     devToken,
@@ -1938,11 +2128,12 @@ async function bootstrapServer(
     streamSyncIntake,
     streamSyncConnectionDelete: localSyncSource
       ? {
-          requestConnectionDelete: async (connector, request) =>
-            (await localSyncSource()).deleter.requestConnectionDelete(
-              connector,
-              request,
-            ),
+          requestConnectionDelete: async (connector, request) => {
+            // An early refusal can leave the stream-sync database unopened.
+            assertEraseAvailable();
+            const { deleter } = await localSyncSource();
+            return deleter.requestConnectionDelete(connector, request);
+          },
           readConnectionLifetime: async (connector) =>
             (await localSyncSource()).deleter.readConnectionLifetime(connector),
           deleteStatus: async (connector) =>
@@ -1955,6 +2146,7 @@ async function bootstrapServer(
             (await localSyncSource()).legacyRetirer.status(connector),
         }
       : null,
+    streamScopeResolver,
     // Shutdown stops admission before the database closes.
     streamSyncAdmitting: () => !backgroundClosed,
     serverSigner,
@@ -1990,6 +2182,8 @@ async function bootstrapServer(
     };
     // The importer writes through the stores that close below.
     await attempt(() => importWaker?.stop());
+    clearTimeout(sourceDeleteRetry);
+    await attempt(() => resumingSourceDeletes);
     await attempt(() => clearRegistrationPoll());
     // Before the database closes: abort the running step and let it settle.
     await attempt(async () => {
@@ -2248,5 +2442,8 @@ async function bootstrapServer(
     cleanup,
   };
 
+  // Writers have read the durable source intents since opening the index.
+  // Recovery can start even if the Account mode or PDPP declarations changed.
+  void resumeSourceDeletes();
   return context;
 }

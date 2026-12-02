@@ -5,7 +5,13 @@ export type OperationKind = "end" | "publish" | "apply" | "purge";
  * connections run together. An `apply` asked for while another `apply` for the
  * same connection is queued or running joins it instead of starting a second.
  */
-export function connectionQueue(): {
+export function connectionQueue(
+  admit?: <T>(
+    connectionId: string,
+    kind: OperationKind,
+    work: () => Promise<T>,
+  ) => Promise<T>,
+): {
   run<T>(
     connectionId: string,
     kind: OperationKind,
@@ -21,7 +27,8 @@ export function connectionQueue(): {
         if (joined) return joined as Promise<T>;
       }
       const previous = tails.get(connectionId) ?? Promise.resolve();
-      const result: Promise<T> = previous.then(fn, fn).finally(() => {
+      const run = () => (admit ? admit(connectionId, kind, fn) : fn());
+      const result: Promise<T> = previous.then(run, run).finally(() => {
         if (tails.get(connectionId) === settled) tails.delete(connectionId);
         if (applies.get(connectionId) === result) applies.delete(connectionId);
       });

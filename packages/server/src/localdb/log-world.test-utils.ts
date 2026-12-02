@@ -170,6 +170,8 @@ export async function world(options: {
        * segment makes an apply fetch and commit one segment at a time.
        */
       maxBytesInFlight?: number;
+      /** Connector-level cleanup that runs after a delete intent is durable. */
+      eraseLegacy?: (connector: string) => Promise<void>;
       /** The host's hash and cipher port (`LocalSyncDeps.streamCrypto`). */
       streamCrypto?: StreamCryptoPort;
       /** The host's ports for erasing a deleted connection's log objects. */
@@ -295,6 +297,7 @@ export async function world(options: {
         : {}),
     };
     const syncOptions = {
+      ...(hooks.eraseLegacy ? { eraseLegacy: hooks.eraseLegacy } : {}),
       ...(hooks.erasure ? { erasure: hooks.erasure } : {}),
       ...(hooks.legacyRetire ? { legacyRetire: hooks.legacyRetire } : {}),
       ...(hooks.legacyDelete ? { legacyDelete: hooks.legacyDelete } : {}),

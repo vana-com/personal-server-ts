@@ -29,7 +29,7 @@
  * The lock is not re-entrant, and it queues a waiting On ahead of later
  * shared holders. So a write inside `commit` or `remove` must not call
  * `commit` or `remove` again, and must not wait on a lock that another sealed
- * caller holds while it waits for this one: take scope locks before the seal.
+ * caller holds while it waits for this one: take the seal before scope locks.
  */
 
 import {
@@ -38,6 +38,7 @@ import {
   updateRequiredResponse,
   type LegacyWriteVerdict,
 } from "../api/legacy-write-gate.js";
+import type { SourceDeleteAdmission } from "../localdb/source-delete-admission.js";
 import { accountModeUnknownResponse } from "../api/account-storage-mode.js";
 import type {
   ModeAuthority,
@@ -45,6 +46,7 @@ import type {
 } from "../sync/account-mode/index.js";
 
 declare const held: unique symbol;
+declare const admittedScope: unique symbol;
 
 /**
  * Proof that the caller is inside `LegacyWriteSeal.commit`. Required by every
@@ -52,6 +54,17 @@ declare const held: unique symbol;
  */
 export interface LegacyWriteHold {
   readonly [held]: true;
+  readonly writesAllowed: boolean;
+  checkScope(scope: string): void;
+  writeScope<T>(
+    scope: string,
+    write: (hold: LegacyScopeWriteHold) => T | Promise<T>,
+  ): Promise<T>;
+}
+
+/** Proof that an asynchronous scope writer registered its in-flight commit. */
+export interface LegacyScopeWriteHold extends LegacyWriteHold {
+  readonly [admittedScope]: true;
 }
 
 export interface LegacyWriteSeal {
@@ -61,6 +74,12 @@ export interface LegacyWriteSeal {
    * (and runs nothing) when refused.
    */
   commit<T>(write: (hold: LegacyWriteHold) => T | Promise<T>): Promise<T>;
+  /** Enroll staging that calls back into the seal when it publishes. */
+  admitScopeWork?<T>(scope: string, work: () => Promise<T>): Promise<T>;
+  /** Run a pure removal with proof of the seal for nested storage calls. */
+  commitRemoval?<T>(
+    work: (hold: LegacyWriteHold) => T | Promise<T>,
+  ): Promise<T>;
   /** Run a pure removal under the same lock, in every mode. */
   remove<T>(work: () => T | Promise<T>): Promise<T>;
   /** The early refusal for a legacy write (no lock), or `null` when open. */
@@ -79,6 +98,7 @@ export type SealAuthority = Pick<
 
 export interface LegacyWriteSealInput {
   authority: SealAuthority;
+  sourceAdmission?: SourceDeleteAdmission;
   /**
    * The owner this store holds data for. A store with no owner cannot say
    * which account it holds, so its writes get the retryable 503.
@@ -86,17 +106,41 @@ export interface LegacyWriteSealInput {
   owner: string | undefined;
 }
 
-const HOLD = {} as LegacyWriteHold;
+export function commitLegacyScope<T>(
+  seal: LegacyWriteSeal,
+  scope: string,
+  write: (hold: LegacyScopeWriteHold) => T | Promise<T>,
+): Promise<T> {
+  return seal.commit((hold) => hold.writeScope(scope, write));
+}
 
 export function createLegacyWriteSeal(
   input: LegacyWriteSealInput,
 ): LegacyWriteSeal {
   const owner = input.owner ?? "";
+  const holdFor = (
+    writesAllowed: boolean,
+    admittedScope?: string,
+  ): LegacyWriteHold =>
+    ({
+      writesAllowed,
+      checkScope(scope: string) {
+        if (!writesAllowed) throw legacyWriteRefusedErrorFor("switched");
+        if (scope !== admittedScope) input.sourceAdmission?.check({ scope });
+      },
+      async writeScope(scope, write) {
+        if (!writesAllowed) throw legacyWriteRefusedErrorFor("switched");
+        const scoped = holdFor(true, scope) as LegacyScopeWriteHold;
+        if (scope === admittedScope || !input.sourceAdmission)
+          return write(scoped);
+        return input.sourceAdmission.write({ scope }, () => write(scoped));
+      },
+    }) as LegacyWriteHold;
 
   return {
     async commit(write) {
       const result = await input.authority.commitLegacy(owner, () =>
-        write(HOLD),
+        write(holdFor(true)),
       );
       if (!result.ok)
         throw legacyWriteRefusedErrorFor(
@@ -104,6 +148,10 @@ export function createLegacyWriteSeal(
         );
       return result.value;
     },
+    admitScopeWork: (scope, work) =>
+      input.sourceAdmission?.write({ scope }, work) ?? work(),
+    commitRemoval: (work) =>
+      input.authority.commitRemoval(() => work(holdFor(false))),
     remove: (work) => input.authority.commitRemoval(work),
     admit() {
       switch (verdictOf(input.authority.legacyWriteDecision(owner))) {

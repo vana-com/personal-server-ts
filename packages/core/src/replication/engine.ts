@@ -631,6 +631,8 @@ export interface ReplicaEngineHost<C extends ReplicaEffectContext> {
   ): MaybePromise<T>;
   /** Best-effort cleanup after an attempt; never awaited by the coordinator. */
   cleanup(effect: ReplicaEffect<unknown, C>): void;
+  /** Check inside the transaction before writing source-unclassified transport payload. */
+  assertPayloadWriteOpen?(): ReplicaEffect<void, C>;
   /** Writes the door's capture fence counts as captures, not bypasses. */
   captureWrites<T>(effect: ReplicaEffect<T, C>): ReplicaEffect<T, C>;
   door: ReplicaEngineDoor;
@@ -810,6 +812,17 @@ export function createReplicaEngine<C extends ReplicaEffectContext>(
   const atomic = <T>(effect: Fx<T>) => host.run(host.immediate(effect));
   /** One effect in its own deferred transaction. */
   const deferred = <T>(effect: Fx<T>) => host.run(host.transaction(effect));
+  const assertPayloadWriteOpen = function* (): Fx<void> {
+    if (host.assertPayloadWriteOpen) yield* host.assertPayloadWriteOpen();
+  };
+  /** Raw bytes are written across awaits, each with its own admission. */
+  const persistPayload = <T>(effect: Fx<T>) =>
+    atomic(
+      (function* () {
+        yield* assertPayloadWriteOpen();
+        return yield* effect;
+      })(),
+    );
   const payloadChunks = (key: string) => readReplicaPayload(query, key);
   function* state(): Fx<State> {
     return (yield* sql.get<State>(
@@ -1389,11 +1402,11 @@ export function createReplicaEngine<C extends ReplicaEffectContext>(
               yield* exporter.readPinnedBlobChunks(id);
             },
           )) {
-            await deferred(payload.write(bytes));
+            await persistPayload(payload.write(bytes));
             hash.update(bytes);
             totalBytes += bytes.length;
           }
-          await query(payload.finish());
+          await persistPayload(payload.finish());
           digest = `sha256:${bytesToHex(hash.digest())}`;
         }
       } catch (error) {
@@ -1414,6 +1427,7 @@ export function createReplicaEngine<C extends ReplicaEffectContext>(
           )
             throw new ReplicaProblemError("retain_failed");
           if (page.operations.length) {
+            yield* assertPayloadWriteOpen();
             if (!(yield* verifyReplicaPayload(batch, digest, totalBytes)))
               throw new ReplicaProblemError("retain_failed");
             yield* sql.run(
@@ -1759,11 +1773,11 @@ export function createReplicaEngine<C extends ReplicaEffectContext>(
       )) {
         if (!enabled()) throw new ReplicaProblemError("prepare_failed");
         door.assertStepOpen(activeStepSignal!);
-        await query(payload.write(bytes));
+        await persistPayload(payload.write(bytes));
         hash.update(bytes);
         totalBytes += bytes.length;
       }
-      await query(payload.finish());
+      await persistPayload(payload.finish());
       return {
         key,
         digest: `sha256:${bytesToHex(hash.digest())}`,
@@ -1967,6 +1981,7 @@ export function createReplicaEngine<C extends ReplicaEffectContext>(
           return yield* blockPreparation(batch.batch);
         yield* discardPreparedFragments(batch.batch);
         yield* releaseClaim(batch.batch);
+        yield* assertPayloadWriteOpen();
         yield* deleteReplicaPayload(batch.batch);
         for (const table of ["pdpp_binary_chunks", "pdpp_binary_manifests"])
           yield* sql.run(
@@ -2450,6 +2465,7 @@ export function createReplicaEngine<C extends ReplicaEffectContext>(
               // Randomized ciphertext: only the first committed fragment at
               // this cursor can go on wire.
               if (!(yield* preparationCurrent(batch, progress))) return;
+              yield* assertPayloadWriteOpen();
               if (index === 0) yield* discardPreparedFragments(batch.batch);
               yield* sql.run(
                 "INSERT INTO pdpp_transport_fragments_out (batch,position,digest,encrypted) VALUES (?,?,?,?)",
@@ -2550,6 +2566,7 @@ export function createReplicaEngine<C extends ReplicaEffectContext>(
             ))!;
             if (next !== manifest.version)
               throw new ReplicaProblemError("prepare_failed");
+            yield* assertPayloadWriteOpen();
             yield* sql.run(
               "INSERT INTO pdpp_transport_manifests_out (batch,scope,version,plaintext,encrypted,data_hash,metadata_hash) VALUES (?,?,?,?,?,?,?)",
               batch.batch,
@@ -3023,6 +3040,7 @@ export function createReplicaEngine<C extends ReplicaEffectContext>(
           now(),
           row.batch,
         );
+        yield* assertPayloadWriteOpen();
         // Release every old slot before assigning the suffix, including unsigned claims.
         for (const claim of moving) {
           yield* releaseClaim(claim.batch);
@@ -3775,6 +3793,7 @@ export function createReplicaEngine<C extends ReplicaEffectContext>(
               );
               return quarantine("batch_equivocation", row.slot);
             }
+            yield* assertPayloadWriteOpen();
             yield* sql.run(
               "UPDATE pdpp_transport_manifests_in SET manifest_json=?,data_hash=?,metadata_hash=?,batch=?,sequence=? WHERE slot=?",
               canonicalJson(manifest),
@@ -3942,6 +3961,7 @@ export function createReplicaEngine<C extends ReplicaEffectContext>(
           receipt: { phase: "fetch", key: item.id },
         },
         plan: function* () {
+          yield* assertPayloadWriteOpen();
           // In parts: a Node fragment is 4 MiB, a phone SQL value 1 MiB.
           const parts = replicaTextParts(
             canonicalJson(fragment),

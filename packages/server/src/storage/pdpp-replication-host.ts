@@ -35,6 +35,7 @@ import {
 import { createReplicaReceiver } from "./pdpp-replication-receiver.js";
 import { createReplicaTransportWorker } from "./pdpp-replication-transport.js";
 import { enableReplicaWriterIdentity } from "./pdpp-replica-writer-identity.js";
+import type { SwitchedSourceDeleteHold } from "../localdb/switched-source-delete.js";
 
 /**
  * Desktop step bound (host contract §6): 50 units, 64 MiB. Bytes stay
@@ -43,6 +44,9 @@ import { enableReplicaWriterIdentity } from "./pdpp-replica-writer-identity.js";
  * defer it forever.
  */
 export const NODE_REPLICATION_BUDGET: ReplicaBudget = { units: 50 };
+/** How long replication waits before it asks again whether a delete is owed. */
+export const NODE_REPLICATION_SOURCE_DELETE_WAIT_MS = 5_000;
+const SOURCE_DELETE_HOLD_LOG_MS = 60_000;
 /** How long shutdown waits for an aborted step before closing storage. */
 export const NODE_REPLICATION_STOP_GRACE_MS = 5_000;
 
@@ -82,13 +86,17 @@ export function createNodeReplication(input: {
   timers?: ReplicationTimers;
   /** Worker options for tests (e.g. `now`, chunk sizes). */
   worker?: Partial<Parameters<typeof createReplicaTransportWorker>[0]>;
+  switchedSourceDelete?: SwitchedSourceDeleteHold;
 }): NodeReplication {
   const plan = planReplicationHost(input);
   if (plan.state === "blocked") return plan;
   const { owner, environment } = plan;
+  const switchedDelete = input.switchedSourceDelete;
   let context = plan.context;
   let ports: ReplicationNetworkPorts;
-  const store = createReplicaRecordStore(input.db);
+  const store = createReplicaRecordStore(input.db, {
+    sourceDeleteHold: switchedDelete?.reason,
+  });
   // After a baseline or rebinding, trust every binding the database retained
   // (host contract §4.5): own operations in flight and peers that have not
   // upgraded yet still name the older ones.
@@ -158,8 +166,39 @@ export function createNodeReplication(input: {
     unsupported: [],
     nextWake: undefined,
   });
+  // Existing replica history cannot be erased. The first baseline must
+  // wait for both journals. After that, the receiver checks the canonical
+  // journal per source, and the host pauses for switched debt.
+  const captureFirstBaseline = input.db.transaction(() => {
+    const reason = store.sourceWriteHoldReason();
+    if (reason === undefined) baseline();
+    return reason;
+  }).immediate;
+  let holdStartedAt: number | undefined;
+  let nextHoldLogAt = 0;
+  const hold = (reason: string): ProgressReport => {
+    const time = now();
+    holdStartedAt ??= time;
+    if (time >= nextHoldLogAt) {
+      input.logger.warn(
+        { reason, heldMs: time - holdStartedAt },
+        "Replication is waiting for source deletion",
+      );
+      nextHoldLogAt = time + SOURCE_DELETE_HOLD_LOG_MS;
+    }
+    return {
+      ...idle(),
+      nextWake: time + NODE_REPLICATION_SOURCE_DELETE_WAIT_MS,
+    };
+  };
   const stepper: ReplicationStepper = {
     async step(step) {
+      await switchedDelete?.refresh(step.signal);
+      if (step.signal.aborted) return idle();
+      const reason = ready
+        ? switchedDelete?.reason()
+        : store.sourceWriteHoldReason();
+      if (reason) return hold(reason);
       if (!ready) {
         const own = await enableReplicaWriterIdentity({
           db: input.db,
@@ -185,9 +224,14 @@ export function createNodeReplication(input: {
             ],
             nextWake: now() + REPLICA_WAIT_FALLBACK_MS,
           };
-        baseline();
+        await switchedDelete?.refresh(step.signal);
+        if (step.signal.aborted) return idle();
+        const holdReason = captureFirstBaseline();
+        if (holdReason) return hold(holdReason);
         ready = true;
       }
+      holdStartedAt = undefined;
+      nextHoldLogAt = 0;
       return worker.step(step);
     },
     onDependencyChanged: (key) => worker.onDependencyChanged(key),

@@ -265,7 +265,10 @@ it("wires trusted declarations into the production legacy view", () => {
     "utf8",
   );
   expect(bootstrap).toMatch(
-    /legacyScopeView: createLegacyScopeView\(\{[\s\S]*?declarations: pdppRecords\?\.declarations,/,
+    /const legacyScopeView = createLegacyScopeView\(\{[\s\S]*?declarations: pdppRecords\?\.declarations,/,
+  );
+  expect(bootstrap).toMatch(
+    /const app = createApp\(\{[\s\S]*?\n\s+legacyScopeView,/,
   );
 });
 

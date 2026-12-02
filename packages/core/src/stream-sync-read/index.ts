@@ -20,5 +20,7 @@ export type {
 
 export {
   createStreamScopeResolver,
+  manifestSourceStreams,
   type SourceStreamDeclaration,
+  type StreamScopeResolver,
 } from "./scope-resolution.js";

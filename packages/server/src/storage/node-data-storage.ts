@@ -1,4 +1,9 @@
 import {
+  SourceWriteFencedError,
+  type SourceDeleteAdmission,
+} from "@opendatalabs/personal-server-ts-core/localdb";
+import { commitLegacyScope } from "@opendatalabs/personal-server-ts-core/storage/legacy-write-seal";
+import {
   deleteAllForScope,
   deleteDataFile,
   deleteFirstSeenLedger,
@@ -47,6 +52,7 @@ export interface NodeDataStorageDeps {
    * through. Required: a storage built without one does not compile.
    */
   legacyWriteSeal: LegacyWriteSeal;
+  sourceAdmission?: SourceDeleteAdmission;
 }
 
 /**
@@ -93,10 +99,14 @@ export async function recoverStagedDataFiles(
         } catch (error) {
           if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
           try {
-            await deps.legacyWriteSeal.commit((hold) =>
-              publishStagedDataFile(hold, path, finalPath),
+            await commitLegacyScope(
+              deps.legacyWriteSeal,
+              indexed.scope,
+              (hold) =>
+                publishStagedDataFile(hold, indexed.scope, path, finalPath),
             );
           } catch (refused) {
+            if (refused instanceof SourceWriteFencedError) continue;
             if (!(refused instanceof LegacyWriteRefusedError)) throw refused;
             if (refused.verdict === "switched") {
               await deps.legacyWriteSeal.remove(async () => {
@@ -183,28 +193,36 @@ export async function reindexLegacyDataFiles(
         envelope.scope,
       );
       try {
-        await deps.legacyWriteSeal.commit((hold) => {
-          deps.indexManager.insertRecovered(hold, {
-            fileId: null,
-            schemaId: envelope.schemaId ?? null,
-            path: relativePath,
-            scope: envelope.scope,
-            collectedAt: envelope.collectedAt,
-            sizeBytes: bytes,
-            producer:
-              envelope.producer === "pdpp-projector" ||
-              envelope.producer === "pdpp-import-projection"
-                ? envelope.producer
-                : null,
-            producerProvenance:
-              envelope.producer_provenance &&
-              typeof envelope.producer_provenance === "object"
-                ? JSON.stringify(envelope.producer_provenance)
-                : null,
-          });
-        });
+        await commitLegacyScope(
+          deps.legacyWriteSeal,
+          envelope.scope,
+          (hold) => {
+            deps.indexManager.insertRecovered(hold, {
+              fileId: null,
+              schemaId: envelope.schemaId ?? null,
+              path: relativePath,
+              scope: envelope.scope,
+              collectedAt: envelope.collectedAt,
+              sizeBytes: bytes,
+              producer:
+                envelope.producer === "pdpp-projector" ||
+                envelope.producer === "pdpp-import-projection"
+                  ? envelope.producer
+                  : null,
+              producerProvenance:
+                envelope.producer_provenance &&
+                typeof envelope.producer_provenance === "object"
+                  ? JSON.stringify(envelope.producer_provenance)
+                  : null,
+            });
+          },
+        );
       } catch (error) {
-        if (error instanceof LegacyWriteRefusedError) continue;
+        if (
+          error instanceof LegacyWriteRefusedError ||
+          error instanceof SourceWriteFencedError
+        )
+          continue;
         throw error;
       }
       if (closeAfterInsert && !recoveredScopes.has(envelope.scope)) {
@@ -240,8 +258,8 @@ export function createNodeDataStorage(
   //   directly when the caller passes its `hold` because it is already inside
   //   `seal.commit`. Either way the removal takes the scope's lock itself.
   // - Metadata updates that add no visible version (updateFileId,
-  //   updateDataPointId, updateEntryVersion) and sidecars (block manifests,
-  //   first-seen ledgers) are not sealed: nothing new becomes readable.
+  //   updateDataPointId, updateEntryVersion) add no visible version. Block
+  //   publication is sealed. Ledger writers already own the scope lock.
   const removal = <T>(
     hold: LegacyWriteHold | undefined,
     work: () => T | Promise<T>,
@@ -342,8 +360,13 @@ export function createNodeDataStorage(
     async writeEnvelope(envelope: DataFileEnvelope) {
       const staged = await stageDataFile(deps.hierarchyOptions, envelope);
       try {
-        await seal.commit((hold) =>
-          publishStagedDataFile(hold, staged.stagePath, staged.finalPath),
+        await commitLegacyScope(seal, envelope.scope, (hold) =>
+          publishStagedDataFile(
+            hold,
+            envelope.scope,
+            staged.stagePath,
+            staged.finalPath,
+          ),
         );
       } catch (error) {
         await unlink(staged.stagePath).catch(() => undefined);
@@ -362,11 +385,12 @@ export function createNodeDataStorage(
     async writeEnvelopeAndIndex(envelope, entry) {
       let staged: Awaited<ReturnType<typeof stageDataFile>> | undefined;
       try {
-        return await seal.commit((hold) =>
+        return await commitLegacyScope(seal, envelope.scope, (hold) =>
           withScopeLock(envelope.scope, async () => {
             staged = await stageDataFile(deps.hierarchyOptions, envelope);
             await publishStagedDataFile(
               hold,
+              envelope.scope,
               staged.stagePath,
               staged.finalPath,
             );
@@ -391,7 +415,7 @@ export function createNodeDataStorage(
       const staged = await stageDataFile(deps.hierarchyOptions, envelope);
       let indexed = false;
       try {
-        return await seal.commit(async (hold) => {
+        return await commitLegacyScope(seal, envelope.scope, async (hold) => {
           const result = deps.indexManager.insertIfCurrent(
             hold,
             {
@@ -408,6 +432,7 @@ export function createNodeDataStorage(
           try {
             await publishStagedDataFile(
               hold,
+              envelope.scope,
               staged.stagePath,
               staged.finalPath,
             );
@@ -429,16 +454,33 @@ export function createNodeDataStorage(
       }
     },
     writeBlockManifest(scope, collectedAt, manifest, blocks) {
-      return writeBlockManifest(
-        deps.hierarchyOptions,
-        scope,
-        collectedAt,
-        manifest,
-        blocks,
+      return commitLegacyScope(seal, scope, () =>
+        withScopeLock(scope, async () => {
+          if (deps.sourceAdmission) {
+            const path = relative(
+              deps.hierarchyOptions.dataDir,
+              buildDataFilePath(
+                deps.hierarchyOptions.dataDir,
+                scope,
+                collectedAt,
+              ),
+            );
+            if (!deps.indexManager.findByPath(path)) return;
+          }
+          await writeBlockManifest(
+            deps.hierarchyOptions,
+            scope,
+            collectedAt,
+            manifest,
+            blocks,
+          );
+        }),
       );
     },
     insertEntry(entry) {
-      return seal.commit((hold) => deps.indexManager.insert(hold, entry));
+      return commitLegacyScope(seal, entry.scope, (hold) =>
+        deps.indexManager.insert(hold, entry),
+      );
     },
     updateFileId(path: string, fileId: string) {
       return deps.indexManager.updateFileId(path, fileId);
@@ -460,7 +502,15 @@ export function createNodeDataStorage(
       return readFirstSeenLedger(deps.hierarchyOptions, scope);
     },
     writeFirstSeenLedger(scope: string, ledger: unknown) {
-      return writeFirstSeenLedger(deps.hierarchyOptions, scope, ledger);
+      const publish = () =>
+        writeFirstSeenLedger(deps.hierarchyOptions, scope, ledger);
+      // The ledger layer already holds the scope lock. Enrolling that write
+      // in the source gate does not take a legacy seal under the scope lock.
+      return deps.sourceAdmission
+        ? deps.sourceAdmission.write({ scope }, async () => {
+            if (deps.indexManager.countByScope(scope) > 0) await publish();
+          })
+        : publish();
     },
     deleteFirstSeenLedger(scope: string) {
       return deleteFirstSeenLedger(deps.hierarchyOptions, scope);

@@ -1,3 +1,4 @@
+import { SourceWriteFencedError } from "./source-delete-admission.js";
 import {
   systemStreamIdentity,
   type SystemStreamDescriptor,
@@ -15,6 +16,7 @@ import {
   canonicalJson,
   controlHashes,
   controlScope,
+  parseScope,
   deriveKeyCheck,
   isPlainObject,
   pkHash,
@@ -314,6 +316,23 @@ export function createRunIntakeStore(
     }
     return run;
   }
+  async function commitSourceBatch(
+    connector: string | undefined,
+    statements: readonly SqlStatement[],
+  ): Promise<Awaited<ReturnType<typeof db.batch>>> {
+    try {
+      return deps.sourceAdmission && connector
+        ? await deps.sourceAdmission.write({ connector }, () =>
+            db.batch(statements),
+          )
+        : await db.batch(statements);
+    } catch (error) {
+      if (error instanceof SourceWriteFencedError)
+        throw new RunIntakeError("connection_stopped");
+      throw error;
+    }
+  }
+
   return {
     checkpoint: (connector) => readConnectionCheckpoint(deps, connector),
     begin: (runId, req, declarations) =>
@@ -785,7 +804,7 @@ export function createRunIntakeStore(
         statements.push({ sql: "DROP TRIGGER temp.intake_begin_check" });
         for (let attempt = 0; ; attempt++) {
           try {
-            await db.batch(statements);
+            await commitSourceBatch(req.connector, statements);
             break;
           } catch (error) {
             if (String(error).includes("stamp_clock_wait")) {
@@ -992,20 +1011,23 @@ export function createRunIntakeStore(
         }));
         let outcome: Awaited<ReturnType<typeof db.batch>>;
         try {
-          outcome = await db.batch([
-            { sql: ROW_CHECK },
-            { sql: BATCH_CHECK },
-            ...rows,
-            ...admission,
-            ...guardMarks,
-            {
-              sql: "UPDATE runs SET last_batch=? WHERE run_id=? AND state='collecting' AND last_batch=?",
-              params: [req.batch, runId, run.last_batch],
-            },
-            ...marks,
-            { sql: "DROP TRIGGER temp.intake_rows_check" },
-            { sql: "DROP TRIGGER temp.intake_batch_check" },
-          ]);
+          outcome = await commitSourceBatch(
+            parseScope(run.connection_id)?.connector,
+            [
+              { sql: ROW_CHECK },
+              { sql: BATCH_CHECK },
+              ...rows,
+              ...admission,
+              ...guardMarks,
+              {
+                sql: "UPDATE runs SET last_batch=? WHERE run_id=? AND state='collecting' AND last_batch=?",
+                params: [req.batch, runId, run.last_batch],
+              },
+              ...marks,
+              { sql: "DROP TRIGGER temp.intake_rows_check" },
+              { sql: "DROP TRIGGER temp.intake_batch_check" },
+            ],
+          );
           if (
             outcome.changes[
               rows.length + admission.length + guardMarks.length + 2

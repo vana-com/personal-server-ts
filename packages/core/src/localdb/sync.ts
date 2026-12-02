@@ -506,12 +506,14 @@ export function createLocalSync(
     })();
   };
   /** Run the owed work now; answers with the deletes still not landed. */
-  const resume = () =>
-    new Promise<readonly PendingDelete[]>((done, fail) => {
+  const resume = async () => {
+    await deps.resumeSourceDeletes?.();
+    return new Promise<readonly PendingDelete[]>((done, fail) => {
       waiters.push({ done, fail });
       deletes().noteDiscoveryOwed("startup");
       kickRetryLoop("discovery");
     });
+  };
   // A connection purged here, by a delete made here or one adopted from
   // another device, may be erased from storage once its delete has settled;
   // the retry loop runs the erasure (and decides whether it is time).
@@ -553,6 +555,7 @@ export function createLocalSync(
       return result;
     },
     resumeDeletes: resume,
+    deletesOwed: () => deletes().deletesOwed(),
     deleteStatusSnapshot: (connector) =>
       deletes().deleteStatusSnapshot(connector),
     async deleteStatus(connector) {

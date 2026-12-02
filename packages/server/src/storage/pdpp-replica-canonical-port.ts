@@ -291,7 +291,10 @@ export interface ReplicaCanonicalPort {
  * Build the replica port of a canonical database. Applies the replica schema
  * first (readonly handles must already have it).
  */
-export function createReplicaCanonicalPort(db: Database) {
+function createReplicaCanonicalPort(
+  db: Database,
+  assertSourceWriteOpen: () => void,
+) {
   if (db.readonly) assertReplicaSchema(db);
   else {
     // Refuse behind a closed door before any replica write.
@@ -312,6 +315,7 @@ export function createReplicaCanonicalPort(db: Database) {
     db,
     () => currentReplicaWriterIdentity(db)?.operationWriter ?? writerId,
     () => journalObserver?.(),
+    assertSourceWriteOpen,
   );
   const insertLocalWrite = db.prepare(`
     INSERT INTO pdpp_replica_own_writes
@@ -655,7 +659,8 @@ export function createReplicaRecordStore(
   let replica: ReturnType<typeof createReplicaCanonicalPort> | undefined;
   const store = createSqliteRecordStore(db, {
     ...options,
-    replica: () => (replica = createReplicaCanonicalPort(db)).port,
+    replica: (db, assertSourceWriteOpen) =>
+      (replica = createReplicaCanonicalPort(db, assertSourceWriteOpen)).port,
   });
   const r = replica!;
   return Object.assign(store, {

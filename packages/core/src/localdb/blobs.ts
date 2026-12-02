@@ -49,7 +49,7 @@ function checkBytes(blobId: string, bytes: Uint8Array): void {
 }
 
 export function createBlobStore(deps: LocalSyncDeps): BlobStore {
-  return {
+  const store: BlobStore = {
     async put(input) {
       if (input.bytes.byteLength > MAX_BLOB_BYTES)
         throw new RangeError("blob exceeds 32 MiB");
@@ -57,10 +57,12 @@ export function createBlobStore(deps: LocalSyncDeps): BlobStore {
       checkBytes(input.sha256, bytes);
       const [run] = await deps.db.query<{
         connection_id: string;
+        connector: string;
         generation: number | null;
-      }>("SELECT connection_id, generation FROM runs WHERE run_id = ?", [
-        input.runId,
-      ]);
+      }>(
+        "SELECT r.connection_id, r.generation, c.connector FROM runs r JOIN connections c ON c.connection_id=r.connection_id WHERE r.run_id = ?",
+        [input.runId],
+      );
       if (!run) throw new Error("blob run not found");
       const rows = await deps.db.query<{
         stream: string;
@@ -131,7 +133,11 @@ export function createBlobStore(deps: LocalSyncDeps): BlobStore {
               },
         );
       }
-      await deps.db.batch(statements);
+      const commit = () => deps.db.batch(statements);
+      await (deps.sourceAdmission?.write(
+        { connector: run.connector },
+        commit,
+      ) ?? commit());
     },
 
     async get(blobId) {
@@ -225,6 +231,14 @@ export function createBlobStore(deps: LocalSyncDeps): BlobStore {
         },
       ]);
       return { mimeType, bytes };
+    },
+  };
+  return {
+    put: store.put,
+    get(blobId) {
+      // The cache may use a shared hash or several source references.
+      const fill = () => store.get(blobId);
+      return deps.sourceAdmission?.write({ allSources: true }, fill) ?? fill();
     },
   };
 }

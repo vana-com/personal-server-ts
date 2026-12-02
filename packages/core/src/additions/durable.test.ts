@@ -1,3 +1,7 @@
+import {
+  createSourceDeleteAdmission,
+  type SourceDeleteIntent,
+} from "../localdb/source-delete-admission.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   mkdtemp,
@@ -500,6 +504,51 @@ async function fixture(options: { writeOnce?: boolean } = {}) {
 }
 
 describe("durable owner additions recovery", () => {
+  it("drains an additions read before erasing its source checkpoints", async () => {
+    const f = await fixture();
+    await f.source("1", T1, ["a"]);
+    let pending: SourceDeleteIntent[] = [];
+    const admission = createSourceDeleteAdmission(() => pending);
+    let entered!: () => void;
+    let resume!: () => void;
+    const paused = new Promise<void>((resolve) => {
+      entered = resolve;
+    });
+    const release = new Promise<void>((resolve) => {
+      resume = resolve;
+    });
+    const reader = f.actor({ sourceAdmission: admission }, async (scope) => {
+      if (scope !== SOURCE) return;
+      entered();
+      await release;
+    });
+    const reading = reader.summarize(QUERY);
+    await paused;
+    const intent: SourceDeleteIntent = {
+      id: "delete-source",
+      connector: "source",
+      sourceIds: ["source"],
+      scopes: [SOURCE],
+      candidates: ["source"],
+      instances: [],
+    };
+    pending = [intent];
+    let drained = false;
+    const draining = admission.drain(intent).then(() => {
+      drained = true;
+    });
+    try {
+      // A read parked at its inventory boundary can still publish derived data.
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(drained).toBe(false);
+    } finally {
+      resume();
+      await reading;
+      await draining;
+    }
+    expect(drained).toBe(true);
+  });
+
   it("binds portable counts to historical commitments when the head version is unchanged", async () => {
     const f = await fixture();
     await f.source("1", T1, ["a"]);

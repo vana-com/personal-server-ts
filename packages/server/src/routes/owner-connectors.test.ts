@@ -26,6 +26,7 @@ import {
   createIndexManager,
   type IndexManager,
 } from "../storage/index-manager.js";
+import { eraseConnectorLeftovers } from "../stream-sync/erase-connector-leftovers.js";
 
 const owner = "0x1111111111111111111111111111111111111111";
 const token = "owner-connectors-app-token";
@@ -385,5 +386,59 @@ describe("DELETE /v1/owner/connectors/:connectorId", () => {
       expect(unswitched.status).toBe(409);
       expect(calls).toEqual([]);
     });
+  });
+
+  it("DELETE /connectors/meta removes both stored Instagram scope spellings", async () => {
+    const scopes = new Set(["meta.profile", "instagram.profile"]);
+    const storage = {
+      deleteScope: async (scope: string) => {
+        scopes.delete(scope);
+        return 1;
+      },
+      listScopes: () => ({
+        scopes: [...scopes].map((scope) => ({ scope }) as never),
+        total: scopes.size,
+      }),
+      listVersions: (scope: string) => (scopes.has(scope) ? [{ id: 1 }] : []),
+    };
+    const manifest = {
+      connector_key: "meta",
+      version: "1",
+      source: { id: "https://registry.pdpp.dev/sources/instagram" },
+      streams: [{ name: "profile", primary_key: ["id"] }],
+    };
+    const app = await makeApp({
+      switched: true,
+      connectionDelete: {
+        async requestConnectionDelete(connector) {
+          await eraseConnectorLeftovers(connector, {
+            storage,
+            syncManager: {
+              deleteScope: async (scope: string) => {
+                await storage.deleteScope(scope);
+                return {
+                  durable: true,
+                  steps: {
+                    gateway: { status: "ok" },
+                    storage: { status: "ok" },
+                    local: { status: "ok", deletedCount: 1 },
+                  },
+                };
+              },
+            } as never,
+            manifests: [JSON.stringify(manifest)],
+          });
+          return { deleteId: `delete-${connector}`, fenced: true };
+        },
+        async readConnectionLifetime(connector) {
+          return `v1:@${connector.length}`;
+        },
+      },
+    });
+
+    const response = await del(app, "/v1/owner/connectors/meta");
+
+    expect(response.status).toBe(202);
+    expect(scopes.size).toBe(0);
   });
 });

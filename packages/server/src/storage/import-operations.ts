@@ -1,3 +1,5 @@
+import { commitLegacyScope } from "@opendatalabs/personal-server-ts-core/storage/legacy-write-seal";
+import { SourceWriteFencedError } from "@opendatalabs/personal-server-ts-core/localdb";
 import { existsSync, statSync } from "node:fs";
 import type Database from "better-sqlite3";
 import type {
@@ -156,7 +158,13 @@ export function createImportOperations(
       ).run(row);
       return;
     }
-    if (!hold) return;
+    if (!hold?.writesAllowed) return;
+    try {
+      hold.checkScope(row.scope);
+    } catch (error) {
+      if (error instanceof SourceWriteFencedError) return;
+      throw error;
+    }
     const bytes = row.envelope_bytes!;
     const envelope = JSON.parse(bytes.toString("utf8")) as DataFileEnvelope;
     const metadata = JSON.parse(
@@ -248,7 +256,7 @@ export function createImportOperations(
   ): Promise<VersionCommitResult> {
     const intent = command.kind === "append" ? command.import : undefined;
     if (intent) {
-      return seal.commit((hold) => {
+      return commitLegacyScope(seal, command.envelope.scope, (hold) => {
         const admitted = immediate(() => {
           const prior = find(command.envelope.scope, intent);
           check(prior, intent);
@@ -318,7 +326,7 @@ export function createImportOperations(
     }
     let publishedPath: string | undefined;
     try {
-      return await seal.commit((hold) =>
+      return await commitLegacyScope(seal, command.envelope.scope, (hold) =>
         immediate(() => {
           // A replica cannot reuse a path still owned by failed import cleanup.
           recover(

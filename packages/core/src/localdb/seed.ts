@@ -288,10 +288,12 @@ export function createLocalSeed(options: {
       ...staging,
       stage: (connector, stream, body) =>
         lock(connector, async () => {
-          await options.getDeps();
-          return staging.stage(connector, stream, body, (descriptor) => {
-            declarationFor(connector, stream, descriptor);
-          });
+          const deps = await options.getDeps();
+          const write = () =>
+            staging.stage(connector, stream, body, (descriptor) => {
+              declarationFor(connector, stream, descriptor);
+            });
+          return deps.sourceAdmission?.write({ connector }, write) ?? write();
         }),
       drop: (connector, stream, upload) =>
         lock(connector, () => staging.drop(connector, stream, upload)),
