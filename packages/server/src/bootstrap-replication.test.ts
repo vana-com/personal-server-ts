@@ -4,13 +4,18 @@
  * services and stops before the database closes.
  */
 import { createServer as createHttpServer, type Server } from "node:http";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { access, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import Database from "better-sqlite3";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { ServerConfigSchema } from "@opendatalabs/personal-server-ts-core/schemas";
 import { createServer, type ServerContext } from "./bootstrap.js";
+
+vi.mock(import("node:fs/promises"), async (importOriginal) => {
+  const fs = await importOriginal();
+  return { ...fs, access: vi.fn(fs.access) };
+});
 
 const KNOWN_SIG =
   "0xedbb7743cce459345238442dcfb291f234a321d253485eaa58251aa0f28ea8f1410ab988bae2657b689cd24417b41e315efc22ba333024f4a6269c424ded8d361b";
@@ -59,6 +64,7 @@ afterEach(async () => {
   await new Promise((resolve) => gateway.close(resolve));
   await rm(tempDir, { recursive: true, force: true });
   vi.unstubAllEnvs();
+  vi.mocked(access).mockReset();
 });
 
 async function boot(replication: boolean) {
@@ -149,4 +155,35 @@ it("flag on: the runtime starts with the background services and stops on cleanu
   } finally {
     db.close();
   }
+}, 60_000);
+
+it("holds replica startup when access to the stream-sync database fails with EACCES", async () => {
+  const original = vi.mocked(access).getMockImplementation()!;
+  vi.mocked(access).mockImplementation((path, mode) =>
+    String(path).startsWith(join(tempDir, "localdb") + "/")
+      ? Promise.reject(
+          Object.assign(new Error("permission denied"), { code: "EACCES" }),
+        )
+      : original(path, mode),
+  );
+  const context = await boot(true);
+  const warn = vi.spyOn(context.logger, "warn");
+  await context.startBackgroundServices();
+  const runtime = context.replication;
+  if (runtime?.state !== "started")
+    throw new Error("replication did not start");
+  const report = await runtime.driver.trigger();
+  expect(
+    vi
+      .mocked(access)
+      .mock.calls.some(([path]) =>
+        String(path).startsWith(join(tempDir, "localdb") + "/"),
+      ),
+  ).toBe(true);
+  expect(report?.waits).toEqual([]);
+  expect(warn).toHaveBeenCalledWith(
+    { reason: expect.stringContaining("EACCES"), heldMs: 0 },
+    "Replication is waiting for source deletion",
+  );
+  expect(report?.nextWake).toBeLessThanOrEqual(Date.now() + 5_000);
 }, 60_000);

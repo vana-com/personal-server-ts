@@ -27,6 +27,7 @@ import {
 import { sourceDeleteJournal } from "./storage/source-delete-journal.js";
 import { accountStorageModeOf } from "@opendatalabs/personal-server-ts-core/sync/account-mode";
 import { createServerLocalSync } from "./localdb/sync.js";
+import { createSwitchedSourceDeleteHold } from "./localdb/switched-source-delete.js";
 import { createKeepAliveFetch } from "./outbound-fetch.js";
 import {
   createLegacyStoreRunner,
@@ -1707,40 +1708,6 @@ async function bootstrapServer(
       "Replica writer identity rotation requested by the host",
     );
 
-  // Replica history cannot be erased, so a source delete accepted before this
-  // boot turned replication on (admission refuses a new one) must finish
-  // before the first baseline copies the source into that history. Intents in
-  // this database are read by the replication host itself. A switched
-  // account keeps its intent in the stream-sync database, which only a
-  // client's sync cycle resumes, so asking also runs it here. An account
-  // whose mode is unknown is asked again until it is known.
-  let driveSwitchedDeletes: Promise<unknown> | undefined;
-  const switchedSourceDeletesOwed = async (): Promise<boolean> => {
-    if (!localSyncSource) return false;
-    const mode = accountStorageMode.read();
-    if (mode === "unknown")
-      // Nothing can be asked of a database that was never opened.
-      return access(localDatabaseFile()).then(
-        () => true,
-        () => false,
-      );
-    if (mode !== "switched") return false;
-    const { deleter } = await localSyncSource();
-    if (!(await deleter.deletesOwed())) return false;
-    driveSwitchedDeletes ??= deleter
-      .resumeDeletes()
-      .catch((error: unknown) =>
-        logger.warn(
-          { error },
-          "Switched source deletion still needs to finish",
-        ),
-      )
-      .finally(() => {
-        driveSwitchedDeletes = undefined;
-      });
-    return true;
-  };
-
   // The replication runtime: receiver, transport worker and coordinator
   // driver. Only behind an open door; a flag-off boot constructs none of it.
   // It needs the owner, this server's registered key and the retained
@@ -1779,7 +1746,13 @@ async function bootstrapServer(
                 signer: serverSigner,
               }),
             logger,
-            sourceDeletesOwed: switchedSourceDeletesOwed,
+            switchedSourceDelete:
+              localSyncSource &&
+              createSwitchedSourceDeleteHold({
+                mode: accountStorageMode.read,
+                databaseFile: localDatabaseFile,
+                getDeleter: async () => (await localSyncSource()).deleter,
+              }),
           })
         : { state: "blocked", reason: "missing_owner_key_or_declarations" };
     if (nodeReplication.state === "blocked")
@@ -2142,10 +2115,12 @@ async function bootstrapServer(
       ? {
           requestConnectionDelete: async (connector, request) => {
             assertEraseAvailable();
-            return (await localSyncSource()).deleter.requestConnectionDelete(
-              connector,
-              request,
-            );
+            const { deleter } = await localSyncSource();
+            // Reserve the stream-sync writer before the last check. Another
+            // boot cannot read through this writer or mistake its file for
+            // absent while an admitted request is saving a delete.
+            assertEraseAvailable();
+            return deleter.requestConnectionDelete(connector, request);
           },
           readConnectionLifetime: async (connector) =>
             (await localSyncSource()).deleter.readConnectionLifetime(connector),

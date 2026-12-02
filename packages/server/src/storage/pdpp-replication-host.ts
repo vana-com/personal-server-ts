@@ -36,6 +36,8 @@ import { createReplicaReceiver } from "./pdpp-replication-receiver.js";
 import { createReplicaTransportWorker } from "./pdpp-replication-transport.js";
 import { enableReplicaWriterIdentity } from "./pdpp-replica-writer-identity.js";
 import { existingSourceDeleteJournal } from "./source-delete-journal.js";
+import type { SwitchedSourceDeleteHold } from "../localdb/switched-source-delete.js";
+import { PdppBindingError } from "./pdpp-records-sqlite-store.js";
 
 /**
  * Desktop step bound (host contract §6): 50 units, 64 MiB. Bytes stay
@@ -44,8 +46,9 @@ import { existingSourceDeleteJournal } from "./source-delete-journal.js";
  * defer it forever.
  */
 export const NODE_REPLICATION_BUDGET: ReplicaBudget = { units: 50 };
-/** How long the first baseline waits before it asks again whether a delete is owed. */
+/** How long replication waits before it asks again whether a delete is owed. */
 export const NODE_REPLICATION_SOURCE_DELETE_WAIT_MS = 5_000;
+const SOURCE_DELETE_HOLD_LOG_MS = 60_000;
 /** How long shutdown waits for an aborted step before closing storage. */
 export const NODE_REPLICATION_STOP_GRACE_MS = 5_000;
 
@@ -85,17 +88,16 @@ export function createNodeReplication(input: {
   timers?: ReplicationTimers;
   /** Worker options for tests (e.g. `now`, chunk sizes). */
   worker?: Partial<Parameters<typeof createReplicaTransportWorker>[0]>;
-  /**
-   * Whether a source delete that no `source_delete_intents` row records is
-   * still unfinished: a switched account keeps its intent in the stream-sync
-   * database, which this host cannot read. Intents in this database are
-   * always checked, with or without this.
-   */
-  sourceDeletesOwed?: () => boolean | Promise<boolean>;
+  switchedSourceDelete?: SwitchedSourceDeleteHold;
 }): NodeReplication {
   const plan = planReplicationHost(input);
   if (plan.state === "blocked") return plan;
   const { owner, environment } = plan;
+  const switchedDelete = input.switchedSourceDelete;
+  const assertSwitchedSourceWriteOpen = () => {
+    if (switchedDelete?.reason())
+      throw new PdppBindingError("source_delete_in_progress");
+  };
   let context = plan.context;
   let ports: ReplicationNetworkPorts;
   const store = createReplicaRecordStore(input.db);
@@ -135,6 +137,7 @@ export function createNodeReplication(input: {
     owner,
     authenticate: (presented) => (presented === credential ? owner : undefined),
     declarations: () => context.declarations,
+    assertSwitchedSourceWriteOpen,
   });
   const worker = createReplicaTransportWorker({
     db: input.db,
@@ -154,6 +157,7 @@ export function createNodeReplication(input: {
       environment,
     },
     ...input.worker,
+    assertSwitchedSourceWriteOpen,
   });
   // The first enable: the writer identity must exist before the baseline
   // journals anything, and establishing it needs the roster (network). So the
@@ -168,23 +172,43 @@ export function createNodeReplication(input: {
     unsupported: [],
     nextWake: undefined,
   });
-  // The first baseline copies every canonical row into replica history, and
-  // peers can only write after it. A source delete accepted before this boot
-  // turned replication on is refused no more once it is durable (it may run
-  // to the end), and it cannot erase replica history. So that history must
-  // not begin while the delete is unfinished, or the delete would report
-  // done with the source's payload still held.
-  const deletesOwed = async (): Promise<boolean> =>
-    (existingSourceDeleteJournal(input.db)?.pending().length ?? 0) > 0 ||
-    (await input.sourceDeletesOwed?.()) === true;
+  // Existing replica history cannot be erased. The first baseline must
+  // wait for both journals. After that, the receiver checks the canonical
+  // journal per source, and the host pauses for switched debt.
+  const firstBaselineHold = () =>
+    switchedDelete?.reason() ??
+    ((existingSourceDeleteJournal(input.db)?.pending().length ?? 0) > 0
+      ? "canonical source deletion is unfinished"
+      : undefined);
+  const captureFirstBaseline = input.db.transaction(() => {
+    const reason = firstBaselineHold();
+    if (!reason) baseline();
+    return reason;
+  }).immediate;
+  let holdStartedAt: number | undefined;
+  let nextHoldLogAt = 0;
+  const hold = (reason: string): ProgressReport => {
+    const time = now();
+    holdStartedAt ??= time;
+    if (time >= nextHoldLogAt) {
+      input.logger.warn(
+        { reason, heldMs: time - holdStartedAt },
+        "Replication is waiting for source deletion",
+      );
+      nextHoldLogAt = time + SOURCE_DELETE_HOLD_LOG_MS;
+    }
+    return {
+      ...idle(),
+      nextWake: time + NODE_REPLICATION_SOURCE_DELETE_WAIT_MS,
+    };
+  };
   const stepper: ReplicationStepper = {
     async step(step) {
+      await switchedDelete?.refresh(step.signal);
+      if (step.signal.aborted) return idle();
+      const reason = ready ? switchedDelete?.reason() : firstBaselineHold();
+      if (reason) return hold(reason);
       if (!ready) {
-        if (await deletesOwed())
-          return {
-            ...idle(),
-            nextWake: now() + NODE_REPLICATION_SOURCE_DELETE_WAIT_MS,
-          };
         const own = await enableReplicaWriterIdentity({
           db: input.db,
           owner,
@@ -209,9 +233,14 @@ export function createNodeReplication(input: {
             ],
             nextWake: now() + REPLICA_WAIT_FALLBACK_MS,
           };
-        baseline();
+        await switchedDelete?.refresh(step.signal);
+        if (step.signal.aborted) return idle();
+        const holdReason = captureFirstBaseline();
+        if (holdReason) return hold(holdReason);
         ready = true;
       }
+      holdStartedAt = undefined;
+      nextHoldLogAt = 0;
       return worker.step(step);
     },
     onDependencyChanged: (key) => worker.onDependencyChanged(key),

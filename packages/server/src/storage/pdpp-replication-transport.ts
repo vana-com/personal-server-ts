@@ -77,6 +77,7 @@ export function createReplicaTransportWorker(
     db: Database;
     exporter: ReplicationExport;
     receiver: ReturnType<typeof createReplicaReceiver>;
+    assertSwitchedSourceWriteOpen?: () => void;
     /** Narrow deterministic seam for failures at the staging-store boundary. */
     createStagingStore?: typeof createReplicaStagingStore;
   },
@@ -188,9 +189,19 @@ export function createReplicaTransportWorker(
       const create = injected
         ? (deps.createStagingStore ?? createReplicaStagingStore)
         : createReplicaStagingStore;
-      const store = create({ db, ...input });
+      const store = create({
+        db,
+        ...input,
+        assertOpen: () => {
+          input.assertOpen?.();
+          deps.assertSwitchedSourceWriteOpen?.();
+        },
+      });
       return {
-        begin: (admission) => store.begin(admission),
+        begin: (admission) => {
+          deps.assertSwitchedSourceWriteOpen?.();
+          return store.begin(admission);
+        },
         verify: (handle, expected) =>
           store.verify(handle as Parameters<typeof store.verify>[0], expected),
         attach: (handle, expected) =>

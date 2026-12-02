@@ -6,11 +6,11 @@
  *
  * Two kinds of delete are pending in the same way. An unswitched delete keeps
  * its intent in `source_delete_intents`, which the receiver reads. A switched
- * delete keeps its intent in the stream-sync database, which the receiver
- * cannot read; the host asks `sourceDeletesOwed` instead.
+ * delete keeps its intent in the stream-sync database, which the Node
+ * replication host checks through its switched source delete hold.
  */
 import Database from "better-sqlite3";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
@@ -19,6 +19,8 @@ import type { MergeContext } from "@opendatalabs/personal-server-ts-core/replica
 import { PdppBindingError } from "./pdpp-records-sqlite-store.js";
 import { createTestReplicaSigner } from "@opendatalabs/personal-server-ts-core/replication/writer-identity.test-utils";
 import type { DeclarationSnapshot } from "@opendatalabs/personal-server-ts-core/pdpp";
+import type { AccountStorageModeValue } from "@opendatalabs/personal-server-ts-core/api";
+import { replicaDeclarationContext } from "@opendatalabs/personal-server-ts-core/replication/host-config";
 import type { ReplicationTimers } from "@opendatalabs/personal-server-ts-core/replication/host-driver";
 import {
   clock,
@@ -28,6 +30,7 @@ import {
 import { REPLICA_TEST_CHAIN_ID } from "./pdpp-replica-writer-identity.test-utils.js";
 import { createReplicaRecordStore } from "./pdpp-replica-canonical-port.js";
 import { createReplicaReceiver } from "./pdpp-replication-receiver.js";
+import * as transportModule from "./pdpp-replication-transport.js";
 import { createNodeReplication } from "./pdpp-replication-host.js";
 import { sourceDeleteJournal } from "./source-delete-journal.js";
 import {
@@ -37,6 +40,7 @@ import {
   world,
 } from "../localdb/log-world.test-utils.js";
 import { openBetterSqlite3 } from "../localdb/better-sqlite3-driver.js";
+import { createSwitchedSourceDeleteHold } from "../localdb/switched-source-delete.js";
 
 const sourceId = "https://source.invalid/declaration";
 const at = "2026-10-20T00:00:00.000Z";
@@ -54,6 +58,7 @@ const declarations: MergeContext["declarations"] = [
 const directories: string[] = [];
 const closers: (() => void)[] = [];
 afterEach(async () => {
+  vi.restoreAllMocks();
   await closeWorldDrivers();
   for (const close of closers.splice(0)) close();
   for (const path of directories.splice(0))
@@ -315,9 +320,12 @@ const manualTimers: ReplicationTimers = {
  * its database has no replica tables yet, and is now booted with it on.
  */
 function bootWithReplication(
-  options: {
-    sourceDeletesOwed?: () => boolean | Promise<boolean>;
-  } = {},
+  options: Partial<
+    Pick<
+      Parameters<typeof createNodeReplication>[0],
+      "switchedSourceDelete" | "logger" | "ports" | "timers"
+    >
+  > = {},
 ) {
   const net = network();
   const path = join(scratch(), "db.sqlite");
@@ -347,19 +355,23 @@ function bootWithReplication(
   const db = new Database(path);
   const signer = createTestReplicaSigner();
   net.roster.register(signer.address, hostOwner);
-  const runtime = createNodeReplication({
-    db,
-    owner: hostOwner,
-    chainId: REPLICA_TEST_CHAIN_ID,
-    declarations: [hostDeclaration],
-    serverAccount: signer,
-    ports: () => ({ transport: net.port, roster: net.roster.port }),
-    logger: { info: () => {}, warn: () => {} },
-    timers: manualTimers,
-    worker: { now: clock.now },
-    ...options,
-  });
-  if (runtime.state !== "started") throw new Error(runtime.reason);
+  const boot = (overrides = options) => {
+    const runtime = createNodeReplication({
+      db,
+      owner: hostOwner,
+      chainId: REPLICA_TEST_CHAIN_ID,
+      declarations: [hostDeclaration],
+      serverAccount: signer,
+      ports: () => ({ transport: net.port, roster: net.roster.port }),
+      logger: { info: () => {}, warn: () => {} },
+      timers: manualTimers,
+      worker: { now: clock.now },
+      ...overrides,
+    });
+    if (runtime.state !== "started") throw new Error(runtime.reason);
+    return runtime;
+  };
+  const runtime = boot();
   closers.push(() => {
     if (db.open) runtime.store.close();
   });
@@ -375,7 +387,7 @@ function bootWithReplication(
         )
         .get() as { n: number }
     ).n;
-  return { db, runtime, baselined, payloadCopies };
+  return { db, runtime, baselined, payloadCopies, boot, net };
 }
 async function step(
   runtime: ReturnType<typeof bootWithReplication>["runtime"],
@@ -417,19 +429,19 @@ it("does not copy a source into replica history while its unswitched delete is p
   ).toBeFalsy();
 });
 
-it("holds the first baseline across a restart until a switched delete has erased the source", async () => {
-  // The real stream-sync delete, interrupted before its last step erased the
-  // legacy copy. Its intent is in the stream-sync database; the replica host
-  // learns of it only through `deletesOwed`, as the bootstrap passes it.
-  const dbFile = tempDbFile();
-  const running: { deleter?: { deletesOwed(): Promise<boolean> } } = {};
-  const h = bootWithReplication({
-    sourceDeletesOwed: async () =>
-      (await running.deleter?.deletesOwed()) ?? false,
+function deferred() {
+  let resolve!: () => void;
+  const promise = new Promise<void>((done) => {
+    resolve = done;
   });
-  if (h.runtime.state !== "started") throw new Error("not started");
-  const { store } = h.runtime;
-  let erased = 0;
+  return { promise, resolve };
+}
+
+/** Interrupt a real switched delete before its last cleanup and reopen its DB. */
+async function interruptedSwitchedDelete(eraseLegacy: () => Promise<void>) {
+  const dbFile = tempDbFile();
+  let attempts = 0;
+  const firstErase = deferred();
   const w = await world({
     streams: 1,
     database: () => openBetterSqlite3(dbFile),
@@ -437,34 +449,233 @@ it("holds the first baseline across a restart until a switched delete has erased
   const first = await w.device("first", {
     dbFile,
     eraseLegacy: async () => {
-      if (++erased === 1)
+      if (++attempts === 1) {
+        firstErase.resolve();
         throw new Error("the process stopped before the erase");
-      store.deleteConnection("conn");
+      }
+      await eraseLegacy();
     },
   });
   await first.begin("unpublished", { connect: true });
   await first.sync.deleter.requestConnectionDelete(CONNECTOR);
-  await vi.waitFor(() => expect(erased).toBe(1));
-  await first.sync.close();
+  await firstErase.promise;
   const restarted = await first.restart();
   const { deleter } = restarted.sync;
-  running.deleter = deleter;
   expect(await deleter.deletesOwed()).toBe(true);
+  const hold = createSwitchedSourceDeleteHold({
+    mode: () => "switched",
+    databaseFile: () => dbFile,
+    getDeleter: async () => deleter,
+  });
+  return { hold, restarted, attempts: () => attempts };
+}
 
-  await step(h.runtime);
-  expect(h.baselined()).toBe(false);
-  expect(h.payloadCopies()).toBe(0);
-
-  await restarted.sync.deleter.resumeDeletes();
-  await vi.waitFor(async () => expect(await deleter.deletesOwed()).toBe(false));
-  expect(store.getRecord("conn", "messages", "a")).toBeUndefined();
+it("holds the first baseline until a switched delete finishes, sharing one erase with a concurrent client sync", async () => {
+  const eraseStarted = deferred();
+  const finishErase = deferred();
+  const deleting = await interruptedSwitchedDelete(async () => {
+    eraseStarted.resolve();
+    await finishErase.promise;
+    h.runtime.store.deleteConnection("conn");
+  });
+  const { hold, restarted } = deleting;
+  const h = bootWithReplication({ switchedSourceDelete: hold });
+  // Both callers must enter the same landing while the erase is pending.
+  const resume = vi.spyOn(restarted.sync.deleter, "resumeDeletes");
+  try {
+    await step(h.runtime);
+    await eraseStarted.promise;
+    expect(h.baselined()).toBe(false);
+    expect(h.payloadCopies()).toBe(0);
+    const read = vi.spyOn(restarted.db, "query");
+    const client = restarted.sync.cycle();
+    void client.catch(() => undefined);
+    // The client reads the pending row, then its retry pass reads the row
+    // again to resume the landing that bootstrap already started.
+    await vi.waitFor(() =>
+      expect(
+        read.mock.calls.filter(
+          ([sql]) =>
+            sql === "SELECT connector FROM delete_intents ORDER BY connector",
+        ).length,
+      ).toBeGreaterThanOrEqual(2),
+    );
+    expect(resume).toHaveBeenCalledTimes(1);
+    expect(deleting.attempts()).toBe(2);
+    finishErase.resolve();
+    await Promise.all([resume.mock.results[0]!.value, client]);
+  } finally {
+    finishErase.resolve();
+  }
+  expect(deleting.attempts()).toBe(2);
+  expect(await restarted.sync.deleter.deletesOwed()).toBe(false);
+  expect(h.runtime.store.getRecord("conn", "messages", "a")).toBeUndefined();
   await step(h.runtime);
   expect(h.baselined()).toBe(true);
   expect(h.payloadCopies()).toBe(0);
 });
 
+it("fences an already-baselined host's peer writes inside receiver persistence while a switched delete is owed", async () => {
+  const h = bootWithReplication();
+  await step(h.runtime);
+  expect(h.baselined()).toBe(true);
+  expect(await h.runtime.driver.stop(1_000)).toBe(true);
+
+  const finishErase = deferred();
+  const deleting = await interruptedSwitchedDelete(() => finishErase.promise);
+  // Capture the real receiver and credential wired to the new host's worker.
+  const workerSpy = vi.spyOn(transportModule, "createReplicaTransportWorker");
+  const runtime = h.boot({ switchedSourceDelete: deleting.hold });
+  const { receiver, credential } = workerSpy.mock.calls[0]![0];
+  receiver.setPendingEnabled(true);
+  const { current } = replicaDeclarationContext(hostOwner, [hostDeclaration]);
+  const peerEnvelope = {
+    ...envelope([
+      {
+        ...upsert(),
+        owner: hostOwner,
+        sourceId: HOST_SOURCE,
+        connectionId: "conn",
+        methodId: "export",
+        declaration: current[0]!.binding,
+        recordKey: "peer",
+        data: { id: "peer", text: "peer payload" },
+      },
+    ]),
+    owner: hostOwner,
+  };
+  const before = counts(h.db);
+  const peerImport = () =>
+    receiver.import({ credential, envelope: peerEnvelope });
+  try {
+    // Before the first probe, the receiver already fails closed.
+    fenced(peerImport);
+    await step(runtime);
+    expect(deleting.hold.reason()).toContain(
+      "switched source deletion is unfinished",
+    );
+    fenced(peerImport);
+    fenced(() =>
+      receiver.stage({ credential, id: "preview", envelope: peerEnvelope }),
+    );
+    expect(counts(h.db)).toEqual(before);
+    expect(runtime.store.getRecord("conn", "messages", "peer")).toBeUndefined();
+  } finally {
+    finishErase.resolve();
+    await runtime.driver.stop(1_000);
+    await deleting.restarted.sync.close();
+  }
+});
+
+it("rechecks switched delete debt after the roster lookup and before capturing the first baseline", async () => {
+  const eraseStarted = deferred();
+  const finishErase = deferred();
+  const deleting = await interruptedSwitchedDelete(async () => {
+    eraseStarted.resolve();
+    await finishErase.promise;
+  });
+  let mode: AccountStorageModeValue = "unknown";
+  const absent = join(scratch(), "absent.sqlite");
+  const hold = createSwitchedSourceDeleteHold({
+    mode: () => mode,
+    databaseFile: () => absent,
+    getDeleter: async () => deleting.restarted.sync.deleter,
+  });
+  const h = bootWithReplication();
+  // Change the account answer while the first identity lookup is in flight.
+  // The old answer passed the absence check because that mode had no DB.
+  const { net } = h;
+  const driver = h.boot({
+    switchedSourceDelete: hold,
+    ports: () => ({
+      transport: net.port,
+      roster: {
+        server: async (address, call) => {
+          mode = "switched";
+          return net.roster.port.server(address, call);
+        },
+      },
+    }),
+  }).driver;
+  try {
+    driver.start();
+    await driver.trigger();
+    expect(h.baselined()).toBe(false);
+    expect(h.payloadCopies()).toBe(0);
+    await eraseStarted.promise;
+  } finally {
+    finishErase.resolve();
+    await driver.stop(1_000);
+    await deleting.restarted.sync.close();
+  }
+});
+
+it("stops the replication driver while a switched delete status check is pending", async () => {
+  const entered = deferred();
+  const probe = new Promise<never>(() => {});
+  const h = bootWithReplication({
+    switchedSourceDelete: createSwitchedSourceDeleteHold({
+      mode: () => "switched",
+      databaseFile: () => "",
+      getDeleter: () => {
+        entered.resolve();
+        return probe;
+      },
+    }),
+  });
+  h.runtime.driver.start();
+  await entered.promise;
+  expect(h.runtime.driver.status().stepping).toBe(true);
+  expect(await h.runtime.driver.stop(1_000)).toBe(true);
+  expect(h.runtime.driver.status()).toMatchObject({
+    state: "stopped",
+    stepping: false,
+  });
+  expect(h.runtime.driver.status().nextWakeAt).toBeUndefined();
+  expect(h.baselined()).toBe(false);
+});
+
+it("rate-limits the reason and age of a persistent delete hold", async () => {
+  const dbFile = join(scratch(), "stream-sync.sqlite");
+  writeFileSync(dbFile, "");
+  const warn = vi.fn();
+  const h = bootWithReplication({
+    logger: { info: vi.fn(), warn },
+    switchedSourceDelete: createSwitchedSourceDeleteHold({
+      mode: () => "unknown",
+      databaseFile: () => dbFile,
+      getDeleter: () => {
+        throw new Error("mode is unknown");
+      },
+    }),
+  });
+  const { driver } = h.runtime;
+  driver.start();
+  await driver.trigger();
+  while (driver.status().stepping)
+    await new Promise((resolve) => setImmediate(resolve));
+  expect(warn).toHaveBeenCalledTimes(1);
+  expect(warn).toHaveBeenLastCalledWith(
+    {
+      reason:
+        "account storage mode is unknown and the stream-sync database exists",
+      heldMs: 0,
+    },
+    "Replication is waiting for source deletion",
+  );
+  clock.advance(5_000);
+  await driver.trigger();
+  expect(warn).toHaveBeenCalledTimes(1);
+  clock.advance(55_000);
+  await driver.trigger();
+  expect(warn).toHaveBeenCalledTimes(2);
+  expect(warn.mock.lastCall?.[0]).toMatchObject({ heldMs: 60_000 });
+  expect(h.baselined()).toBe(false);
+  expect(await driver.stop(1_000)).toBe(true);
+});
+
 it("copies the source once no delete is pending", async () => {
-  const h = bootWithReplication({ sourceDeletesOwed: async () => false });
+  const h = bootWithReplication();
   await step(h.runtime);
   expect(h.baselined()).toBe(true);
   expect(h.payloadCopies()).toBeGreaterThan(0);
