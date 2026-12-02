@@ -21,12 +21,21 @@ function openDb(dbName: string): Promise<IDBDatabase> {
   }
   return new Promise((resolve, reject) => {
     const request = indexedDB.open(dbName, 1);
+    let blocked = false;
     request.onupgradeneeded = () => {
       request.result.createObjectStore(STORE, { keyPath: "owner" });
     };
-    request.onsuccess = () => resolve(request.result);
+    request.onsuccess = () => {
+      // A blocked request can still succeed after the caller was rejected.
+      // No caller owns this late database handle, so close it here.
+      if (blocked) request.result.close();
+      else resolve(request.result);
+    };
     request.onerror = () => reject(request.error ?? new Error("open failed"));
-    request.onblocked = () => reject(new Error("open blocked"));
+    request.onblocked = () => {
+      blocked = true;
+      reject(new Error("open blocked"));
+    };
   });
 }
 

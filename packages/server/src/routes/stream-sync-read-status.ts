@@ -101,20 +101,16 @@ export function streamSyncReadStatusRoutes(
     }
     const audit = ["1", "true"].includes(c.req.query("audit") ?? "");
     let status;
-    if (local) {
-      try {
-        status = await local.listing.status(
-          audit ? { audit: true } : undefined,
-        );
-      } catch {
-        throw new ProtocolError(
-          503,
-          "STREAM_READ_UNAVAILABLE",
-          "Stream sync is unavailable",
-        );
-      }
-    } else {
-      status = deps.streamSyncRead?.status?.();
+    try {
+      status = local
+        ? await local.listing.status(audit ? { audit: true } : undefined)
+        : deps.streamSyncRead?.status?.();
+    } catch {
+      throw new ProtocolError(
+        503,
+        "STREAM_READ_UNAVAILABLE",
+        "Stream sync is unavailable",
+      );
     }
     // The count was in flight while the mode could move: an answer chosen
     // under the old mode is not published under the new one.

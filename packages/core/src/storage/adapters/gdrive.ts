@@ -131,10 +131,17 @@ export function createGoogleDriveStorageAdapter(
     if (!key) {
       throw new Error("Storage key must be non-empty");
     }
-    const subpath = key
+    const segments = key
       .split("/")
-      .map((segment) => encodeURIComponent(segment))
-      .join("/");
+      .map((segment) => encodeURIComponent(segment));
+    if (
+      segments.some(
+        (segment) => !segment || ENCODED_PATH_SEPARATOR_PATTERN.test(segment),
+      )
+    ) {
+      throw new Error("Storage key contains an invalid segment");
+    }
+    const subpath = segments.join("/");
     return `${urlPrefix}${subpath}`;
   }
 
@@ -172,7 +179,6 @@ export function createGoogleDriveStorageAdapter(
       });
       if (!token) {
         const message = "Google Drive access token is missing";
-        params.credentials.onAuthRevoked?.(GDRIVE_PROVIDER, message);
         throw new StorageAuthRevokedError(GDRIVE_PROVIDER, message);
       }
       return token;

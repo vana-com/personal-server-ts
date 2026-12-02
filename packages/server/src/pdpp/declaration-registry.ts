@@ -172,6 +172,16 @@ export function openDeclarationRegistry(
           },
         };
       }
+      // An explicit submission of the current configured revision is an
+      // operator decision even when no declaration bytes change. Keep its
+      // precedence on restart without reactivating historical revisions.
+      if (admission === "submitted" && existing.is_current) {
+        db.prepare(
+          `UPDATE pdpp_current_declarations SET origin = 'submitted'
+           WHERE source_id = ? AND version = ? AND is_current = 1
+             AND origin = 'configured'`,
+        ).run(parsed.snapshot.source_id, parsed.snapshot.version);
+      }
       // Configuration names the version that is current now, so a
       // configured downgrade re-points to the retained earlier revision.
       if (admission === "configured" && !existing.is_current) {

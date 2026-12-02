@@ -100,7 +100,7 @@ export function createMemoryDataStorage(
     return {
       path,
       relativePath: path,
-      sizeBytes: JSON.stringify(envelope).length,
+      sizeBytes: new TextEncoder().encode(JSON.stringify(envelope)).byteLength,
     };
   };
 

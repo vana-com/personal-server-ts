@@ -375,6 +375,13 @@ export async function resolveDataListGrantScopes(
         grantId: input.grantId,
       });
     }
+    if (!isWellFormedGrantRow(grant)) {
+      throw new ProtocolError(
+        502,
+        "BAD_GATEWAY",
+        "Grant lookup returned an invalid response",
+      );
+    }
     assertGrantAuthorizesBuilder(grant, builder, input);
     return grant.scopes.filter((scope) => !isSystemScope(scope));
   }

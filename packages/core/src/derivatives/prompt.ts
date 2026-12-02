@@ -93,7 +93,11 @@ export function trimSourceData(
   options: { maxItems?: number; maxChars?: number } = {},
 ): TrimResult {
   const maxItems = Math.max(1, options.maxItems ?? DEFAULT_MAX_SOURCE_ITEMS);
-  const maxChars = Math.max(1, options.maxChars ?? DEFAULT_MAX_SOURCE_CHARS);
+  // Two UTF-16 code units are needed to serialize even an empty string.
+  const maxChars = Math.max(
+    2,
+    Math.floor(options.maxChars ?? DEFAULT_MAX_SOURCE_CHARS),
+  );
 
   let kept = 0;
   let total = 0;
@@ -136,8 +140,19 @@ export function trimSourceData(
     text = JSON.stringify(result) ?? "null";
   }
   if (text.length > maxChars) {
+    // The prompt JSON-encodes this excerpt again. Budget for its quotes,
+    // marker and escaping, and never split a Unicode code point.
+    const marker = "...[truncated]".slice(0, maxChars - 2);
+    let remaining = maxChars - 2 - marker.length;
+    let end = 0;
+    for (const ch of text) {
+      const encodedLength = JSON.stringify(ch).length - 2;
+      if (encodedLength > remaining) break;
+      remaining -= encodedLength;
+      end += ch.length;
+    }
     return {
-      data: `${text.slice(0, maxChars)}...[truncated]`,
+      data: text.slice(0, end) + marker,
       kept,
       total,
       truncated: true,

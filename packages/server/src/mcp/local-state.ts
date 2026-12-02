@@ -1,5 +1,5 @@
-import { createHash } from "node:crypto";
-import { rename } from "node:fs/promises";
+import { createHash, randomBytes } from "node:crypto";
+import { lstat, rename } from "node:fs/promises";
 import type { Logger } from "../logger/index.js";
 import { openMcpDurableState, type McpDurableState } from "./durable-state.js";
 
@@ -28,12 +28,40 @@ export async function openLocalMcpState(options: {
   try {
     return await openMcpDurableState({ path: options.path, key });
   } catch (error) {
-    const aside = `${options.path}.unreadable-${Date.now()}`;
-    await rename(options.path, aside);
+    // A read error that does not come back is not corruption: try once more
+    // before moving a state file aside.
+    try {
+      return await openMcpDurableState({ path: options.path, key });
+    } catch {
+      // the same file fails again: it is unreadable, move it aside below
+    }
+    const aside = await moveUnreadableStateAside(options.path);
     options.logger?.warn(
       { err: error, movedTo: aside },
       "MCP state could not be read; starting with no MCP connections",
     );
     return openMcpDurableState({ path: options.path, key });
+  }
+}
+
+async function moveUnreadableStateAside(path: string): Promise<string> {
+  for (;;) {
+    const aside = `${path}.unreadable-${Date.now()}-${randomBytes(6).toString("hex")}`;
+    try {
+      await lstat(path);
+      try {
+        await lstat(aside);
+        continue;
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+      }
+      // Move exactly the entry at path at this instant, without a gap between
+      // creating the backup and removing the original name.
+      await rename(path, aside);
+      return aside;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "EEXIST") continue;
+      throw error;
+    }
   }
 }

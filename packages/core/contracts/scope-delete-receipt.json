@@ -611,6 +611,93 @@
       "verdict": {
         "kind": "durably-deleted"
       }
+    },
+    {
+      "id": "storage-deferred-non-ok-http",
+      "why": "Cleanup pending does not turn a failed HTTP answer into a completed request.",
+      "scope": "spotify.savedTracks",
+      "status": 500,
+      "receipt": {
+        "scope": "spotify.savedTracks",
+        "dataPointId": "0xabc",
+        "durable": true,
+        "pendingBlobDeletion": true,
+        "steps": {
+          "gateway": {
+            "status": "ok"
+          },
+          "storage": {
+            "status": "deferred"
+          },
+          "local": {
+            "status": "ok",
+            "deletedCount": 1
+          }
+        }
+      },
+      "verdict": {
+        "kind": "incomplete",
+        "reason": "unfinished",
+        "steps": ["storage"]
+      }
+    },
+    {
+      "id": "storage-deferred-not-durable",
+      "why": "Queued cleanup cannot make a non-durable local deletion durable.",
+      "scope": "spotify.savedTracks",
+      "status": 200,
+      "receipt": {
+        "scope": "spotify.savedTracks",
+        "dataPointId": "0xabc",
+        "durable": false,
+        "pendingBlobDeletion": true,
+        "steps": {
+          "gateway": {
+            "status": "ok"
+          },
+          "storage": {
+            "status": "deferred"
+          },
+          "local": {
+            "status": "ok",
+            "deletedCount": 1
+          }
+        }
+      },
+      "verdict": {
+        "kind": "incomplete",
+        "reason": "local-copy-only"
+      }
+    },
+    {
+      "id": "storage-deferred-gateway-incomplete",
+      "why": "Queued cleanup cannot complete a gateway tombstone that failed.",
+      "scope": "spotify.savedTracks",
+      "status": 200,
+      "receipt": {
+        "scope": "spotify.savedTracks",
+        "dataPointId": "0xabc",
+        "durable": true,
+        "pendingBlobDeletion": true,
+        "steps": {
+          "gateway": {
+            "status": "failed",
+            "error": "gateway down"
+          },
+          "storage": {
+            "status": "deferred"
+          },
+          "local": {
+            "status": "ok",
+            "deletedCount": 1
+          }
+        }
+      },
+      "verdict": {
+        "kind": "incomplete",
+        "reason": "unfinished",
+        "steps": ["gateway", "storage"]
+      }
     }
   ]
 }

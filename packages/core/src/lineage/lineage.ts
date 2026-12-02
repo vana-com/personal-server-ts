@@ -245,6 +245,7 @@ export interface ResolveLineageSourcesInput {
 export async function resolveLineageSources(
   input: ResolveLineageSourcesInput,
 ): Promise<ResolvedLineageSource[]> {
+  if (input.sources.length === 0) return [];
   const ownId = computeDataPointId(input.serverOwner, input.scope);
   const self = input.sources.find((id) => id === ownId);
   if (self) {
@@ -317,7 +318,8 @@ function localScopesById(
   wanted: ReadonlySet<string>,
 ): Map<string, string> {
   const byId = new Map<string, string>();
-  for (let offset = 0; ; offset += LOCAL_SCOPE_SCAN_PAGE) {
+  let offset = 0;
+  for (;;) {
     const { scopes, total } = storage.listScopes({
       limit: LOCAL_SCOPE_SCAN_PAGE,
       offset,
@@ -333,6 +335,8 @@ function localScopesById(
     ) {
       break;
     }
+    // The storage adapter can return fewer rows than requested.
+    offset += scopes.length;
   }
   return byId;
 }

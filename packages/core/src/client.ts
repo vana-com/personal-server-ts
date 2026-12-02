@@ -636,6 +636,13 @@ async function readJsonBody(response: Response): Promise<unknown> {
   } catch (error) {
     // A body it stopped reading still holds what produced it.
     await response.body?.cancel(error).catch(() => undefined);
+    if (
+      typeof error === "object" &&
+      error !== null &&
+      "name" in error &&
+      error.name === "AbortError"
+    )
+      throw error;
     throw new PersonalServerReadInterrupted({
       status: response.status,
       cause: error,

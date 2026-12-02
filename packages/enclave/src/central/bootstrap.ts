@@ -88,6 +88,45 @@ export async function closeFleetListeners(
   if (servers?.status === "rejected") throw servers.reason;
 }
 
+type StartingFleetListener = {
+  once(event: "listening", listener: () => void): unknown;
+  once(event: "error", listener: (error: Error) => void): unknown;
+  close(callback: (error?: Error) => void): unknown;
+};
+
+/** A startup bind failure has no runtime handle, so dispose all listeners here. */
+export async function waitForFleetListeners(
+  servers: readonly StartingFleetListener[],
+  closeMcp: () => Promise<void>,
+): Promise<void> {
+  try {
+    await Promise.all(
+      servers.map(
+        (server) =>
+          new Promise<void>((resolve, reject) => {
+            server.once("listening", resolve);
+            server.once("error", reject);
+          }),
+      ),
+    );
+  } catch (error) {
+    // Close even listeners that already succeeded; preserve the initiating bind error.
+    await closeFleetListeners(closeMcp, async () => {
+      await Promise.allSettled(
+        servers.map(
+          (server) =>
+            new Promise<void>((resolve, reject) => {
+              server.close((failure) =>
+                failure ? reject(failure) : resolve(),
+              );
+            }),
+        ),
+      );
+    }).catch(() => undefined);
+    throw error;
+  }
+}
+
 /** Separate central entrypoint: no Docker/owner-root/worker-key initialization. */
 export async function startFleetCentral(
   env: NodeJS.ProcessEnv,
@@ -489,15 +528,7 @@ export async function startFleetCentral(
       }),
     }),
   ];
-  await Promise.all(
-    servers.map(
-      (server) =>
-        new Promise<void>((resolve, reject) => {
-          server.once("listening", resolve);
-          server.once("error", reject);
-        }),
-    ),
-  );
+  await waitForFleetListeners(servers, () => mcp.close());
   // Read addresses only after every listener has emitted listening.
   const boundPort = (server: (typeof servers)[number]): number => {
     const address = server.address();

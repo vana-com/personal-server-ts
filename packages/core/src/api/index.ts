@@ -82,6 +82,7 @@ import {
   type LegacyProducerProvenance,
 } from "../contracts/index.js";
 import { canonicalJsonBytes } from "../derivatives/e2ee/jcs.js";
+import { binaryContentDisposition } from "../contracts/binary.js";
 // Imported directly: the contracts barrel does not re-export this addition.
 import { summarizeDataAdditionsContract } from "../contracts/data.js";
 import type {
@@ -3746,8 +3747,9 @@ export async function handlePersonalServerDataRequest(
         headers["Content-Type"] = decoded.mimeType;
         headers["Content-Length"] = String(decoded.bytes.length);
         if (decoded.filename) {
-          headers["Content-Disposition"] =
-            `attachment; filename="${decoded.filename}"`;
+          headers["Content-Disposition"] = binaryContentDisposition(
+            decoded.filename,
+          );
         }
         if (decoded.metadata !== undefined) {
           headers["X-Vana-Metadata"] = stringifyMetadataHeader(

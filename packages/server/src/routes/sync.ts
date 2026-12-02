@@ -262,7 +262,10 @@ export function syncRoutes(deps: SyncRouteDeps): Hono {
         {
           error: {
             errorCode: "STREAM_READ_UNAVAILABLE",
-            message: result.error,
+            message:
+              result.status === "update_required"
+                ? "An update is required to sync this connection"
+                : "Could not sync the file's connection",
             connectionId: result.connectionId,
             ...(result.failedStreams
               ? { failedStreams: result.failedStreams }
