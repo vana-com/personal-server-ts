@@ -149,6 +149,7 @@ async function sessionBinaryWrite(
   representation: {
     contentType: string;
     filename?: string;
+    contentDisposition?: string;
     metadataHeader?: string;
   },
   options: { signedBytes?: Uint8Array } = {},
@@ -157,7 +158,12 @@ async function sessionBinaryWrite(
     "Content-Type": representation.contentType,
     Authorization: `Bearer ${SESSION_TOKEN}`,
   };
-  if (representation.filename) headers["X-Filename"] = representation.filename;
+  if (representation.filename && !representation.contentDisposition) {
+    headers["X-Filename"] = representation.filename;
+  }
+  if (representation.contentDisposition) {
+    headers["Content-Disposition"] = representation.contentDisposition;
+  }
   if (representation.metadataHeader !== undefined) {
     headers["X-Vana-Metadata"] = representation.metadataHeader;
   }
@@ -292,6 +298,25 @@ describe("POST /v1/data/:scope with a write session", () => {
       expectedOrigin: SERVER_ORIGIN,
     });
     expect(verified.grantId).toBe(WRITE_GRANT_ID);
+  });
+
+  it("accepts a signed plain filename with percent escapes as sent", async () => {
+    const bytes = new TextEncoder().encode("signed binary payload");
+    const filename = "budget%2Freport.pdf";
+    const res = await sessionBinaryWrite(app, SCOPE, bytes, {
+      contentType: "application/pdf",
+      filename,
+      contentDisposition: `attachment; filename="${filename}"`,
+    });
+
+    expect(res.status).toBe(201);
+    const read = await ownerRead(SCOPE);
+    expect(read.status).toBe(200);
+    const envelope = await read.json();
+    expect(envelope.data.filename).toBe(filename);
+    expect(envelope.data[WRITER_ATTRIBUTION_KEY].builder).toBe(
+      builderWallet.address,
+    );
   });
 
   it("rejects a binary session write whose headers differ from the signed representation", async () => {
