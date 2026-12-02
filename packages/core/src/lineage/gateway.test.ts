@@ -96,9 +96,7 @@ describe("createGatewayLineageClient", () => {
         .mockResolvedValueOnce(jsonResponse(503, { error: "down" })),
     });
     expect(await client.getDataPoint(ID)).toBeNull();
-    await expect(client.getDataPoint(ID)).rejects.toMatchObject({
-      message: "Gateway error: 503",
-    });
+    await expect(client.getDataPoint(ID)).rejects.toThrow(/Gateway error: 503/);
   });
 
   it("getDataPoint rejects a malformed successful response instead of returning no record", async () => {

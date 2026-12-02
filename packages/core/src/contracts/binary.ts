@@ -57,7 +57,8 @@ export function filenameFromContentDisposition(
     ),
   );
   const extended = parameters.find((match) => match[1]);
-  const selected = extended ?? parameters.find((match) => !match[1]);
+  const plain = parameters.find((match) => !match[1]);
+  const selected = extended ?? plain;
   if (!selected) return undefined;
   const quoted = selected[2] !== undefined;
   const value = quoted
@@ -68,7 +69,10 @@ export function filenameFromContentDisposition(
   try {
     return decodeURIComponent(encoded);
   } catch {
-    return undefined;
+    if (!plain) return undefined;
+    return plain[2] !== undefined
+      ? plain[2].replace(/\\(.)/g, "$1")
+      : (plain[3] ?? "").trim();
   }
 }
 

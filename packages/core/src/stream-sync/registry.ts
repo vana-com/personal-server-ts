@@ -403,6 +403,41 @@ export function createGatewayStreamSyncRegistry(
     return { dataPoints, streamRows, nextCursor: page.nextCursor };
   }
 
+  /** Bound each page through body validation, even if fetch ignores abort. */
+  async function fetchOwnerPage(
+    url: string,
+    pageNumber: number,
+    signal?: AbortSignal,
+  ) {
+    const controller = new AbortController();
+    const pageSignal = signal
+      ? AbortSignal.any([signal, controller.signal])
+      : controller.signal;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const expired = new Promise<never>((_resolve, reject) => {
+      timer = setTimeout(() => {
+        const error = new RegistryUnavailableError(
+          "registry listing page deadline exceeded",
+        );
+        controller.abort(error);
+        reject(error);
+      }, 30_000);
+    });
+    try {
+      const read = fetchForRead(url, pageSignal).then(async (res) => {
+        if (!res.ok) {
+          throw new Error(`registry listing failed: ${res.status}`);
+        }
+        const page = parseOwnerPage(await bodyForRead(res), pageNumber);
+        pageSignal.throwIfAborted();
+        return { res, page };
+      });
+      return await Promise.race([read, expired]);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
   /** Page through every owner row. */
   async function fetchOwnerRows(signal?: AbortSignal): Promise<OwnerRow[]> {
     const out: OwnerRow[] = [];
@@ -411,20 +446,19 @@ export function createGatewayStreamSyncRegistry(
     let pageNumber = 0;
     do {
       pageNumber += 1;
+      signal?.throwIfAborted();
       const params = new URLSearchParams({
         user: options.ownerAddress,
         includeDeleted: "true",
         limit: String(pageSize),
       });
       if (cursor !== null) params.set("cursor", cursor);
-      const res = await fetchForRead(
+      const { res, page } = await fetchOwnerPage(
         `${base}/v1/data?${params.toString()}`,
+        pageNumber,
         signal,
       );
-      if (!res.ok) {
-        throw new Error(`registry listing failed: ${res.status}`);
-      }
-      const page = parseOwnerPage(await bodyForRead(res), pageNumber);
+      signal?.throwIfAborted();
       out.push(...page.streamRows);
       cursor = page.nextCursor;
       if (cursor !== null) {
@@ -456,8 +490,9 @@ export function createGatewayStreamSyncRegistry(
     return listing;
   }
   function ownerRows(): Promise<OwnerRow[]> {
+    if (listingNext !== undefined) return listingNext;
     if (listingOut === undefined) return startListing();
-    listingNext ??= listingOut
+    listingNext = listingOut
       .then(
         () => undefined,
         () => undefined,

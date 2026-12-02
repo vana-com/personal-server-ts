@@ -34,4 +34,10 @@ describe("binaryFilename quoted values", () => {
     ).toBe("budget € report.pdf");
     expect(name("attachment; filename=plain.pdf ")).toBe("plain.pdf");
   });
+
+  it("falls back to the plain name when the extended name is malformed", () => {
+    expect(
+      name("attachment; filename=\"plain.pdf\"; filename*=UTF-8''100%.pdf"),
+    ).toBe("plain.pdf");
+  });
 });
