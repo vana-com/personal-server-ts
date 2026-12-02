@@ -50,6 +50,7 @@ import {
   type ReadDeletionEntry,
 } from "../api/index.js";
 import { ProtocolError } from "../errors/catalog.js";
+import { filenameFromContentDisposition } from "../contracts/binary.js";
 
 /**
  * Block sidecars are built from the FULL stored envelope, so they carry the
@@ -1291,15 +1292,6 @@ async function parseJsonOrText(response: Response): Promise<unknown> {
   } catch {
     return text;
   }
-}
-
-function filenameFromContentDisposition(
-  value: string | null,
-): string | undefined {
-  if (!value) return undefined;
-  const match =
-    /filename="([^"]+)"/i.exec(value) ?? /filename=([^;]+)/i.exec(value);
-  return match?.[1]?.trim();
 }
 
 function collectedAtFromCursor(

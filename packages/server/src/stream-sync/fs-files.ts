@@ -26,6 +26,8 @@ import type { FileHandle } from "node:fs/promises";
 import type { StreamSyncFiles } from "@opendatalabs/personal-server-ts-core/stream-sync";
 
 const CHUNK_BYTES = 1024 * 1024;
+/** Suffix added by the atomic writer: process id and per-instance counter. */
+const ATOMIC_WRITE_TEMP = /\.tmp-[0-9]+-[0-9]+$/;
 /** Append handles kept open at once; the spool has up to 256 shards. */
 const MAX_OPEN = 64;
 /** Files fsynced at once by `sync`; the disk can merge their journal commits. */
@@ -344,7 +346,7 @@ export function createFsStreamSyncFiles(
           withFileTypes: true,
         });
         return entries
-          .filter((e) => e.isFile() && !e.name.includes(".tmp-"))
+          .filter((e) => e.isFile() && !ATOMIC_WRITE_TEMP.test(e.name))
           .map((e) =>
             relative(base, join(e.parentPath, e.name)).split(sep).join("/"),
           )

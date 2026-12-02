@@ -300,15 +300,17 @@ function spawnChild(workload: Workload, gc: GcMode): Promise<ChildReport> {
     let stdout = "";
     let stderr = "";
     const stdoutDecoder = new StringDecoder("utf8");
+    const stderrDecoder = new StringDecoder("utf8");
     child.stdout.on("data", (d: Buffer) => {
       stdout += stdoutDecoder.write(d);
     });
     child.stderr.on("data", (d: Buffer) => {
-      stderr += d.toString("utf8");
+      stderr += stderrDecoder.write(d);
     });
     child.on("error", reject);
     child.on("close", (code, signal) => {
       stdout += stdoutDecoder.end();
+      stderr += stderrDecoder.end();
       const line = stdout
         .split("\n")
         .filter((l) => l.startsWith(LINE_PREFIX))

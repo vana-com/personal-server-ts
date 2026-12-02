@@ -291,18 +291,24 @@ export async function stageDataFile(
   const bytes = Buffer.from(JSON.stringify(envelope, null, 2), "utf-8");
   const handle = await openFile(stagePath, "wx");
   try {
-    await handle.writeFile(bytes);
-    await handle.sync();
-  } finally {
-    await handle.close();
-  }
-  for (const directoryPath of directorySyncPaths) {
-    const directory = await openFile(directoryPath, "r");
     try {
-      await directory.sync();
+      await handle.writeFile(bytes);
+      await handle.sync();
     } finally {
-      await directory.close();
+      await handle.close();
     }
+    for (const directoryPath of directorySyncPaths) {
+      const directory = await openFile(directoryPath, "r");
+      try {
+        await directory.sync();
+      } finally {
+        await directory.close();
+      }
+    }
+  } catch (error) {
+    // No caller has received this stage path yet, so only we can clean it up.
+    await rm(stagePath, { force: true }).catch(() => undefined);
+    throw error;
   }
   return {
     finalPath,

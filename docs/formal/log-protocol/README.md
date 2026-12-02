@@ -810,48 +810,25 @@ corpus. `SqlRank.tla` compares the tuple and packs nothing.
 
 ## Per-stream heads beside the log (`apply.ts`)
 
-A head's parts carry no ordinal, and the server does not serialize `stamp_n` in
-a head (`stamp_n` is read only by `log-publish.ts` and written by intake,
-admission, the merge and the log's apply). `apply.ts` stages a part's row with
-`stamp_n = 0`, so in the merge it is a legacy log entry: one `Pull` of
-`SqlRank.tla` with ordinal 0. A log-on device applies the registry's heads
-before the log (`applyConnection`), then the log, so a first load meets both. The
-order is one total order, so a part and a log entry arriving in either order
-give one row. `equal-stamp-order.test.ts` has a `part` step (same SQL options as
-`applyOneOnce`) in its exhaustive and random sequences, and
-`log-protocol.test.ts` loads a head and a log naming one key at one stamp
-through a first load, a progressive first load and a compacted snapshot. Those
-tests assert first-load devices only. The writer and a reader that already
-followed the log are cycled and asserted in the head-beside-the-log tests (below).
+The previous per-stream protocol could publish a registry head alongside a
+connection log. A head's parts carried no ordinal, so the old apply path
+treated their observations as ordinal zero. The ordinal-zero SQL fixture in
+`equal-stamp-order.test.ts` checks that comparison before and after applying
+log entries. [HeadCursor](#headcursor-a-per-stream-head-that-predates-the-log)
+records the historical model of admitting a head and replaying the log.
 
-A log-on device that already follows the log reads a registry head it has not
-consumed, as a first load does, whatever the head's registry version is beside
-its own local version (`applyOneOnce`, `stream_state.consumed_*`; see HeadCursor
-below). It then reads the log over the head. `log-protocol.test.ts` asserts all
-four devices (writer, early reader, fresh, progressive) end on the head's row,
-at an equal stamp and at a later one, and stay there over repeated cycles.
-
-What publishes a head beside a log is not only the flag. A log-off device does.
-So does a log-on device whose registry has no batch route, or that cached "no
-batch route" earlier: `publishLog` returns `null` and the caller publishes per
-stream (`log-publish.ts:184-185`, `232-234`). A fleet whose flags are all on is
-not by that fact free of this case, for example during a gateway rollout.
-No test here drives that fallback. A device that flips from log on to log off on
-one database also fails its per-stream publish with a `UNIQUE` error on
-`stream_versions` (the log's apply allocates versions there); that refusal
-predates the ordinal. Whether it leaves the records, the remote head and the
-retry consistent is not verified here.
-
-With the log off and admission on (`publishWhileCollecting`) a device stores
-`stamp_n` in its own rows and orders its own bodies by it. No log segment is
-written and a head holds no ordinal. A device that turns the log on after it
-published a head, then a first load, both hold the final body (the test asserts
-bodies only).
+Current stream sync publishes and applies the connection log. The migration in
+`schema.ts` drops the old head and replay tables. A device that already holds
+local records from before the log can publish them into it. The
+`log-first-publish.test.ts` fixtures exercise both a full first publication and
+joining an existing log with those local records. The equal-stamp fixtures in
+`log-protocol.test.ts` exercise later batches at the same stamp through the
+log, including a reader that installs a compacted snapshot.
 
 ## HeadCursor: a per-stream head that predates the log
 
-`HeadCursor.tla` is a separate small model (one stream, three devices). It adds
-what this model leaves out: a registry per-stream head committed by another
+`HeadCursor.tla` models the previous head-and-log protocol with one stream and
+three devices. It includes a registry per-stream head committed by another
 device before any log row exists (the gateway refuses it afterwards), the log
 writer's rounds, and the two numbers a device keeps: `lver` (the local
 `head_version`, which log rounds and applied segments advance) and `cons` (the
@@ -868,19 +845,24 @@ modelled. The corpus (two heads, two rounds) is a model limit, not a claim.
 | HeadCursor-fixed.cfg         | `head version <= cons` | log replayed from 0                       | PASS: 4568 states generated, 658 distinct, depth complete                                                               |
 | HeadCursor-fixedSplit.cfg    | `head version <= cons` | head step and log step are two operations | FAIL InvReplayed: a device holds the head and lacks the replay (a single-stream apply that returns after the head step) |
 
-`InvReplayed` (a device holding the current head holds the head's rows with the log's rows over them) is checked in `fixed` and `fixedSplit`. The code keeps them in one job: a job that admits a head also reads the log before it returns, and the batch stores the obligation for the case where it cannot (next section).
+`InvReplayed` checks that a device holding the current head holds its rows
+with the log's rows over them, in `fixed` and `fixedSplit`. The old job read
+the log after admitting a head. If the read failed, the batch kept the replay
+obligation (next section).
 
 ### The stored replay obligation
 
-`fixed` makes head and replay one transition. The code cannot: the head batch
-commits, and the log pass is a later call that can fail, crash, or find a
-registry that moved. Modes `durable` and `memory` split them (`AdmitHead`,
-`Replay`) and add a registry rollback (`Rollback`, then a log of another history,
-`ForeignRound`) and a crash that loses memory (`MemCrash`).
+`fixed` makes head and replay one transition. The previous implementation
+committed the head batch first and read the log in a separate call, which
+could fail, crash, or find a registry that moved. Modes `durable` and
+`memory` split them (`AdmitHead`, `Replay`) and add a registry rollback
+(`Rollback`, followed by `ForeignRound` for a log of another history) and a
+crash that loses memory (`MemCrash`).
 
-- `durable` (the code): the head batch also writes the obligation and the cursor
-  it replaces (`evPos`, `evId`; `log_replay`), for a device with a cursor and for
-  one without. `Replay` runs whenever the obligation exists or the log is ahead,
+- `durable` (the previous implementation): the head batch also writes the
+  obligation and the cursor it replaces (`evPos`, `evId`; `log_replay`) whether
+  the device has a cursor or not. `Replay` runs when the obligation exists or
+  the log is ahead,
   refuses a registry that does not fit the cursor and the evidence, and clears
   both only after a validated replay. The registry log is also read just before
   the batch.

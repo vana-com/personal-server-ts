@@ -14,10 +14,6 @@ const owner = createTestWallet(0);
 
 type SyncResult = Awaited<ReturnType<LocalSync["syncConnection"]>>;
 
-// A failed per-file sync: POST /file/:id must return the underlying
-// error, the connection id and the failed streams — not a bare error code.
-// Fails on the pinned code, which returns only
-// `{ error: { errorCode: "STREAM_READ_UNAVAILABLE" } }`.
 describe("POST /file/:id failed per-file sync", () => {
   function createFailedSyncApp(result: SyncResult) {
     const modeBox = { current: "switched" };
@@ -51,9 +47,9 @@ describe("POST /file/:id failed per-file sync", () => {
     });
   }
 
-  it("returns the sync error, connection id and failed streams", async () => {
+  it("returns a safe message and keeps the connection id and failed streams", async () => {
     const { app, syncConnection, read } = createFailedSyncApp({
-      error: "upstream sync failed",
+      error: "fixture-only internal sync detail",
       connectionId: "conn-1",
       published: [],
       failedStreams: [
@@ -67,7 +63,7 @@ describe("POST /file/:id failed per-file sync", () => {
     expect(json).toEqual({
       error: {
         errorCode: "STREAM_READ_UNAVAILABLE",
-        message: "upstream sync failed",
+        message: "Could not sync the file's connection",
         connectionId: "conn-1",
         failedStreams: [
           { stream: "stream-a", reason: "stream_partial" },
@@ -79,11 +75,12 @@ describe("POST /file/:id failed per-file sync", () => {
     expect(read).not.toHaveBeenCalled();
   });
 
-  it("omits failedStreams when the failed sync reports none", async () => {
+  it("uses a safe update-required message and omits absent failedStreams", async () => {
     const { app } = createFailedSyncApp({
-      error: "upstream sync failed",
+      error: "fixture-only internal sync detail",
       connectionId: "conn-1",
       published: [],
+      status: "update_required",
     });
     const res = await postFile(app);
     expect(res.status).toBe(503);
@@ -91,7 +88,7 @@ describe("POST /file/:id failed per-file sync", () => {
     expect(json).toEqual({
       error: {
         errorCode: "STREAM_READ_UNAVAILABLE",
-        message: "upstream sync failed",
+        message: "An update is required to sync this connection",
         connectionId: "conn-1",
       },
     });

@@ -357,7 +357,10 @@ export function createGatewayStreamSyncRegistry(
   type OwnerRow = { scope: string; read: ControlRead };
 
   /** Listing and change probes accept exactly the same owner-page envelope. */
-  function parseOwnerPage(body: unknown): {
+  function parseOwnerPage(
+    body: unknown,
+    pageNumber?: number,
+  ): {
     dataPoints: RegistryRow[];
     streamRows: OwnerRow[];
     nextCursor: string | null;
@@ -370,13 +373,23 @@ export function createGatewayStreamSyncRegistry(
     if (!Array.isArray(dataPoints))
       throw new Error("registry listing has no data point array");
     const streamRows: OwnerRow[] = [];
-    for (const row of dataPoints) {
+    for (const [rowIndex, row] of dataPoints.entries()) {
       if (!row || typeof row.scope !== "string" || row.scope.trim() === "")
         throw new Error("registry listing has a row without a scope");
       // Legacy rows outside the stream-sync grammar are kept in the owner's
       // raw page but do not need the stream-sync row contract.
-      if (parseScope(row.scope) !== null)
+      if (parseScope(row.scope) === null) continue;
+      try {
         streamRows.push({ scope: row.scope, read: toControlRead(row) });
+      } catch (cause) {
+        // Name the page and row, so a bad in-scope row can be found.
+        throw pageNumber === undefined
+          ? cause
+          : new Error(
+              `registry row has no valid version or hashes (owner listing page ${pageNumber}, row ${rowIndex + 1})`,
+              { cause },
+            );
+      }
     }
     const page = envelope?.pagination;
     if (typeof page?.hasMore !== "boolean")
@@ -391,7 +404,11 @@ export function createGatewayStreamSyncRegistry(
   }
 
   /** Bound each page through body validation, even if fetch ignores abort. */
-  async function fetchOwnerPage(url: string, signal?: AbortSignal) {
+  async function fetchOwnerPage(
+    url: string,
+    pageNumber: number,
+    signal?: AbortSignal,
+  ) {
     const controller = new AbortController();
     const pageSignal = signal
       ? AbortSignal.any([signal, controller.signal])
@@ -411,7 +428,7 @@ export function createGatewayStreamSyncRegistry(
         if (!res.ok) {
           throw new Error(`registry listing failed: ${res.status}`);
         }
-        const page = parseOwnerPage(await bodyForRead(res));
+        const page = parseOwnerPage(await bodyForRead(res), pageNumber);
         pageSignal.throwIfAborted();
         return { res, page };
       });
@@ -426,7 +443,9 @@ export function createGatewayStreamSyncRegistry(
     const out: OwnerRow[] = [];
     const seenCursors = new Set<string>();
     let cursor: string | null = null;
+    let pageNumber = 0;
     do {
+      pageNumber += 1;
       signal?.throwIfAborted();
       const params = new URLSearchParams({
         user: options.ownerAddress,
@@ -436,6 +455,7 @@ export function createGatewayStreamSyncRegistry(
       if (cursor !== null) params.set("cursor", cursor);
       const { res, page } = await fetchOwnerPage(
         `${base}/v1/data?${params.toString()}`,
+        pageNumber,
         signal,
       );
       signal?.throwIfAborted();

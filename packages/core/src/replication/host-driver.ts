@@ -134,6 +134,8 @@ export function createReplicationDriver(input: {
   /** The pending debounced local-write step, separate from the wake timer. */
   let writeTimer: unknown;
   let state: ReplicationDriverStatus["state"] = "stopped";
+  // Old stop callers may still be waiting after another caller timed out.
+  let startEpoch = 0;
   let timer: unknown;
   let nextWakeAt: number | undefined;
   let running: Promise<ProgressReport | undefined> | undefined;
@@ -241,6 +243,7 @@ export function createReplicationDriver(input: {
   return {
     start() {
       if (state !== "stopped") return;
+      startEpoch += 1;
       state = "running";
       void trigger();
     },
@@ -268,6 +271,7 @@ export function createReplicationDriver(input: {
       if (!Number.isFinite(graceMs) || graceMs < 0)
         throw new RangeError("invalid replication stop grace");
       if (state === "stopped") return running === undefined;
+      const stoppingEpoch = startEpoch;
       state = "stopping";
       again = false;
       if (timer !== undefined) timers.clearTimeout(timer);
@@ -292,7 +296,7 @@ export function createReplicationDriver(input: {
         ]);
         timers.clearTimeout(grace);
       }
-      state = "stopped";
+      if (stoppingEpoch === startEpoch) state = "stopped";
       return settled;
     },
   };

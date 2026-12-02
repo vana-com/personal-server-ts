@@ -1854,6 +1854,45 @@ describe("GET /v1/data/:scope", () => {
     expect(readFulfillmentReporter.report).not.toHaveBeenCalled();
   });
 
+  it("returns an RFC 5987 filename that preserves Unicode and percent signs on raw reads", async () => {
+    const filenames = [
+      "budget € report.pdf",
+      "budget%20report.pdf",
+      "budget%2Freport.pdf",
+      "budget%25report.pdf",
+      "budget%2520report.pdf",
+    ];
+    const scopes = filenames.map((_, index) => `manual.document.${index}`);
+    const gateway = createMockGateway({
+      getGrant: vi.fn().mockResolvedValue(makeGrant({ scopes })),
+    });
+    const app = createApp({ gateway });
+
+    for (const [index, filename] of filenames.entries()) {
+      await ingestData(
+        scopes[index]!,
+        {
+          $binary: true,
+          content: "JVBERg==",
+          contentHash: "0x00",
+          encoding: "base64",
+          filename,
+          mimeType: "application/pdf",
+          sizeBytes: 4,
+        },
+        app,
+      );
+      const response = await getWithAuth(app, scopes[index]!, {
+        query: "?content=raw",
+      });
+      expect(response.status).toBe(200);
+      const disposition = response.headers.get("content-disposition")!;
+      const extended = disposition.match(/filename\*=UTF-8''([^;]+)/)?.[1];
+      expect(extended).toBeDefined();
+      expect(decodeURIComponent(extended!)).toBe(filename);
+    }
+  });
+
   it("does not report read fulfillment for raw reads of non-binary scopes", async () => {
     const readFulfillmentReporter = {
       report: vi.fn().mockResolvedValue(undefined),

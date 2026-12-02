@@ -32,6 +32,7 @@ const FLUSH_INTERVAL_MS = 5_000;
 const MAX_QUEUED_RECORDS = 500;
 const REQUEST_TIMEOUT_MS = 10_000;
 const HTTP_BAD_REQUEST = 400;
+const HTTP_TOO_MANY_REQUESTS = 429;
 const HTTP_SERVER_ERROR = 500;
 
 /** Delivery attempts per batch before it is given up on and logged. */
@@ -95,7 +96,7 @@ export function createAccessReporter(
   const logger = options.logger ?? consoleAccessReporterLogger;
   const queue: AccessRecordPayload[] = [];
   let timer: ReturnType<typeof setTimeout> | undefined;
-  let sending: Promise<void> = Promise.resolve();
+  let sending: Promise<void> | undefined;
   // Shutdown must not wait out the backoff; a stopping reporter sends once.
   let stopping = false;
   let wakeBackoff: (() => void) | undefined;
@@ -109,6 +110,9 @@ export function createAccessReporter(
       const overflow = queue.splice(0, queue.length - MAX_QUEUED_RECORDS);
       drop(overflow, { reason: "queue_full" });
     }
+
+    // The active drain will take new records as soon as its current send settles.
+    if (sending) return;
 
     if (queue.length >= MAX_BATCH_RECORDS) {
       void flush();
@@ -133,16 +137,21 @@ export function createAccessReporter(
     timer = undefined;
   }
 
-  // Serialized so two flushes never interleave batches on the wire.
+  // One shared drain: notifications and repeated flushes do not queue promises
+  // behind a slow delivery. The drain also sees records added while it sends.
   function flush(): Promise<void> {
     clearFlushTimer();
-    sending = sending.then(async () => {
-      while (queue.length > 0) {
-        const batch = queue.splice(0, MAX_BATCH_RECORDS);
-        await send(batch);
+    if (sending) return sending;
+    sending = Promise.resolve().then(async () => {
+      try {
+        while (queue.length > 0) {
+          const batch = queue.splice(0, MAX_BATCH_RECORDS);
+          await send(batch);
+        }
+      } finally {
+        sending = undefined;
       }
     });
-
     return sending;
   }
 
@@ -151,7 +160,7 @@ export function createAccessReporter(
    *
    *   attempt 1 --fail--> 500 ms --> attempt 2 --fail--> 1 s --> attempt 3
    *
-   * A 4xx is the agent refusing these records, not a blip, so it is not
+   * A 4xx other than a rate limit is the agent refusing these records, so it is not
    * retried. Whatever is finally undelivered goes through `drop`, which is the
    * one place an audit gap becomes visible.
    */
@@ -228,7 +237,8 @@ export function createAccessReporter(
         reason: `refused_${response.status}`,
         permanent:
           response.status >= HTTP_BAD_REQUEST &&
-          response.status < HTTP_SERVER_ERROR,
+          response.status < HTTP_SERVER_ERROR &&
+          response.status !== HTTP_TOO_MANY_REQUESTS,
         ...(await readRefusal(response, records.length)),
       };
     } catch (err) {
