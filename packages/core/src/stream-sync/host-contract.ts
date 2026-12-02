@@ -45,8 +45,9 @@ export interface EndAcceptanceRule {
 /**
  * When an `end` answer means the run's work is saved.
  *
- * `queued`: records were merged. `checkpoint_only` and `no_checkpoint`: no
- * record was merged, so a run that sent records and gets either has lost them.
+ * `queued`: records were merged or a proven full stream awaits publication.
+ * `checkpoint_only` and `no_checkpoint`: no record was merged, so a run that
+ * sent records and gets either has lost them.
  * Only a `retry_pending` run expects that (it stops early and retries), and a
  * `succeeded` run that sent nothing has nothing to lose. Everything else,
  * including `discarded`, `aborted` and an answer this list does not know, is
