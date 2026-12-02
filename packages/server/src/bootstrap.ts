@@ -110,6 +110,7 @@ import {
 import { createFileModeRecordStore } from "./account-mode/file-record-store.js";
 import { DEFAULT_ROOT_PATH, resolveRootPath } from "./config/index.js";
 import { createLogger, type Logger } from "./logger/index.js";
+import { eraseFirstSeenLedgerSync } from "./storage/hierarchy.js";
 import { initializeDatabase } from "./storage/index-schema.js";
 import {
   createIndexManager,
@@ -1943,8 +1944,10 @@ async function bootstrapServer(
         heldStreams: sourceStore.listHeldStreams,
         assertEraseAvailable,
         hasHeldData: sourceStore.hasHeldSourceData,
-        eraseScopeArtifacts: (scope) =>
-          eraseScopeImportSessions(hierarchyOptions, scope),
+        eraseScopeArtifacts: (scope) => {
+          eraseFirstSeenLedgerSync(hierarchyOptions, scope);
+          return eraseScopeImportSessions(hierarchyOptions, scope);
+        },
         backfill: sourceStore.backfillSourceForDelete,
       },
       syncManager,

@@ -188,6 +188,18 @@ export function deleteFirstSeenLedgerSync(
   options: HierarchyManagerOptions,
   scope: string,
 ): void {
+  try {
+    eraseFirstSeenLedgerSync(options, scope);
+  } catch {
+    /* Ordinary scope deletion is best effort for derived sidecars. */
+  }
+}
+
+/** Whole-source deletion must keep its intent open if a sidecar survives. */
+export function eraseFirstSeenLedgerSync(
+  options: HierarchyManagerOptions,
+  scope: string,
+): void {
   const path = buildFirstSeenLedgerPath(options.dataDir, scope);
   const directory = dirname(path);
   if (!existsSync(directory)) return;
