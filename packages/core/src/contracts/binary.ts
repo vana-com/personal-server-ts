@@ -37,19 +37,34 @@ export function binaryMimeType(request: Request): string {
 export function binaryFilename(request: Request): string | undefined {
   const explicit = request.headers.get("x-filename");
   if (explicit) return explicit;
-  const disposition = request.headers.get("content-disposition");
+  return filenameFromContentDisposition(
+    request.headers.get("content-disposition"),
+  );
+}
+
+/**
+ * The filename a Content-Disposition value names. The extended `filename*`
+ * wins over the plain one (RFC 6266). A quoted value keeps its spaces and its
+ * backslash escapes (`\"`, `\\`) are undone; an unquoted value is trimmed.
+ */
+export function filenameFromContentDisposition(
+  disposition: string | null | undefined,
+): string | undefined {
   if (!disposition) return undefined;
   const parameters = Array.from(
     disposition.matchAll(
-      /(?:^|;)\s*filename(\*)?\s*=\s*(?:"([^"]*)"|([^;]*))/gi,
+      /(?:^|;)\s*filename(\*)?\s*=\s*(?:"((?:[^"\\]|\\.)*)"|([^;]*))/gi,
     ),
   );
   const extended = parameters.find((match) => match[1]);
   const selected = extended ?? parameters.find((match) => !match[1]);
   if (!selected) return undefined;
-  const value = (selected[2] ?? selected[3] ?? "").trim();
+  const quoted = selected[2] !== undefined;
+  const value = quoted
+    ? selected[2].replace(/\\(.)/g, "$1")
+    : (selected[3] ?? "").trim();
   if (!selected[1]) return value;
-  const encoded = value.replace(/^UTF-8''/i, "");
+  const encoded = value.trim().replace(/^UTF-8''/i, "");
   try {
     return decodeURIComponent(encoded);
   } catch {

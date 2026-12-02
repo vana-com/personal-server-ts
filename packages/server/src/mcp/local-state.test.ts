@@ -6,12 +6,33 @@ import {
   writeFile,
   readFile,
 } from "node:fs/promises";
+import type * as FsPromises from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomBytes } from "node:crypto";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createMcpConnection } from "@opendatalabs/personal-server-ts-core/mcp";
 import { openLocalMcpState } from "./local-state.js";
+
+const transient = vi.hoisted(() => ({ path: "", failed: false }));
+
+vi.mock("node:fs/promises", async (importOriginal) => {
+  const real = await importOriginal<typeof FsPromises>();
+  return {
+    ...real,
+    readFile: (async (...args: Parameters<typeof real.readFile>) => {
+      if (
+        transient.path &&
+        !transient.failed &&
+        String(args[0]) === transient.path
+      ) {
+        transient.failed = true;
+        throw Object.assign(new Error("EIO: i/o error"), { code: "EIO" });
+      }
+      return real.readFile(...args);
+    }) as typeof real.readFile,
+  };
+});
 
 const directories: string[] = [];
 
@@ -152,5 +173,34 @@ describe("openLocalMcpState", () => {
         backups.map((name) => readFile(join(directory, name), "utf8")),
       ),
     ).toContain(original);
+  });
+});
+
+describe("openLocalMcpState transient read errors", () => {
+  it("keeps a readable state when the first open fails once and the second succeeds", async () => {
+    const directory = await tempDir();
+    const path = join(directory, "mcp-state.json");
+    const masterKey = randomBytes(32);
+    const first = await openLocalMcpState({ path, masterKey });
+    const created = await createMcpConnection(
+      { displayName: "Claude" },
+      { store: first.connections, publicOrigin: "https://ps.example" },
+    );
+    await first.connections.update(created.connectionId, {
+      status: "approved",
+    });
+    await first.close();
+
+    transient.path = path;
+    transient.failed = false;
+
+    const second = await openLocalMcpState({ path, masterKey });
+    expect(transient.failed).toBe(true);
+    expect(
+      (await second.connections.getById(created.connectionId))?.status,
+    ).toBe("approved");
+    expect(
+      (await readdir(directory)).filter((n) => n.includes("unreadable")),
+    ).toEqual([]);
   });
 });

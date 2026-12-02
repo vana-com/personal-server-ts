@@ -28,6 +28,13 @@ export async function openLocalMcpState(options: {
   try {
     return await openMcpDurableState({ path: options.path, key });
   } catch (error) {
+    // A read error that does not come back is not corruption: try once more
+    // before moving a state file aside.
+    try {
+      return await openMcpDurableState({ path: options.path, key });
+    } catch {
+      // the same file fails again: it is unreadable, move it aside below
+    }
     const aside = await moveUnreadableStateAside(options.path);
     options.logger?.warn(
       { err: error, movedTo: aside },
