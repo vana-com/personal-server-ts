@@ -70,7 +70,7 @@ same commit boundaries.
 | Canonical ingest, replace, batch replace, record tombstones, completion receipts and blob claims | `server/src/storage/pdpp-records-sqlite-store.ts`, `connectionMutation`                                                     | The mutation defaults to a gated write. Pure removals opt in to their own path. Writes check the registered source before running; the batch holds one enclosing transaction.                        |
 | Registration and bootstrap repair, including Oura and the connection route                       | `server/src/storage/pdpp-records-sqlite-store.ts`, `registerConnection`                                                     | Checks the incoming source ID and any existing binding in the same transaction as registration.                                                                                                      |
 | Replica import, preview, direct and copy staging, and reconciliation                             | `server/src/storage/pdpp-replication-receiver.ts`, `importParsed` and `preview.show`; `pdpp-replica-reconciler.ts`, `drain` | Import, preview and both staging routes check each operation's source within the replica transaction. Reconciliation holds fenced instances in its queue.                                            |
-| First replica baseline                                                                           | `server/src/storage/pdpp-replication-host.ts`, `stepper.step`                                                               | Before the writer identity and the baseline, asks whether a delete is owed (journal intent or stream-sync `deletesOwed`) and waits. Not covered by the TLA+ model.                                   |
+| First replica baseline                                                                           | `server/src/storage/pdpp-replication-host.ts`, `stepper.step`                                                               | Before the writer identity and the baseline, waits for any owed delete (journal intent or stream-sync `deletesOwed`).                                                                                |
 | Legacy owner ingest, download, staged-file recovery and index rebuild                            | `server/src/storage/node-data-storage.ts` and `import-operations.ts`                                                        | `commitLegacyScope` obtains a scope-specific hold inside the seal. The index and synchronous file writer check scope admission and the asynchronous file publisher requires the scope-specific hold. |
 | Block manifests and first-seen ledgers                                                           | `server/src/storage/node-data-storage.ts`, `writeBlockManifest` and `writeFirstSeenLedger`                                  | Block writes take the seal then the scope lock. Ledger writes enroll under the caller's scope lock. Both verify retained index evidence before publishing.                                           |
 | Chunked import sessions and gateway legacy upload/registration                                   | `server/src/routes/chunked-scope-import.ts` and `core/src/publication/publish.ts`                                           | Chunk session mutations and finalize enroll before touching staging; final publication takes the legacy seal. Gateway publication uses a scope-specific hold.                                        |
@@ -86,22 +86,36 @@ independently. Each initial state picks one writer class to interleave with
 the delete. Refusal covers ambiguous ownership and replica history. An
 Account switch after admission enables local writers while the fence is
 active. The source flow does not erase switched local state. The model
-checks that local staging cannot become durable while this fence is active
-and that selected-source data is absent at successful completion.
+checks that local staging cannot become durable while the fence is active.
+If a restart enables replication, the first baseline can copy the current
+record rows into replica history only after the saved delete finishes.
+`CleanSuccess` checks every modeled store, including replica history.
 
-Run `npx -y everystate@0.4.2 -config "$PWD/SourceDeleteFenced.cfg" "$PWD/SourceDeleteProtocol.tla"`
-from this directory. The passing configuration checked 1,071 distinct
-states. Three independent mutations fail `CleanSuccess`:
+Run from this directory with `TLA2TOOLS` set to the path to `tla2tools.jar`.
+Substitute the configuration name to check each mutation.
 
-- `SourceDeleteUnfenced.cfg` explores 958 distinct states before finding an
-  already-admitted canonical writer that commits between reset and success.
-- `SourceDeleteUnenrolled.cfg` explores 959 distinct states before finding a
-  seed writer that joins after the Account switches and leaves staging behind.
-- `SourceDeleteRetained.cfg` explores 690 distinct states before finding a
-  delete that skips first-seen sidecar erasure and still reports success.
+```sh
+out=$(mktemp -d "$HOME/.tmp/source-delete-tlc.XXXXXX")
+nice -n 19 java -cp "$TLA2TOOLS" tlc2.TLC -workers 1 -metadir "$out" \
+  -config SourceDeleteFenced.cfg SourceDeleteProtocol.tla
+```
+
+TLC 2.19 results, with mutation counts taken when TLC found the violation.
+
+| Configuration                      | Distinct states | Result                                                                                                                                                             |
+| ---------------------------------- | --------------: | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `SourceDeleteFenced.cfg`           |           2,195 | Pass                                                                                                                                                               |
+| `SourceDeleteBaselineUnfenced.cfg` |           2,059 | `CleanSuccess` fails. After a restart enables replication, the baseline copies a selected row before canonical reset. Successful deletion leaves the replica copy. |
+| `SourceDeleteUnfenced.cfg`         |           1,717 | `CleanSuccess` fails. An admitted writer commits between reset and success.                                                                                        |
+| `SourceDeleteUnenrolled.cfg`       |           1,842 | `CleanSuccess` fails. A seed writer joins after the Account switches and leaves staging behind.                                                                    |
+| `SourceDeleteRetained.cfg`         |           1,280 | `CleanSuccess` fails. The delete skips erasing first-seen sidecar data.                                                                                            |
 
 `FixedOrder.cfg` passed against `ConnectorDeleteQueueOrder.tla` with 21
 distinct states. It checks the zero-pin landing that releases local queues
-before taking the manager queue. The source model covers a single host and
-bounded interleavings. Erasure of replica history and copies needs a
-separate replica protocol change.
+before taking the manager queue. `CurrentOrder.cfg` reached
+`NoAllProcessesBlocked` after 8 distinct states.
+
+The source model covers one full server and bounded interleavings.
+It represents an owed delete with one intent bit.
+Switched journal recovery, PS-Lite, and erasure of existing replica history
+and copies are outside its scope.

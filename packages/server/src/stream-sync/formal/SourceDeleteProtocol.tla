@@ -3,8 +3,9 @@ EXTENDS FiniteSets
 
 (* Each initial state chooses the writer to interleave with the delete.
    Enrollment and durable store erasure are separate checks. The fault
-   configs omit a writer, a store, or the drain independently. *)
-CONSTANTS DrainWriters, UnenrolledWriter, SkippedStore
+   configs omit writer enrollment, store erasure, the drain, or the
+   first-baseline hold independently. *)
+CONSTANTS DrainWriters, UnenrolledWriter, SkippedStore, HoldFirstBaseline
 
 Selected == "selected"
 Other == "other"
@@ -32,13 +33,14 @@ LocalStores == UNION {Effects[w] : w \in LocalWriters}
 ScopeStores == {"files", "upload", "additions", "sidecar"}
 RecordStores == {"records", "binding", "attachments"}
 Phases == {"start", "fenced", "drained", "scopes", "reset", "crashed", "success", "refused"}
+ReplicaStates == {"off", "awaitingBaseline", "baselined"}
 
 VARIABLES phase, intent, writer, status, data, nullBinding, nullHeld,
-  ambiguous, replicaMounted, switched
+  ambiguous, replicaState, switched
 vars == <<phase, intent, writer, status, data, nullBinding, nullHeld,
-  ambiguous, replicaMounted, switched>>
+  ambiguous, replicaState, switched>>
 WriterAllowed ==
-  /\ (writer \in ReplicaWriters => replicaMounted)
+  /\ (writer \in ReplicaWriters => replicaState = "baselined")
   /\ (writer \in LocalWriters => switched)
 
 Init ==
@@ -47,10 +49,10 @@ Init ==
   /\ writer \in Writers
   /\ status = "ready"
   /\ ambiguous \in BOOLEAN
-  /\ replicaMounted \in BOOLEAN
+  /\ replicaState \in ReplicaStates
   /\ switched \in BOOLEAN
   /\ data = [s \in Stores |->
-        IF (s \in ReplicaStores /\ ~replicaMounted) \/
+        IF (s \in ReplicaStores /\ replicaState # "baselined") \/
            (s \in LocalStores /\ ~switched)
         THEN {Other} ELSE Sources]
   /\ nullBinding = "unbound"
@@ -58,18 +60,18 @@ Init ==
 
 RefuseBeforeWrite ==
   /\ phase = "start"
-  /\ ambiguous \/ replicaMounted \/ switched
+  /\ ambiguous \/ replicaState # "off" \/ switched
   /\ phase' = "refused"
-  /\ UNCHANGED <<intent, writer, status, data, nullBinding, nullHeld, ambiguous, replicaMounted, switched>>
+  /\ UNCHANGED <<intent, writer, status, data, nullBinding, nullHeld, ambiguous, replicaState, switched>>
 
 PersistIntentAndFence ==
   /\ phase = "start"
-  /\ ~(ambiguous \/ replicaMounted \/ switched)
+  /\ ~(ambiguous \/ replicaState # "off" \/ switched)
   /\ (~DrainWriters \/ writer \notin SQLiteWriters \/ status # "admitted")
   /\ intent' = TRUE
   /\ nullBinding' = "selected"
   /\ phase' = "fenced"
-  /\ UNCHANGED <<writer, status, data, nullHeld, ambiguous, replicaMounted, switched>>
+  /\ UNCHANGED <<writer, status, data, nullHeld, ambiguous, replicaState, switched>>
 
 (* A saved delete can outlive the storage-mode switch. Local writers become
    eligible but their new admission still has to check that same intent. *)
@@ -77,13 +79,13 @@ EnableLocal ==
   /\ intent
   /\ ~switched
   /\ switched' = TRUE
-  /\ UNCHANGED <<phase, intent, writer, status, data, nullBinding, nullHeld, ambiguous, replicaMounted>>
+  /\ UNCHANGED <<phase, intent, writer, status, data, nullBinding, nullHeld, ambiguous, replicaState>>
 
 DrainCriticalSections ==
   /\ phase = "fenced"
   /\ (~DrainWriters \/ status # "admitted" \/ writer = UnenrolledWriter)
   /\ phase' = "drained"
-  /\ UNCHANGED <<intent, writer, status, data, nullBinding, nullHeld, ambiguous, replicaMounted, switched>>
+  /\ UNCHANGED <<intent, writer, status, data, nullBinding, nullHeld, ambiguous, replicaState, switched>>
 
 Erase(stores) ==
   [s \in Stores |-> IF s \in stores \ {SkippedStore} THEN data[s] \ {Selected} ELSE data[s]]
@@ -92,7 +94,7 @@ EraseScopeStores ==
   /\ phase = "drained"
   /\ data' = Erase(ScopeStores)
   /\ phase' = "scopes"
-  /\ UNCHANGED <<intent, writer, status, nullBinding, nullHeld, ambiguous, replicaMounted, switched>>
+  /\ UNCHANGED <<intent, writer, status, nullBinding, nullHeld, ambiguous, replicaState, switched>>
 
 FinalReset ==
   /\ phase = "scopes"
@@ -100,13 +102,26 @@ FinalReset ==
   /\ nullBinding' = "reset"
   /\ nullHeld' = nullHeld \ {Selected}
   /\ phase' = "reset"
-  /\ UNCHANGED <<intent, writer, status, ambiguous, replicaMounted, switched>>
+  /\ UNCHANGED <<intent, writer, status, ambiguous, replicaState, switched>>
 
 CompleteAndRelease ==
   /\ phase = "reset"
   /\ phase' = "success"
   /\ intent' = FALSE
-  /\ UNCHANGED <<writer, status, data, nullBinding, nullHeld, ambiguous, replicaMounted, switched>>
+  /\ UNCHANGED <<writer, status, data, nullBinding, nullHeld, ambiguous, replicaState, switched>>
+
+(* stepper.step checks deletesOwed before beginBaseline
+   (packages/server/src/storage/pdpp-replication-host.ts:177,
+    packages/server/src/storage/pdpp-replication-host.ts:212).
+   intent represents the outstanding delete regardless of journal location
+   (packages/server/src/bootstrap.ts:1718 supplies the switched check). *)
+FirstReplicaBaseline ==
+  /\ phase # "crashed"
+  /\ replicaState = "awaitingBaseline"
+  /\ ~HoldFirstBaseline \/ ~intent
+  /\ replicaState' = "baselined"
+  /\ data' = [data EXCEPT !["replicaHistory"] = data["records"]]
+  /\ UNCHANGED <<phase, intent, writer, status, nullBinding, nullHeld, ambiguous, switched>>
 
 CheckWriter ==
   /\ status = "ready"
@@ -114,30 +129,36 @@ CheckWriter ==
   /\ WriterAllowed
   /\ ~intent \/ writer = UnenrolledWriter
   /\ status' = "admitted"
-  /\ UNCHANGED <<phase, intent, writer, data, nullBinding, nullHeld, ambiguous, replicaMounted, switched>>
+  /\ UNCHANGED <<phase, intent, writer, data, nullBinding, nullHeld, ambiguous, replicaState, switched>>
 
 CommitWriter ==
   /\ status = "admitted"
   /\ phase # "success"
   /\ data' = [s \in Stores |-> IF s \in Effects[writer] THEN data[s] \cup {Selected} ELSE data[s]]
   /\ status' = "done"
-  /\ UNCHANGED <<phase, intent, writer, nullBinding, nullHeld, ambiguous, replicaMounted, switched>>
+  /\ UNCHANGED <<phase, intent, writer, nullBinding, nullHeld, ambiguous, replicaState, switched>>
 
 Crash ==
   /\ phase \in {"fenced", "drained", "scopes", "reset"}
   /\ phase' = "crashed"
   /\ status' = IF status = "admitted" THEN "ready" ELSE status
-  /\ UNCHANGED <<intent, writer, data, nullBinding, nullHeld, ambiguous, replicaMounted, switched>>
+  /\ UNCHANGED <<intent, writer, data, nullBinding, nullHeld, ambiguous, replicaState, switched>>
 
+(* Bootstrap resolves the replication flag at each boot
+   (packages/server/src/bootstrap.ts:1693). A restart can enable replication
+   for the first time while the saved delete is still owed. *)
 Restart ==
   /\ phase = "crashed"
   /\ phase' = "fenced"
-  /\ UNCHANGED <<intent, writer, status, data, nullBinding, nullHeld, ambiguous, replicaMounted, switched>>
+  /\ IF replicaState = "off"
+       THEN replicaState' \in {"off", "awaitingBaseline"}
+       ELSE UNCHANGED replicaState
+  /\ UNCHANGED <<intent, writer, status, data, nullBinding, nullHeld, ambiguous, switched>>
 
 Next ==
   \/ PersistIntentAndFence \/ RefuseBeforeWrite \/ EnableLocal
   \/ DrainCriticalSections \/ EraseScopeStores \/ FinalReset \/ CompleteAndRelease
-  \/ Crash \/ Restart \/ CheckWriter \/ CommitWriter
+  \/ Crash \/ Restart \/ FirstReplicaBaseline \/ CheckWriter \/ CommitWriter
 
 TypeOK ==
   /\ phase \in Phases
@@ -148,7 +169,7 @@ TypeOK ==
   /\ nullBinding \in {"unbound", "selected", "reset"}
   /\ nullHeld \in SUBSET Sources
   /\ ambiguous \in BOOLEAN
-  /\ replicaMounted \in BOOLEAN
+  /\ replicaState \in ReplicaStates
   /\ switched \in BOOLEAN
 
 SelectedSourceOnly ==
