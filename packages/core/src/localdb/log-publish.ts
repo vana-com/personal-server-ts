@@ -1797,8 +1797,11 @@ async function readControl(
       ? "create"
       : "deferred";
   if (state.kind === "deleted") {
-    await adoptDelete(held, connectionId, { controlVersion: state.version });
-    return "purged";
+    return (await adoptDelete(held, connectionId, {
+      controlVersion: state.version,
+    })) === "adopted"
+      ? "purged"
+      : "deferred";
   }
   if (state.kind !== "active") return "deferred";
   if (state.generation !== connection.generation) {
@@ -1867,10 +1870,10 @@ async function controlFailed(
 ): Promise<"purged" | "deferred"> {
   const verdict = failure ? settleRequirementFailure(failure, control) : null;
   if (verdict?.kind !== "purge") return "deferred";
-  await adoptDelete(held, connectionId, {
+  const adopted = await adoptDelete(held, connectionId, {
     controlVersion: verdict.controlVersion,
   });
-  return "purged";
+  return adopted === "adopted" ? "purged" : "deferred";
 }
 
 /**
