@@ -186,6 +186,7 @@ import {
   eraseScopeImportSessions,
 } from "./routes/chunked-scope-import.js";
 import { createPdppAuthDeps } from "./pdpp/bootstrap.js";
+import { createStreamSyncHeldSources } from "./pdpp/stream-sync-held-sources.js";
 import {
   createPdppRecordsDeps,
   legacyScopeRecords,
@@ -1807,6 +1808,10 @@ async function bootstrapServer(
     logger,
     configuredMethods: pdppAuth?.configuredMethods,
     replication: replication.enabled,
+    heldSources: createStreamSyncHeldSources({
+      mode: accountStorageMode,
+      localSync: localSyncSource,
+    }),
     replica: replicaHost && {
       store: replicaHost.store,
       reads: replicaHost.reads,

@@ -61,6 +61,8 @@ let app: Hono;
 let eligible: string[];
 /** The subject the (stubbed) owner-session middleware reports. */
 let authenticatedSubject: string | null;
+/** How many times the mint re-read the owner's held connections. */
+let refreshes: number;
 
 const inventory: InstanceInventory = { eligibleFor: () => eligible };
 
@@ -150,6 +152,7 @@ beforeEach(() => {
   sessions = new AuthorizationSessionStore();
   eligible = ["spotify-account-a"];
   authenticatedSubject = OWNER;
+  refreshes = 0;
 
   app = new Hono();
   app.route(
@@ -161,6 +164,9 @@ beforeEach(() => {
       sessions,
       resolveDeclaration: (sourceId) =>
         sourceId === snapshot.source_id ? snapshot : null,
+      refreshConnectionSources: async () => {
+        refreshes++;
+      },
       inventoryFor: () => inventory,
       currentSubjectId: (_c: Context) => authenticatedSubject,
       // Registered client metadata: redirect_uri is validated by exact match,
@@ -1168,6 +1174,27 @@ describe("owner-token exchange", () => {
     authenticatedSubject = null;
     const response = await post("/pdpp/v1/owner/token", ownerTokenBody());
     expect(response.status).toBe(401);
+  });
+
+  it("re-reads held connections only for a request that passed the owner proof and body checks", async () => {
+    authenticatedSubject = null;
+    expect((await post("/pdpp/v1/owner/token", ownerTokenBody())).status).toBe(
+      401,
+    );
+    authenticatedSubject = OWNER;
+    expect(
+      (
+        await post("/pdpp/v1/owner/token", {
+          source_id: SOURCE_ID,
+          instance_id: [OWNER_INSTANCE],
+        })
+      ).status,
+    ).toBe(400);
+    expect(refreshes).toBe(0);
+    expect((await post("/pdpp/v1/owner/token", ownerTokenBody())).status).toBe(
+      200,
+    );
+    expect(refreshes).toBe(1);
   });
 
   it("accepts Desktop instance selectors but rejects malformed values", async () => {

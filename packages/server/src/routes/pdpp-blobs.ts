@@ -6,7 +6,7 @@ import { PdppError } from "@opendatalabs/personal-server-ts-core/errors/pdpp";
 import { PDPP_VERSION } from "@opendatalabs/personal-server-ts-core/pdpp-version";
 import type { PdppAuthorizationService } from "@opendatalabs/personal-server-ts-core/ports/pdpp-auth";
 import { PdppAuthorizationUnavailableError } from "@opendatalabs/personal-server-ts-core/ports/pdpp-auth";
-import { resourceMetadataUrlFor } from "./pdpp-records.js";
+import { isThisServersOwner, resourceMetadataUrlFor } from "./pdpp-records.js";
 import {
   recordKeyWithinGrantResources,
   recordWithinGrantTimeConstraint,
@@ -39,7 +39,20 @@ export interface PdppBlobsRouteDeps {
   auth: PdppAuthorizationService;
   declarations: StreamDeclarationRegistry;
   instancesForSubject?: (subjectId: string) => string[];
+  /** Active registered connections: what a grant's source check reads. */
   instancesForSource?: (subjectId: string, sourceId: string) => string[];
+  /**
+   * What an owner token may read for a source, held connections included.
+   * Owner reads use it where grant reads use `instancesForSource`.
+   */
+  readableInstancesForSource?: (
+    subjectId: string,
+    sourceId: string,
+  ) => string[];
+  /** This server's owner; only its owner tokens re-read held sources. */
+  ownerSubjectId?: string;
+  /** See `PdppRecordsRouteDeps.refreshHeldSources`. */
+  refreshHeldSources?: () => Promise<void>;
   isConnectionAvailable?: (instance: string) => boolean;
   /**
    * Loads raw blob bytes for a blob_id, or undefined if not locally stored.
@@ -152,6 +165,9 @@ export function pdppBlobsRoutes(deps: PdppBlobsRouteDeps): Hono {
       }
     }
 
+    if (isThisServersOwner(context, deps.ownerSubjectId))
+      await deps.refreshHeldSources?.();
+
     const store: BlobReadStore = deps.prepareReads
       ? await deps.prepareReads(context, blobId)
       : readsFor(context.tokenKind === "owner" ? "owner" : "grant");
@@ -163,8 +179,10 @@ export function pdppBlobsRoutes(deps: PdppBlobsRouteDeps): Hono {
         if (!context.subjectId) return undefined;
         const currentInstances = deps.instancesForSubject?.(context.subjectId);
         const sourceInstances = context.sourceId
-          ? (deps.instancesForSource?.(context.subjectId, context.sourceId) ??
-            [])
+          ? ((deps.readableInstancesForSource ?? deps.instancesForSource)?.(
+              context.subjectId,
+              context.sourceId,
+            ) ?? [])
           : (currentInstances ?? []);
         const ownedInstances = context.instanceIds
           ? context.instanceIds.filter((instance) =>

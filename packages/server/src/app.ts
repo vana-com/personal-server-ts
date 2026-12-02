@@ -361,6 +361,15 @@ export interface AppDeps {
     declarations: StreamDeclarationRegistry;
     instancesForSubject?: (subjectId: string) => string[];
     instancesForSource?: (subjectId: string, sourceId: string) => string[];
+    /** See `PdppRecordsDeps.readableInstancesForSource`. */
+    readableInstancesForSource?: (
+      subjectId: string,
+      sourceId: string,
+    ) => string[];
+    /** See `PdppRecordsDeps.refreshHeldSources`. */
+    refreshHeldSources?: () => Promise<void>;
+    /** See `PdppRecordsDeps.heldStreamsOf`. */
+    heldStreamsOf?: (instance: string) => readonly string[];
     sourceIdForConnector?: (connector: string) => string | undefined;
     readBlobBytes?: (
       blobId: string,
@@ -577,8 +586,10 @@ export function createApp(deps: AppDeps): Hono {
         declarations: deps.pdpp.declarations,
         ownerSubjectId: deps.serverOwner,
         instancesForSubject: deps.pdpp.instancesForSubject,
-        instancesForSource: deps.pdpp.instancesForSource,
+        instancesForSource:
+          deps.pdpp.readableInstancesForSource ?? deps.pdpp.instancesForSource,
         sourceIdForConnector: deps.pdpp.sourceIdForConnector,
+        refreshHeldSources: deps.pdpp.refreshHeldSources,
         bindingStore: deps.pdpp.bindingStore,
         configuredMethods: deps.pdpp.configuredMethods,
         // An `api_error` on the resource surface is a server fault and must
@@ -641,9 +652,12 @@ export function createApp(deps: AppDeps): Hono {
             blobId,
             declarations: deps.pdpp!.declarations,
             ownerInstances: context.sourceId
-              ? (deps.pdpp!.instancesForSource?.(subject, context.sourceId) ??
-                [])
+              ? ((
+                  deps.pdpp!.readableInstancesForSource ??
+                  deps.pdpp!.instancesForSource
+                )?.(subject, context.sourceId) ?? [])
               : (deps.pdpp!.instancesForSubject?.(subject) ?? []),
+            heldStreamsOf: deps.pdpp!.heldStreamsOf,
           });
         },
         reads: (reader) => {
@@ -661,6 +675,9 @@ export function createApp(deps: AppDeps): Hono {
         declarations: deps.pdpp.declarations,
         instancesForSubject: deps.pdpp.instancesForSubject,
         instancesForSource: deps.pdpp.instancesForSource,
+        readableInstancesForSource: deps.pdpp.readableInstancesForSource,
+        ownerSubjectId: deps.serverOwner,
+        refreshHeldSources: deps.pdpp.refreshHeldSources,
         isConnectionAvailable: (instance) => {
           const binding = deps.pdpp!.bindingStore.getInstanceBinding(instance);
           return binding.sourceId !== null && binding.deletedAt === null;

@@ -104,6 +104,12 @@ export interface PdppAuthRouteDeps {
   resolveDeclaration(sourceId: string): DeclarationSnapshot | null;
   /** Resolve an owner-token source from the independent connection registry. */
   resolveConnectionSourceId?(sourceId: string): string | undefined;
+  /**
+   * Re-read the connections the owner's stream-sync database holds, for
+   * `resolveConnectionSourceId`. Called only once the owner proof and the
+   * request body have passed, so a refused request enumerates nothing.
+   */
+  refreshConnectionSources?(): Promise<void>;
   /** The owner's connected instances, read fresh at review and approval. */
   inventoryFor(subjectId: string, sourceId: string): InstanceInventory;
   connectionState?(instanceId: string): {
@@ -625,6 +631,7 @@ export function pdppAuthRoutes(deps: PdppAuthRouteDeps): Hono {
         "owner token exchange accepts source_id and an optional instance_id",
       );
     }
+    await deps.refreshConnectionSources?.();
     const canonicalCandidate = canonicalSourceIdCandidate(sourceId);
     const declaration =
       deps.resolveDeclaration(sourceId) ??

@@ -262,6 +262,12 @@ export interface PdppRecordsRouteDeps {
   instancesForSubject?: (subjectId: string) => string[];
   /** Active connections covered by a source-scoped owner token. */
   instancesForSource?: (subjectId: string, sourceId: string) => string[];
+  /**
+   * Re-read what the owner's stream-sync database holds. Called only for an
+   * active owner token, after authentication, so an unauthenticated or
+   * grant read never enumerates the database.
+   */
+  refreshHeldSources?: () => Promise<void>;
   /** The registered source a connector id names; `source=` accepts it. */
   sourceIdForConnector?: (connector: string) => string | undefined;
   /**
@@ -561,6 +567,22 @@ function projectSchemaToFields(
   };
 }
 
+/**
+ * An active owner token whose subject is this server's owner: the only
+ * caller whose request may re-read the owner's held sources.
+ */
+export function isThisServersOwner(
+  context: PdppTokenContext | undefined,
+  ownerSubjectId: string | undefined,
+): boolean {
+  return (
+    context?.active === true &&
+    context.tokenKind === "owner" &&
+    ownerSubjectId !== undefined &&
+    context.subjectId?.toLowerCase() === ownerSubjectId.toLowerCase()
+  );
+}
+
 export function pdppRecordsRoutes(deps: PdppRecordsRouteDeps): Hono {
   const app = new Hono();
   // Metadata handlers also use the guarded reader. Preserve its typed refusal
@@ -842,6 +864,10 @@ export function pdppRecordsRoutes(deps: PdppRecordsRouteDeps): Hono {
           };
         }
       }
+    }
+
+    if (isThisServersOwner(context, deps.ownerSubjectId)) {
+      await deps.refreshHeldSources?.();
     }
 
     return { context };
