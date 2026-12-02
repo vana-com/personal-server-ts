@@ -376,7 +376,7 @@ export function createRunEndStore(deps: LocalSyncDeps): RunEndStore {
         // A run that began before its connection had a generation commits at
         // the publish. A stream it accepted whole can stage its cursor then.
         const stageable = new Set<string>();
-        let merged = false;
+        let queued = false;
         let lateAdmission = false;
         let updateRequired = false;
         const outcome = plan.outcome;
@@ -492,7 +492,8 @@ export function createRunEndStore(deps: LocalSyncDeps): RunEndStore {
                 deps.publishWhileCollecting === true,
               ),
             );
-          merged ||= kept > 0;
+          // A proven full inventory can publish a head even with zero rows.
+          queued ||= kept > 0 || plan.provenFull.includes(stream.stream);
           const nextVersion =
             stream.floor_version === null ||
             compareConnectorVersions(profile.version, stream.floor_version) ===
@@ -734,7 +735,7 @@ export function createRunEndStore(deps: LocalSyncDeps): RunEndStore {
           : plan;
         const response = answer(
           receiptPlan,
-          merged ? "queued" : saved ? "checkpoint_only" : "no_checkpoint",
+          queued ? "queued" : saved ? "checkpoint_only" : "no_checkpoint",
           updateRequired,
         );
         statements.push(...cleanup(response));
