@@ -46,17 +46,20 @@ export async function commitFences(options: {
   let failed = false;
   let failure: unknown;
   await Promise.all(
-    Array.from({ length: Math.min(FENCE_POST_CONCURRENCY, chunks.length) }, async () => {
-      while (!failed && next < chunks.length) {
-        const chunk = chunks[next++]!;
-        try {
-          await send(chunk);
-        } catch (error) {
-          if (!failed) failure = error;
-          failed = true;
+    Array.from(
+      { length: Math.min(FENCE_POST_CONCURRENCY, chunks.length) },
+      async () => {
+        while (!failed && next < chunks.length) {
+          const chunk = chunks[next++]!;
+          try {
+            await send(chunk);
+          } catch (error) {
+            if (!failed) failure = error;
+            failed = true;
+          }
         }
-      }
-    }),
+      },
+    ),
   );
   if (failed) throw failure;
   return turns;
