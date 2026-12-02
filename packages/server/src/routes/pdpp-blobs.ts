@@ -40,6 +40,8 @@ export interface PdppBlobsRouteDeps {
   declarations: StreamDeclarationRegistry;
   instancesForSubject?: (subjectId: string) => string[];
   instancesForSource?: (subjectId: string, sourceId: string) => string[];
+  /** See `PdppRecordsRouteDeps.refreshHeldSources`. */
+  refreshHeldSources?: () => Promise<void>;
   isConnectionAvailable?: (instance: string) => boolean;
   /**
    * Loads raw blob bytes for a blob_id, or undefined if not locally stored.
@@ -151,6 +153,8 @@ export function pdppBlobsRoutes(deps: PdppBlobsRouteDeps): Hono {
         return { error: jsonError(c, err, reqId) };
       }
     }
+
+    if (context.tokenKind === "owner") await deps.refreshHeldSources?.();
 
     const store: BlobReadStore = deps.prepareReads
       ? await deps.prepareReads(context, blobId)

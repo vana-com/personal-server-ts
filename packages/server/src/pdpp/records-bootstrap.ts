@@ -474,19 +474,37 @@ export function createPdppRecordsDeps(
       .filter((connector) => heldSourceIdOf(connector) === sourceId)
       .map(heldHandle)
       .filter(isUnregistered);
-  /** The source a request names (a connector id or its canonical id) that this account holds readable data for. */
+  // The one precedence rule, used by the mint and by every read: a source's
+  // registered connections serve it; held connections serve it only while it
+  // has none. A registered connection links to the connector its method names
+  // (see `connectionLink`), so its data is read whether or not this device
+  // configures that method.
+  const registeredInstancesOf = (sourceId: string) =>
+    store.listConnections(sourceId).map((connection) => connection.instance);
+  const readableInstancesOf = (sourceId: string) => {
+    const registered = registeredInstancesOf(sourceId);
+    return registered.length > 0 ? registered : heldInstancesOf(sourceId);
+  };
+  /**
+   * The source a request names (a connector id or its canonical id) that only
+   * held connections serve: the mint resolves it exactly when the read will.
+   */
   const heldSourceFor = (requested: string) => {
     const connector = requested.startsWith(HELD_SOURCE_PREFIX)
       ? requested.slice(HELD_SOURCE_PREFIX.length)
       : requested;
     const sourceId = heldSourceIdOf(connector);
-    return sourceId && heldInstancesOf(sourceId).length > 0
+    return sourceId &&
+      registeredInstancesOf(sourceId).length === 0 &&
+      heldInstancesOf(sourceId).length > 0
       ? sourceId
       : undefined;
   };
   // Desktop exchanges the logical stream's connector key for its owner token.
   // AS and RS must resolve that same verified method to the same source.
   const previousSourceResolver = pdppAuth.resolveConnectionSourceId;
+  pdppAuth.refreshConnectionSources =
+    heldSources && (() => heldSources.refresh());
   pdppAuth.resolveConnectionSourceId = (requested) => {
     const matching = sourcesForMethod(requested);
     return matching.length > 0
@@ -539,12 +557,25 @@ export function createPdppRecordsDeps(
       // The bound method is the connector_key of a verified retained manifest;
       // a source URL's basename is not authority to select its local database.
       const connector = binding.method;
-      return connector && sourceIdForConnector(connector) === source.sourceId
+      if (!connector) return null;
+      if (sourceIdForConnector(connector) === source.sourceId) {
+        return { connector, namespace: "" };
+      }
+      // The registered method is not one this device configures (retired,
+      // stale or changed). The connection still names its connector, and the
+      // stream-sync database still holds that connector's data for this source.
+      return heldSourceIdOf(connector) === source.sourceId &&
+        heldSources?.streamsOf(connector).includes(stream)
         ? { connector, namespace: "" }
         : null;
     },
+    // `source=` naming a connector: a name only, so it holds whatever the
+    // source's connections are (registered or held).
     sourceIdForConnector: (connector) =>
-      sourceIdForConnector(connector) ?? heldSourceFor(connector),
+      sourceIdForConnector(connector) ??
+      (heldSources?.connectors().includes(connector)
+        ? heldSourceIdOf(connector)
+        : undefined),
     refreshHeldSources: heldSources && (() => heldSources.refresh()),
     store,
     // Without a replica receiver every reader reads the canonical store.
@@ -575,13 +606,8 @@ export function createPdppRecordsDeps(
             .listConnections(sourceId)
             .map((connection) => connection.instance)
         : [],
-    readableInstancesForSource: (subject, sourceId) => {
-      if (subject.toLowerCase() !== subjectId) return [];
-      const registered = store
-        .listConnections(sourceId)
-        .map((connection) => connection.instance);
-      return registered.length > 0 ? registered : heldInstancesOf(sourceId);
-    },
+    readableInstancesForSource: (subject, sourceId) =>
+      subject.toLowerCase() === subjectId ? readableInstancesOf(sourceId) : [],
     // Real boot wiring for GET /v1/blobs/:blobId: reads the same store the
     // blob was ingested into, so this deployment can only ever serve bytes
     // it verifiably stored -- store.getBlobBytes re-verifies size/sha256

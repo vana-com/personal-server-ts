@@ -553,24 +553,6 @@ export function createApp(deps: AppDeps): Hono {
     app.route("/", pdppConnectionRoutes(deps.pdppConnections));
   }
 
-  // A switched account's stream-sync database is read before each owner mint
-  // and record read, so what another device synced is readable here. Mounted
-  // ahead of the routes it guards.
-  const refreshHeldSources = deps.pdpp?.refreshHeldSources;
-  if (refreshHeldSources) {
-    for (const path of [
-      "/pdpp/v1/owner/token",
-      "/v1/streams",
-      "/v1/streams/*",
-      "/v1/blobs/*",
-    ]) {
-      app.use(path, async (_c, next) => {
-        await refreshHeldSources();
-        await next();
-      });
-    }
-  }
-
   if (deps.pdpp) {
     // Not a reader surface: `empty` is the binding precondition the
     // store itself enforces (no canonical row or history), so it reads the
@@ -605,6 +587,7 @@ export function createApp(deps: AppDeps): Hono {
         instancesForSource:
           deps.pdpp.readableInstancesForSource ?? deps.pdpp.instancesForSource,
         sourceIdForConnector: deps.pdpp.sourceIdForConnector,
+        refreshHeldSources: deps.pdpp.refreshHeldSources,
         bindingStore: deps.pdpp.bindingStore,
         configuredMethods: deps.pdpp.configuredMethods,
         // An `api_error` on the resource surface is a server fault and must
@@ -689,6 +672,7 @@ export function createApp(deps: AppDeps): Hono {
         declarations: deps.pdpp.declarations,
         instancesForSubject: deps.pdpp.instancesForSubject,
         instancesForSource: deps.pdpp.instancesForSource,
+        refreshHeldSources: deps.pdpp.refreshHeldSources,
         isConnectionAvailable: (instance) => {
           const binding = deps.pdpp!.bindingStore.getInstanceBinding(instance);
           return binding.sourceId !== null && binding.deletedAt === null;

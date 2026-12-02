@@ -16,8 +16,13 @@ import { ServerConfigSchema } from "@opendatalabs/personal-server-ts-core/schema
 import { createMemoryModeRecordStore } from "@opendatalabs/personal-server-ts-core/sync/account-mode";
 import { createStreamSyncKeyPorts } from "../../core/src/stream-sync/crypto.js";
 import { remoteFixture } from "./localdb/apply-fixture.test-utils.js";
+import {
+  legacyTestConnectionId,
+  registerTestConnection,
+} from "./pdpp/test-connections.js";
 import { createServer, type ServerContext } from "./bootstrap.js";
 
+const ABC = (connector: string) => ({ [connector]: ["a", "b", "c"] });
 const CONFIGURED = "https://example.test/fixture-source";
 const contexts: ServerContext[] = [];
 const directories: string[] = [];
@@ -28,21 +33,95 @@ afterEach(async () => {
   vi.unstubAllEnvs();
 });
 
-const ITEMS = ["a", "b", "c"].map((id) => ({ id }));
+type Remote = Awaited<ReturnType<typeof remoteFixture>>;
+type Session = { root: string; remote: Pick<Remote, "registry" | "storage"> };
 
 /**
- * `held` is the connector another device synced. This boot configures a method
- * only for `fixture-source`; `declared` also retains a declaration for `held`
- * without a method, which is what a stale connector build leaves behind.
+ * One owner's other devices, one fixture per connector, behind a single
+ * registry and blob store: each connector's stream holds its own records.
  */
-async function boot(held: string, declared: boolean) {
-  const root = await mkdtemp(join(tmpdir(), "stream-only-"));
-  directories.push(root);
+async function otherDevices(
+  signature: `0x${string}`,
+  held: Record<string, string[]>,
+): Promise<Session["remote"]> {
+  const keys = createStreamSyncKeyPorts(signature);
+  const fixtures: Remote[] = [];
+  for (const [connector, ids] of Object.entries(held)) {
+    const fixture = await remoteFixture(keys, connector);
+    await fixture.head(
+      "items",
+      ids.map((id) => ({ id })),
+      { o: 1 },
+    );
+    fixtures.push(fixture);
+  }
+  const first = fixtures[0]!;
+  const registry: Remote["registry"] = {
+    ...first.registry,
+    read: async (scope) => {
+      for (const fixture of fixtures) {
+        const row = await fixture.registry.read(scope);
+        if (row.found) return row;
+      }
+      return { found: false };
+    },
+    listControlRows: async (...a) =>
+      (
+        await Promise.all(fixtures.map((f) => f.registry.listControlRows(...a)))
+      ).flat(),
+    listStreamRows: async (...a) =>
+      (
+        await Promise.all(fixtures.map((f) => f.registry.listStreamRows(...a)))
+      ).flat(),
+    listOwnerRows: async (...a) =>
+      (
+        await Promise.all(fixtures.map((f) => f.registry.listOwnerRows(...a)))
+      ).flat(),
+  };
+  const storage: Remote["storage"] = {
+    ...first.storage,
+    get: async (key) => {
+      for (const fixture of fixtures) {
+        const bytes = await fixture.storage.get(key);
+        if (bytes) return bytes;
+      }
+      return null;
+    },
+    exists: async (key) => {
+      for (const fixture of fixtures)
+        if (await fixture.storage.exists(key)) return true;
+      return false;
+    },
+  };
+  return { registry, storage };
+}
+
+const SIGNATURE_KEY = `0x${"11".repeat(32)}` as const;
+
+/**
+ * `held` is what other devices synced. This boot configures a method for
+ * `fixture-source` and for each of `methods`; `declared` also retains a
+ * declaration, without a method, for each connector it names, which is what a
+ * stale connector build leaves behind. Pass `session` to boot again over the
+ * same storage root. `switched: false` leaves the account unswitched.
+ */
+async function boot(
+  held: Record<string, string[]>,
+  options: {
+    declared?: string[];
+    methods?: string[];
+    session?: Session;
+    switched?: boolean;
+  } = {},
+) {
+  const root =
+    options.session?.root ?? (await mkdtemp(join(tmpdir(), "stream-only-")));
+  if (!options.session) directories.push(root);
   vi.stubEnv("PS_ACCESS_TOKEN", "stream-only-fixture");
   vi.stubEnv("VANA_OWNER_PRIVATE_KEY", "");
-  const signature = await privateKeyToAccount(
-    `0x${"11".repeat(32)}`,
-  ).signMessage({ message: "Disposable stream-only fixture" });
+  const signature = await privateKeyToAccount(SIGNATURE_KEY).signMessage({
+    message: "Disposable stream-only fixture",
+  });
   const declaration = (sourceId: string) =>
     JSON.stringify({
       source_id: sourceId,
@@ -57,52 +136,54 @@ async function boot(held: string, declared: boolean) {
         },
       ],
     });
-  const manifest = JSON.stringify({
-    connector_key: "fixture-source",
-    version: "1",
-    streams: [
-      {
-        name: "items",
-        semantics: "mutable_state",
-        primary_key: ["id"],
-        coverage_strategy: "full_inventory",
-      },
-    ],
-  });
-  const declarationPath = join(root, "fixture-source.declaration.json");
-  const manifestPath = join(root, "fixture-source.manifest.json");
-  await writeFile(declarationPath, declaration(CONFIGURED));
-  await writeFile(manifestPath, manifest);
-  const declarationPaths = [declarationPath];
-  if (declared) {
-    const stalePath = join(root, `${held}.declaration.json`);
+  const manifest = (key: string) =>
+    JSON.stringify({
+      connector_key: key,
+      version: "1",
+      streams: [
+        {
+          name: "items",
+          semantics: "mutable_state",
+          primary_key: ["id"],
+          coverage_strategy: "full_inventory",
+        },
+      ],
+    });
+  const declarationPaths: string[] = [];
+  const methods = [];
+  for (const key of ["fixture-source", ...(options.methods ?? [])]) {
+    const declarationPath = join(root, `${key}.declaration.json`);
+    const manifestPath = join(root, `${key}.manifest.json`);
+    const sourceId =
+      key === "fixture-source"
+        ? CONFIGURED
+        : `https://registry.pdpp.dev/sources/${key}`;
+    await writeFile(declarationPath, declaration(sourceId));
+    await writeFile(manifestPath, manifest(key));
+    declarationPaths.push(declarationPath);
+    methods.push({
+      method_id: key,
+      declaration_path: declarationPath,
+      manifest_path: manifestPath,
+      manifest_sha256: createHash("sha256").update(manifest(key)).digest("hex"),
+    });
+  }
+  for (const connector of options.declared ?? []) {
+    const stalePath = join(root, `${connector}.declaration.json`);
     await writeFile(
       stalePath,
-      declaration(`https://registry.pdpp.dev/sources/${held}`),
+      declaration(`https://registry.pdpp.dev/sources/${connector}`),
     );
     declarationPaths.push(stalePath);
   }
-  const remote = await remoteFixture(createStreamSyncKeyPorts(signature), held);
-  await remote.head("items", ITEMS, { o: 1 });
+  const remote =
+    options.session?.remote ?? (await otherDevices(signature, held));
   const context = await createServer(
     ServerConfigSchema.parse({
       tunnel: { enabled: false },
       sync: { enabled: false },
       logging: { level: "fatal", pretty: false },
-      pdpp: {
-        enabled: true,
-        declarationPaths,
-        methods: [
-          {
-            method_id: "fixture-source",
-            declaration_path: declarationPath,
-            manifest_path: manifestPath,
-            manifest_sha256: createHash("sha256")
-              .update(manifest)
-              .digest("hex"),
-          },
-        ],
-      },
+      pdpp: { enabled: true, declarationPaths, methods },
     }),
     {
       rootPath: root,
@@ -114,12 +195,14 @@ async function boot(held: string, declared: boolean) {
     },
   );
   contexts.push(context);
-  await context.accountModeAuthority.submitEvidence({
-    owner: context.serverOwner!,
-    state: "on",
-  });
-  await (await context.getLocalSync!()).apply();
-  return context;
+  if (options.switched !== false) {
+    await context.accountModeAuthority.submitEvidence({
+      owner: context.serverOwner!,
+      state: "on",
+    });
+    await (await context.getLocalSync!()).apply();
+  }
+  return Object.assign(context, { session: { root, remote } as Session });
 }
 
 /** The source page's mint: a connector key in, an owner bearer out. */
@@ -154,17 +237,17 @@ async function readIds(context: ServerContext, source: string) {
 
 describe("a switched owner reads a source no connector method here covers", () => {
   it("reads a source with no declaration, as the source page does", async () => {
-    const context = await boot("amazon", false);
+    const context = await boot(ABC("amazon"));
     expect((await readIds(context, "amazon")).ids).toEqual(["a", "b", "c"]);
   });
 
   it("reads a source whose retained declaration has no method", async () => {
-    const context = await boot("youtube", true);
+    const context = await boot(ABC("youtube"), { declared: ["youtube"] });
     expect((await readIds(context, "youtube")).ids).toEqual(["a", "b", "c"]);
   });
 
   it("keeps a token to its own source", async () => {
-    const context = await boot("amazon", false);
+    const context = await boot(ABC("amazon"));
     const { token } = await readIds(context, "amazon");
     const refused = await read(context, token, "?source=fixture-source");
     expect(refused.status).toBe(403);
@@ -177,7 +260,7 @@ describe("a switched owner reads a source no connector method here covers", () =
   });
 
   it("accepts the canonical source id the token is scoped to", async () => {
-    const context = await boot("amazon", false);
+    const context = await boot(ABC("amazon"));
     const { token } = await readIds(context, "amazon");
     const canonical = "https://registry.pdpp.dev/sources/amazon";
     const response = await read(context, token, `?source=${canonical}`);
@@ -186,7 +269,76 @@ describe("a switched owner reads a source no connector method here covers", () =
   });
 
   it("refuses the mint for a source no device has synced", async () => {
-    const context = await boot("amazon", false);
+    const context = await boot(ABC("amazon"));
     expect((await mint(context, "spotify")).status).toBe(404);
+  });
+
+  it("reads each of two held sources as its own records, never the other's", async () => {
+    const context = await boot({
+      amazon: ["a", "b"],
+      youtube: ["x", "y", "z"],
+    });
+    const amazon = await readIds(context, "amazon");
+    const youtube = await readIds(context, "youtube");
+    expect(amazon.ids).toEqual(["a", "b"]);
+    expect(youtube.ids).toEqual(["x", "y", "z"]);
+    const crossed = await read(context, amazon.token, "?source=youtube");
+    expect(crossed.status).toBe(403);
+  });
+
+  it("serves nothing on an account that is not switched", async () => {
+    const context = await boot(ABC("amazon"), { switched: false });
+    expect((await mint(context, "amazon")).status).toBe(404);
+    expect((await mint(context, "fixture-source")).status).toBe(200);
+  });
+});
+
+describe("a registered connection outranks held data for the same source", () => {
+  const YOUTUBE = "https://registry.pdpp.dev/sources/youtube";
+
+  it("reads the data its connector holds when this boot has no method for it", async () => {
+    const first = await boot(ABC("youtube"), { methods: ["youtube"] });
+    await registerTestConnection(
+      first.app,
+      first.devToken,
+      first.serverOwner!,
+      YOUTUBE,
+      "youtube",
+    );
+    expect((await readIds(first, "youtube")).ids).toEqual(["a", "b", "c"]);
+    contexts.splice(contexts.indexOf(first), 1);
+    await first.cleanup();
+
+    // Same storage, but the connector that registered `youtube` is gone and
+    // only a method-less declaration remains. The registration still names it.
+    const second = await boot(
+      {},
+      { session: first.session, declared: ["youtube"] },
+    );
+    expect((await readIds(second, "youtube")).ids).toEqual(["a", "b", "c"]);
+  });
+
+  it("does not resurrect a connection the owner deleted", async () => {
+    const context = await boot(ABC("youtube"), { methods: ["youtube"] });
+    const token = await registerTestConnection(
+      context.app,
+      context.devToken,
+      context.serverOwner!,
+      YOUTUBE,
+      "youtube",
+    );
+    expect((await readIds(context, "youtube")).ids).toEqual(["a", "b", "c"]);
+    const deleted = await context.app.request(
+      `/pdpp/connections/${encodeURIComponent(legacyTestConnectionId(context.serverOwner!, YOUTUBE))}`,
+      { method: "DELETE", headers: { authorization: `Bearer ${token}` } },
+    );
+    expect(deleted.status, await deleted.clone().text()).toBe(200);
+    // The method is still configured, so the mint is unchanged; the held
+    // handle the deleted connection names does not serve the source again.
+    const minted = await mint(context, "youtube");
+    expect(minted.status).toBe(200);
+    const { access_token } = (await minted.json()) as { access_token: string };
+    const response = await read(context, access_token, "?source=youtube");
+    expect(response.status).toBe(404);
   });
 });

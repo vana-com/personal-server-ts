@@ -262,6 +262,12 @@ export interface PdppRecordsRouteDeps {
   instancesForSubject?: (subjectId: string) => string[];
   /** Active connections covered by a source-scoped owner token. */
   instancesForSource?: (subjectId: string, sourceId: string) => string[];
+  /**
+   * Re-read what the owner's stream-sync database holds. Called only for an
+   * active owner token, after authentication, so an unauthenticated or
+   * grant read never enumerates the database.
+   */
+  refreshHeldSources?: () => Promise<void>;
   /** The registered source a connector id names; `source=` accepts it. */
   sourceIdForConnector?: (connector: string) => string | undefined;
   /**
@@ -842,6 +848,15 @@ export function pdppRecordsRoutes(deps: PdppRecordsRouteDeps): Hono {
           };
         }
       }
+    }
+
+    if (
+      context?.active &&
+      context.tokenKind === "owner" &&
+      deps.ownerSubjectId !== undefined &&
+      context.subjectId?.toLowerCase() === deps.ownerSubjectId.toLowerCase()
+    ) {
+      await deps.refreshHeldSources?.();
     }
 
     return { context };
