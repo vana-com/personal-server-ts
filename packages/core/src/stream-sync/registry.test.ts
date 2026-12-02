@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   controlScope,
   streamScope,
@@ -1300,24 +1300,7 @@ describe("listings of concurrent callers", () => {
     const fetch = (() =>
       new Promise<Response>((resolve) => {
         begun.push({
-          release: (scopes) =>
-            resolve(
-              new Response(
-                JSON.stringify({
-                  data: {
-                    dataPoints: scopes.map((scope) => ({
-                      scope,
-                      expectedVersion: "1",
-                      dataHash: `0x${"aa".repeat(32)}`,
-                      metadataHash: `0x${"bb".repeat(32)}`,
-                      deleted: false,
-                    })),
-                  },
-                  pagination: { hasMore: false },
-                }),
-                { status: 200 },
-              ),
-            ),
+          release: (scopes) => resolve(ownerPage(scopes)),
         });
         starts[begun.length - 1]?.signal();
       })) as unknown as typeof fetch;
@@ -1370,6 +1353,132 @@ describe("listings of concurrent callers", () => {
       }
     },
   );
+
+  function ownerPage(scopes: string[], nextCursor: string | null = null) {
+    return Response.json({
+      data: {
+        dataPoints: scopes.map((scope) => row(scope, 1)),
+      },
+      pagination: { hasMore: nextCursor !== null, nextCursor },
+    });
+  }
+
+  describe("page deadlines and listing handoff", () => {
+    beforeEach(() => {
+      vi.useFakeTimers();
+    });
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    it("completes a healthy listing that takes longer than 30 seconds", async () => {
+      const scopes = Array.from({ length: 16 }, (_, i) =>
+        streamScope("acme", "", `s${i}`),
+      );
+      const registry = registryOver(async (input) => {
+        const cursor = new URL(String(input)).searchParams.get("cursor");
+        const i = Number(cursor ?? "0");
+        await new Promise((resolve) => setTimeout(resolve, 2_000));
+        return ownerPage([scopes[i]!], i === 15 ? null : String(i + 1));
+      });
+
+      const settled = registry.listOwnerRows().then(
+        (rows) => rows.map((row) => row.scope),
+        (error: unknown) => error,
+      );
+      await vi.advanceTimersByTimeAsync(32_000);
+      expect(await settled).toEqual(scopes);
+      expect(vi.getTimerCount()).toBe(0);
+    });
+
+    it.each(["headers", "body"])(
+      "gives an intermediate page its own deadline for stalled %s and retries from the first page",
+      async (stalled) => {
+        const cursors: (string | null)[] = [];
+        let stalledSignal: AbortSignal | null | undefined;
+        const registry = registryOver(async (input, init) => {
+          const cursor = new URL(String(input)).searchParams.get("cursor");
+          cursors.push(cursor);
+          if (cursors.length === 1) {
+            await new Promise((resolve) => setTimeout(resolve, 2_000));
+            return ownerPage(["pdpp.acme~"], "next");
+          }
+          if (cursor === "next") {
+            stalledSignal = init?.signal;
+            if (stalled === "headers") return new Promise<Response>(() => {});
+            return new Response(new ReadableStream());
+          }
+          return ownerPage(["pdpp.retry~"]);
+        });
+        const first = registry.listOwnerRows();
+        const rejections = vi.fn();
+        void first.catch(rejections);
+        const next = registry.listOwnerRows();
+
+        await vi.advanceTimersByTimeAsync(31_999);
+        expect(cursors).toEqual([null, "next"]);
+        expect(stalledSignal?.aborted).toBe(false);
+        expect(rejections).not.toHaveBeenCalled();
+
+        await vi.advanceTimersByTimeAsync(1);
+        await expect(first).rejects.toBeInstanceOf(RegistryUnavailableError);
+        expect(stalledSignal?.aborted).toBe(true);
+        expect((await next).map((row) => row.scope)).toEqual(["pdpp.retry~"]);
+        expect(cursors).toEqual([null, "next", null]);
+        expect(vi.getTimerCount()).toBe(0);
+      },
+    );
+
+    it("clears the page deadline on success even with a caller abort signal", async () => {
+      const { fetch, begun, started } = held();
+      const registry = registryOver(fetch);
+      const controller = new AbortController();
+      const listing = registry.listControlRows(controller.signal);
+
+      await started(0);
+      const timersWhileWaiting = vi.getTimerCount();
+      begun[0]!.release(["pdpp.acme~"]);
+      expect((await listing).map((row) => row.scope)).toEqual(["pdpp.acme~"]);
+      expect(vi.getTimerCount()).toBe(0);
+      expect(timersWhileWaiting).toBe(1);
+    });
+
+    it("shares the reserved listing at every microtask before it starts", async () => {
+      // Give the first response one more microtask to settle on each attempt.
+      // Stop once the reserved fetch begins, when a new caller needs a fresh read.
+      for (let turns = 0; turns < 100; turns++) {
+        const { begun, fetch, started } = held();
+        const registry = registryOver(fetch);
+        const first = registry.listOwnerRows();
+        await started(0);
+        const second = registry.listOwnerRows();
+        begun[0]!.release(["pdpp.first~"]);
+        for (let turn = 0; turn < turns; turn++) await Promise.resolve();
+
+        if (begun.length === 2) {
+          begun[1]!.release(["pdpp.second~"]);
+          await Promise.all([first, second]);
+          return;
+        }
+
+        const third = registry.listOwnerRows();
+        await started(1);
+        // Allow any competing listing in the same handoff to start.
+        await Promise.resolve();
+        begun[1]!.release(["pdpp.second~"]);
+        begun[2]?.release(["pdpp.third~"]);
+
+        const rows = await Promise.all([first, second, third]);
+        expect(begun, `after ${turns} microtasks`).toHaveLength(2);
+        expect(rows.map((listing) => listing.map((row) => row.scope))).toEqual([
+          ["pdpp.first~"],
+          ["pdpp.second~"],
+          ["pdpp.second~"],
+        ]);
+      }
+      throw new Error("the reserved fetch never began");
+    });
+  });
 
   it("a call made while a listing is out waits for a listing that begins after it, and callers that arrive meanwhile share that one", async () => {
     const { begun, fetch, started } = held();
