@@ -81,9 +81,9 @@ export interface LegacyAccess {
  * Inventory the bound data directory using hierarchy's finalized-envelope layout and index
  * entries (including orphan/unmapped files); pending stages/blocks/sidecars
  * are counted with the remaining old files. Reject symlinks and paths outside it.
- * Read/hash exact bytes with SHA-256. Erase uses withScopeLock(scope, work)
- * and legacyWriteSeal.remove, matching node-data-storage; these are not
- * reentrant: do not call a storage delete method while holding the same lock.
+ * Read/hash exact bytes with SHA-256. Erase takes legacyWriteSeal.remove
+ * before withScopeLock(scope, work), matching import operations; neither is
+ * reentrant, so do not call a storage delete method while holding either lock.
  * Writer quiescence must precede the snapshot and include sync/download sinks.
  * Missing trustworthy binding or quiescence refuses; root path is not identity.
  */
@@ -514,9 +514,9 @@ export async function openLegacyAccess(
       signal?.throwIfAborted();
       await authorized();
       await safePath(copy.path, true);
-      return withScopeLock(copy.dataSet, () => {
+      return options.legacyWriteSeal.remove(() => {
         signal?.throwIfAborted();
-        return options.legacyWriteSeal.remove(async () => {
+        return withScopeLock(copy.dataSet, async () => {
           signal?.throwIfAborted();
           await authorized();
           let current: LegacyCopy;
@@ -557,8 +557,8 @@ export async function openLegacyAccess(
     async finishErase(copy) {
       await authorized();
       await safePath(copy.path, true);
-      await withScopeLock(copy.dataSet, () =>
-        options.legacyWriteSeal.remove(async () => {
+      await options.legacyWriteSeal.remove(() =>
+        withScopeLock(copy.dataSet, async () => {
           await authorized();
           if (!(await eraseLedger.has(copy)))
             throw new Error("erase_intent_missing");
