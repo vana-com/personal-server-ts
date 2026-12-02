@@ -48,6 +48,7 @@ import type {
 import {
   accountStorageModeFor,
   deleteCanonicalSource,
+  type CanonicalSourceDeleteDeps,
 } from "@opendatalabs/personal-server-ts-core/api";
 import type { StreamScopeResolver } from "@opendatalabs/personal-server-ts-core/stream-sync-read";
 import {
@@ -222,6 +223,7 @@ export interface AppDeps {
   legacyWriteSeal?: LegacyWriteSeal;
   /** Canonical latest bodies for GET /v1/data; absent = file reads only. */
   legacyScopeView?: LegacyScopeViewPort;
+  canonicalSourceDelete?: CanonicalSourceDeleteDeps;
   /** Stream-sync reads; absent = reads as before. */
   streamSyncRead?: StreamSyncReadPort;
   /**
@@ -451,7 +453,6 @@ export function createApp(deps: AppDeps): Hono {
   // authority wired is unknown, never permission).
   // Source deletions this host has audited (`scope@tombstone version`), so a
   // retry or a sibling connector's follow-up delete writes no second entry.
-  const auditedDeletions = new Set<string>();
   const legacyWriteSeal =
     deps.legacyWriteSeal ??
     deps.dataStorage?.legacyWriteSeal ??
@@ -728,49 +729,37 @@ export function createApp(deps: AppDeps): Hono {
       mode: accountStorageMode,
       // An unswitched account's connector delete of a source a connector took
       // over (without the record store or a data storage it stays refused).
-      deleteTakenOverSource:
-        deps.pdpp && deps.dataStorage && legacyScopeView
-          ? (connector, request) =>
-              deleteCanonicalSource(
-                {
-                  storage: deps.dataStorage!,
-                  seal: legacyWriteSeal,
-                  serverOwner: deps.serverOwner,
-                  logger: deps.logger,
-                  legacyScopeView,
-                  streamScopes: deps.streamScopeResolver?.(),
-                  resetConnection: (instance) => {
-                    deps.pdpp!.bindingStore.resetConnection(instance);
-                  },
-                  syncManager: deps.syncManager,
-                  auditedDeletions,
-                  audit: async (scope) => {
-                    try {
-                      await deps.accessLogWriter.write({
-                        logId: randomUUID(),
-                        grantId: "owner",
-                        builder: deps.serverOwner ?? "owner",
-                        action: "delete",
-                        scope,
-                        timestamp: new Date().toISOString(),
-                        ipAddress:
-                          request.headers.get("x-forwarded-for") ??
-                          request.headers.get("x-real-ip") ??
-                          "unknown",
-                        userAgent:
-                          request.headers.get("user-agent") ?? "unknown",
-                      } as Parameters<typeof deps.accessLogWriter.write>[0]);
-                    } catch (err) {
-                      deps.logger.warn(
-                        { scope, error: String(err) },
-                        "Delete access-log entry failed; scope already deleted",
-                      );
-                    }
-                  },
+      deleteTakenOverSource: deps.canonicalSourceDelete
+        ? (connector, request) =>
+            deleteCanonicalSource(
+              {
+                ...deps.canonicalSourceDelete!,
+                audit: async (scope) => {
+                  try {
+                    await deps.accessLogWriter.write({
+                      logId: randomUUID(),
+                      grantId: "owner",
+                      builder: deps.serverOwner ?? "owner",
+                      action: "delete",
+                      scope,
+                      timestamp: new Date().toISOString(),
+                      ipAddress:
+                        request.headers.get("x-forwarded-for") ??
+                        request.headers.get("x-real-ip") ??
+                        "unknown",
+                      userAgent: request.headers.get("user-agent") ?? "unknown",
+                    } as Parameters<typeof deps.accessLogWriter.write>[0]);
+                  } catch (err) {
+                    deps.logger.warn(
+                      { scope, error: String(err) },
+                      "Delete access-log entry failed; scope already deleted",
+                    );
+                  }
                 },
-                connector,
-              )
-          : undefined,
+              },
+              connector,
+            )
+        : undefined,
       // Checked by the route after owner authorization.
       assertAdmitting: () => {
         if (deps.streamSyncAdmitting && !deps.streamSyncAdmitting()) {

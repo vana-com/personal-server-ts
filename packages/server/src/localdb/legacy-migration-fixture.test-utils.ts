@@ -1,3 +1,4 @@
+import { HOLD_FOR_TESTS } from "@opendatalabs/personal-server-ts-core/test-utils";
 import { testStampClock } from "../../../core/src/test-utils/stamp-clock.js";
 /**
  * A real legacy store (`index.db` and `data/` files) and a real server booted
@@ -28,10 +29,7 @@ import { createIndexManager } from "../storage/index-manager.js";
 import { openRecordStore } from "../pdpp/records-bootstrap.js";
 import { remoteFixture } from "./apply-fixture.test-utils.js";
 import type { DeclarationSnapshot } from "@opendatalabs/personal-server-ts-core/pdpp";
-import type {
-  LegacyWriteHold,
-  LegacyWriteSeal,
-} from "../../../core/src/storage/legacy-write-seal.js";
+import type { LegacyWriteSeal } from "../../../core/src/storage/legacy-write-seal.js";
 
 export const SOURCE_ID = "https://registry.pdpp.dev/connectors/github";
 export const CONNECTOR = "github";
@@ -142,7 +140,7 @@ export function writeLegacyStore(
           data: { note: `the old copy of ${scope}` },
         }),
       );
-      index.insert({} as LegacyWriteHold, {
+      index.insert(HOLD_FOR_TESTS, {
         fileId: null,
         path,
         scope,

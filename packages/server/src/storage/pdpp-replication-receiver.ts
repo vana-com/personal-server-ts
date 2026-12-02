@@ -369,6 +369,7 @@ export function createReplicaReceiver(deps: {
     declarations: deps.declarations,
     effects: {
       binding,
+      sourceWriteOpen: store.sourceWriteOpen,
       write,
       quarantineKey,
       quarantineConnection,
@@ -716,7 +717,10 @@ export function createReplicaReceiver(deps: {
     envelope: ReturnType<typeof replicaEnvelopeSchema.parse>,
     input: ImportBlobs,
   ): ReplicaMergePlan {
-    for (const op of envelope.operations) validateMapping(op);
+    for (const op of envelope.operations) {
+      validateMapping(op);
+      store.assertSourceWriteOpen(op.connectionId, op.sourceId);
+    }
     for (const blob of input.blobs ?? []) {
       if (hash(blob.bytes) !== blob.blobId)
         throw new Error("corrupt replica blob bytes");
@@ -808,6 +812,8 @@ export function createReplicaReceiver(deps: {
     },
     preview: {
       show(id, envelope, blobsJson) {
+        for (const op of envelope.operations)
+          store.assertSourceWriteOpen(op.connectionId, op.sourceId);
         const encoded = canonicalJson(envelope);
         const row = db
           .prepare(

@@ -1409,7 +1409,8 @@ export function createLegacyScopeView(
           .filter(
             (connection) =>
               connection.deletedAt === null &&
-              authority.hasHeldData(connection.instance, null),
+              (connection.sourceId === null ||
+                authority.hasHeldData(connection.instance, null)),
           )
           .map(({ instance, sourceId }) => ({ instance, sourceId })),
       );

@@ -1,6 +1,20 @@
 import type { LocalSyncDeps } from "./deps.js";
 import type { SqlDriver, SqlStatement } from "./driver.js";
 
+/** Intent admission and the next epoch are written in the same transaction. */
+export function bumpDeleteEpoch(
+  kind: "connector" | "source",
+  key: string,
+  deleteId: string,
+): SqlStatement {
+  const column = kind === "connector" ? "connector" : "source_id";
+  return {
+    sql: `INSERT INTO ${kind}_delete_epochs(${column},epoch,delete_id) VALUES (?,1,?)
+      ON CONFLICT (${column}) DO UPDATE SET epoch=epoch+1,delete_id=excluded.delete_id`,
+    params: [key, deleteId],
+  };
+}
+
 /** A plan takes this snapshot before its remote reads. Missing connectors are at epoch zero. */
 export async function captureDeleteEpochs(
   db: SqlDriver,

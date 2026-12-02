@@ -1,3 +1,5 @@
+import { existingSourceDeleteJournal } from "./source-delete-journal.js";
+import { SourceWriteFencedError } from "@opendatalabs/personal-server-ts-core/localdb";
 import { assertSupportedSchemaVersions } from "./schema-versions.js";
 import type { ReplicaCanonicalPort } from "./pdpp-replica-canonical-port.js";
 import {
@@ -686,6 +688,10 @@ export function createSqliteRecordStore(
   }): PdppInstanceBinding;
   deleteConnection(instance: string): PdppInstanceBinding;
   resetConnection(instance: string): PdppInstanceBinding;
+  listHeldStreams(instance: string): string[];
+  assertSourceWriteOpen(instance: string, sourceId?: string): void;
+  sourceWriteOpen(instance: string): boolean;
+  backfillSourceForDelete(instance: string, sourceId: string): void;
   getInstanceBinding(instance: string): PdppInstanceBinding;
   /**
    * Run synchronous reads against one SQLite read snapshot. A write from any
@@ -759,6 +765,40 @@ export function createSqliteRecordStore(
     migrate(db);
     sweepStaleBlobClaims(db);
   }
+  const bindingSource = db.prepare(
+    "SELECT source_id FROM pdpp_instance_binding WHERE instance = ?",
+  );
+  function assertSourceWriteOpen(instance: string, sourceId?: string): void {
+    const sourceDeletes = existingSourceDeleteJournal(db);
+    if (!sourceDeletes?.pending().length) return;
+    const stored = bindingSource.get(instance) as
+      { source_id: string | null } | undefined;
+    try {
+      sourceDeletes.admission.check({
+        instance,
+        sourceId: stored?.source_id ?? null,
+      });
+      if (sourceId !== undefined && sourceId !== stored?.source_id)
+        sourceDeletes.admission.check({ instance, sourceId });
+    } catch (error) {
+      if (error instanceof SourceWriteFencedError)
+        throw new PdppBindingError("source_delete_in_progress");
+      throw error;
+    }
+  }
+  function sourceWriteOpen(instance: string): boolean {
+    try {
+      assertSourceWriteOpen(instance);
+      return true;
+    } catch (error) {
+      if (
+        error instanceof PdppBindingError &&
+        error.reason === "source_delete_in_progress"
+      )
+        return false;
+      throw error;
+    }
+  }
   const replica = options.replica?.(db);
   /**
    * Every connection-scoped write enters through this quarantine boundary.
@@ -770,12 +810,16 @@ export function createSqliteRecordStore(
   const connectionMutation = <T>(
     instances: string | readonly string[] | (() => readonly string[]),
     write: () => T,
-    begin: "deferred" | "immediate" = "deferred",
+    options: { kind: "write"; immediate?: boolean } | { kind: "remove" } = {
+      kind: "write",
+    },
   ): T => {
     const run = () => {
       const ids = typeof instances === "function" ? instances() : instances;
-      for (const instance of new Set(typeof ids === "string" ? [ids] : ids))
+      for (const instance of new Set(typeof ids === "string" ? [ids] : ids)) {
+        if (options.kind === "write") assertSourceWriteOpen(instance);
         replica?.assertConnectionWritable(instance);
+      }
       return write();
     };
     // Inside an outer transaction better-sqlite3 runs this as a SAVEPOINT, so
@@ -784,13 +828,16 @@ export function createSqliteRecordStore(
     // `db.transaction` gave every one of these.
     if (replica) return replica.exclusive(run);
     const atomic = db.transaction(run);
-    return begin === "immediate" ? atomic.immediate() : atomic();
+    return options.kind === "write" && options.immediate
+      ? atomic.immediate()
+      : atomic();
   };
   /** The one mutation main opened with `BEGIN IMMEDIATE`: a stream completion. */
   const immediateConnectionMutation = <T>(
     instance: string,
     write: () => T,
-  ): T => connectionMutation(instance, write, "immediate");
+  ): T =>
+    connectionMutation(instance, write, { kind: "write", immediate: true });
   /** Replica quarantine filter for read SQL; empty without replication. */
   const unquarantined = (alias: string) =>
     replica ? ` AND ${replica.unquarantinedRecordSql(alias)}` : "";
@@ -1390,6 +1437,7 @@ export function createSqliteRecordStore(
     label: string;
   }): PdppInstanceBinding {
     return connectionMutation(input.instance, () => {
+      assertSourceWriteOpen(input.instance, input.sourceId);
       const current = ensureBinding(db, input.instance);
       if (current.deleted_at !== null) {
         throw new PdppBindingError("connection_deleted");
@@ -1415,19 +1463,23 @@ export function createSqliteRecordStore(
   }
 
   function deleteConnection(instance: string): PdppInstanceBinding {
-    return connectionMutation(instance, () => {
-      const current = ensureBinding(db, instance);
-      if (current.deleted_at !== null) return toBinding(current);
-      eraseInstanceData(instance);
-      const resetClock = (nextWriteSeq.get() as { value: number }).value;
-      const deletedAt = new Date().toISOString();
-      db.prepare(
-        "UPDATE pdpp_instance_binding SET deleted_at = ?, generation = generation + 1, reset_clock = ? WHERE instance = ?",
-      ).run(deletedAt, resetClock, instance);
-      replica?.captureLifecycle(instance, "connection-delete");
-      replica?.notifyVisibility();
-      return getInstanceBinding(instance);
-    });
+    return connectionMutation(
+      instance,
+      () => {
+        const current = ensureBinding(db, instance);
+        if (current.deleted_at !== null) return toBinding(current);
+        eraseInstanceData(instance);
+        const resetClock = (nextWriteSeq.get() as { value: number }).value;
+        const deletedAt = new Date().toISOString();
+        db.prepare(
+          "UPDATE pdpp_instance_binding SET deleted_at = ?, generation = generation + 1, reset_clock = ? WHERE instance = ?",
+        ).run(deletedAt, resetClock, instance);
+        replica?.captureLifecycle(instance, "connection-delete");
+        replica?.notifyVisibility();
+        return getInstanceBinding(instance);
+      },
+      { kind: "remove" },
+    );
   }
 
   /**
@@ -1439,23 +1491,58 @@ export function createSqliteRecordStore(
    * creates no row (the replica baseline refuses an unbound connection).
    */
   function resetConnection(instance: string): PdppInstanceBinding {
-    return connectionMutation(instance, () => {
-      const current = db
-        .prepare("SELECT * FROM pdpp_instance_binding WHERE instance = ?")
-        .get(instance) as BindingRowDb | undefined;
-      if (!current || current.source_id === null || current.method === null) {
-        throw new PdppBindingError("connection_not_found");
-      }
-      if (current.deleted_at !== null) return getInstanceBinding(instance);
-      eraseInstanceData(instance);
-      const resetClock = (nextWriteSeq.get() as { value: number }).value;
-      db.prepare(
-        "UPDATE pdpp_instance_binding SET generation = generation + 1, reset_clock = ? WHERE instance = ?",
-      ).run(resetClock, instance);
-      replica?.captureLifecycle(instance, "connection-reset");
-      replica?.notifyVisibility();
-      return getInstanceBinding(instance);
-    });
+    return connectionMutation(
+      instance,
+      () => {
+        const current = db
+          .prepare("SELECT * FROM pdpp_instance_binding WHERE instance = ?")
+          .get(instance) as BindingRowDb | undefined;
+        if (!current || current.source_id === null || current.method === null) {
+          throw new PdppBindingError("connection_not_found");
+        }
+        if (current.deleted_at !== null) return getInstanceBinding(instance);
+        eraseInstanceData(instance);
+        const resetClock = (nextWriteSeq.get() as { value: number }).value;
+        db.prepare(
+          "UPDATE pdpp_instance_binding SET generation = generation + 1, reset_clock = ? WHERE instance = ?",
+        ).run(resetClock, instance);
+        replica?.captureLifecycle(instance, "connection-reset");
+        replica?.notifyVisibility();
+        return getInstanceBinding(instance);
+      },
+      { kind: "remove" },
+    );
+  }
+
+  function listHeldStreams(instance: string): string[] {
+    const instances = [instance];
+    for (const table of RETIRED_ARCHIVE_TABLES) {
+      const archive = db
+        .prepare(`SELECT archive_instance FROM ${table} WHERE instance = ?`)
+        .get(instance) as { archive_instance: string } | undefined;
+      if (archive) instances.push(archive.archive_instance);
+    }
+    const streams = db.prepare(`
+      SELECT stream FROM pdpp_records WHERE instance = ?
+      UNION SELECT stream FROM pdpp_record_changes WHERE instance = ?
+      UNION SELECT stream FROM pdpp_stream_completion WHERE instance = ?
+    `);
+    return [
+      ...new Set(
+        instances.flatMap((id) =>
+          (streams.all(id, id, id) as { stream: string }[]).map(
+            ({ stream }) => stream,
+          ),
+        ),
+      ),
+    ];
+  }
+
+  // The source journal's prepare transaction has classified the entire binding.
+  function backfillSourceForDelete(instance: string, sourceId: string): void {
+    db.prepare(
+      "UPDATE pdpp_instance_binding SET source_id = ? WHERE instance = ? AND source_id IS NULL AND deleted_at IS NULL",
+    ).run(sourceId, instance);
   }
 
   function eraseInstanceData(instance: string): void {
@@ -2316,6 +2403,10 @@ export function createSqliteRecordStore(
     registerConnection,
     deleteConnection,
     resetConnection,
+    listHeldStreams,
+    assertSourceWriteOpen,
+    sourceWriteOpen,
+    backfillSourceForDelete,
     ingestBatch,
     getInstanceBinding,
     listRetainedRecordData: (instance: string, stream: string) => {

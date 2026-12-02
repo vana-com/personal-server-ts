@@ -1,147 +1,142 @@
 -------------------- MODULE SourceDeleteProtocol --------------------
 EXTENDS FiniteSets
 
-(* Source deletion protects legacy scope files, canonical rows and local rows.
-   Delete actions represent the proposed source intent/fence and durable passes.
-   Writer actions represent the admission boundaries listed in SourceDeleteProtocol.md.
-   Crash/Restart represent persisted-intent recovery in the deleter.
-   FenceEnabled=FALSE is the current unfenced design; TRUE is the proposal. *)
+(* Both configurations check the fence before writing. DrainWriters controls
+   whether deletion waits for the critical sections of admitted writers.
+   A writer spends "admitted" through commit inside its transaction, seal, or
+   connection queue. The two synchronous SQLite writers share the transaction. *)
+CONSTANT DrainWriters
 
-CONSTANT FenceEnabled
-Processes == {"delete", "canonical", "register", "legacy"}
-DeletePCs == {"start", "fenced", "pass1", "pass2", "reset", "report", "crashed", "success", "refused"}
-WriterPCs == {"ready", "done"}
-PCs == DeletePCs \cup WriterPCs
+Selected == "selected"
+Other == "other"
+Sources == {Selected, Other}
+Writers == {"canonical", "registration", "legacy", "local"}
+Sections == [canonical |-> "sqlite", registration |-> "sqlite",
+             legacy |-> "seal", local |-> "queue"]
+Phases == {"start", "fenced", "drained", "pass1", "pass2", "reset",
+           "crashed", "success", "refused"}
 
-VARIABLES pc, fence, intent, legacyData, canonicalData, localData, registered,
-  successClean, refusedClean
-vars == <<pc, fence, intent, legacyData, canonicalData, localData, registered,
-  successClean, refusedClean>>
+VARIABLES phase, intent, writers, data, nullBinding, nullHeldSources, repairRequired
+vars == <<phase, intent, writers, data, nullBinding, nullHeldSources, repairRequired>>
 
 Init ==
-  /\ pc = [p \in Processes |-> IF p = "delete" THEN "start" ELSE "ready"]
-  /\ fence = FALSE
+  /\ phase = "start"
   /\ intent = FALSE
-  /\ legacyData = TRUE
-  /\ canonicalData = TRUE
-  /\ localData = TRUE
-  /\ registered = TRUE
-  /\ successClean = FALSE
-  /\ refusedClean = FALSE
+  /\ writers = [w \in Writers |-> "ready"]
+  /\ data = [w \in Writers |-> IF w = "legacy" THEN Sources ELSE {Other}]
+  /\ nullBinding = "unbound"
+  /\ repairRequired \in BOOLEAN
+  /\ nullHeldSources = IF repairRequired THEN Sources ELSE {Selected}
 
-(* Source delete: persist durable source intent and fence before any removal. *)
-PersistIntentAndFence ==
-  /\ pc["delete"] = "start"
-  /\ intent' = TRUE
-  /\ fence' = FenceEnabled
-  /\ pc' = [pc EXCEPT !["delete"] = "fenced"]
-  /\ UNCHANGED <<legacyData, canonicalData, localData, registered, successClean, refusedClean>>
-
-(* Only a refusal before persistence is permitted. *)
+(* Inspect held streams and verified declarations before any durable action.
+   An unambiguous binding is backed by existing selected-source records.
+   A mixed/unknown one leaves the binding, data and intent unchanged. *)
 RefuseBeforeWrite ==
-  /\ pc["delete"] = "start"
-  /\ pc' = [pc EXCEPT !["delete"] = "refused"]
-  /\ refusedClean' = ~intent /\ ~fence
-  /\ UNCHANGED <<fence, intent, legacyData, canonicalData, localData, registered, successClean>>
+  /\ phase = "start"
+  /\ repairRequired
+  /\ phase' = "refused"
+  /\ UNCHANGED <<intent, writers, data, nullBinding, nullHeldSources, repairRequired>>
 
-(* First selected-source scope pass: gateway/storage/local legacy removal. *)
+PersistIntentAndFence ==
+  /\ phase = "start"
+  /\ ~repairRequired
+  /\ (~DrainWriters \/
+      (writers["canonical"] # "admitted" /\ writers["registration"] # "admitted"))
+  /\ intent' = TRUE
+  /\ nullBinding' = "selected"
+  /\ phase' = "fenced"
+  /\ UNCHANGED <<writers, data, nullHeldSources, repairRequired>>
+
+DrainCriticalSections ==
+  /\ phase = "fenced"
+  /\ (~DrainWriters \/ \A w \in Writers: writers[w] # "admitted")
+  /\ phase' = "drained"
+  /\ UNCHANGED <<intent, writers, data, nullBinding, nullHeldSources, repairRequired>>
+
 DeletePass1 ==
-  /\ pc["delete"] \in {"fenced", "pass1"}
-  /\ intent
-  /\ pc' = [pc EXCEPT !["delete"] = "pass2"]
-  /\ legacyData' = FALSE
-  /\ UNCHANGED <<fence, intent, canonicalData, localData, registered, successClean, refusedClean>>
+  /\ phase = "drained"
+  /\ data' = [data EXCEPT !["legacy"] = @ \ {Selected}]
+  /\ phase' = "pass1"
+  /\ UNCHANGED <<intent, writers, nullBinding, nullHeldSources, repairRequired>>
 
-(* Second pass catches selected-source legacy writes observed before sealing. *)
 DeletePass2 ==
-  /\ pc["delete"] = "pass2"
-  /\ intent
-  /\ legacyData' = FALSE
-  /\ pc' = [pc EXCEPT !["delete"] = "reset"]
-  /\ UNCHANGED <<fence, intent, canonicalData, localData, registered, successClean, refusedClean>>
+  /\ phase = "pass1"
+  /\ data' = [data EXCEPT !["legacy"] = @ \ {Selected}]
+  /\ phase' = "pass2"
+  /\ UNCHANGED <<intent, writers, nullBinding, nullHeldSources, repairRequired>>
 
-(* Final source-scoped reset of canonical and local selected-source records. *)
 FinalReset ==
-  /\ pc["delete"] = "reset"
-  /\ intent
-  /\ canonicalData' = FALSE
-  /\ localData' = FALSE
-  /\ registered' = FALSE
-  /\ pc' = [pc EXCEPT !["delete"] = "report"]
-  /\ UNCHANGED <<fence, intent, legacyData, successClean, refusedClean>>
+  /\ phase = "pass2"
+  /\ data' = [w \in Writers |-> IF w = "legacy" THEN data[w] ELSE data[w] \ {Selected}]
+  /\ nullBinding' = "reset"
+  /\ nullHeldSources' = nullHeldSources \ {Selected}
+  /\ phase' = "reset"
+  /\ UNCHANGED <<intent, writers, repairRequired>>
 
-ReportSuccess ==
-  /\ pc["delete"] = "report"
-  /\ ~legacyData
-  /\ ~canonicalData
-  /\ ~localData
-  /\ ~registered
-  /\ successClean' = TRUE
+CompleteAndRelease ==
+  /\ phase = "reset"
+  /\ phase' = "success"
   /\ intent' = FALSE
-  /\ fence' = FALSE
-  /\ pc' = [pc EXCEPT !["delete"] = "success"]
-  /\ UNCHANGED <<legacyData, canonicalData, localData, registered, refusedClean>>
+  /\ UNCHANGED <<writers, data, nullBinding, nullHeldSources, repairRequired>>
 
-(* Canonical replace/apply admits selected-source rows only without its fence. *)
-CanonicalWrite ==
-  /\ pc["canonical"] = "ready"
-  /\ (fence = FALSE \/ ~FenceEnabled)
-  /\ canonicalData' = TRUE
-  /\ localData' = TRUE
-  /\ pc' = [pc EXCEPT !["canonical"] = "done"]
-  /\ UNCHANGED <<fence, intent, legacyData, registered, successClean, refusedClean>>
+CheckWriter(w) ==
+  /\ writers[w] = "ready"
+  /\ phase \notin {"crashed", "success", "refused"}
+  /\ ~intent
+  /\ \A p \in Writers: Sections[p] = Sections[w] => writers[p] # "admitted"
+  /\ writers' = [writers EXCEPT ![w] = "admitted"]
+  /\ UNCHANGED <<phase, intent, data, nullBinding, nullHeldSources, repairRequired>>
 
-(* Connection registration can admit a new selected-source writer. *)
-RegisterConnection ==
-  /\ pc["register"] = "ready"
-  /\ (fence = FALSE \/ ~FenceEnabled)
-  /\ registered' = TRUE
-  /\ pc' = [pc EXCEPT !["register"] = "done"]
-  /\ UNCHANGED <<fence, intent, legacyData, canonicalData, localData, successClean, refusedClean>>
+CommitWriter(w) ==
+  /\ writers[w] = "admitted"
+  /\ phase # "success"
+  /\ data' = [data EXCEPT ![w] = @ \cup {Selected}]
+  /\ writers' = [writers EXCEPT ![w] = "done"]
+  /\ UNCHANGED <<phase, intent, nullBinding, nullHeldSources, repairRequired>>
 
-(* Legacy scope import/write shares the source admission fence. *)
-LegacyWrite ==
-  /\ pc["legacy"] = "ready"
-  /\ (fence = FALSE \/ ~FenceEnabled)
-  /\ legacyData' = TRUE
-  /\ pc' = [pc EXCEPT !["legacy"] = "done"]
-  /\ UNCHANGED <<fence, intent, canonicalData, localData, registered, successClean, refusedClean>>
-
-(* A crash keeps the durable intent and fence; restart resumes pass one. *)
 Crash ==
-  /\ pc["delete"] \in {"fenced", "pass1", "pass2", "reset"}
-  /\ intent
-  /\ pc' = [pc EXCEPT !["delete"] = "crashed"]
-  /\ UNCHANGED <<fence, intent, legacyData, canonicalData, localData, registered, successClean, refusedClean>>
+  /\ phase \in {"fenced", "drained", "pass1", "pass2", "reset"}
+  /\ phase' = "crashed"
+  /\ writers' = [w \in Writers |-> IF writers[w] = "admitted" THEN "ready" ELSE writers[w]]
+  /\ UNCHANGED <<intent, data, nullBinding, nullHeldSources, repairRequired>>
 
 Restart ==
-  /\ pc["delete"] = "crashed"
-  /\ intent
-  /\ fence' = FenceEnabled
-  /\ pc' = [pc EXCEPT !["delete"] = "fenced"]
-  /\ UNCHANGED <<intent, legacyData, canonicalData, localData, registered, successClean, refusedClean>>
+  /\ phase = "crashed"
+  /\ phase' = "fenced"
+  /\ UNCHANGED <<intent, writers, data, nullBinding, nullHeldSources, repairRequired>>
 
-Next == PersistIntentAndFence \/ RefuseBeforeWrite \/ DeletePass1 \/ DeletePass2 \/
-  FinalReset \/ ReportSuccess \/ CanonicalWrite \/ RegisterConnection \/ LegacyWrite \/ Crash \/ Restart
+Next ==
+  \/ PersistIntentAndFence \/ RefuseBeforeWrite \/ DrainCriticalSections
+  \/ DeletePass1 \/ DeletePass2 \/ FinalReset \/ CompleteAndRelease
+  \/ Crash \/ Restart
+  \/ \E w \in Writers: CheckWriter(w) \/ CommitWriter(w)
 
 TypeOK ==
-  /\ pc \in [Processes -> PCs]
-  /\ fence \in BOOLEAN
+  /\ phase \in Phases
   /\ intent \in BOOLEAN
-  /\ legacyData \in BOOLEAN
-  /\ canonicalData \in BOOLEAN
-  /\ localData \in BOOLEAN
-  /\ registered \in BOOLEAN
-  /\ successClean \in BOOLEAN
-  /\ refusedClean \in BOOLEAN
+  /\ writers \in [Writers -> {"ready", "admitted", "done"}]
+  /\ data \in [Writers -> SUBSET Sources]
+  /\ nullBinding \in {"unbound", "selected", "reset"}
+  /\ repairRequired \in BOOLEAN
+  /\ nullHeldSources \in SUBSET Sources
 
-SelectedSourceOnly == TRUE
-CleanSuccess == pc["delete"] = "success" => successClean
-CleanBeforeReport ==
-  pc["delete"] = "report" =>
-    ~legacyData /\ ~canonicalData /\ ~localData /\ ~registered
-RefusalBeforeDurableChange == pc["delete"] = "refused" => refusedClean
-FenceHasIntent == fence => intent
+SelectedSourceOnly ==
+  /\ \A w \in Writers: Other \in data[w]
+  /\ repairRequired => Other \in nullHeldSources
+CleanSuccess ==
+  phase = "success" =>
+    /\ ~intent
+    /\ nullBinding = "reset"
+    /\ Selected \notin nullHeldSources
+    /\ \A w \in Writers: Selected \notin data[w]
+RefusalBeforeDurableChange ==
+  phase = "refused" =>
+    /\ ~intent
+    /\ nullBinding = "unbound"
+    /\ repairRequired
+    /\ nullHeldSources = Sources
+FenceHasIntent ==
+  intent <=> phase \in {"fenced", "drained", "pass1", "pass2", "reset", "crashed"}
 
 Spec == Init /\ [][Next]_vars
 =====================================================================

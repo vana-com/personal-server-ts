@@ -143,6 +143,7 @@ export function createReplicaReconciler(deps: {
   declarations: () => MergeContext["declarations"];
   effects: {
     binding(instance: string): Binding | undefined;
+    sourceWriteOpen(instance: string): boolean;
     write(
       instance: string,
       stream: string,
@@ -998,10 +999,13 @@ export function createReplicaReconciler(deps: {
     // Retained evidence does not change during a drain: ingest ran above.
     lifecycleCache = new Map();
     const next = sql(
-      input.background
-        ? "SELECT * FROM pdpp_replica_reconcile_queue ORDER BY kind, instance, stream, record_key LIMIT 1"
-        : "SELECT * FROM pdpp_replica_reconcile_queue WHERE background = 0 ORDER BY kind, instance, stream, record_key LIMIT 1",
+      `SELECT * FROM pdpp_replica_reconcile_queue
+       WHERE (${input.background ? "1" : "background = 0"})
+         AND instance NOT IN (SELECT value FROM json_each(?))
+       ORDER BY kind, instance, stream, record_key LIMIT 1`,
     );
+    const blocked: string[] = [];
+    let excluded = "[]";
     let processed = 0;
     for (;;) {
       if (
@@ -1011,8 +1015,13 @@ export function createReplicaReconciler(deps: {
           meter.bytes >= input.page.bytes)
       )
         break;
-      const entry = next.get() as Entry | undefined;
+      const entry = next.get(excluded) as Entry | undefined;
       if (!entry) break;
+      if (!effects.sourceWriteOpen(entry.instance)) {
+        blocked.push(entry.instance);
+        excluded = JSON.stringify(blocked);
+        continue;
+      }
       take(entry.kind, entry.instance, entry.stream, entry.record_key);
       processed++;
       stats.entries++;

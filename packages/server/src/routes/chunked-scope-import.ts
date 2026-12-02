@@ -1,3 +1,4 @@
+import { commitLegacyScope } from "@opendatalabs/personal-server-ts-core/storage/legacy-write-seal";
 import { createHash, randomUUID } from "node:crypto";
 import { createReadStream } from "node:fs";
 import {
@@ -1043,8 +1044,8 @@ async function finalizeScopeImportAuthorized(
   ) {
     if (!(await pathExists(finalPath)) && (await pathExists(stagePath))) {
       try {
-        await deps.legacyWriteSeal.commit((hold) =>
-          publishStagedDataFile(hold, stagePath, finalPath),
+        await commitLegacyScope(deps.legacyWriteSeal, scope, (hold) =>
+          publishStagedDataFile(hold, scope, stagePath, finalPath),
         );
       } catch (error) {
         // Acknowledged before a crash, never published: on a switched account
@@ -1213,42 +1214,46 @@ async function finalizeScopeImportAuthorized(
     // switched while the chunks were assembled, and a refusal runs neither, so
     // only the stage exists and the catch below removes it (and, on a
     // switched account, the session).
-    const indexed = await deps.legacyWriteSeal.commit(async (hold) => {
-      await publishStagedDataFile(hold, stagePath, finalPath);
-      let inserted: ReturnType<typeof deps.indexManager.insertIfCurrent>;
-      try {
-        inserted = deps.indexManager.insertIfCurrent(
-          hold,
-          {
-            fileId: null,
-            schemaId: null,
-            path: relativePath,
-            scope,
-            collectedAt: metadata.collectedAt,
-            sizeBytes,
-            dataPointId: null,
-            afterTombstoneVersion,
-            producer: null,
-            producerProvenance: null,
-          },
-          latestAtCommit
-            ? {
-                kind: "match",
-                version: latestAtCommit.casRevision ?? latestAtCommit.version,
-              }
-            : { kind: "none" },
-        );
-      } catch (error) {
-        // The synchronous index API can throw. Keep the data file only if the
-        // transaction committed before the error became observable.
-        if (!deps.indexManager.findByPath(relativePath)) {
-          await unlink(finalPath).catch(() => undefined);
+    const indexed = await commitLegacyScope(
+      deps.legacyWriteSeal,
+      scope,
+      async (hold) => {
+        await publishStagedDataFile(hold, scope, stagePath, finalPath);
+        let inserted: ReturnType<typeof deps.indexManager.insertIfCurrent>;
+        try {
+          inserted = deps.indexManager.insertIfCurrent(
+            hold,
+            {
+              fileId: null,
+              schemaId: null,
+              path: relativePath,
+              scope,
+              collectedAt: metadata.collectedAt,
+              sizeBytes,
+              dataPointId: null,
+              afterTombstoneVersion,
+              producer: null,
+              producerProvenance: null,
+            },
+            latestAtCommit
+              ? {
+                  kind: "match",
+                  version: latestAtCommit.casRevision ?? latestAtCommit.version,
+                }
+              : { kind: "none" },
+          );
+        } catch (error) {
+          // The synchronous index API can throw. Keep the data file only if the
+          // transaction committed before the error became observable.
+          if (!deps.indexManager.findByPath(relativePath)) {
+            await unlink(finalPath).catch(() => undefined);
+          }
+          throw error;
         }
-        throw error;
-      }
-      if (!inserted.ok) await unlink(finalPath).catch(() => undefined);
-      return inserted;
-    });
+        if (!inserted.ok) await unlink(finalPath).catch(() => undefined);
+        return inserted;
+      },
+    );
     if (!indexed.ok) {
       const latest = deps.indexManager.findLatestByScope(scope);
       if (latest) {

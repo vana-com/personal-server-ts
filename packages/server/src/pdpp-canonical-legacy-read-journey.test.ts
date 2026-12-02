@@ -14,6 +14,7 @@
 import { createUnswitchedServer } from "./account-mode/unswitched-server.test-utils.js";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import Database from "better-sqlite3";
 import type {
@@ -42,10 +43,13 @@ import {
   deleteScope,
   type DeleteScopeDeps,
 } from "../../core/src/sync/workers/delete.js";
+import { writeDataFile } from "./storage/hierarchy.js";
 import type * as CoreApi from "@opendatalabs/personal-server-ts-core/api";
 
 // Keep the route, write seal, record store and deletion worker real. Only the
 // gateway/blob transport is synthetic, for the source-delete journeys below.
+let beforeSourceScopeDelete: ((scope: string) => void) | undefined;
+let afterSourceScopeDelete: ((scope: string) => Promise<void>) | undefined;
 let durableDeleteFixture:
   Pick<DeleteScopeDeps, "deleteData" | "dataPointFeed"> | undefined;
 vi.mock("@opendatalabs/personal-server-ts-core/api", async (importOriginal) => {
@@ -55,14 +59,16 @@ vi.mock("@opendatalabs/personal-server-ts-core/api", async (importOriginal) => {
     deleteCanonicalSource: (
       deps: CoreApi.CanonicalSourceDeleteDeps,
       connector: string,
+      intent?: Parameters<typeof CoreApi.deleteCanonicalSource>[2],
     ) =>
       api.deleteCanonicalSource(
         durableDeleteFixture
           ? {
               ...deps,
               syncManager: {
-                deleteScope: (scope, within) =>
-                  within!((hold) =>
+                deleteScope: async (scope, within) => {
+                  beforeSourceScopeDelete?.(scope);
+                  const result = await within!((hold) =>
                     deleteScope(
                       {
                         ...durableDeleteFixture!,
@@ -73,11 +79,15 @@ vi.mock("@opendatalabs/personal-server-ts-core/api", async (importOriginal) => {
                       scope,
                       { hold },
                     ),
-                  ),
+                  );
+                  await afterSourceScopeDelete?.(scope);
+                  return result;
+                },
               },
             }
           : deps,
         connector,
+        intent,
       ),
   };
 });
@@ -208,15 +218,40 @@ async function boot(
 ) {
   const dir = join(tempDir, "declarations");
   await mkdir(dir, { recursive: true });
-  const path = join(dir, "declaration.json");
-  await writeFile(path, declaration, "utf-8");
-  const extras = await Promise.all(
-    extraMethods.map(async ({ methodId: id, declaration: text }) => {
-      const extraPath = join(dir, `${id}.json`);
-      await writeFile(extraPath, text, "utf-8");
-      return { method_id: id, declaration_path: extraPath };
-    }),
-  );
+  const method = async (id: string, text: string) => {
+    const declarationPath = join(dir, `${id}.declaration.json`);
+    const manifestPath = join(dir, `${id}.manifest.json`);
+    const declaration = JSON.parse(text) as {
+      source_id: string;
+      streams: { name: string; primary_key: string[] }[];
+    };
+    const document = JSON.stringify({
+      connector_key: id,
+      version: "1",
+      source: { id: declaration.source_id },
+      streams: declaration.streams.map(({ name, primary_key }) => ({
+        name,
+        primary_key,
+        semantics: "mutable_state",
+      })),
+    });
+    await Promise.all([
+      writeFile(declarationPath, text),
+      writeFile(manifestPath, document),
+    ]);
+    return {
+      method_id: id,
+      declaration_path: declarationPath,
+      manifest_path: manifestPath,
+      manifest_sha256: createHash("sha256").update(document).digest("hex"),
+    };
+  };
+  const methods = await Promise.all([
+    method(methodId, declaration),
+    ...extraMethods.map(({ methodId: id, declaration: text }) =>
+      method(id, text),
+    ),
+  ]);
   const gateway = {
     getBuilder: vi.fn().mockResolvedValue({
       id: BUILDER_ID,
@@ -234,8 +269,8 @@ async function boot(
       payment: { enabled: payment },
       pdpp: {
         enabled: pdppEnabled,
-        declarationPaths: [path, ...extras.map((e) => e.declaration_path)],
-        methods: [{ method_id: methodId, declaration_path: path }, ...extras],
+        declarationPaths: methods.map((entry) => entry.declaration_path),
+        methods,
       },
     }),
     {
@@ -1847,6 +1882,8 @@ describe("an unswitched account deletes a taken-over source through its connecto
   });
   afterEach(() => {
     durableDeleteFixture = undefined;
+    afterSourceScopeDelete = undefined;
+    beforeSourceScopeDelete = undefined;
   });
 
   function connectionRows(instance: string): number {
@@ -1905,6 +1942,7 @@ describe("an unswitched account deletes a taken-over source through its connecto
     // Other bound sources: a delete of Oura must never reach them.
     await legacyWrite("github.profile", { login: "kept" });
     await legacyWrite("instagram.profile", { username: "kept" });
+    await legacyWrite("meta.profile", { username: "kept" });
     await collectActivity();
     expect(connectionRows(accountOne)).toBeGreaterThan(0);
 
@@ -1924,6 +1962,7 @@ describe("an unswitched account deletes a taken-over source through its connecto
     for (const kept of [
       "github.profile",
       "instagram.profile",
+      "meta.profile",
       "notes.manual",
     ]) {
       expect(ctx!.indexManager.findLatestByScope(kept)).toBeDefined();
@@ -1956,6 +1995,237 @@ describe("an unswitched account deletes a taken-over source through its connecto
     const recollected = await ownerGet("/v1/data/oura.activity");
     expect(recollected.status).toBe(200);
     expect(ids(recollected.text)).toEqual(["a2"]);
+  });
+
+  it("leaves no first records written to a pre-registered empty connection between scope passes", async () => {
+    await legacyWrite("oura.activity", COVERED_A1);
+    const token = await collectActivity();
+    await registerSecondAccount(token);
+    const secondToken = await ownerPdppToken(SECOND_ACCOUNT);
+    let writeStatus: number | undefined;
+    afterSourceScopeDelete = async (scope) => {
+      if (scope !== "oura.activity") return;
+      const response = await ctx!.app.request(
+        "/v1/streams/activity/records/replace?method=oura&binding_generation=1",
+        {
+          method: "POST",
+          headers: {
+            authorization: `Bearer ${secondToken}`,
+            "content-type": "application/json",
+          },
+          body: JSON.stringify({
+            instance: SECOND_ACCOUNT,
+            emitted_at: "2026-09-10T12:00:00Z",
+            records: [
+              {
+                key: "a2",
+                data: day("a2", "2026-09-02"),
+                emitted_at: "2026-09-10T07:00:00Z",
+              },
+            ],
+          }),
+        },
+      );
+      writeStatus = response.status;
+    };
+    expect((await deleteSource()).status).toBe(202);
+    expect([200, 409]).toContain(writeStatus);
+    expect(connectionRows(SECOND_ACCOUNT)).toBe(0);
+  });
+
+  it("refuses a new registration between source scope passes", async () => {
+    await legacyWrite("oura.activity", COVERED_A1);
+    const token = await collectActivity();
+    let registrationStatus: number | undefined;
+    afterSourceScopeDelete = async (scope) => {
+      if (scope !== "oura.activity") return;
+      const response = await ctx!.app.request(
+        `/pdpp/connections/${SECOND_ACCOUNT}`,
+        {
+          method: "PUT",
+          headers: {
+            authorization: `Bearer ${token}`,
+            "content-type": "application/json",
+          },
+          body: JSON.stringify({
+            source_id: OURA,
+            method_id: "oura",
+            label: "Second ring",
+          }),
+        },
+      );
+      registrationStatus = response.status;
+    };
+    expect((await deleteSource()).status).toBe(202);
+    expect(registrationStatus).toBe(409);
+    expect(binding(SECOND_ACCOUNT)).toBeUndefined();
+  });
+
+  it.each([false, true])(
+    "classifies a persisted null source by all held streams (unknown stream: %s)",
+    async (unknownStream) => {
+      await legacyWrite("oura.activity", COVERED_A1);
+      await collectActivity();
+      const db = new Database(join(tempDir, "index.db"));
+      try {
+        db.prepare(
+          "UPDATE pdpp_instance_binding SET source_id = NULL WHERE instance = ?",
+        ).run(accountOne);
+        if (unknownStream)
+          db.prepare(
+            "UPDATE pdpp_records SET stream = 'unknown' WHERE instance = ?",
+          ).run(accountOne);
+      } finally {
+        db.close();
+      }
+      const response = await deleteSource();
+      expect(response.status).toBe(unknownStream ? 409 : 202);
+      if (unknownStream)
+        expect(await response.json()).toMatchObject({
+          error: {
+            errorCode: "SOURCE_BINDING_REPAIR_REQUIRED",
+            details: { instance: accountOne },
+          },
+        });
+      const row = indexDb((db) =>
+        db
+          .prepare(
+            "SELECT source_id FROM pdpp_instance_binding WHERE instance = ?",
+          )
+          .get(accountOne),
+      );
+      expect(row).toEqual({ source_id: unknownStream ? null : OURA });
+      expect(connectionRows(accountOne)).toBe(unknownStream ? 1 : 0);
+      expect(binding(accountOne)).toMatchObject({
+        generation: unknownStream ? 1 : 2,
+      });
+      expect(
+        Boolean(ctx!.indexManager.findLatestByScope("oura.activity")),
+      ).toBe(unknownStream);
+    },
+  );
+
+  function indexDb<T>(run: (db: InstanceType<typeof Database>) => T): T {
+    const db = new Database(join(tempDir, "index.db"));
+    try {
+      return run(db);
+    } finally {
+      db.close();
+    }
+  }
+
+  const pendingIntents = () =>
+    indexDb((db) => db.prepare("SELECT * FROM source_delete_intents").all());
+
+  it("drains a legacy writer admitted before the fence before starting scope passes", async () => {
+    await legacyWrite("oura.activity", COVERED_A1);
+    await collectActivity();
+    let admitted!: () => void;
+    let release!: () => void;
+    const inside = new Promise<void>((done) => {
+      admitted = done;
+    });
+    const barrier = new Promise<void>((done) => {
+      release = done;
+    });
+    const scope = "oura.activity";
+    const collectedAt = "2026-11-20T06:00:00Z";
+    const writes = ctx!.legacyWriteSeal.commit((hold) =>
+      hold.writeScope(scope, async (permit) => {
+        admitted();
+        await barrier;
+        const path = await writeDataFile(
+          permit,
+          { dataDir: join(tempDir, "data") },
+          {
+            scope,
+            collectedAt,
+            data: COVERED_A1,
+          },
+        );
+        ctx!.indexManager.insert(permit, {
+          scope,
+          collectedAt,
+          path: path.relativePath,
+          sizeBytes: path.sizeBytes,
+          fileId: null,
+        });
+      }),
+    );
+    await inside;
+    let beganScopes = false;
+    beforeSourceScopeDelete = () => {
+      beganScopes = true;
+    };
+    const deleting = deleteSource();
+    try {
+      await vi.waitFor(() => expect(pendingIntents()).toHaveLength(1));
+      expect(beganScopes).toBe(false);
+    } finally {
+      release();
+      await writes;
+      await deleting;
+    }
+    expect((await deleting).status).toBe(202);
+    expect(ctx!.indexManager.findLatestByScope(scope)).toBeUndefined();
+    expect(pendingIntents()).toEqual([]);
+  });
+
+  it.each([
+    "before scopes",
+    "after first scope",
+    "after last scope",
+    "while releasing",
+  ])("resumes a pending source delete after restart (%s)", async (phase) => {
+    await legacyWrite("oura.activity", COVERED_A1);
+    await legacyWrite("oura.readiness", { days: [day("r1", "2026-09-01")] });
+    await collectActivity();
+    const interrupt = () => {
+      throw new Error(`source deletion interrupted ${phase}`);
+    };
+    if (phase === "before scopes") beforeSourceScopeDelete = interrupt;
+    if (phase === "after first scope" || phase === "after last scope") {
+      afterSourceScopeDelete = async (scope) => {
+        if (
+          scope ===
+          (phase === "after first scope" ? "oura.activity" : "oura.readiness")
+        )
+          interrupt();
+      };
+    }
+    if (phase === "while releasing")
+      indexDb((db) =>
+        db.exec(`
+        CREATE TRIGGER fixture_interrupt_source_release BEFORE DELETE ON source_delete_intents
+        BEGIN SELECT RAISE(ABORT, 'source deletion interrupted while releasing'); END;
+      `),
+      );
+    expect((await deleteSource()).status).toBeGreaterThanOrEqual(500);
+    expect(pendingIntents()).toHaveLength(1);
+    expect(binding(accountOne)).toMatchObject({ generation: 1 });
+    if (phase === "while releasing")
+      indexDb((db) => db.exec("DROP TRIGGER fixture_interrupt_source_release"));
+    beforeSourceScopeDelete = undefined;
+    afterSourceScopeDelete = undefined;
+    await ctx!.cleanup();
+    ctx = await boot();
+    await vi.waitFor(() => expect(pendingIntents()).toEqual([]), {
+      timeout: 5000,
+    });
+    expect(ctx.indexManager.findLatestByScope("oura.activity")).toBeUndefined();
+    expect(
+      ctx.indexManager.findLatestByScope("oura.readiness"),
+    ).toBeUndefined();
+    expect(connectionRows(accountOne)).toBe(0);
+    expect(binding(accountOne)).toMatchObject({ generation: 2 });
+    await replace(
+      await ownerPdppToken(),
+      "activity",
+      [day("a2", "2026-09-02")],
+      undefined,
+      accountOne,
+      2,
+    );
   });
 
   it("still answers NOT_SWITCHED for a connector that took nothing over", async () => {

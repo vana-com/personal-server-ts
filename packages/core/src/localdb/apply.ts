@@ -1,3 +1,4 @@
+import { SourceWriteFencedError } from "./source-delete-admission.js";
 import {
   classifyControl,
   classifyStreamRow,
@@ -231,69 +232,117 @@ async function runJob(
       // can have reconnected after its pins were captured.
       return { kind: "deferred", reason: "pending-delete" } as const;
     }
-    const keyCheck = await deriveKeyCheck((m) => deps.keys.namespaceHmac(m));
-    const hashes = await controlHashes(keccakOf(deps.streamCrypto), keyCheck);
-    // The control read admits writes; the log row and encrypted segment can
-    // be fetched beside it. Nothing from that speculative fetch is applied
-    // until control admits this lifetime. Every request settles with the job.
-    const prefetched = new Map<string, Uint8Array | null>();
-    const initialRead = control(
-      locked,
-      id,
-      connection,
-      hashes,
-      reuse,
-      flight.observedControl,
-    );
-    const logRead = (async () => {
-      // A listing or delta may already show deletion. In that case wait for
-      // fresh admission rather than fetching bytes that will be discarded.
-      const hint =
-        flight.observedControl ??
-        flight.listed?.find(
-          (row) =>
-            row.scope === controlScope(connection.connector, connection.ns),
-        )?.read;
-      if (hint && classifyControl(hint, hashes).kind !== "active") {
-        const { kind } = await initialRead;
-        if (kind === "deleted" || kind === "foreign")
-          return { found: false as const };
-      }
-      const scope = logScope(connection.connector, connection.ns);
-      const read =
-        (flight.listed && logRowOf(flight.listed, connection)) ??
-        (await deps.registry.read(scope));
-      const local = await readLogState(deps, id);
+    const apply = async () => {
+      const keyCheck = await deriveKeyCheck((m) => deps.keys.namespaceHmac(m));
+      const hashes = await controlHashes(keccakOf(deps.streamCrypto), keyCheck);
+      // The control read admits writes; the log row and encrypted segment can
+      // be fetched beside it. Nothing from that speculative fetch is applied
+      // until control admits this lifetime. Every request settles with the job.
+      const prefetched = new Map<string, Uint8Array | null>();
+      const initialRead = control(
+        locked,
+        id,
+        connection,
+        hashes,
+        reuse,
+        flight.observedControl,
+      );
+      const logRead = (async () => {
+        // A listing or delta may already show deletion. In that case wait for
+        // fresh admission rather than fetching bytes that will be discarded.
+        const hint =
+          flight.observedControl ??
+          flight.listed?.find(
+            (row) =>
+              row.scope === controlScope(connection.connector, connection.ns),
+          )?.read;
+        if (hint && classifyControl(hint, hashes).kind !== "active") {
+          const { kind } = await initialRead;
+          if (kind === "deleted" || kind === "foreign")
+            return { found: false as const };
+        }
+        const scope = logScope(connection.connector, connection.ns);
+        const read =
+          (flight.listed && logRowOf(flight.listed, connection)) ??
+          (await deps.registry.read(scope));
+        const local = await readLogState(deps, id);
+        if (
+          read.found &&
+          classifyStreamRow(read, hashes) === "present" &&
+          read.version >= local.position &&
+          !(
+            read.version === local.position &&
+            local.refs.at(-1)?.dataHash.toLowerCase() ===
+              read.dataHash.toLowerCase()
+          )
+        ) {
+          const key = `${scope}/${segmentBlobName(read.dataHash)}`;
+          prefetched.set(key, await deps.blobs.get(key));
+        }
+        return read;
+      })();
+      const [initialResult, logResult] = await Promise.allSettled([
+        initialRead,
+        logRead,
+      ]);
+      if (initialResult.status === "rejected") throw initialResult.reason;
+      const initial = initialResult.value;
+      // A concurrent first publish can land between the control and log reads.
+      // Hydration can count this placeholder as empty only if both reads agree.
       if (
-        read.found &&
-        classifyStreamRow(read, hashes) === "present" &&
-        read.version >= local.position &&
-        !(
-          read.version === local.position &&
-          local.refs.at(-1)?.dataHash.toLowerCase() ===
-            read.dataHash.toLowerCase()
-        )
-      ) {
-        const key = `${scope}/${segmentBlobName(read.dataHash)}`;
-        prefetched.set(key, await deps.blobs.get(key));
+        initial.kind === "absent" &&
+        logResult.status === "fulfilled" &&
+        !logResult.value.found
+      )
+        return { kind: "applied" } as const;
+      if (initial.kind === "deleted") {
+        await clearPartial(
+          fenceApply(
+            deps,
+            connection.connector,
+            epochs.get(connection.connector) ?? 0,
+          ),
+          id,
+          reuse,
+        );
+        // The authoritative tombstone has already purged this connection.
+        return { kind: "applied" } as const;
       }
-      return read;
-    })();
-    const [initialResult, logResult] = await Promise.allSettled([
-      initialRead,
-      logRead,
-    ]);
-    if (initialResult.status === "rejected") throw initialResult.reason;
-    const initial = initialResult.value;
-    // A concurrent first publish can land between the control and log reads.
-    // Hydration can count this placeholder as empty only if both reads agree.
-    if (
-      initial.kind === "absent" &&
-      logResult.status === "fulfilled" &&
-      !logResult.value.found
-    )
-      return { kind: "applied" } as const;
-    if (initial.kind === "deleted") {
+      if (initial.kind !== "active")
+        return { kind: "deferred", reason: "inactive-control" } as const;
+      // A reserved row this build cannot read is the answer, whatever the
+      // current log's fetch did: check the listing first.
+      if (flight.listed) refuseReservedRows(flight.listed, connection, hashes);
+      if (logResult.status === "rejected") throw logResult.reason;
+      await applyLog(
+        fenceApply(
+          {
+            ...locked,
+            blobs: {
+              ...locked.blobs,
+              get: (key) => {
+                if (!prefetched.has(key)) return locked.blobs.get(key);
+                const bytes = prefetched.get(key)!;
+                prefetched.delete(key);
+                return Promise.resolve(bytes);
+              },
+            },
+          },
+          connection.connector,
+          epochs.get(connection.connector) ?? 0,
+        ),
+        id,
+        {
+          connector: connection.connector,
+          ns: connection.ns,
+          generation: initial.generation,
+          keyCheck,
+          hashes,
+          read: logResult.value,
+        },
+      );
+      // A pass that ran to its end has applied the log through the position it
+      // read, which is what the mark waits for.
       await clearPartial(
         fenceApply(
           deps,
@@ -303,54 +352,20 @@ async function runJob(
         id,
         reuse,
       );
-      // The authoritative tombstone has already purged this connection.
       return { kind: "applied" } as const;
+    };
+    try {
+      return deps.sourceAdmission
+        ? await deps.sourceAdmission.write(
+            { connector: connection.connector },
+            apply,
+          )
+        : await apply();
+    } catch (error) {
+      if (error instanceof SourceWriteFencedError)
+        return { kind: "deferred", reason: "pending-delete" } as const;
+      throw error;
     }
-    if (initial.kind !== "active")
-      return { kind: "deferred", reason: "inactive-control" } as const;
-    // A reserved row this build cannot read is the answer, whatever the
-    // current log's fetch did: check the listing first.
-    if (flight.listed) refuseReservedRows(flight.listed, connection, hashes);
-    if (logResult.status === "rejected") throw logResult.reason;
-    await applyLog(
-      fenceApply(
-        {
-          ...locked,
-          blobs: {
-            ...locked.blobs,
-            get: (key) => {
-              if (!prefetched.has(key)) return locked.blobs.get(key);
-              const bytes = prefetched.get(key)!;
-              prefetched.delete(key);
-              return Promise.resolve(bytes);
-            },
-          },
-        },
-        connection.connector,
-        epochs.get(connection.connector) ?? 0,
-      ),
-      id,
-      {
-        connector: connection.connector,
-        ns: connection.ns,
-        generation: initial.generation,
-        keyCheck,
-        hashes,
-        read: logResult.value,
-      },
-    );
-    // A pass that ran to its end has applied the log through the position it
-    // read, which is what the mark waits for.
-    await clearPartial(
-      fenceApply(
-        deps,
-        connection.connector,
-        epochs.get(connection.connector) ?? 0,
-      ),
-      id,
-      reuse,
-    );
-    return { kind: "applied" } as const;
   });
 }
 

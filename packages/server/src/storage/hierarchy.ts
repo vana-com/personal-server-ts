@@ -53,7 +53,10 @@ import {
   type ReadScopeBlocksResponse,
 } from "@opendatalabs/personal-server-ts-core/storage/blocks";
 import { previewJsonEnvelopePrefix } from "@opendatalabs/personal-server-ts-core/storage/preview";
-import type { LegacyWriteHold } from "@opendatalabs/personal-server-ts-core/storage/legacy-write-seal";
+import type {
+  LegacyScopeWriteHold,
+  LegacyWriteHold,
+} from "@opendatalabs/personal-server-ts-core/storage/legacy-write-seal";
 
 const TEXT_PAGE_MEDIA_TYPE = "text/plain; charset=utf-8";
 const textEncoder = new TextEncoder();
@@ -90,6 +93,7 @@ export function publishDataFile(
   bytes: Uint8Array,
   operation?: string,
 ): WriteResult {
+  _hold.checkScope(envelope.scope);
   const path = buildDataFilePath(
     options.dataDir,
     envelope.scope,
@@ -254,12 +258,17 @@ export function deleteScopeFilesSync(
  * sealed region stages first and publishes the stage with its `hold`.
  */
 export async function writeDataFile(
-  hold: LegacyWriteHold,
+  hold: LegacyScopeWriteHold,
   options: HierarchyManagerOptions,
   envelope: DataFileEnvelope,
 ): Promise<WriteResult> {
   const staged = await stageDataFile(options, envelope);
-  await publishStagedDataFile(hold, staged.stagePath, staged.finalPath);
+  await publishStagedDataFile(
+    hold,
+    envelope.scope,
+    staged.stagePath,
+    staged.finalPath,
+  );
   return {
     path: staged.finalPath,
     relativePath: staged.relativePath,
@@ -325,10 +334,12 @@ function collectDirectorySyncPaths(finalDir: string): string[] {
 
 /** Make a staged file the final one. Needs the `hold` of a sealed commit. */
 export async function publishStagedDataFile(
-  _hold: LegacyWriteHold,
+  hold: LegacyScopeWriteHold,
+  scope: string,
   stagePath: string,
   finalPath: string,
 ): Promise<void> {
+  hold.checkScope(scope);
   await rename(stagePath, finalPath);
   const directory = await open(dirname(finalPath), "r");
   try {

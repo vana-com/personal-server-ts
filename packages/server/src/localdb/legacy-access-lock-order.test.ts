@@ -1,3 +1,4 @@
+import { HOLD_FOR_TESTS } from "@opendatalabs/personal-server-ts-core/test-utils";
 import { afterEach, expect, it, vi } from "vitest";
 import {
   mkdtempSync,
@@ -9,10 +10,7 @@ import {
 import { join } from "node:path";
 import type Database from "better-sqlite3";
 import type { SqlDriver } from "../../../core/src/localdb/driver.js";
-import type {
-  LegacyWriteSeal,
-  LegacyWriteHold,
-} from "../../../core/src/storage/legacy-write-seal.js";
+import type { LegacyWriteSeal } from "../../../core/src/storage/legacy-write-seal.js";
 import type { LegacyCopy } from "../../../core/src/localdb/legacy-import-types.js";
 import { openLocalDb } from "../../../core/src/localdb/open.js";
 import { createLegacyEraseLedger } from "../../../core/src/localdb/import-ledger.js";
@@ -70,7 +68,7 @@ async function fixture() {
       data: body,
     }),
   );
-  store.insert({} as LegacyWriteHold, {
+  store.insert(HOLD_FOR_TESTS, {
     fileId: null,
     path: "copy.json",
     scope: "fixture.profile",

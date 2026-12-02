@@ -1,3 +1,4 @@
+import type { SourceDeleteAdmission } from "./source-delete-admission.js";
 import type { StampClock } from "../stream-sync/stamp-clock.js";
 import type { AttemptFailures } from "./partial-load.js";
 import type { SqlDriver } from "./driver.js";
@@ -32,6 +33,9 @@ export interface LocalSyncDeps {
    */
   readonly attemptFailures?: AttemptFailures;
   readonly queue: ConnectionQueue;
+  /** The full server can have a source delete owed across the switch to stream sync. */
+  readonly sourceAdmission?: SourceDeleteAdmission;
+  readonly resumeSourceDeletes?: () => Promise<void>;
   readonly ownerAddress: `0x${string}`;
   readonly registry: StreamSyncRegistry;
   readonly blobs: StreamSyncBlobs;

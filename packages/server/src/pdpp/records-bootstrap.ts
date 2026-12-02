@@ -224,6 +224,8 @@ export function registerLegacyDataConnections(options: {
     const binding = store.getInstanceBinding(instance);
     if (
       binding.deletedAt !== null ||
+      (binding.sourceId === null &&
+        store.listHeldStreams(instance).length > 0) ||
       (binding.method !== method &&
         !(
           binding.method === null &&
@@ -245,7 +247,8 @@ export function registerLegacyDataConnections(options: {
       if (!(error instanceof PdppBindingError)) throw error;
       if (
         error.reason !== "connection_deleted" &&
-        error.reason !== "connection_conflict"
+        error.reason !== "connection_conflict" &&
+        error.reason !== "source_delete_in_progress"
       ) {
         throw error;
       }
@@ -301,6 +304,24 @@ export function createPdppRecordsDeps(
   const store =
     options.replica?.store ?? openRecordStore(options.db, options.replication);
 
+  function declaredBinding(
+    sourceId: string,
+    method: string,
+    instance: string,
+  ): boolean {
+    return store.listHeldStreams(instance).every((stream) => {
+      const claims = new Set(
+        sources.flatMap((source) =>
+          configuredMethods.get(source.sourceId)?.includes(method) &&
+          source.streams.some((declared) => declared.name === stream)
+            ? [source.sourceId]
+            : [],
+        ),
+      );
+      return claims.size === 1 && claims.has(sourceId);
+    });
+  }
+
   // Register account 1 only for an empty source registry. Never add a legacy
   // fallback beside a connection that the owner already registered.
   for (const source of sources) {
@@ -314,6 +335,8 @@ export function createPdppRecordsDeps(
     const binding = store.getInstanceBinding(instance);
     if (
       binding.deletedAt !== null ||
+      (binding.sourceId === null &&
+        !declaredBinding(source.sourceId, method, instance)) ||
       (binding.method !== method &&
         !(
           binding.method === null &&
@@ -339,7 +362,8 @@ export function createPdppRecordsDeps(
       if (!(error instanceof PdppBindingError)) throw error;
       if (
         error.reason !== "connection_deleted" &&
-        error.reason !== "connection_conflict"
+        error.reason !== "connection_conflict" &&
+        error.reason !== "source_delete_in_progress"
       ) {
         throw error;
       }

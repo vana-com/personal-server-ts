@@ -1,3 +1,4 @@
+import { commitLegacyScope } from "../storage/legacy-write-seal.js";
 import {
   DataFileEnvelopeSchema,
   decryptWithPassword,
@@ -243,7 +244,9 @@ export async function publishPreparedVersion(
   // One remote legacy write, alone in the seal. A refusal throws
   // `LegacyWriteRefusedError` before the remote call is made.
   const sealed = <T>(write: () => Promise<T>): Promise<T> =>
-    options.legacyWriteSeal ? options.legacyWriteSeal.commit(write) : write();
+    options.legacyWriteSeal
+      ? commitLegacyScope(options.legacyWriteSeal, scope, write)
+      : write();
   function requireFence(reason: string): PublicationFence {
     if (!fence) throw new NeedsFencedPublicationError(scope, reason);
     return fence;

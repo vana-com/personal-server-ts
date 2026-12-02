@@ -1,3 +1,4 @@
+import { bumpDeleteEpoch } from "./delete-epoch.js";
 // A connection delete. One write per namespace ends the connection: its
 // control row's tombstone (the fence). Readers follow the connection log, and
 // the log's lifetimes end with the control row (`log-apply.ts`): a segment of
@@ -526,14 +527,7 @@ export function createConnectionDeleter(
   // Each fence the intent holds is a tombstone the delete confirmed: written
   // in the transaction that records the fence, so the two never part.
   const bump = (connector: string, id: string): SqlStatement[] => [
-    {
-      sql: "INSERT OR IGNORE INTO connector_delete_epochs(connector,epoch,delete_id) VALUES (?,0,?)",
-      params: [connector, id],
-    },
-    {
-      sql: "UPDATE connector_delete_epochs SET epoch=epoch+1,delete_id=? WHERE connector=?",
-      params: [id, connector],
-    },
+    bumpDeleteEpoch("connector", connector, id),
   ];
   const save = (connector: string, intent: DeleteIntent, requestId?: string) =>
     deps.db.batch([
@@ -1618,6 +1612,7 @@ export function createConnectionDeleter(
     },
     readConnectionLifetime,
     async resumeDeletes() {
+      await deps.resumeSourceDeletes?.();
       return (await Promise.all(await startDeletes())).filter(
         (p): p is PendingDelete => p !== null,
       );

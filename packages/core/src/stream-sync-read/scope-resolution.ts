@@ -131,6 +131,18 @@ export function createStreamScopeResolver(
     return candidates;
   };
 
+  const selectedSources = (name: string): ReadonlySet<SourceKey> => {
+    const source = sourceKeyFromId(`https://registry.pdpp.dev/sources/${name}`);
+    if (source !== null && connectorsBySource.has(source))
+      return new Set([source]);
+    const connector = connectorKey(name);
+    const sources = new Set<SourceKey>();
+    if (connector !== null)
+      for (const declared of sourcesByConnector.get(connector)?.values() ?? [])
+        for (const source of declared) sources.add(source);
+    return sources;
+  };
+
   return {
     resolve,
     claimersForLegacyScope,
@@ -165,24 +177,33 @@ export function createStreamScopeResolver(
 
     /** Destructive whole-source attribution includes every verified sibling. */
     wholeSourceDeleteScopeNamesFor(connectorName: string): readonly string[] {
-      const connector = connectorKey(connectorName);
-      if (connector === null) return [];
+      const selected = selectedSources(connectorName);
       const candidates = new Map<string, Set<string>>();
-      for (const [stream, sources] of sourcesByConnector.get(connector) ?? []) {
-        for (const source of sources) {
-          const sourceMembers = new Set(
-            connectorsBySource.get(source)?.get(stream) ?? [],
-          );
-          const names = [`${source}.${stream}`];
-          for (const declarer of sourceMembers)
-            names.push(`${declarer}.${stream}`);
-          for (const name of names) candidates.set(name, sourceMembers);
+      for (const source of selected) {
+        for (const [stream, sourceMembers] of connectorsBySource.get(source) ??
+          []) {
+          for (const name of [
+            `${source}.${stream}`,
+            ...[...sourceMembers].map((key) => `${key}.${stream}`),
+          ]) {
+            const members = candidates.get(name) ?? new Set<string>();
+            for (const member of sourceMembers) members.add(member);
+            candidates.set(name, members);
+          }
         }
       }
       return [...candidates]
         .filter(([scope, sourceMembers]) => {
           const claimers = claimersForLegacyScope(scope);
+          const dot = scope.indexOf(".");
+          const prefix = connectorKey(scope.slice(0, dot));
+          const stream = scope.slice(dot + 1);
+          const connectorSources =
+            prefix && sourcesByConnector.get(prefix)?.get(stream);
           return (
+            [...(connectorSources || [])].every((source) =>
+              selected.has(source),
+            ) &&
             claimers.size > 0 &&
             [...claimers].every((claimer) => sourceMembers.has(claimer))
           );
@@ -192,12 +213,16 @@ export function createStreamScopeResolver(
 
     /** Source IDs represented by a connector's verified whole-source scopes. */
     wholeSourceDeleteSourceIdsFor(connectorName: string): readonly string[] {
-      const connector = connectorKey(connectorName);
+      return [...selectedSources(connectorName)].map(
+        (source) => `https://registry.pdpp.dev/sources/${source}`,
+      );
+    },
+
+    /** A held stream is attributable only when one verified source declares it for this method. */
+    sourceIdsForStream(method: string, stream: string): readonly string[] {
+      const connector = connectorKey(method);
       if (connector === null) return [];
-      const sources = new Set<SourceKey>();
-      for (const declared of sourcesByConnector.get(connector)?.values() ?? [])
-        for (const source of declared) sources.add(source);
-      return [...sources].map(
+      return [...(sourcesByConnector.get(connector)?.get(stream) ?? [])].map(
         (source) => `https://registry.pdpp.dev/sources/${source}`,
       );
     },

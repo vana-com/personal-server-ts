@@ -19,7 +19,12 @@ import {
   type SqlDriver,
 } from "@opendatalabs/personal-server-ts-core/localdb";
 import { ProtocolError } from "@opendatalabs/personal-server-ts-core/errors";
-import { accountStorageModeFor } from "@opendatalabs/personal-server-ts-core/api";
+import {
+  accountStorageModeFor,
+  deleteCanonicalSource,
+  type CanonicalSourceDeleteDeps,
+} from "@opendatalabs/personal-server-ts-core/api";
+import { sourceDeleteJournal } from "./storage/source-delete-journal.js";
 import { accountStorageModeOf } from "@opendatalabs/personal-server-ts-core/sync/account-mode";
 import { createServerLocalSync } from "./localdb/sync.js";
 import { createKeepAliveFetch } from "./outbound-fetch.js";
@@ -221,7 +226,10 @@ import {
   streamSyncNetwork,
   streamSyncFlagsOn,
 } from "@opendatalabs/personal-server-ts-core/stream-sync";
-import { streamScope } from "@opendatalabs/personal-server-ts-stream-sync";
+import {
+  parseScope,
+  streamScope,
+} from "@opendatalabs/personal-server-ts-stream-sync";
 import { eraseConnectorLeftovers } from "./stream-sync/erase-connector-leftovers.js";
 import { nodeStreamCrypto } from "./stream-sync/node-stream-crypto.js";
 import {
@@ -592,12 +600,6 @@ async function bootstrapServer(
       return decision;
     },
   };
-  // The one seal every legacy file and row is made durable through. It asks
-  // the authority above under the module's lock; nothing else decides.
-  const legacyWriteSeal = createLegacyWriteSeal({
-    authority: accountModeAuthority,
-    owner: serverOwner,
-  });
   const reindexInProgressPath = join(storageRoot, "reindex-in-progress");
   const hasReindexInProgress = async (): Promise<boolean> => {
     return pathExists(reindexInProgressPath);
@@ -659,6 +661,14 @@ async function bootstrapServer(
   };
 
   const db = initializeDatabase(indexPath);
+  const sourceDeletes = sourceDeleteJournal(db);
+  // The one seal every legacy file and row is made durable through. It asks
+  // the authority above under the module's lock; nothing else decides.
+  const legacyWriteSeal = createLegacyWriteSeal({
+    authority: accountModeAuthority,
+    owner: serverOwner,
+    sourceAdmission: sourceDeletes.admission,
+  });
   await migrateLocalState({
     storageRoot,
     dataDir,
@@ -767,7 +777,12 @@ async function bootstrapServer(
   // Sync moves stored bytes and must see them unchanged (the upload hashes
   // them). Every reader gets the served port, which projects legacy scope
   // bodies from stored PDPP records.
-  const storageDeps = { indexManager, hierarchyOptions, legacyWriteSeal };
+  const storageDeps = {
+    indexManager,
+    hierarchyOptions,
+    legacyWriteSeal,
+    sourceAdmission: sourceDeletes.admission,
+  };
   const rawDataStorage = createNodeDataStorage(storageDeps);
   const dataStorage = withLegacyProjection(rawDataStorage, {
     onIssue: (issue) =>
@@ -933,6 +948,8 @@ async function bootstrapServer(
   // owner's change feed can subscribe at once (`GET /v1/sync/events`).
   const viewChanges = createViewChanges();
   let openingLocalSync: Promise<LocalSync> | undefined;
+  let resumingSourceDeletes: Promise<void> | undefined;
+  let resumeSourceDeletes = async (): Promise<void> => {};
   const accountStorageMode = accountStorageModeFor(
     accountStorageModeOf(accountModeAuthority),
     serverOwner,
@@ -1039,7 +1056,22 @@ async function bootstrapServer(
         const deps: LocalSyncDeps = {
           db,
           ownerAddress: serverOwner!,
-          queue: connectionQueue(),
+          queue: connectionQueue(async (connectionId, kind, work) => {
+            if (kind === "apply" || kind === "purge") return work();
+            const connector =
+              parseScope(connectionId)?.connector ??
+              (
+                await db.query<{ connector: string }>(
+                  "SELECT connector FROM connections WHERE connection_id = ?",
+                  [connectionId],
+                )
+              )[0]?.connector;
+            return connector
+              ? sourceDeletes.admission.write({ connector }, work)
+              : work();
+          }),
+          sourceAdmission: sourceDeletes.admission,
+          resumeSourceDeletes: () => resumeSourceDeletes(),
           registry: streamSyncRegistry(),
           blobs:
             options?.streamSyncBlobs ?? createStorageStreamSyncBlobs(storage),
@@ -1835,6 +1867,82 @@ async function bootstrapServer(
       })
     : null;
 
+  const legacyScopeView = createLegacyScopeView({
+    logger,
+    authority: createLegacyScopeAuthority(db),
+    records: pdppRecords && legacyScopeRecords(pdppRecords),
+    // Reuse the source-scoped declarations selected by the record server.
+    // Declaration schema identity participates in projection revisions and
+    // takeover cache keys; staging an upgrade takes effect on the next boot.
+    declarations: pdppRecords?.declarations,
+    configuredMethods: (sourceId) =>
+      pdppRecords?.configuredMethods.get(sourceId) ?? [],
+    optInMethods: new Set(config.pdpp.optInMethods),
+    readLegacyHead: async (head) => {
+      if (
+        head.path.startsWith("/") ||
+        head.path.split(/[\\/]/).includes("..")
+      ) {
+        throw new Error("Unsafe indexed legacy path");
+      }
+      return DataFileEnvelopeSchema.passthrough().parse(
+        JSON.parse(await readFile(join(dataDir, head.path), "utf8")),
+      );
+    },
+    coverageThresholds: {
+      maxPayloadRatio: takeoverLimit("PDPP_TAKEOVER_MAX_PAYLOAD_RATIO", 1.5),
+      maxExtraBytes: takeoverLimit("PDPP_TAKEOVER_MAX_EXTRA_BYTES", 256 * 1024),
+    },
+  });
+  const streamScopeResolver = () =>
+    manifestScopeResolver(pdppAuth?.retainedManifests ?? []);
+  const sourceStore =
+    pdppRecords?.bindingStore ??
+    (sourceDeletes.pending().length > 0
+      ? (replicaHost?.store ?? openRecordStore(db, replication.enabled))
+      : undefined);
+  const canonicalSourceDelete: CanonicalSourceDeleteDeps | undefined =
+    sourceStore && {
+      storage: rawDataStorage,
+      seal: legacyWriteSeal,
+      serverOwner,
+      logger,
+      legacyScopeView,
+      streamScopes: streamScopeResolver(),
+      resetConnection: sourceStore.resetConnection,
+      sourceDelete: {
+        journal: sourceDeletes,
+        newId: randomUUID,
+        listConnections: sourceStore.listConnections,
+        binding: sourceStore.getInstanceBinding,
+        heldStreams: sourceStore.listHeldStreams,
+        backfill: sourceStore.backfillSourceForDelete,
+      },
+      syncManager,
+      auditedDeletions: new Set(),
+    };
+  resumeSourceDeletes = () => {
+    if (backgroundClosed || !canonicalSourceDelete) return Promise.resolve();
+    return (resumingSourceDeletes ??= (async () => {
+      for (const intent of sourceDeletes.pending()) {
+        try {
+          await deleteCanonicalSource(
+            canonicalSourceDelete,
+            intent.connector,
+            intent,
+          );
+        } catch (error) {
+          logger.warn(
+            { error, deleteId: intent.id },
+            "Source deletion still needs to finish",
+          );
+        }
+      }
+    })().finally(() => {
+      resumingSourceDeletes = undefined;
+    }));
+  };
+
   const app = createApp({
     accountModeAuthority,
     legacyWriteSeal,
@@ -1934,36 +2042,8 @@ async function bootstrapServer(
     // configured methods the RS enforces. Composed with or without the RS,
     // so a scope whose data moved there is refused, not read from its stale
     // file, on a boot that does not mount the RS.
-    legacyScopeView: createLegacyScopeView({
-      logger,
-      authority: createLegacyScopeAuthority(db),
-      records: pdppRecords && legacyScopeRecords(pdppRecords),
-      // Reuse the source-scoped declarations selected by the record server.
-      // Declaration schema identity participates in projection revisions and
-      // takeover cache keys; staging an upgrade takes effect on the next boot.
-      declarations: pdppRecords?.declarations,
-      configuredMethods: (sourceId) =>
-        pdppRecords?.configuredMethods.get(sourceId) ?? [],
-      optInMethods: new Set(config.pdpp.optInMethods),
-      readLegacyHead: async (head) => {
-        if (
-          head.path.startsWith("/") ||
-          head.path.split(/[\\/]/).includes("..")
-        ) {
-          throw new Error("Unsafe indexed legacy path");
-        }
-        return DataFileEnvelopeSchema.passthrough().parse(
-          JSON.parse(await readFile(join(dataDir, head.path), "utf8")),
-        );
-      },
-      coverageThresholds: {
-        maxPayloadRatio: takeoverLimit("PDPP_TAKEOVER_MAX_PAYLOAD_RATIO", 1.5),
-        maxExtraBytes: takeoverLimit(
-          "PDPP_TAKEOVER_MAX_EXTRA_BYTES",
-          256 * 1024,
-        ),
-      },
-    }),
+    legacyScopeView,
+    canonicalSourceDelete: pdppRecords && canonicalSourceDelete,
     scopeDeletions,
     cloudMode,
     devToken,
@@ -1995,8 +2075,7 @@ async function bootstrapServer(
             (await localSyncSource()).legacyRetirer.status(connector),
         }
       : null,
-    streamScopeResolver: () =>
-      manifestScopeResolver(pdppAuth?.retainedManifests ?? []),
+    streamScopeResolver,
     // Shutdown stops admission before the database closes.
     streamSyncAdmitting: () => !backgroundClosed,
     serverSigner,
@@ -2032,6 +2111,7 @@ async function bootstrapServer(
     };
     // The importer writes through the stores that close below.
     await attempt(() => importWaker?.stop());
+    await attempt(() => resumingSourceDeletes);
     await attempt(() => clearRegistrationPoll());
     // Before the database closes: abort the running step and let it settle.
     await attempt(async () => {
@@ -2290,5 +2370,8 @@ async function bootstrapServer(
     cleanup,
   };
 
+  // Writers have read the durable source intents since opening the index.
+  // Recovery can start even if the Account mode or PDPP declarations changed.
+  void resumeSourceDeletes();
   return context;
 }

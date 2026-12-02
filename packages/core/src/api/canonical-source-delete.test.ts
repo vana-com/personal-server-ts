@@ -154,7 +154,7 @@ describe("deleteCanonicalSource", () => {
     expect(deleted).toEqual([]);
   });
 
-  it("deletes both stored spellings owned by a verified source manifest", async () => {
+  it("deletes Instagram and Meta profile scopes named by the verified Instagram manifest", async () => {
     const manifest = {
       connector_key: "meta",
       version: "1",
@@ -170,7 +170,7 @@ describe("deleteCanonicalSource", () => {
 
     const results = await deleteCanonicalSource(
       { ...deps, streamScopes },
-      "meta",
+      "instagram",
     );
 
     expect(results?.map(({ scope }) => scope)).toEqual(
@@ -252,6 +252,8 @@ describe("deleteCanonicalSource", () => {
       "oura-browser.sleep",
       "browser-history.visits",
       "oura-browser.visits",
+      "instagram.profile",
+      "meta.profile",
     ];
     const { deps, deleted, resetConnection } = setup({
       serving: ["oura-browser:oura", "oura-browser:history"],
@@ -277,6 +279,8 @@ describe("deleteCanonicalSource", () => {
     expect(deps.storage.listScopes({ limit: 200, offset: 0 }).scopes).toEqual([
       { scope: "browser-history.visits" },
       { scope: "oura-browser.visits" },
+      { scope: "instagram.profile" },
+      { scope: "meta.profile" },
     ]);
   });
 
