@@ -190,6 +190,18 @@ export function createStreamScopeResolver(
         .map(([scope]) => scope);
     },
 
+    /** Source IDs represented by a connector's verified whole-source scopes. */
+    wholeSourceDeleteSourceIdsFor(connectorName: string): readonly string[] {
+      const connector = connectorKey(connectorName);
+      if (connector === null) return [];
+      const sources = new Set<SourceKey>();
+      for (const declared of sourcesByConnector.get(connector)?.values() ?? [])
+        for (const source of declared) sources.add(source);
+      return [...sources].map(
+        (source) => `https://registry.pdpp.dev/sources/${source}`,
+      );
+    },
+
     /** Whether a stored legacy name resolves to this connector under the same ownership rules. */
     ownsScopeName(connectorName: string, scopeName: string): boolean {
       const claimers = claimersForLegacyScope(scopeName);

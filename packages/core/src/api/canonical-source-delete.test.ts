@@ -38,6 +38,7 @@ function setup(
     seal?: LegacyWriteSeal;
     owned?: () => boolean;
     serving?: string[];
+    connectionSources?: { instance: string; sourceId: string | null }[];
     tookOver?: (connector: string) => boolean;
     failStep?: Map<string, "storage" | "local">;
     fail?: Set<string>;
@@ -51,6 +52,7 @@ function setup(
   } = {},
 ) {
   const readded = new Set<string>();
+  const stored = new Set(options.storedScopes ?? []);
   const seal = options.seal ?? fixedLegacyWriteSeal("unswitched");
   const deleted: string[] = [];
   const order: string[] = [];
@@ -61,17 +63,23 @@ function setup(
   const view = {
     ownsScope: vi.fn(options.owned ?? (() => true)),
     connectionsOf: vi.fn(() => options.serving ?? ["oura:a"]),
+    connectionsWithSourceOf: vi.fn(
+      () =>
+        options.connectionSources ??
+        (options.serving ?? ["oura:a"]).map((instance) => ({
+          instance,
+          sourceId: "https://registry.pdpp.dev/sources/oura",
+        })),
+    ),
     connectorTookOver: vi.fn(options.tookOver ?? (() => true)),
   } as unknown as LegacyScopeViewPort;
   const deps: CanonicalSourceDeleteDeps = {
     storage: {
       listVersions: (scope: string) =>
-        readded.has(scope) ? [{ id: "x" }] : [],
+        readded.has(scope) || stored.has(scope) ? [{ id: "x" }] : [],
       listScopes: () => ({
-        scopes: (options.storedScopes ?? []).map(
-          (scope) => ({ scope }) as never,
-        ),
-        total: options.storedScopes?.length ?? 0,
+        scopes: [...stored].map((scope) => ({ scope }) as never),
+        total: stored.size,
       }),
     } as unknown as CanonicalSourceDeleteDeps["storage"],
     auditedDeletions: new Set<string>(),
@@ -85,6 +93,7 @@ function setup(
           const failed = options.fail?.has(scope) ?? false;
           if (!failed) {
             readded.delete(scope);
+            stored.delete(scope);
             deleted.push(scope);
             order.push(`delete:${scope}`);
           }
@@ -218,6 +227,97 @@ describe("deleteCanonicalSource", () => {
     await deleteCanonicalSource({ ...deps, streamScopes }, "oura");
 
     expect(deleted.sort()).toEqual(["oura-browser.sleep", "oura.sleep"]);
+  });
+
+  it("does not reset a sibling connection bound to another source", async () => {
+    const streamScopes = createStreamScopeResolver([
+      {
+        connector: "oura",
+        sourceId: "https://registry.pdpp.dev/sources/oura",
+        streams: ["sleep"],
+      },
+      {
+        connector: "oura-browser",
+        sourceId: "https://registry.pdpp.dev/sources/oura",
+        streams: ["sleep"],
+      },
+      {
+        connector: "oura-browser",
+        sourceId: "https://registry.pdpp.dev/sources/browser-history",
+        streams: ["visits"],
+      },
+    ]);
+    const storedScopes = [
+      "oura.sleep",
+      "oura-browser.sleep",
+      "browser-history.visits",
+      "oura-browser.visits",
+    ];
+    const { deps, deleted, resetConnection } = setup({
+      serving: ["oura-browser:oura", "oura-browser:history"],
+      connectionSources: [
+        {
+          instance: "oura-browser:oura",
+          sourceId: "https://registry.pdpp.dev/sources/oura",
+        },
+        {
+          instance: "oura-browser:history",
+          sourceId: "https://registry.pdpp.dev/sources/browser-history",
+        },
+      ],
+      storedScopes,
+    });
+
+    await deleteCanonicalSource({ ...deps, streamScopes }, "oura");
+
+    expect(deleted.sort()).toEqual(["oura-browser.sleep", "oura.sleep"]);
+    expect(resetConnection.mock.calls.map(([instance]) => instance)).toEqual([
+      "oura-browser:oura",
+    ]);
+    expect(deps.storage.listScopes({ limit: 200, offset: 0 }).scopes).toEqual([
+      { scope: "browser-history.visits" },
+      { scope: "oura-browser.visits" },
+    ]);
+  });
+
+  it("fails before deleting rows when a connection has conflicting source bindings", async () => {
+    const streamScopes = createStreamScopeResolver([
+      {
+        connector: "oura",
+        sourceId: "https://registry.pdpp.dev/sources/oura",
+        streams: ["sleep"],
+      },
+      {
+        connector: "oura-browser",
+        sourceId: "https://registry.pdpp.dev/sources/oura",
+        streams: ["sleep"],
+      },
+    ]);
+    const storedScopes = ["oura.sleep", "oura-browser.sleep"];
+    const { deps, deleted, resetConnection } = setup({
+      serving: ["oura-browser:mixed"],
+      connectionSources: [
+        {
+          instance: "oura-browser:mixed",
+          sourceId: "https://registry.pdpp.dev/sources/oura",
+        },
+        {
+          instance: "oura-browser:mixed",
+          sourceId: "https://registry.pdpp.dev/sources/browser-history",
+        },
+      ],
+      storedScopes,
+    });
+
+    await expect(
+      deleteCanonicalSource({ ...deps, streamScopes }, "oura"),
+    ).rejects.toMatchObject({
+      name: "SourceDeleteMixedConnectionError",
+      message: expect.stringContaining("oura-browser:mixed"),
+    });
+    expect(deleted).toEqual([]);
+    expect(resetConnection).not.toHaveBeenCalled();
+    expect(deps.storage.listScopes({ limit: 200, offset: 0 }).total).toBe(2);
   });
 
   it("decides ownership inside the first hold, not when the request arrived", async () => {

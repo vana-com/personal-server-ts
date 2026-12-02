@@ -5,11 +5,12 @@
  *
  * The unit is the source, not one scope: the verified scope resolver names
  * both the connector-key and source-key scopes the connector owns. Every connector
- * whose scopes overlap the source and took it over is reset, so a delete named
- * `oura` resets `oura-browser`. A reset erases the whole connection,
- * so every bound scope of those connectors goes. For each, the legacy file is
- * deleted in the durable order (gateway tombstone, storage blobs, local copy).
- * Then each connection of the connector that holds rows is reset: its rows
+ * whose scopes overlap the source and took it over is considered, so a delete
+ * named `oura` can reset `oura-browser`'s Oura connection. A reset erases the
+ * whole connection, so only a connection bound to the selected source can reset.
+ * For each selected scope, the legacy file is deleted in the durable order
+ * (gateway tombstone, storage blobs, local copy). Then each serving connection
+ * bound to that source is reset: its rows
  * are erased and its next generation starts, but its id stays registered, so
  * the source can be collected again (`deleteConnection` would retire the id).
  *
@@ -17,9 +18,11 @@
  * file between two scope deletes. Holding the seal across the scopes would
  * not stop it and would deadlock (the sync manager takes its queue before the
  * seal). Instead the reset hold re-reads every scope of the source: if any
- * gained a legacy version, nothing is reset, those scopes are deleted again
+ * gained a legacy version, nothing is reset, those selected scopes are deleted
+ * again
  * and the check repeats, up to `MAX_ROUNDS`; then the answer is a retryable
- * 503. The reset runs only in a hold that found every scope empty, and the
+ * 503. Mixed or missing connection bindings fail before the first tombstone.
+ * The reset runs only in a hold that found every selected scope empty, and the
  * check and the reset share it (no await between them), so no 202 leaves a
  * legacy version this call saw. Each delete goes through the manager's own
  * queue-then-seal order, so no lock is taken in the other order.
@@ -74,7 +77,9 @@ export interface CanonicalSourceDeleteDeps {
   /** Verified manifest ownership used by the stream-sync scope resolver. */
   streamScopes?: Pick<
     StreamScopeResolver,
-    "wholeSourceDeleteScopeNamesFor" | "connectorNames"
+    | "wholeSourceDeleteScopeNamesFor"
+    | "wholeSourceDeleteSourceIdsFor"
+    | "connectorNames"
   >;
   /** The record store's `resetConnection`: erases rows, keeps the id. */
   resetConnection: (instance: string) => void;
@@ -100,14 +105,16 @@ export interface CanonicalSourceDeleteDeps {
  * The source a connector id names, and the connectors that may hold it.
  * A connector's declared source and streams name its owned scopes. The
  * candidates are every connector whose resolved scopes overlap the source;
- * their scopes join the delete so a reset never erases rows whose scope
- * file stays. A connector outside the source is never a candidate.
+ * only scopes inside the selected source join the delete, even when a candidate
+ * declares other sources. A connector outside the source is never a candidate.
  */
 function sourceOf(
   id: string,
   streamScopes?: Pick<
     StreamScopeResolver,
-    "wholeSourceDeleteScopeNamesFor" | "connectorNames"
+    | "wholeSourceDeleteScopeNamesFor"
+    | "wholeSourceDeleteSourceIdsFor"
+    | "connectorNames"
   >,
   storedScopes: readonly string[] = [],
 ): { scopes: string[]; candidates: string[] } {
@@ -147,6 +154,16 @@ function sourceOf(
 /** Thrown inside the first hold when no connection serves the source. */
 class NotTakenOver extends Error {}
 
+/** A connection cannot be reset when its source binding is missing or mixed. */
+export class SourceDeleteMixedConnectionError extends Error {
+  constructor(instance: string) {
+    super(
+      `Cannot reset connection ${instance}: its source binding is missing or mixed.`,
+    );
+    this.name = "SourceDeleteMixedConnectionError";
+  }
+}
+
 /** Delete rounds before a source that keeps gaining legacy files is given up on. */
 const MAX_ROUNDS = 3;
 
@@ -169,6 +186,8 @@ export async function deleteCanonicalSource(
     deps.streamScopes,
     storedScopes,
   );
+  const source = new Set(scopes);
+  const sourceIds = deps.streamScopes?.wholeSourceDeleteSourceIdsFor(connector);
   if (!view.connectionsOf || scopes.length === 0) return null;
   const connectionsOf = view.connectionsOf.bind(view);
 
@@ -193,6 +212,35 @@ export async function deleteCanonicalSource(
 
   const deleted = new Map<string, DeleteScopeResult>();
   const doneNames = () => [...deleted.keys()];
+  let serving: string[] | null = null;
+
+  const sourceConnections = (): string[] => {
+    if (!sourceIds) return [...new Set(candidates.flatMap(connectionsOf))];
+    return [
+      ...new Set(
+        candidates.flatMap((key) => {
+          const bindings = view.connectionsWithSourceOf?.(key);
+          if (!bindings) {
+            const instances = connectionsOf(key);
+            if (instances.length > 0)
+              throw new SourceDeleteMixedConnectionError(instances[0]!);
+            return [];
+          }
+          const byInstance = new Map<string, Set<string | null>>();
+          for (const binding of bindings) {
+            const sources = byInstance.get(binding.instance) ?? new Set();
+            sources.add(binding.sourceId);
+            byInstance.set(binding.instance, sources);
+          }
+          return [...byInstance].flatMap(([instance, sources]) => {
+            if (sources.size !== 1 || sources.has(null))
+              throw new SourceDeleteMixedConnectionError(instance);
+            return sourceIds.includes([...sources][0]!) ? [instance] : [];
+          });
+        }),
+      ),
+    ];
+  };
 
   /** One scope completed: remember it and audit it once per deletion. */
   const complete = async (result: DeleteScopeResult) => {
@@ -231,6 +279,9 @@ export async function deleteCanonicalSource(
                   ) {
                     throw new NotTakenOver();
                   }
+                  // Validate every binding before the first tombstone. A reset
+                  // clears all rows for an instance, so ambiguous bindings fail closed.
+                  serving ??= sourceConnections();
                   return write(hold);
                 });
         let result: DeleteScopeResult;
@@ -303,19 +354,15 @@ export async function deleteCanonicalSource(
         const streamScopes = deps.streamScopes;
         const latestStoredScopes = streamScopes
           ? readStoredScopeNames(deps.storage).filter((scope) =>
-              candidates.some((key) =>
-                streamScopes
-                  .wholeSourceDeleteScopeNamesFor(key)
-                  .includes(scope),
-              ),
+              source.has(scope),
             )
           : [];
         const verifyScopes = new Set([...scopes, ...latestStoredScopes]);
         const regained = [...verifyScopes].filter(hasLegacyVersions);
         if (regained.length > 0) return regained;
-        const serving = [...new Set(candidates.flatMap(connectionsOf))];
+        const connectionsToReset = serving ?? [];
         let failure: unknown = null;
-        for (const instance of serving) {
+        for (const instance of connectionsToReset) {
           try {
             deps.resetConnection(instance);
           } catch (err) {
@@ -326,7 +373,7 @@ export async function deleteCanonicalSource(
           {
             connector,
             scopes: deleted.size,
-            resetConnections: serving.length,
+            resetConnections: connectionsToReset.length,
             failed: failure !== null,
           },
           "Deleted a taken-over source and reset its connections",

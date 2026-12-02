@@ -13,12 +13,14 @@ EXTENDS FiniteSets
      scope lock, and :467 is the legacy-removal seal boundary.
    ApplyManager / ApplyLocal: localdb/apply.ts:204 onward (switched apply
      holds the manager cycle while it enters the local connection queue).
+   DeleteDone: localdb/delete.ts:1097-1100 (the landing erases legacy scopes,
+     then clears the durable intent after the manager delete settles).
 *)
 
 CONSTANT ReleaseLocalBeforeManager
 Processes == {"delete", "apply"}
 Locks == {"local", "manager", "seal", "scope"}
-PcValues == {"start", "local", "waitManager", "manager", "seal", "scope", "done"}
+PcValues == {"start", "local", "waitManager", "manager", "seal", "scope", "done", "released"}
 OwnerValues == Processes \cup {"none"}
 
 VARIABLES pc, localQueue, managerQueue, legacySeal, scopeLock, cleanupObligation
@@ -76,12 +78,12 @@ DeleteScope ==
 
 DeleteDone ==
   /\ pc["delete"] = "done"
-  /\ localQueue' = "none"
-  /\ managerQueue' = "none"
-  /\ legacySeal' = "none"
-  /\ scopeLock' = "none"
+  /\ localQueue' = IF localQueue = "delete" THEN "none" ELSE localQueue
+  /\ managerQueue' = IF managerQueue = "delete" THEN "none" ELSE managerQueue
+  /\ legacySeal' = IF legacySeal = "delete" THEN "none" ELSE legacySeal
+  /\ scopeLock' = IF scopeLock = "delete" THEN "none" ELSE scopeLock
   /\ cleanupObligation' = FALSE
-  /\ UNCHANGED pc
+  /\ pc' = [pc EXCEPT !["delete"] = "released"]
 
 (* apply.ts switched cycle: hold manager mutation queue, then await local connection queue. *)
 ApplyManager ==
@@ -107,11 +109,13 @@ ApplyDone ==
 
 DeleteBlocked ==
   \/ pc["delete"] = "start" /\ localQueue # "none"
+  \/ pc["delete"] = "local" /\ ~(localQueue = "delete" /\ ~cleanupObligation)
   \/ pc["delete"] = "waitManager" /\ managerQueue # "none"
   \/ pc["delete"] = "manager" /\ legacySeal # "none"
   \/ pc["delete"] = "seal" /\ scopeLock # "none"
-  \/ pc["delete"] = "scope" /\ FALSE
+  \/ pc["delete"] = "scope" /\ scopeLock # "none"
   \/ pc["delete"] = "done" /\ FALSE
+  \/ pc["delete"] = "released" /\ FALSE
 
 ApplyBlocked ==
   \/ pc["apply"] = "start" /\ managerQueue # "none"
@@ -132,6 +136,14 @@ TypeOK ==
 NoAllProcessesBlocked == ~(DeleteBlocked /\ ApplyBlocked)
 ObligationBeforeManagerDelete ==
   pc["delete"] \in {"manager", "seal", "scope"} => cleanupObligation
+
+LockOwnersInCriticalSections ==
+  /\ (localQueue = "delete" => pc["delete"] \in {"local", "waitManager", "manager", "seal", "scope", "done"})
+  /\ (localQueue = "apply" => pc["apply"] = "local")
+  /\ (managerQueue = "delete" => pc["delete"] \in {"manager", "seal", "scope", "done"})
+  /\ (managerQueue = "apply" => pc["apply"] \in {"manager", "local"})
+  /\ (legacySeal = "delete" => pc["delete"] \in {"scope", "done"})
+  /\ (scopeLock = "delete" => pc["delete"] = "done")
 
 Spec == Init /\ [][Next]_vars
 ===============================================================
