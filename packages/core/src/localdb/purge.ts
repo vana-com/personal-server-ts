@@ -122,16 +122,25 @@ export function onConnectionPurged(
  * pending runs end `superseded` (`connection_deleted`, the fate
  * `publicationStatus` reports for a deleted connection), so a later publish
  * owes the deleted connection nothing and never republishes its data.
+ *
+ * Never an older delete: a tombstone below the connection's control version
+ * ended a lifetime this device has already left (it reconnected at a higher
+ * version). The verdict is stale, so nothing is purged or settled and the
+ * caller is told (`stale`). Same rule as `applyConnection` for a control read.
  */
 export async function adoptDelete(
   deps: LocalSyncDeps,
   connectionId: string,
   deleted: PurgedTombstone,
-): Promise<void> {
-  const [row] = await deps.db.query<{ control_state: string }>(
-    "SELECT control_state FROM connections WHERE connection_id = ?",
+): Promise<"adopted" | "stale"> {
+  const [row] = await deps.db.query<{
+    control_state: string;
+    control_version: number;
+  }>(
+    "SELECT control_state, control_version FROM connections WHERE connection_id = ?",
     [connectionId],
   );
+  if (row && deleted.controlVersion < row.control_version) return "stale";
   if (row?.control_state !== "deleted")
     await purgeConnection(deps, connectionId, deleted);
   // Changes nothing once the work is settled. The watermark passes the moot
@@ -151,6 +160,7 @@ export async function adoptDelete(
       },
     ]),
   );
+  return "adopted";
 }
 
 /**
