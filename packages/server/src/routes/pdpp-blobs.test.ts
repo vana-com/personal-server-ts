@@ -1270,3 +1270,47 @@ describe.each(backends)(
     });
   },
 );
+
+describe("re-reading the owner's held sources on a blob read", () => {
+  async function readWith(token: string | undefined) {
+    let refreshes = 0;
+    const store = createMemoryRecordStore();
+    const app = pdppBlobsRoutes({
+      store,
+      auth: createFixtureAuthorizationService({
+        owner: { active: true, tokenKind: "owner", subjectId: "sub_1" },
+        "other-owner": {
+          active: true,
+          tokenKind: "owner",
+          subjectId: "sub_2",
+        },
+        client: {
+          active: true,
+          tokenKind: "client",
+          subjectId: "sub_1",
+          grant: clientGrant(),
+        },
+      }),
+      declarations,
+      ownerSubjectId: "sub_1",
+      refreshHeldSources: async () => {
+        refreshes++;
+      },
+    });
+    await app.request("/blob_1", {
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+    });
+    return refreshes;
+  }
+
+  it("does so for this server's owner", async () => {
+    expect(await readWith("owner")).toBe(1);
+  });
+
+  it("does not for a missing, unknown, other-subject or grant token", async () => {
+    expect(await readWith(undefined)).toBe(0);
+    expect(await readWith("unknown")).toBe(0);
+    expect(await readWith("other-owner")).toBe(0);
+    expect(await readWith("client")).toBe(0);
+  });
+});

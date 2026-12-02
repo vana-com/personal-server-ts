@@ -368,6 +368,8 @@ export interface AppDeps {
     ) => string[];
     /** See `PdppRecordsDeps.refreshHeldSources`. */
     refreshHeldSources?: () => Promise<void>;
+    /** See `PdppRecordsDeps.heldStreamsOf`. */
+    heldStreamsOf?: (instance: string) => readonly string[];
     sourceIdForConnector?: (connector: string) => string | undefined;
     readBlobBytes?: (
       blobId: string,
@@ -655,6 +657,7 @@ export function createApp(deps: AppDeps): Hono {
                   deps.pdpp!.instancesForSource
                 )?.(subject, context.sourceId) ?? [])
               : (deps.pdpp!.instancesForSubject?.(subject) ?? []),
+            heldStreamsOf: deps.pdpp!.heldStreamsOf,
           });
         },
         reads: (reader) => {
@@ -672,6 +675,8 @@ export function createApp(deps: AppDeps): Hono {
         declarations: deps.pdpp.declarations,
         instancesForSubject: deps.pdpp.instancesForSubject,
         instancesForSource: deps.pdpp.instancesForSource,
+        readableInstancesForSource: deps.pdpp.readableInstancesForSource,
+        ownerSubjectId: deps.serverOwner,
         refreshHeldSources: deps.pdpp.refreshHeldSources,
         isConnectionAvailable: (instance) => {
           const binding = deps.pdpp!.bindingStore.getInstanceBinding(instance);

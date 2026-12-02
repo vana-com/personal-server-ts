@@ -34,6 +34,13 @@ afterEach(async () => {
 });
 
 type Remote = Awaited<ReturnType<typeof remoteFixture>>;
+/** Blob bytes by connector then record id, and records later removed. */
+type Media = {
+  blobs?: Record<string, Record<string, Uint8Array>>;
+  removed?: Record<string, string[]>;
+};
+const blobIdOf = (bytes: Uint8Array) =>
+  `sha256:${createHash("sha256").update(bytes).digest("hex")}`;
 type Session = { root: string; remote: Pick<Remote, "registry" | "storage"> };
 
 /**
@@ -43,16 +50,29 @@ type Session = { root: string; remote: Pick<Remote, "registry" | "storage"> };
 async function otherDevices(
   signature: `0x${string}`,
   held: Record<string, string[]>,
+  media: Media = {},
 ): Promise<Session["remote"]> {
   const keys = createStreamSyncKeyPorts(signature);
   const fixtures: Remote[] = [];
   for (const [connector, ids] of Object.entries(held)) {
     const fixture = await remoteFixture(keys, connector);
+    const bytes = media.blobs?.[connector] ?? {};
     await fixture.head(
       "items",
-      ids.map((id) => ({ id })),
-      { o: 1 },
+      ids.map((id) => ({
+        id,
+        ...(bytes[id] && { blob_ref: { blob_id: blobIdOf(bytes[id]) } }),
+      })),
+      { o: 1, blobs: Object.values(bytes).map((b) => ({ bytes: b })) },
     );
+    // A later full run that no longer lists these records tombstones them.
+    const gone = media.removed?.[connector];
+    if (gone)
+      await fixture.head(
+        "items",
+        ids.filter((id) => !gone.includes(id)).map((id) => ({ id })),
+        { o: 2 },
+      );
     fixtures.push(fixture);
   }
   const first = fixtures[0]!;
@@ -112,6 +132,7 @@ async function boot(
     methods?: string[];
     session?: Session;
     switched?: boolean;
+    media?: Media;
   } = {},
 ) {
   const root =
@@ -130,7 +151,7 @@ async function boot(
       streams: [
         {
           name: "items",
-          fields: ["id"],
+          fields: ["id", "blob_ref"],
           required_fields: ["id"],
           primary_key: ["id"],
         },
@@ -177,7 +198,8 @@ async function boot(
     declarationPaths.push(stalePath);
   }
   const remote =
-    options.session?.remote ?? (await otherDevices(signature, held));
+    options.session?.remote ??
+    (await otherDevices(signature, held, options.media));
   const context = await createServer(
     ServerConfigSchema.parse({
       tunnel: { enabled: false },
@@ -340,5 +362,61 @@ describe("a registered connection outranks held data for the same source", () =>
     const { access_token } = (await minted.json()) as { access_token: string };
     const response = await read(context, access_token, "?source=youtube");
     expect(response.status).toBe(404);
+  });
+});
+
+describe("a switched owner reads the blobs of a source no connector method here covers", () => {
+  const PHOTO = new Uint8Array([1, 2, 3, 4]);
+  const CLIP = new Uint8Array([9, 8, 7]);
+  const media: Media = {
+    blobs: { instagram: { a: PHOTO }, youtube: { x: CLIP } },
+  };
+  const held = { instagram: ["a"], youtube: ["x"] };
+
+  const blob = (context: ServerContext, token: string, bytes: Uint8Array) =>
+    context.app.request(`/v1/blobs/${blobIdOf(bytes)}`, {
+      headers: { authorization: `Bearer ${token}` },
+    });
+
+  it("returns a held source's own bytes to a token for that source", async () => {
+    const context = await boot(held, { media });
+    const instagram = (await readIds(context, "instagram")).token;
+    const response = await blob(context, instagram, PHOTO);
+    expect(response.status, await response.clone().text()).toBe(200);
+    expect(new Uint8Array(await response.arrayBuffer())).toEqual(PHOTO);
+    const youtube = (await readIds(context, "youtube")).token;
+    expect(
+      new Uint8Array(await (await blob(context, youtube, CLIP)).arrayBuffer()),
+    ).toEqual(CLIP);
+  });
+
+  it("refuses another source's blob, whichever source the token names", async () => {
+    const context = await boot(held, { media });
+    const instagram = (await readIds(context, "instagram")).token;
+    const crossed = await blob(context, instagram, CLIP);
+    expect(crossed.status).toBe(404);
+    expect((await crossed.json()).error.code).toBe("blob_not_found");
+  });
+
+  it("refuses the blob of a record a later run removed", async () => {
+    const context = await boot(held, {
+      media: { ...media, removed: { instagram: ["a"] } },
+    });
+    const instagram = (await mint(context, "instagram")).clone();
+    expect(instagram.status).toBe(200);
+    const { access_token } = (await instagram.json()) as {
+      access_token: string;
+    };
+    expect((await blob(context, access_token, PHOTO)).status).toBe(404);
+  });
+
+  it("serves nothing on an account that is not switched", async () => {
+    const context = await boot(held, { media, switched: false });
+    const { access_token } = (await (
+      await mint(context, "fixture-source")
+    ).json()) as { access_token: string };
+    // The account's mode is not known to be switched, so the stream-sync
+    // database is not consulted and the blob is refused.
+    expect((await blob(context, access_token, PHOTO)).status).toBe(503);
   });
 });

@@ -138,6 +138,8 @@ export interface PdppRecordsDeps {
   ) => string[];
   /** Re-read what the stream-sync database holds, before a mint or a read. */
   refreshHeldSources?: () => Promise<void>;
+  /** The streams the stream-sync database holds for a connection's connector. */
+  heldStreamsOf?: (instance: string) => readonly string[];
   /** The source a connector id names: a registered one, else one held. */
   sourceIdForConnector?: (connector: string) => string | undefined;
   readBlobBytes?: (
@@ -608,6 +610,10 @@ export function createPdppRecordsDeps(
         : [],
     readableInstancesForSource: (subject, sourceId) =>
       subject.toLowerCase() === subjectId ? readableInstancesOf(sourceId) : [],
+    heldStreamsOf: (instance) => {
+      const connector = heldConnectorOf(instance);
+      return connector ? (heldSources?.streamsOf(connector) ?? []) : [];
+    },
     // Real boot wiring for GET /v1/blobs/:blobId: reads the same store the
     // blob was ingested into, so this deployment can only ever serve bytes
     // it verifiably stored -- store.getBlobBytes re-verifies size/sha256
