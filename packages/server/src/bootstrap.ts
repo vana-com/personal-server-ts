@@ -1173,6 +1173,13 @@ async function bootstrapServer(
   }
   const localSyncSource =
     !isEnclave && serverOwner && masterKeySignature ? getLocalSync : undefined;
+  const switchedSourceDelete =
+    localSyncSource &&
+    createSwitchedSourceDeleteHold({
+      mode: accountStorageMode.read,
+      databaseFile: localDatabaseFile,
+      getDeleter: async () => (await localSyncSource()).deleter,
+    });
   /**
    * Late-bound PDPP importer.
    *
@@ -1746,13 +1753,7 @@ async function bootstrapServer(
                 signer: serverSigner,
               }),
             logger,
-            switchedSourceDelete:
-              localSyncSource &&
-              createSwitchedSourceDeleteHold({
-                mode: accountStorageMode.read,
-                databaseFile: localDatabaseFile,
-                getDeleter: async () => (await localSyncSource()).deleter,
-              }),
+            switchedSourceDelete,
           })
         : { state: "blocked", reason: "missing_owner_key_or_declarations" };
     if (nodeReplication.state === "blocked")
@@ -2111,29 +2112,35 @@ async function bootstrapServer(
     streamSyncSeed,
     legacyStoreImport: () => legacyStoreRunner?.report() ?? null,
     streamSyncIntake,
-    streamSyncConnectionDelete: localSyncSource
-      ? {
-          requestConnectionDelete: async (connector, request) => {
-            assertEraseAvailable();
-            const { deleter } = await localSyncSource();
-            // Reserve the stream-sync writer before the last check. Another
-            // boot cannot read through this writer or mistake its file for
-            // absent while an admitted request is saving a delete.
-            assertEraseAvailable();
-            return deleter.requestConnectionDelete(connector, request);
-          },
-          readConnectionLifetime: async (connector) =>
-            (await localSyncSource()).deleter.readConnectionLifetime(connector),
-          deleteStatus: async (connector) =>
-            (await localSyncSource()).deleter.deleteStatus(connector),
-          deleteStatusSnapshot: async (connector) =>
-            (await localSyncSource()).deleter.deleteStatusSnapshot(connector),
-          requestLegacyRetire: async (connector) =>
-            (await localSyncSource()).legacyRetirer.request(connector),
-          legacyRetireStatus: async (connector) =>
-            (await localSyncSource()).legacyRetirer.status(connector),
-        }
-      : null,
+    streamSyncConnectionDelete:
+      localSyncSource && switchedSourceDelete
+        ? {
+            requestConnectionDelete: (connector, request) =>
+              switchedSourceDelete.requestDelete(
+                assertEraseAvailable,
+                async () => {
+                  // The first check can refuse without opening local sync.
+                  // Hold its exclusive writer before the admission check:
+                  // a different boot must observe the journal or hold on open.
+                  const { deleter } = await localSyncSource();
+                  assertEraseAvailable();
+                  return deleter.requestConnectionDelete(connector, request);
+                },
+              ),
+            readConnectionLifetime: async (connector) =>
+              (await localSyncSource()).deleter.readConnectionLifetime(
+                connector,
+              ),
+            deleteStatus: async (connector) =>
+              (await localSyncSource()).deleter.deleteStatus(connector),
+            deleteStatusSnapshot: async (connector) =>
+              (await localSyncSource()).deleter.deleteStatusSnapshot(connector),
+            requestLegacyRetire: async (connector) =>
+              (await localSyncSource()).legacyRetirer.request(connector),
+            legacyRetireStatus: async (connector) =>
+              (await localSyncSource()).legacyRetirer.status(connector),
+          }
+        : null,
     streamScopeResolver,
     // Shutdown stops admission before the database closes.
     streamSyncAdmitting: () => !backgroundClosed,

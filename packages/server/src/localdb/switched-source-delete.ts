@@ -12,17 +12,17 @@ function describeError(error: unknown): string {
 }
 
 /**
- * Observe old switched deletes and drive them to completion. A replica boot
- * refuses new switched deletes at admission, so the observed journal can
- * only lose debt. Admission checks after opening the stream-sync writer:
- * an earlier admission already has a file and holds its exclusive writer.
- * A change of account mode invalidates the observation.
+ * Owns switched delete admission and observes the durable journal. The
+ * stream-sync writer excludes other boots. The in-process reservation
+ * covers the gap between admission and the journal write on that writer.
  */
 export function createSwitchedSourceDeleteHold(input: {
   mode(): AccountStorageModeValue;
   databaseFile(): string;
   getDeleter(): Promise<Deleter>;
 }) {
+  let planning = 0;
+  let observation = 0;
   let checked: { mode: AccountStorageModeValue; reason?: string } | undefined;
   let resuming: Promise<void> | undefined;
   let resumeError: string | undefined;
@@ -54,20 +54,40 @@ export function createSwitchedSourceDeleteHold(input: {
   }
 
   return {
+    async requestDelete<T>(
+      assertEraseAvailable: () => void,
+      request: () => Promise<T>,
+    ): Promise<T> {
+      planning++;
+      try {
+        assertEraseAvailable();
+        // An admitted request can now alter the journal. Invalidate any
+        // probe already in flight as well as its last published result.
+        observation++;
+        checked = undefined;
+        return await request();
+      } finally {
+        planning--;
+      }
+    },
     // Read synchronously inside the receiver's write transaction.
     reason(): string | undefined {
+      if (planning > 0) return "switched source deletion is being planned";
       if (checked?.mode !== input.mode())
         return "switched source deletion status has not been verified for the current account mode";
       return checked.reason;
     },
     async refresh(signal: AbortSignal): Promise<void> {
+      if (planning > 0) return;
+      const probe = ++observation;
       const mode = input.mode();
       checked = undefined;
       try {
         const { reason, deleter } = await abortable(signal, () =>
           switchedSourceDeletesOwed(mode),
         );
-        if (signal.aborted || mode !== input.mode()) return;
+        if (signal.aborted || probe !== observation || mode !== input.mode())
+          return;
         checked = { mode, reason };
         if (deleter && !resuming)
           resuming = deleter
@@ -84,7 +104,7 @@ export function createSwitchedSourceDeleteHold(input: {
               resuming = undefined;
             });
       } catch (error) {
-        if (!signal.aborted)
+        if (!signal.aborted && probe === observation)
           checked = {
             mode,
             reason: `could not check switched source deletions: ${describeError(error)}`,

@@ -77,7 +77,6 @@ export function createReplicaTransportWorker(
     db: Database;
     exporter: ReplicationExport;
     receiver: ReturnType<typeof createReplicaReceiver>;
-    assertSwitchedSourceWriteOpen?: () => void;
     /** Narrow deterministic seam for failures at the staging-store boundary. */
     createStagingStore?: typeof createReplicaStagingStore;
   },
@@ -124,7 +123,7 @@ export function createReplicaTransportWorker(
   const host: ReplicaEngineHost<C> = {
     compactCanonical: (bytes) =>
       sync(() => {
-        compactor.step(bytes);
+        if (receiver.sourceWriteOpen()) compactor.step(bytes);
       }),
     run,
     immediate: (effect) =>
@@ -140,6 +139,7 @@ export function createReplicaTransportWorker(
     cleanup: (effect) => {
       run(effect);
     },
+    assertPayloadWriteOpen: () => sync(() => receiver.assertSourceWriteOpen()),
     captureWrites: (effect) => sync(() => captureWrites(db, () => run(effect))),
     randomId: () => randomUUID(),
     door: {
@@ -192,16 +192,10 @@ export function createReplicaTransportWorker(
       const store = create({
         db,
         ...input,
-        assertOpen: () => {
-          input.assertOpen?.();
-          deps.assertSwitchedSourceWriteOpen?.();
-        },
+        assertSourceWriteOpen: receiver.assertSourceWriteOpen,
       });
       return {
-        begin: (admission) => {
-          deps.assertSwitchedSourceWriteOpen?.();
-          return store.begin(admission);
-        },
+        begin: (admission) => store.begin(admission),
         verify: (handle, expected) =>
           store.verify(handle as Parameters<typeof store.verify>[0], expected),
         attach: (handle, expected) =>

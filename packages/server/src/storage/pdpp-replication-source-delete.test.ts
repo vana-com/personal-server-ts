@@ -10,13 +10,21 @@
  * replication host checks through its switched source delete hold.
  */
 import Database from "better-sqlite3";
+import { createHash } from "node:crypto";
+import {
+  admit,
+  ReplicaByteBudget,
+} from "@opendatalabs/personal-server-ts-core/replication/limits";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import type { ReplicaOperation } from "@opendatalabs/personal-server-ts-core/replication/envelope";
 import type { MergeContext } from "@opendatalabs/personal-server-ts-core/replication/merge-plan";
-import { PdppBindingError } from "./pdpp-records-sqlite-store.js";
+import {
+  createSqliteRecordStore,
+  PdppBindingError,
+} from "./pdpp-records-sqlite-store.js";
 import { createTestReplicaSigner } from "@opendatalabs/personal-server-ts-core/replication/writer-identity.test-utils";
 import type { DeclarationSnapshot } from "@opendatalabs/personal-server-ts-core/pdpp";
 import type { AccountStorageModeValue } from "@opendatalabs/personal-server-ts-core/api";
@@ -32,6 +40,7 @@ import { createReplicaRecordStore } from "./pdpp-replica-canonical-port.js";
 import { createReplicaReceiver } from "./pdpp-replication-receiver.js";
 import * as transportModule from "./pdpp-replication-transport.js";
 import { createNodeReplication } from "./pdpp-replication-host.js";
+import { createReplicaStagingStore } from "./pdpp-replica-staging.js";
 import { sourceDeleteJournal } from "./source-delete-journal.js";
 import {
   CONNECTOR,
@@ -72,10 +81,15 @@ function scratch(): string {
 }
 
 /** A replicated device that already holds `conn_a`, with its receiver. */
-function device(initial = declarations) {
+function device(
+  initial = declarations,
+  sourceDeleteHold?: () => string | undefined,
+) {
   let known = initial;
   const db = new Database(join(scratch(), "db.sqlite"));
-  const store = createReplicaRecordStore(db);
+  const store = createReplicaRecordStore(db, {
+    sourceDeleteHold: () => sourceDeleteHold?.(),
+  });
   closers.push(() => {
     if (db.open) store.close();
   });
@@ -108,7 +122,10 @@ function device(initial = declarations) {
   };
 }
 
-const upsert = (connectionId = "conn_a", counter = 20): ReplicaOperation => ({
+const upsert = (
+  connectionId = "conn_a",
+  counter = 20,
+): Extract<ReplicaOperation, { kind: "upsert" }> => ({
   kind: "upsert",
   owner: "owner",
   sourceId,
@@ -470,6 +487,220 @@ async function interruptedSwitchedDelete(eraseLegacy: () => Promise<void>) {
   return { hold, restarted, attempts: () => attempts };
 }
 
+it("keeps a retained upsert and its blob out of canonical storage while a switched delete is owed", async () => {
+  const finishErase = deferred();
+  const deleting = await interruptedSwitchedDelete(() => finishErase.promise);
+  const resume = vi.spyOn(deleting.restarted.sync.deleter, "resumeDeletes");
+  // This receiver already held evidence when the delete became owed.
+  let readHold: () => string | undefined = () => undefined;
+  const d = device([], () => readHold());
+  const credential = "replica-secret";
+  const bytes = Buffer.from("peer blob");
+  const blobId = `sha256:${createHash("sha256").update(bytes).digest("hex")}`;
+  const blob = {
+    blobId,
+    sha256: blobId,
+    sizeBytes: bytes.length,
+    mimeType: "text/plain",
+  };
+  d.receiver.import({
+    credential,
+    envelope: envelope([
+      {
+        ...registration(),
+        kind: "blob-claim",
+        revision: { counter: 19, writerId: "remote", operationId: "claim" },
+        blob,
+      },
+      {
+        ...upsert(),
+        blobs: [blob],
+        data: {
+          ...upsert().data,
+          blob_ref: {
+            blob_id: blobId,
+            sha256: blobId.slice(7),
+            size_bytes: bytes.length,
+            mime_type: blob.mimeType,
+          },
+        },
+      },
+    ]),
+    blobs: [{ blobId, bytes }],
+  });
+  try {
+    const signal = new AbortController().signal;
+    await deleting.hold.refresh(signal);
+    readHold = deleting.hold.reason;
+    expect(readHold()).toContain("switched source deletion is unfinished");
+
+    d.declare(declarations);
+    const page = { operations: 20, bytes: 64 * 1024 };
+    expect(
+      d.receiver.reconcileStep({ credential, restart: true, page }).complete,
+    ).toBe(false);
+    d.receiver.retry({ credential });
+    expect(d.receiver.explainState({ credential })).toEqual([]);
+    expect(d.store.getRecord("conn_a", "messages", "a")).toBeUndefined();
+    expect(d.store.getBlobMeta(blobId)).toBeUndefined();
+    expect(d.store.getBlobBytes(blobId)).toBeUndefined();
+
+    finishErase.resolve();
+    await resume.mock.results[0]!.value;
+    await deleting.hold.refresh(signal);
+    expect(readHold()).toBeUndefined();
+    d.receiver.retry({ credential });
+    expect(d.store.getRecord("conn_a", "messages", "a")?.data).toMatchObject({
+      text: "peer payload",
+    });
+    expect(d.store.getBlobBytes(blobId)).toEqual(new Uint8Array(bytes));
+  } finally {
+    finishErase.resolve();
+    await deleting.restarted.sync.close();
+  }
+});
+
+it("fences the first replica capture between switched delete admission and intent save", async () => {
+  const dbFile = tempDbFile();
+  const atIntentSave = deferred();
+  const saveIntent = deferred();
+  const erasing = deferred();
+  const finishErase = deferred();
+  const w = await world({
+    streams: 1,
+    database: () => openBetterSqlite3(dbFile),
+  });
+  const local = await w.device("first", {
+    dbFile,
+    eraseLegacy: async () => {
+      erasing.resolve();
+      await finishErase.promise;
+    },
+  });
+  await local.begin("unpublished", { connect: true });
+  const { deleter } = local.sync;
+  const hold = createSwitchedSourceDeleteHold({
+    mode: () => "switched",
+    databaseFile: () => dbFile,
+    getDeleter: async () => deleter,
+  });
+  const signal = new AbortController().signal;
+  await hold.refresh(signal);
+  expect(hold.reason()).toBeUndefined();
+  const batch = local.db.batch.bind(local.db);
+  vi.spyOn(local.db, "batch").mockImplementation(async (statements) => {
+    if (
+      statements.some(({ sql }) =>
+        sql.startsWith("INSERT OR REPLACE INTO delete_intents"),
+      )
+    ) {
+      atIntentSave.resolve();
+      await saveIntent.promise;
+    }
+    return batch(statements);
+  });
+
+  const db = new Database(join(scratch(), "index.db"));
+  closers.push(() => db.close());
+  const canonical = createSqliteRecordStore(db);
+  canonical.registerConnection({
+    instance: "conn_a",
+    sourceId,
+    method: "collector",
+    label: "A",
+  });
+  const baseline = { owner: "owner", declarations: [{ sourceId, binding }] };
+  const requested = hold.requestDelete(
+    () => {
+      expect(hold.reason()).toContain("being planned");
+      expect(
+        db
+          .prepare(
+            "SELECT 1 FROM sqlite_master WHERE name='pdpp_replica_own_writes'",
+          )
+          .get(),
+      ).toBeUndefined();
+    },
+    () => deleter.requestConnectionDelete(CONNECTOR),
+  );
+  try {
+    await Promise.race([atIntentSave.promise, requested]);
+    expect(await deleter.deletesOwed()).toBe(false);
+    await hold.refresh(signal);
+    const replica = createReplicaRecordStore(db, {
+      sourceDeleteHold: hold.reason,
+    });
+    fenced(() => replica.replication.beginBaseline(baseline));
+    expect(
+      db.prepare("SELECT 1 FROM pdpp_replica_operations").get(),
+    ).toBeUndefined();
+
+    saveIntent.resolve();
+    await requested;
+    await erasing.promise;
+    await hold.refresh(signal);
+    expect(hold.reason()).toContain("unfinished");
+    // The erasure path is allowed while a capture of the same source is held.
+    replica.deleteConnection("conn_a");
+    fenced(() => replica.replication.beginBaseline(baseline));
+    const settled = deleter.resumeDeletes();
+    finishErase.resolve();
+    await settled;
+    expect(await deleter.deletesOwed()).toBe(false);
+    await hold.refresh(signal);
+    expect(hold.reason()).toBeUndefined();
+    replica.replication.beginBaseline(baseline);
+  } finally {
+    saveIntent.resolve();
+    finishErase.resolve();
+    await requested.catch(() => undefined);
+    await local.sync.close();
+  }
+});
+
+it("can discard a staged download while switched deletion holds its writes", async () => {
+  let held = false;
+  const d = device(declarations, () =>
+    held ? "switched source deletion is unfinished" : undefined,
+  );
+  const stage = createReplicaStagingStore({
+    db: d.db,
+    repositoryId: "replica-repo",
+    owner: "owner",
+    assertSourceWriteOpen: d.store.assertSourceWriteOpen,
+  });
+  const admission = admit(
+    { totalBytes: 3, fragments: [{ bytes: 3 }] },
+    new ReplicaByteBudget(100),
+    {
+      repositoryId: "replica-repo",
+      owner: "owner",
+      manifestDigest: "sha256:manifest",
+    },
+  );
+  if ("kind" in admission) throw new Error("expected admission");
+  const staged = stage.begin(admission);
+  staged.write(Uint8Array.of(1));
+  held = true;
+  fenced(() => stage.begin(admission));
+  fenced(() => staged.write(Uint8Array.of(2)));
+  fenced(() => staged.complete());
+  expect(
+    d.db
+      .prepare("SELECT bytes FROM pdpp_binary_chunks WHERE namespace='staging'")
+      .all(),
+  ).toEqual([{ bytes: Buffer.from([1]) }]);
+  staged.abort();
+  expect(
+    d.db.prepare("SELECT 1 FROM pdpp_transport_staged_objects").get(),
+  ).toBeUndefined();
+  expect(
+    d.db
+      .prepare("SELECT 1 FROM pdpp_binary_chunks WHERE namespace='staging'")
+      .get(),
+  ).toBeUndefined();
+});
+
 it("holds the first baseline until a switched delete finishes, sharing one erase with a concurrent client sync", async () => {
   const eraseStarted = deferred();
   const finishErase = deferred();
@@ -563,6 +794,40 @@ it("fences an already-baselined host's peer writes inside receiver persistence w
   } finally {
     finishErase.resolve();
     await runtime.driver.stop(1_000);
+    await deleting.restarted.sync.close();
+  }
+});
+
+it("rolls back transport writer rebaseline while a switched delete is owed", async () => {
+  const h = bootWithReplication();
+  await step(h.runtime);
+  await h.runtime.driver.stop(1_000);
+  h.db
+    .prepare("UPDATE pdpp_transport_state SET writer='previous-writer'")
+    .run();
+
+  const finishErase = deferred();
+  const deleting = await interruptedSwitchedDelete(() => finishErase.promise);
+  const runtime = h.boot({ switchedSourceDelete: deleting.hold });
+  try {
+    await deleting.hold.refresh(new AbortController().signal);
+    expect(deleting.hold.reason()).toContain("unfinished");
+    const before = counts(h.db);
+    const checkpoint = runtime.store.replication.getBaselineCheckpoint();
+    await expect(
+      runtime.worker.step({ budget: { units: 1 } }),
+    ).rejects.toMatchObject({
+      reason: "source_delete_in_progress",
+    });
+    expect(counts(h.db)).toEqual(before);
+    expect(runtime.store.replication.getBaselineCheckpoint()).toBe(checkpoint);
+    expect(
+      h.db.prepare("SELECT writer FROM pdpp_transport_state").get(),
+    ).toEqual({
+      writer: "previous-writer",
+    });
+  } finally {
+    finishErase.resolve();
     await deleting.restarted.sync.close();
   }
 });

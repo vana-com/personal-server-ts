@@ -35,9 +35,7 @@ import {
 import { createReplicaReceiver } from "./pdpp-replication-receiver.js";
 import { createReplicaTransportWorker } from "./pdpp-replication-transport.js";
 import { enableReplicaWriterIdentity } from "./pdpp-replica-writer-identity.js";
-import { existingSourceDeleteJournal } from "./source-delete-journal.js";
 import type { SwitchedSourceDeleteHold } from "../localdb/switched-source-delete.js";
-import { PdppBindingError } from "./pdpp-records-sqlite-store.js";
 
 /**
  * Desktop step bound (host contract §6): 50 units, 64 MiB. Bytes stay
@@ -94,13 +92,11 @@ export function createNodeReplication(input: {
   if (plan.state === "blocked") return plan;
   const { owner, environment } = plan;
   const switchedDelete = input.switchedSourceDelete;
-  const assertSwitchedSourceWriteOpen = () => {
-    if (switchedDelete?.reason())
-      throw new PdppBindingError("source_delete_in_progress");
-  };
   let context = plan.context;
   let ports: ReplicationNetworkPorts;
-  const store = createReplicaRecordStore(input.db);
+  const store = createReplicaRecordStore(input.db, {
+    sourceDeleteHold: switchedDelete?.reason,
+  });
   // After a baseline or rebinding, trust every binding the database retained
   // (host contract §4.5): own operations in flight and peers that have not
   // upgraded yet still name the older ones.
@@ -137,7 +133,6 @@ export function createNodeReplication(input: {
     owner,
     authenticate: (presented) => (presented === credential ? owner : undefined),
     declarations: () => context.declarations,
-    assertSwitchedSourceWriteOpen,
   });
   const worker = createReplicaTransportWorker({
     db: input.db,
@@ -157,7 +152,6 @@ export function createNodeReplication(input: {
       environment,
     },
     ...input.worker,
-    assertSwitchedSourceWriteOpen,
   });
   // The first enable: the writer identity must exist before the baseline
   // journals anything, and establishing it needs the roster (network). So the
@@ -175,14 +169,9 @@ export function createNodeReplication(input: {
   // Existing replica history cannot be erased. The first baseline must
   // wait for both journals. After that, the receiver checks the canonical
   // journal per source, and the host pauses for switched debt.
-  const firstBaselineHold = () =>
-    switchedDelete?.reason() ??
-    ((existingSourceDeleteJournal(input.db)?.pending().length ?? 0) > 0
-      ? "canonical source deletion is unfinished"
-      : undefined);
   const captureFirstBaseline = input.db.transaction(() => {
-    const reason = firstBaselineHold();
-    if (!reason) baseline();
+    const reason = store.sourceWriteHoldReason();
+    if (reason === undefined) baseline();
     return reason;
   }).immediate;
   let holdStartedAt: number | undefined;
@@ -206,7 +195,9 @@ export function createNodeReplication(input: {
     async step(step) {
       await switchedDelete?.refresh(step.signal);
       if (step.signal.aborted) return idle();
-      const reason = ready ? switchedDelete?.reason() : firstBaselineHold();
+      const reason = ready
+        ? switchedDelete?.reason()
+        : store.sourceWriteHoldReason();
       if (reason) return hold(reason);
       if (!ready) {
         const own = await enableReplicaWriterIdentity({

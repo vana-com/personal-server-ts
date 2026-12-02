@@ -137,7 +137,6 @@ export function createReplicaReceiver(deps: {
   owner: string;
   authenticate: (credential: unknown) => string | undefined;
   declarations: () => MergeContext["declarations"];
-  assertSwitchedSourceWriteOpen?: () => void;
   enabled?: boolean;
   visibilityPolicy?: ReplicaVisibilityPolicy;
 }) {
@@ -181,7 +180,6 @@ export function createReplicaReceiver(deps: {
   }
   // These assertions run inside the same write transaction as the payload.
   function assertSourceWritesOpen(operations: readonly ReplicaOperation[]) {
-    deps.assertSwitchedSourceWriteOpen?.();
     for (const op of operations)
       store.assertSourceWriteOpen(op.connectionId, op.sourceId);
   }
@@ -1361,6 +1359,9 @@ export function createReplicaReceiver(deps: {
     atomically<T>(run: () => T): T {
       return view.exclusive(run);
     },
+    /** Shared payload admission for transport writers that have no decoded source yet. */
+    assertSourceWriteOpen: store.assertSourceWriteOpen,
+    sourceWriteOpen: store.sourceWriteOpen,
     /** A full reconcile pass over retained history, finished in this call. */
     retry(input: { credential: unknown }): ReplicaMergePlan {
       authorize(input.credential);

@@ -671,7 +671,12 @@ export interface SqliteRecordStoreOptions {
    * Replication, built after the canonical schema migrated. Absent, the store
    * reads and writes only canonical tables. See pdpp-replica-canonical-port.ts.
    */
-  replica?: (db: Database) => ReplicaCanonicalPort;
+  replica?: (
+    db: Database,
+    assertSourceWriteOpen: () => void,
+  ) => ReplicaCanonicalPort;
+  /** Shared with the switched deleter for the lifetime of this boot. */
+  sourceDeleteHold?: () => string | undefined;
 }
 
 export function createSqliteRecordStore(
@@ -690,8 +695,10 @@ export function createSqliteRecordStore(
   resetConnection(instance: string): PdppInstanceBinding;
   listHeldStreams(instance: string): string[];
   hasHeldSourceData(instance: string): boolean;
-  assertSourceWriteOpen(instance: string, sourceId?: string): void;
-  sourceWriteOpen(instance: string): boolean;
+  /** Omit the instance for writes that copy unclassified or whole-store data. */
+  assertSourceWriteOpen(instance?: string, sourceId?: string): void;
+  sourceWriteHoldReason(): string | undefined;
+  sourceWriteOpen(instance?: string): boolean;
   backfillSourceForDelete(instance: string, sourceId: string): void;
   getInstanceBinding(instance: string): PdppInstanceBinding;
   /**
@@ -769,9 +776,16 @@ export function createSqliteRecordStore(
   const bindingSource = db.prepare(
     "SELECT source_id FROM pdpp_instance_binding WHERE instance = ?",
   );
-  function assertSourceWriteOpen(instance: string, sourceId?: string): void {
+  function sourceWriteHoldReason(
+    instance?: string,
+    sourceId?: string,
+  ): string | undefined {
+    const switched = options.sourceDeleteHold?.();
+    if (switched !== undefined) return switched;
     const sourceDeletes = existingSourceDeleteJournal(db);
     if (!sourceDeletes?.pending().length) return;
+    const canonical = "canonical source deletion is unfinished";
+    if (instance === undefined) return canonical;
     const stored = bindingSource.get(instance) as
       { source_id: string | null } | undefined;
     try {
@@ -782,25 +796,20 @@ export function createSqliteRecordStore(
       if (sourceId !== undefined && sourceId !== stored?.source_id)
         sourceDeletes.admission.check({ instance, sourceId });
     } catch (error) {
-      if (error instanceof SourceWriteFencedError)
-        throw new PdppBindingError("source_delete_in_progress");
+      if (error instanceof SourceWriteFencedError) return canonical;
       throw error;
     }
   }
-  function sourceWriteOpen(instance: string): boolean {
-    try {
-      assertSourceWriteOpen(instance);
-      return true;
-    } catch (error) {
-      if (
-        error instanceof PdppBindingError &&
-        error.reason === "source_delete_in_progress"
-      )
-        return false;
-      throw error;
-    }
+  function sourceWriteOpen(instance?: string, sourceId?: string): boolean {
+    if (!db.inTransaction)
+      throw new Error("source write admission requires a transaction");
+    return sourceWriteHoldReason(instance, sourceId) === undefined;
   }
-  const replica = options.replica?.(db);
+  function assertSourceWriteOpen(instance?: string, sourceId?: string): void {
+    if (!sourceWriteOpen(instance, sourceId))
+      throw new PdppBindingError("source_delete_in_progress");
+  }
+  const replica = options.replica?.(db, assertSourceWriteOpen);
   /**
    * Every connection-scoped write enters through this quarantine boundary.
    * Without replication a top-level call begins the transaction main began:
@@ -2306,7 +2315,11 @@ export function createSqliteRecordStore(
     return blobBytes.readVerified(meta) !== undefined;
   }
 
-  function storeBlobBytes(bytes: Uint8Array, mimeType: string): PdppBlobMeta {
+  function storeBlobBytes(
+    bytes: Uint8Array,
+    mimeType: string,
+    instance?: string,
+  ): PdppBlobMeta {
     const blobId = blobIdForBytes(bytes);
     const sha256 = blobId.slice("sha256:".length);
     const candidate: PdppBlobMeta = {
@@ -2322,6 +2335,7 @@ export function createSqliteRecordStore(
     // row" and race to insert, or one could complete a metadata-only row
     // while another concurrently overwrites it.
     const run = db.transaction((): PdppBlobMeta => {
+      if (replica) assertSourceWriteOpen(instance);
       blobBytes.clearMalformed(blobId);
       const existing = getBlobMeta(blobId);
 
@@ -2361,7 +2375,7 @@ export function createSqliteRecordStore(
       return candidate;
     });
 
-    return run();
+    return replica ? run.immediate() : run();
   }
 
   function storeBlobBytesForInstance(input: {
@@ -2385,7 +2399,7 @@ export function createSqliteRecordStore(
       if (binding.method !== input.method) {
         throw new PdppBindingError("instance_bound_to_other_method");
       }
-      const meta = storeBlobBytes(input.bytes, input.mimeType);
+      const meta = storeBlobBytes(input.bytes, input.mimeType, input.instance);
       db.prepare(
         `INSERT INTO pdpp_blob_claims (blob_id, instance, generation)
          VALUES (?, ?, ?)
@@ -2415,6 +2429,7 @@ export function createSqliteRecordStore(
     hasHeldSourceData,
     assertSourceWriteOpen,
     sourceWriteOpen,
+    sourceWriteHoldReason,
     backfillSourceForDelete,
     ingestBatch,
     getInstanceBinding,
@@ -2471,13 +2486,22 @@ export function createSqliteRecordStore(
     changesSince: (stream, options) => changesSince(stream, options),
     changesSinceForInstances: changesSince,
     listStreams,
-    putBlobMeta: (meta: PdppBlobMeta) =>
-      putBlobStmt.run({
-        blob_id: meta.blobId,
-        mime_type: meta.mimeType,
-        size_bytes: meta.sizeBytes,
-        sha256: meta.sha256,
-      }),
+    putBlobMeta: (meta: PdppBlobMeta) => {
+      const write = () =>
+        putBlobStmt.run({
+          blob_id: meta.blobId,
+          mime_type: meta.mimeType,
+          size_bytes: meta.sizeBytes,
+          sha256: meta.sha256,
+        });
+      if (!replica) return write();
+      return db
+        .transaction(() => {
+          assertSourceWriteOpen();
+          return write();
+        })
+        .immediate();
+    },
     getBlobMeta,
     storeBlobBytes,
     getBlobBytes,
