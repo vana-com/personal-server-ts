@@ -2056,6 +2056,43 @@ describe("an unswitched account deletes a taken-over source through its connecto
     expect(connectionRows(accountOne)).toBe(0);
   });
 
+  it("finishes a source delete accepted before replica tables existed once a restart creates them", async () => {
+    await collectActivity();
+    await legacyWrite("oura.activity", COVERED_A1);
+    // Accepted with no replica tables: the intent is durable and the source
+    // is write-fenced, then the process stops before the erase.
+    beforeSourceScopeDelete = () => {
+      throw new Error("interrupted before startup");
+    };
+    expect((await deleteSource()).status).toBeGreaterThanOrEqual(500);
+    expect(pendingIntents()).toHaveLength(1);
+    await ctx!.cleanup();
+    beforeSourceScopeDelete = undefined;
+    // The restart that enables replication creates the tables first.
+    indexDb((db) => ensureReplicaSchema(db));
+    ctx = await boot();
+    // Resume completes the committed delete; it never re-decides admission.
+    await vi.waitFor(() => expect(pendingIntents()).toEqual([]), {
+      timeout: 3000,
+    });
+    expect(connectionRows(accountOne)).toBe(0);
+    expect(
+      ctx!.indexManager.findLatestByScope("oura.activity"),
+    ).toBeUndefined();
+    // The fence is gone: the same connection collects again.
+    await replace(
+      await ownerPdppToken(),
+      "activity",
+      [day("a2", "2026-09-02")],
+      "2026-09-11T06:00:00Z",
+      accountOne,
+      2,
+    );
+    expect(ids((await ownerGet("/v1/data/oura.activity")).text)).toEqual([
+      "a2",
+    ]);
+  });
+
   it("erases an attachment uploaded after a prior source reset", async () => {
     await collectActivity();
     expect((await deleteSource()).status).toBe(202);

@@ -497,12 +497,7 @@ export async function deleteCanonicalSource(
         }),
       ));
     if (!intent) return null;
-    return (
-      (await journal.run(intent, () => {
-        protocol.assertEraseAvailable?.();
-        return run(intent);
-      })) ?? []
-    );
+    return (await journal.run(intent, () => run(intent))) ?? [];
   } catch (err) {
     if (err instanceof NotTakenOver) return null;
     throw err;

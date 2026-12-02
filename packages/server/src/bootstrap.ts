@@ -1127,15 +1127,15 @@ async function bootstrapServer(
           resolveArtifact: (digest) =>
             manifestArtifactResolver(pdppAuth?.retainedManifests ?? [])(digest),
           streamScopeManifests: () => pdppAuth?.retainedManifests ?? [],
-          eraseLegacy: (connector) => {
-            assertEraseAvailable();
-            return eraseConnectorLeftovers(connector, {
+          // Replica erasure is refused only at request admission, before the
+          // first write. A delete that is already durable runs to the end.
+          eraseLegacy: (connector) =>
+            eraseConnectorLeftovers(connector, {
               storage: rawDataStorage,
               ...(syncManager && { syncManager }),
               pdpp: pdppConnections,
               manifests: pdppAuth?.retainedManifests ?? [],
-            });
-          },
+            }),
           // A deleted connection's encrypted log objects leave storage once
           // its delete settled. Only a server that deletes from storage can
           // (see `logErasurePorts`); the ports are read when an erasure runs.
