@@ -111,8 +111,7 @@ DeleteBlocked ==
   \/ pc["delete"] = "start" /\ localQueue # "none"
   \/ pc["delete"] = "local" /\ ~(localQueue = "delete" /\ ~cleanupObligation)
   \/ pc["delete"] = "waitManager" /\ managerQueue # "none"
-  \/ pc["delete"] = "manager" /\ legacySeal # "none"
-  \/ pc["delete"] = "seal" /\ scopeLock # "none"
+  \/ pc["delete"] = "seal" /\ legacySeal # "none"
   \/ pc["delete"] = "scope" /\ scopeLock # "none"
   \/ pc["delete"] = "done" /\ FALSE
   \/ pc["delete"] = "released" /\ FALSE
