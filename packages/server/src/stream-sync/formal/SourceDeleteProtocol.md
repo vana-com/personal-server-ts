@@ -58,16 +58,29 @@ whose source is unknown wait for all canonical intents. A switched hold
 closes both paths.
 
 The switched hold starts closed and opens after a current journal read
-confirms there is no intent or an unopened database is absent. A switched
-delete reserves the hold before the
-replica-schema admission check and any async planning. A current probe
-cannot clear the reservation. The delete opens the exclusive stream-sync
-writer before the final admission check, so other boots either read a
-journal after that writer closes or stay held. A request that passes the
-check invalidates older probes. When the request returns, a new journal read
-must confirm the intent is gone before payload writes resume. Landing clears
-the intent after local purge and legacy erasure. Cleanup paths can still
-erase canonical data and release staged bytes during a hold.
+confirms there is no intent or the stream-sync database is absent. A routine
+probe keeps that result usable while the mode and Account generation match.
+A failed probe closes the write gate. A switched delete reserves the hold before
+the replica-schema admission check and any async planning. An admitted
+request invalidates the last check and any pending probe. After the request,
+a new read must confirm the intent is gone before payload writes resume.
+Cleanup can still erase canonical data and release staged bytes during a hold.
+
+The owner delete route and embedded callers create switched intents through
+the same LocalSync facade in `server/src/bootstrap.ts`. It holds the
+exclusive stream-sync writer and takes the reservation before the final
+replica-schema check. On a shared root, an older
+writer that passed that check already opened the stream-sync database.
+A switched probe must acquire that writer's lock before reading the journal.
+An unswitched probe holds if it finds the database. A delete that opens the
+database after a replica host's absence check will find the replica schema
+already installed and be refused.
+
+Recovery in `core/src/localdb/delete.ts` can record fences on an existing
+intent and clear it when landing finishes or is superseded. It loads the
+intent under the same per-connector delete queue as admission, and waits
+for all pending journal updates before clearing it. Client sync, retry,
+startup recovery and run intake all use that landing path.
 
 ## Writer boundaries
 
@@ -130,6 +143,23 @@ before taking the manager queue. `CurrentOrder.cfg` reached
 
 The source model covers one full server and bounded interleavings.
 It represents each journal with the same intent bit on its own path.
-The model abstracts the async journal probe, recovery I/O and process
-exclusion. PS-Lite and erasure of existing replica history are outside its
-scope.
+It abstracts recovery I/O and process exclusion. PS-Lite and erasure of
+existing replica history are outside its scope.
+
+`SwitchedDeleteRefresh.tla` models the async journal check used by
+`server/src/localdb/switched-source-delete.ts`. It bounds the check counter
+to three steps with overlapping probes and one delete admission. It covers
+two changes to the Account authority, including a reset that preserves the
+mode. The model checks that a pending intent or failed probe holds writes
+and that a routine probe preserves a current clean check until it settles.
+
+```sh
+nice -n 19 npx -y everystate@0.4.2 -workers 1 \
+  -config "$PWD/SwitchedDeleteRefresh.cfg" "$PWD/SwitchedDeleteRefresh.tla"
+```
+
+| Configuration                          | Distinct states | Result                                                                             |
+| -------------------------------------- | --------------: | ---------------------------------------------------------------------------------- |
+| `SwitchedDeleteRefresh.cfg`            |             926 | Pass                                                                               |
+| `SwitchedDeleteRefreshClearsCheck.cfg` |              31 | `HealthyRefreshKeepsWritesOpen` fails when a routine probe clears a clean reading. |
+| `SwitchedDeleteRefreshStaleProbe.cfg`  |              84 | `WritesRequireClearJournal` fails when an older clean probe reopens a held gate.   |

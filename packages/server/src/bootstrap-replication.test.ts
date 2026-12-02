@@ -10,7 +10,16 @@ import { tmpdir } from "node:os";
 import Database from "better-sqlite3";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { ServerConfigSchema } from "@opendatalabs/personal-server-ts-core/schemas";
-import { createServer, type ServerContext } from "./bootstrap.js";
+import { createStreamSyncKeyPorts } from "../../core/src/stream-sync/crypto.js";
+import { testStampClock } from "../../core/src/test-utils/stamp-clock.js";
+import {
+  createServer,
+  type CreateServerOptions,
+  type ServerContext,
+} from "./bootstrap.js";
+import { remoteFixture } from "./localdb/apply-fixture.test-utils.js";
+import * as sqliteModule from "./localdb/better-sqlite3-driver.js";
+import * as switchedDeleteModule from "./localdb/switched-source-delete.js";
 
 vi.mock(import("node:fs/promises"), async (importOriginal) => {
   const fs = await importOriginal();
@@ -65,9 +74,10 @@ afterEach(async () => {
   await rm(tempDir, { recursive: true, force: true });
   vi.unstubAllEnvs();
   vi.mocked(access).mockReset();
+  vi.restoreAllMocks();
 });
 
-async function boot(replication: boolean) {
+async function boot(replication: boolean, options?: CreateServerOptions) {
   const dir = join(tempDir, "declarations");
   await mkdir(dir, { recursive: true });
   const path = join(dir, "claude.json");
@@ -85,7 +95,7 @@ async function boot(replication: boolean) {
         methods: [{ method_id: "claude", declaration_path: path }],
       },
     }),
-    { serverDir: tempDir, dataDir: join(tempDir, "data") },
+    { serverDir: tempDir, dataDir: join(tempDir, "data"), ...options },
   );
   return ctx;
 }
@@ -187,3 +197,84 @@ it("holds replica startup when access to the stream-sync database fails with EAC
   );
   expect(report?.nextWake).toBeLessThanOrEqual(Date.now() + 5_000);
 }, 60_000);
+
+it.each(["owner route", "server context"] as const)(
+  "reserves the switched write hold through the %s before saving the intent",
+  async (entrypoint) => {
+    const holdFactory = vi.spyOn(
+      switchedDeleteModule,
+      "createSwitchedSourceDeleteHold",
+    );
+    const driverFactory = vi.spyOn(sqliteModule, "openBetterSqlite3");
+    const remote = await remoteFixture(createStreamSyncKeyPorts(KNOWN_SIG));
+    vi.stubEnv("PS_ACCESS_TOKEN", "bootstrap-delete-fixture");
+    const context = await boot(false, {
+      streamSyncRegistry: remote.registry,
+      streamSyncBlobs: remote.storage,
+      streamSyncStampClock: testStampClock(() => Date.now()),
+    });
+    const owner = context.serverOwner!;
+    await context.accountModeAuthority.submitEvidence({ owner, state: "on" });
+    const hold = holdFactory.mock.results[0]!.value;
+    const signal = new AbortController().signal;
+    await hold.refresh(signal);
+    expect(hold.reason()).toBeUndefined();
+    await context.accountModeAuthority.submitEvidence({
+      owner,
+      state: "on",
+      generation: 1,
+    });
+    expect(hold.reason()).toContain("has not been verified");
+    await hold.refresh(signal);
+    expect(hold.reason()).toBeUndefined();
+
+    const db = driverFactory.mock.results[0]!.value;
+    let saving!: () => void;
+    const saveStarted = new Promise<void>((resolve) => (saving = resolve));
+    let allowSave!: () => void;
+    const saveAllowed = new Promise<void>((resolve) => (allowSave = resolve));
+    const batch = db.batch.bind(db);
+    vi.spyOn(db, "batch").mockImplementation(async (statements) => {
+      if (
+        statements.some(({ sql }) =>
+          sql.startsWith("INSERT OR REPLACE INTO delete_intents"),
+        )
+      ) {
+        saving();
+        await saveAllowed;
+      }
+      return batch(statements);
+    });
+
+    const { deleter } = await context.getLocalSync!();
+    const deletion =
+      entrypoint === "server context"
+        ? deleter
+            .requestConnectionDelete("fixture-source")
+            .then(({ deleteId }) => {
+              expect(deleteId).toBeTruthy();
+            })
+        : Promise.resolve(
+            context.app.request("/v1/owner/connectors/fixture-source", {
+              method: "DELETE",
+              headers: { Authorization: "Bearer bootstrap-delete-fixture" },
+            }),
+          ).then((response) => {
+            expect(response.status).toBe(202);
+          });
+    try {
+      expect(
+        await Promise.race([
+          saveStarted.then(() => "saving"),
+          deletion.then(() => "finished"),
+        ]),
+      ).toBe("saving");
+      expect(await deleter.deletesOwed()).toBe(false);
+      expect(hold.reason()).toContain("being planned");
+    } finally {
+      allowSave();
+      await deletion;
+    }
+  },
+  60_000,
+);

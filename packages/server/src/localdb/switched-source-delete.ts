@@ -18,12 +18,19 @@ function describeError(error: unknown): string {
  */
 export function createSwitchedSourceDeleteHold(input: {
   mode(): AccountStorageModeValue;
+  modeGeneration(): number | undefined;
   databaseFile(): string;
   getDeleter(): Promise<Deleter>;
 }) {
   let planning = 0;
   let observation = 0;
-  let checked: { mode: AccountStorageModeValue; reason?: string } | undefined;
+  let checked:
+    | {
+        mode: AccountStorageModeValue;
+        generation: number | undefined;
+        reason?: string;
+      }
+    | undefined;
   let resuming: Promise<void> | undefined;
   let resumeError: string | undefined;
 
@@ -73,7 +80,10 @@ export function createSwitchedSourceDeleteHold(input: {
     // Read synchronously inside the receiver's write transaction.
     reason(): string | undefined {
       if (planning > 0) return "switched source deletion is being planned";
-      if (checked?.mode !== input.mode())
+      if (
+        checked?.mode !== input.mode() ||
+        checked.generation !== input.modeGeneration()
+      )
         return "switched source deletion status has not been verified for the current account mode";
       return checked.reason;
     },
@@ -81,14 +91,20 @@ export function createSwitchedSourceDeleteHold(input: {
       if (planning > 0) return;
       const probe = ++observation;
       const mode = input.mode();
-      checked = undefined;
+      const generation = input.modeGeneration();
+      const isCurrent = () =>
+        !signal.aborted &&
+        probe === observation &&
+        mode === input.mode() &&
+        generation === input.modeGeneration();
+      // Admission invalidates the last check before a new intent can be
+      // saved. An ordinary probe leaves that check usable in the meantime.
       try {
         const { reason, deleter } = await abortable(signal, () =>
           switchedSourceDeletesOwed(mode),
         );
-        if (signal.aborted || probe !== observation || mode !== input.mode())
-          return;
-        checked = { mode, reason };
+        if (!isCurrent()) return;
+        checked = { mode, generation, reason };
         if (deleter && !resuming)
           resuming = deleter
             .resumeDeletes()
@@ -104,9 +120,10 @@ export function createSwitchedSourceDeleteHold(input: {
               resuming = undefined;
             });
       } catch (error) {
-        if (!signal.aborted && probe === observation)
+        if (isCurrent())
           checked = {
             mode,
+            generation,
             reason: `could not check switched source deletions: ${describeError(error)}`,
           };
       }

@@ -454,6 +454,113 @@ function deferred() {
   return { promise, resolve };
 }
 
+it("lets a foreground write capture while a healthy switched journal probe is pending", async () => {
+  const entered = deferred();
+  const finish = deferred();
+  const deletesOwed = vi.fn(async () => false);
+  const hold = createSwitchedSourceDeleteHold({
+    mode: () => "switched",
+    modeGeneration: () => 0,
+    databaseFile: () => "",
+    getDeleter: async () => ({ deletesOwed, resumeDeletes: async () => [] }),
+  });
+  const h = bootWithReplication({ switchedSourceDelete: hold });
+  const write = () =>
+    h.runtime.store.ingestBatch(
+      [
+        {
+          instance: "conn",
+          stream: "messages",
+          key: "foreground",
+          data: { id: "foreground", text: "captured during the probe" },
+          emitted_at: at,
+        },
+      ],
+      () => "mutable_state",
+      () => ["id"],
+      { method: "export", generation: 1 },
+    );
+  fenced(write);
+  await step(h.runtime);
+  expect(h.baselined()).toBe(true);
+  deletesOwed.mockImplementationOnce(async () => {
+    entered.resolve();
+    await finish.promise;
+    return false;
+  });
+  const refreshing = h.runtime.driver.trigger();
+  try {
+    await entered.promise;
+    write();
+    expect(
+      h.db
+        .prepare(
+          "SELECT record_key FROM pdpp_replica_own_writes WHERE record_key = ?",
+        )
+        .get("foreground"),
+    ).toEqual({ record_key: "foreground" });
+  } finally {
+    finish.resolve();
+    await refreshing;
+    await h.runtime.driver.stop(1_000);
+  }
+});
+
+it("holds foreground writes after a switched journal probe fails", async () => {
+  const deletesOwed = vi.fn(async () => false);
+  const hold = createSwitchedSourceDeleteHold({
+    mode: () => "switched",
+    modeGeneration: () => 0,
+    databaseFile: () => "",
+    getDeleter: async () => ({ deletesOwed, resumeDeletes: async () => [] }),
+  });
+  const signal = new AbortController().signal;
+  const h = bootWithReplication({ switchedSourceDelete: hold });
+  const register = () =>
+    h.runtime.store.registerConnection({
+      instance: "new",
+      sourceId: HOST_SOURCE,
+      method: "export",
+      label: "New",
+    });
+  await hold.refresh(signal);
+  deletesOwed.mockRejectedValueOnce(new Error("journal read failed"));
+  await hold.refresh(signal);
+  expect(hold.reason()).toContain("journal read failed");
+  fenced(register);
+  await hold.refresh(signal);
+  register();
+});
+
+it("requires a new journal check after an Account reset that preserves the storage mode", async () => {
+  const entered = deferred();
+  const finish = deferred();
+  let generation = 0;
+  const deletesOwed = vi.fn(async () => false);
+  const hold = createSwitchedSourceDeleteHold({
+    mode: () => "switched",
+    modeGeneration: () => generation,
+    databaseFile: () => "",
+    getDeleter: async () => ({ deletesOwed, resumeDeletes: async () => [] }),
+  });
+  const signal = new AbortController().signal;
+  await hold.refresh(signal);
+  deletesOwed.mockImplementationOnce(async () => {
+    entered.resolve();
+    await finish.promise;
+    return false;
+  });
+  const oldProbe = hold.refresh(signal);
+  await entered.promise;
+  generation++;
+  expect(hold.reason()).toContain("has not been verified");
+  finish.resolve();
+  await oldProbe;
+  expect(hold.reason()).toContain("has not been verified");
+  await hold.refresh(signal);
+  expect(hold.reason()).toBeUndefined();
+});
+
 /** Interrupt a real switched delete before its last cleanup and reopen its DB. */
 async function interruptedSwitchedDelete(eraseLegacy: () => Promise<void>) {
   const dbFile = tempDbFile();
@@ -481,6 +588,7 @@ async function interruptedSwitchedDelete(eraseLegacy: () => Promise<void>) {
   expect(await deleter.deletesOwed()).toBe(true);
   const hold = createSwitchedSourceDeleteHold({
     mode: () => "switched",
+    modeGeneration: () => 0,
     databaseFile: () => dbFile,
     getDeleter: async () => deleter,
   });
@@ -581,12 +689,22 @@ it("fences the first replica capture between switched delete admission and inten
   const { deleter } = local.sync;
   const hold = createSwitchedSourceDeleteHold({
     mode: () => "switched",
+    modeGeneration: () => 0,
     databaseFile: () => dbFile,
     getDeleter: async () => deleter,
   });
   const signal = new AbortController().signal;
   await hold.refresh(signal);
   expect(hold.reason()).toBeUndefined();
+  const sampledClean = deferred();
+  const returnStale = deferred();
+  vi.spyOn(deleter, "deletesOwed").mockImplementationOnce(async () => {
+    sampledClean.resolve();
+    await returnStale.promise;
+    return false;
+  });
+  const staleProbe = hold.refresh(signal);
+  await sampledClean.promise;
   const batch = local.db.batch.bind(local.db);
   vi.spyOn(local.db, "batch").mockImplementation(async (statements) => {
     if (
@@ -638,6 +756,9 @@ it("fences the first replica capture between switched delete admission and inten
     saveIntent.resolve();
     await requested;
     await erasing.promise;
+    returnStale.resolve();
+    await staleProbe;
+    fenced(() => replica.replication.beginBaseline(baseline));
     await hold.refresh(signal);
     expect(hold.reason()).toContain("unfinished");
     // The erasure path is allowed while a capture of the same source is held.
@@ -653,6 +774,8 @@ it("fences the first replica capture between switched delete admission and inten
   } finally {
     saveIntent.resolve();
     finishErase.resolve();
+    returnStale.resolve();
+    await staleProbe;
     await requested.catch(() => undefined);
     await local.sync.close();
   }
@@ -843,6 +966,7 @@ it("rechecks switched delete debt after the roster lookup and before capturing t
   const absent = join(scratch(), "absent.sqlite");
   const hold = createSwitchedSourceDeleteHold({
     mode: () => mode,
+    modeGeneration: () => 0,
     databaseFile: () => absent,
     getDeleter: async () => deleting.restarted.sync.deleter,
   });
@@ -881,6 +1005,7 @@ it("stops the replication driver while a switched delete status check is pending
   const h = bootWithReplication({
     switchedSourceDelete: createSwitchedSourceDeleteHold({
       mode: () => "switched",
+      modeGeneration: () => 0,
       databaseFile: () => "",
       getDeleter: () => {
         entered.resolve();
@@ -908,6 +1033,7 @@ it("rate-limits the reason and age of a persistent delete hold", async () => {
     logger: { info: vi.fn(), warn },
     switchedSourceDelete: createSwitchedSourceDeleteHold({
       mode: () => "unknown",
+      modeGeneration: () => undefined,
       databaseFile: () => dbFile,
       getDeleter: () => {
         throw new Error("mode is unknown");

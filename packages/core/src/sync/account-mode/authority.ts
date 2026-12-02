@@ -151,7 +151,10 @@ export interface ModeAuthorityOptions {
 
 export function createModeAuthority(
   options: ModeAuthorityOptions,
-): ModeAuthority {
+): ModeAuthority & {
+  /** The saved Account generation, including resets that preserve the mode. */
+  generation(owner: string): number | undefined;
+} {
   const now = options.now ?? Date.now;
   const sink = options.onWarning ?? (() => {});
   // A diagnostic sink that throws must not reject the never-rejecting `ready`
@@ -267,11 +270,14 @@ export function createModeAuthority(
     await reloadInFlight;
   }
 
+  function readRecord(owner: string): AccountModeRecord | undefined {
+    return loaded && typeof owner === "string"
+      ? records.get(normalizeOwner(owner))
+      : undefined;
+  }
+
   function read(owner: string): ModeDecision {
-    const record =
-      loaded && typeof owner === "string"
-        ? records.get(normalizeOwner(owner))
-        : undefined;
+    const record = readRecord(owner);
     if (!record) return UNKNOWN_DECISION;
     return record.answer === "on" ? { kind: "streams" } : { kind: "legacy" };
   }
@@ -417,6 +423,7 @@ export function createModeAuthority(
   return {
     ready,
     read,
+    generation: (owner) => readRecord(owner)?.generation,
     legacyWriteDecision,
     async submitEvidence(input) {
       // Before the first await, so an answer is counted as pending from its
