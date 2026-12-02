@@ -493,6 +493,15 @@ describe("§9 AS item 20 — refresh reuse burns the family", () => {
 });
 
 describe("§9 AS item 5 — Source validation failures map to RFC 9396", () => {
+  it("returns 400 when client_display.name is not a string", async () => {
+    const body = selectionBody() as Record<string, unknown>;
+    body.client_display = { name: 42 };
+    const response = await post("/pdpp/v1/authorize", body);
+
+    expect(response.status).toBe(400);
+    expect(await response.json()).toMatchObject({ error: "invalid_request" });
+  });
+
   it("returns invalid_authorization_details for both streams and preset", async () => {
     const response = await post(
       "/pdpp/v1/authorize",

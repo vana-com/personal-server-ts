@@ -656,6 +656,18 @@ export function pdppAuthRoutes(deps: PdppAuthRouteDeps): Hono {
       return errorResponse(c, 400, "invalid_request", "body must be JSON");
     }
 
+    if (
+      body.client_display !== undefined &&
+      typeof body.client_display?.name !== "string"
+    ) {
+      return errorResponse(
+        c,
+        400,
+        "invalid_request",
+        "client_display.name must be a string",
+      );
+    }
+
     const details = body.authorization_details;
     if (!Array.isArray(details) || details.length !== 1) {
       // v0.1 issues one grant per authorization. A package of several details
