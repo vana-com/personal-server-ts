@@ -67,7 +67,12 @@ export function filenameFromContentDisposition(
   if (!selected[1]) return value;
   const encoded = value.trim().replace(/^UTF-8''/i, "");
   try {
-    return decodeURIComponent(encoded);
+    const decoded = decodeURIComponent(encoded);
+    if (decoded !== "") return decoded;
+    if (!plain) return undefined;
+    return plain[2] !== undefined
+      ? plain[2].replace(/\\(.)/g, "$1")
+      : (plain[3] ?? "").trim();
   } catch {
     if (!plain) return undefined;
     return plain[2] !== undefined
@@ -79,10 +84,17 @@ export function filenameFromContentDisposition(
 /** Build a safe download disposition with an ASCII fallback and UTF-8 name. */
 export function binaryContentDisposition(filename: string): string {
   const fallback = filename.replace(/[\u0000-\u001f\u007f-\uffff%"\\]/g, "_");
-  const encoded = encodeURIComponent(filename).replace(
-    /['()*]/g,
-    (character) => `%${character.charCodeAt(0).toString(16).toUpperCase()}`,
-  );
+  let encoded: string;
+  try {
+    encoded = encodeURIComponent(filename).replace(
+      /['()*]/g,
+      (character) => `%${character.charCodeAt(0).toString(16).toUpperCase()}`,
+    );
+  } catch {
+    // Lone surrogates cannot be percent-encoded; the ASCII filename remains
+    // safe and readable enough to identify the download.
+    return `attachment; filename="${fallback}"`;
+  }
   return `attachment; filename="${fallback}"; filename*=UTF-8''${encoded}`;
 }
 

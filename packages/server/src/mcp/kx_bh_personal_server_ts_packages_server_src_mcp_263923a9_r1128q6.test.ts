@@ -11,13 +11,22 @@ it("keeps saved MCP connections in place after a temporary read failure", async 
     code: "EIO",
     syscall: "read",
   });
-  vi.mocked(openMcpDurableState).mockRejectedValueOnce(failure);
-  await expect(
-    openLocalMcpState({
-      path: "/fixture/connections.json",
-      masterKey: new Uint8Array(32),
-    }),
-  ).rejects.toBe(failure);
+  const savedConnection = { connectionId: "saved-connection" };
+  const savedState = {
+    connections: { list: vi.fn().mockResolvedValue([savedConnection]) },
+  } as unknown as Awaited<ReturnType<typeof openMcpDurableState>>;
+  vi.mocked(openMcpDurableState)
+    .mockRejectedValueOnce(failure)
+    .mockResolvedValueOnce(savedState);
+  const state = await openLocalMcpState({
+    path: "/fixture/connections.json",
+    masterKey: new Uint8Array(32),
+  });
+  await expect(state.connections.list()).resolves.toEqual([savedConnection]);
   expect(rename).not.toHaveBeenCalled();
-  expect(openMcpDurableState).toHaveBeenCalledTimes(1);
+  expect(openMcpDurableState).toHaveBeenCalledTimes(2);
+  expect(openMcpDurableState).toHaveBeenNthCalledWith(
+    2,
+    expect.objectContaining({ path: "/fixture/connections.json" }),
+  );
 });

@@ -174,6 +174,28 @@ describe("openLocalMcpState", () => {
       ),
     ).toContain(original);
   });
+
+  it("moves the original unreadable bytes aside and keeps later valid state", async () => {
+    const directory = await tempDir();
+    const path = join(directory, "mcp-state.json");
+    const original = "damaged state bytes";
+    await writeFile(path, original);
+
+    const masterKey = randomBytes(32);
+    const recovered = await openLocalMcpState({ path, masterKey });
+    await createMcpConnection(
+      { displayName: "Claude" },
+      { store: recovered.connections, publicOrigin: "https://ps.example" },
+    );
+    await recovered.close();
+
+    const files = await readdir(directory);
+    const backup = files.find((name) => name.includes("unreadable"));
+    expect(backup).toBeDefined();
+    expect(await readFile(join(directory, backup!), "utf8")).toBe(original);
+    expect(files).toContain("mcp-state.json");
+    expect((await readFile(path)).length).toBeGreaterThan(0);
+  });
 });
 
 describe("openLocalMcpState transient read errors", () => {

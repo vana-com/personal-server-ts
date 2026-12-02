@@ -501,6 +501,14 @@ describe("§9 AS item 5 — Source validation failures map to RFC 9396", () => {
     expect((await response.json()).error_description).toMatch(/name/i);
   });
 
+  it("rejects client_display without a name", async () => {
+    const body = selectionBody() as Record<string, unknown>;
+    body.client_display = {};
+    const response = await post("/pdpp/v1/authorize", body);
+    expect(response.status).toBe(400);
+    expect(await response.json()).toMatchObject({ error: "invalid_request" });
+  });
+
   it.each(
     [
       "client_display.uri",

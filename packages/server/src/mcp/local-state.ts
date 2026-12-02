@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from "node:crypto";
-import { lstat, link, rename, unlink } from "node:fs/promises";
+import { lstat, rename } from "node:fs/promises";
 import type { Logger } from "../logger/index.js";
 import { openMcpDurableState, type McpDurableState } from "./durable-state.js";
 
@@ -48,19 +48,16 @@ async function moveUnreadableStateAside(path: string): Promise<string> {
   for (;;) {
     const aside = `${path}.unreadable-${Date.now()}-${randomBytes(6).toString("hex")}`;
     try {
-      if ((await lstat(path)).isDirectory()) {
-        try {
-          await lstat(aside);
-          continue;
-        } catch (error) {
-          if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-        }
-        await rename(path, aside);
-      } else {
-        // link creates the backup only if its name is still unused.
-        await link(path, aside);
-        await unlink(path);
+      await lstat(path);
+      try {
+        await lstat(aside);
+        continue;
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
       }
+      // Move exactly the entry at path at this instant, without a gap between
+      // creating the backup and removing the original name.
+      await rename(path, aside);
       return aside;
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === "EEXIST") continue;

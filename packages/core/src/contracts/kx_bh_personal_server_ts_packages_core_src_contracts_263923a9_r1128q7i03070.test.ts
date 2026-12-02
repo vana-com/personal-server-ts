@@ -30,9 +30,21 @@ it("still decodes an extended UTF-8 upload filename", () => {
   ).toBe("café.pdf");
 });
 
+it("falls back to the plain filename when filename* decodes to empty", () => {
+  expect(
+    binaryFilename(upload("attachment; filename=plain.pdf; filename*=UTF-8''")),
+  ).toBe("plain.pdf");
+});
+
 it("emits a safe ASCII fallback and an RFC 5987 UTF-8 filename", () => {
   expect(binaryContentDisposition('budget € % "\\\n.pdf')).toBe(
     `attachment; filename="budget _ _ ___.pdf"; filename*=UTF-8''budget%20%E2%82%AC%20%25%20%22%5C%0A.pdf`,
+  );
+});
+
+it("formats a stored filename containing a lone surrogate", () => {
+  expect(binaryContentDisposition("bad\ud800name.pdf")).toBe(
+    'attachment; filename="bad_name.pdf"',
   );
 });
 

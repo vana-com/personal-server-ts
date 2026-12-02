@@ -445,6 +445,9 @@ function validateClientDisplay(value: unknown): string | null {
     return "client_display must be an object";
   }
   const display = value as Record<string, unknown>;
+  if (typeof display.name !== "string" || display.name.trim() === "") {
+    return "client_display.name must be a non-empty string";
+  }
   for (const field of CLIENT_DISPLAY_FIELDS) {
     if (!Object.hasOwn(display, field)) continue;
     const fieldValue = display[field];
