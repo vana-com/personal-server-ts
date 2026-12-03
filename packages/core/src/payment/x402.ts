@@ -25,7 +25,7 @@ import {
   type GatewayGrantResponse,
 } from "@opendatalabs/vana-sdk/browser";
 import { isAddress, recoverTypedDataAddress, type TypedDataDomain } from "viem";
-import { ProtocolError } from "../errors/catalog.js";
+import { ProtocolError, ServerNotConfiguredError } from "../errors/catalog.js";
 import type { ServerSigner } from "../signing/index.js";
 
 // Per-event recordId on the access attestation. 32 cryptographically random
@@ -213,41 +213,86 @@ const SIGNATURE_REGEX = /^0x[0-9a-fA-F]{130}$/;
 const POSITIVE_DECIMAL_INT_REGEX = /^[1-9]\d*$/;
 const NON_NEGATIVE_DECIMAL_INT_REGEX = /^(0|[1-9]\d*)$/;
 
-export interface BuildChallengeInput {
-  // Recovered Web3Signed signer for the GET — the builder.
-  builder: `0x${string}`;
-  // The opId that the gateway is about to use for the EIP-712 recovery —
-  // already lowercased by the caller.
-  grantId: `0x${string}`;
-  // Live grant (sourced from gateway.getGrant). Provides fee + paymentStatus.
+interface PaymentSource {
   grant: GatewayGrantResponse;
-  // Network identifier echoed in the challenge. Convention: chain name from
-  // the gateway config (e.g. "vana-moksha"). Informational only.
-  network: string;
-  // Required to compute `escrowPaymentDomain(config).verifyingContract`.
-  gatewayConfig: DataPortabilityGatewayConfig;
-  // Required to sign the accessRecord. When omitted (or when entry is null
-  // or entry.dataPointId is null), the challenge omits accessRecord and the
-  // gateway accepts the resulting payment without an on-chain recordDataAccess.
-  serverSigner?: Pick<ServerSigner, "signRecordDataAccess">;
-  // The owner address signed into the RecordDataAccess message — equals
-  // `serverOwner` for personal-server reads.
   serverOwner?: `0x${string}`;
-  // The data point + version this read will serve. Required to bind the
-  // accessRecord to a specific scope/version. When null the accessRecord
-  // is omitted (registration-fee-only payments still work).
-  entry?: {
-    dataPointId: `0x${string}` | null;
+  entry?: { dataPointId: `0x${string}` | null; scope: string; version: number };
+}
+
+export interface PaymentTerms {
+  asset: `0x${string}`;
+  amount: string;
+  breakdown: X402Accept["breakdown"];
+  accessRecord?: {
+    owner: `0x${string}`;
+    dataPointId: `0x${string}`;
     scope: string;
-    version: number;
+    version: bigint;
   };
+}
+
+type PaymentContext = { terms: PaymentTerms } | PaymentSource;
+
+/** Resolve the fresh fee and the record that both sides of the exchange require. */
+export function resolvePaymentTerms(input: PaymentSource): PaymentTerms {
+  const { fee, paymentStatus } = input.grant;
+  if (
+    !fee ||
+    typeof fee.asset !== "string" ||
+    !isAddress(fee.asset, { strict: false }) ||
+    ![fee.totalDue, fee.registrationFee, fee.dataAccessFee].every(
+      isPaymentAmount,
+    ) ||
+    (paymentStatus !== "pending" && paymentStatus !== "paid")
+  ) {
+    throw new ProtocolError(
+      502,
+      "BAD_GATEWAY",
+      "Invalid gateway payment terms",
+    );
+  }
+  const registrationOwed = paymentStatus !== "paid";
+  const result: PaymentTerms = {
+    asset: fee.asset,
+    amount: fee.totalDue,
+    breakdown: {
+      registrationOwed,
+      registrationFee: registrationOwed ? fee.registrationFee : "0",
+      dataAccessFee: fee.dataAccessFee,
+    },
+  };
+  const { entry, serverOwner } = input;
+  if (serverOwner && entry?.dataPointId != null) {
+    if (!Number.isSafeInteger(entry.version) || entry.version <= 0) {
+      throw new ProtocolError(
+        502,
+        "BAD_GATEWAY",
+        "Invalid data version for payment",
+      );
+    }
+    result.accessRecord = {
+      owner: serverOwner,
+      dataPointId: entry.dataPointId,
+      scope: entry.scope,
+      version: BigInt(entry.version),
+    };
+  }
+  return result;
+}
+
+export type BuildChallengeInput = PaymentContext & {
+  builder: `0x${string}`;
+  grantId: `0x${string}`;
+  network: string;
+  gatewayConfig: DataPortabilityGatewayConfig;
+  serverSigner?: Pick<ServerSigner, "signRecordDataAccess">;
   // Optional test seam — defaults to ms-monotonic + random uint256.
   generateNonce?: () => bigint;
   // Optional test seam.
   generateRecordIdFn?: () => `0x${string}`;
   // Optional test seam — defaults to Date.now / 1000 + CHALLENGE_TTL_SECONDS.
   now?: () => Date;
-}
+};
 
 export async function buildChallenge(
   input: BuildChallengeInput,
@@ -256,58 +301,30 @@ export async function buildChallenge(
   const expiresAt = Math.floor(now.getTime() / 1000) + CHALLENGE_TTL_SECONDS;
   const generateNonce = input.generateNonce ?? nextPaymentNonce;
   const generateRecord = input.generateRecordIdFn ?? generateRecordId;
-  const fee = input.grant.fee;
-  if (
-    !fee ||
-    typeof fee.asset !== "string" ||
-    !isAddress(fee.asset, { strict: false }) ||
-    ![fee.totalDue, fee.registrationFee, fee.dataAccessFee].every(
-      isPaymentAmount,
-    )
-  ) {
-    throw new ProtocolError(
-      502,
-      "BAD_GATEWAY",
-      "Invalid gateway payment terms",
-    );
-  }
-
-  // The canary `totalDue` already accounts for paymentStatus (registration
-  // is omitted when grant.paymentStatus === 'paid'). SDK comment: "snapshot
-  // — clients shouldn't cache across requests", so the caller re-fetches.
-  const amount = fee.totalDue;
-  const registrationOwed = input.grant.paymentStatus !== "paid";
-  const asset = fee.asset;
-
+  const {
+    asset,
+    amount,
+    breakdown,
+    accessRecord: required,
+  } = "terms" in input ? input.terms : resolvePaymentTerms(input);
   let accessRecord: X402AccessRecord | undefined;
-  if (
-    input.serverSigner &&
-    input.serverOwner &&
-    input.entry &&
-    input.entry.dataPointId !== null
-  ) {
-    if (
-      !Number.isSafeInteger(input.entry.version) ||
-      input.entry.version <= 0
-    ) {
-      throw new ProtocolError(
-        502,
-        "BAD_GATEWAY",
-        "Invalid data version for payment",
-      );
+  if (required) {
+    if (!input.serverSigner) {
+      throw new ServerNotConfiguredError({
+        reason: "A signer is required for payment access records",
+      });
     }
     const recordId = generateRecord();
-    const version = BigInt(input.entry.version);
     const signature = await input.serverSigner.signRecordDataAccess({
-      ownerAddress: input.serverOwner,
-      scope: input.entry.scope,
-      version,
+      ownerAddress: required.owner,
+      scope: required.scope,
+      version: required.version,
       accessor: input.builder,
       recordId,
     });
     accessRecord = {
-      dataPointId: input.entry.dataPointId,
-      version: version.toString(),
+      dataPointId: required.dataPointId,
+      version: required.version.toString(),
       accessor: input.builder,
       recordId,
       signature,
@@ -335,11 +352,7 @@ export async function buildChallenge(
         domain: escrowPaymentDomain(input.gatewayConfig),
         types: GENERIC_PAYMENT_TYPES,
         message,
-        breakdown: {
-          registrationFee: registrationOwed ? fee.registrationFee : "0",
-          dataAccessFee: fee.dataAccessFee,
-          registrationOwed,
-        },
+        breakdown,
         ...(accessRecord ? { accessRecord } : {}),
         expiresAt,
       },
@@ -482,33 +495,20 @@ export function encodePaymentHeader(payment: X402Payment): string {
   return base64encode(JSON.stringify(payment));
 }
 
-export interface VerifyPaymentInput {
+export type VerifyPaymentInput = PaymentContext & {
   // Authenticated Web3Signed signer of the GET. Must equal payment payerAddress
   // and (when accessRecord present) accessRecord.accessor.
   builder: `0x${string}`;
   // Lowercased opId from the GET's Web3Signed payload. Must equal payment.opId.
   grantId: `0x${string}`;
-  // Live grant fetched per request for fresh amount/asset checks.
-  grant: GatewayGrantResponse;
-  // Live index entry being served. The accessRecord (if present) must bind
-  // to this entry's dataPointId + version.
-  entry?: {
-    dataPointId: `0x${string}` | null;
-    scope: string;
-    version: number;
-  };
   // Server's own address — the accessRecord signature must recover to this.
   serverAddress: `0x${string}`;
   // Required for EIP-712 domain construction during signature recovery.
   gatewayConfig: DataPortabilityGatewayConfig;
-  // The server's claim about who the data owner is — should equal what was
-  // signed into RECORD_DATA_ACCESS_TYPES.ownerAddress when the server emitted
-  // the challenge.
-  serverOwner?: `0x${string}`;
   payment: X402Payment;
   // Optional test seam — defaults to Date.now()
   nowMs?: () => number;
-}
+};
 
 /**
  * Validate a parsed X-PAYMENT against the live grant + entry state. On
@@ -523,7 +523,8 @@ export interface VerifyPaymentInput {
 export async function verifyPayment(
   input: VerifyPaymentInput,
 ): Promise<X402VerifyResult> {
-  const { payment, grant, builder } = input;
+  const { payment, builder } = input;
+  const terms = "terms" in input ? input.terms : resolvePaymentTerms(input);
   const msg = payment.payload.message;
 
   // Builder identity: the payment must claim the authenticated signer.
@@ -546,13 +547,13 @@ export async function verifyPayment(
   // Amount + asset must match the gateway's canonical values. Re-fetched
   // per request, so a builder echoing stale amounts gets rejected here
   // before we hit the gateway.
-  if (msg.asset.toLowerCase() !== grant.fee.asset.toLowerCase()) {
+  if (msg.asset.toLowerCase() !== terms.asset.toLowerCase()) {
     return { ok: false, reason: "asset does not match grant fee asset" };
   }
-  if (msg.amount !== grant.fee.totalDue) {
+  if (msg.amount !== terms.amount) {
     return {
       ok: false,
-      reason: `amount ${msg.amount} != grant.fee.totalDue ${grant.fee.totalDue}`,
+      reason: `amount ${msg.amount} != grant fee total ${terms.amount}`,
     };
   }
 
@@ -604,54 +605,34 @@ export async function verifyPayment(
     };
   }
 
-  if (
-    input.serverOwner &&
-    input.entry?.dataPointId != null &&
-    !payment.payload.accessRecord
-  ) {
+  const required = terms.accessRecord;
+  const ar = payment.payload.accessRecord;
+  if (required && !ar) {
     return {
       ok: false,
       reason: "accessRecord required for a registered entry",
     };
   }
-
-  // Verify the server actually signed the accessRecord
-  // and the binding fields match the entry being served.
-  if (payment.payload.accessRecord) {
-    const ar = payment.payload.accessRecord;
-    if (!input.entry) {
+  if (ar) {
+    if (!required) {
       return {
         ok: false,
-        reason: "accessRecord supplied but no entry to bind it to",
+        reason: "accessRecord supplied without a registered entry and owner",
       };
     }
-    if (input.entry.dataPointId === null) {
-      return {
-        ok: false,
-        reason: "accessRecord supplied but entry has no dataPointId yet",
-      };
-    }
-    if (
-      ar.dataPointId.toLowerCase() !== input.entry.dataPointId.toLowerCase()
-    ) {
+    if (ar.dataPointId.toLowerCase() !== required.dataPointId.toLowerCase()) {
       return {
         ok: false,
         reason: "accessRecord.dataPointId does not match entry",
       };
     }
-    if (ar.version !== String(input.entry.version)) {
+    if (ar.version !== required.version.toString()) {
       return { ok: false, reason: "accessRecord.version does not match entry" };
     }
     if (ar.accessor.toLowerCase() !== builder.toLowerCase()) {
       return {
         ok: false,
         reason: "accessRecord.accessor does not match authenticated builder",
-      };
-    }
-    if (!input.serverOwner) {
-      return {
-        ok: false,
-        reason: "serverOwner required to verify accessRecord signature",
       };
     }
     let recoveredServer: `0x${string}`;
@@ -661,9 +642,9 @@ export async function verifyPayment(
         types: RECORD_DATA_ACCESS_TYPES,
         primaryType: "RecordDataAccess",
         message: {
-          ownerAddress: input.serverOwner,
-          scope: input.entry.scope,
-          version: BigInt(ar.version),
+          ownerAddress: required.owner,
+          scope: required.scope,
+          version: required.version,
           accessor: ar.accessor,
           recordId: ar.recordId,
         },

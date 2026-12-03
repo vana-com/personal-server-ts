@@ -1,7 +1,6 @@
 export {
   verifyDataReadPolicy,
   resolveDataListGrantScopes,
-  parseGrantExpiresAtSeconds,
   type DataListPolicyInput,
   type DataListPolicyPorts,
   type DataReadPolicyInput,

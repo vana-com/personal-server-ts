@@ -141,6 +141,7 @@ import {
 } from "../contracts/binary.js";
 import {
   buildChallenge,
+  resolvePaymentTerms,
   parsePaymentHeader,
   verifyPayment,
   type X402Challenge,
@@ -1517,20 +1518,24 @@ export async function handleX402Cycle(
         }
       : undefined;
 
-  // `grant` is narrowed to non-null above, but that narrowing is not carried
-  // into this closure (vana-sdk 3.14.0 made getGrant return `... | null`), so
-  // capture the guaranteed-present value via a typed alias for the closure.
-  const liveGrant: NonNullable<typeof grant> = grant;
+  const terms = resolvePaymentTerms({
+    grant,
+    serverOwner: deps.serverOwner,
+    entry: entryForChallenge,
+  });
+  if (terms.accessRecord && !deps.serverAddress) {
+    throw new ServerNotConfiguredError({
+      reason: "A server address is required for payment access records",
+    });
+  }
   async function buildFreshChallenge(): Promise<X402Challenge> {
     return buildChallenge({
       builder,
       grantId: opIdLower,
-      grant: liveGrant,
+      terms,
       network: deps.network ?? `vana:${gatewayConfig.chainId}`,
       gatewayConfig,
       serverSigner: deps.serverSigner,
-      serverOwner: deps.serverOwner,
-      entry: entryForChallenge,
       generateNonce: deps.generatePaymentNonce,
       generateRecordIdFn: deps.generateRecordId,
       now: deps.now,
@@ -1556,11 +1561,9 @@ export async function handleX402Cycle(
   const verify = await verifyPayment({
     builder,
     grantId: opIdLower,
-    grant,
-    entry: entryForChallenge,
+    terms,
     serverAddress: deps.serverAddress,
     gatewayConfig,
-    serverOwner: deps.serverOwner,
     payment: parsed,
   });
   if (!verify.ok) {

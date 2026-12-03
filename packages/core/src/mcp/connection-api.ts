@@ -1,3 +1,7 @@
+import {
+  assertGatewayGrantShape,
+  gatewayGrantLiveness,
+} from "../grants/gateway-grant.js";
 import { encodeBase64Url } from "../encoding/base64url.js";
 /**
  * Owner-only MCP connection management. Implements the four endpoints listed
@@ -975,18 +979,35 @@ async function readLiveGrantState(
   // One clock reading after ALL the lookups: a grant that expired while a
   // later lookup ran must not pass its scopes on. Only a grant that is live
   // now does; a revoked, expired or missing one counts as never granted.
-  const nowSeconds = Math.floor(nowMs(now) / 1000);
+  const checkedAt = nowMs(now);
   const liveGrants: LiveGrant[] = [];
   for (const { grantId, live } of looked) {
-    if (live.revokedAt || isGrantExpired(live, nowSeconds)) continue;
-    const liveExpiry = parseExpirySeconds(live.expiresAt);
+    try {
+      assertGatewayGrantShape(live);
+    } catch {
+      throw new McpScopeRequestError(
+        "GATEWAY_UNAVAILABLE",
+        `Malformed grant ${grantId}`,
+        502,
+      );
+    }
+    const result = gatewayGrantLiveness(live, checkedAt);
+    if (result.status !== "live") continue;
     liveGrants.push({ grantId, scopes: [...live.scopes] });
     anyLive = true;
-    if (liveExpiry === undefined) {
+    if (result.unixSeconds === null) {
       anyPerpetual = true;
     } else {
+      const seconds = Number(result.unixSeconds);
+      if (!Number.isSafeInteger(seconds) || seconds <= 0) {
+        throw new McpScopeRequestError(
+          "GATEWAY_UNAVAILABLE",
+          `Grant ${grantId} has an expiry that cannot be carried over`,
+          502,
+        );
+      }
       expiresAt =
-        expiresAt === undefined ? liveExpiry : Math.max(expiresAt, liveExpiry);
+        expiresAt === undefined ? seconds : Math.max(expiresAt, seconds);
     }
   }
   return {
@@ -1003,45 +1024,6 @@ async function readLiveGrantState(
 function parseUint(value: unknown): bigint | null {
   if (typeof value !== "string" || !/^\d+$/u.test(value)) return null;
   return BigInt(value);
-}
-
-/** Parsed as already expired: anything we cannot read is never "perpetual". */
-const EXPIRED_AT_SECONDS = 0;
-/** Unix seconds above this (year 5138) are really milliseconds. */
-const MAX_UNIX_SECONDS = 1e11;
-const ISO_DATE_TIME =
-  /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:\d{2})$/u;
-
-/**
- * The gateway's expiry (data-gateway lib/grants.ts: `expiresAt` is an ISO 8601
- * string or null; the uint256 form is unix seconds, "0" meaning no expiry), as
- * unix seconds. `undefined` is perpetual and only null, undefined or "0" give
- * it. Anything unreadable fails closed as already expired.
- */
-function parseExpirySeconds(value: unknown): number | undefined {
-  if (value === null || value === undefined) return undefined;
-  if (typeof value !== "string") return EXPIRED_AT_SECONDS;
-  if (/^\d+$/u.test(value)) {
-    const seconds = Number(value);
-    if (seconds === 0) return undefined;
-    return Number.isFinite(seconds) && seconds <= MAX_UNIX_SECONDS
-      ? seconds
-      : EXPIRED_AT_SECONDS;
-  }
-  const ms = ISO_DATE_TIME.test(value) ? Date.parse(value) : Number.NaN;
-  return Number.isFinite(ms) ? Math.floor(ms / 1000) : EXPIRED_AT_SECONDS;
-}
-
-/** The one expiry rule: the gateway's `expired` flag, or `expiresAt` reached. */
-export function isGrantExpired(
-  grant: { expired?: boolean; expiresAt?: unknown },
-  nowSeconds: number,
-): boolean {
-  const expiresAt = parseExpirySeconds(grant.expiresAt);
-  return (
-    Boolean(grant.expired) ||
-    (expiresAt !== undefined && expiresAt <= nowSeconds)
-  );
 }
 
 /**
@@ -1072,12 +1054,14 @@ export async function liveMcpGrants(
     );
     // One clock reading after ALL the lookups: a grant that expired while a
     // later lookup ran is not live.
-    const nowSeconds = Math.floor(now().getTime() / 1000);
-    return looked.flatMap(({ grantId, live }) =>
-      !live || live.revokedAt || isGrantExpired(live, nowSeconds)
-        ? []
-        : [{ grantId, scopes: [...live.scopes] }],
-    );
+    const checkedAt = now().getTime();
+    return looked.flatMap(({ grantId, live }) => {
+      if (!live) return [];
+      assertGatewayGrantShape(live);
+      return gatewayGrantLiveness(live, checkedAt).status === "live"
+        ? [{ grantId, scopes: [...live.scopes] }]
+        : [];
+    });
   } catch {
     return [];
   }

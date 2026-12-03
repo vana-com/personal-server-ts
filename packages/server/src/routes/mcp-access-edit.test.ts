@@ -43,6 +43,7 @@ async function setup(enabled = true, mounted = false) {
   const gateway = {
     getGrant: vi.fn(async () => ({
       id: "0xgrant",
+      granteeId: "0xbuilder",
       scopes: [A, B],
       grantVersion: "2",
       expiresAt: null,

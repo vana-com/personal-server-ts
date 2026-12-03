@@ -1,4 +1,8 @@
 import {
+  assertGatewayGrantShape,
+  parseGatewayGrantDeadline,
+} from "../grants/gateway-grant.js";
+import {
   BUILDER_REGISTRATION_TYPES,
   builderRegistrationDomain,
   verifyGrantRegistration,
@@ -29,16 +33,6 @@ const DOMAIN_TYPE =
   "DataPortabilityDomain(uint256 chainId,address verifyingContract)";
 const DOMAIN_TYPE_HASH = keccak256(toHex(DOMAIN_TYPE));
 
-function grantExpiryToUint256(value: string | null): string {
-  if (value === null || value === "" || value === "0") return "0";
-  if (/^\d+$/u.test(value)) return value;
-
-  const millis = Date.parse(value);
-  if (!Number.isNaN(millis)) return String(Math.floor(millis / 1000));
-
-  throw new SignedArtifactInvalidError({ artifact: "grant" });
-}
-
 export interface SignedArtifactInput {
   grant: SignedGrant;
   builder: SignedBuilder;
@@ -49,6 +43,7 @@ export interface SignedArtifactInput {
 export async function verifySignedArtifacts(
   input: SignedArtifactInput,
 ): Promise<void> {
+  assertGatewayGrantShape(input.grant);
   // TODO(step-4): revokedAt is Gateway-attested; verify revocation on-chain (contract s1 step 6).
   if (input.grant.revokedAt !== null) {
     throw new GrantRevokedError({ grantId: input.grant.id });
@@ -59,13 +54,16 @@ export async function verifySignedArtifacts(
 
   let grant;
   try {
+    const deadline = parseGatewayGrantDeadline(input.grant.expiresAt);
+    if (deadline === undefined)
+      throw new SignedArtifactInvalidError({ artifact: "grant" });
     grant = await verifyGrantRegistration({
       gatewayConfig: input.gatewayConfig,
       grantorAddress: input.grant.grantorAddress as Address,
       granteeId: input.grant.granteeId as `0x${string}`,
       scopes: input.grant.scopes,
       grantVersion: input.grant.grantVersion,
-      expiresAt: grantExpiryToUint256(input.grant.expiresAt),
+      expiresAt: deadline?.unixSeconds.toString() ?? "0",
       signature: input.grant.signature as `0x${string}`,
     });
   } catch {

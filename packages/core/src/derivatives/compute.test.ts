@@ -121,6 +121,25 @@ function fakeCalls(d: QuestionComputeDeps) {
 }
 
 describe("computeQuestion", () => {
+  it("removes the exact written answer when ready persistence rejects after deletion", async () => {
+    const d = deps();
+    await seed(d.storage, "oura.sleep", {});
+    await seed(d.storage, "chatgpt.conversations", {});
+    const saving = Promise.withResolvers<void>();
+    const releaseSave = Promise.withResolvers<void>();
+    vi.spyOn(d.store, "update").mockImplementationOnce(async () => {
+      saving.resolve();
+      await releaseSave.promise;
+      throw new Error("save failed");
+    });
+    const running = computeQuestion("q-1", d);
+    await saving.promise;
+    await d.store.delete("q-1");
+    releaseSave.resolve();
+
+    await expect(running).resolves.toMatchObject({ status: "skipped" });
+    expect(d.storage.countVersions("coach.weekly")).toBe(0);
+  });
   it("removes an answer written while its registration was deleted", async () => {
     const d = deps();
     await seed(d.storage, "oura.sleep", {});

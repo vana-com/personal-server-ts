@@ -183,6 +183,45 @@ describe("createMcpSession", () => {
     },
   );
 
+  it.each([
+    ["missing expiry", { expiresAt: undefined }, "GRANT_REVOKED"],
+    ["malformed grantee", { granteeId: 42 }, "BAD_GATEWAY"],
+    ["malformed owner", { grantorAddress: 42 }, "BAD_GATEWAY"],
+  ])("rejects a session for %s", async (_label, changes, errorCode) => {
+    const gateway = fakeGateway(grant(changes));
+    await expect(
+      createMcpSession(
+        { builderAddress: BUILDER, grantId: "grant_1" },
+        {
+          store: createInMemoryMcpSessionStore(),
+          authSessionVerifier: gateway,
+          grantVerifier: gateway,
+          serverOwner: OWNER,
+          randomToken: () => "session",
+        },
+      ),
+    ).rejects.toMatchObject({ errorCode });
+  });
+
+  it("admits a grant that has a fraction of a millisecond left", async () => {
+    const gateway = fakeGateway(
+      grant({ expiresAt: "2026-12-03T12:00:00.123456Z" }),
+    );
+    await expect(
+      createMcpSession(
+        { builderAddress: BUILDER, grantId: "grant_1" },
+        {
+          store: createInMemoryMcpSessionStore(),
+          authSessionVerifier: gateway,
+          grantVerifier: gateway,
+          serverOwner: OWNER,
+          now: () => Date.parse("2026-12-03T12:00:00.123Z"),
+          randomToken: () => "session",
+        },
+      ),
+    ).resolves.toMatchObject({ accessToken: "session" });
+  });
+
   it("fails the mint when the grant expires after the lookups but before the proof is reserved", async () => {
     const store = createInMemoryMcpSessionStore();
     const replayStore = createInMemoryMcpProofReplayStore();
