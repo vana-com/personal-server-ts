@@ -631,6 +631,7 @@ export function createGatewayStreamSyncRegistry(
 
   return {
     observedHead,
+    recordCommittedControl: observe,
     async read(scope, signal) {
       const observed = nextRegistryObservation();
       const id = computeDataPointId(options.ownerAddress, scope);

@@ -155,18 +155,61 @@ npx -y everystate@0.4.2 -workers 4 -json -config wide-apply.cfg WideApply2.tla
 The fixed model checked **10,915,975 distinct states**. The admission
 model's `fixed.cfg` checked **1,126,853 distinct states**.
 
-## Terminal observation checks
+## Connection outcomes and account readiness
 
-The observation configurations check two decisions before an apply can report
-success or land rows. A point response can report absence after another
-receipt has seen the first head. A copied active control can lack a receipt
-stamp even though a tombstone was already received. The current configurations
-reproduce false readiness and a write under retired control after five states
-each. The corrected configurations take the bounded retry and pass across
-six distinct states each.
+`EvidenceSettlement` separates the live registry, received facts, in-flight
+samples, and the facts an attempt uses. Each sample can come from a point
+read, listing, or carried hint. Receipts can arrive during a read, after
+selection, after SQL submission, or after SQLite commits. A late reply can
+replace the last-delivered value but cannot erase evidence of the overlap.
+
+The same settlement rule covers applied, no-work, deferred, deleted and
+ready outcomes. A decision must use current evidence for every required
+scope. The model checks both submission and settlement. Rows committed
+without a valid settlement are provisional and cannot seed a recommit or
+rebase. A rejected attempt may take one fresh read of each required scope.
+A second rejection ends in error without reporting the connection ready.
+`EvidenceReadiness` composes two ordinary connection operations and checks
+their settled evidence together when the account reports ready.
+
+Short action sequences below omit the other scope's unchanged sample and
+reply where those steps do not affect the order. Older profiles deliberately
+remove guards that already existed at `f296673`.
+
+| Trace                                                       | Action sequence                                                                                                                                                  | Failing profile                                                |
+| ----------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------- |
+| Stale listing hint after a restore                          | Sample old hint, registry writes, receive newer head, finish hint, select applied, submit rows, commit, settle                                                   | `evidence-earlier-hint`                                        |
+| Copied active control after a tombstone                     | Sample carried control, registry writes tombstone, receive tombstone, finish hint, select applied, submit, commit, settle                                        | `evidence-earlier-copied-control`                              |
+| Delayed active point reply overwrites the tracked tombstone | Sample active, registry writes tombstone, receive tombstone, finish old active reply, select applied, submit, commit, settle                                     | `evidence-current-control`                                     |
+| Deleted-path report after restore or reconnect              | Sample tombstone, registry writes active, receive active, finish tombstone, select deleted, settle                                                               | `evidence-current-deleted`                                     |
+| Deferred report after a connection appears                  | Sample absent control, registry writes active, receive active, finish absent, select deferred, settle                                                            | `evidence-current-deferred`                                    |
+| Delayed absent log                                          | Sample absent log, registry writes first head, receive head, finish absent, select no-work, settle                                                               | `evidence-earlier-absent`                                      |
+| Both-absent shortcut                                        | Sample and finish absent log, sample absent control, registry writes and delivers first log before control finishes, finish absent control, select ready, settle | `evidence-earlier-absent`                                      |
+| Submit window followed by obsolete recommit                 | Select rows at 3, submit, receive restore to 2, commit, retry, seed                                                                                              | `evidence-earlier-submit`                                      |
+| Submit window followed by obsolete delete rebase            | Select rows at 3, submit, receive conflicting head at 4, commit, retry, seed                                                                                     | `evidence-earlier-rebase`                                      |
+| Restore during declaration marker                           | Select declared head 3, submit marker, receive head 2, commit marker, retry from 2, refuse                                                                       | `evidence-earlier-marker`                                      |
+| Crash after declaration marker                              | Select head 3, submit and commit marker, crash, receive head 2, reopen and read 2, refuse                                                                        | `evidence-earlier-marker`, plus `durable-current-marker-crash` |
+| Account has an overtaken result                             | Settle connection A, receive new evidence for A, settle B, return ready                                                                                          | `readiness-current`                                            |
+
+Run each configuration as one process, with at most four workers:
 
 ```sh
-for config in observation-current-*.cfg observation-fixed-*.cfg; do
-  npx -y everystate@0.4.2 -workers 4 -json -config "$config" HintAdmission.tla
+for config in evidence-*.cfg; do
+  npx -y everystate@0.4.2 -workers 4 -json -config "$config" EvidenceSettlement.tla
+done
+for config in readiness-*.cfg; do
+  npx -y everystate@0.4.2 -workers 4 -json -config "$config" EvidenceReadiness.tla
 done
 ```
+
+The three current connection profiles report invariant violations after
+441, 235 and 223 distinct states. The fixed profiles cover 1,123 states for
+control, 4,247 for absence, 2,407 for restore and 1,120 for rebase.
+The two-connection readiness profile fails at 3,209 distinct states with
+the aggregate check removed and passes at 3,730 with the check.
+
+A device only knows registry facts it has received. If a restore already
+lost a segment and the device has received no conflicting evidence, it can
+verify the segment it read and retain it for restore. The next pass compares
+the restored head and the current lifetime before recommitting the retained
+suffix. This preserves the data a device verified and durably applied.

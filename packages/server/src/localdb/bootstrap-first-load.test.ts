@@ -762,6 +762,54 @@ describe("disk-backed bootstrap swap", () => {
     },
   );
 
+  it.each(["swap", "copy"] as const)(
+    "undoes an overtaken %s finish and applies the live log on a later pass",
+    async (mode) => {
+      const w = await world({ streams: 1 });
+      const peer = await history(w);
+      const held = w.gateway.versions.get(LOG)!;
+      let finish: string | undefined;
+      const receiver: Device = await w.device("overtaken-finish", {
+        progressiveFirstLoad: true,
+        keyedFirstLoad: false,
+        async batch(statements, commit) {
+          const answer = await commit(statements);
+          if (
+            !finish &&
+            statements.some(({ sql }) => sql === "DELETE FROM bootstrap_load")
+          ) {
+            finish = statements.some(({ sql }) => sql === "DROP TABLE records")
+              ? "swap"
+              : "copy";
+            w.gateway.versions.delete(LOG);
+            await receiver.deps.registry.read(LOG);
+          }
+          return answer;
+        },
+      });
+      Object.assign(receiver.deps, {
+        bootstrapFirstLoad: true,
+        ...(mode === "copy" ? { bootstrapFirstLoadFinish: "copy" } : {}),
+      });
+      await receiver.db.batch([
+        {
+          sql: "INSERT INTO connections(connection_id,connector,ns,generation,control_state,control_version) VALUES (?,?,'',1,'active',1)",
+          params: [CONNECTION_ID, CONNECTOR],
+        },
+      ]);
+      await applyConnection(receiver.deps, CONNECTION_ID);
+      expect(finish).toBe(mode);
+      expect(await receiver.position()).toBe(0);
+      expect(await receiver.rows()).toEqual([]);
+      expect(
+        await receiver.db.query("SELECT 1 FROM log_apply_journal"),
+      ).toEqual([]);
+      w.gateway.versions.set(LOG, held);
+      await applyConnection(receiver.deps, CONNECTION_ID);
+      expect(await receiver.rows()).toEqual(await peer.rows());
+    },
+  );
+
   it("blocks a foreign insert after the swap decision while bootstrap owns records", async () => {
     const w = await world({ streams: 1 });
     const peer = await history(w);

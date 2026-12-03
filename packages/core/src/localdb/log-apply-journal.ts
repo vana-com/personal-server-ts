@@ -8,6 +8,7 @@ import {
   type SqlValue,
 } from "./driver.js";
 import { withOrigin } from "./merge.js";
+import { runRowsEvidenceTrigger } from "./run-record-evidence.js";
 
 // This journal is local to the materialized log. The declaration cache is
 // intentionally independent: an authenticated declaration can survive a
@@ -28,6 +29,12 @@ const tables = {
   bootstrap_segments: ["position"],
   bootstrap_preview: ["connection_id", "stream", "pk_hash"],
   bootstrap_deletions: ["rowid"],
+  run_streams: ["run_id", "stream"],
+  run_rows: ["run_id", "stream", "pk_hash"],
+  blobs: ["blob_id"],
+  record_tombstones: ["connection_id", "stream", "pk_hash"],
+  connection_participation: ["connection_id"],
+  delete_tombstones: ["connector", "ns"],
 } as const;
 
 const entries = Object.entries(tables);
@@ -42,12 +49,15 @@ export const LOG_APPLY_JOURNAL_TABLES: ReadonlySet<string> = new Set([
   ...entries.flatMap(([table]) => [before(table), touched(table)]),
 ]);
 
-export const LOG_APPLY_JOURNAL_SCHEMA = [
-  `CREATE TABLE ${marker}(id INTEGER PRIMARY KEY CHECK(id=1), recording INTEGER NOT NULL, change_seq INTEGER NOT NULL, system_seq INTEGER NOT NULL, swapped INTEGER NOT NULL, reset_bootstrap INTEGER NOT NULL)`,
-  // Every record insert already reads write_ctx for its origin. Keep the
-  // idle check on that same page rather than touching the journal b-tree.
-  "ALTER TABLE write_ctx ADD COLUMN log_apply_recording INTEGER NOT NULL DEFAULT 0",
-  "DROP TRIGGER connections_checkpoint_cleared",
+// Keep the idle check on the same page record triggers read for their origin.
+const recordingColumn =
+  "ALTER TABLE write_ctx ADD COLUMN log_apply_recording INTEGER NOT NULL DEFAULT 0";
+const journalLayout = [
+  "DROP TRIGGER IF EXISTS run_rows_evidence",
+  runRowsEvidenceTrigger(
+    " AND (SELECT log_apply_recording FROM write_ctx WHERE id=1)>=0",
+  ),
+  "DROP TRIGGER IF EXISTS connections_checkpoint_cleared",
   checkpointClearedTrigger(
     " AND (SELECT log_apply_recording FROM write_ctx WHERE id=1)>=0",
   ),
@@ -62,6 +72,7 @@ export const LOG_APPLY_JOURNAL_SCHEMA = [
     const body = table === "bootstrap_deletions" ? "rowid,*" : "*";
     return [
       `CREATE TABLE ${before(table)} AS SELECT ${body} FROM ${table} WHERE 0`,
+      `CREATE UNIQUE INDEX ${before(table)}_pk ON ${before(table)}(${columns})`,
       `CREATE TABLE ${touched(table)}(${columns}, PRIMARY KEY(${columns})) WITHOUT ROWID`,
       ...(["INSERT", "UPDATE", "DELETE"] as const).map((event) => {
         const row = event === "INSERT" ? "NEW" : "OLD";
@@ -83,6 +94,12 @@ export const LOG_APPLY_JOURNAL_SCHEMA = [
     UPDATE write_ctx SET log_apply_recording=0 WHERE id=1;
     ${entries.map(([table]) => `DELETE FROM ${before(table)}; DELETE FROM ${touched(table)};`).join("\n")}
   END`,
+];
+
+export const LOG_APPLY_JOURNAL_SCHEMA = [
+  `CREATE TABLE ${marker}(id INTEGER PRIMARY KEY CHECK(id=1), recording INTEGER NOT NULL, change_seq INTEGER NOT NULL, system_seq INTEGER NOT NULL, swapped INTEGER NOT NULL, reset_bootstrap INTEGER NOT NULL)`,
+  recordingColumn,
+  ...journalLayout,
 ];
 
 const clear = { sql: `DELETE FROM ${marker}` };
@@ -130,22 +147,27 @@ async function restoreRows(
     const match = keys.map((key) => `old.${key}=${table}.${key}`).join(" AND ");
     const key = keys.join(",");
     const tuple = keys.length === 1 ? key : `(${key})`;
-    const where =
-      swapped && swapTables.includes(table)
-        ? ""
-        : `${tuple} IN (SELECT ${key} FROM ${touched(table)}) AND `;
+    // A swap replaces these entire tables and owns all their contents.
+    // Otherwise, seek only the keys written by this batch.
+    const changedKeys =
+      swapped && swapTables.includes(table) ? table : touched(table);
+    const matchChanged = keys
+      .map((key) => `old.${key}=dirty.${key}`)
+      .join(" AND ");
     // Delete only provisional inserts. Updating existing rows in place keeps
     // cascades and delete triggers from discarding state they never changed.
     const restore: SqlStatement[] = [
       {
-        sql: `DELETE FROM ${table} WHERE ${where}NOT EXISTS (SELECT 1 FROM ${shadow} old WHERE ${match})`,
+        sql: `DELETE FROM ${table}
+              WHERE ${tuple} IN (SELECT ${key} FROM ${changedKeys} dirty
+                WHERE NOT EXISTS (SELECT 1 FROM ${shadow} old WHERE ${matchChanged}))`,
       },
     ];
     if (values.length > 0) {
       const left = values.length === 1 ? values[0] : `(${values.join(",")})`;
       restore.push({
         sql: `UPDATE ${table} SET ${left}=(SELECT ${values.join(",")} FROM ${shadow} old WHERE ${match})
-              WHERE EXISTS (SELECT 1 FROM ${shadow} old WHERE ${match})`,
+              WHERE ${tuple} IN (SELECT ${key} FROM ${shadow})`,
       });
     }
     restore.push({
@@ -199,10 +221,47 @@ async function rollback(
 }
 
 export async function recoverLogApply(db: SqlDriver): Promise<void> {
-  const [state] = await db.query<{ swapped: number; reset_bootstrap: number }>(
-    `SELECT swapped,reset_bootstrap FROM ${marker} WHERE id=1`,
+  const [state] = await db.query<{
+    swapped: number | null;
+    reset_bootstrap: number | null;
+    recording_column: number;
+    key_index: number;
+  }>(
+    `SELECT m.swapped,m.reset_bootstrap,
+      EXISTS(SELECT 1 FROM pragma_table_info('write_ctx') WHERE name='log_apply_recording') AS recording_column,
+      EXISTS(SELECT 1 FROM sqlite_master WHERE type='index' AND name='${before("records")}_pk') AS key_index
+      FROM (SELECT 1 AS id) current LEFT JOIN ${marker} m ON current.id=m.id`,
   );
-  if (state) await rollback(db, state);
+  if (!state) return;
+  if (!state.recording_column || !state.key_index) {
+    // A development build at the same schema version may have captured
+    // before-images already. Keep them and rebuild the capture triggers.
+    await db.batch([
+      ...(!state.recording_column ? [{ sql: recordingColumn }] : []),
+      ...journalLayout.flatMap((sql) => {
+        const name = /^CREATE TRIGGER (\w+)/.exec(sql)?.[1];
+        const replaced =
+          name === "run_rows_evidence" ||
+          name === "connections_checkpoint_cleared";
+        return [
+          ...(name && !replaced
+            ? [{ sql: `DROP TRIGGER IF EXISTS ${name}` }]
+            : []),
+          {
+            sql: sql.replace(
+              /^CREATE (TABLE|UNIQUE INDEX) /,
+              "CREATE $1 IF NOT EXISTS ",
+            ),
+          },
+        ];
+      }),
+    ]);
+  }
+  if (state.swapped !== null && state.reset_bootstrap !== null)
+    await rollback(db, {
+      swapped: state.swapped,
+      reset_bootstrap: state.reset_bootstrap,
+    });
 }
 
 // A provisional write and its settlement share the storage writer. A query

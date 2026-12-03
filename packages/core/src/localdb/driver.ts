@@ -62,9 +62,9 @@ export interface SqlDriver {
   /**
    * A second, read-only connection to the same database, when the host can
    * offer one. A read that needs no order against a write (an HTTP read)
-   * takes it from here, so it does not queue behind a long `batch`. It sees
-   * the last committed state, never a transaction in progress. `close()`
-   * closes it too. Absent: use the driver itself (see `readerOf`).
+   * takes it from here. A guarded apply can commit provisionally, so reads
+   * wait for its journal to settle instead of serving an earlier snapshot.
+   * `close()` closes both connections. Absent: use the writer.
    */
   readonly reads?: SqlReader;
 }

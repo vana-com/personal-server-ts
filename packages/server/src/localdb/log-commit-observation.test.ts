@@ -5,6 +5,11 @@ import {
   deriveKeyCheck,
 } from "@opendatalabs/personal-server-ts-stream-sync";
 import { applyLog } from "../../../core/src/localdb/log-apply.js";
+import {
+  observeLogGeneration,
+  readCurrentLog,
+} from "../../../core/src/localdb/log-observation.js";
+import type { SqlDriver } from "../../../core/src/localdb/driver.js";
 import { applyConnection } from "../../../core/src/localdb/apply.js";
 import { bootstrapConnections } from "../../../core/src/localdb/bootstrap.js";
 import { applyRegistryDelta } from "../../../core/src/localdb/delta-apply.js";
@@ -630,4 +635,150 @@ it("keeps the undo triggers live for a rejected update after a first-load table 
   expect(rejectNext).toBe(false);
   expect(await receiver.position()).toBe(2);
   expect(await receiver.records()).toEqual(prior);
+});
+
+it.each(["active", "deleted"] as const)(
+  "retries a delayed %s control sample before changing the connection",
+  async (heldState) => {
+    const { w, phone, source } = await fixture();
+    if (heldState === "deleted") await w.tombstone(CONTROL);
+    const sampled = Promise.withResolvers<void>();
+    const respond = Promise.withResolvers<void>();
+    const base = phone.deps.registry;
+    let held = false;
+    const registry = withRegistryObservations({
+      ...base,
+      observedHead: undefined,
+      async read(scope, signal) {
+        const row = await base.read(scope, signal);
+        if (scope === CONTROL && !held) {
+          held = true;
+          sampled.resolve();
+          await respond.promise;
+        }
+        return row;
+      },
+    });
+    const applying = applyConnection(
+      { ...phone.deps, registry },
+      CONNECTION_ID,
+    );
+    const drained = Promise.allSettled([applying]);
+    try {
+      await Promise.race([
+        sampled.promise,
+        applying.then(() => {
+          throw new Error("No control read was held");
+        }),
+      ]);
+      if (heldState === "active") await w.tombstone(CONTROL);
+      else w.gateway.versions.get(CONTROL)!.pop();
+      await registry.read(CONTROL);
+      respond.resolve();
+
+      await expect(applying).resolves.toEqual({ kind: "applied" });
+      if (heldState === "active") {
+        expect(await phone.position()).toBe(0);
+        expect(await phone.records()).toEqual([]);
+      } else {
+        expect(await phone.position()).toBe(3);
+        expect(await phone.records()).toEqual(await source.records());
+      }
+    } finally {
+      respond.resolve();
+      await drained;
+    }
+  },
+);
+
+it("rejects a point read that began before the connection changed generation", async () => {
+  const { phone } = await fixture();
+  const base = phone.deps.registry;
+  const sampled = Promise.withResolvers<void>();
+  const respond = Promise.withResolvers<void>();
+  const registry = {
+    ...base,
+    async read(scope: string, signal?: AbortSignal) {
+      const row = await base.read(scope, signal);
+      sampled.resolve();
+      await respond.promise;
+      return row;
+    },
+  };
+  const deps = { ...phone.deps, registry };
+  observeLogGeneration(deps, CONNECTION_ID, 1);
+  const reading = readCurrentLog(deps, CONNECTION_ID, LOG);
+  const checked = expect(reading).rejects.toThrow(
+    "Registry log or control changed",
+  );
+  try {
+    await sampled.promise;
+    observeLogGeneration(deps, CONNECTION_ID, 2);
+    respond.resolve();
+    await checked;
+  } finally {
+    respond.resolve();
+    await Promise.allSettled([reading]);
+  }
+});
+
+it("rechecks an absent log when its first head arrives before control finishes", async () => {
+  const w = await world({ streams: 1 });
+  const source = await w.device("first-publisher");
+  const phone = await w.device("waiting-for-control");
+  await source.run("first", [{ stream: sName(0), id: "seed" }]);
+  await source.cycle();
+  await phone.db.batch([
+    {
+      sql: "INSERT INTO connections(connection_id,connector,ns) VALUES (?,?,'')",
+      params: [CONNECTION_ID, CONNECTOR],
+    },
+  ]);
+  const logRows = w.gateway.versions.get(LOG)!;
+  const controlRows = w.gateway.versions.get(CONTROL)!;
+  w.gateway.versions.delete(LOG);
+  w.gateway.versions.delete(CONTROL);
+
+  const logSelected = Promise.withResolvers<void>();
+  const controlSampled = Promise.withResolvers<void>();
+  const respond = Promise.withResolvers<void>();
+  const base = phone.deps.registry;
+  const registry = withRegistryObservations({
+    ...base,
+    observedHead: undefined,
+    async read(scope, signal) {
+      const row = await base.read(scope, signal);
+      if (scope === CONTROL && !row.found) {
+        controlSampled.resolve();
+        await respond.promise;
+      }
+      return row;
+    },
+  });
+  const query = phone.db.query.bind(phone.db);
+  phone.db.query = (async (...args: Parameters<SqlDriver["query"]>) => {
+    if (args[0].includes("FROM log_state")) logSelected.resolve();
+    return query(...args);
+  }) as SqlDriver["query"];
+  const applying = applyConnection({ ...phone.deps, registry }, CONNECTION_ID);
+  const drained = Promise.allSettled([applying]);
+  try {
+    await Promise.race([
+      Promise.all([controlSampled.promise, logSelected.promise]),
+      applying.then(() => {
+        throw new Error(
+          "The absent log was not selected while control was pending",
+        );
+      }),
+    ]);
+    w.gateway.versions.set(LOG, logRows);
+    w.gateway.versions.set(CONTROL, controlRows);
+    await registry.read(LOG);
+    respond.resolve();
+    await expect(applying).resolves.toEqual({ kind: "applied" });
+    expect(await phone.records()).toEqual(await source.records());
+  } finally {
+    respond.resolve();
+    await drained;
+  }
 });

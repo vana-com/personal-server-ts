@@ -128,6 +128,7 @@ export function withRegistryObservations(
   const wait = registry.waitForChange?.bind(registry);
   const tracked: StreamSyncRegistry = {
     observedHead,
+    recordCommittedControl: observe,
     async read(scope, signal) {
       const started = nextRegistryObservation();
       return observe(

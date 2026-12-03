@@ -640,7 +640,7 @@ it("purges a later tombstone before an ordinary control waits for save admission
           },
         },
         [
-          { scope: ordinaryScope, read: active },
+          { scope: ordinaryScope, read: { ...active } },
           { scope: CONTROL, read: deleted },
         ],
       );
@@ -688,7 +688,7 @@ it("bootstraps several connections within one wait across overlapping save holds
   const started = performance.now();
   const bootstrap = bootstrapConnections(
     { ...phone.deps, admitBackgroundPhase: admit },
-    scopes.map((scope) => ({ scope, read: active })),
+    scopes.map((scope) => ({ scope, read: { ...active } })),
   ).then((rows) => ({ rows, waited: performance.now() - started }));
   const cleanup = Promise.allSettled([bootstrap]);
   try {
@@ -739,7 +739,7 @@ it("isolates a malformed control while bootstrapping a tombstone and an ordinary
       [
         { scope: malformedScope, read: { ...active, version: 0 } },
         { scope: CONTROL, read: deleted },
-        { scope: ordinaryScope, read: active },
+        { scope: ordinaryScope, read: { ...active } },
       ],
       failures,
     );

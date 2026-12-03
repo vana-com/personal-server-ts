@@ -1,3 +1,4 @@
+import { ConnectionEvidence } from "./log-observation.js";
 import {
   declarationBoundaryStatement,
   readDeclarationBoundary,
@@ -1885,29 +1886,38 @@ async function readControl(
   connection: ConnectionRow & { control_state: string },
   hashes: ControlHashes,
 ): Promise<"active" | "create" | PublishResult["outcome"]> {
-  const control = controlScope(connection.connector, connection.ns);
-  const state = classifyControl(await held.registry.read(control), hashes);
+  const evidence = new ConnectionEvidence(held, connectionId);
+  const state = classifyControl(await evidence.control(), hashes);
   // Absence creates the row only for a connection this device never saved. A
   // connection this device deleted is absent from the registry too (a delete
   // of a never-saved connection fences nothing), and only an explicit connect
   // starts it again: creating its row here would undo the delete.
   if (state.kind === "absent")
-    return connection.control_state === "absent" && connection.generation === 1
-      ? "create"
-      : "deferred";
+    return evidence.settle({
+      result:
+        connection.control_state === "absent" && connection.generation === 1
+          ? "create"
+          : "deferred",
+    }).result;
   if (state.kind === "deleted") {
-    return (await adoptDelete(held, connectionId, {
-      controlVersion: state.version,
-    })) === "adopted"
+    return (await adoptDelete(
+      held,
+      connectionId,
+      {
+        controlVersion: state.version,
+      },
+      evidence,
+    )) === "adopted"
       ? "purged"
       : "deferred";
   }
-  if (state.kind !== "active") return "deferred";
+  if (state.kind !== "active")
+    return evidence.settle({ result: "deferred" }).result;
   if (state.generation !== connection.generation) {
     await applyConnection(held, connectionId);
     return "deferred";
   }
-  return "active";
+  return evidence.settle({ result: "active" }).result;
 }
 
 function markControlActive(
@@ -1967,12 +1977,24 @@ async function controlFailed(
   connectionId: string,
   control: string,
   failure: RegistryRequirementFailure | null,
+  hashes: ControlHashes,
 ): Promise<"purged" | "deferred"> {
   const verdict = failure ? settleRequirementFailure(failure, control) : null;
   if (verdict?.kind !== "purge") return "deferred";
-  const adopted = await adoptDelete(held, connectionId, {
-    controlVersion: verdict.controlVersion,
-  });
+  // The CAS refusal is authoritative for that attempted request. A current
+  // full control receipt authorizes the local purge after reconciliation.
+  const evidence = new ConnectionEvidence(held, connectionId);
+  const state = classifyControl(await evidence.control(), hashes);
+  if (state.kind !== "deleted")
+    return evidence.settle({ result: "deferred" }).result;
+  const adopted = await adoptDelete(
+    held,
+    connectionId,
+    {
+      controlVersion: state.version,
+    },
+    evidence,
+  );
   return adopted === "adopted" ? "purged" : "deferred";
 }
 
@@ -1994,7 +2016,7 @@ async function commitControl(
   });
   if (answer === null) return "deferred";
   if (answer.kind === "precondition_failed")
-    return controlFailed(held, connectionId, control, answer.failure);
+    return controlFailed(held, connectionId, control, answer.failure, hashes);
   const state =
     answer.kind === "committed"
       ? "active"
@@ -2690,7 +2712,7 @@ async function commitRound(
     await reconcileBeforeRefusal(held, connectionId, entry);
     if (entry.state.kind === "uploaded") transition(entry, "refused");
     return results(
-      await controlFailed(held, connectionId, control, answer.failure),
+      await controlFailed(held, connectionId, control, answer.failure, hashes),
     );
   }
   if (!(await lifetimeHolds(held, connectionId, connection.generation))) {

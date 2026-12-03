@@ -92,27 +92,32 @@ beforeEach(() => {
   vi.mocked(applyConnection).mockImplementation((d, id) =>
     d.queue.run(id, "apply", async () => []),
   );
-  vi.mocked(purgeConnection).mockImplementation((d, id, deleted) =>
-    d.queue.run(id, "purge", async () => {
-      await d.db.batch([
-        { sql: "UPDATE write_ctx SET origin = 'purge' WHERE id = 1" },
-        { sql: "DELETE FROM records WHERE connection_id = ?", params: [id] },
-        {
-          sql: "DELETE FROM run_rows WHERE run_id IN (SELECT run_id FROM runs WHERE connection_id = ?)",
-          params: [id],
-        },
-        { sql: "DELETE FROM blob_refs WHERE connection_id = ?", params: [id] },
-        {
-          sql: "UPDATE connections SET control_state = 'deleted', checkpoint = NULL WHERE connection_id = ?",
-          params: [id],
-        },
-        {
-          sql: "UPDATE stream_state SET last_delete_version = ? WHERE connection_id = ?",
-          params: [deleted.controlVersion, id],
-        },
-        { sql: "UPDATE write_ctx SET origin = 'local' WHERE id = 1" },
-      ]);
-    }),
+  vi.mocked(purgeConnection).mockImplementation(
+    (d, id, deleted, _evidence, install = []) =>
+      d.queue.run(id, "purge", async () => {
+        await d.db.batch([
+          { sql: "UPDATE write_ctx SET origin = 'purge' WHERE id = 1" },
+          ...install,
+          { sql: "DELETE FROM records WHERE connection_id = ?", params: [id] },
+          {
+            sql: "DELETE FROM run_rows WHERE run_id IN (SELECT run_id FROM runs WHERE connection_id = ?)",
+            params: [id],
+          },
+          {
+            sql: "DELETE FROM blob_refs WHERE connection_id = ?",
+            params: [id],
+          },
+          {
+            sql: "UPDATE connections SET control_state = 'deleted', checkpoint = NULL WHERE connection_id = ?",
+            params: [id],
+          },
+          {
+            sql: "UPDATE stream_state SET last_delete_version = ? WHERE connection_id = ?",
+            params: [deleted.controlVersion, id],
+          },
+          { sql: "UPDATE write_ctx SET origin = 'local' WHERE id = 1" },
+        ]);
+      }),
   );
 });
 
@@ -178,6 +183,8 @@ describe("local database bootstrap", () => {
       expect.objectContaining({ db }),
       scope,
       { controlVersion: 4 },
+      expect.anything(),
+      expect.any(Array),
     );
     expect(applyConnection).not.toHaveBeenCalled();
 
@@ -222,6 +229,8 @@ describe("local database bootstrap", () => {
       expect.objectContaining({ db }),
       scope,
       { controlVersion: 4 },
+      expect.anything(),
+      expect.any(Array),
     );
   });
 

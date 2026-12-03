@@ -1,11 +1,16 @@
 import {
   classifyControl,
-  controlScope,
+  parseScope,
   type ControlRead,
 } from "@opendatalabs/personal-server-ts-stream-sync";
 import { preserveScratchDriver } from "./delete-epoch.js";
-import { submitBatch, type SqlStatement } from "./driver.js";
-import type { LogApplyContext } from "./log-apply.js";
+import {
+  forwardBatchChecks,
+  submitBatch,
+  type BatchCheck,
+  type CheckedBatch,
+  type SqlDriver,
+} from "./driver.js";
 import {
   logObservationConflicts,
   markRegistryObservation,
@@ -104,7 +109,7 @@ export async function readCurrentLog(
   const received = registryObservation(read)
     ? read
     : markRegistryObservation({ ...read }, started);
-  assertRegistryObservation(deps, scope, received);
+  checkObservation(deps, scope, received);
   if (
     started < (connectionObservation(deps, connectionId).invalidatedBefore ?? 0)
   )
@@ -119,7 +124,7 @@ export class LogObservationChanged extends Error {
 }
 
 /** A point response can arrive last even when it sampled the older head. */
-export function assertRegistryObservation(
+function checkObservation(
   deps: LocalSyncDeps,
   scope: string,
   read: ControlRead,
@@ -128,6 +133,7 @@ export function assertRegistryObservation(
   const basis = registryObservation(read);
   if (
     logObservationConflicts(read) ||
+    (basis && observationChangedSinceSelection(read, basis.received)) ||
     (latest &&
       !sameRegistryHead(latest, read) &&
       (!basis || (registryObservation(latest)?.received ?? 0) > basis.started))
@@ -142,66 +148,183 @@ export function observedRegistryHint(
   scope: string,
   hint: ControlRead,
 ): ControlRead {
-  if (registryObservation(hint)) return hint;
+  const receipt = registryObservation(hint);
+  if (receipt?.scope && receipt.scope !== scope) {
+    const fact =
+      parseScope(scope)?.kind === "control" ? "control row" : "log segment";
+    throw new Error(
+      `invalid ${fact}: registry receipt belongs to a different scope`,
+    );
+  }
+  if (receipt) return hint;
   const current = deps.registry.observedHead?.(scope);
   return current && sameRegistryHead(current, hint) ? current : hint;
 }
 
-/** Guard all writes in an apply, including progressive and keyed cursor
- * writes. The synchronous check and atomic driver submission share a turn. */
-export function guardLogWrites(
-  deps: LocalSyncDeps,
-  connectionId: string,
-  scope: string,
-  read: ControlRead,
-  { connector, ns, generation, hashes, controlRead }: LogApplyContext,
-): LocalSyncDeps {
-  const selected =
-    registryObservation(read)?.received ?? nextRegistryObservation();
-  const boundary = connectionObservation(deps, connectionId).invalidatedBefore;
-  const controlId = controlScope(connector, ns);
-  const control = controlRead
-    ? observedRegistryHint(deps, controlId, controlRead)
-    : deps.registry.observedHead?.(controlId);
-  const controlReceived = control && registryObservation(control)?.received;
-  const check = () => {
-    const latestLog = deps.registry.observedHead?.(scope);
-    const latestControl = deps.registry.observedHead?.(controlId);
-    const newControl =
-      latestControl &&
-      (controlRead && controlReceived === undefined
-        ? !sameRegistryHead(latestControl, controlRead)
-        : (registryObservation(latestControl)?.received ?? 0) >
-          (controlReceived ?? selected));
-    const state = newControl && classifyControl(latestControl, hashes);
-    const controlChanged =
-      (state && (state.kind !== "active" || state.generation !== generation)) ||
-      (control &&
-        controlReceived &&
-        observationChangedSinceSelection(control, controlReceived));
-    if (
-      controlChanged ||
-      connectionObservation(deps, connectionId).invalidatedBefore !==
-        boundary ||
-      logObservationConflicts(read) ||
-      observationChangedSinceSelection(read, selected) ||
-      (latestLog &&
-        (registryObservation(latestLog)?.received ?? 0) > selected &&
-        !sameRegistryHead(latestLog, read))
-    )
-      throw new LogObservationChanged();
-  };
-  const guarded = Object.assign(check, { afterCommit: check });
-  const original = deps.db;
-  const db = new Proxy(original, {
-    get(target, property) {
-      if (property === "batch")
-        return (statements: readonly SqlStatement[]) =>
-          submitBatch(target, statements, guarded);
-      const value = Reflect.get(target, property) as unknown;
-      return typeof value === "function" ? value.bind(target) : value;
-    },
-  });
-  preserveScratchDriver(db, original);
-  return { ...deps, db, assertLogObservation: check };
+/** Retry only an inconclusive observation, once, while the caller retains its turn. */
+export async function retryRegistryEvidence<T>(
+  attempt: (fresh: boolean) => Promise<T>,
+): Promise<T> {
+  try {
+    return await attempt(false);
+  } catch (error) {
+    if (!(error instanceof LogObservationChanged)) throw error;
+    return attempt(true);
+  }
 }
+
+const validation = Symbol("registry evidence");
+export type ValidatedOutcome<T extends object> = T & {
+  readonly [validation]: OutcomeValidation;
+};
+
+class OutcomeValidation {
+  private constructor(private readonly check: () => void) {}
+
+  static settle<T extends object>(
+    evidence: ConnectionEvidence,
+    outcome: T,
+  ): ValidatedOutcome<T> {
+    const check = evidence.checkpoint();
+    check();
+    return Object.defineProperty(outcome, validation, {
+      value: new OutcomeValidation(check),
+    }) as ValidatedOutcome<T>;
+  }
+
+  static current(outcomes: readonly ValidatedOutcome<object>[]): boolean {
+    try {
+      for (const outcome of outcomes) outcome[validation].check();
+      return true;
+    } catch (error) {
+      if (!(error instanceof LogObservationChanged)) throw error;
+      return false;
+    }
+  }
+}
+
+export const outcomesAreCurrent = OutcomeValidation.current;
+
+/** The evidence owned by one connection attempt. Reads bind facts to the
+ * attempt. The same validation governs SQL submission, confirmation and
+ * terminal results, including a result that takes no write. */
+export class ConnectionEvidence {
+  readonly #reads = new Map<string, ControlRead>();
+  #boundary: number | undefined;
+  #controlAt?: () => void;
+
+  constructor(
+    private readonly deps: LocalSyncDeps,
+    private readonly id: string,
+  ) {
+    this.#boundary = connectionObservation(deps, id).invalidatedBefore;
+  }
+
+  // A lifetime change established by this attempt does not invalidate the
+  // control observation authorizing the change. Speculative log reads still
+  // have to pass the new lifetime boundary before they can be selected.
+  continueInLifetime(): void {
+    this.#boundary = connectionObservation(
+      this.deps,
+      this.id,
+    ).invalidatedBefore;
+  }
+
+  async control(hint?: ControlRead): Promise<ControlRead> {
+    return this.record(
+      this.id,
+      hint ?? (await this.deps.registry.read(this.id)),
+    );
+  }
+
+  log(scope: string, read: ControlRead): ControlRead {
+    return this.record(scope, read);
+  }
+
+  private record(scope: string, read: ControlRead): ControlRead {
+    let recorded = observedRegistryHint(this.deps, scope, read);
+    if (scope === this.id && !registryObservation(recorded) && read.found) {
+      const earlier = this.deps.registry.observedHead?.(scope);
+      if (!earlier?.found || earlier.version < read.version)
+        recorded = markRegistryObservation(
+          { ...read },
+          nextRegistryObservation(),
+        );
+    }
+    this.#reads.set(scope, recorded);
+    return recorded;
+  }
+
+  /** Some log-only plans already have an installed generation. They must
+   * still reject a received retirement of that generation. */
+  requireActiveControl(generation: number, hashes: LogControlHashes): void {
+    if (this.#reads.has(this.id)) return;
+    const picked = nextRegistryObservation();
+    this.#controlAt = () => {
+      const head = this.deps.registry.observedHead?.(this.id);
+      if (!head || (registryObservation(head)?.received ?? 0) < picked) return;
+      checkObservation(this.deps, this.id, head);
+      const control = classifyControl(head, hashes);
+      if (control.kind !== "active" || control.generation !== generation)
+        throw new LogObservationChanged();
+    };
+  }
+
+  checkpoint(): () => void {
+    const reads = [...this.#reads];
+    const boundary = this.#boundary;
+    const control = this.#controlAt;
+    return () => {
+      if (
+        connectionObservation(this.deps, this.id).invalidatedBefore !== boundary
+      )
+        throw new LogObservationChanged();
+      for (const [scope, read] of reads)
+        checkObservation(this.deps, scope, read);
+      control?.();
+    };
+  }
+
+  settle<const T extends object>(outcome: T): ValidatedOutcome<T> {
+    return OutcomeValidation.settle(this, outcome);
+  }
+
+  batchCheck(): BatchCheck {
+    const check = this.checkpoint();
+    return Object.assign(check, { afterCommit: check });
+  }
+
+  writer(db: SqlDriver): SqlDriver {
+    const dispatch: CheckedBatch = (statements, outer) => {
+      const evidence = this.batchCheck();
+      if (!outer) return submitBatch(db, statements, evidence);
+      return submitBatch(
+        db,
+        statements,
+        Object.assign(
+          () => {
+            outer();
+            evidence();
+          },
+          {
+            afterCommit: () => {
+              outer.afterCommit?.();
+              evidence.afterCommit?.();
+            },
+          },
+        ),
+      );
+    };
+    const guarded = new Proxy(db, {
+      get(target, property) {
+        if (property === "batch") return dispatch;
+        const value = Reflect.get(target, property) as unknown;
+        return typeof value === "function" ? value.bind(target) : value;
+      },
+    });
+    preserveScratchDriver(guarded, db);
+    return forwardBatchChecks(guarded, dispatch);
+  }
+}
+
+type LogControlHashes = Parameters<typeof classifyControl>[1];

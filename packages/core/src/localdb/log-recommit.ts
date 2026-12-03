@@ -33,7 +33,7 @@ import { fetchSegment, type LogApplyContext } from "./log-apply.js";
 import { LogDivergedError, type LogState } from "./log-state.js";
 import { assertDeleteEpoch, captureDeleteEpochs } from "./delete-epoch.js";
 import { submitLogBatch } from "./publish.js";
-import { readCurrentLog } from "./log-observation.js";
+import { readCurrentLog, type ConnectionEvidence } from "./log-observation.js";
 
 /**
  * Commit again, in order, the segments this device applied above the
@@ -48,6 +48,7 @@ export async function recommitApplied(
   context: LogApplyContext,
   local: LogState,
   read: Extract<ControlRead, { found: true }>,
+  evidence: ConnectionEvidence,
 ): Promise<void> {
   const epochs = deps.deleteEpochs ?? (await captureDeleteEpochs(deps.db));
   const epoch = epochs.get(context.connector) ?? 0;
@@ -89,6 +90,7 @@ export async function recommitApplied(
     classifyStreamRow(current, context.hashes) !== "present"
   )
     throw new RegistryUnavailableError("Registry log moved before restore");
+  const checkEvidence = evidence.checkpoint();
   let head = named.dataHash;
   for (const ref of lost) {
     const fetched = await fetchSegment(
@@ -150,7 +152,7 @@ export async function recommitApplied(
         {
           async check() {
             await assertDeleteEpoch(deps.db, context.connector, epoch);
-            deps.assertLogObservation?.();
+            checkEvidence();
           },
         },
       );

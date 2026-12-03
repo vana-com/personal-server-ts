@@ -28,7 +28,11 @@ import {
   type ResolveArtifact,
   type RunIntake,
 } from "../stream-sync/intake.js";
-import { applyConnection } from "./apply.js";
+import { applyConnection, type ApplyOutcome } from "./apply.js";
+import {
+  LogObservationChanged,
+  outcomesAreCurrent,
+} from "./log-observation.js";
 import { bootstrapConnections } from "./bootstrap.js";
 import { createBlobStore, type BlobStore } from "./blobs.js";
 import {
@@ -779,21 +783,13 @@ export function createLocalSync(
             "stream sync: the legacy retirement sweep failed",
           );
         });
-        let allApplied = true;
+        const outcomes: ApplyOutcome[] = [];
         const report = await runCycle(
           accountDeps,
           scope,
           undefined,
-          (outcome) => {
-            if (outcome.kind !== "applied") allApplied = false;
-          },
+          (outcome) => outcomes.push(outcome),
         );
-        if (
-          !scope &&
-          allApplied &&
-          report.connections.every((connection) => connection.error === null)
-        )
-          accountHydrated = true;
         // Maintenance stages activity for a later publish. It must not delay
         // the early publish between a collection's admitted batch and its end.
         await startBackgroundPhase(
@@ -804,6 +800,19 @@ export function createLocalSync(
             await accessActivity.project();
           },
         );
+        if (!outcomesAreCurrent(outcomes))
+          return {
+            ...report,
+            cycleError: "Registry evidence changed before the cycle completed",
+          };
+        if (
+          !scope &&
+          outcomes.length === report.connections.length &&
+          outcomes.every((outcome) => outcome.kind === "applied") &&
+          report.cycleError === undefined &&
+          report.connections.every((connection) => connection.error === null)
+        )
+          accountHydrated = true;
         return report;
       }, budget),
     publish: (awaited) =>
@@ -910,7 +919,7 @@ export function createLocalSync(
         };
         const listed = await deps.registry.listOwnerRows();
         let failed = false;
-        let allApplied = true;
+        const outcomes: ApplyOutcome[] = [];
         let firstError: unknown;
         for (const connection of await bootstrapConnections(planned, listed)) {
           try {
@@ -925,7 +934,7 @@ export function createLocalSync(
                     ?.read,
                 ),
             );
-            if (outcome.kind !== "applied") allApplied = false;
+            outcomes.push(outcome);
           } catch (error) {
             if (!failed) firstError = error;
             failed = true;
@@ -938,7 +947,9 @@ export function createLocalSync(
         await startBackgroundPhase(accountDeps.admitBackgroundPhase, () =>
           accessActivity.project(),
         );
-        if (allApplied) accountHydrated = true;
+        if (!outcomesAreCurrent(outcomes)) throw new LogObservationChanged();
+        if (outcomes.every((outcome) => outcome.kind === "applied"))
+          accountHydrated = true;
       }, budget),
     async syncConnection(connectionId) {
       await kickDeletes();

@@ -7,7 +7,10 @@ import {
 } from "../../../core/src/localdb/driver.js";
 import { openLocalDb } from "../../../core/src/localdb/open.js";
 import { createGrantHistory } from "../../../core/src/localdb/query.js";
-import { MIGRATIONS } from "../../../core/src/localdb/schema.js";
+import {
+  LOG_APPLY_JOURNAL_VERSION,
+  MIGRATIONS,
+} from "../../../core/src/localdb/schema.js";
 import { openBetterSqlite3 } from "./better-sqlite3-driver.js";
 import {
   CONNECTION_ID,
@@ -284,5 +287,88 @@ it("keeps a writer query started ahead of a provisional batch on settled data", 
   } finally {
     resume.resolve();
     await db.close();
+  }
+});
+
+it("keeps before-image columns aligned with the captured tables", async () => {
+  const db = await openLocalDb(openBetterSqlite3(":memory:"), {
+    owner: "0xabc",
+    network: "test",
+    deviceId: "journal-columns",
+  });
+  try {
+    const images = await db.query<{ name: string }>(
+      "SELECT name FROM sqlite_master WHERE type='table' AND name LIKE 'log_apply_before_%'",
+    );
+    expect(images.length).toBeGreaterThan(0);
+    const columns = async (name: string) =>
+      (
+        await db.query<{ name: string }>(
+          "SELECT name FROM pragma_table_info(?) ORDER BY cid",
+          [name],
+        )
+      ).map(({ name }) => name);
+    for (const { name } of images) {
+      const source = name.slice("log_apply_before_".length);
+      const expected = await columns(source);
+      if (source === "bootstrap_deletions") expected.unshift("rowid");
+      expect(await columns(name), source).toEqual(expected);
+    }
+  } finally {
+    await db.close();
+  }
+});
+
+it("recovers a pending apply from a layout without write_ctx recording or before-image indexes", async () => {
+  const file = tempDbFile();
+  const identity = {
+    owner: "0xabc",
+    network: "test",
+    deviceId: "old-journal-layout",
+  };
+  const migrations = MIGRATIONS as (readonly string[])[];
+  const index = LOG_APPLY_JOURNAL_VERSION - 1;
+  const current = migrations[index]!;
+  // An early development build had this same user_version.
+  migrations[index] = [
+    current[0]!,
+    "CREATE TABLE log_apply_before_records AS SELECT * FROM records WHERE 0",
+    "CREATE TABLE log_apply_touched_records(connection_id,stream,pk_hash,PRIMARY KEY(connection_id,stream,pk_hash)) WITHOUT ROWID",
+  ];
+  const raw = openBetterSqlite3(file);
+  try {
+    // Open just the early schema, then land one legacy journal entry.
+    const { migrate } = await import("../../../core/src/localdb/migrate.js");
+    await migrate(raw);
+    await raw.batch([
+      {
+        sql: "INSERT INTO db_meta(id,owner,network,device_id,created_at) VALUES (1,?,?,?,0)",
+        params: [identity.owner, identity.network, identity.deviceId],
+      },
+      {
+        sql: "INSERT INTO records(connection_id,stream,pk_hash,record_key,stamp_o,stamp_r,body,body_sha256) VALUES ('c','s','h','k',1,'r','original','hash')",
+      },
+      { sql: "INSERT INTO log_apply_before_records SELECT * FROM records" },
+      { sql: "INSERT INTO log_apply_touched_records VALUES ('c','s','h')" },
+      { sql: "INSERT INTO log_apply_journal VALUES (1,0,1,0,0,0)" },
+      { sql: "UPDATE records SET body='unconfirmed' WHERE record_key='k'" },
+    ]);
+  } finally {
+    migrations[index] = current;
+    await raw.close();
+  }
+  const reopened = await openLocalDb(openBetterSqlite3(file), identity);
+  try {
+    expect(await reopened.query("SELECT body FROM records")).toEqual([
+      { body: "original" },
+    ]);
+    expect(await reopened.query("SELECT 1 FROM log_apply_journal")).toEqual([]);
+    expect(
+      await reopened.query(
+        "SELECT 1 FROM pragma_table_info('write_ctx') WHERE name='log_apply_recording'",
+      ),
+    ).toHaveLength(1);
+  } finally {
+    await reopened.close();
   }
 });

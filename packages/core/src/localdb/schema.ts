@@ -1,3 +1,4 @@
+import { runRowsEvidenceTrigger } from "./run-record-evidence.js";
 import { checkpointClearedTrigger } from "./cursor.js";
 import { LOG_APPLY_JOURNAL_SCHEMA } from "./log-apply-journal.js";
 /** The statement every view trigger runs: add one to the connection's counter. */
@@ -601,14 +602,7 @@ END`,
       PRIMARY KEY(run_id,stream,pk_hash)) WITHOUT ROWID`,
     // AFTER INSERT sees each accepted event, including REPLACE of a final row.
     // It shares the intake transaction, key checks and last-batch replay guard.
-    `CREATE TRIGGER run_rows_evidence AFTER INSERT ON run_rows WHEN NEW.pk_values IS NOT NULL
-      BEGIN
-        INSERT OR REPLACE INTO run_record_evidence(run_id,stream,pk_hash,pk_values,ever_deleted,upsert_events,delete_events)
-        VALUES(NEW.run_id,NEW.stream,NEW.pk_hash,NEW.pk_values,
-          MAX(NEW.op='delete',COALESCE((SELECT ever_deleted FROM run_record_evidence WHERE run_id=NEW.run_id AND stream=NEW.stream AND pk_hash=NEW.pk_hash),0)),
-          (NEW.op='upsert')+COALESCE((SELECT upsert_events FROM run_record_evidence WHERE run_id=NEW.run_id AND stream=NEW.stream AND pk_hash=NEW.pk_hash),0),
-          (NEW.op='delete')+COALESCE((SELECT delete_events FROM run_record_evidence WHERE run_id=NEW.run_id AND stream=NEW.stream AND pk_hash=NEW.pk_hash),0));
-      END`,
+    runRowsEvidenceTrigger(),
   ],
   [`ALTER TABLE runs ADD COLUMN raw_end TEXT`],
   [
