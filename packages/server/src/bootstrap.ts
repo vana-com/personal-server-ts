@@ -420,6 +420,8 @@ export interface CreateServerOptions {
    * lowers it to get a log of many segments from a small fixture.
    */
   streamSyncPartTargetBytes?: number;
+  /** Optional host-enforced limit for all readers of the owner's connection history. */
+  streamSyncSegmentReaderLimitBytes?: LocalSyncDeps["segmentReaderLimitBytes"];
   /**
    * Publish while collecting (default off; env `PS_PUBLISH_WHILE_COLLECTING=true`):
    * run batches are admitted into the local database as they arrive, so
@@ -1117,6 +1119,9 @@ async function bootstrapServer(
           ...(options?.streamSyncPartTargetBytes === undefined
             ? {}
             : { partTargetBytes: options.streamSyncPartTargetBytes }),
+          ...(options?.streamSyncSegmentReaderLimitBytes && {
+            segmentReaderLimitBytes: options.streamSyncSegmentReaderLimitBytes,
+          }),
           ...((options?.streamSyncPublishWhileCollecting ??
           designFlags.publishWhileCollecting)
             ? { publishWhileCollecting: true }
