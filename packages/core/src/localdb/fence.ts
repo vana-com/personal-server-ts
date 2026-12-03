@@ -3,115 +3,63 @@ import type { LocalSyncDeps } from "./deps.js";
 /** Where the fence is checked (C.1). */
 export type FencePoint = "batch" | "end" | "publish";
 
-/** Why a run is fenced. */
-export type FenceTrip =
-  | "stream_deleted_after_start"
-  | "control_deleted"
-  | "generation_moved_by_delete";
+export type StreamFenceTrip =
+  "stream_deleted_after_start" | "generation_moved_by_delete";
 
-/**
- * The per-stream part of the fence, as a pure function of the facts it reads:
- * the run's admitted generation and pinned delete snapshot against the
- * connection's current generation and the stream's last delete version.
- * `undefined` = the run's work is still publishable. A run with no admitted
- * generation yet (`null`) is never tripped by generation. The control-deleted
- * check stays with the callers: it reads the control row, not these facts.
- */
-export function streamFenceTrip(facts: {
-  readonly runGeneration: number | null;
-  readonly deleteSnapshot: number;
-  readonly connectionGeneration: number | undefined;
-  readonly lastDeleteVersion: number | undefined;
-}): Exclude<FenceTrip, "control_deleted"> | undefined {
-  if (
-    facts.connectionGeneration !== undefined &&
-    facts.runGeneration !== null &&
-    facts.connectionGeneration > facts.runGeneration
-  )
-    // A generation can only rise through a delete (control.ts
-    // `deletedSinceStart`): a delete followed by a reconnect moved the
-    // connection past the generation the run started under. A run that
-    // started after the reconnect carries the new generation and is kept.
-    return "generation_moved_by_delete";
-  if (
-    facts.lastDeleteVersion !== undefined &&
-    facts.lastDeleteVersion > facts.deleteSnapshot
-  )
-    // The stream was deleted after the run pinned its snapshot. A row
-    // already tombstoned at collection is inside the snapshot, so it does
-    // not trip.
-    return "stream_deleted_after_start";
-  return undefined;
-}
+export type FenceTrip = StreamFenceTrip | "control_deleted";
 
-/**
- * C.1 per-stream fence. Tripped when `stream_state.last_delete_version >
- * run_streams.delete_snapshot`, or the control row is `deleted`, or its
- * generation moved past the run's generation through a delete. Returns the
- * streams of the run that tripped, with the reason; empty = not fenced.
- * Reads only. Spec: C.1 "Fence, per stream", F.5 #563 carry.
- */
+/** C.1 joins the run (r) and stream receipt (rs) to the current connection
+ * (c) and stream state (s). A run with no admitted generation is fenced only
+ * by a stream tombstone or a control delete. */
+export const STREAM_FENCE_TRIP = `CASE
+  WHEN c.generation > r.generation THEN 'generation_moved_by_delete'
+  WHEN s.last_delete_version > rs.delete_snapshot THEN 'stream_deleted_after_start'
+END`;
+
+const FENCE_TRIP = `CASE
+  WHEN c.control_state = 'deleted'
+    OR EXISTS (SELECT 1 FROM delete_intents d WHERE d.connector = c.connector)
+  THEN 'control_deleted'
+  ELSE ${STREAM_FENCE_TRIP}
+END`;
+
+const FENCE_ROWS = `FROM runs r JOIN run_streams rs ON rs.run_id = r.run_id
+  LEFT JOIN connections c ON c.connection_id = r.connection_id
+  LEFT JOIN stream_state s ON s.connection_id = r.connection_id AND s.stream = rs.stream`;
+
+/** C.1 checks the pinned delete snapshot and lifetime together. */
 export async function checkRunFence(
   deps: LocalSyncDeps,
   runId: string,
   point: FencePoint,
 ): Promise<readonly { readonly stream: string; readonly trip: FenceTrip }[]> {
-  // The check is the same at every point (C.1: checked at every batch, at
-  // end and at publish); `point` only says where the caller is checking.
+  // The same fence applies at every point.
   void point;
-  const runs = await deps.db.query<{
-    connection_id: string;
-    generation: number | null;
-  }>("SELECT connection_id, generation FROM runs WHERE run_id = ?", [runId]);
-  const run = runs[0];
-  if (run === undefined) return [];
-  const streams = await deps.db.query<{
-    stream: string;
-    delete_snapshot: number;
-  }>(
-    "SELECT stream, delete_snapshot FROM run_streams WHERE run_id = ? ORDER BY stream",
+  const rows = await deps.db.query<{ stream: string; trip: FenceTrip }>(
+    `SELECT stream, trip FROM (
+      SELECT rs.stream, ${FENCE_TRIP} AS trip ${FENCE_ROWS} WHERE r.run_id = ?
+    ) WHERE trip IS NOT NULL ORDER BY stream`,
     [runId],
   );
-  if (streams.length === 0) return [];
-  const connections = await deps.db.query<{
-    control_state: string;
-    generation: number;
-    intent_pending: number;
-  }>(
-    `SELECT c.control_state, c.generation,
-            EXISTS(SELECT 1 FROM delete_intents d WHERE d.connector=c.connector) AS intent_pending
-       FROM connections c WHERE c.connection_id=?`,
-    [run.connection_id],
+  return rows;
+}
+
+export type FencedRun = {
+  stream: string;
+  run_id: string;
+  o: number;
+  trip: FenceTrip;
+};
+
+/** Publication checks all ended decisions, including previously published
+ * runs. Only tripped rows need to cross the driver. */
+export function readFencedRuns(deps: LocalSyncDeps, connectionId: string) {
+  return deps.db.query<FencedRun>(
+    `SELECT stream, run_id, o, trip FROM (
+      SELECT rs.stream, r.run_id, r.o, ${FENCE_TRIP} AS trip ${FENCE_ROWS}
+      WHERE r.connection_id = ? AND r.state = 'ended'
+        AND rs.decision IN ('publish','noop','deferred')
+    ) WHERE trip IS NOT NULL ORDER BY stream, run_id`,
+    [connectionId],
   );
-  const connection = connections[0];
-  const intentPending = connection?.intent_pending === 1;
-  const states = await deps.db.query<{
-    stream: string;
-    last_delete_version: number;
-  }>(
-    "SELECT stream, last_delete_version FROM stream_state WHERE connection_id = ?",
-    [run.connection_id],
-  );
-  const lastDeleteByStream = new Map(
-    states.map((s) => [s.stream, s.last_delete_version]),
-  );
-  const tripped: { stream: string; trip: FenceTrip }[] = [];
-  for (const { stream, delete_snapshot } of streams) {
-    let trip: FenceTrip | undefined;
-    if (connection?.control_state === "deleted" || intentPending) {
-      // F.5 step 1 set the control row to `deleted` (or a delete intent is
-      // pending): the connection's data is going or gone, so every stream of
-      // the run is fenced.
-      trip = "control_deleted";
-    } else {
-      trip = streamFenceTrip({
-        runGeneration: run.generation,
-        deleteSnapshot: delete_snapshot,
-        connectionGeneration: connection?.generation,
-        lastDeleteVersion: lastDeleteByStream.get(stream),
-      });
-    }
-    if (trip !== undefined) tripped.push({ stream, trip });
-  }
-  return tripped;
 }

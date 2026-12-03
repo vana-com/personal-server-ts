@@ -12,6 +12,14 @@ import {
 } from "@opendatalabs/personal-server-ts-stream-sync";
 import type { SqlDriver, SqlStatement } from "./driver.js";
 
+/** Drop staged cursors when the connection's checkpoint is cleared. */
+export const checkpointClearedTrigger = (whileUndoing = "") =>
+  `CREATE TRIGGER connections_checkpoint_cleared AFTER UPDATE OF checkpoint ON connections
+WHEN NEW.checkpoint IS NULL${whileUndoing} BEGIN
+  UPDATE stream_state SET cursor_unpublished = NULL, cursor_seq = NULL, cursor_children = NULL, cursor_version = NULL, cursor_applied = NULL
+  WHERE connection_id = NEW.connection_id;
+END`;
+
 /**
  * A checkpoint entry a run end wrote waits to travel in the log. It runs
  * after the merge in the same batch, so `cursor_seq` is the stream's last

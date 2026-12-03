@@ -34,6 +34,7 @@ async function setup() {
   const gateway = {
     getGrant: vi.fn(async () => ({
       id: "0xgrant",
+      granteeId: "0xbuilder",
       scopes: [A, B],
       grantVersion: "4",
       expiresAt: null,
@@ -345,6 +346,7 @@ it("rejects an edit to a scope the gateway no longer holds even though the store
   const { id, options, gateway, store } = await setup();
   gateway.getGrant.mockImplementation(async () => ({
     id: "0xgrant",
+    granteeId: "0xbuilder",
     scopes: [A],
     grantVersion: "5",
     expiresAt: null,
@@ -365,6 +367,7 @@ it.each([
   const { id, options, gateway, store } = await setup();
   gateway.getGrant.mockImplementation(async () => ({
     id: "0xgrant",
+    granteeId: "0xbuilder",
     scopes: [A, B],
     grantVersion: "4",
     expiresAt: state.expired ? "1" : null,

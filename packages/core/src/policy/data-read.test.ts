@@ -57,6 +57,54 @@ function makeGrant(
 }
 
 describe("verifyDataReadPolicy", () => {
+  async function verifyAuditGrant(
+    grant: GatewayGrantResponse,
+    requestedScope = "instagram.profile",
+  ) {
+    return verifyDataReadPolicy(
+      {
+        signer: BUILDER_ADDRESS,
+        grantId: grant.id,
+        requestedScope,
+        serverOwner: "0xOwner",
+      },
+      {
+        authSessionVerifier: { getBuilder: async () => builder },
+        grantVerifier: { getGrant: async () => grant },
+      },
+    );
+  }
+
+  it.each(["*", "vana.*", "write:*"])(
+    "denies %s as a requested read scope",
+    async (requestedScope) => {
+      await expect(
+        verifyAuditGrant(makeGrant({ scopes: ["*"] }), requestedScope),
+      ).rejects.toMatchObject({ errorCode: "SCOPE_MISMATCH" });
+    },
+  );
+
+  it.each(["", " ", "-1", undefined])(
+    "denies malformed or missing read expiry %s",
+    async (expiresAt) => {
+      const grant = { ...makeGrant(), expiresAt } as GatewayGrantResponse;
+      if (expiresAt === undefined) Reflect.deleteProperty(grant, "expiresAt");
+      await expect(verifyAuditGrant(grant)).rejects.toMatchObject({
+        errorCode: "SCOPE_MISMATCH",
+      });
+    },
+  );
+
+  it("reports malformed gateway grant rows as 502 during read", async () => {
+    const grant = {
+      ...makeGrant(),
+      granteeId: 123,
+    } as unknown as GatewayGrantResponse;
+    await expect(verifyAuditGrant(grant)).rejects.toMatchObject({
+      errorCode: "BAD_GATEWAY",
+    });
+  });
+
   it("returns the grant after builder, grant, scope, expiry, revocation pass", async () => {
     // Payment gating is now enforced by the X402 layer on the GET handler,
     // not by the data-read policy. The policy returns the grant once the
@@ -209,6 +257,28 @@ describe("verifyDataReadPolicy", () => {
               }),
             ),
           },
+        },
+      ),
+    ).rejects.toMatchObject({ errorCode: "GRANT_EXPIRED" });
+  });
+
+  it("rejects a grant at its exact read deadline", async () => {
+    const expiresAt = "2026-12-03T12:00:00.321Z";
+    using _now = vi.spyOn(Date, "now").mockReturnValue(Date.parse(expiresAt));
+    const grant = makeGrant({ expiresAt });
+    await expect(
+      verifyDataReadPolicy(
+        {
+          signer: BUILDER_ADDRESS,
+          grantId: grant.id,
+          requestedScope: "instagram.profile",
+          serverOwner: "0xOwner",
+        },
+        {
+          authSessionVerifier: {
+            getBuilder: vi.fn().mockResolvedValue(builder),
+          },
+          grantVerifier: { getGrant: vi.fn().mockResolvedValue(grant) },
         },
       ),
     ).rejects.toMatchObject({ errorCode: "GRANT_EXPIRED" });

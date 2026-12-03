@@ -1,11 +1,10 @@
-import { isSystemScope } from "./reserved-scopes.js";
+import { assertGatewayGrantShape } from "../grants/gateway-grant.js";
+import { isDelegatedDataScope } from "./reserved-scopes.js";
 import type { GatewayGrantResponse } from "@opendatalabs/vana-sdk/browser";
 import { scopeMatchesPattern } from "@opendatalabs/vana-sdk/browser";
 import {
-  GrantExpiredError,
   GrantOwnerMismatchError,
   GrantRequiredError,
-  GrantRevokedError,
   InvalidSignatureError,
   PsUnavailableError,
   ScopeMismatchError,
@@ -17,7 +16,7 @@ import {
   type GrantVerifierPort,
   type RuntimeAvailabilityPort,
 } from "../ports/index.js";
-import { parseGrantExpiresAtSeconds, SENTINEL_GRANT_IDS } from "./data-read.js";
+import { assertPolicyGrantLive, SENTINEL_GRANT_IDS } from "./data-read.js";
 
 /**
  * Write-grant encoding: a grant scope entry prefixed with `write:` authorizes
@@ -57,7 +56,7 @@ export function scopeCoveredByWriteGrant(
   requestedScope: string,
   grantScopes: readonly string[],
 ): boolean {
-  if (isSystemScope(requestedScope)) return false;
+  if (!isDelegatedDataScope(requestedScope)) return false;
   return writeScopePatterns(grantScopes).some((pattern) =>
     scopeMatchesPattern(requestedScope, pattern),
   );
@@ -143,6 +142,7 @@ export async function verifyDataWritePolicy(
     });
   }
 
+  assertGatewayGrantShape(grant);
   if (SENTINEL_GRANT_IDS.has(grant.id)) {
     throw new GrantRequiredError({
       reason: "Grant resolved to a reserved id",
@@ -150,33 +150,13 @@ export async function verifyDataWritePolicy(
     });
   }
 
-  if (grant.revokedAt !== null) {
-    throw new GrantRevokedError({ grantId: grant.id });
-  }
+  assertPolicyGrantLive(grant, input.requestedScope);
 
   if (!grant.scopes || writeScopePatterns(grant.scopes).length === 0) {
     throw new ScopeMismatchError({
       requestedScope: input.requestedScope,
       reason: "Grant has no write scopes",
     });
-  }
-
-  if (grant.expiresAt !== null && grant.expiresAt !== undefined) {
-    const expiresAtSec = parseGrantExpiresAtSeconds(grant.expiresAt);
-    if (expiresAtSec === null) {
-      throw new ScopeMismatchError({
-        requestedScope: input.requestedScope,
-        reason: "Grant expiry is invalid",
-      });
-    }
-    if (expiresAtSec > 0) {
-      const nowSec = Math.floor(Date.now() / 1000);
-      if (expiresAtSec < nowSec) {
-        throw new GrantExpiredError({
-          expiresAt: expiresAtSec,
-        });
-      }
-    }
   }
 
   if (!scopeCoveredByWriteGrant(input.requestedScope, grant.scopes)) {

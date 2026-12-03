@@ -21,6 +21,7 @@ import {
   controlScope,
   deriveKeyCheck,
   isLogStream,
+  logScope,
   parseScope,
   type ControlHashes,
   type ControlRead,
@@ -39,8 +40,17 @@ import {
 import { hasPendingLogPublication, publishLog } from "./log-publish.js";
 import type { LocalSyncDeps } from "./deps.js";
 import { applyLog } from "./log-apply.js";
+import {
+  ConnectionEvidence,
+  LogObservationChanged,
+  outcomesAreCurrent,
+  type ValidatedOutcome,
+} from "./log-observation.js";
 import { readLogState } from "./log-state.js";
-import { purgeConnection } from "./purge.js";
+import {
+  shareBackgroundWaitBudget,
+  startBackgroundPhase,
+} from "./save-work-admission.js";
 import { insideQueue } from "./slot.js";
 import {
   captureDeleteEpochs,
@@ -69,7 +79,7 @@ interface Held {
 }
 
 export async function applyRegistryDelta(
-  deps: LocalSyncDeps,
+  input: LocalSyncDeps,
   delta: RegistryChangeDelta,
   captured?: ReadonlyMap<string, number>,
 ): Promise<DeltaApplyResult> {
@@ -78,6 +88,14 @@ export async function applyRegistryDelta(
   if (delta.gone.length > 0) return cycle("a row was removed");
   if (delta.serversChanged) return cycle("a server registration changed");
 
+  const deps = input.admitBackgroundPhase
+    ? {
+        ...input,
+        admitBackgroundPhase: shareBackgroundWaitBudget(
+          input.admitBackgroundPhase,
+        ),
+      }
+    : input;
   const current = await captureDeleteEpochs(deps.db);
   const epochs = captured ?? current;
   const planned = { ...deps, deleteEpochs: epochs };
@@ -183,6 +201,11 @@ export async function applyRegistryDelta(
   const timed = timedBlobs(deps.blobs);
   const counted: LocalSyncDeps = { ...deps, blobs: timed.blobs };
   let moved = 0;
+  type Reached = ValidatedOutcome<{ reached: true }>;
+  const startLogApply = (id: string, work: () => Promise<Reached | false>) =>
+    startBackgroundPhase(deps.admitBackgroundPhase, () =>
+      deps.queue.run(id, "end", work),
+    );
   // Connections run concurrently, each under its own queue, as in the cycle.
   // Each reads its state there, so a delete or a reconnect that ran since the
   // read above makes it the cycle's. One that hands back leaves the others
@@ -204,88 +227,117 @@ export async function applyRegistryDelta(
           ),
         )
         .catch((error: unknown) => {
-          if (error instanceof DeleteEpochChanged) return false;
+          if (
+            error instanceof DeleteEpochChanged ||
+            error instanceof LogObservationChanged
+          )
+            return false as const;
           throw error;
         }),
     ),
     ...logs.map(({ id, rows, read, generation, create }) =>
-      deps.queue
-        .run(id, "end", async () => {
-          if (create) {
-            if (await deleteIntent(deps, rows.connector)) return false;
-            // Intake or deletion may have acquired this queue after the decision.
-            // Any local lifetime now present belongs to reconciliation.
-            const present = await deps.db.query(
-              "SELECT 1 FROM connections WHERE connection_id = ?",
-              [id],
-            );
-            if (present.length > 0) return false;
-            await saveControl(
-              fenceApply(
-                insideQueue(planned, id),
-                rows.connector,
-                epochs.get(rows.connector) ?? 0,
-              ),
+      startLogApply(id, async () => {
+        const evidence = new ConnectionEvidence(deps, id, id);
+        read = evidence.deltaLog(logScope(rows.connector, rows.ns), read);
+        if (create) {
+          if (await deleteIntent(deps, rows.connector)) return false;
+          // Intake or deletion may have acquired this queue after the decision.
+          // Any local lifetime now present belongs to reconciliation.
+          const present = await deps.db.query(
+            "SELECT 1 FROM connections WHERE connection_id = ?",
+            [id],
+          );
+          if (present.length > 0) return false;
+          await saveControl(
+            fenceApply(
+              insideQueue(planned, id),
               rows.connector,
-              rows.ns,
-              create,
+              epochs.get(rows.connector) ?? 0,
+            ),
+            rows.connector,
+            rows.ns,
+            create,
+            hashes,
+            evidence,
+          );
+        }
+        if (
+          !(await liveAt(deps, id, generation)) ||
+          (await deleteIntent(deps, rows.connector))
+        )
+          return false;
+        const before = (await readLogState(deps, id)).position;
+        // This device's own commit can already hold it past the row: the
+        // registry has moved past this delta, and the cycle reads where it
+        // stands now. (`applyLog` would take the row as a rollback and fail.)
+        if (!read.found || before > read.version) return false;
+        const control =
+          deps.registry.observedHead?.(controlScope(rows.connector, rows.ns)) ??
+          rows.control;
+        if (control) {
+          const state = classifyControl(
+            await evidence.control(control),
+            hashes,
+          );
+          if (state.kind !== "active" || state.generation !== generation)
+            return false;
+        }
+        try {
+          await applyLog(
+            fenceApply(
+              insideQueue(counted, id),
+              rows.connector,
+              epochs.get(rows.connector) ?? 0,
+            ),
+            id,
+            {
+              connector: rows.connector,
+              ns: rows.ns,
+              generation,
+              keyCheck,
               hashes,
-            );
-          }
+              read,
+            },
+            evidence,
+          );
+        } catch (error) {
           if (
-            !(await liveAt(deps, id, generation)) ||
-            (await deleteIntent(deps, rows.connector))
+            error instanceof DeleteEpochChanged ||
+            error instanceof LogObservationChanged
           )
             return false;
-          const before = (await readLogState(deps, id)).position;
-          // This device's own commit can already hold it past the row: the
-          // registry has moved past this delta, and the cycle reads where it
-          // stands now. (`applyLog` would take the row as a rollback and fail.)
-          if (!read.found || before > read.version) return false;
-          try {
-            await applyLog(
-              fenceApply(
-                insideQueue(counted, id),
-                rows.connector,
-                epochs.get(rows.connector) ?? 0,
-              ),
-              id,
-              {
-                connector: rows.connector,
-                ns: rows.ns,
-                generation,
-                keyCheck,
-                hashes,
-                read,
-              },
-            );
-          } catch (error) {
-            if (error instanceof DeleteEpochChanged) return false;
-            throw error;
-          }
-          const after = (await readLogState(deps, id)).position;
-          if (after !== before) moved += 1;
-          // The cycle's apply ends at the row it read, with the connection
-          // whole; this one must too, or what it did not reach is the cycle's.
-          return (
-            read.found &&
-            after === read.version &&
-            (await liveAt(deps, id, generation))
-          );
-        })
-        .catch((error: unknown) => {
-          if (error instanceof DeleteEpochChanged) return false;
           throw error;
-        }),
+        }
+        const after = (await readLogState(deps, id)).position;
+        if (after !== before) moved += 1;
+        // The cycle's apply ends at the row it read, with the connection
+        // whole; this one must too, or what it did not reach is the cycle's.
+        if (after !== read.version || !(await liveAt(deps, id, generation)))
+          return false;
+        return evidence.settle({ reached: true });
+      }).catch((error: unknown) => {
+        if (
+          error instanceof DeleteEpochChanged ||
+          error instanceof LogObservationChanged
+        )
+          return false as const;
+        throw error;
+      }),
     ),
   ]);
   // Wait for every connection before the host can start a fallback listing.
   // Successful siblings stay persisted; the cycle repairs any partial one.
   const failed = reached.find((r) => r.status === "rejected");
   if (failed?.status === "rejected") throw failed.reason;
-  if (!reached.every((r) => r.status === "fulfilled" && r.value === true))
+  const outcomes = reached.flatMap((result) =>
+    result.status === "fulfilled" && result.value ? [result.value] : [],
+  );
+  if (outcomes.length !== reached.length)
     return cycle("a connection the delta cannot finish here");
   if (stale) return cycle("a queued delta predates a delete");
+  // This certifies the incoming cursor. Receipts for later cursors, including
+  // our own publication below, belong to the next pass.
+  if (!outcomesAreCurrent(outcomes)) return cycle("the delta evidence changed");
   return publishAndFinish(deps, started, moved, deletes.length, timed);
 }
 
@@ -301,8 +353,9 @@ async function applyDelete(
   rows: ConnectionRows,
   read: ControlRead,
   hashes: ControlHashes,
-): Promise<boolean> {
+): Promise<ValidatedOutcome<{ reached: true }> | false> {
   if (!read.found) return false;
+  const evidence = new ConnectionEvidence(locked, id, id);
   if (await deleteIntent(locked, rows.connector)) return false;
   if (await partial(locked, id)) return false;
   const saved = await saveControl(
@@ -311,11 +364,12 @@ async function applyDelete(
     rows.ns,
     read,
     hashes,
+    evidence,
+    "always",
   );
   if (saved.controlState !== "deleted" || saved.controlVersion !== read.version)
     return false;
-  await purgeConnection(locked, id, { controlVersion: read.version });
-  return true;
+  return evidence.settle({ reached: true });
 }
 
 async function partial(deps: LocalSyncDeps, id: string) {
@@ -366,9 +420,14 @@ async function publishAndFinish(
     ...(await newConnectionsWithStreams(deps)),
   ];
   for (const { connectionId } of publishable) {
-    await publishLog(deps, connectionId);
-    if (await hasPendingLogPublication(deps, connectionId))
-      return cycle("the publisher still has eligible work");
+    const pending = await startBackgroundPhase(
+      deps.admitBackgroundPhase,
+      async () => {
+        await publishLog(deps, connectionId);
+        return hasPendingLogPublication(deps, connectionId);
+      },
+    );
+    if (pending) return cycle("the publisher still has eligible work");
   }
   return {
     outcome: "applied",

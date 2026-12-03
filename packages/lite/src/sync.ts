@@ -16,6 +16,7 @@ import { ProtocolError } from "@opendatalabs/personal-server-ts-core/errors";
 import {
   connectionQueue,
   createLocalSync,
+  createSaveWorkAdmission,
   createLocalSeed,
   createSeedIntake,
   createViewChanges,
@@ -38,6 +39,7 @@ import {
   type StampClock,
   type StreamSyncBlobs,
   createGatewayStreamSyncRegistry,
+  withRegistryObservations,
   createRegistryStampClock,
   createStorageStreamSyncBlobs,
   createStreamSyncKeyPorts,
@@ -631,7 +633,8 @@ export async function createPsLiteSyncManager(
   let localDb: SqlDriver | null = null;
   let localSync: LocalSync | null = null;
   // Built before the database opens, so a subscriber never waits for it.
-  const viewChanges = createViewChanges();
+  const saveWorkAdmission = createSaveWorkAdmission();
+  const viewChanges = createViewChanges(saveWorkAdmission);
   let localSyncDeps: LocalSyncDeps | null = null;
   async function closeDatabase() {
     if (localSync) await localSync.close();
@@ -642,13 +645,13 @@ export async function createPsLiteSyncManager(
   const designFlags = streamSyncFlagsOn(options.streamSyncFlags);
   const stampClock = options.streamSyncStampClock ?? createRegistryStampClock();
   // One registry client for the cycle's reads and the change probe.
-  const streamSyncRegistry: StreamSyncRegistry =
-    options.streamSyncRegistry ??
-    createGatewayStreamSyncRegistry({
-      stampClock,
-      gatewayUrl: options.config.gateway.url,
-      ownerAddress: serverOwner,
-    });
+  const streamSyncRegistry: StreamSyncRegistry = options.streamSyncRegistry
+    ? withRegistryObservations(options.streamSyncRegistry)
+    : createGatewayStreamSyncRegistry({
+        stampClock,
+        gatewayUrl: options.config.gateway.url,
+        ownerAddress: serverOwner,
+      });
   // A hidden tab has no one to show a change to: the runtime pauses the
   // manager (`startVisibilityPause`), which holds no request and no timer
   // until it is shown again. Where the document says nothing (a worker), the
@@ -719,6 +722,7 @@ export async function createPsLiteSyncManager(
             : {}),
         };
         localSync = createLocalSync(localSyncDeps, {
+          ...(localDb.info.host === "phone" && { saveWorkAdmission }),
           aliasScopes: () => LEGACY_SCOPE_BINDINGS.keys(),
           aliasTargets: legacyAliasScopes,
           streamScopeManifests: options.streamSyncRetainedManifests,
@@ -867,6 +871,12 @@ export async function createPsLiteSyncManager(
       begin: async (...args) => (await getLocalSync()).intake.begin(...args),
       batch: async (...args) => (await getLocalSync()).intake.batch(...args),
       end: async (...args) => (await getLocalSync()).intake.end(...args),
+      async prioritizeSave(work, budget) {
+        const intake = (await getLocalSync()).intake;
+        return intake.prioritizeSave
+          ? intake.prioritizeSave(work, budget)
+          : work();
+      },
       abort: async (...args) => (await getLocalSync()).intake.abort(...args),
       publicationStatus: async (...args) =>
         (await getLocalSync()).intake.publicationStatus(...args),
@@ -904,22 +914,22 @@ export async function createPsLiteSyncManager(
       {
         accountStorageMode: mode,
         localSync: {
-          hasPendingPublication: async () =>
-            (await getLocalSync()).hasPendingPublication(),
-          cycle: async (scope) => {
+          hasPendingPublication: async (budget) =>
+            (await getLocalSync()).hasPendingPublication(budget),
+          cycle: async (scope, budget) => {
             const sync = await getLocalSync();
             if (options.registrationReady && !options.registrationReady()) {
               // Binding was verified above; registry and encrypted blob reads
               // confer no server publication authority. No pending writes leave.
-              await sync.apply();
+              await sync.apply(budget);
               return { connections: [] };
             }
-            return sync.cycle(scope);
+            return sync.cycle(scope, budget);
           },
           captureDeltaEpochs: async () =>
             (await getLocalSync()).captureDeltaEpochs(),
-          applyDelta: async (delta, epochs) =>
-            (await getLocalSync()).applyDelta(delta, epochs),
+          applyDelta: async (delta, epochs, budget) =>
+            (await getLocalSync()).applyDelta(delta, epochs, budget),
         },
         ...(changeProbe && { changeProbe }),
         deleteData,

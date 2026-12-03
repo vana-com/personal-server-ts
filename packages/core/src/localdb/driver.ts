@@ -28,6 +28,16 @@ export interface SqlStatement {
  */
 export type SqlReader = Pick<SqlDriver, "query">;
 
+export interface LogPublicationTiming {
+  readonly totalMs: number;
+  /** The phase offsets and durations can overlap. */
+  readonly phases: readonly {
+    readonly name: string;
+    readonly atMs: number;
+    readonly ms: number;
+  }[];
+}
+
 export interface SqlDriver {
   readonly info: {
     readonly sqliteVersion: string;
@@ -43,15 +53,50 @@ export interface SqlDriver {
     statements: readonly SqlStatement[],
   ): Promise<{ readonly changes: readonly number[] }>;
   close(): Promise<void>;
+  /** Optional host diagnostics for a publish attempt. The callback receives
+   * only timing data and null for a quiet poll. It replaces the text timing
+   * log so the host can emit one line with its own transport measurements. */
+  beginLogPublication?(): (timing: LogPublicationTiming | null) => void;
+  /** Optional measurements of the durable intake-end transaction, epoch ms. */
+  recordRunEndCommit?(startedAt: number, endedAt: number): void;
   /**
    * A second, read-only connection to the same database, when the host can
    * offer one. A read that needs no order against a write (an HTTP read)
-   * takes it from here, so it does not queue behind a long `batch`. It sees
-   * the last committed state, never a transaction in progress. `close()`
-   * closes it too. Absent: use the driver itself (see `readerOf`).
+   * takes it from here. A guarded apply can commit provisionally, so reads
+   * wait for its journal to settle instead of serving an earlier snapshot.
+   * `close()` closes both connections. Absent: use the writer.
    */
   readonly reads?: SqlReader;
 }
 
 /** The connection an HTTP read uses: the read connection if the host has one. */
 export const readerOf = (db: SqlDriver): SqlReader => db.reads ?? db;
+
+export type BatchCheck = (() => void) & { readonly afterCommit?: () => void };
+export type CheckedBatch = (
+  statements: readonly SqlStatement[],
+  check?: BatchCheck,
+) => ReturnType<SqlDriver["batch"]>;
+
+const checkedBatches = new WeakMap<SqlDriver, CheckedBatch>();
+
+/** Core's database decorators carry the check through any pre-write waits.
+ * At the physical driver's boundary, checking and submission share a turn. */
+export function forwardBatchChecks(
+  driver: SqlDriver,
+  dispatch: CheckedBatch,
+): SqlDriver {
+  checkedBatches.set(driver, dispatch);
+  return driver;
+}
+
+export async function submitBatch(
+  driver: SqlDriver,
+  statements: readonly SqlStatement[],
+  check?: BatchCheck,
+): ReturnType<SqlDriver["batch"]> {
+  const dispatch = check && checkedBatches.get(driver);
+  if (dispatch) return dispatch(statements, check);
+  check?.();
+  return driver.batch(statements);
+}

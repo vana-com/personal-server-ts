@@ -385,6 +385,7 @@ describe("createPsLiteRuntime + /mcp/:token route", () => {
           scopes:
             id === "grant-2" ? ["chatgpt.history"] : ["instagram.profile"],
           grantVersion: "1",
+          granteeId: "builder",
           expiresAt: null,
           revokedAt: null,
           expired: false,

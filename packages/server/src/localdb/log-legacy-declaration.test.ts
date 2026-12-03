@@ -198,7 +198,9 @@ it("loads an old snapshot reference in an entirely legacy prefix", async () => {
       { stream: sName(0), id: "old" },
       { stream: sName(0), id: "new" },
     ]);
-    await reader.cycle();
+    reader.gets.length = 0;
+    await reader.sync.publishRun("upgrade");
+    expect(reader.gets.some((key) => key.startsWith(`${LOG}/q-`))).toBe(true);
     const declaredHead = [...(await w.segments()).values()].sort(
       (a, b) => b.position - a.position,
     )[0]!;

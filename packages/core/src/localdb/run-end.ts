@@ -35,13 +35,13 @@ import { checkRunFence } from "./fence.js";
 import { planInputs } from "./plan-inputs.js";
 import { deleteRunRecords, mergeIncoming, withOrigin } from "./merge.js";
 import { decideReplace } from "./replace.js";
+import { UPSERT_RANK } from "./log-batch.js";
 
 /**
  * Run end and abort, in the connection queue (C.1 "end"). Order: the run's
- * finish plan from the host's observations (`planRunFinish`; a `failed` plan
- * ends the run as an abort); fence; `planStreamStep` per stream on local
- * state (refused = drop the stream's `run_rows`; deferred or publish/noop =
- * merge the covered streams' upserts and every stream's deletes, store the
+ * finish plan from the host's observations; fence; `planStreamStep` per stream
+ * on local state (refused = drop its `run_rows`; deferred or publish/noop =
+ * merge eligible upserts and only covered streams' deletes, store the
  * decision, advance the floor); then the checkpoint and retry rule in the
  * SAME batch (`retry_pending` merges accepted streams and saves only a
  * checkpoint that does not advance a refused stream); then the EndResult
@@ -289,6 +289,14 @@ export function createRunEndStore(deps: LocalSyncDeps): RunEndStore {
           raw ? "raw-v1" : "legacy",
         );
         const covered = new Set(plan.covered);
+        const keepUnfinished = (stream: Stream) => {
+          return (
+            !covered.has(stream.stream) &&
+            Object.hasOwn(req.streams, stream.stream) &&
+            !req.streams[stream.stream]!.preflightExclusion &&
+            stream.upserts > 0
+          );
+        };
         const settleFence = async (
           trips: Awaited<ReturnType<typeof checkRunFence>>,
         ) => {
@@ -336,9 +344,9 @@ export function createRunEndStore(deps: LocalSyncDeps): RunEndStore {
         };
         const trips = await checkRunFence(deps, runId, "end");
         if (trips.length > 0) return settleFence(trips);
-        // A failed plan with no fence trip is discarded as it is. With a trip,
-        // the fenced path above has already reset what the delete left.
-        if (plan.outcome === "failed")
+        // An all-held run keeps its failure receipt even if it has rows to
+        // save. A fence trip disposes of those rows before they can land.
+        if (plan.outcome === "failed" && !streams.some(keepUnfinished))
           return discard("failed", plan.unconfirmed, plan.streamStatus);
         // A cursor applied during the run is the entry this run's own merges onto.
         try {
@@ -393,9 +401,11 @@ export function createRunEndStore(deps: LocalSyncDeps): RunEndStore {
           // A partial run proves success per stream (r5 H), not for every
           // stream it initially requested whole. Publish must replay this
           // result, never the optimistic mode recorded at begin.
-          // An uncovered stream keeps only its explicit deletes.
           const isCovered = covered.has(stream.stream);
-          const kept = (isCovered ? stream.upserts : 0) + stream.deletes;
+          const keepUpserts = isCovered || keepUnfinished(stream);
+          const kept =
+            (keepUpserts ? stream.upserts : 0) +
+            (isCovered ? stream.deletes : 0);
           const full =
             !retry &&
             isCovered &&
@@ -420,6 +430,7 @@ export function createRunEndStore(deps: LocalSyncDeps): RunEndStore {
               primaryKey,
               profile,
               full,
+              upsertOnly: !isCovered,
               foreignCheckpoint: stream.foreign_checkpoint === 1,
               empty: kept === 0,
               seed: stream.seed,
@@ -463,19 +474,48 @@ export function createRunEndStore(deps: LocalSyncDeps): RunEndStore {
           // A run that admitted its batches has its upserts in `records` already,
           // except a stream with rows staged and not admitted. Admitted upserts
           // of an uncovered stream stay: publish while collecting shows rows
-          // before the run ends.
-          if (isCovered && run.admitting === 1 && stream.unadmitted === 1)
+          // before the run ends. Singleton upserts always wait for end.
+          // Held rows can reach end after another device deleted a key.
+          if (keepUpserts && run.admitting === 1 && stream.unadmitted === 1)
             lateAdmission = true;
-          if (isCovered && (run.admitting !== 1 || stream.unadmitted === 1))
+          if (
+            keepUpserts &&
+            (run.admitting !== 1 ||
+              stream.unadmitted === 1 ||
+              stream.coverage_strategy === "singleton_presence")
+          )
             statements.push({
               sql: `INSERT INTO incoming (op, stream, pk_hash, record_key, stamp_o, stamp_r, body, body_sha256, first_o)
               SELECT ?, stream, pk_hash, record_key, ?, ?, body, body_sha256, ?
-                FROM run_rows WHERE run_id = ? AND stream = ? AND op = 'upsert'`,
-              params: [op, run.o, runId, run.o, runId, stream.stream],
+                FROM run_rows rr WHERE run_id = ? AND stream = ? AND op = 'upsert'
+                  AND (? OR NOT EXISTS (
+                    SELECT 1 FROM record_tombstones t
+                     WHERE t.connection_id = ? AND t.stream = rr.stream
+                       AND t.pk_hash = rr.pk_hash AND (t.stamp_o, t.stamp_r) > (?, ?)
+                    UNION ALL
+                    SELECT 1 FROM log_tombstones t
+                     WHERE t.connection_id = ? AND t.stream = rr.stream AND t.pk_hash = rr.pk_hash
+                       AND (t.stamp_o, t.stamp_r, t.rank) > (?, ?, ${UPSERT_RANK})
+                  ))`,
+              params: [
+                op,
+                run.o,
+                runId,
+                run.o,
+                runId,
+                stream.stream,
+                isCovered ? 1 : 0,
+                run.connection_id,
+                run.o,
+                runId,
+                run.connection_id,
+                run.o,
+                runId,
+              ],
             });
-          if (skipZeroDeletes && stream.deletes === 0)
+          if (isCovered && skipZeroDeletes && stream.deletes === 0)
             zeroDeleteStreams.push(stream.stream);
-          else
+          else if (isCovered)
             statements.push(
               ...deleteRunRecords(
                 run.connection_id,
@@ -652,6 +692,15 @@ export function createRunEndStore(deps: LocalSyncDeps): RunEndStore {
             ([name, d]) => [name, d.stateParents ?? []] as const,
           );
           const blocked = new Set(refused);
+          // The legacy retry exception only carries record-free job tokens.
+          // Use the staged rows as well as the host's end observations.
+          for (const stream of streams) {
+            if (
+              !covered.has(stream.stream) &&
+              (stream.upserts > 0 || stream.deletes > 0)
+            )
+              blocked.add(stream.stream);
+          }
           blockUpward(blocked, dependencies);
           const kept = new Set(
             Object.keys(candidate).filter((name) => !blocked.has(name)),
@@ -770,6 +819,7 @@ export function createRunEndStore(deps: LocalSyncDeps): RunEndStore {
           },
           { sql: "DROP TABLE run_end_intent_check" },
         ];
+        const commitStartedAt = Date.now();
         try {
           await db.batch(
             withOrigin("local", [
@@ -800,6 +850,12 @@ export function createRunEndStore(deps: LocalSyncDeps): RunEndStore {
           )
             return complete(false);
           throw error;
+        } finally {
+          try {
+            db.recordRunEndCommit?.(commitStartedAt, Date.now());
+          } catch {
+            // An optional host diagnostic cannot change end settlement.
+          }
         }
         announceRecordsCommitted(deps);
         return response;

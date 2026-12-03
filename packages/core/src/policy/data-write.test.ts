@@ -100,6 +100,51 @@ describe("scopeCoveredByWriteGrant", () => {
 });
 
 describe("verifyDataWritePolicy", () => {
+  async function verifyAuditGrant(
+    grant: GatewayGrantResponse,
+    requestedScope = "notes.entries",
+  ) {
+    return verifyDataWritePolicy(
+      {
+        signer: BUILDER_ADDRESS,
+        grantId: grant.id,
+        requestedScope,
+        serverOwner: SERVER_OWNER,
+      },
+      makePorts(grant),
+    );
+  }
+
+  it.each(["*", "vana.*", "write:*"])(
+    "denies %s as a requested write scope",
+    async (requestedScope) => {
+      await expect(
+        verifyAuditGrant(makeGrant({ scopes: ["write:*"] }), requestedScope),
+      ).rejects.toMatchObject({ errorCode: "SCOPE_MISMATCH" });
+    },
+  );
+
+  it.each(["", " ", "-1", undefined])(
+    "denies malformed or missing write expiry %s",
+    async (expiresAt) => {
+      const grant = { ...makeGrant(), expiresAt } as GatewayGrantResponse;
+      if (expiresAt === undefined) Reflect.deleteProperty(grant, "expiresAt");
+      await expect(verifyAuditGrant(grant)).rejects.toMatchObject({
+        errorCode: "SCOPE_MISMATCH",
+      });
+    },
+  );
+
+  it("reports malformed gateway grant rows as 502 during write", async () => {
+    const grant = {
+      ...makeGrant(),
+      granteeId: 123,
+    } as unknown as GatewayGrantResponse;
+    await expect(verifyAuditGrant(grant)).rejects.toMatchObject({
+      errorCode: "BAD_GATEWAY",
+    });
+  });
+
   it("returns the grant when all invariants pass", async () => {
     const grant = makeGrant();
     const result = await verifyDataWritePolicy(
@@ -245,6 +290,23 @@ describe("verifyDataWritePolicy", () => {
     const grant = makeGrant({
       expiresAt: String(Math.floor(Date.now() / 1000) - 60),
     });
+    await expect(
+      verifyDataWritePolicy(
+        {
+          signer: BUILDER_ADDRESS,
+          grantId: grant.id,
+          requestedScope: "notes.entries",
+          serverOwner: SERVER_OWNER,
+        },
+        makePorts(grant),
+      ),
+    ).rejects.toMatchObject({ errorCode: "GRANT_EXPIRED" });
+  });
+
+  it("rejects a grant at its exact write deadline", async () => {
+    const expiresAt = "2026-12-03T12:00:00.321Z";
+    using _now = vi.spyOn(Date, "now").mockReturnValue(Date.parse(expiresAt));
+    const grant = makeGrant({ expiresAt });
     await expect(
       verifyDataWritePolicy(
         {

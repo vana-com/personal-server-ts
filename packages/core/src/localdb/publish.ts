@@ -20,15 +20,18 @@ import {
   AmbiguousRegistryReplyError,
   type RegistryBatchResult,
   type SignedRegistryBatch,
-  type StreamSyncRegistry,
 } from "../stream-sync/ports.js";
 import { dropUnpublishedCursors } from "./cursor.js";
 import type { LocalSyncDeps } from "./deps.js";
 import type { SqlStatement } from "./driver.js";
 import { dropRunRows, withOrigin } from "./merge.js";
 import { PENDING_RUN } from "./publication-work.js";
-import { checkRunFence } from "./fence.js";
+import type { FencedRun } from "./fence.js";
 import { replaceMayApply } from "./replace.js";
+import {
+  onDeletePublicationGraceExpired,
+  withDeletePublicationFence,
+} from "./delete-epoch.js";
 
 /** Confirmed publication of one stream in a connector namespace. */
 export interface PublicationReceipt {
@@ -52,6 +55,7 @@ export interface PublishResult {
   readonly stream: string;
   readonly outcome:
     | "published"
+    | "pending"
     | "noop"
     | "deferred"
     | "refused"
@@ -110,6 +114,7 @@ export type LocalStream = {
 };
 
 type RetainedRun = {
+  stream: string;
   run_id: string;
   o: number;
   generation: number | null;
@@ -118,6 +123,7 @@ type RetainedRun = {
   profile_key: string | null;
   profile_version: string | null;
   full_read: number;
+  upsert_only: number;
   foreign_checkpoint: number;
   seed: "none" | "merged" | "unresolved";
   decision: string;
@@ -128,25 +134,63 @@ type RetainedRun = {
   row_count: number;
 };
 
-/**
- * Resend a lost reply once. Notify its owner before resending: a later refusal
- * cannot erase the first send's ambiguous outcome.
+/** A waiting delete ended the client's wait before it saw the registry reply. */
+export class RegistryLogDeleteInterrupted extends AmbiguousRegistryReplyError {}
+
+/** Submit a signed log batch under the transport's normal timeout.
+ * Only a waiting delete can end this hold early. Its grace period covers
+ * both attempts and the reply body, and expiry leaves the result ambiguous.
  */
-export async function postBatchOnce(
-  registry: StreamSyncRegistry,
+export function submitLogBatch(
+  deps: LocalSyncDeps,
+  connector: string,
   request: SignedRegistryBatch,
-  onAmbiguous?: () => void,
-): Promise<RegistryBatchResult> {
-  try {
-    return await registry.postBatch!(request);
-  } catch (error) {
-    if (!(error instanceof AmbiguousRegistryReplyError)) throw error;
-    onAmbiguous?.();
-  }
-  // The first send may have landed. The gateway answers a row it already holds
-  // with its own hash, which settleRow reads as published. A second lost
-  // reply is an unknown outcome and throws, as a lost single write does.
-  return registry.postBatch!(request);
+  options: {
+    readonly check?: () => Promise<unknown>;
+    readonly onAmbiguous?: () => void;
+  } = {},
+): Promise<RegistryBatchResult | null> {
+  return withDeletePublicationFence(deps.db, connector, async () => {
+    if (options.check) await options.check();
+    else if (await hasDeleteIntent(deps, connector)) return null;
+
+    const controller = new AbortController();
+    const signal = controller.signal;
+    let ambiguous = false;
+    const markAmbiguous = () => {
+      if (ambiguous) return;
+      ambiguous = true;
+      options.onAmbiguous?.();
+    };
+    let unwatch!: () => void;
+    const cancelled = new Promise<never>((_resolve, reject) => {
+      unwatch = onDeletePublicationGraceExpired(deps.db, connector, () => {
+        const error = new RegistryLogDeleteInterrupted(
+          "registry log batch interrupted for a waiting delete",
+        );
+        markAmbiguous();
+        controller.abort(error);
+        reject(error);
+      });
+    });
+    const submit = async () => {
+      signal.throwIfAborted();
+      try {
+        return await deps.registry.postBatch!(request, signal);
+      } catch (error) {
+        if (!(error instanceof AmbiguousRegistryReplyError)) throw error;
+        markAmbiguous();
+      }
+      // A repeated row can settle a lost reply while the fence still holds.
+      signal.throwIfAborted();
+      return deps.registry.postBatch!(request, signal);
+    };
+    try {
+      return await Promise.race([submit(), cancelled]);
+    } finally {
+      unwatch();
+    }
+  });
 }
 
 /** Whether the connection's local lifetime is still generation `generation`. */
@@ -183,19 +227,24 @@ export async function hasDeleteIntent(
 export async function retainedRuns(
   deps: Pick<LocalSyncDeps, "db">,
   connectionId: string,
-  stream: string,
+  stream?: string,
 ): Promise<RetainedRun[]> {
   return deps.db.query<RetainedRun>(
-    `SELECT r.run_id, r.o, r.generation, r.artifact_version,
+    `SELECT rs.stream, r.run_id, r.o, r.generation, r.artifact_version,
             rs.primary_key, rs.profile_key, rs.profile_version,
             rs.full_read, rs.foreign_checkpoint, rs.seed, rs.decision,
+            r.end_response IS NOT NULL AND NOT EXISTS (
+              SELECT 1 FROM json_each(r.end_response, '$.coveredStreams')
+              WHERE value = rs.stream
+            ) AS upsert_only,
             rs.replace, rs.basis_version, rs.basis_generation, rs.basis_data_hash,
             (SELECT COUNT(*) FROM run_rows rr
               WHERE rr.run_id = r.run_id AND rr.stream = rs.stream) AS row_count
        FROM runs r JOIN run_streams rs ON rs.run_id = r.run_id
-      WHERE r.connection_id = ? AND rs.stream = ? AND ${PENDING_RUN}
-      ORDER BY r.o, r.run_id`,
-    [connectionId, stream],
+      WHERE r.connection_id = ? AND ${PENDING_RUN}
+        ${stream === undefined ? "" : "AND rs.stream = ?"}
+      ORDER BY rs.stream, r.o, r.run_id`,
+    stream === undefined ? [connectionId] : [connectionId, stream],
   );
 }
 
@@ -215,25 +264,18 @@ export async function discardForeignLifetimeRuns(
   connectionId: string,
   currentGeneration: number,
 ): Promise<boolean> {
-  const runs = await deps.db.query<{
+  const foreign = await deps.db.query<{
     run_id: string;
     o: number;
     stream: string;
-    generation: number | null;
-    begin_control_version: number | null;
   }>(
-    `SELECT r.run_id, r.o, rs.stream, r.generation, r.begin_control_version
+    `SELECT r.run_id, r.o, rs.stream
        FROM runs r JOIN run_streams rs ON rs.run_id = r.run_id
       WHERE r.connection_id = ? AND r.state = 'ended'
-        AND rs.decision IN ('publish', 'noop', 'deferred')`,
-    [connectionId],
-  );
-  const foreign = runs.filter(
-    (run) =>
-      (run.generation === null && currentGeneration > 1) ||
-      (run.begin_control_version !== null &&
-        run.begin_control_version > 0 &&
-        run.begin_control_version !== currentGeneration),
+        AND rs.decision IN ('publish', 'noop', 'deferred')
+        AND ((r.generation IS NULL AND ? > 1)
+          OR (r.begin_control_version > 0 AND r.begin_control_version <> ?))`,
+    [connectionId, currentGeneration, currentGeneration],
   );
   if (foreign.length === 0) return false;
   const statements: SqlStatement[] = [];
@@ -264,23 +306,16 @@ export async function discardFencedRuns(
   deps: LocalSyncDeps,
   id: string,
   stream: string,
+  runs: readonly FencedRun[],
 ): Promise<boolean> {
-  const runs = await deps.db.query<{ run_id: string; o: number }>(
-    `SELECT r.run_id,r.o FROM runs r JOIN run_streams rs ON rs.run_id=r.run_id
-    WHERE r.connection_id=? AND rs.stream=? AND r.state='ended' AND rs.decision IN ('publish','noop','deferred')`,
-    [id, stream],
-  );
+  if (runs.length === 0) return false;
   const statements: SqlStatement[] = [];
   for (const run of runs) {
-    const trip = (await checkRunFence(deps, run.run_id, "publish")).find(
-      (t) => t.stream === stream,
-    );
-    if (!trip) continue;
     statements.push(
       ...dropRunRows(id, stream, run.o, run.run_id),
       {
         sql: "UPDATE run_streams SET decision='discarded',reason=?,replace=0,publication_state='superseded',publication_reason=? WHERE run_id=? AND stream=?",
-        params: [trip.trip, trip.trip, run.run_id, stream],
+        params: [run.trip, run.trip, run.run_id, stream],
       },
       {
         sql: "DELETE FROM run_rows WHERE run_id=? AND stream=?",
@@ -288,7 +323,6 @@ export async function discardFencedRuns(
       },
     );
   }
-  if (statements.length === 0) return false;
   // The run end saved its checkpoint with the rows it has now lost. A parent's
   // entry may cover the stream's rows too, so the next run collects in full.
   statements.push(dropUnpublishedCursors(id), {
@@ -311,18 +345,15 @@ export type StreamPlan = {
   readonly newestRunObservedAt: number | null;
 };
 
-export async function planStream(
-  deps: LocalSyncDeps,
-  connectionId: string,
+export function planStream(
   connection: ConnectionRow,
   stream: string,
   local: LocalStream,
   registryHead: Head | null,
   registryVersion: number,
   registryDataHash: string | null,
-): Promise<StreamPlan> {
-  const runs = await retainedRuns(deps, connectionId, stream);
-
+  runs: readonly RetainedRun[],
+): StreamPlan {
   const newest = runs.length > 0 ? runs[runs.length - 1] : undefined;
   const baseHead: PlanHead | null = registryHead
     ? {
@@ -373,6 +404,7 @@ export async function planStream(
         version: run.profile_version ?? run.artifact_version,
       },
       full: run.full_read === 1,
+      upsertOnly: run.upsert_only === 1,
       foreignCheckpoint: run.foreign_checkpoint === 1,
       empty: run.row_count === 0,
       seed: run.seed,
@@ -449,13 +481,13 @@ export async function excludeSeedsIfAny(
   deps: LocalSyncDeps,
   connectionId: string,
   stream: string,
-): Promise<void> {
+): Promise<boolean> {
   const [row] = await deps.db.query<{ n: number }>(
     `SELECT COUNT(*) AS n FROM records
       WHERE connection_id = ? AND stream = ? AND stamp_o = 0 AND stamp_r = 'seed'`,
     [connectionId, stream],
   );
-  if ((row?.n ?? 0) === 0) return;
+  if ((row?.n ?? 0) === 0) return false;
   await deps.db.batch(
     withOrigin("purge", [
       {
@@ -475,6 +507,7 @@ export async function excludeSeedsIfAny(
       },
     ]),
   );
+  return true;
 }
 
 /** What a publication confirmed, and the runs it covered. */
@@ -498,31 +531,23 @@ const RUN_ID_CHUNK = 400;
  * The watermark is stored as evidence only; it is a local change sequence and
  * is never compared with a run's `o`.
  */
-export async function runPublicationStatements(
-  deps: LocalSyncDeps,
+export function runPublicationStatements(
   connectionId: string,
   stream: string,
   input: RunEvidence,
-): Promise<SqlStatement[]> {
-  const planned = new Set(input.runIds);
-  const pending = (
-    await deps.db.query<{ run_id: string }>(
-      `SELECT rs.run_id FROM run_streams rs JOIN runs r ON r.run_id = rs.run_id
-        WHERE r.connection_id = ? AND rs.stream = ? AND rs.publication_state = 'pending'`,
-      [connectionId, stream],
-    )
-  )
-    .map((row) => row.run_id)
-    .filter((runId) => planned.has(runId));
+): SqlStatement[] {
+  const planned = [...new Set(input.runIds)];
   const statements: SqlStatement[] = [];
-  for (let i = 0; i < pending.length; i += RUN_ID_CHUNK) {
-    const chunk = pending.slice(i, i + RUN_ID_CHUNK);
+  for (let i = 0; i < planned.length; i += RUN_ID_CHUNK) {
+    const chunk = planned.slice(i, i + RUN_ID_CHUNK);
     statements.push({
       sql: `UPDATE run_streams SET publication_state = 'published',
               published_generation = ?, published_version = ?, published_data_hash = ?,
               published_watermark = ?, publication_reason = NULL, publish_blocked_reason = NULL
             WHERE stream = ? AND publication_state = 'pending'
-              AND run_id IN (${chunk.map(() => "?").join(",")})`,
+              AND run_id IN (${chunk.map(() => "?").join(",")})
+              AND EXISTS (SELECT 1 FROM runs r
+                           WHERE r.run_id = run_streams.run_id AND r.connection_id = ?)`,
       params: [
         input.generation,
         input.version,
@@ -530,6 +555,7 @@ export async function runPublicationStatements(
         input.watermark ?? 0,
         stream,
         ...chunk,
+        connectionId,
       ],
     });
   }

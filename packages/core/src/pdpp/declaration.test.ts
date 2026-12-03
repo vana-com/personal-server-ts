@@ -49,6 +49,42 @@ function jsonResponse(body: string, init: ResponseInit = {}): Response {
 }
 
 describe("§10 — retrieval is fenced", () => {
+  it("keeps the retrieval deadline active while reading the declaration body", async () => {
+    vi.useFakeTimers();
+    let signal: AbortSignal | undefined;
+    let body: ReadableStreamDefaultController<Uint8Array> | undefined;
+    const pending = retrieveDeclaration(SOURCE_ID, SOURCE_ID, openPolicy, {
+      async fetcher(_url, init) {
+        signal = init.signal;
+        return new Response(
+          new ReadableStream<Uint8Array>({
+            start(controller) {
+              body = controller;
+              signal!.addEventListener(
+                "abort",
+                () => controller.error(signal!.reason),
+                { once: true },
+              );
+            },
+          }),
+        );
+      },
+    });
+
+    try {
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(signal?.aborted).toBe(true);
+      await expect(pending).resolves.toMatchObject({
+        ok: false,
+        failure: { code: "fetch_failed" },
+      });
+    } finally {
+      if (signal?.aborted !== true) body?.close();
+      await pending.catch(() => undefined);
+      vi.useRealTimers();
+    }
+  });
+
   it("rejects a non-HTTPS declaration URL", () => {
     const failure = checkDeclarationUrl(
       "http://registry.example/d.json",

@@ -2,7 +2,10 @@ import {
   holdPublicationClock,
   publicationClockReady,
 } from "./log-publication-clock.js";
-import { RegistryStampAheadError } from "../stream-sync/ports.js";
+import {
+  RegistryStampAheadError,
+  RegistryUnavailableError,
+} from "../stream-sync/ports.js";
 import { streamLogMetadataHash } from "../stream-sync/log-metadata.js";
 // A registry behind this device (a rollback, or a restore from a backup) lost
 // the log rows of its newest positions. The segments those rows named are
@@ -19,14 +22,18 @@ import { streamLogMetadataHash } from "../stream-sync/log-metadata.js";
 // rebases onto that history instead (`log-rebase.ts`).
 
 import {
+  classifyStreamRow,
   controlScope,
+  type ControlRead,
   logScope,
 } from "@opendatalabs/personal-server-ts-stream-sync";
 import { settleRow } from "./batch-commit.js";
 import type { LocalSyncDeps } from "./deps.js";
 import { fetchSegment, type LogApplyContext } from "./log-apply.js";
 import { LogDivergedError, type LogState } from "./log-state.js";
-import { postBatchOnce } from "./publish.js";
+import { assertDeleteEpoch, captureDeleteEpochs } from "./delete-epoch.js";
+import { submitLogBatch } from "./publish.js";
+import { readCurrentLog, type ConnectionEvidence } from "./log-observation.js";
 
 /**
  * Commit again, in order, the segments this device applied above the
@@ -40,8 +47,11 @@ export async function recommitApplied(
   connectionId: string,
   context: LogApplyContext,
   local: LogState,
-  read: { readonly version: number; readonly dataHash: string },
+  read: Extract<ControlRead, { found: true }>,
+  evidence: ConnectionEvidence,
 ): Promise<void> {
+  const epochs = deps.deleteEpochs ?? (await captureDeleteEpochs(deps.db));
+  const epoch = epochs.get(context.connector) ?? 0;
   const scope = logScope(context.connector, context.ns);
   if (!deps.registry.postBatch)
     throw new Error("apply: the registry has no batch route for the log");
@@ -68,6 +78,19 @@ export async function recommitApplied(
     "stream sync: the log registry is behind this device; committing the segments it lost again",
   );
   if (!(await publicationClockReady(deps, connectionId))) return;
+  // A conflicting reply may have arrived while the prefix was authenticated.
+  // Revalidate that basis under this connection turn before restoring its
+  // verified local suffix. Each write below also compares the registry head.
+  const current = await readCurrentLog(deps, connectionId, scope, read);
+  if (
+    !current.found ||
+    current.version !== read.version ||
+    !same(current.dataHash, read.dataHash) ||
+    !same(current.metadataHash, read.metadataHash) ||
+    classifyStreamRow(current, context.hashes) !== "present"
+  )
+    throw new RegistryUnavailableError("Registry log moved before restore");
+  const checkEvidence = evidence.checkpoint();
   let head = named.dataHash;
   for (const ref of lost) {
     const fetched = await fetchSegment(
@@ -111,18 +134,28 @@ export async function recommitApplied(
     };
     let answer;
     try {
-      answer = await postBatchOnce(deps.registry, {
-        ownerAddress: deps.ownerAddress,
-        rows: [row],
-        requires: [
-          {
-            scope: controlScope(context.connector, context.ns),
-            expectedVersion: String(context.generation),
-            notDeleted: true,
-            expectedDataHash: context.hashes.activeData,
+      answer = await submitLogBatch(
+        deps,
+        context.connector,
+        {
+          ownerAddress: deps.ownerAddress,
+          rows: [row],
+          requires: [
+            {
+              scope: controlScope(context.connector, context.ns),
+              expectedVersion: String(context.generation),
+              notDeleted: true,
+              expectedDataHash: context.hashes.activeData,
+            },
+          ],
+        },
+        {
+          async check() {
+            await assertDeleteEpoch(deps.db, context.connector, epoch);
+            checkEvidence();
           },
-        ],
-      });
+        },
+      );
     } catch (error) {
       if (!(error instanceof RegistryStampAheadError)) throw error;
       await holdPublicationClock(
@@ -136,7 +169,7 @@ export async function recommitApplied(
     }
     // The connection changed (deleted, another lifetime): the next apply
     // reads that first.
-    if (answer.kind === "precondition_failed") return;
+    if (answer === null || answer.kind === "precondition_failed") return;
     // A refused one-row request: the row lost, unless the winner is this very
     // row (a resend).
     if (

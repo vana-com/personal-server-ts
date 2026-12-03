@@ -1,4 +1,10 @@
-export type { SqlDriver, SqlReader, SqlStatement, SqlValue } from "./driver.js";
+export type {
+  LogPublicationTiming,
+  SqlDriver,
+  SqlReader,
+  SqlStatement,
+  SqlValue,
+} from "./driver.js";
 export { readerOf } from "./driver.js";
 export { localDatabaseName } from "./name.js";
 export { LocalDbTooNew, migrate } from "./migrate.js";
@@ -121,6 +127,10 @@ export {
   type LocalListing,
 } from "./listing.js";
 export { createLocalSync, type LocalSync } from "./sync.js";
+export {
+  createSaveWorkAdmission,
+  type SaveWorkAdmission,
+} from "./save-work-admission.js";
 export { sweepAliasSpool } from "./alias-projection.js";
 export {
   createViewChanges,

@@ -19,7 +19,21 @@ import type { ConnectionQueue, LocalSyncDeps } from "./deps.js";
 import { createApplyMeter } from "./apply-meter.js";
 import { captureDeleteEpochs, fenceApply } from "./delete-epoch.js";
 import { readLogState } from "./log-state.js";
+import {
+  forwardBatchChecks,
+  submitBatch,
+  type CheckedBatch,
+} from "./driver.js";
 import { applyLog } from "./log-apply.js";
+import {
+  ConnectionEvidence,
+  type ValidatedOutcome,
+  LogObservationChanged,
+  observeLogGeneration,
+  readCurrentLog,
+  retryRegistryEvidence,
+} from "./log-observation.js";
+import { insideQueue } from "./slot.js";
 import { installControl } from "./lifetime.js";
 import { UpdateRequiredError } from "./update-required.js";
 import { purgeConnection } from "./purge.js";
@@ -71,7 +85,7 @@ async function clearPartial(deps: LocalSyncDeps, id: string, job: Reuse) {
 // takes its own reads. A caller settles when its own flight ends, so a late
 // caller's work or failure never reaches an earlier one, and no stream of
 // arrivals can keep a flight open.
-export type ApplyOutcome =
+type ApplyDecision =
   | { readonly kind: "applied" }
   | {
       readonly kind: "deferred";
@@ -79,9 +93,12 @@ export type ApplyOutcome =
         "missing-connection" | "pending-delete" | "inactive-control";
     };
 
+export type ApplyOutcome = ValidatedOutcome<ApplyDecision>;
+
 type Flight = {
   /** Closed at the start of the job; later callers join the next flight. */
   closed: boolean;
+  retry: boolean;
   promise: Promise<ApplyOutcome>;
   /**
    * The listing the flight reads its log row from, when every caller of the
@@ -99,6 +116,7 @@ function request(
   id: string,
   listed: OwnerRows | undefined,
   observedControl: ControlRead | undefined,
+  retry: boolean,
 ): Promise<ApplyOutcome> {
   let byId = slots.get(deps.queue);
   if (!byId) {
@@ -115,31 +133,32 @@ function request(
   if (slot) {
     if (!slot.running.closed) return join(slot.running);
     if (slot.next) return join(slot.next);
-    const next = newFlight(listed, observedControl);
+    const next: Flight = {
+      closed: false,
+      retry,
+      listed,
+      observedControl,
+      promise: slot.running.promise
+        .catch(() => undefined)
+        .then(() => launch(deps, id, next, byId, slot)),
+    };
     slot.next = next;
-    next.promise = slot.running.promise
-      .then(
-        () => undefined,
-        () => undefined,
-      )
-      .then(() => launch(deps, id, next, byId, slot));
     return next.promise;
   }
-  const flight = newFlight(listed, observedControl);
+  // Start after the slot is installed so concurrent callers can join it.
+  const flight: Flight = {
+    closed: false,
+    retry,
+    listed,
+    observedControl,
+    promise: Promise.resolve().then(() =>
+      launch(deps, id, flight, byId, created),
+    ),
+  };
   const created: Slot = { running: flight };
   byId.set(id, created);
-  flight.promise = launch(deps, id, flight, byId, created);
   return flight.promise;
 }
-const newFlight = (
-  listed: OwnerRows | undefined,
-  observedControl: ControlRead | undefined,
-): Flight => ({
-  closed: false,
-  promise: Promise.resolve({ kind: "applied" }),
-  ...(listed ? { listed } : {}),
-  ...(observedControl ? { observedControl } : {}),
-});
 function launch(
   deps: LocalSyncDeps,
   id: string,
@@ -157,6 +176,15 @@ function launch(
 function runFlight(deps: LocalSyncDeps, id: string, flight: Flight) {
   const meter = createApplyMeter();
   const began = performance.now();
+  const batch: CheckedBatch = (statements, check) =>
+    meter.time("write", () => submitBatch(deps.db, statements, check));
+  const db = new Proxy(deps.db, {
+    get(target, prop) {
+      if (prop === "batch") return batch;
+      const member = Reflect.get(target, prop) as unknown;
+      return typeof member === "function" ? member.bind(target) : member;
+    },
+  });
   const measured: LocalSyncDeps = {
     ...deps,
     registry: {
@@ -172,15 +200,7 @@ function runFlight(deps: LocalSyncDeps, id: string, flight: Flight) {
       decrypt: (scope, cipher) =>
         meter.time("decrypt", () => deps.keys.decrypt(scope, cipher)),
     },
-    db: new Proxy(deps.db, {
-      get(target, prop) {
-        if (prop === "batch")
-          return (statements: Parameters<typeof target.batch>[0]) =>
-            meter.time("write", () => target.batch(statements));
-        const member = Reflect.get(target, prop) as unknown;
-        return typeof member === "function" ? member.bind(target) : member;
-      },
-    }),
+    db: forwardBatchChecks(db, batch),
   };
   const reuse: Reuse = { partial: false };
   return runJob(measured, id, flight, reuse)
@@ -200,26 +220,23 @@ async function runJob(
   id: string,
   flight: Flight,
   reuse: Reuse,
-) {
+): Promise<ApplyOutcome> {
   const epochs = deps.deleteEpochs ?? (await captureDeleteEpochs(deps.db));
   return deps.queue.run(id, "apply", async () => {
     flight.closed = true;
 
     // Purge is a nested operation; this job already holds this connection.
-    const locked: LocalSyncDeps = {
-      ...deps,
-      deleteEpochs: epochs,
-      queue: {
-        run: (other, kind, work) =>
-          other === id ? work() : deps.queue.run(other, kind, work),
-      },
-    };
+    const locked = insideQueue({ ...deps, deleteEpochs: epochs }, id);
+    const localOutcome = new ConnectionEvidence(locked, id, id);
     const [connection] = await deps.db.query<Connection>(
       "SELECT connector, ns, generation, apply_partial FROM connections WHERE connection_id = ?",
       [id],
     );
     if (!connection)
-      return { kind: "deferred", reason: "missing-connection" } as const;
+      return localOutcome.settleWithoutRead("missing-connection", {
+        kind: "deferred",
+        reason: "missing-connection",
+      });
     reuse.partial = connection.apply_partial === 1;
     if (
       (
@@ -230,9 +247,17 @@ async function runJob(
     ) {
       // Only the pinned delete owner may purge this intent. Another device
       // can have reconnected after its pins were captured.
-      return { kind: "deferred", reason: "pending-delete" } as const;
+      return localOutcome.settleWithoutRead("pending-delete", {
+        kind: "deferred",
+        reason: "pending-delete",
+      });
     }
-    const apply = async () => {
+    const apply = async (): Promise<ApplyOutcome> => {
+      const evidence = new ConnectionEvidence(
+        locked,
+        id,
+        controlScope(connection.connector, connection.ns),
+      );
       const keyCheck = await deriveKeyCheck((m) => deps.keys.namespaceHmac(m));
       const hashes = await controlHashes(keccakOf(deps.streamCrypto), keyCheck);
       // The control read admits writes; the log row and encrypted segment can
@@ -244,6 +269,7 @@ async function runJob(
         id,
         connection,
         hashes,
+        evidence,
         reuse,
         flight.observedControl,
       );
@@ -262,9 +288,12 @@ async function runJob(
             return { found: false as const };
         }
         const scope = logScope(connection.connector, connection.ns);
-        const read =
-          (flight.listed && logRowOf(flight.listed, connection)) ??
-          (await deps.registry.read(scope));
+        const read = await readCurrentLog(
+          locked,
+          id,
+          scope,
+          flight.listed && logRowOf(flight.listed, connection),
+        );
         const local = await readLogState(deps, id);
         if (
           read.found &&
@@ -291,10 +320,17 @@ async function runJob(
       // Hydration can count this placeholder as empty only if both reads agree.
       if (
         initial.kind === "absent" &&
-        logResult.status === "fulfilled" &&
-        !logResult.value.found
+        logResult.status === "rejected" &&
+        logResult.reason instanceof LogObservationChanged
       )
-        return { kind: "applied" } as const;
+        throw logResult.reason;
+      if (initial.kind === "absent" && logResult.status === "fulfilled") {
+        const read = evidence.log(
+          logScope(connection.connector, connection.ns),
+          logResult.value,
+        );
+        if (!read.found) return evidence.settle({ kind: "applied" });
+      }
       if (initial.kind === "deleted") {
         await clearPartial(
           fenceApply(
@@ -306,10 +342,13 @@ async function runJob(
           reuse,
         );
         // The authoritative tombstone has already purged this connection.
-        return { kind: "applied" } as const;
+        return evidence.settle({ kind: "applied" });
       }
       if (initial.kind !== "active")
-        return { kind: "deferred", reason: "inactive-control" } as const;
+        return evidence.settle({
+          kind: "deferred",
+          reason: "inactive-control",
+        });
       // A reserved row this build cannot read is the answer, whatever the
       // current log's fetch did: check the listing first.
       if (flight.listed) refuseReservedRows(flight.listed, connection, hashes);
@@ -340,6 +379,7 @@ async function runJob(
           hashes,
           read: logResult.value,
         },
+        evidence,
       );
       // A pass that ran to its end has applied the log through the position it
       // read, which is what the mark waits for.
@@ -352,18 +392,27 @@ async function runJob(
         id,
         reuse,
       );
-      return { kind: "applied" } as const;
+      return evidence.settle({ kind: "applied" });
     };
+    const runApply = () =>
+      deps.sourceAdmission
+        ? deps.sourceAdmission.write({ connector: connection.connector }, apply)
+        : apply();
     try {
-      return deps.sourceAdmission
-        ? await deps.sourceAdmission.write(
-            { connector: connection.connector },
-            apply,
-          )
-        : await apply();
+      if (!flight.retry) return await runApply();
+      return await retryRegistryEvidence((fresh) => {
+        if (fresh) {
+          flight.listed = undefined;
+          flight.observedControl = undefined;
+        }
+        return runApply();
+      });
     } catch (error) {
       if (error instanceof SourceWriteFencedError)
-        return { kind: "deferred", reason: "pending-delete" } as const;
+        return localOutcome.settleWithoutRead("pending-delete", {
+          kind: "deferred",
+          reason: "pending-delete",
+        });
       throw error;
     }
   });
@@ -430,8 +479,15 @@ export function applyConnection(
   connectionId: string,
   listed?: OwnerRows,
   observedControl?: ControlRead,
+  options: { readonly retry?: false } = {},
 ): Promise<ApplyOutcome> {
-  return request(deps, connectionId, listed, observedControl);
+  return request(
+    deps,
+    connectionId,
+    listed,
+    observedControl,
+    options.retry !== false,
+  );
 }
 
 async function control(
@@ -439,6 +495,7 @@ async function control(
   id: string,
   connection: Connection,
   hashes: ControlHashes,
+  evidence: ConnectionEvidence,
   reuse: Reuse,
   observedControl?: ControlRead,
 ) {
@@ -462,11 +519,7 @@ async function control(
     )
       observedControl = undefined;
   }
-  const read =
-    observedControl ??
-    (await deps.registry.read(
-      controlScope(connection.connector, connection.ns),
-    ));
+  const read = await evidence.control(observedControl);
   const state = classifyControl(read, hashes);
   // A stale active read cannot undo a deletion this device already observed.
   const [local] = await deps.db.query<{
@@ -484,12 +537,34 @@ async function control(
     state.kind === "active" &&
     local?.control_state === "deleted" &&
     state.generation <= local.control_version
-  )
+  ) {
+    // The local delete fence wins over this terminated generation. Use any
+    // later registry receipt to decide whether there is a reconnect to apply.
+    const latest = deps.registry.observedHead?.(
+      controlScope(connection.connector, connection.ns),
+    );
+    if (latest) {
+      const newer = classifyControl(latest, hashes);
+      if (newer.kind === "active" && newer.generation > local.control_version)
+        throw new LogObservationChanged();
+      await evidence.control(latest);
+    }
     return { kind: "deleted" as const, version: local.control_version };
+  }
+  const install = installControl(id, state, read.found ? read.version : 0);
   if (state.kind === "deleted") {
     await markPartial(writer, id, reuse);
-    await purgeConnection(writer, id, { controlVersion: state.version });
+    await purgeConnection(
+      writer,
+      id,
+      { controlVersion: state.version },
+      evidence,
+      install,
+    );
+    return state;
   }
+  const previousGeneration = connection.generation;
+  let purged = false;
   if (state.kind === "active") {
     const old = await deps.db.query<{ generation: number }>(
       `SELECT head_generation AS generation FROM stream_state WHERE connection_id = ? AND head_generation IS NOT NULL AND head_generation <> ? LIMIT 1`,
@@ -497,23 +572,39 @@ async function control(
     );
     if (connection.generation !== state.generation || old.length > 0) {
       await markPartial(writer, id, reuse);
-      await purgeConnection(writer, id, {
-        controlVersion: state.generation - 1,
-      });
-      await writer.db.batch([
+      await purgeConnection(
+        writer,
+        id,
         {
-          sql: `UPDATE stream_state SET head_version=0, head_generation=NULL, head_data_hash=NULL, head_blob=NULL, complete=0, last_delete_version=0, floor_version=NULL, floor_o=NULL, floor_r=NULL WHERE connection_id=?`,
-          params: [id],
+          controlVersion: state.generation - 1,
         },
-      ]);
+        evidence,
+      );
+      await submitBatch(
+        writer.db,
+        [
+          {
+            sql: `UPDATE stream_state SET head_version=0, head_generation=NULL, head_data_hash=NULL, head_blob=NULL, complete=0, last_delete_version=0, floor_version=NULL, floor_o=NULL, floor_r=NULL WHERE connection_id=?`,
+            params: [id],
+          },
+        ],
+        evidence.batchCheck(),
+      );
       connection.generation = state.generation;
+      purged = true;
     }
   }
   // The same install as `saveControl`: it ends the participation of a lifetime
   // whose generation this replaces.
-  await writer.db.batch(
-    installControl(id, state, read.found ? read.version : 0),
-  );
+  if (
+    purged ||
+    state.kind !== local?.control_state ||
+    (read.found ? read.version : 0) !== local.control_version
+  )
+    await submitBatch(writer.db, install, evidence.batchCheck());
+  if (state.kind === "active")
+    observeLogGeneration(deps, id, state.generation, previousGeneration);
+  evidence.continueInLifetime();
   return state;
 }
 

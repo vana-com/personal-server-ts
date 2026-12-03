@@ -30,9 +30,10 @@ import {
   type PersonalServerStatus,
   type PersonalServerSubmitRegistrationOptions,
 } from "@opendatalabs/personal-server-ts-core/client";
-import type {
-  RunIntake,
-  RunPublicationStatus,
+import {
+  RunIntakeError,
+  type RunIntake,
+  type RunPublicationStatus,
 } from "@opendatalabs/personal-server-ts-core/stream-sync";
 import {
   prepareScopeUploadBatches,
@@ -100,7 +101,7 @@ export interface StartPersonalServerLiteOptions extends Omit<
 export type PersonalServerLiteConnectionPublication = {
   /** The connection's control scope (`controlScope(connector, ns)`). */
   readonly connectionId: string;
-  readonly outcome: "published" | "noop" | "failed";
+  readonly outcome: "published" | "pending" | "noop" | "failed";
   /** Why the connection failed; set with `outcome: "failed"`. */
   readonly error?: string;
   /** `update_required`: this build cannot read the connection's log. `degraded`: a load stopped on `failedStreams`. */
@@ -110,7 +111,7 @@ export type PersonalServerLiteConnectionPublication = {
 };
 
 export type PersonalServerLitePublicationResult = {
-  readonly outcome: "published" | "noop";
+  readonly outcome: "published" | "pending" | "noop";
   /** The receipts of the connections the caller owns (every connection when it names none). */
   readonly publications: readonly PublicationReceipt[];
   /** Every connection the pass took, the caller's own and the others. */
@@ -119,15 +120,21 @@ export type PersonalServerLitePublicationResult = {
   readonly cycleError?: string;
 };
 
-export type PersonalServerLitePublishOptions = {
-  /**
-   * The connections (`controlScope(connector, ns)`) whose publication the
-   * caller awaits. `publish()` rejects only for these: another connection's
-   * failure is in `connections` and nothing more. Without it, or with an empty
-   * list, every connection is the caller's own.
-   */
-  readonly connections?: readonly string[];
-};
+export type PersonalServerLitePublishOptions =
+  | {
+      /**
+       * The connections (`controlScope(connector, ns)`) whose publication the
+       * caller awaits. `publish()` rejects only for these. Without it, or with
+       * an empty list, every connection is the caller's own.
+       */
+      readonly connections?: readonly string[];
+      readonly runId?: never;
+    }
+  | {
+      /** Publish only the connection of this durably ended run. */
+      readonly runId: string;
+      readonly connections?: never;
+    };
 
 /** The Lite handle: the shared handle plus the host's run-intake door. */
 export type PersonalServerLiteHandle = PersonalServerHandle & {
@@ -139,20 +146,24 @@ export type PersonalServerLiteHandle = PersonalServerHandle & {
   readonly streamSyncIntake: RunIntake | null;
   /** One-time retained-snapshot intake, with the runtime's Account admission. */
   readonly streamSyncSeed: SeedIntake | null;
-  /** Await a database publication cycle. Rejects if a stream of the caller's
+  /** Await publication. `options.runId` keeps the pass on that ended run's
+   * connection. Otherwise, run a database publication cycle.
+   * Rejects if a stream of the caller's
    * own connections (`options.connections`; all of them when none are named)
    * cannot confirm publication. Another connection's failure does not reject:
    * read it from `connections`.
    * A stream of a deleted connection (outcome `purged`) is settled, not
    * unconfirmed: it neither rejects nor appears in the receipts.
    * Receipts cover individual streams, not every stream of a connection.
+   * An interrupted registry write with an unknown outcome returns `pending`.
+   * Retry by run ID to resolve its receipt from registry history.
    * A noop contains no new coverage. Unavailable or stopped runtimes reject.
    */
   publish(
     options?: PersonalServerLitePublishOptions,
   ): Promise<PersonalServerLitePublicationResult>;
-  /** Whether an ended run is saved, from durable local state. Use it when a
-   * `publish()` reply was lost; it does not collect or publish anything.
+  /** Whether an ended run is saved, from the local database. The background
+   * retry checks interrupted registry submissions independently of this read.
    * Errors as `streamSyncIntake.publicationStatus` does.
    */
   publicationStatus(runId: string): Promise<RunPublicationStatus>;
@@ -712,11 +723,19 @@ export async function startPersonalServer(
       !runtimeBundle?.getLocalSync
     )
       throw new Error("Stream publication is unavailable");
+    const { connections: requested, runId } = options;
+    if (runId !== undefined && requested !== undefined)
+      throw new RunIntakeError(
+        "invalid_request",
+        "Choose a run or a connection filter",
+      );
     // An empty list names no connection: it is no scope, as when omitted.
-    const awaited = options.connections?.length
-      ? options.connections
-      : undefined;
-    const report = await (await runtimeBundle.getLocalSync()).publish(awaited);
+    const awaited = requested?.length ? requested : undefined;
+    const localSync = await runtimeBundle.getLocalSync();
+    const report =
+      runId === undefined
+        ? await localSync.publish(awaited)
+        : await localSync.publishRun(runId);
     const connections = report.connections.map(connectionPublication);
     const own = awaited ? new Set(awaited) : null;
     const mine = connections.filter(
@@ -727,7 +746,11 @@ export async function startPersonalServer(
     if (failed) throw new Error(failed.error);
     const publications = mine.flatMap((connection) => connection.publications);
     return {
-      outcome: publications.length ? "published" : "noop",
+      outcome: mine.some(({ outcome }) => outcome === "pending")
+        ? "pending"
+        : publications.length
+          ? "published"
+          : "noop",
       publications,
       connections,
       ...(report.cycleError !== undefined
@@ -801,8 +824,9 @@ export async function startPersonalServer(
 function connectionPublication(
   connection: CycleReport["connections"][number],
 ): PersonalServerLiteConnectionPublication {
-  const unconfirmed = connection.published.find((result) =>
-    leavesUnconfirmed(result.outcome),
+  const unconfirmed = connection.published.find(
+    (result) =>
+      result.outcome !== "pending" && leavesUnconfirmed(result.outcome),
   );
   const error =
     connection.error ??
@@ -817,9 +841,11 @@ function connectionPublication(
     outcome:
       error !== undefined
         ? "failed"
-        : publications.length > 0
-          ? "published"
-          : "noop",
+        : connection.published.some(({ outcome }) => outcome === "pending")
+          ? "pending"
+          : publications.length > 0
+            ? "published"
+            : "noop",
     ...(error !== undefined ? { error } : {}),
     ...(connection.status ? { status: connection.status } : {}),
     ...(connection.failedStreams

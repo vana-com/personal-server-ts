@@ -2,6 +2,7 @@ import type { SourceDeleteAdmission } from "./source-delete-admission.js";
 import type { StampClock } from "../stream-sync/stamp-clock.js";
 import type { AttemptFailures } from "./partial-load.js";
 import type { SqlDriver } from "./driver.js";
+import type { SaveWorkAdmission } from "./save-work-admission.js";
 import type { connectionQueue } from "./queue.js";
 import type {
   StreamSyncBlobs,
@@ -33,6 +34,9 @@ export interface LocalSyncDeps {
    */
   readonly attemptFailures?: AttemptFailures;
   readonly queue: ConnectionQueue;
+  /** Only account passes get this gate. Admit each new phase before any
+   * connection slot, and let its own queue turns and recovery finish. */
+  readonly admitBackgroundPhase?: SaveWorkAdmission["background"];
   /** The full server can have a source delete owed across the switch to stream sync. */
   readonly sourceAdmission?: SourceDeleteAdmission;
   readonly resumeSourceDeletes?: () => Promise<void>;

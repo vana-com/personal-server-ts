@@ -1302,13 +1302,13 @@ describe("the timer's retry of owed work reads only what is owed", () => {
   it("retries the connection that is owed alone, not the whole registry", async () => {
     const t = owedDevice(() => owing("c2"));
     await online(t);
-    expect(t.cycle).toHaveBeenLastCalledWith(undefined); // the full pass
+    expect(t.cycle.mock.lastCall?.[0]).toEqual(undefined); // the full pass
     t.cycle.mockClear();
     await vi.advanceTimersByTimeAsync(3 * 60_000);
-    expect(t.cycle.mock.calls).toEqual([
-      [{ connections: ["c2"] }],
-      [{ connections: ["c2"] }],
-      [{ connections: ["c2"] }],
+    expect(t.cycle.mock.calls.map(([scope]) => scope)).toEqual([
+      { connections: ["c2"] },
+      { connections: ["c2"] },
+      { connections: ["c2"] },
     ]);
     await t.manager.stop();
   });
@@ -1320,10 +1320,10 @@ describe("the timer's retry of owed work reads only what is owed", () => {
     await online(t);
     t.cycle.mockClear();
     await vi.advanceTimersByTimeAsync(60_000);
-    expect(t.cycle).toHaveBeenLastCalledWith({ connections: ["c1", "c3"] });
+    expect(t.cycle.mock.lastCall?.[0]).toEqual({ connections: ["c1", "c3"] });
     // c1 is done; the next retry is for c3 alone.
     await vi.advanceTimersByTimeAsync(60_000);
-    expect(t.cycle).toHaveBeenLastCalledWith({ connections: ["c3"] });
+    expect(t.cycle.mock.lastCall?.[0]).toEqual({ connections: ["c3"] });
     await t.manager.stop();
   });
 
@@ -1345,11 +1345,11 @@ describe("the timer's retry of owed work reads only what is owed", () => {
     t.state.handlers!.onPosition("8"); // a wake that was lost on the way
     t.cycle.mockClear();
     await vi.advanceTimersByTimeAsync(60_000);
-    expect(t.cycle).toHaveBeenLastCalledWith(undefined);
+    expect(t.cycle.mock.lastCall?.[0]).toEqual(undefined);
     // That pass ran under "8": the retries after it are for c2 alone.
     t.cycle.mockClear();
     await vi.advanceTimersByTimeAsync(60_000);
-    expect(t.cycle).toHaveBeenLastCalledWith({ connections: ["c2"] });
+    expect(t.cycle.mock.lastCall?.[0]).toEqual({ connections: ["c2"] });
     await t.manager.stop();
   });
 
@@ -1358,7 +1358,10 @@ describe("the timer's retry of owed work reads only what is owed", () => {
     await online(t);
     t.cycle.mockClear();
     await vi.advanceTimersByTimeAsync(2 * 60_000);
-    expect(t.cycle.mock.calls).toEqual([[undefined], [undefined]]);
+    expect(t.cycle.mock.calls.map(([scope]) => scope)).toEqual([
+      undefined,
+      undefined,
+    ]);
     await t.manager.stop();
   });
 
@@ -1387,7 +1390,7 @@ describe("the timer's retry of owed work reads only what is owed", () => {
     }));
     await online(t);
     await vi.advanceTimersByTimeAsync(5 * 60_000);
-    expect(t.cycle).toHaveBeenLastCalledWith({ connections: ["c2"] });
+    expect(t.cycle.mock.lastCall?.[0]).toEqual({ connections: ["c2"] });
     const owedLogs = vi
       .mocked(logger.info)
       .mock.calls.filter(

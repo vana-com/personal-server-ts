@@ -46,7 +46,10 @@ export const SEEN_PAIR = seenPair();
  * ranges an index on a lone leading term, not on a row value, so the first term
  * is the seek and the row value is the exact test. Bind `seenBeforeParams`.
  */
-export const SEEN_BEFORE = `${SEEN.o} <= ? AND ${SEEN_PAIR} < (?, ?)`;
+export function seenBeforeSql(seekO: string, o: string, r: string): string {
+  return `${SEEN.o} <= ${seekO} AND ${SEEN_PAIR} < (${o}, ${r})`;
+}
+export const SEEN_BEFORE = seenBeforeSql("?", "?", "?");
 export const seenBeforeParams = (
   o: number,
   r: string,

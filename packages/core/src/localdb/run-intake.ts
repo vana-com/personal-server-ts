@@ -1,3 +1,5 @@
+import { ConnectionEvidence } from "./log-observation.js";
+import { nextRegistryObservation } from "../stream-sync/registry-observation.js";
 import { SourceWriteFencedError } from "./source-delete-admission.js";
 import {
   systemStreamIdentity,
@@ -515,6 +517,7 @@ export function createRunIntakeStore(
             metadataHash: hashes.activeMetadata,
             expectedVersion: BigInt(version),
           });
+          const started = nextRegistryObservation();
           try {
             const posted = await deps.registry.post({
               ownerAddress: deps.ownerAddress,
@@ -535,15 +538,21 @@ export function createRunIntakeStore(
           reconnected = true;
           // The successful compare-and-set is the control observation. Reuse
           // it while applying the log; a second GET adds no admission safety.
+          const active = {
+            found: true,
+            version,
+            dataHash: hashes.activeData,
+            metadataHash: hashes.activeMetadata,
+            deleted: false,
+          } as const;
           synced = await syncBeforeBegin(beginDeps, req.connector, {
             foreign: "report",
-            committedControl: {
-              found: true,
-              version,
-              dataHash: hashes.activeData,
-              metadataHash: hashes.activeMetadata,
-              deleted: false,
-            },
+            committedControl:
+              beginDeps.registry.recordCommittedControl?.(
+                id,
+                active,
+                started,
+              ) ?? active,
           });
           observed = synced.control ?? undefined;
           if (synced.unreachable)
@@ -872,8 +881,9 @@ export function createRunIntakeStore(
               stream: string;
               primary_key: string;
               semantics: string | null;
+              coverage_strategy: string | null;
             }>(
-              "SELECT stream,primary_key,semantics FROM run_streams WHERE run_id=?",
+              "SELECT stream,primary_key,semantics,coverage_strategy FROM run_streams WHERE run_id=?",
               [runId],
             )
           ).map((s) => [
@@ -881,6 +891,7 @@ export function createRunIntakeStore(
             {
               primaryKey: JSON.parse(s.primary_key) as string[],
               semantics: s.semantics,
+              singleton: s.coverage_strategy === "singleton_presence",
             },
           ]),
         );
@@ -969,7 +980,10 @@ export function createRunIntakeStore(
         const { blocked, facts } = admitting
           ? await connectorBlockedStreams(deps, runId, run)
           : { blocked: new Set<string>(), facts: new Map() };
-        const admitted = upserts.filter((u) => !blocked.has(u.stream));
+        // Keep the previous singleton snapshot visible until the run ends.
+        const admitted = upserts.filter(
+          (u) => !blocked.has(u.stream) && !streams.get(u.stream)!.singleton,
+        );
         const admittedStreams = [...new Set(admitted.map((u) => u.stream))];
         const admission =
           admitting && admitted.length > 0
@@ -1111,7 +1125,14 @@ async function collectionBasis(
         row?.controlState === "active"
           ? { kind: "active", generation: row.generation }
           : { kind: "absent" };
-      return { connection: row ?? null, control, unreachable: false };
+      return new ConnectionEvidence(deps, id, id).settleWithoutRead(
+        "local-intake",
+        {
+          connection: row ?? null,
+          control,
+          unreachable: false,
+        },
+      );
     });
     if (local) return local;
   }

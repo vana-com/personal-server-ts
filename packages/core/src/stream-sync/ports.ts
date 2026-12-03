@@ -373,6 +373,14 @@ export class RegistryBatchRouteMissingError extends Error {
 }
 
 export interface StreamSyncRegistry {
+  /** Latest received row for commit-time validation. No network I/O. */
+  observedHead?(scope: string): ControlRead | undefined;
+  /** Attest a control row from an acknowledged exclusive write, with no GET. */
+  recordCommittedControl?(
+    scope: string,
+    read: ControlRead,
+    started: number,
+  ): ControlRead;
   /** Fresh successful no-write contact; bypasses cached batch policy. */
   refreshStampClock?(): Promise<void>;
   /** Authoritative read: `GET /v1/data/:id?includeDeleted=true`. */
@@ -503,8 +511,8 @@ export interface StreamSyncBlobs {
     bytes: Uint8Array,
     beforeAttempt?: () => void,
   ): Promise<void>;
-  /** `null` when the blob does not exist. */
-  get(key: string): Promise<Uint8Array | null>;
+  /** `null` when the blob does not exist. The caller may cancel the read. */
+  get(key: string, signal?: AbortSignal): Promise<Uint8Array | null>;
   /**
    * Whether the blob exists. The Vana adapter uses HEAD and reads no body; the
    * SDK fallback downloads the blob. Only a definitive

@@ -994,3 +994,26 @@ sample the epoch stays cold; there is no device-wall-clock fallback. Deploy the
 gateway's millisecond header and preimage support before enabling these clients.
 Cold begins and publication holds contact a fresh successful preflight, bypassing
 cached batch policy, so an absent log's 404 cannot prevent clock progress.
+
+## Maintenance fold installation
+
+`MaintenanceFold` checks the handoff from `log-compact.ts` to the ordinary
+guarded append in `log-publish.ts`. `Capture` and `Prepare` separate the
+locally acknowledged head from reading and folding its objects. `Attach`
+uses the current local head. `Install` is the registry commit with its active
+control and expected predecessor conditions. The head digest represents the
+committed refs, base and snapshot. `Apply` can observe any of the remote
+append, delete or restore steps before attachment. The registry can also
+change after attachment and before the commit.
+
+`ExactPrefix` checks that an installed snapshot was prepared for the active
+lifetime and exact predecessor the append replaced. TLC 2.19 checked 38,353
+distinct states with three positions, two generations, same-position restored
+history and a single fold installation. With `Guard` set in turn to
+`"noLocalBasis"`, `"noHead"` and `"noControl"`, each run violated
+`ExactPrefix`. The model assumes atomic registry guards. The existing fold
+model and runtime tests cover snapshot contents.
+
+```sh
+java -cp /path/to/tla2tools.jar tlc2.TLC -workers 4 -config MaintenanceFold.cfg MaintenanceFold
+```

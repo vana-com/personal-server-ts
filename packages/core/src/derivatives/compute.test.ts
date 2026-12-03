@@ -2,7 +2,10 @@ import { describe, expect, it, vi } from "vitest";
 import { createMemoryDataStorage } from "../test-utils/memory-storage.js";
 import { computeDataPointId } from "../sync/data-point-id.js";
 import { readStoredLineage } from "../lineage/lineage.js";
-import { ingestDataContract } from "../contracts/data.js";
+import {
+  ingestDataContract,
+  VersionSlotTakenError,
+} from "../contracts/data.js";
 import { computeQuestion, type QuestionComputeDeps } from "./compute.js";
 import {
   createFakeInferenceProvider,
@@ -118,6 +121,78 @@ function fakeCalls(d: QuestionComputeDeps) {
 }
 
 describe("computeQuestion", () => {
+  it("removes the exact written answer when ready persistence rejects after deletion", async () => {
+    const d = deps();
+    await seed(d.storage, "oura.sleep", {});
+    await seed(d.storage, "chatgpt.conversations", {});
+    const saving = Promise.withResolvers<void>();
+    const releaseSave = Promise.withResolvers<void>();
+    vi.spyOn(d.store, "update").mockImplementationOnce(async () => {
+      saving.resolve();
+      await releaseSave.promise;
+      throw new Error("save failed");
+    });
+    const running = computeQuestion("q-1", d);
+    await saving.promise;
+    await d.store.delete("q-1");
+    releaseSave.resolve();
+
+    await expect(running).resolves.toMatchObject({ status: "skipped" });
+    expect(d.storage.countVersions("coach.weekly")).toBe(0);
+  });
+  it("removes an answer written while its registration was deleted", async () => {
+    const d = deps();
+    await seed(d.storage, "oura.sleep", {});
+    await seed(d.storage, "chatgpt.conversations", {});
+    const writing = Promise.withResolvers<void>();
+    const releaseWrite = Promise.withResolvers<void>();
+    const write = d.storage.writeEnvelope;
+    vi.spyOn(d.storage, "writeEnvelope").mockImplementation(
+      async (envelope) => {
+        writing.resolve();
+        await releaseWrite.promise;
+        return write(envelope);
+      },
+    );
+
+    const running = computeQuestion("q-1", d);
+    await writing.promise;
+    await d.store.delete("q-1");
+    releaseWrite.resolve();
+    await running;
+
+    expect(d.storage.countVersions("coach.weekly")).toBe(0);
+  });
+
+  it("keeps a same-timestamp replacement pending when the old inference finishes", async () => {
+    const inferred = Promise.withResolvers<void>();
+    const releaseInference = Promise.withResolvers<void>();
+    const provider = createFakeInferenceProvider();
+    const chat = provider.chat;
+    vi.spyOn(provider, "chat").mockImplementation(async (input) => {
+      inferred.resolve();
+      await releaseInference.promise;
+      return chat(input);
+    });
+    const d = deps({ provider });
+    await seed(d.storage, "oura.sleep", {});
+    await seed(d.storage, "chatgpt.conversations", {});
+
+    const running = computeQuestion("q-1", d);
+    await inferred.promise;
+    await d.store.delete("q-1");
+    await d.store.insert(registration({ question: "Replacement" }));
+    releaseInference.resolve();
+    await running;
+
+    expect(await d.store.get("q-1")).toMatchObject({
+      question: "Replacement",
+      status: "pending",
+      derivedVersion: null,
+    });
+    expect(d.storage.countVersions("coach.weekly")).toBe(0);
+  });
+
   it("writes the answer into the derived scope with $lineage = the source data point ids", async () => {
     const d = deps();
     await seed(d.storage, "oura.sleep", {
@@ -257,6 +332,202 @@ describe("computeQuestion", () => {
     expect(fakeCalls(d)).toHaveLength(0);
   });
 
+  it.each([
+    ["the grant is revoked", "failed"],
+    ["the grant version changes", "failed"],
+    ["the registration is removed", "skipped"],
+    ["the registration is replaced", "skipped"],
+    ["a source is deleted", "failed"],
+  ])("does not ingest when %s during inference", async (change, status) => {
+    const enteredInference = Promise.withResolvers<void>();
+    const releaseInference = Promise.withResolvers<void>();
+    const provider = createFakeInferenceProvider();
+    const chat = provider.chat;
+    vi.spyOn(provider, "chat").mockImplementation(async (input) => {
+      enteredInference.resolve();
+      await releaseInference.promise;
+      return chat(input);
+    });
+    const original = builderRegistration();
+    const grant = {
+      id: "g-1",
+      grantorAddress: OWNER,
+      granteeId: "b",
+      scopes: ["write:coach.weekly", "oura.sleep", "chatgpt.conversations"],
+      revokedAt: null as string | null,
+      expiresAt: null,
+      grantVersion: "1",
+    };
+    let sourceDeleted = false;
+    const d = deps({
+      provider,
+      store: createInMemoryQuestionStore({ initial: [original] }),
+      writePolicyPorts: policyPorts([], {
+        getGrant: async () => ({ ...grant }),
+      }),
+      scopeDeletions: {
+        resolve: async (scope: string) =>
+          sourceDeleted && scope === "oura.sleep"
+            ? {
+                deleted: true,
+                deletedAt: "2026-08-27T11:00:00.000Z",
+                version: null,
+                source: "gateway",
+              }
+            : { deleted: false },
+      } as Pick<ScopeDeletionTracker, "resolve"> as ScopeDeletionTracker,
+    });
+    await seed(d.storage, "oura.sleep", {});
+    await seed(d.storage, "chatgpt.conversations", {});
+
+    const computing = computeQuestion("q-1", d);
+    await enteredInference.promise;
+    const replacement = {
+      ...original,
+      createdAt: "2026-08-27T11:30:00.000Z",
+    };
+    switch (change) {
+      case "the grant is revoked":
+        grant.revokedAt = "2026-08-27T11:00:00.000Z";
+        break;
+      case "the grant version changes":
+        grant.grantVersion = "2";
+        break;
+      case "the registration is removed":
+        await d.store.delete("q-1");
+        break;
+      case "the registration is replaced":
+        await d.store.delete("q-1");
+        await d.store.insert(replacement);
+        break;
+      case "a source is deleted":
+        sourceDeleted = true;
+        break;
+    }
+    releaseInference.resolve();
+
+    expect((await computing).status).toBe(status);
+    expect(d.storage.findEntry({ scope: "coach.weekly" })).toBeUndefined();
+    if (change === "the registration is replaced") {
+      expect(await d.store.get("q-1")).toEqual({
+        ...replacement,
+        generation: expect.any(String),
+      });
+    }
+  });
+
+  it("publishes overlapping computes to distinct versions of the same scope", async () => {
+    const rechecking = Promise.withResolvers<void>();
+    const releaseRecheck = Promise.withResolvers<void>();
+    const grant = {
+      id: "g-1",
+      grantorAddress: OWNER,
+      granteeId: "b",
+      scopes: ["write:coach.weekly", "oura.sleep", "chatgpt.conversations"],
+      revokedAt: null,
+      expiresAt: null,
+      grantVersion: "1",
+    };
+    const getGrant = vi
+      .fn()
+      .mockResolvedValueOnce(grant)
+      .mockImplementationOnce(async () => {
+        rechecking.resolve();
+        await releaseRecheck.promise;
+        return grant;
+      });
+    const d = deps({
+      store: createInMemoryQuestionStore({
+        initial: [builderRegistration(), registration({ questionId: "q-2" })],
+      }),
+      writePolicyPorts: policyPorts([], { getGrant }),
+    });
+    await seed(d.storage, "oura.sleep", {});
+    await seed(d.storage, "chatgpt.conversations", {});
+
+    const first = computeQuestion("q-1", d);
+    await rechecking.promise;
+    const second = await computeQuestion("q-2", d);
+    releaseRecheck.resolve();
+    expect((await first).status).toBe("ready");
+    expect(second.status).toBe("ready");
+
+    const versions = d.storage.listVersions("coach.weekly", {});
+    expect(new Set(versions.map((row) => row.collectedAt)).size).toBe(2);
+    for (const questionId of ["q-1", "q-2"]) {
+      const registered = await d.store.get(questionId);
+      const result = await d.storage.readEnvelope(
+        "coach.weekly",
+        registered!.derivedCollectedAt!,
+      );
+      expect(result.data).toMatchObject({ questionId });
+    }
+  });
+
+  it("discards inference when a source is replaced at the same timestamp", async () => {
+    const inferred = Promise.withResolvers<void>();
+    const releaseInference = Promise.withResolvers<void>();
+    const provider = createFakeInferenceProvider();
+    const chat = provider.chat;
+    vi.spyOn(provider, "chat").mockImplementation(async (input) => {
+      inferred.resolve();
+      await releaseInference.promise;
+      return chat(input);
+    });
+    const d = deps({ provider });
+    await seed(d.storage, "oura.sleep", { marker: "original" });
+    await seed(d.storage, "chatgpt.conversations", {});
+    const original = d.storage.findEntry({ scope: "oura.sleep" })!;
+
+    const running = computeQuestion("q-1", d);
+    await inferred.promise;
+    await d.storage.deleteScope("oura.sleep");
+    await seed(
+      d.storage,
+      "oura.sleep",
+      { marker: "replacement" },
+      original.collectedAt,
+    );
+    releaseInference.resolve();
+
+    expect(await running).toMatchObject({
+      status: "failed",
+      registration: { errorCode: "source_missing" },
+    });
+    expect(d.storage.findEntry({ scope: "coach.weekly" })).toBeUndefined();
+  });
+
+  it("reallocates the timestamp when the write boundary rejects the first slot", async () => {
+    const d = deps();
+    await seed(d.storage, "oura.sleep", {});
+    await seed(d.storage, "chatgpt.conversations", {});
+    const commitEnvelope: NonNullable<
+      QuestionComputeDeps["storage"]["commitEnvelope"]
+    > = vi
+      .fn<NonNullable<QuestionComputeDeps["storage"]["commitEnvelope"]>>()
+      .mockRejectedValueOnce(new VersionSlotTakenError())
+      .mockImplementation(async (envelope, entry) => {
+        const writeResult = await d.storage.writeEnvelope(envelope);
+        await d.storage.insertEntry({
+          ...entry,
+          path: writeResult.relativePath,
+          sizeBytes: writeResult.sizeBytes,
+        });
+        return { ok: true, writeResult };
+      });
+    const outcome = await computeQuestion("q-1", {
+      ...d,
+      storage: { ...d.storage, commitEnvelope },
+    });
+
+    expect(outcome).toMatchObject({
+      status: "ready",
+      registration: { derivedCollectedAt: "2026-08-27T12:00:01Z" },
+    });
+    expect(commitEnvelope).toHaveBeenCalledTimes(2);
+    expect(fakeCalls(d)).toHaveLength(1);
+  });
+
   it("fails closed when the grant no longer reads every source (narrowed after registration)", async () => {
     const d = deps({
       store: createInMemoryQuestionStore({ initial: [builderRegistration()] }),
@@ -326,7 +597,8 @@ describe("computeQuestion", () => {
     await seed(d.storage, "oura.sleep", {});
     await seed(d.storage, "chatgpt.conversations", {});
     expect((await computeQuestion("q-1", d)).status).toBe("ready");
-    expect(calls).toBe(3);
+    // Two failed attempts, the successful initial check, and the pre-ingest check.
+    expect(calls).toBe(4);
 
     const down = deps({
       store: createInMemoryQuestionStore({ initial: [builderRegistration()] }),
@@ -665,6 +937,75 @@ describe("computeQuestion with E2EE to a fake Phala gateway", () => {
 });
 
 describe("failure classification (errorCode)", () => {
+  it.each([
+    {
+      failure: "transport exhaustion",
+      errorCode: "inference_unavailable",
+      grantReads: 4,
+    },
+    { failure: "revocation", errorCode: "grant_invalid", grantReads: 2 },
+  ])(
+    "handles post-inference $failure with $errorCode",
+    async ({ failure, errorCode, grantReads }) => {
+      let failGrantCheck = false;
+      const grant = {
+        id: "g-1",
+        grantorAddress: OWNER,
+        granteeId: "b",
+        scopes: ["write:coach.weekly", "oura.sleep", "chatgpt.conversations"],
+        revokedAt: null,
+        expiresAt: null,
+        grantVersion: "1",
+      };
+      const getGrant = vi.fn(async () => {
+        if (!failGrantCheck) return grant;
+        if (failure === "transport exhaustion") throw new Error("gateway down");
+        return { ...grant, revokedAt: "2026-08-27T11:00:00.000Z" };
+      });
+      const d = deps({
+        store: createInMemoryQuestionStore({
+          initial: [builderRegistration()],
+        }),
+        provider: createFakeInferenceProvider({
+          respond: () => {
+            failGrantCheck = true;
+            return { content: '{"answer":"answer","evidence":"evidence"}' };
+          },
+        }),
+        writePolicyPorts: policyPorts([], { getGrant }),
+      });
+      await seed(d.storage, "oura.sleep", {});
+      await seed(d.storage, "chatgpt.conversations", {});
+
+      const timers = {
+        setTimeout: vi.fn((callback: () => void, _delay: number) => callback),
+        clearTimeout: vi.fn(),
+      };
+      const scheduler = createRecomputeScheduler({
+        store: d.store,
+        compute: (questionId) => computeQuestion(questionId, d),
+        timers,
+        retryDelaysMs: [1_000],
+        now: d.now,
+      });
+      scheduler.requestRecompute("q-1", { immediate: true });
+      await scheduler.whenIdle();
+      timers.setTimeout.mock.calls[0]![0]();
+      await scheduler.whenIdle();
+
+      expect(fakeCalls(d)).toHaveLength(1);
+      expect(getGrant).toHaveBeenCalledTimes(grantReads);
+      expect(await d.store.get("q-1")).toMatchObject({
+        status: "failed",
+        errorCode,
+      });
+      expect(d.storage.findEntry({ scope: "coach.weekly" })).toBeUndefined();
+      expect(timers.setTimeout.mock.calls.map(([, delay]) => delay)).toEqual(
+        failure === "transport exhaustion" ? [0, 1_000] : [0],
+      );
+    },
+  );
+
   it("classifies a transient inference failure as inference_unavailable", async () => {
     const d = deps({
       provider: createFakeInferenceProvider({

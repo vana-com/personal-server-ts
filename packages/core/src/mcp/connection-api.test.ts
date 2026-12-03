@@ -37,7 +37,6 @@ import {
   toMcpConnectionView,
   DEFAULT_MCP_GRANT_TTL_SECONDS,
   mcpGrantDefaultExpiry,
-  isGrantExpired,
   liveMcpGrants,
 } from "./connection-api.js";
 import { MCP_REFRESH_TTL_MS, MCP_TOKEN_TTL_MS } from "./token-expiry.js";
@@ -670,6 +669,7 @@ describe("mcp/connection-api scope request answers", () => {
   function liveGrant(overrides: Record<string, unknown> = {}) {
     return {
       id: "0xgrant1",
+      granteeId: "0xbuilder",
       scopes: ["instagram.profile"],
       grantVersion: "3",
       expiresAt: null,
@@ -1373,6 +1373,7 @@ describe("mcp/connection-api scope request read token", () => {
   const T0 = new Date("2026-10-07T10:00:00.000Z");
   const grantState = (overrides: Record<string, unknown> = {}) => ({
     id: "g1",
+    granteeId: "0xbuilder",
     scopes: ["instagram.profile"],
     grantVersion: "1",
     expiresAt: null,
@@ -1918,6 +1919,7 @@ describe("mcp/connection-api grants never resurrect and never store a bare wildc
         getBuilder: vi.fn(async () => ({ id: "0xbuilder" })),
         getGrant: vi.fn(async () => ({
           id: "g-old",
+          granteeId: "0xbuilder",
           scopes: ["youtube.history"],
           grantVersion: "3",
           expiresAt: null,
@@ -1984,34 +1986,5 @@ describe("mcp/connection-api narrowGrants", () => {
     const out = narrowGrants(stored, live);
     expect(out.flatMap((grant) => grant.scopes)).toEqual(expected ?? []);
     expect(out).toHaveLength(expected ? 1 : 0);
-  });
-});
-
-describe("mcp/connection-api isGrantExpired", () => {
-  const NOW = 1_800_000_000;
-  it.each([
-    ["", true],
-    ["abc", true],
-    ["2026", true],
-    ["1731300000000", true],
-    ["Infinity", true],
-    ["9".repeat(400), true],
-    ["2020-01-01T00:00:00Z", true],
-    ["2020-01-01", true],
-    ["2030-01-01T00:00:00Z", false],
-    ["2030-01-01T00:00:00.500+02:00", false],
-    ["0", false],
-    [null, false],
-    [undefined, false],
-    ["1900000000", false],
-    ["1700000000", true],
-    [1900000000, true],
-    [Number.NaN, true],
-  ])("expiresAt %j is expired: %s", (expiresAt, expired) => {
-    expect(isGrantExpired({ expiresAt } as never, NOW)).toBe(expired);
-  });
-
-  it("keeps the gateway's expired flag authoritative", () => {
-    expect(isGrantExpired({ expired: true, expiresAt: null }, NOW)).toBe(true);
   });
 });

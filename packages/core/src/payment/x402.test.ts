@@ -121,6 +121,48 @@ describe("nextPaymentNonce", () => {
 });
 
 describe("buildChallenge", () => {
+  it("reports a configuration error when a registered read needs a signer", async () => {
+    await expect(
+      buildChallenge({
+        builder: builderAccount.address,
+        grantId: GRANT_ID,
+        grant: makeGrant(),
+        network: "vana:14800",
+        gatewayConfig,
+        serverOwner: OWNER_ADDRESS,
+        entry: {
+          dataPointId: GRANT_ID,
+          scope: "instagram.profile",
+          version: 1,
+        },
+      }),
+    ).rejects.toMatchObject({ errorCode: "SERVER_NOT_CONFIGURED" });
+  });
+  it.each([
+    ["decimal amount", { totalDue: "1.5" }, 1],
+    ["negative amount", { totalDue: "-1" }, 1],
+    ["invalid asset", { asset: "invalid" }, 1],
+    ["noninteger version", {}, 1.5],
+    ["negative version", {}, -1],
+  ] as const)(
+    "rejects a payment challenge with %s before signing",
+    async (_case, fee, version) => {
+      const grant = makeGrant();
+      await expect(
+        buildChallenge({
+          builder: builderAccount.address,
+          grantId: GRANT_ID,
+          grant: { ...grant, fee: { ...grant.fee, ...fee } },
+          network: "vana:14800",
+          gatewayConfig,
+          serverOwner: OWNER_ADDRESS,
+          serverSigner: { signRecordDataAccess: async () => "0x01" },
+          entry: { dataPointId: GRANT_ID, scope: "instagram.profile", version },
+        }),
+      ).rejects.toMatchObject({ errorCode: "BAD_GATEWAY" });
+    },
+  );
+
   it("includes amount=totalDue and registrationOwed=true on pending grants", async () => {
     const challenge = await buildChallenge({
       builder: builderAccount.address,
@@ -322,6 +364,34 @@ describe("verifyPayment", () => {
       },
     };
   }
+
+  it("reports a gateway error for malformed fresh payment terms", async () => {
+    await expect(
+      verifyPayment({
+        builder: builderAccount.address,
+        grantId: GRANT_ID,
+        grant: makeGrant({ fee: undefined } as never),
+        serverAddress: serverAccount.address,
+        gatewayConfig,
+        payment: await makeSignedPayment(),
+      }),
+    ).rejects.toMatchObject({ code: 502, errorCode: "BAD_GATEWAY" });
+  });
+
+  it("requires access evidence when a paid read names a registered data point", async () => {
+    const payment = await makeSignedPayment();
+    const result = await verifyPayment({
+      builder: builderAccount.address,
+      grantId: GRANT_ID,
+      grant: makeGrant(),
+      serverAddress: serverAccount.address,
+      gatewayConfig,
+      serverOwner: OWNER_ADDRESS,
+      entry: { dataPointId: GRANT_ID, scope: "instagram.profile", version: 1 },
+      payment,
+    });
+    expect(result.ok).toBe(false);
+  });
 
   it("accepts a payment whose fields match the live grant", async () => {
     const payment = await makeSignedPayment();

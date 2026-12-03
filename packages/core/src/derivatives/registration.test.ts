@@ -170,7 +170,10 @@ describe("createQuestionRegistration", () => {
       lastComputedAt: null,
       derivedVersion: null,
     });
-    expect(await store.get("q-1")).toEqual(registration);
+    expect(await store.get("q-1")).toEqual({
+      ...registration,
+      generation: expect.any(String),
+    });
   });
 
   it("stores the declared answer shape with the registration", async () => {

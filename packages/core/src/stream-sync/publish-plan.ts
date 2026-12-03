@@ -105,6 +105,8 @@ export interface PlanRun extends CommitStamp {
   readonly profile: HeadProfile;
   /** The run read the stream whole (`full` or a non-incremental stream). */
   readonly full: boolean;
+  /** An unfinished stream cannot replace a head under different record keys. */
+  readonly upsertOnly?: boolean;
   /** The run resumed from another namespace's checkpoint (§2.12). */
   readonly foreignCheckpoint: boolean;
   /** The run holds no intake record for the stream (exact). */
@@ -201,7 +203,10 @@ export function planStreamStep(state: PlanState, run: PlanRun): StepDecision {
     return { kind: "refused", reason: "connector_update_required" };
   }
   const compat = writerCompatibility(base, run.primaryKey, versus);
-  if (compat.kind === "connector_update_required") {
+  if (
+    compat.kind === "connector_update_required" ||
+    (run.upsertOnly && compat.kind === "empty_base")
+  ) {
     return { kind: "refused", reason: "connector_update_required" };
   }
   const used = compat.kind === "empty_base" ? null : base;

@@ -134,7 +134,7 @@ const checkpoint = async (db: SqlDriver) =>
 describe("run end", () => {
   it("EndResult table", async () => {
     const cases = [
-      { name: "failed", sent: "skipped", rows: 1, expected: "aborted" },
+      { name: "failed", sent: "skipped", rows: 0, expected: "aborted" },
       { name: "cancelled", sent: "live", rows: 1, expected: "aborted" },
       { name: "abort", sent: "live", rows: 1, expected: "aborted" },
       { name: "fenced", sent: "live", rows: 1, expected: "discarded" },
@@ -214,22 +214,22 @@ describe("run end", () => {
     });
   });
 
-  it("aborts a run whose observations confirm no stream", async () => {
+  it("keeps staged upserts even when the run confirms no stream", async () => {
     const { db, store } = await fresh();
     await begin(db, "run", 1, 1);
     expect(await store.end("run", request("skipped", true))).toEqual({
-      result: "aborted",
+      result: "queued",
       updateRequired: false,
       outcome: "failed",
       coveredStreams: [],
       provenFullStreams: [],
       unconfirmed: true,
     });
-    expect(await keys(db)).toEqual([]);
+    expect(await keys(db)).toEqual(["r1"]);
     expect(await checkpoint(db)).toBeNull();
   });
 
-  it("keeps an uncovered stream's explicit deletes and drops its upserts", async () => {
+  it("keeps only upserts from an uncovered stream", async () => {
     const { db, store } = await fresh();
     await db.batch([
       {
@@ -277,10 +277,14 @@ describe("run end", () => {
       await db.query(
         "SELECT stream, record_key FROM records WHERE connection_id = 'c1' ORDER BY stream, record_key",
       ),
-    ).toEqual([{ stream: "s", record_key: "r1" }]);
+    ).toEqual([
+      { stream: "s", record_key: "r1" },
+      { stream: "t", record_key: "new" },
+      { stream: "t", record_key: "old" },
+    ]);
   });
 
-  it("publishes the explicit delete of a stream DONE named failed, and none of its upserts", async () => {
+  it("keeps only upserts from a stream DONE named failed", async () => {
     const { db, store } = await fresh();
     await db.batch([
       {
@@ -330,7 +334,10 @@ describe("run end", () => {
       await db.query(
         "SELECT stream, record_key FROM records WHERE connection_id = 'c1' ORDER BY stream, record_key",
       ),
-    ).toEqual([]);
+    ).toEqual([
+      { stream: "t", record_key: "new" },
+      { stream: "t", record_key: "old" },
+    ]);
     expect(await checkpoint(db)).toBeNull();
   });
 
@@ -376,7 +383,7 @@ describe("run end", () => {
         }),
       ),
     ).toMatchObject({ outcome: "retry_pending", coveredStreams: [] });
-    expect(await keys(db)).toEqual([]);
+    expect(await keys(db)).toEqual(["r1", "r2"]);
     expect(JSON.parse((await checkpoint(db))!)).toEqual({
       s: "C0",
       other: "O0",
