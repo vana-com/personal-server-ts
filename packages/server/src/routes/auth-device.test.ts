@@ -1113,11 +1113,13 @@ describe("DELETE /auth/device/token", () => {
 
     expect(res.status).toBe(200);
     expect(await res.json()).toEqual({ status: "revoked" });
-    expect(tokenStore.isValid).toHaveBeenCalledWith("vana_ps_cli_session");
+    await expect(tokenStore.isValid("vana_ps_cli_session")).resolves.toBe(
+      false,
+    );
     expect(tokenStore.removeToken).toHaveBeenCalledWith("vana_ps_cli_session");
   });
 
-  it("does not mutate the token store for unknown bearer values", async () => {
+  it("lets the token store confirm an idempotent revocation for an unknown bearer", async () => {
     const tokenStore = createMockTokenStore();
     const app = createApp({ tokenStore });
 
@@ -1130,7 +1132,7 @@ describe("DELETE /auth/device/token", () => {
 
     expect(res.status).toBe(200);
     expect(await res.json()).toEqual({ status: "revoked" });
-    expect(tokenStore.isValid).toHaveBeenCalledWith("vana_ps_unknown");
-    expect(tokenStore.removeToken).not.toHaveBeenCalled();
+    expect(tokenStore.removeToken).toHaveBeenCalledWith("vana_ps_unknown");
+    await expect(tokenStore.getTokens()).resolves.toEqual([]);
   });
 });

@@ -578,6 +578,15 @@ export async function computeQuestion(
   const registration = await deps.store.get(questionId);
   if (!registration) return { status: "skipped", reason: "unknown-question" };
 
+  let writtenEntry: IndexEntry | undefined;
+  async function discardAnswer(): Promise<ComputeOutcome> {
+    if (writtenEntry) {
+      const { scope, collectedAt, id, path } = writtenEntry;
+      await deps.storage.deleteVersion(scope, collectedAt, { id, path });
+    }
+    return { status: "skipped", reason: "unknown-question" };
+  }
+
   try {
     if (!deps.serverOwner) {
       throw new ComputeFailure("server owner is not configured");
@@ -655,7 +664,6 @@ export async function computeQuestion(
     let publishAt: Date | undefined;
     const occupied = new Set<string>();
     let collectedAt: string;
-    let writtenEntry: IndexEntry | undefined;
     for (;;) {
       const afterTombstoneVersion = await tombstoneMarker(
         deps.scopeDeletions,
@@ -737,19 +745,7 @@ export async function computeQuestion(
       },
       registration.generation,
     );
-    if (!updated) {
-      if (writtenEntry) {
-        await deps.storage.deleteVersion(
-          writtenEntry.scope,
-          writtenEntry.collectedAt,
-          {
-            id: writtenEntry.id,
-            path: writtenEntry.path,
-          },
-        );
-      }
-      return { status: "skipped", reason: "unknown-question" };
-    }
+    if (!updated) return discardAnswer();
     if (deps.syncManager?.notifyNewData) {
       deps.syncManager.notifyNewData();
     } else if (deps.syncManager?.trigger) {
@@ -787,6 +783,12 @@ export async function computeQuestion(
       registration: updated,
     };
   } catch (err) {
+    if (
+      writtenEntry &&
+      (await deps.store.get(questionId))?.generation !== registration.generation
+    ) {
+      return discardAnswer();
+    }
     const error = shortError(err);
     const errorCode = classifyComputeError(err);
     const at = now().toISOString();
@@ -795,7 +797,7 @@ export async function computeQuestion(
       { status: "failed", error, errorCode, updatedAt: at },
       registration.generation,
     );
-    if (!updated) return { status: "skipped", reason: "unknown-question" };
+    if (!updated) return discardAnswer();
     deps.logger?.warn?.(
       { questionId, derivedScope: registration.derivedScope, error },
       "Derivative question compute failed",

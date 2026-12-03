@@ -8,6 +8,7 @@ export interface DeviceTokenStorePort {
     token: string,
     options?: { expiresAt?: string | Date | null },
   ): Promise<void>;
+  /** Idempotent. Resolves after the removal is durable. */
   removeToken(token: string): Promise<void>;
 }
 
@@ -275,8 +276,6 @@ export async function revokeDeviceTokenContract(input: {
   bearerToken: string | null;
 }): Promise<DeviceContractResult> {
   if (!input.bearerToken) return jsonError(401, "Missing Bearer token");
-  if (await input.tokenStore.isValid(input.bearerToken)) {
-    await input.tokenStore.removeToken(input.bearerToken);
-  }
+  await input.tokenStore.removeToken(input.bearerToken);
   return { status: 200, body: { status: "revoked" } };
 }

@@ -326,6 +326,7 @@ export function createRecomputeScheduler(
    * keeping the attempt count (an exhausting chain stays bounded).
    */
   function scheduleDemand(questionId: string): void {
+    if (stopped) return;
     const state = stateFor(questionId);
     if (state.running !== null) {
       // Lite exposes stale while the update is still being persisted. That
@@ -491,8 +492,12 @@ export function createRecomputeScheduler(
     },
     stop() {
       stopped = true;
-      for (const state of states.values()) {
+      for (const [questionId, state] of states) {
         if (state.timer !== null) timers.clearTimeout(state.timer);
+        if (state.running === null) {
+          states.delete(questionId);
+          continue;
+        }
         state.timer = null;
         state.retryAttempts = 0;
         state.retryAtMs = null;

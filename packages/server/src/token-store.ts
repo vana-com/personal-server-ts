@@ -33,6 +33,9 @@ export function createTokenStore(filePath: string, logger: Logger): TokenStore {
   const tokens = new Map<string, string | null>();
   let loaded = false;
   let pendingSave = Promise.resolve();
+  // A failed save must leave a removal dirty even though its token is gone in memory.
+  let removalRevision = 0;
+  let savedRemovalRevision = 0;
 
   function normalizeExpiresAt(
     value: string | Date | null | undefined,
@@ -108,6 +111,7 @@ export function createTokenStore(filePath: string, logger: Logger): TokenStore {
 
   async function persistSnapshot(requirePersistence: boolean): Promise<void> {
     purgeExpired();
+    const revision = removalRevision;
     const data: TokensFile = {
       version: 1,
       tokens: Array.from(tokens.entries()).map(([token, expiresAt]) =>
@@ -119,6 +123,7 @@ export function createTokenStore(filePath: string, logger: Logger): TokenStore {
       await writeFile(filePath, JSON.stringify(data, null, 2), {
         mode: 0o600,
       });
+      savedRemovalRevision = revision;
     } catch (err) {
       logger.error({ err }, "Failed to persist tokens file");
       if (requirePersistence) throw err;
@@ -159,8 +164,8 @@ export function createTokenStore(filePath: string, logger: Logger): TokenStore {
 
     async removeToken(token: string): Promise<void> {
       await ready;
-      tokens.delete(token);
-      await saveToDisk(true);
+      if (tokens.delete(token)) removalRevision++;
+      if (savedRemovalRevision !== removalRevision) await saveToDisk(true);
     },
   };
 }

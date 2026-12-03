@@ -14,7 +14,10 @@ import {
   InvalidSignatureError,
   ScopeMismatchError,
 } from "../errors/catalog.js";
-import { checkGrantExpiry } from "./expiry.js";
+import {
+  assertGatewayGrantShape,
+  gatewayGrantLiveness,
+} from "./gateway-grant.js";
 
 import type {
   Builder,
@@ -102,32 +105,21 @@ export function copyPdppGrantBinding(
 /** Gateway versions are positive decimal uint256 strings without leading zeros. */
 const POSITIVE_DECIMAL_UINT256 = /^(0|[1-9][0-9]*)$/;
 const UINT256_MAX = 2n ** 256n - 1n;
-// The gateway's lineage policy accepts confirmed and finalized settlement.
-// Preserve compatibility with the active wire status.
-const liveGrantStatuses = new Set(["confirmed", "finalized", "active"]);
-
 function assertLiveBindingGrant(grant: GatewayGrantResponse, now: Date): void {
-  const { id: grantId, revokedAt, expired, expiresAt } = grant;
-  // The wire can carry statuses outside the SDK's settlement-status union.
-  const status: string = grant.status;
-  if (revokedAt !== null) throw new GrantRevokedError({ grantId });
-  if (expired === true || status === "expired") {
-    throw new GrantExpiredError({ grantId });
-  }
-  if (!liveGrantStatuses.has(status) || expired !== false) {
-    throw new InvalidSignatureError({
-      reason: "Chain grant status does not authorize access",
-      grantId,
-    });
-  }
-  const expiry = checkGrantExpiry(expiresAt, now.getTime());
-  if (expiry.status === "invalid") {
-    throw new InvalidSignatureError({
-      reason: "Grant expiry is invalid",
-      grantId,
-    });
-  }
-  if (expiry.status === "expired") throw new GrantExpiredError({ grantId });
+  const grantId = grant.id;
+  const result = gatewayGrantLiveness(grant, now.getTime(), {
+    requireSettlement: true,
+  });
+  if (result.status === "live") return;
+  if (result.status === "revoked") throw new GrantRevokedError({ grantId });
+  if (result.status === "expired") throw new GrantExpiredError({ grantId });
+  throw new InvalidSignatureError({
+    reason:
+      result.status === "invalid-expiry"
+        ? "Grant expiry is invalid"
+        : "Chain grant status does not authorize access",
+    grantId,
+  });
 }
 
 export function isValidGrantVersion(value: unknown): value is string {
@@ -218,6 +210,7 @@ export function createPdppGrantBinding(
     permission,
   } = input;
 
+  assertGatewayGrantShape(chainGrant);
   if (chainGrant.id !== permission.permissionId) {
     throw new InvalidSignatureError({
       reason: "Chain grant id does not match the permission being bound",
@@ -383,6 +376,7 @@ export function verifyPdppGrantBinding(input: VerifyBindingInput): void {
     });
   }
 
+  assertGatewayGrantShape(chainGrant);
   if (chainGrant.id !== binding.permission.permissionId) {
     throw new ScopeMismatchError({
       requestedScope: "pdpp:binding",
