@@ -108,7 +108,12 @@ import { keccakOf } from "../stream-sync/crypto-port.js";
 import { putBodiesOutOfLine } from "./log-bodies.js";
 import { seedFromRecords } from "./log-seed.js";
 import { applyConnection } from "./apply.js";
-import { listStreamBlobs, uploadBlobs, type BlobDescriptor } from "./blobs.js";
+import {
+  listStreamBlobs,
+  streamsWithLocalBlobs,
+  uploadBlobs,
+  type BlobDescriptor,
+} from "./blobs.js";
 import {
   batchBounds,
   checkBatchRoom,
@@ -117,6 +122,7 @@ import {
 } from "./batch-commit.js";
 import type { LocalSyncDeps } from "./deps.js";
 import type { SqlStatement } from "./driver.js";
+import { readFencedRuns } from "./fence.js";
 import { tombstoneOmissions } from "./admit.js";
 import {
   blobIfFits,
@@ -131,6 +137,7 @@ import {
   changedKeyPages,
   hasChangedKeys,
   untypedDeletePages,
+  type ChangedKey,
 } from "./log-changed-keys.js";
 import { planCompaction, compactLog } from "./log-compact.js";
 import {
@@ -140,6 +147,7 @@ import {
   type SpooledObject,
 } from "./log-spool.js";
 import {
+  beginPublishDiagnostic,
   logPublishPhases,
   openPhases,
   type PhaseClock,
@@ -154,6 +162,7 @@ import {
 import {
   replaceDelete,
   seenBeforeParams,
+  seenBeforeSql,
   SEEN_BEFORE,
   type KeyRange,
   withOrigin,
@@ -182,7 +191,7 @@ import {
   pendingChangeReasons,
   type PublicationWork,
 } from "./publication-work.js";
-import { readPublicationStatus } from "./run-receipts.js";
+import { readPublicationStatuses } from "./run-receipts.js";
 import { insideQueue } from "./slot.js";
 import { unwriteRefusedRun } from "./unwrite.js";
 
@@ -199,6 +208,7 @@ const KEYS_PER_QUERY = rowsPerStatement(1, 4);
 
 type StreamRow = LocalStream & {
   stream: string;
+  key_types: string | null;
   /**
    * The meta of the version this stream's head stands for: what the log last
    * said. A run's end writes the stream's own meta before its publish, so the
@@ -372,13 +382,14 @@ export async function publishLog(
     );
     if (earlier) await earlier.catch(() => null);
     const clock = openPhases(deps);
+    const diagnose = beginPublishDiagnostic(deps.db);
     try {
       await publishRounds(deps, connectionId, clock);
       return deps.queue.run(connectionId, "publish", () =>
         completedResults(insideQueue(deps, connectionId), connectionId, work),
       );
     } finally {
-      logPublishPhases(deps, connectionId, clock);
+      logPublishPhases(deps, connectionId, clock, diagnose);
     }
   })();
   const chain = inFlightOf(deps.db);
@@ -458,24 +469,21 @@ async function completedResults(
     : false;
   const log = await readLogState(deps, id);
   const remaining = await readPublicationWork(deps.db, id);
+  const remainingByStream = new Map(remaining.map((row) => [row.stream, row]));
+  const statuses = await readPublicationStatuses(
+    deps.db,
+    work.flatMap(({ runIds }) => runIds),
+  );
+  const changeReasonsByStream = await pendingChangeReasons(deps.db, id, work);
   const results: PublishResult[] = [];
   for (const item of work) {
-    const [state] = await deps.db.query<{
-      publish_watermark: number;
-      head_generation: number | null;
-      head_data_hash: string | null;
-    }>(
-      "SELECT publish_watermark, head_generation, head_data_hash FROM stream_state WHERE connection_id=? AND stream=?",
-      [id, item.stream],
+    const rest = remainingByStream.get(item.stream);
+    const streams = item.runIds.map((runId) =>
+      statuses
+        .get(runId)!
+        .streams.find((stream) => stream.name === item.stream)!,
     );
-    const statuses = await Promise.all(
-      item.runIds.map((runId) => readPublicationStatus(deps.db, runId)),
-    );
-    const streams = statuses.map((status) =>
-      status.streams.find((s) => s.name === item.stream)!,
-    );
-    const changeReasons = await pendingChangeReasons(deps.db, id, item);
-    const rest = remaining.find((w) => w.stream === item.stream);
+    const changeReasons = changeReasonsByStream.get(item.stream) ?? [];
     const pending =
       changeReasons.length > 0 || streams.some((s) => s.state === "pending");
     const reasons = new Set([
@@ -523,10 +531,10 @@ async function completedResults(
     results.push({
       stream: item.stream,
       outcome,
-      watermark: state?.publish_watermark ?? null,
+      watermark: rest?.start ?? null,
       ...(outcome === "published" &&
         connection &&
-        state?.head_data_hash && {
+        rest?.headDataHash && {
           publication: {
             connectionId: id,
             connector: connection.connector,
@@ -535,16 +543,16 @@ async function completedResults(
             head: {
               version:
                 evidence?.version ??
-                log.refs.find((r) => r.dataHash === state.head_data_hash)
+                log.refs.find((r) => r.dataHash === rest.headDataHash)
                   ?.position ??
                 log.position,
               generation:
                 evidence?.generation ??
-                state.head_generation ??
+                rest.headGeneration ??
                 connection.generation,
-              dataHash: evidence?.dataHash ?? state.head_data_hash,
+              dataHash: evidence?.dataHash ?? rest.headDataHash,
             },
-            watermark: evidence?.watermark ?? state.publish_watermark,
+            watermark: evidence?.watermark ?? rest.start,
             runIds,
           },
         }),
@@ -957,6 +965,18 @@ function warnedHolds(db: object, connectionId: string): Map<string, string> {
   return streams;
 }
 
+function groupByStream<T extends { stream: string }>(
+  rows: readonly T[],
+): Map<string, T[]> {
+  const grouped = new Map<string, T[]>();
+  for (const row of rows) {
+    let group = grouped.get(row.stream);
+    if (!group) grouped.set(row.stream, (group = []));
+    group.push(row);
+  }
+  return grouped;
+}
+
 async function snapshotRound(
   held: LocalSyncDeps,
   connectionId: string,
@@ -971,7 +991,7 @@ async function snapshotRound(
   if (!connection)
     throw new Error(`publish: unknown connection ${connectionId}`);
   const streams = await held.db.query<StreamRow>(
-    `SELECT s.stream, s.primary_key, s.profile_key, s.profile_version, s.complete,
+    `SELECT s.stream, s.primary_key, s.key_types, s.profile_key, s.profile_version, s.complete,
             s.floor_version, s.floor_o, s.floor_r, s.last_delete_version,
             s.head_version, s.head_generation, s.head_data_hash, s.publish_watermark,
             v.complete AS published_complete, v.primary_key AS published_primary_key,
@@ -1031,6 +1051,106 @@ async function snapshotRound(
     log.position === 0
       ? await seedFromRecords(held, connectionId)
       : new Set<string>();
+  // These reads are inside the connection slot, after control repair and
+  // generation binding. Re-read the basis and delete fences at commit.
+  const fenced = groupByStream(await readFencedRuns(held, connectionId));
+  const runs = groupByStream(await retainedRuns(held, connectionId));
+  const windows = new Map(
+    (
+      await held.db.query<{
+        stream: string;
+        watermark: number;
+        has_changes: number;
+        has_untyped_deletes: number;
+      }>(
+        `SELECT s.stream,
+          COALESCE((SELECT MAX(seq) FROM record_changes
+            WHERE connection_id=s.connection_id AND stream=s.stream), s.publish_watermark) AS watermark,
+          EXISTS(SELECT 1 FROM record_changes
+            WHERE connection_id=s.connection_id AND stream=s.stream
+              AND seq>s.publish_watermark AND ${ELIGIBLE_CHANGE}) AS has_changes,
+          EXISTS(SELECT 1 FROM record_changes
+            WHERE connection_id=s.connection_id AND stream=s.stream
+              AND seq>s.publish_watermark AND op='remove' AND explicit_delete=1
+              AND pk_values IS NULL) AS has_untyped_deletes
+        FROM stream_state s WHERE s.connection_id=?`,
+        [connectionId],
+      )
+    ).map((row) => [row.stream, row]),
+  );
+  const inputs = [];
+  for (const row of streams) {
+    const { stream } = row;
+    if (
+      await discardFencedRuns(
+        held,
+        connectionId,
+        stream,
+        fenced.get(stream) ?? [],
+      )
+    ) {
+      await applyConnection(held, connectionId);
+      return { kind: "retry" };
+    }
+    const seedsPurged =
+      connection.generation !== 1 &&
+      (await excludeSeedsIfAny(held, connectionId, stream));
+    // The plan's base is what the log last said, not what the run's end wrote.
+    const published = asPublished(row);
+    const plan = planStream(
+      connection,
+      stream,
+      published,
+      null,
+      row.head_version,
+      row.head_data_hash,
+      runs.get(stream) ?? [],
+    );
+    if (plan.refused) {
+      await unwriteRefusedRun(held, {
+        connectionId,
+        stream,
+        runId: plan.refused.runId,
+        reason: plan.refused.reason,
+      });
+      await applyConnection(held, connectionId);
+      return { kind: "retry" };
+    }
+    let {
+      watermark,
+      has_changes: hasChanges,
+      has_untyped_deletes: hasUntypedDeletes,
+    } = windows.get(stream)!;
+    // Purging stale seeds can add a change even though that change is not
+    // eligible to publish. Include it in the acknowledgement watermark.
+    if (seedsPurged) {
+      hasUntypedDeletes = 1;
+      const [wRow] = await held.db.query<{ w: number | null }>(
+        "SELECT MAX(seq) AS w FROM record_changes WHERE connection_id = ? AND stream = ?",
+        [connectionId, stream],
+      );
+      watermark = wRow?.w ?? row.publish_watermark;
+      hasChanges = Number(
+        await hasChangedKeys(
+          held.db,
+          connectionId,
+          stream,
+          row.publish_watermark,
+          watermark,
+        ),
+      );
+    }
+    inputs.push({ row, plan, watermark, hasChanges, hasUntypedDeletes });
+  }
+  const omissionStreams = await streamsWithOmissions(
+    held,
+    connectionId,
+    inputs.flatMap(({ row, plan }) =>
+      plan.replaceBelow && !plan.deferred
+        ? [{ stream: row.stream, cutoff: plan.replaceBelow }]
+        : [],
+    ),
+  );
   const planned: Planned[] = [];
   const target = held.partTargetBytes ?? DEFAULT_PART_TARGET_BYTES;
   const scope = logScope(connection.connector, connection.ns);
@@ -1060,41 +1180,15 @@ async function snapshotRound(
     // Streams this pass holds back, and streams it did not examine for it.
     const heldNow = new Set<string>();
     const unexamined = new Set<string>();
-    eachStream: for (const row of streams) {
+    eachStream: for (const {
+      row,
+      plan,
+      watermark,
+      hasChanges,
+      hasUntypedDeletes,
+    } of inputs) {
       const { stream } = row;
-      if (await discardFencedRuns(held, connectionId, stream)) {
-        await applyConnection(held, connectionId);
-        return { kind: "retry" };
-      }
-      if (connection.generation !== 1)
-        await excludeSeedsIfAny(held, connectionId, stream);
-      // The plan's base is what the log last said, not what the run's end wrote.
       const published = asPublished(row);
-      const plan = await planStream(
-        held,
-        connectionId,
-        connection,
-        stream,
-        published,
-        null,
-        row.head_version,
-        row.head_data_hash,
-      );
-      if (plan.refused) {
-        await unwriteRefusedRun(held, {
-          connectionId,
-          stream,
-          runId: plan.refused.runId,
-          reason: plan.refused.reason,
-        });
-        await applyConnection(held, connectionId);
-        return { kind: "retry" };
-      }
-      const [wRow] = await held.db.query<{ w: number | null }>(
-        "SELECT MAX(seq) AS w FROM record_changes WHERE connection_id = ? AND stream = ?",
-        [connectionId, stream],
-      );
-      const watermark = wRow?.w ?? row.publish_watermark;
       const base: Planned = {
         stream,
         local: row,
@@ -1122,22 +1216,16 @@ async function snapshotRound(
       // it (see `applySegmentOperations`): a replacing run applies only if no
       // segment touched the stream since the run began.
       const replace = plan.replaceBelow ?? null;
-      const omitted = replace
-        ? await omittedBy(
-            held,
-            connectionId,
-            stream,
-            plan.finalHead?.primaryKey ?? JSON.parse(row.primary_key),
-            replace,
-          )
-        : [];
-      const hasChanges = await hasChangedKeys(
-        held.db,
-        connectionId,
-        stream,
-        row.publish_watermark,
-        watermark,
-      );
+      const omitted =
+        replace && omissionStreams.has(stream)
+          ? await omittedBy(
+              held,
+              connectionId,
+              stream,
+              plan.finalHead?.primaryKey ?? JSON.parse(row.primary_key),
+              replace,
+            )
+          : [];
       // The changed keys are read a page at a time, in the order they changed:
       // a round takes a segment's worth and stops.
       const pages = () =>
@@ -1242,21 +1330,22 @@ async function snapshotRound(
         // time until they no longer fit one segment: a replace of a stream
         // larger than the segment never has more than a segment in memory.
         const untypedKeys: string[] = [];
-        for await (const page of untypedDeletePages(
-          held.db,
-          connectionId,
-          stream,
-          row.publish_watermark,
-          watermark,
-        ))
-          for (const d of page)
-            if (
-              (await declaredKey(held, connectionId, stream, {
-                pk_hash: d.pk,
-                record_key: d.recordKey,
-              })) === null
-            )
-              untypedKeys.push(d.pk);
+        if (hasChanges && hasUntypedDeletes)
+          for await (const page of untypedDeletePages(
+            held.db,
+            connectionId,
+            stream,
+            row.publish_watermark,
+            watermark,
+          ))
+            for (const d of page)
+              if (
+                (await declaredKey(row, {
+                  pk_hash: d.pk,
+                  record_key: d.recordKey,
+                })) === null
+              )
+                untypedKeys.push(d.pk);
         if (untypedKeys.length > 0) {
           stop(untypedKeys);
           continue;
@@ -1264,18 +1353,13 @@ async function snapshotRound(
         let size = bytes + 100 + omittedSize(omitted);
         const found = new Map<string, WireOperation>();
         let count = 0;
-        probe: for await (const page of pages()) {
-          for (const batch of await bodyBatches(
-            held,
-            connectionId,
-            stream,
-            page,
-          )) {
+        probe: for await (const page of hasChanges ? pages() : []) {
+          for (const batch of bodyBatches(page)) {
             if (size > target) break probe;
             const read = await operationsFor(
               held,
               connectionId,
-              stream,
+              row,
               batch.map((g) => g.pk),
               row.publish_watermark,
               watermark,
@@ -1300,17 +1384,12 @@ async function snapshotRound(
         }
       }
       if (!whole)
-        scan: for await (const page of pages()) {
-          for (const batch of await bodyBatches(
-            held,
-            connectionId,
-            stream,
-            page,
-          )) {
+        scan: for await (const page of hasChanges ? pages() : []) {
+          for (const batch of bodyBatches(page)) {
             const { ops: found, untyped } = await operationsFor(
               held,
               connectionId,
-              stream,
+              row,
               batch.map((g) => g.pk),
               row.publish_watermark,
               watermark,
@@ -1436,8 +1515,9 @@ async function snapshotRound(
     // arrive after the records that name them were published.
     clock.record("plan", planStart);
     const attachments: BlobDescriptor[] = [];
+    const blobStreams = await streamsWithLocalBlobs(held, connectionId);
     for (const p of planned)
-      if (!p.plan.deferred)
+      if (!p.plan.deferred && blobStreams.has(p.stream))
         attachments.push(
           ...(await listStreamBlobs(held, {
             connectionId,
@@ -1931,6 +2011,44 @@ async function bodyText(
   );
 }
 
+type OmissionWindow = {
+  stream: string;
+  cutoff: { o: number; r: string };
+  keys?: KeyRange;
+};
+
+/** Read existence in one pass before paging omission keys or bodies. */
+async function streamsWithOmissions(
+  deps: LocalSyncDeps,
+  connectionId: string,
+  windows: readonly OmissionWindow[],
+): Promise<ReadonlySet<string>> {
+  const found = new Set<string>();
+  for (const group of chunked(windows, rowsPerStatement(5, 1))) {
+    const rows = await deps.db.query<{ stream: string }>(
+      `WITH windows(stream, cutoff_o, cutoff_r, first_key, last_key) AS
+        (VALUES ${group.map(() => "(?,?,?,?,?)").join(",")})
+       SELECT w.stream FROM windows w
+       WHERE EXISTS (SELECT 1 FROM records
+         WHERE connection_id=? AND stream=w.stream
+           AND ${seenBeforeSql("w.cutoff_o", "w.cutoff_o", "w.cutoff_r")}
+           AND (w.first_key IS NULL OR pk_hash BETWEEN w.first_key AND w.last_key))`,
+      [
+        ...group.flatMap(({ stream, cutoff, keys }) => [
+          stream,
+          cutoff.o,
+          cutoff.r,
+          keys?.from ?? null,
+          keys?.to ?? null,
+        ]),
+        connectionId,
+      ],
+    );
+    for (const { stream } of rows) found.add(stream);
+  }
+  return found;
+}
+
 /**
  * The keys a replacing run dropped: held rows last observed before it. Each
  * names its typed primary-key values from the row it drops, which is held until
@@ -2027,6 +2145,7 @@ async function omittedDigest(
   }
 }
 const DIGEST_PAGE = 4096;
+const EMPTY_OMISSION_DIGEST = `0:${bytesToHex(sha256(new Uint8Array()))}`;
 
 /**
  * The groups of a page cut into batches whose bodies hold about `PAGE_BYTES`
@@ -2034,21 +2153,9 @@ const DIGEST_PAGE = 4096;
  * read whole, so the keys of a query are not the bound on what it holds.
  * Groups with no row (a delete) weigh nothing.
  */
-async function bodyBatches<T extends { readonly pk: string }>(
-  deps: Pick<LocalSyncDeps, "db">,
-  connectionId: string,
-  stream: string,
-  groups: readonly T[],
-): Promise<T[][]> {
-  const sizes = await deps.db.query<{ pk_hash: string; n: number }>(
-    `SELECT pk_hash, ${BODY_SIZE} AS n FROM records
-      WHERE connection_id = ? AND stream = ?
-        AND pk_hash IN (${groups.map(() => "?").join(",")})`,
-    [connectionId, stream, ...groups.map((g) => g.pk)],
-  );
-  const bytesOf = new Map(sizes.map((r) => [r.pk_hash, Number(r.n)]));
-  const weights = groups.map((g) => replyBytes(bytesOf.get(g.pk) ?? 0));
-  const batches: T[][] = [];
+function bodyBatches(groups: readonly ChangedKey[]): ChangedKey[][] {
+  const weights = groups.map((group) => replyBytes(group.bodyBytes));
+  const batches: ChangedKey[][] = [];
   for (let at = 0; at < groups.length;) {
     const take = rowsWithin(weights.slice(at));
     batches.push(groups.slice(at, at + take));
@@ -2107,7 +2214,7 @@ export async function hasPendingLogPublication(
 async function operationsFor(
   deps: LocalSyncDeps,
   connectionId: string,
-  stream: string,
+  state: StreamRow,
   keys: readonly string[],
   from: number,
   to: number,
@@ -2119,6 +2226,7 @@ async function operationsFor(
   // A remove change carries its typed key only from an explicit delete
   // (`explicit_delete`) or from a seeded omission (`seedFromHistory`), which
   // goes as the completion of that one key at its cutoff.
+  const { stream } = state;
   const ops = new Map<string, LogOperation>();
   const untyped: string[] = [];
   for (const group of chunked(keys, KEYS_PER_QUERY)) {
@@ -2185,7 +2293,7 @@ async function operationsFor(
       const key =
         row.pk_values !== null
           ? (JSON.parse(row.pk_values) as LogKey)
-          : await declaredKey(deps, connectionId, stream, row);
+          : await declaredKey(state, row);
       if (key === null) {
         untyped.push(row.pk_hash);
         continue;
@@ -2210,19 +2318,10 @@ async function operationsFor(
  * with the schema).
  */
 async function declaredKey(
-  deps: LocalSyncDeps,
-  connectionId: string,
-  stream: string,
+  state: Pick<StreamRow, "primary_key" | "key_types">,
   row: { pk_hash: string; record_key: string },
 ): Promise<LogKey | null> {
-  const [state] = await deps.db.query<{
-    primary_key: string;
-    key_types: string | null;
-  }>(
-    "SELECT primary_key, key_types FROM stream_state WHERE connection_id = ? AND stream = ?",
-    [connectionId, stream],
-  );
-  if (!state || state.key_types === null) return null;
+  if (state.key_types === null) return null;
   const primaryKey = JSON.parse(state.primary_key) as string[];
   const key = keyFromRecordKey(
     primaryKey,
@@ -2274,38 +2373,100 @@ async function basisOf(
   const intents = await deps.db.query(
     "SELECT delete_id, intent FROM delete_intents",
   );
+  const stateByStream = new Map(
+    (
+      await deps.db.query<{
+        stream: string;
+        head_version: number;
+        head_generation: number | null;
+        head_data_hash: string | null;
+        last_delete_version: number;
+        publish_watermark: number;
+        cursor_unpublished: string | null;
+        cursor_seq: number | null;
+        cursor_write: number;
+      }>(
+        `SELECT stream, head_version, head_generation, head_data_hash, last_delete_version, publish_watermark,
+              cursor_unpublished, cursor_seq, cursor_write
+         FROM stream_state WHERE connection_id = ?`,
+        [connectionId],
+      )
+    ).map(({ stream, ...state }) => [stream, state]),
+  );
+  const runsByStream = groupByStream(
+    await deps.db.query<{
+      stream: string;
+      run_id: string;
+      state: string;
+      generation: number | null;
+      decision: string;
+      replace: number;
+    }>(
+      `SELECT rs.stream, r.run_id, r.state, r.generation, rs.decision, rs.replace
+         FROM runs r JOIN run_streams rs ON rs.run_id = r.run_id
+        WHERE r.connection_id = ? AND r.state = 'ended'
+          AND rs.decision IN ('publish','noop','deferred','refused','discarded')
+        ORDER BY rs.stream, r.run_id`,
+      [connectionId],
+    ),
+  );
+  const coveredByStream = new Map<
+    string,
+    { n: number; newest: number | null }
+  >();
+  for (const group of chunked(planned, rowsPerStatement(3, 1))) {
+    const rows = await deps.db.query<{
+      stream: string;
+      n: number;
+      newest: number | null;
+    }>(
+      `WITH windows(stream, start, ack) AS (VALUES ${group.map(() => "(?,?,?)").join(",")})
+       SELECT w.stream, COUNT(c.seq) AS n, MAX(c.seq) AS newest
+         FROM windows w LEFT JOIN record_changes c
+           ON c.connection_id = ? AND c.stream = w.stream AND c.seq > w.start AND c.seq <= w.ack
+        GROUP BY w.stream`,
+      [
+        ...group.flatMap((p) => [p.stream, p.local.publish_watermark, p.ack]),
+        connectionId,
+      ],
+    );
+    for (const { stream, ...covered } of rows)
+      coveredByStream.set(stream, covered);
+  }
+  const omissionWindows = new Map(
+    planned.flatMap((p): [string, OmissionWindow][] =>
+      p.replace
+        ? [[p.stream, { stream: p.stream, cutoff: p.replace }]]
+        : p.replacing && p.omitting
+          ? [
+              [
+                p.stream,
+                { stream: p.stream, cutoff: p.replacing, keys: p.omitting },
+              ],
+            ]
+          : [],
+    ),
+  );
+  const omissionStreams = await streamsWithOmissions(deps, connectionId, [
+    ...omissionWindows.values(),
+  ]);
   const streams: unknown[] = [];
   for (const p of planned) {
-    const [state] = await deps.db.query(
-      `SELECT head_version, head_generation, head_data_hash, last_delete_version, publish_watermark,
-              cursor_unpublished, cursor_seq, cursor_write
-         FROM stream_state WHERE connection_id = ? AND stream = ?`,
-      [connectionId, p.stream],
-    );
-    const runs = await deps.db.query(
-      `SELECT r.run_id, r.state, r.generation, rs.decision, rs.replace
-         FROM runs r JOIN run_streams rs ON rs.run_id = r.run_id
-        WHERE r.connection_id = ? AND rs.stream = ? AND r.state = 'ended'
-          AND rs.decision IN ('publish','noop','deferred','refused','discarded')
-        ORDER BY r.run_id`,
-      [connectionId, p.stream],
-    );
-    const covered = await deps.db.query(
-      `SELECT COUNT(*) AS n, MAX(seq) AS newest FROM record_changes
-        WHERE connection_id = ? AND stream = ? AND seq > ? AND seq <= ?`,
-      [connectionId, p.stream, p.local.publish_watermark, p.ack],
-    );
-    const omitted = p.replace
-      ? await omittedDigest(deps, connectionId, p.stream, p.replace)
-      : p.replacing && p.omitting
+    const state = stateByStream.get(p.stream);
+    const runs = runsByStream.get(p.stream) ?? [];
+    const covered = coveredByStream.get(p.stream);
+    const omission = omissionWindows.get(p.stream);
+    const omitted =
+      omission &&
+      (omissionStreams.has(p.stream)
         ? await omittedDigest(
             deps,
             connectionId,
             p.stream,
-            p.replacing,
-            p.omitting,
+            omission.cutoff,
+            omission.keys,
           )
-        : "";
+        : EMPTY_OMISSION_DIGEST);
     streams.push([p.stream, state, runs, covered, omitted]);
   }
   return JSON.stringify([connection, log, intents, streams]);
@@ -2323,14 +2484,14 @@ async function commitIdle(
     if (p.plan.deferred || p.rest) continue;
     if (p.local.head_version > 0 && p.local.head_data_hash !== null)
       statements.push(
-        ...(await runPublicationStatements(deps, connectionId, p.stream, {
+        ...runPublicationStatements(connectionId, p.stream, {
           version: log.position,
           generation: p.local.head_generation ?? 1,
           dataHash: p.local.head_data_hash as `0x${string}`,
           watermark: p.ack,
           replaceBelow: undefined,
           runIds: p.runIds,
-        })),
+        }),
       );
     statements.push(
       {
@@ -2756,14 +2917,14 @@ async function candidateAcknowledgements(
     if (p.plan.deferred) continue;
     if (!p.rest)
       statements.push(
-        ...(await runPublicationStatements(held, connectionId, p.stream, {
+        ...runPublicationStatements(connectionId, p.stream, {
           version: candidate.position,
           generation: candidate.generation,
           dataHash: candidate.dataHash,
           watermark: p.ack,
           replaceBelow: p.replace ?? undefined,
           runIds: p.runIds,
-        })),
+        }),
       );
     // The cursor this segment carried is published. After a direct commit it
     // is the log's cursor for the stream: this device's entry takes it, as if

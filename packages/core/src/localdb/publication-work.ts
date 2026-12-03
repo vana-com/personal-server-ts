@@ -1,5 +1,6 @@
 import type { SqlReader } from "./driver.js";
 import { connectionLifetime } from "./purge.js";
+import { rowsPerStatement } from "./log-batch.js";
 
 /** The same eligibility predicate for planning and completion, including imports and deletes. */
 export const ELIGIBLE_CHANGE = `origin IN ('local', 'import', 'refresh')
@@ -16,6 +17,8 @@ export interface PublicationWork {
   stream: string;
   generation: number;
   lifetime: object;
+  headGeneration: number | null;
+  headDataHash: string | null;
   /** Change identities are the monotonic seq interval (start, watermark], including collecting runs. */
   start: number;
   watermark: number;
@@ -33,12 +36,14 @@ export async function readPublicationWork(
   const rows = await db.query<{
     stream: string;
     generation: number;
+    head_generation: number | null;
+    head_data_hash: string | null;
     watermark: number;
     start: number;
     run_id: string | null;
     blocked_reason: string | null;
   }>(
-    `SELECT s.stream, c.generation, s.publish_watermark AS start, p.run_id, p.blocked_reason,
+    `SELECT s.stream, c.generation, s.head_generation, s.head_data_hash, s.publish_watermark AS start, p.run_id, p.blocked_reason,
       COALESCE((SELECT MAX(seq) FROM record_changes
         WHERE connection_id=s.connection_id AND stream=s.stream
           AND seq > s.publish_watermark AND ${ELIGIBLE_CHANGE}), s.publish_watermark) AS watermark
@@ -56,6 +61,8 @@ export async function readPublicationWork(
       item = {
         stream: row.stream,
         generation: row.generation,
+        headGeneration: row.head_generation,
+        headDataHash: row.head_data_hash,
         lifetime: connectionLifetime(db, connectionId),
         start: row.start,
         watermark: row.watermark,
@@ -77,20 +84,32 @@ export async function readPublicationWork(
 export async function pendingChangeReasons(
   db: SqlReader,
   connectionId: string,
-  work: PublicationWork,
-): Promise<(string | null)[]> {
-  const rows = await db.query<{ publish_blocked_reason: string | null }>(
-    `SELECT DISTINCT publish_blocked_reason FROM record_changes WHERE connection_id=? AND stream=?
-      AND seq > (SELECT publish_watermark FROM stream_state WHERE connection_id=? AND stream=?)
-      AND seq > ? AND seq <= ? AND ${ELIGIBLE_CHANGE}`,
-    [
-      connectionId,
-      work.stream,
-      connectionId,
-      work.stream,
-      work.start,
-      work.watermark,
-    ],
-  );
-  return rows.map((row) => row.publish_blocked_reason);
+  work: readonly PublicationWork[],
+): Promise<ReadonlyMap<string, (string | null)[]>> {
+  const reasons = new Map<string, (string | null)[]>();
+  const batchSize = rowsPerStatement(3, 1);
+  for (let offset = 0; offset < work.length; offset += batchSize) {
+    const group = work.slice(offset, offset + batchSize);
+    const rows = await db.query<{
+      stream: string;
+      publish_blocked_reason: string | null;
+    }>(
+      `WITH windows(stream, start, watermark) AS (VALUES ${group.map(() => "(?,?,?)").join(",")})
+       SELECT DISTINCT record_changes.stream, publish_blocked_reason
+         FROM windows w JOIN record_changes ON record_changes.stream=w.stream
+         JOIN stream_state s ON s.connection_id=record_changes.connection_id AND s.stream=w.stream
+        WHERE record_changes.connection_id=? AND seq > s.publish_watermark
+          AND seq > w.start AND seq <= w.watermark AND ${ELIGIBLE_CHANGE}`,
+      [
+        ...group.flatMap((item) => [item.stream, item.start, item.watermark]),
+        connectionId,
+      ],
+    );
+    for (const row of rows) {
+      let streamReasons = reasons.get(row.stream);
+      if (!streamReasons) reasons.set(row.stream, (streamReasons = []));
+      streamReasons.push(row.publish_blocked_reason);
+    }
+  }
+  return reasons;
 }

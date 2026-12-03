@@ -770,6 +770,7 @@ export function createRunEndStore(deps: LocalSyncDeps): RunEndStore {
           },
           { sql: "DROP TABLE run_end_intent_check" },
         ];
+        const commitStartedAt = Date.now();
         try {
           await db.batch(
             withOrigin("local", [
@@ -800,6 +801,12 @@ export function createRunEndStore(deps: LocalSyncDeps): RunEndStore {
           )
             return complete(false);
           throw error;
+        } finally {
+          try {
+            db.recordRunEndCommit?.(commitStartedAt, Date.now());
+          } catch {
+            // An optional host diagnostic cannot change end settlement.
+          }
         }
         announceRecordsCommitted(deps);
         return response;

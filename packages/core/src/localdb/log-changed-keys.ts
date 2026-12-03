@@ -6,11 +6,12 @@
 // A key's place is its last eligible change in the window: the order of
 // `SELECT pk_hash, MAX(seq) ... GROUP BY pk_hash ORDER BY MAX(seq)`. The change
 // rows are read in `seq` order, and a row is kept only if no later eligible
-// change of its key is in the window (the key's `MAX(seq)`, one lookup on the
-// `(connection_id, stream, pk_hash, seq)` index per page).
+// change of its key is in the window. The same query sizes any held bodies
+// so the caller can group the next read within the reply budget.
 
 import type { SqlDriver } from "./driver.js";
 import { rowsPerStatement } from "./log-batch.js";
+import { BODY_BYTES } from "./part-layout.js";
 import { ELIGIBLE_CHANGE } from "./publication-work.js";
 
 /** Rows a page reads; also the keys its last-change lookup binds. */
@@ -19,6 +20,7 @@ export const CHANGE_PAGE = rowsPerStatement(1, 4);
 export interface ChangedKey {
   readonly pk: string;
   readonly seq: number;
+  readonly bodyBytes: number;
 }
 
 type Db = Pick<SqlDriver, "query">;
@@ -50,27 +52,44 @@ export async function* changedKeyPages(
 ): AsyncGenerator<ChangedKey[], void, void> {
   let after = from;
   for (;;) {
-    const rows = await db.query<{ pk_hash: string; seq: number }>(
-      `SELECT pk_hash, seq FROM record_changes NOT INDEXED
+    const rows = await db.query<{
+      pk_hash: string;
+      seq: number;
+      latest: number;
+      body_size: number;
+    }>(
+      `WITH page AS (
+        SELECT pk_hash, seq FROM record_changes NOT INDEXED
+          WHERE connection_id = ? AND stream = ? AND seq > ? AND seq <= ?
+            AND ${ELIGIBLE_CHANGE}
+          ORDER BY seq LIMIT ${CHANGE_PAGE}
+      )
+      SELECT page.pk_hash, page.seq, (SELECT MAX(seq) FROM record_changes
         WHERE connection_id = ? AND stream = ? AND seq > ? AND seq <= ?
-          AND ${ELIGIBLE_CHANGE}
-        ORDER BY seq LIMIT ${CHANGE_PAGE}`,
-      [connectionId, stream, after, to],
+          AND pk_hash=page.pk_hash AND ${ELIGIBLE_CHANGE}) AS latest,
+        COALESCE(r.body_bytes, ${BODY_BYTES}, 0) AS body_size
+      FROM page LEFT JOIN records r ON r.connection_id=? AND r.stream=? AND r.pk_hash=page.pk_hash
+      ORDER BY page.seq`,
+      [
+        connectionId,
+        stream,
+        after,
+        to,
+        connectionId,
+        stream,
+        from,
+        to,
+        connectionId,
+        stream,
+      ],
     );
-    if (rows.length === 0) return;
-    const pks = [...new Set(rows.map((row) => row.pk_hash))];
-    const last = await db.query<{ pk_hash: string; seq: number }>(
-      `SELECT pk_hash, MAX(seq) AS seq FROM record_changes
-        WHERE connection_id = ? AND stream = ? AND seq > ? AND seq <= ?
-          AND ${ELIGIBLE_CHANGE}
-          AND pk_hash IN (${pks.map(() => "?").join(",")})
-        GROUP BY pk_hash`,
-      [connectionId, stream, from, to, ...pks],
-    );
-    const latest = new Map(last.map((row) => [row.pk_hash, row.seq]));
     const keys = rows
-      .filter((row) => latest.get(row.pk_hash) === row.seq)
-      .map((row) => ({ pk: row.pk_hash, seq: row.seq }));
+      .filter((row) => row.latest === row.seq)
+      .map((row) => ({
+        pk: row.pk_hash,
+        seq: row.seq,
+        bodyBytes: row.body_size,
+      }));
     if (keys.length > 0) yield keys;
     if (rows.length < CHANGE_PAGE) return;
     after = rows[rows.length - 1]!.seq;
