@@ -12,7 +12,10 @@ export function runOwnsConnectionState(
   return `EXISTS (
     SELECT 1 FROM runs r JOIN connections c ON c.connection_id = r.connection_id
     WHERE r.run_id = ? AND r.connection_id = ${table}.connection_id
-      AND r.delete_connector IS NOT NULL
-      AND r.delete_epoch = COALESCE((SELECT epoch FROM connector_delete_epochs e WHERE e.connector=r.delete_connector),0)
-      AND (r.generation IS NULL OR c.generation <= r.generation))`;
+      AND (${RUN_OWNS_CONNECTION_LIFETIME}))`;
 }
+/** Whether run r still belongs to connection c's admitted lifetime. */
+export const RUN_OWNS_CONNECTION_LIFETIME = `
+      r.delete_connector IS NOT NULL
+      AND r.delete_epoch = COALESCE((SELECT epoch FROM connector_delete_epochs e WHERE e.connector=r.delete_connector),0)
+      AND (r.generation IS NULL OR c.generation <= r.generation)`;

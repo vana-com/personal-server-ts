@@ -321,6 +321,9 @@ type Committed =
     }
   | { readonly kind: "retry"; readonly conflict: boolean };
 
+/** Throws when a scoped caller's run lost its connection lifetime. */
+export type CheckPublicationFence = () => Promise<unknown>;
+
 /**
  * Publish a connection through the log. Every commit is a batch request:
  * throws `RegistryBatchRouteMissingError` when the registry serves none.
@@ -328,6 +331,7 @@ type Committed =
 export async function publishLog(
   deps: LocalSyncDeps,
   connectionId: string,
+  assertLive?: CheckPublicationFence,
 ): Promise<readonly PublishResult[]> {
   if (!deps.registry.postBatch)
     throw new RegistryBatchRouteMissingError("this registry has no batch port");
@@ -373,7 +377,7 @@ export async function publishLog(
     if (earlier) await earlier.catch(() => null);
     const clock = openPhases(deps);
     try {
-      await publishRounds(deps, connectionId, clock);
+      await publishRounds(deps, connectionId, clock, assertLive);
       return deps.queue.run(connectionId, "publish", () =>
         completedResults(insideQueue(deps, connectionId), connectionId, work),
       );
@@ -680,6 +684,7 @@ async function publishRounds(
   deps: LocalSyncDeps,
   connectionId: string,
   clock: PhaseClock,
+  assertLive?: CheckPublicationFence,
 ): Promise<void> {
   const record = (list: readonly PublishResult[]) =>
     recordBlocked(deps, connectionId, list);
@@ -697,6 +702,7 @@ async function publishRounds(
         connectionId,
         "publish",
         async () => {
+          if (assertLive) await assertLive();
           const held = insideQueue(deps, connectionId);
           await invalidateExpiredCandidate(held, connectionId, entry);
           if (hasAmbiguousCommit(entry) || entry.state.kind === "committed")
@@ -728,6 +734,7 @@ async function publishRounds(
       ? { kind: "candidate", candidate: retained.candidate }
       : await clock.time("snapshot", () =>
           deps.queue.run(connectionId, "publish", async () => {
+            if (assertLive) await assertLive();
             const held = insideQueue(deps, connectionId);
             return snapshotRound(held, connectionId, clock);
           }),
@@ -811,14 +818,15 @@ async function publishRounds(
     let committed: Committed;
     try {
       committed = await clock.time("commit", () =>
-        deps.queue.run(connectionId, "publish", () =>
-          commitRound(
+        deps.queue.run(connectionId, "publish", async () => {
+          if (assertLive) await assertLive();
+          return commitRound(
             insideQueue(deps, connectionId),
             connectionId,
             transfer,
             clock,
-          ),
-        ),
+          );
+        }),
       );
     } catch (error) {
       if (error instanceof RegistryStampAheadError) {

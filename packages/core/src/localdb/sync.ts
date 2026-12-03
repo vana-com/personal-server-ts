@@ -70,6 +70,7 @@ import {
 import { onConnectionPurged } from "./purge.js";
 import { ELIGIBLE_CHANGE, PENDING_RUN } from "./publication-work.js";
 import { createRunEndStore } from "./run-end.js";
+import { RUN_OWNS_CONNECTION_LIFETIME } from "./run-generation-guard.js";
 import { createRunIntakeStore } from "./run-intake.js";
 
 /**
@@ -704,12 +705,25 @@ export function createLocalSync(
       return report;
     },
     async publishRun(runId) {
-      const [run] = await deps.db.query<{ connection_id: string }>(
-        "SELECT connection_id FROM runs WHERE run_id=? AND state='ended'",
-        [runId],
-      );
-      if (!run) throw new RunIntakeError("gone");
-      return runPublishConnection(deps, run.connection_id);
+      const assertLive = async () => {
+        const [run] = await deps.db.query<{
+          connection_id: string;
+          stopped: number;
+        }>(
+          `SELECT r.connection_id,
+                  (c.connection_id IS NULL OR c.control_state NOT IN ('absent', 'active')
+                    OR NOT (${RUN_OWNS_CONNECTION_LIFETIME})
+                    OR EXISTS (SELECT 1 FROM delete_intents d WHERE d.connector=c.connector)) AS stopped
+             FROM runs r
+             LEFT JOIN connections c ON c.connection_id=r.connection_id
+            WHERE r.run_id=? AND r.state='ended'`,
+          [runId],
+        );
+        if (!run) throw new RunIntakeError("gone");
+        if (run.stopped) throw new RunIntakeError("connection_stopped");
+        return run.connection_id;
+      };
+      return runPublishConnection(deps, await assertLive(), assertLive);
     },
     captureDeltaEpochs: () => captureDeleteEpochs(deps.db),
     async applyDelta(delta, epochs) {

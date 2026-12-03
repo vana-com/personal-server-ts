@@ -7,7 +7,7 @@ import {
   type OwnerRows,
 } from "./bootstrap.js";
 import type { ConnectionRow, LocalSyncDeps } from "./deps.js";
-import { publishLog } from "./log-publish.js";
+import { publishLog, type CheckPublicationFence } from "./log-publish.js";
 import type { AttemptFailures } from "./partial-load.js";
 import { leavesUnconfirmed, type PublishResult } from "./publish.js";
 import { insideQueue } from "./slot.js";
@@ -328,18 +328,27 @@ function errorMessage(cause: unknown): string {
 export async function runPublishConnection(
   deps: LocalSyncDeps,
   connectionId: string,
+  assertLive: CheckPublicationFence,
 ): Promise<CycleReport> {
-  const published = await publishLog(deps, connectionId);
+  const published = await publishLog(deps, connectionId, assertLive);
+  // A purge can leave no work to report. Recheck before crediting a noop
+  // or letting the repair try to publish whatever this connection holds now.
+  await assertLive();
   const confirmed = published.filter(
     ({ outcome }) => !leavesUnconfirmed(outcome),
   );
   if (confirmed.length === published.length)
     return { connections: [{ connectionId, published, error: null }] };
   // Keep receipts already earned. The repair decides what was still owed.
-  const repaired = await syncConnection(deps, connectionId, {
-    published: confirmed,
-    error: null,
-  });
+  const repaired = await syncConnection(
+    deps,
+    connectionId,
+    { published: confirmed, error: null },
+    undefined,
+    undefined,
+    assertLive,
+  );
+  await assertLive();
   return { connections: [repaired] };
 }
 
@@ -438,6 +447,7 @@ export async function syncConnection(
   /** The cycle's listing of the owner's rows, taken before this call. */
   listed?: OwnerRows,
   onApply?: (outcome: ApplyOutcome) => void,
+  assertLive?: CheckPublicationFence,
 ): Promise<CycleReport["connections"][number]> {
   let published: readonly PublishResult[] = early?.published ?? [];
   let error: string | null = null;
@@ -449,14 +459,15 @@ export async function syncConnection(
     const marked: AttemptFailures = new Map();
     let outcome: ApplyOutcome;
     try {
-      outcome = await deps.queue.run(connectionId, "publish", () =>
-        applyConnection(
+      outcome = await deps.queue.run(connectionId, "publish", async () => {
+        if (assertLive) await assertLive();
+        return applyConnection(
           insideQueue({ ...deps, attemptFailures: marked }, connectionId),
           connectionId,
           listed,
           listed?.find((row) => row.scope === connectionId)?.read,
-        ),
-      );
+        );
+      });
     } catch (cause) {
       // Only an apply that threw has a failed load to report; an update that
       // is required names no stream.
@@ -474,7 +485,7 @@ export async function syncConnection(
     // route fails it (`RegistryBatchRouteMissingError`): nothing is published
     // until it has one. What apply left to publish goes after what the early
     // publish already sent.
-    const through = await publishLog(deps, connectionId);
+    const through = await publishLog(deps, connectionId, assertLive);
     published = [...published, ...through];
   } catch (cause) {
     error = errorMessage(cause);
