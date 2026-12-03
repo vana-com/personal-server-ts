@@ -1072,12 +1072,13 @@ it("reconciles run-wide DONE events across distinct selected streams without rep
 });
 
 it.each([
-  ["singleton_presence", false],
-  ["singleton_presence", true],
-  ["snapshot_import_receipt", false],
+  ["singleton_presence", false, false],
+  ["singleton_presence", true, false],
+  ["singleton_presence", true, true],
+  ["snapshot_import_receipt", false, false],
 ] as const)(
-  "upserts a held %s record and preserves its cursor (publish while collecting: %s)",
-  async (coverageStrategy, publishWhileCollecting) => {
+  "saves a %s upsert (publish while collecting: %s, stream finished: %s)",
+  async (coverageStrategy, publishWhileCollecting, finished) => {
     const f = await fixture(publishWhileCollecting);
     const decl = {
       ...declaration,
@@ -1086,7 +1087,7 @@ it.each([
     await f.store.begin("initial", request, decl);
     await f.store.batch("initial", {
       batch: 0,
-      records: [{ stream: "items", data: { id: "one", details: "complete" } }],
+      records: [{ stream: "items", data: { id: "old" } }],
     });
     await f.end.end(
       "initial",
@@ -1108,16 +1109,23 @@ it.each([
     );
     await f.store.batch("held", {
       batch: 0,
-      records: [{ stream: "items", data: { id: "one" } }],
+      records: [
+        { stream: "items", data: { id: "new" } },
+        { stream: "items", op: "delete", data: { id: "old" } },
+      ],
     });
+    const keys = () =>
+      f.db.query("SELECT record_key FROM records ORDER BY record_key");
+    expect(await keys()).toEqual([{ record_key: "old" }]);
+
     const result = await f.end.end("held", {
       wireDialect: "connector-end-evidence/1",
       lastBatch: 0,
       selectedStreams: ["items"],
-      covered: [],
+      covered: finished ? ["items"] : [],
       done: { status: "succeeded" },
       errors: [],
-      checkpoints: { items: "unsafe" },
+      checkpoints: { items: "next" },
       preflightExcludedStreams: [],
       detailCoverage: {},
       invalidDetailCoverageStreams: [],
@@ -1125,16 +1133,18 @@ it.each([
     });
     expect(result).toMatchObject({
       result: "queued",
-      outcome: "failed",
-      coveredStreams: [],
+      outcome: finished ? "succeeded" : "retry_pending",
+      coveredStreams: finished ? ["items"] : [],
       provenFullStreams: [],
-      streamStatus: { items: "held" },
+      streamStatus: { items: finished ? "succeeded" : "held" },
     });
-    expect(await f.db.query("SELECT body FROM records")).toEqual([
-      { body: '{"id":"one"}' },
-    ]);
+    expect(await keys()).toEqual(
+      finished
+        ? [{ record_key: "new" }]
+        : [{ record_key: "new" }, { record_key: "old" }],
+    );
     expect(await f.db.query("SELECT checkpoint FROM connections")).toEqual([
-      { checkpoint: '{"items":"initial"}' },
+      { checkpoint: JSON.stringify({ items: finished ? "next" : "initial" }) },
     ]);
   },
 );
