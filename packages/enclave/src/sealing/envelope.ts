@@ -4,6 +4,8 @@
  *   secret ──AES-256-GCM(contentKey, AAD=userPsId/epoch)──> iv, ciphertext, tag
  *   contentKey ──AES-256-GCM(sealingKey, AAD=userPsId/epoch)──> wrappedContentKey
  *   sealingKey = dstack key at users/{userPsId}/secrets/master-signature/v{epoch}
+ *                (secret version 1) or users/{userPsId}/secrets/drk/v{epoch}
+ *                (secret version 2, the DRK secret); the envelope `v` is 1 for both
  *
  * Only the envelope persists. Any node under the same app_id re-derives the
  * sealing key and unwraps. AAD binds both layers to userPsId and epoch, so an
@@ -16,6 +18,7 @@ import type { DstackClient } from "../dstack/client.js";
 import {
   SEALING_PURPOSE,
   sealingPath,
+  type SealedSecretVersion,
   type UserPsId,
 } from "../identity/paths.js";
 
@@ -52,10 +55,11 @@ export async function seal(
   id: UserPsId,
   epoch: number,
   secret: Uint8Array,
+  secretVersion?: SealedSecretVersion,
 ): Promise<SealedEnvelope> {
   const aad = sealingAad(id, epoch);
   const { key: sealingKey } = await client.deriveKey(
-    sealingPath(id, epoch),
+    sealingPath(id, epoch, secretVersion),
     SEALING_PURPOSE,
   );
 
@@ -79,6 +83,7 @@ export async function unseal(
   id: UserPsId,
   epoch: number,
   envelope: SealedEnvelope,
+  secretVersion?: SealedSecretVersion,
 ): Promise<Uint8Array> {
   if (envelope.v !== SEALED_ENVELOPE_VERSION) {
     throw new UnsealError(`unsupported envelope version ${envelope.v}`);
@@ -86,7 +91,7 @@ export async function unseal(
 
   const aad = sealingAad(id, epoch);
   const { key: sealingKey } = await client.deriveKey(
-    sealingPath(id, epoch),
+    sealingPath(id, epoch, secretVersion),
     SEALING_PURPOSE,
   );
 

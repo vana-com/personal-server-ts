@@ -10,7 +10,7 @@ import {
   type McpWakeupIdentity,
 } from "@opendatalabs/personal-server-ts-server/mcp/tee";
 import { deriveEnclaveIdentity } from "../identity/wallet.js";
-import { unseal } from "../sealing/envelope.js";
+import { unsealOwnerSecret } from "../sealing/owner-secret.js";
 import { sandboxSpec, type PrewarmDeps } from "../jobs/run.js";
 
 export type McpDispatchDeps = PrewarmDeps & {
@@ -73,12 +73,7 @@ export async function dispatchOwnerMcp(
     derived.publicKey.toLowerCase() !== identity.enclavePublicKey.toLowerCase()
   )
     throw new Error("MCP identity derivation mismatch");
-  const signature = await unseal(
-    deps.client,
-    identity.userPsId,
-    identity.epoch,
-    identity.sealedEnvelope,
-  );
+  const signature = await unsealOwnerSecret(deps.client, identity);
   const key = `${identity.userPsId}:${identity.epoch}`;
   let acquired = false;
   try {

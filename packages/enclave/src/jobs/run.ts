@@ -20,7 +20,11 @@ import { SandboxSyncBlockedError } from "../sandbox/probes.js";
 import type { SandboxRegistry } from "../sandbox/registry.js";
 import type { SandboxSpec } from "../sandbox/runtime.js";
 import type { SandboxContracts } from "../agent/bootstrap.js";
-import { unseal } from "../sealing/envelope.js";
+import {
+  decodeDrkSecret,
+  sealedSecretVersion,
+  unsealOwnerSecret,
+} from "../sealing/owner-secret.js";
 import { NODE_FAULT, type JobLogger, type JobRunResult } from "./claim-loop.js";
 import { LeaseLostError, type GatewayClient } from "./gateway-client.js";
 import {
@@ -240,12 +244,7 @@ export async function prewarmSandbox(
       enclaveAddress: derivedIdentity.address,
       enclavePublicKey: derivedIdentity.publicKey,
     };
-    signature = await unseal(
-      deps.client,
-      identity.userPsId,
-      identity.epoch,
-      identity.sealedEnvelope,
-    );
+    signature = await unsealOwnerSecret(deps.client, identity);
     const sandboxSignature = signature;
     const logKind: AcquisitionLogKind = {
       kind: "prewarm",
@@ -378,12 +377,7 @@ export async function runJob(
 
     let signature: Uint8Array;
     try {
-      signature = await unseal(
-        deps.client,
-        identity.userPsId,
-        identity.epoch,
-        identity.sealedEnvelope,
-      );
+      signature = await unsealOwnerSecret(deps.client, identity);
     } catch (error) {
       logStageFailure(deps.logger, job.jobId, UNSEAL_STAGE, error);
       return;
@@ -952,6 +946,38 @@ function failureReason(envelope: JobRequestEnvelope, nowMs: number): string {
   return INVALID_REQUEST_REASON;
 }
 
+/**
+ * The owner-secret part of the sandbox env (DRK Minimum 4.9 boot order):
+ * secret version 1 -> VANA_MASTER_KEY_SIGNATURE; version 2 -> VANA_DRK,
+ * OWNER_ADDRESS, VANA_STREAM_ROOT, VANA_DRK_ACTIVE=1 (an enclave server writes
+ * under the DRK from receipt of a v2 delivery) and VANA_DRK_CAPSULE when the
+ * owner was migrated.
+ */
+export function ownerSecretEnv(
+  identity: Pick<ClaimedIdentity, "sealedEnvelope" | "sealedEnvelopeVersion">,
+  secret: Uint8Array,
+): Record<string, string> {
+  if (sealedSecretVersion(identity) === 1) {
+    return { VANA_MASTER_KEY_SIGNATURE: toHex(secret) };
+  }
+  const drk = decodeDrkSecret(secret);
+
+  return {
+    VANA_DRK: drk.drk,
+    OWNER_ADDRESS: drk.ownerAddress,
+    VANA_STREAM_ROOT: drk.streamRoot,
+    VANA_DRK_ACTIVE: "1",
+    ...(drk.capsule === undefined
+      ? {}
+      : {
+          VANA_DRK_CAPSULE: JSON.stringify({
+            nonce: drk.capsule.nonce,
+            ct: drk.capsule.ct,
+          }),
+        }),
+  };
+}
+
 export function sandboxSpec(
   identity: ClaimedIdentity,
   deps: SandboxSpecDeps,
@@ -968,7 +994,7 @@ export function sandboxSpec(
     onProgress,
     onStatus,
     env: {
-      VANA_MASTER_KEY_SIGNATURE: toHex(signature),
+      ...ownerSecretEnv(identity, signature),
       PS_ACCESS_TOKEN: accessToken,
       PS_SERVER_ADDRESS: identity.enclaveAddress,
       PS_SERVER_PUBLIC_KEY: identity.enclavePublicKey,

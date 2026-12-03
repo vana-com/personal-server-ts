@@ -259,6 +259,59 @@ describe("docker sandbox runtime", () => {
     );
   });
 
+  it("passes the DRK and capsule through the env file and the DRK metadata as plain env", async () => {
+    const drk = `0x${"09".repeat(32)}`;
+    const capsule = JSON.stringify({
+      nonce: "a1".repeat(12),
+      ct: "b2".repeat(81),
+    });
+    let envFileContent = "";
+    let createArgs: string[] = [];
+    const docker: DockerClient = {
+      async run(command, args) {
+        if (command === "create") {
+          createArgs = args;
+          envFileContent = await readFile(
+            args[args.indexOf("--env-file") + 1] ?? "",
+            "utf8",
+          );
+
+          return "container-id";
+        }
+
+        return "";
+      },
+      async inspect() {
+        return { running: true, hostPort: 49_152 };
+      },
+    };
+    const runtime = createDockerRuntime({ docker, health: async () => true });
+    const { VANA_MASTER_KEY_SIGNATURE: _signature, ...env } = sandboxSpec({
+      VANA_DRK: drk,
+      VANA_DRK_CAPSULE: capsule,
+      OWNER_ADDRESS: `0x${"44".repeat(20)}`,
+      VANA_STREAM_ROOT: "drk",
+      VANA_DRK_ACTIVE: "1",
+    }).env;
+
+    await runtime.start({ ...sandboxSpec(), env });
+
+    expect(envFileContent).toContain(`VANA_DRK=${drk}\n`);
+    expect(envFileContent).toContain(`VANA_DRK_CAPSULE=${capsule}\n`);
+    expect(createArgs.join(" ")).not.toContain(drk);
+    expect(createArgs.join(" ")).not.toContain("b2b2");
+    expect(createArgs).toEqual(
+      expect.arrayContaining([
+        "--env",
+        `OWNER_ADDRESS=0x${"44".repeat(20)}`,
+        "--env",
+        "VANA_STREAM_ROOT=drk",
+        "--env",
+        "VANA_DRK_ACTIVE=1",
+      ]),
+    );
+  });
+
   it("passes sandbox secrets through a private temporary env file", async () => {
     let envFilePath = "";
     let envFileContent = "";

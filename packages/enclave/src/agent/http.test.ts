@@ -1,6 +1,10 @@
 import {
+  DRK_SEALED_ENVELOPE_VERSION,
   MASTER_KEY_MESSAGE as SDK_MASTER_KEY_MESSAGE,
   NodeECIESProvider,
+  buildDrkDelivery,
+  encryptDrkDelivery,
+  generateDrk,
   serializeECIES,
   verifyWeb3Signed,
 } from "@opendatalabs/vana-sdk/node";
@@ -19,6 +23,7 @@ import type { FleetConfigValidity } from "../fleet/security-config.js";
 import { userPsId, type UserPsId } from "../identity/paths.js";
 import { deriveEnclaveIdentity } from "../identity/wallet.js";
 import { seal, unseal } from "../sealing/envelope.js";
+import { buildEvidence } from "./evidence.js";
 import { createAgentServer, type AgentJobsControl } from "./http.js";
 import { drainWithTimeout } from "./lifecycle.js";
 import type { PrewarmRequestBody, SealRequestBody } from "./types.js";
@@ -144,6 +149,29 @@ async function sealRequest(
       enclaveAddress: identity.address,
       ciphertext: `0x${serializeECIES(encrypted)}`,
     },
+  };
+}
+
+async function drkSealRequest(): Promise<SealRequestBody> {
+  const client = createFakeDstackClient({ appId: FAKE_APP_ID });
+  const evidence = await buildEvidence(client, {
+    ownerAddress: OWNER.address,
+    chainId: CHAIN_ID,
+    epoch: EPOCH,
+  });
+  const ciphertext = await encryptDrkDelivery(
+    buildDrkDelivery(evidence, { drk: generateDrk(), streamRoot: "drk" }),
+    evidence.publicKey,
+    new NodeECIESProvider(),
+  );
+
+  return {
+    ownerAddress: OWNER.address,
+    chainId: CHAIN_ID,
+    epoch: EPOCH,
+    enclaveAddress: evidence.address,
+    ciphertext,
+    envelopeVersion: DRK_SEALED_ENVELOPE_VERSION,
   };
 }
 
@@ -370,6 +398,28 @@ describe("agent HTTP server", () => {
     expect(jobs.prewarm).toHaveBeenCalledWith(prewarmBody);
     settle();
     await pending;
+  });
+
+  it("passes the v2 sealed envelope marker through sandbox prewarm", async () => {
+    const jobs = jobsControl();
+    await stopServer();
+    await startServer(createFakeDstackClient({ appId: FAKE_APP_ID }), jobs);
+
+    const accepted = await post(PREWARM_PATH, {
+      ...prewarmBody,
+      sealedEnvelopeVersion: 2,
+    });
+    const rejected = await post(PREWARM_PATH, {
+      ...prewarmBody,
+      sealedEnvelopeVersion: 3,
+    });
+
+    expect(accepted.status).toBe(202);
+    expect(jobs.prewarm).toHaveBeenCalledWith({
+      ...prewarmBody,
+      sealedEnvelopeVersion: 2,
+    });
+    await expectError(rejected, 400, "BAD_REQUEST");
   });
 
   it("accepts duplicate sandbox prewarm requests", async () => {
@@ -882,6 +932,64 @@ describe("agent HTTP server", () => {
     const response = await post(SEAL_PATH, request);
 
     await expectError(response, 422, "OWNER_MISMATCH");
+  });
+
+  it("seals a v2 DRK delivery bound to its owner", async () => {
+    const request = await drkSealRequest();
+    const response = await post(SEAL_PATH, {
+      ...request,
+      boundSigner: OWNER.address.toLowerCase(),
+    });
+    const body = (await response.json()) as {
+      envelope: Parameters<typeof unseal>[3];
+      secretHash: Hex;
+    };
+    const secret = await unseal(
+      createFakeDstackClient({ appId: FAKE_APP_ID }),
+      userPsId(CHAIN_ID, OWNER.address),
+      EPOCH,
+      body.envelope,
+      DRK_SEALED_ENVELOPE_VERSION,
+    );
+
+    expect(response.status).toBe(200);
+    expect(JSON.parse(new TextDecoder().decode(secret))).toMatchObject({
+      ownerAddress: OWNER.address,
+      streamRoot: "drk",
+    });
+  });
+
+  it("maps a bound signer that is not the delivery owner to 422", async () => {
+    const response = await post(SEAL_PATH, {
+      ...(await drkSealRequest()),
+      boundSigner: OTHER.address.toLowerCase(),
+    });
+
+    await expectError(response, 422, "OWNER_MISMATCH");
+  });
+
+  it("maps a v2 delivery declared as envelopeVersion 1 to 400", async () => {
+    const response = await post(SEAL_PATH, {
+      ...(await drkSealRequest()),
+      envelopeVersion: 1,
+    });
+
+    await expectError(response, 400, "ENVELOPE_VERSION_MISMATCH");
+  });
+
+  it("rejects an unknown envelopeVersion or a malformed boundSigner", async () => {
+    const request = await drkSealRequest();
+
+    await expectError(
+      await post(SEAL_PATH, { ...request, envelopeVersion: 3 }),
+      400,
+      "BAD_REQUEST",
+    );
+    await expectError(
+      await post(SEAL_PATH, { ...request, boundSigner: INVALID_ADDRESS }),
+      400,
+      "BAD_REQUEST",
+    );
   });
 
   it("rejects bodies over 64 KiB", async () => {
