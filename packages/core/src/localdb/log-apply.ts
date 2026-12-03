@@ -1,4 +1,8 @@
-import { readCurrentLog, rememberLogObservation } from "./log-observation.js";
+import {
+  observeLogGeneration,
+  readCurrentLog,
+  rememberLogObservation,
+} from "./log-observation.js";
 import {
   readDeclarationBoundary,
   observeDeclaration,
@@ -192,6 +196,7 @@ export async function applyLog(
   rebased = false,
 ): Promise<{ readonly applied: number }> {
   const scope = logScope(context.connector, context.ns);
+  observeLogGeneration(deps, connectionId, context.generation);
   const local = await readLogState(deps, connectionId);
   // A log that does not continue this device's history: put back what only
   // that history held, then read the log from where both agree. Once per
@@ -458,23 +463,22 @@ export async function applyLog(
         `apply: the log names a different segment at position ${lastRef.position} than this device applied`,
       );
   }
-  let since = local.position;
+  const missingHead =
+    head.position === local.position && lastRef?.position !== local.position;
+  // An older lifetime could leave only a cursor at this position. Replay the
+  // current lifetime from its snapshot and tail instead of skipping its head.
+  const since = missingHead ? head.base : local.position;
   let plan = planOpsSince(head, headRef, since);
-  let snapshot: SnapshotPointer | null = null;
-  let gap = false;
+  let snapshot: SnapshotPointer | null = missingHead ? head.snapshot : null;
+  let gap = missingHead;
   if (plan.kind === "gap") {
     if (plan.reason === "ahead_of_head")
       return rebase(
         allRefs,
         `apply: the log's newest position ${head.position} is behind this device at ${since}`,
       );
-    // A full check. Behind `base` the log no longer holds the prefix: a
-    // snapshot does, and it is installed first. Without one the log holds
-    // nothing below `base`, and the pass applies the tail alone.
     gap = true;
-    since = head.base;
-    plan = planOpsSince(head, headRef, since);
-    // Behind `base` the snapshot is installed first, then the tail: one pass.
+    plan = planOpsSince(head, headRef, head.base);
     snapshot = head.snapshot ?? null;
   }
   const tail = plan.kind === "segments" ? plan.refs : [];

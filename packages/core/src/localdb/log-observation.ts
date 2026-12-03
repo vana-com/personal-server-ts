@@ -1,5 +1,6 @@
 import type { ControlRead } from "@opendatalabs/personal-server-ts-stream-sync";
 import {
+  logObservationConflicts,
   markRegistryObservation,
   nextRegistryObservation,
   registryObservation,
@@ -9,7 +10,59 @@ import { rootConnectionQueue } from "./slot.js";
 
 // Hints and turns live in one process. The queue is owned by the open database,
 // including its inline turns and the reader/writer wrappers used during apply.
-const processed = new WeakMap<ConnectionQueue, Map<string, number>>();
+interface ConnectionObservation {
+  processed?: number;
+  generation?: number;
+}
+const observations = new WeakMap<
+  ConnectionQueue,
+  Map<string, ConnectionObservation>
+>();
+
+function connectionObservation(
+  deps: LocalSyncDeps,
+  connectionId: string,
+): ConnectionObservation {
+  const queue = rootConnectionQueue(deps.queue);
+  let connections = observations.get(queue);
+  if (!connections) {
+    connections = new Map();
+    observations.set(queue, connections);
+  }
+  let observation = connections.get(connectionId);
+  if (!observation) {
+    observation = {};
+    connections.set(connectionId, observation);
+  }
+  return observation;
+}
+
+export function invalidateLogHints(
+  deps: LocalSyncDeps,
+  connectionId: string,
+): void {
+  connectionObservation(deps, connectionId).processed =
+    nextRegistryObservation();
+}
+
+export function knownLogGeneration(
+  deps: LocalSyncDeps,
+  connectionId: string,
+): number | undefined {
+  return connectionObservation(deps, connectionId).generation;
+}
+
+export function observeLogGeneration(
+  deps: LocalSyncDeps,
+  connectionId: string,
+  generation: number,
+  previous?: number,
+): void {
+  const observation = connectionObservation(deps, connectionId);
+  if ((observation.generation ?? previous ?? generation) !== generation)
+    invalidateLogHints(deps, connectionId);
+  observation.generation = generation;
+}
 
 export function logHintIsStale(
   deps: LocalSyncDeps,
@@ -17,13 +70,12 @@ export function logHintIsStale(
   hint: ControlRead,
 ): boolean {
   const observed = registryObservation(hint);
-  const last = processed
-    .get(rootConnectionQueue(deps.queue))
-    ?.get(connectionId);
+  const last = connectionObservation(deps, connectionId).processed;
   // Overlap leaves the registry order unknown. Reusing the very same
   // observation is safe until a different one has been processed.
   return (
     observed === undefined ||
+    logObservationConflicts(hint) ||
     (last !== undefined &&
       observed.received !== last &&
       observed.started < last)
@@ -39,10 +91,10 @@ export async function readCurrentLog(
 ): Promise<ControlRead> {
   if (hint && !logHintIsStale(deps, connectionId, hint)) return hint;
   const started = nextRegistryObservation();
-  return markRegistryObservation(
-    { ...(await deps.registry.read(scope)) },
-    started,
-  );
+  const read = await deps.registry.read(scope);
+  return registryObservation(read)
+    ? read
+    : markRegistryObservation({ ...read }, started);
 }
 
 /** Advance the fence before writes, including on no-op or partial applies. */
@@ -53,11 +105,9 @@ export function rememberLogObservation(
 ): void {
   const observation = registryObservation(read);
   if (!observation) return;
-  const queue = rootConnectionQueue(deps.queue);
-  let last = processed.get(queue);
-  if (!last) {
-    last = new Map();
-    processed.set(queue, last);
-  }
-  last.set(connectionId, observation.received);
+  const connection = connectionObservation(deps, connectionId);
+  connection.processed = Math.max(
+    connection.processed ?? 0,
+    observation.received,
+  );
 }

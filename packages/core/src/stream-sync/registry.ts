@@ -1,5 +1,5 @@
 import {
-  markRegistryObservation,
+  createRegistryObservationTracker,
   nextRegistryObservation,
 } from "./registry-observation.js";
 /**
@@ -356,6 +356,7 @@ export function createGatewayStreamSyncRegistry(
     }
     return JSON.parse(text);
   }
+  const observe = createRegistryObservationTracker();
   const pageSize = options.listPageSize ?? 500;
 
   type OwnerRow = { scope: string; read: ControlRead };
@@ -465,7 +466,7 @@ export function createGatewayStreamSyncRegistry(
       );
       signal?.throwIfAborted();
       for (const row of page.streamRows) {
-        markRegistryObservation(row.read, observed);
+        observe(row.scope, row.read, observed);
         out.push(row);
       }
       cursor = page.nextCursor;
@@ -636,14 +637,13 @@ export function createGatewayStreamSyncRegistry(
         `${base}/v1/data/${id}?includeDeleted=true`,
         signal,
       );
-      if (res.status === 404)
-        return markRegistryObservation({ found: false }, observed);
+      if (res.status === 404) return observe(scope, { found: false }, observed);
       if (res.status !== 200) {
         throw new Error(`registry read of ${scope} failed: ${res.status}`);
       }
       const read = toControlRead(unwrap(await bodyForRead(res)));
       sampleValidatedResponse(res);
-      return markRegistryObservation(read, observed);
+      return observe(scope, read, observed);
     },
 
     async post(
@@ -925,7 +925,7 @@ export function createGatewayStreamSyncRegistry(
         sampleValidatedResponse(res);
         return { cursor, changed: body.changed };
       }
-      const delta = parseDelta(body.delta, since, cursor, observed);
+      const delta = parseDelta(body.delta, since, cursor, observed, observe);
       if (delta === undefined)
         throw new Error(
           `registry change answer has no readable delta for since=${changeCursorToWire(since)}`,
@@ -950,6 +950,7 @@ function parseDelta(
   since: ChangeCursor,
   cursor: ChangeCursor,
   observed: number,
+  observe: ReturnType<typeof createRegistryObservationTracker>,
 ): RegistryChangeDelta | undefined {
   const delta = asRecord(value);
   // Equality only: the gateway answers for the `since` it was sent.
@@ -970,7 +971,7 @@ function parseDelta(
     try {
       rows.push({
         scope: row.scope,
-        read: markRegistryObservation(toControlRead(row), observed),
+        read: observe(row.scope, toControlRead(row), observed),
       });
     } catch {
       return undefined;

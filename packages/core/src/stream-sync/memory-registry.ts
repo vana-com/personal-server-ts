@@ -1,5 +1,5 @@
 import {
-  markRegistryObservation,
+  createRegistryObservationTracker,
   nextRegistryObservation,
 } from "./registry-observation.js";
 /**
@@ -75,14 +75,16 @@ export class MemoryStreamSyncRegistry implements StreamSyncRegistry {
   /** A test holds the caller here: the registry committed, the caller has not heard. */
   afterPost?: (request: SignedRegistryPost) => Promise<void>;
 
+  private readonly observe = createRegistryObservationTracker();
+
   async read(scope: string): Promise<ControlRead> {
     const observed = nextRegistryObservation();
     await this.beforeRead?.(scope);
     const rows = this.versions.get(scope);
-    if (!rows?.length)
-      return markRegistryObservation({ found: false }, observed);
+    if (!rows?.length) return this.observe(scope, { found: false }, observed);
     const head = rows[rows.length - 1]!;
-    return markRegistryObservation(
+    return this.observe(
+      scope,
       {
         found: true,
         version: rows.length,

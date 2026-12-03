@@ -20,7 +20,11 @@ import { createApplyMeter } from "./apply-meter.js";
 import { captureDeleteEpochs, fenceApply } from "./delete-epoch.js";
 import { readLogState } from "./log-state.js";
 import { applyLog } from "./log-apply.js";
-import { readCurrentLog, rememberLogObservation } from "./log-observation.js";
+import {
+  observeLogGeneration,
+  readCurrentLog,
+  rememberLogObservation,
+} from "./log-observation.js";
 import { insideQueue } from "./slot.js";
 import { installControl } from "./lifetime.js";
 import { UpdateRequiredError } from "./update-required.js";
@@ -490,6 +494,7 @@ async function control(
     await markPartial(writer, id, reuse);
     await purgeConnection(writer, id, { controlVersion: state.version });
   }
+  const previousGeneration = connection.generation;
   if (state.kind === "active") {
     const old = await deps.db.query<{ generation: number }>(
       `SELECT head_generation AS generation FROM stream_state WHERE connection_id = ? AND head_generation IS NOT NULL AND head_generation <> ? LIMIT 1`,
@@ -514,6 +519,8 @@ async function control(
   await writer.db.batch(
     installControl(id, state, read.found ? read.version : 0),
   );
+  if (state.kind === "active")
+    observeLogGeneration(deps, id, state.generation, previousGeneration);
   return state;
 }
 

@@ -1,3 +1,4 @@
+import { knownLogGeneration, observeLogGeneration } from "./log-observation.js";
 import {
   classifyControl,
   controlHashes,
@@ -64,6 +65,13 @@ export async function saveControl(
   const state = classifyControl(read, control);
   const version = read.found ? read.version : 0;
   const generation = state.kind === "active" ? state.generation : 1;
+  // A fresh process still needs the stored generation on the first reconnect
+  // it sees. Later control installs reuse the generation kept with the turn.
+  const previous =
+    generation > 1
+      ? (knownLogGeneration(deps, id) ??
+        (await cachedConnection(deps, id))?.generation)
+      : undefined;
   const writer = deps.deleteEpochs
     ? fenceApply(deps, connector, deps.deleteEpochs.get(connector) ?? 0)
     : deps;
@@ -76,7 +84,10 @@ export async function saveControl(
     },
     ...installControl(id, state, version),
   ]);
-  return (await cachedConnection(deps, id))!;
+  const saved = (await cachedConnection(deps, id))!;
+  if (saved.controlState === "active")
+    observeLogGeneration(deps, id, saved.generation, previous);
+  return saved;
 }
 
 async function partiallyApplied(deps: LocalSyncDeps, id: string) {

@@ -141,7 +141,7 @@ it("admits same-connection applies in queue order when the newer pass has spent 
       order: ["older", "newer"],
       visible: expected,
     });
-    expect(olderRecords).not.toEqual(newestRecords);
+    expect(olderRecords).toEqual(newestRecords);
   } finally {
     admission.close();
     priorSave.resolve();
@@ -300,6 +300,151 @@ it("refreshes a delayed listing when a direct apply has already processed the ro
     resume.release();
     await Promise.allSettled([delayed]);
   }
+});
+
+async function rollbackWorld() {
+  const w = await world({ streams: 1 });
+  const source = await w.device("source");
+  const phone = await w.device("phone");
+  const stream = sName(0);
+  await source.run("seed", [{ stream, id: "seed" }]);
+  await source.cycle();
+  await phone.cycle();
+  await source.run("kept", [{ stream, id: "kept" }], { full: false });
+  await source.cycle();
+  const expected = await source.records();
+  await source.run("stale", [{ stream, id: "stale" }], { full: false });
+  await source.cycle();
+  expect(await source.position()).toBe(3);
+  return { w, phone, expected, stream };
+}
+
+function holdListing(
+  phone: Awaited<ReturnType<Awaited<ReturnType<typeof world>>["device"]>>,
+) {
+  const listed = barrier();
+  const resume = barrier();
+  const list = phone.deps.registry.listOwnerRows;
+  const spy = vi
+    .spyOn(phone.deps.registry, "listOwnerRows")
+    .mockImplementationOnce(async () => {
+      const rows = await list();
+      listed.release();
+      await resume.reached;
+      return rows;
+    });
+  const applying = phone.sync.apply();
+  return {
+    listed: listed.reached,
+    async finish() {
+      resume.release();
+      try {
+        await applying;
+      } finally {
+        spy.mockRestore();
+      }
+    },
+  };
+}
+
+it("keeps rolled-back history out of the device and registry when A resumes before B", async () => {
+  const { w, phone, expected } = await rollbackWorld();
+  const a = holdListing(phone);
+  await a.listed;
+  w.gateway.versions.get(LOG)!.pop();
+  // Keep both holds active, but release A before B.
+  const list = vi.mocked(phone.deps.registry.listOwnerRows);
+  const bListed = barrier();
+  const bResume = barrier();
+  const original = await phone.deps.registry.listOwnerRows();
+  list.mockImplementationOnce(async () => {
+    bListed.release();
+    await bResume.reached;
+    return original;
+  });
+  const b = phone.sync.apply();
+  try {
+    await bListed.reached;
+    await a.finish();
+    const visibleAfterA = await phone.records();
+    bResume.release();
+    await b;
+    expect({
+      visibleAfterA,
+      visibleAfterB: await phone.records(),
+      registryPosition: w.gateway.rowsOf(LOG),
+    }).toEqual({
+      visibleAfterA: expected,
+      visibleAfterB: expected,
+      registryPosition: 2,
+    });
+  } finally {
+    bResume.release();
+    await Promise.allSettled([a.finish(), b]);
+  }
+});
+
+it("does not skip the reconnected lifetime when an old listing resumes after purge", async () => {
+  const { w, phone, stream } = await rollbackWorld();
+  const a = holdListing(phone);
+  try {
+    await a.listed;
+    w.gateway.versions.get(LOG)!.pop();
+    await w.tombstone(CONTROL);
+    await phone.sync.apply();
+    expect(await phone.records()).toEqual([]);
+    const peer = await w.device("reconnect");
+    await peer.run("reconnect", [{ stream, id: "new" }], { connect: true });
+    await peer.cycle();
+    expect(await peer.position()).toBe(3);
+    const expected = await peer.records();
+    expect(expected).toHaveLength(1);
+    await a.finish();
+    const afterDelayed = await phone.records();
+    await applyConnection(phone.deps, CONNECTION_ID);
+    const afterDirect = await phone.records();
+    await phone.cycle();
+    expect({
+      afterDelayed,
+      afterDirect,
+      afterCycle: await phone.records(),
+    }).toEqual({
+      afterDelayed: expected,
+      afterDirect: expected,
+      afterCycle: expected,
+    });
+  } finally {
+    await Promise.allSettled([a.finish()]);
+  }
+});
+
+it("replays a current-lifetime head when the same-position cursor holds no segment", async () => {
+  const { w, phone, stream } = await rollbackWorld();
+  w.gateway.versions.get(LOG)!.pop();
+  await w.tombstone(CONTROL);
+  await phone.sync.apply();
+  const peer = await w.device("reconnect");
+  await peer.run("reconnect", [{ stream, id: "new" }], { connect: true });
+  await peer.cycle();
+  expect(await peer.position()).toBe(3);
+  await bootstrapConnections(
+    phone.deps,
+    await phone.deps.registry.listOwnerRows(),
+  );
+  await phone.db.batch([
+    {
+      sql: "DELETE FROM stream_state WHERE connection_id = ?",
+      params: [CONNECTION_ID],
+    },
+    {
+      sql: "INSERT OR REPLACE INTO log_state (connection_id, position, base, refs, snapshot) VALUES (?, 3, 3, '[]', NULL)",
+      params: [CONNECTION_ID],
+    },
+  ]);
+
+  await applyConnection(phone.deps, CONNECTION_ID);
+  expect(await phone.records()).toEqual(await peer.records());
+  expect(await phone.position()).toBe(3);
 });
 
 it("uses the listed log tombstone without a redundant read when no segment is held at its position", async () => {
