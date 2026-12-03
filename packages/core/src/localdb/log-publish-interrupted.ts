@@ -10,7 +10,9 @@ import { abortable } from "../replication/coordinator.js";
 import type { SqlReader } from "./driver.js";
 import type { LocalSyncDeps } from "./deps.js";
 import { finalizedAtOrAbove, type LogErasurePorts } from "./log-erase.js";
+import { PENDING_RUN } from "./publication-work.js";
 import type { PublishResult } from "./publish.js";
+import { readPublicationStatus } from "./run-receipts.js";
 
 export interface InterruptedPublication {
   readonly version: number;
@@ -121,73 +123,115 @@ export async function resolveInterruptedPublication(
       history.set(attempt.generation, reading);
     }
     const evidence = await reading;
+    const versions = evidence?.inventory?.versions.filter(
+      (row) => !row.isTombstone,
+    );
+    const version = String(attempt.version);
     const landed =
       matchesHead ||
-      evidence?.inventory?.versions.some(
+      versions?.some(
         (row) =>
-          !row.isTombstone &&
-          row.expectedVersion === String(attempt.version) &&
-          row.dataHash === attempt.dataHash,
+          row.expectedVersion === version && row.dataHash === attempt.dataHash,
       );
     if (landed && attempt.complete) return "published";
-    return evidence?.finalized && (landed || evidence.inventory?.complete)
-      ? "purged"
-      : null;
+    if (evidence?.finalized && (landed || evidence.inventory?.complete))
+      return "purged";
+    // A signed, complete inventory can also settle an attempt on a live
+    // connection. An occupied slot rules out a late write. If the matching
+    // batch only covered part of the run, normal publication can send the rest.
+    if (
+      evidence?.inventory?.complete &&
+      !mayHaveEnded &&
+      versions?.some(
+        (row) => BigInt(row.expectedVersion) >= BigInt(attempt.version),
+      )
+    )
+      return "superseded";
+    return null;
   }
-  const published: PublishResult[] = [];
+  const outcomes: {
+    stream: string;
+    outcome: InterruptedPublicationOutcome | "pending";
+  }[] = [];
   for (const row of rows) {
     const attempt = JSON.parse(
       row.publication_attempt,
     ) as InterruptedPublication;
     const settled = row.publication_attempt_outcome ?? (await settle(attempt));
-    if (settled && row.publication_attempt_outcome === null)
+    if (settled && row.publication_attempt_outcome === null) {
+      const match = `WHERE run_id=? AND stream=? AND publication_attempt=?
+        AND publication_attempt_outcome IS NULL`;
+      const target = [runId, row.stream, row.publication_attempt];
       await deps.db.batch([
-        {
-          sql: `UPDATE run_streams SET publication_attempt_outcome=?${
-            settled === "published"
-              ? `,
-          publication_state='published', published_version=?, published_generation=?,
-          published_data_hash=?, published_watermark=?`
-              : ""
-          }
-          WHERE run_id=? AND stream=? AND publication_attempt=?
-            AND publication_attempt_outcome IS NULL`,
-          params: [
-            settled,
-            ...(settled === "published"
-              ? [
+        ...(settled === "published"
+          ? [
+              {
+                sql: `UPDATE run_streams SET
+                publication_state=CASE WHEN publication_state='pending' THEN 'published' ELSE publication_state END,
+                published_version=?, published_generation=?, published_data_hash=?, published_watermark=?
+                ${match} AND (published_version IS NULL OR published_version < ?)`,
+                params: [
                   attempt.version,
                   attempt.generation,
                   attempt.dataHash,
                   attempt.watermark,
-                ]
-              : []),
-            runId,
-            row.stream,
-            row.publication_attempt,
-          ],
-        },
+                  ...target,
+                  attempt.version,
+                ],
+              },
+            ]
+          : []),
+        settled === "superseded"
+          ? {
+              sql: `UPDATE run_streams SET publication_attempt=NULL ${match}`,
+              params: target,
+            }
+          : {
+              sql: `UPDATE run_streams SET publication_attempt_outcome=? ${match}`,
+              params: [settled, ...target],
+            },
       ]);
-    published.push({
-      stream: row.stream,
-      outcome: settled ?? "pending",
-      watermark: settled === "published" ? attempt.watermark : null,
-      ...(settled === "published" && {
+    }
+    if (settled !== "superseded")
+      outcomes.push({ stream: row.stream, outcome: settled ?? "pending" });
+  }
+  if (!outcomes.length) return undefined;
+  if (!outcomes.some(({ outcome }) => outcome === "pending")) {
+    const [remaining] = await deps.db.query(
+      `SELECT 1 FROM run_streams rs JOIN runs r USING (run_id)
+       WHERE r.run_id=? AND rs.publication_attempt IS NULL AND ${PENDING_RUN} LIMIT 1`,
+      [runId],
+    );
+    if (remaining) return undefined;
+  }
+  const status = outcomes.some(({ outcome }) => outcome === "published")
+    ? await readPublicationStatus(deps.db, runId)
+    : undefined;
+  const published: PublishResult[] = outcomes.map(({ stream, outcome }) => {
+    const receipt =
+      outcome === "published"
+        ? status?.streams.find(({ name }) => name === stream)?.publication
+        : undefined;
+    return {
+      stream,
+      outcome,
+      watermark: receipt?.watermark ?? null,
+      ...(receipt && {
         publication: {
           connectionId,
           connector,
           ns,
-          stream: row.stream,
+          stream,
           head: {
-            version: attempt.version,
-            generation: attempt.generation,
-            dataHash: attempt.dataHash,
+            version: receipt.version,
+            generation: receipt.generation,
+            dataHash: receipt.dataHash,
           },
-          watermark: attempt.watermark,
+          watermark: receipt.watermark,
           runIds: [runId],
         },
       }),
-    });
-  }
+    };
+  });
   return { connectionId, published, error: null };
 }

@@ -153,6 +153,112 @@ function registryHistory(
   };
 }
 
+it.each([
+  { landed: false, rival: true },
+  { landed: true, rival: true },
+  { landed: true, rival: false },
+])(
+  "resumes a run when signed history closes its interrupted slot (partial batch landed: $landed, rival: $rival)",
+  async ({ landed, rival }) => {
+    const w = await world({ streams: 1 });
+    let historyReady = false;
+    const writer = await w.device("writer", {
+      erasure: () => registryHistory(w, () => historyReady),
+    });
+    await writer.run("first", [{ stream: "s0", id: "first" }]);
+    await writer.sync.publishRun("first");
+    const first = (await writer.sync.intake.publicationStatus("first"))
+      .streams[0]!.publication!;
+    if (rival) {
+      const peer = await w.device("peer");
+      await peer.cycle();
+      await peer.run("rival", [{ stream: "s0", id: "rival" }]);
+      await peer.sync.publishRun("rival");
+    }
+    const previousVersion = rival ? 2 : 1;
+
+    await writer.run("unfinished", [{ stream: "s0", id: "unfinished" }]);
+    await writer.db.batch([
+      {
+        sql: "UPDATE run_streams SET publication_attempt=? WHERE run_id='unfinished'",
+        params: [
+          JSON.stringify(
+            landed
+              ? { ...first, complete: false }
+              : {
+                  ...first,
+                  version: 2,
+                  dataHash: "never-landed",
+                  complete: true,
+                },
+          ),
+        ],
+      },
+    ]);
+    expect(await writer.sync.publishRun("unfinished")).toMatchObject({
+      connections: [{ published: [{ outcome: "pending" }] }],
+    });
+    expect(w.gateway.rowsOf(LOG)).toBe(previousVersion);
+
+    historyReady = true;
+    await writer.sync.publishRun("unfinished");
+    expect(
+      await writer.sync.intake.publicationStatus("unfinished"),
+    ).toMatchObject({
+      state: "published",
+      streams: [{ publication: { version: previousVersion + 1 } }],
+    });
+    expect(w.gateway.rowsOf(LOG)).toBe(previousVersion + 1);
+  },
+);
+
+it("keeps a newer receipt when signed history confirms an older interrupted batch", async () => {
+  const w = await world({ streams: 1 });
+  const writer = await w.device("writer", {
+    erasure: () => registryHistory(w),
+  });
+  await writer.run("first", [{ stream: "s0", id: "first" }]);
+  await writer.sync.publishRun("first");
+  const first = (await writer.sync.intake.publicationStatus("first"))
+    .streams[0]!.publication!;
+  await writer.run("next", [{ stream: "s0", id: "next" }]);
+  await writer.sync.publishRun("next");
+  const newer = (await writer.sync.intake.publicationStatus("next")).streams[0]!
+    .publication!;
+  expect(newer.version).toBeGreaterThan(first.version);
+
+  await writer.db.batch([
+    {
+      sql: "UPDATE run_streams SET publication_attempt=? WHERE run_id='next'",
+      params: [JSON.stringify({ ...first, complete: true })],
+    },
+  ]);
+  const report = await writer.sync.publishRun("next");
+  expect(await writer.sync.intake.publicationStatus("next")).toMatchObject({
+    state: "published",
+    streams: [{ publication: newer }],
+  });
+  expect(report).toMatchObject({
+    connections: [
+      {
+        published: [
+          {
+            outcome: "published",
+            publication: {
+              head: {
+                version: newer.version,
+                generation: newer.generation,
+                dataHash: newer.dataHash,
+              },
+              watermark: newer.watermark,
+            },
+          },
+        ],
+      },
+    ],
+  });
+});
+
 // Wait for admission to arm the grace before advancing the virtual clock.
 function fakeDeleteGrace() {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
