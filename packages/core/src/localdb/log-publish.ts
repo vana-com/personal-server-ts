@@ -2659,10 +2659,9 @@ async function commitRound(
           dataHash: candidate.dataHash,
           watermark: p.ack,
           complete: !p.rest && !p.plan.deferred,
-          settled: null,
         };
         return p.runIds.map((runId): SqlStatement => ({
-          sql: `UPDATE run_streams SET publication_attempt=?
+          sql: `UPDATE run_streams SET publication_attempt=?, publication_attempt_outcome=NULL
                 WHERE run_id=? AND stream=? AND publication_state='pending'`,
           params: [JSON.stringify(attempt), runId, p.stream],
         }));

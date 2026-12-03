@@ -18,11 +18,12 @@ export interface InterruptedPublication {
   readonly dataHash: string;
   readonly watermark: number;
   readonly complete: boolean;
-  readonly settled: "published" | "purged" | null;
 }
 
+export type InterruptedPublicationOutcome = "published" | "purged";
+
 export const INTERRUPTED_PUBLICATION_PENDING = `publication_attempt IS NOT NULL
-  AND json_extract(publication_attempt, '$.settled') IS NULL`;
+  AND publication_attempt_outcome IS NULL`;
 
 export async function pendingInterruptedRuns(
   db: SqlReader,
@@ -53,8 +54,10 @@ export async function resolveInterruptedPublication(
     ns: string;
     stream: string;
     publication_attempt: string;
+    publication_attempt_outcome: InterruptedPublicationOutcome | null;
   }>(
-    `SELECT r.connection_id, c.connector, c.ns, rs.stream, rs.publication_attempt
+    `SELECT r.connection_id, c.connector, c.ns, rs.stream,
+            rs.publication_attempt, rs.publication_attempt_outcome
       FROM runs r JOIN run_streams rs USING (run_id)
       JOIN connections c ON c.connection_id=r.connection_id
       WHERE r.run_id=? AND r.state='ended' AND rs.publication_attempt IS NOT NULL
@@ -136,20 +139,21 @@ export async function resolveInterruptedPublication(
     const attempt = JSON.parse(
       row.publication_attempt,
     ) as InterruptedPublication;
-    const settled = attempt.settled ?? (await settle(attempt));
-    if (settled && !attempt.settled)
+    const settled = row.publication_attempt_outcome ?? (await settle(attempt));
+    if (settled && row.publication_attempt_outcome === null)
       await deps.db.batch([
         {
-          sql: `UPDATE run_streams SET publication_attempt=?${
+          sql: `UPDATE run_streams SET publication_attempt_outcome=?${
             settled === "published"
               ? `,
           publication_state='published', published_version=?, published_generation=?,
           published_data_hash=?, published_watermark=?`
               : ""
           }
-          WHERE run_id=? AND stream=? AND publication_attempt=?`,
+          WHERE run_id=? AND stream=? AND publication_attempt=?
+            AND publication_attempt_outcome IS NULL`,
           params: [
-            JSON.stringify({ ...attempt, settled }),
+            settled,
             ...(settled === "published"
               ? [
                   attempt.version,

@@ -13,6 +13,8 @@ import {
   type SqlStatement,
   type WriteOrigin,
 } from "../../dist/localdb/index.js";
+import { pendingInterruptedRuns } from "../../dist/localdb/log-publish-interrupted.js";
+import { readPublicationStatus } from "../../dist/localdb/run-receipts.js";
 import { MIGRATIONS } from "../../dist/localdb/schema.js";
 
 const ID = { owner: "0xAbC", network: "moksha", deviceId: "dev-1" };
@@ -79,6 +81,50 @@ export function runDriverConformance(
       "SELECT sqlite_version() AS v",
     );
     expect(v?.v).toMatch(/^3\./);
+  });
+
+  it("finds only unresolved interrupted publications after reopening", async () => {
+    const { driver, db } = await fresh();
+    await seedConnection(db);
+    await db.batch([
+      {
+        sql: `INSERT INTO runs(run_id, connection_id, o, artifact_version, collection_mode, state)
+          VALUES ('interrupted', 'c1', 1, 'v1', 'full_refresh', 'ended'),
+                 ('unattempted', 'c1', 2, 'v1', 'full_refresh', 'ended')`,
+      },
+      {
+        sql: `INSERT INTO run_streams(run_id, stream, delete_snapshot, decision, publication_state, publication_attempt)
+          VALUES ('interrupted', 's', 0, 'publish', 'pending', ?),
+                 ('unattempted', 's', 0, 'publish', 'pending', NULL)`,
+        params: [
+          JSON.stringify({
+            version: 1,
+            generation: 1,
+            dataHash: "hash",
+            watermark: 1,
+            complete: true,
+          }),
+        ],
+      },
+    ]);
+    await driver.close();
+    const reopened = await openLocalDb(await makeDriver(), ID);
+    expect(await pendingInterruptedRuns(reopened)).toEqual(["interrupted"]);
+    expect(await readPublicationStatus(reopened, "interrupted")).toMatchObject({
+      state: "pending",
+      streams: [{ name: "s", reason: "registry_reply_unknown" }],
+    });
+
+    await reopened.batch([
+      {
+        sql: `UPDATE run_streams SET publication_attempt_outcome='purged' WHERE run_id='interrupted'`,
+      },
+    ]);
+    expect(await pendingInterruptedRuns(reopened)).toEqual([]);
+    expect(await readPublicationStatus(reopened, "interrupted")).toMatchObject({
+      state: "superseded",
+      streams: [{ name: "s", reason: "connection_deleted" }],
+    });
   });
 
   describe("name, migration and identity", () => {

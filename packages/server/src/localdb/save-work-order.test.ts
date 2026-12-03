@@ -490,9 +490,7 @@ it("keeps a queued receipt retry behind a save and lets a run-scoped retry bypas
       sql: `UPDATE run_streams SET publication_attempt=?, publication_state='pending',
         published_version=NULL, published_generation=NULL, published_data_hash=NULL,
         published_watermark=NULL WHERE run_id='interrupted'`,
-      params: [
-        JSON.stringify({ ...publication, complete: true, settled: null }),
-      ],
+      params: [JSON.stringify({ ...publication, complete: true })],
     },
   ]);
   await phone.run("save", [{ stream, id: "new" }]);
