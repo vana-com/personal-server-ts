@@ -148,7 +148,11 @@ describe("local sync intake adapter", () => {
       release = resolve;
     });
     ports.startErasures.mockResolvedValueOnce([erasure]);
-    ports.retryOwed.mockRejectedValueOnce(problem);
+    const retryStateRead = Promise.withResolvers<void>();
+    ports.retryOwed.mockImplementationOnce(async () => {
+      retryStateRead.resolve();
+      throw problem;
+    });
     const { db, sync } = await setup();
     let settled = false;
     const resumed = sync.deleter.resumeDeletes().then(
@@ -161,6 +165,7 @@ describe("local sync intake adapter", () => {
       },
     );
     try {
+      await Promise.race([retryStateRead.promise, resumed]);
       await new Promise<void>((resolve) => setImmediate(resolve));
       expect(ports.startErasures).toHaveBeenCalledTimes(1);
       expect(ports.retryOwed).toHaveBeenCalledTimes(1);

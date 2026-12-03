@@ -55,6 +55,7 @@ export interface PublishResult {
   readonly stream: string;
   readonly outcome:
     | "published"
+    | "pending"
     | "noop"
     | "deferred"
     | "refused"
@@ -133,6 +134,9 @@ type RetainedRun = {
   row_count: number;
 };
 
+/** A waiting delete ended the client's wait before it saw the registry reply. */
+export class RegistryLogDeleteInterrupted extends AmbiguousRegistryReplyError {}
+
 /** Submit a signed log batch under the transport's normal timeout.
  * Only a waiting delete can end this hold early. Its grace period covers
  * both attempts and the reply body, and expiry leaves the result ambiguous.
@@ -161,7 +165,7 @@ export function submitLogBatch(
     let unwatch!: () => void;
     const cancelled = new Promise<never>((_resolve, reject) => {
       unwatch = onDeletePublicationGraceExpired(deps.db, connector, () => {
-        const error = new AmbiguousRegistryReplyError(
+        const error = new RegistryLogDeleteInterrupted(
           "registry log batch interrupted for a waiting delete",
         );
         markAmbiguous();

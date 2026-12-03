@@ -8,6 +8,7 @@ import {
   type RunPublicationStatus,
   type RunStreamPublication,
 } from "../stream-sync/intake.js";
+import type { InterruptedPublicationOutcome } from "./log-publish-interrupted.js";
 import type { SqlDriver, SqlReader } from "./driver.js";
 import { STREAM_FENCE_TRIP, type StreamFenceTrip } from "./fence.js";
 import { rowsPerStatement } from "./log-batch.js";
@@ -82,6 +83,8 @@ type PublicationRow = {
   decision: string | null;
   decision_reason: string | null;
   publication_state: RunPublicationState | null;
+  publication_attempt: string | null;
+  publication_attempt_outcome: InterruptedPublicationOutcome | null;
   publication_reason: string | null;
   published_generation: number | null;
   published_version: number | null;
@@ -140,6 +143,7 @@ function readPublicationRows(db: SqlReader, runIds: readonly string[]) {
     `SELECT r.run_id, r.state AS run_state, r.connection_id, rs.stream, rs.decision, rs.reason AS decision_reason,
             rs.publication_state, rs.publication_reason, rs.published_generation, rs.published_version,
             rs.published_data_hash, rs.published_watermark,
+            rs.publication_attempt, rs.publication_attempt_outcome,
             c.control_state, c.generation AS connection_generation,
             s.last_delete_version, ${STREAM_FENCE_TRIP} AS fence_trip,
             EXISTS (SELECT 1 FROM delete_intents d WHERE d.connector = c.connector) AS delete_requested
@@ -181,7 +185,10 @@ function publicationStatus(
       row.decision === "noop" ||
       row.decision === "deferred",
   );
-  if (accepted.length === 0)
+  if (
+    accepted.length === 0 &&
+    !rows.some((row) => row.publication_attempt !== null)
+  )
     return { runId, state: "unknown", reason: "no_accepted_streams", streams };
   // One stream that is superseded, pending or unknown keeps the run from
   // reading as saved. Refused and discarded streams count: their work is gone.
@@ -216,6 +223,12 @@ function streamPublication(row: PublicationRow): RunStreamPublication {
     ...(reason !== null && { reason }),
     ...evidence,
   });
+  if (row.publication_attempt !== null) {
+    if (row.publication_attempt_outcome === null)
+      return result("pending", "registry_reply_unknown");
+    if (row.publication_attempt_outcome === "purged")
+      return result("superseded", "connection_deleted");
+  }
   if (row.decision === "refused" || row.decision === "discarded")
     return result(
       "superseded",
