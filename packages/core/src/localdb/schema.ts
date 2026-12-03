@@ -1,3 +1,4 @@
+import { LOG_APPLY_JOURNAL_SCHEMA } from "./log-apply-journal.js";
 /** The statement every view trigger runs: add one to the connection's counter. */
 const bumpView = (row: "NEW" | "OLD") =>
   `INSERT OR REPLACE INTO view_versions(connection_id, version) VALUES (${row}.connection_id, COALESCE((SELECT version FROM view_versions WHERE connection_id = ${row}.connection_id), 0) + 1);`;
@@ -823,4 +824,5 @@ END`,
     `CREATE INDEX interrupted_publications_pending ON run_streams(run_id)
       WHERE publication_attempt IS NOT NULL AND publication_attempt_outcome IS NULL`,
   ],
+  LOG_APPLY_JOURNAL_SCHEMA,
 ];

@@ -72,10 +72,10 @@ export interface SqlDriver {
 /** The connection an HTTP read uses: the read connection if the host has one. */
 export const readerOf = (db: SqlDriver): SqlReader => db.reads ?? db;
 
-type Check = () => void;
+export type BatchCheck = (() => void) & { readonly afterCommit?: () => void };
 export type CheckedBatch = (
   statements: readonly SqlStatement[],
-  check?: Check,
+  check?: BatchCheck,
 ) => ReturnType<SqlDriver["batch"]>;
 
 const checkedBatches = new WeakMap<SqlDriver, CheckedBatch>();
@@ -93,7 +93,7 @@ export function forwardBatchChecks(
 export async function submitBatch(
   driver: SqlDriver,
   statements: readonly SqlStatement[],
-  check?: Check,
+  check?: BatchCheck,
 ): ReturnType<SqlDriver["batch"]> {
   const dispatch = check && checkedBatches.get(driver);
   if (dispatch) return dispatch(statements, check);

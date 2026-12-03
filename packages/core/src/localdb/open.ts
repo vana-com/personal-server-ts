@@ -1,3 +1,4 @@
+import { logApplyWriter, recoverLogApply } from "./log-apply-journal.js";
 import type { SqlDriver } from "./driver.js";
 import { abandonedScratch, ensureScratch } from "./log-scratch.js";
 import { migrate } from "./migrate.js";
@@ -75,7 +76,9 @@ export async function openLocalDb(
   }
   // The file is this device's: what another process left in the scratch of the
   // log's whole-log operations is abandoned (`log-scratch.ts`).
+  await recoverLogApply(driver);
   await driver.batch(abandonedScratch());
+  const writer = logApplyWriter(driver);
   const views = options.viewChanges;
-  return views ? views.recorder.attach(driver, views.logger) : driver;
+  return views ? views.recorder.attach(writer, views.logger) : writer;
 }

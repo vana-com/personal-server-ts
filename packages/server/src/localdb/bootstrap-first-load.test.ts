@@ -1175,6 +1175,9 @@ describe("disk-backed bootstrap swap", () => {
           )
           .map((row) => row.name),
       ).toEqual([
+        "log_apply_journal_records_DELETE",
+        "log_apply_journal_records_INSERT",
+        "log_apply_journal_records_UPDATE",
         "records_ad",
         "records_ai",
         "records_au",

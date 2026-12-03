@@ -3,6 +3,7 @@ import { applyConnection } from "../../../core/src/localdb/apply.js";
 import { bootstrapConnections } from "../../../core/src/localdb/bootstrap.js";
 import { applyRegistryDelta } from "../../../core/src/localdb/delta-apply.js";
 import { createGatewayStreamSyncRegistry } from "../../../core/src/stream-sync/registry.js";
+import { withRegistryObservations } from "../../../core/src/stream-sync/registry-observation.js";
 import { changeCursorFromWire } from "../../../core/src/stream-sync/ports.js";
 import {
   CONNECTION_ID,
@@ -149,13 +150,14 @@ it.each([
   { copy: true, overlap: "same-head" },
   { copy: false, overlap: "none" },
   { copy: true, overlap: "none" },
+  { copy: true, overlap: "injected" },
 ])(
   "handles a long-poll delta with copied=$copy and overlap=$overlap",
   async ({ copy, overlap }) => {
     const { w, phone, source, stream } = await fixture();
     await phone.cycle();
     const answer = Promise.withResolvers<Response>();
-    const registry = createGatewayStreamSyncRegistry({
+    const gateway = createGatewayStreamSyncRegistry({
       ownerAddress: OWNER,
       gatewayUrl: "https://gateway.test",
       fetch: (input, init) =>
@@ -163,6 +165,31 @@ it.each([
           ? answer.promise
           : w.gateway.fetch(input, init),
     });
+    const registry =
+      overlap === "injected"
+        ? withRegistryObservations({
+            ...gateway,
+            observedHead: undefined,
+            async waitForChange(
+              ...args: Parameters<NonNullable<typeof gateway.waitForChange>>
+            ) {
+              const answer = await gateway.waitForChange!(...args);
+              const delta = answer.delta;
+              return delta && !delta.reset
+                ? {
+                    ...answer,
+                    delta: {
+                      ...delta,
+                      rows: delta.rows.map(({ scope, read }) => ({
+                        scope,
+                        read: { ...read },
+                      })),
+                    },
+                  }
+                : answer;
+            },
+          })
+        : gateway;
     const c3 = changeCursorFromWire("epoch-position-3");
     const c4 = changeCursorFromWire("epoch-position-4");
     const wait = registry.waitForChange!(c3, 60_000, undefined, c3);
@@ -228,3 +255,201 @@ it.each([
     }
   },
 );
+
+it.each(["restore", "crash"] as const)(
+  "a declaration marker at 3 cannot strand a reopened phone after %s",
+  async (order) => {
+    const { w, prefix } = await fixture();
+    const fresh = await w.device("first-read", { dbFile: tempDbFile() });
+    await bootstrapConnections(
+      fresh.deps,
+      await fresh.deps.registry.listOwnerRows(),
+    );
+    const write = fresh.db.batch.bind(fresh.db);
+    let intercepted = false;
+    fresh.db.batch = async (statements) => {
+      const marker = statements.some(({ sql }) =>
+        sql.includes("FROM (SELECT 1) LEFT JOIN log_declaration_boundaries"),
+      );
+      if (!intercepted && marker) {
+        intercepted = true;
+        if (order === "restore") {
+          w.gateway.versions.get(LOG)!.pop();
+          await fresh.deps.registry.read(LOG);
+        }
+        const committed = await write(statements);
+        if (order === "crash")
+          throw new Error("process exited after marker commit");
+        return committed;
+      }
+      return write(statements);
+    };
+    const applying = applyConnection(fresh.deps, CONNECTION_ID);
+    if (order === "crash") {
+      await expect(applying).rejects.toThrow(
+        "process exited after marker commit",
+      );
+      w.gateway.versions.get(LOG)!.pop();
+    } else {
+      await applying.catch(() => {});
+    }
+    expect(intercepted).toBe(true);
+    const reopened = await fresh.restart();
+    await applyConnection(reopened.deps, CONNECTION_ID);
+    const rows = await reopened.db.query<{ body: string }>(
+      "SELECT body FROM records ORDER BY record_key",
+    );
+    expect(rows.map(({ body }) => body)).toEqual(
+      prefix.map((r) => r.split("=")[1]),
+    );
+  },
+);
+
+it.each([
+  { recovery: "recommit", crash: false },
+  { recovery: "rebase", crash: false },
+  { recovery: "rebase", crash: true },
+] as const)(
+  "a submitted but overtaken row batch cannot $recovery its obsolete data after restart (lost reply $crash)",
+  async ({ recovery, crash }) => {
+    const { w, stream, prefix } = await fixture();
+    if (recovery === "rebase") {
+      w.gateway.versions.get(LOG)!.pop();
+      const source = await w.device("deletes-from-prefix");
+      await source.cycle();
+      await source.run(
+        "obsolete-delete",
+        [{ stream, id: "kept", remove: true }],
+        {
+          full: false,
+          observedAt: 1400,
+        },
+      );
+      await source.cycle();
+    }
+
+    // The receiving phone starts at the shared prefix.
+    let armed = false;
+    let intercepted = false;
+    const submitted = Promise.withResolvers<void>();
+    const resume = Promise.withResolvers<void>();
+    const receiving = await w.device("receiving", {
+      dbFile: tempDbFile(),
+      async batch(statements, commit) {
+        if (
+          armed &&
+          !intercepted &&
+          statements.some(({ sql }) =>
+            sql.startsWith("INSERT OR REPLACE INTO log_state"),
+          )
+        ) {
+          intercepted = true;
+          submitted.resolve();
+          await resume.promise;
+          const committed = await commit(statements);
+          if (crash) throw new Error("process exited after rows committed");
+          return committed;
+        }
+        return commit(statements);
+      },
+    });
+    const head = w.gateway.versions.get(LOG)!.pop()!;
+    await receiving.cycle();
+    expect(await receiving.position()).toBe(2);
+    w.gateway.versions.get(LOG)!.push(head);
+    armed = true;
+
+    const applying = applyConnection(receiving.deps, CONNECTION_ID);
+    const drained = Promise.allSettled([applying]);
+    let expected = prefix;
+    try {
+      await Promise.race([
+        submitted.promise,
+        applying.then(() => {
+          throw new Error("No rows-and-cursor batch was submitted");
+        }),
+      ]);
+      w.gateway.versions.get(LOG)!.pop();
+      if (recovery === "rebase") {
+        const peer = await w.device("writes-replacement");
+        await peer.cycle();
+        await peer.run("replacement", [{ stream, id: "kept", v: 2 }], {
+          full: false,
+          observedAt: 1200,
+        });
+        await peer.cycle();
+        await peer.run("append", [{ stream, id: "append" }], {
+          full: false,
+          observedAt: 1300,
+        });
+        await peer.cycle();
+        expected = await peer.records();
+        expect(await peer.position()).toBe(4);
+      }
+      await receiving.deps.registry.read(LOG);
+    } finally {
+      resume.resolve();
+      await drained;
+    }
+
+    if (crash)
+      await expect(applying).rejects.toThrow(
+        "process exited after rows committed",
+      );
+    const reopened = await receiving.restart();
+    await reopened.sync.cycle();
+    const reader = await w.device("after-recovery");
+    await reader.cycle();
+    expect({
+      position: await reader.position(),
+      records: await reader.records(),
+    }).toEqual({
+      position: recovery === "rebase" ? 4 : 2,
+      records: expected,
+    });
+  },
+);
+
+it("restores a suffix the receiver confirmed before a later restore", async () => {
+  const { w, phone, source } = await fixture();
+  await phone.cycle();
+  expect(await phone.position()).toBe(3);
+  const reopened = await phone.restart();
+  w.gateway.versions.get(LOG)!.pop();
+  await reopened.sync.cycle();
+  const fresh = await w.device("verifies-restore");
+  await fresh.cycle();
+  expect(await fresh.position()).toBe(3);
+  expect(await fresh.records()).toEqual(await source.records());
+});
+
+it("replays the restored head after an unconfirmed first-load table swap", async () => {
+  const { w, prefix } = await fixture();
+  let swapped = false;
+  let armed = false;
+  const receiver = await w.device("first-load-swap", {
+    async batch(statements, commit) {
+      if (
+        armed &&
+        !swapped &&
+        statements.some(({ sql }) => sql === "DROP TABLE records")
+      ) {
+        swapped = true;
+        w.gateway.versions.get(LOG)!.pop();
+        await receiver.deps.registry.read(LOG);
+      }
+      return commit(statements);
+    },
+  });
+  const deps = {
+    ...receiver.deps,
+    bootstrapFirstLoad: true,
+    progressiveFirstLoad: true,
+  };
+  await bootstrapConnections(deps, await deps.registry.listOwnerRows());
+  armed = true;
+  await applyConnection(deps, CONNECTION_ID);
+  expect(swapped).toBe(true);
+  expect(await receiver.position()).toBe(2);
+  expect(await receiver.records()).toEqual(prefix);
+});

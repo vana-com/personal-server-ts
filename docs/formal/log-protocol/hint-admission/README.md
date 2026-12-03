@@ -10,9 +10,9 @@ atomic row-and-cursor batch. The writer checks for conflicting log and control
 receipts after decrypting and preparing its SQL, including after any wait for a
 screen notification baseline. The check and submission to the SQLite driver run
 synchronously in the same JavaScript turn. SQLite separately checks its durable
-delete epoch inside the transaction. The model's Land is the submission
-boundary. The SQLite worker cannot read later JavaScript observations after
-submission.
+delete epoch inside the transaction. The admission model's Land is the
+submission boundary. The durable apply model below checks the worker's later
+commit and Core's confirmation.
 
 A backup restore can lose registry rows that an existing device already
 verified and applied. The device can recommit its landed suffix in the current
@@ -63,12 +63,12 @@ From this directory:
 for config in current-restore current-reconnect current-land-rollback \
   current-land-replacement current-land-tombstone current-repair-ahead \
   keyed-ended-broken; do
-  npx -y everystate@0.4.2 -json -config "$config.cfg" HintAdmission.tla
+  npx -y everystate@0.4.2 -workers 4 -json -config "$config.cfg" HintAdmission.tla
 done
 
 for config in fixed fixed-repair fixed-land-rollback fixed-land-replacement \
   fixed-land-tombstone fixed-repair-ahead keyed-ended; do
-  npx -y everystate@0.4.2 -json -config "$config.cfg" HintAdmission.tla
+  npx -y everystate@0.4.2 -workers 4 -json -config "$config.cfg" HintAdmission.tla
 done
 
 npx -y everystate@0.4.2 conform -trace verified-restore.jsonl -config fixed.cfg HintAdmission.tla
@@ -94,3 +94,46 @@ The first two historical failures reproduce on released Core 1.50.17
 position-4 repair failure reproduce on 1.50.17 and the selection-only PR head
 `4ad33ae`. The runtime landing tests also reopen the on-disk database with a
 fresh connection queue.
+
+## SQLite submission, commit, and crash recovery
+
+`HintAdmission` covers which observations are eligible through SQL submission.
+`DurableApply` refines the storage step into separate submit, commit, and
+confirmation actions. It models one receiver, one shared prefix through
+position 2, a candidate position 3, and either a restore to position 2 or
+a replacement history through position 4. The registry reply or the process
+crash can interleave with both the declaration marker and the rows batch.
+A sent batch can still commit after the process exits.
+
+The runtime declaration latch still rejects an older legacy head. A lower
+declared head is authenticated against its registry hashes and lifetime before
+it can lower the declaration boundary. This lets a restore recover when a
+marker landed before any rows, including after opening the database again.
+
+A materialized apply batch writes provisional rows, refs, and their prior state
+in one SQLite transaction. The writer checks the received registry facts again
+once SQLite replies. It then confirms the batch or restores the prior state
+before letting a later writer use it. Reopening restores an unconfirmed
+batch before exposing the writer. Undo includes local records and tombstones:
+discarding just a provisional ref could still leave an obsolete delete in
+the rows a rebase reads. The journal uses SQLite 3.22 tables and triggers.
+A healthy batch adds one SQLite confirmation call and no registry requests.
+
+| Scenario                                                               | Expected failure on `durable-current-*`             | Distinct states on `durable-fixed-*` |
+| ---------------------------------------------------------------------- | --------------------------------------------------- | ------------------------------------ |
+| Restore observed while the first declaration marker is in flight       | `ReachRestoredHead`                                 | 7                                    |
+| Crash at the declaration marker, then restore                          | `ReachRestoredHead`                                 | 28                                   |
+| Rollback while the position-3 batch is in flight                       | `NoObsoleteRecovery`: recommits the obsolete suffix | 25                                   |
+| Replacement at 3 and append at 4 while an explicit delete is in flight | `NoObsoleteRecovery`: seeds the obsolete delete     | 24                                   |
+
+The fixed configurations also check `NoLeakedEffect` so a skipped seed cannot
+hide an obsolete row or tombstone that survived undo. The positive trace
+confirms position 3 before the restore receipt and keeps it eligible for
+recommit. Run these in addition to the admission configurations above:
+
+```sh
+for config in durable-current-*.cfg durable-fixed-*.cfg; do
+  npx -y everystate@0.4.2 -workers 4 -json -config "$config" DurableApply.tla
+done
+npx -y everystate@0.4.2 conform -trace durable-verified-restore.jsonl -config durable-fixed-recommit.cfg DurableApply.tla
+```

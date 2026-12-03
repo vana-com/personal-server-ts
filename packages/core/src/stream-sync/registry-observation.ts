@@ -4,6 +4,8 @@ import {
   type ControlRead,
 } from "@opendatalabs/personal-server-ts-stream-sync";
 
+import type { StreamSyncRegistry } from "./ports.js";
+
 // Sequence numbers identify overlapping requests in this process. Authority
 // comes from registry facts, since a restore can reuse a log position.
 let sequence = 0;
@@ -98,4 +100,63 @@ export function observationChangedSinceSelection(
     (head.conflict > selected ||
       (head.received > selected && !sameRegistryHead(head.head, read)))
   );
+}
+
+const wrapped = new WeakMap<StreamSyncRegistry, StreamSyncRegistry>();
+
+/** Wire custom adapters into the same receipt tracker as the built-in adapters. */
+export function withRegistryObservations(
+  registry: StreamSyncRegistry,
+): StreamSyncRegistry {
+  if (registry.observedHead) return registry;
+  const cached = wrapped.get(registry);
+  if (cached) return cached;
+
+  const { observe, observedHead } = createRegistryObservationTracker();
+  type Row = { readonly scope: string; readonly read: ControlRead };
+  const rows = (value: readonly Row[], started: number) =>
+    value.map(({ scope, read }) => ({
+      scope,
+      read: observe(scope, { ...read }, started),
+    }));
+  const list =
+    <A extends unknown[]>(read: (...args: A) => Promise<readonly Row[]>) =>
+    async (...args: A) => {
+      const started = nextRegistryObservation();
+      return rows(await read(...args), started);
+    };
+  const wait = registry.waitForChange?.bind(registry);
+  const tracked: StreamSyncRegistry = {
+    observedHead,
+    async read(scope, signal) {
+      const started = nextRegistryObservation();
+      return observe(
+        scope,
+        { ...(await registry.read(scope, signal)) },
+        started,
+      );
+    },
+    listControlRows: list(registry.listControlRows.bind(registry)),
+    listStreamRows: list(registry.listStreamRows.bind(registry)),
+    listOwnerRows: list(registry.listOwnerRows.bind(registry)),
+    post: registry.post.bind(registry),
+    postConditional: registry.postConditional?.bind(registry),
+    postBatch: registry.postBatch?.bind(registry),
+    batchPolicy: registry.batchPolicy?.bind(registry),
+    readBatchPolicy: registry.readBatchPolicy?.bind(registry),
+    refreshStampClock: registry.refreshStampClock?.bind(registry),
+    probeChange: registry.probeChange?.bind(registry),
+    waitForChange:
+      wait &&
+      (async (...args) => {
+        const started = nextRegistryObservation();
+        const answer = await wait(...args);
+        const delta = answer.delta;
+        return delta && !delta.reset
+          ? { ...answer, delta: { ...delta, rows: rows(delta.rows, started) } }
+          : answer;
+      }),
+  };
+  wrapped.set(registry, tracked);
+  return tracked;
 }

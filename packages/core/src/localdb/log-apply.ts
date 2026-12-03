@@ -312,12 +312,6 @@ export async function applyLog(
     connectionId,
     context.generation,
   );
-  if (
-    boundary?.first_position !== null &&
-    boundary?.first_position !== undefined &&
-    read.version < boundary.first_position
-  )
-    throw new Error("apply: log rewound before its declared boundary");
   // A registry behind this device is a rollback or a restore. The segments
   // above its position are still in storage, and this device applied them: it
   // commits them again, in order (`recommitApplied`), so the log is the one
@@ -867,7 +861,7 @@ export async function fetchWireSegment(
     if (
       boundary?.first_position !== null &&
       boundary?.first_position !== undefined &&
-      position >= boundary.first_position
+      (position >= boundary.first_position || metadataHash !== undefined)
     )
       throw new Error("apply: undeclared successor of a declared segment");
   } else {

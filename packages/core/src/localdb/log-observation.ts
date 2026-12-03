@@ -166,12 +166,13 @@ export function guardLogWrites(
     )
       throw new LogObservationChanged();
   };
+  const guarded = Object.assign(check, { afterCommit: check });
   const original = deps.db;
   const db = new Proxy(original, {
     get(target, property) {
       if (property === "batch")
         return (statements: readonly SqlStatement[]) =>
-          submitBatch(target, statements, check);
+          submitBatch(target, statements, guarded);
       const value = Reflect.get(target, property) as unknown;
       return typeof value === "function" ? value.bind(target) : value;
     },

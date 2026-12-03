@@ -31,6 +31,7 @@ import {
 } from "../../../core/src/localdb/legacy-import.js";
 import { createImportLedger } from "../../../core/src/localdb/import-ledger.js";
 import { migrate } from "../../../core/src/localdb/migrate.js";
+import { LOG_APPLY_JOURNAL_SCHEMA } from "../../../core/src/localdb/log-apply-journal.js";
 import { MIGRATIONS } from "../../../core/src/localdb/schema.js";
 import { unwriteRefusedRun } from "../../../core/src/localdb/unwrite.js";
 import type { ImportSource } from "../../../core/src/localdb/legacy-import-types.js";
@@ -105,6 +106,10 @@ const dropRetainedPiecesSchema = [
   { sql: "DROP TABLE IF EXISTS legacy_retire_manifests" },
   { sql: "DROP TABLE IF EXISTS legacy_retire_receipts" },
 ];
+const dropLogApplyJournal = LOG_APPLY_JOURNAL_SCHEMA.flatMap((sql) => {
+  const object = /^CREATE (TABLE|TRIGGER) (\w+)/.exec(sql);
+  return object ? [{ sql: `DROP ${object[1]} IF EXISTS ${object[2]}` }] : [];
+}).reverse();
 const dropInterruptedPublicationSchema = [
   { sql: "DROP INDEX IF EXISTS interrupted_publications_pending" },
   { sql: "ALTER TABLE run_streams DROP COLUMN publication_attempt_outcome" },
@@ -1095,6 +1100,7 @@ describe("view changes", () => {
     // the per-stream head path and the consumed-head columns, and its version
     // rows had no stream meta.
     await raw.batch([
+      ...dropLogApplyJournal,
       ...dropInterruptedPublicationSchema,
       ...dropRawEndSchema,
       ...dropJoinSchema,
@@ -1217,6 +1223,7 @@ describe("view changes", () => {
     );
     expect(MIGRATIONS[metaMigration]).toHaveLength(3);
     await raw.batch([
+      ...dropLogApplyJournal,
       ...dropInterruptedPublicationSchema,
       ...dropRawEndSchema,
       ...dropJoinSchema,

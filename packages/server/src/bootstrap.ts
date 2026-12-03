@@ -225,6 +225,7 @@ import {
   type StreamSyncRegistry,
   type StampClock,
   createGatewayStreamSyncRegistry,
+  withRegistryObservations,
   createRegistryStampClock,
   manifestArtifactResolver,
   createStorageStreamSyncBlobs,
@@ -1019,14 +1020,14 @@ async function bootstrapServer(
   // One registry client for the cycle's reads and the change probe.
   let streamSyncRegistryClient: StreamSyncRegistry | undefined;
   function streamSyncRegistry(): StreamSyncRegistry {
-    return (streamSyncRegistryClient ??=
-      options?.streamSyncRegistry ??
-      createGatewayStreamSyncRegistry({
-        stampClock,
-        gatewayUrl: config.gateway.url,
-        ownerAddress: serverOwner!,
-        fetch: outboundFetch,
-      }));
+    return (streamSyncRegistryClient ??= options?.streamSyncRegistry
+      ? withRegistryObservations(options.streamSyncRegistry)
+      : createGatewayStreamSyncRegistry({
+          stampClock,
+          gatewayUrl: config.gateway.url,
+          ownerAddress: serverOwner!,
+          fetch: outboundFetch,
+        }));
   }
   /**
    * What erasing a deleted connection's log objects needs of the host: the
