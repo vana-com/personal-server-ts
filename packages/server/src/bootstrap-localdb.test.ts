@@ -1,3 +1,4 @@
+import { createOwnerKeyring } from "@opendatalabs/personal-server-ts-core/keys";
 import { testStampClock } from "../../core/src/test-utils/stamp-clock.js";
 import { createHash } from "node:crypto";
 import {
@@ -174,7 +175,9 @@ describe("Node database composition", () => {
     const root = await directory();
     const store = createMemoryModeRecordStore();
     const remote = await remoteFixture(
-      createStreamSyncKeyPorts(await signature()),
+      createStreamSyncKeyPorts(
+        createOwnerKeyring({ legacySignature: await signature() }),
+      ),
     );
     await remote.head("items", [{ id: "item", value: "database" }]);
     const get = vi.spyOn(remote.storage, "get");
@@ -240,7 +243,9 @@ describe("Node database composition", () => {
     await writeFile(manifestPath, manifest);
     const digest = createHash("sha256").update(manifest).digest("hex");
     const remote = await remoteFixture(
-      createStreamSyncKeyPorts(await signature()),
+      createStreamSyncKeyPorts(
+        createOwnerKeyring({ legacySignature: await signature() }),
+      ),
     );
     const context = await boot(
       root,
@@ -403,7 +408,9 @@ describe("Node database composition", () => {
     await mkdir(join(root, "elsewhere"));
     await symlink(join(root, "elsewhere"), join(root, "alias-spool"));
     const remote = await remoteFixture(
-      createStreamSyncKeyPorts(await signature()),
+      createStreamSyncKeyPorts(
+        createOwnerKeyring({ legacySignature: await signature() }),
+      ),
     );
     await remote.head("items", [{ id: "item", value: "database" }]);
     const context = await boot(root, createMemoryModeRecordStore(), remote);

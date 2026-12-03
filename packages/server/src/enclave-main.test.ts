@@ -32,6 +32,8 @@ const MASTER_SIGNATURE = await privateKeyToAccount(
 const SERVER_ADDRESS = "0x2222222222222222222222222222222222222222";
 const SERVER_PUBLIC_KEY = `0x04${"33".repeat(64)}`;
 const AGENT_URL = "http://agent:8787";
+const DRK = `0x${"0f".repeat(32)}`;
+const DRK_OWNER = privateKeyToAccount(`0x${"55".repeat(32)}`).address;
 
 function prepareEnclaveRun() {
   const config = ServerConfigSchema.parse({});
@@ -90,6 +92,77 @@ describe("readEnclaveEnv", () => {
       agentUrl: AGENT_URL,
     });
     expect(env.VANA_MASTER_KEY_SIGNATURE).toBeUndefined();
+  });
+
+  it("consumes a DRK delivery: the DRK and capsule leave the environment", () => {
+    const capsule = JSON.stringify({
+      nonce: "a1".repeat(12),
+      ct: "cd".repeat(81),
+    });
+    const env: NodeJS.ProcessEnv = {
+      VANA_DRK: DRK,
+      VANA_DRK_CAPSULE: capsule,
+      OWNER_ADDRESS: DRK_OWNER,
+      VANA_STREAM_ROOT: "legacy-v1",
+      VANA_DRK_ACTIVE: "1",
+      PS_ACCESS_TOKEN: "sandbox-token",
+      PS_SERVER_ADDRESS: SERVER_ADDRESS,
+      PS_SERVER_PUBLIC_KEY: SERVER_PUBLIC_KEY,
+      ENCLAVE_AGENT_URL: AGENT_URL,
+    };
+
+    const result = readEnclaveEnv(env);
+
+    expect(result).toEqual({
+      ownerDrk: {
+        drk: DRK,
+        ownerAddress: DRK_OWNER,
+        capsule: JSON.parse(capsule),
+        streamRoot: "legacy-v1",
+        active: true,
+      },
+      accessToken: "sandbox-token",
+      serverAddress: SERVER_ADDRESS,
+      serverPublicKey: SERVER_PUBLIC_KEY,
+      agentUrl: AGENT_URL,
+    });
+    expect(env.VANA_DRK).toBeUndefined();
+    expect(env.VANA_DRK_CAPSULE).toBeUndefined();
+  });
+
+  it("requires a DRK with its owner or a master signature", () => {
+    const base: NodeJS.ProcessEnv = {
+      PS_ACCESS_TOKEN: "sandbox-token",
+      PS_SERVER_ADDRESS: SERVER_ADDRESS,
+      PS_SERVER_PUBLIC_KEY: SERVER_PUBLIC_KEY,
+      ENCLAVE_AGENT_URL: AGENT_URL,
+    };
+    const message =
+      "VANA_DRK with OWNER_ADDRESS, or VANA_MASTER_KEY_SIGNATURE, is required in enclave profile";
+    expect(() => readEnclaveEnv({ ...base })).toThrow(message);
+    expect(() => readEnclaveEnv({ ...base, VANA_DRK: DRK })).toThrow(message);
+  });
+
+  it("boots the server on the DRK with the owner from OWNER_ADDRESS", async () => {
+    prepareEnclaveRun();
+    vi.stubEnv("VANA_MASTER_KEY_SIGNATURE", "");
+    vi.stubEnv("VANA_DRK", DRK);
+    vi.stubEnv("OWNER_ADDRESS", DRK_OWNER);
+    vi.stubEnv("VANA_DRK_ACTIVE", "1");
+
+    await runEnclaveMain();
+
+    const options = serviceMocks.createServer.mock.calls.at(-1)![1];
+    expect(options.ownerDrk).toEqual({
+      drk: DRK,
+      ownerAddress: DRK_OWNER,
+      active: true,
+    });
+    expect(options.ownerSignature).toBeUndefined();
+    expect(options.additionsWriter.storageAdapter.urlForKey("k")).toContain(
+      `/blobs/${DRK_OWNER.toLowerCase()}/k`,
+    );
+    expect(process.env.VANA_DRK).toBeUndefined();
   });
 
   it("refuses an owner private key", () => {

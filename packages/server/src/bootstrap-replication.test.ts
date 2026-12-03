@@ -3,6 +3,7 @@
  * boot constructs nothing of it; flag on, it starts with the background
  * services and stops before the database closes.
  */
+import { createOwnerKeyring } from "@opendatalabs/personal-server-ts-core/keys";
 import { createServer as createHttpServer, type Server } from "node:http";
 import { access, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -206,7 +207,11 @@ it.each(["owner route", "server context"] as const)(
       "createSwitchedSourceDeleteHold",
     );
     const driverFactory = vi.spyOn(sqliteModule, "openBetterSqlite3");
-    const remote = await remoteFixture(createStreamSyncKeyPorts(KNOWN_SIG));
+    const remote = await remoteFixture(
+      createStreamSyncKeyPorts(
+        createOwnerKeyring({ legacySignature: KNOWN_SIG }),
+      ),
+    );
     vi.stubEnv("PS_ACCESS_TOKEN", "bootstrap-delete-fixture");
     const context = await boot(false, {
       streamSyncRegistry: remote.registry,

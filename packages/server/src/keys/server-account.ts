@@ -6,7 +6,13 @@
 import { readFileSync, writeFileSync, mkdirSync, existsSync } from "node:fs";
 import { dirname } from "node:path";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
-import type { TypedDataDomain } from "viem";
+import { hexToBytes, type TypedDataDomain } from "viem";
+import {
+  NodeECIESProvider,
+  WrapError,
+  unwrapDelegate,
+  type DelegateWrap,
+} from "@opendatalabs/vana-sdk/node";
 
 export interface SignTypedDataParams {
   domain: TypedDataDomain;
@@ -77,4 +83,39 @@ export function loadOrCreateServerAccount(keyPath: string): ServerAccount {
       return account.signMessage({ message });
     },
   };
+}
+
+/**
+ * Opens a DRK delegate wrap addressed to this server's key.json key (spec
+ * 4.4, 4.9). The private key is read from the file for this call only and is
+ * never put on a {@link ServerAccount}. A wrap addressed to another public key
+ * fails with `WrapError` `INVALID_INPUT` before any decryption.
+ *
+ * @returns The 32-byte DRK, after the SDK checked the embedded owner and drkId.
+ */
+export async function openDelegateWrapWithKeyFile(
+  keyPath: string,
+  wrap: DelegateWrap,
+  ct: string,
+  expected: { owner: string; drkId: string },
+): Promise<Uint8Array> {
+  if (!existsSync(keyPath)) {
+    throw new WrapError("server key file is missing", "INVALID_INPUT");
+  }
+  const data: KeyFileData = JSON.parse(readFileSync(keyPath, "utf-8"));
+  const privateKey = data.privateKey as `0x${string}`;
+  const publicKey = privateKeyToAccount(privateKey).publicKey;
+  if (publicKey.slice(2).toLowerCase() !== wrap.pub.toLowerCase()) {
+    throw new WrapError(
+      "delegate wrap is addressed to another key",
+      "INVALID_INPUT",
+    );
+  }
+  return unwrapDelegate(
+    new NodeECIESProvider(),
+    hexToBytes(privateKey),
+    wrap,
+    ct,
+    expected,
+  );
 }

@@ -95,6 +95,24 @@ describe("healthRoute", () => {
     expect(body.owner).toBeNull();
   });
 
+  it("drk is null when the server holds no DRK", async () => {
+    const res = await healthRoute(deps).request("/health");
+    expect((await res.json()).drk).toBeNull();
+  });
+
+  it("reports the DRK the server holds: drkId, active and streamRoot", async () => {
+    let status = {
+      drkId: "ab".repeat(16),
+      active: false,
+      streamRoot: "drk" as const,
+      restartRequired: false,
+    };
+    const app = healthRoute({ ...deps, drkStatus: () => status });
+    expect((await (await app.request("/health")).json()).drk).toEqual(status);
+    status = { ...status, active: true };
+    expect((await (await app.request("/health")).json()).drk).toEqual(status);
+  });
+
   it("uptime increases over time", async () => {
     const past = new Date(Date.now() - 5000);
     const app = healthRoute({ version: "0.0.1", startedAt: past });

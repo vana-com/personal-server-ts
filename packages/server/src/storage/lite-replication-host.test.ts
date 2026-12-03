@@ -86,7 +86,7 @@ function dpv2(net: Network) {
   ): ReplicationNetworkPorts => {
     const bytes = createDpv2ReplicaTransport({
       owner: partition,
-      masterKey: new Uint8Array(32).fill(5),
+      keyring: { legacyMasterSig: new Uint8Array(32).fill(5) },
       storage,
       gateway: { registerDataPoint: () => Promise.reject(new Error("unused")) },
       feed: {
