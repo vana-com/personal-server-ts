@@ -1,8 +1,7 @@
 /**
  * A connection this device knows locally but never saved to the registry, then
- * deleted. The delete answers "fenced" with nothing to fence. The connection
- * stays deleted: the next cycle must not create its control row from the
- * registry's absence, and only an explicit connect starts it again.
+ * deleted. The delete installs a tombstone as the first control version.
+ * Only an explicit connect starts the connection again.
  */
 import { afterEach, expect, it } from "vitest";
 import {
@@ -27,10 +26,15 @@ const localState = (a: { db: { query: <T>(sql: string) => Promise<T[]> } }) =>
     "SELECT control_state FROM connections",
   );
 
-it("a deleted connection that was never saved publishes nothing and writes no control row", async () => {
+it("deleting a connection before its first save writes only the control tombstone", async () => {
   const { w, a } = await deletedBeforeFirstSave();
   await a.cycle();
-  expect(w.gateway.versions.get(controlScope("fresh", ""))).toBeUndefined();
+  const control = controlScope("fresh", "");
+  expect(w.gateway.versions.get(control)).toHaveLength(1);
+  const row = w.gateway.batches().flatMap(({ body }) => body.rows);
+  expect(row).toMatchObject([
+    { scope: control, expectedHeadAbsent: true, expectedVersion: "1" },
+  ]);
   expect(w.gateway.versions.get(logScope("fresh", ""))).toBeUndefined();
   expect(await localState(a)).toEqual([{ control_state: "deleted" }]);
 });
