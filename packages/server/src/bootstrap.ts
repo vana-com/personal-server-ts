@@ -1515,8 +1515,8 @@ async function bootstrapServer(
       ...(changeProbe && { changeProbe }),
       ...(localSyncSource && {
         localSync: {
-          hasPendingPublication: async () =>
-            (await localSyncSource()).hasPendingPublication(),
+          hasPendingPublication: async (budget) =>
+            (await localSyncSource()).hasPendingPublication(budget),
           cycle: async (scope, budget) =>
             (await localSyncSource()).cycle(scope, budget),
           captureDeltaEpochs: async () =>

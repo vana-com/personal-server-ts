@@ -1,3 +1,7 @@
+import {
+  markRegistryObservation,
+  nextRegistryObservation,
+} from "./registry-observation.js";
 /**
  * Gateway adapter for the stream-sync registry calls (§2.3).
  *
@@ -440,6 +444,7 @@ export function createGatewayStreamSyncRegistry(
 
   /** Page through every owner row. */
   async function fetchOwnerRows(signal?: AbortSignal): Promise<OwnerRow[]> {
+    const observed = nextRegistryObservation();
     const out: OwnerRow[] = [];
     const seenCursors = new Set<string>();
     let cursor: string | null = null;
@@ -459,7 +464,10 @@ export function createGatewayStreamSyncRegistry(
         signal,
       );
       signal?.throwIfAborted();
-      out.push(...page.streamRows);
+      for (const row of page.streamRows) {
+        markRegistryObservation(row.read, observed);
+        out.push(row);
+      }
       cursor = page.nextCursor;
       if (cursor !== null) {
         if (seenCursors.has(cursor))
@@ -622,18 +630,20 @@ export function createGatewayStreamSyncRegistry(
 
   return {
     async read(scope, signal) {
+      const observed = nextRegistryObservation();
       const id = computeDataPointId(options.ownerAddress, scope);
       const res = await fetchForRead(
         `${base}/v1/data/${id}?includeDeleted=true`,
         signal,
       );
-      if (res.status === 404) return { found: false };
+      if (res.status === 404)
+        return markRegistryObservation({ found: false }, observed);
       if (res.status !== 200) {
         throw new Error(`registry read of ${scope} failed: ${res.status}`);
       }
       const read = toControlRead(unwrap(await bodyForRead(res)));
       sampleValidatedResponse(res);
-      return read;
+      return markRegistryObservation(read, observed);
     },
 
     async post(
@@ -853,6 +863,7 @@ export function createGatewayStreamSyncRegistry(
     },
 
     async waitForChange(after, waitMs, signal, since) {
+      const observed = nextRegistryObservation();
       const params = new URLSearchParams({ user: options.ownerAddress });
       if (after !== undefined) {
         params.set("after", changeCursorToWire(after));
@@ -914,7 +925,7 @@ export function createGatewayStreamSyncRegistry(
         sampleValidatedResponse(res);
         return { cursor, changed: body.changed };
       }
-      const delta = parseDelta(body.delta, since, cursor);
+      const delta = parseDelta(body.delta, since, cursor, observed);
       if (delta === undefined)
         throw new Error(
           `registry change answer has no readable delta for since=${changeCursorToWire(since)}`,
@@ -938,6 +949,7 @@ function parseDelta(
   value: unknown,
   since: ChangeCursor,
   cursor: ChangeCursor,
+  observed: number,
 ): RegistryChangeDelta | undefined {
   const delta = asRecord(value);
   // Equality only: the gateway answers for the `since` it was sent.
@@ -956,7 +968,10 @@ function parseDelta(
     const row = asRecord(raw);
     if (!row || typeof row.scope !== "string") return undefined;
     try {
-      rows.push({ scope: row.scope, read: toControlRead(row) });
+      rows.push({
+        scope: row.scope,
+        read: markRegistryObservation(toControlRead(row), observed),
+      });
     } catch {
       return undefined;
     }

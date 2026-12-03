@@ -913,8 +913,8 @@ export async function createPsLiteSyncManager(
       {
         accountStorageMode: mode,
         localSync: {
-          hasPendingPublication: async () =>
-            (await getLocalSync()).hasPendingPublication(),
+          hasPendingPublication: async (budget) =>
+            (await getLocalSync()).hasPendingPublication(budget),
           cycle: async (scope, budget) => {
             const sync = await getLocalSync();
             if (options.registrationReady && !options.registrationReady()) {

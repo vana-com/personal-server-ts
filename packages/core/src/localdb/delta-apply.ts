@@ -39,6 +39,7 @@ import {
 import { hasPendingLogPublication, publishLog } from "./log-publish.js";
 import type { LocalSyncDeps } from "./deps.js";
 import { applyLog } from "./log-apply.js";
+import { logHintIsStale } from "./log-observation.js";
 import { readLogState } from "./log-state.js";
 import { purgeConnection } from "./purge.js";
 import {
@@ -226,6 +227,9 @@ export async function applyRegistryDelta(
     ),
     ...logs.map(({ id, rows, read, generation, create }) =>
       startLogApply(id, async () => {
+        // An overtaken delta no longer proves its cursor. The full cycle
+        // re-reads the registry rather than settling from this older row.
+        if (logHintIsStale(deps, id, read)) return false;
         if (create) {
           if (await deleteIntent(deps, rows.connector)) return false;
           // Intake or deletion may have acquired this queue after the decision.

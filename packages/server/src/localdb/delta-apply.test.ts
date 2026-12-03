@@ -62,6 +62,24 @@ async function peerCommitted() {
   return { w, peer, here };
 }
 
+it("hands an overtaken log delta back to a fresh cycle after rollback", async () => {
+  const { w, here, peer } = await peerCommitted();
+  const expected = await peer.records();
+  await peer.run("rolled-back", [{ stream: sName(0), id: "stale" }], {
+    full: false,
+  });
+  await peer.cycle();
+  const queued = await deltaOf(here, [LOG]);
+  w.gateway.versions.get(LOG)!.pop();
+  await applyConnection(here.deps, CONNECTION_ID);
+  expect(await here.position()).toBe(2);
+
+  const result = await here.sync.applyDelta(queued);
+  expect(result.outcome).toBe("cycle");
+  expect(await here.records()).toEqual(expected);
+  expect(await here.position()).toBe(2);
+});
+
 it("does not land a planned delta after its connector is deleted", async () => {
   const { here } = await peerCommitted();
   const delta = await deltaOf(here, [LOG]);
@@ -1530,19 +1548,14 @@ it("failure after control insertion is recoverable by a new sync instance and re
 });
 
 it("a first-create log with another key check fails before committing records", async () => {
-  const { here, delta, w } = await firstCreated();
+  const { here, w } = await firstCreated();
   const segment = (await w.segments()).get(1)!;
   const bytes = encodeSegment({ ...segment, keyCheck: "0123456789abcdef" });
   const { dataHash } = await digestSegment(async (b) => keccak_256(b), bytes);
   await w.innerBlobs.put(`${LOG}/s-${dataHash.slice(2)}`, bytes);
-  const candidate = {
-    ...delta,
-    rows: delta.rows.map((row) =>
-      row.scope === LOG && row.read.found
-        ? { ...row, read: { ...row.read, dataHash } }
-        : row,
-    ),
-  };
+  const heads = w.gateway.versions.get(LOG)!;
+  heads.splice(-1, 1, { ...heads.at(-1)!, dataHash });
+  const candidate = await deltaOf(here, [CONTROL, LOG]);
   await expect(here.sync.applyDelta(candidate)).rejects.toThrow(
     /invalid log segment/,
   );

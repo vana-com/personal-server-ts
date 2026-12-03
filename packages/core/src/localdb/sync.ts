@@ -111,7 +111,7 @@ export interface LocalSync {
     connectors(): Promise<readonly string[]>;
   };
   readonly blobs: BlobStore;
-  hasPendingPublication(): Promise<boolean>;
+  hasPendingPublication(budget?: BackgroundWaitBudget): Promise<boolean>;
   /** `/sync/trigger` and the timer: C.4 order, apply then publish. */
   cycle(
     scope?: CycleScope,
@@ -625,7 +625,7 @@ export function createLocalSync(
   let closing: Promise<void> | undefined;
   return {
     intake: runIntake,
-    hasPendingPublication: () =>
+    hasPendingPublication: (budget) =>
       background(async () => {
         const rows = await deps.db.query(`SELECT 1 FROM system_stream_outbox
         UNION ALL SELECT 1 FROM record_changes JOIN stream_state s
@@ -634,7 +634,7 @@ export function createLocalSync(
         UNION ALL SELECT 1 FROM runs r JOIN run_streams rs ON rs.run_id=r.run_id
           WHERE ${PENDING_RUN} LIMIT 1`);
         return rows.length > 0;
-      }),
+      }, budget),
     accessActivity,
     deleter,
     legacyRetirer,

@@ -20,6 +20,8 @@ import { createApplyMeter } from "./apply-meter.js";
 import { captureDeleteEpochs, fenceApply } from "./delete-epoch.js";
 import { readLogState } from "./log-state.js";
 import { applyLog } from "./log-apply.js";
+import { readCurrentLog, rememberLogObservation } from "./log-observation.js";
+import { insideQueue } from "./slot.js";
 import { installControl } from "./lifetime.js";
 import { UpdateRequiredError } from "./update-required.js";
 import { purgeConnection } from "./purge.js";
@@ -206,14 +208,7 @@ async function runJob(
     flight.closed = true;
 
     // Purge is a nested operation; this job already holds this connection.
-    const locked: LocalSyncDeps = {
-      ...deps,
-      deleteEpochs: epochs,
-      queue: {
-        run: (other, kind, work) =>
-          other === id ? work() : deps.queue.run(other, kind, work),
-      },
-    };
+    const locked = insideQueue({ ...deps, deleteEpochs: epochs }, id);
     const [connection] = await deps.db.query<Connection>(
       "SELECT connector, ns, generation, apply_partial FROM connections WHERE connection_id = ?",
       [id],
@@ -262,9 +257,12 @@ async function runJob(
             return { found: false as const };
         }
         const scope = logScope(connection.connector, connection.ns);
-        const read =
-          (flight.listed && logRowOf(flight.listed, connection)) ??
-          (await deps.registry.read(scope));
+        const read = await readCurrentLog(
+          locked,
+          id,
+          scope,
+          flight.listed && logRowOf(flight.listed, connection),
+        );
         const local = await readLogState(deps, id);
         if (
           read.found &&
@@ -293,8 +291,10 @@ async function runJob(
         initial.kind === "absent" &&
         logResult.status === "fulfilled" &&
         !logResult.value.found
-      )
+      ) {
+        rememberLogObservation(locked, id, logResult.value);
         return { kind: "applied" } as const;
+      }
       if (initial.kind === "deleted") {
         await clearPartial(
           fenceApply(

@@ -6,6 +6,7 @@ import { withScopeLock } from "../additions/scope-lock.js";
 import { createImportLedger, WINDOW_CLOSED_REASON } from "./import-ledger.js";
 import { importLegacySource } from "./legacy-import.js";
 import { syncBeforeBegin } from "./bootstrap.js";
+import { insideQueue } from "./slot.js";
 import type { LocalSyncDeps } from "./deps.js";
 import type { ImportReceipt, ImportSource } from "./legacy-import-types.js";
 import { manifestArtifact } from "../stream-sync/artifacts.js";
@@ -162,13 +163,7 @@ export function createLocalSeed(options: {
     const deps = await options.getDeps();
     const connectionId = controlScope(connector, IDENTITYLESS_NS);
     return deps.queue.run(connectionId, "end", async () => {
-      const locked: LocalSyncDeps = {
-        ...deps,
-        queue: {
-          run: (id, kind, work) =>
-            id === connectionId ? work() : deps.queue.run(id, kind, work),
-        },
-      };
+      const locked = insideQueue(deps, connectionId);
       const [cached] = await deps.db.query<{
         deleted_at: number | null;
         control_state: string;

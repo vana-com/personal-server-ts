@@ -1,3 +1,4 @@
+import { readCurrentLog, rememberLogObservation } from "./log-observation.js";
 import {
   readDeclarationBoundary,
   observeDeclaration,
@@ -201,16 +202,21 @@ export async function applyLog(
     return applyLog(deps, connectionId, { ...context, read: undefined }, true);
   };
   const lastRef = local.refs.at(-1);
-  const listed = context.read;
-  const read =
-    listed === undefined ||
-    (listed.found &&
-      (listed.version < local.position ||
-        (listed.version === local.position &&
-          lastRef?.dataHash.toLowerCase() !== listed.dataHash.toLowerCase())))
-      ? await deps.registry.read(scope)
-      : listed;
-  const classification = classifyStreamRow(read, context.hashes);
+  let read = await readCurrentLog(deps, connectionId, scope, context.read);
+  let classification = classifyStreamRow(read, context.hashes);
+  if (
+    read.found &&
+    (read.version < local.position ||
+      (read.version === local.position &&
+        lastRef?.dataHash.toLowerCase() !== read.dataHash.toLowerCase() &&
+        (lastRef?.position === local.position ||
+          classification !== "tombstoned"))) &&
+    read === context.read
+  ) {
+    read = await readCurrentLog(deps, connectionId, scope);
+    classification = classifyStreamRow(read, context.hashes);
+  }
+  rememberLogObservation(deps, connectionId, read);
   const [bootstrap] = await deps.db.query<{ generation: number; base: number }>(
     "SELECT generation,base FROM bootstrap_load WHERE connection_id=?",
     [connectionId],

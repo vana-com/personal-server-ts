@@ -130,7 +130,7 @@ export interface SyncManagerOptions {
   /** Personal Server hosts always supply their owner-bound Account mode. */
   accountStorageMode?: Pick<OwnedAccountStorageMode, "read">;
   localSync?: {
-    hasPendingPublication?(): Promise<boolean>;
+    hasPendingPublication?(budget?: BackgroundWaitBudget): Promise<boolean>;
     cycle(
       scope?: { readonly connections: readonly string[] },
       budget?: BackgroundWaitBudget,
@@ -440,6 +440,7 @@ export function createSyncManager(
     epochs?: ReadonlyMap<string, number>;
   }[] = [];
   let deltaBarred = false;
+  let queuedPollBudget: BackgroundWaitBudget | undefined;
   // The position the cycle in flight will settle at if it ends clean: the
   // position its pass started under. The held request asks from it (see
   // `since` in `startChangePush`), so a change that lands during the pass
@@ -761,7 +762,14 @@ export function createSyncManager(
       readonly position: ChangeCursor;
     },
     deltaEpochs?: ReadonlyMap<string, number>,
+    pollBudget?: BackgroundWaitBudget,
   ): Promise<void> {
+    if (
+      pollBudget &&
+      (!queuedPollBudget || pollBudget.waitedMs > queuedPollBudget.waitedMs)
+    )
+      queuedPollBudget = pollBudget;
+
     // Prevent concurrent cycles
     if (cycleInFlight) {
       // The follow-up is owed. Its delta, if the request had one, waits for
@@ -778,6 +786,10 @@ export function createSyncManager(
       return cycleInFlight;
     }
 
+    // Capture before scheduling so a poll arriving while this pass is queued
+    // contributes its budget to the follow-up, never to the pass ahead of it.
+    const initialBudget = queuedPollBudget;
+    queuedPollBudget = undefined;
     // One cycle's passes: repeats while a request arrived during a pass.
     const passes = async () => {
       let first = true;
@@ -791,6 +803,10 @@ export function createSyncManager(
             ? [{ delta, epochs: deltaEpochs }]
             : []
           : queuedDeltas;
+        const budget =
+          (first ? initialBudget : queuedPollBudget) ??
+          createBackgroundWaitBudget();
+        if (!first) queuedPollBudget = undefined;
         first = false;
         rerunRequested = false;
         queuedDeltas = [];
@@ -829,7 +845,6 @@ export function createSyncManager(
         };
         let byDelta: "settle" | "owed" | "full" =
           passDeltas.length === 0 ? "full" : "settle";
-        const budget = createBackgroundWaitBudget();
         let held = heldUpTo;
         for (let i = 0; i < passDeltas.length && byDelta !== "full"; i++) {
           const { delta: d, epochs } = passDeltas[i]!;
@@ -1460,17 +1475,24 @@ export function createSyncManager(
     intervalId = setInterval(() => {
       const run = lifecycle;
       void (async () => {
+        const budget = createBackgroundWaitBudget();
         let pending = false;
         try {
-          pending = await (options?.localSync?.hasPendingPublication?.() ??
-            false);
+          pending = await (options?.localSync?.hasPendingPublication?.(
+            budget,
+          ) ?? false);
         } catch {
           // A failed local read cannot prove the cycle is safe to skip.
           pending = true;
         }
         if (run !== lifecycle || !isRunning || paused) return;
         if (!pending && pushCovers()) return;
-        await runCycle(undefined, pending ? undefined : owedScope());
+        await runCycle(
+          undefined,
+          pending ? undefined : owedScope(),
+          undefined,
+          budget,
+        );
       })().catch(() => {
         // Errors already captured in ring buffer
       });
@@ -1651,6 +1673,7 @@ export function createSyncManager(
       rerunRequested = false;
       queuedDeltas = [];
       deltaBarred = false;
+      queuedPollBudget = undefined;
       isRunning = false;
       paused = false;
       owedWhilePaused = false;

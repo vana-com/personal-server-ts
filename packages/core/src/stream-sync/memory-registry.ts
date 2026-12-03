@@ -1,3 +1,7 @@
+import {
+  markRegistryObservation,
+  nextRegistryObservation,
+} from "./registry-observation.js";
 /**
  * An in-memory `StreamSyncRegistry`: the same port the gateway client
  * implements, held in process memory. A host that is built without a gateway
@@ -72,17 +76,22 @@ export class MemoryStreamSyncRegistry implements StreamSyncRegistry {
   afterPost?: (request: SignedRegistryPost) => Promise<void>;
 
   async read(scope: string): Promise<ControlRead> {
+    const observed = nextRegistryObservation();
     await this.beforeRead?.(scope);
     const rows = this.versions.get(scope);
-    if (!rows?.length) return { found: false };
+    if (!rows?.length)
+      return markRegistryObservation({ found: false }, observed);
     const head = rows[rows.length - 1]!;
-    return {
-      found: true,
-      version: rows.length,
-      dataHash: head.dataHash,
-      metadataHash: head.metadataHash,
-      deleted: false,
-    };
+    return markRegistryObservation(
+      {
+        found: true,
+        version: rows.length,
+        dataHash: head.dataHash,
+        metadataHash: head.metadataHash,
+        deleted: false,
+      },
+      observed,
+    );
   }
 
   async post(request: SignedRegistryPost): Promise<RegistryPostResult> {

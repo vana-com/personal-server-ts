@@ -157,9 +157,7 @@ it("refreshes an equal-position log hint before a rebase can restore stale recor
   await expect(apply(older)).resolves.toEqual(expected);
 });
 
-it("uses one wait budget when a delta hands back to the full sync cycle", async () => {
-  const w = await world({ streams: 1 });
-  vi.useFakeTimers({ toFake: ["performance", "setTimeout", "clearTimeout"] });
+function admissionWithWakeups() {
   const wakeups = new Set<ReturnType<typeof setTimeout>>();
   const admission = createSaveWorkAdmission({
     clock: {
@@ -178,6 +176,13 @@ it("uses one wait budget when a delta hands back to the full sync cycle", async 
       },
     },
   });
+  return { admission, wakeups };
+}
+
+it("uses one wait budget when a delta hands back to the full sync cycle", async () => {
+  const w = await world({ streams: 1 });
+  vi.useFakeTimers({ toFake: ["performance", "setTimeout", "clearTimeout"] });
+  const { admission, wakeups } = admissionWithWakeups();
   const phone = await w.device("phone", { saveWorkAdmission: admission });
   let push!: Parameters<ChangePush["subscribe"]>[0];
   const subscribed = barrier();
@@ -241,6 +246,130 @@ it("uses one wait budget when a delta hands back to the full sync cycle", async 
     if (wakeups.size > 0) await vi.advanceTimersByTimeAsync(10_000);
     await finished.reached;
     expect(push.since?.()).toBe("2");
+    expect(performance.now() - started).toBeLessThanOrEqual(10_000);
+  } finally {
+    save.resolve();
+    await held;
+    unsubscribe?.();
+    await manager.stop();
+    admission.close();
+    vi.useRealTimers();
+  }
+});
+
+it("refreshes a delayed listing when a direct apply has already processed the rollback", async () => {
+  const w = await world({ streams: 1 });
+  const source = await w.device("source");
+  const phone = await w.device("phone", {
+    saveWorkAdmission: createSaveWorkAdmission(),
+  });
+  const stream = sName(0);
+  await source.run("seed", [{ stream, id: "seed" }]);
+  await source.cycle();
+  await phone.cycle();
+  await source.run("kept", [{ stream, id: "kept" }], { full: false });
+  await source.cycle();
+  const expected = await source.records();
+  await source.run("stale", [{ stream, id: "stale" }], { full: false });
+  await source.cycle();
+  expect(await source.position()).toBe(3);
+
+  const listed = barrier();
+  const resume = barrier();
+  const list = phone.deps.registry.listOwnerRows;
+  vi.spyOn(phone.deps.registry, "listOwnerRows").mockImplementationOnce(
+    async () => {
+      const rows = await list();
+      listed.release();
+      await resume.reached;
+      return rows;
+    },
+  );
+  const delayed = phone.sync.apply();
+  try {
+    await listed.reached;
+    w.gateway.versions.get(LOG)!.pop();
+    await applyConnection(phone.deps, CONNECTION_ID);
+    expect(await phone.position()).toBe(2);
+    expect(await phone.records()).toEqual(expected);
+    resume.release();
+    await delayed;
+    expect(await phone.records()).toEqual(expected);
+    expect(await phone.position()).toBe(2);
+  } finally {
+    resume.release();
+    await Promise.allSettled([delayed]);
+  }
+});
+
+it("uses the listed log tombstone without a redundant read when no segment is held at its position", async () => {
+  const w = await world({ streams: 1 });
+  const source = await w.device("source");
+  const phone = await w.device("phone");
+  await source.run("seed", [{ stream: sName(0), id: "seed" }]);
+  await source.cycle();
+  await phone.cycle();
+  await w.tombstone(LOG);
+  await phone.sync.apply();
+  expect(await phone.position()).toBe(2);
+  const read = vi.spyOn(phone.deps.registry, "read");
+  await phone.sync.apply();
+  expect(read.mock.calls.filter(([scope]) => scope === LOG)).toEqual([]);
+});
+
+it("uses one wait budget for the polling check and the cycle it starts", async () => {
+  const w = await world({ streams: 1 });
+  vi.useFakeTimers({
+    toFake: [
+      "performance",
+      "setTimeout",
+      "clearTimeout",
+      "setInterval",
+      "clearInterval",
+    ],
+  });
+  const { admission, wakeups } = admissionWithWakeups();
+  const phone = await w.device("phone", { saveWorkAdmission: admission });
+  const logger = { ...phone.deps.logger, debug: () => {}, error: () => {} };
+  const manager = createSyncManager(
+    {
+      logger,
+      storage: { findUnsynced: () => [] },
+      serverOwner: OWNER,
+    } as never,
+    { logger } as never,
+    {
+      accountStorageMode: { read: () => "switched" },
+      localSync: phone.sync,
+      pollInterval: 60_000,
+    },
+  );
+  const save = Promise.withResolvers<void>();
+  let held: Promise<void> | undefined;
+  let unsubscribe: (() => void) | undefined;
+  try {
+    manager.start();
+    await manager.trigger();
+
+    const enteringCycle = barrier();
+    const cycle = phone.sync.cycle;
+    vi.spyOn(phone.sync, "cycle").mockImplementationOnce((...args) => {
+      const result = cycle(...args);
+      enteringCycle.release();
+      return result;
+    });
+    const finished = barrier();
+    unsubscribe = manager.subscribeStatus((status) => {
+      if (!status.syncing) finished.release();
+    });
+    await vi.advanceTimersByTimeAsync(59_999);
+    held = admission.foreground(() => save.promise, { maxHoldMs: 30_000 });
+    await vi.advanceTimersByTimeAsync(1);
+    const started = performance.now();
+    await vi.advanceTimersByTimeAsync(10_000);
+    await enteringCycle.reached;
+    if (wakeups.size > 0) await vi.advanceTimersByTimeAsync(10_000);
+    await finished.reached;
     expect(performance.now() - started).toBeLessThanOrEqual(10_000);
   } finally {
     save.resolve();
