@@ -331,6 +331,8 @@ export async function runPublishConnection(
   assertLive: CheckPublicationFence,
 ): Promise<CycleReport> {
   const published = await publishLog(deps, connectionId, assertLive);
+  if (published.some(({ outcome }) => outcome === "pending"))
+    return { connections: [{ connectionId, published, error: null }] };
   // A purge can leave no work to report. Recheck before crediting a noop
   // or letting the repair try to publish whatever this connection holds now.
   await assertLive();

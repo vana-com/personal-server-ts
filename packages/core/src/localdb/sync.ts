@@ -46,6 +46,7 @@ import {
   type ConnectionDeleter,
   type PendingDelete,
 } from "./delete.js";
+import { resolveInterruptedPublication } from "./log-publish-interrupted.js";
 import type { LocalSyncDeps } from "./deps.js";
 import {
   eraseDeletedConnectionLogs,
@@ -705,6 +706,12 @@ export function createLocalSync(
       return report;
     },
     async publishRun(runId) {
+      const interrupted = await resolveInterruptedPublication(
+        deps,
+        runId,
+        () => options.erasure?.()?.versions,
+      );
+      if (interrupted) return { connections: [interrupted] };
       const assertLive = async () => {
         const [run] = await deps.db.query<{
           connection_id: string;

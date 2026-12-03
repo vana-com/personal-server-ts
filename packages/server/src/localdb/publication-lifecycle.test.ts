@@ -1,5 +1,9 @@
 import { sha256 } from "@noble/hashes/sha2";
 import { afterEach, expect, it, vi } from "vitest";
+import {
+  TOMBSTONE_DATA_HASH,
+  TOMBSTONE_METADATA_HASH,
+} from "../../../core/src/sync/tombstone.js";
 import { StorageDeferredError } from "../../../core/src/stream-sync/storage-retry.js";
 import { publishLog } from "../../../core/src/localdb/log-publish.js";
 import { leavesUnconfirmed } from "../../../core/src/localdb/publish.js";
@@ -11,6 +15,7 @@ import {
   LOG,
   OWNER,
   closeWorldDrivers,
+  tempDbFile,
   world,
 } from "./log-world.test-utils.js";
 
@@ -111,60 +116,170 @@ it("lets a slow log submission finish when no delete is waiting", async () => {
   );
 });
 
-it("lets delete fence a committed log when its batch reply stalls", async () => {
-  const w = await world({ streams: 1 });
-  const writer = await w.device("writer");
-  const peer = await w.device("peer");
-  await writer.run("first", [{ stream: "s0", id: "first" }]);
-  await writer.sync.publishRun("first");
-  await writer.run("next", [{ stream: "s0", id: "next" }]);
-
-  const committed = Promise.withResolvers<AbortSignal | undefined>();
-  const release = Promise.withResolvers<void>();
-  const postBatch = writer.deps.registry.postBatch!.bind(writer.deps.registry);
-  vi.spyOn(writer.deps.registry, "postBatch").mockImplementation(
-    async (batch, signal) => {
-      const answer = await postBatch(batch, signal);
-      if (batch.rows.some(({ scope }) => scope === LOG)) {
-        committed.resolve(signal);
-        // The gateway committed, but the adapter never finishes the body read.
-        await release.promise;
-      }
-      return answer;
-    },
-  );
-
-  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-  const publication = writer.sync
-    .publishRun("next")
-    .catch((cause: unknown) => cause);
-  let deletion:
-    ReturnType<typeof writer.sync.deleter.requestConnectionDelete> | undefined;
-  try {
-    try {
-      const signal = await committed.promise;
-      expect(w.gateway.rowsOf(LOG)).toBe(2);
-      await vi.advanceTimersByTimeAsync(60_000);
-      const abortedBeforeDelete = signal?.aborted;
-      deletion = writer.sync.deleter.requestConnectionDelete(CONNECTOR);
-      await vi.waitFor(() => expect(signal?.aborted).toBe(true), {
-        timeout: 5_250,
-      });
-      expect(abortedBeforeDelete).toBe(false);
-    } finally {
-      vi.useRealTimers();
-    }
-    await expect(publication).resolves.toMatchObject({
-      name: "AmbiguousRegistryReplyError",
+it.each([
+  { timing: "before abort", restart: false },
+  { timing: "before abort", restart: true },
+  { timing: "after abort", restart: false },
+  { timing: "after abort", restart: true },
+])(
+  "reconciles a batch committed $timing (restart: $restart)",
+  async ({ timing, restart }) => {
+    const w = await world({ streams: 1 });
+    const archived = timing === "after abort" && restart;
+    let inventoryReady = false;
+    const writer = await w.device("writer", {
+      dbFile: tempDbFile(),
+      ...(archived && {
+        erasure: () => ({
+          versions: {
+            async list(scope: string) {
+              return {
+                complete: inventoryReady,
+                versions: inventoryReady
+                  ? (w.gateway.versions.get(scope) ?? []).map((row, index) => ({
+                      expectedVersion: String(index + 1),
+                      dataHash: row.dataHash,
+                      isTombstone: row.dataHash === TOMBSTONE_DATA_HASH,
+                    }))
+                  : [],
+              };
+            },
+          },
+          finality: {
+            async tombstoneState() {
+              return { finalized: null, rolledBack: false };
+            },
+          },
+          objects: {
+            async deleteBlobVersions() {
+              throw new Error("erasure is still awaiting finality");
+            },
+            async tombstone() {
+              throw new Error("erasure is still awaiting finality");
+            },
+          },
+        }),
+      }),
     });
-    expect(await deletion).toMatchObject({ fenced: true });
-    await peer.cycle();
-    expect(await peer.records()).toEqual([]);
-  } finally {
-    release.resolve();
-    await Promise.allSettled([publication, deletion]);
-  }
-});
+    const peer = await w.device("peer");
+    await writer.run("first", [{ stream: "s0", id: "first" }]);
+    await writer.sync.publishRun("first");
+    await writer.run("next", [{ stream: "s0", id: "next" }]);
+
+    const sent = Promise.withResolvers<AbortSignal | undefined>();
+    const tombstoning = Promise.withResolvers<void>();
+    const landed = Promise.withResolvers<void>();
+    const releaseLog = Promise.withResolvers<void>();
+    const releaseTombstone = Promise.withResolvers<void>();
+    const postBatch = writer.deps.registry.postBatch!.bind(
+      writer.deps.registry,
+    );
+    vi.spyOn(writer.deps.registry, "postBatch").mockImplementation(
+      async (batch, signal) => {
+        if (batch.rows.some(({ scope }) => scope === LOG)) {
+          if (timing === "after abort") {
+            sent.resolve(signal);
+            await releaseLog.promise;
+          }
+          // The server can process an accepted request after the client aborts.
+          const reply = await postBatch(batch);
+          landed.resolve();
+          sent.resolve(signal);
+          await releaseLog.promise;
+          return reply;
+        }
+        tombstoning.resolve();
+        await releaseTombstone.promise;
+        return postBatch(batch, signal);
+      },
+    );
+
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const publication = writer.sync
+      .publishRun("next")
+      .catch((cause: unknown) => cause);
+    let deletion:
+      | ReturnType<typeof writer.sync.deleter.requestConnectionDelete>
+      | undefined;
+    try {
+      try {
+        const signal = await sent.promise;
+        deletion = writer.sync.deleter.requestConnectionDelete(CONNECTOR);
+        await vi.waitFor(() => expect(signal?.aborted).toBe(true), {
+          timeout: 5_250,
+        });
+      } finally {
+        vi.useRealTimers();
+      }
+      await expect(publication).resolves.toMatchObject({
+        connections: [
+          { published: [{ stream: "s0", outcome: "pending" }], error: null },
+        ],
+      });
+      await tombstoning.promise;
+      if (timing === "after abort") {
+        expect(w.gateway.rowsOf(LOG)).toBe(1);
+        expect(await writer.sync.publishRun("next")).toMatchObject({
+          connections: [{ published: [{ outcome: "pending" }], error: null }],
+        });
+        expect(
+          await writer.sync.intake.publicationStatus("next"),
+        ).toMatchObject({ state: "pending" });
+      }
+      releaseLog.resolve();
+      await landed.promise;
+      releaseTombstone.resolve();
+      expect(await deletion).toMatchObject({ fenced: true });
+      // Simulate the eraser advancing the log head before the caller retries.
+      if (archived)
+        w.gateway.write(LOG, {
+          dataHash: TOMBSTONE_DATA_HASH,
+          metadataHash: TOMBSTONE_METADATA_HASH,
+        });
+      const reopened = restart ? (await writer.restart()).sync : writer.sync;
+      expect(await reopened.intake.publicationStatus("next")).toMatchObject({
+        state: "pending",
+      });
+      if (archived) {
+        expect(await reopened.publishRun("next")).toMatchObject({
+          connections: [{ published: [{ outcome: "pending" }], error: null }],
+        });
+        inventoryReady = true;
+      }
+      const [connection] = (await reopened.publishRun("next")).connections;
+      expect(connection).toMatchObject({
+        error: null,
+        published: [
+          {
+            outcome: "published",
+            publication: {
+              head: { version: 2 },
+              runIds: ["next"],
+            },
+          },
+        ],
+      });
+      expect(await reopened.intake.publicationStatus("next")).toMatchObject({
+        state: "superseded",
+        streams: [{ publication: { version: 2 } }],
+      });
+      expect(w.gateway.rowsOf(LOG)).toBe(archived ? 3 : 2);
+      expect(
+        w.gateway
+          .batches()
+          .flatMap(({ body }) =>
+            body.rows.filter(({ scope }) => scope === LOG),
+          ),
+      ).toHaveLength(2);
+      await peer.cycle();
+      expect(await peer.records()).toEqual([]);
+    } finally {
+      releaseLog.resolve();
+      releaseTombstone.resolve();
+      await Promise.allSettled([publication, deletion]);
+    }
+  },
+);
 
 it.each([
   { lateOrder: "after the tombstone", publishFirst: false },
@@ -234,6 +349,14 @@ it.each([
       expect((await lateReply.promise) === "committed").toBe(publishFirst);
       expect(w.gateway.rowsOf(CONTROL)).toBe(publishFirst ? 2 : 1);
       expect(w.gateway.rowsOf(LOG)).toBe(publishFirst ? 1 : 0);
+      expect(await writer.sync.publishRun("first")).toMatchObject({
+        connections: [
+          {
+            published: [{ outcome: publishFirst ? "published" : "purged" }],
+            error: null,
+          },
+        ],
+      });
       const attemptedTombstone = w.gateway
         .batches()
         .find(

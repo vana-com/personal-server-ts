@@ -816,4 +816,5 @@ END`,
     `ALTER TABLE log_keyed_pending ADD COLUMN delete_connector TEXT`,
     `ALTER TABLE log_keyed_pending ADD COLUMN delete_epoch INTEGER`,
   ],
+  [`ALTER TABLE run_streams ADD COLUMN publication_attempt TEXT`],
 ];

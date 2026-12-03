@@ -101,7 +101,7 @@ export interface StartPersonalServerLiteOptions extends Omit<
 export type PersonalServerLiteConnectionPublication = {
   /** The connection's control scope (`controlScope(connector, ns)`). */
   readonly connectionId: string;
-  readonly outcome: "published" | "noop" | "failed";
+  readonly outcome: "published" | "pending" | "noop" | "failed";
   /** Why the connection failed; set with `outcome: "failed"`. */
   readonly error?: string;
   /** `update_required`: this build cannot read the connection's log. `degraded`: a load stopped on `failedStreams`. */
@@ -111,7 +111,7 @@ export type PersonalServerLiteConnectionPublication = {
 };
 
 export type PersonalServerLitePublicationResult = {
-  readonly outcome: "published" | "noop";
+  readonly outcome: "published" | "pending" | "noop";
   /** The receipts of the connections the caller owns (every connection when it names none). */
   readonly publications: readonly PublicationReceipt[];
   /** Every connection the pass took, the caller's own and the others. */
@@ -155,6 +155,8 @@ export type PersonalServerLiteHandle = PersonalServerHandle & {
    * A stream of a deleted connection (outcome `purged`) is settled, not
    * unconfirmed: it neither rejects nor appears in the receipts.
    * Receipts cover individual streams, not every stream of a connection.
+   * An interrupted registry write with an unknown outcome returns `pending`.
+   * Retry by run ID to resolve its receipt from registry history.
    * A noop contains no new coverage. Unavailable or stopped runtimes reject.
    */
   publish(
@@ -744,7 +746,11 @@ export async function startPersonalServer(
     if (failed) throw new Error(failed.error);
     const publications = mine.flatMap((connection) => connection.publications);
     return {
-      outcome: publications.length ? "published" : "noop",
+      outcome: mine.some(({ outcome }) => outcome === "pending")
+        ? "pending"
+        : publications.length
+          ? "published"
+          : "noop",
       publications,
       connections,
       ...(report.cycleError !== undefined
@@ -818,8 +824,9 @@ export async function startPersonalServer(
 function connectionPublication(
   connection: CycleReport["connections"][number],
 ): PersonalServerLiteConnectionPublication {
-  const unconfirmed = connection.published.find((result) =>
-    leavesUnconfirmed(result.outcome),
+  const unconfirmed = connection.published.find(
+    (result) =>
+      result.outcome !== "pending" && leavesUnconfirmed(result.outcome),
   );
   const error =
     connection.error ??
@@ -834,9 +841,11 @@ function connectionPublication(
     outcome:
       error !== undefined
         ? "failed"
-        : publications.length > 0
-          ? "published"
-          : "noop",
+        : connection.published.some(({ outcome }) => outcome === "pending")
+          ? "pending"
+          : publications.length > 0
+            ? "published"
+            : "noop",
     ...(error !== undefined ? { error } : {}),
     ...(connection.status ? { status: connection.status } : {}),
     ...(connection.failedStreams
