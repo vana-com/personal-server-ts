@@ -26,7 +26,8 @@ import { settleRow } from "./batch-commit.js";
 import type { LocalSyncDeps } from "./deps.js";
 import { fetchSegment, type LogApplyContext } from "./log-apply.js";
 import { LogDivergedError, type LogState } from "./log-state.js";
-import { postBatchOnce } from "./publish.js";
+import { assertDeleteEpoch, captureDeleteEpochs } from "./delete-epoch.js";
+import { submitLogBatch } from "./publish.js";
 
 /**
  * Commit again, in order, the segments this device applied above the
@@ -42,6 +43,8 @@ export async function recommitApplied(
   local: LogState,
   read: { readonly version: number; readonly dataHash: string },
 ): Promise<void> {
+  const epochs = deps.deleteEpochs ?? (await captureDeleteEpochs(deps.db));
+  const epoch = epochs.get(context.connector) ?? 0;
   const scope = logScope(context.connector, context.ns);
   if (!deps.registry.postBatch)
     throw new Error("apply: the registry has no batch route for the log");
@@ -111,18 +114,23 @@ export async function recommitApplied(
     };
     let answer;
     try {
-      answer = await postBatchOnce(deps.registry, {
-        ownerAddress: deps.ownerAddress,
-        rows: [row],
-        requires: [
-          {
-            scope: controlScope(context.connector, context.ns),
-            expectedVersion: String(context.generation),
-            notDeleted: true,
-            expectedDataHash: context.hashes.activeData,
-          },
-        ],
-      });
+      answer = await submitLogBatch(
+        deps,
+        context.connector,
+        {
+          ownerAddress: deps.ownerAddress,
+          rows: [row],
+          requires: [
+            {
+              scope: controlScope(context.connector, context.ns),
+              expectedVersion: String(context.generation),
+              notDeleted: true,
+              expectedDataHash: context.hashes.activeData,
+            },
+          ],
+        },
+        { check: () => assertDeleteEpoch(deps.db, context.connector, epoch) },
+      );
     } catch (error) {
       if (!(error instanceof RegistryStampAheadError)) throw error;
       await holdPublicationClock(
@@ -136,7 +144,7 @@ export async function recommitApplied(
     }
     // The connection changed (deleted, another lifetime): the next apply
     // reads that first.
-    if (answer.kind === "precondition_failed") return;
+    if (answer === null || answer.kind === "precondition_failed") return;
     // A refused one-row request: the row lost, unless the winner is this very
     // row (a resend).
     if (

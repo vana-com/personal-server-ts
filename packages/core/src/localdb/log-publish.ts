@@ -165,7 +165,7 @@ import {
   hasDeleteIntent,
   lifetimeHolds,
   planStream,
-  postBatchOnce,
+  submitLogBatch,
   runPublicationStatements,
   retainedRuns,
   type ConnectionRow,
@@ -174,7 +174,6 @@ import {
   type StreamPlan,
 } from "./publish.js";
 import { BODY_BYTES } from "./part-layout.js";
-import { withDeletePublicationFence } from "./delete-epoch.js";
 import { adoptDelete, connectionLifetime } from "./purge.js";
 import {
   ELIGIBLE_CHANGE,
@@ -1896,11 +1895,12 @@ async function commitControl(
   hashes: ControlHashes,
 ): Promise<"active" | "retry" | PublishResult["outcome"]> {
   const control = controlScope(connection.connector, connection.ns);
-  const answer = await postBatchOnce(held.registry, {
+  const answer = await submitLogBatch(held, connection.connector, {
     ownerAddress: held.ownerAddress,
     rows: [await controlCreation(held, control, hashes)],
     requires: [controlCondition(control, connection, hashes)],
   });
+  if (answer === null) return "deferred";
   if (answer.kind === "precondition_failed")
     return controlFailed(held, connectionId, control, answer.failure);
   const state =
@@ -2468,16 +2468,13 @@ async function commitRound(
   let answer;
   try {
     answer = await clock.time("registry-commit", () =>
-      withDeletePublicationFence(held.db, connection.connector, async () => {
-        if (assertLive) await assertLive();
-        else if (await hasDeleteIntent(held, connection.connector)) return null;
-        return postBatchOnce(held.registry, request, () =>
-          transition(entry, "ambiguous"),
-        ).catch((error: unknown) => {
-          if (error instanceof RegistryRefusedError)
-            checkBatchRoom(batchBounds(held.registry), request);
-          throw error;
-        });
+      submitLogBatch(held, connection.connector, request, {
+        ...(assertLive && { check: assertLive }),
+        onAmbiguous: () => transition(entry, "ambiguous"),
+      }).catch((error: unknown) => {
+        if (error instanceof RegistryRefusedError)
+          checkBatchRoom(batchBounds(held.registry), request);
+        throw error;
       }),
     );
   } catch (error) {
