@@ -11,7 +11,13 @@ import { randomBytes } from "@noble/hashes/utils";
 import {
   decryptWithPassword,
   deriveScopeKey,
+  drkId,
+  encodeFrame,
   encryptWithPassword,
+  LegacyKeyUnavailableError,
+  parseObject,
+  scopeKey as sdkScopeKey,
+  type Keyring,
 } from "@opendatalabs/vana-sdk/browser";
 import {
   NAMESPACE_KEY_LABEL,
@@ -21,7 +27,7 @@ import {
 import { streamMasterKey } from "../keys/owner-master-key.js";
 import type { StreamSyncKeyPorts } from "./ports.js";
 import { nobleStreamCrypto, type StreamCryptoPort } from "./crypto-port.js";
-import { isStreamAead, openBytes, sealBytes } from "./stream-aead.js";
+import { openBytes, sealBytes } from "./stream-aead.js";
 
 export const streamSyncHashes: HashPorts = {
   sha256: async (data) => nobleSha256(data),
@@ -37,47 +43,129 @@ export const streamSyncSha256Stream: Sha256StreamFactory = () => {
   };
 };
 
+/**
+ * The keyring cannot supply the stream-sync root its `streamRoot` names: a
+ * `legacy-v1` root without the capsule signature, or a `drk` root without the
+ * DRK. A host configuration error, raised when the ports are built.
+ */
+export class StreamSyncKeyConfigError extends Error {
+  readonly code = "STREAM_SYNC_KEY_CONFIG";
+
+  constructor(message: string) {
+    super(message);
+    this.name = "StreamSyncKeyConfigError";
+  }
+}
+
+/**
+ * The stream-sync root R of spec 7.1, with the drkId to frame with when R is
+ * the DRK. `streamRoot` defaults as the owner keyring does: `legacy-v1` when
+ * the keyring holds the signature, else `drk`.
+ */
+function streamRoot(keyring: Keyring): { key: Uint8Array; drkId?: string } {
+  const root =
+    keyring.streamRoot ??
+    (keyring.legacyMasterSig !== undefined ? "legacy-v1" : "drk");
+  if (root === "drk") {
+    if (keyring.drk === undefined) {
+      throw new StreamSyncKeyConfigError(
+        "stream root drk needs the DRK in the keyring",
+      );
+    }
+    return { key: keyring.drk, drkId: drkId(keyring.drk) };
+  }
+  if (keyring.legacyMasterSig === undefined) {
+    throw new StreamSyncKeyConfigError(
+      "stream root legacy-v1 needs the v1 signature (capsule) in the keyring",
+    );
+  }
+  return { key: streamMasterKey(keyring.legacyMasterSig) };
+}
+
 function hex(bytes: Uint8Array): string {
   return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
 }
 
 /**
- * Key ports bound to the stream-sync master key of the owner signature.
+ * Key ports bound to the owner's stream-sync root (spec 7.1).
+ *
+ * The root R comes from `keyring.streamRoot`, fixed per owner for life:
+ * - `legacy-v1`: R is the v1 signature in one normal form (`streamMasterKey`
+ *   of `keyring.legacyMasterSig`, the capsule signature), so every encoding of
+ *   one signature gives the same `ns`, `keyCheck`, head and part keys. Objects
+ *   are written unframed, byte for byte as before the DRK.
+ * - `drk`: R is the DRK. Heads and parts are written with the 24-byte DRK frame
+ *   (flags bit 0 clear for OpenPGP, set for STREAM) in front of the unchanged
+ *   ciphertext.
+ * `K_ns`, `ns`, `keyCheck` and every content key derive from R with the same
+ * labels. Legacy (non-stream) scope keys keep the raw signature and do not
+ * use this.
+ *
+ * The reader never trial-decrypts: a framed object opens with the DRK scope
+ * key of the drkId it names (`KeyUnavailableError`, retryable, when the
+ * keyring holds another DRK or none); an unframed STREAM part or OpenPGP
+ * message is legacy and opens with the signature root
+ * (`LegacyKeyUnavailableError`, retryable, when the keyring holds no
+ * signature).
  *
  * `port` is the chunk cipher of format-2 parts (default: noble); the bytes
  * sealed do not depend on it.
  *
- * The ports take the signature, not a master key: the stream-sync master key
- * is the signature in one normal form (`streamMasterKey`), so
- * every encoding of one signature gives the same `ns`, `keyCheck`, head and
- * part keys. Legacy scope keys keep the raw signature and do not use this.
- *
  * `deriveScopeKey` is HKDF over the name; it does not validate the scope, so
  * physical names are safe here.
+ *
+ * @throws StreamSyncKeyConfigError when the keyring lacks the root key its
+ *   `streamRoot` names.
  */
 export function createStreamSyncKeyPorts(
-  ownerSignature: Uint8Array | string,
+  keyring: Keyring,
   port: StreamCryptoPort = nobleStreamCrypto,
 ): StreamSyncKeyPorts {
-  const masterKey = streamMasterKey(ownerSignature);
-  const kNs = deriveScopeKey(masterKey, NAMESPACE_KEY_LABEL);
-  const scopeKey = (scope: string) => deriveScopeKey(masterKey, scope);
-  const password = (scope: string) => hex(scopeKey(scope));
+  const root = streamRoot(keyring);
+  const kNs = deriveScopeKey(root.key, NAMESPACE_KEY_LABEL);
+  const writeKey = (scope: string) => deriveScopeKey(root.key, scope);
+  const framed = (payloadKind: "openpgp" | "stream", inner: Uint8Array) =>
+    root.drkId === undefined
+      ? inner
+      : encodeFrame({ payloadKind, drkId: root.drkId }, inner);
+  let legacyRoot: Uint8Array | undefined =
+    root.drkId === undefined ? root.key : undefined;
+  const legacyKey = (scope: string) => {
+    if (legacyRoot === undefined) {
+      if (keyring.legacyMasterSig === undefined) {
+        throw new LegacyKeyUnavailableError();
+      }
+      legacyRoot = streamMasterKey(keyring.legacyMasterSig);
+    }
+    return deriveScopeKey(legacyRoot, scope);
+  };
   return {
     async namespaceHmac(message) {
       return hmac(nobleSha256, kNs, message);
     },
     async encrypt(scope, clear) {
-      return encryptWithPassword(clear, password(scope));
+      const inner = await encryptWithPassword(clear, hex(writeKey(scope)));
+      return framed("openpgp", inner);
     },
     async encryptPart(scope, clear) {
-      return sealBytes(scopeKey(scope), clear, randomBytes, port);
+      const inner = await sealBytes(writeKey(scope), clear, randomBytes, port);
+      return framed("stream", inner);
     },
     async decrypt(scope, cipher) {
-      // A format-2 part is a STREAM blob; a head and a format-1 part are OpenPGP.
-      return isStreamAead(cipher)
-        ? openBytes(scopeKey(scope), cipher, port)
-        : decryptWithPassword(cipher, password(scope));
+      // A format-2 part is a STREAM blob; a head and a format-1 part are
+      // OpenPGP. A frame names the DRK; no frame means the signature root.
+      const parsed = parseObject(cipher);
+      const key =
+        parsed.kind === "framed"
+          ? sdkScopeKey(keyring, scope, parsed.drkId)
+          : legacyKey(scope);
+      const stream =
+        parsed.kind === "framed"
+          ? parsed.payloadKind === "stream"
+          : parsed.kind === "legacy-stream";
+      return stream
+        ? openBytes(key, parsed.inner, port)
+        : decryptWithPassword(parsed.inner, hex(key));
     },
   };
 }
