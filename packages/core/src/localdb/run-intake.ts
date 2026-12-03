@@ -1,3 +1,5 @@
+import { ConnectionEvidence } from "./log-observation.js";
+import { nextRegistryObservation } from "../stream-sync/registry-observation.js";
 import { SourceWriteFencedError } from "./source-delete-admission.js";
 import {
   systemStreamIdentity,
@@ -515,6 +517,7 @@ export function createRunIntakeStore(
             metadataHash: hashes.activeMetadata,
             expectedVersion: BigInt(version),
           });
+          const started = nextRegistryObservation();
           try {
             const posted = await deps.registry.post({
               ownerAddress: deps.ownerAddress,
@@ -535,15 +538,21 @@ export function createRunIntakeStore(
           reconnected = true;
           // The successful compare-and-set is the control observation. Reuse
           // it while applying the log; a second GET adds no admission safety.
+          const active = {
+            found: true,
+            version,
+            dataHash: hashes.activeData,
+            metadataHash: hashes.activeMetadata,
+            deleted: false,
+          } as const;
           synced = await syncBeforeBegin(beginDeps, req.connector, {
             foreign: "report",
-            committedControl: {
-              found: true,
-              version,
-              dataHash: hashes.activeData,
-              metadataHash: hashes.activeMetadata,
-              deleted: false,
-            },
+            committedControl:
+              beginDeps.registry.recordCommittedControl?.(
+                id,
+                active,
+                started,
+              ) ?? active,
           });
           observed = synced.control ?? undefined;
           if (synced.unreachable)
@@ -1116,7 +1125,14 @@ async function collectionBasis(
         row?.controlState === "active"
           ? { kind: "active", generation: row.generation }
           : { kind: "absent" };
-      return { connection: row ?? null, control, unreachable: false };
+      return new ConnectionEvidence(deps, id, id).settleWithoutRead(
+        "local-intake",
+        {
+          connection: row ?? null,
+          control,
+          unreachable: false,
+        },
+      );
     });
     if (local) return local;
   }

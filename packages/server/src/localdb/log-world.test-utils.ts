@@ -190,14 +190,21 @@ export async function world(options: {
        * device can `restart`: a new process over the same database.
        */
       dbFile?: string;
+      batch?: (
+        statements: Parameters<SqlDriver["batch"]>[0],
+        commit: SqlDriver["batch"],
+      ) => ReturnType<SqlDriver["batch"]>;
     } = {},
   ) {
     const identity = { owner: OWNER, network: "test", deviceId };
-    const db = await openLocalDb(
+    const raw =
       options.database?.(deviceId) ??
-        openBetterSqlite3(hooks.dbFile ?? ":memory:"),
-      identity,
-    );
+      openBetterSqlite3(hooks.dbFile ?? ":memory:");
+    if (hooks.batch) {
+      const physical = raw.batch.bind(raw);
+      raw.batch = (statements) => hooks.batch!(statements, physical);
+    }
+    const db = await openLocalDb(raw, identity);
     drivers.push(db);
     const puts: string[] = [];
     const gets: string[] = [];

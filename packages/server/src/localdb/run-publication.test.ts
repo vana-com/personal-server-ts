@@ -40,9 +40,9 @@ import { endRequest } from "../../../core/src/test-utils/run-end.js";
 import { openBetterSqlite3 } from "./better-sqlite3-driver.js";
 
 const CONNECTOR = "test-conn";
-const NS = "0123456789abcdef";
+const NS = "";
 const OWNER = "0x0000000000000000000000000000000000000001";
-const CONNECTION_ID = controlScope(CONNECTOR, "");
+const CONNECTION_ID = controlScope(CONNECTOR, NS);
 const A = "stream-a";
 const B = "stream-b";
 const CONTROL = controlScope(CONNECTOR, NS);

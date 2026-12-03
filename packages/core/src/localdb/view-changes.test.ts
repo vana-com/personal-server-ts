@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import type { SqlDriver, SqlValue } from "./driver.js";
+import { submitBatch, type SqlDriver, type SqlValue } from "./driver.js";
 import { createSaveWorkAdmission } from "./save-work-admission.js";
 import { createViewChanges, type ViewChange } from "./view-changes.js";
 
@@ -137,6 +137,37 @@ it("holds one view invalidation through the save receipt and reads the latest co
   } finally {
     unlisten();
     admission.close();
+    await writer.close();
+  }
+});
+
+it("checks a guarded write after the view baseline has settled", async () => {
+  const baseline = barrier();
+  const { driver } = counterDriver(() => baseline.reached);
+  const recorder = createViewChanges();
+  const writer = recorder.attach(driver, { warn() {} });
+  let superseded = false;
+  const write = submitBatch(
+    writer,
+    [
+      {
+        sql: "UPDATE connections SET control_state='active' WHERE connection_id=?",
+        params: ["a"],
+      },
+    ],
+    () => {
+      if (superseded) throw new Error("observation superseded");
+    },
+  );
+  try {
+    superseded = true;
+    baseline.release();
+    await expect(write).rejects.toThrow("observation superseded");
+    await expect(
+      driver.query("SELECT connection_id, version FROM view_versions"),
+    ).resolves.toEqual([]);
+  } finally {
+    baseline.release();
     await writer.close();
   }
 });

@@ -1,4 +1,9 @@
-import type { SqlDriver } from "./driver.js";
+import {
+  forwardBatchChecks,
+  submitBatch,
+  type CheckedBatch,
+  type SqlDriver,
+} from "./driver.js";
 import {
   SaveWorkAdmissionClosed,
   type SaveWorkAdmission,
@@ -212,9 +217,9 @@ export function createViewChanges(
       };
       current = att;
       baseline(att);
-      const batch: SqlDriver["batch"] = async (statements) => {
+      const batch: CheckedBatch = async (statements, check) => {
         await att.ready;
-        const result = await raw.batch(statements);
+        const result = await submitBatch(raw, statements, check);
         if (result.changes.some((n) => n > 0)) committed(att);
         return result;
       };
@@ -225,7 +230,7 @@ export function createViewChanges(
         await att.running?.catch(() => {});
         return raw.close();
       };
-      return new Proxy(raw, {
+      const db = new Proxy(raw, {
         get(target, prop) {
           if (prop === "batch") return batch;
           if (prop === "close") return close;
@@ -235,6 +240,7 @@ export function createViewChanges(
             : value;
         },
       });
+      return forwardBatchChecks(db, batch);
     },
 
     async settled() {

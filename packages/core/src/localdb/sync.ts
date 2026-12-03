@@ -28,7 +28,11 @@ import {
   type ResolveArtifact,
   type RunIntake,
 } from "../stream-sync/intake.js";
-import { applyConnection } from "./apply.js";
+import { applyConnection, type ApplyOutcome } from "./apply.js";
+import {
+  LogObservationChanged,
+  outcomesAreCurrent,
+} from "./log-observation.js";
 import { bootstrapConnections } from "./bootstrap.js";
 import { createBlobStore, type BlobStore } from "./blobs.js";
 import {
@@ -82,7 +86,9 @@ import { ELIGIBLE_CHANGE, PENDING_RUN } from "./publication-work.js";
 import { createRunEndStore } from "./run-end.js";
 import { RUN_OWNS_CONNECTION_LIFETIME } from "./run-generation-guard.js";
 import {
+  shareBackgroundWaitBudget,
   startBackgroundPhase,
+  type BackgroundWaitBudget,
   type SaveWorkAdmission,
 } from "./save-work-admission.js";
 import { createRunIntakeStore } from "./run-intake.js";
@@ -119,15 +125,18 @@ export interface LocalSync {
     connectors(): Promise<readonly string[]>;
   };
   readonly blobs: BlobStore;
-  hasPendingPublication(): Promise<boolean>;
+  hasPendingPublication(budget?: BackgroundWaitBudget): Promise<boolean>;
   /** `/sync/trigger` and the timer: C.4 order, apply then publish. */
-  cycle(scope?: CycleScope): Promise<CycleReport>;
+  cycle(
+    scope?: CycleScope,
+    budget?: BackgroundWaitBudget,
+  ): Promise<CycleReport>;
   /** Publish pending work across the account, with a full cycle as fallback. */
   publish(awaited?: readonly string[]): Promise<CycleReport>;
   /** Publish the connection of a durably ended run. */
   publishRun(runId: string): Promise<CycleReport>;
   /** Apply remote logs without publishing (download hook). */
-  apply(): Promise<void>;
+  apply(budget?: BackgroundWaitBudget): Promise<void>;
   /**
    * Apply a change delta without the cycle's registry reads, or say that a
    * cycle must run (`applyRegistryDelta`). The host serializes answers and
@@ -137,6 +146,7 @@ export interface LocalSync {
   applyDelta(
     delta: RegistryChangeDelta,
     epochs?: ReadonlyMap<string, number>,
+    budget?: BackgroundWaitBudget,
   ): Promise<DeltaApplyResult>;
   /** `/sync/file/:id`: apply and publish that connection, then read. */
   syncConnection(
@@ -186,13 +196,14 @@ export function createLocalSync(
   },
 ): LocalSync {
   const admission = options.saveWorkAdmission;
-  const accountDeps = admission
-    ? { ...deps, admitBackgroundPhase: admission.background }
-    : deps;
-  const background = <Args extends unknown[], Result>(
-    work: (...args: Args) => Promise<Result>,
-  ): ((...args: Args) => Promise<Result>) =>
-    admission ? (...args) => admission.background(() => work(...args)) : work;
+  const background = <Result>(
+    work: (accountDeps: LocalSyncDeps) => Promise<Result>,
+    budget?: BackgroundWaitBudget,
+  ): Promise<Result> => {
+    const admit = shareBackgroundWaitBudget(admission?.background, budget);
+    const accountDeps = admit ? { ...deps, admitBackgroundPhase: admit } : deps;
+    return startBackgroundPhase(admit, () => work(accountDeps));
+  };
   const retryFirst = options.deleteRetryMs?.first ?? RESUME_RETRY_FIRST_MS;
   const retryMax = options.deleteRetryMs?.max ?? RESUME_RETRY_MAX_MS;
   let intakeStore: ReturnType<typeof createRunIntakeStore> | undefined;
@@ -437,10 +448,13 @@ export function createLocalSync(
   >();
   // A foreground retry shares work only after admission. Sharing a queued
   // background phase would make the save wait for its own hold to end.
-  function resolveInterruptedInBackground(runId: string) {
+  function resolveInterruptedInBackground(
+    runId: string,
+    admit = admission?.background,
+  ) {
     const queued = queuedInterrupted.get(runId);
     if (queued) return queued;
-    const flight = startBackgroundPhase(accountDeps.admitBackgroundPhase, () =>
+    const flight = startBackgroundPhase(admit, () =>
       resolveInterrupted(runId),
     ).finally(() => {
       queuedInterrupted.delete(runId);
@@ -692,8 +706,9 @@ export function createLocalSync(
   );
   return {
     intake: runIntake,
-    hasPendingPublication: background(async () => {
-      const rows = await deps.db.query(`SELECT 1 FROM system_stream_outbox
+    hasPendingPublication: (budget) =>
+      background(async () => {
+        const rows = await deps.db.query(`SELECT 1 FROM system_stream_outbox
         UNION ALL SELECT 1 FROM record_changes JOIN stream_state s
           ON s.connection_id=record_changes.connection_id AND s.stream=record_changes.stream
           WHERE record_changes.seq>s.publish_watermark AND ${ELIGIBLE_CHANGE}
@@ -701,8 +716,8 @@ export function createLocalSync(
           WHERE ${PENDING_RUN}
         UNION ALL SELECT 1 FROM run_streams
           WHERE ${INTERRUPTED_PUBLICATION_PENDING} LIMIT 1`);
-      return rows.length > 0;
-    }),
+        return rows.length > 0;
+      }, budget),
     accessActivity,
     deleter,
     legacyRetirer,
@@ -763,88 +778,104 @@ export function createLocalSync(
           .filter((connector) => !isReservedSystemConnector(connector)),
     },
     blobs: createBlobStore(deps),
-    cycle: background(async (scope?: CycleScope) => {
-      await kickDeletes(true);
-      // A restart resumes an open legacy retirement from its intent row.
-      await legacyRetirer.resume().catch((error: unknown) => {
-        deps.logger.warn(
-          { error },
-          "stream sync: the legacy retirement sweep failed",
-        );
-      });
-      let allApplied = true;
-      const report = await runCycle(
-        accountDeps,
-        scope,
-        undefined,
-        (outcome) => {
-          if (outcome.kind !== "applied") allApplied = false;
-        },
-      );
-      if (
-        !scope &&
-        allApplied &&
-        report.connections.every((connection) => connection.error === null)
-      )
-        accountHydrated = true;
-      // Maintenance stages activity for a later publish. It must not delay
-      // the early publish between a collection's admitted batch and its end.
-      await startBackgroundPhase(accountDeps.admitBackgroundPhase, async () => {
-        await accessActivity.drain();
-        await accessActivity.prune();
-        await accessActivity.project();
-        await maintainCompactions(
-          deps,
-          () =>
-            logPublicationInFlight(deps) || admission?.hasForeground() === true,
-        );
-      });
-      return report;
-    }),
-    publish: background(async (awaited?: readonly string[]) => {
-      await kickDeletes();
-      const pendingRuns = await pendingInterruptedRuns(deps.db, awaited);
-      const recoveries = await Promise.all(
-        pendingRuns.map(resolveInterruptedInBackground),
-      );
-      const report = await runPublish(accountDeps, awaited);
-      const connections = new Map(
-        report.connections.map((entry) => [entry.connectionId, entry]),
-      );
-      // History from a deleted lifetime is exposed on the run status.
-      // Report an unresolved write here without crediting an active save.
-      for (const result of recoveries) {
-        const pending = result?.published.filter(
-          ({ outcome }) => outcome === "pending",
-        );
-        if (!result || !pending?.length) continue;
-        const entry = connections.get(result.connectionId) ?? result;
-        const streams = new Set(pending.map(({ stream }) => stream));
-        connections.set(result.connectionId, {
-          ...entry,
-          published: [
-            ...entry.published.filter(
-              ({ stream, outcome }) =>
-                !streams.has(stream) ||
-                outcome === "published" ||
-                outcome === "refused" ||
-                outcome === "discarded",
-            ),
-            ...pending,
-          ],
+    cycle: (scope, budget) =>
+      background(async (accountDeps) => {
+        await kickDeletes(true);
+        // A restart resumes an open legacy retirement from its intent row.
+        await legacyRetirer.resume().catch((error: unknown) => {
+          deps.logger.warn(
+            { error },
+            "stream sync: the legacy retirement sweep failed",
+          );
         });
-      }
-      await startBackgroundPhase(accountDeps.admitBackgroundPhase, () =>
-        accessActivity.project(),
-      );
-      if (
-        [...connections.values()].some((connection) =>
-          connection.published.some(({ outcome }) => outcome === "pending"),
+        const outcomes: ApplyOutcome[] = [];
+        const report = await runCycle(
+          accountDeps,
+          scope,
+          undefined,
+          (outcome) => outcomes.push(outcome),
+        );
+        // Maintenance stages activity for a later publish. It must not delay
+        // the early publish between a collection's admitted batch and its end.
+        await startBackgroundPhase(
+          accountDeps.admitBackgroundPhase,
+          async () => {
+            await accessActivity.drain();
+            await accessActivity.prune();
+            await accessActivity.project();
+            await maintainCompactions(
+              accountDeps,
+              () =>
+                logPublicationInFlight(deps) ||
+                admission?.hasForeground() === true,
+            );
+          },
+        );
+        if (!outcomesAreCurrent(outcomes))
+          return {
+            ...report,
+            cycleError: "Registry evidence changed before the cycle completed",
+          };
+        if (
+          !scope &&
+          outcomes.length === report.connections.length &&
+          outcomes.every((outcome) => outcome.kind === "applied") &&
+          report.cycleError === undefined &&
+          report.connections.every((connection) => connection.error === null)
         )
-      )
-        kickRetryLoop();
-      return { ...report, connections: [...connections.values()] };
-    }),
+          accountHydrated = true;
+        return report;
+      }, budget),
+    publish: (awaited) =>
+      background(async (accountDeps) => {
+        await kickDeletes();
+        const pendingRuns = await pendingInterruptedRuns(deps.db, awaited);
+        const recoveries = await Promise.all(
+          pendingRuns.map((runId) =>
+            resolveInterruptedInBackground(
+              runId,
+              accountDeps.admitBackgroundPhase,
+            ),
+          ),
+        );
+        const report = await runPublish(accountDeps, awaited);
+        const connections = new Map(
+          report.connections.map((entry) => [entry.connectionId, entry]),
+        );
+        // History from a deleted lifetime is exposed on the run status.
+        // Report an unresolved write here without crediting an active save.
+        for (const result of recoveries) {
+          const pending = result?.published.filter(
+            ({ outcome }) => outcome === "pending",
+          );
+          if (!result || !pending?.length) continue;
+          const entry = connections.get(result.connectionId) ?? result;
+          const streams = new Set(pending.map(({ stream }) => stream));
+          connections.set(result.connectionId, {
+            ...entry,
+            published: [
+              ...entry.published.filter(
+                ({ stream, outcome }) =>
+                  !streams.has(stream) ||
+                  outcome === "published" ||
+                  outcome === "refused" ||
+                  outcome === "discarded",
+              ),
+              ...pending,
+            ],
+          });
+        }
+        await startBackgroundPhase(accountDeps.admitBackgroundPhase, () =>
+          accessActivity.project(),
+        );
+        if (
+          [...connections.values()].some((connection) =>
+            connection.published.some(({ outcome }) => outcome === "pending"),
+          )
+        )
+          kickRetryLoop();
+        return { ...report, connections: [...connections.values()] };
+      }),
     async publishRun(runId) {
       const prior = await resolveInterrupted(runId);
       if (prior) return { connections: [prior] };
@@ -879,12 +910,9 @@ export function createLocalSync(
         kickRetryLoop();
       return report;
     },
-    captureDeltaEpochs: background(() => captureDeleteEpochs(deps.db)),
-    applyDelta: background(
-      async (
-        delta: RegistryChangeDelta,
-        epochs?: ReadonlyMap<string, number>,
-      ) => {
+    captureDeltaEpochs: () => background(() => captureDeleteEpochs(deps.db)),
+    applyDelta: (delta, epochs, budget) =>
+      background(async (accountDeps) => {
         if ((await kickDeletes()).length > 0)
           return { outcome: "cycle", reason: "a delete is pending" };
         const result = await applyRegistryDelta(accountDeps, delta, epochs);
@@ -892,46 +920,48 @@ export function createLocalSync(
           accessActivity.project(),
         );
         return result;
-      },
-    ),
-    apply: background(async () => {
-      await kickDeletes(true);
-      const planned = {
-        ...accountDeps,
-        deleteEpochs: await captureDeleteEpochs(deps.db),
-      };
-      const listed = await deps.registry.listOwnerRows();
-      let failed = false;
-      let allApplied = true;
-      let firstError: unknown;
-      for (const connection of await bootstrapConnections(planned, listed)) {
-        try {
-          const outcome = await startBackgroundPhase(
-            planned.admitBackgroundPhase,
-            () =>
-              applyConnection(
-                planned,
-                connection.connectionId,
-                listed,
-                listed.find((row) => row.scope === connection.connectionId)
-                  ?.read,
-              ),
-          );
-          if (outcome.kind !== "applied") allApplied = false;
-        } catch (error) {
-          if (!failed) firstError = error;
-          failed = true;
+      }, budget),
+    apply: (budget) =>
+      background(async (accountDeps) => {
+        await kickDeletes(true);
+        const planned = {
+          ...accountDeps,
+          deleteEpochs: await captureDeleteEpochs(deps.db),
+        };
+        const listed = await deps.registry.listOwnerRows();
+        let failed = false;
+        const outcomes: ApplyOutcome[] = [];
+        let firstError: unknown;
+        for (const connection of await bootstrapConnections(planned, listed)) {
+          try {
+            const outcome = await startBackgroundPhase(
+              planned.admitBackgroundPhase,
+              () =>
+                applyConnection(
+                  planned,
+                  connection.connectionId,
+                  listed,
+                  listed.find((row) => row.scope === connection.connectionId)
+                    ?.read,
+                ),
+            );
+            outcomes.push(outcome);
+          } catch (error) {
+            if (!failed) firstError = error;
+            failed = true;
+          }
         }
-      }
-      if (failed)
-        throw firstError instanceof Error
-          ? firstError
-          : new Error(String(firstError));
-      await startBackgroundPhase(accountDeps.admitBackgroundPhase, () =>
-        accessActivity.project(),
-      );
-      if (allApplied) accountHydrated = true;
-    }),
+        if (failed)
+          throw firstError instanceof Error
+            ? firstError
+            : new Error(String(firstError));
+        await startBackgroundPhase(accountDeps.admitBackgroundPhase, () =>
+          accessActivity.project(),
+        );
+        if (!outcomesAreCurrent(outcomes)) throw new LogObservationChanged();
+        if (outcomes.every((outcome) => outcome.kind === "applied"))
+          accountHydrated = true;
+      }, budget),
     async syncConnection(connectionId) {
       await kickDeletes();
       const report = await syncConnection(deps, connectionId);

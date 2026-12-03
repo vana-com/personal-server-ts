@@ -1,4 +1,5 @@
 import { invalidateConnectorCompactions } from "./log-compact.js";
+import { insideQueue } from "./slot.js";
 import {
   bumpDeleteEpoch,
   whileDeleteAdmissionWaits,
@@ -879,15 +880,7 @@ export function createConnectionDeleter(
           current.generation > generation
         )
           return;
-        const nested: LocalSyncDeps = {
-          ...deps,
-          queue: {
-            run: (id, kind, work) =>
-              id === connection.connection_id
-                ? work()
-                : deps.queue.run(id, kind, work),
-          },
-        };
+        const nested = insideQueue(deps, connection.connection_id);
         // The purge may run ahead of its fence. Only a tombstone the delete
         // confirmed is the delete's identity: a fence that landed, or one the
         // registry listing shows.

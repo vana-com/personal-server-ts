@@ -42,7 +42,7 @@ import {
   type WireSnapshotPart,
 } from "@opendatalabs/personal-server-ts-stream-sync";
 import type { LocalSyncDeps } from "./deps.js";
-import { scratchDriver } from "./delete-epoch.js";
+import { rootConnectionQueue } from "./slot.js";
 import { keccakOf } from "../stream-sync/crypto-port.js";
 import {
   fetchWireSegment,
@@ -115,10 +115,13 @@ interface Maintenance {
   running?: Promise<void>;
   closed: boolean;
 }
-const maintenanceByDb = new WeakMap<object, Maintenance>();
+// Apply wraps its driver for timing and evidence checks. The root queue
+// identifies the same open vault through those wrappers and inline turns.
+const maintenanceByQueue = new WeakMap<LocalSyncDeps["queue"], Maintenance>();
 
-function maintenanceOf(db: object): Maintenance {
-  let state = maintenanceByDb.get(db);
+function maintenanceOf(deps: LocalSyncDeps): Maintenance {
+  const queue = rootConnectionQueue(deps.queue);
+  let state = maintenanceByQueue.get(queue);
   if (!state) {
     state = {
       pending: new Map(),
@@ -126,7 +129,7 @@ function maintenanceOf(db: object): Maintenance {
       rejected: new Map(),
       closed: false,
     };
-    maintenanceByDb.set(db, state);
+    maintenanceByQueue.set(queue, state);
   }
   return state;
 }
@@ -147,7 +150,7 @@ export async function invalidateCompaction(
   deps: LocalSyncDeps,
   id: string,
 ): Promise<void> {
-  const state = maintenanceByDb.get(scratchDriver(deps.db));
+  const state = maintenanceByQueue.get(rootConnectionQueue(deps.queue));
   if (!state) return;
   if (state.active?.captured.input.connectionId === id)
     state.active.controller.abort();
@@ -169,7 +172,7 @@ export async function invalidateConnectorCompactions(
   deps: LocalSyncDeps,
   connector: string,
 ): Promise<void> {
-  const state = maintenanceByDb.get(scratchDriver(deps.db));
+  const state = maintenanceByQueue.get(rootConnectionQueue(deps.queue));
   if (!state) return;
   const ids = new Set<string>();
   for (const { input } of state.pending.values())
@@ -188,7 +191,7 @@ export function captureCompaction(
   deps: LocalSyncDeps,
   input: CompactionInput,
 ): void {
-  const state = maintenanceOf(deps.db);
+  const state = maintenanceOf(deps);
   if (state.closed) return;
   const { connectionId, log } = input;
   state.pending.delete(connectionId);
@@ -238,7 +241,9 @@ export async function planCompaction(
   spool: Spool,
 ): Promise<(CompactionPlan & { discard?: () => Promise<void> }) | null> {
   const { connectionId, log } = input;
-  const prepared = maintenanceByDb.get(deps.db)?.prepared;
+  const prepared = maintenanceByQueue.get(
+    rootConnectionQueue(deps.queue),
+  )?.prepared;
   const ready = prepared?.get(connectionId);
   if (prepared && ready) {
     prepared.delete(connectionId);
@@ -267,7 +272,7 @@ export async function maintainCompactions(
   deps: LocalSyncDeps,
   shouldYield: () => boolean,
 ): Promise<void> {
-  const state = maintenanceByDb.get(deps.db);
+  const state = maintenanceByQueue.get(rootConnectionQueue(deps.queue));
   if (!state || state.closed || state.running || shouldYield()) return;
   // One connection per pass. Insertion order lets other connections take
   // their turn if a fold yields and is put back.
@@ -379,7 +384,7 @@ async function prepareCompaction(
 export async function closeCompactionMaintenance(
   deps: LocalSyncDeps,
 ): Promise<void> {
-  const state = maintenanceOf(deps.db);
+  const state = maintenanceOf(deps);
   state.closed = true;
   state.active?.controller.abort();
   await state.running;

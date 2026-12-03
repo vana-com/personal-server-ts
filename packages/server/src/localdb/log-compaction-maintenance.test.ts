@@ -5,6 +5,10 @@ import {
   writeLogState,
 } from "../../../core/src/localdb/log-state.js";
 import {
+  createBackgroundWaitBudget,
+  createSaveWorkAdmission,
+} from "../../../core/src/localdb/save-work-admission.js";
+import {
   closeWorldDrivers,
   CONNECTION_ID,
   CONNECTOR,
@@ -156,6 +160,78 @@ it("aborts an issued maintenance GET on delete and drops the fold scratch", asyn
     ),
   ).toEqual([]);
   expect(a.puts.filter((key) => key.startsWith(`${LOG}/q-`))).toEqual([]);
+});
+
+it("cancels a paused maintenance fold when apply observes a registry restore", async () => {
+  const w = await world({ streams: 1 });
+  const stalled = Promise.withResolvers<AbortSignal>();
+  const release = Promise.withResolvers<void>();
+  let maintenanceReads = 0;
+  const a = await w.device("writer", {
+    beforeGet: async (_key, signal) => {
+      if (!signal || ++maintenanceReads !== 2) return;
+      signal.addEventListener("abort", () => release.reject(signal.reason), {
+        once: true,
+      });
+      stalled.resolve(signal);
+      await release.promise;
+    },
+  });
+  for (let i = 0; i < 32; i++) await append(a, i, false);
+  const maintenance = a.sync.cycle();
+  try {
+    const pending = await Promise.race([
+      stalled.promise,
+      maintenance.then(() => null),
+    ]);
+    expect(pending).not.toBeNull();
+    expect(
+      await a.db.query("SELECT 1 FROM log_fold_cells LIMIT 1"),
+    ).toHaveLength(1);
+    w.gateway.versions.get(LOG)!.splice(31);
+    // This applied and verified suffix can repair the restored registry.
+    // The maintenance reader of the pre-restore head still loses authority.
+    await a.sync.apply();
+    expect(w.gateway.rowsOf(LOG)).toBe(32);
+    expect(pending?.aborted).toBe(true);
+  } finally {
+    release.resolve();
+    await maintenance;
+  }
+  expect(maintenanceReads).toBe(2);
+  expect(
+    await a.db.query(
+      "SELECT 1 FROM log_fold_cells UNION ALL SELECT 1 FROM log_spool",
+    ),
+  ).toEqual([]);
+  await append(a, 32, false);
+  expect((await readLogState(a.deps, CONNECTION_ID)).snapshot).toBeNull();
+  expect(a.puts.filter((key) => key.startsWith(`${LOG}/q-`))).toEqual([]);
+});
+
+it("admits the cycle on a spent wait budget and leaves the fold paused during a save", async () => {
+  const admission = createSaveWorkAdmission();
+  const w = await world({ streams: 1 });
+  const a = await w.device("writer", { saveWorkAdmission: admission });
+  for (let i = 0; i < 32; i++) await append(a, i, false);
+  const budget = createBackgroundWaitBudget();
+  budget.waitedMs = 10_000;
+  a.gets.length = 0;
+
+  await admission.foreground(
+    async () => {
+      const report = await a.sync.cycle(undefined, budget);
+      expect(report.cycleError).toBeUndefined();
+      expect(report.connections.map((entry) => entry.error)).toEqual([null]);
+      expect(a.gets).toHaveLength(0);
+    },
+    { maxHoldMs: 10_000 },
+  );
+
+  await a.cycle();
+  expect(a.gets).toHaveLength(32);
+  await append(a, 32, false);
+  expect((await readLogState(a.deps, CONNECTION_ID)).base).toBe(32);
 });
 
 it("starts a hard-cap fold before publishing even without a maintenance pass", async () => {
