@@ -196,7 +196,11 @@ export async function applyLog(
   deps: LocalSyncDeps,
   connectionId: string,
   context: LogApplyContext,
-  evidence = new ConnectionEvidence(deps, connectionId),
+  evidence = new ConnectionEvidence(
+    deps,
+    connectionId,
+    controlScope(context.connector, context.ns),
+  ),
 ): Promise<ValidatedOutcome<{ readonly applied: number }>> {
   if (context.controlRead) await evidence.control(context.controlRead);
   else evidence.requireActiveControl(context.generation, context.hashes);

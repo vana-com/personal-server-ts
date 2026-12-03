@@ -227,13 +227,13 @@ async function runJob(
 
     // Purge is a nested operation; this job already holds this connection.
     const locked = insideQueue({ ...deps, deleteEpochs: epochs }, id);
-    const localOutcome = new ConnectionEvidence(locked, id);
+    const localOutcome = new ConnectionEvidence(locked, id, id);
     const [connection] = await deps.db.query<Connection>(
       "SELECT connector, ns, generation, apply_partial FROM connections WHERE connection_id = ?",
       [id],
     );
     if (!connection)
-      return localOutcome.settle({
+      return localOutcome.settleWithoutRead("missing-connection", {
         kind: "deferred",
         reason: "missing-connection",
       });
@@ -247,13 +247,17 @@ async function runJob(
     ) {
       // Only the pinned delete owner may purge this intent. Another device
       // can have reconnected after its pins were captured.
-      return localOutcome.settle({
+      return localOutcome.settleWithoutRead("pending-delete", {
         kind: "deferred",
         reason: "pending-delete",
       });
     }
     const apply = async (): Promise<ApplyOutcome> => {
-      const evidence = new ConnectionEvidence(locked, id);
+      const evidence = new ConnectionEvidence(
+        locked,
+        id,
+        controlScope(connection.connector, connection.ns),
+      );
       const keyCheck = await deriveKeyCheck((m) => deps.keys.namespaceHmac(m));
       const hashes = await controlHashes(keccakOf(deps.streamCrypto), keyCheck);
       // The control read admits writes; the log row and encrypted segment can
@@ -405,7 +409,7 @@ async function runJob(
       });
     } catch (error) {
       if (error instanceof SourceWriteFencedError)
-        return localOutcome.settle({
+        return localOutcome.settleWithoutRead("pending-delete", {
           kind: "deferred",
           reason: "pending-delete",
         });
@@ -536,7 +540,9 @@ async function control(
   ) {
     // The local delete fence wins over this terminated generation. Use any
     // later registry receipt to decide whether there is a reconnect to apply.
-    const latest = deps.registry.observedHead?.(id);
+    const latest = deps.registry.observedHead?.(
+      controlScope(connection.connector, connection.ns),
+    );
     if (latest) {
       const newer = classifyControl(latest, hashes);
       if (newer.kind === "active" && newer.generation > local.control_version)

@@ -45,8 +45,6 @@ import {
   LogObservationChanged,
   outcomesAreCurrent,
   type ValidatedOutcome,
-  logHintIsStale,
-  observedRegistryHint,
 } from "./log-observation.js";
 import { readLogState } from "./log-state.js";
 import {
@@ -239,15 +237,8 @@ export async function applyRegistryDelta(
     ),
     ...logs.map(({ id, rows, read, generation, create }) =>
       startLogApply(id, async () => {
-        const evidence = new ConnectionEvidence(deps, id);
-        read = observedRegistryHint(
-          deps,
-          logScope(rows.connector, rows.ns),
-          read,
-        );
-        // An overtaken delta no longer proves its cursor. The full cycle
-        // re-reads the registry rather than settling from this older row.
-        if (logHintIsStale(deps, id, read)) return false;
+        const evidence = new ConnectionEvidence(deps, id, id);
+        read = evidence.deltaLog(logScope(rows.connector, rows.ns), read);
         if (create) {
           if (await deleteIntent(deps, rows.connector)) return false;
           // Intake or deletion may have acquired this queue after the decision.
@@ -344,16 +335,10 @@ export async function applyRegistryDelta(
   if (outcomes.length !== reached.length)
     return cycle("a connection the delta cannot finish here");
   if (stale) return cycle("a queued delta predates a delete");
-  const report = await publishAndFinish(
-    deps,
-    started,
-    moved,
-    deletes.length,
-    timed,
-  );
-  return outcomesAreCurrent(outcomes)
-    ? report
-    : cycle("the delta evidence changed");
+  // This certifies the incoming cursor. Receipts for later cursors, including
+  // our own publication below, belong to the next pass.
+  if (!outcomesAreCurrent(outcomes)) return cycle("the delta evidence changed");
+  return publishAndFinish(deps, started, moved, deletes.length, timed);
 }
 
 /**
@@ -370,7 +355,7 @@ async function applyDelete(
   hashes: ControlHashes,
 ): Promise<ValidatedOutcome<{ reached: true }> | false> {
   if (!read.found) return false;
-  const evidence = new ConnectionEvidence(locked, id);
+  const evidence = new ConnectionEvidence(locked, id, id);
   if (await deleteIntent(locked, rows.connector)) return false;
   if (await partial(locked, id)) return false;
   const saved = await saveControl(

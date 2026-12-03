@@ -1125,11 +1125,14 @@ async function collectionBasis(
         row?.controlState === "active"
           ? { kind: "active", generation: row.generation }
           : { kind: "absent" };
-      return new ConnectionEvidence(deps, id).settle({
-        connection: row ?? null,
-        control,
-        unreachable: false,
-      });
+      return new ConnectionEvidence(deps, id, id).settleWithoutRead(
+        "local-intake",
+        {
+          connection: row ?? null,
+          control,
+          unreachable: false,
+        },
+      );
     });
     if (local) return local;
   }

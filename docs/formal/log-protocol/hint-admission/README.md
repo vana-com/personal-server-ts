@@ -213,3 +213,23 @@ lost a segment and the device has received no conflicting evidence, it can
 verify the segment it read and retain it for restore. The next pass compares
 the restored head and the current lifetime before recommitting the retained
 suffix. This preserves the data a device verified and durably applied.
+
+## Control addresses and delta cursors
+
+`EvidenceScope` distinguishes a local storage key from the namespaced registry
+address. Under the wrong address, the registry returns absence even though
+the recorded control is still current. That profile violates
+`CorrectScopeSettles` after three distinct states. With the namespaced
+address, all three states pass.
+
+```sh
+for config in scope-*.cfg; do
+  npx -y everystate@0.4.2 -workers 4 -json -config "$config" EvidenceScope.tla
+done
+```
+
+A delta certifies its incoming snapshot cursor after all connections have
+settled. Local publication can advance the registry while that delta returns.
+A receipt for the newer cursor belongs to the next pass. The delta replay
+delivers this device's committed head before the POST reply and applies the
+echo afterward without requesting a full cycle.

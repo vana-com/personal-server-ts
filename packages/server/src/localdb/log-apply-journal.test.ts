@@ -1,3 +1,4 @@
+import { statSync } from "node:fs";
 import { afterEach, expect, it } from "vitest";
 import { applyConnection } from "../../../core/src/localdb/apply.js";
 import {
@@ -371,4 +372,40 @@ it("recovers a pending apply from a layout without write_ctx recording or before
   } finally {
     await reopened.close();
   }
+});
+
+it("keeps attachment payloads out of the WAL for a guarded remote purge", async () => {
+  const file = tempDbFile();
+  const w = await world({ streams: 1 });
+  const source = await w.device("source");
+  await source.run("seed", [{ stream: sName(0), id: "key" }]);
+  await source.cycle();
+  let armed = false;
+  let peakWalBytes = 0;
+  const receiver = await w.device("receiver", {
+    dbFile: file,
+    async batch(statements, commit) {
+      const result = await commit(statements);
+      if (armed)
+        peakWalBytes = Math.max(peakWalBytes, statSync(file + "-wal").size);
+      return result;
+    },
+  });
+  await receiver.cycle();
+  await receiver.db.batch([
+    {
+      sql: "INSERT INTO blobs(blob_id,mime_type,size_bytes,bytes) VALUES ('attachment','image/png',16777216,zeroblob(16777216))",
+    },
+    {
+      sql: "INSERT INTO blob_refs SELECT 'attachment',connection_id,stream,pk_hash FROM records WHERE connection_id=?",
+      params: [CONNECTION_ID],
+    },
+  ]);
+  await receiver.db.query("PRAGMA wal_checkpoint(TRUNCATE)");
+  armed = true;
+  await w.tombstone(CONNECTION_ID);
+  await applyConnection(receiver.deps, CONNECTION_ID);
+  expect(await receiver.db.query("SELECT blob_id FROM blobs")).toEqual([]);
+  expect(peakWalBytes).toBeGreaterThan(0);
+  expect(peakWalBytes).toBeLessThan(1024 * 1024);
 });

@@ -78,7 +78,7 @@ export function observeLogGeneration(
   observation.generation = generation;
 }
 
-export function logHintIsStale(
+function logHintIsStale(
   deps: LocalSyncDeps,
   connectionId: string,
   hint: ControlRead,
@@ -182,10 +182,9 @@ class OutcomeValidation {
   private constructor(private readonly check: () => void) {}
 
   static settle<T extends object>(
-    evidence: ConnectionEvidence,
+    check: () => void,
     outcome: T,
   ): ValidatedOutcome<T> {
-    const check = evidence.checkpoint();
     check();
     return Object.defineProperty(outcome, validation, {
       value: new OutcomeValidation(check),
@@ -216,6 +215,7 @@ export class ConnectionEvidence {
   constructor(
     private readonly deps: LocalSyncDeps,
     private readonly id: string,
+    private readonly controlAddress: string,
   ) {
     this.#boundary = connectionObservation(deps, id).invalidatedBefore;
   }
@@ -232,8 +232,8 @@ export class ConnectionEvidence {
 
   async control(hint?: ControlRead): Promise<ControlRead> {
     return this.record(
-      this.id,
-      hint ?? (await this.deps.registry.read(this.id)),
+      this.controlAddress,
+      hint ?? (await this.deps.registry.read(this.controlAddress)),
     );
   }
 
@@ -241,9 +241,22 @@ export class ConnectionEvidence {
     return this.record(scope, read);
   }
 
+  /** A delta certifies an exact snapshot. Replacing a stale row with a
+   * point read cannot certify that snapshot, so leave the delta unsettled. */
+  deltaLog(scope: string, hint: ControlRead): ControlRead {
+    const read = observedRegistryHint(this.deps, scope, hint);
+    if (logHintIsStale(this.deps, this.id, read))
+      throw new LogObservationChanged();
+    return this.log(scope, read);
+  }
+
   private record(scope: string, read: ControlRead): ControlRead {
     let recorded = observedRegistryHint(this.deps, scope, read);
-    if (scope === this.id && !registryObservation(recorded) && read.found) {
+    if (
+      scope === this.controlAddress &&
+      !registryObservation(recorded) &&
+      read.found
+    ) {
       const earlier = this.deps.registry.observedHead?.(scope);
       if (!earlier?.found || earlier.version < read.version)
         recorded = markRegistryObservation(
@@ -258,27 +271,34 @@ export class ConnectionEvidence {
   /** Some log-only plans already have an installed generation. They must
    * still reject a received retirement of that generation. */
   requireActiveControl(generation: number, hashes: LogControlHashes): void {
-    if (this.#reads.has(this.id)) return;
+    if (this.#reads.has(this.controlAddress)) return;
     const picked = nextRegistryObservation();
     this.#controlAt = () => {
-      const head = this.deps.registry.observedHead?.(this.id);
+      const head = this.deps.registry.observedHead?.(this.controlAddress);
       if (!head || (registryObservation(head)?.received ?? 0) < picked) return;
-      checkObservation(this.deps, this.id, head);
+      checkObservation(this.deps, this.controlAddress, head);
       const control = classifyControl(head, hashes);
       if (control.kind !== "active" || control.generation !== generation)
         throw new LogObservationChanged();
     };
   }
 
-  checkpoint(): () => void {
-    const reads = [...this.#reads];
+  private lifetimeCheck(): () => void {
     const boundary = this.#boundary;
-    const control = this.#controlAt;
     return () => {
       if (
         connectionObservation(this.deps, this.id).invalidatedBefore !== boundary
       )
         throw new LogObservationChanged();
+    };
+  }
+
+  checkpoint(): () => void {
+    const reads = [...this.#reads];
+    const lifetime = this.lifetimeCheck();
+    const control = this.#controlAt;
+    return () => {
+      lifetime();
       for (const [scope, read] of reads)
         checkObservation(this.deps, scope, read);
       control?.();
@@ -286,7 +306,25 @@ export class ConnectionEvidence {
   }
 
   settle<const T extends object>(outcome: T): ValidatedOutcome<T> {
-    return OutcomeValidation.settle(this, outcome);
+    if (this.#reads.size === 0)
+      throw new Error("Registry settlement requires a recorded observation");
+    return OutcomeValidation.settle(this.checkpoint(), outcome);
+  }
+
+  settleWithoutRead<const T extends object>(
+    reason:
+      | "missing-connection"
+      | "pending-delete"
+      | "offline-intake"
+      | "local-intake"
+      | "initial-publish"
+      | "commit-refused"
+      | "newer-local-control",
+    outcome: T,
+  ): ValidatedOutcome<T> {
+    if (this.#reads.size !== 0 && reason !== "newer-local-control")
+      throw new Error("A registry-based outcome must settle its observations");
+    return OutcomeValidation.settle(this.lifetimeCheck(), outcome);
   }
 
   batchCheck(): BatchCheck {

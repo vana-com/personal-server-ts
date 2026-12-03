@@ -67,7 +67,11 @@ export async function saveControl(
   ns: string,
   read: ControlRead,
   control: ControlHashes,
-  evidence = new ConnectionEvidence(deps, connectionId(connector, ns)),
+  evidence = new ConnectionEvidence(
+    deps,
+    connectionId(connector, ns),
+    controlScope(connector, ns),
+  ),
   purge: "always" | "when-held" = "when-held",
 ): Promise<ValidatedOutcome<ConnectionRow>> {
   const id = connectionId(connector, ns);
@@ -219,7 +223,7 @@ export async function bootstrapConnections(
           )
             return;
           return retryRegistryEvidence(async (fresh) => {
-            const evidence = new ConnectionEvidence(locked, id);
+            const evidence = new ConnectionEvidence(locked, id, id);
             return saveControl(
               locked,
               parsed.connector,
@@ -317,7 +321,7 @@ export async function syncBeforeBegin(
     const locked = insideQueue(planned, id);
     const control = await hashes(locked);
     return retryRegistryEvidence(async (fresh) => {
-      const evidence = new ConnectionEvidence(locked, id);
+      const evidence = new ConnectionEvidence(locked, id, id);
       let read: ControlRead;
       try {
         read = await evidence.control(
@@ -330,7 +334,7 @@ export async function syncBeforeBegin(
         // An earlier apply left this connection half applied. Going on offline
         // would start a run on it, with no way to learn what it lacks.
         if (await partiallyApplied(locked, id)) throw error;
-        return evidence.settle({
+        return evidence.settleWithoutRead("offline-intake", {
           connection: await cachedConnection(locked, id),
           control: null,
           unreachable: true,

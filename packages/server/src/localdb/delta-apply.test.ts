@@ -843,6 +843,53 @@ describe("publish work created during delta apply", () => {
     expect(await fresh.rows()).toEqual(await a.rows());
   });
 
+  it("settles the applied delta when its own publish is observed before the reply", async () => {
+    const w = await world({ streams: 1 });
+    const peer = await w.device("peer");
+    const here = await w.device("here");
+    const stream = sName(0);
+    await peer.run("base", [{ stream, id: "base" }]);
+    await peer.cycle();
+    await here.cycle();
+    await here.run("local", [{ stream, id: "local" }], { full: false });
+    await peer.run("remote", [{ stream, id: "remote" }], { full: false });
+    await peer.cycle();
+
+    const incoming = await deltaOf(here, [LOG]);
+    let echoed: RegistryChangeDelta | undefined;
+    const post = here.deps.registry.postBatch!.bind(here.deps.registry);
+    const publishing = vi
+      .spyOn(here.deps.registry, "postBatch")
+      .mockImplementation(async (request, signal) => {
+        const result = await post(request, signal);
+        if (
+          result.kind === "committed" &&
+          request.rows.some((row) => row.scope === LOG)
+        )
+          echoed = await deltaOf(here, [LOG], {
+            since: incoming.cursor,
+            cursor: "3",
+          });
+        return result;
+      });
+    try {
+      expect(await here.sync.applyDelta(incoming)).toMatchObject({
+        outcome: "applied",
+      });
+      expect(echoed).toBeDefined();
+      expect(await here.sync.applyDelta(echoed!)).toMatchObject({
+        outcome: "applied",
+      });
+      expect((await here.records()).map((row) => row.split("=")[0])).toEqual([
+        "s0/base",
+        "s0/local",
+        "s0/remote",
+      ]);
+    } finally {
+      publishing.mockRestore();
+    }
+  });
+
   it("a successful first publication round followed by storage deferral leaves the delta unsettled", async () => {
     const w = await world({ streams: 1, partTargetBytes: 3000 });
     const peer = await w.device("peer");
