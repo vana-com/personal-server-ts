@@ -19,7 +19,7 @@ import type { ConnectionRow, LocalSyncDeps } from "./deps.js";
 import { installControl } from "./lifetime.js";
 import { purgeConnection } from "./purge.js";
 import {
-  shareBackgroundDeadline,
+  shareBackgroundWaitBudget,
   startBackgroundPhase,
 } from "./save-work-admission.js";
 import { insideQueue } from "./slot.js";
@@ -138,7 +138,7 @@ export async function bootstrapConnections(
   const control = await hashes(planned);
   const rows = listed ?? (await planned.registry.listControlRows());
   const failed = failures ?? new Map<string, unknown>();
-  const admit = shareBackgroundDeadline(deps.admitBackgroundPhase);
+  const admit = shareBackgroundWaitBudget(deps.admitBackgroundPhase);
   const controls = rows.flatMap(({ scope, read }) => {
     const parsed = parseScope(scope);
     if (parsed?.kind !== "control") return [];

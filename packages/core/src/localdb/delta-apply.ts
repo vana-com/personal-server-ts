@@ -42,7 +42,7 @@ import { applyLog } from "./log-apply.js";
 import { readLogState } from "./log-state.js";
 import { purgeConnection } from "./purge.js";
 import {
-  shareBackgroundDeadline,
+  shareBackgroundWaitBudget,
   startBackgroundPhase,
 } from "./save-work-admission.js";
 import { insideQueue } from "./slot.js";
@@ -85,7 +85,7 @@ export async function applyRegistryDelta(
   const deps = input.admitBackgroundPhase
     ? {
         ...input,
-        admitBackgroundPhase: shareBackgroundDeadline(
+        admitBackgroundPhase: shareBackgroundWaitBudget(
           input.admitBackgroundPhase,
         ),
       }

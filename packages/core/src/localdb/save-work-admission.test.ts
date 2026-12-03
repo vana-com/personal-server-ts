@@ -1,7 +1,7 @@
 import { afterEach, expect, it, vi } from "vitest";
 import {
   createSaveWorkAdmission,
-  shareBackgroundDeadline,
+  shareBackgroundWaitBudget,
 } from "./save-work-admission.js";
 
 afterEach(() => vi.useRealTimers());
@@ -43,29 +43,35 @@ it("admits the oldest waiting phase at its original deadline during a second sav
   await older;
 });
 
-it("admits an older operation's continuation ahead of a younger phase once its wait expires", async () => {
+it("keeps seven seconds of wait for a later save after spending three on the first", async () => {
   vi.useFakeTimers();
-  const admission = createSaveWorkAdmission({ maxBackgroundWaitMs: 10 });
-  const operation = shareBackgroundDeadline(admission.background)!;
-  await operation(async () => {});
-  await vi.advanceTimersByTimeAsync(20);
+  const admission = createSaveWorkAdmission();
+  const operation = shareBackgroundWaitBudget(admission.background)!;
 
   const first = Promise.withResolvers<void>();
   const firstSave = admission.foreground(() => first.promise, {
-    maxHoldMs: 100,
-  });
-  const deferred = vi.fn(async () => {});
-  const phase = operation(deferred);
-  await vi.advanceTimersByTimeAsync(4);
-  expect(deferred).not.toHaveBeenCalled();
-  first.resolve();
-  await Promise.all([firstSave, phase]);
-
-  const second = Promise.withResolvers<void>();
-  const secondSave = admission.foreground(() => second.promise, {
-    maxHoldMs: 100,
+    maxHoldMs: 20_000,
   });
   const started: string[] = [];
+  const firstPhase = operation(async () => {
+    started.push("first phase");
+  });
+  await vi.advanceTimersByTimeAsync(1_000);
+  const parallelPhase = operation(async () => {
+    started.push("parallel phase");
+  });
+  await vi.advanceTimersByTimeAsync(2_000);
+  expect(started).toEqual([]);
+  first.resolve();
+  await Promise.all([firstSave, firstPhase, parallelPhase]);
+  expect(started).toEqual(["first phase", "parallel phase"]);
+
+  await vi.advanceTimersByTimeAsync(27_000);
+  const second = Promise.withResolvers<void>();
+  const secondSave = admission.foreground(() => second.promise, {
+    maxHoldMs: 20_000,
+  });
+  started.length = 0;
   const younger = admission.background(async () => {
     started.push("younger");
   });
@@ -73,7 +79,7 @@ it("admits an older operation's continuation ahead of a younger phase once its w
     started.push("continuation");
   });
 
-  await vi.advanceTimersByTimeAsync(5);
+  await vi.advanceTimersByTimeAsync(6_999);
   expect(started).toEqual([]);
   await vi.advanceTimersByTimeAsync(1);
   expect(started).toEqual(["continuation"]);

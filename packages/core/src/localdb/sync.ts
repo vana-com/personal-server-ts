@@ -72,7 +72,7 @@ import { ELIGIBLE_CHANGE, PENDING_RUN } from "./publication-work.js";
 import { createRunEndStore } from "./run-end.js";
 import { RUN_OWNS_CONNECTION_LIFETIME } from "./run-generation-guard.js";
 import {
-  shareBackgroundDeadline,
+  shareBackgroundWaitBudget,
   startBackgroundPhase,
   type SaveWorkAdmission,
 } from "./save-work-admission.js";
@@ -182,7 +182,7 @@ export function createLocalSync(
       work: (accountDeps: LocalSyncDeps, ...args: Args) => Promise<Result>,
     ): ((...args: Args) => Promise<Result>) =>
     (...args) => {
-      const admit = shareBackgroundDeadline(admission?.background);
+      const admit = shareBackgroundWaitBudget(admission?.background);
       const accountDeps = admit
         ? { ...deps, admitBackgroundPhase: admit }
         : deps;

@@ -23,13 +23,14 @@ export class SaveWorkAdmissionClosed extends Error {
   }
 }
 
-interface BackgroundDeadline {
-  eligibleAt?: number;
+interface BackgroundWaitBudget {
+  waitedMs: number;
+  waitingSince?: number;
 }
 
 interface WaitingPhase {
   eligibleAt: number;
-  start(): void;
+  start(admittedAt: number): void;
   reject(error: Error): void;
 }
 
@@ -63,7 +64,7 @@ export function createSaveWorkAdmission({
         continue;
       }
       waiting.delete(phase);
-      phase.start();
+      phase.start(now);
     }
     // A continuation can have an earlier deadline than a newer queued phase.
     if (waiting.size > 0) {
@@ -97,18 +98,27 @@ export function createSaveWorkAdmission({
 
     background<T>(
       work: () => Promise<T>,
-      deadline?: BackgroundDeadline,
+      budget?: BackgroundWaitBudget,
     ): Promise<T> {
       if (closed) return Promise.reject(closed);
+      const now = clock.now();
+      if (budget && releaseHolds.size > 0) budget.waitingSince ??= now;
       const eligibleAt =
-        deadline?.eligibleAt ?? clock.now() + maxBackgroundWaitMs;
-      if (deadline && releaseHolds.size > 0) deadline.eligibleAt = eligibleAt;
+        (budget?.waitingSince ?? now) +
+        Math.max(0, maxBackgroundWaitMs - (budget?.waitedMs ?? 0));
       return new Promise((resolve, reject) => {
         waiting.add({
           eligibleAt,
-          // Invoke caller code after admission has updated the queue. This
-          // also forwards a synchronous throw as a promise rejection.
-          start: () => resolve(Promise.resolve().then(work)),
+          start: (admittedAt) => {
+            // Phases waiting together share one interval and spend it once.
+            if (budget?.waitingSince !== undefined) {
+              budget.waitedMs += admittedAt - budget.waitingSince;
+              budget.waitingSince = undefined;
+            }
+            // Invoke caller code after admission has updated the queue, and
+            // forward a synchronous throw as a promise rejection.
+            resolve(Promise.resolve().then(work));
+          },
           reject,
         });
         admitWaiting();
@@ -128,15 +138,15 @@ export function createSaveWorkAdmission({
 
 export type SaveWorkAdmission = ReturnType<typeof createSaveWorkAdmission>;
 
-/** Give each phase of this operation the deadline set at its first deferral.
- * If the caller already bound a deadline, its outer scope still applies.
+/** Give an operation's phases one budget for time spent waiting for saves.
+ * If the caller already bound a budget, its outer scope still applies.
  */
-export function shareBackgroundDeadline(
+export function shareBackgroundWaitBudget(
   admit: SaveWorkAdmission["background"] | undefined,
 ): SaveWorkAdmission["background"] | undefined {
   if (!admit) return undefined;
-  const deadline: BackgroundDeadline = {};
-  return (work) => admit(work, deadline);
+  const budget: BackgroundWaitBudget = { waitedMs: 0 };
+  return (work) => admit(work, budget);
 }
 
 export function startBackgroundPhase<T>(
