@@ -92,10 +92,11 @@ export interface QuestionStore {
   list(filter?: QuestionStoreListFilter): Promise<QuestionRegistration[]>;
   get(questionId: string): Promise<QuestionRegistration | null>;
   insert(registration: QuestionRegistration): Promise<void>;
-  /** Returns the updated row, or null when the id is unknown. */
+  /** Returns null if the row is absent or its creation timestamp has changed. */
   update(
     questionId: string,
     patch: QuestionRegistrationPatch,
+    expectedCreatedAt?: string,
   ): Promise<QuestionRegistration | null>;
   delete(questionId: string): Promise<boolean>;
 }

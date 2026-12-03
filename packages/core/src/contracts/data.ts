@@ -11,6 +11,7 @@ import {
 } from "../ports/index.js";
 import type {
   IndexEntry,
+  LegacyPrecondition,
   NewIndexEntry,
   ScopeSummary,
 } from "../storage/index/types.js";
@@ -66,8 +67,7 @@ export interface LegacyProducerProvenance {
   inputs: Array<{ stream: string; changes_since_token: string }>;
   payload_sha256: string;
 }
-export type LegacyPrecondition =
-  { kind: "none" } | { kind: "match"; version: number };
+export type { LegacyPrecondition } from "../storage/index/types.js";
 
 export interface DataContractErrorBody {
   error: DataContractErrorCode;
@@ -202,6 +202,14 @@ export class VersionSupersededError extends Error {
   }
 }
 
+/** An append found an already published version at its proposed path. */
+export class VersionSlotTakenError extends Error {
+  constructor() {
+    super("A version already occupies the selected timestamp");
+    this.name = "VersionSlotTakenError";
+  }
+}
+
 async function indexWrittenEnvelope(
   storage: IngestDataContractInput["storage"],
   entry: Parameters<IngestDataContractInput["storage"]["insertEntry"]>[0],
@@ -239,11 +247,16 @@ async function commitWrittenEnvelope(
     }
     return result;
   }
-  if (precondition) {
+  const requireUnusedSlot = precondition?.kind === "slot-empty";
+  if (precondition && !requireUnusedSlot) {
     throw new Error("Conditional legacy writes require atomic storage support");
   }
   if (storage.writeEnvelopeAndIndex) {
-    const indexed = await storage.writeEnvelopeAndIndex(envelope, entry);
+    const indexed = requireUnusedSlot
+      ? await storage.writeEnvelopeAndIndex(envelope, entry, {
+          requireUnusedSlot: true,
+        })
+      : await storage.writeEnvelopeAndIndex(envelope, entry);
     return {
       ok: true,
       writeResult: {
@@ -252,6 +265,14 @@ async function commitWrittenEnvelope(
         sizeBytes: indexed.sizeBytes,
       },
     };
+  }
+  if (requireUnusedSlot) {
+    const stored = storage.findEntry({
+      scope: envelope.scope,
+      at: envelope.collectedAt,
+    });
+    if (stored?.collectedAt === envelope.collectedAt)
+      throw new VersionSlotTakenError();
   }
   const writeResult = await storage.writeEnvelope(envelope);
   await indexWrittenEnvelope(storage, {

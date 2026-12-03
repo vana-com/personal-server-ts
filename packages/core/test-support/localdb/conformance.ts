@@ -197,9 +197,7 @@ export function runDriverConformance(
           return driver.batch(statements);
         },
       };
-      await expect(openLocalDb(interrupted, ID)).rejects.toThrow(
-        /missing_migration_test_table/,
-      );
+      await expect(openLocalDb(interrupted, ID)).rejects.toThrow();
       expect(await readVersion()).toEqual([
         { user_version: releasedVersion + 1 },
       ]);

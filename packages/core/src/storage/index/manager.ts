@@ -1,6 +1,7 @@
 import type {
   IndexEntry,
   IndexListOptions,
+  LegacyPrecondition,
   NewIndexEntry,
   ScopeSummary,
 } from "./types.js";
@@ -16,7 +17,7 @@ export interface IndexManager {
   insertIfCurrent(
     hold: LegacyWriteHold,
     entry: NewIndexEntry,
-    precondition?: { kind: "none" } | { kind: "match"; version: number },
+    precondition?: LegacyPrecondition,
   ):
     | { ok: true; entry: IndexEntry }
     | {

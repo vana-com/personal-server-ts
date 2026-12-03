@@ -214,6 +214,28 @@ describe("verifyDataReadPolicy", () => {
     ).rejects.toMatchObject({ errorCode: "GRANT_EXPIRED" });
   });
 
+  it("rejects a grant at its exact read deadline", async () => {
+    const expiresAt = "2026-12-03T12:00:00.321Z";
+    using _now = vi.spyOn(Date, "now").mockReturnValue(Date.parse(expiresAt));
+    const grant = makeGrant({ expiresAt });
+    await expect(
+      verifyDataReadPolicy(
+        {
+          signer: BUILDER_ADDRESS,
+          grantId: grant.id,
+          requestedScope: "instagram.profile",
+          serverOwner: "0xOwner",
+        },
+        {
+          authSessionVerifier: {
+            getBuilder: vi.fn().mockResolvedValue(builder),
+          },
+          grantVerifier: { getGrant: vi.fn().mockResolvedValue(grant) },
+        },
+      ),
+    ).rejects.toMatchObject({ errorCode: "GRANT_EXPIRED" });
+  });
+
   it("accepts ISO expiresAt timestamps from the current DPv2 gateway", async () => {
     const grant = makeGrant({
       expiresAt: new Date(Date.now() + 60 * 60 * 1000).toISOString(),
