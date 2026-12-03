@@ -4,8 +4,9 @@ import {
   ServerConfigSchema,
   withCurrentInferenceModel,
 } from "@opendatalabs/personal-server-ts-core/schemas";
-import { deriveScopeKey } from "@opendatalabs/vana-sdk/browser";
-import { legacyMasterKey } from "@opendatalabs/personal-server-ts-core/keys";
+import type { Keyring } from "@opendatalabs/vana-sdk/browser";
+import { createOwnerKeyring } from "@opendatalabs/personal-server-ts-core/keys";
+import { nonBlobKey } from "./owner-keyring.js";
 import type {
   ServerAccount,
   SignTypedDataParams,
@@ -136,8 +137,9 @@ function toArrayBuffer(bytes: Uint8Array): ArrayBuffer {
   return copy.buffer;
 }
 
-async function importAesKey(masterKey: Uint8Array): Promise<CryptoKey> {
-  const identityKey = deriveScopeKey(masterKey, "ps-lite.server-identity");
+async function importAesKey(keyring: Keyring): Promise<CryptoKey> {
+  // Spec 7: the legacy signature of a migrated owner, else the DRK; same label.
+  const identityKey = nonBlobKey(keyring, "ps-lite.server-identity");
   // deriveScopeKey returns a bare Uint8Array (ArrayBufferLike-backed under
   // vana-sdk 3.14.0's types), which no longer satisfies importKey's
   // BufferSource. Copy into a fresh ArrayBuffer-backed view.
@@ -152,10 +154,10 @@ async function importAesKey(masterKey: Uint8Array): Promise<CryptoKey> {
 
 async function encryptPrivateKey(
   privateKey: `0x${string}`,
-  ownerSignature: `0x${string}`,
+  keyring: Keyring,
 ): Promise<PsLiteEncryptedPrivateKey> {
   const iv = crypto.getRandomValues(new Uint8Array(12));
-  const key = await importAesKey(legacyMasterKey(ownerSignature));
+  const key = await importAesKey(keyring);
   const plaintext = new TextEncoder().encode(privateKey);
   const ciphertext = new Uint8Array(
     await crypto.subtle.encrypt({ name: "AES-GCM", iv }, key, plaintext),
@@ -169,9 +171,9 @@ async function encryptPrivateKey(
 
 async function decryptPrivateKey(
   encrypted: PsLiteEncryptedPrivateKey,
-  ownerSignature: `0x${string}`,
+  keyring: Keyring,
 ): Promise<`0x${string}`> {
-  const key = await importAesKey(legacyMasterKey(ownerSignature));
+  const key = await importAesKey(keyring);
   const iv = base64ToBytes(encrypted.iv);
   const ciphertext = base64ToBytes(encrypted.ciphertext);
   const plaintext = await crypto.subtle.decrypt(
@@ -686,9 +688,15 @@ export async function savePsLiteRelayState(
 
 export async function loadOrCreatePsLiteServerIdentity(params: {
   store: PsLiteStateStore;
-  ownerSignature: `0x${string}`;
+  /** Legacy input; turned into a keyring with `createOwnerKeyring`. */
+  ownerSignature?: `0x${string}`;
+  /** The owner's keyring; takes precedence over `ownerSignature`. */
+  keyring?: Keyring;
   now?: () => Date;
 }): Promise<PsLiteUnlockedServerIdentity> {
+  const keyring =
+    params.keyring ??
+    createOwnerKeyring({ legacySignature: params.ownerSignature });
   const now = (params.now ?? (() => new Date()))().toISOString();
   const existing =
     await params.store.get<PsLiteEncryptedServerIdentity>(SERVER_IDENTITY_KEY);
@@ -696,7 +704,7 @@ export async function loadOrCreatePsLiteServerIdentity(params: {
   if (existing) {
     const privateKey = await decryptPrivateKey(
       existing.encryptedPrivateKey,
-      params.ownerSignature,
+      keyring,
     );
     const account = accountFromPrivateKey(privateKey);
     if (account.address.toLowerCase() !== existing.address.toLowerCase()) {
@@ -711,10 +719,7 @@ export async function loadOrCreatePsLiteServerIdentity(params: {
     version: 1,
     address: account.address,
     publicKey: account.publicKey,
-    encryptedPrivateKey: await encryptPrivateKey(
-      privateKey,
-      params.ownerSignature,
-    ),
+    encryptedPrivateKey: await encryptPrivateKey(privateKey, keyring),
     createdAt: now,
     updatedAt: now,
   };

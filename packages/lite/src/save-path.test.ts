@@ -8,7 +8,10 @@ import { testStampClock } from "../../core/src/test-utils/stamp-clock.js";
 // a fixed delay, so what overlaps and what waits for what shows in the times.
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { privateKeyToAccount } from "viem/accounts";
-import { signOwnerMasterKey } from "@opendatalabs/personal-server-ts-core/keys";
+import {
+  createOwnerKeyring,
+  signOwnerMasterKey,
+} from "@opendatalabs/personal-server-ts-core/keys";
 import {
   TOMBSTONE_DATA_HASH,
   TOMBSTONE_METADATA_HASH,
@@ -616,7 +619,9 @@ describe("phone-sized full collection publication", () => {
       putMs: 520,
     });
     const intake = server.streamSyncIntake!;
-    const keys = createStreamSyncKeyPorts(ownerSignature);
+    const keys = createStreamSyncKeyPorts(
+      createOwnerKeyring({ legacySignature: ownerSignature }),
+    );
     // Optional bridge-latency sensitivity probe. Normal tests use real SQLite
     // without an added delay on its query transport.
     const queryDelayMs = Number(process.env.PS_SAVE_REPLAY_SQL_QUERY_MS ?? 0);

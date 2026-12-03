@@ -3,13 +3,17 @@ import type {
   AdditionsRecoveryDiagnostic,
 } from "@opendatalabs/personal-server-ts-core/additions";
 import type { PsLiteAdditionsTransport } from "./additions-transport.js";
+import type { PsLiteKeyringFields } from "./owner-keyring.js";
 
 export interface AdditionsWorkerInit {
   ownerAddress: string;
   network: string;
   gatewayUrl: string;
   storageEndpoint: string;
-  masterKey: Uint8Array;
+  /** The owner's keyring as raw fields (structured-clone safe). */
+  keyring: PsLiteKeyringFields;
+  /** Writer rule: checkpoints are written framed under the DRK while true. */
+  drkActive: boolean;
   byteBudget: number;
   timeBudgetMs: number;
   diagnostics?: boolean;

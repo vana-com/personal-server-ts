@@ -57,7 +57,7 @@ import type {
   DataStoragePort,
 } from "@opendatalabs/personal-server-ts-core/ports";
 import { createGatewayClient } from "@opendatalabs/vana-sdk/browser";
-import { legacyMasterKey } from "@opendatalabs/personal-server-ts-core/keys";
+import type { Keyring } from "@opendatalabs/vana-sdk/browser";
 import {
   createInMemoryWriteProofReplayStore,
   createInMemoryWriteSessionStore,
@@ -99,6 +99,7 @@ import {
   type LiteLegacyStoreRunner,
 } from "./legacy-runner.js";
 import { resolvePsLiteOwner } from "./owner-binding.js";
+import { resolvePsLiteKeyring } from "./owner-keyring.js";
 import { DiagnosticsRecorder } from "./diagnostics.js";
 import {
   assertCompletePsLitePersistenceBundle,
@@ -139,7 +140,22 @@ export interface IndexedDbPsLiteRuntimeOptions extends Omit<
    * fake. Pass `derivatives` (the runtime option) to bypass this wiring.
    */
   inferenceProvider?: InferenceProvider;
-  ownerSignature: `0x${string}`;
+  /**
+   * Legacy boot input: the owner's v1 master signature. Turned into a keyring
+   * with `createOwnerKeyring`, so the derived keys are byte-identical.
+   */
+  ownerSignature?: `0x${string}`;
+  /**
+   * DRK boot input (spec 7): the owner's keyring, with `ownerAddress`. Wins
+   * over `ownerSignature`. Without a legacy signature in it, `ownerAddress`
+   * is required and taken as given (no recovery).
+   */
+  keyring?: Keyring;
+  /**
+   * Writer rule: write blobs framed under the DRK. Defaults to true for a
+   * DRK-only keyring and false otherwise (a migrated owner flips per host).
+   */
+  drkActive?: boolean;
   ownerSyncSigner?: PsLiteOwnerSyncSigner;
   /** Host-owned short-lived access-token broker for external OAuth storage backends. */
   storageCredentials?: PsLiteSyncOptions["storageCredentials"];
@@ -307,9 +323,14 @@ export async function createIndexedDbPsLiteRuntime(
     stateStore,
     config.replication.enabled,
   );
+  const { keyring, drkActive } = resolvePsLiteKeyring(options);
+  const serverOwner = await resolvePsLiteOwner({
+    ownerAddress: options.ownerAddress,
+    keyring,
+  });
   const identity = await loadOrCreatePsLiteServerIdentity({
     store: stateStore,
-    ownerSignature: options.ownerSignature,
+    keyring,
   });
   const tokenStore =
     injected?.tokens ??
@@ -323,10 +344,6 @@ export async function createIndexedDbPsLiteRuntime(
       dbName,
       storeName: "accessLogs",
     });
-  const serverOwner = await resolvePsLiteOwner({
-    ownerAddress: options.ownerAddress,
-    ownerSignature: options.ownerSignature,
-  });
   // One mode, from one place: the account-mode module. Its records live in
   // their own IndexedDB database, never in the data store. Boot does not wait
   // for the Account: before the first answer reads stay legacy and legacy
@@ -459,7 +476,8 @@ export async function createIndexedDbPsLiteRuntime(
       localDbDeviceId: options.localDbDeviceId,
       stateStore,
       storage,
-      ownerSignature: options.ownerSignature,
+      keyring,
+      drkActive,
       accountStorageMode: accountStorageModeFor(
         accountStorageModeOf(accountModeAuthority),
         serverOwner,
@@ -515,7 +533,8 @@ export async function createIndexedDbPsLiteRuntime(
           createReplicationNetworkPorts({
             config,
             owner,
-            masterKey: legacyMasterKey(options.ownerSignature),
+            keyring,
+            drkActive,
             storage: objectStorage,
             gateway,
             feed:

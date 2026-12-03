@@ -93,7 +93,6 @@ import {
   createGatewayClient,
   type GatewayClient,
 } from "@opendatalabs/vana-sdk/browser";
-import { legacyMasterKey } from "@opendatalabs/personal-server-ts-core/keys";
 import { eraseLegacyScopesOf } from "@opendatalabs/personal-server-ts-core/legacy-projection";
 import {
   withCancellableRegistration,
@@ -103,6 +102,8 @@ import {
 import type { LineageGatewayPort } from "@opendatalabs/personal-server-ts-core/lineage";
 import type { PsLiteStateStore } from "./state.js";
 import { resolvePsLiteOwner } from "./owner-binding.js";
+import { keyringFields, resolvePsLiteKeyring } from "./owner-keyring.js";
+import type { Keyring } from "@opendatalabs/vana-sdk/browser";
 import {
   createPsLiteAdditionsSession,
   type AdditionsWorkerPort,
@@ -191,7 +192,12 @@ export interface PsLiteSyncOptions {
   stateStore: PsLiteStateStore;
   storage: DataStoragePort & Pick<PsLiteStoragePort, "retirementRows">;
   ownerAddress?: `0x${string}`;
-  ownerSignature: `0x${string}`;
+  /** Legacy key input; turned into a keyring with `createOwnerKeyring`. */
+  ownerSignature?: `0x${string}`;
+  /** The owner's keyring (DRK spec 4.9); wins over `ownerSignature`. Without a legacy signature, `ownerAddress` is required. */
+  keyring?: Keyring;
+  /** Writer rule; defaults to true only for a DRK-only keyring. */
+  drkActive?: boolean;
   serverAccount: ServerAccount;
   /** Uses owner authority for Storage and AddData, without server registration. */
   ownerSyncSigner?: PsLiteOwnerSyncSigner;
@@ -449,9 +455,10 @@ export async function createPsLiteSyncManager(
   ) {
     throw new RangeError("Additions recovery deadline must be 1..120000 ms");
   }
+  const { keyring, drkActive } = resolvePsLiteKeyring(options);
   const serverOwner = await resolvePsLiteOwner({
     ownerAddress: options.ownerAddress,
-    ownerSignature: options.ownerSignature,
+    keyring,
   });
   const syncAccount = options.ownerSyncSigner ?? options.serverAccount;
   if (
@@ -460,7 +467,6 @@ export async function createPsLiteSyncManager(
   ) {
     throw new Error("Owner sync signer must match the verified data owner");
   }
-  const masterKey = legacyMasterKey(options.ownerSignature);
   const gateway =
     options.gateway ??
     withCancellableRegistration(
@@ -508,7 +514,8 @@ export async function createPsLiteSyncManager(
             network: `vana:${options.config.gateway.chainId}:${new URL(options.config.gateway.url).origin}`,
             gatewayUrl: options.config.gateway.url,
             storageEndpoint: resolveVanaStorageEndpoint(options.config),
-            masterKey,
+            keyring: keyringFields(keyring),
+            drkActive,
             byteBudget: additionsByteBudget,
             timeBudgetMs: additionsTimeBudgetMs,
             diagnostics: Boolean(options.diagnostics),
@@ -518,7 +525,7 @@ export async function createPsLiteSyncManager(
             config: options.config,
             ownerAddress: serverOwner,
             stateStore: options.stateStore,
-            masterKey,
+            keyring,
             ownerSigner: boundedSigner,
             storageAudience: options.storageAudience,
             ...(options.config.storage.backend !== "vana"
@@ -701,7 +708,7 @@ export async function createPsLiteSyncManager(
           blobs:
             options.streamSyncBlobs ??
             createStorageStreamSyncBlobs(storageAdapter),
-          keys: createStreamSyncKeyPorts(options.ownerSignature),
+          keys: createStreamSyncKeyPorts(keyring),
           // A reader hashes every segment it applies; noble's Keccak is the
           // largest CPU cost of a first load on a browser's main thread.
           streamCrypto: await wasmStreamCrypto(),
@@ -890,7 +897,8 @@ export async function createPsLiteSyncManager(
         storageAdapter,
         gateway,
         signer,
-        masterKey,
+        keyring,
+        drkActive,
         serverOwner,
         logger: logger as never,
         lineageGateway: options.lineageGateway,
@@ -902,7 +910,7 @@ export async function createPsLiteSyncManager(
         storageAdapter,
         gateway,
         cursor,
-        masterKey,
+        keyring,
         serverOwner,
         logger: logger as never,
         diagnostics: downloadDiagnostics,

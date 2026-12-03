@@ -9,13 +9,17 @@ import {
 import {
   createDataFileEnvelope,
   DataFileEnvelopeSchema,
-  deriveScopeKey,
   encryptWithPassword,
 } from "@opendatalabs/vana-sdk/browser";
 import { NeedsFencedPublicationError } from "@opendatalabs/personal-server-ts-core/publication";
 import { keccak256, stringToHex } from "viem";
 import { decryptBoundedAdditions } from "./additions-crypto.js";
 import { additionsTransfers } from "./additions-protocol.js";
+import {
+  openpgpReadKey,
+  openpgpWriteKey,
+} from "@opendatalabs/personal-server-ts-core/keys";
+import { assertWriterKeyring, keyringFromFields } from "./owner-keyring.js";
 import type {
   AdditionsWorkerInit,
   HostMessage,
@@ -97,12 +101,10 @@ function rpc(
   );
   return result;
 }
-function hex(bytes: Uint8Array) {
-  return Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join(
-    "",
-  );
-}
 function createService(init: AdditionsWorkerInit) {
+  const keyring = keyringFromFields(init.keyring);
+  const drkActive = init.drkActive;
+  assertWriterKeyring(keyring, drkActive);
   // Responses are trusted messages from our own host module; all network JSON is
   // still decoded and schema-validated by the inventory client in this worker.
   const transport = async <K extends HostMethod>(
@@ -197,11 +199,10 @@ function createService(init: AdditionsWorkerInit) {
         [`${scope}/${proof.expectedVersion}`],
         budget,
       );
-      const plaintext = await decryptBoundedAdditions(
-        ciphertext,
-        hex(deriveScopeKey(init.masterKey, scope)),
-        budget,
-      );
+      // Reader rule: the frame names the key; the bounded decrypt sees the
+      // inner OpenPGP message only.
+      const { inner, password } = openpgpReadKey(keyring, scope, ciphertext);
+      const plaintext = await decryptBoundedAdditions(inner, password, budget);
       budget.charge(plaintext.byteLength * 4);
       const envelope = DataFileEnvelopeSchema.parse(
         JSON.parse(new TextDecoder().decode(plaintext)),
@@ -270,8 +271,11 @@ function createService(init: AdditionsWorkerInit) {
     },
   };
   const reported = new Set<string>();
+  const { keyring: _fields, ...settings } = init;
   return createDurableAdditions({
-    ...init,
+    ...settings,
+    keyring,
+    drkActive,
     onRecoveryDiagnostic: init.diagnostics
       ? (event) => {
           const key = JSON.stringify(event);
@@ -330,9 +334,10 @@ function createService(init: AdditionsWorkerInit) {
         );
         const plaintext = new TextEncoder().encode(JSON.stringify(envelope));
         budget.charge(plaintext.byteLength * 8);
-        const encrypted = await encryptWithPassword(
-          plaintext,
-          hex(deriveScopeKey(init.masterKey, scope)),
+        // Writer rule: framed under the DRK while active, else legacy bytes.
+        const writeKey = openpgpWriteKey(keyring, scope, drkActive);
+        const encrypted = writeKey.store(
+          await encryptWithPassword(plaintext, writeKey.password),
         );
         budget.charge(encrypted.byteLength * 2);
         const prepared = {

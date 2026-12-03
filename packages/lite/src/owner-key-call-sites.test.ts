@@ -9,13 +9,17 @@
  * Each test wraps the real factory (it still runs) and compares the key it
  * receives with the SDK's `deriveMasterKey`, which is independent of the owner
  * module. The signature is the high-s vector (v = 0x1c).
+ *
+ * The key now travels as `keyring.legacyMasterSig` (DRK spec 4.9); the
+ * signature path still yields exactly those bytes and writes unframed
+ * (`drkActive` false). The DRK-only cases pin the keyring boot input.
  */
 
 import { IDBFactory } from "fake-indexeddb";
 import { afterEach, expect, it, vi } from "vitest";
 import { privateKeyToAccount } from "viem/accounts";
 import { bytesToHex, type Hex } from "viem";
-import { deriveMasterKey } from "@opendatalabs/vana-sdk/browser";
+import { createKeyring, deriveMasterKey } from "@opendatalabs/vana-sdk/browser";
 import { ServerConfigSchema } from "@opendatalabs/personal-server-ts-core/schemas";
 import * as SyncManagerModule from "@opendatalabs/personal-server-ts-core/sync/manager";
 import * as HostPortsModule from "@opendatalabs/personal-server-ts-core/replication/host-ports";
@@ -102,8 +106,34 @@ it("gives the Lite sync manager the legacy master key for upload and download", 
   const calls = vi.mocked(SyncManagerModule.createSyncManager).mock.calls;
   expect(calls.length).toBeGreaterThan(0);
   const [uploadDeps, downloadDeps] = calls.at(-1)!;
-  expect(bytesToHex(uploadDeps.masterKey)).toBe(SDK_LEGACY_KEY);
-  expect(bytesToHex(downloadDeps.masterKey)).toBe(SDK_LEGACY_KEY);
+  expect(bytesToHex(uploadDeps.keyring.legacyMasterSig!)).toBe(SDK_LEGACY_KEY);
+  expect(uploadDeps.keyring.drk).toBeUndefined();
+  expect(uploadDeps.drkActive).toBe(false);
+  expect(bytesToHex(downloadDeps.keyring.legacyMasterSig!)).toBe(
+    SDK_LEGACY_KEY,
+  );
+});
+
+it("gives the Lite sync manager a DRK-only keyring that writes framed", async () => {
+  vi.stubGlobal("indexedDB", new IDBFactory());
+  const account = privateKeyToAccount(`0x${"12".repeat(32)}`);
+  const keyring = createKeyring({ drk: new Uint8Array(32).fill(3) });
+  await createPsLiteSyncManager({
+    config: ServerConfigSchema.parse({}),
+    storage: createMemoryPsLiteStorage(),
+    stateStore: createIndexedDbPsLiteStateStore({
+      dbName: crypto.randomUUID(),
+    }),
+    ownerAddress: account.address,
+    keyring,
+    serverAccount: account,
+  });
+  const [uploadDeps, downloadDeps] = vi
+    .mocked(SyncManagerModule.createSyncManager)
+    .mock.calls.at(-1)!;
+  expect(uploadDeps.keyring).toBe(keyring);
+  expect(uploadDeps.drkActive).toBe(true);
+  expect(downloadDeps.keyring).toBe(keyring);
 });
 
 it("gives the Lite replication network ports the legacy master key", async () => {
@@ -154,5 +184,8 @@ it("gives the Lite replication network ports the legacy master key", async () =>
   const calls = vi.mocked(HostPortsModule.createReplicationNetworkPorts).mock
     .calls;
   expect(calls.length).toBeGreaterThan(0);
-  expect(bytesToHex(calls.at(-1)![0].masterKey)).toBe(SDK_LEGACY_KEY);
+  expect(bytesToHex(calls.at(-1)![0].keyring.legacyMasterSig!)).toBe(
+    SDK_LEGACY_KEY,
+  );
+  expect(calls.at(-1)![0].drkActive).toBe(false);
 });
