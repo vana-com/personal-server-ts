@@ -173,8 +173,8 @@ export interface LogApplyContext {
   readonly keyCheck: string;
   readonly hashes: ControlHashes;
   /**
-   * The registry's row for the log from a listing the caller holds. A row
-   * behind this device's position is read again (see `applyLog`).
+   * The log row from the caller's listing. Refresh a row behind or naming a
+   * different head at this device's position before trusting it.
    */
   readonly read?: Awaited<ReturnType<LocalSyncDeps["registry"]["read"]>>;
 }
@@ -198,14 +198,16 @@ export async function applyLog(
   const rebase = async (registry: readonly SegmentRef[], why: string) => {
     if (rebased) throw new LogDivergedError(why);
     await rebaseOnLog(deps, connectionId, context, local, registry);
-    return applyLog(deps, connectionId, context, true);
+    return applyLog(deps, connectionId, { ...context, read: undefined }, true);
   };
-  // A listed row is a hint taken before this apply. One behind this device can
-  // be a listing taken before this device's own later commit, so it is read
-  // again before it is believed.
+  const lastRef = local.refs.at(-1);
   const listed = context.read;
   const read =
-    listed === undefined || (listed.found && listed.version < local.position)
+    listed === undefined ||
+    (listed.found &&
+      (listed.version < local.position ||
+        (listed.version === local.position &&
+          lastRef?.dataHash.toLowerCase() !== listed.dataHash.toLowerCase())))
       ? await deps.registry.read(scope)
       : listed;
   const classification = classifyStreamRow(read, context.hashes);
@@ -366,7 +368,6 @@ export async function applyLog(
     }
   }
 
-  const lastRef = local.refs.at(-1);
   if (
     read.version === local.position &&
     lastRef?.dataHash.toLowerCase() === read.dataHash.toLowerCase() &&

@@ -155,6 +155,7 @@ describe("a change delta", () => {
     expect(t.applyDelta).toHaveBeenCalledWith(
       expect.anything(),
       new Map([["fixture", 0]]),
+      expect.anything(),
     );
     expect(t.cycle).toHaveBeenCalledTimes(1);
     expect(capture).toHaveBeenCalledTimes(2);
@@ -193,7 +194,7 @@ describe("a change delta", () => {
     await settled(t);
     const d = delta("7", "8");
     await answer(t, d, "8");
-    expect(t.applyDelta).toHaveBeenCalledWith(d);
+    expect(t.applyDelta).toHaveBeenCalledWith(d, undefined, expect.anything());
     expect(t.cycle).not.toHaveBeenCalled();
     expect(t.canSync).not.toHaveBeenCalled();
     // Settled at 8: the next answer's delta starts there, and the timer has

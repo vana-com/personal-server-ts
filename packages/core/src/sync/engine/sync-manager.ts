@@ -32,6 +32,10 @@ import type {
   TombstoneFinalityPort,
 } from "../../ports/index.js";
 import type { LegacyWriteSeal } from "../../storage/legacy-write-seal.js";
+import {
+  createBackgroundWaitBudget,
+  type BackgroundWaitBudget,
+} from "../../localdb/save-work-admission.js";
 
 /**
  * A cheap read of "did anything in the owner's registry change?": one request,
@@ -127,9 +131,10 @@ export interface SyncManagerOptions {
   accountStorageMode?: Pick<OwnedAccountStorageMode, "read">;
   localSync?: {
     hasPendingPublication?(): Promise<boolean>;
-    cycle(scope?: {
-      readonly connections: readonly string[];
-    }): Promise<unknown>;
+    cycle(
+      scope?: { readonly connections: readonly string[] },
+      budget?: BackgroundWaitBudget,
+    ): Promise<unknown>;
     /**
      * Apply a change delta without the cycle's registry reads, when it can
      * (`applyRegistryDelta`).
@@ -138,6 +143,7 @@ export interface SyncManagerOptions {
     applyDelta(
       delta: RegistryChangeDelta,
       epochs?: ReadonlyMap<string, number>,
+      budget?: BackgroundWaitBudget,
     ): Promise<DeltaApplyResult>;
   };
 
@@ -612,8 +618,9 @@ export function createSyncManager(
   async function runLocalCycle(
     localSync: NonNullable<SyncManagerOptions["localSync"]>,
     scope?: { readonly connections: readonly string[] },
+    budget?: BackgroundWaitBudget,
   ): Promise<unknown> {
-    const report = (await localSync.cycle(scope)) as {
+    const report = (await localSync.cycle(scope, budget)) as {
       connections?: readonly { connectionId: string; status?: string }[];
     } | null;
     const waiting = (report?.connections ?? []).filter(
@@ -657,7 +664,8 @@ export function createSyncManager(
     delta: RegistryChangeDelta,
     heldUpTo: ChangeCursor | undefined,
     startedUnder: ChangeCursor | undefined,
-    epochs?: ReadonlyMap<string, number>,
+    epochs: ReadonlyMap<string, number> | undefined,
+    budget: BackgroundWaitBudget,
   ): Promise<"settle" | "owed" | "full"> {
     const localSync = options?.localSync;
     if (
@@ -672,10 +680,7 @@ export function createSyncManager(
     const started = Date.now();
     let result: DeltaApplyResult;
     try {
-      result =
-        epochs === undefined
-          ? await localSync.applyDelta(delta)
-          : await localSync.applyDelta(delta, epochs);
+      result = await localSync.applyDelta(delta, epochs, budget);
     } catch (error) {
       // Whatever failed is the full pass's to meet and report.
       downloadDeps.logger.warn(
@@ -824,11 +829,12 @@ export function createSyncManager(
         };
         let byDelta: "settle" | "owed" | "full" =
           passDeltas.length === 0 ? "full" : "settle";
+        const budget = createBackgroundWaitBudget();
         let held = heldUpTo;
         for (let i = 0; i < passDeltas.length && byDelta !== "full"; i++) {
           const { delta: d, epochs } = passDeltas[i]!;
           const target = i === passDeltas.length - 1 ? startedUnder : d.cursor;
-          const result = await deltaPass(d, held, target, epochs);
+          const result = await deltaPass(d, held, target, epochs, budget);
           if (result === "full") byDelta = "full";
           else if (result === "owed") byDelta = "owed";
           held = d.cursor;
@@ -854,7 +860,7 @@ export function createSyncManager(
               const report =
                 scope && scope.connections.length === 0
                   ? { connections: [] }
-                  : await runLocalCycle(options.localSync, scope);
+                  : await runLocalCycle(options.localSync, scope, budget);
               lastSync = new Date().toISOString();
               statusMayHaveChanged();
               // Deletion debt is owed work like a backed-off publish: a blob

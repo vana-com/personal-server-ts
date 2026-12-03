@@ -23,14 +23,16 @@ export class SaveWorkAdmissionClosed extends Error {
   }
 }
 
-interface BackgroundWaitBudget {
+export interface BackgroundWaitBudget {
   waitedMs: number;
+  waitingPhases: number;
   waitingSince?: number;
 }
 
 interface WaitingPhase {
   eligibleAt: number;
-  start(admittedAt: number): void;
+  budget?: BackgroundWaitBudget;
+  start(): void;
   reject(error: Error): void;
 }
 
@@ -57,18 +59,39 @@ export function createSaveWorkAdmission({
     if (closed) return;
 
     const now = clock.now();
+    let through: WaitingPhase | undefined;
     let next = Infinity;
     for (const phase of waiting) {
-      if (releaseHolds.size > 0 && phase.eligibleAt > now) {
+      if (releaseHolds.size === 0 || phase.eligibleAt <= now) {
+        through = phase;
+        next = Infinity;
+      } else {
         next = Math.min(next, phase.eligibleAt);
-        continue;
       }
-      waiting.delete(phase);
-      phase.start(now);
     }
-    // A continuation can have an earlier deadline than a newer queued phase.
+    // Admit the due phase along with every predecessor, in queue order.
+    if (through) {
+      for (const phase of waiting) {
+        finishWaiting(phase, now);
+        phase.start();
+        if (phase === through) break;
+      }
+    }
     if (waiting.size > 0) {
       wakeup = clock.setTimeout(admitWaiting, Math.ceil(next - clock.now()));
+    }
+  }
+
+  function finishWaiting(phase: WaitingPhase, now: number) {
+    waiting.delete(phase);
+    const { budget } = phase;
+    if (!budget) return;
+    budget.waitingPhases--;
+    if (budget.waitingSince !== undefined) {
+      // Charge the shared interval once, even if the admitted prefix leaves
+      // a parallel phase from this operation in the queue.
+      budget.waitedMs += now - budget.waitingSince;
+      budget.waitingSince = budget.waitingPhases > 0 ? now : undefined;
     }
   }
 
@@ -102,23 +125,19 @@ export function createSaveWorkAdmission({
     ): Promise<T> {
       if (closed) return Promise.reject(closed);
       const now = clock.now();
-      if (budget && releaseHolds.size > 0) budget.waitingSince ??= now;
+      if (budget) {
+        budget.waitingPhases++;
+        if (releaseHolds.size > 0) budget.waitingSince ??= now;
+      }
       const eligibleAt =
         (budget?.waitingSince ?? now) +
         Math.max(0, maxBackgroundWaitMs - (budget?.waitedMs ?? 0));
       return new Promise((resolve, reject) => {
         waiting.add({
           eligibleAt,
-          start: (admittedAt) => {
-            // Phases waiting together share one interval and spend it once.
-            if (budget?.waitingSince !== undefined) {
-              budget.waitedMs += admittedAt - budget.waitingSince;
-              budget.waitingSince = undefined;
-            }
-            // Invoke caller code after admission has updated the queue, and
-            // forward a synchronous throw as a promise rejection.
-            resolve(Promise.resolve().then(work));
-          },
+          budget,
+          // Run caller code after admission has updated the queue.
+          start: () => resolve(Promise.resolve().then(work)),
           reject,
         });
         admitWaiting();
@@ -130,22 +149,30 @@ export function createSaveWorkAdmission({
       closed = new SaveWorkAdmissionClosed();
       for (const release of releaseHolds) release();
       clearWakeup();
-      for (const phase of waiting) phase.reject(closed);
-      waiting.clear();
+      const now = clock.now();
+      for (const phase of waiting) {
+        finishWaiting(phase, now);
+        phase.reject(closed);
+      }
     },
   };
 }
 
 export type SaveWorkAdmission = ReturnType<typeof createSaveWorkAdmission>;
 
+export function createBackgroundWaitBudget(): BackgroundWaitBudget {
+  return { waitedMs: 0, waitingPhases: 0 };
+}
+
 /** Give an operation's phases one budget for time spent waiting for saves.
  * If the caller already bound a budget, its outer scope still applies.
  */
 export function shareBackgroundWaitBudget(
   admit: SaveWorkAdmission["background"] | undefined,
+  shared?: BackgroundWaitBudget,
 ): SaveWorkAdmission["background"] | undefined {
   if (!admit) return undefined;
-  const budget: BackgroundWaitBudget = { waitedMs: 0 };
+  const budget = shared ?? createBackgroundWaitBudget();
   return (work) => admit(work, budget);
 }
 

@@ -1517,11 +1517,12 @@ async function bootstrapServer(
         localSync: {
           hasPendingPublication: async () =>
             (await localSyncSource()).hasPendingPublication(),
-          cycle: async (scope) => (await localSyncSource()).cycle(scope),
+          cycle: async (scope, budget) =>
+            (await localSyncSource()).cycle(scope, budget),
           captureDeltaEpochs: async () =>
             (await localSyncSource()).captureDeltaEpochs(),
-          applyDelta: async (delta, epochs) =>
-            (await localSyncSource()).applyDelta(delta, epochs),
+          applyDelta: async (delta, epochs, budget) =>
+            (await localSyncSource()).applyDelta(delta, epochs, budget),
         },
       }),
       deleteData,

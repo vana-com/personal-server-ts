@@ -74,6 +74,7 @@ import { RUN_OWNS_CONNECTION_LIFETIME } from "./run-generation-guard.js";
 import {
   shareBackgroundWaitBudget,
   startBackgroundPhase,
+  type BackgroundWaitBudget,
   type SaveWorkAdmission,
 } from "./save-work-admission.js";
 import { createRunIntakeStore } from "./run-intake.js";
@@ -112,13 +113,16 @@ export interface LocalSync {
   readonly blobs: BlobStore;
   hasPendingPublication(): Promise<boolean>;
   /** `/sync/trigger` and the timer: C.4 order, apply then publish. */
-  cycle(scope?: CycleScope): Promise<CycleReport>;
+  cycle(
+    scope?: CycleScope,
+    budget?: BackgroundWaitBudget,
+  ): Promise<CycleReport>;
   /** Publish pending work across the account, with a full cycle as fallback. */
   publish(awaited?: readonly string[]): Promise<CycleReport>;
   /** Publish the connection of a durably ended run. */
   publishRun(runId: string): Promise<CycleReport>;
   /** Apply remote logs without publishing (download hook). */
-  apply(): Promise<void>;
+  apply(budget?: BackgroundWaitBudget): Promise<void>;
   /**
    * Apply a change delta without the cycle's registry reads, or say that a
    * cycle must run (`applyRegistryDelta`). The host serializes answers and
@@ -128,6 +132,7 @@ export interface LocalSync {
   applyDelta(
     delta: RegistryChangeDelta,
     epochs?: ReadonlyMap<string, number>,
+    budget?: BackgroundWaitBudget,
   ): Promise<DeltaApplyResult>;
   /** `/sync/file/:id`: apply and publish that connection, then read. */
   syncConnection(
@@ -177,17 +182,14 @@ export function createLocalSync(
   },
 ): LocalSync {
   const admission = options.saveWorkAdmission;
-  const background =
-    <Args extends unknown[], Result>(
-      work: (accountDeps: LocalSyncDeps, ...args: Args) => Promise<Result>,
-    ): ((...args: Args) => Promise<Result>) =>
-    (...args) => {
-      const admit = shareBackgroundWaitBudget(admission?.background);
-      const accountDeps = admit
-        ? { ...deps, admitBackgroundPhase: admit }
-        : deps;
-      return startBackgroundPhase(admit, () => work(accountDeps, ...args));
-    };
+  const background = <Result>(
+    work: (accountDeps: LocalSyncDeps) => Promise<Result>,
+    budget?: BackgroundWaitBudget,
+  ): Promise<Result> => {
+    const admit = shareBackgroundWaitBudget(admission?.background, budget);
+    const accountDeps = admit ? { ...deps, admitBackgroundPhase: admit } : deps;
+    return startBackgroundPhase(admit, () => work(accountDeps));
+  };
   const retryFirst = options.deleteRetryMs?.first ?? RESUME_RETRY_FIRST_MS;
   const retryMax = options.deleteRetryMs?.max ?? RESUME_RETRY_MAX_MS;
   let intakeStore: ReturnType<typeof createRunIntakeStore> | undefined;
@@ -623,15 +625,16 @@ export function createLocalSync(
   let closing: Promise<void> | undefined;
   return {
     intake: runIntake,
-    hasPendingPublication: background(async () => {
-      const rows = await deps.db.query(`SELECT 1 FROM system_stream_outbox
+    hasPendingPublication: () =>
+      background(async () => {
+        const rows = await deps.db.query(`SELECT 1 FROM system_stream_outbox
         UNION ALL SELECT 1 FROM record_changes JOIN stream_state s
           ON s.connection_id=record_changes.connection_id AND s.stream=record_changes.stream
           WHERE record_changes.seq>s.publish_watermark AND ${ELIGIBLE_CHANGE}
         UNION ALL SELECT 1 FROM runs r JOIN run_streams rs ON rs.run_id=r.run_id
           WHERE ${PENDING_RUN} LIMIT 1`);
-      return rows.length > 0;
-    }),
+        return rows.length > 0;
+      }),
     accessActivity,
     deleter,
     legacyRetirer,
@@ -692,47 +695,52 @@ export function createLocalSync(
           .filter((connector) => !isReservedSystemConnector(connector)),
     },
     blobs: createBlobStore(deps),
-    cycle: background(async (accountDeps, scope?: CycleScope) => {
-      await kickDeletes(true);
-      // A restart resumes an open legacy retirement from its intent row.
-      await legacyRetirer.resume().catch((error: unknown) => {
-        deps.logger.warn(
-          { error },
-          "stream sync: the legacy retirement sweep failed",
+    cycle: (scope, budget) =>
+      background(async (accountDeps) => {
+        await kickDeletes(true);
+        // A restart resumes an open legacy retirement from its intent row.
+        await legacyRetirer.resume().catch((error: unknown) => {
+          deps.logger.warn(
+            { error },
+            "stream sync: the legacy retirement sweep failed",
+          );
+        });
+        let allApplied = true;
+        const report = await runCycle(
+          accountDeps,
+          scope,
+          undefined,
+          (outcome) => {
+            if (outcome.kind !== "applied") allApplied = false;
+          },
         );
-      });
-      let allApplied = true;
-      const report = await runCycle(
-        accountDeps,
-        scope,
-        undefined,
-        (outcome) => {
-          if (outcome.kind !== "applied") allApplied = false;
-        },
-      );
-      if (
-        !scope &&
-        allApplied &&
-        report.connections.every((connection) => connection.error === null)
-      )
-        accountHydrated = true;
-      // Maintenance stages activity for a later publish. It must not delay
-      // the early publish between a collection's admitted batch and its end.
-      await startBackgroundPhase(accountDeps.admitBackgroundPhase, async () => {
-        await accessActivity.drain();
-        await accessActivity.prune();
-        await accessActivity.project();
-      });
-      return report;
-    }),
-    publish: background(async (accountDeps, awaited?: readonly string[]) => {
-      await kickDeletes();
-      const report = await runPublish(accountDeps, awaited);
-      await startBackgroundPhase(accountDeps.admitBackgroundPhase, () =>
-        accessActivity.project(),
-      );
-      return report;
-    }),
+        if (
+          !scope &&
+          allApplied &&
+          report.connections.every((connection) => connection.error === null)
+        )
+          accountHydrated = true;
+        // Maintenance stages activity for a later publish. It must not delay
+        // the early publish between a collection's admitted batch and its end.
+        await startBackgroundPhase(
+          accountDeps.admitBackgroundPhase,
+          async () => {
+            await accessActivity.drain();
+            await accessActivity.prune();
+            await accessActivity.project();
+          },
+        );
+        return report;
+      }, budget),
+    publish: (awaited) =>
+      background(async (accountDeps) => {
+        await kickDeletes();
+        const report = await runPublish(accountDeps, awaited);
+        await startBackgroundPhase(accountDeps.admitBackgroundPhase, () =>
+          accessActivity.project(),
+        );
+        return report;
+      }),
     async publishRun(runId) {
       const assertLive = async () => {
         const [run] = await deps.db.query<{
@@ -754,13 +762,9 @@ export function createLocalSync(
       };
       return runPublishConnection(deps, await assertLive(), assertLive);
     },
-    captureDeltaEpochs: background(() => captureDeleteEpochs(deps.db)),
-    applyDelta: background(
-      async (
-        accountDeps,
-        delta: RegistryChangeDelta,
-        epochs?: ReadonlyMap<string, number>,
-      ) => {
+    captureDeltaEpochs: () => background(() => captureDeleteEpochs(deps.db)),
+    applyDelta: (delta, epochs, budget) =>
+      background(async (accountDeps) => {
         if ((await kickDeletes()).length > 0)
           return { outcome: "cycle", reason: "a delete is pending" };
         const result = await applyRegistryDelta(accountDeps, delta, epochs);
@@ -768,46 +772,46 @@ export function createLocalSync(
           accessActivity.project(),
         );
         return result;
-      },
-    ),
-    apply: background(async (accountDeps) => {
-      await kickDeletes(true);
-      const planned = {
-        ...accountDeps,
-        deleteEpochs: await captureDeleteEpochs(deps.db),
-      };
-      const listed = await deps.registry.listOwnerRows();
-      let failed = false;
-      let allApplied = true;
-      let firstError: unknown;
-      for (const connection of await bootstrapConnections(planned, listed)) {
-        try {
-          const outcome = await startBackgroundPhase(
-            planned.admitBackgroundPhase,
-            () =>
-              applyConnection(
-                planned,
-                connection.connectionId,
-                listed,
-                listed.find((row) => row.scope === connection.connectionId)
-                  ?.read,
-              ),
-          );
-          if (outcome.kind !== "applied") allApplied = false;
-        } catch (error) {
-          if (!failed) firstError = error;
-          failed = true;
+      }, budget),
+    apply: (budget) =>
+      background(async (accountDeps) => {
+        await kickDeletes(true);
+        const planned = {
+          ...accountDeps,
+          deleteEpochs: await captureDeleteEpochs(deps.db),
+        };
+        const listed = await deps.registry.listOwnerRows();
+        let failed = false;
+        let allApplied = true;
+        let firstError: unknown;
+        for (const connection of await bootstrapConnections(planned, listed)) {
+          try {
+            const outcome = await startBackgroundPhase(
+              planned.admitBackgroundPhase,
+              () =>
+                applyConnection(
+                  planned,
+                  connection.connectionId,
+                  listed,
+                  listed.find((row) => row.scope === connection.connectionId)
+                    ?.read,
+                ),
+            );
+            if (outcome.kind !== "applied") allApplied = false;
+          } catch (error) {
+            if (!failed) firstError = error;
+            failed = true;
+          }
         }
-      }
-      if (failed)
-        throw firstError instanceof Error
-          ? firstError
-          : new Error(String(firstError));
-      await startBackgroundPhase(accountDeps.admitBackgroundPhase, () =>
-        accessActivity.project(),
-      );
-      if (allApplied) accountHydrated = true;
-    }),
+        if (failed)
+          throw firstError instanceof Error
+            ? firstError
+            : new Error(String(firstError));
+        await startBackgroundPhase(accountDeps.admitBackgroundPhase, () =>
+          accessActivity.project(),
+        );
+        if (allApplied) accountHydrated = true;
+      }, budget),
     async syncConnection(connectionId) {
       await kickDeletes();
       const report = await syncConnection(deps, connectionId);

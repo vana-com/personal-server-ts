@@ -82,12 +82,55 @@ it("keeps seven seconds of wait for a later save after spending three on the fir
   await vi.advanceTimersByTimeAsync(6_999);
   expect(started).toEqual([]);
   await vi.advanceTimersByTimeAsync(1);
-  expect(started).toEqual(["continuation"]);
+  expect(started).toEqual(["younger", "continuation"]);
   await continuation;
 
   second.resolve();
   await Promise.all([secondSave, younger]);
-  expect(started).toEqual(["continuation", "younger"]);
+  expect(started).toEqual(["younger", "continuation"]);
+});
+
+it("counts a parallel phase's remaining wait after another phase enters with the FIFO prefix", async () => {
+  vi.useFakeTimers();
+  const admission = createSaveWorkAdmission({ maxBackgroundWaitMs: 10 });
+  const operation = shareBackgroundWaitBudget(admission.background)!;
+  const nearDeadline = shareBackgroundWaitBudget(admission.background)!;
+  const hold = () => {
+    const save = Promise.withResolvers<void>();
+    const held = admission.foreground(() => save.promise, { maxHoldMs: 100 });
+    return async () => {
+      save.resolve();
+      await held;
+    };
+  };
+
+  const releaseFirst = hold();
+  const prep = nearDeadline(async () => {});
+  await vi.advanceTimersByTimeAsync(8);
+  await releaseFirst();
+  await prep;
+
+  const releaseSecond = hold();
+  const first = operation(async () => {});
+  const due = nearDeadline(async () => {});
+  const runParallel = vi.fn(async () => {});
+  const parallel = operation(runParallel);
+  await vi.advanceTimersByTimeAsync(2);
+  await Promise.all([first, due]);
+  expect(runParallel).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(3);
+  await releaseSecond();
+  await parallel;
+
+  const releaseThird = hold();
+  const runContinuation = vi.fn(async () => {});
+  const continuation = operation(runContinuation);
+  await vi.advanceTimersByTimeAsync(4);
+  expect(runContinuation).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(1);
+  expect(runContinuation).toHaveBeenCalledOnce();
+  await continuation;
+  await releaseThird();
 });
 
 it.each(["success", "failure"])(

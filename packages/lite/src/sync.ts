@@ -915,20 +915,20 @@ export async function createPsLiteSyncManager(
         localSync: {
           hasPendingPublication: async () =>
             (await getLocalSync()).hasPendingPublication(),
-          cycle: async (scope) => {
+          cycle: async (scope, budget) => {
             const sync = await getLocalSync();
             if (options.registrationReady && !options.registrationReady()) {
               // Binding was verified above; registry and encrypted blob reads
               // confer no server publication authority. No pending writes leave.
-              await sync.apply();
+              await sync.apply(budget);
               return { connections: [] };
             }
-            return sync.cycle(scope);
+            return sync.cycle(scope, budget);
           },
           captureDeltaEpochs: async () =>
             (await getLocalSync()).captureDeltaEpochs(),
-          applyDelta: async (delta, epochs) =>
-            (await getLocalSync()).applyDelta(delta, epochs),
+          applyDelta: async (delta, epochs, budget) =>
+            (await getLocalSync()).applyDelta(delta, epochs, budget),
         },
         ...(changeProbe && { changeProbe }),
         deleteData,
