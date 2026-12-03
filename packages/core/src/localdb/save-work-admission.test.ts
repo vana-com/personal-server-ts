@@ -1,5 +1,8 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { createSaveWorkAdmission } from "./save-work-admission.js";
+import {
+  createSaveWorkAdmission,
+  shareBackgroundDeadline,
+} from "./save-work-admission.js";
 
 afterEach(() => vi.useRealTimers());
 
@@ -38,6 +41,47 @@ it("admits the oldest waiting phase at its original deadline during a second sav
   expect(started).toEqual(["older", "younger"]);
   olderPhase.resolve();
   await older;
+});
+
+it("admits an older operation's continuation ahead of a younger phase once its wait expires", async () => {
+  vi.useFakeTimers();
+  const admission = createSaveWorkAdmission({ maxBackgroundWaitMs: 10 });
+  const operation = shareBackgroundDeadline(admission.background)!;
+  await operation(async () => {});
+  await vi.advanceTimersByTimeAsync(20);
+
+  const first = Promise.withResolvers<void>();
+  const firstSave = admission.foreground(() => first.promise, {
+    maxHoldMs: 100,
+  });
+  const deferred = vi.fn(async () => {});
+  const phase = operation(deferred);
+  await vi.advanceTimersByTimeAsync(4);
+  expect(deferred).not.toHaveBeenCalled();
+  first.resolve();
+  await Promise.all([firstSave, phase]);
+
+  const second = Promise.withResolvers<void>();
+  const secondSave = admission.foreground(() => second.promise, {
+    maxHoldMs: 100,
+  });
+  const started: string[] = [];
+  const younger = admission.background(async () => {
+    started.push("younger");
+  });
+  const continuation = operation(async () => {
+    started.push("continuation");
+  });
+
+  await vi.advanceTimersByTimeAsync(5);
+  expect(started).toEqual([]);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(started).toEqual(["continuation"]);
+  await continuation;
+
+  second.resolve();
+  await Promise.all([secondSave, younger]);
+  expect(started).toEqual(["continuation", "younger"]);
 });
 
 it.each(["success", "failure"])(

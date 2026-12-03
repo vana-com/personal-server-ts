@@ -23,6 +23,10 @@ export class SaveWorkAdmissionClosed extends Error {
   }
 }
 
+interface BackgroundDeadline {
+  eligibleAt?: number;
+}
+
 interface WaitingPhase {
   eligibleAt: number;
   start(): void;
@@ -37,7 +41,7 @@ export function createSaveWorkAdmission({
   clock = systemClock,
 }: { maxBackgroundWaitMs?: number; clock?: AdmissionClock } = {}) {
   const releaseHolds = new Set<() => void>();
-  const waiting: WaitingPhase[] = [];
+  const waiting = new Set<WaitingPhase>();
   let wakeup: AdmissionTimer | undefined;
   let closed: Error | undefined;
 
@@ -52,19 +56,18 @@ export function createSaveWorkAdmission({
     if (closed) return;
 
     const now = clock.now();
-    let count = 0;
+    let next = Infinity;
     for (const phase of waiting) {
-      if (releaseHolds.size > 0 && phase.eligibleAt > now) break;
+      if (releaseHolds.size > 0 && phase.eligibleAt > now) {
+        next = Math.min(next, phase.eligibleAt);
+        continue;
+      }
+      waiting.delete(phase);
       phase.start();
-      count++;
     }
-    waiting.splice(0, count);
-    const oldest = waiting[0];
-    if (oldest) {
-      wakeup = clock.setTimeout(
-        admitWaiting,
-        Math.ceil(oldest.eligibleAt - clock.now()),
-      );
+    // A continuation can have an earlier deadline than a newer queued phase.
+    if (waiting.size > 0) {
+      wakeup = clock.setTimeout(admitWaiting, Math.ceil(next - clock.now()));
     }
   }
 
@@ -92,11 +95,17 @@ export function createSaveWorkAdmission({
       }
     },
 
-    background<T>(work: () => Promise<T>): Promise<T> {
+    background<T>(
+      work: () => Promise<T>,
+      deadline?: BackgroundDeadline,
+    ): Promise<T> {
       if (closed) return Promise.reject(closed);
+      const eligibleAt =
+        deadline?.eligibleAt ?? clock.now() + maxBackgroundWaitMs;
+      if (deadline && releaseHolds.size > 0) deadline.eligibleAt = eligibleAt;
       return new Promise((resolve, reject) => {
-        waiting.push({
-          eligibleAt: clock.now() + maxBackgroundWaitMs,
+        waiting.add({
+          eligibleAt,
           // Invoke caller code after admission has updated the queue. This
           // also forwards a synchronous throw as a promise rejection.
           start: () => resolve(Promise.resolve().then(work)),
@@ -111,12 +120,24 @@ export function createSaveWorkAdmission({
       closed = new SaveWorkAdmissionClosed();
       for (const release of releaseHolds) release();
       clearWakeup();
-      for (const phase of waiting.splice(0)) phase.reject(closed);
+      for (const phase of waiting) phase.reject(closed);
+      waiting.clear();
     },
   };
 }
 
 export type SaveWorkAdmission = ReturnType<typeof createSaveWorkAdmission>;
+
+/** Give each phase of this operation the deadline set at its first deferral.
+ * If the caller already bound a deadline, its outer scope still applies.
+ */
+export function shareBackgroundDeadline(
+  admit: SaveWorkAdmission["background"] | undefined,
+): SaveWorkAdmission["background"] | undefined {
+  if (!admit) return undefined;
+  const deadline: BackgroundDeadline = {};
+  return (work) => admit(work, deadline);
+}
 
 export function startBackgroundPhase<T>(
   admit: SaveWorkAdmission["background"] | undefined,

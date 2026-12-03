@@ -180,6 +180,66 @@ it("purges a later tombstone before an ordinary control waits for save admission
   }
 });
 
+it("bootstraps several connections within one wait across overlapping save holds", async () => {
+  const w = await world({ streams: 1 });
+  const source = await w.device("source");
+  const phone = await w.device("phone");
+  await source.run("seed", [{ stream: sName(0), id: "seed" }]);
+  await source.cycle();
+  const active = await phone.deps.registry.read(CONTROL);
+  const scopes = ["first", "second", "third"].map((name) =>
+    controlScope(name, ""),
+  );
+
+  vi.useFakeTimers({ toFake: ["performance", "setTimeout", "clearTimeout"] });
+  const admission = createSaveWorkAdmission();
+  const saves: { finished: () => void; held: Promise<void> }[] = [];
+  const startSave = () => {
+    const save = Promise.withResolvers<void>();
+    const held = admission.foreground(() => save.promise, {
+      maxHoldMs: 20_000,
+    });
+    saves.push({ finished: save.resolve, held });
+  };
+  startSave();
+  const requests = scopes.map(() => barrier());
+  let requested = 0;
+  const admit: SaveWorkAdmission["background"] = (...args) => {
+    const admitted = admission.background(...args);
+    requests[requested++]?.release();
+    return admitted;
+  };
+  const started = performance.now();
+  const bootstrap = bootstrapConnections(
+    { ...phone.deps, admitBackgroundPhase: admit },
+    scopes.map((scope) => ({ scope, read: active })),
+  ).then((rows) => ({ rows, waited: performance.now() - started }));
+  const cleanup = Promise.allSettled([bootstrap]);
+  try {
+    for (const request of requests) {
+      // Let the real SQLite worker finish before advancing the admission clock.
+      await request.reached;
+      if (vi.getTimerCount() === 1) continue; // Only the save expiry is pending.
+      await vi.advanceTimersByTimeAsync(8_000);
+      if (request === requests[0]) {
+        expect(await phone.sync.declarations.connectors()).toEqual([]);
+      }
+      startSave();
+      saves.at(-2)!.finished();
+      await vi.advanceTimersByTimeAsync(2_000);
+    }
+
+    const { rows, waited } = await bootstrap;
+    expect(rows.map((row) => row.connectionId)).toEqual(scopes);
+    expect(waited).toBeLessThanOrEqual(10_000);
+  } finally {
+    admission.close();
+    for (const save of saves) save.finished();
+    await Promise.all([cleanup, ...saves.map((save) => save.held)]);
+    vi.useRealTimers();
+  }
+});
+
 it("isolates a malformed control while bootstrapping a tombstone and an ordinary row", async () => {
   const w = await world({ streams: 1 });
   const source = await w.device("source");

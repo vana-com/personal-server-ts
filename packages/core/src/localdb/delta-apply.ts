@@ -41,7 +41,10 @@ import type { LocalSyncDeps } from "./deps.js";
 import { applyLog } from "./log-apply.js";
 import { readLogState } from "./log-state.js";
 import { purgeConnection } from "./purge.js";
-import { startBackgroundPhase } from "./save-work-admission.js";
+import {
+  shareBackgroundDeadline,
+  startBackgroundPhase,
+} from "./save-work-admission.js";
 import { insideQueue } from "./slot.js";
 import {
   captureDeleteEpochs,
@@ -70,7 +73,7 @@ interface Held {
 }
 
 export async function applyRegistryDelta(
-  deps: LocalSyncDeps,
+  input: LocalSyncDeps,
   delta: RegistryChangeDelta,
   captured?: ReadonlyMap<string, number>,
 ): Promise<DeltaApplyResult> {
@@ -79,6 +82,14 @@ export async function applyRegistryDelta(
   if (delta.gone.length > 0) return cycle("a row was removed");
   if (delta.serversChanged) return cycle("a server registration changed");
 
+  const deps = input.admitBackgroundPhase
+    ? {
+        ...input,
+        admitBackgroundPhase: shareBackgroundDeadline(
+          input.admitBackgroundPhase,
+        ),
+      }
+    : input;
   const current = await captureDeleteEpochs(deps.db);
   const epochs = captured ?? current;
   const planned = { ...deps, deleteEpochs: epochs };

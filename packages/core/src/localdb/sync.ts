@@ -72,6 +72,7 @@ import { ELIGIBLE_CHANGE, PENDING_RUN } from "./publication-work.js";
 import { createRunEndStore } from "./run-end.js";
 import { RUN_OWNS_CONNECTION_LIFETIME } from "./run-generation-guard.js";
 import {
+  shareBackgroundDeadline,
   startBackgroundPhase,
   type SaveWorkAdmission,
 } from "./save-work-admission.js";
@@ -176,13 +177,17 @@ export function createLocalSync(
   },
 ): LocalSync {
   const admission = options.saveWorkAdmission;
-  const accountDeps = admission
-    ? { ...deps, admitBackgroundPhase: admission.background }
-    : deps;
-  const background = <Args extends unknown[], Result>(
-    work: (...args: Args) => Promise<Result>,
-  ): ((...args: Args) => Promise<Result>) =>
-    admission ? (...args) => admission.background(() => work(...args)) : work;
+  const background =
+    <Args extends unknown[], Result>(
+      work: (accountDeps: LocalSyncDeps, ...args: Args) => Promise<Result>,
+    ): ((...args: Args) => Promise<Result>) =>
+    (...args) => {
+      const admit = shareBackgroundDeadline(admission?.background);
+      const accountDeps = admit
+        ? { ...deps, admitBackgroundPhase: admit }
+        : deps;
+      return startBackgroundPhase(admit, () => work(accountDeps, ...args));
+    };
   const retryFirst = options.deleteRetryMs?.first ?? RESUME_RETRY_FIRST_MS;
   const retryMax = options.deleteRetryMs?.max ?? RESUME_RETRY_MAX_MS;
   let intakeStore: ReturnType<typeof createRunIntakeStore> | undefined;
@@ -687,7 +692,7 @@ export function createLocalSync(
           .filter((connector) => !isReservedSystemConnector(connector)),
     },
     blobs: createBlobStore(deps),
-    cycle: background(async (scope?: CycleScope) => {
+    cycle: background(async (accountDeps, scope?: CycleScope) => {
       await kickDeletes(true);
       // A restart resumes an open legacy retirement from its intent row.
       await legacyRetirer.resume().catch((error: unknown) => {
@@ -720,7 +725,7 @@ export function createLocalSync(
       });
       return report;
     }),
-    publish: background(async (awaited?: readonly string[]) => {
+    publish: background(async (accountDeps, awaited?: readonly string[]) => {
       await kickDeletes();
       const report = await runPublish(accountDeps, awaited);
       await startBackgroundPhase(accountDeps.admitBackgroundPhase, () =>
@@ -752,6 +757,7 @@ export function createLocalSync(
     captureDeltaEpochs: background(() => captureDeleteEpochs(deps.db)),
     applyDelta: background(
       async (
+        accountDeps,
         delta: RegistryChangeDelta,
         epochs?: ReadonlyMap<string, number>,
       ) => {
@@ -764,7 +770,7 @@ export function createLocalSync(
         return result;
       },
     ),
-    apply: background(async () => {
+    apply: background(async (accountDeps) => {
       await kickDeletes(true);
       const planned = {
         ...accountDeps,
