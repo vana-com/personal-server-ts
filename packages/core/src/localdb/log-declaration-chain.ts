@@ -93,7 +93,8 @@ export async function validateDeclarationChain(
   if (
     held?.first_position !== null &&
     held?.first_position !== undefined &&
-    head.position < held.first_position
+    head.position < held.first_position &&
+    head.metadata === undefined
   )
     throw new Error("apply: log rewound before its declared boundary");
   if (

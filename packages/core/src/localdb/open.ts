@@ -1,6 +1,8 @@
+import { logApplyWriter, recoverLogApply } from "./log-apply-journal.js";
 import type { SqlDriver } from "./driver.js";
 import { abandonedScratch, ensureScratch } from "./log-scratch.js";
 import { migrate } from "./migrate.js";
+import { LOG_APPLY_JOURNAL_VERSION } from "./schema.js";
 import { TEMP_TABLES } from "./merge.js";
 import type { ViewChangeRecorder, ViewLogger } from "./view-changes.js";
 
@@ -50,7 +52,14 @@ export async function openLocalDb(
   await driver.query("PRAGMA recursive_triggers = OFF");
   await driver.query("PRAGMA synchronous = NORMAL");
   await driver.query(`PRAGMA journal_mode = ${journal}`);
-  await migrate(driver);
+  let recoveredBeforeUpgrade = false;
+  await migrate(driver, async (current) => {
+    if (current < LOG_APPLY_JOURNAL_VERSION) return;
+    // Restore using the schema that wrote the before-images.
+    await assertIdentity(driver, identity);
+    await recoverLogApply(driver);
+    recoveredBeforeUpgrade = true;
+  });
   await driver.batch([
     ...TEMP_TABLES.map((sql) => ({ sql })),
     ...ensureScratch(),
@@ -64,6 +73,18 @@ export async function openLocalDb(
       ],
     },
   ]);
+  await assertIdentity(driver, identity);
+  if (!recoveredBeforeUpgrade) await recoverLogApply(driver);
+  await driver.batch(abandonedScratch());
+  const writer = logApplyWriter(driver);
+  const views = options.viewChanges;
+  return views ? views.recorder.attach(writer, views.logger) : writer;
+}
+
+async function assertIdentity(
+  driver: SqlDriver,
+  identity: LocalDbIdentity,
+): Promise<void> {
   const [meta] = await driver.query<{ owner: string; network: string }>(
     "SELECT owner, network FROM db_meta WHERE id = 1",
   );
@@ -73,9 +94,4 @@ export async function openLocalDb(
   if (meta.network !== identity.network) {
     throw new LocalDbIdentityMismatch("network");
   }
-  // The file is this device's: what another process left in the scratch of the
-  // log's whole-log operations is abandoned (`log-scratch.ts`).
-  await driver.batch(abandonedScratch());
-  const views = options.viewChanges;
-  return views ? views.recorder.attach(driver, views.logger) : driver;
 }

@@ -32,6 +32,10 @@ import type {
   TombstoneFinalityPort,
 } from "../../ports/index.js";
 import type { LegacyWriteSeal } from "../../storage/legacy-write-seal.js";
+import {
+  createBackgroundWaitBudget,
+  type BackgroundWaitBudget,
+} from "../../localdb/save-work-admission.js";
 
 /**
  * A cheap read of "did anything in the owner's registry change?": one request,
@@ -126,10 +130,11 @@ export interface SyncManagerOptions {
   /** Personal Server hosts always supply their owner-bound Account mode. */
   accountStorageMode?: Pick<OwnedAccountStorageMode, "read">;
   localSync?: {
-    hasPendingPublication?(): Promise<boolean>;
-    cycle(scope?: {
-      readonly connections: readonly string[];
-    }): Promise<unknown>;
+    hasPendingPublication?(budget?: BackgroundWaitBudget): Promise<boolean>;
+    cycle(
+      scope?: { readonly connections: readonly string[] },
+      budget?: BackgroundWaitBudget,
+    ): Promise<unknown>;
     /**
      * Apply a change delta without the cycle's registry reads, when it can
      * (`applyRegistryDelta`).
@@ -138,6 +143,7 @@ export interface SyncManagerOptions {
     applyDelta(
       delta: RegistryChangeDelta,
       epochs?: ReadonlyMap<string, number>,
+      budget?: BackgroundWaitBudget,
     ): Promise<DeltaApplyResult>;
   };
 
@@ -434,6 +440,7 @@ export function createSyncManager(
     epochs?: ReadonlyMap<string, number>;
   }[] = [];
   let deltaBarred = false;
+  let queuedPollBudget: BackgroundWaitBudget | undefined;
   // The position the cycle in flight will settle at if it ends clean: the
   // position its pass started under. The held request asks from it (see
   // `since` in `startChangePush`), so a change that lands during the pass
@@ -612,8 +619,9 @@ export function createSyncManager(
   async function runLocalCycle(
     localSync: NonNullable<SyncManagerOptions["localSync"]>,
     scope?: { readonly connections: readonly string[] },
+    budget?: BackgroundWaitBudget,
   ): Promise<unknown> {
-    const report = (await localSync.cycle(scope)) as {
+    const report = (await localSync.cycle(scope, budget)) as {
       connections?: readonly { connectionId: string; status?: string }[];
     } | null;
     const waiting = (report?.connections ?? []).filter(
@@ -657,7 +665,8 @@ export function createSyncManager(
     delta: RegistryChangeDelta,
     heldUpTo: ChangeCursor | undefined,
     startedUnder: ChangeCursor | undefined,
-    epochs?: ReadonlyMap<string, number>,
+    epochs: ReadonlyMap<string, number> | undefined,
+    budget: BackgroundWaitBudget,
   ): Promise<"settle" | "owed" | "full"> {
     const localSync = options?.localSync;
     if (
@@ -672,10 +681,7 @@ export function createSyncManager(
     const started = Date.now();
     let result: DeltaApplyResult;
     try {
-      result =
-        epochs === undefined
-          ? await localSync.applyDelta(delta)
-          : await localSync.applyDelta(delta, epochs);
+      result = await localSync.applyDelta(delta, epochs, budget);
     } catch (error) {
       // Whatever failed is the full pass's to meet and report.
       downloadDeps.logger.warn(
@@ -756,7 +762,14 @@ export function createSyncManager(
       readonly position: ChangeCursor;
     },
     deltaEpochs?: ReadonlyMap<string, number>,
+    pollBudget?: BackgroundWaitBudget,
   ): Promise<void> {
+    if (
+      pollBudget &&
+      (!queuedPollBudget || pollBudget.waitedMs > queuedPollBudget.waitedMs)
+    )
+      queuedPollBudget = pollBudget;
+
     // Prevent concurrent cycles
     if (cycleInFlight) {
       // The follow-up is owed. Its delta, if the request had one, waits for
@@ -773,6 +786,10 @@ export function createSyncManager(
       return cycleInFlight;
     }
 
+    // Capture before scheduling so a poll arriving while this pass is queued
+    // contributes its budget to the follow-up, never to the pass ahead of it.
+    const initialBudget = queuedPollBudget;
+    queuedPollBudget = undefined;
     // One cycle's passes: repeats while a request arrived during a pass.
     const passes = async () => {
       let first = true;
@@ -786,6 +803,10 @@ export function createSyncManager(
             ? [{ delta, epochs: deltaEpochs }]
             : []
           : queuedDeltas;
+        const budget =
+          (first ? initialBudget : queuedPollBudget) ??
+          createBackgroundWaitBudget();
+        if (!first) queuedPollBudget = undefined;
         first = false;
         rerunRequested = false;
         queuedDeltas = [];
@@ -828,7 +849,7 @@ export function createSyncManager(
         for (let i = 0; i < passDeltas.length && byDelta !== "full"; i++) {
           const { delta: d, epochs } = passDeltas[i]!;
           const target = i === passDeltas.length - 1 ? startedUnder : d.cursor;
-          const result = await deltaPass(d, held, target, epochs);
+          const result = await deltaPass(d, held, target, epochs, budget);
           if (result === "full") byDelta = "full";
           else if (result === "owed") byDelta = "owed";
           held = d.cursor;
@@ -854,7 +875,7 @@ export function createSyncManager(
               const report =
                 scope && scope.connections.length === 0
                   ? { connections: [] }
-                  : await runLocalCycle(options.localSync, scope);
+                  : await runLocalCycle(options.localSync, scope, budget);
               lastSync = new Date().toISOString();
               statusMayHaveChanged();
               // Deletion debt is owed work like a backed-off publish: a blob
@@ -1454,17 +1475,24 @@ export function createSyncManager(
     intervalId = setInterval(() => {
       const run = lifecycle;
       void (async () => {
+        const budget = createBackgroundWaitBudget();
         let pending = false;
         try {
-          pending = await (options?.localSync?.hasPendingPublication?.() ??
-            false);
+          pending = await (options?.localSync?.hasPendingPublication?.(
+            budget,
+          ) ?? false);
         } catch {
           // A failed local read cannot prove the cycle is safe to skip.
           pending = true;
         }
         if (run !== lifecycle || !isRunning || paused) return;
         if (!pending && pushCovers()) return;
-        await runCycle(undefined, pending ? undefined : owedScope());
+        await runCycle(
+          undefined,
+          pending ? undefined : owedScope(),
+          undefined,
+          budget,
+        );
       })().catch(() => {
         // Errors already captured in ring buffer
       });
@@ -1645,6 +1673,7 @@ export function createSyncManager(
       rerunRequested = false;
       queuedDeltas = [];
       deltaBarred = false;
+      queuedPollBudget = undefined;
       isRunning = false;
       paused = false;
       owedWhilePaused = false;

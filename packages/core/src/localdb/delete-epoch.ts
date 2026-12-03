@@ -1,5 +1,11 @@
 import type { LocalSyncDeps } from "./deps.js";
-import type { SqlDriver, SqlStatement } from "./driver.js";
+import {
+  forwardBatchChecks,
+  submitBatch,
+  type CheckedBatch,
+  type SqlDriver,
+  type SqlStatement,
+} from "./driver.js";
 import { connectionQueue } from "./queue.js";
 
 const publicationFences = new WeakMap<
@@ -136,6 +142,13 @@ export async function assertDeleteEpoch(
 const unfencedDrivers = new WeakMap<SqlDriver, SqlDriver>();
 
 /** Scratch cleanup may run after a fence trips; it cannot publish rows. */
+export function preserveScratchDriver(
+  scoped: SqlDriver,
+  original: SqlDriver,
+): void {
+  unfencedDrivers.set(scoped, scratchDriver(original));
+}
+
 export function scratchDriver(db: SqlDriver): SqlDriver {
   return unfencedDrivers.get(db) ?? db;
 }
@@ -147,35 +160,39 @@ export function fenceApply(
   epoch: number,
 ): LocalSyncDeps {
   const db = deps.db;
+  const batch: CheckedBatch = async (statements, check) => {
+    try {
+      return await submitBatch(
+        db,
+        [
+          ...statements,
+          {
+            sql: "CREATE TEMP TABLE apply_epoch_guard(ok INTEGER CONSTRAINT apply_delete_epoch CHECK(ok=1))",
+          },
+          {
+            sql: `INSERT INTO apply_epoch_guard SELECT ?=${CURRENT_DELETE_EPOCH} AND ${NO_DELETE_INTENT}`,
+            params: [epoch, connector, connector],
+          },
+          { sql: "DROP TABLE apply_epoch_guard" },
+        ],
+        check,
+      );
+    } catch (error) {
+      if (String(error).includes("apply_delete_epoch"))
+        throw new DeleteEpochChanged(connector);
+      throw error;
+    }
+  };
   const scoped = new Proxy(db, {
     get(target, property) {
-      if (property === "batch")
-        return async (statements: readonly SqlStatement[]) => {
-          try {
-            return await target.batch([
-              ...statements,
-              {
-                sql: "CREATE TEMP TABLE apply_epoch_guard(ok INTEGER CONSTRAINT apply_delete_epoch CHECK(ok=1))",
-              },
-              {
-                sql: `INSERT INTO apply_epoch_guard SELECT ?=${CURRENT_DELETE_EPOCH} AND ${NO_DELETE_INTENT}`,
-                params: [epoch, connector, connector],
-              },
-              { sql: "DROP TABLE apply_epoch_guard" },
-            ]);
-          } catch (error) {
-            if (String(error).includes("apply_delete_epoch"))
-              throw new DeleteEpochChanged(connector);
-            throw error;
-          }
-        };
+      if (property === "batch") return batch;
       const value = Reflect.get(target, property) as unknown;
       return typeof value === "function" ? value.bind(target) : value;
     },
   });
-  unfencedDrivers.set(scoped, scratchDriver(db));
+  preserveScratchDriver(scoped, db);
   return {
     ...deps,
-    db: scoped,
+    db: forwardBatchChecks(scoped, batch),
   };
 }

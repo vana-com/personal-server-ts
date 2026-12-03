@@ -62,6 +62,24 @@ async function peerCommitted() {
   return { w, peer, here };
 }
 
+it("hands an overtaken log delta back to a fresh cycle after rollback", async () => {
+  const { w, here, peer } = await peerCommitted();
+  const expected = await peer.records();
+  await peer.run("rolled-back", [{ stream: sName(0), id: "stale" }], {
+    full: false,
+  });
+  await peer.cycle();
+  const queued = await deltaOf(here, [LOG]);
+  w.gateway.versions.get(LOG)!.pop();
+  await applyConnection(here.deps, CONNECTION_ID);
+  expect(await here.position()).toBe(2);
+
+  const result = await here.sync.applyDelta(queued);
+  expect(result.outcome).toBe("cycle");
+  expect(await here.records()).toEqual(expected);
+  expect(await here.position()).toBe(2);
+});
+
 it("does not land a planned delta after its connector is deleted", async () => {
   const { here } = await peerCommitted();
   const delta = await deltaOf(here, [LOG]);
@@ -825,6 +843,53 @@ describe("publish work created during delta apply", () => {
     expect(await fresh.rows()).toEqual(await a.rows());
   });
 
+  it("settles the applied delta when its own publish is observed before the reply", async () => {
+    const w = await world({ streams: 1 });
+    const peer = await w.device("peer");
+    const here = await w.device("here");
+    const stream = sName(0);
+    await peer.run("base", [{ stream, id: "base" }]);
+    await peer.cycle();
+    await here.cycle();
+    await here.run("local", [{ stream, id: "local" }], { full: false });
+    await peer.run("remote", [{ stream, id: "remote" }], { full: false });
+    await peer.cycle();
+
+    const incoming = await deltaOf(here, [LOG]);
+    let echoed: RegistryChangeDelta | undefined;
+    const post = here.deps.registry.postBatch!.bind(here.deps.registry);
+    const publishing = vi
+      .spyOn(here.deps.registry, "postBatch")
+      .mockImplementation(async (request, signal) => {
+        const result = await post(request, signal);
+        if (
+          result.kind === "committed" &&
+          request.rows.some((row) => row.scope === LOG)
+        )
+          echoed = await deltaOf(here, [LOG], {
+            since: incoming.cursor,
+            cursor: "3",
+          });
+        return result;
+      });
+    try {
+      expect(await here.sync.applyDelta(incoming)).toMatchObject({
+        outcome: "applied",
+      });
+      expect(echoed).toBeDefined();
+      expect(await here.sync.applyDelta(echoed!)).toMatchObject({
+        outcome: "applied",
+      });
+      expect((await here.records()).map((row) => row.split("=")[0])).toEqual([
+        "s0/base",
+        "s0/local",
+        "s0/remote",
+      ]);
+    } finally {
+      publishing.mockRestore();
+    }
+  });
+
   it("a successful first publication round followed by storage deferral leaves the delta unsettled", async () => {
     const w = await world({ streams: 1, partTargetBytes: 3000 });
     const peer = await w.device("peer");
@@ -1530,19 +1595,14 @@ it("failure after control insertion is recoverable by a new sync instance and re
 });
 
 it("a first-create log with another key check fails before committing records", async () => {
-  const { here, delta, w } = await firstCreated();
+  const { here, w } = await firstCreated();
   const segment = (await w.segments()).get(1)!;
   const bytes = encodeSegment({ ...segment, keyCheck: "0123456789abcdef" });
   const { dataHash } = await digestSegment(async (b) => keccak_256(b), bytes);
   await w.innerBlobs.put(`${LOG}/s-${dataHash.slice(2)}`, bytes);
-  const candidate = {
-    ...delta,
-    rows: delta.rows.map((row) =>
-      row.scope === LOG && row.read.found
-        ? { ...row, read: { ...row.read, dataHash } }
-        : row,
-    ),
-  };
+  const heads = w.gateway.versions.get(LOG)!;
+  heads.splice(-1, 1, { ...heads.at(-1)!, dataHash });
+  const candidate = await deltaOf(here, [CONTROL, LOG]);
   await expect(here.sync.applyDelta(candidate)).rejects.toThrow(
     /invalid log segment/,
   );

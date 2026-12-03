@@ -1,5 +1,8 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { createSaveWorkAdmission } from "./save-work-admission.js";
+import {
+  createSaveWorkAdmission,
+  shareBackgroundWaitBudget,
+} from "./save-work-admission.js";
 
 afterEach(() => vi.useRealTimers());
 
@@ -38,6 +41,96 @@ it("admits the oldest waiting phase at its original deadline during a second sav
   expect(started).toEqual(["older", "younger"]);
   olderPhase.resolve();
   await older;
+});
+
+it("keeps seven seconds of wait for a later save after spending three on the first", async () => {
+  vi.useFakeTimers();
+  const admission = createSaveWorkAdmission();
+  const operation = shareBackgroundWaitBudget(admission.background)!;
+
+  const first = Promise.withResolvers<void>();
+  const firstSave = admission.foreground(() => first.promise, {
+    maxHoldMs: 20_000,
+  });
+  const started: string[] = [];
+  const firstPhase = operation(async () => {
+    started.push("first phase");
+  });
+  await vi.advanceTimersByTimeAsync(1_000);
+  const parallelPhase = operation(async () => {
+    started.push("parallel phase");
+  });
+  await vi.advanceTimersByTimeAsync(2_000);
+  expect(started).toEqual([]);
+  first.resolve();
+  await Promise.all([firstSave, firstPhase, parallelPhase]);
+  expect(started).toEqual(["first phase", "parallel phase"]);
+
+  await vi.advanceTimersByTimeAsync(27_000);
+  const second = Promise.withResolvers<void>();
+  const secondSave = admission.foreground(() => second.promise, {
+    maxHoldMs: 20_000,
+  });
+  started.length = 0;
+  const younger = admission.background(async () => {
+    started.push("younger");
+  });
+  const continuation = operation(async () => {
+    started.push("continuation");
+  });
+
+  await vi.advanceTimersByTimeAsync(6_999);
+  expect(started).toEqual([]);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(started).toEqual(["younger", "continuation"]);
+  await continuation;
+
+  second.resolve();
+  await Promise.all([secondSave, younger]);
+  expect(started).toEqual(["younger", "continuation"]);
+});
+
+it("counts a parallel phase's remaining wait after another phase enters with the FIFO prefix", async () => {
+  vi.useFakeTimers();
+  const admission = createSaveWorkAdmission({ maxBackgroundWaitMs: 10 });
+  const operation = shareBackgroundWaitBudget(admission.background)!;
+  const nearDeadline = shareBackgroundWaitBudget(admission.background)!;
+  const hold = () => {
+    const save = Promise.withResolvers<void>();
+    const held = admission.foreground(() => save.promise, { maxHoldMs: 100 });
+    return async () => {
+      save.resolve();
+      await held;
+    };
+  };
+
+  const releaseFirst = hold();
+  const prep = nearDeadline(async () => {});
+  await vi.advanceTimersByTimeAsync(8);
+  await releaseFirst();
+  await prep;
+
+  const releaseSecond = hold();
+  const first = operation(async () => {});
+  const due = nearDeadline(async () => {});
+  const runParallel = vi.fn(async () => {});
+  const parallel = operation(runParallel);
+  await vi.advanceTimersByTimeAsync(2);
+  await Promise.all([first, due]);
+  expect(runParallel).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(3);
+  await releaseSecond();
+  await parallel;
+
+  const releaseThird = hold();
+  const runContinuation = vi.fn(async () => {});
+  const continuation = operation(runContinuation);
+  await vi.advanceTimersByTimeAsync(4);
+  expect(runContinuation).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(1);
+  expect(runContinuation).toHaveBeenCalledOnce();
+  await continuation;
+  await releaseThird();
 });
 
 it.each(["success", "failure"])(

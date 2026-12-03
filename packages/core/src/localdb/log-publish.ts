@@ -1,4 +1,8 @@
 import {
+  ConnectionEvidence,
+  type ValidatedOutcome,
+} from "./log-observation.js";
+import {
   declarationBoundaryStatement,
   readDeclarationBoundary,
 } from "./log-declaration-chain.js";
@@ -1042,7 +1046,7 @@ async function snapshotRound(
   const controlDataHash = hashes.activeData;
   let createControl = false;
   if (connection.control_state !== "active") {
-    const settled = await clock.time("control", () =>
+    const { result: settled } = await clock.time("control", () =>
       establishControl(held, connectionId, connection, hashes),
     );
     if (settled === "create") createControl = true;
@@ -1867,14 +1871,22 @@ function omissionsThatFit(
  * device wrote makes the creation lose, and the row is then read and
  * classified as for any other connection (`readControl`).
  */
+type ControlDecision = ValidatedOutcome<{
+  result: "active" | "create" | PublishResult["outcome"];
+}>;
+
 async function establishControl(
   held: LocalSyncDeps,
   connectionId: string,
   connection: ConnectionRow & { control_state: string },
   hashes: ControlHashes,
-): Promise<"active" | "create" | PublishResult["outcome"]> {
+): Promise<ControlDecision> {
   if (connection.control_state === "absent" && connection.generation === 1)
-    return "create";
+    return new ConnectionEvidence(
+      held,
+      connectionId,
+      controlScope(connection.connector, connection.ns),
+    ).settleWithoutRead("initial-publish", { result: "create" });
   return readControl(held, connectionId, connection, hashes);
 }
 
@@ -1884,30 +1896,44 @@ async function readControl(
   connectionId: string,
   connection: ConnectionRow & { control_state: string },
   hashes: ControlHashes,
-): Promise<"active" | "create" | PublishResult["outcome"]> {
-  const control = controlScope(connection.connector, connection.ns);
-  const state = classifyControl(await held.registry.read(control), hashes);
+): Promise<ControlDecision> {
+  const evidence = new ConnectionEvidence(
+    held,
+    connectionId,
+    controlScope(connection.connector, connection.ns),
+  );
+  const state = classifyControl(await evidence.control(), hashes);
   // Absence creates the row only for a connection this device never saved. A
   // connection this device deleted is absent from the registry too (a delete
   // of a never-saved connection fences nothing), and only an explicit connect
   // starts it again: creating its row here would undo the delete.
   if (state.kind === "absent")
-    return connection.control_state === "absent" && connection.generation === 1
-      ? "create"
-      : "deferred";
+    return evidence.settle({
+      result:
+        connection.control_state === "absent" && connection.generation === 1
+          ? "create"
+          : "deferred",
+    });
   if (state.kind === "deleted") {
-    return (await adoptDelete(held, connectionId, {
-      controlVersion: state.version,
-    })) === "adopted"
-      ? "purged"
-      : "deferred";
+    const adopted = await adoptDelete(
+      held,
+      connectionId,
+      { controlVersion: state.version },
+      evidence,
+    );
+    return adopted.result === "adopted"
+      ? evidence.settle({ result: "purged" })
+      : evidence.settleWithoutRead("newer-local-control", {
+          result: "deferred",
+        });
   }
-  if (state.kind !== "active") return "deferred";
+  if (state.kind !== "active") return evidence.settle({ result: "deferred" });
   if (state.generation !== connection.generation) {
     await applyConnection(held, connectionId);
-    return "deferred";
+    evidence.continueInLifetime();
+    return evidence.settle({ result: "deferred" });
   }
-  return "active";
+  return evidence.settle({ result: "active" });
 }
 
 function markControlActive(
@@ -1967,13 +1993,27 @@ async function controlFailed(
   connectionId: string,
   control: string,
   failure: RegistryRequirementFailure | null,
-): Promise<"purged" | "deferred"> {
+  hashes: ControlHashes,
+): Promise<ValidatedOutcome<{ result: "purged" | "deferred" }>> {
   const verdict = failure ? settleRequirementFailure(failure, control) : null;
-  if (verdict?.kind !== "purge") return "deferred";
-  const adopted = await adoptDelete(held, connectionId, {
-    controlVersion: verdict.controlVersion,
-  });
-  return adopted === "adopted" ? "purged" : "deferred";
+  const evidence = new ConnectionEvidence(held, connectionId, control);
+  if (verdict?.kind !== "purge")
+    return evidence.settleWithoutRead("commit-refused", { result: "deferred" });
+  // The CAS refusal is authoritative for that attempted request. A current
+  // full control receipt authorizes the local purge after reconciliation.
+  const state = classifyControl(await evidence.control(), hashes);
+  if (state.kind !== "deleted") return evidence.settle({ result: "deferred" });
+  const adopted = await adoptDelete(
+    held,
+    connectionId,
+    {
+      controlVersion: state.version,
+    },
+    evidence,
+  );
+  return adopted.result === "adopted"
+    ? evidence.settle({ result: "purged" })
+    : evidence.settleWithoutRead("newer-local-control", { result: "deferred" });
 }
 
 /**
@@ -1994,11 +2034,13 @@ async function commitControl(
   });
   if (answer === null) return "deferred";
   if (answer.kind === "precondition_failed")
-    return controlFailed(held, connectionId, control, answer.failure);
+    return (
+      await controlFailed(held, connectionId, control, answer.failure, hashes)
+    ).result;
   const state =
     answer.kind === "committed"
       ? "active"
-      : await readControl(held, connectionId, connection, hashes);
+      : (await readControl(held, connectionId, connection, hashes)).result;
   if (state === "create") return "retry";
   if (state === "active")
     await held.db.batch([markControlActive(connectionId, connection)]);
@@ -2690,7 +2732,8 @@ async function commitRound(
     await reconcileBeforeRefusal(held, connectionId, entry);
     if (entry.state.kind === "uploaded") transition(entry, "refused");
     return results(
-      await controlFailed(held, connectionId, control, answer.failure),
+      (await controlFailed(held, connectionId, control, answer.failure, hashes))
+        .result,
     );
   }
   if (!(await lifetimeHolds(held, connectionId, connection.generation))) {
@@ -2705,7 +2748,12 @@ async function commitRound(
       : [undefined, answer.rows[0]!];
     if (created?.kind === "conflict") {
       // Another device's row holds the control scope: read it.
-      const state = await readControl(held, connectionId, connection, hashes);
+      const { result: state } = await readControl(
+        held,
+        connectionId,
+        connection,
+        hashes,
+      );
       await reconcileBeforeRefusal(held, connectionId, entry);
       transition(entry, "invalidated");
       if (state === "active") {

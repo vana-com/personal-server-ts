@@ -1,3 +1,4 @@
+import { ConnectionEvidence } from "../../../core/src/localdb/log-observation.js";
 import { testStampClock } from "../../../core/src/test-utils/stamp-clock.js";
 import { keccak_256 } from "@noble/hashes/sha3";
 import { afterEach, expect, it, vi } from "vitest";
@@ -170,6 +171,7 @@ async function reconnected() {
     control_version: 2,
   });
   expect(await w.keys()).toEqual([]);
+  const deleted = await w.registry.read(control);
   // Explicit reconnect: control v3, active.
   await w.run("r2", ["new-1"], { connect: true });
   expect(await w.state()).toMatchObject({
@@ -180,7 +182,7 @@ async function reconnected() {
   // A second run ends with rows committed and unpublished.
   await w.run("r3", ["new-2"]);
   expect(await w.keys()).toEqual(["new-1", "new-2"]);
-  return w;
+  return { ...w, deleted };
 }
 
 it("a stale delete V seen by publish's precondition verdict does not purge the reconnected V+1 lifetime", async () => {
@@ -227,7 +229,12 @@ it("a stale delete V seen by publish's precondition verdict does not purge the r
 
 it("adopting a delete older than the local control version changes nothing", async () => {
   const w = await reconnected();
-  await adoptDelete(w.deps, connectionId, { controlVersion: 2 });
+  const evidence = new ConnectionEvidence(w.deps, connectionId, control);
+  const deleted = await evidence.control(w.deleted);
+  expect(deleted).toMatchObject({ found: true, version: 2 });
+  await expect(
+    adoptDelete(w.deps, connectionId, { controlVersion: 2 }, evidence),
+  ).resolves.toEqual({ result: "stale" });
   expect(await w.state()).toMatchObject({
     control_state: "active",
     control_version: 3,

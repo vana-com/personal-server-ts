@@ -15,7 +15,10 @@ export class LocalDbTooNew extends Error {
 }
 
 /** Runs each missing migration as one batch that ends with its `user_version`. */
-export async function migrate(driver: SqlDriver): Promise<void> {
+export async function migrate(
+  driver: SqlDriver,
+  beforeUpgrade?: (currentVersion: number) => Promise<void>,
+): Promise<void> {
   const [row] = await driver.query<{ user_version: number }>(
     "PRAGMA user_version",
   );
@@ -23,6 +26,7 @@ export async function migrate(driver: SqlDriver): Promise<void> {
   if (current > MIGRATIONS.length) {
     throw new LocalDbTooNew(current, MIGRATIONS.length);
   }
+  if (current < MIGRATIONS.length) await beforeUpgrade?.(current);
   for (let n = current; n < MIGRATIONS.length; n += 1) {
     await driver.batch([
       ...MIGRATIONS[n]!.map((sql) => ({ sql })),
