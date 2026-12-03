@@ -194,4 +194,38 @@ VisibleIsServedPrefix == s.phone.rows \in s.served[s.phone.life]
 NoOvertakenLand == ~s.badLand
 RecommitsVerifiedCurrentLifetime == ~s.badRecommit
 ConvergesWhenQuiet == s.quiet ~> AtQuietHead
+\* This smaller configuration isolates the two observation decisions that
+\* take place outside Land: reporting no work and admitting copied control.
+ObservationInit ==
+  s = [phase |-> "idle", latest |-> "absent", copied |-> FALSE,
+       ready |-> FALSE, landed |-> FALSE]
+
+BeginObservation ==
+  /\ s.phase = "idle"
+  /\ s' = [s EXCEPT !.phase = "reading"]
+
+ReceiveNewEvidence ==
+  /\ s.phase = "reading" /\ s.latest = "absent"
+  /\ s' = [s EXCEPT !.latest = IF Scenario = "copied-control" THEN "tombstone" ELSE "active"]
+
+FinishObservation ==
+  /\ s.phase = "reading" /\ s.latest # "absent"
+  /\ s' = [s EXCEPT !.phase = "selected", !.copied = Scenario = "copied-control"]
+
+SettleObservation ==
+  /\ s.phase = "selected"
+  /\ LET conflict == IF s.copied THEN s.latest = "tombstone" ELSE s.latest = "active"
+     IN s' = [s EXCEPT !.phase = IF ValidateLand /\ conflict THEN "retry" ELSE "done",
+              !.ready = ~s.copied /\ (~ValidateLand \/ ~conflict),
+              !.landed = s.copied /\ (~ValidateLand \/ ~conflict)]
+
+RetryObservation ==
+  /\ s.phase = "retry"
+  /\ s' = [s EXCEPT !.phase = "applied-current"]
+
+ObservationNext == BeginObservation \/ ReceiveNewEvidence \/ FinishObservation \/
+                   SettleObservation \/ RetryObservation
+ObservationSpec == ObservationInit /\ [][ObservationNext]_s
+NoFalseReadiness == ~(s.ready /\ s.latest = "active")
+NoWriteUnderRetiredControl == ~(s.landed /\ s.latest = "tombstone")
 ====

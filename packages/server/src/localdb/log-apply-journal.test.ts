@@ -234,3 +234,55 @@ it("keeps independent stream cursors when undo restores a null checkpoint", asyn
     await db.close();
   }
 });
+
+it("keeps a writer query started ahead of a provisional batch on settled data", async () => {
+  const raw = openBetterSqlite3(":memory:");
+  const read = raw.query.bind(raw);
+  const entered = Promise.withResolvers<void>();
+  const resume = Promise.withResolvers<void>();
+  let paused = false;
+  let physicalReadDone = false;
+  raw.query = (async (...args: Parameters<SqlDriver["query"]>) => {
+    if (paused && args[0] === "SELECT position FROM log_state") {
+      entered.resolve();
+      await resume.promise;
+      const rows = await read(...args);
+      physicalReadDone = true;
+      return rows;
+    }
+    return read(...args);
+  }) as SqlDriver["query"];
+  const db = await openLocalDb(raw, {
+    owner: "0xabc",
+    network: "test",
+    deviceId: "query-then-batch",
+  });
+  try {
+    await db.batch([
+      { sql: "INSERT INTO log_state VALUES ('c',2,0,'[]',NULL)" },
+    ]);
+    paused = true;
+    const reading = db.query("SELECT position FROM log_state");
+    const applied = submitBatch(
+      db,
+      [{ sql: "UPDATE log_state SET position=3 WHERE connection_id='c'" }],
+      Object.assign(() => {}, {
+        afterCommit() {
+          expect(physicalReadDone).toBe(true);
+          throw new Error("undo");
+        },
+      }),
+    );
+    const checked = expect(applied).rejects.toThrow("undo");
+    await entered.promise;
+    resume.resolve();
+    await expect(reading).resolves.toEqual([{ position: 2 }]);
+    await checked;
+    expect(await db.query("SELECT position FROM log_state")).toEqual([
+      { position: 2 },
+    ]);
+  } finally {
+    resume.resolve();
+    await db.close();
+  }
+});

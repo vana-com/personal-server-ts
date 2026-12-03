@@ -26,6 +26,7 @@ import {
 } from "./driver.js";
 import { applyLog } from "./log-apply.js";
 import {
+  assertRegistryObservation,
   LogObservationChanged,
   observeLogGeneration,
   readCurrentLog,
@@ -299,10 +300,27 @@ async function runJob(
       // Hydration can count this placeholder as empty only if both reads agree.
       if (
         initial.kind === "absent" &&
+        logResult.status === "rejected" &&
+        logResult.reason instanceof LogObservationChanged
+      )
+        throw logResult.reason;
+      if (
+        initial.kind === "absent" &&
         logResult.status === "fulfilled" &&
         !logResult.value.found
-      )
+      ) {
+        assertRegistryObservation(
+          locked,
+          controlScope(connection.connector, connection.ns),
+          initial.observation,
+        );
+        assertRegistryObservation(
+          locked,
+          logScope(connection.connector, connection.ns),
+          logResult.value,
+        );
         return { kind: "applied" } as const;
+      }
       if (initial.kind === "deleted") {
         await clearPartial(
           fenceApply(

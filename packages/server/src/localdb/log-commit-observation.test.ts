@@ -1,4 +1,10 @@
 import { afterEach, expect, it, vi } from "vitest";
+import { keccak_256 } from "@noble/hashes/sha3";
+import {
+  controlHashes,
+  deriveKeyCheck,
+} from "@opendatalabs/personal-server-ts-stream-sync";
+import { applyLog } from "../../../core/src/localdb/log-apply.js";
 import { applyConnection } from "../../../core/src/localdb/apply.js";
 import { bootstrapConnections } from "../../../core/src/localdb/bootstrap.js";
 import { applyRegistryDelta } from "../../../core/src/localdb/delta-apply.js";
@@ -7,6 +13,7 @@ import { withRegistryObservations } from "../../../core/src/stream-sync/registry
 import { changeCursorFromWire } from "../../../core/src/stream-sync/ports.js";
 import {
   CONNECTION_ID,
+  CONNECTOR,
   CONTROL,
   LOG,
   OWNER,
@@ -452,4 +459,175 @@ it("replays the restored head after an unconfirmed first-load table swap", async
   expect(swapped).toBe(true);
   expect(await receiver.position()).toBe(2);
   expect(await receiver.records()).toEqual(prefix);
+});
+
+it.each(["log alone", "both absent"])(
+  "does not accept a delayed absent log reply for %s after the first head arrives",
+  async (path) => {
+    const w = await world({ streams: 1 });
+    const source = await w.device("first-publisher");
+    const receiver = await w.device("first-reader");
+    await source.run("first", [{ stream: sName(0), id: "seed" }]);
+    await source.cycle();
+    const controlRead = await receiver.deps.registry.read(CONTROL);
+    if (path === "both absent")
+      await receiver.db.batch([
+        {
+          sql: "INSERT INTO connections(connection_id,connector,ns) VALUES (?,?,'')",
+          params: [CONNECTION_ID, CONNECTOR],
+        },
+      ]);
+    else
+      await bootstrapConnections(
+        receiver.deps,
+        await receiver.deps.registry.listOwnerRows(),
+      );
+    const logRows = w.gateway.versions.get(LOG)!;
+    w.gateway.versions.delete(LOG);
+    const controlRows = w.gateway.versions.get(CONTROL)!;
+    if (path === "both absent") w.gateway.versions.delete(CONTROL);
+
+    const sampled = Promise.withResolvers<void>();
+    const respond = Promise.withResolvers<void>();
+    let held = false;
+    const base = receiver.deps.registry;
+    const registry = withRegistryObservations({
+      ...base,
+      observedHead: undefined,
+      async read(scope, signal) {
+        const row = await base.read(scope, signal);
+        if (scope === LOG && !held) {
+          held = true;
+          expect(row.found).toBe(false);
+          sampled.resolve();
+          await respond.promise;
+        }
+        return row;
+      },
+    });
+    const deps = { ...receiver.deps, registry };
+    const keyCheck = await deriveKeyCheck((msg) =>
+      deps.keys.namespaceHmac(msg),
+    );
+    const hashes = await controlHashes(
+      async (msg) => keccak_256(msg),
+      keyCheck,
+    );
+    const applying =
+      path === "both absent"
+        ? applyConnection(deps, CONNECTION_ID)
+        : deps.queue.run(CONNECTION_ID, "end", () =>
+            applyLog(deps, CONNECTION_ID, {
+              connector: CONNECTOR,
+              ns: "",
+              generation: 1,
+              keyCheck,
+              hashes,
+              controlRead,
+            }),
+          );
+    const drained = Promise.allSettled([applying]);
+    try {
+      await Promise.race([
+        sampled.promise,
+        applying.then(() => {
+          throw new Error("No absent point read");
+        }),
+      ]);
+      w.gateway.versions.set(LOG, logRows);
+      if (path === "both absent") w.gateway.versions.set(CONTROL, controlRows);
+      await registry.read(LOG);
+      respond.resolve();
+      if (path === "both absent") {
+        await expect(applying).resolves.toEqual({ kind: "applied" });
+        expect(await receiver.records()).toEqual(await source.records());
+      } else {
+        await expect(applying).rejects.toThrow(
+          "Registry log or control changed",
+        );
+      }
+    } finally {
+      respond.resolve();
+      await drained;
+    }
+  },
+);
+
+it("refuses a copied active control when a tombstone was observed before log selection", async () => {
+  const { w, phone } = await fixture();
+  const old = { ...(await phone.deps.registry.read(CONTROL)) };
+  await w.tombstone(CONTROL);
+  await phone.deps.registry.read(CONTROL);
+  const keyCheck = await deriveKeyCheck((msg) =>
+    phone.deps.keys.namespaceHmac(msg),
+  );
+  const hashes = await controlHashes(async (msg) => keccak_256(msg), keyCheck);
+  await expect(
+    phone.deps.queue.run(CONNECTION_ID, "end", () =>
+      applyLog(phone.deps, CONNECTION_ID, {
+        connector: CONNECTOR,
+        ns: "",
+        generation: 1,
+        keyCheck,
+        hashes,
+        controlRead: old,
+      }),
+    ),
+  ).rejects.toThrow("Registry log or control changed");
+  expect(await phone.position()).toBe(1);
+});
+
+it("keeps the undo triggers live for a rejected update after a first-load table swap", async () => {
+  const w = await world({ streams: 1 });
+  const source = await w.device("source-for-swap");
+  let swapped = false;
+  let rejectNext = false;
+  const receiver = await w.device("receives-swap", {
+    async batch(statements, commit) {
+      const result = await commit(statements);
+      if (
+        statements.some(
+          ({ sql }) =>
+            sql === "ALTER TABLE bootstrap_records RENAME TO records",
+        )
+      )
+        swapped = true;
+      if (
+        rejectNext &&
+        statements.some(({ sql }) =>
+          sql.startsWith("INSERT INTO log_apply_journal"),
+        )
+      ) {
+        rejectNext = false;
+        w.gateway.versions.get(LOG)!.pop();
+        await receiver.deps.registry.read(LOG);
+      }
+      return result;
+    },
+  });
+  await source.run("seed", [{ stream: sName(0), id: "key", v: 1 }]);
+  await source.cycle();
+  // Missing one old position takes the full first-load path and its swap.
+  await source.run("other", [{ stream: sName(0), id: "other" }], {
+    full: false,
+  });
+  await source.cycle();
+  const deps = {
+    ...receiver.deps,
+    bootstrapFirstLoad: true,
+    progressiveFirstLoad: true,
+  };
+  await bootstrapConnections(deps, await deps.registry.listOwnerRows());
+  await applyConnection(deps, CONNECTION_ID);
+  expect(swapped).toBe(true);
+  const prior = await receiver.records();
+  await source.run("update", [{ stream: sName(0), id: "key", v: 2 }], {
+    full: false,
+  });
+  await source.cycle();
+  rejectNext = true;
+  await applyConnection(deps, CONNECTION_ID);
+  expect(rejectNext).toBe(false);
+  expect(await receiver.position()).toBe(2);
+  expect(await receiver.records()).toEqual(prior);
 });

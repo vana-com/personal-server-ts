@@ -231,6 +231,10 @@ export async function applyLog(
     classification = classifyStreamRow(read, context.hashes);
   }
   deps = guardLogWrites(deps, connectionId, scope, read, context);
+  const noWork = () => {
+    deps.assertLogObservation?.();
+    return { applied: 0 };
+  };
   const [bootstrap] = await deps.db.query<{ generation: number; base: number }>(
     "SELECT generation,base FROM bootstrap_load WHERE connection_id=?",
     [connectionId],
@@ -243,7 +247,7 @@ export async function applyLog(
       deps.progressiveFirstLoad !== true)
   )
     await discardBootstrap(deps, connectionId);
-  if (!read.found || classification === "absent") return { applied: 0 };
+  if (!read.found || classification === "absent") return noWork();
   // Rows an unfinished key-ordered load left (see `log-keyed.ts`) lie beyond
   // this device's position, and only a key-ordered load that covers them may
   // move it. So while the marker stands, no branch below may write a cursor:
@@ -295,15 +299,15 @@ export async function applyLog(
     if (pending !== null)
       throw unfinishedKeyedLoad(pending, "the log is of an ended lifetime");
     // The log of an ended lifetime. A new one begins after its version.
-    if (read.version > local.position)
-      await deps.db.batch([
-        writeLogState(connectionId, {
-          position: read.version,
-          base: read.version,
-          refs: [],
-          snapshot: null,
-        }),
-      ]);
+    if (read.version <= local.position) return noWork();
+    await deps.db.batch([
+      writeLogState(connectionId, {
+        position: read.version,
+        base: read.version,
+        refs: [],
+        snapshot: null,
+      }),
+    ]);
     return { applied: 0 };
   }
 
@@ -389,7 +393,7 @@ export async function applyLog(
     boundary.checked_hash === read.dataHash.toLowerCase() &&
     boundary.checked_metadata_hash === read.metadataHash.toLowerCase()
   )
-    return { applied: 0 };
+    return noWork();
 
   const newest = await fetchSegment(
     deps,
@@ -407,7 +411,7 @@ export async function applyLog(
     // A log of an earlier lifetime holds none of this one. It moves this
     // device's lineage only forward, as the tombstone branch does: at or behind
     // the position it holds, an empty lineage would erase valid references.
-    if (read.version <= local.position) return { applied: 0 };
+    if (read.version <= local.position) return noWork();
     await deps.db.batch([
       writeLogState(connectionId, {
         position: read.version,
@@ -418,7 +422,7 @@ export async function applyLog(
     ]);
     return { applied: 0 };
   }
-  if (head.generation > context.generation) return { applied: 0 };
+  if (head.generation > context.generation) return noWork();
   // This device's first install of the connection's log. What it holds from
   // before goes into the log with its next publish (`log-seed.ts`). An
   // unfinished key-ordered load already passed here at its start.
@@ -584,7 +588,7 @@ export async function applyLog(
     };
   }
   if (tail.length === 0 && snapshot === null && pending === null)
-    return { applied: 0 };
+    return noWork();
   if (progressive)
     return {
       applied: await loadProgressively(

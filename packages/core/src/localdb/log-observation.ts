@@ -101,15 +101,38 @@ export async function readCurrentLog(
   }
   const started = nextRegistryObservation();
   const read = await deps.registry.read(scope);
-  return registryObservation(read)
+  const received = registryObservation(read)
     ? read
     : markRegistryObservation({ ...read }, started);
+  assertRegistryObservation(deps, scope, received);
+  if (
+    started < (connectionObservation(deps, connectionId).invalidatedBefore ?? 0)
+  )
+    throw new LogObservationChanged();
+  return received;
 }
 
 export class LogObservationChanged extends Error {
   constructor() {
     super("Registry log or control changed before apply could land");
   }
+}
+
+/** A point response can arrive last even when it sampled the older head. */
+export function assertRegistryObservation(
+  deps: LocalSyncDeps,
+  scope: string,
+  read: ControlRead,
+): void {
+  const latest = deps.registry.observedHead?.(scope);
+  const basis = registryObservation(read);
+  if (
+    logObservationConflicts(read) ||
+    (latest &&
+      !sameRegistryHead(latest, read) &&
+      (!basis || (registryObservation(latest)?.received ?? 0) > basis.started))
+  )
+    throw new LogObservationChanged();
 }
 
 /** Recover the original observation of a copied reply only when the adapter
@@ -146,8 +169,10 @@ export function guardLogWrites(
     const latestControl = deps.registry.observedHead?.(controlId);
     const newControl =
       latestControl &&
-      (registryObservation(latestControl)?.received ?? 0) >
-        (controlReceived ?? selected);
+      (controlRead && controlReceived === undefined
+        ? !sameRegistryHead(latestControl, controlRead)
+        : (registryObservation(latestControl)?.received ?? 0) >
+          (controlReceived ?? selected));
     const state = newControl && classifyControl(latestControl, hashes);
     const controlChanged =
       (state && (state.kind !== "active" || state.generation !== generation)) ||

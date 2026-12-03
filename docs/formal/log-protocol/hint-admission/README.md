@@ -154,3 +154,19 @@ npx -y everystate@0.4.2 -workers 4 -json -config wide-apply.cfg WideApply2.tla
 
 The fixed model checked **10,915,975 distinct states**. The admission
 model's `fixed.cfg` checked **1,126,853 distinct states**.
+
+## Terminal observation checks
+
+The observation configurations check two decisions before an apply can report
+success or land rows. A point response can report absence after another
+receipt has seen the first head. A copied active control can lack a receipt
+stamp even though a tombstone was already received. The current configurations
+reproduce false readiness and a write under retired control after five states
+each. The corrected configurations take the bounded retry and pass across
+six distinct states each.
+
+```sh
+for config in observation-current-*.cfg observation-fixed-*.cfg; do
+  npx -y everystate@0.4.2 -workers 4 -json -config "$config" HintAdmission.tla
+done
+```
