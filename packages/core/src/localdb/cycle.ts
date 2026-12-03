@@ -10,6 +10,7 @@ import type { ConnectionRow, LocalSyncDeps } from "./deps.js";
 import { publishLog, type CheckPublicationFence } from "./log-publish.js";
 import type { AttemptFailures } from "./partial-load.js";
 import { leavesUnconfirmed, type PublishResult } from "./publish.js";
+import { startBackgroundPhase } from "./save-work-admission.js";
 import { insideQueue } from "./slot.js";
 import { captureDeleteEpochs } from "./delete-epoch.js";
 import { UpdateRequiredError } from "./update-required.js";
@@ -123,12 +124,14 @@ async function cycleOver(
               !exclude.has(connectionId) && !failures.has(connectionId),
           )
           .map(({ connectionId }) =>
-            syncConnection(
-              deps,
-              connectionId,
-              early.get(connectionId),
-              listed,
-              onApply,
+            startBackgroundPhase(deps.admitBackgroundPhase, () =>
+              syncConnection(
+                deps,
+                connectionId,
+                early.get(connectionId),
+                listed,
+                onApply,
+              ),
             ),
           ),
       )),
@@ -185,7 +188,11 @@ async function runScoped(
   const listed = await deps.registry.listOwnerRows();
   return {
     connections: await Promise.all(
-      ids.map((id) => syncConnection(planned, id, early.get(id), listed)),
+      ids.map((id) =>
+        startBackgroundPhase(deps.admitBackgroundPhase, () =>
+          syncConnection(planned, id, early.get(id), listed),
+        ),
+      ),
     ),
   };
 }
@@ -403,7 +410,10 @@ async function publishEarly(
   await Promise.all([
     ...active.map(async ({ connectionId }) => {
       try {
-        const published = await publishLog(deps, connectionId);
+        const published = await startBackgroundPhase(
+          deps.admitBackgroundPhase,
+          () => publishLog(deps, connectionId),
+        );
         early.set(connectionId, { published, error: null });
       } catch (cause) {
         early.set(connectionId, { published: [], error: cause });
@@ -416,7 +426,10 @@ async function publishEarly(
     // cycle's own pass below publishes it, so a deferral is not reported here.
     ...fresh.map(async ({ connectionId }) => {
       try {
-        const published = await publishLog(deps, connectionId);
+        const published = await startBackgroundPhase(
+          deps.admitBackgroundPhase,
+          () => publishLog(deps, connectionId),
+        );
         early.set(connectionId, {
           published: published.filter((r) => r.outcome !== "deferred"),
           error: null,

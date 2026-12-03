@@ -11,11 +11,14 @@ function barrier() {
   return { reached, release };
 }
 
-function counterDriver(beforeReturn: (read: number) => Promise<void>) {
+function counterDriver(
+  beforeReturn: (read: number) => Promise<void>,
+  host: SqlDriver["info"]["host"] = "phone",
+) {
   const versions = new Map<string, number>();
   let reads = 0;
   const driver: SqlDriver = {
-    info: { sqliteVersion: "3.22.0", host: "phone", persistent: true },
+    info: { sqliteVersion: "3.22.0", host, persistent: true },
     async query<R extends Record<string, SqlValue>>() {
       const snapshot = [...versions].map(([id, v]) => ({ id, v }));
       await beforeReturn(++reads);
@@ -23,6 +26,7 @@ function counterDriver(beforeReturn: (read: number) => Promise<void>) {
     },
     async batch(statements) {
       for (const statement of statements) {
+        if (!statement.sql.startsWith("UPDATE connections")) continue;
         const id = String(statement.params?.[0]);
         versions.set(id, (versions.get(id) ?? 0) + 1);
       }
@@ -70,6 +74,43 @@ it("publishes one trailing view change when another commit lands during the read
     await writer.close();
   }
 });
+
+it.each(["node", "web"] as const)(
+  "delivers a valid %s view change while maintenance writes continue",
+  async (host) => {
+    const firstSnapshot = barrier();
+    const letFirstReplyReturn = barrier();
+    const trailingSnapshot = barrier();
+    const letTrailingReplyReturn = barrier();
+    const { driver } = counterDriver(async (read) => {
+      if (read === 2) {
+        firstSnapshot.release();
+        await letFirstReplyReturn.reached;
+      }
+      if (read === 3) {
+        trailingSnapshot.release();
+        await letTrailingReplyReturn.reached;
+      }
+    }, host);
+    const recorder = createViewChanges(createSaveWorkAdmission());
+    const updates: ViewChange[] = [];
+    const unlisten = recorder.subscribe((update) => updates.push(update));
+    const writer = recorder.attach(driver, { warn() {} });
+    try {
+      await moveView(writer, "a");
+      await firstSnapshot.reached;
+      await writer.batch([{ sql: "UPDATE maintenance SET checkpoint=1" }]);
+      letFirstReplyReturn.release();
+      await trailingSnapshot.reached;
+      expect(updates).toEqual([{ connectionIds: ["a"] }]);
+    } finally {
+      unlisten();
+      letFirstReplyReturn.release();
+      letTrailingReplyReturn.release();
+      await writer.close();
+    }
+  },
+);
 
 it("holds one view invalidation through the save receipt and reads the latest committed revisions", async () => {
   const { driver, reads } = counterDriver(async () => {});

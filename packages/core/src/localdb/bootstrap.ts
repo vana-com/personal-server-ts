@@ -18,6 +18,7 @@ import { applyConnection } from "./apply.js";
 import type { ConnectionRow, LocalSyncDeps } from "./deps.js";
 import { installControl } from "./lifetime.js";
 import { purgeConnection } from "./purge.js";
+import { startBackgroundPhase } from "./save-work-admission.js";
 import { insideQueue } from "./slot.js";
 import { captureDeleteEpochs, fenceApply } from "./delete-epoch.js";
 import { UpdateRequiredError } from "./update-required.js";
@@ -139,26 +140,34 @@ export async function bootstrapConnections(
     if (parsed?.kind !== "control") continue;
     const id = connectionId(parsed.connector, parsed.ns);
     try {
-      await deps.queue.run(id, "end", async () => {
-        const locked = insideQueue(planned, id);
-        if (
-          (
-            await deps.db.query(
-              "SELECT 1 FROM delete_intents WHERE connector=?",
-              [parsed.connector],
-            )
-          ).length
-        )
-          return;
-        const connection = await saveControl(
-          locked,
-          parsed.connector,
-          parsed.ns,
-          row.read,
-          control,
-        );
-        await purgeDeleted(locked, connection);
-      });
+      // A received tombstone can recover a delete during a foreground save.
+      const admit =
+        deps.admitBackgroundPhase &&
+        classifyControl(row.read, control).kind !== "deleted"
+          ? deps.admitBackgroundPhase
+          : undefined;
+      await startBackgroundPhase(admit, () =>
+        deps.queue.run(id, "end", async () => {
+          const locked = insideQueue(planned, id);
+          if (
+            (
+              await deps.db.query(
+                "SELECT 1 FROM delete_intents WHERE connector=?",
+                [parsed.connector],
+              )
+            ).length
+          )
+            return;
+          const connection = await saveControl(
+            locked,
+            parsed.connector,
+            parsed.ns,
+            row.read,
+            control,
+          );
+          await purgeDeleted(locked, connection);
+        }),
+      );
     } catch (cause) {
       failed.set(id, cause);
     }

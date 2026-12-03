@@ -117,3 +117,10 @@ export function createSaveWorkAdmission({
 }
 
 export type SaveWorkAdmission = ReturnType<typeof createSaveWorkAdmission>;
+
+export function startBackgroundPhase<T>(
+  admit: SaveWorkAdmission["background"] | undefined,
+  work: () => Promise<T>,
+): Promise<T> {
+  return admit ? admit(work) : work();
+}

@@ -71,7 +71,10 @@ import { onConnectionPurged } from "./purge.js";
 import { ELIGIBLE_CHANGE, PENDING_RUN } from "./publication-work.js";
 import { createRunEndStore } from "./run-end.js";
 import { RUN_OWNS_CONNECTION_LIFETIME } from "./run-generation-guard.js";
-import type { SaveWorkAdmission } from "./save-work-admission.js";
+import {
+  startBackgroundPhase,
+  type SaveWorkAdmission,
+} from "./save-work-admission.js";
 import { createRunIntakeStore } from "./run-intake.js";
 
 /**
@@ -173,6 +176,9 @@ export function createLocalSync(
   },
 ): LocalSync {
   const admission = options.saveWorkAdmission;
+  const accountDeps = admission
+    ? { ...deps, admitBackgroundPhase: admission.background }
+    : deps;
   const background = <Args extends unknown[], Result>(
     work: (...args: Args) => Promise<Result>,
   ): ((...args: Args) => Promise<Result>) =>
@@ -691,9 +697,14 @@ export function createLocalSync(
         );
       });
       let allApplied = true;
-      const report = await runCycle(deps, scope, undefined, (outcome) => {
-        if (outcome.kind !== "applied") allApplied = false;
-      });
+      const report = await runCycle(
+        accountDeps,
+        scope,
+        undefined,
+        (outcome) => {
+          if (outcome.kind !== "applied") allApplied = false;
+        },
+      );
       if (
         !scope &&
         allApplied &&
@@ -702,15 +713,19 @@ export function createLocalSync(
         accountHydrated = true;
       // Maintenance stages activity for a later publish. It must not delay
       // the early publish between a collection's admitted batch and its end.
-      await accessActivity.drain();
-      await accessActivity.prune();
-      await accessActivity.project();
+      await startBackgroundPhase(accountDeps.admitBackgroundPhase, async () => {
+        await accessActivity.drain();
+        await accessActivity.prune();
+        await accessActivity.project();
+      });
       return report;
     }),
     publish: background(async (awaited?: readonly string[]) => {
       await kickDeletes();
-      const report = await runPublish(deps, awaited);
-      await accessActivity.project();
+      const report = await runPublish(accountDeps, awaited);
+      await startBackgroundPhase(accountDeps.admitBackgroundPhase, () =>
+        accessActivity.project(),
+      );
       return report;
     }),
     async publishRun(runId) {
@@ -742,15 +757,17 @@ export function createLocalSync(
       ) => {
         if ((await kickDeletes()).length > 0)
           return { outcome: "cycle", reason: "a delete is pending" };
-        const result = await applyRegistryDelta(deps, delta, epochs);
-        await accessActivity.project();
+        const result = await applyRegistryDelta(accountDeps, delta, epochs);
+        await startBackgroundPhase(accountDeps.admitBackgroundPhase, () =>
+          accessActivity.project(),
+        );
         return result;
       },
     ),
     apply: background(async () => {
       await kickDeletes(true);
       const planned = {
-        ...deps,
+        ...accountDeps,
         deleteEpochs: await captureDeleteEpochs(deps.db),
       };
       const listed = await deps.registry.listOwnerRows();
@@ -759,11 +776,16 @@ export function createLocalSync(
       let firstError: unknown;
       for (const connection of await bootstrapConnections(planned, listed)) {
         try {
-          const outcome = await applyConnection(
-            planned,
-            connection.connectionId,
-            listed,
-            listed.find((row) => row.scope === connection.connectionId)?.read,
+          const outcome = await startBackgroundPhase(
+            planned.admitBackgroundPhase,
+            () =>
+              applyConnection(
+                planned,
+                connection.connectionId,
+                listed,
+                listed.find((row) => row.scope === connection.connectionId)
+                  ?.read,
+              ),
           );
           if (outcome.kind !== "applied") allApplied = false;
         } catch (error) {
@@ -775,7 +797,9 @@ export function createLocalSync(
         throw firstError instanceof Error
           ? firstError
           : new Error(String(firstError));
-      await accessActivity.project();
+      await startBackgroundPhase(accountDeps.admitBackgroundPhase, () =>
+        accessActivity.project(),
+      );
       if (allApplied) accountHydrated = true;
     }),
     async syncConnection(connectionId) {

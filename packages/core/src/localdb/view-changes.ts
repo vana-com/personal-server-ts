@@ -110,11 +110,14 @@ export function createViewChanges(
   }
 
   async function check(att: Attachment, revision: number): Promise<void> {
+    const superseded = () =>
+      att.closed ||
+      (att.raw.info.host === "phone" && att.revision !== revision);
     let seen: ReadonlyMap<string, number>;
     try {
       seen = await readCounters(att.raw);
     } catch (error) {
-      if (att.closed || att.revision !== revision) return;
+      if (superseded()) return;
       att.versions = null;
       att.logger.warn(
         { error: String(error) },
@@ -122,7 +125,7 @@ export function createViewChanges(
       );
       return;
     }
-    if (att.closed || att.revision !== revision) return;
+    if (superseded()) return;
     const before = att.versions;
     att.versions = seen;
     if (!before) return; // nothing to compare with: this is the baseline
