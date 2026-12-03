@@ -339,7 +339,7 @@ describe("upload worker against write-once storage", () => {
           options.fenced === false ? undefined : registry.fenced(),
         gateway,
         signer,
-        masterKey,
+        keyring: { legacyMasterSig: masterKey },
         serverOwner: OWNER,
         logger,
         ...(options.feed

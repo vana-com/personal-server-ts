@@ -8,12 +8,14 @@ import { createPublicClient, http, type Hex } from "viem";
 import {
   getChainConfig,
   type GatewayClient,
+  type Keyring,
 } from "@opendatalabs/vana-sdk/browser";
 import type { DeclarationSnapshot } from "../pdpp/types.js";
 import type { DataPointFeedPort } from "../ports/index.js";
 import type { ServerConfig } from "../schemas/server-config.js";
 import type { ServerSigner } from "../signing/index.js";
 import type { BoundedStorageAdapter } from "../storage/adapters/interface.js";
+import type { DrkActive } from "../keys/owner-keyring.js";
 import {
   createDpv2ReplicaTransport,
   type ReplicaTransportPort,
@@ -41,7 +43,13 @@ export interface ReplicationNetworkPorts {
 export function createReplicationNetworkPorts(input: {
   config: Pick<ServerConfig, "gateway">;
   owner: `0x${string}`;
-  masterKey: Uint8Array;
+  /** The owner's keys; replicas follow the blob-marker reader rule. */
+  keyring: Keyring;
+  /**
+   * Write replicas under the DRK, framed. Host decides from stanza or env; a
+   * function is read at each write.
+   */
+  drkActive?: DrkActive;
   storage: BoundedStorageAdapter;
   gateway: Pick<GatewayClient, "registerDataPoint">;
   feed: DataPointFeedPort;
@@ -54,7 +62,8 @@ export function createReplicationNetworkPorts(input: {
   return {
     transport: createDpv2ReplicaTransport({
       owner: input.owner,
-      masterKey: input.masterKey,
+      keyring: input.keyring,
+      drkActive: input.drkActive,
       storage: input.storage,
       gateway: input.gateway,
       feed: input.feed,

@@ -22,14 +22,11 @@ import type {
 } from "@opendatalabs/vana-sdk/browser";
 
 vi.mock("@opendatalabs/vana-sdk/browser", () => ({
-  deriveScopeKey: vi.fn(),
+  scopeKey: vi.fn(),
   encryptWithPassword: vi.fn(),
 }));
 
-import {
-  deriveScopeKey,
-  encryptWithPassword,
-} from "@opendatalabs/vana-sdk/browser";
+import { scopeKey, encryptWithPassword } from "@opendatalabs/vana-sdk/browser";
 import { uploadAll, uploadOne, type UploadWorkerDeps } from "./upload.js";
 import { createUploadStateTracker } from "../upload-state.js";
 import { createLegacyWriteSeal } from "../../storage/legacy-write-seal.js";
@@ -116,7 +113,7 @@ function build(seal: LegacyWriteSeal | undefined, entries: IndexEntry[] = []) {
     storageAdapter: adapter as unknown as StorageAdapter,
     gateway: gateway as unknown as GatewayClient,
     signer: signer as unknown as ServerSigner,
-    masterKey: new Uint8Array(65).fill(0xaa),
+    keyring: { legacyMasterSig: new Uint8Array(65).fill(0xaa) },
     serverOwner: OWNER,
     logger: logger as unknown as Logger,
     uploadState: state,
@@ -126,7 +123,7 @@ function build(seal: LegacyWriteSeal | undefined, entries: IndexEntry[] = []) {
 
 beforeEach(() => {
   vi.clearAllMocks();
-  (deriveScopeKey as ReturnType<typeof vi.fn>).mockReturnValue(
+  (scopeKey as ReturnType<typeof vi.fn>).mockReturnValue(
     new Uint8Array(32).fill(0xbb),
   );
   (encryptWithPassword as ReturnType<typeof vi.fn>).mockResolvedValue(

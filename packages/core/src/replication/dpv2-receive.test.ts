@@ -1,7 +1,14 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import * as openpgp from "openpgp";
-import { bytesToHex } from "viem";
-import { deriveScopeKey } from "@opendatalabs/vana-sdk/browser";
+import { bytesToHex, hexToBytes } from "viem";
+import {
+  deriveScopeKey,
+  LegacyKeyUnavailableError,
+  openObject,
+  type Keyring,
+} from "@opendatalabs/vana-sdk/browser";
+import core from "../keys/__fixtures__/drk-v1.core.json";
+import { DrkWriterConfigError } from "../keys/owner-keyring.js";
 import { readBoundedResponse, type ByteBudget } from "../additions/budget.js";
 import type { StorageAdapter } from "../storage/adapters/interface.js";
 import { createVanaSyncStorageAdapter } from "../storage/adapters/vana.js";
@@ -22,7 +29,13 @@ const writer = "a".repeat(32);
 const scope = replicaScope(writer);
 
 /** A DPv2 transport over in-memory storage, with or without bounded reads. */
-function transport(objects: Map<string, Uint8Array>, bounded: boolean) {
+function transport(
+  objects: Map<string, Uint8Array>,
+  bounded: boolean,
+  keys: { keyring: Keyring; drkActive?: boolean } = {
+    keyring: { legacyMasterSig: new Uint8Array(32).fill(5) },
+  },
+) {
   const reads: number[] = [];
   const storage: StorageAdapter = {
     upload: async (key, data) => {
@@ -60,7 +73,7 @@ function transport(objects: Map<string, Uint8Array>, bounded: boolean) {
   };
   const port = createDpv2ReplicaTransport({
     owner,
-    masterKey: new Uint8Array(32).fill(5),
+    ...keys,
     storage,
     gateway: { registerDataPoint: async () => ({}) as never },
     feed: {
@@ -115,7 +128,7 @@ describe("bounded reads", () => {
       });
       const port = createDpv2ReplicaTransport({
         owner,
-        masterKey: new Uint8Array(32).fill(5),
+        keyring: { legacyMasterSig: new Uint8Array(32).fill(5) },
         storage,
         gateway: { registerDataPoint: async () => ({}) as never },
         feed: {
@@ -217,7 +230,7 @@ describe("bounded reads", () => {
       });
       const port = createDpv2ReplicaTransport({
         owner,
-        masterKey: new Uint8Array(32).fill(5),
+        keyring: { legacyMasterSig: new Uint8Array(32).fill(5) },
         storage,
         gateway: { registerDataPoint: async () => ({}) as never },
         feed: {
@@ -402,6 +415,99 @@ describe("decryption", () => {
     await expect(port.decrypt(scope, compressed)).rejects.toEqual(
       new ReplicaObjectRefused("compressed"),
     );
+  });
+});
+
+describe("replicas under a DRK keyring (blob-marker writer and reader rules)", () => {
+  const drk = hexToBytes(`0x${core.inputs.drk}`);
+  const keyring: Keyring = {
+    drk,
+    drkId: core.drkId.value,
+    legacyMasterSig: new Uint8Array(32).fill(5),
+  };
+
+  it("writes framed under the active DRK, predicts the framed length, and reads it back", async () => {
+    const { port } = transport(new Map(), true, { keyring, drkActive: true });
+    const plaintext = new TextEncoder().encode("manifest".repeat(1000));
+    const encrypted = await port.encrypt(scope, plaintext);
+    expect(bytesToHex(encrypted.subarray(0, 24)).slice(2)).toBe(
+      core.frames.openpgp.bytes,
+    );
+    expect(port.encryptedByteLength!(plaintext.length)).toBe(encrypted.length);
+    expect(openObject(keyring, scope, encrypted).kind).toBe("framed");
+    await expect(port.decrypt(scope, encrypted)).resolves.toEqual(plaintext);
+  });
+
+  it("keeps writing unframed legacy bytes and the unframed length when the DRK is held but not active", async () => {
+    const { port } = transport(new Map(), true, { keyring });
+    const plaintext = new TextEncoder().encode("manifest");
+    const encrypted = await port.encrypt(scope, plaintext);
+    expect(encrypted[0]! & 0x80).toBe(0x80);
+    expect(port.encryptedByteLength!(plaintext.length)).toBe(encrypted.length);
+    // A legacy-only reader opens it.
+    const { port: legacy } = transport(new Map(), true);
+    await expect(legacy.decrypt(scope, encrypted)).resolves.toEqual(plaintext);
+  });
+
+  it("opens the SDK's framed OpenPGP vector", async () => {
+    const vector = core.framedOpenpgpVector;
+    const { port } = transport(new Map(), true, { keyring });
+    await expect(
+      port.decrypt(vector.scope, hexToBytes(`0x${vector.bytes}`)),
+    ).resolves.toEqual(new TextEncoder().encode(vector.plaintextJson));
+  });
+
+  it("raises the retryable KeyUnavailableError for a frame whose DRK the keyring lacks", async () => {
+    const vector = core.framedOpenpgpVector;
+    const { port } = transport(new Map(), true);
+    await expect(
+      port.decrypt(vector.scope, hexToBytes(`0x${vector.bytes}`)),
+    ).rejects.toMatchObject({
+      code: "KEY_UNAVAILABLE",
+      retryable: true,
+      drkId: vector.drkId,
+    });
+  });
+
+  it("raises the retryable LegacyKeyUnavailableError for an unframed object without a capsule", async () => {
+    const { port: legacy } = transport(new Map(), true);
+    const encrypted = await legacy.encrypt(scope, new Uint8Array([1, 2]));
+    const { port } = transport(new Map(), true, {
+      keyring: { drk, drkId: core.drkId.value },
+      drkActive: true,
+    });
+    await expect(port.decrypt(scope, encrypted)).rejects.toBeInstanceOf(
+      LegacyKeyUnavailableError,
+    );
+  });
+
+  it("follows a live drkActive flag in both the ciphertext and the size predictor", async () => {
+    let active = false;
+    const { port } = transport(new Map(), true, {
+      keyring,
+      drkActive: () => active,
+    });
+    const plaintext = new TextEncoder().encode("manifest");
+    const before = await port.encrypt(scope, plaintext);
+    expect(before[0]! & 0x80).toBe(0x80);
+    expect(port.encryptedByteLength!(plaintext.length)).toBe(before.length);
+    active = true;
+    const after = await port.encrypt(scope, plaintext);
+    expect(bytesToHex(after.subarray(0, 24)).slice(2)).toBe(
+      core.frames.openpgp.bytes,
+    );
+    expect(port.encryptedByteLength!(plaintext.length)).toBe(after.length);
+    await expect(port.decrypt(scope, before)).resolves.toEqual(plaintext);
+    await expect(port.decrypt(scope, after)).resolves.toEqual(plaintext);
+  });
+
+  it("refuses a DRK writer whose keyring holds no DRK at construction", () => {
+    expect(() =>
+      transport(new Map(), true, {
+        keyring: { legacyMasterSig: new Uint8Array(32).fill(5) },
+        drkActive: true,
+      }),
+    ).toThrow(DrkWriterConfigError);
   });
 });
 

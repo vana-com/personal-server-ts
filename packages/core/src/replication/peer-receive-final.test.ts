@@ -127,7 +127,7 @@ describe("peer manifest numeric fields", () => {
 function transport() {
   return createDpv2ReplicaTransport({
     owner,
-    masterKey,
+    keyring: { legacyMasterSig: masterKey },
     storage: {
       upload: async () => "unused",
       urlForKey: (key: string) => key,
