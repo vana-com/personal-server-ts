@@ -55,6 +55,21 @@ export class DeleteEpochChanged extends Error {
   }
 }
 
+const CURRENT_DELETE_EPOCH = `COALESCE((SELECT epoch FROM connector_delete_epochs WHERE connector=?),0)`;
+const NO_DELETE_INTENT = `NOT EXISTS(SELECT 1 FROM delete_intents WHERE connector=?)`;
+
+export async function assertDeleteEpoch(
+  db: SqlDriver,
+  connector: string,
+  epoch: number,
+) {
+  const [row] = await db.query<{ valid: number }>(
+    `SELECT ?=${CURRENT_DELETE_EPOCH} AND ${NO_DELETE_INTENT} AS valid`,
+    [epoch, connector, connector],
+  );
+  if (row?.valid !== 1) throw new DeleteEpochChanged(connector);
+}
+
 const unfencedDrivers = new WeakMap<SqlDriver, SqlDriver>();
 
 /** Scratch cleanup may run after a fence trips; it cannot publish rows. */
@@ -80,7 +95,7 @@ export function fenceApply(
                 sql: "CREATE TEMP TABLE apply_epoch_guard(ok INTEGER CONSTRAINT apply_delete_epoch CHECK(ok=1))",
               },
               {
-                sql: "INSERT INTO apply_epoch_guard SELECT ?=COALESCE((SELECT epoch FROM connector_delete_epochs WHERE connector=?),0) AND NOT EXISTS(SELECT 1 FROM delete_intents WHERE connector=?)",
+                sql: `INSERT INTO apply_epoch_guard SELECT ?=${CURRENT_DELETE_EPOCH} AND ${NO_DELETE_INTENT}`,
                 params: [epoch, connector, connector],
               },
               { sql: "DROP TABLE apply_epoch_guard" },

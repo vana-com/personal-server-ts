@@ -77,6 +77,104 @@ it("does not submit a prepared log batch after delete admission", async () => {
   expect(w.gateway.rowsOf(LOG)).toBe(1);
 });
 
+it("lets delete fence a committed log when its batch reply stalls", async () => {
+  const w = await world({ streams: 1 });
+  const writer = await w.device("writer");
+  const peer = await w.device("peer");
+  await writer.run("first", [{ stream: "s0", id: "first" }]);
+  await writer.sync.publishRun("first");
+  await writer.run("next", [{ stream: "s0", id: "next" }]);
+
+  const committed = Promise.withResolvers<AbortSignal | undefined>();
+  const release = Promise.withResolvers<void>();
+  const postBatch = writer.deps.registry.postBatch!.bind(writer.deps.registry);
+  vi.spyOn(writer.deps.registry, "postBatch").mockImplementation(
+    async (batch, signal) => {
+      const answer = await postBatch(batch, signal);
+      if (batch.rows.some(({ scope }) => scope === LOG)) {
+        committed.resolve(signal);
+        // The gateway committed, but the adapter never finishes the body read.
+        await release.promise;
+      }
+      return answer;
+    },
+  );
+
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  const publication = writer.sync
+    .publishRun("next")
+    .catch((cause: unknown) => cause);
+  let deletion:
+    ReturnType<typeof writer.sync.deleter.requestConnectionDelete> | undefined;
+  try {
+    try {
+      const signal = await committed.promise;
+      expect(w.gateway.rowsOf(LOG)).toBe(2);
+      deletion = writer.sync.deleter.requestConnectionDelete(CONNECTOR);
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(signal?.aborted).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+    await expect(publication).resolves.toMatchObject({
+      name: "AmbiguousRegistryReplyError",
+    });
+    expect(await deletion).toMatchObject({ fenced: true });
+    await peer.cycle();
+    expect(await peer.records()).toEqual([]);
+  } finally {
+    release.resolve();
+    await Promise.allSettled([publication, deletion]);
+  }
+});
+
+it("does not restore a rolled-back log batch after delete admission", async () => {
+  const w = await world({ streams: 1 });
+  const writer = await w.device("writer");
+  await writer.run("first", [{ stream: "s0", id: "first" }]);
+  await writer.sync.publishRun("first");
+  await writer.run("next", [{ stream: "s0", id: "next" }]);
+  await writer.sync.publishRun("next");
+  w.gateway.versions.get(LOG)!.pop();
+  const before = w.gateway.batches().length;
+
+  const signing = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  vi.spyOn(writer.deps.signer, "signAddData").mockImplementation(
+    async ({ scope }) => {
+      if (scope === LOG) {
+        signing.resolve();
+        await release.promise;
+      }
+      return "0x00";
+    },
+  );
+
+  const recovery = writer.sync.apply().catch((cause: unknown) => cause);
+  let deletion:
+    ReturnType<typeof writer.sync.deleter.requestConnectionDelete> | undefined;
+  try {
+    await Promise.race([signing.promise, recovery]);
+    deletion = writer.sync.deleter.requestConnectionDelete(CONNECTOR);
+    await vi.waitFor(async () =>
+      expect(await writer.sync.deleter.deletesOwed()).toBe(true),
+    );
+  } finally {
+    release.resolve();
+  }
+
+  await recovery;
+  expect(await deletion).toMatchObject({ fenced: true });
+  expect(
+    w.gateway
+      .batches()
+      .slice(before)
+      .flatMap(({ body }) => body.rows)
+      .filter(({ scope }) => scope === LOG),
+  ).toEqual([]);
+  expect(w.gateway.rowsOf(LOG)).toBe(1);
+});
+
 it("invalidates an interrupted attachment upload before delete and reconnect can retry it", async () => {
   const w = await world({ streams: 1 });
   let fail = true;
