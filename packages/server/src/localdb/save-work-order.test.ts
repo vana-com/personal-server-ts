@@ -1,5 +1,8 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { controlScope } from "@opendatalabs/personal-server-ts-stream-sync";
+import {
+  controlScope,
+  logScope,
+} from "@opendatalabs/personal-server-ts-stream-sync";
 import { bootstrapConnections } from "../../../core/src/localdb/bootstrap.js";
 import { applyConnection } from "../../../core/src/localdb/apply.js";
 import {
@@ -991,6 +994,77 @@ it("an admitted publication and its run-scoped follower settle inside the save h
   } finally {
     registryReply.release();
     await Promise.allSettled([existing, following, runScoped]);
+    admission.close();
+  }
+});
+
+it("keeps a queued receipt retry behind a save and lets a run-scoped retry bypass it", async () => {
+  const w = await world({ streams: 1 });
+  const admission = createSaveWorkAdmission();
+  const background = vi.spyOn(admission, "background");
+  const phone = await w.device("phone", {
+    dbFile: tempDbFile(),
+    saveWorkAdmission: admission,
+  });
+  const stream = sName(0);
+  const connector = "history";
+  const log = logScope(connector, "");
+  await phone.run("interrupted", [{ stream, id: "history" }], { connector });
+  await phone.sync.publishRun("interrupted");
+  const status = await phone.sync.intake.publicationStatus("interrupted");
+  const publication = status.streams.find(
+    ({ name }) => name === stream,
+  )?.publication;
+  expect(publication).toBeDefined();
+
+  // Seed the durable state of a save whose commit arrived without its reply.
+  await phone.db.batch([
+    {
+      sql: `UPDATE run_streams SET publication_attempt=?, publication_state='pending',
+        published_version=NULL, published_generation=NULL, published_data_hash=NULL,
+        published_watermark=NULL WHERE run_id='interrupted'`,
+      params: [JSON.stringify({ ...publication, complete: true })],
+    },
+  ]);
+  await phone.run("save", [{ stream, id: "new" }]);
+  const read = vi.spyOn(phone.deps.registry, "read");
+  const logReads = () => read.mock.calls.filter(([scope]) => scope === log);
+  try {
+    await holdSave(phone.sync.intake.prioritizeSave!, async () => {
+      await phone.sync.deleter.resumeDeletes();
+      expect(background).toHaveBeenCalledOnce();
+      expect(logReads()).toHaveLength(0);
+
+      await phone.sync.publishRun("save");
+      expect(await phone.sync.intake.publicationStatus("save")).toMatchObject({
+        state: "published",
+      });
+      expect(logReads()).toHaveLength(0);
+
+      await expect(phone.sync.publishRun("interrupted")).resolves.toMatchObject(
+        {
+          connections: [
+            {
+              published: [
+                {
+                  outcome: "published",
+                  publication: {
+                    head: { version: publication!.version },
+                    runIds: ["interrupted"],
+                  },
+                },
+              ],
+              error: null,
+            },
+          ],
+        },
+      );
+      expect(logReads()).toHaveLength(1);
+    });
+    await background.mock.results[0]!.value;
+    expect(logReads()).toHaveLength(1);
+  } finally {
+    read.mockRestore();
     admission.close();
   }
 });

@@ -46,6 +46,11 @@ import {
   type ConnectionDeleter,
   type PendingDelete,
 } from "./delete.js";
+import {
+  INTERRUPTED_PUBLICATION_PENDING,
+  pendingInterruptedRuns,
+  resolveInterruptedPublication,
+} from "./log-publish-interrupted.js";
 import type { LocalSyncDeps } from "./deps.js";
 import {
   eraseDeletedConnectionLogs,
@@ -407,6 +412,49 @@ export function createLocalSync(
   }
   let waiters: Waiter[] = [];
   let looping: Promise<void> | undefined;
+  const stopInterrupted = new AbortController();
+  const interrupted = new Map<
+    string,
+    ReturnType<typeof resolveInterruptedPublication>
+  >();
+  function resolveInterrupted(runId: string) {
+    const running = interrupted.get(runId);
+    if (running) return running;
+    const flight = resolveInterruptedPublication(
+      deps,
+      runId,
+      options.erasure ?? (() => undefined),
+      AbortSignal.any([
+        stopInterrupted.signal,
+        AbortSignal.timeout(retryFirst),
+      ]),
+    ).finally(() => interrupted.delete(runId));
+    interrupted.set(runId, flight);
+    return flight;
+  }
+
+  const queuedInterrupted = new Map<
+    string,
+    ReturnType<typeof resolveInterruptedPublication>
+  >();
+  // A foreground retry shares work only after admission. Sharing a queued
+  // background phase would make the save wait for its own hold to end.
+  function resolveInterruptedInBackground(
+    runId: string,
+    admit = admission?.background,
+  ) {
+    const queued = queuedInterrupted.get(runId);
+    if (queued) return queued;
+    const flight = startBackgroundPhase(admit, () =>
+      resolveInterrupted(runId),
+    ).finally(() => {
+      queuedInterrupted.delete(runId);
+      if (!closed) kickRetryLoop();
+    });
+    queuedInterrupted.set(runId, flight);
+    return flight;
+  }
+
   /**
    * The only place the timer is armed or cleared: from the state the pass that
    * just ended left, with nothing having changed since (`dirty` is false), or
@@ -461,7 +509,21 @@ export function createLocalSync(
             await deletes().startErasures({ discover: due === "discovery" }),
           );
         }
-        owed = await deletes().retryOwed();
+        const pending = await pendingInterruptedRuns(deps.db);
+        if (due)
+          for (const runId of pending) {
+            if (queuedInterrupted.has(runId)) continue;
+            void resolveInterruptedInBackground(runId).catch(
+              (error: unknown) => {
+                if (!closed)
+                  deps.logger.warn(
+                    { error },
+                    "stream sync: interrupted publication retry failed",
+                  );
+              },
+            );
+          }
+        owed = (await deletes().retryOwed()) || pending.length > 0;
         if (due) resumeFailed = false;
       }
     } catch (error) {
@@ -623,6 +685,16 @@ export function createLocalSync(
   let accountHydrated = false;
   const listing = createLocalListing(listingDeps);
   let closing: Promise<void> | undefined;
+  const startup = pendingInterruptedRuns(deps.db).then(
+    (pending) => {
+      if (pending.length && !closed) kickRetryLoop("local");
+    },
+    (error: unknown) =>
+      deps.logger.warn(
+        { error },
+        "stream sync: interrupted publication startup failed",
+      ),
+  );
   return {
     intake: runIntake,
     hasPendingPublication: (budget) =>
@@ -632,7 +704,9 @@ export function createLocalSync(
           ON s.connection_id=record_changes.connection_id AND s.stream=record_changes.stream
           WHERE record_changes.seq>s.publish_watermark AND ${ELIGIBLE_CHANGE}
         UNION ALL SELECT 1 FROM runs r JOIN run_streams rs ON rs.run_id=r.run_id
-          WHERE ${PENDING_RUN} LIMIT 1`);
+          WHERE ${PENDING_RUN}
+        UNION ALL SELECT 1 FROM run_streams
+          WHERE ${INTERRUPTED_PUBLICATION_PENDING} LIMIT 1`);
         return rows.length > 0;
       }, budget),
     accessActivity,
@@ -735,13 +809,56 @@ export function createLocalSync(
     publish: (awaited) =>
       background(async (accountDeps) => {
         await kickDeletes();
+        const pendingRuns = await pendingInterruptedRuns(deps.db, awaited);
+        const recoveries = await Promise.all(
+          pendingRuns.map((runId) =>
+            resolveInterruptedInBackground(
+              runId,
+              accountDeps.admitBackgroundPhase,
+            ),
+          ),
+        );
         const report = await runPublish(accountDeps, awaited);
+        const connections = new Map(
+          report.connections.map((entry) => [entry.connectionId, entry]),
+        );
+        // History from a deleted lifetime is exposed on the run status.
+        // Report an unresolved write here without crediting an active save.
+        for (const result of recoveries) {
+          const pending = result?.published.filter(
+            ({ outcome }) => outcome === "pending",
+          );
+          if (!result || !pending?.length) continue;
+          const entry = connections.get(result.connectionId) ?? result;
+          const streams = new Set(pending.map(({ stream }) => stream));
+          connections.set(result.connectionId, {
+            ...entry,
+            published: [
+              ...entry.published.filter(
+                ({ stream, outcome }) =>
+                  !streams.has(stream) ||
+                  outcome === "published" ||
+                  outcome === "refused" ||
+                  outcome === "discarded",
+              ),
+              ...pending,
+            ],
+          });
+        }
         await startBackgroundPhase(accountDeps.admitBackgroundPhase, () =>
           accessActivity.project(),
         );
-        return report;
+        if (
+          [...connections.values()].some((connection) =>
+            connection.published.some(({ outcome }) => outcome === "pending"),
+          )
+        )
+          kickRetryLoop();
+        return { ...report, connections: [...connections.values()] };
       }),
     async publishRun(runId) {
+      const prior = await resolveInterrupted(runId);
+      if (prior) return { connections: [prior] };
       const assertLive = async () => {
         const [run] = await deps.db.query<{
           connection_id: string;
@@ -760,7 +877,18 @@ export function createLocalSync(
         if (run.stopped) throw new RunIntakeError("connection_stopped");
         return run.connection_id;
       };
-      return runPublishConnection(deps, await assertLive(), assertLive);
+      const report = await runPublishConnection(
+        deps,
+        await assertLive(),
+        assertLive,
+      );
+      if (
+        report.connections.some((connection) =>
+          connection.published.some(({ outcome }) => outcome === "pending"),
+        )
+      )
+        kickRetryLoop();
+      return report;
     },
     captureDeltaEpochs: () => background(() => captureDeleteEpochs(deps.db)),
     applyDelta: (delta, epochs, budget) =>
@@ -820,6 +948,7 @@ export function createLocalSync(
     },
     close: () => {
       closed = true;
+      stopInterrupted.abort();
       admission?.close();
       stopHearingPurges();
       // Aborts now; resolves when no retirement pass is left on the database.
@@ -828,7 +957,12 @@ export function createLocalSync(
       return (closing ??= (async () => {
         await retirerClosed;
         await deleteStore?.close();
+        await startup;
         await looping;
+        await Promise.allSettled([
+          ...queuedInterrupted.values(),
+          ...interrupted.values(),
+        ]);
         await deps.db.close();
       })());
     },
