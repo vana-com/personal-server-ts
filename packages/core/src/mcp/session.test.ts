@@ -441,6 +441,8 @@ describe("createMcpSessionAuthPort", () => {
           paymentStatus: "pending",
           fee: {
             totalDue: "100",
+            registrationFee: "10",
+            dataAccessFee: "90",
             asset: "0x0000000000000000000000000000000000000fee",
           },
           ...scenario.grantOverrides,
@@ -619,6 +621,8 @@ describe("createMcpSessionAuthPort", () => {
         paymentStatus: "pending",
         fee: {
           totalDue: "100",
+          registrationFee: "10",
+          dataAccessFee: "90",
           asset: "0x0000000000000000000000000000000000000fee",
         },
       }),
@@ -688,6 +692,8 @@ describe("createMcpSessionAuthPort", () => {
         paymentStatus: "pending",
         fee: {
           totalDue: "100",
+          registrationFee: "10",
+          dataAccessFee: "90",
           asset: "0x0000000000000000000000000000000000000fee",
         },
       }),
@@ -755,6 +761,8 @@ describe("createMcpSessionAuthPort", () => {
         paymentStatus: "pending",
         fee: {
           totalDue: "100",
+          registrationFee: "10",
+          dataAccessFee: "90",
           asset: "0x0000000000000000000000000000000000000fee",
         },
       }),
