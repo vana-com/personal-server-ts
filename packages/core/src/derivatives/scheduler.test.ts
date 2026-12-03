@@ -87,48 +87,58 @@ describe("createRecomputeScheduler", () => {
     expect((await store.get("q-2"))!.status).toBe("ready");
   });
 
-  it("retains reader demand during stale settlement", async () => {
-    const releaseCompute = Promise.withResolvers<void>();
-    const savingStale = Promise.withResolvers<void>();
-    const releaseSave = Promise.withResolvers<void>();
-    const store = createInMemoryQuestionStore({
-      initial: [registration({ status: "pending" })],
-      async onChange(rows) {
-        if (rows[0]?.status !== "stale") return;
-        savingStale.resolve();
-        await releaseSave.promise;
-      },
-    });
-    const timers = manualTimers();
-    const compute = vi.fn(async () => {
-      await releaseCompute.promise;
-      await store.update("q-1", { status: "ready" });
-    });
-    const scheduler = createRecomputeScheduler({
-      store,
-      compute,
-      timers: timers.api,
-    });
+  it.each([
+    { outcome: "succeeds", saveError: null },
+    { outcome: "fails", saveError: new Error("stale save failed") },
+  ])(
+    "retains reader demand when the stale save $outcome",
+    async ({ saveError }) => {
+      const releaseCompute = Promise.withResolvers<void>();
+      const savingStale = Promise.withResolvers<void>();
+      const releaseSave = Promise.withResolvers<void>();
+      const store = createInMemoryQuestionStore({
+        initial: [registration({ status: "pending" })],
+        async onChange(rows) {
+          if (rows[0]?.status !== "stale") return;
+          savingStale.resolve();
+          await releaseSave.promise;
+        },
+      });
+      const timers = manualTimers();
+      const warn = vi.fn();
+      const compute = vi.fn(async () => {
+        await releaseCompute.promise;
+        await store.update("q-1", { status: "ready" });
+      });
+      const scheduler = createRecomputeScheduler({
+        store,
+        compute,
+        timers: timers.api,
+        logger: { warn },
+      });
 
-    scheduler.markDemand("coach.weekly");
-    await scheduler.whenIdle();
-    timers.fireAll();
-    await flush();
-    scheduler.markSourceChanged("oura.sleep");
-    await flush();
-    releaseCompute.resolve();
-    await savingStale.promise;
-    scheduler.markDemand("coach.weekly");
-    scheduler.markDemand("coach.weekly");
-    await flush();
-    expect(compute).toHaveBeenCalledTimes(1);
-    releaseSave.resolve();
-    await scheduler.whenIdle();
-    expect(timers.pending().map(({ ms }) => ms)).toEqual([0]);
-    timers.fireAll();
-    await scheduler.whenIdle();
-    expect(compute).toHaveBeenCalledTimes(2);
-  });
+      scheduler.markDemand("coach.weekly");
+      await scheduler.whenIdle();
+      timers.fireAll();
+      await flush();
+      scheduler.markSourceChanged("oura.sleep");
+      await flush();
+      releaseCompute.resolve();
+      await savingStale.promise;
+      scheduler.markDemand("coach.weekly");
+      scheduler.markDemand("coach.weekly");
+      await flush();
+      expect(compute).toHaveBeenCalledTimes(1);
+      if (saveError) releaseSave.reject(saveError);
+      else releaseSave.resolve();
+      await scheduler.whenIdle();
+      expect(timers.pending().map(({ ms }) => ms)).toEqual([0]);
+      timers.fireAll();
+      await scheduler.whenIdle();
+      expect(compute).toHaveBeenCalledTimes(2);
+      expect(warn).toHaveBeenCalledTimes(saveError ? 1 : 0);
+    },
+  );
 
   it("a source change marks registrations stale and schedules no compute", async () => {
     const store = createInMemoryQuestionStore({
