@@ -9,7 +9,7 @@ import {
 import type { ConnectionRow, LocalSyncDeps } from "./deps.js";
 import { publishLog } from "./log-publish.js";
 import type { AttemptFailures } from "./partial-load.js";
-import type { PublishResult } from "./publish.js";
+import { leavesUnconfirmed, type PublishResult } from "./publish.js";
 import { insideQueue } from "./slot.js";
 import { captureDeleteEpochs } from "./delete-epoch.js";
 import { UpdateRequiredError } from "./update-required.js";
@@ -322,6 +322,25 @@ export async function runPublish(
 
 function errorMessage(cause: unknown): string {
   return cause instanceof Error ? cause.message : String(cause);
+}
+
+/** Publish just the saved connection. Repair its own control or log if needed. */
+export async function runPublishConnection(
+  deps: LocalSyncDeps,
+  connectionId: string,
+): Promise<CycleReport> {
+  const published = await publishLog(deps, connectionId);
+  const confirmed = published.filter(
+    ({ outcome }) => !leavesUnconfirmed(outcome),
+  );
+  if (confirmed.length === published.length)
+    return { connections: [{ connectionId, published, error: null }] };
+  // Keep receipts already earned. The repair decides what was still owed.
+  const repaired = await syncConnection(deps, connectionId, {
+    published: confirmed,
+    error: null,
+  });
+  return { connections: [repaired] };
 }
 
 /** The connections the early publish takes: known active, and new with streams. */

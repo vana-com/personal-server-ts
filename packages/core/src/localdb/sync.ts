@@ -34,6 +34,7 @@ import { createBlobStore, type BlobStore } from "./blobs.js";
 import {
   runCycle,
   runPublish,
+  runPublishConnection,
   syncConnection,
   type CycleReport,
   type CycleScope,
@@ -106,12 +107,10 @@ export interface LocalSync {
   hasPendingPublication(): Promise<boolean>;
   /** `/sync/trigger` and the timer: C.4 order, apply then publish. */
   cycle(scope?: CycleScope): Promise<CycleReport>;
-  /**
-   * A save's await: publish what is pending and return when the registry has
-   * committed it (`runPublish`). Apply and the registry listing run in the
-   * next `cycle()`, not here.
-   */
+  /** Publish pending work across the account, with a full cycle as fallback. */
   publish(awaited?: readonly string[]): Promise<CycleReport>;
+  /** Publish the connection of a durably ended run. */
+  publishRun(runId: string): Promise<CycleReport>;
   /** Apply remote logs without publishing (download hook). */
   apply(): Promise<void>;
   /**
@@ -703,6 +702,14 @@ export function createLocalSync(
       const report = await runPublish(deps, awaited);
       await accessActivity.project();
       return report;
+    },
+    async publishRun(runId) {
+      const [run] = await deps.db.query<{ connection_id: string }>(
+        "SELECT connection_id FROM runs WHERE run_id=? AND state='ended'",
+        [runId],
+      );
+      if (!run) throw new RunIntakeError("gone");
+      return runPublishConnection(deps, run.connection_id);
     },
     captureDeltaEpochs: () => captureDeleteEpochs(deps.db),
     async applyDelta(delta, epochs) {

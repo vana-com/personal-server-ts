@@ -9,13 +9,20 @@ import { testStampClock } from "../../core/src/test-utils/stamp-clock.js";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { privateKeyToAccount } from "viem/accounts";
 import { signOwnerMasterKey } from "@opendatalabs/personal-server-ts-core/keys";
+import type {
+  SqlDriver,
+  SqlValue,
+} from "@opendatalabs/personal-server-ts-core/localdb";
 import {
   createGatewayStreamSyncRegistry,
   createMemoryStreamSyncBlobs,
+  createStreamSyncKeyPorts,
+  type RawEndV1,
   type StreamSyncBlobs,
 } from "@opendatalabs/personal-server-ts-core/stream-sync";
 import {
   controlScope,
+  decodeSegment,
   logScope,
   streamScope,
 } from "@opendatalabs/personal-server-ts-stream-sync";
@@ -72,13 +79,26 @@ afterEach(async () => {
 });
 
 /** One Personal Server over a timed wire, and what the wire saw. */
-async function savePathWorld(autoStartSync = true) {
+async function savePathWorld(
+  autoStartSync = true,
+  publishWhileCollecting = true,
+  {
+    streams = { items: undefined },
+    putMs = WIRE_MS,
+  }: {
+    streams?: Readonly<
+      Record<string, "singleton_presence" | "full_inventory" | undefined>
+    >;
+    putMs?: number;
+  } = {},
+) {
   const gateway = createFakeGateway({
     owner: ownerAddress,
     isTombstone: () => false,
   });
   /** Each registry commit of the connection's log that was sent, and whether it landed. */
   const commits: { readonly landed: boolean }[] = [];
+  const registryCalls: { method: string; path: string; ms: number }[] = [];
   /** Holds every registry listing until `releaseListings` (see the second test). */
   let releaseListings!: () => void;
   const listingsHeld = new Promise<void>((r) => (releaseListings = r));
@@ -86,7 +106,10 @@ async function savePathWorld(autoStartSync = true) {
   let failListings = false;
   const reads: string[] = [];
   const timedFetch = (async (input: string, init?: RequestInit) => {
-    if ((init?.method ?? "GET") === "GET") reads.push(new URL(input).pathname);
+    const started = performance.now();
+    const method = init?.method ?? "GET";
+    const path = new URL(input).pathname;
+    if (method === "GET") reads.push(path);
     await sleep(WIRE_MS);
     if (
       failListings &&
@@ -101,6 +124,11 @@ async function savePathWorld(autoStartSync = true) {
     )
       await listingsHeld;
     const response = await gateway.fetch(input, init);
+    registryCalls.push({
+      method,
+      path,
+      ms: Math.round(performance.now() - started),
+    });
     if (new URL(input).pathname === "/v1/data/batch") {
       const body = JSON.parse(String(init?.body)) as {
         rows: { scope: string }[];
@@ -112,13 +140,23 @@ async function savePathWorld(autoStartSync = true) {
   }) as unknown as typeof fetch;
   const inner = createMemoryStreamSyncBlobs();
   const segmentPuts: string[] = [];
+  const puts: { key: string; bytes: number; at: number; ms: number }[] = [];
+  let siblingUploadDelay = 0;
   const blobs: StreamSyncBlobs = {
     ...inner,
     governor: inner.governor,
     async put(key, bytes) {
-      await sleep(WIRE_MS);
+      const at = performance.now();
+      await sleep(putMs);
       if (key.startsWith(`${LOG}/s-`)) segmentPuts.push(key);
-      return inner.put(key, bytes);
+      else if (siblingUploadDelay > 0) await sleep(siblingUploadDelay);
+      await inner.put(key, bytes);
+      puts.push({
+        key,
+        bytes: bytes.length,
+        at,
+        ms: Math.round(performance.now() - at),
+      });
     },
     get: inner.get,
     exists: inner.exists,
@@ -129,12 +167,35 @@ async function savePathWorld(autoStartSync = true) {
     generation: 0,
     receivedAt: 1,
   });
+  const timings: { connectionId: string; totalMs: number; phases: string[] }[] =
+    [];
   const logger = {
-    info: () => {},
+    info: (payload: (typeof timings)[number], message: string) => {
+      if (message === "stream sync: log publish timings") timings.push(payload);
+    },
     warn: () => {},
     error: () => {},
     debug: () => {},
   } as never;
+  const sqlCalls = { queries: 0, batches: 0 };
+  let queryDelayMs = 0;
+  const openDriver = async (): Promise<SqlDriver> => {
+    const db = await openBetterSqlite3(":memory:");
+    return {
+      ...db,
+      async query<R extends Record<string, SqlValue>>(
+        ...args: Parameters<SqlDriver["query"]>
+      ) {
+        sqlCalls.queries++;
+        if (queryDelayMs > 0) await sleep(queryDelayMs);
+        return db.query<R>(...args);
+      },
+      batch(statements) {
+        sqlCalls.batches++;
+        return db.batch(statements);
+      },
+    };
+  };
   const server = await startPersonalServer({
     ownerAddress,
     ownerSignature,
@@ -148,7 +209,7 @@ async function savePathWorld(autoStartSync = true) {
     },
     relay: false as const,
     logger,
-    localDb: { openDriver: async () => openBetterSqlite3(":memory:") },
+    localDb: { openDriver },
     streamSyncStampClock: testStampClock(() => Date.now()),
     streamSyncRegistry: createGatewayStreamSyncRegistry({
       gatewayUrl: "https://gateway.test",
@@ -156,18 +217,17 @@ async function savePathWorld(autoStartSync = true) {
       fetch: timedFetch,
     }),
     streamSyncBlobs: blobs,
-    streamSyncPublishWhileCollecting: true,
-    streamSyncDeclaredStreams: () => ["items"],
+    streamSyncPublishWhileCollecting: publishWhileCollecting,
+    streamSyncDeclaredStreams: () => Object.keys(streams),
     streamSyncDeclarations: (connector: string) => ({
       connector,
       version: "1",
-      streams: [
-        {
-          name: "items",
-          semantics: "mutable_state" as const,
-          primaryKey: ["id"],
-        },
-      ],
+      streams: Object.entries(streams).map(([name, coverageStrategy]) => ({
+        name,
+        semantics: "mutable_state" as const,
+        primaryKey: ["id"],
+        coverageStrategy,
+      })),
     }),
     configDefaults: {
       gateway: { url: "https://gateway.local" },
@@ -175,8 +235,7 @@ async function savePathWorld(autoStartSync = true) {
     },
   } as never);
   servers.push(server);
-  /** What a connect-sheet save does before it awaits `publish()`. */
-  const collect = async (runId: string, connector = CONNECTOR) => {
+  const stage = async (runId: string, connector = CONNECTOR) => {
     await server.streamSyncIntake!.begin(runId, {
       connector,
       artifactDigest: connector,
@@ -192,22 +251,39 @@ async function savePathWorld(autoStartSync = true) {
         { stream: "items", data: { id: "2" } },
       ],
     });
-    await server.streamSyncIntake!.end(
-      runId,
-      endRequest({
-        live: ["items"],
-        provenFullStreams: ["items"],
-        lastBatch: 0,
-      }),
-    );
+    return () =>
+      server.streamSyncIntake!.end(
+        runId,
+        endRequest({
+          live: ["items"],
+          provenFullStreams: ["items"],
+          lastBatch: 0,
+        }),
+      );
   };
   return {
     server,
-    collect,
+    stage,
+    collect: async (runId: string, connector?: string) => {
+      await (
+        await stage(runId, connector)
+      )();
+    },
     commits,
     segmentPuts,
     gateway,
     reads,
+    timings,
+    puts,
+    readBlob: inner.get,
+    registryCalls,
+    sqlCalls,
+    delayQueries: (ms: number) => {
+      queryDelayMs = ms;
+    },
+    delaySiblingUploads: (ms: number) => {
+      siblingUploadDelay = ms;
+    },
     /** From now on every registry listing rejects. */
     failListings: () => {
       failListings = true;
@@ -221,6 +297,70 @@ async function savePathWorld(autoStartSync = true) {
 }
 
 describe("the save path of a Web write", () => {
+  it("confirms an ended run while four other connections still owe publication", async () => {
+    const { server, collect, stage, delaySiblingUploads } = await savePathWorld(
+      false,
+      false,
+    );
+    const siblings = ["beta", "gamma", "delta", "epsilon"];
+    for (const sibling of siblings) await collect(sibling, sibling);
+    const runId = "phone-save";
+    const end = await stage(runId);
+    delaySiblingUploads(400);
+
+    const started = performance.now();
+    await end();
+    await server.publish({ runId });
+    const confirmation = await server.publicationStatus(runId);
+    process.stdout.write(
+      `end to confirmation with ${siblings.length} owed connections: ${Math.round(performance.now() - started)} ms\n`,
+    );
+
+    expect(confirmation.streams).toMatchObject([
+      { name: "items", state: "published" },
+    ]);
+    for (const sibling of siblings)
+      expect((await server.publicationStatus(sibling)).state).toBe("pending");
+
+    // The account pass can still settle all the work the run did not await.
+    await server.publish();
+    for (const sibling of siblings)
+      expect((await server.publicationStatus(sibling)).state).toBe("published");
+  });
+
+  it("still publishes other ended runs on the background commit wake", async () => {
+    const { server, collect, delaySiblingUploads } = await savePathWorld(
+      true,
+      false,
+    );
+    delaySiblingUploads(250);
+    await collect("sibling", "beta");
+    await collect("phone-save");
+    await server.publish({ runId: "phone-save" });
+    expect((await server.publicationStatus("phone-save")).state).toBe(
+      "published",
+    );
+    await vi.waitFor(
+      async () => {
+        expect((await server.publicationStatus("sibling")).state).toBe(
+          "published",
+        );
+      },
+      { timeout: 3000 },
+    );
+  });
+
+  it("rejects an unknown run without publishing the account", async () => {
+    const { server, collect } = await savePathWorld(false, false);
+    await collect("phone-save");
+    await expect(server.publish({ runId: "unknown" })).rejects.toMatchObject({
+      code: "gone",
+    });
+    expect((await server.publicationStatus("phone-save")).state).toBe(
+      "pending",
+    );
+  });
+
   it("admits and publishes a first full collection with one registry GET and a warm one with none", async () => {
     const { server, collect, reads, segmentPuts, commits } =
       await savePathWorld(false);
@@ -358,6 +498,136 @@ describe("the save path of a Web write", () => {
       expect(commits).toHaveLength(1);
     } finally {
       release();
+    }
+  });
+});
+
+describe("phone-sized full collection publication", () => {
+  it("measures a first save, identical repeat and one changed row across 379 records and six streams", async () => {
+    const counts = {
+      profile: 1,
+      experience: 6,
+      education: 1,
+      skills: 16,
+      languages: 1,
+      connections: 354,
+    };
+    const streams = Object.keys(counts);
+    const {
+      server,
+      timings,
+      puts,
+      readBlob,
+      registryCalls,
+      sqlCalls,
+      delayQueries,
+    } = await savePathWorld(false, false, {
+      streams: Object.fromEntries(
+        streams.map((stream) => [
+          stream,
+          stream === "profile" ? "singleton_presence" : "full_inventory",
+        ]),
+      ),
+      putMs: 520,
+    });
+    const intake = server.streamSyncIntake!;
+    const keys = createStreamSyncKeyPorts(ownerSignature);
+    // Optional bridge-latency sensitivity probe. Normal tests use real SQLite
+    // without an added delay on its query transport.
+    const queryDelayMs = Number(process.env.PS_SAVE_REPLAY_SQL_QUERY_MS ?? 0);
+    for (const [run, expectedUpserts] of [
+      ["first", 379],
+      ["identical", 0],
+      ["one-change", 1],
+    ] as const) {
+      const records = Object.entries(counts).flatMap(([stream, count]) =>
+        Array.from({ length: count }, (_, index) => ({
+          stream,
+          data: {
+            id: String(index),
+            text:
+              run === "one-change" && stream === "connections" && index === 0
+                ? "changed"
+                : "a".repeat(240),
+          },
+        })),
+      );
+      await intake.begin(run, {
+        connector: CONNECTOR,
+        artifactDigest: CONNECTOR,
+        selectedStreams: streams,
+        join: true,
+        connect: run === "first",
+        owner: { address: ownerAddress, leaseId: null },
+        observedAt: Date.now(),
+      });
+      const endBody: RawEndV1 = {
+        wireDialect: "connector-end-evidence/1",
+        lastBatch: streams.length - 1,
+        selectedStreams: streams,
+        covered: streams,
+        done: { status: "succeeded", recordsEmitted: records.length },
+        errors: [],
+        checkpoints: {},
+        preflightExcludedStreams: [],
+        detailCoverage: {},
+        invalidDetailCoverageStreams: [],
+        wholeStreamEvidence: Object.entries(counts)
+          .filter(([stream]) => stream !== "profile")
+          .map(([stream, count]) => ({
+            stream,
+            report: { considered: count, covered: count, gap_keys: [] },
+          })),
+      };
+      for (const [batch, stream] of streams.entries())
+        await intake.batch(run, {
+          batch,
+          records: records.filter((record) => record.stream === stream),
+        });
+      await intake.end(run, endBody);
+      timings.length = puts.length = registryCalls.length = 0;
+      sqlCalls.queries = sqlCalls.batches = 0;
+
+      const started = performance.now();
+      delayQueries(queryDelayMs);
+      await server.publish({ runId: run });
+      const confirmation = await server.publicationStatus(run);
+      delayQueries(0);
+      const confirmationMs = Math.round(performance.now() - started);
+      const upserts = [];
+      for (const { key } of puts) {
+        const encrypted = await readBlob(key);
+        const decoded = decodeSegment(await keys.decrypt(LOG, encrypted!));
+        if (decoded.kind !== "ok")
+          throw new Error("Expected a readable log segment");
+        upserts.push(
+          ...decoded.segment.operations.filter(
+            ({ kind }) => kind === "upsert" || kind === "upsert-ref",
+          ),
+        );
+      }
+      process.stdout.write(
+        JSON.stringify({
+          run,
+          records: records.length,
+          recordBytes: new TextEncoder().encode(
+            JSON.stringify(records.map(({ data }) => data)),
+          ).length,
+          confirmationMs,
+          recordUpserts: upserts.length,
+          log: timings,
+          sql: sqlCalls,
+          puts: puts.map(({ at, bytes, ms }) => ({
+            bytes,
+            ms,
+            atMs: Math.round(at - started),
+          })),
+          registry: registryCalls,
+        }) + "\n",
+      );
+      expect(confirmation.streams).toHaveLength(6);
+      expect(confirmation.state).toBe("published");
+      expect(upserts).toHaveLength(expectedUpserts);
     }
   });
 });

@@ -119,15 +119,21 @@ export type PersonalServerLitePublicationResult = {
   readonly cycleError?: string;
 };
 
-export type PersonalServerLitePublishOptions = {
-  /**
-   * The connections (`controlScope(connector, ns)`) whose publication the
-   * caller awaits. `publish()` rejects only for these: another connection's
-   * failure is in `connections` and nothing more. Without it, or with an empty
-   * list, every connection is the caller's own.
-   */
-  readonly connections?: readonly string[];
-};
+export type PersonalServerLitePublishOptions =
+  | {
+      /**
+       * The connections (`controlScope(connector, ns)`) whose publication the
+       * caller awaits. `publish()` rejects only for these. Without it, or with
+       * an empty list, every connection is the caller's own.
+       */
+      readonly connections?: readonly string[];
+      readonly runId?: never;
+    }
+  | {
+      /** Publish only the connection of this durably ended run. */
+      readonly runId: string;
+      readonly connections?: never;
+    };
 
 /** The Lite handle: the shared handle plus the host's run-intake door. */
 export type PersonalServerLiteHandle = PersonalServerHandle & {
@@ -139,7 +145,9 @@ export type PersonalServerLiteHandle = PersonalServerHandle & {
   readonly streamSyncIntake: RunIntake | null;
   /** One-time retained-snapshot intake, with the runtime's Account admission. */
   readonly streamSyncSeed: SeedIntake | null;
-  /** Await a database publication cycle. Rejects if a stream of the caller's
+  /** Await publication. `options.runId` keeps the pass on that ended run's
+   * connection. Otherwise, run a database publication cycle.
+   * Rejects if a stream of the caller's
    * own connections (`options.connections`; all of them when none are named)
    * cannot confirm publication. Another connection's failure does not reject:
    * read it from `connections`.
@@ -716,7 +724,11 @@ export async function startPersonalServer(
     const awaited = options.connections?.length
       ? options.connections
       : undefined;
-    const report = await (await runtimeBundle.getLocalSync()).publish(awaited);
+    const localSync = await runtimeBundle.getLocalSync();
+    const report =
+      options.runId === undefined
+        ? await localSync.publish(awaited)
+        : await localSync.publishRun(options.runId);
     const connections = report.connections.map(connectionPublication);
     const own = awaited ? new Set(awaited) : null;
     const mine = connections.filter(
