@@ -30,6 +30,7 @@
 import { InvalidSignatureError } from "../errors/catalog.js";
 
 import {
+  copyPdppGrantBinding,
   isValidGrantVersion,
   samePermission,
   type ChainPermissionRef,
@@ -141,15 +142,17 @@ export function createInMemoryPdppGrantBindingStore(): PdppGrantBindingStore {
 
       assertWritableGrantVersion(binding);
 
-      const key = permissionKey(binding.permission);
+      const retained = copyPdppGrantBinding(binding);
+      const key = permissionKey(retained.permission);
       const list = byPermission.get(key) ?? [];
-      list.push(binding);
+      list.push(retained);
       byPermission.set(key, list);
-      byGrantId.set(binding.pdppGrantId, binding);
+      byGrantId.set(retained.pdppGrantId, retained);
     },
 
     getByPdppGrantId(pdppGrantId: string): PdppGrantBinding | null {
-      return byGrantId.get(pdppGrantId) ?? null;
+      const binding = byGrantId.get(pdppGrantId);
+      return binding ? copyPdppGrantBinding(binding) : null;
     },
 
     getBindingsForPermission(
@@ -167,7 +170,7 @@ export function createInMemoryPdppGrantBindingStore(): PdppGrantBindingStore {
             a.time - b.time ||
             a.binding.pdppGrantId.localeCompare(b.binding.pdppGrantId),
         )
-        .map(({ binding }) => binding);
+        .map(({ binding }) => copyPdppGrantBinding(binding));
     },
   };
 }

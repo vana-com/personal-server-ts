@@ -303,6 +303,23 @@ describe("verifyDataWritePolicy", () => {
     ).rejects.toMatchObject({ errorCode: "GRANT_EXPIRED" });
   });
 
+  it("rejects a grant at its exact write deadline", async () => {
+    const expiresAt = "2026-12-03T12:00:00.321Z";
+    using _now = vi.spyOn(Date, "now").mockReturnValue(Date.parse(expiresAt));
+    const grant = makeGrant({ expiresAt });
+    await expect(
+      verifyDataWritePolicy(
+        {
+          signer: BUILDER_ADDRESS,
+          grantId: grant.id,
+          requestedScope: "notes.entries",
+          serverOwner: SERVER_OWNER,
+        },
+        makePorts(grant),
+      ),
+    ).rejects.toMatchObject({ errorCode: "GRANT_EXPIRED" });
+  });
+
   it("treats a null expiresAt as perpetual", async () => {
     const grant = makeGrant({ expiresAt: null });
     await expect(

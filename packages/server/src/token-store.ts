@@ -32,6 +32,7 @@ interface TokensFile {
 export function createTokenStore(filePath: string, logger: Logger): TokenStore {
   const tokens = new Map<string, string | null>();
   let loaded = false;
+  let pendingSave = Promise.resolve();
 
   function normalizeExpiresAt(
     value: string | Date | null | undefined,
@@ -98,7 +99,14 @@ export function createTokenStore(filePath: string, logger: Logger): TokenStore {
     loaded = true;
   }
 
-  async function saveToDisk(requirePersistence = false): Promise<void> {
+  function saveToDisk(requirePersistence = false): Promise<void> {
+    // Take the snapshot inside the queue so an older save cannot land last.
+    const save = pendingSave.then(() => persistSnapshot(requirePersistence));
+    pendingSave = save.catch(() => undefined);
+    return save;
+  }
+
+  async function persistSnapshot(requirePersistence: boolean): Promise<void> {
     purgeExpired();
     const data: TokensFile = {
       version: 1,

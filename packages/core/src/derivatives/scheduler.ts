@@ -136,6 +136,7 @@ interface QuestionState {
    * back to `stale` when it settles.
    */
   sourceChangedDuringRun: boolean;
+  settlingStale: boolean;
 }
 
 const DEFAULT_RETRY_DELAYS_MS: readonly number[] = [60_000, 300_000, 1_800_000];
@@ -211,6 +212,7 @@ export function createRecomputeScheduler(
         retryScheduled: false,
         retryRunning: false,
         sourceChangedDuringRun: false,
+        settlingStale: false,
       };
       states.set(questionId, state);
     }
@@ -243,52 +245,45 @@ export function createRecomputeScheduler(
           },
         )
         .then(async (outcome) => {
-          state.running = null;
-          state.retryAtMs = null;
-          state.retryRunning = false;
-          // Consumed here whichever branch wins: a rerun and a retry both
-          // recompute from current data, so only the branch that schedules
-          // nothing has to put the question back to `stale`.
-          const sourceChangedDuringRun = state.sourceChangedDuringRun;
-          state.sourceChangedDuringRun = false;
           const retryable =
             isTransientFailureOutcome(outcome) ||
-            // A runtime-unavailable skip DURING a chain consumes an attempt
-            // instead of ending the chain; on a fresh compute it keeps the
-            // pre-retry behavior (pending/stale, reswept by start()).
+            // An unavailable runtime consumes an attempt only during a chain.
             (isRuntimeSkipOutcome(outcome) && state.retryAttempts > 0);
-          if (state.rerun) {
-            // A source changed during the run: that supersedes any retry.
-            state.rerun = false;
-            state.retryAttempts = 0;
-            await markStale(questionId);
-            schedule(questionId, 0);
-          } else if (
+          const canRetry = () =>
             retryable &&
-            // A pending timer means a source change or explicit recompute
-            // arrived during the run and already scheduled a fresher run;
-            // replacing its 5s debounce with a 60s retry would delay the
-            // recompute of data this compute never saw.
             state.timer === null &&
-            // After stop() nothing may be scheduled; without this a compute
-            // that settles late would record a retryAtMs no timer backs.
             !stopped &&
-            state.retryAttempts < retryDelaysMs.length
-          ) {
-            const delayMs = retryDelaysMs[state.retryAttempts]!;
-            state.retryAttempts += 1;
-            state.retryAtMs = now().getTime() + delayMs;
-            schedule(questionId, delayMs);
-            state.retryScheduled = true;
-          } else {
-            state.retryAttempts = 0;
-            if (sourceChangedDuringRun) {
-              // Fresh data landed while this compute was reading, so the
-              // answer it just wrote is already behind. Say so — and
-              // schedule nothing: the next reader triggers the recompute.
+            state.retryAttempts < retryDelaysMs.length;
+
+          try {
+            // Keep this run in flight through the stale write. A timer that
+            // fires in this window queues a rerun instead of starting a job
+            // whose state this one could discard.
+            if (state.rerun || (state.sourceChangedDuringRun && !canRetry())) {
+              state.settlingStale = true;
               await markStale(questionId);
             }
-            if (!states.get(questionId)?.timer) {
+            if (states.get(questionId) !== state) return;
+
+            if (state.rerun) {
+              state.rerun = false;
+              state.retryAttempts = 0;
+              schedule(questionId, 0);
+            } else if (canRetry()) {
+              const delayMs = retryDelaysMs[state.retryAttempts]!;
+              state.retryAttempts += 1;
+              state.retryAtMs = now().getTime() + delayMs;
+              schedule(questionId, delayMs);
+              state.retryScheduled = true;
+            } else {
+              state.retryAttempts = 0;
+            }
+          } finally {
+            state.running = null;
+            state.retryRunning = false;
+            state.sourceChangedDuringRun = false;
+            state.settlingStale = false;
+            if (states.get(questionId) === state && state.timer === null) {
               states.delete(questionId);
             }
           }
@@ -324,7 +319,12 @@ export function createRecomputeScheduler(
    */
   function scheduleDemand(questionId: string): void {
     const state = stateFor(questionId);
-    if (state.running !== null) return;
+    if (state.running !== null) {
+      // Lite exposes stale while the update is still being persisted. That
+      // demand is for the next answer, after this run finishes settling.
+      if (state.settlingStale) state.rerun = true;
+      return;
+    }
     if (state.timer !== null && !state.retryScheduled) return;
     schedule(questionId, 0);
     state.retryScheduled = false;
@@ -338,8 +338,7 @@ export function createRecomputeScheduler(
         questionId,
         {
           status: "stale",
-          // The reader contract says errorCode is null unless failed; a stale
-          // question is a recompute in progress, not a terminal failure.
+          // A stale question is a recompute in progress.
           errorCode: null,
           updatedAt: now().toISOString(),
         },
@@ -374,7 +373,7 @@ export function createRecomputeScheduler(
           // A projected legacy scope (chatgpt.conversations) also reads its
           // sibling streams (chatgpt.messages), so their changes count too.
           const seen = new Set<string>();
-          const affected = [];
+          const affected: string[] = [];
           for (const sourceScope of [
             scope,
             ...legacyScopesProjectedFrom(scope),
@@ -382,42 +381,28 @@ export function createRecomputeScheduler(
             for (const registration of await options.store.list({
               sourceScope,
             })) {
-              if (seen.has(registration.questionId)) continue;
-              seen.add(registration.questionId);
-              affected.push(registration);
+              const { questionId, derivedScope, recompute } = registration;
+              if (seen.has(questionId)) continue;
+              seen.add(questionId);
+              if (recompute === "snapshot") continue;
+              if (
+                options.serverOwner &&
+                lineage.has(
+                  computeDataPointId(options.serverOwner, derivedScope),
+                )
+              ) {
+                // The new version descends from this question's own output.
+                continue;
+              }
+              // Record the change before a store read can yield with a
+              // pending snapshot while the running compute publishes ready.
+              const state = states.get(questionId);
+              if (state?.running) state.sourceChangedDuringRun = true;
+              affected.push(questionId);
             }
           }
-          for (const registration of affected) {
-            if (registration.recompute === "snapshot") {
-              // A snapshot question computes at registration and on an
-              // explicit recompute only; source changes never touch it.
-              continue;
-            }
-            if (
-              options.serverOwner &&
-              lineage.has(
-                computeDataPointId(
-                  options.serverOwner,
-                  registration.derivedScope,
-                ),
-              )
-            ) {
-              // The new version descends from this question's own output.
-              continue;
-            }
-            // A change lands on a question whose compute is in flight: that
-            // compute never saw the new data, so its result must not settle
-            // as `ready`. Read the flag before and after the store write —
-            // the run can finish inside that await.
-            const state = states.get(registration.questionId);
-            const runningBefore = state?.running != null;
-            await markStale(registration.questionId);
-            if (state && (runningBefore || state.running !== null)) {
-              state.sourceChangedDuringRun = true;
-            }
-            // Nothing is scheduled: the recompute is owed, not started. Any
-            // retry timer the question already carries stays as it is; the
-            // retry recomputes from current data anyway.
+          for (const questionId of affected) {
+            await markStale(questionId);
           }
         })().catch((err) =>
           warn(

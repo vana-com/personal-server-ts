@@ -6,13 +6,19 @@ import {
   readFile,
   writeFile,
 } from "node:fs/promises";
+import type * as FsPromises from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { describe, it, expect, beforeEach, afterEach } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { createTokenStore } from "./token-store.js";
 import pino from "pino";
 
 const logger = pino({ level: "silent" });
+
+vi.mock("node:fs/promises", async (importOriginal) => {
+  const fs = await importOriginal<typeof FsPromises>();
+  return { ...fs, mkdir: vi.fn(fs.mkdir), writeFile: vi.fn(fs.writeFile) };
+});
 
 describe("createTokenStore", () => {
   let tempDir: string;
@@ -89,6 +95,40 @@ describe("createTokenStore", () => {
 
     expect(await store.isValid("vana_ps_token1")).toBe(false);
     expect(await store.isValid("vana_ps_token2")).toBe(true);
+  });
+
+  it("keeps a newer credential across restart when cleanup is still saving", async () => {
+    const store = createTokenStore(tokensPath, logger);
+    await store.addToken("unclaimed");
+    const cleanupWriting = Promise.withResolvers<void>();
+    const releaseCleanup = Promise.withResolvers<void>();
+    let persisted: string | undefined;
+    vi.mocked(mkdir)
+      .mockResolvedValueOnce(undefined)
+      .mockResolvedValueOnce(undefined);
+    vi.mocked(writeFile)
+      .mockImplementationOnce(async (_path, data) => {
+        cleanupWriting.resolve();
+        await releaseCleanup.promise;
+        persisted = String(data);
+      })
+      .mockImplementationOnce(async (_path, data) => {
+        persisted = String(data);
+      });
+
+    const removing = store.removeToken("unclaimed");
+    await cleanupWriting.promise;
+    const adding = store.addToken("new");
+    // With mkdir and writeFile controlled, a concurrent save can finish in
+    // this turn before the delayed cleanup is released.
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    releaseCleanup.resolve();
+    await Promise.all([removing, adding]);
+    expect(await store.isValid("new")).toBe(true);
+
+    await writeFile(tokensPath, persisted!);
+    const restarted = createTokenStore(tokensPath, logger);
+    expect(await restarted.getTokens()).toEqual(["new"]);
   });
 
   it("reports a failed revocation save so the caller can retry it", async () => {
