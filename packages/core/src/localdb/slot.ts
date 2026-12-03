@@ -1,4 +1,10 @@
-import type { LocalSyncDeps } from "./deps.js";
+import type { ConnectionQueue, LocalSyncDeps } from "./deps.js";
+
+const parentQueues = new WeakMap<ConnectionQueue, ConnectionQueue>();
+
+export function rootConnectionQueue(queue: ConnectionQueue): ConnectionQueue {
+  return parentQueues.get(queue) ?? queue;
+}
 
 /**
  * Deps for work that already holds `connectionId`'s queue slot. The queue is
@@ -10,11 +16,10 @@ export function insideQueue(
   deps: LocalSyncDeps,
   connectionId: string,
 ): LocalSyncDeps {
-  return {
-    ...deps,
-    queue: {
-      run: (id, kind, operation) =>
-        id === connectionId ? operation() : deps.queue.run(id, kind, operation),
-    },
+  const queue: ConnectionQueue = {
+    run: (id, kind, operation) =>
+      id === connectionId ? operation() : deps.queue.run(id, kind, operation),
   };
+  parentQueues.set(queue, rootConnectionQueue(deps.queue));
+  return { ...deps, queue };
 }

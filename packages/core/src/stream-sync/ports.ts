@@ -373,6 +373,14 @@ export class RegistryBatchRouteMissingError extends Error {
 }
 
 export interface StreamSyncRegistry {
+  /** Latest received row for commit-time validation. No network I/O. */
+  observedHead?(scope: string): ControlRead | undefined;
+  /** Attest a control row from an acknowledged exclusive write, with no GET. */
+  recordCommittedControl?(
+    scope: string,
+    read: ControlRead,
+    started: number,
+  ): ControlRead;
   /** Fresh successful no-write contact; bypasses cached batch policy. */
   refreshStampClock?(): Promise<void>;
   /** Authoritative read: `GET /v1/data/:id?includeDeleted=true`. */

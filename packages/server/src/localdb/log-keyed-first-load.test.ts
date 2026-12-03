@@ -1054,37 +1054,32 @@ describe("log first load, key by key: a log that can no longer finish it", () =>
 });
 
 describe("log first load, key by key: the marker stops every other way to move the position", () => {
-  /** `applyLog` as the connection's apply calls it, with the read overridden. */
   async function direct(
     d: Awaited<ReturnType<typeof stoppedAfterFirstRange>>,
     generation: number,
-    override: (read: {
-      version: number;
-      dataHash: string;
-      metadataHash: string;
-    }) => object,
   ) {
     const keyCheck = await deriveKeyCheck(async () => new Uint8Array(32));
     const hashes = await controlHashes(async (b) => keccak_256(b), keyCheck);
-    const real = await d.deps.registry.read(logScope("fixture", ""));
-    if (!real.found) throw new Error("the log has no registry row");
-    return applyLog(d.deps, CONNECTION_ID, {
-      connector: "fixture",
-      ns: "",
-      generation,
-      keyCheck,
-      hashes,
-      read: { ...real, ...override(real) } as typeof real,
-    });
+    return d.deps.queue.run(CONNECTION_ID, "end", () =>
+      applyLog(d.deps, CONNECTION_ID, {
+        connector: "fixture",
+        ns: "",
+        generation,
+        keyCheck,
+        hashes,
+      }),
+    );
   }
   async function stopped(id: string) {
     const w = await world({ streams: 2 });
     await history(w);
     const d = await stoppedAfterFirstRange(w, id);
     expect(await d.position()).toBe(0);
-    return d;
+    return { w, d };
   }
-  async function untouched(d: Awaited<ReturnType<typeof stopped>>) {
+  async function untouched(
+    d: Awaited<ReturnType<typeof stoppedAfterFirstRange>>,
+  ) {
     expect(await d.position()).toBe(0);
     expect(
       (
@@ -1103,24 +1098,23 @@ describe("log first load, key by key: the marker stops every other way to move t
   }
 
   it("does not move the position past rows it left when the log reads as ended", async () => {
-    const d = await stopped("ended");
-    await expect(
-      direct(d, 1, (real) => ({ deleted: true, version: real.version + 50 })),
-    ).rejects.toBeInstanceOf(LogDivergedError);
+    const { w, d } = await stopped("ended");
+    // An ended row must be the authoritative point-read result. Fabricating
+    // an unverified hint would test the refresh path, not the cursor guard.
+    await w.tombstone(logScope("fixture", ""));
+    await expect(direct(d, 1)).rejects.toBeInstanceOf(LogDivergedError);
     await untouched(d);
   });
 
   it("does not move the position past rows it left when the log is of an earlier lifetime", async () => {
-    const d = await stopped("earlier");
+    const { d } = await stopped("earlier");
     // The connection is at generation 2; the log's newest segment is of 1.
-    await expect(direct(d, 2, () => ({}))).rejects.toBeInstanceOf(
-      LogDivergedError,
-    );
+    await expect(direct(d, 2)).rejects.toBeInstanceOf(LogDivergedError);
     await untouched(d);
   });
 
   it("does not apply on a device that holds a cursor and the marker", async () => {
-    const d = await stopped("both");
+    const { d } = await stopped("both");
     await d.db.batch([
       {
         sql: "INSERT OR REPLACE INTO log_state (connection_id, position, base, refs, snapshot) VALUES (?, 1, 0, '[]', NULL)",
@@ -1128,9 +1122,7 @@ describe("log first load, key by key: the marker stops every other way to move t
       },
     ]);
     const before = await d.db.query("SELECT * FROM log_state");
-    await expect(direct(d, 1, () => ({}))).rejects.toBeInstanceOf(
-      LogDivergedError,
-    );
+    await expect(direct(d, 1)).rejects.toBeInstanceOf(LogDivergedError);
     expect(await d.db.query("SELECT * FROM log_state")).toEqual(before);
     expect(
       (

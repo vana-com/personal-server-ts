@@ -7,13 +7,21 @@ import { bootstrapConnections } from "../../../core/src/localdb/bootstrap.js";
 import { applyConnection } from "../../../core/src/localdb/apply.js";
 import {
   createSaveWorkAdmission,
+  shareBackgroundWaitBudget,
   type SaveWorkAdmission,
 } from "../../../core/src/localdb/save-work-admission.js";
+import { insideQueue } from "../../../core/src/localdb/slot.js";
+import {
+  createSyncManager,
+  type ChangePush,
+} from "../../../core/src/sync/engine/sync-manager.js";
 import { endRequest } from "../../../core/src/test-utils/run-end.js";
 import {
   CONNECTION_ID,
   CONNECTOR,
   CONTROL,
+  LOG,
+  OWNER,
   closeWorldDrivers,
   sName,
   tempDbFile,
@@ -55,6 +63,471 @@ function barrier() {
   });
   return { reached, release };
 }
+
+async function alternateLogHeads(sameRecord = false) {
+  const w = await world({ streams: 1 });
+  const source = await w.device("source");
+  const phone = await w.device("phone");
+  const stream = sName(0);
+  await source.run("seed", [{ stream, id: "seed" }]);
+  await source.cycle();
+  await phone.cycle();
+  await source.run("old", [{ stream, id: "old", v: 1 }], { full: false });
+  await source.cycle();
+  const older = await phone.deps.registry.listOwnerRows();
+  w.gateway.versions.get(LOG)!.pop();
+  const peer = await w.device("peer");
+  await peer.cycle();
+  await peer.run("new", [{ stream, id: sameRecord ? "old" : "new", v: 2 }], {
+    full: false,
+  });
+  await peer.cycle();
+  const newer = await phone.deps.registry.listOwnerRows();
+  const oldHead = older.find((row) => row.scope === LOG)?.read;
+  const newHead = newer.find((row) => row.scope === LOG)?.read;
+  if (!oldHead?.found || !newHead?.found) throw new Error("Missing forked log");
+  expect(oldHead.version).toBe(newHead.version);
+  expect(oldHead.dataHash).not.toBe(newHead.dataHash);
+  const apply = (listed: typeof older) =>
+    phone.deps.queue.run(CONNECTION_ID, "end", async () => {
+      await applyConnection(
+        insideQueue(phone.deps, CONNECTION_ID),
+        CONNECTION_ID,
+        listed,
+      );
+      return phone.records();
+    });
+  return { older, newer, apply, phone, expected: await peer.records() };
+}
+
+it("admits same-connection applies in queue order when the newer pass has spent its wait budget", async () => {
+  const { older, newer, apply, phone, expected } =
+    await alternateLogHeads(true);
+  vi.useFakeTimers({ toFake: ["performance", "setTimeout", "clearTimeout"] });
+  const admission = createSaveWorkAdmission();
+  const priorSave = Promise.withResolvers<void>();
+  const currentSave = Promise.withResolvers<void>();
+  const first = admission.foreground(() => priorSave.promise, {
+    maxHoldMs: 30_000,
+  });
+  const newerPass = shareBackgroundWaitBudget(admission.background)!;
+  const spent = newerPass(async () => {});
+  const order: string[] = [];
+  try {
+    await vi.advanceTimersByTimeAsync(10_000);
+    await spent;
+    const second = admission.foreground(() => currentSave.promise, {
+      maxHoldMs: 30_000,
+    });
+    priorSave.resolve();
+    await first;
+    const olderApply = admission.background(async () => {
+      const records = await apply(older);
+      order.push("older");
+      return records;
+    });
+    const newerApply = newerPass(async () => {
+      const records = await apply(newer);
+      order.push("newer");
+      return records;
+    });
+    // The spent budget admits both immediately. Also drain the red version,
+    // which leaves the older apply behind for a fresh ten seconds.
+    await vi.advanceTimersByTimeAsync(10_000);
+    const [olderRecords, newestRecords] = await Promise.all([
+      olderApply,
+      newerApply,
+    ]);
+    currentSave.resolve();
+    await second;
+    expect({ order, visible: await phone.records() }).toEqual({
+      order: ["older", "newer"],
+      visible: expected,
+    });
+    expect(olderRecords).toEqual(newestRecords);
+  } finally {
+    admission.close();
+    priorSave.resolve();
+    currentSave.resolve();
+    vi.useRealTimers();
+  }
+});
+
+it("refreshes an equal-position log hint before a rebase can restore stale records", async () => {
+  const { older, newer, apply, expected } = await alternateLogHeads();
+
+  await expect(apply(newer)).resolves.toEqual(expected);
+  await expect(apply(older)).resolves.toEqual(expected);
+});
+
+function admissionWithWakeups() {
+  const wakeups = new Set<ReturnType<typeof setTimeout>>();
+  const admission = createSaveWorkAdmission({
+    clock: {
+      now: () => performance.now(),
+      setTimeout(callback, ms) {
+        const timer = setTimeout(() => {
+          wakeups.delete(timer);
+          callback();
+        }, ms);
+        if (ms <= HOLD_MS) wakeups.add(timer);
+        return timer;
+      },
+      clearTimeout(timer) {
+        wakeups.delete(timer);
+        clearTimeout(timer);
+      },
+    },
+  });
+  return { admission, wakeups };
+}
+
+it("uses one wait budget when a delta hands back to the full sync cycle", async () => {
+  const w = await world({ streams: 1 });
+  vi.useFakeTimers({ toFake: ["performance", "setTimeout", "clearTimeout"] });
+  const { admission, wakeups } = admissionWithWakeups();
+  const phone = await w.device("phone", { saveWorkAdmission: admission });
+  let push!: Parameters<ChangePush["subscribe"]>[0];
+  const subscribed = barrier();
+  const logger = { ...phone.deps.logger, debug: () => {}, error: () => {} };
+  const manager = createSyncManager(
+    {
+      logger,
+      storage: { findUnsynced: () => [] },
+      serverOwner: OWNER,
+    } as never,
+    { logger } as never,
+    {
+      accountStorageMode: { read: () => "switched" },
+      localSync: phone.sync,
+      changeProbe: {
+        read: async () => "1",
+        push: {
+          subscribe(h) {
+            push = h;
+            subscribed.release();
+            return () => {};
+          },
+        },
+      },
+    },
+  );
+  const save = Promise.withResolvers<void>();
+  let held: Promise<void> | undefined;
+  let unsubscribe: (() => void) | undefined;
+  try {
+    manager.start();
+    await subscribed.reached;
+    push.onPosition("1");
+    push.onHealth(true);
+    await manager.trigger();
+    expect(push.since?.()).toBe("1");
+    const enteringFallback = barrier();
+    const cycle = phone.sync.cycle;
+    vi.spyOn(phone.sync, "cycle").mockImplementation((...args) => {
+      const result = cycle(...args);
+      enteringFallback.release();
+      return result;
+    });
+    const finished = barrier();
+    unsubscribe = manager.subscribeStatus((status) => {
+      if (!status.syncing) finished.release();
+    });
+    held = admission.foreground(() => save.promise, { maxHoldMs: 30_000 });
+    const started = performance.now();
+    push.onPosition("2");
+    push.onChange({
+      since: "1",
+      cursor: "2",
+      reset: false,
+      rows: [],
+      gone: [],
+      serversChanged: true,
+    });
+    await vi.advanceTimersByTimeAsync(10_000);
+    await enteringFallback.reached;
+    if (wakeups.size > 0) await vi.advanceTimersByTimeAsync(10_000);
+    await finished.reached;
+    expect(push.since?.()).toBe("2");
+    expect(performance.now() - started).toBeLessThanOrEqual(10_000);
+  } finally {
+    save.resolve();
+    await held;
+    unsubscribe?.();
+    await manager.stop();
+    admission.close();
+    vi.useRealTimers();
+  }
+});
+
+it("refreshes a delayed listing when a direct apply has already processed the rollback", async () => {
+  const w = await world({ streams: 1 });
+  const source = await w.device("source");
+  const phone = await w.device("phone", {
+    saveWorkAdmission: createSaveWorkAdmission(),
+  });
+  const stream = sName(0);
+  await source.run("seed", [{ stream, id: "seed" }]);
+  await source.cycle();
+  await phone.cycle();
+  await source.run("kept", [{ stream, id: "kept" }], { full: false });
+  await source.cycle();
+  const expected = await source.records();
+  await source.run("stale", [{ stream, id: "stale" }], { full: false });
+  await source.cycle();
+  expect(await source.position()).toBe(3);
+
+  const listed = barrier();
+  const resume = barrier();
+  const list = phone.deps.registry.listOwnerRows;
+  vi.spyOn(phone.deps.registry, "listOwnerRows").mockImplementationOnce(
+    async () => {
+      const rows = await list();
+      listed.release();
+      await resume.reached;
+      return rows;
+    },
+  );
+  const delayed = phone.sync.apply();
+  try {
+    await listed.reached;
+    w.gateway.versions.get(LOG)!.pop();
+    await applyConnection(phone.deps, CONNECTION_ID);
+    expect(await phone.position()).toBe(2);
+    expect(await phone.records()).toEqual(expected);
+    resume.release();
+    await delayed;
+    expect(await phone.records()).toEqual(expected);
+    expect(await phone.position()).toBe(2);
+  } finally {
+    resume.release();
+    await Promise.allSettled([delayed]);
+  }
+});
+
+async function rollbackWorld() {
+  const w = await world({ streams: 1 });
+  const source = await w.device("source");
+  const phone = await w.device("phone");
+  const stream = sName(0);
+  await source.run("seed", [{ stream, id: "seed" }]);
+  await source.cycle();
+  await phone.cycle();
+  await source.run("kept", [{ stream, id: "kept" }], { full: false });
+  await source.cycle();
+  const expected = await source.records();
+  await source.run("stale", [{ stream, id: "stale" }], { full: false });
+  await source.cycle();
+  expect(await source.position()).toBe(3);
+  return { w, phone, expected, stream };
+}
+
+function holdListing(
+  phone: Awaited<ReturnType<Awaited<ReturnType<typeof world>>["device"]>>,
+) {
+  const listed = barrier();
+  const resume = barrier();
+  const list = phone.deps.registry.listOwnerRows;
+  const spy = vi
+    .spyOn(phone.deps.registry, "listOwnerRows")
+    .mockImplementationOnce(async () => {
+      const rows = await list();
+      listed.release();
+      await resume.reached;
+      return rows;
+    });
+  const applying = phone.sync.apply();
+  return {
+    listed: listed.reached,
+    async finish() {
+      resume.release();
+      try {
+        await applying;
+      } finally {
+        spy.mockRestore();
+      }
+    },
+  };
+}
+
+it("keeps rolled-back history out of the device and registry when A resumes before B", async () => {
+  const { w, phone, expected } = await rollbackWorld();
+  const a = holdListing(phone);
+  await a.listed;
+  w.gateway.versions.get(LOG)!.pop();
+  // Keep both holds active, but release A before B.
+  const list = vi.mocked(phone.deps.registry.listOwnerRows);
+  const bListed = barrier();
+  const bResume = barrier();
+  const original = await phone.deps.registry.listOwnerRows();
+  list.mockImplementationOnce(async () => {
+    bListed.release();
+    await bResume.reached;
+    return original;
+  });
+  const b = phone.sync.apply();
+  try {
+    await bListed.reached;
+    await a.finish();
+    const visibleAfterA = await phone.records();
+    bResume.release();
+    await b;
+    expect({
+      visibleAfterA,
+      visibleAfterB: await phone.records(),
+      registryPosition: w.gateway.rowsOf(LOG),
+    }).toEqual({
+      visibleAfterA: expected,
+      visibleAfterB: expected,
+      registryPosition: 2,
+    });
+  } finally {
+    bResume.release();
+    await Promise.allSettled([a.finish(), b]);
+  }
+});
+
+it("does not skip the reconnected lifetime when an old listing resumes after purge", async () => {
+  const { w, phone, stream } = await rollbackWorld();
+  const a = holdListing(phone);
+  try {
+    await a.listed;
+    w.gateway.versions.get(LOG)!.pop();
+    await w.tombstone(CONTROL);
+    await phone.sync.apply();
+    expect(await phone.records()).toEqual([]);
+    const peer = await w.device("reconnect");
+    await peer.run("reconnect", [{ stream, id: "new" }], { connect: true });
+    await peer.cycle();
+    expect(await peer.position()).toBe(3);
+    const expected = await peer.records();
+    expect(expected).toHaveLength(1);
+    await a.finish();
+    const afterDelayed = await phone.records();
+    await applyConnection(phone.deps, CONNECTION_ID);
+    const afterDirect = await phone.records();
+    await phone.cycle();
+    expect({
+      afterDelayed,
+      afterDirect,
+      afterCycle: await phone.records(),
+    }).toEqual({
+      afterDelayed: expected,
+      afterDirect: expected,
+      afterCycle: expected,
+    });
+  } finally {
+    await Promise.allSettled([a.finish()]);
+  }
+});
+
+it("replays a current-lifetime head when the same-position cursor holds no segment", async () => {
+  const { w, phone, stream } = await rollbackWorld();
+  w.gateway.versions.get(LOG)!.pop();
+  await w.tombstone(CONTROL);
+  await phone.sync.apply();
+  const peer = await w.device("reconnect");
+  await peer.run("reconnect", [{ stream, id: "new" }], { connect: true });
+  await peer.cycle();
+  expect(await peer.position()).toBe(3);
+  await bootstrapConnections(
+    phone.deps,
+    await phone.deps.registry.listOwnerRows(),
+  );
+  await phone.db.batch([
+    {
+      sql: "DELETE FROM stream_state WHERE connection_id = ?",
+      params: [CONNECTION_ID],
+    },
+    {
+      sql: "INSERT OR REPLACE INTO log_state (connection_id, position, base, refs, snapshot) VALUES (?, 3, 3, '[]', NULL)",
+      params: [CONNECTION_ID],
+    },
+  ]);
+
+  await applyConnection(phone.deps, CONNECTION_ID);
+  expect(await phone.records()).toEqual(await peer.records());
+  expect(await phone.position()).toBe(3);
+});
+
+it("uses the listed log tombstone without a redundant read when no segment is held at its position", async () => {
+  const w = await world({ streams: 1 });
+  const source = await w.device("source");
+  const phone = await w.device("phone");
+  await source.run("seed", [{ stream: sName(0), id: "seed" }]);
+  await source.cycle();
+  await phone.cycle();
+  await w.tombstone(LOG);
+  await phone.sync.apply();
+  expect(await phone.position()).toBe(2);
+  const read = vi.spyOn(phone.deps.registry, "read");
+  await phone.sync.apply();
+  expect(read.mock.calls.filter(([scope]) => scope === LOG)).toEqual([]);
+});
+
+it("uses one wait budget for the polling check and the cycle it starts", async () => {
+  const w = await world({ streams: 1 });
+  vi.useFakeTimers({
+    toFake: [
+      "performance",
+      "setTimeout",
+      "clearTimeout",
+      "setInterval",
+      "clearInterval",
+    ],
+  });
+  const { admission, wakeups } = admissionWithWakeups();
+  const phone = await w.device("phone", { saveWorkAdmission: admission });
+  const logger = { ...phone.deps.logger, debug: () => {}, error: () => {} };
+  const manager = createSyncManager(
+    {
+      logger,
+      storage: { findUnsynced: () => [] },
+      serverOwner: OWNER,
+    } as never,
+    { logger } as never,
+    {
+      accountStorageMode: { read: () => "switched" },
+      localSync: phone.sync,
+      pollInterval: 60_000,
+    },
+  );
+  const save = Promise.withResolvers<void>();
+  let held: Promise<void> | undefined;
+  let unsubscribe: (() => void) | undefined;
+  try {
+    manager.start();
+    await manager.trigger();
+
+    const enteringCycle = barrier();
+    const cycle = phone.sync.cycle;
+    vi.spyOn(phone.sync, "cycle").mockImplementationOnce((...args) => {
+      const result = cycle(...args);
+      enteringCycle.release();
+      return result;
+    });
+    const finished = barrier();
+    unsubscribe = manager.subscribeStatus((status) => {
+      if (!status.syncing) finished.release();
+    });
+    await vi.advanceTimersByTimeAsync(59_999);
+    held = admission.foreground(() => save.promise, { maxHoldMs: 30_000 });
+    await vi.advanceTimersByTimeAsync(1);
+    const started = performance.now();
+    await vi.advanceTimersByTimeAsync(10_000);
+    await enteringCycle.reached;
+    if (wakeups.size > 0) await vi.advanceTimersByTimeAsync(10_000);
+    await finished.reached;
+    expect(performance.now() - started).toBeLessThanOrEqual(10_000);
+  } finally {
+    save.resolve();
+    await held;
+    unsubscribe?.();
+    await manager.stop();
+    admission.close();
+    vi.useRealTimers();
+  }
+});
 
 it.each([
   ["full", undefined],
@@ -167,7 +640,7 @@ it("purges a later tombstone before an ordinary control waits for save admission
           },
         },
         [
-          { scope: ordinaryScope, read: active },
+          { scope: ordinaryScope, read: { ...active } },
           { scope: CONTROL, read: deleted },
         ],
       );
@@ -180,6 +653,66 @@ it("purges a later tombstone before an ordinary control waits for save admission
   } finally {
     await Promise.allSettled([bootstrap]);
     admission.close();
+  }
+});
+
+it("bootstraps several connections within one wait across overlapping save holds", async () => {
+  const w = await world({ streams: 1 });
+  const source = await w.device("source");
+  const phone = await w.device("phone");
+  await source.run("seed", [{ stream: sName(0), id: "seed" }]);
+  await source.cycle();
+  const active = await phone.deps.registry.read(CONTROL);
+  const scopes = ["first", "second", "third"].map((name) =>
+    controlScope(name, ""),
+  );
+
+  vi.useFakeTimers({ toFake: ["performance", "setTimeout", "clearTimeout"] });
+  const admission = createSaveWorkAdmission();
+  const saves: { finished: () => void; held: Promise<void> }[] = [];
+  const startSave = () => {
+    const save = Promise.withResolvers<void>();
+    const held = admission.foreground(() => save.promise, {
+      maxHoldMs: 20_000,
+    });
+    saves.push({ finished: save.resolve, held });
+  };
+  startSave();
+  const requests = scopes.map(() => barrier());
+  let requested = 0;
+  const admit: SaveWorkAdmission["background"] = (...args) => {
+    const admitted = admission.background(...args);
+    requests[requested++]?.release();
+    return admitted;
+  };
+  const started = performance.now();
+  const bootstrap = bootstrapConnections(
+    { ...phone.deps, admitBackgroundPhase: admit },
+    scopes.map((scope) => ({ scope, read: { ...active } })),
+  ).then((rows) => ({ rows, waited: performance.now() - started }));
+  const cleanup = Promise.allSettled([bootstrap]);
+  try {
+    for (const request of requests) {
+      // Let the real SQLite worker finish before advancing the admission clock.
+      await request.reached;
+      if (vi.getTimerCount() === 1) continue; // Only the save expiry is pending.
+      await vi.advanceTimersByTimeAsync(8_000);
+      if (request === requests[0]) {
+        expect(await phone.sync.declarations.connectors()).toEqual([]);
+      }
+      startSave();
+      saves.at(-2)!.finished();
+      await vi.advanceTimersByTimeAsync(2_000);
+    }
+
+    const { rows, waited } = await bootstrap;
+    expect(rows.map((row) => row.connectionId)).toEqual(scopes);
+    expect(waited).toBeLessThanOrEqual(10_000);
+  } finally {
+    admission.close();
+    for (const save of saves) save.finished();
+    await Promise.all([cleanup, ...saves.map((save) => save.held)]);
+    vi.useRealTimers();
   }
 });
 
@@ -206,7 +739,7 @@ it("isolates a malformed control while bootstrapping a tombstone and an ordinary
       [
         { scope: malformedScope, read: { ...active, version: 0 } },
         { scope: CONTROL, read: deleted },
-        { scope: ordinaryScope, read: active },
+        { scope: ordinaryScope, read: { ...active } },
       ],
       failures,
     );

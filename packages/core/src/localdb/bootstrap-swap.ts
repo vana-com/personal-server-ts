@@ -1,4 +1,5 @@
 import type { SqlReader, SqlStatement } from "./driver.js";
+import { LOG_APPLY_JOURNAL_TABLES } from "./log-apply-journal.js";
 
 export interface BootstrapSchema {
   table: string;
@@ -19,6 +20,8 @@ export async function bootstrapSchema(
   if (!records) throw new Error("bootstrap: records table missing");
   if (checkReferences)
     for (const table of tables) {
+      // The generated undo snapshots contain no constraints.
+      if (LOG_APPLY_JOURNAL_TABLES.has(table.name)) continue;
       const refs = await db.query<{ table: string }>(
         `PRAGMA foreign_key_list(${quote(table.name)})`,
       );
