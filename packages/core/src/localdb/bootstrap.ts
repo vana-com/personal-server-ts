@@ -18,6 +18,7 @@ import { applyConnection } from "./apply.js";
 import type { ConnectionRow, LocalSyncDeps } from "./deps.js";
 import { installControl } from "./lifetime.js";
 import { purgeConnection } from "./purge.js";
+import { startBackgroundPhase } from "./save-work-admission.js";
 import { insideQueue } from "./slot.js";
 import { captureDeleteEpochs, fenceApply } from "./delete-epoch.js";
 import { UpdateRequiredError } from "./update-required.js";
@@ -134,31 +135,52 @@ export async function bootstrapConnections(
   const control = await hashes(planned);
   const rows = listed ?? (await planned.registry.listControlRows());
   const failed = failures ?? new Map<string, unknown>();
-  for (const row of rows) {
-    const parsed = parseScope(row.scope);
-    if (parsed?.kind !== "control") continue;
+  const admit = deps.admitBackgroundPhase;
+  const controls = rows.flatMap(({ scope, read }) => {
+    const parsed = parseScope(scope);
+    if (parsed?.kind !== "control") return [];
+    let tombstone = false;
+    if (admit) {
+      try {
+        tombstone = classifyControl(read, control).kind === "deleted";
+      } catch {
+        // Leave malformed controls to the per-connection failure path below.
+      }
+    }
+    return [{ parsed, read, tombstone }];
+  });
+  // Recover received deletes before any ordinary control can wait for a save.
+  const ordered = admit
+    ? [
+        ...controls.filter((row) => row.tombstone),
+        ...controls.filter((row) => !row.tombstone),
+      ]
+    : controls;
+  for (const { parsed, read, tombstone } of ordered) {
     const id = connectionId(parsed.connector, parsed.ns);
     try {
-      await deps.queue.run(id, "end", async () => {
-        const locked = insideQueue(planned, id);
-        if (
-          (
-            await deps.db.query(
-              "SELECT 1 FROM delete_intents WHERE connector=?",
-              [parsed.connector],
-            )
-          ).length
-        )
-          return;
-        const connection = await saveControl(
-          locked,
-          parsed.connector,
-          parsed.ns,
-          row.read,
-          control,
-        );
-        await purgeDeleted(locked, connection);
-      });
+      await startBackgroundPhase(tombstone ? undefined : admit, () =>
+        deps.queue.run(id, "end", async () => {
+          const locked = insideQueue(planned, id);
+          if (
+            (
+              await deps.db.query(
+                "SELECT 1 FROM delete_intents WHERE connector=?",
+                [parsed.connector],
+              )
+            ).length
+          )
+            return;
+          const connection = await saveControl(
+            locked,
+            parsed.connector,
+            parsed.ns,
+            read,
+            control,
+          );
+          await purgeDeleted(locked, connection);
+        }),
+      );
     } catch (cause) {
       failed.set(id, cause);
     }

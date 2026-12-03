@@ -16,6 +16,7 @@ import { ProtocolError } from "@opendatalabs/personal-server-ts-core/errors";
 import {
   connectionQueue,
   createLocalSync,
+  createSaveWorkAdmission,
   createLocalSeed,
   createSeedIntake,
   createViewChanges,
@@ -631,7 +632,8 @@ export async function createPsLiteSyncManager(
   let localDb: SqlDriver | null = null;
   let localSync: LocalSync | null = null;
   // Built before the database opens, so a subscriber never waits for it.
-  const viewChanges = createViewChanges();
+  const saveWorkAdmission = createSaveWorkAdmission();
+  const viewChanges = createViewChanges(saveWorkAdmission);
   let localSyncDeps: LocalSyncDeps | null = null;
   async function closeDatabase() {
     if (localSync) await localSync.close();
@@ -719,6 +721,7 @@ export async function createPsLiteSyncManager(
             : {}),
         };
         localSync = createLocalSync(localSyncDeps, {
+          ...(localDb.info.host === "phone" && { saveWorkAdmission }),
           aliasScopes: () => LEGACY_SCOPE_BINDINGS.keys(),
           aliasTargets: legacyAliasScopes,
           streamScopeManifests: options.streamSyncRetainedManifests,
@@ -867,6 +870,12 @@ export async function createPsLiteSyncManager(
       begin: async (...args) => (await getLocalSync()).intake.begin(...args),
       batch: async (...args) => (await getLocalSync()).intake.batch(...args),
       end: async (...args) => (await getLocalSync()).intake.end(...args),
+      async prioritizeSave(work, budget) {
+        const intake = (await getLocalSync()).intake;
+        return intake.prioritizeSave
+          ? intake.prioritizeSave(work, budget)
+          : work();
+      },
       abort: async (...args) => (await getLocalSync()).intake.abort(...args),
       publicationStatus: async (...args) =>
         (await getLocalSync()).intake.publicationStatus(...args),

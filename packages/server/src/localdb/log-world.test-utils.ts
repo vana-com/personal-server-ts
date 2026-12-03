@@ -1,5 +1,6 @@
 import { testStampClock } from "../../../core/src/test-utils/stamp-clock.js";
 import type { DeleteDataPort } from "../../../core/src/ports/index.js";
+import type { SaveWorkAdmission } from "../../../core/src/localdb/save-work-admission.js";
 import type { LegacyRetirePipelinePorts } from "../../../core/src/localdb/legacy-retire-pipeline.js";
 // A shared world for log-protocol tests: one fake gateway and one blob store,
 // and any number of devices of one owner, each with its own real SQLite and the
@@ -154,6 +155,7 @@ export async function world(options: {
     deviceId: string,
     hooks: {
       beforePut?: (key: string) => Promise<void>;
+      saveWorkAdmission?: SaveWorkAdmission;
       /** Awaited before a blob is returned: stops an apply where it fetches. */
       beforeGet?: (key: string) => Promise<void>;
       /** Test-only arrival barrier, before entering the real listing coalescer. */
@@ -297,6 +299,9 @@ export async function world(options: {
         : {}),
     };
     const syncOptions = {
+      ...(hooks.saveWorkAdmission && {
+        saveWorkAdmission: hooks.saveWorkAdmission,
+      }),
       ...(hooks.eraseLegacy ? { eraseLegacy: hooks.eraseLegacy } : {}),
       ...(hooks.erasure ? { erasure: hooks.erasure } : {}),
       ...(hooks.legacyRetire ? { legacyRetire: hooks.legacyRetire } : {}),

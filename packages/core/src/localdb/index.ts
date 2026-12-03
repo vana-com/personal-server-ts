@@ -127,6 +127,10 @@ export {
   type LocalListing,
 } from "./listing.js";
 export { createLocalSync, type LocalSync } from "./sync.js";
+export {
+  createSaveWorkAdmission,
+  type SaveWorkAdmission,
+} from "./save-work-admission.js";
 export { sweepAliasSpool } from "./alias-projection.js";
 export {
   createViewChanges,
