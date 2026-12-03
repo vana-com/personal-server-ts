@@ -175,6 +175,7 @@ import {
   lifetimeHolds,
   planStream,
   submitLogBatch,
+  RegistryLogDeleteInterrupted,
   runPublicationStatements,
   retainedRuns,
   type ConnectionRow,
@@ -192,6 +193,7 @@ import {
   type PublicationWork,
 } from "./publication-work.js";
 import { readPublicationStatuses } from "./run-receipts.js";
+import type { InterruptedPublication } from "./log-publish-interrupted.js";
 import { insideQueue } from "./slot.js";
 import { unwriteRefusedRun } from "./unwrite.js";
 
@@ -329,7 +331,8 @@ type Committed =
       readonly results: PublishResult[];
       readonly more: boolean;
     }
-  | { readonly kind: "retry"; readonly conflict: boolean };
+  | { readonly kind: "retry"; readonly conflict: boolean }
+  | { readonly kind: "interrupted"; readonly results: PublishResult[] };
 
 /** Throws when a scoped caller's run lost its connection lifetime. */
 export type CheckPublicationFence = () => Promise<unknown>;
@@ -388,7 +391,13 @@ export async function publishLog(
     const clock = openPhases(deps);
     const diagnose = beginPublishDiagnostic(deps.db);
     try {
-      await publishRounds(deps, connectionId, clock, assertLive);
+      const interrupted = await publishRounds(
+        deps,
+        connectionId,
+        clock,
+        assertLive,
+      );
+      if (interrupted) return interrupted;
       return deps.queue.run(connectionId, "publish", () =>
         completedResults(insideQueue(deps, connectionId), connectionId, work),
       );
@@ -693,7 +702,7 @@ async function publishRounds(
   connectionId: string,
   clock: PhaseClock,
   assertLive?: CheckPublicationFence,
-): Promise<void> {
+): Promise<readonly PublishResult[] | undefined> {
   const record = (list: readonly PublishResult[]) =>
     recordBlocked(deps, connectionId, list);
   let attempts = 0;
@@ -868,6 +877,7 @@ async function publishRounds(
       }
       throw error;
     }
+    if (committed.kind === "interrupted") return committed.results;
     await releaseCandidate(pending, connectionId, transfer);
     if (committed.kind === "retry") {
       if (++attempts >= MAX_ATTEMPTS) {
@@ -880,6 +890,7 @@ async function publishRounds(
     attempts = 0;
     if (!committed.more) break;
   }
+  return undefined;
 }
 
 /**
@@ -2640,6 +2651,31 @@ async function commitRound(
       }),
     );
   } catch (error) {
+    if (error instanceof RegistryLogDeleteInterrupted) {
+      const statements = candidate.planned.flatMap((p) => {
+        const attempt: InterruptedPublication = {
+          version: candidate.position,
+          generation: candidate.generation,
+          dataHash: candidate.dataHash,
+          watermark: p.ack,
+          complete: !p.rest && !p.plan.deferred,
+        };
+        return p.runIds.map((runId): SqlStatement => ({
+          sql: `UPDATE run_streams SET publication_attempt=?, publication_attempt_outcome=NULL
+                WHERE run_id=? AND stream=? AND publication_state='pending'`,
+          params: [JSON.stringify(attempt), runId, p.stream],
+        }));
+      });
+      if (statements.length) await held.db.batch(statements);
+      return {
+        kind: "interrupted",
+        results: candidate.planned.map(({ stream }) => ({
+          stream,
+          outcome: "pending",
+          watermark: null,
+        })),
+      };
+    }
     // Nothing was written: an earlier send that may have landed is settled
     // first, then the caller refuses the candidate.
     if (error instanceof RegistryBatchRouteMissingError)
