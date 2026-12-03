@@ -268,7 +268,7 @@ describe("local sync intake adapter", () => {
     ).toEqual([{ full_read: 0, replace: 0 }]);
   });
 
-  it("a retry run saves staged upserts and preserves existing records and the cursor", async () => {
+  it("a retry run saves staged upserts, applies no deletes, and preserves the cursor", async () => {
     const { db, sync } = await setup();
     await sync.intake.begin("seed", beginRequest);
     await sync.intake.batch("seed", { batch: 0, records: records(1, 2) });
@@ -398,26 +398,67 @@ describe("local sync intake adapter", () => {
     ]);
   });
 
-  it("queues staged upserts while reporting that no stream finished", async () => {
-    const { db, sync } = await setup();
-    await sync.intake.begin("unfinished", beginRequest);
-    await sync.intake.batch("unfinished", { batch: 0, records: records(1, 1) });
-    expect(
+  it.each([
+    { deleted: [], outcome: "failed" },
+    { deleted: ["items"], outcome: "retry_pending" },
+  ])(
+    "queues staged upserts with no finished stream ($outcome)",
+    async ({ deleted, outcome }) => {
+      const { db, sync } = await setup();
+      await sync.intake.begin("seed", beginRequest);
+      await sync.intake.batch("seed", { batch: 0, records: records(0, 0) });
       await sync.intake.end(
-        "unfinished",
-        endRequest({ lastBatch: 0, live: ["items"], skipped: ["items"] }),
-      ),
-    ).toEqual({ ...answer("queued", "failed", []), unconfirmed: true });
-    expect(await db.query("SELECT COUNT(*) AS count FROM run_rows")).toEqual([
-      { count: 0 },
-    ]);
-    const head = await sync.query.listRecords({
-      connectionId: "pdpp.fixture~",
-      stream: "items",
-      limit: 100,
-    });
-    expect(head.records.map((r) => r.recordKey)).toEqual(["r1"]);
-  });
+        "seed",
+        endRequest({
+          lastBatch: 0,
+          live: ["items"],
+          checkpoints: { items: "C0" },
+        }),
+      );
+      // Exercise the path with a cursor and saved data on an incomplete head.
+      await db.batch([
+        { sql: "UPDATE stream_state SET complete = 0 WHERE stream = 'items'" },
+      ]);
+
+      await sync.intake.begin("unfinished", beginRequest);
+      await sync.intake.batch("unfinished", {
+        batch: 0,
+        records: [
+          ...records(1, 1),
+          { stream: "items", op: "delete", data: { id: "r0" } },
+        ],
+      });
+      expect(
+        await sync.intake.end(
+          "unfinished",
+          endRequest({
+            lastBatch: 0,
+            live: ["items"],
+            deleted,
+            skipped: ["items"],
+            checkpoints: { items: "C1" },
+          }),
+        ),
+      ).toEqual({ ...answer("queued", outcome, []), unconfirmed: true });
+      expect(await db.query("SELECT COUNT(*) AS count FROM run_rows")).toEqual([
+        { count: 0 },
+      ]);
+      const head = await sync.query.listRecords({
+        connectionId: "pdpp.fixture~",
+        stream: "items",
+        limit: 100,
+      });
+      expect(head.records.map((r) => r.recordKey).sort()).toEqual(["r0", "r1"]);
+      expect(await db.query("SELECT checkpoint FROM connections")).toEqual([
+        { checkpoint: JSON.stringify({ items: "C0" }) },
+      ]);
+      expect(
+        await db.query(
+          "SELECT complete FROM stream_state WHERE stream = 'items'",
+        ),
+      ).toEqual([{ complete: 0 }]);
+    },
+  );
 
   it("routes explicit abort to the same durable cleanup", async () => {
     const { db, sync } = await setup();
