@@ -40,7 +40,7 @@ const drivers: SqlDriver[] = [];
 afterEach(async () => {
   for (const db of drivers.splice(0)) await db.close();
 });
-async function fixture() {
+async function fixture(publishWhileCollecting = false) {
   const db = await openLocalDb(openBetterSqlite3(":memory:"), {
     owner,
     network: "test",
@@ -67,6 +67,7 @@ async function fixture() {
     stampClock: testStampClock(() => 100),
     now: () => 100,
     newOp: () => `intake-${++op}`,
+    publishWhileCollecting,
   };
   return {
     ...remote,
@@ -1067,5 +1068,131 @@ it("reconciles run-wide DONE events across distinct selected streams without rep
     { stream: "b", record_key: "four" },
     { stream: "b", record_key: "three" },
     { stream: "b", record_key: "two" },
+  ]);
+});
+
+it.each([
+  ["singleton_presence", false, false],
+  ["singleton_presence", true, false],
+  ["singleton_presence", true, true],
+  ["snapshot_import_receipt", false, false],
+] as const)(
+  "saves a %s upsert (publish while collecting: %s, stream finished: %s)",
+  async (coverageStrategy, publishWhileCollecting, finished) => {
+    const f = await fixture(publishWhileCollecting);
+    const decl = {
+      ...declaration,
+      streams: [{ ...declaration.streams[0]!, coverageStrategy }],
+    };
+    await f.store.begin("initial", request, decl);
+    await f.store.batch("initial", {
+      batch: 0,
+      records: [{ stream: "items", data: { id: "old" } }],
+    });
+    await f.end.end(
+      "initial",
+      endRequest({
+        lastBatch: 0,
+        live: ["items"],
+        checkpoints: { items: "initial" },
+      }),
+    );
+    await f.store.begin(
+      "held",
+      {
+        ...request,
+        observedAt: 50,
+        selectedStreams: ["items"],
+        wantFull: true,
+      },
+      decl,
+    );
+    await f.store.batch("held", {
+      batch: 0,
+      records: [
+        { stream: "items", data: { id: "new" } },
+        { stream: "items", op: "delete", data: { id: "old" } },
+      ],
+    });
+    const keys = () =>
+      f.db.query("SELECT record_key FROM records ORDER BY record_key");
+    expect(await keys()).toEqual([{ record_key: "old" }]);
+
+    const result = await f.end.end("held", {
+      wireDialect: "connector-end-evidence/1",
+      lastBatch: 0,
+      selectedStreams: ["items"],
+      covered: finished ? ["items"] : [],
+      done: { status: "succeeded" },
+      errors: [],
+      checkpoints: { items: "next" },
+      preflightExcludedStreams: [],
+      detailCoverage: {},
+      invalidDetailCoverageStreams: [],
+      wholeStreamEvidence: [],
+    });
+    expect(result).toMatchObject({
+      result: "queued",
+      outcome: finished ? "succeeded" : "retry_pending",
+      coveredStreams: finished ? ["items"] : [],
+      provenFullStreams: [],
+      streamStatus: { items: finished ? "succeeded" : "held" },
+    });
+    expect(await keys()).toEqual(
+      finished
+        ? [{ record_key: "new" }]
+        : [{ record_key: "new" }, { record_key: "old" }],
+    );
+    expect(await f.db.query("SELECT checkpoint FROM connections")).toEqual([
+      { checkpoint: JSON.stringify({ items: finished ? "next" : "initial" }) },
+    ]);
+  },
+);
+
+it("holds an unfinished key change that would replace the existing inventory", async () => {
+  const f = await fixture();
+  await f.store.begin("initial", request, declaration);
+  await f.store.batch("initial", {
+    batch: 0,
+    records: [{ stream: "items", data: { id: "old" } }],
+  });
+  await f.end.end("initial", endRequest({ lastBatch: 0, live: ["items"] }));
+  await f.store.begin(
+    "held",
+    {
+      ...request,
+      observedAt: 50,
+      selectedStreams: ["items"],
+    },
+    {
+      ...declaration,
+      version: "2",
+      streams: [{ ...declaration.streams[0]!, primaryKey: ["newId"] }],
+    },
+  );
+  await f.store.batch("held", {
+    batch: 0,
+    records: [{ stream: "items", data: { newId: "new" } }],
+  });
+  expect(
+    await f.end.end("held", {
+      wireDialect: "connector-end-evidence/1",
+      lastBatch: 0,
+      selectedStreams: ["items"],
+      covered: [],
+      done: { status: "succeeded" },
+      errors: [],
+      checkpoints: {},
+      preflightExcludedStreams: [],
+      detailCoverage: {},
+      invalidDetailCoverageStreams: [],
+      wholeStreamEvidence: [],
+    }),
+  ).toMatchObject({
+    coveredStreams: [],
+    streamStatus: { items: "held" },
+  });
+  expect(await f.db.query("SELECT body FROM records")).toEqual([
+    { body: '{"id":"old"}' },
   ]);
 });
