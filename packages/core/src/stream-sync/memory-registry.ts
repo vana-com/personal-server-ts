@@ -358,7 +358,8 @@ export function createMemoryStreamSyncBlobs(
     async put(key, bytes) {
       blobs.set(key, bytes.slice());
     },
-    async get(key) {
+    async get(key, signal) {
+      signal?.throwIfAborted();
       return blobs.get(key) ?? null;
     },
     async exists(key) {

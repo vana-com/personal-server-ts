@@ -56,8 +56,8 @@ export function createStorageStreamSyncBlobs(
     ...DEFAULT_STORAGE_ACCESS_POLICY,
     ...policy,
   });
-  const probe = (key: string) =>
-    governor.run({ kind: "head" }, (signal) =>
+  const probe = (key: string, signal?: AbortSignal) =>
+    governor.run({ kind: "head", signal }, (signal) =>
       storage.exists(storage.urlForKey(key), signal),
     );
   return {
@@ -74,25 +74,28 @@ export function createStorageStreamSyncBlobs(
     // A HEAD probe through the same retry and limiter as `get`. The adapter
     // answers "absent" only for a definitive not-found.
     exists: probe,
-    get: async (key) => {
+    get: async (key, signal) => {
       const url = storage.urlForKey(key);
-      const read = await governor.run({ kind: "get" }, async (signal) => {
-        try {
-          return {
-            kind: "bytes" as const,
-            bytes: await storage.download(url, signal),
-          };
-        } catch (error) {
-          // A transient failure is retried, never read as "absent".
-          if (isTransientStorageError(error)) throw error;
-          return { kind: "failure" as const, failure: error };
-        }
-      });
+      const read = await governor.run(
+        { kind: "get", signal },
+        async (signal) => {
+          try {
+            return {
+              kind: "bytes" as const,
+              bytes: await storage.download(url, signal),
+            };
+          } catch (error) {
+            // A transient failure is retried, never read as "absent".
+            if (isTransientStorageError(error)) throw error;
+            return { kind: "failure" as const, failure: error };
+          }
+        },
+      );
       if (read.kind === "bytes") return read.bytes;
       if (isDefinitiveNotFound(read.failure)) return null;
       // The GET's slot is free by now: the probe asks for its own, so a probe
       // never waits for a slot while holding one.
-      if (!(await probe(key))) return null;
+      if (!(await probe(key, signal))) return null;
       throw read.failure;
     },
   };

@@ -1,3 +1,4 @@
+import { invalidateCompaction } from "./log-compact.js";
 import {
   invalidateLogHints,
   type ConnectionEvidence,
@@ -312,6 +313,7 @@ export async function purgeConnection(
       }
     }
     lifetimes.get(deps.db)?.delete(connectionId);
+    await invalidateCompaction(deps, connectionId);
     // The lifetime is over: nothing uploaded for it is known to be there.
     forgetUploadedBlobs(deps.db);
     deps.logger.info(

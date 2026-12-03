@@ -157,7 +157,7 @@ export async function world(options: {
       beforePut?: (key: string) => Promise<void>;
       saveWorkAdmission?: SaveWorkAdmission;
       /** Awaited before a blob is returned: stops an apply where it fetches. */
-      beforeGet?: (key: string) => Promise<void>;
+      beforeGet?: (key: string, signal?: AbortSignal) => Promise<void>;
       /** Test-only arrival barrier, before entering the real listing coalescer. */
       beforeListStreamRows?: (connector: string) => Promise<void>;
       /** A host that serves a first load's applied parts while it fills. */
@@ -264,9 +264,9 @@ export async function world(options: {
                 ...DEFAULT_STORAGE_ACCESS_POLICY,
                 maxBytesInFlight: hooks.maxBytesInFlight,
               }),
-        async get(key) {
+        async get(key, signal?: AbortSignal) {
           gets.push(key);
-          await hooks.beforeGet?.(key);
+          await hooks.beforeGet?.(key, signal);
           return trace
             ? trace.track("get", "", () => innerBlobs.get(key))
             : innerBlobs.get(key);

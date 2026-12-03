@@ -511,8 +511,8 @@ export interface StreamSyncBlobs {
     bytes: Uint8Array,
     beforeAttempt?: () => void,
   ): Promise<void>;
-  /** `null` when the blob does not exist. */
-  get(key: string): Promise<Uint8Array | null>;
+  /** `null` when the blob does not exist. The caller may cancel the read. */
+  get(key: string, signal?: AbortSignal): Promise<Uint8Array | null>;
   /**
    * Whether the blob exists. The Vana adapter uses HEAD and reads no body; the
    * SDK fallback downloads the blob. Only a definitive

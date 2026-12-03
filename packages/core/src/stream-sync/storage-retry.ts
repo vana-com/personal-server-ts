@@ -280,6 +280,7 @@ export interface SendWindowStats {
 export interface SendRequest {
   /** The kind of request: the quota a service names for it is the one that paces it. */
   readonly kind: RequestKind;
+  readonly signal?: AbortSignal;
   /** Runs after every wait at the gate, so a stale caller does not send. Its throw is final. */
   readonly beforeAttempt?: () => void;
 }
@@ -290,7 +291,8 @@ export interface SendGovernor {
    * transient failure waits (a shared wait, Retry-After as its floor) and goes
    * through the gate again. `operation` gets a signal that aborts at the
    * deadline; it must pass it to the transfer. At the deadline this throws
-   * `StorageDeferredError` and no transfer of this call is left running.
+   * `StorageDeferredError`. Caller cancellation aborts admission or the
+   * transfer and rejects with the caller's reason.
    */
   run<T>(
     request: SendRequest,
@@ -376,6 +378,7 @@ function untilAborted<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
         reject(error);
       },
     );
+    if (signal.aborted) onAbort();
   });
 }
 
@@ -439,12 +442,15 @@ export function createStorageAccess(policy: StorageAccessPolicy): SendGovernor {
       };
     },
     async run(request, operation) {
+      request.signal?.throwIfAborted();
       const deadline = policy.now() + policy.retryBudgetMs;
       const expiry = new AbortController();
       const cancelExpiry = policy.after(policy.retryBudgetMs, () =>
         expiry.abort(),
       );
-      const { signal } = expiry;
+      const signal = request.signal
+        ? AbortSignal.any([request.signal, expiry.signal])
+        : expiry.signal;
       let last: unknown;
       const deferred = () =>
         new StorageDeferredError(policy.retryBudgetMs, last);
@@ -454,11 +460,13 @@ export function createStorageAccess(policy: StorageAccessPolicy): SendGovernor {
           try {
             ticket = await gate.admit(request.kind, signal);
           } catch (error) {
+            request.signal?.throwIfAborted();
             throw signal.aborted ? deferred() : error;
           }
           // The deadline is checked before every attempt, not only after a failure.
           if (signal.aborted || policy.now() >= deadline) {
             ticket.abandon();
+            request.signal?.throwIfAborted();
             throw deferred();
           }
           // After every wait, so a call that queued or slept while the caller
@@ -476,6 +484,7 @@ export function createStorageAccess(policy: StorageAccessPolicy): SendGovernor {
           } catch (error) {
             if (signal.aborted) {
               ticket.abandon();
+              request.signal?.throwIfAborted();
               throw deferred();
             }
             if (!isTransientStorageError(error)) {

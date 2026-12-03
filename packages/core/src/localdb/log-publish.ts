@@ -57,9 +57,8 @@ import {
 // and the round starts over; runs it cannot order yet (deferred) hold only
 // their own stream.
 //
-// Compaction rides the batch's own commit (log-compact.ts): when the cost rule
-// or the head's bound says so, the segment carries a snapshot pointer, a new
-// `base`, and no refs at or below it.
+// Compaction rides the batch's own commit (log-compact.ts). The segment
+// carrying a prepared or required fold names its snapshot and new `base`.
 
 import { sha256 } from "@noble/hashes/sha2";
 import { bytesToHex } from "@noble/hashes/utils";
@@ -143,11 +142,14 @@ import {
   untypedDeletePages,
   type ChangedKey,
 } from "./log-changed-keys.js";
-import { planCompaction, compactLog } from "./log-compact.js";
+import {
+  captureCompaction,
+  invalidateCompaction,
+  planCompaction,
+} from "./log-compact.js";
 import {
   openSpool,
   SpooledObjectGoneError,
-  type Spool,
   type SpooledObject,
 } from "./log-spool.js";
 import {
@@ -299,8 +301,8 @@ type Candidate = {
    * pieces of out-of-line bodies.
    */
   readonly objects: readonly SpooledObject[];
-  /** The rows behind `objects`: deleted when the candidate is released. */
-  readonly spool: Spool;
+  /** Release the spooled objects after the candidate settles. */
+  readonly discard: () => Promise<void>;
   readonly position: number;
   readonly generation: number;
   readonly dataHash: `0x${string}`;
@@ -429,6 +431,11 @@ function inFlightOf(
   let chain = inFlight.get(db);
   if (!chain) inFlight.set(db, (chain = new Map()));
   return chain;
+}
+
+/** Optional compaction yields while any connection on the vault is publishing. */
+export function logPublicationInFlight(deps: LocalSyncDeps): boolean {
+  return (inFlight.get(deps.db)?.size ?? 0) > 0;
 }
 
 /** Attempt outcomes describe blocked work, never the caller's completion. */
@@ -656,7 +663,7 @@ async function releaseCandidate(
   )
     throw new Error("publish: cannot release an unsettled candidate");
   pending.delete(id);
-  await entry.candidate.spool.discard();
+  await entry.candidate.discard();
 }
 async function invalidateExpiredCandidate(
   held: LocalSyncDeps,
@@ -1183,6 +1190,14 @@ async function snapshotRound(
   // process that ended mid-round left rows nothing refers to; they are gone
   // when the file opens (`log-scratch.ts`).
   const spool = openSpool(held.db, connectionId);
+  let discardPrepared: (() => Promise<void>) | undefined;
+  const discard = async () => {
+    try {
+      await discardPrepared?.();
+    } finally {
+      await spool.discard();
+    }
+  };
   let handedOver = false;
   try {
     let budget = 0;
@@ -1582,15 +1597,9 @@ async function snapshotRound(
         ),
       ),
     );
-    // The log is folded into a snapshot when that is cheaper than replaying it
-    // (or it is at the head's bound), and this segment carries the result.
-    // A new publication cannot carry undeclared legacy snapshot copies.
-    const compact = log.snapshot?.parts.some(
-      (part) => part.maxRunStamp === undefined,
-    )
-      ? compactLog
-      : planCompaction;
-    const compaction = await compact(
+    // Carry a current maintenance fold, or satisfy the hard cap and legacy
+    // declaration requirements in the foreground.
+    const compaction = await planCompaction(
       held,
       {
         connectionId,
@@ -1603,6 +1612,7 @@ async function snapshotRound(
       },
       spool,
     );
+    discardPrepared = compaction?.discard;
     const base = compaction ? log.position : log.base;
     const refs = compaction ? [] : log.refs;
     const snapshot = compaction ? compaction.snapshot : log.snapshot;
@@ -1708,8 +1718,17 @@ async function snapshotRound(
       base,
       refs,
       snapshot,
-      objects: spool.objects(),
-      spool,
+      objects: compaction?.discard
+        ? [
+            ...new Map(
+              [...compaction.objects, ...spool.objects()].map((object) => [
+                object.name,
+                object,
+              ]),
+            ).values(),
+          ]
+        : spool.objects(),
+      discard,
       position,
       generation: connection.generation,
       dataHash,
@@ -1728,7 +1747,7 @@ async function snapshotRound(
     handedOver = true;
     return { kind: "candidate", candidate };
   } finally {
-    if (!handedOver) await spool.discard();
+    if (!handedOver) await discard();
   }
 }
 
@@ -2900,20 +2919,32 @@ async function commitRound(
       "direct",
     )),
   );
+  const committedLog = {
+    position: candidate.position,
+    base: candidate.base,
+    refs: [...candidate.refs, newRef],
+    snapshot: candidate.snapshot,
+  };
   statements.push(
-    writeLogState(connectionId, {
-      position: candidate.position,
-      base: candidate.base,
-      refs: [...candidate.refs, newRef],
-      snapshot: candidate.snapshot,
-    }),
+    writeLogState(connectionId, committedLog),
     ...(await compaction(held, connectionId, candidate.planned)),
   );
   await clock.time("local-commit", () =>
     held.db.batch(withOrigin("refresh", statements)),
   );
 
+  await invalidateCompaction(held, connectionId);
   const more = candidate.planned.some((p) => p.rest);
+  if (!more)
+    captureCompaction(held, {
+      connectionId,
+      connector: candidate.connector,
+      ns: candidate.ns,
+      generation: candidate.generation,
+      keyCheck,
+      scope,
+      log: committedLog,
+    });
   return {
     kind: "done",
     more,
