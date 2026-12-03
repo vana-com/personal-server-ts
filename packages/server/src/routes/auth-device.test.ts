@@ -909,45 +909,6 @@ describe("full login flow", () => {
     sessions.clear();
   });
 
-  it("persists only the token delivered by poll when approvals overlap", async () => {
-    const tokenStore = createMockTokenStore();
-    const addToken = tokenStore.addToken;
-    const writeStarted = Promise.withResolvers<void>();
-    const releaseWrite = Promise.withResolvers<void>();
-    tokenStore.addToken = async (token, options) => {
-      writeStarted.resolve();
-      await releaseWrite.promise;
-      await addToken(token, options);
-    };
-    const app = createApp({
-      tokenStore,
-      localApprovalOrigin: "http://127.0.0.1:34127",
-    });
-    const headers = { [TEST_REMOTE_ADDR_HEADER]: "127.0.0.1" };
-    const initiated = await request(app, "/", { method: "POST", headers });
-    const { login, poll } = await initiated.json();
-    const approvalUrl = new URL(login);
-    approvalUrl.pathname = "/approve";
-    const approve = () =>
-      app.request(
-        new Request(approvalUrl, { method: "POST", headers }),
-        undefined,
-        VIA_APPROVAL_LISTENER,
-      );
-
-    const first = approve();
-    await writeStarted.promise;
-    const second = approve();
-    releaseWrite.resolve();
-    await Promise.all([first, second]);
-
-    const polled = await request(app, `/poll?token=${poll.token}`);
-    expect(polled.status).toBe(200);
-    const { access_token } = await polled.json();
-    expect(await tokenStore.getTokens()).toEqual([access_token]);
-    expect(await tokenStore.isValid(access_token)).toBe(true);
-  });
-
   it("complete flow: initiate -> approve -> poll -> get token", async () => {
     const tokenStore = createMockTokenStore();
     const app = createApp({

@@ -747,6 +747,75 @@ describe("computeQuestion with E2EE to a fake Phala gateway", () => {
 });
 
 describe("failure classification (errorCode)", () => {
+  it.each([
+    {
+      failure: "transport exhaustion",
+      errorCode: "inference_unavailable",
+      grantReads: 4,
+    },
+    { failure: "revocation", errorCode: "grant_invalid", grantReads: 2 },
+  ])(
+    "handles post-inference $failure with $errorCode",
+    async ({ failure, errorCode, grantReads }) => {
+      let failGrantCheck = false;
+      const grant = {
+        id: "g-1",
+        grantorAddress: OWNER,
+        granteeId: "b",
+        scopes: ["write:coach.weekly", "oura.sleep", "chatgpt.conversations"],
+        revokedAt: null,
+        expiresAt: null,
+        grantVersion: "1",
+      };
+      const getGrant = vi.fn(async () => {
+        if (!failGrantCheck) return grant;
+        if (failure === "transport exhaustion") throw new Error("gateway down");
+        return { ...grant, revokedAt: "2026-08-27T11:00:00.000Z" };
+      });
+      const d = deps({
+        store: createInMemoryQuestionStore({
+          initial: [builderRegistration()],
+        }),
+        provider: createFakeInferenceProvider({
+          respond: () => {
+            failGrantCheck = true;
+            return { content: '{"answer":"answer","evidence":"evidence"}' };
+          },
+        }),
+        writePolicyPorts: policyPorts([], { getGrant }),
+      });
+      await seed(d.storage, "oura.sleep", {});
+      await seed(d.storage, "chatgpt.conversations", {});
+
+      const timers = {
+        setTimeout: vi.fn((callback: () => void, _delay: number) => callback),
+        clearTimeout: vi.fn(),
+      };
+      const scheduler = createRecomputeScheduler({
+        store: d.store,
+        compute: (questionId) => computeQuestion(questionId, d),
+        timers,
+        retryDelaysMs: [1_000],
+        now: d.now,
+      });
+      scheduler.requestRecompute("q-1", { immediate: true });
+      await scheduler.whenIdle();
+      timers.setTimeout.mock.calls[0]![0]();
+      await scheduler.whenIdle();
+
+      expect(fakeCalls(d)).toHaveLength(1);
+      expect(getGrant).toHaveBeenCalledTimes(grantReads);
+      expect(await d.store.get("q-1")).toMatchObject({
+        status: "failed",
+        errorCode,
+      });
+      expect(d.storage.findEntry({ scope: "coach.weekly" })).toBeUndefined();
+      expect(timers.setTimeout.mock.calls.map(([, delay]) => delay)).toEqual(
+        failure === "transport exhaustion" ? [0, 1_000] : [0],
+      );
+    },
+  );
+
   it("classifies a transient inference failure as inference_unavailable", async () => {
     const d = deps({
       provider: createFakeInferenceProvider({

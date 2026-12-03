@@ -178,7 +178,9 @@ describe("live binding eligibility", () => {
       ],
       ["expired flag without a timestamp", { expired: true }, "GRANT_EXPIRED"],
       ["pending status", { status: "pending" }, "INVALID_SIGNATURE"],
-      ["finalized status", { status: "finalized" }, "INVALID_SIGNATURE"],
+      ["submitting status", { status: "submitting" }, "INVALID_SIGNATURE"],
+      ["failed status", { status: "failed" }, "INVALID_SIGNATURE"],
+      ["reorged status", { status: "reorged" }, "INVALID_SIGNATURE"],
       ["malformed status", { status: 1 }, "INVALID_SIGNATURE"],
       ["malformed expired flag", { expired: "false" }, "INVALID_SIGNATURE"],
       ["non-string expiry", { expiresAt: 0 }, "INVALID_SIGNATURE"],
@@ -194,10 +196,13 @@ describe("live binding eligibility", () => {
       expectFailure(() => check(live), code);
     });
 
-    it("accepts a confirmed grant until its exact expiry", () => {
-      const expiresAt = new Date(now.getTime() + 1).toISOString();
-      expect(() => check(chainGrant({ expiresAt }))).not.toThrow();
-    });
+    it.each(["confirmed", "finalized"] as const)(
+      "accepts a live %s grant until its exact expiry",
+      (status) => {
+        const expiresAt = new Date(now.getTime() + 1).toISOString();
+        expect(() => check(chainGrant({ status, expiresAt }))).not.toThrow();
+      },
+    );
 
     it("accepts an active wire status and the legacy perpetual timestamp", () => {
       const live = {

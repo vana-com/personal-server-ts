@@ -104,17 +104,19 @@ const POSITIVE_DECIMAL_UINT256 = /^(0|[1-9][0-9]*)$/;
 const UINT256_MAX = 2n ** 256n - 1n;
 const uint256MaxDigits = UINT256_MAX.toString().length;
 const gatewayExpiryInstant = z.iso.datetime({ offset: true });
+// The gateway's lineage policy accepts confirmed and finalized settlement.
+// Preserve compatibility with the active wire status.
+const liveGrantStatuses = new Set(["confirmed", "finalized", "active"]);
 
 function assertLiveBindingGrant(grant: GatewayGrantResponse, now: Date): void {
   const { id: grantId, revokedAt, expired, expiresAt } = grant;
-  // Some gateway responses use active or expired outside the pinned SDK's
-  // settlement-status union.
+  // The wire can carry statuses outside the SDK's settlement-status union.
   const status: string = grant.status;
   if (revokedAt !== null) throw new GrantRevokedError({ grantId });
   if (expired === true || status === "expired") {
     throw new GrantExpiredError({ grantId });
   }
-  if ((status !== "confirmed" && status !== "active") || expired !== false) {
+  if (!liveGrantStatuses.has(status) || expired !== false) {
     throw new InvalidSignatureError({
       reason: "Chain grant status does not authorize access",
       grantId,

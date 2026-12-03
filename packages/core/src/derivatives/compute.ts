@@ -495,6 +495,7 @@ async function loadSource(
 async function assertGrantStillValid(
   deps: QuestionComputeDeps,
   registration: QuestionRegistration,
+  phase: "before-inference" | "before-ingest",
 ): Promise<string | undefined> {
   if (registration.registeredBy.kind !== "builder") return undefined;
   if (!deps.writePolicyPorts) {
@@ -519,7 +520,15 @@ async function assertGrantStillValid(
         ports,
       ),
     (err) => !(err instanceof ProtocolError),
-  );
+  ).catch((err: unknown) => {
+    if (phase === "before-ingest" && !(err instanceof ProtocolError)) {
+      throw new ComputeFailure(
+        "builder grant verification is temporarily unavailable",
+        "inference_unavailable",
+      );
+    }
+    throw err;
+  });
   const uncovered = uncoveredSourceScopes(
     registration.sourceScopes,
     grant.scopes ?? [],
@@ -551,7 +560,11 @@ export async function computeQuestion(
       throw new ComputeFailure("server owner is not configured");
     }
     const serverOwner = deps.serverOwner;
-    const grantVersion = await assertGrantStillValid(deps, registration);
+    const grantVersion = await assertGrantStillValid(
+      deps,
+      registration,
+      "before-inference",
+    );
     // Defense in depth: the rule was checked at registration; a registration
     // row edited by hand must still not produce a leaking derivative.
     assertDerivedScopeNaming(
@@ -628,7 +641,11 @@ export async function computeQuestion(
       deps.scopeDeletions,
       registration.derivedScope,
     );
-    const currentGrantVersion = await assertGrantStillValid(deps, registration);
+    const currentGrantVersion = await assertGrantStillValid(
+      deps,
+      registration,
+      "before-ingest",
+    );
     if (currentGrantVersion !== grantVersion) {
       throw new ComputeFailure(
         "builder grant changed during compute",
