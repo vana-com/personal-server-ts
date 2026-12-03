@@ -261,7 +261,15 @@ export function createRecomputeScheduler(
             // whose state this one could discard.
             if (state.rerun || (state.sourceChangedDuringRun && !canRetry())) {
               state.settlingStale = true;
-              await markStale(questionId);
+              await markStale(questionId).catch((err) =>
+                warn(
+                  {
+                    questionId,
+                    error: err instanceof Error ? err.name : String(err),
+                  },
+                  "Could not save stale derivative status",
+                ),
+              );
             }
             if (states.get(questionId) !== state) return;
 
@@ -342,7 +350,7 @@ export function createRecomputeScheduler(
           errorCode: null,
           updatedAt: now().toISOString(),
         },
-        registration.createdAt,
+        registration.generation,
       );
     }
   }

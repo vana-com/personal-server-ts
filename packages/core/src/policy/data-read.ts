@@ -1,4 +1,4 @@
-import { isSystemScope } from "./reserved-scopes.js";
+import { isDelegatedDataScope, isSystemScope } from "./reserved-scopes.js";
 import type {
   Builder,
   GatewayGrantResponse,
@@ -76,7 +76,7 @@ export interface DataReadPolicyPorts {
  * Parse a grant's `expiresAt` into unix seconds. Accepts the legacy
  * uint256-seconds string, a numeric value, or the current gateway ISO
  * timestamp. Returns 0 for "perpetual" encodings (null/undefined/"0") and
- * null for unparseable input. Access checks use the millisecond deadline.
+ * null for unparseable input. Authorization uses the exact expiry check below.
  */
 export function parseGrantExpiresAtSeconds(value: unknown): number | null {
   if (value === null || value === undefined || value === "0") return 0;
@@ -94,10 +94,7 @@ export function assertPolicyGrantNotExpired(
   grant: Pick<GatewayGrantResponse, "expiresAt">,
   requestedScope?: string,
 ): void {
-  const value: unknown = grant.expiresAt;
-  // Legacy policy calls also allow a missing deadline or numeric Unix seconds.
-  const expiresAt = typeof value === "number" ? String(value) : (value ?? null);
-  const expiry = checkGrantExpiry(expiresAt, Date.now());
+  const expiry = checkGrantExpiry(grant.expiresAt, Date.now());
   if (expiry.status === "invalid") {
     throw new ScopeMismatchError({
       requestedScope,
@@ -118,10 +115,10 @@ export async function verifyDataReadPolicy(
   input: DataReadPolicyInput,
   ports: DataReadPolicyPorts,
 ): Promise<GatewayGrantResponse> {
-  if (isSystemScope(input.requestedScope)) {
+  if (!isDelegatedDataScope(input.requestedScope)) {
     throw new ScopeMismatchError({
       requestedScope: input.requestedScope,
-      reason: "System scopes are private",
+      reason: "A concrete non-system scope is required",
     });
   }
 
@@ -159,6 +156,7 @@ export async function verifyDataReadPolicy(
     });
   }
 
+  assertWellFormedGrantRow(grant);
   assertGrantAuthorizesBuilder(grant, builder, input);
 
   // §6 — PDPP↔chain binding. Runs last, so it strengthens the chain-grant
@@ -314,6 +312,18 @@ function isWellFormedGrantRow(grant: unknown): grant is GatewayGrantResponse {
       row.grantorAddress === null ||
       typeof row.grantorAddress === "string")
   );
+}
+
+export function assertWellFormedGrantRow(
+  grant: unknown,
+): asserts grant is GatewayGrantResponse {
+  if (!isWellFormedGrantRow(grant)) {
+    throw new ProtocolError(
+      502,
+      "BAD_GATEWAY",
+      "Gateway returned a malformed grant",
+    );
+  }
 }
 
 export interface DataListPolicyInput {

@@ -441,6 +441,7 @@ export function createNodeDataStorage(
           }
           return {
             ok: true as const,
+            indexedEntry: result.entry,
             writeResult: {
               path: staged.finalPath,
               relativePath: staged.relativePath,

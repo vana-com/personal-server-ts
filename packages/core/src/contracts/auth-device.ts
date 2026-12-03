@@ -217,7 +217,12 @@ export async function approveDeviceSessionContract(input: {
     const expiresAt = new Date(input.now + CLI_TOKEN_TTL_MS).toISOString();
     await input.tokenStore.addToken(input.accessToken, { expiresAt });
     if (input.sessionStore.get(session.sessionId) !== session) {
-      await input.tokenStore.removeToken(input.accessToken);
+      try {
+        await input.tokenStore.removeToken(input.accessToken);
+      } catch {
+        // Retry a failed save so the discarded credential stays revoked on restart.
+        await input.tokenStore.removeToken(input.accessToken);
+      }
       return jsonError(404, "Session expired or invalid");
     }
     session.status = "approved";
