@@ -165,7 +165,7 @@ import {
   hasDeleteIntent,
   lifetimeHolds,
   planStream,
-  postBatchOnce,
+  submitLogBatch,
   runPublicationStatements,
   retainedRuns,
   type ConnectionRow,
@@ -321,6 +321,9 @@ type Committed =
     }
   | { readonly kind: "retry"; readonly conflict: boolean };
 
+/** Throws when a scoped caller's run lost its connection lifetime. */
+export type CheckPublicationFence = () => Promise<unknown>;
+
 /**
  * Publish a connection through the log. Every commit is a batch request:
  * throws `RegistryBatchRouteMissingError` when the registry serves none.
@@ -328,6 +331,7 @@ type Committed =
 export async function publishLog(
   deps: LocalSyncDeps,
   connectionId: string,
+  assertLive?: CheckPublicationFence,
 ): Promise<readonly PublishResult[]> {
   if (!deps.registry.postBatch)
     throw new RegistryBatchRouteMissingError("this registry has no batch port");
@@ -373,7 +377,7 @@ export async function publishLog(
     if (earlier) await earlier.catch(() => null);
     const clock = openPhases(deps);
     try {
-      await publishRounds(deps, connectionId, clock);
+      await publishRounds(deps, connectionId, clock, assertLive);
       return deps.queue.run(connectionId, "publish", () =>
         completedResults(insideQueue(deps, connectionId), connectionId, work),
       );
@@ -680,6 +684,7 @@ async function publishRounds(
   deps: LocalSyncDeps,
   connectionId: string,
   clock: PhaseClock,
+  assertLive?: CheckPublicationFence,
 ): Promise<void> {
   const record = (list: readonly PublishResult[]) =>
     recordBlocked(deps, connectionId, list);
@@ -697,6 +702,7 @@ async function publishRounds(
         connectionId,
         "publish",
         async () => {
+          if (assertLive) await assertLive();
           const held = insideQueue(deps, connectionId);
           await invalidateExpiredCandidate(held, connectionId, entry);
           if (hasAmbiguousCommit(entry) || entry.state.kind === "committed")
@@ -728,6 +734,7 @@ async function publishRounds(
       ? { kind: "candidate", candidate: retained.candidate }
       : await clock.time("snapshot", () =>
           deps.queue.run(connectionId, "publish", async () => {
+            if (assertLive) await assertLive();
             const held = insideQueue(deps, connectionId);
             return snapshotRound(held, connectionId, clock);
           }),
@@ -817,6 +824,7 @@ async function publishRounds(
             connectionId,
             transfer,
             clock,
+            assertLive,
           ),
         ),
       );
@@ -1832,6 +1840,7 @@ async function controlCreation(
     dataHash: hashes.activeData,
     metadataHash: hashes.activeMetadata,
     expectedVersion: "1",
+    expectedHeadAbsent: true,
     signature: await held.signer.signAddData({
       ownerAddress: held.ownerAddress,
       scope: control,
@@ -1887,11 +1896,12 @@ async function commitControl(
   hashes: ControlHashes,
 ): Promise<"active" | "retry" | PublishResult["outcome"]> {
   const control = controlScope(connection.connector, connection.ns);
-  const answer = await postBatchOnce(held.registry, {
+  const answer = await submitLogBatch(held, connection.connector, {
     ownerAddress: held.ownerAddress,
     rows: [await controlCreation(held, control, hashes)],
     requires: [controlCondition(control, connection, hashes)],
   });
+  if (answer === null) return "deferred";
   if (answer.kind === "precondition_failed")
     return controlFailed(held, connectionId, control, answer.failure);
   const state =
@@ -2379,6 +2389,7 @@ async function commitRound(
   connectionId: string,
   entry: PendingCommit,
   clock: PhaseClock,
+  assertLive?: CheckPublicationFence,
 ): Promise<Committed> {
   const candidate = entry.candidate;
   await invalidateExpiredCandidate(held, connectionId, entry);
@@ -2411,11 +2422,6 @@ async function commitRound(
       watermark: p.watermark,
     })),
   });
-  if (await hasDeleteIntent(held, connection.connector)) {
-    transition(entry, "invalidated");
-    return results("deferred");
-  }
-
   const scope = logScope(connection.connector, connection.ns);
   const control = controlScope(connection.connector, connection.ns);
   const keyCheck = await deriveKeyCheck(held.keys.namespaceHmac);
@@ -2463,9 +2469,10 @@ async function commitRound(
   let answer;
   try {
     answer = await clock.time("registry-commit", () =>
-      postBatchOnce(held.registry, request, () =>
-        transition(entry, "ambiguous"),
-      ).catch((error: unknown) => {
+      submitLogBatch(held, connection.connector, request, {
+        ...(assertLive && { check: assertLive }),
+        onAmbiguous: () => transition(entry, "ambiguous"),
+      }).catch((error: unknown) => {
         if (error instanceof RegistryRefusedError)
           checkBatchRoom(batchBounds(held.registry), request);
         throw error;
@@ -2477,6 +2484,10 @@ async function commitRound(
     if (error instanceof RegistryBatchRouteMissingError)
       await reconcileBeforeRefusal(held, connectionId, entry);
     throw error;
+  }
+  if (answer === null) {
+    transition(entry, "invalidated");
+    return results("deferred");
   }
   if (answer.kind === "precondition_failed") {
     await reconcileBeforeRefusal(held, connectionId, entry);

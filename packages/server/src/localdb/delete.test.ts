@@ -695,7 +695,7 @@ it("a settled named delete replay writes no fence, generation or destructive eff
   }
 });
 
-it("writes no tombstone for a local-only purge: nothing was confirmed, so a restart owes nothing", async () => {
+it("resumes erasure of a version-one tombstone after restart", async () => {
   const f = await world(undefined, ["items"], false);
   await f.a.db.batch([
     {
@@ -705,20 +705,31 @@ it("writes no tombstone for a local-only purge: nothing was confirmed, so a rest
   await f.a.deleter.requestConnectionDelete("fixture-source");
   expect(await f.a.deleter.resumeDeletes()).toEqual([]);
 
-  expect(await ledger(f)).toEqual([]);
+  expect(await ledger(f)).toEqual([{ ns: "", version: 1, done_at: null }]);
   const eraseLogs = vi.fn(async () => ({
-    connections: [],
+    connections: [
+      {
+        connector: "fixture-source",
+        ns: "",
+        outcome: {
+          kind: "erased" as const,
+          deleted: 0,
+          retained: 0,
+          unenumerated: 0,
+          witnessed: true,
+        },
+      },
+    ],
     pending: false,
     skipped: [],
   }));
   const restarted = createConnectionDeleter(f.a.deps, { eraseLogs });
   expect(await restarted.resumeErasures()).toBe(false);
   expect(restarted.erasureOwed()).toBe(false);
-  expect(
-    await f.a.db.query(
-      "SELECT connector FROM delete_tombstones WHERE done_at IS NULL",
-    ),
-  ).toEqual([]);
+  expect(eraseLogs).toHaveBeenCalledOnce();
+  expect((await restarted.deleteStatus("fixture-source")).storage).toEqual({
+    state: "done",
+  });
 });
 
 it("answers a delete request from the status held here: a stalled registry is read once, by the plan, and the answer is 202 not fenced", async () => {
@@ -955,7 +966,7 @@ it("the fence is saved with the version it wrote, and a restart finishes without
   expect(await f.a.db.query("SELECT * FROM delete_intents")).toEqual([]);
 });
 
-it("a connection with no control row has nothing to fence: the delete purges this device and writes nothing", async () => {
+it("writes no registry row when the connector has no local or remote connection", async () => {
   const f = await world(undefined, ["items"], false);
   const before = f.registry.log.length;
   const started = await f.a.deleter.requestConnectionDelete("fixture-source");
@@ -969,7 +980,7 @@ it("a connection with no control row has nothing to fence: the delete purges thi
 
 it("the owner flow on a connection that was never published: the token it reads is accepted and the delete removes the local rows", async () => {
   const f = await world(undefined, ["items"], false);
-  // A connection made on this device only: no control row, so no pin.
+  // A connection made on this device only: no control row yet.
   await f.a.db.batch([
     {
       sql: "INSERT INTO connections(connection_id, connector, ns, generation, control_state) VALUES ('local-only', 'fixture-source', '', 1, 'absent')",
@@ -993,8 +1004,12 @@ it("the owner flow on a connection that was never published: the token it reads 
   expect(started.fenced).toBe(true);
   expect(await f.a.deleter.resumeDeletes()).toEqual([]);
   expect(await rows()).toEqual([]);
-  // Nothing was published, so nothing is written to the registry.
-  expect(f.registry.log.length).toBe(before);
+  expect(f.registry.log.slice(before)).toMatchObject([
+    { scope: f.control, version: 1 },
+  ]);
+  expect(f.registry.batches.at(-1)?.rows).toMatchObject([
+    { scope: f.control, expectedVersion: "1", expectedHeadAbsent: true },
+  ]);
   expect(await f.a.db.query("SELECT * FROM delete_intents")).toEqual([]);
 });
 
@@ -1229,7 +1244,7 @@ it("a scheduled run observes a reconnect made on another device", async () => {
   expect(await f.b.db.query("SELECT * FROM records")).toEqual([]);
 });
 
-it("an absent registry answer never clears a local-only delete, but explicit connect does", async () => {
+it("an absent registry answer never clears a local delete, but explicit connect does", async () => {
   const f = await world();
   const db = await openLocalDb(openBetterSqlite3(":memory:"), {
     owner,
@@ -1277,6 +1292,9 @@ it("an absent registry answer never clears a local-only delete, but explicit con
   ).toEqual([{ generation: null }]);
   registry.beforeRead = undefined;
   await createConnectionDeleter(deps).requestConnectionDelete("fixture-source");
+  expect(registry.log).toMatchObject([{ scope: f.control, version: 1 }]);
+  // The registry loses the tombstone; this device still remembers the delete.
+  registry.versions.delete(f.control);
   for (const run of ["scheduled-1", "scheduled-2"]) {
     await applyConnection(deps, f.control);
     await bootstrapConnections(deps);
@@ -1287,7 +1305,7 @@ it("an absent registry answer never clears a local-only delete, but explicit con
       { control_state: "deleted" },
     ]);
   }
-  expect(registry.log).toEqual([]);
+  expect(registry.log).toHaveLength(1);
   expect(
     (
       await intake.begin(

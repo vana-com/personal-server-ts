@@ -34,6 +34,7 @@ import { createBlobStore, type BlobStore } from "./blobs.js";
 import {
   runCycle,
   runPublish,
+  runPublishConnection,
   syncConnection,
   type CycleReport,
   type CycleScope,
@@ -69,6 +70,7 @@ import {
 import { onConnectionPurged } from "./purge.js";
 import { ELIGIBLE_CHANGE, PENDING_RUN } from "./publication-work.js";
 import { createRunEndStore } from "./run-end.js";
+import { RUN_OWNS_CONNECTION_LIFETIME } from "./run-generation-guard.js";
 import { createRunIntakeStore } from "./run-intake.js";
 
 /**
@@ -106,12 +108,10 @@ export interface LocalSync {
   hasPendingPublication(): Promise<boolean>;
   /** `/sync/trigger` and the timer: C.4 order, apply then publish. */
   cycle(scope?: CycleScope): Promise<CycleReport>;
-  /**
-   * A save's await: publish what is pending and return when the registry has
-   * committed it (`runPublish`). Apply and the registry listing run in the
-   * next `cycle()`, not here.
-   */
+  /** Publish pending work across the account, with a full cycle as fallback. */
   publish(awaited?: readonly string[]): Promise<CycleReport>;
+  /** Publish the connection of a durably ended run. */
+  publishRun(runId: string): Promise<CycleReport>;
   /** Apply remote logs without publishing (download hook). */
   apply(): Promise<void>;
   /**
@@ -703,6 +703,27 @@ export function createLocalSync(
       const report = await runPublish(deps, awaited);
       await accessActivity.project();
       return report;
+    },
+    async publishRun(runId) {
+      const assertLive = async () => {
+        const [run] = await deps.db.query<{
+          connection_id: string;
+          stopped: number;
+        }>(
+          `SELECT r.connection_id,
+                  (c.connection_id IS NULL OR c.control_state NOT IN ('absent', 'active')
+                    OR NOT (${RUN_OWNS_CONNECTION_LIFETIME})
+                    OR EXISTS (SELECT 1 FROM delete_intents d WHERE d.connector=c.connector)) AS stopped
+             FROM runs r
+             LEFT JOIN connections c ON c.connection_id=r.connection_id
+            WHERE r.run_id=? AND r.state='ended'`,
+          [runId],
+        );
+        if (!run) throw new RunIntakeError("gone");
+        if (run.stopped) throw new RunIntakeError("connection_stopped");
+        return run.connection_id;
+      };
+      return runPublishConnection(deps, await assertLive(), assertLive);
     },
     captureDeltaEpochs: () => captureDeleteEpochs(deps.db),
     async applyDelta(delta, epochs) {

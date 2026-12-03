@@ -20,7 +20,6 @@ import {
   AmbiguousRegistryReplyError,
   type RegistryBatchResult,
   type SignedRegistryBatch,
-  type StreamSyncRegistry,
 } from "../stream-sync/ports.js";
 import { dropUnpublishedCursors } from "./cursor.js";
 import type { LocalSyncDeps } from "./deps.js";
@@ -29,6 +28,10 @@ import { dropRunRows, withOrigin } from "./merge.js";
 import { PENDING_RUN } from "./publication-work.js";
 import { checkRunFence } from "./fence.js";
 import { replaceMayApply } from "./replace.js";
+import {
+  onDeletePublicationGraceExpired,
+  withDeletePublicationFence,
+} from "./delete-epoch.js";
 
 /** Confirmed publication of one stream in a connector namespace. */
 export interface PublicationReceipt {
@@ -129,25 +132,60 @@ type RetainedRun = {
   row_count: number;
 };
 
-/**
- * Resend a lost reply once. Notify its owner before resending: a later refusal
- * cannot erase the first send's ambiguous outcome.
+/** Submit a signed log batch under the transport's normal timeout.
+ * Only a waiting delete can end this hold early. Its grace period covers
+ * both attempts and the reply body, and expiry leaves the result ambiguous.
  */
-export async function postBatchOnce(
-  registry: StreamSyncRegistry,
+export function submitLogBatch(
+  deps: LocalSyncDeps,
+  connector: string,
   request: SignedRegistryBatch,
-  onAmbiguous?: () => void,
-): Promise<RegistryBatchResult> {
-  try {
-    return await registry.postBatch!(request);
-  } catch (error) {
-    if (!(error instanceof AmbiguousRegistryReplyError)) throw error;
-    onAmbiguous?.();
-  }
-  // The first send may have landed. The gateway answers a row it already holds
-  // with its own hash, which settleRow reads as published. A second lost
-  // reply is an unknown outcome and throws, as a lost single write does.
-  return registry.postBatch!(request);
+  options: {
+    readonly check?: () => Promise<unknown>;
+    readonly onAmbiguous?: () => void;
+  } = {},
+): Promise<RegistryBatchResult | null> {
+  return withDeletePublicationFence(deps.db, connector, async () => {
+    if (options.check) await options.check();
+    else if (await hasDeleteIntent(deps, connector)) return null;
+
+    const controller = new AbortController();
+    const signal = controller.signal;
+    let ambiguous = false;
+    const markAmbiguous = () => {
+      if (ambiguous) return;
+      ambiguous = true;
+      options.onAmbiguous?.();
+    };
+    let unwatch!: () => void;
+    const cancelled = new Promise<never>((_resolve, reject) => {
+      unwatch = onDeletePublicationGraceExpired(deps.db, connector, () => {
+        const error = new AmbiguousRegistryReplyError(
+          "registry log batch interrupted for a waiting delete",
+        );
+        markAmbiguous();
+        controller.abort(error);
+        reject(error);
+      });
+    });
+    const submit = async () => {
+      signal.throwIfAborted();
+      try {
+        return await deps.registry.postBatch!(request, signal);
+      } catch (error) {
+        if (!(error instanceof AmbiguousRegistryReplyError)) throw error;
+        markAmbiguous();
+      }
+      // A repeated row can settle a lost reply while the fence still holds.
+      signal.throwIfAborted();
+      return deps.registry.postBatch!(request, signal);
+    };
+    try {
+      return await Promise.race([submit(), cancelled]);
+    } finally {
+      unwatch();
+    }
+  });
 }
 
 /** Whether the connection's local lifetime is still generation `generation`. */
