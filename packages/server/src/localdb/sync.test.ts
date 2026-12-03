@@ -268,7 +268,7 @@ describe("local sync intake adapter", () => {
     ).toEqual([{ full_read: 0, replace: 0 }]);
   });
 
-  it("a retry run keeps its deletes, not its upserts, and holds the cursor of a stream that sent records", async () => {
+  it("a retry run saves staged upserts and preserves existing records and the cursor", async () => {
     const { db, sync } = await setup();
     await sync.intake.begin("seed", beginRequest);
     await sync.intake.batch("seed", { batch: 0, records: records(1, 2) });
@@ -305,7 +305,12 @@ describe("local sync intake adapter", () => {
       stream: "items",
       limit: 100,
     });
-    expect(head.records.map((r) => r.recordKey)).toEqual(["r2"]);
+    expect(head.records.map((r) => r.recordKey).sort()).toEqual([
+      "r1",
+      "r2",
+      "r3",
+      "r4",
+    ]);
     expect(await db.query("SELECT checkpoint FROM connections")).toEqual([
       { checkpoint: JSON.stringify({ items: "C2" }) },
     ]);
@@ -393,22 +398,25 @@ describe("local sync intake adapter", () => {
     ]);
   });
 
-  it("returns aborted and drops staged rows when no stream answered", async () => {
+  it("queues staged upserts while reporting that no stream finished", async () => {
     const { db, sync } = await setup();
-    await sync.intake.begin("aborted", beginRequest);
-    await sync.intake.batch("aborted", { batch: 0, records: records(1, 1) });
+    await sync.intake.begin("unfinished", beginRequest);
+    await sync.intake.batch("unfinished", { batch: 0, records: records(1, 1) });
     expect(
       await sync.intake.end(
-        "aborted",
+        "unfinished",
         endRequest({ lastBatch: 0, live: ["items"], skipped: ["items"] }),
       ),
-    ).toEqual({ ...answer("aborted", "failed", []), unconfirmed: true });
+    ).toEqual({ ...answer("queued", "failed", []), unconfirmed: true });
     expect(await db.query("SELECT COUNT(*) AS count FROM run_rows")).toEqual([
       { count: 0 },
     ]);
-    expect(await db.query("SELECT COUNT(*) AS count FROM records")).toEqual([
-      { count: 0 },
-    ]);
+    const head = await sync.query.listRecords({
+      connectionId: "pdpp.fixture~",
+      stream: "items",
+      limit: 100,
+    });
+    expect(head.records.map((r) => r.recordKey)).toEqual(["r1"]);
   });
 
   it("routes explicit abort to the same durable cleanup", async () => {
