@@ -1,4 +1,4 @@
-import { bumpDeleteEpoch } from "./delete-epoch.js";
+import { bumpDeleteEpoch, withDeletePublicationFence } from "./delete-epoch.js";
 // A connection delete. One write per namespace ends the connection: its
 // control row's tombstone (the fence). Readers follow the connection log, and
 // the log's lifetimes end with the control row (`log-apply.ts`): a segment of
@@ -532,21 +532,26 @@ export function createConnectionDeleter(
   };
   // Each fence the intent holds is a tombstone the delete confirmed: written
   // in the transaction that records the fence, so the two never part.
-  const bump = (connector: string, id: string): SqlStatement[] => [
-    bumpDeleteEpoch(connector, id),
+  const intentStatements = (
+    connector: string,
+    intent: DeleteIntent,
+  ): SqlStatement[] => [
+    {
+      sql: "INSERT OR REPLACE INTO delete_intents(connector,delete_id,intent) VALUES (?,?,?)",
+      params: [connector, intent.id!, JSON.stringify(intent)],
+    },
+    ...(intent.fences ?? []).map((fence) => ({
+      sql: KEEP_TOMBSTONE_SQL,
+      params: [connector, fence.ns, fence.version],
+    })),
   ];
-  const save = (connector: string, intent: DeleteIntent, requestId?: string) =>
-    deps.db.batch([
-      ...(requestId ? bump(connector, requestId) : []),
-      {
-        sql: "INSERT OR REPLACE INTO delete_intents(connector,delete_id,intent) VALUES (?,?,?)",
-        params: [connector, intent.id!, JSON.stringify(intent)],
-      },
-      ...(intent.fences ?? []).map((fence) => ({
-        sql: KEEP_TOMBSTONE_SQL,
-        params: [connector, fence.ns, fence.version],
-      })),
-    ]);
+  const admit = (connector: string, id: string, intent?: DeleteIntent) =>
+    withDeletePublicationFence(deps.db, connector, () =>
+      deps.db.batch([
+        bumpDeleteEpoch(connector, id),
+        ...(intent ? intentStatements(connector, intent) : []),
+      ]),
+    );
   const clear = (connector: string, id: string) =>
     deps.db.batch([
       {
@@ -1023,7 +1028,9 @@ export function createConnectionDeleter(
     const persist = (change: (current: DeleteIntent) => DeleteIntent) => {
       const next = change(intent);
       intent = next;
-      saved = saved.then(() => save(connector, next));
+      saved = saved.then(() =>
+        deps.db.batch(intentStatements(connector, next)),
+      );
       return saved;
     };
     const fenced = (ns: string) =>
@@ -1476,29 +1483,28 @@ export function createConnectionDeleter(
           // connection with no control row (never published), and a delete
           // of that one is a local purge, as with no token.
           if (named && named.size > 0 && empty) {
-            await deps.db.batch(bump(connector, planned.intent.id!));
+            await admit(connector, planned.intent.id!);
             return open &&
               open.pins.every((pin) => named.get(pin.ns) === pin.version)
               ? open
               : null;
           }
           if (open && (empty || samePlan(open, planned.intent))) {
-            await deps.db.batch(bump(connector, planned.intent.id!));
+            await admit(connector, planned.intent.id!);
             return open;
           }
           if (empty) {
             // Keep a zero-pin intent until the landing erases legacy scopes.
             // It runs after holdingConnections releases local queues, and
             // resumeDeletes retries it after a crash before that cleanup.
-            // save also advances the durable fence, in one database batch.
-            await save(connector, planned.intent, planned.intent.id!);
+            await admit(connector, planned.intent.id!, planned.intent);
             await purgeLocal(connector, planned.intent, held, planned.ended);
             return planned.intent;
           }
           const next = named
             ? { ...planned.intent, pinned: true as const }
             : planned.intent;
-          await save(connector, next, planned.intent.id!);
+          await admit(connector, next.id!, next);
           listings.set(next.id!, planned.listing);
           await purgeLocal(connector, next, held);
           return next;

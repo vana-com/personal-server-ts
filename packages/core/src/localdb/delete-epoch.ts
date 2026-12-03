@@ -1,5 +1,30 @@
 import type { LocalSyncDeps } from "./deps.js";
 import type { SqlDriver, SqlStatement } from "./driver.js";
+import { connectionQueue } from "./queue.js";
+
+const publicationFences = new WeakMap<
+  SqlDriver,
+  ReturnType<typeof connectionQueue>
+>();
+
+/**
+ * Order durable delete admission and the final log submission for a connector.
+ * A holder must not take a connection slot. Delete planning and purge stay
+ * outside this fence, as does preparing a publication's signed request.
+ */
+export function withDeletePublicationFence<T>(
+  db: SqlDriver,
+  connector: string,
+  work: () => Promise<T>,
+): Promise<T> {
+  const driver = scratchDriver(db);
+  let fence = publicationFences.get(driver);
+  if (!fence) {
+    fence = connectionQueue();
+    publicationFences.set(driver, fence);
+  }
+  return fence.run(connector, "publish", work);
+}
 
 /** Intent admission and the next epoch are written in the same transaction. */
 export function bumpDeleteEpoch(key: string, deleteId: string): SqlStatement {
