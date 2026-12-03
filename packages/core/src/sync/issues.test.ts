@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vitest";
 
+import { hexToBytes } from "viem";
+import {
+  KeyUnavailableError,
+  LegacyKeyUnavailableError,
+} from "@opendatalabs/vana-sdk/browser";
+import core from "../keys/__fixtures__/drk-v1.core.json";
 import { classifySyncFailure, inferPayloadKind } from "./issues.js";
 
 const BASE_INPUT = {
@@ -271,5 +277,30 @@ describe("sync issue classification", () => {
     expect(inferPayloadKind("<!doctype html><html></html>")).toBe("html");
     expect(inferPayloadKind("   ")).toBe("empty");
     expect(inferPayloadKind(new Uint8Array([0x00, 0xff]))).toBe("binary");
+  });
+
+  it("classifies the SDK's two key errors as retryable even at the decrypt stage", () => {
+    for (const error of [
+      new KeyUnavailableError(core.drkId.value),
+      new LegacyKeyUnavailableError(),
+    ]) {
+      const { issue } = classifySyncFailure({
+        error,
+        fileId: "0x01",
+        syncRunId: "run",
+        stage: "decrypt",
+        payloadKind: "framed",
+      });
+      expect(issue).toMatchObject({
+        disposition: "transient",
+        retryable: true,
+      });
+    }
+  });
+
+  it("names an object that starts with the DRK frame magic as framed", () => {
+    expect(inferPayloadKind(hexToBytes(`0x${core.framedObject.bytes}`))).toBe(
+      "framed",
+    );
   });
 });

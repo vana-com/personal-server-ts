@@ -2,7 +2,7 @@ import type { FleetAssignment } from "../fleet/contracts.js";
 /** Agent-local HTTP request and response shapes. */
 
 import type { Address, Hex } from "viem";
-import type { UserPsId } from "../identity/paths.js";
+import type { SealedSecretVersion, UserPsId } from "../identity/paths.js";
 import type { ClaimResponse } from "../jobs/types.js";
 import type { SealedEnvelope } from "../sealing/envelope.js";
 
@@ -19,6 +19,10 @@ export interface SealRequestBody {
   enclaveAddress: Address;
   ciphertext: Hex;
   minEpoch?: number;
+  /** Gateway-declared delivery version: 1 = MasterSignatureDelivery (default), 2 = DrkDelivery. */
+  envelopeVersion?: SealedSecretVersion;
+  /** Lowercase Web3Signed signer, present only when the gateway requires owner binding. */
+  boundSigner?: Address;
 }
 
 export interface ResultSigningRequestBody {

@@ -59,7 +59,7 @@
     "@opendatalabs/personal-server-ts-core": "*",
     "@opendatalabs/personal-server-ts-lite": "*",
     "@opendatalabs/personal-server-ts-stream-sync": "*",
-    "@opendatalabs/vana-sdk": "3.23.0-pr.211.36da1d8",
+    "@opendatalabs/vana-sdk": "4.6.0-pr.227.2fae523",
     "ajv": "^8.20.0",
     "better-sqlite3": "^12.11.1",
     "hono": "^4.13.12",

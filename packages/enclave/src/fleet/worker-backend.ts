@@ -2,7 +2,7 @@ import { fleetSandboxKey } from "./worker-key.js";
 import { userPsId } from "@opendatalabs/vana-sdk/protocol/identity";
 import type { McpWakeupIdentity } from "@opendatalabs/personal-server-ts-server/mcp/tee";
 import { deriveEnclaveIdentity } from "../identity/wallet.js";
-import { unseal } from "../sealing/envelope.js";
+import { unsealOwnerSecret } from "../sealing/owner-secret.js";
 import { sandboxSpec, type PrewarmDeps } from "../jobs/run.js";
 import {
   SANDBOX_IDLE_TTL_SECONDS,
@@ -85,12 +85,7 @@ export function createFleetWorkerBackend(options: {
         material.enclavePublicKey.toLowerCase()
     )
       throw new Error("Fleet identity derivation mismatch");
-    const signature = await unseal(
-      options.sandbox.client,
-      material.userPsId,
-      material.epoch,
-      material.sealedEnvelope,
-    );
+    const signature = await unsealOwnerSecret(options.sandbox.client, material);
     try {
       signal.throwIfAborted();
       return await options.sandbox.registry.acquire(

@@ -11,7 +11,12 @@ import {
 import { isAddress, isHex, type Address, type Hex } from "viem";
 import type { DstackClient } from "../dstack/client.js";
 import type { FleetConfigValidity } from "../fleet/security-config.js";
-import { userPsId } from "../identity/paths.js";
+import {
+  DRK_SECRET_VERSION,
+  MASTER_SIGNATURE_SECRET_VERSION,
+  userPsId,
+  type SealedSecretVersion,
+} from "../identity/paths.js";
 import { deriveEnclaveAccount } from "../identity/wallet.js";
 import { normalizeJobId } from "../jobs/types.js";
 import type { SandboxLookup, SandboxStatus } from "../sandbox/registry.js";
@@ -586,6 +591,8 @@ function prewarmRequestBody(value: unknown): PrewarmRequestBody {
     !isBase64(wrappedContentKey.iv) ||
     !isBase64(wrappedContentKey.ciphertext) ||
     !isBase64(wrappedContentKey.tag) ||
+    (body.sealedEnvelopeVersion !== undefined &&
+      !isSealedSecretVersion(body.sealedEnvelopeVersion)) ||
     !scope.success
   ) {
     throw new BadRequest();
@@ -607,6 +614,9 @@ function prewarmRequestBody(value: unknown): PrewarmRequestBody {
         tag: wrappedContentKey.tag,
       },
     },
+    ...(body.sealedEnvelopeVersion === undefined
+      ? {}
+      : { sealedEnvelopeVersion: body.sealedEnvelopeVersion }),
     scope: scope.data,
   };
 }
@@ -619,7 +629,10 @@ export function sealBody(value: unknown): SealRequestBody {
     !isPositiveInteger(body.epoch) ||
     !isAddressValue(body.enclaveAddress) ||
     !isHex(body.ciphertext, { strict: true }) ||
-    (body.minEpoch !== undefined && !isPositiveInteger(body.minEpoch))
+    (body.minEpoch !== undefined && !isPositiveInteger(body.minEpoch)) ||
+    (body.envelopeVersion !== undefined &&
+      !isSealedSecretVersion(body.envelopeVersion)) ||
+    (body.boundSigner !== undefined && !isAddressValue(body.boundSigner))
   ) {
     throw new BadRequest();
   }
@@ -631,6 +644,12 @@ export function sealBody(value: unknown): SealRequestBody {
     enclaveAddress: body.enclaveAddress as Address,
     ciphertext: body.ciphertext as Hex,
     ...(body.minEpoch === undefined ? {} : { minEpoch: body.minEpoch }),
+    ...(body.envelopeVersion === undefined
+      ? {}
+      : { envelopeVersion: body.envelopeVersion }),
+    ...(body.boundSigner === undefined
+      ? {}
+      : { boundSigner: body.boundSigner }),
   };
 }
 
@@ -728,6 +747,12 @@ function isPositiveInteger(value: unknown): value is number {
 
 function isPositiveSafeInteger(value: unknown): value is number {
   return typeof value === "number" && Number.isSafeInteger(value) && value > 0;
+}
+
+function isSealedSecretVersion(value: unknown): value is SealedSecretVersion {
+  return (
+    value === MASTER_SIGNATURE_SECRET_VERSION || value === DRK_SECRET_VERSION
+  );
 }
 
 function isAddressValue(value: unknown): value is Address {

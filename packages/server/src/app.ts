@@ -19,6 +19,9 @@ import {
 } from "./routes/stream-sync-read-status.js";
 import { ownerConnectorsRoutes } from "./routes/owner-connectors.js";
 import { accountModeRoutes } from "./routes/account-mode.js";
+import { drkStanzaRoutes } from "./routes/drk-stanza.js";
+import type { DrkStanzaService } from "./drk/stanza.js";
+import type { DrkStatus } from "./drk/live-owner-keys.js";
 import { randomUUID } from "node:crypto";
 import type { DurableAdditionsService } from "@opendatalabs/personal-server-ts-core/additions";
 import { Hono } from "hono";
@@ -181,8 +184,13 @@ export interface AppDeps {
    * signature-free device-login approval.
    */
   serverPort?: number;
+  /** Dev UI only: present when the server holds the raw owner signature. */
   ownerSignature?: `0x${string}`;
   ownerPrivateKey?: `0x${string}`;
+  /** `PUT /v1/owner/drk-stanza`; mounted only when set (spec 4.9). */
+  drkStanza?: DrkStanzaService;
+  /** The DRK this server holds, for `/health`; null on the signature only. */
+  drkStatus?: () => DrkStatus | null;
   accessToken?: string;
   configPath?: string;
   syncManager?: SyncManager | null;
@@ -545,6 +553,7 @@ export function createApp(deps: AppDeps): Hono {
       logger: deps.logger,
       getTunnelStatus: deps.getTunnelStatus,
       runtimeAvailability: deps.runtimeAvailability,
+      drkStatus: deps.drkStatus,
     }),
   );
 
@@ -722,6 +731,21 @@ export function createApp(deps: AppDeps): Hono {
         tokenStore: deps.tokenStore,
         accountModeAuthority: deps.accountModeAuthority,
         serverSigner: deps.serverSigner,
+      }),
+    );
+  }
+
+  if (deps.drkStanza) {
+    app.route(
+      "/v1/owner/drk-stanza",
+      drkStanzaRoutes({
+        serverOrigin: deps.serverOrigin,
+        serverOwner: deps.serverOwner,
+        gateway: deps.gateway,
+        devToken: deps.devToken,
+        accessToken: deps.accessToken,
+        tokenStore: deps.tokenStore,
+        drkStanza: deps.drkStanza,
       }),
     );
   }

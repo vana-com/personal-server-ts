@@ -4,6 +4,7 @@ import { readFileSync } from "node:fs";
 import { keccak_256 } from "@noble/hashes/sha3";
 import { describe, expect, it } from "vitest";
 import { runVectors } from "./vectors.js";
+import { controlHashes, deriveKeyCheck, deriveNs } from "./namespace.js";
 import { nodePorts } from "./test-support/ports.js";
 
 const vectors = JSON.parse(
@@ -69,5 +70,58 @@ describe("vectors/v2.json", () => {
     expect(
       createHmac("sha256", Buffer.alloc(32)).update("").digest().length,
     ).toBe(32);
+  });
+});
+
+describe("vectors/v3.json (DRK root, spec 7.1)", () => {
+  const v3 = JSON.parse(
+    readFileSync(new URL("../vectors/v3.json", import.meta.url), "utf8"),
+  );
+  const root = v3.drkRoot;
+  const drk = Buffer.from(root.drkHex, "hex");
+
+  it("matches its generator and leaves v2 as it was", () => {
+    expect(v3.version).toBe(3);
+    // The generator check (above) covers v1, v2 and v3 in one run.
+    expect(vectors.version).toBe(2);
+  });
+
+  it("names the SDK fixture DRK", () => {
+    expect(root.drkHex).toBe(
+      "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+    );
+    const id = createHash("sha256")
+      .update(Buffer.concat([Buffer.from("vana-drk-id/v1"), drk]))
+      .digest()
+      .subarray(0, 16)
+      .toString("hex");
+    expect(root.drkId).toBe(id);
+  });
+
+  it("derives K_ns, keyCheck, ns and control hashes from the DRK", async () => {
+    const kNs = nodePorts.namespaceKey(drk);
+    expect(Buffer.from(kNs).toString("hex")).toBe(root.kNsHex);
+    const hmac = nodePorts.namespaceHmac(kNs);
+    expect(await deriveKeyCheck(hmac)).toBe(root.keyCheck);
+    expect(await deriveNs(hmac, root.ns.connector, root.ns.accountId)).toBe(
+      root.ns.ns,
+    );
+    expect(await controlHashes(nodePorts.keccak256, root.keyCheck)).toEqual(
+      root.controlHashes,
+    );
+    // A different root: nothing collides with the signature-rooted set.
+    expect(root.kNsHex).not.toBe(vectors.streamMasterKey.kNsHex);
+    expect(root.keyCheck).not.toBe(vectors.streamMasterKey.keyCheck);
+    expect(root.ns.ns).not.toBe(vectors.streamMasterKey.ns.ns);
+  });
+
+  it("frames the head as OpenPGP and the part as STREAM", () => {
+    const frame = (stream: boolean) =>
+      "56444b01" + (stream ? "01" : "00") + root.drkId + "000000";
+    expect(root.frames).toEqual({ openpgp: frame(false), stream: frame(true) });
+    expect(root.head.bytesHex.startsWith(frame(false) + "c3")).toBe(true);
+    expect(root.part.bytesHex).toMatch(
+      new RegExp(`^${frame(true)}56534101${root.part.nonceHex}`),
+    );
   });
 });

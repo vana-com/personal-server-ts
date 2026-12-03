@@ -8,6 +8,7 @@ import type { Logger } from "pino";
 
 import type { IdentityInfo } from "../app.js";
 import type { TunnelStatusInfo } from "../tunnel/index.js";
+import type { DrkStatus } from "../drk/live-owner-keys.js";
 
 export interface HealthDeps {
   version: string;
@@ -20,6 +21,8 @@ export interface HealthDeps {
   logger?: Logger;
   getTunnelStatus?: () => TunnelStatusInfo | null;
   runtimeAvailability?: RuntimeAvailabilityPort;
+  /** The DRK this server holds (spec 4.9 status); null on the signature only. */
+  drkStatus?: () => DrkStatus | null;
 }
 
 export function healthRoute(deps: HealthDeps): Hono {
@@ -104,6 +107,7 @@ export function healthRoute(deps: HealthDeps): Hono {
         kind: "ps-node",
         available: runtimeAvailable,
       },
+      drk: deps.drkStatus?.() ?? null,
     });
   });
 

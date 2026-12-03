@@ -16,6 +16,7 @@ import {
   SUPERSEDED_INFERENCE_MODELS,
 } from "@opendatalabs/personal-server-ts-core/schemas";
 import {
+  createKeyring,
   deriveMasterKey,
   deriveScopeKey,
 } from "@opendatalabs/vana-sdk/browser";
@@ -416,6 +417,59 @@ describe("PS Lite browser state", () => {
       ownerSignature: signature,
     });
     expect(reloaded.account.address).toBe(created.account.address);
+  });
+
+  it("keeps a migrated owner's identity readable through the keyring's capsule signature", async () => {
+    // Spec 7: the identity wrap keeps deriving from the legacy signature for a
+    // migrated owner, so a record written on the signature path still opens.
+    const store = createMemoryPsLiteStateStore();
+    const created = await loadOrCreatePsLiteServerIdentity({
+      store,
+      ownerSignature: HIGH_S_SIGNATURE,
+    });
+
+    const reloaded = await loadOrCreatePsLiteServerIdentity({
+      store,
+      keyring: createKeyring({
+        drk: new Uint8Array(32).fill(9),
+        legacyMasterSig: HIGH_S_SIGNATURE,
+      }),
+    });
+
+    expect(reloaded.account.address).toBe(created.account.address);
+    expect(reloaded.persisted).toEqual(created.persisted);
+  });
+
+  it("wraps a new owner's identity under the DRK with the same label", async () => {
+    const drk = new Uint8Array(32).fill(9);
+    const store = createMemoryPsLiteStateStore();
+    const created = await loadOrCreatePsLiteServerIdentity({
+      store,
+      keyring: createKeyring({ drk }),
+    });
+
+    const oracleKey = await crypto.subtle.importKey(
+      "raw",
+      new Uint8Array(deriveScopeKey(drk, "ps-lite.server-identity")),
+      "AES-GCM",
+      false,
+      ["decrypt"],
+    );
+    const { iv, ciphertext } = created.persisted.encryptedPrivateKey;
+    const plaintext = await crypto.subtle.decrypt(
+      { name: "AES-GCM", iv: Buffer.from(iv, "base64") },
+      oracleKey,
+      Buffer.from(ciphertext, "base64"),
+    );
+    expect(
+      privateKeyToAccount(new TextDecoder().decode(plaintext) as Hex).address,
+    ).toBe(created.account.address);
+    await expect(
+      loadOrCreatePsLiteServerIdentity({
+        store,
+        keyring: createKeyring({ drk: new Uint8Array(32).fill(8) }),
+      }),
+    ).rejects.toThrow();
   });
 
   it("persists PS Lite relay state", async () => {

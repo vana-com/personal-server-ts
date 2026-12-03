@@ -1,7 +1,10 @@
 #!/usr/bin/env node
 /**
- * Writes vectors/v1.json (frozen: format 4 heads are unsupported) and
- * vectors/v2.json (current: head format 5 is supported, format 6 is not). Byte outputs (HMAC, SHA-256, Keccak-256, canonical
+ * Writes vectors/v1.json (frozen: format 4 heads are unsupported),
+ * vectors/v2.json (current: head format 5 is supported, format 6 is not) and
+ * vectors/v3.json (the DRK-rooted key set of DRK Minimum spec 7.1: K_ns, ns,
+ * keyCheck and one framed head and part under the data root key; OpenPGP and
+ * STREAM are built here by hand with fixed salts and nonces). Byte outputs (HMAC, SHA-256, Keccak-256, canonical
  * text) are computed here with node:crypto and @noble/hashes, independently of
  * the package code. Logic expectations (decide, checkpoint, needsFull,
  * eligible, ...) are written by hand from the design tables, not computed
@@ -11,7 +14,7 @@
  *   node packages/stream-sync/scripts/generate-vectors.mjs [--check]
  */
 
-import { createHash, createHmac, hkdfSync } from "node:crypto";
+import { createCipheriv, createHash, createHmac, hkdfSync } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -20,6 +23,7 @@ import { keccak_256 } from "@noble/hashes/sha3";
 const here = dirname(fileURLToPath(import.meta.url));
 const out = join(here, "..", "vectors", "v1.json");
 const outV2 = join(here, "..", "vectors", "v2.json");
+const outV3 = join(here, "..", "vectors", "v3.json");
 
 // ---------- independent primitives ----------
 
@@ -2290,9 +2294,182 @@ const vectorsV2 = {
   },
 };
 
+// ---------- v3: the DRK root (DRK Minimum spec 4.2, 4.3, 7.1) ----------
+// An owner bootstrapped on the DRK (streamRoot = drk) roots every stream-sync
+// key in the DRK instead of the normalized signature: K_ns, ns, keyCheck and
+// the per-scope content keys use the same labels. Objects written under it
+// carry the 24-byte frame. The DRK is the SDK fixture DRK (drk-v1.core.json).
+
+const hkdf32 = (ikm, salt, info) =>
+  Buffer.from(
+    hkdfSync("sha256", ikm, Buffer.from(salt), Buffer.from(info, "utf8"), 32),
+  );
+const DRK_HEX =
+  "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f";
+const drkBytes = Buffer.from(DRK_HEX, "hex");
+const drkIdHex = createHash("sha256")
+  .update(Buffer.concat([Buffer.from("vana-drk-id/v1", "utf8"), drkBytes]))
+  .digest()
+  .subarray(0, 16)
+  .toString("hex");
+const drkKNs = hkdf32(drkBytes, "vana", "scope:pdpp-stream-sync/namespace/v1");
+const drkHmac8 = (text) =>
+  createHmac("sha256", drkKNs).update(text, "utf8").digest("hex").slice(0, 16);
+const drkKeyCheck = drkHmac8("key-check");
+const drkNs = drkHmac8(cj(["chatgpt", "user-123"]));
+const drkScopeKey = (scope) => hkdf32(drkBytes, "vana", "scope:" + scope);
+const frameOf = (stream) =>
+  Buffer.concat([
+    Buffer.from("56444b01", "hex"),
+    Buffer.from([stream ? 1 : 0]),
+    Buffer.from(drkIdHex, "hex"),
+    Buffer.alloc(3),
+  ]);
+
+// STREAM (age payload): magic || nonce16 || ChaCha20-Poly1305 over 64 KiB
+// chunks; payload key = HKDF-SHA256(scopeKey, salt = nonce16, "payload");
+// chunk nonce = 11-byte big-endian counter || final flag.
+function streamSeal(key, nonce, clear) {
+  const payload = hkdf32(key, nonce, "payload");
+  const size = 64 * 1024;
+  const count = Math.max(1, Math.ceil(clear.length / size));
+  const pieces = [Buffer.from("56534101", "hex"), nonce];
+  for (let i = 0; i < count; i += 1) {
+    const chunkNonce = Buffer.alloc(12);
+    chunkNonce.writeUIntBE(i, 5, 6);
+    chunkNonce[11] = i === count - 1 ? 1 : 0;
+    const cipher = createCipheriv("chacha20-poly1305", payload, chunkNonce, {
+      authTagLength: 16,
+    });
+    const body = clear.subarray(i * size, (i + 1) * size);
+    pieces.push(cipher.update(body), cipher.final(), cipher.getAuthTag());
+  }
+  return Buffer.concat(pieces);
+}
+
+// OpenPGP (RFC 4880) password message as openpgp.js reads it: a v4 SKESK
+// (AES-256, iterated and salted S2K over SHA-256, no encrypted session key, so
+// the S2K output is the session key) and a v1 SEIPD (AES-256 CFB, zero IV, a
+// 16-byte prefix with its last two bytes repeated, a binary literal packet
+// with no file name and date 0, and the SHA-1 MDC).
+function packet(tag, body) {
+  const n = body.length;
+  let length;
+  if (n < 192) length = Buffer.from([n]);
+  else if (n < 8384)
+    length = Buffer.from([((n - 192) >> 8) + 192, (n - 192) & 0xff]);
+  else {
+    length = Buffer.alloc(5);
+    length[0] = 0xff;
+    length.writeUInt32BE(n, 1);
+  }
+  return Buffer.concat([Buffer.from([0xc0 | tag]), length, body]);
+}
+function s2kIterated(password, salt, countByte) {
+  const count = (16 + (countByte & 15)) << ((countByte >> 4) + 6);
+  const unit = Buffer.concat([salt, Buffer.from(password, "utf8")]);
+  const total = Math.max(count, unit.length);
+  const input = Buffer.alloc(total);
+  for (let at = 0; at < total; at += unit.length) unit.copy(input, at);
+  return createHash("sha256").update(input).digest();
+}
+function openpgpSeal(password, salt, prefix, clear) {
+  const countByte = 0xe0;
+  const sessionKey = s2kIterated(password, salt, countByte);
+  const skesk = packet(
+    3,
+    Buffer.concat([Buffer.from([4, 9, 3, 8]), salt, Buffer.from([countByte])]),
+  );
+  const literal = packet(
+    11,
+    Buffer.concat([Buffer.from([0x62, 0, 0, 0, 0, 0]), clear]),
+  );
+  const plain = Buffer.concat([
+    prefix,
+    prefix.subarray(14, 16),
+    literal,
+    Buffer.from([0xd3, 0x14]),
+  ]);
+  const mdc = createHash("sha1").update(plain).digest();
+  const cipher = createCipheriv("aes-256-cfb", sessionKey, Buffer.alloc(16));
+  const sealed = Buffer.concat([
+    cipher.update(Buffer.concat([plain, mdc])),
+    cipher.final(),
+  ]);
+  return Buffer.concat([
+    skesk,
+    packet(18, Buffer.concat([Buffer.from([1]), sealed])),
+  ]);
+}
+
+const drkStreamScope = `pdpp.chatgpt~${drkNs}.conversations`;
+const drkHeadText = cj({ ...f5, keyCheck: drkKeyCheck, ns: drkNs });
+const drkHeadSalt = Buffer.from("0102030405060708", "hex");
+const drkHeadPrefix = Buffer.from("a0a1a2a3a4a5a6a7a8a9aaabacadaeaf", "hex");
+const drkHeadKey = drkScopeKey(drkStreamScope);
+const drkHeadInner = openpgpSeal(
+  drkHeadKey.toString("hex"),
+  drkHeadSalt,
+  drkHeadPrefix,
+  Buffer.from(drkHeadText, "utf8"),
+);
+const drkPartNonce = Buffer.from("f0f1f2f3f4f5f6f7f8f9fafbfcfdfeff", "hex");
+const drkPartInner = streamSeal(
+  drkHeadKey,
+  drkPartNonce,
+  Buffer.from(v3PartText, "utf8"),
+);
+
+const vectorsV3 = {
+  format: "pdpp-stream-sync-vectors",
+  version: 3,
+  design: "DRK Minimum, sections 4.2, 4.3 and 7.1 (stream-sync keys)",
+  notes: [
+    "v3 adds only the DRK-rooted key set; every v2 case still holds and lives in v2.json.",
+    "Hex is lowercase without 0x except registry hashes, which are 0x-prefixed.",
+    "Root R = the DRK (streamRoot = drk). K_ns = HKDF-SHA256(R, salt 'vana', info 'scope:pdpp-stream-sync/namespace/v1', 32); ns and keyCheck are the first 8 bytes of HMAC-SHA256(K_ns, utf8(message)); content key = HKDF-SHA256(R, 'vana', 'scope:' + physical scope, 32).",
+    "drkId = first 16 bytes of SHA-256(utf8('vana-drk-id/v1') || DRK). Frame = 56 44 4b 01 || flags (bit 0: 0 OpenPGP, 1 STREAM) || drkId || 00 00 00, then the unchanged ciphertext.",
+    "The head is an OpenPGP password message (password = hex of the content key) with fixed S2K salt and CFB prefix; the part is a STREAM blob with a fixed header nonce. A reader strips the 24-byte frame and opens the rest; it must never trial-decrypt.",
+  ],
+  drkRoot: {
+    drkHex: DRK_HEX,
+    drkId: drkIdHex,
+    kNsHex: drkKNs.toString("hex"),
+    keyCheck: drkKeyCheck,
+    controlHashes: {
+      ...hashes,
+      activeData: keccak(
+        "pdpp.stream-sync.connection.active.v1:" + drkKeyCheck,
+      ),
+    },
+    ns: { connector: "chatgpt", accountId: "user-123", ns: drkNs },
+    frames: {
+      openpgp: frameOf(false).toString("hex"),
+      stream: frameOf(true).toString("hex"),
+    },
+    head: {
+      scope: drkStreamScope,
+      contentKeyHex: drkHeadKey.toString("hex"),
+      clearText: drkHeadText,
+      s2kSaltHex: drkHeadSalt.toString("hex"),
+      s2kCountByte: 0xe0,
+      prefixHex: drkHeadPrefix.toString("hex"),
+      bytesHex: Buffer.concat([frameOf(false), drkHeadInner]).toString("hex"),
+    },
+    part: {
+      scope: drkStreamScope,
+      contentKeyHex: drkHeadKey.toString("hex"),
+      clearText: v3PartText,
+      nonceHex: drkPartNonce.toString("hex"),
+      bytesHex: Buffer.concat([frameOf(true), drkPartInner]).toString("hex"),
+    },
+  },
+};
+
 const files = [
   [out, vectors, "v1"],
   [outV2, vectorsV2, "v2"],
+  [outV3, vectorsV3, "v3"],
 ];
 if (process.argv.includes("--check")) {
   let stale = false;
@@ -2308,5 +2485,8 @@ if (process.argv.includes("--check")) {
   // v1.json is frozen: it is only ever checked, never rewritten. Format the
   // output with prettier to match the checked-in style.
   writeFileSync(outV2, JSON.stringify(vectorsV2, null, 2) + "\n");
-  console.log(`wrote ${outV2} (v1.json is frozen and was not touched)`);
+  writeFileSync(outV3, JSON.stringify(vectorsV3, null, 2) + "\n");
+  console.log(
+    `wrote ${outV2} and ${outV3} (v1.json is frozen and was not touched)`,
+  );
 }

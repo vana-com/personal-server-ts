@@ -196,7 +196,7 @@ async function liteDevice(
     });
     const bytes = createDpv2ReplicaTransport({
       owner,
-      masterKey: new Uint8Array(32).fill(5),
+      keyring: { legacyMasterSig: new Uint8Array(32).fill(5) },
       storage,
       gateway: {
         registerDataPoint: () => Promise.reject(new Error("unused")),

@@ -1,0 +1,71 @@
+/**
+ * DRK stanza delivery (DRK Minimum spec 4.9).
+ *
+ *   PUT /v1/owner/drk-stanza
+ *     body { owner, drkId, streamRoot, wrap?, active, capsule? }
+ *     -> 200 { ok: true, drkId, active, streamRoot, restartRequired }
+ *            (restartRequired: the server booted with no owner key, so its
+ *            key-dependent services start only after a restart)
+ *     -> 400 INVALID_BODY | OWNER_MISMATCH | WRAP_REQUIRED | WRAP_INVALID
+ *            | DRK_ID_MISMATCH | STREAM_ROOT_CHANGED | CAPSULE_REQUIRED
+ *
+ * Owner only (Web3Signed, owner session, dev token or PS_ACCESS_TOKEN), a body
+ * of at most 64 KiB (413 above it), 405 for any other method.
+ */
+
+import { Hono } from "hono";
+import { ProtocolError } from "@opendatalabs/personal-server-ts-core/errors";
+import type { GatewayClient } from "@opendatalabs/vana-sdk/node";
+import type { TokenStore } from "../token-store.js";
+import { createServerApiAuth } from "../api-auth.js";
+import { createBodyLimit } from "../middleware/body-limit.js";
+import type { DrkStanzaService } from "../drk/stanza.js";
+
+const MAX_BODY_BYTES = 64 * 1024;
+
+export interface DrkStanzaRouteDeps {
+  serverOrigin: string | (() => string);
+  serverOwner?: `0x${string}`;
+  gateway: GatewayClient;
+  devToken?: string;
+  accessToken?: string;
+  tokenStore?: TokenStore;
+  drkStanza: DrkStanzaService;
+}
+
+export function drkStanzaRoutes(deps: DrkStanzaRouteDeps): Hono {
+  const app = new Hono();
+  const auth = createServerApiAuth({
+    serverOrigin: deps.serverOrigin,
+    serverOwner: deps.serverOwner,
+    gateway: deps.gateway,
+    devToken: deps.devToken,
+    accessToken: deps.accessToken,
+    tokenStore: deps.tokenStore,
+  });
+
+  app.use("/", createBodyLimit(MAX_BODY_BYTES));
+
+  app.put("/", async (c) => {
+    await auth.authorizeOwner(c.req.raw);
+    const body: unknown = await c.req.json().catch(() => {
+      throw new ProtocolError(400, "INVALID_BODY", "Body must be JSON");
+    });
+    const status = await deps.drkStanza.deliver(body);
+    return c.json({ ok: true, ...status }, 200);
+  });
+
+  app.all("/", (c) => {
+    c.header("Allow", "PUT");
+    return c.json(
+      new ProtocolError(
+        405,
+        "METHOD_NOT_ALLOWED",
+        "Method not allowed",
+      ).toJSON(),
+      405,
+    );
+  });
+
+  return app;
+}

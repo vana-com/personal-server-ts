@@ -2,7 +2,7 @@ import { z } from "zod";
 import { getAddress, keccak256, stringToHex } from "viem";
 import {
   buildWeb3SignedHeader,
-  deriveScopeKey,
+  type Keyring,
 } from "@opendatalabs/vana-sdk/browser";
 import {
   readBoundedResponse,
@@ -26,6 +26,7 @@ import type { ServerConfig } from "@opendatalabs/personal-server-ts-core/schemas
 import type { RequestSigner } from "@opendatalabs/personal-server-ts-core/signing";
 import type { ServerSigner } from "@opendatalabs/personal-server-ts-core/signing";
 import type { PsLiteStateStore } from "./state.js";
+import { nonBlobKey } from "./owner-keyring.js";
 
 /** Hosts may expose these only when cancelling actually settles their wallet request. */
 export interface PsLiteBoundedOwnerSigner {
@@ -71,7 +72,8 @@ export function createPsLiteAdditionsTransport(options: {
   config: ServerConfig;
   ownerAddress: string;
   stateStore: PsLiteStateStore;
-  masterKey: Uint8Array;
+  /** Journal key root (spec 7): the legacy signature when held, else the DRK. */
+  keyring: Keyring;
   ownerSigner: PsLiteBoundedOwnerSigner;
   /** Authentication origin may differ from a preview Storage endpoint. */
   storageAudience?: string;
@@ -96,7 +98,7 @@ export function createPsLiteAdditionsTransport(options: {
   const key = crypto.subtle.importKey(
     "raw",
     Uint8Array.from(
-      deriveScopeKey(options.masterKey, "ps-lite.additions-journal.v1"),
+      nonBlobKey(options.keyring, "ps-lite.additions-journal.v1"),
     ),
     "AES-GCM",
     false,

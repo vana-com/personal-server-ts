@@ -87,6 +87,7 @@ export interface StartPersonalServerLiteOptions extends Omit<
   /** Pull switched owner data before advertising. Incoming relay and cycle
    * publication stay closed until registration is confirmed. Built runtimes only. */
   ownerReadBeforeRegistration?: boolean;
+  /** Legacy boot input; required unless `keyring` is given. */
   ownerSignature?: `0x${string}`;
   active?: boolean;
   runtime?: PsLiteRuntime;
@@ -244,7 +245,7 @@ export async function startPersonalServer(
           registrationReady: () => registrationConfirmed,
         }),
         readFulfillmentReporter,
-        ownerSignature: requiredOwnerSignature(options.ownerSignature),
+        ...requiredOwnerKeys(options),
         active: options.active ?? true,
         runtimeOrigin,
         configDefaults: configDefaultsWithOrigin(
@@ -875,13 +876,13 @@ function randomSessionId(): string {
   );
 }
 
-function requiredOwnerSignature(
-  ownerSignature: `0x${string}` | undefined,
-): `0x${string}` {
-  if (!ownerSignature) {
-    throw new Error("ownerSignature is required to start PS Lite");
+function requiredOwnerKeys(
+  options: Pick<StartPersonalServerLiteOptions, "ownerSignature" | "keyring">,
+): Pick<StartPersonalServerLiteOptions, "ownerSignature" | "keyring"> {
+  if (!options.ownerSignature && !options.keyring) {
+    throw new Error("ownerSignature or keyring is required to start PS Lite");
   }
-  return ownerSignature;
+  return { ownerSignature: options.ownerSignature, keyring: options.keyring };
 }
 
 function configDefaultsWithOrigin(

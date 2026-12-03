@@ -251,7 +251,7 @@ describe("DataPipe encrypted sync -> PDPP import -> scoped read (instagram.posts
         storageAdapter: createStorageAdapter(blob),
         gateway: {} as never,
         cursor: {} as never,
-        masterKey,
+        keyring: { legacyMasterSig: masterKey },
         serverOwner: OWNER,
         logger,
         pdppImporter: target,

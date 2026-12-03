@@ -6,12 +6,15 @@
  */
 
 import { deriveKeyCheck } from "@opendatalabs/personal-server-ts-stream-sync";
+import { createKeyring } from "@opendatalabs/vana-sdk/browser";
 import { hexToBytes, keccak256, parseSignature, toBytes, toHex } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 import { describe, expect, it } from "vitest";
 import { createStreamSyncKeyPorts } from "./crypto.js";
 async function createStreamSyncReadKeys(signature: Uint8Array) {
-  const keys = createStreamSyncKeyPorts(signature);
+  const keys = createStreamSyncKeyPorts(
+    createKeyring({ legacyMasterSig: signature, streamRoot: "legacy-v1" }),
+  );
   return {
     ...keys,
     keyCheck: await deriveKeyCheck((message) => keys.namespaceHmac(message)),
@@ -57,7 +60,9 @@ const CLEAR = new TextEncoder().encode("part bytes");
 const hex = (b: Uint8Array) => Buffer.from(b).toString("hex");
 
 // The writer path: keys from the canonical signature, as the writer derives them.
-const writer = createStreamSyncKeyPorts(CANONICAL);
+const writer = createStreamSyncKeyPorts(
+  createKeyring({ legacyMasterSig: CANONICAL, streamRoot: "legacy-v1" }),
+);
 const writerKeyCheck = await deriveKeyCheck((message) =>
   writer.namespaceHmac(message),
 );

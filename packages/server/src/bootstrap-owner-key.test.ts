@@ -159,7 +159,9 @@ it("gives the additions writer the legacy master key", async () => {
   await boot(false);
   const calls = vi.mocked(AdditionsModule.createDurableAdditions).mock.calls;
   expect(calls.length).toBeGreaterThan(0);
-  expect(bytesToHex(calls.at(-1)![0].masterKey)).toBe(SDK_LEGACY_KEY);
+  expect(bytesToHex(calls.at(-1)![0].keyring.legacyMasterSig!)).toBe(
+    SDK_LEGACY_KEY,
+  );
 });
 
 it("gives the replication network ports the legacy master key", async () => {
@@ -170,14 +172,18 @@ it("gives the replication network ports the legacy master key", async () => {
   const calls = vi.mocked(HostPortsModule.createReplicationNetworkPorts).mock
     .calls;
   expect(calls.length).toBeGreaterThan(0);
-  expect(bytesToHex(calls.at(-1)![0].masterKey)).toBe(SDK_LEGACY_KEY);
+  expect(bytesToHex(calls.at(-1)![0].keyring.legacyMasterSig!)).toBe(
+    SDK_LEGACY_KEY,
+  );
 });
 
 it("opens the local MCP state with the legacy master key", async () => {
   await boot(false);
   const calls = vi.mocked(LocalMcpStateModule.openLocalMcpState).mock.calls;
   expect(calls.length).toBe(1);
-  expect(bytesToHex(calls[0]![0].masterKey)).toBe(SDK_LEGACY_KEY);
+  expect(bytesToHex(calls[0]![0].keyring.legacyMasterSig!)).toBe(
+    SDK_LEGACY_KEY,
+  );
 });
 
 it("gives the sync manager the legacy master key for upload and download", async () => {
@@ -185,6 +191,8 @@ it("gives the sync manager the legacy master key for upload and download", async
   const calls = vi.mocked(SyncModule.createSyncManager).mock.calls;
   expect(calls.length).toBeGreaterThan(0);
   const [uploadDeps, downloadDeps] = calls.at(-1)!;
-  expect(bytesToHex(uploadDeps.masterKey)).toBe(SDK_LEGACY_KEY);
-  expect(bytesToHex(downloadDeps.masterKey)).toBe(SDK_LEGACY_KEY);
+  expect(bytesToHex(uploadDeps.keyring.legacyMasterSig!)).toBe(SDK_LEGACY_KEY);
+  expect(bytesToHex(downloadDeps.keyring.legacyMasterSig!)).toBe(
+    SDK_LEGACY_KEY,
+  );
 });

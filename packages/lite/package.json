@@ -44,11 +44,11 @@
   },
   "dependencies": {
     "@opendatalabs/personal-server-ts-core": "*",
-    "@opendatalabs/vana-sdk": "3.23.0-pr.211.36da1d8",
+    "@opendatalabs/vana-sdk": "4.6.0-pr.227.2fae523",
     "hash-wasm": "^4.12.0",
     "node-forge": "^1.4.0",
-    "viem": "^2.54.2",
     "openpgp": "6.3.0",
+    "viem": "^2.54.2",
     "zod": "^4.4.3"
   }
 }

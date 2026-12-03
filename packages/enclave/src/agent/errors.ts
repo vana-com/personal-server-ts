@@ -50,3 +50,13 @@ export class EnclaveAddressMismatch extends AgentError {
     );
   }
 }
+
+export class EnvelopeVersionMismatch extends AgentError {
+  constructor() {
+    super(
+      "Delivery version does not match the submitted envelopeVersion",
+      BAD_REQUEST,
+      "ENVELOPE_VERSION_MISMATCH",
+    );
+  }
+}

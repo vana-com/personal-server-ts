@@ -1,3 +1,4 @@
+import { createOwnerKeyring } from "@opendatalabs/personal-server-ts-core/keys";
 import { testStampClock } from "../../core/src/test-utils/stamp-clock.js";
 /**
  * Shutdown stops every component, however an earlier stop ended. A rejecting
@@ -90,7 +91,11 @@ async function world(): Promise<ServerContext> {
   const signature = await privateKeyToAccount(
     `0x${"11".repeat(32)}`,
   ).signMessage({ message: "Disposable shutdown fixture" });
-  const remote = await remoteFixture(createStreamSyncKeyPorts(signature));
+  const remote = await remoteFixture(
+    createStreamSyncKeyPorts(
+      createOwnerKeyring({ legacySignature: signature }),
+    ),
+  );
   vi.stubEnv("PS_ACCESS_TOKEN", "shutdown-fixture");
   vi.stubEnv("VANA_OWNER_PRIVATE_KEY", "");
   return createServer(

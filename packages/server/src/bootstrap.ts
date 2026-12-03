@@ -142,10 +142,20 @@ import { createAccessLogReader } from "./logging/access-reader.js";
 import type { AccessLogReader } from "@opendatalabs/personal-server-ts-core/logging/access-reader";
 import { buildWeb3SignedHeader } from "@opendatalabs/vana-sdk/node";
 import {
-  legacyMasterKey,
-  recoverOwnerAddress,
-} from "@opendatalabs/personal-server-ts-core/keys";
-import { loadOrCreateServerAccount } from "./keys/server-account.js";
+  loadOrCreateServerAccount,
+  openDelegateWrapWithKeyFile,
+} from "./keys/server-account.js";
+import { createKeyring, type Keyring } from "@opendatalabs/vana-sdk/node";
+import { resolveOwnerKeys, type OwnerDrkInput } from "./drk/owner-keys.js";
+import {
+  createLiveOwnerKeys,
+  type LiveOwnerKeys,
+} from "./drk/live-owner-keys.js";
+import {
+  DRK_STANZA_FILE,
+  createDrkStanzaService,
+  type OpenDelegateWrap,
+} from "./drk/stanza.js";
 import type { ServerAccount } from "@opendatalabs/personal-server-ts-core/keys";
 import {
   createRequestSigner,
@@ -338,6 +348,12 @@ export interface CreateServerOptions {
   serverDir?: string;
   dataDir?: string;
   ownerSignature?: `0x${string}`;
+  /**
+   * The owner's DRK handed over by the host (the enclave entry point reads it
+   * from `VANA_DRK` and deletes it from the environment). Wins over the
+   * `VANA_DRK` environment variable (DRK Minimum spec 4.9 boot order).
+   */
+  ownerDrk?: OwnerDrkInput;
   jobResultUpload?: JobWorkerDeps["resultUpload"];
   gatewayClient?: GatewayClient;
   /**
@@ -564,12 +580,35 @@ async function bootstrapServer(
     await fsyncDirectory(parent);
   }
 
-  const masterKeySignature =
-    options?.ownerSignature ??
-    (process.env.VANA_MASTER_KEY_SIGNATURE as `0x${string}` | undefined);
-  const serverOwner: `0x${string}` | undefined = masterKeySignature
-    ? await recoverOwnerAddress(masterKeySignature)
+  // Owner and keys (DRK Minimum spec 4.9): VANA_DRK, then the stored stanza,
+  // then VANA_MASTER_KEY_SIGNATURE. The stanza's wrap opens with key.json.
+  const keyPath = join(storageRoot, "key.json");
+  const openStanzaWrap: OpenDelegateWrap = (wrap, ct, expected) =>
+    openDelegateWrapWithKeyFile(keyPath, wrap, ct, expected);
+  const stanzaPath = join(storageRoot, DRK_STANZA_FILE);
+  const ownerKeys = await resolveOwnerKeys({
+    env: process.env,
+    ownerSignature: options?.ownerSignature,
+    ownerDrk: options?.ownerDrk,
+    stanzaPath,
+    openWrap: openStanzaWrap,
+  });
+  /** The raw signature, when the server was given one (dev UI only). */
+  const masterKeySignature = ownerKeys.signature;
+  const serverOwner: `0x${string}` | undefined = ownerKeys.owner;
+  // One live keyring for every reader and writer; a stanza swaps its keys.
+  const liveOwnerKeys: LiveOwnerKeys | undefined = serverOwner
+    ? createLiveOwnerKeys(
+        ownerKeys.keyring ?? createKeyring({}),
+        ownerKeys.drkActive,
+        // A keyless (OWNER_ADDRESS-only) boot builds none of the key-dependent
+        // services; a stanza it takes needs a restart to be used.
+        { servicesStarted: ownerKeys.keyring !== undefined },
+      )
     : undefined;
+  /** Set when the server booted with keys; the key-dependent services need it. */
+  const ownerKeyring: Keyring | undefined =
+    ownerKeys.keyring && liveOwnerKeys?.keyring;
   // One mode per runtime, from one place: the shared account-mode module. The
   // write gate, the read selector, the PDPP importer and every MCP engine
   // consume the bound view of this one authority. Hosts feed it the Account's
@@ -845,22 +884,27 @@ async function bootstrapServer(
   // Startup and tunnel identity lookups cannot grant retirement authority.
   let retirementRegistrationReady = false;
 
-  if (masterKeySignature && serverOwner) {
+  if (serverOwner) {
     const recoveredServerOwner = serverOwner;
-    legacyMasterKey(masterKeySignature); // validate signature format
-    logger.info({ owner: serverOwner }, "Server owner derived from master key");
+    logger.info(
+      { owner: serverOwner, keys: ownerKeys.source },
+      ownerKeys.source === "signature"
+        ? "Server owner derived from master key"
+        : "Server owner configured",
+    );
     if (
       ownerTunnelSigner &&
       ownerTunnelSigner.address.toLowerCase() !==
         recoveredServerOwner.toLowerCase()
     ) {
       throw new Error(
-        "VANA_OWNER_PRIVATE_KEY does not match VANA_MASTER_KEY_SIGNATURE owner",
+        ownerKeys.source === "signature"
+          ? "VANA_OWNER_PRIVATE_KEY does not match VANA_MASTER_KEY_SIGNATURE owner"
+          : "VANA_OWNER_PRIVATE_KEY does not match the server owner",
       );
     }
 
     // Enclaves receive public identity only; standard mode owns its key file.
-    const keyPath = join(storageRoot, "key.json");
     serverAccount =
       options?.serverAccount ?? loadOrCreateServerAccount(keyPath);
     logger.info(
@@ -881,7 +925,7 @@ async function bootstrapServer(
     };
   } else {
     logger.warn(
-      "VANA_MASTER_KEY_SIGNATURE not set — owner-restricted endpoints will return 500",
+      "Neither VANA_DRK, a DRK stanza, VANA_MASTER_KEY_SIGNATURE nor OWNER_ADDRESS set — owner-restricted endpoints will return 500",
     );
   }
 
@@ -1002,7 +1046,7 @@ async function bootstrapServer(
       );
     if (
       isEnclave ||
-      !masterKeySignature ||
+      !ownerKeyring ||
       !serverOwner ||
       !serverAccount ||
       !serverSigner
@@ -1103,7 +1147,7 @@ async function bootstrapServer(
           registry: streamSyncRegistry(),
           blobs:
             options?.streamSyncBlobs ?? createStorageStreamSyncBlobs(storage),
-          keys: createStreamSyncKeyPorts(masterKeySignature!, nodeStreamCrypto),
+          keys: createStreamSyncKeyPorts(ownerKeyring!, nodeStreamCrypto),
           streamCrypto: nodeStreamCrypto,
           signer: serverSigner!,
           logger,
@@ -1189,7 +1233,7 @@ async function bootstrapServer(
     return result;
   }
   const localSyncSource =
-    !isEnclave && serverOwner && masterKeySignature ? getLocalSync : undefined;
+    !isEnclave && serverOwner && ownerKeyring ? getLocalSync : undefined;
   const switchedSourceDelete = createSwitchedSourceDeleteHold({
     mode: accountStorageMode.read,
     modeGeneration: () => rawModeAuthority.generation(accountStorageMode.owner),
@@ -1322,7 +1366,8 @@ async function bootstrapServer(
   if (
     additionsInventorySigner &&
     (!isEnclave || options?.additionsWriter) &&
-    masterKeySignature &&
+    ownerKeyring &&
+    liveOwnerKeys &&
     serverOwner &&
     serverAccount &&
     serverSigner
@@ -1361,7 +1406,9 @@ async function bootstrapServer(
           storageCredentials: options?.storageCredentials,
           fallbackReadToVana: config.storage.backend === "gdrive",
         }),
-      masterKey: legacyMasterKey(masterKeySignature),
+      keyring: ownerKeyring,
+      // Resolved per write: a stanza with active = true flips it while running.
+      drkActive: () => liveOwnerKeys.drkActive,
       signer: options?.additionsWriter?.signer ?? serverSigner,
       gateway: options?.additionsWriter?.gateway ?? gatewayClient,
     });
@@ -1369,12 +1416,14 @@ async function bootstrapServer(
 
   if (
     config.sync.enabled &&
-    masterKeySignature &&
+    ownerKeyring &&
+    liveOwnerKeys &&
     serverOwner &&
     serverAccount &&
     serverSigner
   ) {
-    const masterKey = legacyMasterKey(masterKeySignature);
+    const keyring = ownerKeyring;
+    const ownerKeysForWriters = liveOwnerKeys;
 
     const storageAdapter = createSyncStorageAdapter({
       config,
@@ -1400,7 +1449,9 @@ async function bootstrapServer(
         ? gatewayClient
         : withCancellableRegistration(gatewayClient, config.gateway.url),
       signer: serverSigner,
-      masterKey,
+      keyring,
+      // Resolved per write: a stanza with active = true flips it while running.
+      drkActive: () => ownerKeysForWriters.drkActive,
       serverOwner,
       logger,
       lineageGateway,
@@ -1486,7 +1537,7 @@ async function bootstrapServer(
       storageAdapter,
       gateway: gatewayClient,
       cursor,
-      masterKey,
+      keyring,
       serverOwner,
       logger,
       dataPointFeed,
@@ -1614,7 +1665,7 @@ async function bootstrapServer(
     logger.info("Sync engine started");
   } else if (config.sync.enabled) {
     logger.warn(
-      "Sync enabled in config but VANA_MASTER_KEY_SIGNATURE not set — sync disabled",
+      "Sync enabled in config but the server holds no owner key — sync disabled",
     );
   }
 
@@ -1740,7 +1791,8 @@ async function bootstrapServer(
   if (replication.enabled) {
     nodeReplication =
       !isEnclave &&
-      masterKeySignature &&
+      ownerKeyring &&
+      liveOwnerKeys &&
       serverOwner &&
       serverAccount &&
       serverSigner &&
@@ -1755,7 +1807,8 @@ async function bootstrapServer(
               createReplicationNetworkPorts({
                 config,
                 owner,
-                masterKey: legacyMasterKey(masterKeySignature),
+                keyring: ownerKeyring,
+                drkActive: () => liveOwnerKeys.drkActive,
                 storage: createSyncStorageAdapter({
                   config,
                   serverOwner,
@@ -1857,10 +1910,10 @@ async function bootstrapServer(
   // Standard mode keeps MCP clients (e.g. a claude.ai connector) signed in
   // across restarts. Enclaves use the TEE ingress's own sealed state.
   const mcpState =
-    !isEnclave && masterKeySignature
+    !isEnclave && ownerKeyring
       ? await openLocalMcpState({
           path: join(storageRoot, "mcp-state.json"),
-          masterKey: legacyMasterKey(masterKeySignature),
+          keyring: ownerKeyring,
           logger,
         })
       : undefined;
@@ -2126,6 +2179,18 @@ async function bootstrapServer(
     devToken,
     ownerSignature: masterKeySignature,
     ownerPrivateKey,
+    drkStatus: liveOwnerKeys ? () => liveOwnerKeys.status() : undefined,
+    drkStanza:
+      !isEnclave && serverOwner && liveOwnerKeys
+        ? createDrkStanzaService({
+            owner: serverOwner,
+            path: stanzaPath,
+            writeFile: writeDurableRootFile,
+            openWrap: openStanzaWrap,
+            live: liveOwnerKeys,
+            logger,
+          })
+        : undefined,
     accessToken,
     tokenStore,
     configPath,
@@ -2442,7 +2507,7 @@ async function bootstrapServer(
         logger.warn("frpc binary not available — tunnel disabled");
       } else if (config.tunnel.enabled) {
         logger.warn(
-          "Tunnel enabled in config but VANA_MASTER_KEY_SIGNATURE not set — tunnel disabled",
+          "Tunnel enabled in config but no server owner is configured — tunnel disabled",
         );
       }
     },

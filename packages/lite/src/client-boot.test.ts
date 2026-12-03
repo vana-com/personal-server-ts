@@ -3,6 +3,7 @@ import { expect, it, vi } from "vitest";
 import type * as Relay from "./relay.js";
 import { startPsLiteRelayClient } from "./relay.js";
 import { startPersonalServer } from "./client.js";
+import { createKeyring } from "@opendatalabs/vana-sdk/browser";
 
 vi.mock("./relay.js", async (original) => ({
   ...(await original<typeof Relay>()),
@@ -59,3 +60,34 @@ it.each([false, true])(
     }
   },
 );
+
+it("boots from a DRK-only keyring with ownerAddress, without an owner signature", async () => {
+  const ownerAddress = "0x7E5F4552091A69125d5DfCb7b8C2659029395Bdf";
+  const ps = await startPersonalServer({
+    ownerAddress,
+    dbName: crypto.randomUUID(),
+    keyring: createKeyring({ drk: new Uint8Array(32).fill(6) }),
+    configDefaults: { sync: { enabled: false } },
+    gateway: { getServer: vi.fn(async () => null) } as never,
+    relay: false,
+  });
+  try {
+    const info = await ps.localInfo();
+    expect(info.ownerAddress).toBe(ownerAddress);
+    expect(info.server?.address).toMatch(/^0x[0-9a-fA-F]{40}$/);
+  } finally {
+    await ps.stop();
+  }
+});
+
+it("refuses a DRK-only keyring without ownerAddress", async () => {
+  await expect(
+    startPersonalServer({
+      dbName: crypto.randomUUID(),
+      keyring: createKeyring({ drk: new Uint8Array(32).fill(6) }),
+      configDefaults: { sync: { enabled: false } },
+      gateway: { getServer: vi.fn(async () => null) } as never,
+      relay: false,
+    }),
+  ).rejects.toThrow("ownerAddress is required");
+});

@@ -73,6 +73,15 @@ describe("paths", () => {
     );
   });
 
+  it("seals the DRK secret (version 2) under its own path", () => {
+    expect(sealingPath(FIXED_ID, FIRST_EPOCH, 2)).toBe(
+      `users/${FIXED_ID}/secrets/drk/v1`,
+    );
+    expect(sealingPath(FIXED_ID, FIRST_EPOCH, 1)).toBe(
+      sealingPath(FIXED_ID, FIRST_EPOCH),
+    );
+  });
+
   it("changes paths with the epoch", () => {
     expect(walletPath(FIXED_ID, NEXT_EPOCH)).not.toBe(
       walletPath(FIXED_ID, FIRST_EPOCH),

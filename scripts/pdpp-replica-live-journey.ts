@@ -357,7 +357,7 @@ export async function openReplicaRuntime(init: Init) {
       }),
     }),
     owner: init.owner,
-    masterKey: new Uint8Array(init.master),
+    keyring: { legacyMasterSig: new Uint8Array(init.master) },
     storage,
     gateway: createGatewayClient(gatewayUrl),
     signer: createServerSigner(account, config.gateway),

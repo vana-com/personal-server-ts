@@ -5,7 +5,10 @@ import { join } from "node:path";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { endRequest } from "@opendatalabs/personal-server-ts-core/test-utils";
 import { privateKeyToAccount } from "viem/accounts";
-import { signOwnerMasterKey } from "@opendatalabs/personal-server-ts-core/keys";
+import {
+  createOwnerKeyring,
+  signOwnerMasterKey,
+} from "@opendatalabs/personal-server-ts-core/keys";
 import {
   createLocalSync,
   openLocalDb,
@@ -145,7 +148,9 @@ async function world() {
       ownerAddress: account.address,
       registry,
       blobs,
-      keys: createStreamSyncKeyPorts(signature),
+      keys: createStreamSyncKeyPorts(
+        createOwnerKeyring({ legacySignature: signature }),
+      ),
       signer: { signAddData: async () => "0x00" },
       logger: { info: vi.fn(), warn: vi.fn() },
       stampClock: testStampClock(() => 2000),

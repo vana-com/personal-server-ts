@@ -7,7 +7,9 @@ import { toHex } from "viem";
 import { recoverOwnerAddress } from "@opendatalabs/personal-server-ts-core/keys";
 import type { DstackClient } from "../dstack/client.js";
 import { deriveEnclaveIdentity } from "../identity/wallet.js";
-import { unseal, type SealedEnvelope } from "../sealing/envelope.js";
+import type { SealedEnvelope } from "../sealing/envelope.js";
+import type { SealedSecretVersion } from "../identity/paths.js";
+import { decodeDrkSecret, unsealOwnerSecret } from "../sealing/owner-secret.js";
 
 export interface McpRollbackIdentityDeps {
   client: DstackClient;
@@ -82,12 +84,18 @@ export async function resolveMcpRollbackIdentity(
     !sameHex(recovered.enclavePublicKey, current.publicKey)
   )
     throw invalid();
-  const identity: McpWakeupIdentity = {
+  const version = secretVersion(recovered.sealedEnvelopeVersion);
+  const identity: McpWakeupIdentity & {
+    sealedEnvelopeVersion?: SealedSecretVersion;
+  } = {
     userPsId: id,
     epoch: current.epoch,
     enclaveAddress: current.address,
     enclavePublicKey: current.publicKey,
-    sealedEnvelope: envelope(recovered.sealedEnvelope),
+    sealedEnvelope: envelope(recovered.sealedEnvelope, version),
+    ...(recovered.sealedEnvelopeVersion === undefined
+      ? {}
+      : { sealedEnvelopeVersion: version }),
   };
   const derived = await deriveEnclaveIdentity(deps.client, id, identity.epoch);
   if (
@@ -95,18 +103,19 @@ export async function resolveMcpRollbackIdentity(
     !sameHex(derived.publicKey, identity.enclavePublicKey)
   )
     throw invalid();
-  const signature = await unseal(
-    deps.client,
-    id,
-    identity.epoch,
-    identity.sealedEnvelope,
-  );
+  const secret = await unsealOwnerSecret(deps.client, identity);
   try {
-    if (signature.length !== 65) throw invalid();
-    const signer = await recoverOwnerAddress(toHex(signature));
+    // v1: the signature must recover to the bound owner; v2: the sealed
+    // DRK secret's ownerAddress must be the bound owner.
+    const signer =
+      version === 2
+        ? decodeOwner(secret)
+        : secret.length === 65
+          ? await recoverOwnerAddress(toHex(secret))
+          : undefined;
     if (!sameHex(signer, binding.owner)) throw invalid();
   } finally {
-    signature.fill(0);
+    secret.fill(0);
   }
   return { identity, generation: material.generation };
 }
@@ -172,7 +181,40 @@ function base64(value: unknown, bytes: number): string {
   return value;
 }
 
-function envelope(value: unknown): SealedEnvelope {
+function secretVersion(value: unknown): SealedSecretVersion {
+  if (value === undefined || value === 1) return 1;
+  if (value === 2) return 2;
+  throw invalid();
+}
+
+function decodeOwner(secret: Uint8Array): string {
+  try {
+    return decodeDrkSecret(secret).ownerAddress;
+  } catch {
+    throw invalid();
+  }
+}
+
+/** Upper bound of a sealed DRK secret: JSON of the DRK, drkId, owner,
+ * streamRoot and capsule is under 512 bytes. */
+const MAX_DRK_SECRET_BYTES = 1024;
+
+function base64Bounded(value: unknown, maxBytes: number): string {
+  if (typeof value !== "string") throw invalid();
+  const decoded = Buffer.from(value, "base64");
+  if (
+    decoded.length === 0 ||
+    decoded.length > maxBytes ||
+    decoded.toString("base64") !== value
+  )
+    throw invalid();
+  return value;
+}
+
+function envelope(
+  value: unknown,
+  version: SealedSecretVersion,
+): SealedEnvelope {
   const box = record(value);
   const wrapped = record(box.wrappedContentKey);
   if (box.v !== 1) throw invalid();
@@ -180,7 +222,10 @@ function envelope(value: unknown): SealedEnvelope {
     v: 1,
     iv: base64(box.iv, 12),
     tag: base64(box.tag, 16),
-    ciphertext: base64(box.ciphertext, 65),
+    ciphertext:
+      version === 2
+        ? base64Bounded(box.ciphertext, MAX_DRK_SECRET_BYTES)
+        : base64(box.ciphertext, 65),
     wrappedContentKey: {
       iv: base64(wrapped.iv, 12),
       tag: base64(wrapped.tag, 16),

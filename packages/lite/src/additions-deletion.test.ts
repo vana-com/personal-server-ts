@@ -4,7 +4,10 @@ import {
   additionsLedgerScope,
 } from "@opendatalabs/personal-server-ts-core/additions";
 import { ServerConfigSchema } from "@opendatalabs/personal-server-ts-core/schemas";
-import { deriveDataPointId } from "@opendatalabs/vana-sdk/browser";
+import {
+  createKeyring,
+  deriveDataPointId,
+} from "@opendatalabs/vana-sdk/browser";
 import { IDBFactory } from "fake-indexeddb";
 import { createPsLiteAdditionsTransport } from "./additions-transport.js";
 import { createPsLiteAdditionsSession } from "./additions-session.js";
@@ -25,7 +28,7 @@ function fixture(fetcher: typeof fetch) {
       gateway: { url: "https://gateway.example" },
     }),
     ownerAddress: owner,
-    masterKey: new Uint8Array(32),
+    keyring: createKeyring({ drk: new Uint8Array(32) }),
     stateStore,
     ownerSigner: signer,
     fetch: fetcher,
@@ -167,7 +170,8 @@ it("bounds the session lock and registers both metrics tombstones", async () => 
       network: "vana:14800:https://gateway.example",
       gatewayUrl: "https://gateway.example",
       storageEndpoint: "https://storage.example",
-      masterKey: new Uint8Array(32),
+      keyring: { drk: new Uint8Array(32) },
+      drkActive: true,
       byteBudget: 100_000,
       timeBudgetMs: 10_000,
     },

@@ -6,7 +6,7 @@ import {
   StorageQuotaExceededError,
   type StorageAdapter,
 } from "../../storage/adapters/interface.js";
-import type { GatewayClient } from "@opendatalabs/vana-sdk/browser";
+import type { GatewayClient, Keyring } from "@opendatalabs/vana-sdk/browser";
 import type { CancellableRegistration } from "../cancellable-gateway.js";
 import {
   publishVersion,
@@ -15,6 +15,7 @@ import {
 } from "../../publication/publish.js";
 export { parseGatewayNextVersion } from "../../publication/publish.js";
 import type { ServerSigner } from "../../signing/signer.js";
+import { assertDrkWriter, type DrkActive } from "../../keys/owner-keyring.js";
 import type { Logger } from "../../logger/index.js";
 import { LegacyWriteRefusedError } from "../../api/legacy-write-gate.js";
 import type { IndexEntry } from "../../storage/index/types.js";
@@ -62,7 +63,16 @@ export interface UploadWorkerDeps {
    */
   gateway: GatewayClient & Partial<CancellableRegistration>;
   signer: Pick<ServerSigner, "signAddData" | "signLineageAttestation">;
-  masterKey: Uint8Array;
+  /** The owner's keys; publication reads with every key held. */
+  keyring: Keyring;
+  /**
+   * Write new blobs under the DRK, framed (blob-marker writer rule). The host
+   * sets it while its stanza is active. True with no `keyring.drk` throws
+   * `DrkWriterConfigError`. Default false: legacy key, bytes as before. Pass
+   * a function when the stanza can flip at run time: it is read at each
+   * publication, so the flag survives a spread of these deps.
+   */
+  drkActive?: DrkActive;
   serverOwner: string;
   logger: Logger;
   /**
@@ -261,7 +271,7 @@ function isMissingPayloadError(err: unknown): boolean {
 /**
  * Upload a single unsynced index entry:
  * 1. Read local data file from disk
- * 2. Derive scope key from master key → hex-encode as OpenPGP password
+ * 2. Pick the scope key from the keyring → hex-encode as OpenPGP password
  * 3. Encrypt envelope with OpenPGP password-based encryption → ciphertext
  * 4. Compute dataHash / metadataHash commitments (scope-addressed, no schema)
  * 5. Upload ciphertext to storage backend, version-keyed `{scope}/{version}`
@@ -281,7 +291,7 @@ export async function uploadOne(
     storageAdapter,
     gateway,
     signer,
-    masterKey,
+    keyring,
     serverOwner,
     logger,
   } = deps;
@@ -351,7 +361,8 @@ export async function uploadOne(
         ownerAddress: serverOwner,
         envelope,
         preferredVersion: BigInt(entry.version),
-        masterKey,
+        keyring,
+        drkActive: deps.drkActive,
         storageAdapter,
         gateway,
         signer,
@@ -622,6 +633,9 @@ export async function uploadAll(
   deps: UploadWorkerDeps,
   options?: UploadAllOptions,
 ): Promise<UploadResult[]> {
+  // A host that says "write under the DRK" with a keyring that has none is
+  // misconfigured: refuse before any work rather than per entry.
+  assertDrkWriter(deps.keyring, deps.drkActive);
   const batchSize = options?.batchSize ?? 50;
   const clock = () => (options?.now ?? (() => new Date()))().getTime();
   // Unsynced index rows only, no bodies. Entries that cannot be attempted now
