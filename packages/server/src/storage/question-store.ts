@@ -155,7 +155,7 @@ export function createSqliteQuestionStore(
       last_computed_at = @last_computed_at,
       derived_version = @derived_version,
       derived_collected_at = @derived_collected_at
-    WHERE question_id = @question_id`);
+    WHERE question_id = @question_id AND created_at = @created_at`);
   const deleteOne = db.prepare(
     "DELETE FROM derivative_questions WHERE question_id = ?",
   );
@@ -196,12 +196,18 @@ export function createSqliteQuestionStore(
         derived_collected_at: registration.derivedCollectedAt,
       });
     },
-    async update(questionId, patch) {
+    async update(questionId, patch, expectedCreatedAt) {
       const current = getOne.get(questionId) as Row | undefined;
-      if (!current) return null;
+      if (
+        !current ||
+        (expectedCreatedAt !== undefined &&
+          current.created_at !== expectedCreatedAt)
+      )
+        return null;
       const merged = { ...toRegistration(current), ...patch };
-      updateOne.run({
+      const result = updateOne.run({
         question_id: questionId,
+        created_at: current.created_at,
         status: merged.status,
         error: merged.error,
         error_code: merged.errorCode ?? null,
@@ -210,7 +216,7 @@ export function createSqliteQuestionStore(
         derived_version: merged.derivedVersion,
         derived_collected_at: merged.derivedCollectedAt,
       });
-      return merged;
+      return result.changes > 0 ? merged : null;
     },
     async delete(questionId) {
       return deleteOne.run(questionId).changes > 0;

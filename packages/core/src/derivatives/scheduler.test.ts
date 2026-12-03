@@ -87,6 +87,49 @@ describe("createRecomputeScheduler", () => {
     expect((await store.get("q-2"))!.status).toBe("ready");
   });
 
+  it("retains reader demand during stale settlement", async () => {
+    const releaseCompute = Promise.withResolvers<void>();
+    const savingStale = Promise.withResolvers<void>();
+    const releaseSave = Promise.withResolvers<void>();
+    const store = createInMemoryQuestionStore({
+      initial: [registration({ status: "pending" })],
+      async onChange(rows) {
+        if (rows[0]?.status !== "stale") return;
+        savingStale.resolve();
+        await releaseSave.promise;
+      },
+    });
+    const timers = manualTimers();
+    const compute = vi.fn(async () => {
+      await releaseCompute.promise;
+      await store.update("q-1", { status: "ready" });
+    });
+    const scheduler = createRecomputeScheduler({
+      store,
+      compute,
+      timers: timers.api,
+    });
+
+    scheduler.markDemand("coach.weekly");
+    await scheduler.whenIdle();
+    timers.fireAll();
+    await flush();
+    scheduler.markSourceChanged("oura.sleep");
+    await flush();
+    releaseCompute.resolve();
+    await savingStale.promise;
+    scheduler.markDemand("coach.weekly");
+    scheduler.markDemand("coach.weekly");
+    await flush();
+    expect(compute).toHaveBeenCalledTimes(1);
+    releaseSave.resolve();
+    await scheduler.whenIdle();
+    expect(timers.pending().map(({ ms }) => ms)).toEqual([0]);
+    timers.fireAll();
+    await scheduler.whenIdle();
+    expect(compute).toHaveBeenCalledTimes(2);
+  });
+
   it("a source change marks registrations stale and schedules no compute", async () => {
     const store = createInMemoryQuestionStore({
       initial: [
@@ -330,6 +373,44 @@ describe("createRecomputeScheduler", () => {
       "q-live",
       "q-snap",
     ]);
+  });
+
+  it("keeps an answer stale when invalidation reads pending before compute publishes ready", async () => {
+    const store = createInMemoryQuestionStore({
+      initial: [registration({ status: "pending" })],
+    });
+    const timers = manualTimers();
+    const releaseCompute = Promise.withResolvers<void>();
+    const readPending = Promise.withResolvers<void>();
+    const releaseInvalidation = Promise.withResolvers<void>();
+    const scheduler = createRecomputeScheduler({
+      store,
+      timers: timers.api,
+      async compute(questionId) {
+        await releaseCompute.promise;
+        await store.update(questionId, { status: "ready" });
+      },
+    });
+    scheduler.markDemand("coach.weekly");
+    await scheduler.whenIdle();
+    timers.fireAll();
+
+    const get = store.get;
+    vi.spyOn(store, "get").mockImplementationOnce(async (id) => {
+      const pending = await get(id);
+      readPending.resolve();
+      await releaseInvalidation.promise;
+      return pending;
+    });
+    scheduler.markSourceChanged("oura.sleep");
+    await readPending.promise;
+    releaseCompute.resolve();
+    await flush();
+    releaseInvalidation.resolve();
+    await scheduler.whenIdle();
+
+    expect((await store.get("q-1"))?.status).toBe("stale");
+    expect(timers.pending()).toEqual([]);
   });
 
   it("runs one compute per question at a time and reruns once after an explicit recompute during the run", async () => {

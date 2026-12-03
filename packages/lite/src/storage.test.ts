@@ -13,8 +13,44 @@ import {
 import { type PsLiteDataFileStore } from "./storage.js";
 import { previewEnvelopeValue } from "./storage-utils.js";
 import { withScopeLock } from "@opendatalabs/personal-server-ts-core/additions";
+import {
+  ingestDataContract,
+  VersionSlotTakenError,
+} from "@opendatalabs/personal-server-ts-core/contracts";
 
 describe("createOpenPersistentPsLiteStorage", () => {
+  it("preserves the first answer when two appends choose the same slot", async () => {
+    const storage = await createOpenPersistentPsLiteStorage(
+      { kind: "custom" },
+      createMemoryPsLitePersistence(),
+    );
+    const scope = "notes.profile";
+    const collectedAt = "2026-05-08T00:00:00Z";
+    const append = (value: string) =>
+      ingestDataContract({
+        storage,
+        scopeParam: scope,
+        collectedAt,
+        body: { value },
+        status: "stored",
+        precondition: { kind: "slot-empty" },
+      });
+
+    const [first, second] = await Promise.allSettled([
+      append("first"),
+      append("second"),
+    ]);
+    expect(first).toMatchObject({ status: "fulfilled", value: { ok: true } });
+    expect(second).toMatchObject({
+      status: "rejected",
+      reason: expect.any(VersionSlotTakenError),
+    });
+    expect((await storage.readEnvelope(scope, collectedAt)).data).toEqual({
+      value: "first",
+    });
+    expect(storage.countVersions(scope)).toBe(1);
+  });
+
   it("makes one index pass per retirement absence check", async () => {
     const persistence = createMemoryPsLitePersistence();
     const writes = vi.spyOn(persistence, "write");

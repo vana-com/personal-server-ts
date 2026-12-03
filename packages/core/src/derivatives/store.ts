@@ -91,9 +91,18 @@ export function createInMemoryQuestionStore(
       byId.set(registration.questionId, clone(registration));
       await changed();
     },
-    async update(questionId, patch: QuestionRegistrationPatch) {
+    async update(
+      questionId,
+      patch: QuestionRegistrationPatch,
+      expectedCreatedAt,
+    ) {
       const current = byId.get(questionId);
-      if (!current) return null;
+      if (
+        !current ||
+        (expectedCreatedAt !== undefined &&
+          current.createdAt !== expectedCreatedAt)
+      )
+        return null;
       const next = { ...current, ...patch };
       byId.set(questionId, next);
       await changed();
