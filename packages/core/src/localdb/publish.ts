@@ -28,7 +28,10 @@ import { dropRunRows, withOrigin } from "./merge.js";
 import { PENDING_RUN } from "./publication-work.js";
 import type { FencedRun } from "./fence.js";
 import { replaceMayApply } from "./replace.js";
-import { withDeletePublicationFence } from "./delete-epoch.js";
+import {
+  onDeletePublicationGraceExpired,
+  withDeletePublicationFence,
+} from "./delete-epoch.js";
 
 /** Confirmed publication of one stream in a connector namespace. */
 export interface PublicationReceipt {
@@ -129,11 +132,9 @@ type RetainedRun = {
   row_count: number;
 };
 
-const LOG_BATCH_DEADLINE_MS = 5_000;
-
-/** Submit a signed log batch without letting delete admission cross the send.
- * The budget covers both attempts and the reply body. Expiry leaves the
- * outcome unknown, so a delete fences the control row even if the batch landed.
+/** Submit a signed log batch under the transport's normal timeout.
+ * Only a waiting delete can end this hold early. Its grace period covers
+ * both attempts and the reply body, and expiry leaves the result ambiguous.
  */
 export function submitLogBatch(
   deps: LocalSyncDeps,
@@ -156,33 +157,33 @@ export function submitLogBatch(
       ambiguous = true;
       options.onAmbiguous?.();
     };
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const expired = new Promise<never>((_resolve, reject) => {
-      timer = setTimeout(() => {
+    let unwatch!: () => void;
+    const cancelled = new Promise<never>((_resolve, reject) => {
+      unwatch = onDeletePublicationGraceExpired(deps.db, connector, () => {
         const error = new AmbiguousRegistryReplyError(
-          "registry log batch deadline exceeded",
+          "registry log batch interrupted for a waiting delete",
         );
         markAmbiguous();
         controller.abort(error);
         reject(error);
-      }, LOG_BATCH_DEADLINE_MS);
+      });
     });
     const submit = async () => {
+      signal.throwIfAborted();
       try {
         return await deps.registry.postBatch!(request, signal);
       } catch (error) {
         if (!(error instanceof AmbiguousRegistryReplyError)) throw error;
         markAmbiguous();
       }
-      // A repeated row can settle a lost reply, but may only be sent while
-      // this deadline still holds the fence.
+      // A repeated row can settle a lost reply while the fence still holds.
       signal.throwIfAborted();
       return deps.registry.postBatch!(request, signal);
     };
     try {
-      return await Promise.race([submit(), expired]);
+      return await Promise.race([submit(), cancelled]);
     } finally {
-      clearTimeout(timer);
+      unwatch();
     }
   });
 }

@@ -9,6 +9,10 @@ import { testStampClock } from "../../core/src/test-utils/stamp-clock.js";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { privateKeyToAccount } from "viem/accounts";
 import { signOwnerMasterKey } from "@opendatalabs/personal-server-ts-core/keys";
+import {
+  TOMBSTONE_DATA_HASH,
+  TOMBSTONE_METADATA_HASH,
+} from "@opendatalabs/personal-server-ts-core/sync";
 import type {
   SqlDriver,
   SqlValue,
@@ -103,7 +107,9 @@ async function savePathWorld(
 ) {
   const gateway = createFakeGateway({
     owner: ownerAddress,
-    isTombstone: () => false,
+    isTombstone: ({ dataHash, metadataHash }) =>
+      dataHash === TOMBSTONE_DATA_HASH &&
+      metadataHash === TOMBSTONE_METADATA_HASH,
   });
   /** Each registry commit of the connection's log that was sent, and whether it landed. */
   const commits: { readonly landed: boolean }[] = [];
@@ -138,7 +144,7 @@ async function savePathWorld(
       path,
       ms: Math.round(performance.now() - started),
     });
-    if (new URL(input).pathname === "/v1/data/batch") {
+    if (method === "POST" && path === "/v1/data/batch") {
       const body = JSON.parse(String(init?.body)) as {
         rows: { scope: string }[];
       };

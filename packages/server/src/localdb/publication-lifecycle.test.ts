@@ -77,6 +77,40 @@ it("does not submit a prepared log batch after delete admission", async () => {
   expect(w.gateway.rowsOf(LOG)).toBe(1);
 });
 
+it("lets a slow log submission finish when no delete is waiting", async () => {
+  const w = await world({ streams: 1 });
+  const writer = await w.device("writer");
+  await writer.run("first", [{ stream: "s0", id: "first" }]);
+
+  const entered = Promise.withResolvers<AbortSignal | undefined>();
+  const release = Promise.withResolvers<void>();
+  const postBatch = writer.deps.registry.postBatch!.bind(writer.deps.registry);
+  vi.spyOn(writer.deps.registry, "postBatch").mockImplementation(
+    async (batch, signal) => {
+      entered.resolve(signal);
+      await release.promise;
+      return postBatch(batch, signal);
+    },
+  );
+
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  const publication = writer.sync
+    .publishRun("first")
+    .catch((cause: unknown) => cause);
+  try {
+    const signal = await entered.promise;
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(signal?.aborted).toBe(false);
+  } finally {
+    vi.useRealTimers();
+    release.resolve();
+    await publication;
+  }
+  expect((await writer.sync.intake.publicationStatus("first")).state).toBe(
+    "published",
+  );
+});
+
 it("lets delete fence a committed log when its batch reply stalls", async () => {
   const w = await world({ streams: 1 });
   const writer = await w.device("writer");
@@ -110,9 +144,13 @@ it("lets delete fence a committed log when its batch reply stalls", async () => 
     try {
       const signal = await committed.promise;
       expect(w.gateway.rowsOf(LOG)).toBe(2);
+      await vi.advanceTimersByTimeAsync(60_000);
+      const abortedBeforeDelete = signal?.aborted;
       deletion = writer.sync.deleter.requestConnectionDelete(CONNECTOR);
-      await vi.advanceTimersByTimeAsync(5_000);
-      expect(signal?.aborted).toBe(true);
+      await vi.waitFor(() => expect(signal?.aborted).toBe(true), {
+        timeout: 5_250,
+      });
+      expect(abortedBeforeDelete).toBe(false);
     } finally {
       vi.useRealTimers();
     }
@@ -127,6 +165,93 @@ it("lets delete fence a committed log when its batch reply stalls", async () => 
     await Promise.allSettled([publication, deletion]);
   }
 });
+
+it.each([
+  { lateOrder: "after the tombstone", publishFirst: false },
+  { lateOrder: "before the tombstone", publishFirst: true },
+])(
+  "fences an absent control row when the first log reaches the registry $lateOrder",
+  async ({ publishFirst }) => {
+    const w = await world({ streams: 1 });
+    const writer = await w.device("writer");
+    const peer = await w.device("peer");
+    await writer.run("first", [{ stream: "s0", id: "first" }]);
+
+    const entered = Promise.withResolvers<AbortSignal | undefined>();
+    const release = Promise.withResolvers<void>();
+    const lateReply = Promise.withResolvers<string>();
+    const postBatch = writer.deps.registry.postBatch!.bind(
+      writer.deps.registry,
+    );
+    vi.spyOn(writer.deps.registry, "postBatch").mockImplementation(
+      async (batch, signal) => {
+        if (!batch.rows.some(({ scope }) => scope === LOG)) {
+          if (
+            publishFirst &&
+            batch.rows.some(
+              ({ scope, expectedHeadAbsent }) =>
+                scope === CONTROL && expectedHeadAbsent,
+            )
+          ) {
+            release.resolve();
+            await lateReply.promise;
+          }
+          return postBatch(batch, signal);
+        }
+        entered.resolve(signal);
+        // Model a request that the registry processes after the client aborts.
+        await release.promise;
+        const reply = await postBatch(batch);
+        lateReply.resolve(reply.kind);
+        return reply;
+      },
+    );
+
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const publication = writer.sync
+      .publishRun("first")
+      .catch((cause: unknown) => cause);
+    let deletion:
+      | ReturnType<typeof writer.sync.deleter.requestConnectionDelete>
+      | undefined;
+    try {
+      try {
+        const signal = await entered.promise;
+        expect(w.gateway.rowsOf(CONTROL)).toBe(0);
+        const lifetime =
+          await writer.sync.deleter.readConnectionLifetime(CONNECTOR);
+        deletion = writer.sync.deleter.requestConnectionDelete(CONNECTOR, {
+          lifetime,
+        });
+        await vi.waitFor(() => expect(signal?.aborted).toBe(true), {
+          timeout: 5_250,
+        });
+      } finally {
+        vi.useRealTimers();
+      }
+      expect(await deletion).toMatchObject({ fenced: true });
+      release.resolve();
+      expect((await lateReply.promise) === "committed").toBe(publishFirst);
+      expect(w.gateway.rowsOf(CONTROL)).toBe(publishFirst ? 2 : 1);
+      expect(w.gateway.rowsOf(LOG)).toBe(publishFirst ? 1 : 0);
+      const attemptedTombstone = w.gateway
+        .batches()
+        .find(
+          ({ body }) =>
+            body.requires.length === 0 &&
+            body.rows.some(({ scope }) => scope === CONTROL),
+        );
+      expect(attemptedTombstone?.body.rows).toMatchObject([
+        { scope: CONTROL, expectedVersion: "1", expectedHeadAbsent: true },
+      ]);
+      await peer.cycle();
+      expect(await peer.records()).toEqual([]);
+    } finally {
+      release.resolve();
+      await Promise.allSettled([publication, deletion]);
+    }
+  },
+);
 
 it("does not restore a rolled-back log batch after delete admission", async () => {
   const w = await world({ streams: 1 });

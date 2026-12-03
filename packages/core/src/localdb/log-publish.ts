@@ -1920,6 +1920,7 @@ async function controlCreation(
     dataHash: hashes.activeData,
     metadataHash: hashes.activeMetadata,
     expectedVersion: "1",
+    expectedHeadAbsent: true,
     signature: await held.signer.signAddData({
       ownerAddress: held.ownerAddress,
       scope: control,
