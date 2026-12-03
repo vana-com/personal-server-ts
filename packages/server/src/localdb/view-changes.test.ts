@@ -105,6 +105,11 @@ const dropRetainedPiecesSchema = [
   { sql: "DROP TABLE IF EXISTS legacy_retire_manifests" },
   { sql: "DROP TABLE IF EXISTS legacy_retire_receipts" },
 ];
+const dropInterruptedPublicationSchema = [
+  { sql: "DROP INDEX IF EXISTS interrupted_publications_pending" },
+  { sql: "ALTER TABLE run_streams DROP COLUMN publication_attempt_outcome" },
+  { sql: "ALTER TABLE run_streams DROP COLUMN publication_attempt" },
+];
 const drivers: SqlDriver[] = [];
 afterEach(async () => {
   for (const db of drivers.splice(0)) await db.close();
@@ -1033,6 +1038,7 @@ describe("view changes", () => {
       { sql: "ALTER TABLE stream_versions DROP COLUMN profile_version" },
       { sql: "ALTER TABLE record_changes DROP COLUMN publish_blocked_reason" },
       { sql: "ALTER TABLE run_streams DROP COLUMN publish_blocked_reason" },
+      ...dropInterruptedPublicationSchema,
       ...dropRawEndSchema,
       ...dropJoinSchema,
       { sql: `PRAGMA user_version = ${viewMigration}` },
@@ -1089,6 +1095,7 @@ describe("view changes", () => {
     // the per-stream head path and the consumed-head columns, and its version
     // rows had no stream meta.
     await raw.batch([
+      ...dropInterruptedPublicationSchema,
       ...dropRawEndSchema,
       ...dropJoinSchema,
       ...dropBootstrapSchema,
@@ -1210,6 +1217,7 @@ describe("view changes", () => {
     );
     expect(MIGRATIONS[metaMigration]).toHaveLength(3);
     await raw.batch([
+      ...dropInterruptedPublicationSchema,
       ...dropRawEndSchema,
       ...dropJoinSchema,
       ...dropBootstrapSchema,

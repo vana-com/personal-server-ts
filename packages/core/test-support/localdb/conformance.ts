@@ -154,6 +154,81 @@ export function runDriverConformance(
       ).toEqual([{ connection_id: "c1" }]);
     });
 
+    it("upgrades a populated v1.50.17 database after an interrupted migration", async () => {
+      const driver = await opts.fresh();
+      const releasedVersion = 52;
+      await driver.batch([
+        ...MIGRATIONS.slice(0, releasedVersion)
+          .flat()
+          .map((sql) => ({ sql })),
+        { sql: `PRAGMA user_version = ${releasedVersion}` },
+        {
+          sql: "INSERT INTO connections(connection_id, connector, ns) VALUES ('c1', 'k', '')",
+        },
+        {
+          sql: `INSERT INTO runs(run_id, connection_id, o, artifact_version, collection_mode, state)
+            VALUES ('saved', 'c1', 1, 'v1', 'full_refresh', 'ended')`,
+        },
+        {
+          sql: `INSERT INTO run_streams(run_id, stream, delete_snapshot, decision, publication_state)
+            VALUES ('saved', 's', 0, 'publish', 'published')`,
+        },
+      ]);
+      const readVersion = () => driver.query("PRAGMA user_version");
+      const attemptColumns = async () =>
+        (await driver.query<{ name: string }>("PRAGMA table_info(run_streams)"))
+          .map(({ name }) => name)
+          .filter((name) => name.startsWith("publication_attempt"));
+      expect(await attemptColumns()).toEqual([]);
+
+      const outcomeVersion = releasedVersion + 2;
+      const interrupted: SqlDriver = {
+        ...driver,
+        batch(statements) {
+          if (
+            statements.some(
+              ({ sql }) => sql === `PRAGMA user_version = ${outcomeVersion}`,
+            )
+          )
+            return driver.batch([
+              ...statements,
+              { sql: "SELECT * FROM missing_migration_test_table" },
+            ]);
+          return driver.batch(statements);
+        },
+      };
+      await expect(openLocalDb(interrupted, ID)).rejects.toThrow(
+        /missing_migration_test_table/,
+      );
+      expect(await readVersion()).toEqual([
+        { user_version: releasedVersion + 1 },
+      ]);
+      expect(await attemptColumns()).toEqual(["publication_attempt"]);
+
+      await driver.close();
+      const reopened = await openLocalDb(await makeDriver(), ID);
+      expect(await reopened.query("PRAGMA user_version")).toEqual([
+        { user_version: MIGRATIONS.length },
+      ]);
+      expect(
+        await reopened.query(
+          `SELECT run_id, publication_state, publication_attempt, publication_attempt_outcome FROM run_streams`,
+        ),
+      ).toEqual([
+        {
+          run_id: "saved",
+          publication_state: "published",
+          publication_attempt: null,
+          publication_attempt_outcome: null,
+        },
+      ]);
+      expect(
+        await reopened.query(
+          "SELECT name FROM sqlite_master WHERE name='interrupted_publications_pending'",
+        ),
+      ).toEqual([{ name: "interrupted_publications_pending" }]);
+    });
+
     it("upgrades a version-1 database in order while preserving receipt and erase-intent migrations", async () => {
       const driver = await opts.fresh();
       const steps: {
