@@ -1,5 +1,5 @@
 import { sha256 } from "@noble/hashes/sha2";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { StorageDeferredError } from "../../../core/src/stream-sync/storage-retry.js";
 import { publishLog } from "../../../core/src/localdb/log-publish.js";
 import { leavesUnconfirmed } from "../../../core/src/localdb/publish.js";
@@ -8,6 +8,7 @@ import {
   CONNECTION_ID,
   CONTROL,
   CONNECTOR,
+  LOG,
   OWNER,
   closeWorldDrivers,
   world,
@@ -22,6 +23,59 @@ const request = (connect = false) => ({
   connect,
 });
 const ended = () => endRequest({ lastBatch: 0, live: ["s0"] });
+
+it("does not submit a prepared log batch after delete admission", async () => {
+  const w = await world({ streams: 1 });
+  const writer = await w.device("writer");
+  const peer = await w.device("peer");
+  await writer.run("first", [{ stream: "s0", id: "first" }]);
+  await writer.sync.publishRun("first");
+  await writer.run("next", [{ stream: "s0", id: "next" }]);
+
+  const signing = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  // Log signing is after the old final delete check and before the batch.
+  vi.spyOn(writer.deps.signer, "signAddData").mockImplementation(
+    async ({ scope }) => {
+      if (scope === LOG) {
+        signing.resolve();
+        await release.promise;
+      }
+      return "0x00";
+    },
+  );
+
+  const publication = writer.sync.publishRun("next");
+  let deletion:
+    ReturnType<typeof writer.sync.deleter.requestConnectionDelete> | undefined;
+  try {
+    await Promise.race([signing.promise, publication]);
+    deletion = writer.sync.deleter.requestConnectionDelete(CONNECTOR);
+    await vi.waitFor(async () =>
+      expect(await writer.sync.deleter.deletesOwed()).toBe(true),
+    );
+  } finally {
+    release.resolve();
+  }
+
+  await expect(publication).rejects.toMatchObject({
+    code: "connection_stopped",
+  });
+  expect(await deletion).toMatchObject({ fenced: true });
+  await peer.cycle();
+  expect(await peer.records()).toEqual([]);
+  // Count submissions to see the race even after the delete hid the log.
+  expect(
+    w.gateway
+      .batches()
+      .flatMap(({ body }) =>
+        body.rows
+          .filter(({ scope }) => scope === LOG)
+          .map(({ expectedVersion }) => expectedVersion),
+      ),
+  ).toEqual(["1"]);
+  expect(w.gateway.rowsOf(LOG)).toBe(1);
+});
 
 it("invalidates an interrupted attachment upload before delete and reconnect can retry it", async () => {
   const w = await world({ streams: 1 });

@@ -174,6 +174,7 @@ import {
   type StreamPlan,
 } from "./publish.js";
 import { BODY_BYTES } from "./part-layout.js";
+import { withDeletePublicationFence } from "./delete-epoch.js";
 import { adoptDelete, connectionLifetime } from "./purge.js";
 import {
   ELIGIBLE_CHANGE,
@@ -818,15 +819,15 @@ async function publishRounds(
     let committed: Committed;
     try {
       committed = await clock.time("commit", () =>
-        deps.queue.run(connectionId, "publish", async () => {
-          if (assertLive) await assertLive();
-          return commitRound(
+        deps.queue.run(connectionId, "publish", () =>
+          commitRound(
             insideQueue(deps, connectionId),
             connectionId,
             transfer,
             clock,
-          );
-        }),
+            assertLive,
+          ),
+        ),
       );
     } catch (error) {
       if (error instanceof RegistryStampAheadError) {
@@ -2387,6 +2388,7 @@ async function commitRound(
   connectionId: string,
   entry: PendingCommit,
   clock: PhaseClock,
+  assertLive?: CheckPublicationFence,
 ): Promise<Committed> {
   const candidate = entry.candidate;
   await invalidateExpiredCandidate(held, connectionId, entry);
@@ -2419,11 +2421,6 @@ async function commitRound(
       watermark: p.watermark,
     })),
   });
-  if (await hasDeleteIntent(held, connection.connector)) {
-    transition(entry, "invalidated");
-    return results("deferred");
-  }
-
   const scope = logScope(connection.connector, connection.ns);
   const control = controlScope(connection.connector, connection.ns);
   const keyCheck = await deriveKeyCheck(held.keys.namespaceHmac);
@@ -2471,12 +2468,16 @@ async function commitRound(
   let answer;
   try {
     answer = await clock.time("registry-commit", () =>
-      postBatchOnce(held.registry, request, () =>
-        transition(entry, "ambiguous"),
-      ).catch((error: unknown) => {
-        if (error instanceof RegistryRefusedError)
-          checkBatchRoom(batchBounds(held.registry), request);
-        throw error;
+      withDeletePublicationFence(held.db, connection.connector, async () => {
+        if (assertLive) await assertLive();
+        else if (await hasDeleteIntent(held, connection.connector)) return null;
+        return postBatchOnce(held.registry, request, () =>
+          transition(entry, "ambiguous"),
+        ).catch((error: unknown) => {
+          if (error instanceof RegistryRefusedError)
+            checkBatchRoom(batchBounds(held.registry), request);
+          throw error;
+        });
       }),
     );
   } catch (error) {
@@ -2485,6 +2486,10 @@ async function commitRound(
     if (error instanceof RegistryBatchRouteMissingError)
       await reconcileBeforeRefusal(held, connectionId, entry);
     throw error;
+  }
+  if (answer === null) {
+    transition(entry, "invalidated");
+    return results("deferred");
   }
   if (answer.kind === "precondition_failed") {
     await reconcileBeforeRefusal(held, connectionId, entry);
