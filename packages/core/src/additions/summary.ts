@@ -377,7 +377,8 @@ export function projectPortableAdditionsByLocalDay(
 ): { coverage: AdditionsCoverage; days: AdditionsSummary["days"] | null } {
   const formatter = createFormatter(timezone);
   const rows = buildDayRows(formatter, now, days);
-  if (timezone === "UTC") {
+  // UTC aliases have the same day boundaries and can use older UTC totals.
+  if (timezone === "UTC" || formatter.resolvedOptions().timeZone === "UTC") {
     const byDate = new Map(rows.map((row) => [row.date, row]));
     for (const count of summary.daily) {
       const row = byDate.get(count.date);
