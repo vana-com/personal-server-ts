@@ -4,7 +4,7 @@ import { isGatewayRefusalCode } from "../sync/gateway-refusal.js";
 import type { IndexEntry } from "../storage/index/index.js";
 import type { LegacyHead } from "./legacy-delete.js";
 import type { LegacyRetirerDeps } from "./legacy-retire-intent.js";
-import { isLegacyRetireAcknowledgement } from "./legacy-retire-acknowledgement.js";
+import { isResumableLegacyRetireAcknowledgement } from "./legacy-retire-acknowledgement.js";
 import {
   blocked,
   PART_DONE,
@@ -196,7 +196,8 @@ export function createLegacyRetirePipeline(
       const manifest = JSON.parse(stored.manifest) as Manifest;
       if (
         manifest.scopes.some(
-          (scope) => !isLegacyRetireAcknowledgement(scope.acknowledgement),
+          (scope) =>
+            !isResumableLegacyRetireAcknowledgement(scope.acknowledgement),
         )
       )
         return blocked("legacy_tombstone_unacknowledged");
@@ -247,13 +248,14 @@ export function createLegacyRetirePipeline(
               check,
               signal,
             );
-            if (outcome === "not-sent" || outcome === "not-applied") {
-              // This attempt applied nothing; preserve any earlier ambiguous send.
+            if (outcome === "not-sent") {
+              // No request was issued. Preserve any earlier ambiguous send.
               scope.acknowledgement = previousAcknowledgement;
               await saveManifest(true);
               check();
               return PART_PENDING;
             }
+            // A rejected DELETE also leaves this pass without an acknowledgement.
             if (outcome !== "accepted")
               throw new LegacyTombstoneUnacknowledged(
                 "legacy tombstone acknowledgement missing",
@@ -281,6 +283,10 @@ export function createLegacyRetirePipeline(
           head = await ports.head(scope.scope, signal);
         }
         if (!matches(head)) return blocked("legacy_head_changed");
+        // A live pin needs our persisted echo. A pin captured already deleted
+        // is eligible for cleanup under its own head, finality and history checks.
+        if (scope.head.state === "live" && scope.acknowledgement !== "accepted")
+          return blocked("legacy_tombstone_unacknowledged");
       }
       for (const scope of manifest.scopes) {
         check();

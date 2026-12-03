@@ -1,29 +1,30 @@
 import { afterEach, expect, it, vi } from "vitest";
 import {
   closeWorldDrivers,
+  tempDbFile,
   world,
-} from "../../../server/src/localdb/log-world.test-utils.js";
+} from "./log-world.test-utils.js";
 import {
   createLegacyGatewayFake,
   FAKE_CHAIN_ID,
   FAKE_GATEWAY,
   FAKE_STORAGE,
-} from "../test-utils/legacy-gateway-fake.js";
-import { legacyHeadFrom } from "./legacy-delete.js";
+} from "../../../core/src/test-utils/legacy-gateway-fake.js";
+import { legacyHeadFrom } from "../../../core/src/localdb/legacy-delete.js";
 import {
   createLegacyRetirePipeline,
   type LegacyRetirePipelinePorts,
-} from "./legacy-retire-pipeline.js";
-import { createLegacyRetireRemote } from "./legacy-retire-remote.js";
+} from "../../../core/src/localdb/legacy-retire-pipeline.js";
+import { createLegacyRetireRemote } from "../../../core/src/localdb/legacy-retire-remote.js";
 
 afterEach(closeWorldDrivers);
 const owner = `0x${"11".repeat(20)}` as const;
 const scope = "github.events";
 const check = () => {};
 
-async function fixture() {
+async function fixture(device: { dbFile?: string } = {}) {
   const w = await world({ streams: 1 });
-  const a = await w.device("a");
+  const a = await w.device("a", device);
   const fake = createLegacyGatewayFake({ owner, cutover: "v3" });
   fake.seed(scope, 2);
   const finality = {
@@ -80,7 +81,7 @@ async function fixture() {
   const pipeline = createLegacyRetirePipeline(a.deps, ports);
   const id = await pipeline.capture("github", check);
   const advance = (signal = new AbortController().signal) =>
-    pipeline.advance(id, check, signal);
+    createLegacyRetirePipeline(a.deps, ports).advance(id, check, signal);
   const acknowledgement = async () => {
     const [row] = await a.db.query<{ manifest: string }>(
       "SELECT manifest FROM legacy_retire_manifests WHERE retire_id = ?",
@@ -88,40 +89,125 @@ async function fixture() {
     );
     return JSON.parse(row.manifest).scopes[0].acknowledgement;
   };
-  return { a, fake, ports, options, finality, erase, advance, acknowledgement };
+  return {
+    a,
+    fake,
+    ports,
+    options,
+    finality,
+    erase,
+    id,
+    advance,
+    acknowledgement,
+  };
 }
 
-it("completes on a finalized foreign pin+1 tombstone after an already-deleted rejection", async () => {
+const unacknowledged = {
+  state: "blocked",
+  reason: "legacy_tombstone_unacknowledged",
+};
+const gatewayDeletes = (f: Awaited<ReturnType<typeof fixture>>) =>
+  f.fake.requests.filter(
+    (r) => r.url.startsWith(FAKE_GATEWAY) && r.method === "DELETE",
+  );
+
+it("test_foreign_tombstone_cannot_authorize_erase", async () => {
   const f = await fixture();
-  f.fake.state.race = "already-deleted";
+  f.fake.foreignTombstone(scope);
+  f.finality.finalized = "3";
+  f.finality.settling = false;
+
+  const verdict = await f.advance();
+  expect(gatewayDeletes(f)).toEqual([]);
+  expect(f.fake.blobCount(scope)).toBe(2);
+  expect(f.erase).not.toHaveBeenCalled();
+  expect(verdict).toEqual(unacknowledged);
+});
+
+it("test_not_sent_retries_without_authorizing_foreign_tombstone", async () => {
+  const f = await fixture();
+  const send = f.ports.tombstone;
+  f.ports.tombstone = async () => "not-sent";
   await expect(f.advance()).resolves.toEqual({ state: "pending" });
   expect(await f.acknowledgement()).toBe("not-sent");
-  expect(f.fake.requests.filter((r) => r.method === "DELETE")).toHaveLength(1);
-  expect(f.erase).not.toHaveBeenCalled();
-  expect(await f.a.db.query("SELECT state FROM legacy_retirements")).toEqual([
-    { state: "open" },
-  ]);
-  // The 409 is not proof of finality: a second pass still waits.
-  await expect(f.advance()).resolves.toEqual({ state: "pending" });
-  expect(f.erase).not.toHaveBeenCalled();
+  expect(gatewayDeletes(f)).toEqual([]);
+
+  f.ports.tombstone = send;
+  f.fake.foreignTombstone(scope);
+  f.finality.finalized = "3";
+  f.finality.settling = false;
+
+  const verdict = await f.advance();
+  expect(gatewayDeletes(f)).toEqual([]);
   expect(f.fake.blobCount(scope)).toBe(2);
+  expect(f.erase).not.toHaveBeenCalled();
+  expect(verdict).toEqual(unacknowledged);
+});
+
+it("retries a not-sent attempt while the original live pin remains", async () => {
+  const f = await fixture();
+  const send = f.ports.tombstone;
+  f.ports.tombstone = async () => "not-sent";
+  await expect(f.advance()).resolves.toEqual({ state: "pending" });
+  expect(gatewayDeletes(f)).toEqual([]);
+  expect(f.fake.blobCount(scope)).toBe(2);
+
+  f.ports.tombstone = send;
   f.finality.finalized = "3";
   f.finality.settling = false;
   await expect(f.advance()).resolves.toEqual({ state: "done" });
-  expect(
-    f.fake.requests.filter(
-      (r) => r.url.startsWith(FAKE_GATEWAY) && r.method === "DELETE",
-    ),
-  ).toHaveLength(1);
+  expect(await f.acknowledgement()).toBe("accepted");
+  expect(gatewayDeletes(f)).toHaveLength(1);
   expect(f.fake.blobCount(scope)).toBe(0);
-  expect(f.erase).toHaveBeenCalledTimes(1);
-  expect(await f.a.db.query("SELECT state FROM legacy_retirements")).toEqual([
-    { state: "done" },
-  ]);
+  expect(f.erase).toHaveBeenCalledOnce();
+});
+
+it("test_not_applied_persists_blocked_verdict_on_restart", async () => {
+  const f = await fixture();
+  f.fake.state.race = "already-deleted";
+  f.finality.finalized = "3";
+  f.finality.settling = false;
+
+  const verdict = await f.advance();
+  const persisted = await f.acknowledgement();
+  const replay = await f.advance();
+  expect(gatewayDeletes(f)).toHaveLength(1);
+  expect(f.fake.blobCount(scope)).toBe(2);
+  expect(f.erase).not.toHaveBeenCalled();
+  expect(verdict).toEqual(unacknowledged);
+  expect(persisted).toBe("blocked");
+  expect(replay).toEqual(unacknowledged);
+});
+
+it("test_not_applied_stays_blocked_after_rollback_and_restart", async () => {
+  const f = await fixture({ dbFile: tempDbFile() });
+  const pinned = await f.ports.head(scope);
+  f.fake.state.race = "already-deleted";
+  await expect(f.advance()).resolves.toEqual(unacknowledged);
+  expect(await f.acknowledgement()).toBe("blocked");
+  expect(gatewayDeletes(f)).toHaveLength(1);
+
+  f.fake.seed(scope, 2);
+  f.fake.state.race = undefined;
+  f.finality.finalized = "3";
+  f.finality.settling = false;
+  expect(await f.ports.head(scope)).toEqual(pinned);
+
+  const { deps } = await f.a.restart();
+  const replay = await createLegacyRetirePipeline(deps, f.ports).advance(
+    f.id,
+    check,
+    new AbortController().signal,
+  );
+
+  expect(gatewayDeletes(f)).toHaveLength(1);
+  expect(f.fake.blobCount(scope)).toBe(2);
+  expect(f.erase).not.toHaveBeenCalled();
+  expect(replay).toEqual(unacknowledged);
 });
 
 for (const failure of ["timeout", "unrelated-409", "already-deleted"] as const)
-  it(`a ${failure} retry does not clear earlier uncertainty`, async () => {
+  it(`a ${failure} retry without an acknowledgement keeps the old copy`, async () => {
     const f = await fixture();
     const timeout = async () => {
       throw Error("ambiguous timeout");
@@ -135,7 +221,7 @@ for (const failure of ["timeout", "unrelated-409", "already-deleted"] as const)
     if (failure === "already-deleted") {
       f.fake.state.race = "already-deleted";
       f.ports.tombstone = createLegacyRetireRemote(f.options).tombstone;
-      await expect(f.advance()).resolves.toEqual({ state: "pending" });
+      await expect(f.advance()).resolves.toEqual(unacknowledged);
     } else {
       f.ports.tombstone = createLegacyRetireRemote({
         ...f.options,
@@ -150,11 +236,10 @@ for (const failure of ["timeout", "unrelated-409", "already-deleted"] as const)
       await expect(f.advance()).rejects.toThrow();
       f.fake.foreignTombstone(scope);
     }
-    expect(await f.acknowledgement()).toBe("unconfirmed");
-    await expect(f.advance()).resolves.toEqual({
-      state: "blocked",
-      reason: "legacy_tombstone_unacknowledged",
-    });
+    expect(await f.acknowledgement()).toBe(
+      failure === "already-deleted" ? "blocked" : "unconfirmed",
+    );
+    await expect(f.advance()).resolves.toEqual(unacknowledged);
     expect(f.erase).not.toHaveBeenCalled();
     expect(f.fake.blobCount(scope)).toBe(2);
   });

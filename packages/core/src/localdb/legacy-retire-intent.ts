@@ -11,7 +11,7 @@ import {
   type DeletePart,
 } from "./delete-status.js";
 import type { LocalSyncDeps } from "./deps.js";
-import { isLegacyRetireAcknowledgement } from "./legacy-retire-acknowledgement.js";
+import { isResumableLegacyRetireAcknowledgement } from "./legacy-retire-acknowledgement.js";
 
 /** What a request answers: the intent, and what is left of it. */
 export interface LegacyRetireStatus {
@@ -263,7 +263,8 @@ export function createLegacyRetirer(
       };
       if (
         stored.scopes.some(
-          (scope) => !isLegacyRetireAcknowledgement(scope.acknowledgement),
+          (scope) =>
+            !isResumableLegacyRetireAcknowledgement(scope.acknowledgement),
         )
       )
         return {
