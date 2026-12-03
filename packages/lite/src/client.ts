@@ -30,9 +30,10 @@ import {
   type PersonalServerStatus,
   type PersonalServerSubmitRegistrationOptions,
 } from "@opendatalabs/personal-server-ts-core/client";
-import type {
-  RunIntake,
-  RunPublicationStatus,
+import {
+  RunIntakeError,
+  type RunIntake,
+  type RunPublicationStatus,
 } from "@opendatalabs/personal-server-ts-core/stream-sync";
 import {
   prepareScopeUploadBatches,
@@ -720,15 +721,19 @@ export async function startPersonalServer(
       !runtimeBundle?.getLocalSync
     )
       throw new Error("Stream publication is unavailable");
+    const { connections: requested, runId } = options;
+    if (runId !== undefined && requested !== undefined)
+      throw new RunIntakeError(
+        "invalid_request",
+        "Choose a run or a connection filter",
+      );
     // An empty list names no connection: it is no scope, as when omitted.
-    const awaited = options.connections?.length
-      ? options.connections
-      : undefined;
+    const awaited = requested?.length ? requested : undefined;
     const localSync = await runtimeBundle.getLocalSync();
     const report =
-      options.runId === undefined
+      runId === undefined
         ? await localSync.publish(awaited)
-        : await localSync.publishRun(options.runId);
+        : await localSync.publishRun(runId);
     const connections = report.connections.map(connectionPublication);
     const own = awaited ? new Set(awaited) : null;
     const mine = connections.filter(

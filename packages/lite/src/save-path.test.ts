@@ -29,8 +29,12 @@ import {
 import { openBetterSqlite3 } from "../../server/src/localdb/better-sqlite3-driver.js";
 import { createFakeGateway } from "../../server/src/localdb/fake-gateway.js";
 import { endRequest } from "../../core/src/test-utils/run-end.js";
-import { startPersonalServer } from "./client.js";
+import {
+  startPersonalServer,
+  type PersonalServerLitePublishOptions,
+} from "./client.js";
 import { createMockPsLiteGateway } from "./test-support/gateway.js";
+import { createBearerTokenPsLiteAuth } from "./runtime.js";
 import {
   createMemoryModeRecordStore,
   type ModeRecordStore,
@@ -61,6 +65,7 @@ function memoryBundle(): PsLitePersistenceBundle {
 
 const WIRE_MS = 40;
 const CONNECTOR = "acme";
+const OWNER_TOKEN = "save-path-owner";
 const LOG = logScope(CONNECTOR, "");
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
@@ -85,11 +90,15 @@ async function savePathWorld(
   {
     streams = { items: undefined },
     putMs = WIRE_MS,
+    active = autoStartSync,
+    beforePut,
   }: {
     streams?: Readonly<
       Record<string, "singleton_presence" | "full_inventory" | undefined>
     >;
     putMs?: number;
+    active?: boolean;
+    beforePut?: () => Promise<void>;
   } = {},
 ) {
   const gateway = createFakeGateway({
@@ -147,6 +156,7 @@ async function savePathWorld(
     governor: inner.governor,
     async put(key, bytes) {
       const at = performance.now();
+      if (beforePut) await beforePut();
       await sleep(putMs);
       if (key.startsWith(`${LOG}/s-`)) segmentPuts.push(key);
       else if (siblingUploadDelay > 0) await sleep(siblingUploadDelay);
@@ -199,15 +209,20 @@ async function savePathWorld(
   const server = await startPersonalServer({
     ownerAddress,
     ownerSignature,
-    active: autoStartSync,
+    active,
     persistence: memoryBundle(),
     accountModeStore: modes,
     gateway: {
       ...createMockPsLiteGateway(),
-      // Registered, so the sync manager's cycles run (`canSync`).
-      getServer: async () => ({ id: "server-1" }) as never,
+      // Keep commit wakes out of tests that drive the writer explicitly.
+      getServer: async () =>
+        (autoStartSync ? { id: "server-1" } : null) as never,
     },
     relay: false as const,
+    auth: createBearerTokenPsLiteAuth({
+      ownerToken: OWNER_TOKEN,
+      builderToken: "save-path-builder",
+    }),
     logger,
     localDb: { openDriver },
     streamSyncStampClock: testStampClock(() => Date.now()),
@@ -359,6 +374,70 @@ describe("the save path of a Web write", () => {
     expect((await server.publicationStatus("phone-save")).state).toBe(
       "pending",
     );
+  });
+
+  it("rejects conflicting run and connection scopes before publishing", async () => {
+    const { server, collect, segmentPuts } = await savePathWorld(false, false);
+    await collect("phone-save");
+    const conflictingOptions = {
+      runId: "phone-save",
+      connections: [controlScope("beta", "")],
+    } as unknown as PersonalServerLitePublishOptions;
+
+    await expect(server.publish(conflictingOptions)).rejects.toMatchObject({
+      code: "invalid_request",
+    });
+    expect(segmentPuts).toHaveLength(0);
+  });
+
+  it("rejects a saved run when its connection was deleted before publication", async () => {
+    const { server, collect, segmentPuts } = await savePathWorld(false, false, {
+      active: true,
+    });
+    await collect("phone-save");
+    expect((await server.publicationStatus("phone-save")).state).toBe(
+      "pending",
+    );
+    const deletion = await server.fetch(`/v1/owner/connectors/${CONNECTOR}`, {
+      method: "DELETE",
+      headers: { authorization: `Bearer ${OWNER_TOKEN}` },
+    });
+    expect(deletion.status).toBe(202);
+    expect(await deletion.json()).toMatchObject({ fenced: true });
+
+    await expect(server.publish({ runId: "phone-save" })).rejects.toMatchObject(
+      {
+        code: "connection_stopped",
+      },
+    );
+    expect(segmentPuts).toHaveLength(0);
+  });
+
+  it("does not commit a saved run whose connection was deleted during upload", async () => {
+    const uploading = Promise.withResolvers<void>();
+    const releaseUpload = Promise.withResolvers<void>();
+    const { server, collect, commits } = await savePathWorld(false, false, {
+      active: true,
+      beforePut: () => {
+        uploading.resolve();
+        return releaseUpload.promise;
+      },
+    });
+    await collect("phone-save");
+    const publish = server.publish({ runId: "phone-save" });
+    try {
+      await Promise.race([uploading.promise, publish]);
+      const deletion = await server.fetch(`/v1/owner/connectors/${CONNECTOR}`, {
+        method: "DELETE",
+        headers: { authorization: `Bearer ${OWNER_TOKEN}` },
+      });
+      expect(deletion.status).toBe(202);
+      expect(await deletion.json()).toMatchObject({ fenced: true });
+    } finally {
+      releaseUpload.resolve();
+    }
+    await expect(publish).rejects.toMatchObject({ code: "connection_stopped" });
+    expect(commits).toHaveLength(0);
   });
 
   it("admits and publishes a first full collection with one registry GET and a warm one with none", async () => {
