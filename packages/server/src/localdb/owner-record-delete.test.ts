@@ -26,6 +26,7 @@ import {
 } from "@opendatalabs/personal-server-ts-core/storage/pdpp-records";
 import { pdppRecordsRoutes } from "../routes/pdpp-records.js";
 import { openBetterSqlite3 } from "./better-sqlite3-driver.js";
+import { testStampClock } from "../../../core/src/test-utils/stamp-clock.js";
 
 const drivers: SqlDriver[] = [];
 afterEach(async () => {
@@ -69,6 +70,7 @@ async function device(
       signer: { signAddData: async () => "0x00" },
       logger: { info: vi.fn(), warn: vi.fn() },
       now: () => clock.now,
+      stampClock: testStampClock(() => clock.now),
       newOp: () => `${deviceId}-${++op}`,
     },
     {

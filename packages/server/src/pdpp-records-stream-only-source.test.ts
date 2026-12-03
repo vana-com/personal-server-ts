@@ -251,7 +251,8 @@ async function readIds(context: ServerContext, source: string) {
   const { access_token: token } = (await minted.json()) as {
     access_token: string;
   };
-  const response = await read(context, token, `?source=${source}`);
+  // Records list newest first by default (spec-core §8 "Stable sort").
+  const response = await read(context, token, `?source=${source}&order=asc`);
   expect(response.status, await response.clone().text()).toBe(200);
   const body = (await response.json()) as { data: { id: string }[] };
   return { token, ids: body.data.map((row) => row.id) };
@@ -373,29 +374,43 @@ describe("a switched owner reads the blobs of a source no connector method here 
   };
   const held = { instagram: ["a"], youtube: ["x"] };
 
-  const blob = (context: ServerContext, token: string, bytes: Uint8Array) =>
-    context.app.request(`/v1/blobs/${blobIdOf(bytes)}`, {
-      headers: { authorization: `Bearer ${token}` },
-    });
+  // spec-core §8 "Get a blob": `instance_id` is required; a held source's
+  // instance is `<connector>:<owner>`.
+  const blob = (
+    context: ServerContext,
+    token: string,
+    bytes: Uint8Array,
+    source: string,
+  ) =>
+    context.app.request(
+      `/v1/blobs/${blobIdOf(bytes)}?instance_id=${encodeURIComponent(
+        `${source}:${context.serverOwner!.toLowerCase()}`,
+      )}`,
+      { headers: { authorization: `Bearer ${token}` } },
+    );
 
   it("returns a held source's own bytes to a token for that source", async () => {
     const context = await boot(held, { media });
     const instagram = (await readIds(context, "instagram")).token;
-    const response = await blob(context, instagram, PHOTO);
+    const response = await blob(context, instagram, PHOTO, "instagram");
     expect(response.status, await response.clone().text()).toBe(200);
     expect(new Uint8Array(await response.arrayBuffer())).toEqual(PHOTO);
     const youtube = (await readIds(context, "youtube")).token;
     expect(
-      new Uint8Array(await (await blob(context, youtube, CLIP)).arrayBuffer()),
+      new Uint8Array(
+        await (await blob(context, youtube, CLIP, "youtube")).arrayBuffer(),
+      ),
     ).toEqual(CLIP);
   });
 
   it("refuses another source's blob, whichever source the token names", async () => {
     const context = await boot(held, { media });
     const instagram = (await readIds(context, "instagram")).token;
-    const crossed = await blob(context, instagram, CLIP);
-    expect(crossed.status).toBe(404);
-    expect((await crossed.json()).error.code).toBe("blob_not_found");
+    for (const source of ["instagram", "youtube"]) {
+      const crossed = await blob(context, instagram, CLIP, source);
+      expect(crossed.status).toBe(404);
+      expect((await crossed.json()).error.code).toBe("blob_not_found");
+    }
   });
 
   it("refuses the blob of a record a later run removed", async () => {
@@ -407,7 +422,9 @@ describe("a switched owner reads the blobs of a source no connector method here 
     const { access_token } = (await instagram.json()) as {
       access_token: string;
     };
-    expect((await blob(context, access_token, PHOTO)).status).toBe(404);
+    expect((await blob(context, access_token, PHOTO, "instagram")).status).toBe(
+      404,
+    );
   });
 
   it("serves nothing on an account that is not switched", async () => {
@@ -417,6 +434,8 @@ describe("a switched owner reads the blobs of a source no connector method here 
     ).json()) as { access_token: string };
     // The account's mode is not known to be switched, so the stream-sync
     // database is not consulted and the blob is refused.
-    expect((await blob(context, access_token, PHOTO)).status).toBe(503);
+    expect((await blob(context, access_token, PHOTO, "instagram")).status).toBe(
+      503,
+    );
   });
 });
