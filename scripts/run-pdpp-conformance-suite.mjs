@@ -58,8 +58,17 @@ if (readdirSync(out).length > 0) {
 }
 
 const sha256 = (bytes) => createHash("sha256").update(bytes).digest("hex");
-const git = (...a) =>
-  spawnSync("git", a, { cwd: root, encoding: "utf8" }).stdout.trim();
+const git = (cwd, ...args) => {
+  const result = spawnSync("git", args, { cwd, encoding: "utf8" });
+  if (result.error || result.status !== 0) {
+    const reason = result.error?.message ?? result.stderr?.trim();
+    console.error(
+      `Could not verify Git checkout with git ${args[0]} in ${cwd}${reason ? `: ${reason}` : "."}`,
+    );
+    process.exit(64);
+  }
+  return result.stdout.trim();
+};
 const sorted = (value) =>
   Array.isArray(value)
     ? value.map(sorted)
@@ -72,11 +81,9 @@ const sorted = (value) =>
       : value;
 const canonical = (value) => `${JSON.stringify(sorted(value))}\n`;
 
-const commit = git("rev-parse", "HEAD");
-const suiteGit = (...a) =>
-  spawnSync("git", a, { cwd: suiteDir, encoding: "utf8" }).stdout.trim();
-const suiteCommitBefore = suiteGit("rev-parse", "HEAD");
-const suiteDirtyBefore = suiteGit("status", "--porcelain") !== "";
+const commit = git(root, "rev-parse", "HEAD");
+const suiteCommitBefore = git(suiteDir, "rev-parse", "HEAD");
+const suiteDirtyBefore = git(suiteDir, "status", "--porcelain") !== "";
 if (
   (expectedSuiteCommit && expectedSuiteCommit !== suiteCommitBefore) ||
   (expectedSuiteCommit && suiteDirtyBefore)
@@ -107,7 +114,7 @@ if (adapterCommit) {
     }
   }
 }
-const dirty = git("status", "--porcelain", "--untracked-files=no") !== "";
+const dirty = git(root, "status", "--porcelain", "--untracked-files=no") !== "";
 const pinned = !dirty && !allowDirty;
 
 const env = {
@@ -119,7 +126,7 @@ const env = {
 if (pinned) {
   const deployment = canonical({
     commit,
-    tree: git("rev-parse", "HEAD^{tree}"),
+    tree: git(root, "rev-parse", "HEAD^{tree}"),
     lockfile_sha256: sha256(readFileSync(join(root, "package-lock.json"))),
     node: process.version,
     profile:
@@ -156,8 +163,8 @@ const run = spawnSync(process.execPath, cliArgs, {
   stdio: ["ignore", log, log],
 });
 
-const suiteCommitAfter = suiteGit("rev-parse", "HEAD");
-const suiteDirtyAfter = suiteGit("status", "--porcelain") !== "";
+const suiteCommitAfter = git(suiteDir, "rev-parse", "HEAD");
+const suiteDirtyAfter = git(suiteDir, "status", "--porcelain") !== "";
 if (
   suiteCommitAfter !== suiteCommitBefore ||
   (expectedSuiteCommit && suiteDirtyAfter)

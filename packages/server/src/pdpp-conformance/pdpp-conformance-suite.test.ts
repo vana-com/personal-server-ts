@@ -9,7 +9,7 @@
  * (0 complete, 1 failure observed, 2 incomplete) and read by a human.
  */
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -74,6 +74,27 @@ const scratch = enabled
 
 afterAll(() => {
   if (scratch) rmSync(scratch, { recursive: true, force: true });
+});
+
+it("refuses evidence when Git cannot verify the suite checkout", () => {
+  const notACheckout = mkdtempSync(join(homedir(), ".tmp", "pdpp-git-check-"));
+  const out = join(notACheckout, "out");
+  try {
+    const run = spawnSync(
+      process.execPath,
+      [join(root, "scripts/run-pdpp-conformance-suite.mjs"), "--out", out],
+      {
+        env: { ...process.env, PDPP_CONFORMANCE_SUITE_DIR: notACheckout },
+        encoding: "utf8",
+        timeout: 10_000,
+      },
+    );
+    expect(run.status).toBe(64);
+    expect(run.stderr).toContain("Could not verify Git checkout");
+    expect(readdirSync(out)).toEqual([]);
+  } finally {
+    rmSync(notACheckout, { recursive: true, force: true });
+  }
 });
 
 describe.skipIf(!enabled)("PDPP Core suite over loopback", () => {
