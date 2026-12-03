@@ -135,18 +135,25 @@ export async function bootstrapConnections(
   const control = await hashes(planned);
   const rows = listed ?? (await planned.registry.listControlRows());
   const failed = failures ?? new Map<string, unknown>();
-  for (const row of rows) {
-    const parsed = parseScope(row.scope);
-    if (parsed?.kind !== "control") continue;
+  const admit = deps.admitBackgroundPhase;
+  const controls = rows.flatMap(({ scope, read }) => {
+    const parsed = parseScope(scope);
+    if (parsed?.kind !== "control") return [];
+    const tombstone =
+      admit !== undefined && classifyControl(read, control).kind === "deleted";
+    return [{ parsed, read, tombstone }];
+  });
+  // Recover received deletes before any ordinary control can wait for a save.
+  const ordered = admit
+    ? [
+        ...controls.filter((row) => row.tombstone),
+        ...controls.filter((row) => !row.tombstone),
+      ]
+    : controls;
+  for (const { parsed, read, tombstone } of ordered) {
     const id = connectionId(parsed.connector, parsed.ns);
     try {
-      // A received tombstone can recover a delete during a foreground save.
-      const admit =
-        deps.admitBackgroundPhase &&
-        classifyControl(row.read, control).kind !== "deleted"
-          ? deps.admitBackgroundPhase
-          : undefined;
-      await startBackgroundPhase(admit, () =>
+      await startBackgroundPhase(tombstone ? undefined : admit, () =>
         deps.queue.run(id, "end", async () => {
           const locked = insideQueue(planned, id);
           if (
@@ -162,7 +169,7 @@ export async function bootstrapConnections(
             locked,
             parsed.connector,
             parsed.ns,
-            row.read,
+            read,
             control,
           );
           await purgeDeleted(locked, connection);

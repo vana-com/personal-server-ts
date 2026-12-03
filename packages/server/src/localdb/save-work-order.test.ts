@@ -1,4 +1,6 @@
 import { afterEach, expect, it, vi } from "vitest";
+import { controlScope } from "@opendatalabs/personal-server-ts-stream-sync";
+import { bootstrapConnections } from "../../../core/src/localdb/bootstrap.js";
 import { applyConnection } from "../../../core/src/localdb/apply.js";
 import {
   createSaveWorkAdmission,
@@ -8,6 +10,7 @@ import { endRequest } from "../../../core/src/test-utils/run-end.js";
 import {
   CONNECTION_ID,
   CONNECTOR,
+  CONTROL,
   closeWorldDrivers,
   sName,
   tempDbFile,
@@ -128,6 +131,54 @@ it.each([
     }
   },
 );
+
+it("purges a later tombstone before an ordinary control waits for save admission", async () => {
+  const w = await world({ streams: 1 });
+  const source = await w.device("source");
+  const phone = await w.device("phone", { dbFile: tempDbFile() });
+  await source.run("seed", [{ stream: sName(0), id: "old" }]);
+  await source.cycle();
+  await phone.cycle();
+  expect(await phone.records()).toHaveLength(1);
+
+  const ordinaryScope = controlScope("ordinary", "");
+  const active = await phone.deps.registry.read(CONTROL);
+  await w.tombstone(CONTROL);
+  const deleted = await phone.deps.registry.read(CONTROL);
+  const admitted = barrier();
+  const admission = createSaveWorkAdmission();
+  let bootstrap: Promise<unknown> | undefined;
+  const ordinary = () =>
+    phone.db.query(
+      "SELECT connection_id FROM connections WHERE connection_id = ?",
+      [ordinaryScope],
+    );
+  try {
+    await holdSave(admission.foreground, async () => {
+      bootstrap = bootstrapConnections(
+        {
+          ...phone.deps,
+          admitBackgroundPhase: (work) => {
+            admitted.release();
+            return admission.background(work);
+          },
+        },
+        [
+          { scope: ordinaryScope, read: active },
+          { scope: CONTROL, read: deleted },
+        ],
+      );
+      await Promise.race([admitted.reached, bootstrap]);
+      expect(await phone.records()).toEqual([]);
+      expect(await ordinary()).toEqual([]);
+    });
+    await bootstrap;
+    expect(await ordinary()).toEqual([{ connection_id: ordinaryScope }]);
+  } finally {
+    await Promise.allSettled([bootstrap]);
+    admission.close();
+  }
+});
 
 it("lets the apply already holding the connection finish ahead of END while unrelated work waits", async () => {
   const w = await world({ streams: 1 });
