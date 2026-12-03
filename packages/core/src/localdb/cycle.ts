@@ -124,14 +124,12 @@ async function cycleOver(
               !exclude.has(connectionId) && !failures.has(connectionId),
           )
           .map(({ connectionId }) =>
-            startBackgroundPhase(deps.admitBackgroundPhase, () =>
-              syncConnection(
-                deps,
-                connectionId,
-                early.get(connectionId),
-                listed,
-                onApply,
-              ),
+            syncConnection(
+              deps,
+              connectionId,
+              early.get(connectionId),
+              listed,
+              onApply,
             ),
           ),
       )),
@@ -188,11 +186,7 @@ async function runScoped(
   const listed = await deps.registry.listOwnerRows();
   return {
     connections: await Promise.all(
-      ids.map((id) =>
-        startBackgroundPhase(deps.admitBackgroundPhase, () =>
-          syncConnection(planned, id, early.get(id), listed),
-        ),
-      ),
+      ids.map((id) => syncConnection(planned, id, early.get(id), listed)),
     ),
   };
 }
@@ -472,15 +466,17 @@ export async function syncConnection(
     const marked: AttemptFailures = new Map();
     let outcome: ApplyOutcome;
     try {
-      outcome = await deps.queue.run(connectionId, "publish", async () => {
-        if (assertLive) await assertLive();
-        return applyConnection(
-          insideQueue({ ...deps, attemptFailures: marked }, connectionId),
-          connectionId,
-          listed,
-          listed?.find((row) => row.scope === connectionId)?.read,
-        );
-      });
+      outcome = await startBackgroundPhase(deps.admitBackgroundPhase, () =>
+        deps.queue.run(connectionId, "publish", async () => {
+          if (assertLive) await assertLive();
+          return applyConnection(
+            insideQueue({ ...deps, attemptFailures: marked }, connectionId),
+            connectionId,
+            listed,
+            listed?.find((row) => row.scope === connectionId)?.read,
+          );
+        }),
+      );
     } catch (cause) {
       // Only an apply that threw has a failed load to report; an update that
       // is required names no stream.
@@ -498,7 +494,11 @@ export async function syncConnection(
     // route fails it (`RegistryBatchRouteMissingError`): nothing is published
     // until it has one. What apply left to publish goes after what the early
     // publish already sent.
-    const through = await publishLog(deps, connectionId, assertLive);
+    // Apply released its slot. Admit this new publish before it can acquire
+    // a turn, then let the registered publication finish its own turns.
+    const through = await startBackgroundPhase(deps.admitBackgroundPhase, () =>
+      publishLog(deps, connectionId, assertLive),
+    );
     published = [...published, ...through];
   } catch (cause) {
     error = errorMessage(cause);

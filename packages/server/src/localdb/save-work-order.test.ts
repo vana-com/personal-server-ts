@@ -217,6 +217,101 @@ it("lets the apply already holding the connection finish ahead of END while unre
   }
 });
 
+it("holds a new publication after an admitted apply releases its turn", async () => {
+  const w = await world({ streams: 1 });
+  const source = await w.device("source");
+  const admission = createSaveWorkAdmission();
+  const fetching = barrier();
+  const applyReply = barrier();
+  const successor = Promise.withResolvers<"admission" | "connection turn">();
+  let pauseApply = false;
+  let watchSuccessor = false;
+  const background = admission.background;
+  vi.spyOn(admission, "background").mockImplementation(
+    <T>(work: () => Promise<T>) => {
+      if (watchSuccessor) successor.resolve("admission");
+      return background(work);
+    },
+  );
+  const phone = await w.device("phone", {
+    dbFile: tempDbFile(),
+    saveWorkAdmission: admission,
+    async beforeGet() {
+      if (!pauseApply) return;
+      fetching.release();
+      await applyReply.reached;
+    },
+  });
+  const stream = sName(0);
+  await source.run("first", [{ stream, id: "first" }]);
+  await source.cycle();
+  await phone.cycle();
+  await source.run("second", [{ stream, id: "second" }], { full: false });
+  await source.cycle();
+
+  let afterListing = false;
+  const list = phone.deps.registry.listOwnerRows;
+  const listing = vi
+    .spyOn(phone.deps.registry, "listOwnerRows")
+    .mockImplementation(async () => {
+      const rows = await list();
+      afterListing = true;
+      return rows;
+    });
+  let applyTurn: Promise<unknown> | undefined;
+  const run = phone.deps.queue.run;
+  const queue = vi
+    .spyOn(phone.deps.queue, "run")
+    .mockImplementation(
+      <T>(
+        id: string,
+        kind: Parameters<typeof run>[1],
+        work: () => Promise<T>,
+      ) => {
+        const result = run(id, kind, work);
+        if (afterListing && id === CONNECTION_ID && kind === "publish") {
+          applyTurn ??= result;
+          if (watchSuccessor) successor.resolve("connection turn");
+        }
+        return result;
+      },
+    );
+  const publicationTurns = () =>
+    queue.mock.calls.filter(
+      ([id, kind]) => id === CONNECTION_ID && kind === "publish",
+    );
+  pauseApply = true;
+  const cycle = phone.sync.cycle({ connections: [CONNECTION_ID] });
+  try {
+    await Promise.race([
+      fetching.reached,
+      cycle.then(() => {
+        throw new Error("Account sync settled before apply fetched the log");
+      }),
+    ]);
+    expect(applyTurn).toBeDefined();
+    await holdSave(phone.sync.intake.prioritizeSave!, async () => {
+      queue.mockClear();
+      watchSuccessor = true;
+      applyReply.release();
+      await applyTurn;
+      await expect(successor.promise).resolves.toBe("admission");
+      expect(await phone.records()).toContain('s0/second={"id":"second"}');
+      expect(publicationTurns()).toHaveLength(0);
+    });
+    await expect(cycle).resolves.toMatchObject({
+      connections: [{ connectionId: CONNECTION_ID, error: null }],
+    });
+    expect(publicationTurns().length).toBeGreaterThan(0);
+  } finally {
+    applyReply.release();
+    await Promise.allSettled([cycle]);
+    queue.mockRestore();
+    listing.mockRestore();
+    admission.close();
+  }
+});
+
 it("an admitted publication and its run-scoped follower settle inside the save hold", async () => {
   const w = await world({ streams: 1 });
   const admission = createSaveWorkAdmission();
