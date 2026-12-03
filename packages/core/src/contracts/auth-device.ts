@@ -180,6 +180,13 @@ export function pollDeviceSessionContract(input: {
   return { status: 404, body: { status: "pending" } };
 }
 
+// Leave polls pending until persistence succeeds. Duplicate approvals join
+// this write instead of publishing a second credential for the same session.
+const pendingApprovals = new WeakMap<
+  DeviceSession,
+  Promise<DeviceContractResult>
+>();
+
 export async function approveDeviceSessionContract(input: {
   sessionStore: DeviceSessionStore;
   tokenStore: DeviceTokenStorePort;
@@ -198,12 +205,32 @@ export async function approveDeviceSessionContract(input: {
   }
   if (!input.serverOwner) return serverNotConfigured();
 
-  const expiresAt = new Date(input.now + CLI_TOKEN_TTL_MS).toISOString();
-  await input.tokenStore.addToken(input.accessToken, { expiresAt });
-  session.status = "approved";
-  session.accessToken = input.accessToken;
-  session.accessTokenExpiresAt = expiresAt;
-  return { status: 200, body: { status: "approved" } };
+  const pending = pendingApprovals.get(session);
+  if (pending) {
+    const result = await pending;
+    return result.status === 200
+      ? { status: 200, body: { status: "already_approved" } }
+      : result;
+  }
+
+  const approval = Promise.resolve().then(async () => {
+    const expiresAt = new Date(input.now + CLI_TOKEN_TTL_MS).toISOString();
+    await input.tokenStore.addToken(input.accessToken, { expiresAt });
+    if (input.sessionStore.get(session.sessionId) !== session) {
+      await input.tokenStore.removeToken(input.accessToken);
+      return jsonError(404, "Session expired or invalid");
+    }
+    session.status = "approved";
+    session.accessToken = input.accessToken;
+    session.accessTokenExpiresAt = expiresAt;
+    return { status: 200, body: { status: "approved" } };
+  });
+  pendingApprovals.set(session, approval);
+  try {
+    return await approval;
+  } finally {
+    pendingApprovals.delete(session);
+  }
 }
 
 export async function provisionDeviceTokenContract(input: {

@@ -116,6 +116,8 @@ function chainGrant(
     id: PERMISSION_ID,
     grantorAddress: OWNER,
     granteeId: BUILDER_ID,
+    status: "confirmed",
+    expired: false,
     revokedAt: null,
     expiresAt: null,
     grantVersion: "1",
@@ -264,11 +266,6 @@ describe("chain revocation actually takes effect", () => {
 });
 
 describe("expiry is enforced on the bearer path too", () => {
-  // `verifyPdppGrantBinding` only checks revocation. The legacy
-  // `/v1/data/:scope` chain-grant read path also checks `expiresAt`; this
-  // bearer path must match it rather than silently letting an expired grant
-  // keep reading.
-
   it("denies a read once the grant's ISO expiresAt is in the past", async () => {
     const app = harness({
       readChainGrant: async () =>

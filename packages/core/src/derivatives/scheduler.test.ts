@@ -332,6 +332,44 @@ describe("createRecomputeScheduler", () => {
     ]);
   });
 
+  it("keeps an answer stale when invalidation reads pending before compute publishes ready", async () => {
+    const store = createInMemoryQuestionStore({
+      initial: [registration({ status: "pending" })],
+    });
+    const timers = manualTimers();
+    const releaseCompute = Promise.withResolvers<void>();
+    const readPending = Promise.withResolvers<void>();
+    const releaseInvalidation = Promise.withResolvers<void>();
+    const scheduler = createRecomputeScheduler({
+      store,
+      timers: timers.api,
+      async compute(questionId) {
+        await releaseCompute.promise;
+        await store.update(questionId, { status: "ready" });
+      },
+    });
+    scheduler.markDemand("coach.weekly");
+    await scheduler.whenIdle();
+    timers.fireAll();
+
+    const get = store.get;
+    vi.spyOn(store, "get").mockImplementationOnce(async (id) => {
+      const pending = await get(id);
+      readPending.resolve();
+      await releaseInvalidation.promise;
+      return pending;
+    });
+    scheduler.markSourceChanged("oura.sleep");
+    await readPending.promise;
+    releaseCompute.resolve();
+    await flush();
+    releaseInvalidation.resolve();
+    await scheduler.whenIdle();
+
+    expect((await store.get("q-1"))?.status).toBe("stale");
+    expect(timers.pending()).toEqual([]);
+  });
+
   it("runs one compute per question at a time and reruns once after an explicit recompute during the run", async () => {
     const store = createInMemoryQuestionStore({ initial: [registration()] });
     const timers = manualTimers();

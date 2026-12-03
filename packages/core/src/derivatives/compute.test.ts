@@ -257,6 +257,87 @@ describe("computeQuestion", () => {
     expect(fakeCalls(d)).toHaveLength(0);
   });
 
+  it.each([
+    ["the grant is revoked", "failed"],
+    ["the grant version changes", "failed"],
+    ["the registration is removed", "skipped"],
+    ["the registration is replaced", "skipped"],
+    ["a source is deleted", "failed"],
+  ])("does not ingest when %s during inference", async (change, status) => {
+    const enteredInference = Promise.withResolvers<void>();
+    const releaseInference = Promise.withResolvers<void>();
+    const provider = createFakeInferenceProvider();
+    const chat = provider.chat;
+    vi.spyOn(provider, "chat").mockImplementation(async (input) => {
+      enteredInference.resolve();
+      await releaseInference.promise;
+      return chat(input);
+    });
+    const original = builderRegistration();
+    const grant = {
+      id: "g-1",
+      grantorAddress: OWNER,
+      granteeId: "b",
+      scopes: ["write:coach.weekly", "oura.sleep", "chatgpt.conversations"],
+      revokedAt: null as string | null,
+      expiresAt: null,
+      grantVersion: "1",
+    };
+    let sourceDeleted = false;
+    const d = deps({
+      provider,
+      store: createInMemoryQuestionStore({ initial: [original] }),
+      writePolicyPorts: policyPorts([], {
+        getGrant: async () => ({ ...grant }),
+      }),
+      scopeDeletions: {
+        resolve: async (scope: string) =>
+          sourceDeleted && scope === "oura.sleep"
+            ? {
+                deleted: true,
+                deletedAt: "2026-08-27T11:00:00.000Z",
+                version: null,
+                source: "gateway",
+              }
+            : { deleted: false },
+      } as Pick<ScopeDeletionTracker, "resolve"> as ScopeDeletionTracker,
+    });
+    await seed(d.storage, "oura.sleep", {});
+    await seed(d.storage, "chatgpt.conversations", {});
+
+    const computing = computeQuestion("q-1", d);
+    await enteredInference.promise;
+    const replacement = {
+      ...original,
+      createdAt: "2026-08-27T11:30:00.000Z",
+    };
+    switch (change) {
+      case "the grant is revoked":
+        grant.revokedAt = "2026-08-27T11:00:00.000Z";
+        break;
+      case "the grant version changes":
+        grant.grantVersion = "2";
+        break;
+      case "the registration is removed":
+        await d.store.delete("q-1");
+        break;
+      case "the registration is replaced":
+        await d.store.delete("q-1");
+        await d.store.insert(replacement);
+        break;
+      case "a source is deleted":
+        sourceDeleted = true;
+        break;
+    }
+    releaseInference.resolve();
+
+    expect((await computing).status).toBe(status);
+    expect(d.storage.findEntry({ scope: "coach.weekly" })).toBeUndefined();
+    if (change === "the registration is replaced") {
+      expect(await d.store.get("q-1")).toEqual(replacement);
+    }
+  });
+
   it("fails closed when the grant no longer reads every source (narrowed after registration)", async () => {
     const d = deps({
       store: createInMemoryQuestionStore({ initial: [builderRegistration()] }),
@@ -326,7 +407,8 @@ describe("computeQuestion", () => {
     await seed(d.storage, "oura.sleep", {});
     await seed(d.storage, "chatgpt.conversations", {});
     expect((await computeQuestion("q-1", d)).status).toBe("ready");
-    expect(calls).toBe(3);
+    // Two failed attempts, the successful initial check, and the pre-ingest check.
+    expect(calls).toBe(4);
 
     const down = deps({
       store: createInMemoryQuestionStore({ initial: [builderRegistration()] }),
