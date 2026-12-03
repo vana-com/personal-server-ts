@@ -227,6 +227,7 @@ describe("notShared fails closed on dead grants", () => {
     ({ getGrant: vi.fn().mockResolvedValue(grant) }) as never;
 
   const live = {
+    granteeId: "builder",
     id: "grant-1",
     scopes: ["instagram.*"],
     grantVersion: "1",

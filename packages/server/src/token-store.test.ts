@@ -10,6 +10,7 @@ import type * as FsPromises from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
+import { revokeDeviceTokenContract } from "@opendatalabs/personal-server-ts-core/contracts";
 import { createTokenStore } from "./token-store.js";
 import pino from "pino";
 
@@ -146,6 +147,23 @@ describe("createTokenStore", () => {
     await store.removeToken("vana_ps_undelivered");
     const restarted = createTokenStore(tokensPath, logger);
     expect(await restarted.isValid("vana_ps_undelivered")).toBe(false);
+  });
+
+  it("flushes a failed logout before confirming a retry", async () => {
+    const store = createTokenStore(tokensPath, logger);
+    await store.addToken("session");
+    vi.mocked(writeFile).mockRejectedValueOnce(
+      new Error("disk temporarily unavailable"),
+    );
+    const logout = () =>
+      revokeDeviceTokenContract({ tokenStore: store, bearerToken: "session" });
+
+    await expect(logout()).rejects.toThrow();
+    await expect(store.isValid("session")).resolves.toBe(false);
+    await expect(logout()).resolves.toMatchObject({ status: 200 });
+    await expect(
+      createTokenStore(tokensPath, logger).isValid("session"),
+    ).resolves.toBe(false);
   });
 
   it("loads tokens from existing file on creation", async () => {

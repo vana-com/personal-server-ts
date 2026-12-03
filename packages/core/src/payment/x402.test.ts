@@ -121,6 +121,23 @@ describe("nextPaymentNonce", () => {
 });
 
 describe("buildChallenge", () => {
+  it("reports a configuration error when a registered read needs a signer", async () => {
+    await expect(
+      buildChallenge({
+        builder: builderAccount.address,
+        grantId: GRANT_ID,
+        grant: makeGrant(),
+        network: "vana:14800",
+        gatewayConfig,
+        serverOwner: OWNER_ADDRESS,
+        entry: {
+          dataPointId: GRANT_ID,
+          scope: "instagram.profile",
+          version: 1,
+        },
+      }),
+    ).rejects.toMatchObject({ errorCode: "SERVER_NOT_CONFIGURED" });
+  });
   it.each([
     ["decimal amount", { totalDue: "1.5" }, 1],
     ["negative amount", { totalDue: "-1" }, 1],
@@ -347,6 +364,19 @@ describe("verifyPayment", () => {
       },
     };
   }
+
+  it("reports a gateway error for malformed fresh payment terms", async () => {
+    await expect(
+      verifyPayment({
+        builder: builderAccount.address,
+        grantId: GRANT_ID,
+        grant: makeGrant({ fee: undefined } as never),
+        serverAddress: serverAccount.address,
+        gatewayConfig,
+        payment: await makeSignedPayment(),
+      }),
+    ).rejects.toMatchObject({ code: 502, errorCode: "BAD_GATEWAY" });
+  });
 
   it("requires access evidence when a paid read names a registered data point", async () => {
     const payment = await makeSignedPayment();

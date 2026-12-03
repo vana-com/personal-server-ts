@@ -18,9 +18,12 @@ import { GRANT_LIVENESS_TIMEOUT_MS, withTimeout } from "./tools.js";
 import {
   assertStorableScopes,
   hashConnectionToken,
-  isGrantExpired,
   McpInvalidScopeError,
 } from "./connection-api.js";
+import {
+  assertGatewayGrantShape,
+  gatewayGrantLiveness,
+} from "../grants/gateway-grant.js";
 import { isOwnAppRead } from "../payment/own-app.js";
 import type { McpConnectionRecord } from "./types.js";
 import type { ServerAccount } from "../keys/server-account.js";
@@ -213,12 +216,9 @@ export async function createMcpSession(
       grantId: input.grantId,
     });
   }
-  if (grant.revokedAt !== null) {
-    throw new GrantRevokedError({ grantId: grant.id });
-  }
-  // An expired grant counts as never granted: no session, no scopes back.
+  assertGatewayGrantShape(grant);
   if (
-    isGrantExpired(grant, Math.floor((options.now?.() ?? Date.now()) / 1000))
+    gatewayGrantLiveness(grant, options.now?.() ?? Date.now()).status !== "live"
   ) {
     throw new GrantRevokedError({ grantId: grant.id });
   }
@@ -272,9 +272,7 @@ export async function createMcpSession(
   // resolve to exactly one winner.
   // The grant may have expired while the token was prepared: check once more
   // with a fresh clock, before the proof is reserved.
-  if (
-    isGrantExpired(grant, Math.floor((options.now?.() ?? Date.now()) / 1000))
-  ) {
+  if (gatewayGrantLiveness(grant, nowMs).status !== "live") {
     throw new GrantRevokedError({ grantId: grant.id });
   }
   const usingReplayGuard = Boolean(input.proof && options.replayStore);

@@ -23,7 +23,10 @@ import {
   type RuntimeAvailabilityPort,
 } from "../ports/index.js";
 import { verifyPdppGrantBinding } from "../grants/pdpp-binding.js";
-import { checkGrantExpiry } from "../grants/expiry.js";
+import {
+  assertGatewayGrantShape,
+  gatewayGrantLiveness,
+} from "../grants/gateway-grant.js";
 import type { PdppGrantBindingStore } from "../grants/pdpp-binding-store.js";
 
 export interface DataReadPolicyInput {
@@ -72,38 +75,24 @@ export interface DataReadPolicyPorts {
   runtimeAvailability?: RuntimeAvailabilityPort;
 }
 
-/**
- * Parse a grant's `expiresAt` into unix seconds. Accepts the legacy
- * uint256-seconds string, a numeric value, or the current gateway ISO
- * timestamp. Returns 0 for "perpetual" encodings (null/undefined/"0") and
- * null for unparseable input. Authorization uses the exact expiry check below.
- */
-export function parseGrantExpiresAtSeconds(value: unknown): number | null {
-  if (value === null || value === undefined || value === "0") return 0;
-  if (typeof value === "number") return Number.isFinite(value) ? value : null;
-  if (typeof value !== "string") return null;
-
-  const numeric = Number(value);
-  if (Number.isFinite(numeric)) return numeric;
-
-  const millis = Date.parse(value);
-  return Number.isNaN(millis) ? null : Math.floor(millis / 1000);
-}
-
-export function assertPolicyGrantNotExpired(
-  grant: Pick<GatewayGrantResponse, "expiresAt">,
+export function assertPolicyGrantLive(
+  grant: GatewayGrantResponse,
   requestedScope?: string,
 ): void {
-  const expiry = checkGrantExpiry(grant.expiresAt, Date.now());
-  if (expiry.status === "invalid") {
+  const result = gatewayGrantLiveness(grant, Date.now());
+  if (result.status === "revoked")
+    throw new GrantRevokedError({ grantId: grant.id });
+  if (result.status === "expired") {
+    throw new GrantExpiredError(
+      result.expiryMs === undefined
+        ? { grantId: grant.id }
+        : { expiresAt: Math.floor(result.expiryMs / 1000) },
+    );
+  }
+  if (result.status !== "live") {
     throw new ScopeMismatchError({
       requestedScope,
       reason: "Grant expiry is invalid",
-    });
-  }
-  if (expiry.status === "expired") {
-    throw new GrantExpiredError({
-      expiresAt: Math.floor(expiry.expiryMs / 1000),
     });
   }
 }
@@ -156,7 +145,6 @@ export async function verifyDataReadPolicy(
     });
   }
 
-  assertWellFormedGrantRow(grant);
   assertGrantAuthorizesBuilder(grant, builder, input);
 
   // §6 — PDPP↔chain binding. Runs last, so it strengthens the chain-grant
@@ -229,6 +217,7 @@ function assertGrantAuthorizesBuilder(
     serverOwner: `0x${string}`;
   },
 ): void {
+  assertGatewayGrantShape(grant);
   if (SENTINEL_GRANT_IDS.has(grant.id)) {
     throw new GrantRequiredError({
       reason: "Grant resolved to a reserved id",
@@ -236,9 +225,7 @@ function assertGrantAuthorizesBuilder(
     });
   }
 
-  if (grant.revokedAt !== null) {
-    throw new GrantRevokedError({ grantId: grant.id });
-  }
+  assertPolicyGrantLive(grant, input.requestedScope);
 
   // Canary GatewayGrantResponse is flat — scopes is a top-level string[]
   // and expiresAt is a decimal-string uint256 (`null` = perpetual). The
@@ -249,8 +236,6 @@ function assertGrantAuthorizesBuilder(
       reason: "Grant has no scopes",
     });
   }
-
-  assertPolicyGrantNotExpired(grant, input.requestedScope);
 
   if (
     input.requestedScope !== undefined &&
@@ -291,38 +276,6 @@ function assertGrantAuthorizesBuilder(
       expected: input.serverOwner,
       actual: grant.grantorAddress ?? null,
     });
-  }
-}
-
-/**
- * True when a gateway grant row carries every field
- * `assertGrantAuthorizesBuilder` and the listing read, with the right types.
- * `grantorAddress` and `expiresAt` may be absent (the checks reject those
- * themselves); `revokedAt` is checked with `!== null`, so absent = revoked.
- */
-function isWellFormedGrantRow(grant: unknown): grant is GatewayGrantResponse {
-  if (typeof grant !== "object" || grant === null) return false;
-  const row = grant as Record<string, unknown>;
-  return (
-    typeof row.id === "string" &&
-    typeof row.granteeId === "string" &&
-    Array.isArray(row.scopes) &&
-    row.scopes.every((scope) => typeof scope === "string") &&
-    (row.grantorAddress === undefined ||
-      row.grantorAddress === null ||
-      typeof row.grantorAddress === "string")
-  );
-}
-
-export function assertWellFormedGrantRow(
-  grant: unknown,
-): asserts grant is GatewayGrantResponse {
-  if (!isWellFormedGrantRow(grant)) {
-    throw new ProtocolError(
-      502,
-      "BAD_GATEWAY",
-      "Gateway returned a malformed grant",
-    );
   }
 }
 
@@ -387,13 +340,6 @@ export async function resolveDataListGrantScopes(
         grantId: input.grantId,
       });
     }
-    if (!isWellFormedGrantRow(grant)) {
-      throw new ProtocolError(
-        502,
-        "BAD_GATEWAY",
-        "Grant lookup returned an invalid response",
-      );
-    }
     assertGrantAuthorizesBuilder(grant, builder, input);
     return grant.scopes.filter((scope) => !isSystemScope(scope));
   }
@@ -414,7 +360,6 @@ export async function resolveDataListGrantScopes(
     // Gateway rows are untrusted runtime data. One that lacks the fields the
     // checks below read can't authorize anything, so it is skipped like any
     // other non-matching grant instead of aborting the whole listing.
-    if (!isWellFormedGrantRow(grant)) continue;
     try {
       assertGrantAuthorizesBuilder(grant, builder, input);
     } catch (err) {

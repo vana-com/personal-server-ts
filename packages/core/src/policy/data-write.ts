@@ -1,10 +1,10 @@
+import { assertGatewayGrantShape } from "../grants/gateway-grant.js";
 import { isDelegatedDataScope } from "./reserved-scopes.js";
 import type { GatewayGrantResponse } from "@opendatalabs/vana-sdk/browser";
 import { scopeMatchesPattern } from "@opendatalabs/vana-sdk/browser";
 import {
   GrantOwnerMismatchError,
   GrantRequiredError,
-  GrantRevokedError,
   InvalidSignatureError,
   PsUnavailableError,
   ScopeMismatchError,
@@ -16,11 +16,7 @@ import {
   type GrantVerifierPort,
   type RuntimeAvailabilityPort,
 } from "../ports/index.js";
-import {
-  assertPolicyGrantNotExpired,
-  assertWellFormedGrantRow,
-  SENTINEL_GRANT_IDS,
-} from "./data-read.js";
+import { assertPolicyGrantLive, SENTINEL_GRANT_IDS } from "./data-read.js";
 
 /**
  * Write-grant encoding: a grant scope entry prefixed with `write:` authorizes
@@ -146,7 +142,7 @@ export async function verifyDataWritePolicy(
     });
   }
 
-  assertWellFormedGrantRow(grant);
+  assertGatewayGrantShape(grant);
   if (SENTINEL_GRANT_IDS.has(grant.id)) {
     throw new GrantRequiredError({
       reason: "Grant resolved to a reserved id",
@@ -154,9 +150,7 @@ export async function verifyDataWritePolicy(
     });
   }
 
-  if (grant.revokedAt !== null) {
-    throw new GrantRevokedError({ grantId: grant.id });
-  }
+  assertPolicyGrantLive(grant, input.requestedScope);
 
   if (!grant.scopes || writeScopePatterns(grant.scopes).length === 0) {
     throw new ScopeMismatchError({
@@ -164,8 +158,6 @@ export async function verifyDataWritePolicy(
       reason: "Grant has no write scopes",
     });
   }
-
-  assertPolicyGrantNotExpired(grant, input.requestedScope);
 
   if (!scopeCoveredByWriteGrant(input.requestedScope, grant.scopes)) {
     throw new ScopeMismatchError({

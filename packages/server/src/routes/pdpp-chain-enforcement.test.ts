@@ -116,6 +116,7 @@ function chainGrant(
     id: PERMISSION_ID,
     grantorAddress: OWNER,
     granteeId: BUILDER_ID,
+    scopes: ["instagram.profile"],
     status: "confirmed",
     expired: false,
     revokedAt: null,

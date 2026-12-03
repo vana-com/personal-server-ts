@@ -1,3 +1,4 @@
+import type * as PaymentModule from "../payment/index.js";
 import { createHash } from "node:crypto";
 import { readdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -13,7 +14,8 @@ import { createMemoryDataStorage } from "../test-utils/memory-storage.js";
 const payment = vi.hoisted(() => ({
   challenge: vi.fn(async () => ({ x402Version: 1, accepts: [] })),
 }));
-vi.mock("../payment/index.js", () => ({
+vi.mock("../payment/index.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof PaymentModule>()),
   buildChallenge: payment.challenge,
   parsePaymentHeader: () => null,
   verifyPayment: vi.fn(),
@@ -156,7 +158,18 @@ describe("#596 account-mode data reads", () => {
       builder: "0x0000000000000000000000000000000000000002",
     } as never);
     f.deps.paymentEnabled = true;
-    f.deps.gateway = { getGrant: vi.fn(async () => ({})) } as never;
+    f.deps.serverAddress = "0x0000000000000000000000000000000000000003";
+    f.deps.gateway = {
+      getGrant: vi.fn(async () => ({
+        paymentStatus: "pending",
+        fee: {
+          asset: "0x0000000000000000000000000000000000000000",
+          totalDue: "1",
+          registrationFee: "0",
+          dataAccessFee: "1",
+        },
+      })),
+    } as never;
     f.deps.gatewayConfig = { chainId: 1 } as never;
     f.deps.gatewayUrl = "https://gateway.example";
     payment.challenge.mockClear();
@@ -165,7 +178,13 @@ describe("#596 account-mode data reads", () => {
     expect(payment.challenge).toHaveBeenCalledTimes(1);
     expect(payment.challenge).toHaveBeenCalledWith(
       expect.objectContaining({
-        entry: { ...HEAD, dataPointId: `0x${"1".repeat(64)}` },
+        terms: expect.objectContaining({
+          accessRecord: expect.objectContaining({
+            scope: HEAD.scope,
+            version: BigInt(HEAD.version),
+            dataPointId: `0x${"1".repeat(64)}`,
+          }),
+        }),
       }),
     );
     expect(f.storageCalls).not.toHaveBeenCalled();

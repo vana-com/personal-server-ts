@@ -2,6 +2,7 @@ import type {
   GatewayClient,
   DataPortabilityGatewayConfig,
 } from "@opendatalabs/vana-sdk/node";
+import { gatewayGrantLiveness } from "@opendatalabs/personal-server-ts-core/grants";
 import { verifySignedArtifacts } from "@opendatalabs/personal-server-ts-core/policy";
 import type {
   McpConnectionGrant,
@@ -42,12 +43,13 @@ export async function verifyTeeMcpGrants(options: {
     });
     if (requested.scopes.some((scope) => !grant.scopes.includes(scope)))
       throw new Error("MCP scope mismatch");
-    if (grant.expiresAt && grant.expiresAt !== "0") {
-      const expiry = /^\d+$/.test(grant.expiresAt)
-        ? Number(grant.expiresAt) * 1000
-        : Date.parse(grant.expiresAt);
-      if (!Number.isFinite(expiry) || expiry <= Date.now())
-        throw new Error("MCP grant expired");
+    const liveness = gatewayGrantLiveness(grant, Date.now());
+    if (liveness.status !== "live") {
+      throw new Error(
+        liveness.status === "expired"
+          ? "MCP grant expired"
+          : "MCP grant is not live",
+      );
     }
   }
 }

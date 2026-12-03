@@ -506,7 +506,10 @@ describe("only the dead grants are dropped", () => {
               setTimeout(
                 () =>
                   resolve({
-                    grantId: id,
+                    id,
+                    granteeId: "builder",
+                    expiresAt: null,
+                    revokedAt: null,
                     scopes:
                       id === "g-live"
                         ? ["chatgpt.conversations"]
@@ -806,6 +809,7 @@ describe("a live grant id whose scopes the gateway narrowed", () => {
     ({
       getGrant: async (id: string) => ({
         id,
+        granteeId: "builder",
         scopes,
         grantVersion: "2",
         expiresAt: null,
