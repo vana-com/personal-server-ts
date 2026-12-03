@@ -1,3 +1,4 @@
+import { checkpointClearedTrigger } from "./cursor.js";
 import { LOG_APPLY_JOURNAL_SCHEMA } from "./log-apply-journal.js";
 /** The statement every view trigger runs: add one to the connection's counter. */
 const bumpView = (row: "NEW" | "OLD") =>
@@ -672,11 +673,7 @@ END`,
     // Every path that drops the local checkpoint (a discarded or fenced run, a
     // purge, a deleted connection) drops the cursors with it, so none of them
     // can publish a cursor the device no longer resumes from.
-    `CREATE TRIGGER connections_checkpoint_cleared AFTER UPDATE OF checkpoint ON connections
-WHEN NEW.checkpoint IS NULL BEGIN
-  UPDATE stream_state SET cursor_unpublished = NULL, cursor_seq = NULL, cursor_children = NULL, cursor_version = NULL, cursor_applied = NULL
-  WHERE connection_id = NEW.connection_id;
-END`,
+    checkpointClearedTrigger(),
   ],
   [
     // Counts the writes of `cursor_unpublished`, never reset. A run end can
@@ -826,3 +823,6 @@ END`,
   ],
   LOG_APPLY_JOURNAL_SCHEMA,
 ];
+
+export const LOG_APPLY_JOURNAL_VERSION =
+  MIGRATIONS.indexOf(LOG_APPLY_JOURNAL_SCHEMA) + 1;

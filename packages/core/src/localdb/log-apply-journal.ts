@@ -1,7 +1,9 @@
+import { checkpointClearedTrigger } from "./cursor.js";
 import {
   forwardBatchChecks,
   type CheckedBatch,
   type SqlDriver,
+  type SqlReader,
   type SqlStatement,
   type SqlValue,
 } from "./driver.js";
@@ -42,13 +44,25 @@ export const LOG_APPLY_JOURNAL_TABLES: ReadonlySet<string> = new Set([
 
 export const LOG_APPLY_JOURNAL_SCHEMA = [
   `CREATE TABLE ${marker}(id INTEGER PRIMARY KEY CHECK(id=1), recording INTEGER NOT NULL, change_seq INTEGER NOT NULL, system_seq INTEGER NOT NULL, swapped INTEGER NOT NULL, reset_bootstrap INTEGER NOT NULL)`,
+  // Every record insert already reads write_ctx for its origin. Keep the
+  // idle check on that same page rather than touching the journal b-tree.
+  "ALTER TABLE write_ctx ADD COLUMN log_apply_recording INTEGER NOT NULL DEFAULT 0",
+  "DROP TRIGGER connections_checkpoint_cleared",
+  checkpointClearedTrigger(
+    " AND (SELECT log_apply_recording FROM write_ctx WHERE id=1)>=0",
+  ),
+  `CREATE TRIGGER ${marker}_start AFTER INSERT ON ${marker} BEGIN
+    UPDATE write_ctx SET log_apply_recording=CASE WHEN NEW.swapped=1 THEN 2 ELSE 1 END WHERE id=1;
+  END`,
+  `CREATE TRIGGER ${marker}_end AFTER UPDATE OF recording ON ${marker} WHEN NEW.recording=0 BEGIN
+    UPDATE write_ctx SET log_apply_recording=0 WHERE id=1;
+  END`,
   ...entries.flatMap(([table, keys]) => {
     const columns = keys.join(",");
     const body = table === "bootstrap_deletions" ? "rowid,*" : "*";
     return [
       `CREATE TABLE ${before(table)} AS SELECT ${body} FROM ${table} WHERE 0`,
-      `CREATE TABLE ${touched(table)} AS SELECT ${columns} FROM ${table} WHERE 0`,
-      `CREATE UNIQUE INDEX ${touched(table)}_pk ON ${touched(table)}(${columns})`,
+      `CREATE TABLE ${touched(table)}(${columns}, PRIMARY KEY(${columns})) WITHOUT ROWID`,
       ...(["INSERT", "UPDATE", "DELETE"] as const).map((event) => {
         const row = event === "INSERT" ? "NEW" : "OLD";
         const values = keys.map((key) => `${row}.${key}`).join(",");
@@ -56,7 +70,8 @@ export const LOG_APPLY_JOURNAL_SCHEMA = [
         const unseen = `NOT EXISTS (SELECT 1 FROM ${touched(table)} WHERE ${sameKey})`;
         const implicitRowid = keys[0] === "rowid" && event === "INSERT";
         return `CREATE TRIGGER ${marker}_${table}_${event} ${implicitRowid ? "AFTER" : "BEFORE"} ${event} ON ${table}
-          WHEN EXISTS (SELECT 1 FROM ${marker} WHERE id=1 AND recording=1 ${table === "records" || table === "blob_refs" ? "AND swapped=0" : ""})
+          WHEN (SELECT log_apply_recording FROM write_ctx WHERE id=1)
+            ${table === "records" || table === "blob_refs" ? "=1" : ">0"}
           BEGIN
             ${implicitRowid ? "" : `INSERT INTO ${before(table)} SELECT ${body} FROM ${table} WHERE ${sameKey} AND ${unseen};`}
             INSERT INTO ${touched(table)} SELECT ${values} WHERE ${unseen};
@@ -65,6 +80,7 @@ export const LOG_APPLY_JOURNAL_SCHEMA = [
     ];
   }),
   `CREATE TRIGGER ${marker}_clear AFTER DELETE ON ${marker} BEGIN
+    UPDATE write_ctx SET log_apply_recording=0 WHERE id=1;
     ${entries.map(([table]) => `DELETE FROM ${before(table)}; DELETE FROM ${touched(table)};`).join("\n")}
   END`,
 ];
@@ -86,6 +102,60 @@ const rewindBootstrap: readonly SqlStatement[] = [
   { sql: "DELETE FROM bootstrap_load" },
 ];
 
+const quote = (name: string) => `"${name.replaceAll('"', '""')}"`;
+
+async function restoreRows(
+  db: SqlDriver,
+  swapped: number,
+): Promise<SqlStatement[]> {
+  const shadows = entries.map(([table]) => before(table));
+  const columns = await db.query<{ table_name: string; column_name: string }>(
+    `SELECT m.name AS table_name,p.name AS column_name
+       FROM sqlite_master m JOIN pragma_table_info(m.name) p
+       WHERE m.name IN (${shadows.map(() => "?").join(",")}) ORDER BY p.cid`,
+    shadows,
+  );
+  return entries.flatMap(([table, keys]): SqlStatement[] => {
+    // An epoch can outlive a read that started before the provisional write.
+    // It is a monotonic counter, so invalidate it below instead of restoring it.
+    if (table === "stream_change_marks") return [];
+    const shadow = before(table);
+    const names = columns
+      .filter((c) => c.table_name === shadow)
+      .map((c) => c.column_name);
+    const fields = names.map(quote).join(",");
+    const values = names
+      .filter((name) => !keys.some((key) => key === name))
+      .map(quote);
+    const match = keys.map((key) => `old.${key}=${table}.${key}`).join(" AND ");
+    const key = keys.join(",");
+    const tuple = keys.length === 1 ? key : `(${key})`;
+    const where =
+      swapped && swapTables.includes(table)
+        ? ""
+        : `${tuple} IN (SELECT ${key} FROM ${touched(table)}) AND `;
+    // Delete only provisional inserts. Updating existing rows in place keeps
+    // cascades and delete triggers from discarding state they never changed.
+    const restore: SqlStatement[] = [
+      {
+        sql: `DELETE FROM ${table} WHERE ${where}NOT EXISTS (SELECT 1 FROM ${shadow} old WHERE ${match})`,
+      },
+    ];
+    if (values.length > 0) {
+      const left = values.length === 1 ? values[0] : `(${values.join(",")})`;
+      restore.push({
+        sql: `UPDATE ${table} SET ${left}=(SELECT ${values.join(",")} FROM ${shadow} old WHERE ${match})
+              WHERE EXISTS (SELECT 1 FROM ${shadow} old WHERE ${match})`,
+      });
+    }
+    restore.push({
+      sql: `INSERT INTO ${table} (${fields}) SELECT ${fields} FROM ${shadow} old
+            WHERE NOT EXISTS (SELECT 1 FROM ${table} WHERE ${match})`,
+    });
+    return restore;
+  });
+}
+
 /** The batch reached SQLite, but Core never confirmed it. Undo before any
  * sync path can read the cursor or use those records to seed a publication. */
 async function rollback(
@@ -94,26 +164,34 @@ async function rollback(
 ) {
   await db.batch(
     withOrigin("remote", [
-      ...entries.flatMap(([table, keys]) => {
-        const key = keys.join(",");
-        const tuple = keys.length === 1 ? key : `(${key})`;
-        const scope =
-          state.swapped && swapTables.includes(table)
-            ? ""
-            : ` WHERE ${tuple} IN (SELECT ${key} FROM ${touched(table)})`;
-        return [
-          { sql: `DELETE FROM ${table}${scope}` },
-          {
-            sql: `INSERT INTO ${table}${table === "bootstrap_deletions" ? "(rowid,connection_id,stream,pk_hash,record_key,stamp_o,stamp_r,rank,position,entry_order)" : ""} SELECT * FROM ${before(table)}`,
-          },
-        ];
-      }),
+      { sql: "UPDATE write_ctx SET log_apply_recording=-1 WHERE id=1" },
+      {
+        sql: "CREATE TEMP TABLE log_apply_change_floor AS SELECT change_floor FROM db_meta WHERE id=1",
+      },
+      ...(await restoreRows(db, state.swapped)),
       ...(state.reset_bootstrap ? rewindBootstrap : []),
+      {
+        sql: `UPDATE stream_change_marks SET epoch=epoch+1,dirty=1
+              WHERE (connection_id,stream) IN
+                (SELECT connection_id,stream FROM record_changes WHERE seq>(SELECT change_seq FROM ${marker} WHERE id=1))`,
+      },
       {
         sql: `DELETE FROM record_changes WHERE seq>(SELECT change_seq FROM ${marker} WHERE id=1)`,
       },
+      // Nobody read the provisional events, so removing them cannot expire a
+      // previously valid changes cursor.
+      {
+        sql: "UPDATE db_meta SET change_floor=(SELECT change_floor FROM log_apply_change_floor) WHERE id=1",
+      },
+      { sql: "DROP TABLE log_apply_change_floor" },
       {
         sql: `DELETE FROM system_stream_changes WHERE seq>(SELECT system_seq FROM ${marker} WHERE id=1)`,
+      },
+      {
+        sql: `UPDATE sqlite_sequence SET seq=CASE name
+                WHEN 'record_changes' THEN (SELECT change_seq FROM ${marker} WHERE id=1)
+                ELSE (SELECT system_seq FROM ${marker} WHERE id=1) END
+              WHERE name IN ('record_changes','system_stream_changes')`,
       },
       clear,
     ]),
@@ -141,65 +219,101 @@ export function logApplyWriter(driver: SqlDriver): SqlDriver {
   };
   let tail: Promise<unknown> = Promise.resolve();
   let unknownCommit = false;
+  let settlement: Promise<unknown> | undefined;
+  const reading = new Set<Promise<unknown>>();
+  const readAfterSettlement =
+    (reader: SqlReader): SqlReader["query"] =>
+    async <R extends Record<string, SqlValue>>(
+      sql: string,
+      params?: readonly SqlValue[],
+    ) => {
+      for (;;) {
+        if (settlement) {
+          await settlement;
+          continue;
+        }
+        if (unknownCommit) {
+          await dispatch([]);
+          continue;
+        }
+        const read = reader.query<R>(sql, params);
+        reading.add(read);
+        try {
+          return await read;
+        } finally {
+          reading.delete(read);
+        }
+      }
+    };
   const dispatch: CheckedBatch = (statements, check) => {
-    const work = tail.then(async () => {
-      if (unknownCommit) {
-        await recoverLogApply(raw);
+    const work = tail
+      .then(async () => {
+        if (unknownCommit) {
+          await recoverLogApply(raw);
+          unknownCommit = false;
+        }
+        if (!check?.afterCommit || !touchesLogState(statements)) {
+          check?.();
+          return raw.batch(statements);
+        }
+        settlement = work.catch(() => {});
+        if (reading.size) await Promise.allSettled(reading);
+        check();
+        unknownCommit = true;
+        const swapped = Number(
+          statements.some(({ sql }) => sql === "DROP TABLE records"),
+        );
+        const resetBootstrap = Number(
+          swapped ||
+            statements.some(
+              ({ sql }) =>
+                sql === "DROP TABLE IF EXISTS bootstrap_records" ||
+                sql === "DROP TABLE bootstrap_records",
+            ),
+        );
+        // A schema swap doesn't fire row triggers on the replaced preview. It
+        // runs only for the first-source load with no previously owned rows.
+        const preview = swapped
+          ? swapTables.map((table) => ({
+              sql: `INSERT INTO ${before(table)} SELECT * FROM ${table}`,
+            }))
+          : [];
+        const applied = await raw.batch([
+          {
+            sql: `INSERT INTO ${marker} VALUES (1,1,${seq("record_changes")},${seq("system_stream_changes")},?,?)`,
+            params: [swapped, resetBootstrap],
+          },
+          ...preview,
+          ...statements,
+          { sql: `UPDATE ${marker} SET recording=0 WHERE id=1` },
+        ]);
+        try {
+          check.afterCommit();
+        } catch (error) {
+          await rollback(raw, { swapped, reset_bootstrap: resetBootstrap });
+          unknownCommit = false;
+          throw error;
+        }
+        await raw.batch([clear]);
         unknownCommit = false;
-      }
-      check?.();
-      if (!check?.afterCommit || !touchesLogState(statements))
-        return raw.batch(statements);
-      unknownCommit = true;
-      const swapped = Number(
-        statements.some(({ sql }) => sql === "DROP TABLE records"),
-      );
-      const resetBootstrap = Number(
-        swapped ||
-          statements.some(
-            ({ sql }) =>
-              sql === "DROP TABLE IF EXISTS bootstrap_records" ||
-              sql === "DROP TABLE bootstrap_records",
-          ),
-      );
-      // A schema swap doesn't fire row triggers on the replaced preview. It
-      // runs only for the first-source load with no previously owned rows.
-      const preview = swapped
-        ? swapTables.map((table) => ({
-            sql: `INSERT INTO ${before(table)} SELECT * FROM ${table}`,
-          }))
-        : [];
-      const applied = await raw.batch([
-        {
-          sql: `INSERT INTO ${marker} VALUES (1,1,${seq("record_changes")},${seq("system_stream_changes")},?,?)`,
-          params: [swapped, resetBootstrap],
-        },
-        ...preview,
-        ...statements,
-        { sql: `UPDATE ${marker} SET recording=0 WHERE id=1` },
-      ]);
-      try {
-        check.afterCommit();
-      } catch (error) {
-        await rollback(raw, { swapped, reset_bootstrap: resetBootstrap });
-        unknownCommit = false;
-        throw error;
-      }
-      await raw.batch([clear]);
-      unknownCommit = false;
-      return { changes: applied.changes.slice(1 + preview.length, -1) };
-    });
+        return { changes: applied.changes.slice(1 + preview.length, -1) };
+      })
+      .finally(() => {
+        settlement = undefined;
+      });
     tail = work.catch(() => {});
     return work;
   };
   driver.batch = dispatch;
+  const query = readAfterSettlement(raw);
   driver.query = async <R extends Record<string, SqlValue>>(
     ...args: Parameters<SqlDriver["query"]>
   ) => {
     await tail;
-    if (unknownCommit) await dispatch([]);
-    return raw.query<R>(...args);
+    return query<R>(...args);
   };
+  if (raw.reads)
+    Object.assign(driver, { reads: { query: readAfterSettlement(raw.reads) } });
   orderedDrivers.add(driver);
   return forwardBatchChecks(driver, async (statements, check) => {
     if (driver.batch === dispatch) return dispatch(statements, check);

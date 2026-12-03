@@ -858,12 +858,13 @@ export async function fetchWireSegment(
     verified.segment.generation,
   );
   if (verified.segment.metadata === undefined) {
-    if (
-      boundary?.first_position !== null &&
-      boundary?.first_position !== undefined &&
-      (position >= boundary.first_position || metadataHash !== undefined)
-    )
-      throw new Error("apply: undeclared successor of a declared segment");
+    const first = boundary?.first_position;
+    if (first !== null && first !== undefined) {
+      if (position < first && metadataHash !== undefined)
+        throw new Error("apply: log rewound before its declared boundary");
+      if (position >= first)
+        throw new Error("apply: undeclared successor of a declared segment");
+    }
   } else {
     // The current head is checked against the registry metadataHash. Historical
     // declarations are authenticated transitively by refs' enclosing dataHash.

@@ -137,3 +137,20 @@ for config in durable-current-*.cfg durable-fixed-*.cfg; do
 done
 npx -y everystate@0.4.2 conform -trace durable-verified-restore.jsonl -config durable-fixed-recommit.cfg DurableApply.tla
 ```
+
+## Two-device apply and recovery
+
+`WideApply2.tla` extends the storage model to two devices and three passes.
+It covers receipts that arrive during an in-flight write, restore followed by a replacement
+head and append, crash and recovery, and reconciliation of an interrupted
+publication. It checks that devices cannot seed or reshare provisional records
+and that a readable device has settled its journal.
+
+Run the widened check as one job with four workers:
+
+```sh
+npx -y everystate@0.4.2 -workers 4 -json -config wide-apply.cfg WideApply2.tla
+```
+
+The fixed model checked **10,915,975 distinct states**. The admission
+model's `fixed.cfg` checked **1,126,853 distinct states**.

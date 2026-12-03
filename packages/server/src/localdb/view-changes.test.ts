@@ -109,7 +109,9 @@ const dropRetainedPiecesSchema = [
 const dropLogApplyJournal = LOG_APPLY_JOURNAL_SCHEMA.flatMap((sql) => {
   const object = /^CREATE (TABLE|TRIGGER) (\w+)/.exec(sql);
   return object ? [{ sql: `DROP ${object[1]} IF EXISTS ${object[2]}` }] : [];
-}).reverse();
+})
+  .reverse()
+  .concat({ sql: "ALTER TABLE write_ctx DROP COLUMN log_apply_recording" });
 const dropInterruptedPublicationSchema = [
   { sql: "DROP INDEX IF EXISTS interrupted_publications_pending" },
   { sql: "ALTER TABLE run_streams DROP COLUMN publication_attempt_outcome" },
@@ -996,6 +998,7 @@ describe("view changes", () => {
     );
     expect(viewMigration).toBeGreaterThan(0);
     await raw.batch([
+      ...dropLogApplyJournal,
       ...added.map((t) => ({ sql: `DROP TRIGGER ${t.name}` })),
       { sql: "DROP TABLE view_versions" },
       // Later migrations add the apply_partial column and the log's tables.
