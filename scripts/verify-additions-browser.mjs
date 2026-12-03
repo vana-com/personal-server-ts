@@ -537,7 +537,7 @@ window.ready=true;
     const full = createDurableAdditions({
       ownerAddress: account.address,
       network: `vana:14800:${origin}`,
-      masterKey,
+      keyring: { legacyMasterSig: masterKey },
       inventory,
       storageAdapter: storage,
       signer: createServerSigner(

@@ -293,7 +293,7 @@ try {
   const options = {
     ownerAddress: account.address,
     network: `local:${origin}`,
-    masterKey,
+    keyring: { legacyMasterSig: masterKey },
     inventory: client,
     storageAdapter: storage,
     signer: { signAddData: async () => `0x${"00".repeat(65)}` },
