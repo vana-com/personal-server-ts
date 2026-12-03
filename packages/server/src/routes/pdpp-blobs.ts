@@ -14,7 +14,10 @@ import {
   PdppAuthorizationUnavailableError,
   storedInstanceFor,
 } from "@opendatalabs/personal-server-ts-core/ports/pdpp-auth";
-import type { PdppChainEnforcementPort } from "./pdpp-records.js";
+import type {
+  PdppChainEnforcementPort,
+  PdppPublicOrigin,
+} from "./pdpp-records.js";
 import { isThisServersOwner, resourceMetadataUrlFor } from "./pdpp-records.js";
 import { parseRecordQuery } from "./pdpp-record-query.js";
 import {
@@ -77,6 +80,8 @@ export interface PdppBlobsRouteDeps {
    * record read; owner reads are not gated.
    */
   chainEnforcement?: PdppChainEnforcementPort;
+  /** See `PdppRecordsRouteDeps.publicOrigin`. */
+  publicOrigin?: PdppPublicOrigin;
 }
 
 function requestId(): string {
@@ -93,7 +98,8 @@ function isBlobRefTo(value: unknown, blobId: string): boolean {
   );
 }
 
-function jsonError(
+function jsonErrorFor(
+  publicOrigin: PdppPublicOrigin | undefined,
   c: Context,
   err: PdppError,
   reqId: string,
@@ -107,7 +113,7 @@ function jsonError(
     {
       "Request-Id": reqId,
       ...(err.status === 401 && {
-        "WWW-Authenticate": `Bearer error="invalid_token", resource_metadata="${resourceMetadataUrlFor(c)}"`,
+        "WWW-Authenticate": `Bearer error="invalid_token", resource_metadata="${resourceMetadataUrlFor(c, publicOrigin)}"`,
       }),
       ...extraHeaders,
     },
@@ -121,6 +127,12 @@ function jsonError(
 
 export function pdppBlobsRoutes(deps: PdppBlobsRouteDeps): Hono {
   const app = new Hono();
+  const jsonError = (
+    c: Context,
+    err: PdppError,
+    reqId: string,
+    extraHeaders?: Record<string, string>,
+  ) => jsonErrorFor(deps.publicOrigin, c, err, reqId, extraHeaders);
   // Every failure on this route answers the unified §8 error body; a fault
   // is `api_error`, never the legacy handler's shape (RS item 6).
   app.onError((error, c) =>
@@ -171,9 +183,9 @@ export function pdppBlobsRoutes(deps: PdppBlobsRouteDeps): Hono {
       );
       return {
         error: jsonError(c, err, reqId, {
-          // Absolute, derived from this request's origin (RFC 9728 §5.1) --
-          // shares the records route's helper so the two cannot drift.
-          "WWW-Authenticate": `Bearer error="invalid_token", resource_metadata="${resourceMetadataUrlFor(c)}"`,
+          // Absolute, on the public origin (RFC 9728 §5.1) -- shares the
+          // records route's helper so the two cannot drift.
+          "WWW-Authenticate": `Bearer error="invalid_token", resource_metadata="${resourceMetadataUrlFor(c, deps.publicOrigin)}"`,
         }),
       };
     }

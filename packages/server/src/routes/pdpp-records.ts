@@ -343,7 +343,18 @@ export interface PdppRecordsRouteDeps {
     stream: string;
     recordKey: string;
   }) => Promise<OwnerRecordDeleteResult>;
+  /**
+   * The public origin the absolute URLs this surface hands out must name:
+   * the 401 challenge's `resource_metadata` and a served blob's `fetch_url`.
+   * Behind a TLS-terminating proxy or tunnel the listener sees `http://` in
+   * the request URL while clients reach the server over `https://`, so the
+   * request origin is wrong there. Absent: the request origin.
+   */
+  publicOrigin?: PdppPublicOrigin;
 }
+
+/** A pinned origin, or a per-request lookup so a late-bound one stays live. */
+export type PdppPublicOrigin = string | ((c: Context) => string);
 
 export interface PdppRouteLogger {
   error(payload: Record<string, unknown>, message: string): void;
@@ -519,7 +530,12 @@ function requireSubjectId(context: PdppTokenContext): string {
   return context.subjectId;
 }
 
-function sendError(c: Context, err: PdppError, reqId: string) {
+function sendPdppError(
+  c: Context,
+  err: PdppError,
+  reqId: string,
+  publicOrigin: PdppPublicOrigin | undefined,
+) {
   // Every 401 carries the challenge, whichever branch produced it.
   //
   // Previously only the missing-token branch built one, so a client holding a
@@ -537,7 +553,7 @@ function sendError(c: Context, err: PdppError, reqId: string) {
   }
   if (err.status === 401) {
     headers["WWW-Authenticate"] =
-      `Bearer error="invalid_token", resource_metadata="${resourceMetadataUrlFor(c)}"`;
+      `Bearer error="invalid_token", resource_metadata="${resourceMetadataUrlFor(c, publicOrigin)}"`;
   }
   // A refusal's machine-readable reason, outside the closed §8 error body.
   if (err.reason) headers["PDPP-Refusal-Reason"] = err.reason;
@@ -545,31 +561,50 @@ function sendError(c: Context, err: PdppError, reqId: string) {
 }
 
 /**
- * The RFC 9728 protected-resource metadata URL for THIS request's origin.
+ * The origin clients reach this server on: the configured public origin when
+ * there is one, else the request's own.
+ */
+function publicOriginFor(
+  c: Context,
+  publicOrigin: PdppPublicOrigin | undefined,
+): string {
+  const configured =
+    typeof publicOrigin === "function" ? publicOrigin(c) : publicOrigin;
+  return new URL(configured || c.req.url).origin;
+}
+
+/**
+ * The RFC 9728 protected-resource metadata URL on this server's public origin.
  *
  * RFC 9728 §5.1 requires `resource_metadata` to be a URI the client can
  * dereference. A relative path only resolves if the client already knows the
  * origin -- which an unauthenticated client bootstrapping discovery from a
- * failed read cannot be assumed to have. Deriving it from the request also
- * keeps it correct behind a tunnel or proxy, where a hardcoded origin would
- * point the client somewhere it cannot reach.
+ * failed read cannot be assumed to have. The configured public origin keeps
+ * it on `https://` behind a TLS-terminating proxy or tunnel, where the
+ * request URL says `http://`.
  */
-export function resourceMetadataUrlFor(c: Context): string {
+export function resourceMetadataUrlFor(
+  c: Context,
+  publicOrigin?: PdppPublicOrigin,
+): string {
   return new URL(
     "/.well-known/oauth-protected-resource",
-    new URL(c.req.url).origin,
+    publicOriginFor(c, publicOrigin),
   ).toString();
 }
 
 /**
  * The blob endpoint beside this router's mount (`<mount>/blobs`), absolute
- * from the request origin, for the `fetch_url` a served `blob_ref` carries
+ * on the public origin, for the `fetch_url` a served `blob_ref` carries
  * (spec-core §4 "Binary data", §8 "Get a blob").
  */
-function blobBaseFor(c: Context): string {
+function blobBaseFor(
+  c: Context,
+  publicOrigin: PdppPublicOrigin | undefined,
+): string {
   const url = new URL(c.req.url);
   const mount = url.pathname.slice(0, url.pathname.indexOf("/streams/"));
-  return `${url.origin}${mount}/blobs`;
+  return `${publicOriginFor(c, publicOrigin)}${mount}/blobs`;
 }
 
 function unauthorized(c: Context, reqId: string, resourceMetadataUrl: string) {
@@ -609,6 +644,8 @@ export function isThisServersOwner(
 
 export function pdppRecordsRoutes(deps: PdppRecordsRouteDeps): Hono {
   const app = new Hono();
+  const sendError = (c: Context, err: PdppError, reqId: string) =>
+    sendPdppError(c, err, reqId, deps.publicOrigin);
   // Metadata handlers also use the guarded reader. Preserve its typed refusal
   // when it throws outside a record handler's local try/catch.
   app.onError((error, c) => {
@@ -816,7 +853,13 @@ export function pdppRecordsRoutes(deps: PdppRecordsRouteDeps): Hono {
     const header = c.req.header("Authorization");
     const token = header?.match(/^Bearer\s+(.+)$/i)?.[1];
     if (!token) {
-      return { error: unauthorized(c, reqId, resourceMetadataUrlFor(c)) };
+      return {
+        error: unauthorized(
+          c,
+          reqId,
+          resourceMetadataUrlFor(c, deps.publicOrigin),
+        ),
+      };
     }
     let context;
     try {
@@ -1324,7 +1367,7 @@ export function pdppRecordsRoutes(deps: PdppRecordsRouteDeps): Hono {
           stream,
           context: context!,
           prefer: c.req.header("prefer"),
-          blobBase: blobBaseFor(c),
+          blobBase: blobBaseFor(c, deps.publicOrigin),
         },
       );
       const response = c.json(result.body, 200, {
@@ -1435,7 +1478,7 @@ export function pdppRecordsRoutes(deps: PdppRecordsRouteDeps): Hono {
             asClientRow(context!, found),
             scope.fields,
             tokenKind,
-            blobBaseFor(c),
+            blobBaseFor(c, deps.publicOrigin),
           ),
           200,
           { "Request-Id": reqId, "PDPP-Version": PDPP_VERSION },
@@ -1466,7 +1509,7 @@ export function pdppRecordsRoutes(deps: PdppRecordsRouteDeps): Hono {
           asClientRow(context!, toServedRow(found)),
           scope.fields,
           tokenKind,
-          blobBaseFor(c),
+          blobBaseFor(c, deps.publicOrigin),
         ),
         200,
         { "Request-Id": reqId, "PDPP-Version": PDPP_VERSION },

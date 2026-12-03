@@ -568,6 +568,17 @@ export function createApp(deps: AppDeps): Hono {
   }
 
   if (deps.pdpp) {
+    // The absolute URLs the resource surface hands out (401 challenge, blob
+    // `fetch_url`) name the public origin, so they stay `https://` behind a
+    // TLS-terminating proxy or tunnel where the request URL says `http://`.
+    // A caller on the loopback listener keeps the origin it used, as MCP
+    // discovery does.
+    const pdppPublicOrigin = (c: Context): string =>
+      arrivedOnLoopbackListener(c, listeners)
+        ? new URL(c.req.url).origin
+        : typeof deps.serverOrigin === "function"
+          ? deps.serverOrigin()
+          : deps.serverOrigin;
     // Not a reader surface: `empty` is the binding precondition the
     // store itself enforces (no canonical row or history), so it reads the
     // store, never `reads`. A pending or conflict-hidden row does not change it.
@@ -616,6 +627,7 @@ export function createApp(deps: AppDeps): Hono {
         refreshHeldSources: deps.pdpp.refreshHeldSources,
         bindingStore: deps.pdpp.bindingStore,
         configuredMethods: deps.pdpp.configuredMethods,
+        publicOrigin: pdppPublicOrigin,
         // An `api_error` on the resource surface is a server fault and must
         // leave a correlatable line behind; the route never reaches the
         // global onError below, because it maps its own errors.
@@ -708,6 +720,7 @@ export function createApp(deps: AppDeps): Hono {
         },
         readBlobBytes: deps.pdpp.readBlobBytes,
         chainEnforcement: deps.pdpp.chainEnforcement,
+        publicOrigin: pdppPublicOrigin,
       }),
     );
     app.route(
