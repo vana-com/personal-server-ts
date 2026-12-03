@@ -71,3 +71,32 @@ export interface SqlDriver {
 
 /** The connection an HTTP read uses: the read connection if the host has one. */
 export const readerOf = (db: SqlDriver): SqlReader => db.reads ?? db;
+
+type Check = () => void;
+export type CheckedBatch = (
+  statements: readonly SqlStatement[],
+  check?: Check,
+) => ReturnType<SqlDriver["batch"]>;
+
+const checkedBatches = new WeakMap<SqlDriver, CheckedBatch>();
+
+/** Core's database decorators carry the check through any pre-write waits.
+ * At the physical driver's boundary, checking and submission share a turn. */
+export function forwardBatchChecks(
+  driver: SqlDriver,
+  dispatch: CheckedBatch,
+): SqlDriver {
+  checkedBatches.set(driver, dispatch);
+  return driver;
+}
+
+export async function submitBatch(
+  driver: SqlDriver,
+  statements: readonly SqlStatement[],
+  check?: Check,
+): ReturnType<SqlDriver["batch"]> {
+  const dispatch = check && checkedBatches.get(driver);
+  if (dispatch) return dispatch(statements, check);
+  check?.();
+  return driver.batch(statements);
+}

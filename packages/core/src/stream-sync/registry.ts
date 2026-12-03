@@ -356,7 +356,7 @@ export function createGatewayStreamSyncRegistry(
     }
     return JSON.parse(text);
   }
-  const observe = createRegistryObservationTracker();
+  const { observe, observedHead } = createRegistryObservationTracker();
   const pageSize = options.listPageSize ?? 500;
 
   type OwnerRow = { scope: string; read: ControlRead };
@@ -630,6 +630,7 @@ export function createGatewayStreamSyncRegistry(
   }
 
   return {
+    observedHead,
     async read(scope, signal) {
       const observed = nextRegistryObservation();
       const id = computeDataPointId(options.ownerAddress, scope);
@@ -950,7 +951,7 @@ function parseDelta(
   since: ChangeCursor,
   cursor: ChangeCursor,
   observed: number,
-  observe: ReturnType<typeof createRegistryObservationTracker>,
+  observe: ReturnType<typeof createRegistryObservationTracker>["observe"],
 ): RegistryChangeDelta | undefined {
   const delta = asRecord(value);
   // Equality only: the gateway answers for the `since` it was sent.

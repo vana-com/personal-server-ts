@@ -147,7 +147,12 @@ export async function recommitApplied(
             },
           ],
         },
-        { check: () => assertDeleteEpoch(deps.db, context.connector, epoch) },
+        {
+          async check() {
+            await assertDeleteEpoch(deps.db, context.connector, epoch);
+            deps.assertLogObservation?.();
+          },
+        },
       );
     } catch (error) {
       if (!(error instanceof RegistryStampAheadError)) throw error;

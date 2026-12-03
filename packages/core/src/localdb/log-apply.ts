@@ -1,7 +1,8 @@
 import {
+  guardLogWrites,
+  observedRegistryHint,
   observeLogGeneration,
   readCurrentLog,
-  rememberLogObservation,
 } from "./log-observation.js";
 import {
   readDeclarationBoundary,
@@ -182,6 +183,7 @@ export interface LogApplyContext {
    * different head at this device's position before trusting it.
    */
   readonly read?: Awaited<ReturnType<LocalSyncDeps["registry"]["read"]>>;
+  readonly controlRead?: Awaited<ReturnType<LocalSyncDeps["registry"]["read"]>>;
 }
 
 /**
@@ -201,13 +203,20 @@ export async function applyLog(
   // A log that does not continue this device's history: put back what only
   // that history held, then read the log from where both agree. Once per
   // pass: a log that diverges again under the second read is refused.
+  const originalDeps = deps;
   const rebase = async (registry: readonly SegmentRef[], why: string) => {
     if (rebased) throw new LogDivergedError(why);
     await rebaseOnLog(deps, connectionId, context, local, registry);
-    return applyLog(deps, connectionId, { ...context, read: undefined }, true);
+    return applyLog(
+      originalDeps,
+      connectionId,
+      { ...context, read: undefined },
+      true,
+    );
   };
   const lastRef = local.refs.at(-1);
-  let read = await readCurrentLog(deps, connectionId, scope, context.read);
+  const hint = context.read && observedRegistryHint(deps, scope, context.read);
+  let read = await readCurrentLog(deps, connectionId, scope, hint);
   let classification = classifyStreamRow(read, context.hashes);
   if (
     read.found &&
@@ -216,12 +225,12 @@ export async function applyLog(
         lastRef?.dataHash.toLowerCase() !== read.dataHash.toLowerCase() &&
         (lastRef?.position === local.position ||
           classification !== "tombstoned"))) &&
-    read === context.read
+    read === hint
   ) {
     read = await readCurrentLog(deps, connectionId, scope);
     classification = classifyStreamRow(read, context.hashes);
   }
-  rememberLogObservation(deps, connectionId, read);
+  deps = guardLogWrites(deps, connectionId, scope, read, context);
   const [bootstrap] = await deps.db.query<{ generation: number; base: number }>(
     "SELECT generation,base FROM bootstrap_load WHERE connection_id=?",
     [connectionId],
@@ -464,7 +473,9 @@ export async function applyLog(
       );
   }
   const missingHead =
-    head.position === local.position && lastRef?.position !== local.position;
+    local.position > head.base &&
+    local.position <= head.position &&
+    lastRef?.position !== local.position;
   // An older lifetime could leave only a cursor at this position. Replay the
   // current lifetime from its snapshot and tail instead of skipping its head.
   const since = missingHead ? head.base : local.position;

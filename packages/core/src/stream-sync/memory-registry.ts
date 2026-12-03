@@ -75,15 +75,17 @@ export class MemoryStreamSyncRegistry implements StreamSyncRegistry {
   /** A test holds the caller here: the registry committed, the caller has not heard. */
   afterPost?: (request: SignedRegistryPost) => Promise<void>;
 
-  private readonly observe = createRegistryObservationTracker();
+  private readonly observation = createRegistryObservationTracker();
+  readonly observedHead = this.observation.observedHead;
 
   async read(scope: string): Promise<ControlRead> {
     const observed = nextRegistryObservation();
     await this.beforeRead?.(scope);
     const rows = this.versions.get(scope);
-    if (!rows?.length) return this.observe(scope, { found: false }, observed);
+    if (!rows?.length)
+      return this.observation.observe(scope, { found: false }, observed);
     const head = rows[rows.length - 1]!;
-    return this.observe(
+    return this.observation.observe(
       scope,
       {
         found: true,

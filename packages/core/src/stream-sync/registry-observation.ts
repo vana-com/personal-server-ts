@@ -1,4 +1,8 @@
-import type { ControlRead } from "@opendatalabs/personal-server-ts-stream-sync";
+import {
+  isLogStream,
+  parseScope,
+  type ControlRead,
+} from "@opendatalabs/personal-server-ts-stream-sync";
 
 // Sequence numbers identify overlapping requests in this process. Authority
 // comes from registry facts, since a restore can reuse a log position.
@@ -6,9 +10,10 @@ let sequence = 0;
 interface RegistryObservation {
   started: number;
   received: number;
-  log?: ReceivedLog;
+  scope?: string;
+  heads?: ReadonlyMap<string, ReceivedHead>;
 }
-interface ReceivedLog {
+interface ReceivedHead {
   head: ControlRead;
   received: number;
   conflict: number;
@@ -27,7 +32,7 @@ export function markRegistryObservation(
   return read;
 }
 
-function sameHead(a: ControlRead, b: ControlRead): boolean {
+export function sameRegistryHead(a: ControlRead, b: ControlRead): boolean {
   if (!a.found || !b.found) return a.found === b.found;
   return (
     a.version === b.version &&
@@ -40,22 +45,29 @@ function sameHead(a: ControlRead, b: ControlRead): boolean {
 /** The registry adapter is bound to one owner and endpoint. All of its listing,
  * point-read and change-feed replies update the same per-log observations. */
 export function createRegistryObservationTracker() {
-  const logs = new Map<string, ReceivedLog>();
-  return (scope: string, read: ControlRead, started: number): ControlRead => {
-    markRegistryObservation(read, started);
-    if (!scope.endsWith(".~log")) return read;
-    const observation = observed.get(read)!;
-    let log = logs.get(scope);
-    if (!log) {
-      log = { head: read, received: observation.received, conflict: 0 };
-      logs.set(scope, log);
-    } else {
-      if (!sameHead(log.head, read)) log.conflict = log.received;
-      log.head = read;
-      log.received = observation.received;
-    }
-    observation.log = log;
-    return read;
+  const heads = new Map<string, ReceivedHead>();
+  return {
+    observe(scope: string, read: ControlRead, started: number): ControlRead {
+      const parsed = parseScope(scope);
+      if (!parsed || (parsed.kind === "stream" && !isLogStream(parsed.stream)))
+        return read;
+      markRegistryObservation(read, started);
+      const observation = observed.get(read)!;
+      let head = heads.get(scope);
+      if (!head) {
+        head = { head: read, received: observation.received, conflict: 0 };
+        heads.set(scope, head);
+      } else {
+        if (!sameRegistryHead(head.head, read)) head.conflict = head.received;
+        head.head = read;
+        head.received = observation.received;
+      }
+      observation.scope = scope;
+      observation.heads = heads;
+      return read;
+    },
+    observedHead: (scope: string): ControlRead | undefined =>
+      heads.get(scope)?.head,
   };
 }
 
@@ -65,12 +77,25 @@ export function registryObservation(
   return observed.get(read);
 }
 
-/** Different facts, or a response overlapping a conflicting response, need
- * a point read. A later arrival alone does not make its contents newer. */
 export function logObservationConflicts(read: ControlRead): boolean {
   const observation = observed.get(read);
-  const log = observation?.log;
+  const head = observation?.scope && observation.heads?.get(observation.scope);
   return (
-    !!log && (!sameHead(log.head, read) || observation.started < log.conflict)
+    !!head &&
+    (!sameRegistryHead(head.head, read) || observation.started < head.conflict)
+  );
+}
+
+/** The commit check deals with receipts after selection, not request overlap. */
+export function observationChangedSinceSelection(
+  read: ControlRead,
+  selected: number,
+): boolean {
+  const observation = observed.get(read);
+  const head = observation?.scope && observation.heads?.get(observation.scope);
+  return (
+    !!head &&
+    (head.conflict > selected ||
+      (head.received > selected && !sameRegistryHead(head.head, read)))
   );
 }

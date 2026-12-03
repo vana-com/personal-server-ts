@@ -28,6 +28,8 @@ export interface LocalSyncDeps {
   /** Force the shared-table finish for a measured shadow comparison. */
   readonly bootstrapFirstLoadFinish?: "copy";
   readonly db: SqlDriver;
+  /** Local log observation check for the remote restore CAS. */
+  readonly assertLogObservation?: () => void;
   /**
    * Set by the caller of one apply attempt: the streams that attempt marks
    * failed are added here, for the attempt's own report (`syncConnection`).

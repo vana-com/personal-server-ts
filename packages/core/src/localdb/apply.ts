@@ -19,11 +19,16 @@ import type { ConnectionQueue, LocalSyncDeps } from "./deps.js";
 import { createApplyMeter } from "./apply-meter.js";
 import { captureDeleteEpochs, fenceApply } from "./delete-epoch.js";
 import { readLogState } from "./log-state.js";
+import {
+  forwardBatchChecks,
+  submitBatch,
+  type CheckedBatch,
+} from "./driver.js";
 import { applyLog } from "./log-apply.js";
 import {
+  LogObservationChanged,
   observeLogGeneration,
   readCurrentLog,
-  rememberLogObservation,
 } from "./log-observation.js";
 import { insideQueue } from "./slot.js";
 import { installControl } from "./lifetime.js";
@@ -163,6 +168,15 @@ function launch(
 function runFlight(deps: LocalSyncDeps, id: string, flight: Flight) {
   const meter = createApplyMeter();
   const began = performance.now();
+  const batch: CheckedBatch = (statements, check) =>
+    meter.time("write", () => submitBatch(deps.db, statements, check));
+  const db = new Proxy(deps.db, {
+    get(target, prop) {
+      if (prop === "batch") return batch;
+      const member = Reflect.get(target, prop) as unknown;
+      return typeof member === "function" ? member.bind(target) : member;
+    },
+  });
   const measured: LocalSyncDeps = {
     ...deps,
     registry: {
@@ -178,15 +192,7 @@ function runFlight(deps: LocalSyncDeps, id: string, flight: Flight) {
       decrypt: (scope, cipher) =>
         meter.time("decrypt", () => deps.keys.decrypt(scope, cipher)),
     },
-    db: new Proxy(deps.db, {
-      get(target, prop) {
-        if (prop === "batch")
-          return (statements: Parameters<typeof target.batch>[0]) =>
-            meter.time("write", () => target.batch(statements));
-        const member = Reflect.get(target, prop) as unknown;
-        return typeof member === "function" ? member.bind(target) : member;
-      },
-    }),
+    db: forwardBatchChecks(db, batch),
   };
   const reuse: Reuse = { partial: false };
   return runJob(measured, id, flight, reuse)
@@ -295,10 +301,8 @@ async function runJob(
         initial.kind === "absent" &&
         logResult.status === "fulfilled" &&
         !logResult.value.found
-      ) {
-        rememberLogObservation(locked, id, logResult.value);
+      )
         return { kind: "applied" } as const;
-      }
       if (initial.kind === "deleted") {
         await clearPartial(
           fenceApply(
@@ -343,6 +347,7 @@ async function runJob(
           keyCheck,
           hashes,
           read: logResult.value,
+          controlRead: initial.observation,
         },
       );
       // A pass that ran to its end has applied the log through the position it
@@ -358,13 +363,20 @@ async function runJob(
       );
       return { kind: "applied" } as const;
     };
+    const runApply = () =>
+      deps.sourceAdmission
+        ? deps.sourceAdmission.write({ connector: connection.connector }, apply)
+        : apply();
     try {
-      return deps.sourceAdmission
-        ? await deps.sourceAdmission.write(
-            { connector: connection.connector },
-            apply,
-          )
-        : await apply();
+      try {
+        return await runApply();
+      } catch (error) {
+        if (!(error instanceof LogObservationChanged)) throw error;
+        // Keep the connection turn. Retry once with point reads of both rows.
+        flight.listed = undefined;
+        flight.observedControl = undefined;
+        return await runApply();
+      }
     } catch (error) {
       if (error instanceof SourceWriteFencedError)
         return { kind: "deferred", reason: "pending-delete" } as const;
@@ -521,7 +533,7 @@ async function control(
   );
   if (state.kind === "active")
     observeLogGeneration(deps, id, state.generation, previousGeneration);
-  return state;
+  return { ...state, observation: read };
 }
 
 /**

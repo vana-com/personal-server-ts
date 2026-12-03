@@ -1,8 +1,17 @@
-import type { ControlRead } from "@opendatalabs/personal-server-ts-stream-sync";
+import {
+  classifyControl,
+  controlScope,
+  type ControlRead,
+} from "@opendatalabs/personal-server-ts-stream-sync";
+import { preserveScratchDriver } from "./delete-epoch.js";
+import { submitBatch, type SqlStatement } from "./driver.js";
+import type { LogApplyContext } from "./log-apply.js";
 import {
   logObservationConflicts,
   markRegistryObservation,
   nextRegistryObservation,
+  observationChangedSinceSelection,
+  sameRegistryHead,
   registryObservation,
 } from "../stream-sync/registry-observation.js";
 import type { ConnectionQueue, LocalSyncDeps } from "./deps.js";
@@ -11,7 +20,7 @@ import { rootConnectionQueue } from "./slot.js";
 // Hints and turns live in one process. The queue is owned by the open database,
 // including its inline turns and the reader/writer wrappers used during apply.
 interface ConnectionObservation {
-  processed?: number;
+  invalidatedBefore?: number;
   generation?: number;
 }
 const observations = new WeakMap<
@@ -41,7 +50,7 @@ export function invalidateLogHints(
   deps: LocalSyncDeps,
   connectionId: string,
 ): void {
-  connectionObservation(deps, connectionId).processed =
+  connectionObservation(deps, connectionId).invalidatedBefore =
     nextRegistryObservation();
 }
 
@@ -70,15 +79,12 @@ export function logHintIsStale(
   hint: ControlRead,
 ): boolean {
   const observed = registryObservation(hint);
-  const last = connectionObservation(deps, connectionId).processed;
-  // Overlap leaves the registry order unknown. Reusing the very same
-  // observation is safe until a different one has been processed.
+  const boundary =
+    connectionObservation(deps, connectionId).invalidatedBefore ?? 0;
   return (
     observed === undefined ||
-    logObservationConflicts(hint) ||
-    (last !== undefined &&
-      observed.received !== last &&
-      observed.started < last)
+    observed.started < boundary ||
+    logObservationConflicts(hint)
   );
 }
 
@@ -89,7 +95,10 @@ export async function readCurrentLog(
   scope: string,
   hint?: ControlRead,
 ): Promise<ControlRead> {
-  if (hint && !logHintIsStale(deps, connectionId, hint)) return hint;
+  if (hint) {
+    const received = observedRegistryHint(deps, scope, hint);
+    if (!logHintIsStale(deps, connectionId, received)) return received;
+  }
   const started = nextRegistryObservation();
   const read = await deps.registry.read(scope);
   return registryObservation(read)
@@ -97,17 +106,76 @@ export async function readCurrentLog(
     : markRegistryObservation({ ...read }, started);
 }
 
-/** Advance the fence before writes, including on no-op or partial applies. */
-export function rememberLogObservation(
+export class LogObservationChanged extends Error {
+  constructor() {
+    super("Registry log or control changed before apply could land");
+  }
+}
+
+/** Recover the original observation of a copied reply only when the adapter
+ * can attest to the same received head. Unknown hints are read again. */
+export function observedRegistryHint(
+  deps: LocalSyncDeps,
+  scope: string,
+  hint: ControlRead,
+): ControlRead {
+  if (registryObservation(hint)) return hint;
+  const current = deps.registry.observedHead?.(scope);
+  return current && sameRegistryHead(current, hint) ? current : hint;
+}
+
+/** Guard all writes in an apply, including progressive and keyed cursor
+ * writes. The synchronous check and atomic driver submission share a turn. */
+export function guardLogWrites(
   deps: LocalSyncDeps,
   connectionId: string,
+  scope: string,
   read: ControlRead,
-): void {
-  const observation = registryObservation(read);
-  if (!observation) return;
-  const connection = connectionObservation(deps, connectionId);
-  connection.processed = Math.max(
-    connection.processed ?? 0,
-    observation.received,
-  );
+  { connector, ns, generation, hashes, controlRead }: LogApplyContext,
+): LocalSyncDeps {
+  const selected =
+    registryObservation(read)?.received ?? nextRegistryObservation();
+  const boundary = connectionObservation(deps, connectionId).invalidatedBefore;
+  const controlId = controlScope(connector, ns);
+  const control = controlRead
+    ? observedRegistryHint(deps, controlId, controlRead)
+    : deps.registry.observedHead?.(controlId);
+  const controlReceived = control && registryObservation(control)?.received;
+  const check = () => {
+    const latestLog = deps.registry.observedHead?.(scope);
+    const latestControl = deps.registry.observedHead?.(controlId);
+    const newControl =
+      latestControl &&
+      (registryObservation(latestControl)?.received ?? 0) >
+        (controlReceived ?? selected);
+    const state = newControl && classifyControl(latestControl, hashes);
+    const controlChanged =
+      (state && (state.kind !== "active" || state.generation !== generation)) ||
+      (control &&
+        controlReceived &&
+        observationChangedSinceSelection(control, controlReceived));
+    if (
+      controlChanged ||
+      connectionObservation(deps, connectionId).invalidatedBefore !==
+        boundary ||
+      logObservationConflicts(read) ||
+      observationChangedSinceSelection(read, selected) ||
+      (latestLog &&
+        (registryObservation(latestLog)?.received ?? 0) > selected &&
+        !sameRegistryHead(latestLog, read))
+    )
+      throw new LogObservationChanged();
+  };
+  const original = deps.db;
+  const db = new Proxy(original, {
+    get(target, property) {
+      if (property === "batch")
+        return (statements: readonly SqlStatement[]) =>
+          submitBatch(target, statements, check);
+      const value = Reflect.get(target, property) as unknown;
+      return typeof value === "function" ? value.bind(target) : value;
+    },
+  });
+  preserveScratchDriver(db, original);
+  return { ...deps, db, assertLogObservation: check };
 }

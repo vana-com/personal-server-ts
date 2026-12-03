@@ -21,6 +21,7 @@ import {
   controlScope,
   deriveKeyCheck,
   isLogStream,
+  logScope,
   parseScope,
   type ControlHashes,
   type ControlRead,
@@ -39,7 +40,11 @@ import {
 import { hasPendingLogPublication, publishLog } from "./log-publish.js";
 import type { LocalSyncDeps } from "./deps.js";
 import { applyLog } from "./log-apply.js";
-import { logHintIsStale } from "./log-observation.js";
+import {
+  LogObservationChanged,
+  logHintIsStale,
+  observedRegistryHint,
+} from "./log-observation.js";
 import { readLogState } from "./log-state.js";
 import { purgeConnection } from "./purge.js";
 import {
@@ -227,6 +232,11 @@ export async function applyRegistryDelta(
     ),
     ...logs.map(({ id, rows, read, generation, create }) =>
       startLogApply(id, async () => {
+        read = observedRegistryHint(
+          deps,
+          logScope(rows.connector, rows.ns),
+          read,
+        );
         // An overtaken delta no longer proves its cursor. The full cycle
         // re-reads the registry rather than settling from this older row.
         if (logHintIsStale(deps, id, read)) return false;
@@ -261,6 +271,14 @@ export async function applyRegistryDelta(
         // registry has moved past this delta, and the cycle reads where it
         // stands now. (`applyLog` would take the row as a rollback and fail.)
         if (!read.found || before > read.version) return false;
+        const control =
+          deps.registry.observedHead?.(controlScope(rows.connector, rows.ns)) ??
+          rows.control;
+        if (control) {
+          const state = classifyControl(control, hashes);
+          if (state.kind !== "active" || state.generation !== generation)
+            return false;
+        }
         try {
           await applyLog(
             fenceApply(
@@ -276,10 +294,15 @@ export async function applyRegistryDelta(
               keyCheck,
               hashes,
               read,
+              controlRead: control,
             },
           );
         } catch (error) {
-          if (error instanceof DeleteEpochChanged) return false;
+          if (
+            error instanceof DeleteEpochChanged ||
+            error instanceof LogObservationChanged
+          )
+            return false;
           throw error;
         }
         const after = (await readLogState(deps, id)).position;
