@@ -235,7 +235,7 @@ observation, and completion are separate actions. Revocation can occur between
 any two actions. `PipelineGood.cfg` checks `CapturedOnly`,
 `DoneImpliesObservedAbsence`, `NoRetirementHooks`, `AuthorityAtEveryEffect`,
 `AcknowledgedBeforeErase` and `UnsyncedCaptured`.
-The eight `Pipeline*.cfg` mutants remove one of those controls. The original
+The nine `Pipeline*.cfg` mutants remove one of those controls. The original
 `LegacyRetire.tla` configurations remain as controls for the route's intent,
 head fencing, current connection isolation, and permanent import fence.
 
@@ -250,11 +250,12 @@ path can prove full artifact absence without generation-tagged storage.
 
 ### Pipeline verification results
 
-TLC 2.19, four workers, `MaxB = MaxW = 1`, run under `nice -n 19`:
+TLC 2.19 used four workers and `MaxB = MaxW = 1`. The runner used
+`nice -n 19`, `ionice -c3` and the shared heavy-run lock.
 
 | Configuration                     | Result                                            |
 | --------------------------------- | ------------------------------------------------- |
-| `PipelineGood`                    | Pass: 63 generated, 55 distinct states; depth 22. |
+| `PipelineGood`                    | Pass. 89 generated, 75 distinct states, depth 22. |
 | `PipelineCaptureReadds`           | Fails `CapturedOnly`.                             |
 | `PipelineAbsentMeansDone`         | Fails `DoneImpliesObservedAbsence`.               |
 | `PipelineSkippedMeansClean`       | Fails `DoneImpliesObservedAbsence`.               |
@@ -263,11 +264,13 @@ TLC 2.19, four workers, `MaxB = MaxW = 1`, run under `nice -n 19`:
 | `PipelineGateLocalLoopOnce`       | Fails `AuthorityAtEveryEffect`.                   |
 | `PipelineMalformedEchoRetried`    | Fails `AcknowledgedBeforeErase`.                  |
 | `PipelineUnsyncedByCounter`       | Fails `UnsyncedCaptured`.                         |
+| `PipelineForeignAuthorizesErase`  | Fails `AcknowledgedBeforeErase`.                  |
 
-The retained original `Good` control was rerun with the same worker and import
-bounds: 62,676,431 generated, 13,846,227 distinct states; depth 27; no errors.
+The historical `Good` control previously passed with the same worker and import
+bounds. It reached 62,676,431 generated, 13,846,227 distinct states and depth 27.
 The pipeline model fixes two captured rows, one replacement identity and two
-remote keys. It does not model file generations or claim artifact absence.
+remote keys, all for a scope captured with a live gateway head. Tests exercise
+cleanup for scopes captured with an already-deleted head.
 
 ### Durable acknowledgement and causal capture
 
@@ -281,7 +284,7 @@ Captured row identities stay fixed while acknowledgement fields advance.
 The pipeline model separates journal issuance, gateway commit, reply and
 restart. `AcknowledgedBeforeErase` requires an accepted acknowledgement before
 any erase or completion. `PipelineMalformedEchoRetried` bypasses the restart
-guard and violates it (72 generated, 63 distinct states; depth 22).
+guard and violates it.
 
 Capture now models a registered row at gateway version 2, an unsynced row at
 device-local counter 99 without a re-add marker, and an unsynced re-add whose
@@ -290,38 +293,18 @@ counter bound. `UnsyncedCaptured` requires the original unsynced row in the
 manifest. `PipelineUnsyncedByCounter` wrongly applies the counter bound to
 every row and violates it (2 generated, 2 distinct states; depth 2).
 
-All configurations were rerun with Java, TLC 2.19, four workers and nice 19.
-Both good controls pass; every retained mutant and reachability probe fails
-its configured invariant or property as expected. The original `Good`
-control remains 62,676,431 generated, 13,846,227 distinct states; depth 27.
-The extended `PipelineGood` control is 63 generated, 55 distinct; depth 22.
+### A foreign tombstone after a live pin
 
-### Preflight exits without sending
+`ForeignBeforeSend` installs pin+1 after capture and before the worker reads
+the head. `ReadForeign` blocks the pass. The `PipelineForeignAuthorizesErase`
+mutant treats the matching version as sufficient. TLC reaches the first blob
+erase in nine states while `requested` is false and the acknowledgement is
+still `none`.
 
-`NotSent` models a foreign pin+1 tombstone arriving before transport preflight.
-It restores the prior journal state without issuing a new DELETE. `ReadForeign`
-represents the next pass, which can accept the foreign tombstone only when no
-earlier send remains unconfirmed.
-`DefiniteNotSentDoesNotIssue` requires that the not-yet-sent path issued no
-request. `RetryNoReply` models an earlier ambiguous attempt, and
-`NotSentPreservesAmbiguity` requires that a not-sent retry keeps that earlier
-attempt unconfirmed. `AcknowledgedBeforeErase` permits either an accepted echo
-or a foreign head with no earlier attempted send. Ambiguous sends still require
-an accepted echo.
-
-The nine pipeline configurations were rerun with Java, TLC 2.19, four workers,
-nice 19 and the shared heavy-run lock. `PipelineGood` passes with 118 generated
-states, 103 distinct states and depth 22. All eight mutants still fail their
-configured invariants. The original intent model was unchanged in this run.
-
-### Rejected preflight
-
-`PreflightFailure` separately models a lookup or signer rejection before issuance,
-including a rejection after revocation. It restores the preceding acknowledgement
-without issuing a request; `ForeignAfterFailure` lets a subsequent pass observe a
-foreign pin+1 tombstone. An earlier ambiguous send remains unconfirmed.
-
-All nine pipeline configurations were rerun with Java, four workers, nice 19 and
-the shared heavy-run lock. `PipelineGood` passes with 126 generated states,
-107 distinct states and depth 22. Each of the eight mutants still violates its
-configured invariant. The original intent model was unchanged.
+`NotSent` models another writer installing pin+1 just before transport
+preflight. `PreflightFailure` models a lookup or signing failure, including
+after revocation. Both restore the preceding acknowledgement without issuing
+a DELETE. `NotSentPreservesAmbiguity` checks that an earlier ambiguous attempt
+stays unconfirmed. `NotApplied` models our DELETE receiving a definitive
+rejection after another writer installs pin+1. `NotAppliedRemainsBlocked`
+checks that the persisted verdict is terminal.
