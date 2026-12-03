@@ -86,7 +86,7 @@ it("publishes only upserts from an unfinished stream next to a finished inventor
     "complete",
     [
       { stream: "s0", id: "finished" },
-      { stream: "s1", id: "read" },
+      { stream: "s1", id: "unread" },
     ],
     { checkpoints: { s0: "finished-0", s1: "finished-1" } },
   );
@@ -94,8 +94,14 @@ it("publishes only upserts from an unfinished stream next to a finished inventor
   await reader.cycle();
   expect(await reader.records()).toEqual([
     's0/finished={"id":"finished"}',
-    's1/read={"id":"read"}',
+    's1/unread={"id":"unread"}',
   ]);
+  expect(
+    await reader.db.query(
+      "SELECT record_key FROM log_tombstones WHERE connection_id = ? AND stream = 's1' AND record_key = 'read'",
+      [CONNECTION_ID],
+    ),
+  ).toEqual([{ record_key: "read" }]);
   expect(await writer.sync.intake.checkpoint(CONNECTOR)).toMatchObject({
     streams: { s0: { state: "finished-0" }, s1: { state: "finished-1" } },
   });
@@ -106,7 +112,9 @@ it.each([false, true])(
   async (deleted) => {
     const w = await world({ streams: 1 });
     const writer = await w.device("writer");
-    await writer.run("initial", [{ stream: "s0", id: "old" }]);
+    await writer.run("initial", [{ stream: "s0", id: "old" }], {
+      checkpoints: { s0: "initial" },
+    });
     await writer.cycle();
     await writer.sync.intake.begin("held", {
       connector: CONNECTOR,
@@ -117,7 +125,10 @@ it.each([false, true])(
     });
     await writer.sync.intake.batch("held", {
       batch: 0,
-      records: [{ stream: "s0", data: { id: "read" } }],
+      records: [
+        { stream: "s0", data: { id: "read" } },
+        { stream: "s0", op: "delete", data: { id: "old" } },
+      ],
     });
     if (deleted) await writer.sync.deleter.requestConnectionDelete(CONNECTOR);
     const result = writer.sync.intake.end("held", {
@@ -143,8 +154,9 @@ it.each([false, true])(
     } else {
       await expect(result).resolves.toMatchObject({
         result: "queued",
-        outcome: "failed",
+        outcome: "retry_pending",
         coveredStreams: [],
+        unconfirmed: true,
         streamStatus: { s0: "held" },
       });
     }
@@ -152,6 +164,10 @@ it.each([false, true])(
     expect(await writer.records()).toEqual(
       deleted ? [] : ['s0/old={"id":"old"}', 's0/read={"id":"read"}'],
     );
+    if (!deleted)
+      expect(await writer.sync.intake.checkpoint(CONNECTOR)).toMatchObject({
+        streams: { s0: { state: "initial" } },
+      });
   },
 );
 

@@ -1076,7 +1076,7 @@ it.each([
   ["singleton_presence", true],
   ["snapshot_import_receipt", false],
 ] as const)(
-  "handles a held %s record (publish while collecting: %s)",
+  "upserts a held %s record and preserves its cursor (publish while collecting: %s)",
   async (coverageStrategy, publishWhileCollecting) => {
     const f = await fixture(publishWhileCollecting);
     const decl = {
@@ -1088,13 +1088,21 @@ it.each([
       batch: 0,
       records: [{ stream: "items", data: { id: "one", details: "complete" } }],
     });
-    await f.end.end("initial", endRequest({ lastBatch: 0, live: ["items"] }));
+    await f.end.end(
+      "initial",
+      endRequest({
+        lastBatch: 0,
+        live: ["items"],
+        checkpoints: { items: "initial" },
+      }),
+    );
     await f.store.begin(
       "held",
       {
         ...request,
         observedAt: 50,
         selectedStreams: ["items"],
+        wantFull: true,
       },
       decl,
     );
@@ -1116,16 +1124,17 @@ it.each([
       wholeStreamEvidence: [],
     });
     expect(result).toMatchObject({
-      result: coverageStrategy === "singleton_presence" ? "aborted" : "queued",
+      result: "queued",
+      outcome: "failed",
+      coveredStreams: [],
+      provenFullStreams: [],
       streamStatus: { items: "held" },
     });
     expect(await f.db.query("SELECT body FROM records")).toEqual([
-      {
-        body:
-          coverageStrategy === "singleton_presence"
-            ? '{"details":"complete","id":"one"}'
-            : '{"id":"one"}',
-      },
+      { body: '{"id":"one"}' },
+    ]);
+    expect(await f.db.query("SELECT checkpoint FROM connections")).toEqual([
+      { checkpoint: '{"items":"initial"}' },
     ]);
   },
 );

@@ -294,7 +294,6 @@ export function createRunEndStore(deps: LocalSyncDeps): RunEndStore {
             !covered.has(stream.stream) &&
             Object.hasOwn(req.streams, stream.stream) &&
             !req.streams[stream.stream]!.preflightExclusion &&
-            stream.coverage_strategy !== "singleton_presence" &&
             stream.upserts > 0
           );
         };
@@ -475,16 +474,11 @@ export function createRunEndStore(deps: LocalSyncDeps): RunEndStore {
           // A run that admitted its batches has its upserts in `records` already,
           // except a stream with rows staged and not admitted. Admitted upserts
           // of an uncovered stream stay: publish while collecting shows rows
-          // before the run ends. Singleton records always wait for end.
+          // before the run ends.
           // Held rows can reach end after another device deleted a key.
           if (keepUpserts && run.admitting === 1 && stream.unadmitted === 1)
             lateAdmission = true;
-          if (
-            keepUpserts &&
-            (run.admitting !== 1 ||
-              stream.unadmitted === 1 ||
-              stream.coverage_strategy === "singleton_presence")
-          )
+          if (keepUpserts && (run.admitting !== 1 || stream.unadmitted === 1))
             statements.push({
               sql: `INSERT INTO incoming (op, stream, pk_hash, record_key, stamp_o, stamp_r, body, body_sha256, first_o)
               SELECT ?, stream, pk_hash, record_key, ?, ?, body, body_sha256, ?
