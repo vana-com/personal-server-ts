@@ -713,6 +713,7 @@ describe("phone-sized full collection publication", () => {
       expect(confirmation.streams).toHaveLength(6);
       expect(confirmation.state).toBe("published");
       expect(upserts).toHaveLength(expectedUpserts);
+      expect(sqlCalls.queries).toBeLessThanOrEqual(65);
     }
   });
 });

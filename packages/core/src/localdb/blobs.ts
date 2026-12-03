@@ -311,6 +311,19 @@ async function someRecordNamesBlob(
  * known to be published (E.1). Local reads only, paged by metadata: no blob
  * payload is read. The result is the whole input of `uploadBlobs`.
  */
+/** Avoid asking every stream for attachments when none have local bytes. */
+export async function streamsWithLocalBlobs(
+  deps: LocalSyncDeps,
+  connectionId: string,
+): Promise<ReadonlySet<string>> {
+  const rows = await deps.db.query<{ stream: string }>(
+    `SELECT DISTINCT f.stream FROM blob_refs f JOIN blobs b ON b.blob_id=f.blob_id
+      WHERE f.connection_id=? AND b.bytes IS NOT NULL`,
+    [connectionId],
+  );
+  return new Set(rows.map(({ stream }) => stream));
+}
+
 export async function listStreamBlobs(
   deps: LocalSyncDeps,
   input: {

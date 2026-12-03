@@ -28,6 +28,16 @@ export interface SqlStatement {
  */
 export type SqlReader = Pick<SqlDriver, "query">;
 
+export interface LogPublicationTiming {
+  readonly totalMs: number;
+  /** The phase offsets and durations can overlap. */
+  readonly phases: readonly {
+    readonly name: string;
+    readonly atMs: number;
+    readonly ms: number;
+  }[];
+}
+
 export interface SqlDriver {
   readonly info: {
     readonly sqliteVersion: string;
@@ -43,6 +53,12 @@ export interface SqlDriver {
     statements: readonly SqlStatement[],
   ): Promise<{ readonly changes: readonly number[] }>;
   close(): Promise<void>;
+  /** Optional host diagnostics for a publish attempt. The callback receives
+   * only timing data and null for a quiet poll. It replaces the text timing
+   * log so the host can emit one line with its own transport measurements. */
+  beginLogPublication?(): (timing: LogPublicationTiming | null) => void;
+  /** Optional measurements of the durable intake-end transaction, epoch ms. */
+  recordRunEndCommit?(startedAt: number, endedAt: number): void;
   /**
    * A second, read-only connection to the same database, when the host can
    * offer one. A read that needs no order against a write (an HTTP read)
