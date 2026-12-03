@@ -72,6 +72,11 @@ import {
   createLegacyRetirer,
   type LegacyRetirer,
 } from "./legacy-retire-intent.js";
+import {
+  closeCompactionMaintenance,
+  maintainCompactions,
+} from "./log-compact.js";
+import { logPublicationInFlight } from "./log-publish.js";
 import { onConnectionPurged } from "./purge.js";
 import { ELIGIBLE_CHANGE, PENDING_RUN } from "./publication-work.js";
 import { createRunEndStore } from "./run-end.js";
@@ -788,6 +793,11 @@ export function createLocalSync(
         await accessActivity.drain();
         await accessActivity.prune();
         await accessActivity.project();
+        await maintainCompactions(
+          deps,
+          () =>
+            logPublicationInFlight(deps) || admission?.hasForeground() === true,
+        );
       });
       return report;
     }),
@@ -929,15 +939,18 @@ export function createLocalSync(
       return report;
     },
     close: () => {
+      if (closing) return closing;
       closed = true;
       stopInterrupted.abort();
       admission?.close();
       stopHearingPurges();
       // Aborts now; resolves when no retirement pass is left on the database.
       const retirerClosed = legacyRetirer.close();
+      const compactionClosed = closeCompactionMaintenance(deps);
       syncRetryTimer(); // closed (only ever turns on): clears the timer
-      return (closing ??= (async () => {
+      return (closing = (async () => {
         await retirerClosed;
+        await compactionClosed;
         await deleteStore?.close();
         await startup;
         await looping;

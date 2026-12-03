@@ -69,6 +69,7 @@ export function createSaveWorkAdmission({
   }
 
   return {
+    hasForeground: () => releaseHolds.size > 0,
     async foreground<T>(
       work: () => Promise<T>,
       { maxHoldMs, signal }: ForegroundOptions,

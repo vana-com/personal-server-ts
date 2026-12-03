@@ -6,14 +6,10 @@ import {
 } from "../stream-sync/log-metadata.js";
 // Compaction of the stream-sync log (stream-sync/src/log.ts, "Compaction").
 //
-// The writer that is about to commit a segment first asks whether the log has
-// grown past the point where replaying it costs more than reading a snapshot
-// (`shouldCompact`, from measured primitives), or is at the head's hard bound
-// (`compactionRequired`). If so, it folds the log up to its own position into
-// snapshot parts, and the segment it commits carries the snapshot pointer, the
-// new `base`, and no refs at or below it. The compaction therefore rides the
-// batch's own commit: no extra registry write, and the compare-and-set on the
-// log row decides between it and any other writer's commit at that position.
+// Mandatory folds stay in the writer's queue turn. Maintenance prepares optional
+// folds after publication, and the next ordinary append can carry one if its
+// lineage still matches. The append's existing head and control conditions
+// decide whether the snapshot installs, with no separate registry write.
 //
 // The fold comes from the LOG (the previous snapshot's parts and the segments
 // after it), never from this device's database. The database holds state the
@@ -50,11 +46,15 @@ import { keccakOf } from "../stream-sync/crypto-port.js";
 import {
   fetchWireSegment,
   fetchWireSnapshotPart,
+  readLogState,
   type LogState,
 } from "./log-apply.js";
 import { putBodiesOutOfLine } from "./log-bodies.js";
 import { openFoldWorkspace } from "./log-fold-workspace.js";
-import type { Spool, SpooledObject } from "./log-spool.js";
+import { openSpool, type Spool, type SpooledObject } from "./log-spool.js";
+import { connectionLifetime } from "./purge.js";
+import { hasDeleteIntent } from "./publish.js";
+import { holdMemory } from "./transfer-memory.js";
 import { readPartsAhead } from "./part-readahead.js";
 
 export interface CompactionPlan {
@@ -78,70 +78,256 @@ interface CompactionInput {
   readonly log: LogState;
 }
 
-// Keep the last measured fold until its lineage changes or its predicted cost pays.
-const rejectedProbes = new WeakMap<
-  object,
-  Map<
+type FoldedCost = NonNullable<CompactionInputs["folded"]>;
+
+interface CapturedFold {
+  readonly input: CompactionInput;
+  readonly lifetime: object;
+  readonly cost: CompactionInputs;
+}
+
+interface PreparedFold {
+  readonly captured: CapturedFold;
+  readonly plan: CompactionPlan;
+  readonly spool: Spool;
+}
+
+class CompactionYielded extends Error {}
+
+interface Maintenance {
+  readonly pending: Map<string, CapturedFold>;
+  readonly prepared: Map<string, PreparedFold>;
+  readonly rejected: Map<
     string,
     {
+      lifetime: object;
       base: number;
       count: number;
       hash: string;
-      folded: NonNullable<CompactionInputs["folded"]>;
+      folded: FoldedCost;
     }
-  >
->();
+  >;
+  running?: Promise<void>;
+  closed: boolean;
+}
+const maintenanceByDb = new WeakMap<object, Maintenance>();
 
-/**
- * The compaction to carry in the next segment, or `null` when the log should
- * not be compacted yet.
- */
+function maintenanceOf(db: object): Maintenance {
+  let state = maintenanceByDb.get(db);
+  if (!state) {
+    state = {
+      pending: new Map(),
+      prepared: new Map(),
+      rejected: new Map(),
+      closed: false,
+    };
+    maintenanceByDb.set(db, state);
+  }
+  return state;
+}
+
+function legacySnapshot(log: LogState): boolean {
+  return (
+    log.snapshot?.parts.some((part) => part.maxRunStamp === undefined) ?? false
+  );
+}
+
+// Limit the history read by one optional maintenance job to eight ordinary
+// parts. Bulk tails can exceed this before a measured fold could pay off. The
+// hard head limit still forces a fold regardless of the byte budget.
+const OPTIONAL_FOLD_BYTES = 8 * DEFAULT_PART_TARGET_BYTES;
+
+/** Note the final, locally acknowledged head of an ordinary publication. */
+export function captureCompaction(
+  deps: LocalSyncDeps,
+  input: CompactionInput,
+): void {
+  const state = maintenanceOf(deps.db);
+  if (state.closed) return;
+  const { connectionId, log } = input;
+  state.pending.delete(connectionId);
+  if (log.refs.length === 0 || legacySnapshot(log)) return;
+  const cost = {
+    tailSegments: log.refs.length,
+    tailBytes: log.refs.reduce((sum, ref) => sum + ref.bytes, 0),
+    snapshotBytes:
+      log.snapshot?.parts.reduce((sum, part) => sum + part.bytes, 0) ?? 0,
+    partTargetBytes: deps.partTargetBytes ?? DEFAULT_PART_TARGET_BYTES,
+  };
+  if (cost.snapshotBytes + cost.tailBytes > OPTIONAL_FOLD_BYTES) return;
+  const lifetime = connectionLifetime(deps.db, connectionId);
+  if (!shouldCompact(cost)) {
+    if (
+      !denseCompactionCandidate(cost) ||
+      !shouldCompact({ ...cost, folded: { bytes: 0, parts: 1 } })
+    )
+      return;
+    // Keep using a rejected prefix's own measured cost while the same tail
+    // grows. After restart only a newly committed head can enqueue work.
+    const prior = state.rejected.get(connectionId);
+    if (
+      prior?.lifetime === lifetime &&
+      prior.base === log.base &&
+      log.refs[prior.count - 1]?.dataHash === prior.hash &&
+      !shouldCompact({ ...cost, folded: prior.folded })
+    )
+      return;
+  }
+  state.pending.set(connectionId, { input, lifetime, cost });
+}
+
+function sameHead(a: LogState, b: LogState): boolean {
+  // The verified head digest commits to its refs and snapshot.
+  return (
+    a.position === b.position &&
+    a.base === b.base &&
+    a.refs.at(-1)?.dataHash === b.refs.at(-1)?.dataHash
+  );
+}
+
+/** Take a ready fold in the writer's slot, or perform only required work. */
 export async function planCompaction(
   deps: LocalSyncDeps,
   input: CompactionInput,
   spool: Spool,
-): Promise<CompactionPlan | null> {
-  const { log } = input;
-  if (log.refs.length === 0) return null;
-  const previous = log.snapshot?.parts ?? [];
-  const target = deps.partTargetBytes ?? DEFAULT_PART_TARGET_BYTES;
-  const cost = {
-    tailSegments: log.refs.length,
-    tailBytes: log.refs.reduce((sum, ref) => sum + ref.bytes, 0),
-    snapshotBytes: previous.reduce((sum, part) => sum + part.bytes, 0),
-    partTargetBytes: target,
-  };
-  if (
-    compactionRequired(log.refs.length, previous.length) ||
-    shouldCompact(cost)
-  )
-    return compactLog(deps, input, spool);
-  // Skip probes until even the smallest possible fold would repay its cost.
-  if (
-    !denseCompactionCandidate(cost) ||
-    !shouldCompact({ ...cost, folded: { bytes: 0, parts: 1 } })
-  )
-    return null;
-  const prior = rejectedProbes.get(deps.db)?.get(input.connectionId);
-  if (
-    prior &&
-    prior.base === log.base &&
-    log.refs[prior.count - 1]?.dataHash === prior.hash &&
-    !shouldCompact({ ...cost, folded: prior.folded })
-  )
-    return null;
-  const result = await compactLogInternal(deps, input, spool, cost);
-  if ("folded" in result) {
-    let byConnection = rejectedProbes.get(deps.db);
-    if (!byConnection) rejectedProbes.set(deps.db, (byConnection = new Map()));
-    byConnection.set(input.connectionId, {
-      base: log.base,
-      count: log.refs.length,
-      hash: log.refs.at(-1)!.dataHash,
-      folded: result.folded,
-    });
+): Promise<(CompactionPlan & { discard?: () => Promise<void> }) | null> {
+  const { connectionId, log } = input;
+  const prepared = maintenanceByDb.get(deps.db)?.prepared;
+  const ready = prepared?.get(connectionId);
+  if (prepared && ready) {
+    prepared.delete(connectionId);
+    if (
+      ready.captured.lifetime === connectionLifetime(deps.db, connectionId) &&
+      ready.captured.input.generation === input.generation &&
+      ready.captured.input.keyCheck === input.keyCheck &&
+      sameHead(ready.captured.input.log, log)
+    )
+      return { ...ready.plan, discard: ready.spool.discard };
+    await ready.spool.discard();
   }
-  return "folded" in result ? null : result;
+  return legacySnapshot(log) ||
+    (log.refs.length > 0 &&
+      compactionRequired(log.refs.length, log.snapshot?.parts.length))
+    ? compactLog(deps, input, spool)
+    : null;
+}
+
+/**
+ * Drain captured work in the existing maintenance phase, outside the connection
+ * slot. A fold does not submit a registry write. Files read here are immutable,
+ * and only an ordinary append can install the result.
+ */
+export async function maintainCompactions(
+  deps: LocalSyncDeps,
+  shouldYield: () => boolean,
+): Promise<void> {
+  const state = maintenanceByDb.get(deps.db);
+  if (!state || state.closed || state.running || shouldYield()) return;
+  const drain = async () => {
+    for (const [id, captured] of [...state.pending]) {
+      if (state.closed || shouldYield()) break;
+      if (state.pending.get(id) !== captured) continue;
+      state.pending.delete(id);
+      await prepareCompaction(deps, state, captured, shouldYield).catch(
+        (error: unknown) => {
+          deps.logger.warn(
+            { connectionId: id, error: String(error) },
+            "stream sync: compaction maintenance failed",
+          );
+        },
+      );
+    }
+  };
+  state.running = drain();
+  try {
+    await state.running;
+  } finally {
+    delete state.running;
+  }
+}
+
+async function prepareCompaction(
+  deps: LocalSyncDeps,
+  state: Maintenance,
+  captured: CapturedFold,
+  shouldYield: () => boolean,
+): Promise<void> {
+  const { input, lifetime, cost } = captured;
+  const { connectionId: id } = input;
+  const current = async () => {
+    const [connection] = await deps.db.query<{
+      generation: number;
+      control_state: string;
+    }>(
+      "SELECT generation, control_state FROM connections WHERE connection_id = ?",
+      [id],
+    );
+    return (
+      connection?.control_state === "active" &&
+      connection.generation === input.generation &&
+      sameHead(input.log, await readLogState(deps, id)) &&
+      !(await hasDeleteIntent(deps, input.connector)) &&
+      lifetime === connectionLifetime(deps.db, id)
+    );
+  };
+  if (!(await current())) return;
+  const checkpoint = async () => {
+    // A device can start intake, another publish or delete between fold units.
+    // Give the host a turn even when its SQL driver resolves in microtasks.
+    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+    if (
+      state.closed ||
+      shouldYield() ||
+      state.pending.has(id) ||
+      lifetime !== connectionLifetime(deps.db, id)
+    )
+      throw new CompactionYielded();
+  };
+  const spool = openSpool(deps.db, id);
+  let retained = false;
+  try {
+    const result = await compactLogInternal(deps, input, spool, {
+      cost,
+      checkpoint,
+    });
+    if (state.closed || !(await current())) return;
+    if ("folded" in result) {
+      state.rejected.set(id, {
+        lifetime,
+        base: input.log.base,
+        count: input.log.refs.length,
+        hash: input.log.refs.at(-1)!.dataHash,
+        folded: result.folded,
+      });
+    } else if (!compactionRequired(0, result.snapshot.parts.length)) {
+      await state.prepared.get(id)?.spool.discard();
+      state.prepared.set(id, { captured, plan: result, spool });
+      state.rejected.delete(id);
+      retained = true;
+    }
+  } catch (error) {
+    if (!(error instanceof CompactionYielded)) throw error;
+    if (
+      !state.closed &&
+      !state.pending.has(id) &&
+      lifetime === connectionLifetime(deps.db, id)
+    )
+      state.pending.set(id, captured);
+  } finally {
+    if (!retained) await spool.discard();
+  }
+}
+
+export async function closeCompactionMaintenance(
+  deps: LocalSyncDeps,
+): Promise<void> {
+  const state = maintenanceOf(deps.db);
+  state.closed = true;
+  await state.running;
+  for (const ready of state.prepared.values()) await ready.spool.discard();
+  state.prepared.clear();
+  state.pending.clear();
+  state.rejected.clear();
 }
 
 /**
@@ -173,15 +359,11 @@ async function compactLogInternal(
   deps: LocalSyncDeps,
   input: CompactionInput,
   spool: Spool,
-  probe?: {
-    tailSegments: number;
-    tailBytes: number;
-    snapshotBytes: number;
-    partTargetBytes: number;
+  maintenance?: {
+    readonly cost: CompactionInputs;
+    readonly checkpoint: () => Promise<void>;
   },
-): Promise<
-  CompactionPlan | { folded: NonNullable<CompactionInputs["folded"]> }
-> {
+): Promise<CompactionPlan | { folded: FoldedCost }> {
   const { log } = input;
   const previous = log.snapshot?.parts ?? [];
   const target = deps.partTargetBytes ?? DEFAULT_PART_TARGET_BYTES;
@@ -201,42 +383,67 @@ async function compactLogInternal(
   ];
   const workspace = await openFoldWorkspace(deps.db, input.connectionId);
   try {
-    const reader = readPartsAhead<Source, WireSnapshotPart | WireSegment>(
-      deps.blobs,
-      sources,
-      async (source) =>
-        "part" in source
-          ? fetchWireSnapshotPart(
+    const fetchSource = async (source: Source) =>
+      "part" in source
+        ? fetchWireSnapshotPart(
+            deps,
+            input.scope,
+            context,
+            source.part.dataHash,
+            log.snapshot!.position,
+            snapshotPartDeclaration(source.part),
+          )
+        : (
+            await fetchWireSegment(
               deps,
               input.scope,
               context,
-              source.part.dataHash,
-              log.snapshot!.position,
-              snapshotPartDeclaration(source.part),
+              source.ref.dataHash,
+              source.ref.position,
             )
-          : (
-              await fetchWireSegment(
-                deps,
-                input.scope,
-                context,
-                source.ref.dataHash,
-                source.ref.position,
-              )
-            ).segment,
-    );
-    try {
-      for (const [index, source] of sources.entries()) {
-        const fetched = await reader.load(source, index);
-        if ("part" in source)
-          await workspace.addPart(fetched as WireSnapshotPart);
-        else await workspace.addSegment(fetched as WireSegment);
-        reader.committed(index);
+          ).segment;
+    const addSource = async (
+      source: Source,
+      fetched: WireSnapshotPart | WireSegment,
+    ) => {
+      if ("part" in source)
+        await workspace.addPart(fetched as WireSnapshotPart);
+      else await workspace.addSegment(fetched as WireSegment);
+    };
+    if (maintenance) {
+      // Leave the foreground a transfer slot between reads. Required folds
+      // retain their existing read-ahead and its byte budget.
+      for (const source of sources) {
+        await maintenance.checkpoint();
+        const hold = await holdMemory(
+          deps.blobs,
+          2 * source.bytes,
+          source.bytes,
+        );
+        try {
+          await maintenance.checkpoint();
+          const fetched = await fetchSource(source);
+          if (fetched.generation !== input.generation)
+            throw new Error("compaction: source belongs to another generation");
+          await maintenance.checkpoint();
+          await addSource(source, fetched);
+        } finally {
+          hold();
+        }
       }
-    } finally {
-      reader.close();
+    } else {
+      const reader = readPartsAhead(deps.blobs, sources, fetchSource);
+      try {
+        for (const [index, source] of sources.entries()) {
+          await addSource(source, await reader.load(source, index));
+          reader.committed(index);
+        }
+      } finally {
+        reader.close();
+      }
     }
     let plannedCounts: number[] | undefined;
-    if (probe) {
+    if (maintenance && !shouldCompact(maintenance.cost)) {
       plannedCounts = [];
       const measure = createPartitioner(
         workspace.streams(),
@@ -269,6 +476,7 @@ async function compactLogInternal(
         plannedCounts!.push(part.entries.length);
       };
       for await (const page of workspace.pages()) {
+        await maintenance.checkpoint();
         const out = await putBodiesOutOfLine(deps, input.scope, page, target);
         bodyPieces += out.pieces.length;
         bodyBytes += out.pieces.reduce(
@@ -282,7 +490,7 @@ async function compactLogInternal(
       }
       count(measure.finish());
       const folded = { bytes, parts, bodyPieces, bodyBytes };
-      if (!shouldCompact({ ...probe, folded })) return { folded };
+      if (!shouldCompact({ ...maintenance.cost, folded })) return { folded };
     }
     const partitioner = createPartitioner(
       workspace.streams(),
@@ -352,6 +560,7 @@ async function compactLogInternal(
       plannedEntries = [];
     };
     for await (const page of workspace.pages()) {
+      if (maintenance) await maintenance.checkpoint();
       const outOfLine = await putBodiesOutOfLine(
         deps,
         input.scope,
