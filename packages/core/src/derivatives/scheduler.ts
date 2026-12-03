@@ -350,7 +350,7 @@ export function createRecomputeScheduler(
           errorCode: null,
           updatedAt: now().toISOString(),
         },
-        registration.createdAt,
+        registration.generation,
       );
     }
   }

@@ -11,7 +11,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { openPdppAuthStore, type PdppAuthStore } from "./store.js";
-import type { Grant } from "./types.js";
+import { computeDeclarationDigest } from "./declaration.js";
+import type { DeclarationSnapshot, Grant } from "./types.js";
 
 let dir: string;
 let store: PdppAuthStore;
@@ -44,6 +45,34 @@ function grantFixture(overrides: Partial<Grant> = {}): Grant {
     ...overrides,
   };
 }
+
+describe("retainDeclaration", () => {
+  it("refuses to backfill a retained declaration with bytes from a different digest", () => {
+    const original = '{"streams":[]}';
+    const changed = '{"streams":[{"name":"other"}]}';
+    const snapshot: DeclarationSnapshot = {
+      source_id: "https://registry.pdpp.dev/connectors/spotify",
+      source_kind: "connector",
+      version: "2026-08-11",
+      digest: computeDeclarationDigest(original),
+      streams: [],
+    };
+    store.retainDeclaration(snapshot);
+    expect(() =>
+      store.retainDeclaration(
+        { ...snapshot, digest: computeDeclarationDigest(changed) },
+        changed,
+      ),
+    ).toThrow(/digest/i);
+    expect(
+      store.getDeclarationDocument(snapshot.source_id, snapshot.version),
+    ).toBeNull();
+    store.retainDeclaration(snapshot, original);
+    expect(
+      store.getDeclarationDocument(snapshot.source_id, snapshot.version),
+    ).toBe(original);
+  });
+});
 
 describe("insertGrantWithAuthCode", () => {
   it("persists both the grant and the code together", () => {

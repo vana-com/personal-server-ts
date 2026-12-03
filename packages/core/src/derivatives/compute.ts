@@ -35,6 +35,7 @@ import type {
   DataStoragePort,
   RuntimeAvailabilityPort,
 } from "../ports/index.js";
+import type { IndexEntry } from "../storage/index/types.js";
 import {
   verifyDataWritePolicy,
   type DataWritePolicyPorts,
@@ -654,6 +655,7 @@ export async function computeQuestion(
     let publishAt: Date | undefined;
     const occupied = new Set<string>();
     let collectedAt: string;
+    let writtenEntry: IndexEntry | undefined;
     for (;;) {
       const afterTombstoneVersion = await tombstoneMarker(
         deps.scopeDeletions,
@@ -678,7 +680,7 @@ export async function computeQuestion(
         );
       }
       const current = await deps.store.get(questionId);
-      if (current?.createdAt !== registration.createdAt) {
+      if (current?.generation !== registration.generation) {
         return { status: "skipped", reason: "unknown-question" };
       }
       const timestampAnchor = (publishAt ??= now());
@@ -708,16 +710,20 @@ export async function computeQuestion(
             `derived record rejected: ${written.body.error}`,
           );
         }
+        writtenEntry =
+          "indexedEntry" in written ? written.indexedEntry : undefined;
         break;
       } catch (err) {
         if (!(err instanceof VersionSlotTakenError)) throw err;
         occupied.add(collectedAt);
       }
     }
-    const entry = deps.storage.findEntry({
-      scope: registration.derivedScope,
-      at: collectedAt,
-    });
+    const entry =
+      writtenEntry ??
+      deps.storage.findEntry({
+        scope: registration.derivedScope,
+        at: collectedAt,
+      });
     const updated = await deps.store.update(
       questionId,
       {
@@ -729,9 +735,21 @@ export async function computeQuestion(
         derivedVersion: entry?.version ?? null,
         derivedCollectedAt: collectedAt,
       },
-      registration.createdAt,
+      registration.generation,
     );
-    if (!updated) return { status: "skipped", reason: "unknown-question" };
+    if (!updated) {
+      if (writtenEntry) {
+        await deps.storage.deleteVersion(
+          writtenEntry.scope,
+          writtenEntry.collectedAt,
+          {
+            id: writtenEntry.id,
+            path: writtenEntry.path,
+          },
+        );
+      }
+      return { status: "skipped", reason: "unknown-question" };
+    }
     if (deps.syncManager?.notifyNewData) {
       deps.syncManager.notifyNewData();
     } else if (deps.syncManager?.trigger) {
@@ -775,7 +793,7 @@ export async function computeQuestion(
     const updated = await deps.store.update(
       questionId,
       { status: "failed", error, errorCode, updatedAt: at },
-      registration.createdAt,
+      registration.generation,
     );
     if (!updated) return { status: "skipped", reason: "unknown-question" };
     deps.logger?.warn?.(

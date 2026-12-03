@@ -900,78 +900,81 @@ export async function retrieveDeclaration(
       DECLARATION_FETCH_TIMEOUT_MS,
     );
 
-    let response: Response;
+    let response: Response | undefined;
     try {
       response = await fetcher(current, {
         redirect: "manual",
         signal: controller.signal,
       });
+
+      if (response.status >= 300 && response.status < 400) {
+        const location = response.headers.get("location");
+        if (!location) {
+          return {
+            ok: false,
+            failure: {
+              code: "fetch_failed",
+              message: "redirect response carried no Location header",
+            },
+          };
+        }
+        // Resolve relative redirects against the current URL, then re-check.
+        current = new URL(location, current).toString();
+        continue;
+      }
+
+      if (!response.ok) {
+        return {
+          ok: false,
+          failure: {
+            code: "fetch_failed",
+            message: `declaration retrieval returned HTTP ${response.status}`,
+          },
+        };
+      }
+
+      const declaredLength = response.headers.get("content-length");
+      if (declaredLength && Number(declaredLength) > MAX_DECLARATION_BYTES) {
+        return {
+          ok: false,
+          failure: {
+            code: "too_large",
+            message: `declaration exceeds ${MAX_DECLARATION_BYTES} bytes`,
+          },
+        };
+      }
+
+      // Read incrementally and abort the moment the cap is passed. `text()`
+      // would buffer the whole response first, so a host that omits or lies
+      // about Content-Length could make us allocate an unbounded body and only
+      // then be told it was too large — the cap has to bound the allocation, not
+      // just the outcome.
+      const body = await readCapped(response, MAX_DECLARATION_BYTES);
+      if (body === null) {
+        return {
+          ok: false,
+          failure: {
+            code: "too_large",
+            message: `declaration exceeds ${MAX_DECLARATION_BYTES} bytes`,
+          },
+        };
+      }
+
+      return parseDeclaration(body, expectedSourceId, options.expectedDigest);
     } catch (err) {
       return {
         ok: false,
         failure: {
           code: "fetch_failed",
-          message: `declaration retrieval failed: ${(err as Error).message}`,
+          message: `declaration retrieval failed: ${err instanceof Error ? err.message : String(err)}`,
         },
       };
     } finally {
       clearTimeout(timer);
-    }
-
-    if (response.status >= 300 && response.status < 400) {
-      const location = response.headers.get("location");
-      if (!location) {
-        return {
-          ok: false,
-          failure: {
-            code: "fetch_failed",
-            message: "redirect response carried no Location header",
-          },
-        };
+      if (response && !response.bodyUsed) {
+        void response.body?.cancel().catch(() => undefined);
       }
-      // Resolve relative redirects against the current URL, then re-check.
-      current = new URL(location, current).toString();
-      continue;
     }
-
-    if (!response.ok) {
-      return {
-        ok: false,
-        failure: {
-          code: "fetch_failed",
-          message: `declaration retrieval returned HTTP ${response.status}`,
-        },
-      };
-    }
-
-    const declaredLength = response.headers.get("content-length");
-    if (declaredLength && Number(declaredLength) > MAX_DECLARATION_BYTES) {
-      return {
-        ok: false,
-        failure: {
-          code: "too_large",
-          message: `declaration exceeds ${MAX_DECLARATION_BYTES} bytes`,
-        },
-      };
-    }
-
-    // Read incrementally and abort the moment the cap is passed. `text()`
-    // would buffer the whole response first, so a host that omits or lies
-    // about Content-Length could make us allocate an unbounded body and only
-    // then be told it was too large — the cap has to bound the allocation, not
-    // just the outcome.
-    const body = await readCapped(response, MAX_DECLARATION_BYTES);
-    if (body === null) {
-      return {
-        ok: false,
-        failure: {
-          code: "too_large",
-          message: `declaration exceeds ${MAX_DECLARATION_BYTES} bytes`,
-        },
-      };
-    }
-
-    return parseDeclaration(body, expectedSourceId, options.expectedDigest);
   }
 
   return {

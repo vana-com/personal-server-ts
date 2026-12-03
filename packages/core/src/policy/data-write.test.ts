@@ -100,6 +100,51 @@ describe("scopeCoveredByWriteGrant", () => {
 });
 
 describe("verifyDataWritePolicy", () => {
+  async function verifyAuditGrant(
+    grant: GatewayGrantResponse,
+    requestedScope = "notes.entries",
+  ) {
+    return verifyDataWritePolicy(
+      {
+        signer: BUILDER_ADDRESS,
+        grantId: grant.id,
+        requestedScope,
+        serverOwner: SERVER_OWNER,
+      },
+      makePorts(grant),
+    );
+  }
+
+  it.each(["*", "vana.*", "write:*"])(
+    "denies %s as a requested write scope",
+    async (requestedScope) => {
+      await expect(
+        verifyAuditGrant(makeGrant({ scopes: ["write:*"] }), requestedScope),
+      ).rejects.toMatchObject({ errorCode: "SCOPE_MISMATCH" });
+    },
+  );
+
+  it.each(["", " ", "-1", undefined])(
+    "denies malformed or missing write expiry %s",
+    async (expiresAt) => {
+      const grant = { ...makeGrant(), expiresAt } as GatewayGrantResponse;
+      if (expiresAt === undefined) Reflect.deleteProperty(grant, "expiresAt");
+      await expect(verifyAuditGrant(grant)).rejects.toMatchObject({
+        errorCode: "SCOPE_MISMATCH",
+      });
+    },
+  );
+
+  it("reports malformed gateway grant rows as 502 during write", async () => {
+    const grant = {
+      ...makeGrant(),
+      granteeId: 123,
+    } as unknown as GatewayGrantResponse;
+    await expect(verifyAuditGrant(grant)).rejects.toMatchObject({
+      errorCode: "BAD_GATEWAY",
+    });
+  });
+
   it("returns the grant when all invariants pass", async () => {
     const grant = makeGrant();
     const result = await verifyDataWritePolicy(

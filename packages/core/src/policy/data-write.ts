@@ -1,4 +1,4 @@
-import { isSystemScope } from "./reserved-scopes.js";
+import { isDelegatedDataScope } from "./reserved-scopes.js";
 import type { GatewayGrantResponse } from "@opendatalabs/vana-sdk/browser";
 import { scopeMatchesPattern } from "@opendatalabs/vana-sdk/browser";
 import {
@@ -18,6 +18,7 @@ import {
 } from "../ports/index.js";
 import {
   assertPolicyGrantNotExpired,
+  assertWellFormedGrantRow,
   SENTINEL_GRANT_IDS,
 } from "./data-read.js";
 
@@ -59,7 +60,7 @@ export function scopeCoveredByWriteGrant(
   requestedScope: string,
   grantScopes: readonly string[],
 ): boolean {
-  if (isSystemScope(requestedScope)) return false;
+  if (!isDelegatedDataScope(requestedScope)) return false;
   return writeScopePatterns(grantScopes).some((pattern) =>
     scopeMatchesPattern(requestedScope, pattern),
   );
@@ -145,6 +146,7 @@ export async function verifyDataWritePolicy(
     });
   }
 
+  assertWellFormedGrantRow(grant);
   if (SENTINEL_GRANT_IDS.has(grant.id)) {
     throw new GrantRequiredError({
       reason: "Grant resolved to a reserved id",

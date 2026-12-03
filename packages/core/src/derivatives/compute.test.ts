@@ -121,6 +121,59 @@ function fakeCalls(d: QuestionComputeDeps) {
 }
 
 describe("computeQuestion", () => {
+  it("removes an answer written while its registration was deleted", async () => {
+    const d = deps();
+    await seed(d.storage, "oura.sleep", {});
+    await seed(d.storage, "chatgpt.conversations", {});
+    const writing = Promise.withResolvers<void>();
+    const releaseWrite = Promise.withResolvers<void>();
+    const write = d.storage.writeEnvelope;
+    vi.spyOn(d.storage, "writeEnvelope").mockImplementation(
+      async (envelope) => {
+        writing.resolve();
+        await releaseWrite.promise;
+        return write(envelope);
+      },
+    );
+
+    const running = computeQuestion("q-1", d);
+    await writing.promise;
+    await d.store.delete("q-1");
+    releaseWrite.resolve();
+    await running;
+
+    expect(d.storage.countVersions("coach.weekly")).toBe(0);
+  });
+
+  it("keeps a same-timestamp replacement pending when the old inference finishes", async () => {
+    const inferred = Promise.withResolvers<void>();
+    const releaseInference = Promise.withResolvers<void>();
+    const provider = createFakeInferenceProvider();
+    const chat = provider.chat;
+    vi.spyOn(provider, "chat").mockImplementation(async (input) => {
+      inferred.resolve();
+      await releaseInference.promise;
+      return chat(input);
+    });
+    const d = deps({ provider });
+    await seed(d.storage, "oura.sleep", {});
+    await seed(d.storage, "chatgpt.conversations", {});
+
+    const running = computeQuestion("q-1", d);
+    await inferred.promise;
+    await d.store.delete("q-1");
+    await d.store.insert(registration({ question: "Replacement" }));
+    releaseInference.resolve();
+    await running;
+
+    expect(await d.store.get("q-1")).toMatchObject({
+      question: "Replacement",
+      status: "pending",
+      derivedVersion: null,
+    });
+    expect(d.storage.countVersions("coach.weekly")).toBe(0);
+  });
+
   it("writes the answer into the derived scope with $lineage = the source data point ids", async () => {
     const d = deps();
     await seed(d.storage, "oura.sleep", {
@@ -337,7 +390,10 @@ describe("computeQuestion", () => {
     expect((await computing).status).toBe(status);
     expect(d.storage.findEntry({ scope: "coach.weekly" })).toBeUndefined();
     if (change === "the registration is replaced") {
-      expect(await d.store.get("q-1")).toEqual(replacement);
+      expect(await d.store.get("q-1")).toEqual({
+        ...replacement,
+        generation: expect.any(String),
+      });
     }
   });
 

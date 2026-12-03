@@ -38,7 +38,9 @@ type PersistedQuestionRegistration = Omit<
   QuestionRegistration,
   "recompute" | "answerShape"
 > &
-  Partial<Pick<QuestionRegistration, "recompute" | "answerShape">>;
+  Partial<Pick<QuestionRegistration, "recompute" | "answerShape">> & {
+    generation?: string;
+  };
 
 interface PsLiteQuestionsState {
   version: 1;

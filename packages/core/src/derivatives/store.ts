@@ -4,9 +4,12 @@ import type {
   QuestionRegistrationPatch,
   QuestionStore,
   QuestionStoreListFilter,
+  StoredQuestionRegistration,
 } from "./types.js";
 
-function clone(registration: QuestionRegistration): QuestionRegistration {
+function clone(
+  registration: StoredQuestionRegistration,
+): StoredQuestionRegistration {
   return {
     ...registration,
     // Registrations persisted before the field existed load as null.
@@ -41,9 +44,9 @@ export function matchesQuestionFilter(
 }
 
 /** Oldest first, the order every store lists in. */
-export function sortQuestions(
-  registrations: QuestionRegistration[],
-): QuestionRegistration[] {
+export function sortQuestions<T extends QuestionRegistration>(
+  registrations: T[],
+): T[] {
   return [...registrations].sort(
     (a, b) =>
       a.createdAt.localeCompare(b.createdAt) ||
@@ -58,13 +61,22 @@ export function sortQuestions(
 export function createInMemoryQuestionStore(
   options: {
     /** Called after every mutation with the full current list. */
-    onChange?: (registrations: QuestionRegistration[]) => Promise<void>;
-    initial?: QuestionRegistration[];
+    onChange?: (registrations: StoredQuestionRegistration[]) => Promise<void>;
+    initial?: Array<
+      QuestionRegistration &
+        Partial<Pick<StoredQuestionRegistration, "generation">>
+    >;
   } = {},
 ): QuestionStore {
-  const byId = new Map<string, QuestionRegistration>();
+  const byId = new Map<string, StoredQuestionRegistration>();
   for (const registration of options.initial ?? []) {
-    byId.set(registration.questionId, clone(registration));
+    byId.set(
+      registration.questionId,
+      clone({
+        ...registration,
+        generation: registration.generation ?? crypto.randomUUID(),
+      }),
+    );
   }
   async function changed(): Promise<void> {
     if (!options.onChange) return;
@@ -88,24 +100,33 @@ export function createInMemoryQuestionStore(
           `Question ${registration.questionId} is already registered`,
         );
       }
-      byId.set(registration.questionId, clone(registration));
+      byId.set(
+        registration.questionId,
+        clone({ ...registration, generation: crypto.randomUUID() }),
+      );
       await changed();
     },
     async update(
       questionId,
       patch: QuestionRegistrationPatch,
-      expectedCreatedAt,
+      expectedGeneration,
     ) {
       const current = byId.get(questionId);
       if (
         !current ||
-        (expectedCreatedAt !== undefined &&
-          current.createdAt !== expectedCreatedAt)
+        (expectedGeneration !== undefined &&
+          current.generation !== expectedGeneration)
       )
         return null;
       const next = { ...current, ...patch };
       byId.set(questionId, next);
       await changed();
+      if (
+        expectedGeneration !== undefined &&
+        byId.get(questionId)?.generation !== expectedGeneration
+      ) {
+        return null;
+      }
       return clone(next);
     },
     async delete(questionId) {

@@ -99,14 +99,14 @@ export function createTokenStore(filePath: string, logger: Logger): TokenStore {
     loaded = true;
   }
 
-  function saveToDisk(): Promise<void> {
+  function saveToDisk(requirePersistence = false): Promise<void> {
     // Take the snapshot inside the queue so an older save cannot land last.
-    const save = pendingSave.then(persistSnapshot);
+    const save = pendingSave.then(() => persistSnapshot(requirePersistence));
     pendingSave = save.catch(() => undefined);
     return save;
   }
 
-  async function persistSnapshot(): Promise<void> {
+  async function persistSnapshot(requirePersistence: boolean): Promise<void> {
     purgeExpired();
     const data: TokensFile = {
       version: 1,
@@ -121,6 +121,7 @@ export function createTokenStore(filePath: string, logger: Logger): TokenStore {
       });
     } catch (err) {
       logger.error({ err }, "Failed to persist tokens file");
+      if (requirePersistence) throw err;
     }
   }
 
@@ -159,7 +160,7 @@ export function createTokenStore(filePath: string, logger: Logger): TokenStore {
     async removeToken(token: string): Promise<void> {
       await ready;
       tokens.delete(token);
-      await saveToDisk();
+      await saveToDisk(true);
     },
   };
 }

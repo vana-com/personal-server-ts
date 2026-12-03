@@ -287,7 +287,7 @@ export interface DataStoragePort extends RuntimeStoragePort {
     entry: Omit<NewIndexEntry, "path" | "sizeBytes"> & { sizeBytes?: number },
     precondition?: LegacyPrecondition,
   ): Promise<
-    | { ok: true; writeResult: WriteResult }
+    | { ok: true; writeResult: WriteResult; indexedEntry?: IndexEntry }
     | {
         ok: false;
         currentVersion: number | null;
