@@ -10,6 +10,7 @@ import type { ConnectionRow, LocalSyncDeps } from "./deps.js";
 import { publishLog, type CheckPublicationFence } from "./log-publish.js";
 import type { AttemptFailures } from "./partial-load.js";
 import { leavesUnconfirmed, type PublishResult } from "./publish.js";
+import { startBackgroundPhase } from "./save-work-admission.js";
 import { insideQueue } from "./slot.js";
 import { captureDeleteEpochs } from "./delete-epoch.js";
 import { UpdateRequiredError } from "./update-required.js";
@@ -403,7 +404,10 @@ async function publishEarly(
   await Promise.all([
     ...active.map(async ({ connectionId }) => {
       try {
-        const published = await publishLog(deps, connectionId);
+        const published = await startBackgroundPhase(
+          deps.admitBackgroundPhase,
+          () => publishLog(deps, connectionId),
+        );
         early.set(connectionId, { published, error: null });
       } catch (cause) {
         early.set(connectionId, { published: [], error: cause });
@@ -416,7 +420,10 @@ async function publishEarly(
     // cycle's own pass below publishes it, so a deferral is not reported here.
     ...fresh.map(async ({ connectionId }) => {
       try {
-        const published = await publishLog(deps, connectionId);
+        const published = await startBackgroundPhase(
+          deps.admitBackgroundPhase,
+          () => publishLog(deps, connectionId),
+        );
         early.set(connectionId, {
           published: published.filter((r) => r.outcome !== "deferred"),
           error: null,
@@ -459,15 +466,17 @@ export async function syncConnection(
     const marked: AttemptFailures = new Map();
     let outcome: ApplyOutcome;
     try {
-      outcome = await deps.queue.run(connectionId, "publish", async () => {
-        if (assertLive) await assertLive();
-        return applyConnection(
-          insideQueue({ ...deps, attemptFailures: marked }, connectionId),
-          connectionId,
-          listed,
-          listed?.find((row) => row.scope === connectionId)?.read,
-        );
-      });
+      outcome = await startBackgroundPhase(deps.admitBackgroundPhase, () =>
+        deps.queue.run(connectionId, "publish", async () => {
+          if (assertLive) await assertLive();
+          return applyConnection(
+            insideQueue({ ...deps, attemptFailures: marked }, connectionId),
+            connectionId,
+            listed,
+            listed?.find((row) => row.scope === connectionId)?.read,
+          );
+        }),
+      );
     } catch (cause) {
       // Only an apply that threw has a failed load to report; an update that
       // is required names no stream.
@@ -485,7 +494,11 @@ export async function syncConnection(
     // route fails it (`RegistryBatchRouteMissingError`): nothing is published
     // until it has one. What apply left to publish goes after what the early
     // publish already sent.
-    const through = await publishLog(deps, connectionId, assertLive);
+    // Apply released its slot. Admit this new publish before it can acquire
+    // a turn, then let the registered publication finish its own turns.
+    const through = await startBackgroundPhase(deps.admitBackgroundPhase, () =>
+      publishLog(deps, connectionId, assertLive),
+    );
     published = [...published, ...through];
   } catch (cause) {
     error = errorMessage(cause);

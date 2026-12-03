@@ -71,6 +71,10 @@ import { onConnectionPurged } from "./purge.js";
 import { ELIGIBLE_CHANGE, PENDING_RUN } from "./publication-work.js";
 import { createRunEndStore } from "./run-end.js";
 import { RUN_OWNS_CONNECTION_LIFETIME } from "./run-generation-guard.js";
+import {
+  startBackgroundPhase,
+  type SaveWorkAdmission,
+} from "./save-work-admission.js";
 import { createRunIntakeStore } from "./run-intake.js";
 
 /**
@@ -135,6 +139,8 @@ export function createLocalSync(
   deps: LocalSyncDeps,
   options: {
     readonly aliasScopes?: AliasScopes;
+    /** Admission for new account-wide work before taking a connection queue. */
+    readonly saveWorkAdmission?: SaveWorkAdmission;
     readonly aliasTargets?: AliasTargets;
     readonly streamScopeManifests?: () => readonly string[];
     readonly streamScopeDeclarations?: readonly SourceStreamDeclaration[];
@@ -169,6 +175,14 @@ export function createLocalSync(
     readonly deleteRetryMs?: { readonly first: number; readonly max: number };
   },
 ): LocalSync {
+  const admission = options.saveWorkAdmission;
+  const accountDeps = admission
+    ? { ...deps, admitBackgroundPhase: admission.background }
+    : deps;
+  const background = <Args extends unknown[], Result>(
+    work: (...args: Args) => Promise<Result>,
+  ): ((...args: Args) => Promise<Result>) =>
+    admission ? (...args) => admission.background(() => work(...args)) : work;
   const retryFirst = options.deleteRetryMs?.first ?? RESUME_RETRY_FIRST_MS;
   const retryMax = options.deleteRetryMs?.max ?? RESUME_RETRY_MAX_MS;
   let intakeStore: ReturnType<typeof createRunIntakeStore> | undefined;
@@ -216,6 +230,7 @@ export function createLocalSync(
     await checkBinding(binding);
   };
   const runIntake: RunIntake = {
+    ...(admission && { prioritizeSave: admission.foreground }),
     async begin(runId, req) {
       if (
         !req ||
@@ -603,7 +618,7 @@ export function createLocalSync(
   let closing: Promise<void> | undefined;
   return {
     intake: runIntake,
-    async hasPendingPublication() {
+    hasPendingPublication: background(async () => {
       const rows = await deps.db.query(`SELECT 1 FROM system_stream_outbox
         UNION ALL SELECT 1 FROM record_changes JOIN stream_state s
           ON s.connection_id=record_changes.connection_id AND s.stream=record_changes.stream
@@ -611,7 +626,7 @@ export function createLocalSync(
         UNION ALL SELECT 1 FROM runs r JOIN run_streams rs ON rs.run_id=r.run_id
           WHERE ${PENDING_RUN} LIMIT 1`);
       return rows.length > 0;
-    },
+    }),
     accessActivity,
     deleter,
     legacyRetirer,
@@ -672,7 +687,7 @@ export function createLocalSync(
           .filter((connector) => !isReservedSystemConnector(connector)),
     },
     blobs: createBlobStore(deps),
-    async cycle(scope) {
+    cycle: background(async (scope?: CycleScope) => {
       await kickDeletes(true);
       // A restart resumes an open legacy retirement from its intent row.
       await legacyRetirer.resume().catch((error: unknown) => {
@@ -682,9 +697,14 @@ export function createLocalSync(
         );
       });
       let allApplied = true;
-      const report = await runCycle(deps, scope, undefined, (outcome) => {
-        if (outcome.kind !== "applied") allApplied = false;
-      });
+      const report = await runCycle(
+        accountDeps,
+        scope,
+        undefined,
+        (outcome) => {
+          if (outcome.kind !== "applied") allApplied = false;
+        },
+      );
       if (
         !scope &&
         allApplied &&
@@ -693,17 +713,21 @@ export function createLocalSync(
         accountHydrated = true;
       // Maintenance stages activity for a later publish. It must not delay
       // the early publish between a collection's admitted batch and its end.
-      await accessActivity.drain();
-      await accessActivity.prune();
-      await accessActivity.project();
+      await startBackgroundPhase(accountDeps.admitBackgroundPhase, async () => {
+        await accessActivity.drain();
+        await accessActivity.prune();
+        await accessActivity.project();
+      });
       return report;
-    },
-    async publish(awaited) {
+    }),
+    publish: background(async (awaited?: readonly string[]) => {
       await kickDeletes();
-      const report = await runPublish(deps, awaited);
-      await accessActivity.project();
+      const report = await runPublish(accountDeps, awaited);
+      await startBackgroundPhase(accountDeps.admitBackgroundPhase, () =>
+        accessActivity.project(),
+      );
       return report;
-    },
+    }),
     async publishRun(runId) {
       const assertLive = async () => {
         const [run] = await deps.db.query<{
@@ -725,18 +749,25 @@ export function createLocalSync(
       };
       return runPublishConnection(deps, await assertLive(), assertLive);
     },
-    captureDeltaEpochs: () => captureDeleteEpochs(deps.db),
-    async applyDelta(delta, epochs) {
-      if ((await kickDeletes()).length > 0)
-        return { outcome: "cycle", reason: "a delete is pending" };
-      const result = await applyRegistryDelta(deps, delta, epochs);
-      await accessActivity.project();
-      return result;
-    },
-    async apply() {
+    captureDeltaEpochs: background(() => captureDeleteEpochs(deps.db)),
+    applyDelta: background(
+      async (
+        delta: RegistryChangeDelta,
+        epochs?: ReadonlyMap<string, number>,
+      ) => {
+        if ((await kickDeletes()).length > 0)
+          return { outcome: "cycle", reason: "a delete is pending" };
+        const result = await applyRegistryDelta(accountDeps, delta, epochs);
+        await startBackgroundPhase(accountDeps.admitBackgroundPhase, () =>
+          accessActivity.project(),
+        );
+        return result;
+      },
+    ),
+    apply: background(async () => {
       await kickDeletes(true);
       const planned = {
-        ...deps,
+        ...accountDeps,
         deleteEpochs: await captureDeleteEpochs(deps.db),
       };
       const listed = await deps.registry.listOwnerRows();
@@ -745,11 +776,16 @@ export function createLocalSync(
       let firstError: unknown;
       for (const connection of await bootstrapConnections(planned, listed)) {
         try {
-          const outcome = await applyConnection(
-            planned,
-            connection.connectionId,
-            listed,
-            listed.find((row) => row.scope === connection.connectionId)?.read,
+          const outcome = await startBackgroundPhase(
+            planned.admitBackgroundPhase,
+            () =>
+              applyConnection(
+                planned,
+                connection.connectionId,
+                listed,
+                listed.find((row) => row.scope === connection.connectionId)
+                  ?.read,
+              ),
           );
           if (outcome.kind !== "applied") allApplied = false;
         } catch (error) {
@@ -761,9 +797,11 @@ export function createLocalSync(
         throw firstError instanceof Error
           ? firstError
           : new Error(String(firstError));
-      await accessActivity.project();
+      await startBackgroundPhase(accountDeps.admitBackgroundPhase, () =>
+        accessActivity.project(),
+      );
       if (allApplied) accountHydrated = true;
-    },
+    }),
     async syncConnection(connectionId) {
       await kickDeletes();
       const report = await syncConnection(deps, connectionId);
@@ -772,6 +810,7 @@ export function createLocalSync(
     },
     close: () => {
       closed = true;
+      admission?.close();
       stopHearingPurges();
       // Aborts now; resolves when no retirement pass is left on the database.
       const retirerClosed = legacyRetirer.close();
