@@ -136,6 +136,7 @@ interface QuestionState {
    * back to `stale` when it settles.
    */
   sourceChangedDuringRun: boolean;
+  settlingStale: boolean;
 }
 
 const DEFAULT_RETRY_DELAYS_MS: readonly number[] = [60_000, 300_000, 1_800_000];
@@ -211,6 +212,7 @@ export function createRecomputeScheduler(
         retryScheduled: false,
         retryRunning: false,
         sourceChangedDuringRun: false,
+        settlingStale: false,
       };
       states.set(questionId, state);
     }
@@ -258,6 +260,7 @@ export function createRecomputeScheduler(
             // fires in this window queues a rerun instead of starting a job
             // whose state this one could discard.
             if (state.rerun || (state.sourceChangedDuringRun && !canRetry())) {
+              state.settlingStale = true;
               await markStale(questionId);
             }
             if (states.get(questionId) !== state) return;
@@ -279,6 +282,7 @@ export function createRecomputeScheduler(
             state.running = null;
             state.retryRunning = false;
             state.sourceChangedDuringRun = false;
+            state.settlingStale = false;
             if (states.get(questionId) === state && state.timer === null) {
               states.delete(questionId);
             }
@@ -315,7 +319,12 @@ export function createRecomputeScheduler(
    */
   function scheduleDemand(questionId: string): void {
     const state = stateFor(questionId);
-    if (state.running !== null) return;
+    if (state.running !== null) {
+      // Lite exposes stale while the update is still being persisted. That
+      // demand is for the next answer, after this run finishes settling.
+      if (state.settlingStale) state.rerun = true;
+      return;
+    }
     if (state.timer !== null && !state.retryScheduled) return;
     schedule(questionId, 0);
     state.retryScheduled = false;

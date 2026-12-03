@@ -20,6 +20,7 @@ import type {
 } from "../storage/blocks/index.js";
 import type {
   IndexEntry,
+  LegacyPrecondition,
   NewIndexEntry,
   ScopeSummary,
 } from "../storage/index/types.js";
@@ -284,7 +285,7 @@ export interface DataStoragePort extends RuntimeStoragePort {
   commitEnvelope?(
     envelope: DataFileEnvelope,
     entry: Omit<NewIndexEntry, "path" | "sizeBytes"> & { sizeBytes?: number },
-    precondition?: { kind: "none" } | { kind: "match"; version: number },
+    precondition?: LegacyPrecondition,
   ): Promise<
     | { ok: true; writeResult: WriteResult }
     | {
@@ -321,10 +322,12 @@ export interface DataStoragePort extends RuntimeStoragePort {
    * `IngestPersistedError` when the blob is written but the row is not. Optional:
    * a storage without it gets `writeEnvelope` then `insertEntry`, which can
    * leave a row with no blob between the two calls.
+   * `requireUnusedSlot` checks the path before touching its blob.
    */
   writeEnvelopeAndIndex?(
     envelope: DataFileEnvelope,
     entry: Omit<NewIndexEntry, "path" | "sizeBytes"> & { sizeBytes?: number },
+    options?: { requireUnusedSlot?: boolean },
   ): Promise<IndexEntry>;
   insertEntry(entry: NewIndexEntry): IndexEntry | Promise<IndexEntry>;
   updateFileId(path: string, fileId: string): boolean | Promise<boolean>;

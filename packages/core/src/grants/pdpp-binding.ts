@@ -14,7 +14,7 @@ import {
   InvalidSignatureError,
   ScopeMismatchError,
 } from "../errors/catalog.js";
-import { z } from "zod";
+import { checkGrantExpiry } from "./expiry.js";
 
 import type {
   Builder,
@@ -102,8 +102,6 @@ export function copyPdppGrantBinding(
 /** Gateway versions are positive decimal uint256 strings without leading zeros. */
 const POSITIVE_DECIMAL_UINT256 = /^(0|[1-9][0-9]*)$/;
 const UINT256_MAX = 2n ** 256n - 1n;
-const uint256MaxDigits = UINT256_MAX.toString().length;
-const gatewayExpiryInstant = z.iso.datetime({ offset: true });
 // The gateway's lineage policy accepts confirmed and finalized settlement.
 // Preserve compatibility with the active wire status.
 const liveGrantStatuses = new Set(["confirmed", "finalized", "active"]);
@@ -122,28 +120,14 @@ function assertLiveBindingGrant(grant: GatewayGrantResponse, now: Date): void {
       grantId,
     });
   }
-  if (expiresAt === null || expiresAt === "0") return;
-
-  // Current gateways use ISO timestamps. Legacy gateways use uint256 seconds.
-  let expiryMs = Number.NaN;
-  if (typeof expiresAt === "string") {
-    if (
-      expiresAt.length <= uint256MaxDigits &&
-      POSITIVE_DECIMAL_UINT256.test(expiresAt)
-    ) {
-      const seconds = BigInt(expiresAt);
-      if (seconds <= UINT256_MAX) expiryMs = Number(seconds) * 1000;
-    } else if (gatewayExpiryInstant.safeParse(expiresAt).success) {
-      expiryMs = Date.parse(expiresAt);
-    }
-  }
-  if (!Number.isFinite(expiryMs) || !Number.isFinite(now.getTime())) {
+  const expiry = checkGrantExpiry(expiresAt, now.getTime());
+  if (expiry.status === "invalid") {
     throw new InvalidSignatureError({
       reason: "Grant expiry is invalid",
       grantId,
     });
   }
-  if (expiryMs <= now.getTime()) throw new GrantExpiredError({ grantId });
+  if (expiry.status === "expired") throw new GrantExpiredError({ grantId });
 }
 
 export function isValidGrantVersion(value: unknown): value is string {

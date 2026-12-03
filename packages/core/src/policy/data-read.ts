@@ -23,6 +23,7 @@ import {
   type RuntimeAvailabilityPort,
 } from "../ports/index.js";
 import { verifyPdppGrantBinding } from "../grants/pdpp-binding.js";
+import { checkGrantExpiry } from "../grants/expiry.js";
 import type { PdppGrantBindingStore } from "../grants/pdpp-binding-store.js";
 
 export interface DataReadPolicyInput {
@@ -75,8 +76,7 @@ export interface DataReadPolicyPorts {
  * Parse a grant's `expiresAt` into unix seconds. Accepts the legacy
  * uint256-seconds string, a numeric value, or the current gateway ISO
  * timestamp. Returns 0 for "perpetual" encodings (null/undefined/"0") and
- * null for unparseable input. Shared by the read and write policies so both
- * stay aligned with the gateway response shape.
+ * null for unparseable input. Access checks use the millisecond deadline.
  */
 export function parseGrantExpiresAtSeconds(value: unknown): number | null {
   if (value === null || value === undefined || value === "0") return 0;
@@ -88,6 +88,27 @@ export function parseGrantExpiresAtSeconds(value: unknown): number | null {
 
   const millis = Date.parse(value);
   return Number.isNaN(millis) ? null : Math.floor(millis / 1000);
+}
+
+export function assertPolicyGrantNotExpired(
+  grant: Pick<GatewayGrantResponse, "expiresAt">,
+  requestedScope?: string,
+): void {
+  const value: unknown = grant.expiresAt;
+  // Legacy policy calls also allow a missing deadline or numeric Unix seconds.
+  const expiresAt = typeof value === "number" ? String(value) : (value ?? null);
+  const expiry = checkGrantExpiry(expiresAt, Date.now());
+  if (expiry.status === "invalid") {
+    throw new ScopeMismatchError({
+      requestedScope,
+      reason: "Grant expiry is invalid",
+    });
+  }
+  if (expiry.status === "expired") {
+    throw new GrantExpiredError({
+      expiresAt: Math.floor(expiry.expiryMs / 1000),
+    });
+  }
 }
 
 /** Auth-result sentinels; see the reserved-grantId check below. */
@@ -231,26 +252,7 @@ function assertGrantAuthorizesBuilder(
     });
   }
 
-  if (grant.expiresAt !== null && grant.expiresAt !== undefined) {
-    // DPv2 may surface either the legacy uint256-seconds string or the
-    // current gateway ISO timestamp. Parse both so the policy stays aligned
-    // with the gateway response shape.
-    const expiresAtSec = parseGrantExpiresAtSeconds(grant.expiresAt);
-    if (expiresAtSec === null) {
-      throw new ScopeMismatchError({
-        requestedScope: input.requestedScope,
-        reason: "Grant expiry is invalid",
-      });
-    }
-    if (expiresAtSec > 0) {
-      const nowSec = Math.floor(Date.now() / 1000);
-      if (expiresAtSec < nowSec) {
-        throw new GrantExpiredError({
-          expiresAt: expiresAtSec,
-        });
-      }
-    }
-  }
+  assertPolicyGrantNotExpired(grant, input.requestedScope);
 
   if (
     input.requestedScope !== undefined &&

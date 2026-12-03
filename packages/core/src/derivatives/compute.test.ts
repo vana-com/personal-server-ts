@@ -2,7 +2,10 @@ import { describe, expect, it, vi } from "vitest";
 import { createMemoryDataStorage } from "../test-utils/memory-storage.js";
 import { computeDataPointId } from "../sync/data-point-id.js";
 import { readStoredLineage } from "../lineage/lineage.js";
-import { ingestDataContract } from "../contracts/data.js";
+import {
+  ingestDataContract,
+  VersionSlotTakenError,
+} from "../contracts/data.js";
 import { computeQuestion, type QuestionComputeDeps } from "./compute.js";
 import {
   createFakeInferenceProvider,
@@ -336,6 +339,118 @@ describe("computeQuestion", () => {
     if (change === "the registration is replaced") {
       expect(await d.store.get("q-1")).toEqual(replacement);
     }
+  });
+
+  it("publishes overlapping computes to distinct versions of the same scope", async () => {
+    const rechecking = Promise.withResolvers<void>();
+    const releaseRecheck = Promise.withResolvers<void>();
+    const grant = {
+      id: "g-1",
+      grantorAddress: OWNER,
+      granteeId: "b",
+      scopes: ["write:coach.weekly", "oura.sleep", "chatgpt.conversations"],
+      revokedAt: null,
+      expiresAt: null,
+      grantVersion: "1",
+    };
+    const getGrant = vi
+      .fn()
+      .mockResolvedValueOnce(grant)
+      .mockImplementationOnce(async () => {
+        rechecking.resolve();
+        await releaseRecheck.promise;
+        return grant;
+      });
+    const d = deps({
+      store: createInMemoryQuestionStore({
+        initial: [builderRegistration(), registration({ questionId: "q-2" })],
+      }),
+      writePolicyPorts: policyPorts([], { getGrant }),
+    });
+    await seed(d.storage, "oura.sleep", {});
+    await seed(d.storage, "chatgpt.conversations", {});
+
+    const first = computeQuestion("q-1", d);
+    await rechecking.promise;
+    const second = await computeQuestion("q-2", d);
+    releaseRecheck.resolve();
+    expect((await first).status).toBe("ready");
+    expect(second.status).toBe("ready");
+
+    const versions = d.storage.listVersions("coach.weekly", {});
+    expect(new Set(versions.map((row) => row.collectedAt)).size).toBe(2);
+    for (const questionId of ["q-1", "q-2"]) {
+      const registered = await d.store.get(questionId);
+      const result = await d.storage.readEnvelope(
+        "coach.weekly",
+        registered!.derivedCollectedAt!,
+      );
+      expect(result.data).toMatchObject({ questionId });
+    }
+  });
+
+  it("discards inference when a source is replaced at the same timestamp", async () => {
+    const inferred = Promise.withResolvers<void>();
+    const releaseInference = Promise.withResolvers<void>();
+    const provider = createFakeInferenceProvider();
+    const chat = provider.chat;
+    vi.spyOn(provider, "chat").mockImplementation(async (input) => {
+      inferred.resolve();
+      await releaseInference.promise;
+      return chat(input);
+    });
+    const d = deps({ provider });
+    await seed(d.storage, "oura.sleep", { marker: "original" });
+    await seed(d.storage, "chatgpt.conversations", {});
+    const original = d.storage.findEntry({ scope: "oura.sleep" })!;
+
+    const running = computeQuestion("q-1", d);
+    await inferred.promise;
+    await d.storage.deleteScope("oura.sleep");
+    await seed(
+      d.storage,
+      "oura.sleep",
+      { marker: "replacement" },
+      original.collectedAt,
+    );
+    releaseInference.resolve();
+
+    expect(await running).toMatchObject({
+      status: "failed",
+      registration: { errorCode: "source_missing" },
+    });
+    expect(d.storage.findEntry({ scope: "coach.weekly" })).toBeUndefined();
+  });
+
+  it("reallocates the timestamp when the write boundary rejects the first slot", async () => {
+    const d = deps();
+    await seed(d.storage, "oura.sleep", {});
+    await seed(d.storage, "chatgpt.conversations", {});
+    const commitEnvelope: NonNullable<
+      QuestionComputeDeps["storage"]["commitEnvelope"]
+    > = vi
+      .fn<NonNullable<QuestionComputeDeps["storage"]["commitEnvelope"]>>()
+      .mockRejectedValueOnce(new VersionSlotTakenError())
+      .mockImplementation(async (envelope, entry) => {
+        const writeResult = await d.storage.writeEnvelope(envelope);
+        await d.storage.insertEntry({
+          ...entry,
+          path: writeResult.relativePath,
+          sizeBytes: writeResult.sizeBytes,
+        });
+        return { ok: true, writeResult };
+      });
+    const outcome = await computeQuestion("q-1", {
+      ...d,
+      storage: { ...d.storage, commitEnvelope },
+    });
+
+    expect(outcome).toMatchObject({
+      status: "ready",
+      registration: { derivedCollectedAt: "2026-08-27T12:00:01Z" },
+    });
+    expect(commitEnvelope).toHaveBeenCalledTimes(2);
+    expect(fakeCalls(d)).toHaveLength(1);
   });
 
   it("fails closed when the grant no longer reads every source (narrowed after registration)", async () => {

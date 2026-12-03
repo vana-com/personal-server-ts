@@ -19,7 +19,10 @@ import {
   LegacyWriteRefusedError,
   legacyWriteRefusedErrorFor,
 } from "../api/legacy-write-gate.js";
-import { ingestDataContract } from "../contracts/data.js";
+import {
+  ingestDataContract,
+  VersionSlotTakenError,
+} from "../contracts/data.js";
 import { isBinaryEnvelope } from "../contracts/binary.js";
 import { assertDerivedScopeNaming } from "../lineage/lineage.js";
 import type { StoredLineage } from "../lineage/lineage.js";
@@ -322,10 +325,9 @@ export function collectedAtStamp(
   now: () => Date,
   isTaken: (collectedAt: string) => boolean,
 ): string {
-  const base = now();
-  base.setUTCMilliseconds(0);
+  const baseMs = Math.floor(now().getTime() / 1000) * 1000;
   for (let bump = 0; bump < 60; bump += 1) {
-    const candidate = new Date(base.getTime() + bump * 1000)
+    const candidate = new Date(baseMs + bump * 1000)
       .toISOString()
       .replace(/\.\d{3}Z$/, "Z");
     if (!isTaken(candidate)) return candidate;
@@ -437,10 +439,28 @@ async function assertSourceNotDeleted(
   }
 }
 
+interface LoadedSource {
+  source: PromptSource;
+  entryId: number;
+  lineageSources: string[];
+}
+
+function originalSourceEntry(deps: QuestionComputeDeps, loaded: LoadedSource) {
+  const { scope, collectedAt } = loaded.source;
+  const entry = deps.storage.findEntry({ scope, at: collectedAt });
+  if (entry?.id !== loaded.entryId || entry.collectedAt !== collectedAt) {
+    throw new ComputeFailure(
+      `source scope ${scope} no longer has the data used for inference`,
+      "source_missing",
+    );
+  }
+  return entry;
+}
+
 async function loadSource(
   deps: QuestionComputeDeps,
   scope: string,
-): Promise<{ source: PromptSource; lineageSources: string[] }> {
+): Promise<LoadedSource> {
   const entry = deps.storage.findEntry({ scope });
   await assertSourceNotDeleted(deps, scope, entry);
   if (!entry) {
@@ -449,6 +469,7 @@ async function loadSource(
       "source_missing",
     );
   }
+  const entryId = entry.id;
   let envelope;
   try {
     envelope = await deps.storage.readEnvelope(scope, entry.collectedAt);
@@ -472,6 +493,7 @@ async function loadSource(
     maxChars: deps.maxSourceChars,
   });
   return {
+    entryId,
     source: {
       scope,
       collectedAt: entry.collectedAt,
@@ -580,13 +602,14 @@ export async function computeQuestion(
       throw legacyWriteRefusedErrorFor(sealVerdict);
     }
 
-    const sources: PromptSource[] = [];
+    const loadedSources: LoadedSource[] = [];
     const sourceLineage = new Map<string, readonly string[]>();
     for (const scope of registration.sourceScopes) {
       const loaded = await loadSource(deps, scope);
-      sources.push(loaded.source);
+      loadedSources.push(loaded);
       sourceLineage.set(scope, loaded.lineageSources);
     }
+    const sources = loadedSources.map(({ source }) => source);
     await assertNoLineageCycle(deps, registration, serverOwner, sourceLineage);
     const messages = buildQuestionMessages({
       question: registration.question,
@@ -628,60 +651,68 @@ export async function computeQuestion(
       sources: lineageIds,
       writtenAt: computedAt,
     };
-    // `findEntry({ at })` may answer the closest version, so compare exactly.
-    const collectedAt = collectedAtStamp(
-      now,
-      (candidate) =>
-        deps.storage.findEntry({
-          scope: registration.derivedScope,
-          at: candidate,
-        })?.collectedAt === candidate,
-    );
-    const afterTombstoneVersion = await tombstoneMarker(
-      deps.scopeDeletions,
-      registration.derivedScope,
-    );
-    const currentGrantVersion = await assertGrantStillValid(
-      deps,
-      registration,
-      "before-ingest",
-    );
-    if (currentGrantVersion !== grantVersion) {
-      throw new ComputeFailure(
-        "builder grant changed during compute",
-        "grant_invalid",
+    let publishAt: Date | undefined;
+    const occupied = new Set<string>();
+    let collectedAt: string;
+    for (;;) {
+      const afterTombstoneVersion = await tombstoneMarker(
+        deps.scopeDeletions,
+        registration.derivedScope,
       );
-    }
-    for (const source of sources) {
-      const entry = deps.storage.findEntry({
-        scope: source.scope,
-        at: source.collectedAt,
-      });
-      await assertSourceNotDeleted(deps, source.scope, entry);
-      if (entry?.collectedAt !== source.collectedAt) {
+      const currentGrantVersion = await assertGrantStillValid(
+        deps,
+        registration,
+        "before-ingest",
+      );
+      if (currentGrantVersion !== grantVersion) {
         throw new ComputeFailure(
-          `source scope ${source.scope} no longer has the data used for inference`,
-          "source_missing",
+          "builder grant changed during compute",
+          "grant_invalid",
         );
       }
-    }
-    const current = await deps.store.get(questionId);
-    if (current?.createdAt !== registration.createdAt) {
-      return { status: "skipped", reason: "unknown-question" };
-    }
-    const written = await ingestDataContract({
-      storage: deps.storage,
-      scopeParam: registration.derivedScope,
-      body: record,
-      collectedAt,
-      status: deps.syncManager ? "syncing" : "stored",
-      lineage,
-      afterTombstoneVersion,
-    });
-    if (!written.ok) {
-      throw new ComputeFailure(
-        `derived record rejected: ${written.body.error}`,
+      for (const loaded of loadedSources) {
+        await assertSourceNotDeleted(
+          deps,
+          loaded.source.scope,
+          originalSourceEntry(deps, loaded),
+        );
+      }
+      const current = await deps.store.get(questionId);
+      if (current?.createdAt !== registration.createdAt) {
+        return { status: "skipped", reason: "unknown-question" };
+      }
+      const timestampAnchor = (publishAt ??= now());
+      for (const loaded of loadedSources) originalSourceEntry(deps, loaded);
+      collectedAt = collectedAtStamp(
+        () => timestampAnchor,
+        (candidate) =>
+          occupied.has(candidate) ||
+          deps.storage.findEntry({
+            scope: registration.derivedScope,
+            at: candidate,
+          })?.collectedAt === candidate,
       );
+      try {
+        const written = await ingestDataContract({
+          storage: deps.storage,
+          scopeParam: registration.derivedScope,
+          body: record,
+          collectedAt,
+          status: deps.syncManager ? "syncing" : "stored",
+          lineage,
+          afterTombstoneVersion,
+          precondition: { kind: "slot-empty" },
+        });
+        if (!written.ok) {
+          throw new ComputeFailure(
+            `derived record rejected: ${written.body.error}`,
+          );
+        }
+        break;
+      } catch (err) {
+        if (!(err instanceof VersionSlotTakenError)) throw err;
+        occupied.add(collectedAt);
+      }
     }
     const entry = deps.storage.findEntry({
       scope: registration.derivedScope,

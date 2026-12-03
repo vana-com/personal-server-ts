@@ -17,6 +17,10 @@ import type {
   NewIndexEntry,
   ScopeSummary,
 } from "@opendatalabs/personal-server-ts-core/storage/index";
+import {
+  VersionSlotTakenError,
+  type LegacyPrecondition,
+} from "@opendatalabs/personal-server-ts-core/contracts";
 import type { LegacyWriteHold } from "@opendatalabs/personal-server-ts-core/storage/legacy-write-seal";
 
 export interface IndexManager {
@@ -28,7 +32,7 @@ export interface IndexManager {
   insertIfCurrent(
     hold: LegacyWriteHold,
     entry: NewIndexEntry,
-    precondition?: { kind: "none" } | { kind: "match"; version: number },
+    precondition?: LegacyPrecondition,
   ):
     | { ok: true; entry: IndexEntry }
     | {
@@ -469,10 +473,7 @@ export function createIndexManager(
     return rowToEntry(row);
   };
   const insertIfCurrentTransaction = db.transaction(
-    (
-      entry: NewIndexEntry,
-      precondition?: { kind: "none" } | { kind: "match"; version: number },
-    ) => {
+    (entry: NewIndexEntry, precondition?: LegacyPrecondition) => {
       const current = currentForWriteStmt.get({ scope: entry.scope }) as
         | {
             cas_revision: number | null;
@@ -510,6 +511,12 @@ export function createIndexManager(
           currentVersion,
           currentProducer: current?.producer ?? null,
         };
+      }
+      if (
+        precondition?.kind === "slot-empty" &&
+        findByPathStmt.get({ path: entry.path })
+      ) {
+        throw new VersionSlotTakenError();
       }
       reserveOpenMarker(entry.scope);
       return { ok: true as const, entry: insertRow(entry) };
