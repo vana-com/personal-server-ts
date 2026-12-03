@@ -42,6 +42,7 @@ import {
   type WireSnapshotPart,
 } from "@opendatalabs/personal-server-ts-stream-sync";
 import type { LocalSyncDeps } from "./deps.js";
+import { scratchDriver } from "./delete-epoch.js";
 import { keccakOf } from "../stream-sync/crypto-port.js";
 import {
   fetchWireSegment,
@@ -107,6 +108,10 @@ interface Maintenance {
       folded: FoldedCost;
     }
   >;
+  active?: {
+    readonly captured: CapturedFold;
+    readonly controller: AbortController;
+  };
   running?: Promise<void>;
   closed: boolean;
 }
@@ -136,6 +141,47 @@ function legacySnapshot(log: LogState): boolean {
 // parts. Bulk tails can exceed this before a measured fold could pay off. The
 // hard head limit still forces a fold regardless of the byte budget.
 const OPTIONAL_FOLD_BYTES = 8 * DEFAULT_PART_TARGET_BYTES;
+
+/** Called when another head or an ended lifetime supersedes captured work. */
+export async function invalidateCompaction(
+  deps: LocalSyncDeps,
+  id: string,
+): Promise<void> {
+  const state = maintenanceByDb.get(scratchDriver(deps.db));
+  if (!state) return;
+  if (state.active?.captured.input.connectionId === id)
+    state.active.controller.abort();
+  state.pending.delete(id);
+  const ready = state.prepared.get(id);
+  if (ready) {
+    state.prepared.delete(id);
+    await ready.spool.discard().catch((error: unknown) => {
+      deps.logger.warn(
+        { connectionId: id, error: String(error) },
+        "stream sync: compaction scratch cleanup failed",
+      );
+    });
+  }
+}
+
+/** Durable delete admission ends optional work for every namespace of the connector. */
+export async function invalidateConnectorCompactions(
+  deps: LocalSyncDeps,
+  connector: string,
+): Promise<void> {
+  const state = maintenanceByDb.get(scratchDriver(deps.db));
+  if (!state) return;
+  const ids = new Set<string>();
+  for (const { input } of state.pending.values())
+    if (input.connector === connector) ids.add(input.connectionId);
+  for (const {
+    captured: { input },
+  } of state.prepared.values())
+    if (input.connector === connector) ids.add(input.connectionId);
+  const active = state.active?.captured.input;
+  if (active?.connector === connector) ids.add(active.connectionId);
+  await Promise.all([...ids].map((id) => invalidateCompaction(deps, id)));
+}
 
 /** Note the final, locally acknowledged head of an ordinary publication. */
 export function captureCompaction(
@@ -213,8 +259,8 @@ export async function planCompaction(
 }
 
 /**
- * Drain captured work in the existing maintenance phase, outside the connection
- * slot. A fold does not submit a registry write. Files read here are immutable,
+ * Prepare one captured fold in the existing maintenance phase, outside the
+ * connection slot. A fold does not submit a registry write. Files read here are immutable,
  * and only an ordinary append can install the result.
  */
 export async function maintainCompactions(
@@ -223,26 +269,32 @@ export async function maintainCompactions(
 ): Promise<void> {
   const state = maintenanceByDb.get(deps.db);
   if (!state || state.closed || state.running || shouldYield()) return;
-  const drain = async () => {
-    for (const [id, captured] of [...state.pending]) {
-      if (state.closed || shouldYield()) break;
-      if (state.pending.get(id) !== captured) continue;
-      state.pending.delete(id);
-      await prepareCompaction(deps, state, captured, shouldYield).catch(
-        (error: unknown) => {
-          deps.logger.warn(
-            { connectionId: id, error: String(error) },
-            "stream sync: compaction maintenance failed",
-          );
-        },
-      );
-    }
-  };
-  state.running = drain();
+  // One connection per pass. Insertion order lets other connections take
+  // their turn if a fold yields and is put back.
+  const next = state.pending.entries().next().value;
+  if (!next) return;
+  const [id, captured] = next;
+  state.pending.delete(id);
+  const controller = new AbortController();
+  state.active = { captured, controller };
+  state.running = prepareCompaction(
+    deps,
+    state,
+    captured,
+    shouldYield,
+    controller.signal,
+  ).catch((error: unknown) => {
+    if (controller.signal.aborted) return;
+    deps.logger.warn(
+      { connectionId: id, error: String(error) },
+      "stream sync: compaction maintenance failed",
+    );
+  });
   try {
     await state.running;
   } finally {
     delete state.running;
+    delete state.active;
   }
 }
 
@@ -251,6 +303,7 @@ async function prepareCompaction(
   state: Maintenance,
   captured: CapturedFold,
   shouldYield: () => boolean,
+  signal: AbortSignal,
 ): Promise<void> {
   const { input, lifetime, cost } = captured;
   const { connectionId: id } = input;
@@ -270,11 +323,12 @@ async function prepareCompaction(
       lifetime === connectionLifetime(deps.db, id)
     );
   };
-  if (!(await current())) return;
+  if (!(await current()) || signal.aborted) return;
   const checkpoint = async () => {
     // A device can start intake, another publish or delete between fold units.
     // Give the host a turn even when its SQL driver resolves in microtasks.
     await new Promise<void>((resolve) => setTimeout(resolve, 0));
+    signal.throwIfAborted();
     if (
       state.closed ||
       shouldYield() ||
@@ -289,8 +343,9 @@ async function prepareCompaction(
     const result = await compactLogInternal(deps, input, spool, {
       cost,
       checkpoint,
+      signal,
     });
-    if (state.closed || !(await current())) return;
+    if (!(await current()) || signal.aborted) return;
     if ("folded" in result) {
       state.rejected.set(id, {
         lifetime,
@@ -299,8 +354,10 @@ async function prepareCompaction(
         hash: input.log.refs.at(-1)!.dataHash,
         folded: result.folded,
       });
-    } else if (!compactionRequired(0, result.snapshot.parts.length)) {
-      await state.prepared.get(id)?.spool.discard();
+    } else if (
+      !state.prepared.has(id) &&
+      !compactionRequired(0, result.snapshot.parts.length)
+    ) {
       state.prepared.set(id, { captured, plan: result, spool });
       state.rejected.delete(id);
       retained = true;
@@ -308,6 +365,7 @@ async function prepareCompaction(
   } catch (error) {
     if (!(error instanceof CompactionYielded)) throw error;
     if (
+      !signal.aborted &&
       !state.closed &&
       !state.pending.has(id) &&
       lifetime === connectionLifetime(deps.db, id)
@@ -323,6 +381,7 @@ export async function closeCompactionMaintenance(
 ): Promise<void> {
   const state = maintenanceOf(deps.db);
   state.closed = true;
+  state.active?.controller.abort();
   await state.running;
   for (const ready of state.prepared.values()) await ready.spool.discard();
   state.prepared.clear();
@@ -362,6 +421,7 @@ async function compactLogInternal(
   maintenance?: {
     readonly cost: CompactionInputs;
     readonly checkpoint: () => Promise<void>;
+    readonly signal: AbortSignal;
   },
 ): Promise<CompactionPlan | { folded: FoldedCost }> {
   const { log } = input;
@@ -392,6 +452,7 @@ async function compactLogInternal(
             source.part.dataHash,
             log.snapshot!.position,
             snapshotPartDeclaration(source.part),
+            maintenance?.signal,
           )
         : (
             await fetchWireSegment(
@@ -400,6 +461,8 @@ async function compactLogInternal(
               context,
               source.ref.dataHash,
               source.ref.position,
+              undefined,
+              maintenance?.signal,
             )
           ).segment;
     const addSource = async (
@@ -419,6 +482,7 @@ async function compactLogInternal(
           deps.blobs,
           2 * source.bytes,
           source.bytes,
+          maintenance.signal,
         );
         try {
           await maintenance.checkpoint();

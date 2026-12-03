@@ -98,6 +98,7 @@ import {
   writeLogState,
   type LogState,
 } from "./log-state.js";
+import { invalidateCompaction } from "./log-compact.js";
 import { recommitApplied } from "./log-recommit.js";
 import { UpdateRequiredError } from "./update-required.js";
 import {
@@ -209,6 +210,13 @@ export async function applyLog(
       ? await deps.registry.read(scope)
       : listed;
   const classification = classifyStreamRow(read, context.hashes);
+  if (
+    classification !== "present" ||
+    !read.found ||
+    read.version !== local.position ||
+    read.dataHash.toLowerCase() !== local.refs.at(-1)?.dataHash.toLowerCase()
+  )
+    await invalidateCompaction(deps, connectionId);
   const [bootstrap] = await deps.db.query<{ generation: number; base: number }>(
     "SELECT generation,base FROM bootstrap_load WHERE connection_id=?",
     [connectionId],
@@ -812,8 +820,13 @@ export async function fetchWireSegment(
   dataHash: string,
   position: number,
   metadataHash?: string,
+  signal?: AbortSignal,
 ): Promise<{ segment: WireSegment; bytes: number; cipherBytes: number }> {
-  const cipher = await deps.blobs.get(`${scope}/${segmentBlobName(dataHash)}`);
+  const cipher = await deps.blobs.get(
+    `${scope}/${segmentBlobName(dataHash)}`,
+    signal,
+  );
+  signal?.throwIfAborted();
   if (cipher === null)
     throw new Error(`apply: missing log segment ${position}`);
   const verified = await verifySegment(
@@ -929,10 +942,13 @@ export async function fetchWireSnapshotPart(
   dataHash: string,
   position: number,
   expectedDeclaration: RunStampDeclaration | undefined,
+  signal?: AbortSignal,
 ): Promise<WireSnapshotPart> {
   const cipher = await deps.blobs.get(
     `${scope}/${snapshotPartBlobName(dataHash)}`,
+    signal,
   );
+  signal?.throwIfAborted();
   if (cipher === null) throw new Error("apply: missing log snapshot part");
   const verified = await verifySnapshotPart(
     keccakOf(deps.streamCrypto),

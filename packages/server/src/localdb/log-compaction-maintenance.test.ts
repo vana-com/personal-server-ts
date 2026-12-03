@@ -113,6 +113,51 @@ it.each(["append", "delete"] as const)(
   },
 );
 
+it("aborts an issued maintenance GET on delete and drops the fold scratch", async () => {
+  const w = await world({ streams: 1 });
+  const stalled = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  let reads = 0;
+  let aborted = false;
+  const a = await w.device("writer", {
+    beforeGet: async (key, signal) => {
+      if (!key.startsWith(`${LOG}/s-`) || ++reads !== 2) return;
+      signal?.addEventListener(
+        "abort",
+        () => {
+          aborted = true;
+          release.reject(signal.reason);
+        },
+        { once: true },
+      );
+      stalled.resolve();
+      await release.promise;
+    },
+  });
+  for (let i = 0; i < 32; i++) await append(a, i, false);
+  const maintenance = a.cycle();
+  try {
+    await stalled.promise;
+    expect(
+      await a.db.query("SELECT 1 FROM log_fold_cells LIMIT 1"),
+    ).toHaveLength(1);
+    expect(
+      (await a.sync.deleter.requestConnectionDelete(CONNECTOR)).fenced,
+    ).toBe(true);
+    expect(aborted).toBe(true);
+  } finally {
+    release.resolve();
+    await maintenance;
+  }
+  expect(reads).toBe(2);
+  expect(
+    await a.db.query(
+      "SELECT 1 FROM log_fold_cells UNION ALL SELECT 1 FROM log_spool",
+    ),
+  ).toEqual([]);
+  expect(a.puts.filter((key) => key.startsWith(`${LOG}/q-`))).toEqual([]);
+});
+
 it("starts a hard-cap fold before publishing even without a maintenance pass", async () => {
   const w = await world({ streams: 1 });
   const a = await w.device("writer");

@@ -138,7 +138,11 @@ import {
   untypedDeletePages,
   type ChangedKey,
 } from "./log-changed-keys.js";
-import { captureCompaction, planCompaction } from "./log-compact.js";
+import {
+  captureCompaction,
+  invalidateCompaction,
+  planCompaction,
+} from "./log-compact.js";
 import {
   openSpool,
   SpooledObjectGoneError,
@@ -2881,6 +2885,7 @@ async function commitRound(
     held.db.batch(withOrigin("refresh", statements)),
   );
 
+  await invalidateCompaction(held, connectionId);
   const more = candidate.planned.some((p) => p.rest);
   if (!more)
     captureCompaction(held, {

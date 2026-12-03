@@ -650,6 +650,27 @@ function adapter(over: Partial<StorageAdapter> = {}): StorageAdapter {
 }
 
 describe("createStorageStreamSyncBlobs", () => {
+  it("aborts a running download without retrying or probing for the object", async () => {
+    const started = Promise.withResolvers<void>();
+    const observed = { aborted: false };
+    const download = vi.fn(async (_url: string, signal?: AbortSignal) => {
+      started.resolve();
+      return untilSignal(observed)(signal!);
+    });
+    const exists = vi.fn(async () => true);
+    const blobs = createStorageStreamSyncBlobs(adapter({ download, exists }));
+    const controller = new AbortController();
+    const read = blobs.get("scope/blob", controller.signal);
+    const reason = new Error("fold no longer current");
+    const cancelled = expect(read).rejects.toBe(reason);
+    await started.promise;
+    controller.abort(reason);
+    await cancelled;
+    expect(observed.aborted).toBe(true);
+    expect(download).toHaveBeenCalledTimes(1);
+    expect(exists).not.toHaveBeenCalled();
+  });
+
   it("retries a read that failed with a 500 and returns the bytes", async () => {
     const clock = fakeClock();
     const download = vi

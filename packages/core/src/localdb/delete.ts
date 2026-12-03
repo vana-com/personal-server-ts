@@ -1,3 +1,4 @@
+import { invalidateConnectorCompactions } from "./log-compact.js";
 import {
   bumpDeleteEpoch,
   whileDeleteAdmissionWaits,
@@ -549,13 +550,19 @@ export function createConnectionDeleter(
       params: [connector, fence.ns, fence.version],
     })),
   ];
-  const admit = (connector: string, id: string, intent?: DeleteIntent) =>
-    withDeletePublicationFence(deps.db, connector, () =>
+  const admit = async (
+    connector: string,
+    id: string,
+    intent?: DeleteIntent,
+  ) => {
+    await withDeletePublicationFence(deps.db, connector, () =>
       deps.db.batch([
         bumpDeleteEpoch(connector, id),
         ...(intent ? intentStatements(connector, intent) : []),
       ]),
     );
+    await invalidateConnectorCompactions(deps, connector);
+  };
   const clear = (connector: string, id: string) =>
     deps.db.batch([
       {

@@ -1,3 +1,4 @@
+import { invalidateCompaction } from "./log-compact.js";
 import { forgetUploadedBlobs } from "./blobs.js";
 import type { LocalSyncDeps } from "./deps.js";
 import { fenceApply } from "./delete-epoch.js";
@@ -275,6 +276,7 @@ export async function purgeConnection(
     );
     // Rotate only after the purge batch commits, before releasing its slot.
     lifetimes.get(deps.db)?.delete(connectionId);
+    await invalidateCompaction(deps, connectionId);
     // The lifetime is over: nothing uploaded for it is known to be there.
     forgetUploadedBlobs(deps.db);
     deps.logger.info(
