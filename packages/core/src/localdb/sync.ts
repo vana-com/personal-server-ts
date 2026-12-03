@@ -300,19 +300,9 @@ export function createLocalSync(
       ) {
         throw new RunIntakeError("owner_mismatch");
       }
-      const read = () =>
-        readPublicationStatus(readerOf(deps.db), runId, {
-          connector: binding?.connector,
-        });
-      const status = await read();
-      if (
-        !status.streams.some(
-          ({ reason }) => reason === "registry_reply_unknown",
-        )
-      )
-        return status;
-      await resolveInterrupted(runId);
-      return read();
+      return readPublicationStatus(readerOf(deps.db), runId, {
+        connector: binding?.connector,
+      });
     },
   };
   const query = createRecordQuery(deps.db);
@@ -411,7 +401,7 @@ export function createLocalSync(
     const flight = resolveInterruptedPublication(
       deps,
       runId,
-      () => options.erasure?.()?.versions,
+      options.erasure ?? (() => undefined),
       AbortSignal.any([
         stopInterrupted.signal,
         AbortSignal.timeout(retryFirst),

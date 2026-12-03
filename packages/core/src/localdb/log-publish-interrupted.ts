@@ -9,7 +9,7 @@ import {
 import { abortable } from "../replication/coordinator.js";
 import type { SqlReader } from "./driver.js";
 import type { LocalSyncDeps } from "./deps.js";
-import type { LogVersionLister } from "./log-erase.js";
+import { finalizedAtOrAbove, type LogErasurePorts } from "./log-erase.js";
 import type { PublishResult } from "./publish.js";
 
 export interface InterruptedPublication {
@@ -41,7 +41,8 @@ export async function pendingInterruptedRuns(
 export async function resolveInterruptedPublication(
   deps: LocalSyncDeps,
   runId: string,
-  versions: () => LogVersionLister | undefined,
+  historyPorts: () =>
+    Pick<LogErasurePorts, "versions" | "finality"> | undefined,
   signal: AbortSignal,
 ): Promise<
   { connectionId: string; published: PublishResult[]; error: null } | undefined
@@ -64,54 +65,71 @@ export async function resolveInterruptedPublication(
   if (!first) return undefined;
   const { connection_id: connectionId, connector, ns } = first;
   const scope = logScope(connector, ns);
-  // Check the control fence BEFORE the log. An absent log without that
-  // fence says nothing about a request that can still reach the registry.
-  let heads: Promise<Awaited<ReturnType<typeof readHeads>> | null> | undefined;
-  let history:
-    | Promise<Awaited<ReturnType<LogVersionLister["list"]>> | null | undefined>
-    | undefined;
-  async function readHeads() {
-    const control = await read(() => deps.registry.read(connectionId, signal));
-    if (!control) return null;
-    return {
-      control,
-      log: await read(() => deps.registry.read(scope, signal)),
-    };
-  }
   const read = <T>(load: () => Promise<T>) =>
     abortable(signal, load).catch(() => null);
+  let heads: Promise<Awaited<ReturnType<typeof readHeads>>> | undefined;
+  async function readHeads() {
+    const control = await read(() => deps.registry.read(connectionId, signal));
+    const log = await read(() => deps.registry.read(scope, signal));
+    return { control, log };
+  }
+  const history = new Map<number, ReturnType<typeof readHistory>>();
+  async function readHistory(generation: number, mayHaveEnded: boolean) {
+    const ports = historyPorts();
+    if (!ports) return null;
+    // Prove the old batch is fenced before reading history for its absence.
+    // A visible head is provisional. Failed tombstones can restore the old
+    // active row, so only a finalized tombstone can rule out a late write.
+    const fence = mayHaveEnded
+      ? await read(() =>
+          ports.finality.tombstoneState(
+            connectionId,
+            String(generation),
+            signal,
+          ),
+        )
+      : null;
+    const inventory = await read(() => ports.versions.list(scope, { signal }));
+    return {
+      finalized:
+        fence !== null && finalizedAtOrAbove(fence.finalized, generation),
+      inventory,
+    };
+  }
   async function settle(attempt: InterruptedPublication) {
-    const observed = await (heads ??= readHeads());
-    if (!observed) return null;
-    const { control, log } = observed;
-    const ended =
-      control.found &&
+    const { control, log } = await (heads ??= readHeads());
+    const mayHaveEnded = !!(
+      control?.found &&
       (control.version > attempt.generation ||
         control.deleted ||
         (control.dataHash === TOMBSTONE_DATA_HASH &&
-          control.metadataHash === TOMBSTONE_METADATA_HASH));
-    let landed =
+          control.metadataHash === TOMBSTONE_METADATA_HASH))
+    );
+    const atOrAfter = !!(log?.found && log.version >= attempt.version);
+    const matchesHead =
       log?.found &&
       log.version === attempt.version &&
       log.dataHash === attempt.dataHash;
-    if (!landed) {
-      if (!ended) return null;
-      // A head can lag even after the control fence is visible. Prove
-      // absence with the signed inventory, which keeps prior versions
-      // after the log is tombstoned.
-      const inventory = await (history ??= read(async () =>
-        versions()?.list(scope, { signal }),
-      ));
-      landed = inventory?.versions.some(
+    if (matchesHead && attempt.complete) return "published";
+    if (!mayHaveEnded && !atOrAfter) return null;
+    let reading = history.get(attempt.generation);
+    if (!reading) {
+      reading = readHistory(attempt.generation, mayHaveEnded);
+      history.set(attempt.generation, reading);
+    }
+    const evidence = await reading;
+    const landed =
+      matchesHead ||
+      evidence?.inventory?.versions.some(
         (row) =>
           !row.isTombstone &&
           row.expectedVersion === String(attempt.version) &&
           row.dataHash === attempt.dataHash,
       );
-      if (!landed && !inventory?.complete) return null;
-    }
     if (landed && attempt.complete) return "published";
-    return ended ? "purged" : null;
+    return evidence?.finalized && (landed || evidence.inventory?.complete)
+      ? "purged"
+      : null;
   }
   const published: PublishResult[] = [];
   for (const row of rows) {

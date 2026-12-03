@@ -119,6 +119,7 @@ it("lets a slow log submission finish when no delete is waiting", async () => {
 function registryHistory(
   w: Awaited<ReturnType<typeof world>>,
   ready = () => true,
+  finalized = () => null as string | null,
 ) {
   return {
     versions: {
@@ -138,7 +139,7 @@ function registryHistory(
     },
     finality: {
       async tombstoneState() {
-        return { finalized: null, rolledBack: false };
+        return { finalized: finalized(), rolledBack: false };
       },
     },
     objects: {
@@ -182,9 +183,10 @@ it.each([
   { timing: "before abort", restart: true },
   { timing: "after abort", restart: false },
   { timing: "after abort", restart: true },
+  { timing: "after abort", restart: false, rollback: true },
 ])(
-  "reconciles a batch committed $timing (restart: $restart)",
-  async ({ timing, restart }) => {
+  "reconciles a batch committed $timing (restart: $restart, rollback: $rollback)",
+  async ({ timing, restart, rollback }) => {
     const w = await world({ streams: 1 });
     const archived = timing === "after abort" && restart;
     let inventoryReady = false;
@@ -192,7 +194,7 @@ it.each([
     const writer = await w.device("writer", {
       dbFile: tempDbFile(),
       deleteRetryMs: { first: 15_000, max: 15_000 },
-      ...(restart && {
+      ...((restart || rollback) && {
         erasure: () => registryHistory(w, () => inventoryReady),
       }),
     });
@@ -201,12 +203,13 @@ it.each([
     await writer.sync.publishRun("first");
     const read = writer.deps.registry.read.bind(writer.deps.registry);
     const olderLog = await read(LOG);
-    vi.spyOn(writer.deps.registry, "read").mockImplementation(
-      (scope, signal) =>
+    const registryRead = vi
+      .spyOn(writer.deps.registry, "read")
+      .mockImplementation((scope, signal) =>
         staleLogRead && scope === LOG
           ? Promise.resolve(archived ? olderLog : { found: false as const })
           : read(scope, signal),
-    );
+      );
     await writer.run("next", [{ stream: "s0", id: "next" }]);
 
     const sent = Promise.withResolvers<AbortSignal | undefined>();
@@ -264,9 +267,29 @@ it.each([
         expect(await writer.sync.publish()).toMatchObject({
           connections: [{ published: [{ outcome: "pending" }], error: null }],
         });
+        if (!rollback) {
+          registryRead.mockClear();
+          const statuses = await Promise.all([
+            writer.sync.intake.publicationStatus("next"),
+            writer.sync.intake.publicationStatus("next"),
+          ]);
+          expect(statuses).toMatchObject([
+            { state: "pending" },
+            { state: "pending" },
+          ]);
+          expect(registryRead).not.toHaveBeenCalled();
+        }
+      }
+      if (rollback) {
+        inventoryReady = true;
+        releaseTombstone.resolve();
+        expect(await deletion).toMatchObject({ fenced: true });
+        expect(w.gateway.rowsOf(CONTROL)).toBe(2);
         expect(
-          await writer.sync.intake.publicationStatus("next"),
-        ).toMatchObject({ state: "pending" });
+          (await writer.sync.publishRun("next")).connections,
+        ).toMatchObject([{ published: [{ outcome: "pending" }], error: null }]);
+        // A failed tombstone restores the live control row at generation 1.
+        w.gateway.versions.get(CONTROL)!.pop();
       }
       releaseLog.resolve();
       await landed.promise;
@@ -316,7 +339,13 @@ it.each([
           ),
       ).toHaveLength(2);
       await peer.cycle();
-      expect(await peer.records()).toEqual([]);
+      if (rollback) {
+        expect(await peer.records()).toEqual(
+          expect.arrayContaining([expect.stringContaining("next")]),
+        );
+      } else {
+        expect(await peer.records()).toEqual([]);
+      }
     } finally {
       releaseLog.resolve();
       releaseTombstone.resolve();
@@ -334,7 +363,7 @@ it.each([
     const w = await world({ streams: 1 });
     const writer = await w.device("writer", {
       deleteRetryMs: { first: 15_000, max: 15_000 },
-      erasure: () => registryHistory(w),
+      erasure: () => registryHistory(w, undefined, () => "1"),
     });
     const peer = await w.device("peer");
     await writer.run("first", [{ stream: "s0", id: "first" }]);

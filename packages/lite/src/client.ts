@@ -162,8 +162,8 @@ export type PersonalServerLiteHandle = PersonalServerHandle & {
   publish(
     options?: PersonalServerLitePublishOptions,
   ): Promise<PersonalServerLitePublicationResult>;
-  /** Whether an ended run is saved. An unresolved receipt can consult
-   * registry history. This never collects or publishes records.
+  /** Whether an ended run is saved, from the local database. The background
+   * retry checks interrupted registry submissions independently of this read.
    * Errors as `streamSyncIntake.publicationStatus` does.
    */
   publicationStatus(runId: string): Promise<RunPublicationStatus>;
