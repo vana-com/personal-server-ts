@@ -85,9 +85,17 @@ ForeignAfterFailure ==
   /\ pc' = "readForeign"
   /\ UNCHANGED <<authority, captured, rows, removed, observed, receipts, blobs, signed, requested, hooks, unauth, at, done, ack, malformed>>
 
+\* After capture of the live pin, another writer can install pin+1 before
+\* the worker reads the head and decides whether to issue a DELETE.
+ForeignBeforeSend ==
+  /\ pc = "sign" /\ authority
+  /\ foreign' = TRUE
+  /\ pc' = "readForeign"
+  /\ UNCHANGED <<authority, captured, rows, removed, observed, receipts, blobs, signed, requested, hooks, unauth, at, done, ack, malformed>>
+
 ReadForeign ==
   /\ pc = "readForeign" /\ authority /\ foreign
-  /\ pc' = IF requested THEN "blocked" ELSE "final"
+  /\ pc' = IF Mode = "ForeignAuthorizesErase" /\ ack = "none" THEN "final" ELSE "blocked"
   /\ UNCHANGED <<authority, captured, rows, removed, observed, receipts, blobs, signed, requested, hooks, unauth, at, done, ack, malformed, foreign>>
 
 Reply ==
@@ -95,6 +103,15 @@ Reply ==
   /\ ack' = "accepted"
   /\ pc' = "final"
   /\ UNCHANGED <<authority, captured, rows, removed, observed, receipts, blobs, signed, requested, hooks, unauth, at, done, malformed, foreign>>
+
+\* A DELETE issued after preflight can be definitively rejected because
+\* another writer already installed pin+1. Blocked evidence survives a restart.
+NotApplied ==
+  /\ pc = "reply"
+  /\ foreign' = TRUE
+  /\ ack' = "blocked"
+  /\ pc' = "blocked"
+  /\ UNCHANGED <<authority, captured, rows, removed, observed, receipts, blobs, signed, requested, hooks, unauth, at, done, malformed>>
 
 MalformedReply ==
   /\ pc = "reply" /\ authority
@@ -108,7 +125,9 @@ Restart ==
   /\ UNCHANGED <<authority, captured, rows, removed, observed, receipts, blobs, signed, requested, hooks, unauth, at, done, ack, malformed, foreign>>
 
 Finality ==
-  /\ pc = "final" /\ ((requested /\ (ack = "accepted" \/ (Mode = "MalformedEchoRetried" /\ malformed))) \/ (foreign /\ ack = "none"))
+  /\ pc = "final"
+  /\ \/ requested /\ (ack = "accepted" \/ (Mode = "MalformedEchoRetried" /\ malformed))
+     \/ Mode = "ForeignAuthorizesErase" /\ foreign /\ ack = "none"
   /\ pc' = "blobStart"
   /\ UNCHANGED <<authority, captured, rows, removed, observed, receipts, blobs, signed, requested, hooks, unauth, at, done, ack, malformed, foreign>>
 
@@ -193,10 +212,11 @@ CapturedOnly == captured \subseteq Old /\ removed \subseteq captured /\ Replacem
 DoneImpliesObservedAbsence == done => (observed /\ captured \cap rows = {})
 NoRetirementHooks == hooks = 0
 AuthorityAtEveryEffect == ~unauth
-AcknowledgedBeforeErase == (blobs # Keys \/ removed # {} \/ done) => ((ack = "accepted" \/ (foreign /\ ack = "none")) /\ ~malformed)
+AcknowledgedBeforeErase == (blobs # Keys \/ removed # {} \/ done) => (requested /\ ack = "accepted" /\ ~malformed)
 UnsyncedCaptured == pc # "capture" => Old \subseteq captured
 DefiniteNotSentDoesNotIssue == (foreign /\ ack = "none") => ~requested
-NotSentPreservesAmbiguity == (foreign /\ requested) => ack = "unconfirmed"
-Next == PreflightFailure \/ ForeignAfterFailure \/ RetryNoReply \/ NotSent \/ ReadForeign \/ JournalRequest \/ Reply \/ MalformedReply \/ Restart \/ Capture \/ Sign \/ Request \/ Finality \/ BlobStart \/ BlobSign \/ BlobRequest \/ BlobErase \/ Receipt \/ LocalStart \/ LocalErase \/ LocalSkip \/ Observe \/ Complete \/ AbsentMeansDone \/ Revoke \/ RunHook
+NotSentPreservesAmbiguity == (pc = "readForeign" /\ requested) => ack = "unconfirmed"
+NotAppliedRemainsBlocked == ack = "blocked" => (pc = "blocked" /\ requested)
+Next == ForeignBeforeSend \/ NotApplied \/ PreflightFailure \/ ForeignAfterFailure \/ RetryNoReply \/ NotSent \/ ReadForeign \/ JournalRequest \/ Reply \/ MalformedReply \/ Restart \/ Capture \/ Sign \/ Request \/ Finality \/ BlobStart \/ BlobSign \/ BlobRequest \/ BlobErase \/ Receipt \/ LocalStart \/ LocalErase \/ LocalSkip \/ Observe \/ Complete \/ AbsentMeansDone \/ Revoke \/ RunHook
 Spec == Init /\ [][Next]_vars
 =============================================================================
