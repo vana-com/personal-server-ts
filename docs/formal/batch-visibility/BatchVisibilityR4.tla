@@ -43,7 +43,8 @@ Init ==
      updateRequired |-> {}, rows |-> Empty,
      tomb |-> [k \in Keys |-> 0], high |-> [k \in Keys |-> 0],
      floorVersion |-> 1, committed |-> 0, headVersion |-> 1, headKey |-> 1,
-     admissionOK |-> TRUE, sameRunOK |-> TRUE, endOK |-> TRUE]
+     admissionOK |-> TRUE, sameRunOK |-> TRUE, endOK |-> TRUE,
+     unfinishedOK |-> TRUE]
 \* A positive staged value is the last upsert's batch; -1 is an explicit delete.
 \* Values are distinct per run/batch/key: equal-body SEEN ownership is excluded.
 Batch(r,k,isDelete) ==
@@ -70,16 +71,23 @@ Batch(r,k,isDelete) ==
            !.sameRunOK=(@ /\ (~shouldWin \/ nextRows[k]=Observation(r,k,b)))]
      IN Step(q)
 \* Finite scalar r is the order embedding of two fixed (o,r) stamps.
-\* End accepts only a complete single-stream success; partial/retry excluded.
-End(r,success,proof) ==
+\* Run end accepts staged upserts for a held stream with rows, after the same
+\* fence and compatibility checks. Only a covered stream can delete or
+\* advance its checkpoint. Abort, unadmitted fallbacks and singleton
+\* snapshots are outside this model.
+End(r,finish,proof) ==
   /\ s.state[r]="collecting"
-  /\ LET accept == success /\ Fence(r) /\ Compatible(r)
+  /\ LET hasUpsert == \E k \in Keys : s.staged[r][k]>0
+         accept == (finish="covered" \/ (finish="held" /\ hasUpsert))
+                  /\ Fence(r) /\ Compatible(r)
+                  /\ (finish="covered" \/ PK(r)=s.headKey)
                   /\ r>=s.committed /\ r \notin s.updateRequired
+         covered == accept /\ finish="covered"
          ups == [k \in Keys |->
            IF accept /\ Design="TODAY" /\ s.staged[r][k]>0
               /\ r>=s.tomb[k] /\ r>s.rows[k].stamp
            THEN Observation(r,k,s.staged[r][k]) ELSE s.rows[k]]
-         deletes == IF accept
+         deletes == IF covered
                     THEN {k \in Keys : s.staged[r][k]=-1} ELSE {}
          rows == [k \in Keys |->
            IF k \in deletes /\ ups[k].stamp<=r THEN Zero ELSE ups[k]]
@@ -89,8 +97,8 @@ End(r,success,proof) ==
          q == [s EXCEPT
            !.state[r]=IF accept THEN "accepted" ELSE "refused",
            !.accepted=IF accept THEN @ \cup {r} ELSE @,
-           !.checkpoint=IF accept THEN @ \cup {r} ELSE @,
-           !.full=IF accept /\ proof /\ Coverage="full_inventory"
+           !.checkpoint=IF covered THEN @ \cup {r} ELSE @,
+           !.full=IF covered /\ proof /\ Coverage="full_inventory"
                     /\ DeleteMode#"explicit"
                   THEN @ \cup {r} ELSE @,
            !.rows=rows, !.tomb=t,
@@ -106,7 +114,10 @@ End(r,success,proof) ==
                           THEN Version(r) ELSE @,
            !.committed=IF accept THEN r ELSE @,
            !.endOK=(@ /\ (deletes={} \/ accept))]
-     IN Step(q)
+     IN Step([q EXCEPT !.unfinishedOK=(@ /\
+          (finish="held" =>
+            /\ q.rows=ups /\ q.tomb=s.tomb
+            /\ q.checkpoint=s.checkpoint /\ q.full=s.full))])
 \* Publication may refuse a previously accepted end. TODAY unwrites that run;
 \* no preimages are invented. The following remote apply is outside this model.
 Publish(r) ==
@@ -146,7 +157,8 @@ Purge(cause) ==
        !.high=[k \in Keys |-> 0], !.checkpoint={}])
 Next ==
   \/ \E r \in Runs, k \in Keys, d \in BOOLEAN : Batch(r,k,d)
-  \/ \E r \in Runs, success \in BOOLEAN, proof \in BOOLEAN : End(r,success,proof)
+  \/ \E r \in Runs, proof \in BOOLEAN : End(r,"covered",proof)
+  \/ \E r \in Runs, finish \in {"held","failed"} : End(r,finish,FALSE)
   \/ \E r \in Runs : Publish(r)
   \/ \E c \in {"control_deleted","generation_moved_by_delete",
                "stream_deleted_after_start"} : Purge(c)
@@ -158,6 +170,7 @@ TypeOK ==
   /\ s.accepted \subseteq Runs /\ s.checkpoint \subseteq s.accepted
   /\ s.n \in 0..MaxSteps
 AcceptedEndOnly == s.endOK /\ s.checkpoint \subseteq s.accepted
+UnfinishedUpsertsOnly == s.unfinishedOK
 NoPurgedRows == \A k \in Keys :
   s.rows[k].stamp>0 => (~s.deleted /\ s.rows[k].generation=s.generation
                                    /\ s.rows[k].deletedAt=s.deletedAt)
