@@ -26,6 +26,69 @@ export function withDeletePublicationFence<T>(
   return fence.run(connector, "publish", work);
 }
 
+// A delete of a first save may be waiting for its connection slot before it
+// can take the publication fence. Start the same grace period in either case.
+const DELETE_PUBLICATION_GRACE_MS = 5_000;
+interface PublicationGrace {
+  deleteWait?: "waiting" | "expired";
+  cancel?: () => void;
+}
+
+const graceByDriver = new WeakMap<SqlDriver, Map<string, PublicationGrace>>();
+
+function publicationGrace(db: SqlDriver, connector: string) {
+  const driver = scratchDriver(db);
+  let byConnector = graceByDriver.get(driver);
+  if (!byConnector) graceByDriver.set(driver, (byConnector = new Map()));
+  let grace = byConnector.get(connector);
+  if (!grace) {
+    grace = {};
+    byConnector.set(connector, grace);
+  }
+  return {
+    grace,
+    release: () => {
+      if (!grace.deleteWait && !grace.cancel) byConnector.delete(connector);
+    },
+  };
+}
+
+/** Called inside the connector's delete queue while admission is waiting. */
+export async function whileDeleteAdmissionWaits<T>(
+  db: SqlDriver,
+  connector: string,
+  work: () => Promise<T>,
+): Promise<T> {
+  const { grace, release } = publicationGrace(db, connector);
+  grace.deleteWait = "waiting";
+  const timer = setTimeout(() => {
+    grace.deleteWait = "expired";
+    grace.cancel?.();
+  }, DELETE_PUBLICATION_GRACE_MS);
+  try {
+    return await work();
+  } finally {
+    clearTimeout(timer);
+    delete grace.deleteWait;
+    release();
+  }
+}
+
+/** Called by the sole holder of the connector's publication fence. */
+export function onDeletePublicationGraceExpired(
+  db: SqlDriver,
+  connector: string,
+  cancel: () => void,
+): () => void {
+  const { grace, release } = publicationGrace(db, connector);
+  grace.cancel = cancel;
+  if (grace.deleteWait === "expired") cancel();
+  return () => {
+    delete grace.cancel;
+    release();
+  };
+}
+
 /** Intent admission and the next epoch are written in the same transaction. */
 export function bumpDeleteEpoch(key: string, deleteId: string): SqlStatement {
   return {

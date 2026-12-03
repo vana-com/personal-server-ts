@@ -1,4 +1,8 @@
-import { bumpDeleteEpoch, withDeletePublicationFence } from "./delete-epoch.js";
+import {
+  bumpDeleteEpoch,
+  whileDeleteAdmissionWaits,
+  withDeletePublicationFence,
+} from "./delete-epoch.js";
 // A connection delete. One write per namespace ends the connection: its
 // control row's tombstone (the fence). Readers follow the connection log, and
 // the log's lifetimes end with the control row (`log-apply.ts`): a segment of
@@ -136,7 +140,7 @@ export class ConnectionDeleteSuperseded extends Error {
 /** Persisted byte-for-byte in delete_intents before any registry write. */
 export interface DeleteIntent {
   readonly id?: string;
-  /** The version each namespace's control row held when the delete was planned. */
+  /** The control version seen by the plan, or zero for an absent row. */
   readonly pins: readonly { readonly ns: string; readonly version: number }[];
   /**
    * The delete named a lifetime: its purge reaches the connections of these
@@ -514,7 +518,7 @@ export function createConnectionDeleter(
     const intent: DeleteIntent = JSON.parse(row.intent);
     if (
       !Array.isArray(intent.pins) ||
-      intent.pins.some((p) => !Number.isSafeInteger(p.version) || p.version < 1)
+      intent.pins.some((p) => !Number.isSafeInteger(p.version) || p.version < 0)
     )
       throw new Error("invalid stored delete intent");
     for (const fence of intent.fences ?? []) {
@@ -803,16 +807,9 @@ export function createConnectionDeleter(
     );
   }
   /**
-   * Run `work` holding the queue of every local connection of `connector`, so
-   * no commit of theirs is in flight, and none starts, until it ends. A first
-   * save commits a connection's control row and first segment in one request
-   * under that queue; a plan that listed the registry while one was in flight
-   * would find no control row to fence, and the commit would land after the
-   * delete answered. Waiting here puts the commit before the listing, which
-   * then pins its control row. A commit that waits behind the hold begins
-   * after the delete saved its intent (which defers it) or purged the
-   * connection (which changes its basis, so it plans again). Only a delete
-   * with a local connection no pin covers needs it.
+   * Re-list after any first save already in its connection slot has finished
+   * or used up its delete grace period. Hold the slots through admission so a
+   * new save cannot take the place of the one we waited for.
    */
   async function holdingConnections<T>(
     connector: string,
@@ -830,15 +827,11 @@ export function createConnectionDeleter(
         : deps.queue.run(ids[i]!, "purge", () => hold(i + 1));
     return hold(0);
   }
-  async function hasUnpinnedConnection(
-    connector: string,
-    intent: DeleteIntent,
-  ) {
-    const rows = await deps.db.query<{ ns: string }>(
-      "SELECT ns FROM connections WHERE connector=?",
+  function localNamespaces(connector: string) {
+    return deps.db.query<{ ns: string; generation: number }>(
+      "SELECT ns,generation FROM connections WHERE connector=?",
       [connector],
     );
-    return rows.some((row) => !intent.pins.some((p) => p.ns === row.ns));
   }
   async function purgeLocal(
     connector: string,
@@ -860,7 +853,10 @@ export function createConnectionDeleter(
       const pin = intent.pins.find((p) => p.ns === connection.ns);
       // A delete that named a lifetime ends what its pins name, nothing else.
       if (!pin && intent.pinned) continue;
-      if (pin && connection.generation > pin.version) continue;
+      // A fresh local connection starts at generation 1 before it has a row.
+      const generation = pin && Math.max(1, pin.version);
+      if (generation !== undefined && connection.generation > generation)
+        continue;
       const inQueue = held.has(connection.connection_id)
         ? (work: () => Promise<void>) => work()
         : (work: () => Promise<void>) =>
@@ -870,7 +866,12 @@ export function createConnectionDeleter(
           "SELECT generation FROM connections WHERE connection_id=?",
           [connection.connection_id],
         );
-        if (pin && current && current.generation > pin.version) return;
+        if (
+          generation !== undefined &&
+          current &&
+          current.generation > generation
+        )
+          return;
         const nested: LocalSyncDeps = {
           ...deps,
           queue: {
@@ -882,8 +883,7 @@ export function createConnectionDeleter(
         };
         // The purge may run ahead of its fence. Only a tombstone the delete
         // confirmed is the delete's identity: a fence that landed, or one the
-        // registry listing shows. A version this purge expects, or the 0 of
-        // a connection no row names, is not written to the ledger.
+        // registry listing shows.
         const landed = pin
           ? (intent.fences ?? []).find((f) => f.ns === pin.ns)?.version
           : undefined;
@@ -1062,6 +1062,7 @@ export function createConnectionDeleter(
             const head = listed?.get(scope);
             return {
               scope,
+              ...(pin.version === 0 && { expectedHeadAbsent: true }),
               ...(head?.found &&
                 head.version === pin.version && {
                   expectedHeadDataHash: head.dataHash as `0x${string}`,
@@ -1094,9 +1095,39 @@ export function createConnectionDeleter(
         intent.pins
           .filter((p) => !fenced(p.ns))
           .map(async (pin) => {
-            await landFence(connector, pin, hashes);
-            await recordFence(pin);
-            confirmed(pin);
+            let fence = pin;
+            if (pin.version === 0) {
+              // The create-if-absent lost or its reply was lost. Only a
+              // version-1 live row can be the first save we raced.
+              const current = classifyControl(
+                await deps.registry.read(controlScope(connector, pin.ns)),
+                hashes,
+              );
+              if (current.kind === "absent")
+                throw new Error("absent control fence not confirmed");
+              const version =
+                current.kind === "active"
+                  ? current.generation
+                  : current.kind === "deleted"
+                    ? current.version - 1
+                    : current.version;
+              if (version > 1) throw new ConnectionDeleteSuperseded(connector);
+              if (version === 1) {
+                fence = { ...pin, version };
+                await persist((state) => ({
+                  ...state,
+                  pins: state.pins.map((row) =>
+                    row.ns === pin.ns ? fence : row,
+                  ),
+                }));
+              }
+              if (current.kind !== "deleted")
+                await landFence(connector, fence, hashes);
+            } else {
+              await landFence(connector, fence, hashes);
+            }
+            await recordFence(fence);
+            confirmed(fence);
           }),
       );
       fencesEnded(true);
@@ -1458,13 +1489,7 @@ export function createConnectionDeleter(
       `delete:${connector}`,
       "purge",
       async () => {
-        const decide = async (
-          planned: Awaited<ReturnType<typeof plan>>,
-          held: ReadonlySet<string>,
-        ) => {
-          // The connection the person deleted, not whatever is connected now:
-          // checked on the plan this delete would act on, before it saves or
-          // purges anything.
+        const checkLifetime = (planned: Awaited<ReturnType<typeof plan>>) => {
           if (
             named &&
             !holdsLifetime(
@@ -1474,56 +1499,65 @@ export function createConnectionDeleter(
             )
           )
             throw new ConnectionLifetimeChanged(connector);
+        };
+        const decide = async (
+          planned: Awaited<ReturnType<typeof plan>>,
+          held: ReadonlySet<string>,
+        ) => {
+          checkLifetime(planned);
           const open = await readIntent(connector);
-          const empty = planned.intent.pins.length === 0;
-          // The lifetime it names has ended: nothing of it is left to delete,
-          // and what is local now is not that connection's. Only the delete
-          // already recorded for this very lifetime is resumed. A token that
-          // names no row is not an ended lifetime: it was read for a
-          // connection with no control row (never published), and a delete
-          // of that one is a local purge, as with no token.
-          if (named && named.size > 0 && empty) {
+          // A token naming only ended lifetimes can resume their delete.
+          // An empty token can delete a local connection before its first save.
+          if (named && named.size > 0 && planned.intent.pins.length === 0) {
             await admit(connector, planned.intent.id!);
             return open &&
               open.pins.every((pin) => named.get(pin.ns) === pin.version)
               ? open
               : null;
           }
-          if (open && (empty || samePlan(open, planned.intent))) {
-            await admit(connector, planned.intent.id!);
+          const pins = [...planned.intent.pins];
+          if (!named?.size) {
+            for (const { ns, generation } of await localNamespaces(connector)) {
+              if (
+                generation === 1 &&
+                !planned.listing.has(controlScope(connector, ns))
+              )
+                pins.push({ ns, version: 0 });
+            }
+          }
+          const next = {
+            ...planned.intent,
+            pins,
+            ...(named?.size && { pinned: true as const }),
+          };
+          if (open && (pins.length === 0 || samePlan(open, next))) {
+            await admit(connector, next.id!);
             return open;
           }
-          if (empty) {
-            // Keep a zero-pin intent until the landing erases legacy scopes.
-            // It runs after holdingConnections releases local queues, and
-            // resumeDeletes retries it after a crash before that cleanup.
-            await admit(connector, planned.intent.id!, planned.intent);
-            await purgeLocal(connector, planned.intent, held, planned.ended);
-            return planned.intent;
-          }
-          const next = named
-            ? { ...planned.intent, pinned: true as const }
-            : planned.intent;
           await admit(connector, next.id!, next);
           listings.set(next.id!, planned.listing);
-          await purgeLocal(connector, next, held);
+          await purgeLocal(
+            connector,
+            next,
+            held,
+            planned.intent.pins.length === 0 ? planned.ended : undefined,
+          );
           return next;
         };
         const planned = await plan(connector);
-        // A local connection with no control row in the listing may be
-        // creating it: its first save commits control row and first segment
-        // in one request, under the connection's queue. That listing cannot
-        // tell whether the commit is in flight. Wait for the queue, then
-        // list again: the commit has landed (the listing pins its control
-        // row) or none is in flight and none starts before the intent is
-        // saved or the connection purged. A connection every pin covers
-        // needs no wait: its fence is a compare-and-set on the row the
-        // listing showed.
-        if (await hasUnpinnedConnection(connector, planned.intent))
-          return holdingConnections(connector, async (held) =>
-            decide(await plan(connector), held),
-          );
-        return decide(planned, new Set());
+        checkLifetime(planned);
+        return whileDeleteAdmissionWaits(deps.db, connector, async () => {
+          const namespaces = await localNamespaces(connector);
+          if (
+            namespaces.some(
+              ({ ns }) => !planned.intent.pins.some((p) => p.ns === ns),
+            )
+          )
+            return holdingConnections(connector, async (held) =>
+              decide(await plan(connector), held),
+            );
+          return decide(planned, new Set());
+        });
       },
     );
     if (!intent) {
