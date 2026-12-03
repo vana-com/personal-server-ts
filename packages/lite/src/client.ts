@@ -162,8 +162,8 @@ export type PersonalServerLiteHandle = PersonalServerHandle & {
   publish(
     options?: PersonalServerLitePublishOptions,
   ): Promise<PersonalServerLitePublicationResult>;
-  /** Whether an ended run is saved, from durable local state. Use it when a
-   * `publish()` reply was lost; it does not collect or publish anything.
+  /** Whether an ended run is saved. An unresolved receipt can consult
+   * registry history. This never collects or publishes records.
    * Errors as `streamSyncIntake.publicationStatus` does.
    */
   publicationStatus(runId: string): Promise<RunPublicationStatus>;

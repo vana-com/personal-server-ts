@@ -817,4 +817,8 @@ END`,
     `ALTER TABLE log_keyed_pending ADD COLUMN delete_epoch INTEGER`,
   ],
   [`ALTER TABLE run_streams ADD COLUMN publication_attempt TEXT`],
+  [
+    `CREATE INDEX interrupted_publications_pending ON run_streams(run_id)
+      WHERE publication_attempt IS NOT NULL AND json_extract(publication_attempt, '$.settled') IS NULL`,
+  ],
 ];

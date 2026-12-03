@@ -116,6 +116,67 @@ it("lets a slow log submission finish when no delete is waiting", async () => {
   );
 });
 
+function registryHistory(
+  w: Awaited<ReturnType<typeof world>>,
+  ready = () => true,
+) {
+  return {
+    versions: {
+      async list(scope: string) {
+        const complete = ready();
+        return {
+          complete,
+          versions: complete
+            ? (w.gateway.versions.get(scope) ?? []).map((row, index) => ({
+                expectedVersion: String(index + 1),
+                dataHash: row.dataHash,
+                isTombstone: row.dataHash === TOMBSTONE_DATA_HASH,
+              }))
+            : [],
+        };
+      },
+    },
+    finality: {
+      async tombstoneState() {
+        return { finalized: null, rolledBack: false };
+      },
+    },
+    objects: {
+      async deleteBlobVersions() {
+        throw new Error("erasure is still awaiting finality");
+      },
+      async tombstone() {
+        throw new Error("erasure is still awaiting finality");
+      },
+    },
+  };
+}
+
+// Wait for admission to arm the grace before advancing the virtual clock.
+function fakeDeleteGrace() {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  const armed = Promise.withResolvers<void>();
+  const setTimer = setTimeout;
+  const spy = vi.spyOn(globalThis, "setTimeout").mockImplementation(((
+    callback: () => void,
+    ms?: number,
+  ) => {
+    const timer = setTimer(callback, ms);
+    if (ms === 5_000) armed.resolve();
+    return timer;
+  }) as typeof setTimeout);
+  return {
+    async expire() {
+      await armed.promise;
+      await vi.advanceTimersByTimeAsync(5_000);
+    },
+    restore() {
+      spy.mockRestore();
+      vi.useRealTimers();
+    },
+  };
+}
+
 it.each([
   { timing: "before abort", restart: false },
   { timing: "before abort", restart: true },
@@ -127,43 +188,25 @@ it.each([
     const w = await world({ streams: 1 });
     const archived = timing === "after abort" && restart;
     let inventoryReady = false;
+    let staleLogRead = false;
     const writer = await w.device("writer", {
       dbFile: tempDbFile(),
-      ...(archived && {
-        erasure: () => ({
-          versions: {
-            async list(scope: string) {
-              return {
-                complete: inventoryReady,
-                versions: inventoryReady
-                  ? (w.gateway.versions.get(scope) ?? []).map((row, index) => ({
-                      expectedVersion: String(index + 1),
-                      dataHash: row.dataHash,
-                      isTombstone: row.dataHash === TOMBSTONE_DATA_HASH,
-                    }))
-                  : [],
-              };
-            },
-          },
-          finality: {
-            async tombstoneState() {
-              return { finalized: null, rolledBack: false };
-            },
-          },
-          objects: {
-            async deleteBlobVersions() {
-              throw new Error("erasure is still awaiting finality");
-            },
-            async tombstone() {
-              throw new Error("erasure is still awaiting finality");
-            },
-          },
-        }),
+      deleteRetryMs: { first: 15_000, max: 15_000 },
+      ...(restart && {
+        erasure: () => registryHistory(w, () => inventoryReady),
       }),
     });
     const peer = await w.device("peer");
     await writer.run("first", [{ stream: "s0", id: "first" }]);
     await writer.sync.publishRun("first");
+    const read = writer.deps.registry.read.bind(writer.deps.registry);
+    const olderLog = await read(LOG);
+    vi.spyOn(writer.deps.registry, "read").mockImplementation(
+      (scope, signal) =>
+        staleLogRead && scope === LOG
+          ? Promise.resolve(archived ? olderLog : { found: false as const })
+          : read(scope, signal),
+    );
     await writer.run("next", [{ stream: "s0", id: "next" }]);
 
     const sent = Promise.withResolvers<AbortSignal | undefined>();
@@ -194,7 +237,7 @@ it.each([
       },
     );
 
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const grace = fakeDeleteGrace();
     const publication = writer.sync
       .publishRun("next")
       .catch((cause: unknown) => cause);
@@ -205,11 +248,10 @@ it.each([
       try {
         const signal = await sent.promise;
         deletion = writer.sync.deleter.requestConnectionDelete(CONNECTOR);
-        await vi.waitFor(() => expect(signal?.aborted).toBe(true), {
-          timeout: 5_250,
-        });
+        await grace.expire();
+        expect(signal?.aborted).toBe(true);
       } finally {
-        vi.useRealTimers();
+        grace.restore();
       }
       await expect(publication).resolves.toMatchObject({
         connections: [
@@ -219,7 +261,7 @@ it.each([
       await tombstoning.promise;
       if (timing === "after abort") {
         expect(w.gateway.rowsOf(LOG)).toBe(1);
-        expect(await writer.sync.publishRun("next")).toMatchObject({
+        expect(await writer.sync.publish()).toMatchObject({
           connections: [{ published: [{ outcome: "pending" }], error: null }],
         });
         expect(
@@ -228,37 +270,39 @@ it.each([
       }
       releaseLog.resolve();
       await landed.promise;
+      if (restart) staleLogRead = true;
       releaseTombstone.resolve();
       expect(await deletion).toMatchObject({ fenced: true });
-      // Simulate the eraser advancing the log head before the caller retries.
-      if (archived)
-        w.gateway.write(LOG, {
-          dataHash: TOMBSTONE_DATA_HASH,
-          metadataHash: TOMBSTONE_METADATA_HASH,
-        });
-      const reopened = restart ? (await writer.restart()).sync : writer.sync;
-      expect(await reopened.intake.publicationStatus("next")).toMatchObject({
-        state: "pending",
-      });
-      if (archived) {
-        expect(await reopened.publishRun("next")).toMatchObject({
+      const receipt = (db: typeof writer.db) =>
+        db.query(
+          "SELECT published_version FROM run_streams WHERE run_id='next'",
+        );
+      let reopened = writer.sync;
+      if (restart) {
+        // Control sees the tombstone but the ordinary log read lags.
+        // A retry stays pending until history is available.
+        expect(await writer.sync.publish()).toMatchObject({
           connections: [{ published: [{ outcome: "pending" }], error: null }],
         });
+        expect(await receipt(writer.db)).toEqual([{ published_version: null }]);
+        if (archived)
+          w.gateway.write(LOG, {
+            dataHash: TOMBSTONE_DATA_HASH,
+            metadataHash: TOMBSTONE_METADATA_HASH,
+          });
         inventoryReady = true;
+        const restarted = await writer.restart();
+        reopened = restarted.sync;
+        // No status or publish call triggers recovery here.
+        await vi.waitFor(async () => {
+          expect(await receipt(restarted.db)).toEqual([
+            { published_version: 2 },
+          ]);
+        });
+      } else {
+        await writer.sync.publish();
+        expect(await receipt(writer.db)).toEqual([{ published_version: 2 }]);
       }
-      const [connection] = (await reopened.publishRun("next")).connections;
-      expect(connection).toMatchObject({
-        error: null,
-        published: [
-          {
-            outcome: "published",
-            publication: {
-              head: { version: 2 },
-              runIds: ["next"],
-            },
-          },
-        ],
-      });
       expect(await reopened.intake.publicationStatus("next")).toMatchObject({
         state: "superseded",
         streams: [{ publication: { version: 2 } }],
@@ -288,7 +332,10 @@ it.each([
   "fences an absent control row when the first log reaches the registry $lateOrder",
   async ({ publishFirst }) => {
     const w = await world({ streams: 1 });
-    const writer = await w.device("writer");
+    const writer = await w.device("writer", {
+      deleteRetryMs: { first: 15_000, max: 15_000 },
+      erasure: () => registryHistory(w),
+    });
     const peer = await w.device("peer");
     await writer.run("first", [{ stream: "s0", id: "first" }]);
 
@@ -322,7 +369,7 @@ it.each([
       },
     );
 
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const grace = fakeDeleteGrace();
     const publication = writer.sync
       .publishRun("first")
       .catch((cause: unknown) => cause);
@@ -338,11 +385,10 @@ it.each([
         deletion = writer.sync.deleter.requestConnectionDelete(CONNECTOR, {
           lifetime,
         });
-        await vi.waitFor(() => expect(signal?.aborted).toBe(true), {
-          timeout: 5_250,
-        });
+        await grace.expire();
+        expect(signal?.aborted).toBe(true);
       } finally {
-        vi.useRealTimers();
+        grace.restore();
       }
       expect(await deletion).toMatchObject({ fenced: true });
       release.resolve();

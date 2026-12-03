@@ -6,6 +6,8 @@ import {
   TOMBSTONE_DATA_HASH,
   TOMBSTONE_METADATA_HASH,
 } from "../sync/tombstone.js";
+import { abortable } from "../replication/coordinator.js";
+import type { SqlReader } from "./driver.js";
 import type { LocalSyncDeps } from "./deps.js";
 import type { LogVersionLister } from "./log-erase.js";
 import type { PublishResult } from "./publish.js";
@@ -19,10 +21,28 @@ export interface InterruptedPublication {
   readonly settled: "published" | "purged" | null;
 }
 
+export const INTERRUPTED_PUBLICATION_PENDING = `publication_attempt IS NOT NULL
+  AND json_extract(publication_attempt, '$.settled') IS NULL`;
+
+export async function pendingInterruptedRuns(
+  db: SqlReader,
+  connections?: readonly string[],
+): Promise<string[]> {
+  const rows = await db.query<{ run_id: string; connection_id: string }>(
+    `SELECT DISTINCT rs.run_id, r.connection_id FROM run_streams rs
+      JOIN runs r USING (run_id) WHERE ${INTERRUPTED_PUBLICATION_PENDING}`,
+  );
+  const allowed = connections?.length ? new Set(connections) : undefined;
+  return rows
+    .filter(({ connection_id }) => !allowed || allowed.has(connection_id))
+    .map(({ run_id }) => run_id);
+}
+
 export async function resolveInterruptedPublication(
   deps: LocalSyncDeps,
   runId: string,
   versions: () => LogVersionLister | undefined,
+  signal: AbortSignal,
 ): Promise<
   { connectionId: string; published: PublishResult[]; error: null } | undefined
 > {
@@ -48,14 +68,20 @@ export async function resolveInterruptedPublication(
   // fence says nothing about a request that can still reach the registry.
   let heads: Promise<Awaited<ReturnType<typeof readHeads>> | null> | undefined;
   let history:
-    Promise<Awaited<ReturnType<LogVersionLister["list"]>> | null> | undefined;
+    | Promise<Awaited<ReturnType<LogVersionLister["list"]>> | null | undefined>
+    | undefined;
   async function readHeads() {
-    const control = await deps.registry.read(connectionId);
-    const log = await deps.registry.read(scope);
-    return { control, log };
+    const control = await read(() => deps.registry.read(connectionId, signal));
+    if (!control) return null;
+    return {
+      control,
+      log: await read(() => deps.registry.read(scope, signal)),
+    };
   }
+  const read = <T>(load: () => Promise<T>) =>
+    abortable(signal, load).catch(() => null);
   async function settle(attempt: InterruptedPublication) {
-    const observed = await (heads ??= readHeads().catch(() => null));
+    const observed = await (heads ??= readHeads());
     if (!observed) return null;
     const { control, log } = observed;
     const ended =
@@ -64,24 +90,25 @@ export async function resolveInterruptedPublication(
         control.deleted ||
         (control.dataHash === TOMBSTONE_DATA_HASH &&
           control.metadataHash === TOMBSTONE_METADATA_HASH));
-    let landed = false;
-    if (log.found && log.version >= attempt.version) {
-      if (log.version === attempt.version && log.dataHash === attempt.dataHash)
-        landed = true;
-      else {
-        const inventory = await (history ??=
-          versions()
-            ?.list(scope)
-            .catch(() => null) ?? Promise.resolve(null));
-        landed =
-          inventory?.versions.some(
-            (row) =>
-              !row.isTombstone &&
-              row.expectedVersion === String(attempt.version) &&
-              row.dataHash === attempt.dataHash,
-          ) ?? false;
-        if (!landed && !inventory?.complete) return null;
-      }
+    let landed =
+      log?.found &&
+      log.version === attempt.version &&
+      log.dataHash === attempt.dataHash;
+    if (!landed) {
+      if (!ended) return null;
+      // A head can lag even after the control fence is visible. Prove
+      // absence with the signed inventory, which keeps prior versions
+      // after the log is tombstoned.
+      const inventory = await (history ??= read(async () =>
+        versions()?.list(scope, { signal }),
+      ));
+      landed = inventory?.versions.some(
+        (row) =>
+          !row.isTombstone &&
+          row.expectedVersion === String(attempt.version) &&
+          row.dataHash === attempt.dataHash,
+      );
+      if (!landed && !inventory?.complete) return null;
     }
     if (landed && attempt.complete) return "published";
     return ended ? "purged" : null;
