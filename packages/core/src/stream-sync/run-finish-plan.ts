@@ -307,8 +307,8 @@ export function planRunFinish(
     };
   }
   if (answered.length === 0 && selected.length > 0) {
-    // Nothing confirmed. Explicit deletes still count, key by key; no cursor
-    // moves. A run that selected no stream has nothing to confirm.
+    // Nothing confirmed. Keep the delete-only terminal outcome stable; no
+    // cursor moves. A run that selected no stream has nothing to confirm.
     return anyDelete
       ? {
           outcome: "retry_pending",
@@ -421,8 +421,8 @@ function planFailedDone(
   const certified =
     input.finish === "certified_failed_done" &&
     run.selected.some((stream) => run.obs(stream).failedInDone);
-  // A stream named failed in DONE is never covered: its upserts are never
-  // kept, while its explicit deletes still publish (end keeps every delete).
+  // A stream named failed in DONE is never covered. Run end can still
+  // admit its upserts without giving it deletion or cursor authority.
   const published = run.selected.filter(
     (stream) =>
       run.obs(stream).sourceAnswered !== false &&

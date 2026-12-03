@@ -292,9 +292,9 @@ export interface EndResponse {
   readonly stuck: boolean;
   /** At least one stream was refused because this app needs an update. */
   readonly updateRequired: boolean;
-  /** What the run's observations made it. `failed` ended it with nothing kept. */
+  /** The collection outcome. A failed run can still have upserts to publish. */
   readonly outcome: EndOutcome;
-  /** The streams whose records this run kept (deletes are kept for every stream). */
+  /** Streams that finished collecting. Other streams may have upserts to publish. */
   readonly coveredStreams: readonly string[];
   /** The covered streams this run may replace whole. */
   readonly provenFullStreams: readonly string[];

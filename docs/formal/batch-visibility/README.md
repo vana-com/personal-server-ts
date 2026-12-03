@@ -24,9 +24,11 @@ Rejected compatibility marks updateRequired; earlier admitted rows stay.
 A later run can raise the version floor at accepted End, then Publish a new
 connector head while the older run remains collecting.
 
-End(success,proof) separates complete accepted success from failed/refused end.
-Acceptance requires current fence/compatibility, no updateRequired and no
-newer committed run. It gates explicit deletes and checkpoint advancement.
+End(finish,proof) distinguishes a covered stream, a held stream and a failed
+end. Acceptance requires current fence and compatibility checks, no updateRequired,
+and no newer committed run. A held stream with staged upserts can end with
+those upserts if its keys still match the head. Only a covered stream can
+apply explicit deletes, advance its checkpoint, or carry proof for omission.
 PROPOSED does not unwrite previously admitted upserts on failed/refused end.
 TODAY stages until accepted End. Publish rechecks admission/order and can
 refuse an accepted end; TODAY then drops rows with that run's content stamp.
@@ -55,6 +57,8 @@ no new post-purge run in this bounded experiment.
 
 - AcceptedEndOnly: explicit/omission side effects and checkpoint have accepted
   end evidence; acceptance history remains even if later publication refuses.
+- UnfinishedUpsertsOnly: a held end merges eligible upserts and leaves deletes,
+  omission authority and checkpoints alone.
 - NoPurgedRows: no visible row from the pre-purge lifetime/delete snapshot.
 - CompatibleAdmission: no proposed upsert admitted against incompatible head/floor.
 - NoOlderResurrection: independent high-stamp history checks newer writes and
@@ -136,6 +140,18 @@ No expected/actual mismatch. The "at failure" counts are the states TLC had
 reached when it stopped on the violation, not full state-space sizes.
 Not checked: the new-connector "next batch is rejected" witness is a prediction
 about the trace; the config's invariants passed, but this run did not verify it.
+
+### Held-stream check
+
+This extends the single-stream `End` action to model the upsert and deletion
+decisions in `localdb/run-end.ts`. TLC 2.19 completed all four standard R4
+configs at depth 9 with two runs, two keys and up to three batches per run.
+The complete search found 170,944 distinct states for TODAY full inventory,
+87,659 for TODAY checkpoint window, 183,146 for PROPOSED full inventory, and
+97,227 for PROPOSED checkpoint window. Making an accepted held end count as
+covered caused `UnfinishedUpsertsOnly` to fail when the held end advanced the
+checkpoint. The model does not cover sibling streams or singleton snapshots.
+The SQLite and two-device publication regressions cover those boundaries.
 
 ### Source matrix and remaining other causes
 

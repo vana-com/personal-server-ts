@@ -872,8 +872,9 @@ export function createRunIntakeStore(
               stream: string;
               primary_key: string;
               semantics: string | null;
+              coverage_strategy: string | null;
             }>(
-              "SELECT stream,primary_key,semantics FROM run_streams WHERE run_id=?",
+              "SELECT stream,primary_key,semantics,coverage_strategy FROM run_streams WHERE run_id=?",
               [runId],
             )
           ).map((s) => [
@@ -881,6 +882,7 @@ export function createRunIntakeStore(
             {
               primaryKey: JSON.parse(s.primary_key) as string[],
               semantics: s.semantics,
+              singleton: s.coverage_strategy === "singleton_presence",
             },
           ]),
         );
@@ -969,7 +971,11 @@ export function createRunIntakeStore(
         const { blocked, facts } = admitting
           ? await connectorBlockedStreams(deps, runId, run)
           : { blocked: new Set<string>(), facts: new Map() };
-        const admitted = upserts.filter((u) => !blocked.has(u.stream));
+        // A singleton's one record is its whole snapshot. Wait for end
+        // before letting it overwrite the previous snapshot.
+        const admitted = upserts.filter(
+          (u) => !blocked.has(u.stream) && !streams.get(u.stream)!.singleton,
+        );
         const admittedStreams = [...new Set(admitted.map((u) => u.stream))];
         const admission =
           admitting && admitted.length > 0
