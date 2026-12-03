@@ -139,8 +139,14 @@ export async function bootstrapConnections(
   const controls = rows.flatMap(({ scope, read }) => {
     const parsed = parseScope(scope);
     if (parsed?.kind !== "control") return [];
-    const tombstone =
-      admit !== undefined && classifyControl(read, control).kind === "deleted";
+    let tombstone = false;
+    if (admit) {
+      try {
+        tombstone = classifyControl(read, control).kind === "deleted";
+      } catch {
+        // Leave malformed controls to the per-connection failure path below.
+      }
+    }
     return [{ parsed, read, tombstone }];
   });
   // Recover received deletes before any ordinary control can wait for a save.

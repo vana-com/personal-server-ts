@@ -180,6 +180,56 @@ it("purges a later tombstone before an ordinary control waits for save admission
   }
 });
 
+it("isolates a malformed control while bootstrapping a tombstone and an ordinary row", async () => {
+  const w = await world({ streams: 1 });
+  const source = await w.device("source");
+  const phone = await w.device("phone", { dbFile: tempDbFile() });
+  await source.run("seed", [{ stream: sName(0), id: "old" }]);
+  await source.cycle();
+  await phone.cycle();
+  expect(await phone.records()).toHaveLength(1);
+
+  const active = await phone.deps.registry.read(CONTROL);
+  if (!active.found) throw new Error("Missing seeded active control");
+  await w.tombstone(CONTROL);
+  const deleted = await phone.deps.registry.read(CONTROL);
+  const malformedScope = controlScope("malformed", "");
+  const ordinaryScope = controlScope("ordinary", "");
+  const failures = new Map<string, unknown>();
+  const admission = createSaveWorkAdmission();
+  try {
+    const rows = await bootstrapConnections(
+      { ...phone.deps, admitBackgroundPhase: admission.background },
+      [
+        { scope: malformedScope, read: { ...active, version: 0 } },
+        { scope: CONTROL, read: deleted },
+        { scope: ordinaryScope, read: active },
+      ],
+      failures,
+    );
+    expect(await phone.records()).toEqual([]);
+    expect(
+      rows.map(({ connectionId, controlState }) => [
+        connectionId,
+        controlState,
+      ]),
+    ).toEqual([
+      [CONNECTION_ID, "deleted"],
+      [ordinaryScope, "active"],
+    ]);
+    expect([...failures]).toEqual([
+      [
+        malformedScope,
+        expect.objectContaining({
+          message: "registry version must be a positive safe integer",
+        }),
+      ],
+    ]);
+  } finally {
+    admission.close();
+  }
+});
+
 it("lets the apply already holding the connection finish ahead of END while unrelated work waits", async () => {
   const w = await world({ streams: 1 });
   const source = await w.device("source");
