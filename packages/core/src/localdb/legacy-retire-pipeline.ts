@@ -4,7 +4,7 @@ import { isGatewayRefusalCode } from "../sync/gateway-refusal.js";
 import type { IndexEntry } from "../storage/index/index.js";
 import type { LegacyHead } from "./legacy-delete.js";
 import type { LegacyRetirerDeps } from "./legacy-retire-intent.js";
-import { isLegacyRetireAcknowledgement } from "./legacy-retire-acknowledgement.js";
+import { isResumableLegacyRetireAcknowledgement } from "./legacy-retire-acknowledgement.js";
 import {
   blocked,
   PART_DONE,
@@ -196,7 +196,8 @@ export function createLegacyRetirePipeline(
       const manifest = JSON.parse(stored.manifest) as Manifest;
       if (
         manifest.scopes.some(
-          (scope) => !isLegacyRetireAcknowledgement(scope.acknowledgement),
+          (scope) =>
+            !isResumableLegacyRetireAcknowledgement(scope.acknowledgement),
         )
       )
         return blocked("legacy_tombstone_unacknowledged");

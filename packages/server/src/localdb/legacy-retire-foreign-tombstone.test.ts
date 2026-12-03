@@ -1,5 +1,9 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { closeWorldDrivers, world } from "./log-world.test-utils.js";
+import {
+  closeWorldDrivers,
+  tempDbFile,
+  world,
+} from "./log-world.test-utils.js";
 import {
   createLegacyGatewayFake,
   FAKE_CHAIN_ID,
@@ -18,9 +22,9 @@ const owner = `0x${"11".repeat(20)}` as const;
 const scope = "github.events";
 const check = () => {};
 
-async function fixture() {
+async function fixture(device: { dbFile?: string } = {}) {
   const w = await world({ streams: 1 });
-  const a = await w.device("a");
+  const a = await w.device("a", device);
   const fake = createLegacyGatewayFake({ owner, cutover: "v3" });
   fake.seed(scope, 2);
   const finality = {
@@ -85,7 +89,17 @@ async function fixture() {
     );
     return JSON.parse(row.manifest).scopes[0].acknowledgement;
   };
-  return { a, fake, ports, options, finality, erase, advance, acknowledgement };
+  return {
+    a,
+    fake,
+    ports,
+    options,
+    finality,
+    erase,
+    id,
+    advance,
+    acknowledgement,
+  };
 }
 
 const unacknowledged = {
@@ -162,6 +176,33 @@ it("test_not_applied_persists_blocked_verdict_on_restart", async () => {
   expect(f.erase).not.toHaveBeenCalled();
   expect(verdict).toEqual(unacknowledged);
   expect(persisted).toBe("blocked");
+  expect(replay).toEqual(unacknowledged);
+});
+
+it("test_not_applied_stays_blocked_after_rollback_and_restart", async () => {
+  const f = await fixture({ dbFile: tempDbFile() });
+  const pinned = await f.ports.head(scope);
+  f.fake.state.race = "already-deleted";
+  await expect(f.advance()).resolves.toEqual(unacknowledged);
+  expect(await f.acknowledgement()).toBe("blocked");
+  expect(gatewayDeletes(f)).toHaveLength(1);
+
+  f.fake.seed(scope, 2);
+  f.fake.state.race = undefined;
+  f.finality.finalized = "3";
+  f.finality.settling = false;
+  expect(await f.ports.head(scope)).toEqual(pinned);
+
+  const { deps } = await f.a.restart();
+  const replay = await createLegacyRetirePipeline(deps, f.ports).advance(
+    f.id,
+    check,
+    new AbortController().signal,
+  );
+
+  expect(gatewayDeletes(f)).toHaveLength(1);
+  expect(f.fake.blobCount(scope)).toBe(2);
+  expect(f.erase).not.toHaveBeenCalled();
   expect(replay).toEqual(unacknowledged);
 });
 
