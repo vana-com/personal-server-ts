@@ -383,6 +383,13 @@ export interface RunIntake {
   begin(runId: string, req: BeginRequest): Promise<BeginResponse>;
   batch(runId: string, req: BatchRequest): Promise<BatchResponse>;
   end(runId: string, req: RunEndRequest): Promise<EndResponse>;
+  /** Give a local save's bounded settlement work priority on a serial host.
+   * This changes admission order. It grants no run, write or publication authority.
+   */
+  prioritizeSave?<T>(
+    work: () => Promise<T>,
+    options: { maxHoldMs: number; signal?: AbortSignal },
+  ): Promise<T>;
   abort(runId: string, reason: "failed" | "cancelled"): Promise<void>;
   /**
    * The connection's saved cursors for `connector`, or null when it has none

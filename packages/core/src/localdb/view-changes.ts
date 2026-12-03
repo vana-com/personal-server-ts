@@ -1,4 +1,8 @@
 import type { SqlDriver } from "./driver.js";
+import {
+  SaveWorkAdmissionClosed,
+  type SaveWorkAdmission,
+} from "./save-work-admission.js";
 
 /**
  * What a consumer needs to re-read after the local view moved: the
@@ -44,8 +48,9 @@ interface Attachment {
   /** The counters last seen; null when unknown (nobody listened, or a read failed). */
   versions: ReadonlyMap<string, number> | null;
   ready: Promise<void>;
-  /** A write committed since the last check. */
-  dirty: boolean;
+  /** The latest committed revision and the latest revision a check attempted. */
+  revision: number;
+  checkedRevision: number;
   running: Promise<void> | null;
   closed: boolean;
 }
@@ -73,7 +78,9 @@ interface Attachment {
  *   is logged and skipped. One that reads or syncs causes a check only if it
  *   changed something, so it cannot loop on an idle database.
  */
-export function createViewChanges(): ViewChangeRecorder {
+export function createViewChanges(
+  admission?: Pick<SaveWorkAdmission, "background">,
+): ViewChangeRecorder {
   const listeners = new Set<ViewChangeListener>();
   let current: Attachment | null = null;
 
@@ -102,20 +109,20 @@ export function createViewChanges(): ViewChangeRecorder {
     }
   }
 
-  async function check(att: Attachment): Promise<void> {
+  async function check(att: Attachment, revision: number): Promise<void> {
     let seen: ReadonlyMap<string, number>;
     try {
       seen = await readCounters(att.raw);
     } catch (error) {
+      if (att.closed || att.revision !== revision) return;
       att.versions = null;
-      if (!att.closed)
-        att.logger.warn(
-          { error: String(error) },
-          "stream sync: the view change check failed; the next one starts over",
-        );
+      att.logger.warn(
+        { error: String(error) },
+        "stream sync: the view change check failed; the next one starts over",
+      );
       return;
     }
-    if (att.closed) return;
+    if (att.closed || att.revision !== revision) return;
     const before = att.versions;
     att.versions = seen;
     if (!before) return; // nothing to compare with: this is the baseline
@@ -145,13 +152,22 @@ export function createViewChanges(): ViewChangeRecorder {
 
   function pump(att: Attachment): void {
     if (att.running || att.closed) return;
+    const refresh = async () => {
+      if (att.closed || att.checkedRevision >= att.revision) return;
+      const revision = att.revision;
+      await check(att, revision);
+      att.checkedRevision = Math.max(att.checkedRevision, revision);
+    };
     att.running = (async () => {
       try {
         await att.ready;
-        while (att.dirty && !att.closed) {
-          att.dirty = false;
-          await check(att);
+        while (att.checkedRevision < att.revision && !att.closed) {
+          if (admission && att.raw.info.host === "phone")
+            await admission.background(refresh);
+          else await refresh();
         }
+      } catch (error) {
+        if (!(error instanceof SaveWorkAdmissionClosed)) throw error;
       } finally {
         att.running = null;
       }
@@ -160,11 +176,12 @@ export function createViewChanges(): ViewChangeRecorder {
 
   function committed(att: Attachment): void {
     if (att.closed) return;
+    att.revision++;
     if (listeners.size === 0) {
       att.versions = null; // unknown from here: no one is reading
+      att.checkedRevision = att.revision;
       return;
     }
-    att.dirty = true;
     pump(att);
   }
 
@@ -185,7 +202,8 @@ export function createViewChanges(): ViewChangeRecorder {
         logger,
         versions: null,
         ready: Promise.resolve(),
-        dirty: false,
+        revision: 0,
+        checkedRevision: 0,
         running: null,
         closed: false,
       };
