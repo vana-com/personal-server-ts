@@ -134,7 +134,9 @@ describe("the retained declaration digest is verifiable from the store", () => {
     // A re-retrieval of the SAME version with different bytes must not
     // disturb what a grant was resolved against.
     const tampered = `${original} `;
-    store.retainDeclaration(parsed.snapshot, tampered);
+    expect(() => store.retainDeclaration(parsed.snapshot, tampered)).toThrow(
+      /digest/i,
+    );
 
     expect(store.getDeclarationDocument(SOURCE_ID, "2026-08-11")).toBe(
       original,

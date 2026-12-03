@@ -140,6 +140,12 @@ describe("data contract helpers", () => {
       writeResult: expect.objectContaining({
         relativePath: "instagram.profile/2026-05-08T00:00:00.000Z.json",
       }),
+      indexedEntry: expect.objectContaining({
+        id: expect.any(Number),
+        path: "instagram.profile/2026-05-08T00:00:00.000Z.json",
+        scope: "instagram.profile",
+        collectedAt: "2026-05-08T00:00:00.000Z",
+      }),
     });
 
     await expect(

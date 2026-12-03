@@ -1,4 +1,11 @@
-import { mkdtemp, rm, readFile, writeFile } from "node:fs/promises";
+import {
+  mkdir,
+  mkdtemp,
+  rename,
+  rm,
+  readFile,
+  writeFile,
+} from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
@@ -82,6 +89,23 @@ describe("createTokenStore", () => {
 
     expect(await store.isValid("vana_ps_token1")).toBe(false);
     expect(await store.isValid("vana_ps_token2")).toBe(true);
+  });
+
+  it("reports a failed revocation save so the caller can retry it", async () => {
+    const store = createTokenStore(tokensPath, logger);
+    await store.addToken("vana_ps_undelivered");
+    const backup = join(tempDir, "tokens.backup");
+    await rename(tokensPath, backup);
+    await mkdir(tokensPath);
+
+    await expect(store.removeToken("vana_ps_undelivered")).rejects.toThrow();
+    expect(await store.isValid("vana_ps_undelivered")).toBe(false);
+
+    await rm(tokensPath, { recursive: true });
+    await rename(backup, tokensPath);
+    await store.removeToken("vana_ps_undelivered");
+    const restarted = createTokenStore(tokensPath, logger);
+    expect(await restarted.isValid("vana_ps_undelivered")).toBe(false);
   });
 
   it("loads tokens from existing file on creation", async () => {

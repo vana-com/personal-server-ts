@@ -1,4 +1,4 @@
-import { isSystemScope } from "./reserved-scopes.js";
+import { isDelegatedDataScope, isSystemScope } from "./reserved-scopes.js";
 import type {
   Builder,
   GatewayGrantResponse,
@@ -23,6 +23,7 @@ import {
   type RuntimeAvailabilityPort,
 } from "../ports/index.js";
 import { verifyPdppGrantBinding } from "../grants/pdpp-binding.js";
+import { checkGrantExpiry } from "../grants/expiry.js";
 import type { PdppGrantBindingStore } from "../grants/pdpp-binding-store.js";
 
 export interface DataReadPolicyInput {
@@ -75,8 +76,7 @@ export interface DataReadPolicyPorts {
  * Parse a grant's `expiresAt` into unix seconds. Accepts the legacy
  * uint256-seconds string, a numeric value, or the current gateway ISO
  * timestamp. Returns 0 for "perpetual" encodings (null/undefined/"0") and
- * null for unparseable input. Shared by the read and write policies so both
- * stay aligned with the gateway response shape.
+ * null for unparseable input. Authorization uses the exact expiry check below.
  */
 export function parseGrantExpiresAtSeconds(value: unknown): number | null {
   if (value === null || value === undefined || value === "0") return 0;
@@ -90,6 +90,24 @@ export function parseGrantExpiresAtSeconds(value: unknown): number | null {
   return Number.isNaN(millis) ? null : Math.floor(millis / 1000);
 }
 
+export function assertPolicyGrantNotExpired(
+  grant: Pick<GatewayGrantResponse, "expiresAt">,
+  requestedScope?: string,
+): void {
+  const expiry = checkGrantExpiry(grant.expiresAt, Date.now());
+  if (expiry.status === "invalid") {
+    throw new ScopeMismatchError({
+      requestedScope,
+      reason: "Grant expiry is invalid",
+    });
+  }
+  if (expiry.status === "expired") {
+    throw new GrantExpiredError({
+      expiresAt: Math.floor(expiry.expiryMs / 1000),
+    });
+  }
+}
+
 /** Auth-result sentinels; see the reserved-grantId check below. */
 export const SENTINEL_GRANT_IDS = new Set(["owner", "policy-bypass"]);
 
@@ -97,10 +115,10 @@ export async function verifyDataReadPolicy(
   input: DataReadPolicyInput,
   ports: DataReadPolicyPorts,
 ): Promise<GatewayGrantResponse> {
-  if (isSystemScope(input.requestedScope)) {
+  if (!isDelegatedDataScope(input.requestedScope)) {
     throw new ScopeMismatchError({
       requestedScope: input.requestedScope,
-      reason: "System scopes are private",
+      reason: "A concrete non-system scope is required",
     });
   }
 
@@ -138,6 +156,7 @@ export async function verifyDataReadPolicy(
     });
   }
 
+  assertWellFormedGrantRow(grant);
   assertGrantAuthorizesBuilder(grant, builder, input);
 
   // §6 — PDPP↔chain binding. Runs last, so it strengthens the chain-grant
@@ -231,26 +250,7 @@ function assertGrantAuthorizesBuilder(
     });
   }
 
-  if (grant.expiresAt !== null && grant.expiresAt !== undefined) {
-    // DPv2 may surface either the legacy uint256-seconds string or the
-    // current gateway ISO timestamp. Parse both so the policy stays aligned
-    // with the gateway response shape.
-    const expiresAtSec = parseGrantExpiresAtSeconds(grant.expiresAt);
-    if (expiresAtSec === null) {
-      throw new ScopeMismatchError({
-        requestedScope: input.requestedScope,
-        reason: "Grant expiry is invalid",
-      });
-    }
-    if (expiresAtSec > 0) {
-      const nowSec = Math.floor(Date.now() / 1000);
-      if (expiresAtSec < nowSec) {
-        throw new GrantExpiredError({
-          expiresAt: expiresAtSec,
-        });
-      }
-    }
-  }
+  assertPolicyGrantNotExpired(grant, input.requestedScope);
 
   if (
     input.requestedScope !== undefined &&
@@ -312,6 +312,18 @@ function isWellFormedGrantRow(grant: unknown): grant is GatewayGrantResponse {
       row.grantorAddress === null ||
       typeof row.grantorAddress === "string")
   );
+}
+
+export function assertWellFormedGrantRow(
+  grant: unknown,
+): asserts grant is GatewayGrantResponse {
+  if (!isWellFormedGrantRow(grant)) {
+    throw new ProtocolError(
+      502,
+      "BAD_GATEWAY",
+      "Gateway returned a malformed grant",
+    );
+  }
 }
 
 export interface DataListPolicyInput {

@@ -24,6 +24,7 @@
 
 import { createHash, randomBytes } from "node:crypto";
 import Database from "better-sqlite3";
+import { computeDeclarationDigest } from "./declaration.js";
 import type {
   DeclarationSnapshot,
   Grant,
@@ -280,18 +281,24 @@ export class PdppAuthStore {
    * version before this column existed has a NULL document, and a plain
    * `DO NOTHING` would leave it NULL forever — the existing row would keep
    * winning on every restart, so the digest would stay unverifiable until the
-   * declaration version happened to change. `COALESCE` fills it in once and
-   * then never changes it, so backfill happens exactly when it is missing and
-   * the retained bytes remain immutable thereafter.
+   * declaration version happened to change. Only the original digest can
+   * supply the missing bytes.
    */
   retainDeclaration(snapshot: DeclarationSnapshot, document?: string): void {
-    this.db
+    if (
+      document !== undefined &&
+      computeDeclarationDigest(document) !== snapshot.digest
+    ) {
+      throw new Error("Declaration document does not match its digest");
+    }
+    const result = this.db
       .prepare(
         `INSERT INTO pdpp_declarations
            (source_id, version, digest, snapshot_json, document, retrieved_at)
          VALUES (?, ?, ?, ?, ?, ?)
          ON CONFLICT (source_id, version) DO UPDATE SET
-           document = COALESCE(pdpp_declarations.document, excluded.document)`,
+           document = COALESCE(pdpp_declarations.document, excluded.document)
+         WHERE pdpp_declarations.digest = excluded.digest`,
       )
       .run(
         snapshot.source_id,
@@ -301,6 +308,9 @@ export class PdppAuthStore {
         document ?? null,
         new Date().toISOString(),
       );
+    if (result.changes === 0) {
+      throw new Error("Declaration revision already has a different digest");
+    }
   }
 
   getDeclaration(

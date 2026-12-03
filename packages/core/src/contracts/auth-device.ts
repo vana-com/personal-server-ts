@@ -200,6 +200,15 @@ export async function approveDeviceSessionContract(input: {
 
   const expiresAt = new Date(input.now + CLI_TOKEN_TTL_MS).toISOString();
   await input.tokenStore.addToken(input.accessToken, { expiresAt });
+  if (input.sessionStore.get(session.sessionId) !== session) {
+    try {
+      await input.tokenStore.removeToken(input.accessToken);
+    } catch {
+      // A transient write failure must not leave this undeliverable token active.
+      await input.tokenStore.removeToken(input.accessToken);
+    }
+    return jsonError(404, "Session expired or invalid");
+  }
   session.status = "approved";
   session.accessToken = input.accessToken;
   session.accessTokenExpiresAt = expiresAt;

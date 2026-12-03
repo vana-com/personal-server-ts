@@ -1,8 +1,7 @@
-import { isSystemScope } from "./reserved-scopes.js";
+import { isDelegatedDataScope } from "./reserved-scopes.js";
 import type { GatewayGrantResponse } from "@opendatalabs/vana-sdk/browser";
 import { scopeMatchesPattern } from "@opendatalabs/vana-sdk/browser";
 import {
-  GrantExpiredError,
   GrantOwnerMismatchError,
   GrantRequiredError,
   GrantRevokedError,
@@ -17,7 +16,11 @@ import {
   type GrantVerifierPort,
   type RuntimeAvailabilityPort,
 } from "../ports/index.js";
-import { parseGrantExpiresAtSeconds, SENTINEL_GRANT_IDS } from "./data-read.js";
+import {
+  assertPolicyGrantNotExpired,
+  assertWellFormedGrantRow,
+  SENTINEL_GRANT_IDS,
+} from "./data-read.js";
 
 /**
  * Write-grant encoding: a grant scope entry prefixed with `write:` authorizes
@@ -57,7 +60,7 @@ export function scopeCoveredByWriteGrant(
   requestedScope: string,
   grantScopes: readonly string[],
 ): boolean {
-  if (isSystemScope(requestedScope)) return false;
+  if (!isDelegatedDataScope(requestedScope)) return false;
   return writeScopePatterns(grantScopes).some((pattern) =>
     scopeMatchesPattern(requestedScope, pattern),
   );
@@ -143,6 +146,7 @@ export async function verifyDataWritePolicy(
     });
   }
 
+  assertWellFormedGrantRow(grant);
   if (SENTINEL_GRANT_IDS.has(grant.id)) {
     throw new GrantRequiredError({
       reason: "Grant resolved to a reserved id",
@@ -161,23 +165,7 @@ export async function verifyDataWritePolicy(
     });
   }
 
-  if (grant.expiresAt !== null && grant.expiresAt !== undefined) {
-    const expiresAtSec = parseGrantExpiresAtSeconds(grant.expiresAt);
-    if (expiresAtSec === null) {
-      throw new ScopeMismatchError({
-        requestedScope: input.requestedScope,
-        reason: "Grant expiry is invalid",
-      });
-    }
-    if (expiresAtSec > 0) {
-      const nowSec = Math.floor(Date.now() / 1000);
-      if (expiresAtSec < nowSec) {
-        throw new GrantExpiredError({
-          expiresAt: expiresAtSec,
-        });
-      }
-    }
-  }
+  assertPolicyGrantNotExpired(grant, input.requestedScope);
 
   if (!scopeCoveredByWriteGrant(input.requestedScope, grant.scopes)) {
     throw new ScopeMismatchError({

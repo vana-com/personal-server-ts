@@ -24,7 +24,8 @@ import {
   type DataPortabilityGatewayConfig,
   type GatewayGrantResponse,
 } from "@opendatalabs/vana-sdk/browser";
-import { recoverTypedDataAddress, type TypedDataDomain } from "viem";
+import { isAddress, recoverTypedDataAddress, type TypedDataDomain } from "viem";
+import { ProtocolError } from "../errors/catalog.js";
 import type { ServerSigner } from "../signing/index.js";
 
 // Per-event recordId on the access attestation. 32 cryptographically random
@@ -255,13 +256,28 @@ export async function buildChallenge(
   const expiresAt = Math.floor(now.getTime() / 1000) + CHALLENGE_TTL_SECONDS;
   const generateNonce = input.generateNonce ?? nextPaymentNonce;
   const generateRecord = input.generateRecordIdFn ?? generateRecordId;
+  const fee = input.grant.fee;
+  if (
+    !fee ||
+    typeof fee.asset !== "string" ||
+    !isAddress(fee.asset, { strict: false }) ||
+    ![fee.totalDue, fee.registrationFee, fee.dataAccessFee].every(
+      isPaymentAmount,
+    )
+  ) {
+    throw new ProtocolError(
+      502,
+      "BAD_GATEWAY",
+      "Invalid gateway payment terms",
+    );
+  }
 
   // The canary `totalDue` already accounts for paymentStatus (registration
   // is omitted when grant.paymentStatus === 'paid'). SDK comment: "snapshot
   // — clients shouldn't cache across requests", so the caller re-fetches.
-  const amount = input.grant.fee.totalDue;
+  const amount = fee.totalDue;
   const registrationOwed = input.grant.paymentStatus !== "paid";
-  const asset = input.grant.fee.asset as `0x${string}`;
+  const asset = fee.asset;
 
   let accessRecord: X402AccessRecord | undefined;
   if (
@@ -270,6 +286,16 @@ export async function buildChallenge(
     input.entry &&
     input.entry.dataPointId !== null
   ) {
+    if (
+      !Number.isSafeInteger(input.entry.version) ||
+      input.entry.version <= 0
+    ) {
+      throw new ProtocolError(
+        502,
+        "BAD_GATEWAY",
+        "Invalid data version for payment",
+      );
+    }
     const recordId = generateRecord();
     const version = BigInt(input.entry.version);
     const signature = await input.serverSigner.signRecordDataAccess({
@@ -310,10 +336,8 @@ export async function buildChallenge(
         types: GENERIC_PAYMENT_TYPES,
         message,
         breakdown: {
-          registrationFee: registrationOwed
-            ? input.grant.fee.registrationFee
-            : "0",
-          dataAccessFee: input.grant.fee.dataAccessFee,
+          registrationFee: registrationOwed ? fee.registrationFee : "0",
+          dataAccessFee: fee.dataAccessFee,
           registrationOwed,
         },
         ...(accessRecord ? { accessRecord } : {}),
@@ -321,6 +345,14 @@ export async function buildChallenge(
       },
     ],
   };
+}
+
+function isPaymentAmount(value: unknown): value is string {
+  return (
+    typeof value === "string" &&
+    /^\d{1,78}$/.test(value) &&
+    BigInt(value) < 2n ** 256n
+  );
 }
 
 // Decode base64 to UTF-8. Tolerates standard + url-safe alphabets so clients
@@ -572,7 +604,18 @@ export async function verifyPayment(
     };
   }
 
-  // AccessRecord echo (when present) — verify the server actually signed it
+  if (
+    input.serverOwner &&
+    input.entry?.dataPointId != null &&
+    !payment.payload.accessRecord
+  ) {
+    return {
+      ok: false,
+      reason: "accessRecord required for a registered entry",
+    };
+  }
+
+  // Verify the server actually signed the accessRecord
   // and the binding fields match the entry being served.
   if (payment.payload.accessRecord) {
     const ar = payment.payload.accessRecord;

@@ -604,6 +604,14 @@ export async function computeQuestion(
       sources: lineageIds,
       writtenAt: computedAt,
     };
+    const afterTombstoneVersion = await tombstoneMarker(
+      deps.scopeDeletions,
+      registration.derivedScope,
+    );
+    const current = await deps.store.get(questionId);
+    if (current?.generation !== registration.generation) {
+      return { status: "skipped", reason: "unknown-question" };
+    }
     // `findEntry({ at })` may answer the closest version, so compare exactly.
     const collectedAt = collectedAtStamp(
       now,
@@ -620,29 +628,47 @@ export async function computeQuestion(
       collectedAt,
       status: deps.syncManager ? "syncing" : "stored",
       lineage,
-      afterTombstoneVersion: await tombstoneMarker(
-        deps.scopeDeletions,
-        registration.derivedScope,
-      ),
+      afterTombstoneVersion,
     });
     if (!written.ok) {
       throw new ComputeFailure(
         `derived record rejected: ${written.body.error}`,
       );
     }
-    const entry = deps.storage.findEntry({
-      scope: registration.derivedScope,
-      at: collectedAt,
-    });
-    const updated = await deps.store.update(questionId, {
-      status: "ready",
-      error: null,
-      errorCode: null,
-      updatedAt: computedAt,
-      lastComputedAt: computedAt,
-      derivedVersion: entry?.version ?? null,
-      derivedCollectedAt: collectedAt,
-    });
+    const writtenEntry =
+      "indexedEntry" in written ? written.indexedEntry : undefined;
+    const entry =
+      writtenEntry ??
+      deps.storage.findEntry({
+        scope: registration.derivedScope,
+        at: collectedAt,
+      });
+    const updated = await deps.store.update(
+      questionId,
+      {
+        status: "ready",
+        error: null,
+        errorCode: null,
+        updatedAt: computedAt,
+        lastComputedAt: computedAt,
+        derivedVersion: entry?.version ?? null,
+        derivedCollectedAt: collectedAt,
+      },
+      registration.generation,
+    );
+    if (!updated) {
+      if (writtenEntry) {
+        await deps.storage.deleteVersion(
+          writtenEntry.scope,
+          writtenEntry.collectedAt,
+          {
+            id: writtenEntry.id,
+            path: writtenEntry.path,
+          },
+        );
+      }
+      return { status: "skipped", reason: "unknown-question" };
+    }
     if (deps.syncManager?.notifyNewData) {
       deps.syncManager.notifyNewData();
     } else if (deps.syncManager?.trigger) {
@@ -677,30 +703,30 @@ export async function computeQuestion(
     );
     return {
       status: "ready",
-      registration: updated ?? { ...registration, status: "ready" },
+      registration: updated,
     };
   } catch (err) {
     const error = shortError(err);
     const errorCode = classifyComputeError(err);
     const at = now().toISOString();
-    const updated = await deps.store.update(questionId, {
-      status: "failed",
-      error,
-      errorCode,
-      updatedAt: at,
-    });
+    const updated = await deps.store.update(
+      questionId,
+      {
+        status: "failed",
+        error,
+        errorCode,
+        updatedAt: at,
+      },
+      registration.generation,
+    );
+    if (!updated) return { status: "skipped", reason: "unknown-question" };
     deps.logger?.warn?.(
       { questionId, derivedScope: registration.derivedScope, error },
       "Derivative question compute failed",
     );
     return {
       status: "failed",
-      registration: updated ?? {
-        ...registration,
-        status: "failed",
-        error,
-        errorCode,
-      },
+      registration: updated,
       error,
     };
   }

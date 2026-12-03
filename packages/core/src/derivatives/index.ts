@@ -4,6 +4,7 @@ export {
   type QuestionRecompute,
   type QuestionRegisteredBy,
   type QuestionRegistration,
+  type StoredQuestionRegistration,
   type QuestionRegistrationPatch,
   type QuestionRegistrationView,
   type QuestionStatus,

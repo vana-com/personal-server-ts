@@ -334,13 +334,17 @@ export function createRecomputeScheduler(
     const registration = await options.store.get(questionId);
     if (!registration) return;
     if (registration.status === "ready" || registration.status === "failed") {
-      await options.store.update(questionId, {
-        status: "stale",
-        // The reader contract says errorCode is null unless failed; a stale
-        // question is a recompute in progress, not a terminal failure.
-        errorCode: null,
-        updatedAt: now().toISOString(),
-      });
+      await options.store.update(
+        questionId,
+        {
+          status: "stale",
+          // The reader contract says errorCode is null unless failed; a stale
+          // question is a recompute in progress, not a terminal failure.
+          errorCode: null,
+          updatedAt: now().toISOString(),
+        },
+        registration.generation,
+      );
     }
   }
 

@@ -46,7 +46,10 @@ describe("createSqliteQuestionStore", () => {
       }),
     );
 
-    expect(await store.get("q-1")).toEqual(registration());
+    expect(await store.get("q-1")).toMatchObject({
+      ...registration(),
+      generation: expect.any(String),
+    });
     expect((await store.list()).map((r) => r.questionId)).toEqual([
       "q-1",
       "q-2",
