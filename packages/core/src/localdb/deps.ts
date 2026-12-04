@@ -63,6 +63,15 @@ export interface LocalSyncDeps {
   /** Part target in bytes; default 4 MiB (C.2). */
   readonly partTargetBytes?: number;
   /**
+   * An enforced ceiling for sealed log segments of this connection, in bytes.
+   * Only supply a limit every reader of this owner's stream can handle for the
+   * lifetime of its history, including offline devices and future restores.
+   */
+  readonly segmentReaderLimitBytes?: (
+    connector: string,
+    ns: string,
+  ) => number | undefined;
+  /**
    * The host's wake for publish. Called after rows of a run or an import
    * commit, so a publish starts soon after them and not at the next poll.
    * Fire and forget: the poll is the recovery sweep, so a missed call only
