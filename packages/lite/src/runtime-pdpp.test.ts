@@ -9,9 +9,17 @@ import {
 import {
   buildWeb3SignedHeader,
   createTestWallet,
+  endRequest,
 } from "@opendatalabs/personal-server-ts-core/test-utils";
+import {
+  createMemoryStreamSyncBlobs,
+  createMemoryStreamSyncRegistry,
+} from "@opendatalabs/personal-server-ts-core/stream-sync";
+import { controlScope } from "@opendatalabs/personal-server-ts-stream-sync";
 import { signOwnerMasterKey } from "@opendatalabs/personal-server-ts-core/keys";
 import { privateKeyToAccount } from "viem/accounts";
+import { openBetterSqlite3 } from "../../server/src/localdb/better-sqlite3-driver.js";
+import { testStampClock } from "../../core/src/test-utils/stamp-clock.js";
 import { createIndexedDbPsLiteRuntime } from "./browser-runtime.js";
 import {
   createBearerTokenPsLiteAuth,
@@ -126,15 +134,21 @@ async function json(response: Promise<Response>, status = 200): Promise<Body> {
   return body;
 }
 
-async function ownerToken(call: Call, origin: string) {
+async function ownerToken(call: Call, origin: string, source = SOURCE) {
   const body = await json(
-    signed(call, origin, `${AS}/owner/token`, { source_id: SOURCE }),
+    signed(call, origin, `${AS}/owner/token`, { source_id: source }),
   );
   expect(body).toMatchObject({ token_type: "Bearer", expires_in: 900 });
   return String(body.access_token);
 }
 
-async function authorize(call: Call, token: string, redirect = REDIRECT) {
+async function authorize(
+  call: Call,
+  token: string,
+  redirect = REDIRECT,
+  source = SOURCE,
+  stream = "tracks",
+) {
   return post(
     call,
     `${AS}/authorize`,
@@ -148,10 +162,10 @@ async function authorize(call: Call, token: string, redirect = REDIRECT) {
       authorization_details: [
         {
           type: PDPP_DATA_ACCESS_TYPE,
-          source: { id: SOURCE },
+          source: { id: source },
           purpose_code: "https://pdpp.dev/purpose/personalization",
           access_mode: "continuous",
-          streams: [{ name: "tracks", fields: ["*"] }],
+          streams: [{ name: stream, fields: ["*"] }],
         },
       ],
     },
@@ -159,10 +173,15 @@ async function authorize(call: Call, token: string, redirect = REDIRECT) {
   );
 }
 
-async function approve(call: Call, token: string, id: string) {
-  const fields = ["title", "blob_ref"];
+async function approve(
+  call: Call,
+  token: string,
+  id: string,
+  stream = "tracks",
+  fields = ["title", "blob_ref"],
+) {
   const query = new URLSearchParams(
-    fields.map((field) => ["field[tracks]", field]),
+    fields.map((field) => [`field[${stream}]`, field]),
   );
   const { review } = await json(
     call(`${AS}/authorize/${id}/review?${query}`, { headers: auth(token) }),
@@ -173,7 +192,7 @@ async function approve(call: Call, token: string, id: string) {
       `${AS}/authorize/${id}/approve`,
       {
         review_digest: review.review_digest,
-        owner_choices: { fields: { tracks: fields } },
+        owner_choices: { fields: { [stream]: fields } },
       },
       token,
     ),
@@ -319,6 +338,363 @@ async function relayHttp(runtime: PsLiteRuntime) {
 afterEach(() => vi.unstubAllGlobals());
 
 describe("PDPP Core on PS Lite", () => {
+  it("serves published connector records through a narrowed PDPP grant", async () => {
+    vi.stubGlobal("indexedDB", new IDBFactory());
+    const ownerAccount = privateKeyToAccount(OWNER.privateKey);
+    const stream = "top_artists";
+    const youtubeSource = "https://registry.pdpp.dev/sources/youtube";
+    const connectors = [
+      {
+        connector: "spotify",
+        sourceId: SOURCE,
+        streams: [
+          {
+            name: stream,
+            primaryKey: ["id", "time_range"],
+            optional: ["name", "genres"],
+          },
+          { name: "profile", primaryKey: ["id"], optional: ["name", "bio"] },
+        ],
+      },
+      {
+        connector: "youtube",
+        sourceId: youtubeSource,
+        streams: [
+          { name: "profile", primaryKey: ["id"], optional: ["name", "bio"] },
+        ],
+      },
+    ];
+    const instanceId = `spotify:${OWNER.address.toLowerCase()}`;
+    const boot = await createIndexedDbPsLiteRuntime({
+      dbName: "pdpp-stream-sync-journey",
+      ownerAddress: OWNER.address,
+      ownerSignature: await signOwnerMasterKey(ownerAccount),
+      ownerSyncSigner: {
+        address: OWNER.address,
+        signMessage: (message) => ownerAccount.signMessage({ message }),
+        signAddData: async () => "0x00",
+        signLineageAttestation: async () => "0x00",
+      },
+      active: true,
+      runtimeOrigin: LOCAL,
+      configDefaults: { sync: { enabled: false } },
+      localDb: { openDriver: () => openBetterSqlite3(":memory:") },
+      streamSyncRegistry: createMemoryStreamSyncRegistry(),
+      streamSyncBlobs: createMemoryStreamSyncBlobs(),
+      streamSyncStampClock: testStampClock(() => Date.now()),
+      streamSyncSourceStreams: connectors.map(
+        ({ connector, sourceId, streams }) => ({
+          connector,
+          sourceId,
+          streams: streams.map(({ name }) => name),
+        }),
+      ),
+      streamSyncDeclarations: (digest) => {
+        const fixture = connectors.find(
+          ({ connector }) => connector === digest,
+        );
+        if (!fixture) return undefined;
+        return {
+          connector: fixture.connector,
+          version: "1",
+          streams: fixture.streams.map(({ name, primaryKey }) => ({
+            name,
+            primaryKey,
+            semantics: "mutable_state",
+            coverageStrategy: "full_inventory",
+          })),
+        };
+      },
+      pdpp: {
+        sources: connectors.map(({ connector, sourceId, streams }) => ({
+          instanceId: `${connector}:${OWNER.address.toLowerCase()}`,
+          declaration: JSON.stringify({
+            source_id: sourceId,
+            source_kind: "connector",
+            version: "1",
+            display: { name: connector },
+            streams: streams.map(({ name, primaryKey, optional }) => ({
+              name,
+              fields: [...primaryKey, ...optional],
+              required_fields: primaryKey,
+              primary_key: primaryKey,
+              semantics: "mutable_state",
+            })),
+          }),
+        })),
+        clients: [{ client_id: CLIENT, redirect_uris: [REDIRECT] }],
+      },
+    });
+    try {
+      await boot.accountModeAuthority.submitEvidence({
+        owner: OWNER.address,
+        state: "on",
+      });
+      const { streamSyncIntake: intake } = boot;
+      if (!intake || !boot.getLocalSync) throw new Error("Missing stream sync");
+      const local = await boot.getLocalSync();
+      async function collect(
+        connector: string,
+        name: string,
+        records: Record<string, unknown>[],
+      ) {
+        if (!intake) throw new Error("Missing stream intake");
+        const run = crypto.randomUUID();
+        await intake.begin(run, {
+          connector,
+          artifactDigest: connector,
+          join: true,
+          owner: { address: OWNER.address, leaseId: null },
+          observedAt: Date.now(),
+        });
+        await intake.batch(run, {
+          batch: 0,
+          records: records.map((data) => ({ stream: name, data })),
+        });
+        await intake.end(
+          run,
+          endRequest({ lastBatch: 0, live: [name], provenFullStreams: [name] }),
+        );
+        await local.cycle({ connections: [controlScope(connector, "")] });
+      }
+      const record = {
+        id: "a%41",
+        time_range: "short_term",
+        name: "Artist",
+        genres: ["rock"],
+      };
+      const otherArtist = { ...record, id: "b", name: "Another Artist" };
+      const youtubeProfile = {
+        id: "youtube-account",
+        name: "YouTube User",
+        bio: "YT private",
+      };
+      const spotifyProfile = {
+        id: "spotify-account",
+        name: "Spotify User",
+        bio: "Spotify private",
+      };
+      await collect("spotify", stream, [record, otherArtist]);
+      await collect("spotify", "profile", [spotifyProfile]);
+      await collect("youtube", "profile", [youtubeProfile]);
+      const view = await local.resolver.resolve({
+        scope: "pdpp.spotify.top_artists",
+        connection: null,
+        cursor: null,
+        legacyFile: false,
+        isOwnerView: true,
+        requireComplete: true,
+      });
+      if (view.kind !== "view")
+        throw new Error(`Expected published records, got ${view.kind}`);
+      expect((await new Response(view.body).json()).data.records).toEqual(
+        expect.arrayContaining([record, otherArtist]),
+      );
+
+      const call = direct(boot.runtime);
+      async function grant(source: string, name: string) {
+        const owner = await ownerToken(call, LOCAL, source);
+        const { session_id: session } = await json(
+          authorize(call, owner, REDIRECT, source, name),
+          201,
+        );
+        const { code, grantId } = await approve(call, owner, session, name, [
+          "name",
+        ]);
+        const { access_token: access } = await json(redeem(call, code));
+        return { headers: auth(access), owner, grantId };
+      }
+
+      const { headers } = await grant(SOURCE, stream);
+      const list = `/v1/streams/${stream}/records`;
+      const key = JSON.stringify([record.id, record.time_range]);
+      const recordPath = `${list}/${encodeURIComponent(key)}`;
+      expect((await json(call("/v1/streams", { headers }))).data).toMatchObject(
+        [{ name: stream, record_count: 2 }],
+      );
+      const metadata = await json(call(`/v1/streams/${stream}`, { headers }));
+      expect(metadata).toMatchObject({
+        object: "stream_metadata",
+        name: stream,
+      });
+      expect(Object.keys(metadata.schema.properties)).toEqual(
+        expect.arrayContaining(["name"]),
+      );
+      expect(metadata.schema.properties).not.toHaveProperty("genres");
+      expect(
+        await json(call(`/v1/streams/${stream}/metadata`, { headers })),
+      ).toEqual(metadata);
+
+      const first = await json(call(`${list}?order=asc&limit=1`, { headers }));
+      expect(first.has_more).toBe(true);
+      const item = first.data[0];
+      expect(item).toMatchObject({ id: key, data: { name: "Artist" } });
+      expect(item.data).not.toHaveProperty("genres");
+      expect(item).not.toHaveProperty("emitted_at");
+      const second = await json(
+        call(
+          `${list}?order=asc&limit=1&cursor=${encodeURIComponent(first.next_cursor)}`,
+          { headers },
+        ),
+      );
+      expect(second.has_more).toBe(false);
+      expect(second.data).toMatchObject([
+        {
+          id: JSON.stringify(["b", "short_term"]),
+          data: { name: "Another Artist" },
+        },
+      ]);
+      expect(await json(call(recordPath, { headers }))).toEqual(item);
+      expect(
+        await json(call(`${list}?order=asc&fields=name`, { headers })),
+      ).toMatchObject({
+        data: [
+          { data: { name: "Artist" } },
+          { data: { name: "Another Artist" } },
+        ],
+      });
+      await json(call(`${list}?fields=genres`, { headers }), 403);
+
+      const initial = await json(
+        call(`${list}?order=asc&changes_since=beginning`, { headers }),
+      );
+      expect(initial.data).toEqual([item, ...second.data]);
+      expect(initial.next_changes_since).toEqual(expect.any(String));
+      const syncPath = `${list}?order=asc&changes_since=${encodeURIComponent(initial.next_changes_since)}`;
+      expect((await json(call(syncPath, { headers }))).data).toEqual([]);
+      const newArtist = { ...record, id: "c", name: "New Artist" };
+      await collect("spotify", stream, [record, otherArtist, newArtist]);
+      // Publishing compacts the journal. Core expires a session whose older
+      // horizon cannot be reconstructed, and a fresh sync reads current rows.
+      expect(await json(call(syncPath, { headers }), 410)).toMatchObject({
+        error: { code: "cursor_expired" },
+      });
+      const restarted = await json(
+        call(`${list}?order=asc&changes_since=beginning`, { headers }),
+      );
+      expect(restarted.data).toHaveLength(3);
+      expect(restarted.data[2]).toMatchObject({
+        id: JSON.stringify(["c", "short_term"]),
+        data: { name: "New Artist" },
+      });
+      expect(restarted.data[2].data).not.toHaveProperty("genres");
+
+      const youtube = await grant(youtubeSource, "profile");
+      const youtubeAccess = { headers: youtube.headers };
+      expect(
+        (await json(call("/v1/streams", youtubeAccess))).data,
+      ).toMatchObject([{ name: "profile", record_count: 1 }]);
+      const profiles = await json(
+        call("/v1/streams/profile/records", youtubeAccess),
+      );
+      expect(profiles.data).toMatchObject([
+        { id: youtubeProfile.id, data: { name: youtubeProfile.name } },
+      ]);
+      expect(profiles.data[0].data).not.toHaveProperty("bio");
+      expect(
+        await json(
+          call(
+            `/v1/streams/profile/records/${youtubeProfile.id}`,
+            youtubeAccess,
+          ),
+        ),
+      ).toEqual(profiles.data[0]);
+      await json(
+        call(`/v1/streams/profile/records/${spotifyProfile.id}`, youtubeAccess),
+        404,
+      );
+      await json(call(list, youtubeAccess), 403);
+
+      const spotify = { headers: (await grant(SOURCE, "profile")).headers };
+      const spotifyProfiles = await json(
+        call("/v1/streams/profile/records", spotify),
+      );
+      expect(spotifyProfiles.data).toMatchObject([
+        { id: spotifyProfile.id, data: { name: spotifyProfile.name } },
+      ]);
+      await json(
+        call(`/v1/streams/profile/records/${youtubeProfile.id}`, spotify),
+        404,
+      );
+
+      const pdpp = boot.pdpp;
+      if (!pdpp) throw new Error("Missing PDPP resource store");
+      const replace = (
+        records: Parameters<typeof pdpp.replaceRecords>[0]["records"],
+      ) =>
+        pdpp.replaceRecords({
+          instanceId,
+          stream,
+          emittedAt: EMITTED_AT,
+          records,
+        });
+      expect(
+        (
+          await replace([
+            {
+              key: [record.id, record.time_range],
+              data: { ...record, name: "Direct record" },
+            },
+          ])
+        ).applied,
+      ).toBe(true);
+      const directRecords = await json(call(list, { headers }));
+      expect(directRecords.data).toHaveLength(1);
+      expect(directRecords.data[0]).toMatchObject({
+        id: key,
+        data: { name: "Direct record" },
+      });
+      expect(await json(call(recordPath, { headers }))).toEqual(
+        directRecords.data[0],
+      );
+      expect((await json(call("/v1/streams", { headers }))).data).toMatchObject(
+        [{ name: stream, record_count: 1 }],
+      );
+      const directSync = await json(
+        call(`${list}?order=asc&changes_since=beginning`, { headers }),
+      );
+      expect((await replace([])).applied).toBe(true);
+      const removal = await json(
+        call(
+          `${list}?order=asc&changes_since=${encodeURIComponent(directSync.next_changes_since)}`,
+          { headers },
+        ),
+      );
+      expect(removal.data).toMatchObject([{ id: key, deleted: true }]);
+      expect((await json(call(list, { headers }))).data).toEqual([]);
+      await json(call(recordPath, { headers }), 404);
+
+      await json(
+        post(
+          call,
+          `${AS}/owner/grants/end`,
+          {
+            action: "revoke",
+            grant_ids: [youtube.grantId],
+            disposition: "delete",
+          },
+          youtube.owner,
+        ),
+      );
+      for (const path of [
+        "/v1/streams",
+        "/v1/streams/profile",
+        "/v1/streams/profile/metadata",
+        "/v1/streams/profile/records",
+        `/v1/streams/profile/records/${youtubeProfile.id}`,
+      ]) {
+        expect(await json(call(path, youtubeAccess), 401)).toMatchObject({
+          error: { code: "grant_revoked" },
+        });
+      }
+    } finally {
+      boot.importWaker?.stop();
+      await boot.syncManager?.stop?.();
+      await boot.closeStreamSync?.();
+      boot.accountModeAuthority.close();
+    }
+  });
+
   it("completes consent, incremental reads and erasure over real HTTP and the relay", async () => {
     const cimdFetcher = vi.fn(async () =>
       Response.json({

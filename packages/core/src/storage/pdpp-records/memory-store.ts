@@ -76,6 +76,8 @@ export interface MemoryRecordSnapshot {
   epoch: string;
   writeClock: number;
   history: HistoryEntry[];
+  /** Replacements can establish an empty stream without a history row. */
+  replacedStreams?: [string, string][];
   blobs: [string, PdppBlobMeta][];
   blobBytes: [string, Uint8Array][];
 }
@@ -83,6 +85,7 @@ export interface MemoryRecordSnapshot {
 export interface MemoryPdppRecordStore extends PdppRecordStore {
   snapshot(): MemoryRecordSnapshot;
   replaceStream(input: ReplaceStreamInput): ReplaceStreamResult;
+  hasStreamWrites(instance: string, stream: string): boolean;
 }
 
 export function createMemoryRecordStore(
@@ -90,11 +93,20 @@ export function createMemoryRecordStore(
 ): MemoryPdppRecordStore {
   const current = new Map<RowKey, PdppRecordRow>();
   const history: HistoryEntry[] = [...(snapshot?.history ?? [])];
-  for (const entry of history)
+  const replacedStreams = new Map(
+    snapshot?.replacedStreams?.map(([instance, stream]) => [
+      rowKey(instance, stream, ""),
+      [instance, stream] satisfies [string, string],
+    ]),
+  );
+  const writtenStreams = new Set(replacedStreams.keys());
+  for (const entry of history) {
+    writtenStreams.add(rowKey(entry.instance, entry.stream, ""));
     current.set(
       rowKey(entry.instance, entry.stream, entry.recordKey),
       entry.row,
     );
+  }
   const blobs = new Map(snapshot?.blobs);
   const blobBytes = new Map(snapshot?.blobBytes);
   const epoch = snapshot?.epoch ?? globalThis.crypto.randomUUID();
@@ -205,6 +217,8 @@ export function createMemoryRecordStore(
     if (atomic && results.some((result) => result.outcome === "rejected"))
       return summarizeIngest(results);
     for (const [key, row] of staged) current.set(key, row);
+    for (const row of staged.values())
+      writtenStreams.add(rowKey(row.instance, row.stream, ""));
     history.push(...stagedHistory);
 
     return summarizeIngest(results);
@@ -255,6 +269,11 @@ export function createMemoryRecordStore(
         input.emittedAt,
         "mutable_state",
       );
+    const key = rowKey(input.instance, input.stream, "");
+    if (!writtenStreams.has(key)) {
+      writtenStreams.add(key);
+      replacedStreams.set(key, [input.instance, input.stream]);
+    }
     return { ...result, applied: true, deleted: missing.length };
   }
 
@@ -659,10 +678,13 @@ export function createMemoryRecordStore(
         epoch,
         writeClock,
         history,
+        replacedStreams: [...replacedStreams.values()],
         blobs: [...blobs],
         blobBytes: [...blobBytes],
       }),
     replaceStream,
+    hasStreamWrites: (instance, stream) =>
+      writtenStreams.has(rowKey(instance, stream, "")),
     ingestBatch: (envelopes, semantics, key, binding, validate) =>
       ingestBatch(envelopes, semantics, key, binding, validate),
     getRecord,
@@ -678,6 +700,8 @@ export function createMemoryRecordStore(
     close: () => {
       current.clear();
       history.length = 0;
+      writtenStreams.clear();
+      replacedStreams.clear();
       blobs.clear();
       blobBytes.clear();
     },

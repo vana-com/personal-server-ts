@@ -45,6 +45,9 @@ export type RemoteFixture = Awaited<ReturnType<typeof remoteFixture>>;
  */
 export async function syncedStore(
   setup: (remote: RemoteFixture) => Promise<void>,
+  streamScopeDeclarations?: Parameters<
+    typeof createServerLocalSync
+  >[1]["streamScopeDeclarations"],
 ): Promise<{ local: LocalSync; remote: RemoteFixture; db: SqlDriver }> {
   const keys = {
     namespaceHmac: async () => new Uint8Array(32),
@@ -76,6 +79,7 @@ export async function syncedStore(
     },
     {
       resolveArtifact: () => null,
+      streamScopeDeclarations,
     },
   );
   await local.apply();

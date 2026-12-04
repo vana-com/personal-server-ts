@@ -21,6 +21,52 @@ function playlistsPk() {
   return ["id"];
 }
 
+it("remembers which instance streams were written after restoring the store", () => {
+  const store = createMemoryRecordStore();
+  const emittedAt = "2026-04-01T00:00:00.000Z";
+  const replacement = {
+    instance: "inst_1",
+    stream: "playlists",
+    method: "test",
+    generation: 1,
+    emittedAt,
+    primaryKey: playlistsPk(),
+  };
+  const envelope = {
+    instance: "inst_1",
+    stream: "playlists",
+    key: "a",
+    data: { id: "a" },
+    emitted_at: emittedAt,
+  };
+  store.ingestBatch([envelope], playlistsSemantics, playlistsPk);
+  store.deleteRecord("inst_1", "playlists", "a", emittedAt, "mutable_state");
+  expect(
+    store.replaceStream({
+      ...replacement,
+      stream: "empty",
+      envelopes: [],
+    }).applied,
+  ).toBe(true);
+  expect(
+    store.replaceStream({
+      ...replacement,
+      instance: "inst_2",
+      envelopes: [{ ...envelope, instance: "inst_2", key: "bad" }],
+    }).applied,
+  ).toBe(false);
+
+  const snapshot = store.snapshot();
+  const restored = createMemoryRecordStore(snapshot);
+  expect(restored.hasStreamWrites("inst_1", "playlists")).toBe(true);
+  expect(restored.hasStreamWrites("inst_1", "empty")).toBe(true);
+  expect(restored.hasStreamWrites("inst_2", "playlists")).toBe(false);
+
+  delete snapshot.replacedStreams;
+  const migrated = createMemoryRecordStore(snapshot);
+  expect(migrated.hasStreamWrites("inst_1", "playlists")).toBe(true);
+});
+
 describe("memory record store: ingest", () => {
   it("ingests an append_only record and makes it readable", () => {
     const store = createMemoryRecordStore();

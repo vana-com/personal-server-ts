@@ -379,6 +379,20 @@ export type RecordHistory = (
   options: ChangesSinceOptions,
 ) => Promise<ChangesSincePage>;
 
+/** Run a read against the host's selected, complete copy of a granted stream. */
+export type ReadLinkedRecords = <T>(
+  read: (reader: {
+    recordQuery: RecordQuery;
+    recordHistory?: RecordHistory;
+  }) => Promise<T>,
+) => Promise<T>;
+
+export type GrantRecordReader = (input: {
+  sourceId: string;
+  stream: string;
+  instanceIds: readonly string[];
+}) => Promise<ReadLinkedRecords | undefined>;
+
 /** What a validated list request resolved to, before any rows are read. */
 export interface RecordListPlan {
   readonly query: ReturnType<typeof parseRecordQuery>;
@@ -404,6 +418,8 @@ export interface PdppRecordListPorts {
   /** The linked query a switched account reads through. */
   recordQuery?: RecordQuery;
   recordHistory?: RecordHistory;
+  /** Optional host reader, selected after the client's effective scope is resolved. */
+  grantRecordReader?: GrantRecordReader;
   declarations: StreamDeclarationRegistry;
   /**
    * The connections an owner context may read, with the request's optional
@@ -567,7 +583,20 @@ export async function listPdppRecords(
   if (query.clamped)
     warnings.push({ code: "limit_clamped", message: "limit clamped to 100" });
 
-  if (localQuery) {
+  const linked =
+    context.grant && !owner
+      ? await ports.grantRecordReader?.({
+          sourceId: context.grant.source.id,
+          stream,
+          instanceIds,
+        })
+      : undefined;
+  const readLocal: ReadLinkedRecords | undefined =
+    linked ??
+    (localQuery &&
+      ((read) =>
+        read({ recordQuery: localQuery, recordHistory: ports.recordHistory })));
+  if (readLocal) {
     // A count is the whole stream across the read's connections, never the
     // page. Only the owner's plain listing has that one filter to count over;
     // a grant's visibility and a change feed have no such total.
@@ -580,18 +609,20 @@ export async function listPdppRecords(
         param: "count",
       });
     }
-    const page = await localRecordPage(
-      localQuery,
-      stream,
-      instanceIds,
-      query,
-      scope.streamGrant,
-      owner,
-      ports.recordHistory,
-      candidate,
-      owner ? scope.fields : scope.streamGrant?.fields,
-      wantsCount && countable,
-      sort,
+    const page = await readLocal(({ recordQuery, recordHistory }) =>
+      localRecordPage(
+        recordQuery,
+        stream,
+        instanceIds,
+        query,
+        scope.streamGrant,
+        owner,
+        recordHistory,
+        candidate,
+        owner ? scope.fields : scope.streamGrant?.fields,
+        wantsCount && countable,
+        sort,
+      ),
     );
     const count =
       page.total === undefined

@@ -16,6 +16,7 @@ import {
 } from "../api/index.js";
 import { type RecordQuery } from "../localdb/index.js";
 import { parseRecordQuery } from "../api/pdpp-record-query.js";
+import type { GrantRecordReader } from "../api/pdpp-records-list.js";
 import type { ReplicaReader } from "../replication/visibility-policy.js";
 import { Hono, type Context } from "hono";
 import {
@@ -254,6 +255,8 @@ export interface PdppRecordsRouteDeps {
    * when current records cannot answer exactly. No legacy or current-only
    * approximation may substitute for an unavailable historical body. */
   recordHistory?: RecordHistory;
+  /** A host can link a granted stream to a complete canonical copy. */
+  grantRecordReader?: GrantRecordReader;
   /** Writes and write-side lookups. Reads go through `reads`. */
   store: PdppRecordStore;
   /**
@@ -1212,27 +1215,42 @@ export function pdppRecordsRoutes(deps: PdppRecordsRouteDeps): Hono {
             lastUpdated: s.lastUpdated,
             budgetExhausted: false,
           }))
-        : streams
-            .filter((s) =>
-              context.grant?.streams.some((g) => g.name === s.stream),
+        : [];
+    if (context.tokenKind !== "owner" && context.grant) {
+      const direct = new Set(streams.map((s) => s.stream));
+      for (const name of new Set([
+        ...direct,
+        ...context.grant.streams.map((s) => s.name),
+      ])) {
+        const streamGrant = context.grant.streams.find(
+          (entry) => entry.name === name,
+        );
+        if (!streamGrant) continue;
+        const linked = await deps.grantRecordReader?.({
+          sourceId: context.grant.source.id,
+          stream: name,
+          instanceIds: streamGrant.instance_ids,
+        });
+        if (!linked && !direct.has(name)) continue;
+        const summary = linked
+          ? await linked(({ recordQuery }) =>
+              summarizeLinkedGrantVisible(recordQuery, streamGrant),
             )
-            .map((s) => {
-              const streamGrant = context.grant?.streams.find(
-                (g) => g.name === s.stream,
-              );
-              return {
-                name: s.stream,
-                confirmation: undefined,
-                visibility: undefined,
-                status: undefined,
-                ...summarizeGrantVisible(
-                  reads(context),
-                  s.stream,
-                  streamGrant?.instance_ids ?? [],
-                  streamGrant,
-                ),
-              };
-            });
+          : summarizeGrantVisible(
+              reads(context),
+              name,
+              streamGrant.instance_ids,
+              streamGrant,
+            );
+        visibleStreams.push({
+          name,
+          confirmation: undefined,
+          visibility: undefined,
+          status: undefined,
+          ...summary,
+        });
+      }
+    }
 
     // Report truncation explicitly rather than letting a capped count read as
     // exact. `meta.warnings` is the same shape the list endpoint uses for
@@ -1271,7 +1289,7 @@ export function pdppRecordsRoutes(deps: PdppRecordsRouteDeps): Hono {
     );
   });
 
-  app.get("/streams/:stream", async (c) => {
+  const streamMetadata = async (c: Context) => {
     const reqId = requestId();
     const { context, error } = await authenticate(c, reqId);
     if (error) return error;
@@ -1281,7 +1299,7 @@ export function pdppRecordsRoutes(deps: PdppRecordsRouteDeps): Hono {
 
     try {
       parseRecordQuery(c.req.url, "streamMetadata");
-      const stream = c.req.param("stream");
+      const stream = c.req.param("stream")!;
       const { declaration, ownerInstanceIds } = readDeclaration(
         context!,
         stream,
@@ -1357,7 +1375,9 @@ export function pdppRecordsRoutes(deps: PdppRecordsRouteDeps): Hono {
         reqId,
       );
     }
-  });
+  };
+  app.get("/streams/:stream", streamMetadata);
+  app.get("/streams/:stream/metadata", streamMetadata);
 
   app.get("/streams/:stream/records", async (c) => {
     const reqId = requestId();
@@ -1373,6 +1393,7 @@ export function pdppRecordsRoutes(deps: PdppRecordsRouteDeps): Hono {
           accountMode: deps.accountStorageMode,
           recordQuery: deps.recordQuery,
           recordHistory: deps.recordHistory,
+          grantRecordReader: deps.grantRecordReader,
           declarations: deps.declarations,
           ownerInstances,
           requireRegisteredConnections,
@@ -1472,22 +1493,37 @@ export function pdppRecordsRoutes(deps: PdppRecordsRouteDeps): Hono {
         throw new PdppError("not_found", "Record not found");
       }
 
-      if (localQuery) {
-        let found: LocalRecord | undefined;
-        for (const instance of effectiveInstanceIds) {
-          const record = await localQuery.getRecord({
-            connectionId: instance,
-            stream,
-            recordKey,
-          });
-          if (record) {
-            const row = localRecord(instance, record);
-            if (recordWithinGrantTimeConstraint(row.data, scope.streamGrant)) {
-              found = row;
-              break;
+      const linked =
+        context!.grant && tokenKind === "client"
+          ? await deps.grantRecordReader?.({
+              sourceId: context!.grant.source.id,
+              stream,
+              instanceIds: scope.instanceIds,
+            })
+          : undefined;
+      if (localQuery || linked) {
+        const find = async (
+          query: RecordQuery,
+        ): Promise<LocalRecord | undefined> => {
+          for (const instance of effectiveInstanceIds) {
+            const record = await query.getRecord({
+              connectionId: instance,
+              stream,
+              recordKey,
+            });
+            if (record) {
+              const row = localRecord(instance, record);
+              if (
+                recordWithinGrantTimeConstraint(row.data, scope.streamGrant)
+              ) {
+                return row;
+              }
             }
           }
-        }
+        };
+        const found = linked
+          ? await linked(({ recordQuery }) => find(recordQuery))
+          : localQuery && (await find(localQuery));
         if (!found) throw new PdppError("not_found", "Record not found");
         const response = c.json(
           localRecordJson(
@@ -2372,6 +2408,47 @@ interface GrantVisibleSummary {
   lastUpdated: string | null;
   /** True when either walk hit the budget, so the summary is incomplete. */
   budgetExhausted: boolean;
+}
+
+async function summarizeLinkedGrantVisible(
+  query: RecordQuery,
+  grant: StreamGrant,
+): Promise<GrantVisibleSummary> {
+  let count = 0;
+  let scanned = 0;
+  let latest: string | null = null;
+  for (const instance of grant.instance_ids) {
+    let cursor: string | null = null;
+    do {
+      const page = await query.listRecords({
+        connectionId: instance,
+        stream: grant.name,
+        limit: 100,
+        cursor: cursor ?? undefined,
+      });
+      for (const record of page.records) {
+        if (++scanned > STREAM_SCAN_ROW_BUDGET) {
+          return {
+            recordCount: null,
+            lastUpdated: null,
+            budgetExhausted: true,
+          };
+        }
+        if (!recordKeyWithinGrantResources(record.recordKey, grant)) continue;
+        const row = localRecord(instance, record);
+        if (!recordWithinGrantTimeConstraint(row.data, grant)) continue;
+        count++;
+        if (row.emittedAt && (latest === null || row.emittedAt > latest))
+          latest = row.emittedAt;
+      }
+      cursor = page.nextCursor;
+    } while (cursor !== null);
+  }
+  return {
+    recordCount: count > STREAM_COUNT_CAP ? null : count,
+    lastUpdated: latest,
+    budgetExhausted: count > STREAM_COUNT_CAP,
+  };
 }
 
 /**
