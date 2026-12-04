@@ -9,6 +9,8 @@ import {
   ProtocolError,
 } from "@opendatalabs/personal-server-ts-core/errors";
 import { PdppError } from "@opendatalabs/personal-server-ts-core/errors/pdpp";
+import type { OwnedAccountStorageMode } from "@opendatalabs/personal-server-ts-core/api";
+import type { LocalSync } from "@opendatalabs/personal-server-ts-core/localdb";
 import {
   AuthorizationSessionStore,
   declaredSourceId,
@@ -99,6 +101,8 @@ type HostOptions = {
   now: () => Date;
   publicOrigin: () => string;
   authorizeOwner(request: Request): Promise<void>;
+  accountStorageMode: OwnedAccountStorageMode;
+  localSync?: () => Promise<LocalSync>;
   legacyRecordList?(request: Request, stream: string): Promise<Response>;
   logger?: {
     info?(fields: object, message: string): void;
@@ -519,6 +523,31 @@ export function createLitePdpp(options: LitePdppOptions, host: HostOptions) {
       pdppRecordsRoutes({
         ...resourceOptions,
         accountStorageMode: { owner: owner ?? "", read: () => "unswitched" },
+        async grantRecordReader({ sourceId, stream, instanceIds }) {
+          if (!host.localSync || host.accountStorageMode.read() !== "switched")
+            return;
+          // Canonical connectors currently use one identity-less account per
+          // source. Do not bind its records to multiple registered accounts.
+          const [instance] = instanceIds;
+          if (
+            !instance ||
+            instanceIds.length !== 1 ||
+            instancesForSource(owner ?? "", sourceId).length !== 1 ||
+            records.hasStreamWrites(instance, stream)
+          )
+            return;
+          const binding = bindings.get(instance);
+          const declaration = declarations.forInstance(instance, stream);
+          if (binding?.sourceId !== sourceId || !declaration) return;
+          const local = await host.localSync();
+          return local.recordsForSource({
+            sourceId,
+            instance,
+            stream,
+            primaryKey: declaration.primaryKey,
+            ...(binding.method !== "lite" && { connector: binding.method }),
+          });
+        },
         authorizeOwnerList: async (request) =>
           owner && (await verifyExistingOwner(request))
             ? {

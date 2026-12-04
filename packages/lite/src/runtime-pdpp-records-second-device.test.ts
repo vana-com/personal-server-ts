@@ -52,6 +52,51 @@ async function deleteStream(
 }
 
 describe("the records route on a device that synced a connection", () => {
+  it("links complete canonical records only to the declared source and instance", async () => {
+    const sourceId = "https://registry.pdpp.dev/sources/instagram";
+    const { local, db } = await syncedStore(
+      async (remote) => {
+        await remote.head("posts", POSTS);
+      },
+      [{ connector: CONNECTOR, sourceId, streams: ["posts"] }],
+    );
+    const input = {
+      sourceId,
+      instance: "instagram-account",
+      stream: "posts",
+      primaryKey: ["id"],
+    };
+    const read = await local.recordsForSource(input);
+    if (!read)
+      throw new Error(
+        "Expected a canonical reader for the verified manifest alias",
+      );
+    const request = {
+      connectionId: input.instance,
+      stream: input.stream,
+      recordKey: "p1",
+    };
+    expect(
+      await read(({ recordQuery }) => recordQuery.getRecord(request)),
+    ).toMatchObject({ recordKey: "p1" });
+    expect(
+      await read(({ recordQuery }) =>
+        recordQuery.getRecord({ ...request, connectionId: CONNECTOR }),
+      ),
+    ).toBeNull();
+    await expect(
+      local.recordsForSource({
+        ...input,
+        sourceId: "https://registry.pdpp.dev/sources/meta",
+      }),
+    ).resolves.toBeUndefined();
+    await expect(
+      local.recordsForSource({ ...input, primaryKey: ["other"] }),
+    ).resolves.toBeUndefined();
+    await deleteStream(db, "posts");
+    await expect(local.recordsForSource(input)).resolves.toBeUndefined();
+  });
+
   it("serves a stream no manifest of this boot declared", async () => {
     const { local } = await syncedStore(async (remote) => {
       await remote.head("posts", POSTS);

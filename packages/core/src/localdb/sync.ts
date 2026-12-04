@@ -19,6 +19,7 @@ import {
   readPublicationStatus,
 } from "./run-receipts.js";
 import { createGrantHistory } from "./query.js";
+import { sourceRecordReader } from "./source-record-reader.js";
 import {
   createLinkedRecordQuery,
   type ConnectionLink,
@@ -116,6 +117,9 @@ export interface LocalSync {
   readonly query: RecordQuery;
   recordsFor(link: ConnectionLink): RecordQuery;
   changesFor(link: ConnectionLink): ReturnType<typeof createGrantHistory>;
+  recordsForSource(
+    input: Parameters<typeof sourceRecordReader>[2],
+  ): ReturnType<typeof sourceRecordReader>;
   /**
    * The owner's §8 record delete on this switched account, written as a run
    * so it reaches every device (owner-delete.ts).
@@ -750,6 +754,8 @@ export function createLocalSync(
     query,
     recordsFor: (link) => createLinkedRecordQuery(readerOf(deps.db), link),
     changesFor: (link) => createGrantHistory(readerOf(deps.db), link),
+    recordsForSource: (input) =>
+      sourceRecordReader(deps, currentStreamScopes, input),
     ownerRecordDelete: (link, artifactDigestFor) =>
       createOwnerRecordDelete(
         {

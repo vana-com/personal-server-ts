@@ -1306,6 +1306,8 @@ export function createPsLiteRuntime(
         ).origin;
       },
       authorizeOwner: (request) => auth.authorizeOwner(request),
+      accountStorageMode,
+      localSync: options.localSync,
       ...(options.localSync && {
         legacyRecordList: (request: Request, stream: string) =>
           handleLitePdppRecordList(request, stream, {
