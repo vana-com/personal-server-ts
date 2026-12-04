@@ -37,18 +37,8 @@
  * other, so it is undetected (L1814 permits that only when disclosed).
  */
 
-import { createHash, randomBytes } from "node:crypto";
-import {
-  closeSync,
-  existsSync,
-  fsyncSync,
-  openSync,
-  readFileSync,
-  renameSync,
-  writeSync,
-} from "node:fs";
-import { dirname } from "node:path";
-import type Database from "better-sqlite3";
+import { sha256Hex, randomHex } from "./crypto.js";
+import type { PdppSqlDatabase } from "./sql-database.js";
 
 export const HISTORY_SCHEMA_SQL = `
 CREATE TABLE IF NOT EXISTS pdpp_history_meta (
@@ -145,59 +135,6 @@ export interface AnchorIo {
   writeDurably(path: string, content: string): void;
 }
 
-export const defaultAnchorIo: AnchorIo = {
-  read(path) {
-    if (!existsSync(path)) return null;
-    return readFileSync(path, "utf8");
-  },
-  writeDurably(path, content) {
-    const tmp = `${path}.tmp-${randomBytes(6).toString("hex")}`;
-    const fd = openSync(tmp, "w", 0o600);
-    try {
-      writeSync(fd, content);
-      fsyncSync(fd);
-    } finally {
-      closeSync(fd);
-    }
-    renameSync(tmp, path);
-    // The rename is durable only once the directory entry is flushed.
-    fsyncDirectory(path);
-  },
-};
-
-/** Count of directory fsyncs the platform refused (durability statement). */
-export let directoryFsyncFailures = 0;
-
-/**
- * fsync the directory that holds `path`, so a created or renamed entry is
- * durable. Some platforms refuse fsync on a directory handle. That is not
- * swallowed silently: it is counted, a process warning is emitted once, and
- * the durability statement says that the entry's durability then rests on
- * the filesystem.
- */
-export function fsyncDirectory(path: string): boolean {
-  try {
-    const dirFd = openSync(dirname(path), "r");
-    try {
-      fsyncSync(dirFd);
-    } finally {
-      closeSync(dirFd);
-    }
-    return true;
-  } catch (err) {
-    directoryFsyncFailures += 1;
-    if (directoryFsyncFailures === 1) {
-      process.emitWarning(
-        `PDPP durability: fsync of directory ${dirname(path)} failed (${
-          err instanceof Error ? err.message : String(err)
-        }); a new or renamed anchor or journal entry may not survive power loss`,
-        "PdppDurabilityWarning",
-      );
-    }
-    return false;
-  }
-}
-
 /** Thrown when the evidence cannot be advanced: the event is NOT acknowledged. */
 export class HistoryEvidenceError extends Error {
   constructor(cause: unknown) {
@@ -232,9 +169,7 @@ function chainHash(
   payload: string,
   at: string,
 ): string {
-  return createHash("sha256")
-    .update(JSON.stringify([prev, seq, kind, grantId, payload, at]), "utf8")
-    .digest("hex");
+  return sha256Hex(JSON.stringify([prev, seq, kind, grantId, payload, at]));
 }
 
 /**
@@ -259,10 +194,11 @@ export class HistoryRecorder {
   private anchoredBefore = false;
 
   constructor(
-    private readonly db: Database.Database,
+    private readonly db: PdppSqlDatabase,
     private readonly anchorPath: string | null,
-    private readonly io: AnchorIo = defaultAnchorIo,
+    private readonly io?: AnchorIo,
   ) {
+    if (anchorPath && !io) throw new Error("anchor I/O is required");
     db.exec(HISTORY_SCHEMA_SQL);
     const meta = db
       .prepare("SELECT epoch, anchored FROM pdpp_history_meta WHERE id = 1")
@@ -402,7 +338,7 @@ export class HistoryRecorder {
       ...this.evidenceProvider(now),
     };
     try {
-      this.io.writeDurably(this.anchorPath, JSON.stringify(next));
+      this.io!.writeDurably(this.anchorPath, JSON.stringify(next));
     } catch (err) {
       throw new HistoryEvidenceError(err);
     }
@@ -445,7 +381,7 @@ export class HistoryRecorder {
     if (!this.anchorPath) return { current: true };
     let raw: string | null;
     try {
-      raw = this.io.read(this.anchorPath);
+      raw = this.io!.read(this.anchorPath);
     } catch {
       return { current: false, reason: "anchor_unreadable" };
     }
@@ -488,7 +424,7 @@ export class HistoryRecorder {
 }
 
 function newEpoch(): string {
-  return `ep_${randomBytes(16).toString("hex")}`;
+  return `ep_${randomHex(16)}`;
 }
 
 /**
@@ -523,39 +459,23 @@ export interface PendingJournalIo {
   writeDurably(path: string, content: string): void;
 }
 
-export const defaultPendingJournalIo: PendingJournalIo = {
-  read: (path) => (existsSync(path) ? readFileSync(path, "utf8") : null),
-  appendDurably(path, line) {
-    const created = !existsSync(path);
-    const fd = openSync(path, "a", 0o600);
-    try {
-      writeSync(fd, line);
-      fsyncSync(fd);
-    } finally {
-      closeSync(fd);
-    }
-    // F6: a new journal file's directory entry must be durable before the
-    // first 202 that relies on it.
-    if (created) fsyncDirectory(path);
-  },
-  writeDurably: (path, content) => defaultAnchorIo.writeDurably(path, content),
-};
-
 export class PendingActionJournal {
   constructor(
     private readonly path: string | null,
-    private readonly io: PendingJournalIo = defaultPendingJournalIo,
-  ) {}
+    private readonly io?: PendingJournalIo,
+  ) {
+    if (path && !io) throw new Error("journal I/O is required");
+  }
 
   /** Durably record one action, or throw (the route then answers 503). */
   append(action: PendingOwnerAction): void {
     if (!this.path) throw new Error("no pending-action journal is configured");
-    this.io.appendDurably(this.path, `${JSON.stringify(action)}\n`);
+    this.io!.appendDurably(this.path, `${JSON.stringify(action)}\n`);
   }
 
   list(): PendingOwnerAction[] {
     if (!this.path) return [];
-    const raw = this.io.read(this.path);
+    const raw = this.io!.read(this.path);
     if (!raw) return [];
     return raw
       .split("\n")
@@ -574,6 +494,6 @@ export class PendingActionJournal {
   /** Empty the journal once every action is applied to the history. */
   clear(): void {
     if (!this.path) return;
-    this.io.writeDurably(this.path, "");
+    this.io!.writeDurably(this.path, "");
   }
 }

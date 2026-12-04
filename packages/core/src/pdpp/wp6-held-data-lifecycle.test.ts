@@ -23,7 +23,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import Database from "better-sqlite3";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { defaultAnchorIo, type AnchorIo } from "./history.js";
+import type { AnchorIo } from "./history.js";
+import { defaultAnchorIo } from "./history-node.js";
 import {
   DELETION_BOUND_MS,
   GrantLifecycleService,

@@ -23,7 +23,7 @@ import {
   translateGrantInstances,
   type PdppAuthStore,
   type StoredGrant,
-} from "./store.js";
+} from "./auth-state.js";
 import {
   isV02Grant,
   grantUsesLockedRules,

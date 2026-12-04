@@ -111,6 +111,18 @@ describe("GET /v1/streams/:stream/records on the Lite runtime", () => {
     ).toEqual(["p3", "p4"]);
   });
 
+  it("preserves Web3Signed reads from the existing LocalSync store with PDPP enabled", async () => {
+    const runtime = await liteRuntime(await switchedStore(), {});
+    const response = await liteGet(
+      runtime,
+      `/v1/streams/posts/records?limit=2&order=asc&source=${CONNECTOR}`,
+    );
+    expect(response.status, await response.clone().text()).toBe(200);
+    expect(
+      (await response.json()).data.map((row: { id: string }) => row.id),
+    ).toEqual(["p1", "p2"]);
+  });
+
   it("serves the switched owner's first page and a next cursor", async () => {
     const runtime = await liteRuntime(await switchedStore());
     const res = await liteGet(

@@ -14,7 +14,7 @@
  * in inputs that were never persisted alongside the approval.
  */
 
-import { randomBytes } from "node:crypto";
+import { randomHex } from "./crypto.js";
 import {
   buildConsentReview,
   computeReviewDigest,
@@ -154,7 +154,7 @@ export interface IssueGrantInput {
 }
 
 function newGrantId(): string {
-  return `grt_${randomBytes(12).toString("hex")}`;
+  return `grt_${randomHex(12)}`;
 }
 
 /**

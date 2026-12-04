@@ -1,3 +1,9 @@
+import {
+  createLitePdpp,
+  isLitePdppPath,
+  type LitePdppHandle,
+  type LitePdppOptions,
+} from "./pdpp.js";
 import type { LiteLegacyImportReport } from "./legacy-runner.js";
 import type { SeedIntake } from "@opendatalabs/personal-server-ts-core/localdb";
 import type {
@@ -181,6 +187,8 @@ export interface PsLiteAuthAdapter extends PersonalServerApiAuthPort {
 export type { PsLiteActivitySource } from "./pull-signals.js";
 
 export interface PsLiteRuntimeOptions {
+  /** Opt in to a co-located PDPP Core authorization and resource server. */
+  pdpp?: LitePdppOptions;
   /** Aggregate host activity, independent of service availability. */
   activity?: PsLiteActivitySource;
   localSync?: () => Promise<LocalSync>;
@@ -369,6 +377,7 @@ interface PsLiteRuntimeStoreCapabilities {
 
 export interface PsLiteRuntime extends RuntimeAvailabilityPort {
   readonly kind: "ps-lite";
+  readonly pdpp?: LitePdppHandle;
   /** Descriptor-first streamed snapshot intake, admitted by Account mode. */
   readonly streamSyncSeed?: SeedIntake | null;
   readonly storage: PsLiteStorageAdapter | DataStoragePort;
@@ -951,6 +960,22 @@ function warnLegacyProjectionIssue(issue: LegacyProjectionIssue): void {
   );
 }
 
+// Only the relay transport registers here, so request headers cannot replace
+// the advertised origin. A closing connection releases only its own entry.
+const relayOrigins = new WeakMap<PsLiteRuntime, Map<object, string>>();
+
+export function setLitePdppRelayOrigin(
+  runtime: PsLiteRuntime,
+  relay: object,
+  origin?: string,
+) {
+  if (!runtime.pdpp) return;
+  const origins = relayOrigins.get(runtime) ?? new Map<object, string>();
+  origins.delete(relay);
+  if (origin) origins.set(relay, origin);
+  relayOrigins.set(runtime, origins);
+}
+
 export function createPsLiteRuntime(
   options: PsLiteRuntimeOptions,
 ): PsLiteRuntime {
@@ -1261,8 +1286,41 @@ export function createPsLiteRuntime(
     return undefined;
   }
 
-  return {
+  const pdpp =
+    options.pdpp &&
+    createLitePdpp(options.pdpp, {
+      owner: options.serverOwner,
+      now,
+      publicOrigin: () => {
+        const relayOrigin = Array.from(
+          relayOrigins.get(runtime)?.values() ?? [],
+        ).at(-1);
+        const configured =
+          options.pdpp?.publicOrigin ??
+          options.serverOrigin ??
+          options.config?.server?.origin;
+        return new URL(
+          relayOrigin ??
+            (typeof configured === "function" ? configured() : configured) ??
+            "https://ps-lite.local",
+        ).origin;
+      },
+      authorizeOwner: (request) => auth.authorizeOwner(request),
+      ...(options.localSync && {
+        legacyRecordList: (request: Request, stream: string) =>
+          handleLitePdppRecordList(request, stream, {
+            localSync: options.localSync!,
+            accountStorageMode,
+            authorizeOwner: () => Promise.resolve(),
+            ownerAddress,
+          }),
+      }),
+      logger: options.logger,
+    });
+
+  const runtime: PsLiteRuntime = {
     kind: "ps-lite",
+    ...(pdpp && { pdpp: pdpp.handle }),
     streamSyncSeed: options.streamSyncSeed ?? null,
     storage: options.storage,
     activate() {
@@ -1330,6 +1388,11 @@ export function createPsLiteRuntime(
     async fetch(request: Request) {
       return withProtocolErrors(async () => {
         const url = new URL(request.url);
+        if (pdpp && isLitePdppPath(url.pathname)) {
+          if (!active && request.method !== "OPTIONS")
+            return unavailableResponse();
+          return pdpp.fetch(request);
+        }
 
         if (url.pathname === "/health") {
           const apiOrigin = url.origin;
@@ -1982,6 +2045,7 @@ export function createPsLiteRuntime(
       });
     },
   };
+  return runtime;
 }
 
 /**

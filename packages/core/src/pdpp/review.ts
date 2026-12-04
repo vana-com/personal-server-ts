@@ -24,7 +24,7 @@
  */
 
 import { finalReviewHeldDataStatements } from "./held-data-statements.js";
-import { createHash } from "node:crypto";
+import { sha256Hex } from "./crypto.js";
 import { resolveCommitments, type ResolvedCommitments } from "./commitments.js";
 import { chooseLanguageVersion, type LocalizableValue } from "./language.js";
 import { APPENDIX_A_PURPOSE_CODES } from "./public-validation.js";
@@ -362,9 +362,7 @@ function canonicalize(value: unknown): string {
 }
 
 export function computeReviewDigest(fields: ReviewDecisionFields): string {
-  return createHash("sha256")
-    .update(canonicalize(fields), "utf8")
-    .digest("hex");
+  return sha256Hex(canonicalize(fields));
 }
 
 export interface BuildReviewInput {

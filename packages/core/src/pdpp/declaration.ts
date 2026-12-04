@@ -15,8 +15,7 @@
  * authority over this source" are different questions.
  */
 
-import { createHash } from "node:crypto";
-import { isIP } from "node:net";
+import { sha256Hex } from "./crypto.js";
 import type {
   DeclarationSnapshot,
   DeclaredDisplay,
@@ -84,11 +83,11 @@ export interface DeclarationTrustPolicy {
  * smaller window to work in.
  */
 function isPrivateAddressLiteral(host: string): boolean {
-  const bare =
-    host.startsWith("[") && host.endsWith("]") ? host.slice(1, -1) : host;
+  // WHATWG URL supplies canonical dotted IPv4 and bracketed IPv6.
+  const bracketed = host.startsWith("[") && host.endsWith("]");
+  const bare = bracketed ? host.slice(1, -1) : host;
 
-  const version = isIP(bare);
-  if (version === 4) {
+  if (/^\d{1,3}(?:\.\d{1,3}){3}$/.test(bare)) {
     const parts = bare.split(".").map(Number);
     const [a, b] = parts;
     if (a === 10 || a === 127 || a === 0) return true;
@@ -98,7 +97,7 @@ function isPrivateAddressLiteral(host: string): boolean {
     if (a === 169 && b === 254) return true;
     return false;
   }
-  if (version === 6) {
+  if (bracketed) {
     const lower = bare.toLowerCase();
     if (lower === "::1" || lower === "::") return true;
     // fc00::/7 unique-local, fe80::/10 link-local.
@@ -438,7 +437,7 @@ function findInvalidSchemaMediaType(node: unknown): string | null {
 }
 
 export function computeDeclarationDigest(body: string): string {
-  return createHash("sha256").update(body, "utf8").digest("hex");
+  return sha256Hex(body);
 }
 
 interface RawDeclarationDocument {
@@ -1139,7 +1138,9 @@ async function readCapped(
   const stream = response.body;
   if (!stream) {
     const buffered = await response.text();
-    return Buffer.byteLength(buffered, "utf8") > limit ? null : buffered;
+    return new TextEncoder().encode(buffered).byteLength > limit
+      ? null
+      : buffered;
   }
 
   const reader = stream.getReader();
@@ -1161,7 +1162,13 @@ async function readCapped(
     reader.releaseLock();
   }
 
-  return Buffer.concat(chunks.map((c) => Buffer.from(c))).toString("utf8");
+  const bytes = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return new TextDecoder("utf-8", { ignoreBOM: true }).decode(bytes);
 }
 
 /** Injected so tests exercise the bounds without real network access. */

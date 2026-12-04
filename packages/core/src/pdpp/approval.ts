@@ -26,7 +26,7 @@
  *      excuse approving something other than what they reviewed.
  */
 
-import { randomBytes } from "node:crypto";
+import { randomHex } from "./crypto.js";
 import {
   buildConsentReview,
   type ConsentReviewModel,
@@ -41,7 +41,7 @@ import {
   type InstanceInventory,
   type OwnerChoices,
 } from "./resolve.js";
-import type { PdppAuthStore } from "./store.js";
+import type { PdppAuthStore } from "./auth-state.js";
 import type { PdppTokenService } from "./tokens.js";
 import { resolveCommitments } from "./commitments.js";
 import {
@@ -143,6 +143,17 @@ export type ApprovalResult =
 export class AuthorizationSessionStore {
   private readonly sessions = new Map<string, AuthorizationSession>();
 
+  constructor(snapshot: readonly AuthorizationSession[] = []) {
+    for (const session of snapshot)
+      this.sessions.set(session.session_id, session);
+  }
+
+  snapshot(now: Date): AuthorizationSession[] {
+    return [...this.sessions.values()].filter(
+      (session) => Date.parse(session.expires_at) > now.getTime(),
+    );
+  }
+
   create(input: {
     subjectId: string;
     request: SelectionRequest;
@@ -160,7 +171,7 @@ export class AuthorizationSessionStore {
   }): AuthorizationSession {
     const now = input.now ?? new Date();
     const session: AuthorizationSession = {
-      session_id: `as_${randomBytes(16).toString("hex")}`,
+      session_id: `as_${randomHex(16)}`,
       subject_id: input.subjectId,
       request: input.request,
       snapshot: input.snapshot,

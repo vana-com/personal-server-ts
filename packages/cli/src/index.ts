@@ -41,3 +41,10 @@ export type {
   PersonalServerUrls,
 } from "@opendatalabs/personal-server-ts-core/client";
 export type { ServerConfig } from "@opendatalabs/personal-server-ts-core/schemas";
+
+export type {
+  LitePdppHandle,
+  LitePdppOptions,
+  LitePdppReplaceInput,
+  LitePdppSource,
+} from "@opendatalabs/personal-server-ts-lite";

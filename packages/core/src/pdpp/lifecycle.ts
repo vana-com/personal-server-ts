@@ -20,14 +20,14 @@
  * values, assertions) do not apply, and it issues no DPoP-bound token.
  */
 
-import { createHash, randomBytes } from "node:crypto";
+import { sha256Hex, randomHex } from "./crypto.js";
 import { verifyCodeVerifier } from "./pkce.js";
 import {
   hashToken,
   newOpaqueToken,
   type PdppAuthStore,
   type StoredGrant,
-} from "./store.js";
+} from "./auth-state.js";
 import {
   DELETION_BOUND_MS,
   RETRY_INTERVAL_MS,
@@ -230,7 +230,7 @@ export interface OwnerGrantLifecycleView {
   erasure_request_available: boolean;
 }
 
-interface RecoverySession {
+export interface RecoverySession {
   session_id: string;
   subject_id: string;
   client_id: string;
@@ -246,6 +246,7 @@ interface RecoverySession {
 
 export interface GrantLifecycleServiceOptions {
   clock?: () => Date;
+  recoverySessions?: readonly RecoverySession[];
   /**
    * Queries admitted per (client, grant) per retry interval. L1738: "MUST
    * admit at least one query per grant per retry interval from each client".
@@ -269,6 +270,14 @@ export class GrantLifecycleService {
   ) {
     this.clock = options.clock ?? (() => new Date());
     this.queryLimit = Math.max(1, options.queriesPerRetryInterval ?? 60);
+    for (const session of options.recoverySessions ?? [])
+      this.recoverySessions.set(session.session_id, session);
+  }
+
+  recoverySnapshot(now: Date): RecoverySession[] {
+    return [...this.recoverySessions.values()].filter(
+      (session) => Date.parse(session.expires_at) > now.getTime(),
+    );
   }
 
   // ======================================================================
@@ -2083,7 +2092,7 @@ export class GrantLifecycleService {
             "the lifecycle recovery request names a grant that cannot be recovered",
         };
     }
-    const sessionId = `lrs_${randomBytes(16).toString("hex")}`;
+    const sessionId = `lrs_${randomHex(16)}`;
     const expiresAt = iso(now.getTime() + 10 * 60 * 1000);
     const session: RecoverySession = {
       session_id: sessionId,
@@ -2098,16 +2107,14 @@ export class GrantLifecycleService {
       }),
       expires_at: expiresAt,
       status: "pending",
-      review_digest: createHash("sha256")
-        .update(
-          JSON.stringify([
-            input.subjectId,
-            input.clientId,
-            input.grantIds,
-            RECOVERY_STATEMENT,
-          ]),
-        )
-        .digest("hex"),
+      review_digest: sha256Hex(
+        JSON.stringify([
+          input.subjectId,
+          input.clientId,
+          input.grantIds,
+          RECOVERY_STATEMENT,
+        ]),
+      ),
     };
     this.recoverySessions.set(sessionId, session);
     return { ok: true, session_id: sessionId, expires_at: expiresAt };
@@ -2210,11 +2217,11 @@ export class GrantLifecycleService {
       return { ok: false, code: "stale_review" };
     if (!this.store.history.isCurrent())
       return { ok: false, code: "temporarily_unavailable" };
-    const code = `pdpp_lrc_${randomBytes(24).toString("hex")}`;
+    const code = `pdpp_lrc_${randomHex(24)}`;
     try {
       this.store.commit(() => {
         this.store.lifecycle.insertRecoveryApproval({
-          approvalId: `lra_${randomBytes(16).toString("hex")}`,
+          approvalId: `lra_${randomHex(16)}`,
           subjectId: session.subject_id,
           clientId: session.client_id,
           grantIds: session.grant_ids,

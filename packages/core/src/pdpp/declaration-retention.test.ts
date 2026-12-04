@@ -1,3 +1,4 @@
+import { openPdppAuthStore } from "./store.js";
 /**
  * Two conformance gaps this lane shipped, now closed.
  *
@@ -23,7 +24,6 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   computeDeclarationDigest,
-  openPdppAuthStore,
   parseDeclaration,
   type PdppAuthStore,
 } from "./index.js";

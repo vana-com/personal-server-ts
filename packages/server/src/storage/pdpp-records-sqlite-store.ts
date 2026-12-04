@@ -1,3 +1,15 @@
+import {
+  PdppBindingError,
+  isRfc3339DateTime,
+  type ReplaceStreamResult,
+  type ReplaceStreamInput as SqliteReplaceStreamInput,
+} from "@opendatalabs/personal-server-ts-core/pdpp-http";
+export {
+  PdppBindingError,
+  isRfc3339DateTime,
+  type ReplaceStreamResult,
+  type ReplaceStreamInput as SqliteReplaceStreamInput,
+} from "@opendatalabs/personal-server-ts-core/pdpp-http";
 import { existingSourceDeleteJournal } from "./source-delete-journal.js";
 import { SourceWriteFencedError } from "@opendatalabs/personal-server-ts-core/localdb";
 import { assertSupportedSchemaVersions } from "./schema-versions.js";
@@ -8,10 +20,7 @@ import {
   verifyBinary,
 } from "./pdpp-binary-chunks.js";
 import type { DeclarationBinding } from "@opendatalabs/personal-server-ts-core/replication/envelope";
-import {
-  parseTime,
-  timeSortKey,
-} from "@opendatalabs/personal-server-ts-core/pdpp";
+import { timeSortKey } from "@opendatalabs/personal-server-ts-core/pdpp";
 import {
   selectSyncChange,
   decodeListCursor,
@@ -86,12 +95,6 @@ export interface PdppInstanceBinding {
 }
 
 /** Outcome of a P7 stream replace. `applied: false` means nothing was written. */
-export interface ReplaceStreamResult extends IngestResult {
-  applied: boolean;
-  /** Live keys tombstoned because the snapshot lacked them. */
-  deleted: number;
-}
-
 /** One P7 completion receipt, see migration v7. */
 export interface StreamCompletionReceipt {
   instance: string;
@@ -102,17 +105,6 @@ export interface StreamCompletionReceipt {
   /** Write clock value when the replace committed. */
   writeSeq: number;
   liveCount: number;
-}
-
-/** Compatibility export; the portable temporal policy owns RFC3339 validity. */
-export function isRfc3339DateTime(value: unknown): value is string {
-  return parseTime(value, "date-time") !== null;
-}
-
-export class PdppBindingError extends Error {
-  constructor(public readonly reason: string) {
-    super(reason);
-  }
 }
 
 /** The refusal of an append-only delete while replication is enabled. */
@@ -660,21 +652,6 @@ function toRow(db: RecordRowDb): PdppRecordRow {
     emittedAt: db.emitted_at,
     deleted: false,
   };
-}
-
-export interface SqliteReplaceStreamInput {
-  instance: string;
-  stream: string;
-  method: string;
-  generation: number;
-  emittedAt: string;
-  envelopes: PdppRecordEnvelopeInput[];
-  primaryKey: string[];
-  validateData?: RecordDataValidator;
-  /** The declaration `validateData` validates against (see ingestBatch). */
-  declaration?: DeclarationBinding;
-  sourceCollectedAt?: string;
-  completionPolicy?: "preserve_if_unchanged";
 }
 
 /**

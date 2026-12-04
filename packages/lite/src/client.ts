@@ -140,6 +140,7 @@ export type PersonalServerLitePublishOptions =
 export type PersonalServerLiteHandle = PersonalServerHandle & {
   /** True only when this handle admits verified owner pulls before registration. */
   readonly ownerReadBeforeRegistration: boolean;
+  readonly pdpp?: PsLiteRuntime["pdpp"];
   /** Local identity/status only: never looks up server registration. */
   localInfo(): Promise<PersonalServerInfo>;
   /** In-process run intake; `null` unless the host built a run intake. */
@@ -247,6 +248,15 @@ export async function startPersonalServer(
         ownerSignature: requiredOwnerSignature(options.ownerSignature),
         active: options.active ?? true,
         runtimeOrigin,
+        ...(options.pdpp && {
+          pdpp: {
+            ...options.pdpp,
+            publicOrigin:
+              options.pdpp.publicOrigin ??
+              options.configDefaults?.server?.origin ??
+              localOrigin,
+          },
+        }),
         configDefaults: configDefaultsWithOrigin(
           options.configDefaults,
           runtimeOrigin,
@@ -787,6 +797,7 @@ export async function startPersonalServer(
   const replicationStatus = runtimeBundle?.replication;
   return {
     kind: "lite",
+    ...(runtime.pdpp && { pdpp: runtime.pdpp }),
     ownerReadBeforeRegistration: earlyOwnerReads,
     localInfo: () => readInfo(false),
     ...(replicationStatus && {

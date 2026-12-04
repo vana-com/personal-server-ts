@@ -177,24 +177,21 @@ export type { PkceFailure, PkceFailureCode } from "./pkce.js";
 export {
   hashToken,
   newOpaqueToken,
-  openPdppAuthStore,
+  initializePdppAuthStore,
   PdppAuthStore,
   PDPP_AUTH_STATE_VERSION,
   translateGrantInstances,
   UnsupportedAuthStateError,
-} from "./store.js";
+} from "./auth-state.js";
 export type {
   AccessTokenRecord,
   AuthCodeRecord,
   ChainRegistration,
   GrantEndingReason,
-  OpenPdppAuthStoreOptions,
   StoredGrant,
-} from "./store.js";
+} from "./auth-state.js";
 
 export {
-  defaultAnchorIo,
-  defaultPendingJournalIo,
   HistoryEvidenceError,
   HistoryRecorder,
   PendingActionJournal,
@@ -230,6 +227,7 @@ export type {
   OwnerEndingAction,
   OwnerGrantLifecycleView,
   ReadState,
+  RecoverySession,
 } from "./lifecycle.js";
 export type {
   ErasureInstructionRecord,
@@ -294,3 +292,5 @@ export {
   declaredTimeType,
   type TimeType,
 } from "./time.js";
+
+export type { PdppSqlDatabase } from "./sql-database.js";

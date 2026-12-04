@@ -9,8 +9,8 @@
  * a terminal event is never durable without its evidence position.
  */
 
-import { randomBytes } from "node:crypto";
-import type Database from "better-sqlite3";
+import { randomHex } from "./crypto.js";
+import type { PdppSqlDatabase } from "./sql-database.js";
 import type { AnchoredErasure, HistoryRecorder } from "./history.js";
 
 /**
@@ -231,12 +231,12 @@ function toInstruction(row: InstructionRow): ErasureInstructionRecord {
 
 /** L1824: an `instruction_id` never repeats, even after a restore. */
 export function newInstructionId(): string {
-  return `ers_${randomBytes(16).toString("hex")}`;
+  return `ers_${randomHex(16)}`;
 }
 
 export class LifecycleRecords {
   constructor(
-    private readonly db: Database.Database,
+    private readonly db: PdppSqlDatabase,
     private readonly history: HistoryRecorder,
   ) {
     db.exec(LIFECYCLE_SCHEMA_SQL);

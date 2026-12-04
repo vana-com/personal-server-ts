@@ -11,8 +11,12 @@ import {
   listSortTag,
   type ListPosition,
 } from "./list-page.js";
-import { createHash } from "node:crypto";
-import { randomUUID } from "node:crypto";
+import { sha256Hex } from "../../pdpp/crypto.js";
+import { encodeRecordKey, RecordKeyError } from "./record-key.js";
+import type {
+  ReplaceStreamInput,
+  ReplaceStreamResult,
+} from "../../pdpp-http/record-binding.js";
 import { timeSortKey } from "../../pdpp/time.js";
 import type { PdppRecordStore } from "./interface.js";
 import {
@@ -42,7 +46,7 @@ import {
 import { InvalidCursorSyntaxError } from "./cursor.js";
 
 function blobIdForBytes(bytes: Uint8Array): string {
-  return `sha256:${createHash("sha256").update(bytes).digest("hex")}`;
+  return `sha256:${sha256Hex(bytes)}`;
 }
 
 type RowKey = string; // `${instance}\0${stream}\0${recordKey}`
@@ -68,18 +72,32 @@ interface HistoryEntry {
   row: PdppRecordRow;
 }
 
-/**
- * In-memory PdppRecordStore. Stands in for the Enclave runtime for this
- * lane's own tests and as a second implementation of the shared interface.
- * This is NOT a real Enclave persistence integration — that needs the
- * supplied Enclave runtime, which this lane does not have access to.
- */
-export function createMemoryRecordStore(): PdppRecordStore {
+export interface MemoryRecordSnapshot {
+  epoch: string;
+  writeClock: number;
+  history: HistoryEntry[];
+  blobs: [string, PdppBlobMeta][];
+  blobBytes: [string, Uint8Array][];
+}
+
+export interface MemoryPdppRecordStore extends PdppRecordStore {
+  snapshot(): MemoryRecordSnapshot;
+  replaceStream(input: ReplaceStreamInput): ReplaceStreamResult;
+}
+
+export function createMemoryRecordStore(
+  snapshot?: MemoryRecordSnapshot,
+): MemoryPdppRecordStore {
   const current = new Map<RowKey, PdppRecordRow>();
-  const history: HistoryEntry[] = [];
-  const blobs = new Map<string, PdppBlobMeta>();
-  const blobBytes = new Map<string, Uint8Array>();
-  const epoch = randomUUID();
+  const history: HistoryEntry[] = [...(snapshot?.history ?? [])];
+  for (const entry of history)
+    current.set(
+      rowKey(entry.instance, entry.stream, entry.recordKey),
+      entry.row,
+    );
+  const blobs = new Map(snapshot?.blobs);
+  const blobBytes = new Map(snapshot?.blobBytes);
+  const epoch = snapshot?.epoch ?? globalThis.crypto.randomUUID();
   let listSnapshot:
     | {
         key: string;
@@ -88,7 +106,7 @@ export function createMemoryRecordStore(): PdppRecordStore {
         erased: Set<RowKey>;
       }
     | undefined;
-  let writeClock = 0; // monotonic logical clock, avoids wall-clock ties in tests
+  let writeClock = snapshot?.writeClock ?? 0;
 
   function nextWriteTimestamp(): string {
     writeClock += 1;
@@ -119,6 +137,7 @@ export function createMemoryRecordStore(): PdppRecordStore {
     primaryKeyFields: (stream: string, instance: string) => string[],
     _binding?: { method: string; generation: number },
     validateData?: RecordDataValidator,
+    atomic = false,
   ): IngestResult {
     const results: IngestOutcome[] = [];
     // Stage writes and commit them together, so a thrown error leaves no
@@ -183,10 +202,60 @@ export function createMemoryRecordStore(): PdppRecordStore {
       });
     });
 
+    if (atomic && results.some((result) => result.outcome === "rejected"))
+      return summarizeIngest(results);
     for (const [key, row] of staged) current.set(key, row);
     history.push(...stagedHistory);
 
     return summarizeIngest(results);
+  }
+
+  function replaceStream(input: ReplaceStreamInput): ReplaceStreamResult {
+    const seen = new Set<string>();
+    const rejected: IngestOutcome[] = [];
+    input.envelopes.forEach((envelope, index) => {
+      try {
+        const key = encodeRecordKey(envelope.key);
+        if (seen.has(key))
+          rejected.push({
+            index,
+            outcome: "rejected",
+            reason: "duplicate key in snapshot",
+          });
+        seen.add(key);
+      } catch (error) {
+        if (!(error instanceof RecordKeyError)) throw error;
+        rejected.push({ index, outcome: "rejected", reason: error.message });
+      }
+    });
+    if (rejected.length)
+      return { ...summarizeIngest(rejected), applied: false, deleted: 0 };
+    const missing = [...current.values()].filter(
+      (row) =>
+        !row.deleted &&
+        row.instance === input.instance &&
+        row.stream === input.stream &&
+        !seen.has(row.recordKey),
+    );
+    const result = ingestBatch(
+      input.envelopes,
+      () => "mutable_state",
+      () => input.primaryKey,
+      undefined,
+      input.validateData,
+      true,
+    );
+    if (result.rejected.length)
+      return { ...result, applied: false, deleted: 0 };
+    for (const row of missing)
+      deleteRecord(
+        row.instance,
+        row.stream,
+        row.recordKey,
+        input.emittedAt,
+        "mutable_state",
+      );
+    return { ...result, applied: true, deleted: missing.length };
   }
 
   function getRecord(
@@ -361,11 +430,11 @@ export function createMemoryRecordStore(): PdppRecordStore {
       // session's page-1 horizon is anchored fresh at "now" so writes that
       // land mid-session don't leak into this session's later pages.
       sinceHorizon = payload.horizon;
-      horizon = nextWriteTimestamp();
+      horizon = new Date(writeClock).toISOString();
     } else {
       // First-ever sync: no baseline, every current record is "changed".
       sinceHorizon = null;
-      horizon = nextWriteTimestamp();
+      horizon = new Date(writeClock).toISOString();
     }
 
     // Every write strictly after `horizon` is excluded from every page of
@@ -526,7 +595,7 @@ export function createMemoryRecordStore(): PdppRecordStore {
     const bytes = blobBytes.get(meta.blobId);
     if (!bytes) return false;
     if (bytes.byteLength !== meta.sizeBytes) return false;
-    return createHash("sha256").update(bytes).digest("hex") === meta.sha256;
+    return sha256Hex(bytes) === meta.sha256;
   }
 
   function storeBlobBytes(bytes: Uint8Array, mimeType: string): PdppBlobMeta {
@@ -579,13 +648,23 @@ export function createMemoryRecordStore(): PdppRecordStore {
     const bytes = blobBytes.get(blobId);
     if (!meta || !bytes) return undefined;
     if (bytes.byteLength !== meta.sizeBytes) return undefined;
-    const actualHash = createHash("sha256").update(bytes).digest("hex");
+    const actualHash = sha256Hex(bytes);
     if (actualHash !== meta.sha256) return undefined;
     return bytes.slice() as Uint8Array<ArrayBuffer>;
   }
 
   return {
-    ingestBatch,
+    snapshot: () =>
+      structuredClone({
+        epoch,
+        writeClock,
+        history,
+        blobs: [...blobs],
+        blobBytes: [...blobBytes],
+      }),
+    replaceStream,
+    ingestBatch: (envelopes, semantics, key, binding, validate) =>
+      ingestBatch(envelopes, semantics, key, binding, validate),
     getRecord,
     listRecords,
     deleteRecord,
