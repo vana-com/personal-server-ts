@@ -1,9 +1,9 @@
-import { readdirSync, readFileSync } from "node:fs";
-import path from "node:path";
+import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import {
   collectRoutes,
+  routeSourcesFromRepo,
   routesContractFromRepo,
   type RoutesContract,
   type SourceFile,
@@ -75,26 +75,16 @@ describe("the routes contract file", () => {
  * the contract; the committed file must no longer match.
  */
 describe("the generator sees a changed route table", () => {
-  const readTree = (directory: string, recursive: boolean): SourceFile[] =>
-    readdirSync(directory, { withFileTypes: true }).flatMap((entry) => {
-      const full = path.join(directory, entry.name);
-      if (entry.isDirectory()) {
-        return recursive ? readTree(full, true) : [];
-      }
-      return entry.name.endsWith(".ts") && !entry.name.endsWith(".test.ts")
-        ? [{ name: full, text: readFileSync(full, "utf8") }]
-        : [];
-    });
-  const serverDir = path.join(root, "packages/server/src");
-  const generate = (change: (source: SourceFile) => string): RoutesContract =>
-    collectRoutes({
-      server: readTree(serverDir, true).map((source) => ({
-        ...source,
-        text: change(source),
-      })),
-      serverEntry: path.join(serverDir, "app.ts"),
-      lite: readTree(path.join(root, "packages/lite/src"), false),
-    });
+  const generate = (change: (source: SourceFile) => string): RoutesContract => {
+    const sources = routeSourcesFromRepo(root);
+    for (const source of [
+      ...sources.server,
+      ...(sources.core?.sources ?? []),
+    ]) {
+      source.text = change(source);
+    }
+    return collectRoutes(sources);
+  };
   const insertBeforeReturn =
     (target: string, code: string) => (source: SourceFile) =>
       source.name.endsWith(target)
@@ -117,6 +107,20 @@ describe("the generator sees a changed route table", () => {
     );
     expect(names(changed)).toContain("/v1/sync/zz-new-child");
     expect(changed).not.toEqual(file);
+  });
+
+  it("adds a route to a mounted Core router re-exported by Server", () => {
+    const changed = generate(
+      insertBeforeReturn(
+        "pdpp-http/pdpp-records.ts",
+        `  app.post("/zz-new-core-route", (c) => c.text("x"));`,
+      ),
+    );
+    expect(changed.routes).toContainEqual({
+      path: "/v1/zz-new-core-route",
+      hosts: ["server"],
+      methods: ["POST"],
+    });
   });
 
   it("renames a route in a mounted child router", () => {
