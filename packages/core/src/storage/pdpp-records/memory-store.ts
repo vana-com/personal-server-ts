@@ -1,13 +1,22 @@
 import { selectSyncChange } from "./sync-selection.js";
 import {
-  compareListRows,
+  assertListCursorSort,
+  cursorPosition,
+  compareListPositions,
+  listPosition,
   listSnapshotPage,
   compareRecordIdentity,
   decodeListCursor,
   decodeSyncPageCursor,
+  listSortTag,
+  type ListPosition,
 } from "./list-page.js";
-import { createHash } from "node:crypto";
-import { randomUUID } from "node:crypto";
+import { sha256Hex } from "../../pdpp/crypto.js";
+import { encodeRecordKey, RecordKeyError } from "./record-key.js";
+import type {
+  ReplaceStreamInput,
+  ReplaceStreamResult,
+} from "../../pdpp-http/record-binding.js";
 import { timeSortKey } from "../../pdpp/time.js";
 import type { PdppRecordStore } from "./interface.js";
 import {
@@ -37,7 +46,7 @@ import {
 import { InvalidCursorSyntaxError } from "./cursor.js";
 
 function blobIdForBytes(bytes: Uint8Array): string {
-  return `sha256:${createHash("sha256").update(bytes).digest("hex")}`;
+  return `sha256:${sha256Hex(bytes)}`;
 }
 
 type RowKey = string; // `${instance}\0${stream}\0${recordKey}`
@@ -63,18 +72,32 @@ interface HistoryEntry {
   row: PdppRecordRow;
 }
 
-/**
- * In-memory PdppRecordStore. Stands in for the Enclave runtime for this
- * lane's own tests and as a second implementation of the shared interface.
- * This is NOT a real Enclave persistence integration — that needs the
- * supplied Enclave runtime, which this lane does not have access to.
- */
-export function createMemoryRecordStore(): PdppRecordStore {
+export interface MemoryRecordSnapshot {
+  epoch: string;
+  writeClock: number;
+  history: HistoryEntry[];
+  blobs: [string, PdppBlobMeta][];
+  blobBytes: [string, Uint8Array][];
+}
+
+export interface MemoryPdppRecordStore extends PdppRecordStore {
+  snapshot(): MemoryRecordSnapshot;
+  replaceStream(input: ReplaceStreamInput): ReplaceStreamResult;
+}
+
+export function createMemoryRecordStore(
+  snapshot?: MemoryRecordSnapshot,
+): MemoryPdppRecordStore {
   const current = new Map<RowKey, PdppRecordRow>();
-  const history: HistoryEntry[] = [];
-  const blobs = new Map<string, PdppBlobMeta>();
-  const blobBytes = new Map<string, Uint8Array>();
-  const epoch = randomUUID();
+  const history: HistoryEntry[] = [...(snapshot?.history ?? [])];
+  for (const entry of history)
+    current.set(
+      rowKey(entry.instance, entry.stream, entry.recordKey),
+      entry.row,
+    );
+  const blobs = new Map(snapshot?.blobs);
+  const blobBytes = new Map(snapshot?.blobBytes);
+  const epoch = snapshot?.epoch ?? globalThis.crypto.randomUUID();
   let listSnapshot:
     | {
         key: string;
@@ -83,7 +106,7 @@ export function createMemoryRecordStore(): PdppRecordStore {
         erased: Set<RowKey>;
       }
     | undefined;
-  let writeClock = 0; // monotonic logical clock, avoids wall-clock ties in tests
+  let writeClock = snapshot?.writeClock ?? 0;
 
   function nextWriteTimestamp(): string {
     writeClock += 1;
@@ -114,6 +137,7 @@ export function createMemoryRecordStore(): PdppRecordStore {
     primaryKeyFields: (stream: string, instance: string) => string[],
     _binding?: { method: string; generation: number },
     validateData?: RecordDataValidator,
+    atomic = false,
   ): IngestResult {
     const results: IngestOutcome[] = [];
     // Stage writes and commit them together, so a thrown error leaves no
@@ -178,10 +202,60 @@ export function createMemoryRecordStore(): PdppRecordStore {
       });
     });
 
+    if (atomic && results.some((result) => result.outcome === "rejected"))
+      return summarizeIngest(results);
     for (const [key, row] of staged) current.set(key, row);
     history.push(...stagedHistory);
 
     return summarizeIngest(results);
+  }
+
+  function replaceStream(input: ReplaceStreamInput): ReplaceStreamResult {
+    const seen = new Set<string>();
+    const rejected: IngestOutcome[] = [];
+    input.envelopes.forEach((envelope, index) => {
+      try {
+        const key = encodeRecordKey(envelope.key);
+        if (seen.has(key))
+          rejected.push({
+            index,
+            outcome: "rejected",
+            reason: "duplicate key in snapshot",
+          });
+        seen.add(key);
+      } catch (error) {
+        if (!(error instanceof RecordKeyError)) throw error;
+        rejected.push({ index, outcome: "rejected", reason: error.message });
+      }
+    });
+    if (rejected.length)
+      return { ...summarizeIngest(rejected), applied: false, deleted: 0 };
+    const missing = [...current.values()].filter(
+      (row) =>
+        !row.deleted &&
+        row.instance === input.instance &&
+        row.stream === input.stream &&
+        !seen.has(row.recordKey),
+    );
+    const result = ingestBatch(
+      input.envelopes,
+      () => "mutable_state",
+      () => input.primaryKey,
+      undefined,
+      input.validateData,
+      true,
+    );
+    if (result.rejected.length)
+      return { ...result, applied: false, deleted: 0 };
+    for (const row of missing)
+      deleteRecord(
+        row.instance,
+        row.stream,
+        row.recordKey,
+        input.emittedAt,
+        "mutable_state",
+      );
+    return { ...result, applied: true, deleted: missing.length };
   }
 
   function getRecord(
@@ -198,27 +272,24 @@ export function createMemoryRecordStore(): PdppRecordStore {
     stream: string,
     options: ListRecordsOptions,
   ): ListRecordsPage {
-    let after: PdppStoredRecord | undefined;
+    let after: ListPosition | undefined;
     let horizon = new Date(writeClock).toISOString();
     if (options.cursor) {
       const payload = decodeListCursor(options.cursor);
       assertCursorScope(payload, stream);
       if (payload.order !== options.order) throw new InvalidCursorError();
+      assertListCursorSort(payload, options.sort);
       horizon = payload.horizon;
-      after = {
-        emittedAt: payload.sortValue ?? "",
-        recordKey: payload.recordKey,
-        instance: payload.instance,
-        stream,
-        data: {},
-        version: 0,
-        deleted: false,
-      };
+      after = cursorPosition(payload, options.sort);
     }
+    const compare = (a: ListPosition, b: ListPosition) =>
+      compareListPositions(a, b, options.order, options.sort);
     const snapshotKey = JSON.stringify([
       stream,
       [...new Set(options.instanceIds)].sort(),
       horizon,
+      options.order,
+      listSortTag(options.sort),
     ]);
     // One bounded cache of raw row references prevents repeated sorting for a
     // page walk. It holds no disclosure decision and is rebuilt from history
@@ -244,7 +315,9 @@ export function createMemoryRecordStore(): PdppRecordStore {
         erased: new Set(),
         rows: Array.from(snapshot.values())
           .filter((row): row is PdppStoredRecord => !row.deleted)
-          .sort(compareListRows),
+          .map((row) => ({ row, position: listPosition(row, options.sort) }))
+          .sort((a, b) => compare(a.position, b.position))
+          .map(({ row }) => row),
       };
     }
     if (listSnapshot.erasureClock !== writeClock) {
@@ -259,23 +332,22 @@ export function createMemoryRecordStore(): PdppRecordStore {
     }
     const erased = listSnapshot.erased;
     const rows = listSnapshot.rows;
-    const direction = options.order === "asc" ? 1 : -1;
-    let start = direction === 1 ? 0 : rows.length - 1;
+    // Rows are sorted in the requested order; start after the cursor's
+    // position (the first row that compares greater).
+    let start = 0;
     if (after) {
       let low = 0,
         high = rows.length;
       while (low < high) {
         const middle = Math.floor((low + high) / 2);
-        const compared = compareListRows(rows[middle], after);
-        if (compared < 0 || (direction === 1 && compared === 0))
+        if (compare(listPosition(rows[middle], options.sort), after) <= 0)
           low = middle + 1;
         else high = middle;
       }
-      start = direction === 1 ? low : low - 1;
+      start = low;
     }
     function* orderedRows(): Generator<PdppStoredRecord> {
-      for (let i = start; i >= 0 && i < rows.length; i += direction)
-        yield rows[i];
+      for (let i = start; i < rows.length; i++) yield rows[i];
     }
     return listSnapshotPage(
       orderedRows(),
@@ -296,7 +368,10 @@ export function createMemoryRecordStore(): PdppRecordStore {
     deletedAt: string,
     streamSemantics: StreamSemantics,
   ): boolean {
-    if (streamSemantics === "append_only") return false;
+    // spec-core §4 "Stream semantics", `append_only`: "Explicit deletion is
+    // permitted" (§8 "Delete a record"; RS item 1). Only re-emitted
+    // duplicates are no-ops, at ingest.
+    void streamSemantics;
     const key = rowKey(instance, stream, recordKey);
     const existing = current.get(key);
     if (!existing || existing.deleted) return false;
@@ -334,7 +409,7 @@ export function createMemoryRecordStore(): PdppRecordStore {
     if (options.cursor) {
       // Continuing an already-anchored session: horizon and sinceHorizon
       // both come from the page cursor, not re-derived from changesSince.
-      const payload = decodeSyncPageCursor(options.cursor);
+      const payload = decodeSyncPageCursor(options.cursor, options.order);
       assertCursorScope(payload, stream);
       horizon = payload.horizon;
       sinceHorizon = payload.sinceHorizon;
@@ -355,11 +430,11 @@ export function createMemoryRecordStore(): PdppRecordStore {
       // session's page-1 horizon is anchored fresh at "now" so writes that
       // land mid-session don't leak into this session's later pages.
       sinceHorizon = payload.horizon;
-      horizon = nextWriteTimestamp();
+      horizon = new Date(writeClock).toISOString();
     } else {
       // First-ever sync: no baseline, every current record is "changed".
       sinceHorizon = null;
-      horizon = nextWriteTimestamp();
+      horizon = new Date(writeClock).toISOString();
     }
 
     // Every write strictly after `horizon` is excluded from every page of
@@ -410,7 +485,10 @@ export function createMemoryRecordStore(): PdppRecordStore {
       if (selected) changed.push(selected);
     }
 
-    changed.sort(compareRecordIdentity);
+    // spec-core §8 "Stable sort": `(instance_id, key)` in the direction
+    // `order` selects (RS item 21).
+    const direction = options.order === "desc" ? -1 : 1;
+    changed.sort((a, b) => direction * compareRecordIdentity(a, b));
 
     const page = changed.slice(offset, offset + options.limit);
     const hasMore = offset + options.limit < changed.length;
@@ -443,6 +521,7 @@ export function createMemoryRecordStore(): PdppRecordStore {
             sinceHorizon,
             offset: offset + options.limit,
             orderKey: "code-point",
+            order: options.order ?? "asc",
           })
         : undefined,
       nextChangesSince: hasMore
@@ -516,7 +595,7 @@ export function createMemoryRecordStore(): PdppRecordStore {
     const bytes = blobBytes.get(meta.blobId);
     if (!bytes) return false;
     if (bytes.byteLength !== meta.sizeBytes) return false;
-    return createHash("sha256").update(bytes).digest("hex") === meta.sha256;
+    return sha256Hex(bytes) === meta.sha256;
   }
 
   function storeBlobBytes(bytes: Uint8Array, mimeType: string): PdppBlobMeta {
@@ -569,13 +648,23 @@ export function createMemoryRecordStore(): PdppRecordStore {
     const bytes = blobBytes.get(blobId);
     if (!meta || !bytes) return undefined;
     if (bytes.byteLength !== meta.sizeBytes) return undefined;
-    const actualHash = createHash("sha256").update(bytes).digest("hex");
+    const actualHash = sha256Hex(bytes);
     if (actualHash !== meta.sha256) return undefined;
     return bytes.slice() as Uint8Array<ArrayBuffer>;
   }
 
   return {
-    ingestBatch,
+    snapshot: () =>
+      structuredClone({
+        epoch,
+        writeClock,
+        history,
+        blobs: [...blobs],
+        blobBytes: [...blobBytes],
+      }),
+    replaceStream,
+    ingestBatch: (envelopes, semantics, key, binding, validate) =>
+      ingestBatch(envelopes, semantics, key, binding, validate),
     getRecord,
     listRecords,
     deleteRecord,

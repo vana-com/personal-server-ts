@@ -1,3 +1,4 @@
+import type { LitePdppOptions } from "../pdpp.js";
 /**
  * A switched owner's store on the Lite runtime, built from a remote registry
  * fixture: what a device holds after it synced another device's connection.
@@ -81,7 +82,7 @@ export async function syncedStore(
   return { local, remote, db };
 }
 
-export async function liteRuntime(local: LocalSync) {
+export async function liteRuntime(local: LocalSync, pdpp?: LitePdppOptions) {
   const authority = createModeAuthority({
     store: createMemoryModeRecordStore(),
   });
@@ -96,6 +97,8 @@ export async function liteRuntime(local: LocalSync) {
   return createPsLiteRuntime({
     accountModeAuthority: authority,
     active: true,
+    pdpp,
+    serverOrigin: ORIGIN,
     storage: createMemoryPsLiteStorage(),
     accessLogReader: accessLogSink,
     accessLogWriter: accessLogSink,

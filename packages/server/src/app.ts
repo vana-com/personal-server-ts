@@ -128,7 +128,10 @@ import type { Logger } from "pino";
 import { enclaveJobRoutes } from "./routes/enclave-jobs.js";
 import type { JobRequestEnvelope } from "@opendatalabs/vana-sdk/protocol/jobs";
 import type { JobExecuteResponse } from "./jobs/types.js";
-import { pdppRecordsRoutes } from "./routes/pdpp-records.js";
+import {
+  pdppRecordsRoutes,
+  type PdppChainEnforcementPort,
+} from "./routes/pdpp-records.js";
 import { pdppInstanceBindingRoutes } from "./routes/pdpp-instance-bindings.js";
 import {
   pdppConnectionRoutes,
@@ -377,6 +380,15 @@ export interface AppDeps {
     /** This resource server's own identifier, RFC 9728 `resource` member. */
     resource: string;
     authorizationServers?: string[];
+    /** Seals RS page cursors and `changes_since` tokens (RS item 21). */
+    cursorSealKey?: Uint8Array;
+    /** Design 2: client reads must hold a live chain entry (Vana-6.1). */
+    chainEnforcement?: PdppChainEnforcementPort;
+    /** A verified connector artifact digest, for an owner delete run. */
+    artifactDigestFor?: (
+      connector: string,
+      version: string | null,
+    ) => string | undefined;
   };
 }
 
@@ -556,6 +568,17 @@ export function createApp(deps: AppDeps): Hono {
   }
 
   if (deps.pdpp) {
+    // The absolute URLs the resource surface hands out (401 challenge, blob
+    // `fetch_url`) name the public origin, so they stay `https://` behind a
+    // TLS-terminating proxy or tunnel where the request URL says `http://`.
+    // A caller on the loopback listener keeps the origin it used, as MCP
+    // discovery does.
+    const pdppPublicOrigin = (c: Context): string =>
+      arrivedOnLoopbackListener(c, listeners)
+        ? new URL(c.req.url).origin
+        : typeof deps.serverOrigin === "function"
+          ? deps.serverOrigin()
+          : deps.serverOrigin;
     // Not a reader surface: `empty` is the binding precondition the
     // store itself enforces (no canonical row or history), so it reads the
     // store, never `reads`. A pending or conflict-hidden row does not change it.
@@ -584,6 +607,18 @@ export function createApp(deps: AppDeps): Hono {
         reads: deps.pdpp.reads,
         auth: deps.pdpp.auth,
         declarations: deps.pdpp.declarations,
+        cursorSealKey: deps.pdpp.cursorSealKey,
+        chainEnforcement: deps.pdpp.chainEnforcement,
+        // spec-core §8 "Delete a record" on a switched account: a run, so the
+        // removal reaches every device (core localdb/owner-delete.ts).
+        switchedDelete:
+          localSync && connectionLink && deps.pdpp.artifactDigestFor
+            ? async (input) =>
+                (await localSync()).ownerRecordDelete(
+                  connectionLink,
+                  deps.pdpp!.artifactDigestFor!,
+                )(input)
+            : undefined,
         ownerSubjectId: deps.serverOwner,
         instancesForSubject: deps.pdpp.instancesForSubject,
         instancesForSource:
@@ -592,6 +627,7 @@ export function createApp(deps: AppDeps): Hono {
         refreshHeldSources: deps.pdpp.refreshHeldSources,
         bindingStore: deps.pdpp.bindingStore,
         configuredMethods: deps.pdpp.configuredMethods,
+        publicOrigin: pdppPublicOrigin,
         // An `api_error` on the resource surface is a server fault and must
         // leave a correlatable line behind; the route never reaches the
         // global onError below, because it maps its own errors.
@@ -683,6 +719,8 @@ export function createApp(deps: AppDeps): Hono {
           return binding.sourceId !== null && binding.deletedAt === null;
         },
         readBlobBytes: deps.pdpp.readBlobBytes,
+        chainEnforcement: deps.pdpp.chainEnforcement,
+        publicOrigin: pdppPublicOrigin,
       }),
     );
     app.route(

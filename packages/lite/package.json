@@ -34,21 +34,34 @@
     "access": "public"
   },
   "files": [
-    "dist"
+    "dist",
+    "src/pdpp-sqlite.d.ts"
   ],
   "scripts": {
     "build:tls-wasm": "bash scripts/build-tls-wasm.sh",
     "copy-tls": "mkdir -p dist/browser-tls-rustls && cp src/browser-tls-rustls/* dist/browser-tls-rustls/",
-    "build": "tsc --build && npm run copy-tls && npm run build-worker",
-    "build-worker": "esbuild src/additions-worker.ts --bundle --platform=browser --format=esm --target=es2022 --outfile=dist/additions-worker.bundle.js && esbuild src/history-probe.worker.ts --bundle --platform=browser --format=esm --target=es2022 --outfile=dist/history-probe-worker.bundle.js"
+    "build": "tsc --build && npm run copy-tls && npm run build-worker && npm run build:pdpp-sqlite",
+    "build-worker": "esbuild src/additions-worker.ts --bundle --platform=browser --format=esm --target=es2022 --outfile=dist/additions-worker.bundle.js && esbuild src/history-probe.worker.ts --bundle --platform=browser --format=esm --target=es2022 --outfile=dist/history-probe-worker.bundle.js",
+    "build:pdpp-sqlite": "esbuild scripts/pdpp-sqlite.mjs --bundle --platform=browser --format=esm --target=es2022 --loader:.wasm=binary --outfile=dist/pdpp-sqlite.bundle.js"
   },
   "dependencies": {
     "@opendatalabs/personal-server-ts-core": "*",
     "@opendatalabs/vana-sdk": "3.23.0-pr.211.36da1d8",
     "hash-wasm": "^4.12.0",
+    "hono": "^4.13.12",
     "node-forge": "^1.4.0",
-    "viem": "^2.54.2",
     "openpgp": "6.3.0",
+    "viem": "^2.54.2",
     "zod": "^4.4.3"
+  },
+  "devDependencies": {
+    "@types/sql.js": "^1.16.1",
+    "sql.js": "^1.17.0"
+  },
+  "imports": {
+    "#pdpp-sqlite": {
+      "types": "./src/pdpp-sqlite.d.ts",
+      "default": "./dist/pdpp-sqlite.bundle.js"
+    }
   }
 }

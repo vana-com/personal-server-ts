@@ -1,3 +1,4 @@
+import { createIndexedDbLitePdppPersistence } from "./pdpp-persistence.js";
 import { withStrictMcpGrantRegistration } from "@opendatalabs/personal-server-ts-core/mcp";
 import { accountStorageModeFor } from "@opendatalabs/personal-server-ts-core/api";
 import { accountStorageModeOf } from "@opendatalabs/personal-server-ts-core/sync/account-mode";
@@ -210,6 +211,7 @@ export interface IndexedDbPsLiteRuntimeOptions extends Omit<
 
 export interface IndexedDbPsLiteRuntime {
   runtime: PsLiteRuntime;
+  readonly pdpp?: PsLiteRuntime["pdpp"];
   config: ServerConfig;
   identity: PsLiteUnlockedServerIdentity;
   stateStore: PsLiteStateStore;
@@ -579,6 +581,14 @@ export async function createIndexedDbPsLiteRuntime(
     });
   const runtime = createPsLiteRuntime({
     ...options,
+    ...(options.pdpp && {
+      pdpp: {
+        ...options.pdpp,
+        persistence:
+          options.pdpp.persistence ??
+          createIndexedDbLitePdppPersistence(`${dbName}-pdpp`),
+      },
+    }),
     accountModeAuthority,
     replication: replicationHost?.runtime ?? options.replication,
     auth,
@@ -693,6 +703,7 @@ export async function createIndexedDbPsLiteRuntime(
 
   return {
     runtime,
+    ...(runtime.pdpp && { pdpp: runtime.pdpp }),
     config,
     identity,
     stateStore,

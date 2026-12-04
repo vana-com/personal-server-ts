@@ -1,6 +1,2 @@
-/**
- * Declaration size bound, apart from `declaration.ts` so that replication
- * limits do not load its Node-only retrieval code (`node:crypto`,
- * `node:net`) into PS-Lite bundles.
- */
+/** Shared declaration byte limit for retrieval and replication. */
 export const MAX_DECLARATION_BYTES = 256 * 1024;

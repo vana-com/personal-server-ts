@@ -73,7 +73,10 @@ describe("createApp: PDPP routes are reachable through the real app", () => {
     await rm(tempDir, { recursive: true, force: true });
   });
 
-  function makeApp() {
+  function makeApp(
+    serverOrigin: string | (() => string) = SERVER_ORIGIN,
+    data: Record<string, unknown> = { id: "pl_1", name: "road trip" },
+  ) {
     const store = createMemoryRecordStore();
     store.ingestBatch(
       [
@@ -81,7 +84,7 @@ describe("createApp: PDPP routes are reachable through the real app", () => {
           instance: "inst_1",
           stream: "playlists",
           key: "pl_1",
-          data: { id: "pl_1", name: "road trip" },
+          data,
           emitted_at: "2026-04-01T00:00:00.000Z",
         },
       ],
@@ -114,7 +117,7 @@ describe("createApp: PDPP routes are reachable through the real app", () => {
       startedAt: new Date(),
       indexManager,
       hierarchyOptions: { dataDir: join(tempDir, "data") },
-      serverOrigin: SERVER_ORIGIN,
+      serverOrigin,
       serverOwner: ownerWallet.address,
       gateway: createMockGateway(),
       accessLogWriter: createMockAccessLogWriter(),
@@ -163,6 +166,40 @@ describe("createApp: PDPP routes are reachable through the real app", () => {
     expect(res.status).toBe(200);
     const body = await res.json();
     expect(body.pdpp_core_query_base).toBe("/v1");
+  });
+
+  describe("behind a TLS-terminating proxy", () => {
+    // The listener sees `http://127.0.0.1:8080` while clients use the
+    // server's public `https://` origin.
+    const PUBLIC = "https://ps.example.com";
+    const LISTENER = "http://127.0.0.1:8080";
+
+    it.each(["/v1/streams", "/v1/streams/playlists/records", "/v1/blobs/b1"])(
+      "challenges %s with the public origin's metadata URL",
+      async (path) => {
+        const res = await makeApp(() => PUBLIC).request(`${LISTENER}${path}`);
+        expect(res.status).toBe(401);
+        expect(res.headers.get("www-authenticate")).toContain(
+          `resource_metadata="${PUBLIC}/.well-known/oauth-protected-resource"`,
+        );
+      },
+    );
+
+    it("serves blob fetch_url on the public origin", async () => {
+      const app = makeApp(PUBLIC, {
+        id: "pl_1",
+        cover: { blob_id: "sha256:abc", mime_type: "image/png" },
+      });
+      const res = await app.request(
+        `${LISTENER}/v1/streams/playlists/records`,
+        { headers: { Authorization: "Bearer owner-tok" } },
+      );
+      expect(res.status).toBe(200);
+      const body = await res.json();
+      expect(body.data[0].data.cover.fetch_url).toBe(
+        `${PUBLIC}/v1/blobs/${encodeURIComponent("sha256:abc")}?instance_id=inst_1`,
+      );
+    });
   });
 
   it("existing non-PDPP routes are unaffected when pdpp deps are supplied", async () => {

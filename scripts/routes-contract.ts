@@ -43,6 +43,8 @@ export interface SourceFile {
   text: string;
 }
 
+const CORE_PACKAGE_PREFIX = "@opendatalabs/personal-server-ts-core/";
+
 const HANDLER_METHODS = new Set([
   "get",
   "post",
@@ -76,7 +78,10 @@ interface Registered {
 class Program {
   private readonly files = new Map<string, ts.SourceFile>();
 
-  constructor(sources: SourceFile[]) {
+  constructor(
+    sources: SourceFile[],
+    private readonly coreSourceDir?: string,
+  ) {
     for (const source of sources) {
       this.files.set(
         path.posix.normalize(source.name),
@@ -98,15 +103,25 @@ class Program {
     return found;
   }
 
-  /** The relative import `specifier` of `from`, or undefined. */
+  /** Resolves relative imports and Core workspace subpaths against source. */
   importedFile(
     from: ts.SourceFile,
     specifier: string,
   ): ts.SourceFile | undefined {
-    if (!specifier.startsWith(".")) {
+    let base: string;
+    if (specifier.startsWith(".")) {
+      base = path.posix.join(path.posix.dirname(from.fileName), specifier);
+    } else if (
+      this.coreSourceDir &&
+      specifier.startsWith(CORE_PACKAGE_PREFIX)
+    ) {
+      base = path.posix.join(
+        this.coreSourceDir,
+        specifier.slice(CORE_PACKAGE_PREFIX.length),
+      );
+    } else {
       return undefined;
     }
-    const base = path.posix.join(path.posix.dirname(from.fileName), specifier);
     const stem = base.replace(/\.(?:js|ts)$/u, "");
     for (const candidate of [`${stem}.ts`, `${stem}/index.ts`]) {
       const found = this.files.get(path.posix.normalize(candidate));
@@ -809,18 +824,24 @@ function dispatcherPaths(
   return found;
 }
 
+interface RouteSources {
+  server: SourceFile[];
+  serverEntry: string;
+  lite: SourceFile[];
+  core?: { directory: string; sources: SourceFile[] };
+}
+
 /**
  * Route families from the server (every router mounted under `createApp`,
  * composed), the server entry's own dispatch comparisons, and the lite
  * dispatcher. `server` holds every server source the walk may follow;
  * `serverEntry` is the file that exports `createApp`.
  */
-export function collectRoutes(input: {
-  server: SourceFile[];
-  serverEntry: string;
-  lite: SourceFile[];
-}): RoutesContract {
-  const program = new Program([...input.server, ...input.lite]);
+export function collectRoutes(input: RouteSources): RoutesContract {
+  const program = new Program(
+    [...input.server, ...input.lite, ...(input.core?.sources ?? [])],
+    input.core?.directory,
+  );
   const hostsByPath = new Map<
     string,
     { hosts: Set<RouteHost>; methods: Set<string> }
@@ -888,12 +909,18 @@ function readSources(directory: string, recursive: boolean): SourceFile[] {
     .sort((a, b) => (a.name < b.name ? -1 : 1));
 }
 
-/** The contract as this repository's source produces it. */
-export function routesContractFromRepo(root: string): RoutesContract {
+export function routeSourcesFromRepo(root: string): RouteSources {
   const server = path.join(root, "packages/server/src");
-  return collectRoutes({
+  const core = path.join(root, "packages/core/src");
+  return {
     server: readSources(server, true),
     serverEntry: path.join(server, "app.ts"),
     lite: readSources(path.join(root, "packages/lite/src"), false),
-  });
+    core: { directory: core, sources: readSources(core, true) },
+  };
+}
+
+/** The contract as this repository's source produces it. */
+export function routesContractFromRepo(root: string): RoutesContract {
+  return collectRoutes(routeSourcesFromRepo(root));
 }
