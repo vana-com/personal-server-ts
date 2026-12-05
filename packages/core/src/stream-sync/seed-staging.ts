@@ -65,6 +65,9 @@ export interface StagedSeed {
 }
 
 export class SeedUploadError extends Error {
+  /** Safe secondary context; the primary error code and message stay intact. */
+  declare readonly cleanupNote?: string;
+
   constructor(
     readonly errorCode:
       | "SEED_BAD_NAME"
@@ -426,7 +429,20 @@ export function createSeedStaging(files: StreamSyncFiles): SeedStaging {
           throw error;
         }
         if (committed?.upload === upload) return committed;
-        await files.remove(`uploads/${upload}`);
+        try {
+          await files.remove(`uploads/${upload}`);
+        } catch {
+          if (error instanceof Error) {
+            try {
+              Object.defineProperty(error, "cleanupNote", {
+                value: "temporary upload cleanup also failed",
+                enumerable: true,
+              });
+            } catch {
+              // A non-extensible error still takes precedence over cleanup.
+            }
+          }
+        }
         throw error;
       } finally {
         active.delete(upload);
