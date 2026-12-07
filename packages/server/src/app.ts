@@ -378,8 +378,8 @@ export interface AppDeps {
       blobId: string,
     ) => Promise<Uint8Array<ArrayBuffer> | undefined>;
     /** This resource server's own identifier, RFC 9728 `resource` member. */
-    resource: string;
-    authorizationServers?: string[];
+    resource: string | (() => string);
+    authorizationServers?: string[] | (() => string[]);
     /** Seals RS page cursors and `changes_since` tokens (RS item 21). */
     cursorSealKey?: Uint8Array;
     /** Design 2: client reads must hold a live chain entry (Vana-6.1). */

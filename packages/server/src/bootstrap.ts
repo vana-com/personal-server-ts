@@ -1824,7 +1824,9 @@ async function bootstrapServer(
     declarations: pdppAuth?.retainedDeclarations ?? [],
     db,
     serverOwner,
-    resource: effectiveOrigin,
+    // A getter, like `serverOrigin`: the tunnel replaces the local origin
+    // after boot, and the protected-resource metadata must follow it.
+    resource: () => effectiveOrigin,
     logger,
     configuredMethods: pdppAuth?.configuredMethods,
     replication: replication.enabled,

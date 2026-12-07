@@ -29,4 +29,19 @@ describe("pdpp well-known protected-resource metadata", () => {
     const body = await res.json();
     expect(body).not.toHaveProperty("authorization_servers");
   });
+
+  it("resolves resource and authorization_servers per request, so a tunnel origin set after mount is published", async () => {
+    let origin = "http://localhost:8080";
+    const app = pdppWellKnownRoutes({
+      resource: () => origin,
+      coreQueryBase: "/v1",
+      authorizationServers: () => [`${origin}/pdpp/v1`],
+    });
+    origin = "https://0xabc.server.vana.org";
+    const body = await (await app.request("/oauth-protected-resource")).json();
+    expect(body.resource).toBe("https://0xabc.server.vana.org");
+    expect(body.authorization_servers).toEqual([
+      "https://0xabc.server.vana.org/pdpp/v1",
+    ]);
+  });
 });

@@ -163,8 +163,9 @@ export interface PdppRecordsDeps {
   readBlobBytes?: (
     blobId: string,
   ) => Promise<Uint8Array<ArrayBuffer> | undefined>;
-  resource: string;
-  authorizationServers?: string[];
+  /** RFC 9728 `resource`: resolved per request, as the origin can change. */
+  resource: () => string;
+  authorizationServers?: () => string[];
   /** Seals RS cursors and sync tokens; see `cursorSealKeyFor`. */
   cursorSealKey?: Uint8Array;
 }
@@ -229,7 +230,7 @@ export interface CreatePdppRecordsDepsOptions {
   /** The server's own database; records live alongside the rest of its state. */
   db: Database;
   serverOwner: `0x${string}` | undefined;
-  resource: string;
+  resource: string | (() => string);
   logger: Logger;
   configuredMethods?: { sourceId: string; methodId: string }[];
   /** `config.replication.enabled`; see `openRecordStore`. */
@@ -314,6 +315,9 @@ export function createPdppRecordsDeps(
   options: CreatePdppRecordsDepsOptions,
 ): PdppRecordsDeps | undefined {
   const { pdppAuth, logger } = options;
+  const resource = options.resource;
+  const resourceOf = () =>
+    typeof resource === "function" ? resource() : resource;
 
   // No authorization server means no authority to enforce against.
   if (!pdppAuth || !options.serverOwner) return undefined;
@@ -554,7 +558,7 @@ export function createPdppRecordsDeps(
   };
 
   logger.info(
-    { streams: streams.map((s) => s.name), resource: options.resource },
+    { streams: streams.map((s) => s.name), resource: resourceOf() },
     "PDPP Resource Server mounted at /v1",
   );
 
@@ -640,12 +644,14 @@ export function createPdppRecordsDeps(
     // against the recorded metadata on every read (fails closed on
     // corruption or metadata-only rows) rather than trusting the disk blindly.
     readBlobBytes: async (blobId) => store.getBlobBytes(blobId),
-    resource: options.resource,
+    resource: resourceOf,
     // Co-located: this server is its own authorization server. RFC 9728
     // `authorization_servers` lists issuer identifiers, and the PDPP AS
     // issuer is `<origin>/pdpp/v1` (RFC 8414 path insertion then finds the
-    // PDPP document, not the MCP one at the bare well-known).
-    authorizationServers: [pdppIssuerIdentifier(options.resource)],
+    // PDPP document, not the MCP one at the bare well-known). Resolved per
+    // request from the same origin as the AS issuer, so the two documents
+    // agree once a tunnel replaces the local origin.
+    authorizationServers: () => [pdppIssuerIdentifier(resourceOf())],
     cursorSealKey: cursorSealKeyFor(options.db, logger),
   };
 }

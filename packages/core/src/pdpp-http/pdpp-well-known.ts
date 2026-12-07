@@ -26,10 +26,34 @@ export function pdppProtectedResourceMetadata(deps: PdppWellKnownRouteDeps) {
   };
 }
 
-export function pdppWellKnownRoutes(deps: PdppWellKnownRouteDeps): Hono {
+/**
+ * Route deps whose origin-bound members may be resolved per request. A
+ * Personal Server learns its public (tunnel) origin after boot, so a value
+ * captured at mount time would keep naming the local origin and fail a
+ * client's RFC 9728 §3.3 check that `resource` equals the URL it fetched.
+ */
+export interface PdppWellKnownRouteSources extends Omit<
+  PdppWellKnownRouteDeps,
+  "resource" | "authorizationServers"
+> {
+  resource: string | (() => string);
+  authorizationServers?: string[] | (() => string[]);
+}
+
+export function pdppWellKnownRoutes(deps: PdppWellKnownRouteSources): Hono {
   const app = new Hono();
-  app.get("/oauth-protected-resource", (c) =>
-    c.json(pdppProtectedResourceMetadata(deps)),
-  );
+  app.get("/oauth-protected-resource", (c) => {
+    const { resource, authorizationServers, ...rest } = deps;
+    return c.json(
+      pdppProtectedResourceMetadata({
+        ...rest,
+        resource: typeof resource === "function" ? resource() : resource,
+        authorizationServers:
+          typeof authorizationServers === "function"
+            ? authorizationServers()
+            : authorizationServers,
+      }),
+    );
+  });
   return app;
 }

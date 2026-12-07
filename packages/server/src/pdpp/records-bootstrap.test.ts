@@ -1,8 +1,13 @@
 import Database from "better-sqlite3";
+import { Hono } from "hono";
 import pino from "pino";
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import type { DeclarationSnapshot } from "@opendatalabs/personal-server-ts-core/pdpp";
-import type { PdppAuthRouteDeps } from "../routes/pdpp-auth.js";
+import {
+  pdppAsMetadataHandler,
+  type PdppAuthRouteDeps,
+} from "../routes/pdpp-auth.js";
+import { pdppWellKnownRoutes } from "../routes/pdpp-well-known.js";
 import {
   createPdppRecordsDeps,
   legacyScopeRecords,
@@ -55,6 +60,49 @@ describe("createPdppRecordsDeps: instancesForSubject", () => {
     expect(
       createPdppRecordsDeps({ ...options, serverOwner: undefined }),
     ).toBeUndefined();
+  });
+
+  it("publishes protected-resource metadata that follows a late origin change and agrees with the AS issuer", async () => {
+    // Desktop boots on its local origin, then the tunnel replaces it. The
+    // RFC 9728 document must name the origin a client fetched it from, and
+    // its authorization server must be the issuer the AS metadata names.
+    let origin = "http://localhost:8080";
+    const deps = createPdppRecordsDeps({
+      pdppAuth: fakePdppAuth(),
+      declarations: [DECLARATION],
+      db,
+      serverOwner: SERVER_OWNER,
+      resource: () => origin,
+      replication: false,
+      logger: pino({ level: "silent" }),
+      configuredMethods: [
+        { sourceId: DECLARATION.source_id, methodId: "spotify" },
+      ],
+    })!;
+    const app = new Hono();
+    app.route(
+      "/.well-known",
+      pdppWellKnownRoutes({
+        resource: deps.resource,
+        coreQueryBase: "/v1",
+        authorizationServers: deps.authorizationServers,
+      }),
+    );
+    app.get(
+      "/.well-known/oauth-authorization-server/pdpp/v1",
+      pdppAsMetadataHandler(() => origin),
+    );
+
+    origin = "https://0xabc.server.vana.org";
+    const prm = await (
+      await app.request("/.well-known/oauth-protected-resource")
+    ).json();
+    const as = await (
+      await app.request("/.well-known/oauth-authorization-server/pdpp/v1")
+    ).json();
+    expect(prm.resource).toBe("https://0xabc.server.vana.org");
+    expect(prm.authorization_servers).toEqual([as.issuer]);
+    expect(as.issuer).toBe("https://0xabc.server.vana.org/pdpp/v1");
   });
 
   it("does not mount record services when retained sources declare no streams", () => {
