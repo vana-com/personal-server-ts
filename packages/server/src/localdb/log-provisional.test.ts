@@ -22,13 +22,16 @@ import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { keccak256, stringToHex } from "viem";
+import { privateKeyToAccount } from "viem/accounts";
+import { createStorageLifetimeEraser } from "../../../core/src/stream-sync/lifetime-erase.js";
+import { TOMBSTONE_DATA_HASH } from "../../../core/src/sync/tombstone.js";
 import { endRequest } from "../../../core/src/test-utils/run-end.js";
 import { AmbiguousRegistryReplyError } from "../../../core/src/stream-sync/ports.js";
 import type {
   StreamLogAttempt,
   StreamLogReplicationEvidence,
 } from "../../../core/src/localdb/log-replication-evidence.js";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import {
   CONNECTION_ID,
   CONNECTOR,
@@ -44,7 +47,7 @@ import { openBetterSqlite3 } from "./better-sqlite3-driver.js";
 
 afterEach(closeWorldDrivers);
 
-it("publishes a large replicated record through create-only lifetime custody and leaves legacy writes on their original addresses", async () => {
+it("erases inventoried replicated PUTs after a signed retry and leaves legacy writes on their original addresses", async () => {
   const w = await world({ streams: 1, partTargetBytes: 4096 });
   const attempts = new Map<number, StreamLogAttempt>();
   const legacy = await w.device("legacy", { partTargetBytes: 4096 });
@@ -57,11 +60,53 @@ it("publishes a large replicated record through create-only lifetime custody and
 
   const next = await world({ streams: 1, partTargetBytes: 4096 });
   const stored = new Map<string, Uint8Array>();
+  const signer = privateKeyToAccount(`0x${"11".repeat(32)}`);
+  const endpoint = "https://storage.example";
+  const requests: string[] = [];
+  let dropReplies = true;
+  let removed: string[] | undefined;
+  let firstCiphertext: Uint8Array | undefined;
+  const ownerRequestSigner = {
+    signRequest: vi.fn(async () => "owner-signed"),
+  };
+  const eraseStorageLifetime = createStorageLifetimeEraser({
+    endpoint,
+    chainId: 1480,
+    ownerAddress: OWNER,
+    ownerRequestSigner,
+    storageEraseSigner: signer.address,
+    async fetch(input, init) {
+      const path = new URL(String(input)).pathname;
+      expect(init?.method).toBe("DELETE");
+      expect(new Headers(init.headers).get("Authorization")).toBe(
+        "owner-signed",
+      );
+      requests.push(path);
+      if (!removed) {
+        removed = [...stored.keys()].map((url) => new URL(url).pathname);
+        stored.clear();
+      }
+      if (dropReplies) throw new Error("lost Storage reply");
+      const confirmation = {
+        type: "vana-storage.replication-erase.v1",
+        origin: endpoint,
+        path,
+        removed,
+        marked: removed,
+      };
+      return Response.json({
+        confirmation,
+        signature: await signer.signMessage({
+          message: JSON.stringify(confirmation),
+        }),
+      });
+    },
+  });
   const ports = {
     ...fixtureEvidence(next, { finalizedThrough: 1 }, attempts),
     custody: (lifetime: string) =>
       createStorageLifetimeCustody({
-        endpoint: "https://storage.example",
+        endpoint,
         chainId: 1480,
         ownerAddress: OWNER,
         lifetime,
@@ -77,7 +122,15 @@ it("publishes a large replicated record through create-only lifetime custody and
             expect.stringMatching(/^[0-9a-f]{64}$/),
           ]);
           if (init?.method === "PUT") {
+            if (removed) return new Response(null, { status: 410 });
             const bytes = new Uint8Array(init.body as Uint8Array);
+            firstCiphertext ??= bytes;
+            expect(
+              await writer.db.query(
+                "SELECT 1 FROM log_custody_inventory WHERE lifetime=? AND digest=?",
+                [CONTROL, url.pathname.split("/").at(-1)!],
+              ),
+            ).toHaveLength(1);
             expect(new Headers(init.headers).get("X-Ciphertext-Length")).toBe(
               String(bytes.length),
             );
@@ -99,7 +152,34 @@ it("publishes a large replicated record through create-only lifetime custody and
       }),
   } satisfies StreamLogReplicationEvidence;
   const writer = await next.device("writer", {
+    dbFile: tempDbFile(),
     partTargetBytes: 4096,
+    erasure: () => ({
+      versions: {
+        list: async (scope) => ({
+          complete: true,
+          versions: (next.gateway.versions.get(scope) ?? []).map((row, i) => ({
+            expectedVersion: String(i + 1),
+            dataHash: row.dataHash,
+            metadataHash: row.metadataHash,
+            metadata: attempts
+              .get(i + 1)
+              ?.request.rows.find((r) => r.scope === scope)?.metadata,
+            isTombstone: row.dataHash === TOMBSTONE_DATA_HASH,
+          })),
+        }),
+      },
+      finality: {
+        tombstoneState: async () => ({ finalized: "99", rolledBack: null }),
+      },
+      objects: {
+        tombstone: next.tombstone,
+        deleteBlobVersions: async () => {
+          throw new Error("replicated ciphertext used legacy delete");
+        },
+      },
+      eraseStorageLifetime,
+    }),
     replication: {
       ...ports,
       writer: {
@@ -117,6 +197,15 @@ it("publishes a large replicated record through create-only lifetime custody and
   await writer.run("replicated", [record]);
   await writer.sync.publishRun("replicated");
   expect(stored.size).toBeGreaterThan(1);
+  const inventory = [...stored.keys()]
+    .map((url) => url.split("/").at(-1)!)
+    .sort();
+  expect(
+    await writer.db.query(
+      "SELECT digest, uploaded FROM log_custody_inventory WHERE lifetime=? ORDER BY digest",
+      [CONTROL],
+    ),
+  ).toEqual(inventory.map((digest) => ({ digest, uploaded: 1 })));
   expect(
     next.innerBlobs.keys().filter((key) => key.startsWith(`${LOG}/`)),
   ).toEqual([]);
@@ -159,6 +248,58 @@ it("publishes a large replicated record through create-only lifetime custody and
       await raw.close();
     }
   }
+
+  await writer.db.batch([
+    {
+      sql: "UPDATE connections SET checkpoint=? WHERE connection_id=?",
+      params: [JSON.stringify({ s0: "cursor before deletion" }), CONNECTION_ID],
+    },
+  ]);
+  await writer.begin("collecting");
+  await writer.sync.intake.batch("collecting", {
+    batch: 0,
+    records: [{ stream: "s0", data: { id: "pending" } }],
+  });
+  expect(
+    await writer.db.query("SELECT 1 FROM run_rows WHERE run_id='collecting'"),
+  ).toHaveLength(1);
+  expect(
+    await writer.sync.deleter.requestConnectionDelete(CONNECTOR),
+  ).toMatchObject({ fenced: true });
+  await vi.waitFor(async () => {
+    expect(requests.length).toBeGreaterThan(0);
+    expect(
+      (await writer.sync.deleter.deleteStatusSnapshot(CONNECTOR)).storage,
+    ).toMatchObject({ state: "pending" });
+  });
+  expect(await writer.records()).toEqual([]);
+  expect(await writer.db.query("SELECT 1 FROM run_rows")).toEqual([]);
+  expect(await writer.db.query("SELECT checkpoint FROM connections")).toEqual([
+    { checkpoint: null },
+  ]);
+  expect(await writer.db.query("SELECT 1 FROM log_attempts")).toEqual([]);
+  expect(await writer.db.query("SELECT 1 FROM log_final_records")).toEqual([]);
+  expect(await writer.db.query("SELECT 1 FROM log_preview_records")).toEqual(
+    [],
+  );
+  expect(stored.size).toBe(0);
+
+  dropReplies = false;
+  const reopened = await writer.restart();
+  await reopened.sync.deleter.resumeDeletes();
+  await vi.waitFor(async () => {
+    expect(
+      (await reopened.sync.deleter.deleteStatusSnapshot(CONNECTOR)).storage,
+    ).toEqual({ state: "done" });
+  });
+  expect(new Set(requests).size).toBe(1);
+  expect(removed?.length).toBe(inventory.length);
+  await expect(
+    ports
+      .custody(CONTROL)
+      .create(ciphertextReference(firstCiphertext!), firstCiphertext!),
+  ).rejects.toThrow(/410/);
+  expect(stored.size).toBe(0);
 });
 
 it.each(["with the record", "after the record"] as const)(
@@ -232,6 +373,12 @@ it.each(["with the record", "after the record"] as const)(
       await writer.cycle();
     }
     expect(attempts.size).toBe(arrival === "with the record" ? 1 : 2);
+    expect(
+      await writer.db.query(
+        "SELECT digest FROM log_custody_inventory WHERE lifetime=? ORDER BY digest",
+        [CONTROL],
+      ),
+    ).toEqual([...objects.keys()].sort().map((digest) => ({ digest })));
     const metadata = attempts
       .get(attempts.size)
       ?.request.rows.find((row) => row.scope === LOG)?.metadata;

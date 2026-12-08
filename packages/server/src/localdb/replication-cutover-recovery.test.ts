@@ -221,6 +221,7 @@ it("repairs missing v2 basis metadata from the locally verified legacy head and 
 it("recovers a seeded lifetime after acceptance before the activation commit and fences a peer", async () => {
   const w = await world({ streams: 1 });
   const objects = new Map<string, Uint8Array>();
+  const addresses = new Map<string, Set<string>>();
   const attempts: StreamLogAttempt[] = [];
   let accepted: StreamLogSuccessor | null = null;
   let admit = false;
@@ -228,8 +229,11 @@ it("recovers a seeded lifetime after acceptance before the activation commit and
   let loseReply = false;
   const replication: StreamLogReplicationEvidence = {
     environment: "test",
-    custody: () => ({
+    custody: (lifetime) => ({
       async create(ref, bytes) {
+        const inventory = addresses.get(lifetime) ?? new Set<string>();
+        inventory.add(ref.cipherSha256.slice(2));
+        addresses.set(lifetime, inventory);
         const old = objects.get(ref.cipherSha256);
         if (old) expect(old).toEqual(bytes);
         else objects.set(ref.cipherSha256, bytes);
@@ -376,6 +380,12 @@ it("recovers a seeded lifetime after acceptance before the activation commit and
   });
   expect(attempts).toHaveLength(2);
   expect(w.gateway.rowsOf(`${lifetime}.~log`)).toBe(1);
+  expect(
+    await reopened.db.query(
+      "SELECT digest FROM log_custody_inventory WHERE lifetime=? ORDER BY digest",
+      [lifetime],
+    ),
+  ).toEqual([...addresses.get(lifetime)!].sort().map((digest) => ({ digest })));
   await reopened.sync.apply();
   await peer.sync.apply();
   await expect(

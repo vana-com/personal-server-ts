@@ -10,10 +10,14 @@ export function logCustody(
 ) {
   const custody = deps.replication?.custody;
   if (!custody) return undefined;
+  return custody(custodyLifetime(logScope));
+}
+
+export function custodyLifetime(logScope: string): string {
   const suffix = ".~log";
   if (!logScope.endsWith(suffix))
     throw new Error("Replication custody requires a log scope");
-  return custody(logScope.slice(0, -suffix.length));
+  return logScope.slice(0, -suffix.length);
 }
 
 export async function readCustodyObject(

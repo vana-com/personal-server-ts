@@ -25,7 +25,8 @@ import {
   type StreamLogReplicationWriter,
   type StreamLogReplicationEvidence,
 } from "./log-replication-evidence.js";
-import { logCustody } from "./log-custody.js";
+import { custodyLifetime, logCustody } from "./log-custody.js";
+import { uploadInventoriedCiphertext } from "./log-custody-inventory.js";
 import type { LifetimeCustodyPort } from "../stream-sync/lifetime-custody.js";
 import {
   onDeletePublicationGraceExpired,
@@ -1324,9 +1325,15 @@ async function putSpooled(
             throw new Error(
               "Replication ciphertext object has no digest address",
             );
-          await custody.create(
-            { cipherSha256: `0x${object.name}`, sizeBytes: object.bytes },
-            bytes,
+          await uploadInventoriedCiphertext(
+            deps.db,
+            custodyLifetime(scope),
+            object.name,
+            () =>
+              custody.create(
+                { cipherSha256: `0x${object.name}`, sizeBytes: object.bytes },
+                bytes,
+              ),
           );
         } else await deps.blobs.put(key, bytes);
       } catch (reason) {

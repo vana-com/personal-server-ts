@@ -46,6 +46,7 @@ import {
   createGatewayStreamSyncRegistry,
   withRegistryObservations,
   createRegistryStampClock,
+  createStorageLifetimeEraser,
   createStorageStreamSyncBlobs,
   createStreamSyncKeyPorts,
   streamSyncNetwork,
@@ -178,6 +179,8 @@ export interface PsLiteSyncOptions {
   streamSyncRegistry?: StreamSyncRegistry;
   /** Deployment-pinned signer for the configured Gateway origin and chain. */
   gatewayReceiptSigner?: Address;
+  /** Build-supplied signer of erasure receipts for the configured Vana Storage. */
+  storageEraseSigner?: Address;
   streamSyncReplicationHost?: StreamSyncReplicationHost;
   /** @internal Transport fixture for pre-seeded replication tests. */
   streamSyncReplicationFixture?: LocalSyncDeps["replication"];
@@ -609,6 +612,17 @@ export async function createPsLiteSyncManager(
     versions: inventoryVersionLister(versionInventory),
     finality: tombstoneFinality,
     objects: deleteData,
+    eraseStorageLifetime:
+      options.storageEraseSigner && ownerRequestSigner
+        ? createStorageLifetimeEraser({
+            endpoint: resolveVanaStorageEndpoint(options.config),
+            audience: options.storageAudience,
+            chainId: options.config.gateway.chainId,
+            ownerAddress: serverOwner,
+            ownerRequestSigner,
+            storageEraseSigner: options.storageEraseSigner,
+          })
+        : undefined,
   };
   const downloadDiagnostics = options.diagnostics
     ? buildDownloadDiagnosticsHook(options.diagnostics)

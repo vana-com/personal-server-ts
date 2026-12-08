@@ -40,6 +40,22 @@ export function assertCustodyCiphertext(
     throw new Error("Replication ciphertext differs from its length or digest");
 }
 
+export function storageLifetimePath(input: {
+  readonly chainId: number;
+  readonly ownerAddress: `0x${string}`;
+  readonly lifetime: string;
+}): string {
+  if (!/^0x[0-9a-fA-F]{40}$/.test(input.ownerAddress))
+    throw new Error("Invalid replication owner address");
+  if (!Number.isSafeInteger(input.chainId) || input.chainId < 1)
+    throw new Error("Invalid replication chain");
+  if (!input.lifetime) throw new Error("Missing replication lifetime");
+  const lifetimeKey = ciphertextSha256(
+    new TextEncoder().encode(input.lifetime),
+  ).slice(2);
+  return `/v1/chains/${input.chainId}/replication-v1/${input.ownerAddress.toLowerCase()}/${lifetimeKey}`;
+}
+
 export function createStorageLifetimeCustody(input: {
   readonly endpoint: string;
   readonly audience?: string;
@@ -50,16 +66,8 @@ export function createStorageLifetimeCustody(input: {
   readonly requestSigner: RequestSigner;
   readonly fetch?: typeof globalThis.fetch;
 }): LifetimeCustodyPort {
-  if (!/^0x[0-9a-fA-F]{40}$/.test(input.ownerAddress))
-    throw new Error("Invalid replication owner address");
-  if (!Number.isSafeInteger(input.chainId) || input.chainId < 1)
-    throw new Error("Invalid replication chain");
-  if (!input.lifetime) throw new Error("Missing replication lifetime");
   const origin = new URL(input.endpoint).origin;
-  const lifetimeKey = ciphertextSha256(
-    new TextEncoder().encode(input.lifetime),
-  ).slice(2);
-  const prefix = `/v1/chains/${input.chainId}/replication-v1/${input.ownerAddress.toLowerCase()}/${lifetimeKey}`;
+  const prefix = storageLifetimePath(input);
   async function request(
     method: "GET" | "PUT",
     reference: CiphertextReference,

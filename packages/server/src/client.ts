@@ -68,6 +68,7 @@ export interface StartPersonalServerNodeOptions
       | "storageCredentials"
       | "streamSyncRegistry"
       | "gatewayReceiptSigner"
+      | "storageEraseSigner"
       | "streamSyncReplicationHost"
       | "streamSyncReplicationFixture"
       | "streamSyncBlobs"
@@ -171,6 +172,7 @@ export async function startPersonalServer(
         storageCredentials: options.storageCredentials,
         streamSyncRegistry: options.streamSyncRegistry,
         gatewayReceiptSigner: options.gatewayReceiptSigner,
+        storageEraseSigner: options.storageEraseSigner,
         streamSyncReplicationHost: options.streamSyncReplicationHost,
         streamSyncReplicationFixture: options.streamSyncReplicationFixture,
         streamSyncBlobs: options.streamSyncBlobs,

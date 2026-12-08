@@ -1,6 +1,7 @@
 import { expect, it, vi } from "vitest";
 import { ciphertextSha256 } from "./log-metadata.js";
 import { createStorageLifetimeCustody } from "./lifetime-custody.js";
+import { createStorageLifetimeEraser } from "./lifetime-erase.js";
 
 const ciphertext = new Uint8Array([1, 2, 3, 4]);
 const reference = {
@@ -83,4 +84,91 @@ it("propagates storage rejection without treating an existing conflict as succes
   await expect(port.create(reference, ciphertext)).rejects.toThrow(/409/);
   await expect(port.create(reference, ciphertext)).rejects.toThrow(/410/);
   await expect(port.get(reference)).rejects.toThrow(/503/);
+});
+
+it("requires a pinned Storage signature and coverage for the same lifetime on retry", async () => {
+  const { privateKeyToAccount } = await import("viem/accounts");
+  const signer = privateKeyToAccount(`0x${"11".repeat(32)}`);
+  const other = privateKeyToAccount(`0x${"22".repeat(32)}`);
+  const origin = "https://storage.example";
+  const lifetime = "pdpp.example~0000000000000001";
+  const path = `/v1/chains/1480/replication-v1/${ownerAddress}/${ciphertextSha256(new TextEncoder().encode(lifetime)).slice(2)}`;
+  const address = `${path}/${reference.cipherSha256.slice(2)}`;
+  const signRequest = vi.fn(async () => "owner-signed");
+  let calls = 0;
+  const erase = createStorageLifetimeEraser({
+    endpoint: origin,
+    chainId: 1480,
+    ownerAddress,
+    ownerRequestSigner: { signRequest },
+    storageEraseSigner: signer.address,
+    async fetch(input, init) {
+      expect(new URL(String(input)).pathname).toBe(path);
+      expect(init).toMatchObject({ method: "DELETE", redirect: "error" });
+      calls++;
+      if (calls === 1) throw new Error("lost reply");
+      const confirmation = {
+        type: "vana-storage.replication-erase.v1",
+        origin,
+        path,
+        removed: [],
+        marked: calls === 2 ? [] : [address],
+      };
+      const signature = await (calls === 3 ? other : signer).signMessage({
+        message: JSON.stringify(confirmation),
+      });
+      return Response.json({ confirmation, signature });
+    },
+  });
+  const inventory = [
+    { digest: reference.cipherSha256.slice(2), uploaded: true },
+  ];
+  await expect(erase(lifetime, inventory)).rejects.toThrow("lost reply");
+  await expect(erase(lifetime, inventory)).rejects.toThrow(/missing/i);
+  await expect(erase(lifetime, inventory)).rejects.toThrow(/signer/i);
+  await expect(erase(lifetime, inventory)).resolves.toBe(0);
+  expect(signRequest.mock.calls).toEqual(
+    Array.from({ length: 4 }, () => [
+      { aud: origin, uri: path, method: "DELETE" },
+    ]),
+  );
+});
+
+it("requires an exact marker when a locally inventoried PUT never reached Storage", async () => {
+  const { privateKeyToAccount } = await import("viem/accounts");
+  const signer = privateKeyToAccount(`0x${"11".repeat(32)}`);
+  const origin = "https://storage.example";
+  const lifetime = "pdpp.example~0000000000000001";
+  const digest = reference.cipherSha256.slice(2);
+  const paths: string[] = [];
+  const erase = createStorageLifetimeEraser({
+    endpoint: origin,
+    chainId: 1480,
+    ownerAddress,
+    ownerRequestSigner: { signRequest: async () => "owner-signed" },
+    storageEraseSigner: signer.address,
+    async fetch(input) {
+      const path = new URL(String(input)).pathname;
+      paths.push(path);
+      if (paths.length === 1)
+        return Response.json({ status: "erasing" }, { status: 202 });
+      const confirmation = {
+        type: "vana-storage.replication-erase.v1",
+        origin,
+        path,
+        removed: [],
+        marked: path.endsWith(`/${digest}`) ? [path] : [],
+      };
+      return Response.json({
+        confirmation,
+        signature: await signer.signMessage({
+          message: JSON.stringify(confirmation),
+        }),
+      });
+    },
+  });
+  const inventory = [{ digest, uploaded: false }];
+  await expect(erase(lifetime, inventory)).rejects.toThrow(/202/);
+  await expect(erase(lifetime, inventory)).resolves.toBe(0);
+  expect(paths).toEqual([paths[0], paths[0], `${paths[0]}/${digest}`]);
 });
