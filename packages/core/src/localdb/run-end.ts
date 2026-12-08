@@ -15,6 +15,7 @@ import {
   parseEndRequest,
   pruneDownward,
   blockUpward,
+  blockDownward,
   planRunFinish,
   type RunFinishPlan,
   type RunFinishStream,
@@ -379,6 +380,18 @@ export function createRunEndStore(deps: LocalSyncDeps): RunEndStore {
         const [before] = await db.query<{ seq: number }>(
           "SELECT COALESCE(MAX(seq),0) AS seq FROM record_changes",
         );
+        // A completed run reads a covered stream whole even when the run is
+        // partial, unless a stream it depends on was not: a held stream holds
+        // back the parents whose cursor claims its rows and the streams read
+        // through it, as it does for cursors. A failed DONE completes nothing.
+        const notWhole = new Set(
+          Object.keys(declarations).filter((name) => !covered.has(name)),
+        );
+        const stateDependencies = Object.entries(declarations).map(
+          ([name, d]) => [name, d.stateParents ?? []] as const,
+        );
+        blockUpward(notWhole, stateDependencies);
+        blockDownward(notWhole, stateDependencies);
         const op = deps.newOp();
         const statements: SqlStatement[] = [];
         const zeroDeleteStreams: string[] = [];
@@ -413,7 +426,8 @@ export function createRunEndStore(deps: LocalSyncDeps): RunEndStore {
             isCovered &&
             stream.full_read === 1 &&
             (outcome === "succeeded" ||
-              plan.provenFull.includes(stream.stream));
+              plan.provenFull.includes(stream.stream) ||
+              (req.finish === "completed" && !notWhole.has(stream.stream)));
           const decision = planStreamStep(
             {
               head,
