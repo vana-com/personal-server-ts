@@ -2,6 +2,8 @@ import {
   discoverReplicationSuccessor,
   intakeConnection,
 } from "./log-cutover.js";
+import { isSuccessor } from "./log-cutover-state.js";
+import { reconnectErasedLifetime } from "./log-reconnect.js";
 import { ConnectionEvidence } from "./log-observation.js";
 import { nextRegistryObservation } from "../stream-sync/registry-observation.js";
 import { SourceWriteFencedError } from "./source-delete-admission.js";
@@ -441,7 +443,6 @@ export function createRunIntakeStore(
             req.selectedStreams.some((name) => !seen.has(name)))
         )
           throw invalid("invalid selected streams");
-        const id = await intakeConnection(deps, req.connector);
         const text = canonicalJson(JSON.parse(JSON.stringify(req)));
         // End is a separate owner. Reap its completed begin responses without
         // evicting live collectors (which must still replay idempotently).
@@ -475,7 +476,25 @@ export function createRunIntakeStore(
             ])
           ).length
         )
-          throw new RunIntakeError("connection_stopped");
+          throw new RunIntakeError(
+            req.connect === true &&
+              (await isSuccessor(
+                db,
+                await intakeConnection(deps, req.connector),
+              ))
+              ? "delete_pending"
+              : "connection_stopped",
+          );
+        const erasedVersion =
+          req.connect === true
+            ? await reconnectErasedLifetime(
+                deps,
+                req.connector,
+                req.expectedControlVersion,
+                beginEpoch,
+              )
+            : undefined;
+        const id = await intakeConnection(deps, req.connector);
         // A device without a participation row must learn from the registry
         // whether the connection exists; the local connect shortcut cannot.
         const participates = async () =>
@@ -497,12 +516,22 @@ export function createRunIntakeStore(
         if (synced.control?.kind === "foreign")
           throw new RunIntakeError("control_foreign");
         let observed: ControlState | undefined = synced.control ?? undefined;
-        if (req.expectedControlVersion !== undefined) {
+        if (
+          synced.connection?.controlState === "deleted" &&
+          (await isSuccessor(db, id))
+        )
+          throw new RunIntakeError(
+            req.connect === true ? "delete_pending" : "connection_stopped",
+          );
+        if (
+          req.expectedControlVersion !== undefined ||
+          erasedVersion !== undefined
+        ) {
           if (synced.unreachable)
             throw new RunIntakeError("control_basis_unavailable");
           if (
             (synced.connection?.controlVersion ?? 0) !==
-            req.expectedControlVersion
+            (erasedVersion === undefined ? req.expectedControlVersion : 1)
           )
             throw new RunIntakeError("control_basis_mismatch");
         }

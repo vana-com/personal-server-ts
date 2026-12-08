@@ -37,3 +37,4 @@ export {
   type CiphertextReference,
   type LifetimeCustodyPort,
 } from "./lifetime-custody.js";
+export { createStorageLifetimeEraser } from "./lifetime-erase.js";

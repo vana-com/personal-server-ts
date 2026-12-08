@@ -10,6 +10,8 @@ import type { StreamLogMetadata } from "../../../core/src/stream-sync/log-metada
 import { createGatewayStreamLogEvidence } from "../../../core/src/localdb/log-gateway-evidence.js";
 import { afterEach, expect, it, vi } from "vitest";
 import { zeroHash } from "viem";
+import { endRequest } from "../../../core/src/test-utils/run-end.js";
+import { TOMBSTONE_DATA_HASH } from "../../../core/src/sync/tombstone.js";
 import {
   readAttempt,
   receiptMatchesAttempt,
@@ -22,6 +24,7 @@ import type {
 } from "../../../core/src/localdb/log-replication-evidence.js";
 import {
   closeWorldDrivers,
+  CONNECTOR,
   CONTROL,
   LOG,
   OWNER,
@@ -218,18 +221,26 @@ it("repairs missing v2 basis metadata from the locally verified legacy head and 
   });
 });
 
-it("recovers a seeded lifetime after acceptance before the activation commit and fences a peer", async () => {
+it("recovers an accepted seed, blocks reconnect during erasure, and publishes to a fresh lifetime", async () => {
   const w = await world({ streams: 1 });
   const objects = new Map<string, Uint8Array>();
+  const addresses = new Map<string, Set<string>>();
   const attempts: StreamLogAttempt[] = [];
   let accepted: StreamLogSuccessor | null = null;
+  const receipts = new Map<string, StreamLogSuccessor["acceptance"]>();
+  const slotKey = (scope: string, position: number) => `${scope}:${position}`;
+  let allowErasure = false;
+  const finalityState: { freshScope?: string } = {};
   let admit = false;
   let race = false;
   let loseReply = false;
   const replication: StreamLogReplicationEvidence = {
     environment: "test",
-    custody: () => ({
+    custody: (lifetime) => ({
       async create(ref, bytes) {
+        const inventory = addresses.get(lifetime) ?? new Set<string>();
+        inventory.add(ref.cipherSha256.slice(2));
+        addresses.set(lifetime, inventory);
         const old = objects.get(ref.cipherSha256);
         if (old) expect(old).toEqual(bytes);
         else objects.set(ref.cipherSha256, bytes);
@@ -238,20 +249,32 @@ it("recovers a seeded lifetime after acceptance before the activation commit and
         return objects.get(ref.cipherSha256) ?? null;
       },
     }),
-    async readSlot(slot) {
-      if (slot.scope !== accepted?.acceptance.scope || slot.position !== 1)
-        return { kind: "absent" };
+    async readSlot({ scope, position }) {
+      const receipt = receipts.get(slotKey(scope, position));
+      if (!receipt) return { kind: "absent" };
       return {
         kind: "receipt",
-        receipt: accepted.acceptance,
-        metadata: attempts.at(-1)?.request.rows.at(-1)?.metadata,
+        receipt:
+          position === 1 && scope === finalityState.freshScope
+            ? {
+                ...receipt,
+                disposition: {
+                  kind: "finalized",
+                  block: { number: 42, hash: zeroHash },
+                  signature: "0xface",
+                },
+              }
+            : receipt,
+        metadata: attempts
+          .find(({ attemptId }) => attemptId === receipt.attemptId)
+          ?.request.rows.find((row) => row.scope === scope)?.metadata,
       };
     },
     async verifyReceipt(receipt) {
       return receipt.signature === "0xface";
     },
-    async verifyFinality() {
-      return false;
+    async verifyFinality(receipt) {
+      return receipt.scope === finalityState.freshScope;
     },
     async writerAuthority() {
       return "current";
@@ -272,26 +295,26 @@ it("recovers a seeded lifetime after acceptance before the activation commit and
         if (race) {
           throw new GatewayCutoverRefusedError("legacy-head-moved");
         }
-        expect(attempt.cutover?.head.scope).toBe(LOG);
+        if (!accepted) expect(attempt.cutover?.head.scope).toBe(LOG);
         expect(attempt.wireBody).toBe("exact request");
         expect(objects.size).toBeGreaterThan(1);
         for (const row of attempt.request.rows) w.gateway.write(row.scope, row);
-        accepted = {
-          lifetime: attempt.control.scope,
-          acceptance: {
-            ...attempt,
-            environment: "test",
-            acceptedAt: 1000,
-            writer: OWNER,
-            signature: "0xface",
-            members: attempt.request.rows.map((row) => ({
-              scope: row.scope,
-              position: Number(row.expectedVersion),
-              dataHash: row.dataHash,
-              metadataHash: row.metadataHash,
-            })),
-          },
+        const receipt = {
+          ...attempt,
+          environment: "test",
+          acceptedAt: 1000,
+          writer: OWNER,
+          signature: "0xface",
+          members: attempt.request.rows.map((row) => ({
+            scope: row.scope,
+            position: Number(row.expectedVersion),
+            dataHash: row.dataHash,
+            metadataHash: row.metadataHash,
+          })),
         };
+        receipts.set(slotKey(attempt.scope, attempt.position), receipt);
+        if (attempt.cutover)
+          accepted = { lifetime: attempt.control.scope, acceptance: receipt };
         if (loseReply) throw new Error("reply lost after acceptance");
       },
     },
@@ -324,7 +347,61 @@ it("recovers a seeded lifetime after acceptance before the activation commit and
     },
   };
   const cutover = { replication, reads };
-  const writer = await w.device("writer", { dbFile: tempDbFile(), cutover });
+  const finality = {
+    tombstoneState: async () => ({ finalized: "99", rolledBack: null }),
+  };
+  const versions = {
+    list: async (scope: string) => ({
+      complete: true,
+      versions: (w.gateway.versions.get(scope) ?? []).map((row, i) => ({
+        expectedVersion: String(i + 1),
+        dataHash: row.dataHash,
+        metadataHash: row.metadataHash,
+        metadata: attempts
+          .flatMap(({ request }) => request.rows)
+          .find(
+            (candidate) =>
+              candidate.scope === scope && candidate.dataHash === row.dataHash,
+          )?.metadata,
+        isTombstone: row.dataHash === TOMBSTONE_DATA_HASH,
+      })),
+    }),
+  };
+  const deleteBlobVersions = async (
+    _scope: string,
+    names: readonly string[],
+  ) => ({
+    deleted: [],
+    missing: [...names],
+    failed: [],
+  });
+  const writer = await w.device("writer", {
+    dbFile: tempDbFile(),
+    cutover,
+    legacyDelete: () => ({
+      scopesOf: () => [],
+      mode: () => "allow",
+      head: async () => ({ state: "absent" }),
+      retire: async () => {
+        throw new Error("No legacy scope to retire");
+      },
+      pendingBlobs: async () => 0,
+      finality,
+      versions,
+      objects: { deleteBlobVersions },
+    }),
+    erasure: () => ({
+      finality,
+      versions,
+      objects: { tombstone: w.tombstone, deleteBlobVersions },
+      eraseStorageLifetime: async (scope) => {
+        if (!allowErasure) throw new Error("Storage confirmation pending");
+        const digests = addresses.get(scope) ?? new Set<string>();
+        for (const digest of digests) objects.delete(`0x${digest}`);
+        return digests.size;
+      },
+    }),
+  });
   const peer = await w.device("peer", { cutover });
   await writer.run("published", [{ stream: "s0", id: "seed" }]);
   await writer.cycle();
@@ -376,6 +453,12 @@ it("recovers a seeded lifetime after acceptance before the activation commit and
   });
   expect(attempts).toHaveLength(2);
   expect(w.gateway.rowsOf(`${lifetime}.~log`)).toBe(1);
+  expect(
+    await reopened.db.query(
+      "SELECT digest FROM log_custody_inventory WHERE lifetime=? ORDER BY digest",
+      [lifetime],
+    ),
+  ).toEqual([...addresses.get(lifetime)!].sort().map((digest) => ({ digest })));
   await reopened.sync.apply();
   await peer.sync.apply();
   await expect(
@@ -429,6 +512,81 @@ it("recovers a seeded lifetime after acceptance before the activation commit and
         [CONTROL],
       ),
     ).toEqual([{ control_state: "foreign" }]);
+  }
+  const request = {
+    connector: CONNECTOR,
+    artifactDigest: CONNECTOR,
+    connect: true,
+    join: true,
+    expectedControlVersion: 2,
+    owner: { address: OWNER, leaseId: null },
+  } as const;
+  expect(
+    await reopened.sync.deleter.requestConnectionDelete(CONNECTOR),
+  ).toMatchObject({ fenced: true });
+  await reopened.sync.deleter.resumeDeletes();
+  await expect(
+    reopened.sync.intake.begin("waiting", request),
+  ).rejects.toMatchObject({ code: "delete_pending" });
+  expect(attempts).toHaveLength(2);
+
+  allowErasure = true;
+  await vi.waitFor(async () => {
+    await reopened.sync.deleter.resumeDeletes();
+    expect(
+      await reopened.db.query(
+        "SELECT 1 FROM delete_tombstones WHERE connector=? AND ns=? AND done_at IS NOT NULL",
+        [CONNECTOR, lifetime.split("~").at(-1)!],
+      ),
+    ).toHaveLength(1);
+  });
+  const fresh = await writer.restart();
+  loseReply = true;
+  await expect(
+    fresh.sync.intake.begin("reconnect", request),
+  ).resolves.toMatchObject({ status: "collecting" });
+  loseReply = false;
+  const genesis = attempts.at(-1)!;
+  const newLifetime = genesis.control.scope;
+  expect(newLifetime).not.toBe(lifetime);
+  expect(genesis).toMatchObject({ position: 1, predecessor: null });
+  expect(genesis.cutover).toBeUndefined();
+  expect((await readAttempt(fresh.db, newLifetime))?.attemptId).toBe(
+    genesis.attemptId,
+  );
+  await fresh.sync.intake.batch("reconnect", {
+    batch: 0,
+    records: [{ stream: "s0", data: { id: "fresh" } }],
+  });
+  await fresh.sync.intake.end(
+    "reconnect",
+    endRequest({
+      lastBatch: 0,
+      streams: ["s0"],
+      live: ["s0"],
+      provenFullStreams: ["s0"],
+    }),
+  );
+  finalityState.freshScope = `${newLifetime}.~log`;
+  await fresh.sync.apply();
+  expect(await readAttempt(fresh.db, newLifetime)).toBeNull();
+  await fresh.sync.publishRun("reconnect");
+  expect(w.gateway.rowsOf(`${newLifetime}.~log`)).toBe(2);
+  expect(
+    await fresh.sync.ownerRecords.getRecord({
+      connectionId: newLifetime,
+      stream: "s0",
+      recordKey: "fresh",
+    }),
+  ).toMatchObject({ recordKey: "fresh" });
+  for (const connectionId of [lifetime, newLifetime]) {
+    expect(
+      await fresh.sync.ownerRecords.getRecord({
+        connectionId,
+        stream: "s0",
+        recordKey: "seed",
+      }),
+    ).toBeNull();
   }
 });
 

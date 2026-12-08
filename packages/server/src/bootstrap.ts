@@ -244,6 +244,7 @@ import {
   createGatewayStreamSyncRegistry,
   withRegistryObservations,
   createRegistryStampClock,
+  createStorageLifetimeEraser,
   manifestArtifactResolver,
   manifestDigestFinder,
   createStorageStreamSyncBlobs,
@@ -329,6 +330,8 @@ export interface ServerContext {
 export interface CreateServerOptions {
   /** Deployment-pinned signer for the configured Gateway origin and chain. */
   gatewayReceiptSigner?: Address;
+  /** Build-supplied signer of erasure receipts for the configured Vana Storage. */
+  storageEraseSigner?: Address;
   streamSyncReplicationHost?: StreamSyncReplicationHost;
   /** @internal Transport fixture for pre-seeded replication tests. */
   streamSyncReplicationFixture?: LocalSyncDeps["replication"];
@@ -1537,6 +1540,17 @@ async function bootstrapServer(
         ),
         finality: tombstoneFinality,
         objects: deleteData,
+        eraseStorageLifetime:
+          options?.storageEraseSigner && additionsOwnerSigner
+            ? createStorageLifetimeEraser({
+                endpoint: resolveVanaStorageEndpoint(config),
+                chainId: config.gateway.chainId,
+                ownerAddress: serverOwner,
+                ownerRequestSigner: additionsOwnerSigner,
+                storageEraseSigner: options.storageEraseSigner,
+                fetch: outboundFetch,
+              })
+            : undefined,
       };
     }
 

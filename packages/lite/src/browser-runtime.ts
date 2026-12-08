@@ -170,6 +170,7 @@ export interface IndexedDbPsLiteRuntimeOptions extends Omit<
   streamSyncRegistry?: PsLiteSyncOptions["streamSyncRegistry"];
   streamSyncStampClock?: PsLiteSyncOptions["streamSyncStampClock"];
   gatewayReceiptSigner?: PsLiteSyncOptions["gatewayReceiptSigner"];
+  storageEraseSigner?: PsLiteSyncOptions["storageEraseSigner"];
   streamSyncReplicationHost?: PsLiteSyncOptions["streamSyncReplicationHost"];
   /** @internal Transport fixture for pre-seeded replication tests. */
   streamSyncReplicationFixture?: PsLiteSyncOptions["streamSyncReplicationFixture"];
@@ -486,6 +487,7 @@ export async function createIndexedDbPsLiteRuntime(
       streamSyncRegistry: options.streamSyncRegistry,
       streamSyncStampClock: options.streamSyncStampClock,
       gatewayReceiptSigner: options.gatewayReceiptSigner,
+      storageEraseSigner: options.storageEraseSigner,
       streamSyncReplicationHost: options.streamSyncReplicationHost,
       streamSyncReplicationFixture: options.streamSyncReplicationFixture,
       streamSyncBlobs: options.streamSyncBlobs,

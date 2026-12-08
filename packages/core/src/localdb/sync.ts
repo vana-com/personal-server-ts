@@ -4,6 +4,7 @@ import {
   discoverReplicationCutovers,
   resumeSeedAttempts,
 } from "./log-cutover.js";
+import { custodyInventoryIn } from "./log-custody-inventory.js";
 import type { SeedReplicationLifetime } from "./replication-host.js";
 import { acceptedRevision } from "./log-accepted-read.js";
 import { adoptHeldGroup } from "./log-attempt.js";
@@ -407,6 +408,7 @@ export function createLocalSync(
                   streamCrypto: deps.streamCrypto,
                   logger: deps.logger,
                   retained: retainedPiecesIn(deps.db),
+                  custodyInventory: custodyInventoryIn(deps.db),
                   ...ports,
                 },
                 {
