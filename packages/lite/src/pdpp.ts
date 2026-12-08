@@ -180,6 +180,7 @@ export function createLitePdpp(options: LitePdppOptions, host: HostOptions) {
       exposeHeaders: [
         "PDPP-Version",
         "Request-Id",
+        "PDPP-Refusal-Reason",
         "WWW-Authenticate",
         "Retry-After",
         "Cache-Control",

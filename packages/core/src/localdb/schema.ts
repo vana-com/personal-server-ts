@@ -838,6 +838,10 @@ END`,
   LOG_ATTACHMENTS_SCHEMA,
   LOG_CUTOVER_SCHEMA,
   ["ALTER TABLE log_cutovers ADD COLUMN seed_report TEXT"],
+  [
+    "ALTER TABLE log_cutovers ADD COLUMN legacy_cursor_horizon INTEGER",
+    "ALTER TABLE log_cutovers ADD COLUMN genesis_cursor_horizon INTEGER",
+  ],
 ];
 
 export const LOG_APPLY_JOURNAL_VERSION =

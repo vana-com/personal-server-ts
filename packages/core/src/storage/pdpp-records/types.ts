@@ -199,7 +199,7 @@ export class BlobConflictError extends Error {
 }
 
 export class CursorExpiredError extends Error {
-  constructor() {
+  constructor(public readonly reason?: "lifetime-switched") {
     super("changes_since cursor has expired");
   }
 }

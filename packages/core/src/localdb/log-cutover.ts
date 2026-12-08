@@ -13,6 +13,7 @@ import {
   readSeedReport,
   receiptMatchesAttempt,
 } from "./log-attempt.js";
+import { pinLegacyCursorHorizon } from "./log-cutover-cursors.js";
 import { rebaseCutoverPending } from "./log-cutover-pending.js";
 import { verifyLegacyCutoverBasis } from "./log-cutover-basis.js";
 import { isSuccessor, successorId } from "./log-cutover-state.js";
@@ -43,17 +44,18 @@ function activated(
   return { kind: "activated", connectionId, lifetime, report };
 }
 
+function rememberRetirement(id: string) {
+  return {
+    sql: "INSERT OR IGNORE INTO log_cutovers (legacy_id) VALUES (?)",
+    params: [id],
+  };
+}
+
 function fenceLegacyConnection(id: string) {
-  return [
-    {
-      sql: "INSERT OR IGNORE INTO log_cutovers (legacy_id) VALUES (?)",
-      params: [id],
-    },
-    {
-      sql: "UPDATE connections SET control_state='foreign' WHERE connection_id=?",
-      params: [id],
-    },
-  ];
+  return {
+    sql: "UPDATE connections SET control_state='foreign' WHERE connection_id=?",
+    params: [id],
+  };
 }
 
 async function installSuccessor(
@@ -95,8 +97,10 @@ async function installSuccessor(
         SELECT ?,stream,pk_hash FROM log_owner_suppression WHERE connection_id=?`,
       params: [lifetime, id],
     },
+    rememberRetirement(id),
+    pinLegacyCursorHorizon(acceptance.cutover),
     ...pending,
-    ...fenceLegacyConnection(id),
+    fenceLegacyConnection(id),
     {
       sql: "DELETE FROM connection_participation WHERE connection_id=?",
       params: [id],
@@ -275,7 +279,7 @@ export async function discoverReplicationSuccessor(
     if (prior !== id || (await isSuccessor(deps.db, id))) return prior;
     if (expected !== undefined) {
       await deps.db.batch(await replicationReaderFloor(deps.db));
-      await deps.db.batch(fenceLegacyConnection(id));
+      await deps.db.batch([rememberRetirement(id), fenceLegacyConnection(id)]);
     }
     if (!host) return id;
     const successor = await host.reads.successor(id);

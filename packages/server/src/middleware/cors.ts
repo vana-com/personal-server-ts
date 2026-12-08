@@ -45,6 +45,7 @@ export const CORS_EXPOSE_HEADERS: readonly string[] = [
   // (spec-core §8), so a browser client must be able to read it.
   "PDPP-Version",
   "Request-Id",
+  "PDPP-Refusal-Reason",
 ];
 
 export const CORS_ALLOW_METHODS: readonly string[] = [

@@ -1,5 +1,8 @@
 import { acceptedRevision } from "./log-accepted-read.js";
-import { controlScope } from "@opendatalabs/personal-server-ts-stream-sync";
+import {
+  controlScope,
+  parseScope,
+} from "@opendatalabs/personal-server-ts-stream-sync";
 import type { ReadLinkedRecords } from "../api/pdpp-records-list.js";
 import { CursorExpiredError } from "../storage/pdpp-records/portable.js";
 import type { StreamScopeResolver } from "../stream-sync-read/scope-resolution.js";
@@ -7,6 +10,7 @@ import { pinStream, readMark } from "./complete-read.js";
 import { createLinkedRecordQuery } from "./connection-link.js";
 import type { LocalSyncDeps } from "./deps.js";
 import { readerOf } from "./driver.js";
+import { successorId } from "./log-cutover-state.js";
 import { createGrantHistory } from "./query.js";
 import { complete, connectionsOf, loadStreams } from "./read-selection.js";
 
@@ -32,14 +36,24 @@ export async function sourceRecordReader(
   const primaryKey = JSON.stringify(input.primaryKey);
   async function held(connector: string) {
     if (!verified(connector)) return undefined;
-    const id = controlScope(connector, "");
-    if (finalized) {
+    const legacyId = controlScope(connector, "");
+    const id = await successorId(db, legacyId);
+    const switched = id !== legacyId;
+    const mode =
+      finalized || (switched && deps.cutover)
+        ? ("accepted" as const)
+        : switched;
+    if (mode) {
+      const scope = parseScope(id);
+      if (scope?.kind !== "control") return undefined;
+      const heads =
+        mode === "accepted" ? "log_accepted_heads" : "log_final_heads";
       const [head] = await db.query<{
         generation: number;
         position: number;
         observed_at: number;
       }>(
-        `SELECT h.generation,h.position,h.observed_at FROM log_accepted_heads h
+        `SELECT h.generation,h.position,h.observed_at FROM ${heads} h
           JOIN connections c ON c.connection_id=h.connection_id AND c.generation=h.generation
           WHERE h.connection_id=? AND h.stream=? AND h.primary_key=? AND h.complete=1
             AND c.control_state='active' AND c.deleted_at IS NULL
@@ -50,6 +64,8 @@ export async function sourceRecordReader(
         head && {
           connector,
           id,
+          mode,
+          namespace: scope.ns,
           generation: head.generation,
           version: head.position,
           observedAt: head.observed_at,
@@ -73,6 +89,8 @@ export async function sourceRecordReader(
     return {
       connector,
       id,
+      mode,
+      namespace: "",
       generation: connection.generation,
       version: head.head_version,
       observedAt: head.observed_at ?? 0,
@@ -100,15 +118,22 @@ export async function sourceRecordReader(
   const reader = {
     recordQuery: createLinkedRecordQuery(
       db,
-      link,
-      finalized ? "accepted" : false,
-      finalized ? (id) => acceptedRevision(deps, [id]) : undefined,
+      (id, name) => {
+        const resolved = link(id, name);
+        return resolved && { ...resolved, namespace: selected.namespace };
+      },
+      selected.mode,
+      selected.mode === "accepted"
+        ? (id) => acceptedRevision(deps, [id])
+        : undefined,
     ),
     recordHistory: createGrantHistory(
       db,
       link,
-      finalized ? "accepted" : false,
-      finalized ? (ids) => acceptedRevision(deps, ids) : undefined,
+      selected.mode,
+      finalized || deps.cutover
+        ? (ids) => acceptedRevision(deps, ids)
+        : undefined,
     ),
   };
   // Apply can change rows in multiple commits before installing a new head.
@@ -124,14 +149,22 @@ export async function sourceRecordReader(
       },
     );
     if (!before) throw new CursorExpiredError();
-    const revision = finalized
-      ? await acceptedRevision(deps, [selected.id])
-      : undefined;
+    if (before.id !== selected.id)
+      throw new CursorExpiredError("lifetime-switched");
+    const revision =
+      selected.mode === "accepted"
+        ? await acceptedRevision(deps, [selected.id])
+        : undefined;
     const result = await read(reader);
-    if (finalized && (await acceptedRevision(deps, [selected.id])) !== revision)
+    if (
+      revision !== undefined &&
+      (await acceptedRevision(deps, [selected.id])) !== revision
+    )
       throw new CursorExpiredError();
     const after = await held(selected.connector);
     const mark = await readMark(deps.db, selected.id, stream);
+    if (after && after.id !== before.id)
+      throw new CursorExpiredError("lifetime-switched");
     if (
       after?.generation !== before.generation ||
       after.version !== before.version ||
