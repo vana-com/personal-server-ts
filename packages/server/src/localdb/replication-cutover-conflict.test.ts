@@ -6,6 +6,7 @@ import { clearAttempt } from "../../../core/src/localdb/log-attempt.js";
 import { publishLog } from "../../../core/src/localdb/log-publish.js";
 import {
   readableId,
+  readState,
   successorId,
 } from "../../../core/src/localdb/log-cutover-state.js";
 import {
@@ -270,6 +271,21 @@ it("replays the adoption once when the device stops between adopting and install
   ]);
 });
 
+it("does not read the lost lifetime as active once the winner is adopted", async () => {
+  const fx = await cutoverFixture();
+  const { peer, rival, lost } = await stage(fx, true);
+  await rivalWins(fx, peer, rival, lost);
+
+  await fx.writer.sync.cycle();
+
+  expect(
+    await fx.writer.db.query(
+      `SELECT ${readState("c")} AS state FROM connections c WHERE connection_id=?`,
+      [lost],
+    ),
+  ).toEqual([{ state: "foreign" }]);
+});
+
 it("only logs a final conflict that names no successor: the Gateway fences legacy writes at accept, so no legacy append can take the slot", async () => {
   const fx = await cutoverFixture();
   const { rival, lost } = await stage(fx, false);
@@ -285,10 +301,12 @@ it("only logs a final conflict that names no successor: the Gateway fences legac
   };
 
   await fx.writer.sync.cycle();
+  await fx.writer.sync.cycle();
 
   // Nothing is undone: the staged lifetime and its write fence stay.
   expect(await successorId(fx.writer.db, CONTROL)).toBe(lost);
-  expect(warnings.some((line) => line.includes("names no successor"))).toBe(
-    true,
-  );
+  // Said once, not on every cycle.
+  expect(
+    warnings.filter((line) => line.includes("names no successor")),
+  ).toHaveLength(1);
 });

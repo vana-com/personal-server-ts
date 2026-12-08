@@ -47,6 +47,10 @@ export async function cutoverFixture(
   const awaitingFinality = new Set<number>();
   /** Positions the Gateway refuses with a typed, permanent answer. */
   const refusals = new Set<number>();
+  /** Positions the Gateway refuses with 413: the request is too large. */
+  const tooLarge = new Set<number>();
+  /** While `down`, the Gateway cannot be reached to name a successor. */
+  const outage = { down: false };
   /** Positions the Gateway answers with an ordinary conflict: no write, no throw. */
   const conflicts = new Set<number>();
   /**
@@ -202,6 +206,8 @@ export async function cutoverFixture(
               403,
               "writer-unauthorised",
             );
+          if (tooLarge.delete(attempt.position))
+            throw new GatewayPublicationRefusedError(413, "request-too-large");
           if (conflicts.delete(attempt.position)) return;
           failedReceipts.delete(attempt.position);
           if (failed.delete(attempt.position)) {
@@ -260,6 +266,7 @@ export async function cutoverFixture(
         return { ...head, metadata };
       },
       async successor(scope) {
+        if (outage.down) throw new Error("Gateway unreachable");
         return successors.get(scope) ?? null;
       },
     },
@@ -279,6 +286,8 @@ export async function cutoverFixture(
     attempts,
     sends,
     refusals,
+    tooLarge,
+    outage,
     conflicts,
     failed,
     authority,

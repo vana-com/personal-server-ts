@@ -35,6 +35,7 @@ import {
 import { sourceDeleteJournal } from "./storage/source-delete-journal.js";
 import { accountStorageModeOf } from "@opendatalabs/personal-server-ts-core/sync/account-mode";
 import { createServerLocalSync } from "./localdb/sync.js";
+import { findLocalFileStream } from "./localdb/local-file-stream.js";
 import { createSwitchedSourceDeleteHold } from "./localdb/switched-source-delete.js";
 import { createKeepAliveFetch } from "./outbound-fetch.js";
 import {
@@ -2291,19 +2292,7 @@ async function bootstrapServer(
     localFile: localSyncSource
       ? async (id) => {
           const local = await localSyncSource();
-          const [row] = await localDb!.query<{
-            connection_id: string;
-            connector: string;
-            ns: string;
-            stream: string;
-          }>(
-            `SELECT s.connection_id, c.connector, c.ns, s.stream FROM stream_state s
-         JOIN connections c ON c.connection_id = s.connection_id
-         WHERE s.head_blob = ? AND c.control_state = 'active'
-           AND c.deleted_at IS NULL AND s.head_generation = c.generation
-           AND s.head_version > s.last_delete_version`,
-            [id],
-          );
+          const row = await findLocalFileStream(localDb!, id);
           if (!row) return null;
           return {
             connectionId: row.connection_id,
