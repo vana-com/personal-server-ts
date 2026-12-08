@@ -18,10 +18,10 @@
 //  - What a cell says once every operation is in is `foldCellEntries`, the one
 //    rule `foldLog` also ends with.
 //
-// A body is stored as it arrived: inline, or by reference (the pieces that hold
-// it stay in storage). A reference is not fetched here: a fold that only
-// carries a body forward has no use for its bytes, and its hash is in the
-// reference.
+// A body is stored as it arrived: inline, or by reference. Only compaction
+// needs to compare canonical bodies. It preserves tied upserts on disk and
+// resolves references at the winning stamp, where their canonical hash can
+// change the result. Older references may hash a leading BOM as well as JSON.
 //
 // Strings compare as UTF-8 bytes in SQLite and as UTF-16 code units in
 // JavaScript; they disagree for U+E000..U+FFFF against a supplementary
@@ -65,6 +65,7 @@ import type { SqlDriver, SqlStatement } from "./driver.js";
 import {
   deleteSession,
   FOLD_CELLS,
+  FOLD_TIES,
   newSession,
   PROCESS,
 } from "./log-scratch.js";
@@ -100,6 +101,7 @@ type CellRow = {
   del_r: Uint8Array | null;
   del_explicit: number | null;
   del_key: Uint8Array | null;
+  tied: number;
 };
 
 /** A string as the bytes of its UTF-16BE code units, lone surrogates kept: byte order is code-unit order. */
@@ -123,6 +125,7 @@ function fromUtf16Key(bytes: Uint8Array): string {
 export async function openFoldWorkspace(
   db: Pick<SqlDriver, "batch" | "query">,
   connectionId: string,
+  canonicalRefHash?: (body: LogBodyRef) => Promise<string>,
 ): Promise<FoldWorkspace> {
   const session = newSession();
   const mine = [connectionId, session] as const;
@@ -137,6 +140,14 @@ export async function openFoldWorkspace(
   });
   const where =
     "connection_id = ? AND session = ? AND stream = ? AND pk_hash = ?";
+  const tieKey = "stamp_o = ? AND stamp_r = ? AND ordinal = ?";
+  const tied = canonicalRefHash
+    ? `EXISTS (SELECT 1 FROM ${FOLD_TIES} t
+                WHERE t.connection_id = c.connection_id AND t.session = c.session
+                  AND t.stream = c.stream AND t.pk_hash = c.pk_hash
+                  AND (t.stamp_o,t.stamp_r,t.ordinal) = (c.up_o,c.up_r,COALESCE(c.up_ordinal,0)))`
+    : "0";
+  let sequence = 0;
   const upsert = (
     op: Extract<WireOperation, { kind: "upsert" | "upsert-ref" }>,
   ): SqlStatement[] => {
@@ -147,8 +158,46 @@ export async function openFoldWorkspace(
     const ordinal = op.ordinal ?? null;
     const body = JSON.stringify(byRef ? op.body : op.value);
     const run = utf16Key(op.stamp.r);
+    const stream = utf16Key(op.stream);
+    const tie = [op.stamp.o, run, ordinal ?? 0] as const;
+    const bodyBytes = utf8Length(body);
     return [
       cell(op.stream, op.pkHash),
+      ...(canonicalRefHash
+        ? [
+            {
+              // Sequence zero is the first winner at this stamp. An inline
+              // winner can stand in for earlier inline-only comparisons.
+              sql: `INSERT INTO ${FOLD_TIES}
+                    SELECT connection_id, session, process, stream, pk_hash,
+                           up_o, up_r, COALESCE(up_ordinal,0), 0,
+                           up_first_seen, up_ref, up_hash, up_bytes, up_body
+                      FROM ${FOLD_CELLS}
+                     WHERE ${where} AND (up_o,up_r,COALESCE(up_ordinal,0)) = (?, ?, ?)
+                       AND (up_ref = 1 OR ? = 1)
+                    ON CONFLICT DO NOTHING`,
+              params: [...mine, stream, op.pkHash, ...tie, byRef ? 1 : 0],
+            },
+            {
+              sql: `INSERT INTO ${FOLD_TIES}
+                    SELECT connection_id, session, process, stream, pk_hash,
+                           stamp_o, stamp_r, ordinal, ?, ?, ?, ?, ?, ?
+                      FROM ${FOLD_TIES} WHERE ${where} AND ${tieKey} AND seq = 0`,
+              params: [
+                ++sequence,
+                op.firstSeen,
+                byRef ? 1 : 0,
+                hash,
+                bodyBytes,
+                body,
+                ...mine,
+                stream,
+                op.pkHash,
+                ...tie,
+              ],
+            },
+          ]
+        : []),
       {
         sql: `UPDATE ${FOLD_CELLS}
                  SET up_o = ?, up_r = ?, up_ordinal = ?, up_hash = ?,
@@ -163,10 +212,10 @@ export async function openFoldWorkspace(
           hash,
           op.firstSeen,
           byRef ? 1 : 0,
-          utf8Length(body),
+          bodyBytes,
           body,
           ...mine,
-          utf16Key(op.stream),
+          stream,
           op.pkHash,
           op.stamp.o,
           run,
@@ -175,6 +224,53 @@ export async function openFoldWorkspace(
         ],
       },
     ];
+  };
+
+  const resolveTie = async (row: CellRow): Promise<CellRow> => {
+    if (!row.tied || !canonicalRefHash) return row;
+    const params = [
+      ...mine,
+      row.stream,
+      row.pk_hash,
+      row.up_o,
+      row.up_r,
+      row.up_ordinal ?? 0,
+    ];
+    let after = -1;
+    let bestHash = "";
+    let winner = row;
+    for (;;) {
+      const [candidate] = await db.query<{
+        seq: number;
+        first_seen: number | null;
+        by_ref: number;
+        hash: string;
+        bytes: number;
+      }>(
+        `SELECT seq, first_seen, by_ref, hash, bytes FROM ${FOLD_TIES}
+         WHERE ${where} AND ${tieKey} AND seq > ? ORDER BY seq LIMIT 1`,
+        [...params, after],
+      );
+      if (!candidate) return winner;
+      after = candidate.seq;
+      if (!candidate.by_ref && candidate.hash <= bestHash) continue;
+      const body = await readChunked(db, candidate.bytes, (offset, length) => ({
+        sql: `SELECT substr(CAST(body AS BLOB), ?, ?) FROM ${FOLD_TIES}
+             WHERE ${where} AND ${tieKey} AND seq = ?`,
+        params: [offset, length, ...params, candidate.seq],
+      }));
+      const hash = candidate.by_ref
+        ? await canonicalRefHash(JSON.parse(textOf(body)) as LogBodyRef)
+        : candidate.hash;
+      if (hash <= bestHash) continue;
+      bestHash = hash;
+      winner = {
+        ...row,
+        up_ref: candidate.by_ref,
+        up_first_seen: candidate.first_seen,
+        up_body: body,
+      };
+    }
   };
   const deletion = (
     stream: string,
@@ -243,15 +339,16 @@ export async function openFoldWorkspace(
       return db.query<CellRow>(
         `SELECT stream, pk_hash, up_o, up_r, up_ordinal, up_first_seen, up_ref,
                 del_o, del_r, del_explicit,
-                CAST(up_body AS BLOB) AS up_body, CAST(del_key AS BLOB) AS del_key
-           FROM ${FOLD_CELLS} WHERE ${range}
+                CAST(up_body AS BLOB) AS up_body, CAST(del_key AS BLOB) AS del_key,
+                ${tied} AS tied
+           FROM ${FOLD_CELLS} c WHERE ${range}
           ORDER BY stream, pk_hash LIMIT ${take}`,
         params,
       );
     const [cell] = await db.query<CellRow>(
       `SELECT stream, pk_hash, up_o, up_r, up_ordinal, up_first_seen, up_ref,
-              del_o, del_r, del_explicit, NULL AS up_body, NULL AS del_key
-         FROM ${FOLD_CELLS} WHERE ${range}
+              del_o, del_r, del_explicit, NULL AS up_body, NULL AS del_key, ${tied} AS tied
+         FROM ${FOLD_CELLS} c WHERE ${range}
         ORDER BY stream, pk_hash LIMIT 1`,
       params,
     );
@@ -313,13 +410,19 @@ export async function openFoldWorkspace(
       for (;;) {
         const cells: CellRow[] = await nextCells(after);
         if (cells.length === 0) return;
-        yield cells.flatMap(entriesOf);
+        const entries: WireEntry[] = [];
+        for (const cell of cells)
+          entries.push(...entriesOf(await resolveTie(cell)));
+        yield entries;
         const last: CellRow = cells[cells.length - 1]!;
         after = [last.stream, last.pk_hash];
       }
     },
     close: async () => {
-      await db.batch([deleteSession(FOLD_CELLS, connectionId, session)]);
+      await db.batch([
+        deleteSession(FOLD_CELLS, connectionId, session),
+        deleteSession(FOLD_TIES, connectionId, session),
+      ]);
     },
   };
 }

@@ -50,7 +50,7 @@ import {
   readLogState,
   type LogState,
 } from "./log-apply.js";
-import { putBodiesOutOfLine } from "./log-bodies.js";
+import { canonicalBodyHash, putBodiesOutOfLine } from "./log-bodies.js";
 import { openFoldWorkspace } from "./log-fold-workspace.js";
 import { openSpool, type Spool, type SpooledObject } from "./log-spool.js";
 import { connectionLifetime } from "./purge.js";
@@ -446,7 +446,11 @@ async function compactLogInternal(
       .sort((a, b) => a.position - b.position)
       .map((ref) => ({ ref, bytes: ref.bytes })),
   ];
-  const workspace = await openFoldWorkspace(deps.db, input.connectionId);
+  const workspace = await openFoldWorkspace(
+    deps.db,
+    input.connectionId,
+    (body) => canonicalBodyHash(deps, input.scope, body, maintenance?.signal),
+  );
   try {
     const fetchSource = async (source: Source) =>
       "part" in source

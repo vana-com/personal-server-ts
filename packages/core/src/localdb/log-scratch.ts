@@ -32,6 +32,7 @@
 import type { SqlStatement } from "./driver.js";
 
 export const FOLD_CELLS = "log_fold_cells";
+export const FOLD_TIES = "log_fold_ties";
 export const SPOOL = "log_spool";
 
 /** Every scratch table with its shape; each has `connection_id` as its first column. */
@@ -52,6 +53,16 @@ const SCRATCH: ReadonlyArray<{ table: string; create: string }> = [
   del_o INTEGER, del_r BLOB, del_explicit INTEGER, del_bytes INTEGER,
   up_body TEXT, del_key TEXT,
   PRIMARY KEY (connection_id, session, stream, pk_hash)) WITHOUT ROWID`,
+  },
+  {
+    table: FOLD_TIES,
+    create: `CREATE TABLE IF NOT EXISTS ${FOLD_TIES} (
+  connection_id TEXT NOT NULL, session TEXT NOT NULL, process TEXT NOT NULL,
+  stream BLOB NOT NULL, pk_hash TEXT NOT NULL,
+  stamp_o INTEGER NOT NULL, stamp_r BLOB NOT NULL, ordinal INTEGER NOT NULL,
+  seq INTEGER NOT NULL, first_seen INTEGER, by_ref INTEGER NOT NULL,
+  hash TEXT NOT NULL, bytes INTEGER NOT NULL, body TEXT NOT NULL,
+  PRIMARY KEY (connection_id, session, stream, pk_hash, stamp_o, stamp_r, ordinal, seq)) WITHOUT ROWID`,
   },
   {
     table: SPOOL,
@@ -89,7 +100,7 @@ export function abandonedScratch(): SqlStatement[] {
 
 /** Delete one session's rows of `table`: what a fold or a candidate does when it ends. */
 export function deleteSession(
-  table: typeof FOLD_CELLS | typeof SPOOL,
+  table: typeof FOLD_CELLS | typeof FOLD_TIES | typeof SPOOL,
   connectionId: string,
   session: string,
 ): SqlStatement {
