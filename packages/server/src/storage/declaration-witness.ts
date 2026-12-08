@@ -327,7 +327,14 @@ export async function runDeclarationWitness(
         witness,
         expired,
       });
-      const { connectionId, ...walk } = result;
+      const { connectionId, unreadRows, ...walk } = result;
+      // A pass must have read every record a reader is served and every
+      // connection that still holds records, unless it is deleted.
+      if (
+        walk.verdict === "pass" &&
+        (unreadRows > 0 || walk.checked !== walk.storeRows)
+      )
+        throw new OfflineDeclarationWitnessError("unverifiable_store");
       return settled("stream_sync", {
         ...walk,
         ...(connectionId === undefined

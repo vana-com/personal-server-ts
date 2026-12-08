@@ -106,6 +106,7 @@ async function seedStreamSync(
   rows: readonly Row[],
   identity: { owner: string; network: string } = { owner, network },
   path = localDatabaseFile(root, owner, network),
+  deleteIntents: readonly string[] = [],
 ): Promise<void> {
   mkdirSync(join(root, "localdb"), { recursive: true });
   const db = await openLocalDb(openBetterSqlite3(path), {
@@ -134,6 +135,11 @@ async function seedStreamSync(
         ],
       });
     });
+    for (const pending of deleteIntents)
+      statements.push({
+        sql: "INSERT INTO delete_intents (connector, delete_id, intent) VALUES (?, 'd1', '{}')",
+        params: [pending],
+      });
     await db.batch(statements);
   } finally {
     await db.close();
@@ -217,6 +223,37 @@ describe("declaration witness for an owner switched to stream sync", () => {
     // Rows the reader does not serve (an inactive connection) still count.
     await seedStreamSync(valid(3).map((row) => ({ ...row, state: "absent" })));
     await expect(run()).rejects.toMatchObject({ code: "unverifiable_store" });
+  });
+
+  it("refuses a pass while a connection it could not read still holds records", async () => {
+    // One readable connection passes; a sibling under another key (foreign)
+    // holds a record the new schema rejects. The walk cannot read it.
+    await seedStreamSync([
+      ...valid(3),
+      {
+        connector,
+        ns: "0123456789abcdef",
+        state: "foreign",
+        body: { id: "x", count: "PRIVATE_VALUE" },
+      },
+    ]);
+    await expect(run()).rejects.toMatchObject({ code: "unverifiable_store" });
+  });
+
+  it("does not count a connector whose delete is pending", async () => {
+    // A pending delete hides the connector from every reader.
+    await seedStreamSync(
+      [...valid(3, sibling), ...valid(2)],
+      { owner, network },
+      localDatabaseFile(root, owner, network),
+      [sibling],
+    );
+    await expect(run()).resolves.toEqual({
+      verdict: "pass",
+      checked: 2,
+      store: "stream_sync",
+      storeRows: 2,
+    });
   });
 
   it("passes with checked: 0 only when the store holds no records for the source", async () => {
