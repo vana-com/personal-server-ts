@@ -100,6 +100,19 @@ export function assertPolicyGrantLive(
 /** Auth-result sentinels; see the reserved-grantId check below. */
 export const SENTINEL_GRANT_IDS = new Set(["owner", "policy-bypass"]);
 
+/** Grant authority that stays stable as payment and chain settlement advance. */
+export function dataReadGrantRevision(grant: GatewayGrantResponse): string {
+  return JSON.stringify([
+    grant.id,
+    grant.grantVersion,
+    grant.grantorAddress,
+    grant.granteeId,
+    grant.expiresAt,
+    [...grant.scopes].sort(),
+    grant.permissions ?? null,
+  ]);
+}
+
 export async function verifyDataReadPolicy(
   input: DataReadPolicyInput,
   ports: DataReadPolicyPorts,

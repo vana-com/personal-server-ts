@@ -3534,6 +3534,107 @@ describe("X402 payment on GET /v1/data/:scope", () => {
     expect(gatewayFetch).not.toHaveBeenCalled();
   });
 
+  it("replays the exact finalized-view payment with the original receipt and refuses a changed query or view", async () => {
+    const scope = "instagram.profile";
+    let finalizedView = "finalized-view-a";
+    const liveGrant = paidGrant();
+    const payments = new Map<string, object>();
+    const gatewayFetch = vi.fn(async (_url: string, init: RequestInit) => {
+      const request = String(init.body);
+      let receipt = payments.get(request);
+      if (receipt) return Response.json(receipt);
+      receipt = { success: true, paidAt: "2026-01-21T10:00:05Z" };
+      payments.set(request, receipt);
+      throw new Error("gateway accepted the debit, but its reply was lost");
+    });
+    vi.stubGlobal("fetch", gatewayFetch);
+    const open = () =>
+      createX402App({
+        accountStorageMode: fixedOwnedAccountStorageMode("switched"),
+        gateway: createMockGateway({ getGrant: vi.fn(async () => liveGrant) }),
+        streamSyncRead: {
+          resolve: async () => ({
+            kind: "view",
+            connector: "instagram",
+            ns: "",
+            cursor: "head",
+            finalizedView,
+            served: { scope: "pdpp.instagram~", version: 1 },
+            body: new Response(JSON.stringify({ data: { username: "test" } }))
+              .body!,
+          }),
+        },
+      });
+    const initial = open();
+    const challenge = await getNoPayment(initial, scope);
+    expect(challenge.status).toBe(402);
+    const {
+      accepts: [accept],
+    } = await challenge.json();
+    const signature = await builderWallet.signTypedData({
+      domain: escrowPaymentDomain(gatewayConfig),
+      types: GENERIC_PAYMENT_TYPES,
+      primaryType: "GenericPayment",
+      message: {
+        ...accept.message,
+        amount: BigInt(accept.amount),
+        paymentNonce: BigInt(accept.message.paymentNonce),
+      },
+    });
+    const header = encodePaymentHeader({
+      x402Version: 1,
+      scheme: accept.scheme,
+      network: accept.network,
+      payload: {
+        message: accept.message,
+        accessRecord: accept.accessRecord,
+        signature,
+      },
+    });
+
+    const lost = await getWithPayment(initial, scope, header);
+    expect(lost.status).toBe(503);
+    expect(gatewayFetch).toHaveBeenCalledTimes(1);
+
+    // Recording the first charge changes the current fee. The exact replay
+    // still submits its original signed amount to retrieve its receipt.
+    liveGrant.paymentStatus = "paid";
+    liveGrant.fee.totalDue = liveGrant.fee.dataAccessFee;
+    const restarted = open();
+    const replay = await getWithPayment(restarted, scope, header);
+    expect(replay.status).toBe(200);
+    expect(await replay.json()).toEqual({ data: { username: "test" } });
+    expect(JSON.parse(atob(replay.headers.get("x-payment-response")!))).toEqual(
+      [...payments.values()][0],
+    );
+    expect(payments.size).toBe(1);
+
+    const auth = await buildWeb3SignedHeader({
+      wallet: builderWallet,
+      aud: SERVER_ORIGIN,
+      method: "GET",
+      uri: `/${scope}`,
+      grantId: GRANT_FOR_X402,
+    });
+    const changedQuery = await restarted.request(
+      `/${scope}?requireComplete=true`,
+      {
+        headers: { Authorization: auth, "X-PAYMENT": header },
+      },
+    );
+    expect(changedQuery.status).toBe(409);
+
+    finalizedView = "finalized-view-b";
+    const changedView = await getWithPayment(restarted, scope, header);
+    expect(changedView.status).toBe(409);
+
+    finalizedView = "finalized-view-a";
+    liveGrant.grantVersion = "2";
+    const changedGrant = await getWithPayment(restarted, scope, header);
+    expect(changedGrant.status).toBe(409);
+    expect(gatewayFetch).toHaveBeenCalledTimes(2);
+  });
+
   it("returns 402 with a fresh challenge when X-PAYMENT is absent", async () => {
     const app = createX402App();
     const ingestRes = await ingest(app, "instagram.profile", {

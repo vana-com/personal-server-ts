@@ -1,3 +1,4 @@
+import { ProtocolError } from "../errors/catalog.js";
 import { acceptedRevision } from "./log-accepted-read.js";
 import { createRecordQuery } from "./query.js";
 import {
@@ -18,6 +19,7 @@ import {
 } from "../stream-sync/ports.js";
 import {
   ensureRegisteredRead,
+  finalizedReadBasis,
   registeredReadPosition,
 } from "./registered-read.js";
 import { applyConnection } from "./apply.js";
@@ -547,16 +549,42 @@ export function createLocalResolver(
     if (input.cursor !== null && input.cursor !== cursor)
       return { kind: "cursor_stale" };
 
+    const selectedStreams = installed.map((s) => s.stream);
+    const finalized =
+      viewType === "finalized"
+        ? await finalizedReadBasis(
+            deps,
+            connection.connection_id,
+            selectedStreams,
+          )
+        : null;
     const position = input.requireRegistered
-      ? await registeredReadPosition(
-          deps,
-          connection.connection_id,
-          installed.map((s) => s.stream),
-        )
+      ? viewType === "finalized"
+        ? (finalized?.position ?? null)
+        : await registeredReadPosition(
+            deps,
+            connection.connection_id,
+            selectedStreams,
+          )
       : null;
     if (input.requireRegistered && position === null)
       return { kind: "read_not_registered" };
 
+    const assertFinalized = finalized
+      ? async () => {
+          const live = await finalizedReadBasis(
+            deps,
+            connection.connection_id,
+            selectedStreams,
+          );
+          if (live?.identity !== finalized.identity)
+            throw new ProtocolError(
+              409,
+              "CURSOR_STALE",
+              "The finalized read view changed",
+            );
+        }
+      : undefined;
     const servedStream = servedStreamOf(candidate.target);
     const head = installed.find((s) => s.stream === servedStream)!;
     const view = (
@@ -567,6 +595,8 @@ export function createLocalResolver(
       connector: connection.connector,
       ns: connection.ns,
       cursor,
+      ...(finalized && { finalizedView: finalized.identity }),
+      assertCurrent: assertFinalized ?? assertCurrent,
       ...(installed.some((s) => !complete(s, connection))
         ? { complete: false as const }
         : {}),

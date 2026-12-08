@@ -1386,6 +1386,10 @@ export function mcpStreamableHttpRoutes(deps: McpRouteDeps): Hono {
       };
     }
 
+    // A switched read selects its finalized body before the shared handler
+    // settles payment. Legacy direct storage still settles in the auth port.
+    const sharedPayment =
+      baseDeps.accountStorageMode?.read() === "switched" ? payment : undefined;
     const auth = createMcpSessionAuthPort({
       builderAddress: session.builderAddress,
       grantId: session.grantId,
@@ -1393,7 +1397,7 @@ export function mcpStreamableHttpRoutes(deps: McpRouteDeps): Hono {
       grantVerifier: deps.gateway,
       serverOwner: deps.serverOwner,
       runtimeAvailability: deps.runtimeAvailability,
-      payment,
+      payment: sharedPayment ? undefined : payment,
     });
     const { connection, account } = buildMcpSessionConnection(session);
     // Revocation is checked on every session request, not only on data reads:
@@ -1412,7 +1416,7 @@ export function mcpStreamableHttpRoutes(deps: McpRouteDeps): Hono {
     const readClient = createMcpDataReadClient({
       serverOrigin: resolveOrigin(deps.serverOrigin),
       granteeAccount: account,
-      dataApiDeps: { ...baseDeps, auth },
+      dataApiDeps: { ...(sharedPayment?.dataApiDeps ?? baseDeps), auth },
       // Paid session: mark reads as x402-enforced so tools skip any
       // payment-bypassing shortcut (e.g. the searchScopeIndex preview path).
       enforcesPayment: Boolean(payment),

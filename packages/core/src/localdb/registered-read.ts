@@ -3,8 +3,8 @@ import { ELIGIBLE_CHANGE } from "./publication-work.js";
 import type { LocalSyncDeps } from "./deps.js";
 
 /**
- * A read may attest the accepted log only while none of its input streams
- * has unpublished edits. Apply preserves such edits over remote rows; a
+ * A read on the legacy log may attest acceptance only while none of its
+ * input streams has unpublished edits. Apply preserves such edits over remote rows; a
  * stream's installed head counter alone therefore cannot prove coverage.
  *
  * Publication advances publish_watermark and log_state in the acceptance
@@ -18,19 +18,10 @@ export async function registeredReadPosition(
   streams: readonly string[],
 ): Promise<number | null> {
   if (streams.length === 0) return null;
-  if (deps.replication) {
-    const [head] = await deps.db.query<{ position: number }>(
-      `SELECT f.position FROM log_final_slots f
-        JOIN connections c ON c.connection_id=f.connection_id AND c.generation=f.generation
-        WHERE f.connection_id=? AND c.control_state='active' AND c.deleted_at IS NULL
-          AND NOT EXISTS (SELECT 1 FROM delete_intents d WHERE d.connector=c.connector)
-          AND ?=(SELECT COUNT(*) FROM log_final_heads h
-            WHERE h.connection_id=f.connection_id AND h.generation=f.generation AND h.complete=1
-              AND h.stream IN (${streams.map(() => "?").join(",")}))`,
-      [connectionId, streams.length, ...streams],
+  if (deps.replication)
+    return (
+      (await finalizedReadBasis(deps, connectionId, streams))?.position ?? null
     );
-    return head?.position ?? null;
-  }
   const [row] = await deps.db.query<{ position: number }>(
     `SELECT l.position FROM log_state l WHERE l.connection_id=? AND l.position>0
        AND NOT EXISTS (SELECT 1 FROM log_keyed_pending k WHERE k.connection_id=l.connection_id)
@@ -42,6 +33,49 @@ export async function registeredReadPosition(
     [connectionId, ...streams],
   );
   return row?.position ?? null;
+}
+
+/** The signed finalized slot and any local erasure that changed its fold. */
+export async function finalizedReadBasis(
+  deps: Pick<LocalSyncDeps, "db">,
+  connectionId: string,
+  streams: readonly string[],
+) {
+  if (!streams.length) return null;
+  const [head] = await deps.db.query<{
+    position: number;
+    generation: number;
+    data_hash: string;
+    metadata_hash: string;
+    suppressed: string;
+  }>(
+    `SELECT f.position, f.generation, f.data_hash, f.metadata_hash,
+        COALESCE((SELECT group_concat(length(stream) || ':' || stream || pk_hash) FROM (
+          SELECT stream, pk_hash FROM log_owner_suppression d
+          WHERE d.connection_id=f.connection_id AND d.stream IN (${streams.map(() => "?").join(",")})
+          ORDER BY stream, pk_hash
+        )), '') AS suppressed
+      FROM log_final_slots f
+      JOIN connections c ON c.connection_id=f.connection_id AND c.generation=f.generation
+      WHERE f.connection_id=? AND c.control_state='active' AND c.deleted_at IS NULL
+        AND NOT EXISTS (SELECT 1 FROM delete_intents d WHERE d.connector=c.connector)
+        AND ?=(SELECT COUNT(*) FROM log_final_heads h
+          WHERE h.connection_id=f.connection_id AND h.generation=f.generation AND h.complete=1
+            AND h.stream IN (${streams.map(() => "?").join(",")}))`,
+    [...streams, connectionId, streams.length, ...streams],
+  );
+  if (!head) return null;
+  return {
+    position: head.position,
+    identity: JSON.stringify([
+      connectionId,
+      head.generation,
+      head.position,
+      head.data_hash,
+      head.metadata_hash,
+      head.suppressed,
+    ]),
+  };
 }
 
 /** Try the existing publisher once; the caller reselects its body afterwards. */
