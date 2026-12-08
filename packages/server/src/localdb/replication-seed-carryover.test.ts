@@ -1,5 +1,17 @@
 import { createHash } from "node:crypto";
 import { afterEach, expect, it, vi } from "vitest";
+import {
+  createMemoryRecordStore,
+  createStreamDeclarationRegistry,
+} from "@opendatalabs/personal-server-ts-core/storage/pdpp-records";
+import { createFixtureAuthorizationService } from "@opendatalabs/personal-server-ts-core/ports/pdpp-auth.test-utils";
+import type { LocalSync } from "../../../core/src/localdb/sync.js";
+import type { PdppTokenContext } from "@opendatalabs/personal-server-ts-core/ports/pdpp-auth";
+import {
+  decodeCursor,
+  encodeCursor,
+} from "../../../core/src/storage/pdpp-records/cursor.js";
+import { pdppRecordsRoutes } from "../../../core/src/pdpp-http/pdpp-records.js";
 import { readAttempt } from "../../../core/src/localdb/log-attempt.js";
 import { publishLog } from "../../../core/src/localdb/log-publish.js";
 import type { SqlDriver } from "../../../core/src/localdb/driver.js";
@@ -17,6 +29,7 @@ import {
 import {
   closeWorldDrivers,
   CONTROL,
+  CONNECTOR,
   LOG,
   OWNER,
   tempDbFile,
@@ -31,6 +44,7 @@ async function fixture() {
   const attempts: StreamLogAttempt[] = [];
   const receipts = new Map<number, StreamLogAcceptance>();
   const interrupts = new Set<number>();
+  const awaitingFinality = new Set<number>();
   const cutover: NonNullable<LocalSyncDeps["cutover"]> = {
     replication: {
       environment: "test",
@@ -60,7 +74,10 @@ async function fixture() {
         return receipt.signature === "0xface";
       },
       async verifyFinality(receipt) {
-        return receipt.disposition?.block.number === receipt.position;
+        return (
+          !awaitingFinality.has(receipt.position) &&
+          receipt.disposition?.block.number === receipt.position
+        );
       },
       async writerAuthority() {
         return "current";
@@ -133,7 +150,7 @@ async function fixture() {
   const writer = await w.device("writer", { dbFile: tempDbFile(), cutover });
   const peer = (options?: Parameters<typeof w.device>[1]) =>
     w.device("peer", { ...options, cutover });
-  return { w, writer, peer, attempts, interrupts, objects };
+  return { w, writer, peer, attempts, awaitingFinality, interrupts, objects };
 }
 
 function keys(device: { db: SqlDriver }, lifetime: string) {
@@ -301,3 +318,220 @@ it.each(["present", "missing", "corrupt", "unavailable"] as const)(
     expect(await keys(second, activation.lifetime)).toHaveLength(1);
   },
 );
+
+const grantLink = () => ({ connector: CONNECTOR, namespace: "" });
+const grantPage = { instanceIds: ["handle"], limit: 1 };
+
+async function sourceHistory(sync: LocalSync) {
+  const readSource = await sync.recordsForSource({
+    sourceId: `https://registry.pdpp.dev/sources/${CONNECTOR}`,
+    connector: CONNECTOR,
+    instance: "handle",
+    stream: "s0",
+    primaryKey: ["id"],
+  });
+  if (!readSource) throw new Error("Grant source is unavailable");
+  return (options: Parameters<ReturnType<LocalSync["changesFor"]>>[1]) =>
+    readSource(({ recordHistory }) => recordHistory!("s0", options));
+}
+
+it("resumes a source-bound grant page at the seed basis and delivers later accepted changes once", async () => {
+  const { writer, awaitingFinality } = await fixture();
+  await writer.run("older", [{ stream: "s0", id: "a", v: 1 }]);
+  await writer.cycle();
+  await writer.run("basis", [
+    { stream: "s0", id: "a", v: 2 },
+    { stream: "s0", id: "b" },
+    { stream: "s0", id: "c" },
+  ]);
+  await writer.cycle();
+  const first = await (await sourceHistory(writer.sync))(grantPage);
+
+  expect(first.data.map((row) => row.recordKey)).toEqual(["a"]);
+  expect(first.nextCursor).toBeDefined();
+
+  const activation = await writer.sync.seedReplicationLifetime({
+    connectionId: CONTROL,
+  });
+  expect(activation.kind).toBe("activated");
+  if (activation.kind !== "activated")
+    throw new Error("Seed was not activated");
+  await writer.sync.apply();
+  awaitingFinality.add(2);
+  await writer.run("later", [{ stream: "s0", id: "aa" }], { full: false });
+  await writer.cycle();
+  const { sync } = await writer.restart();
+
+  const read = await sourceHistory(sync);
+  const second = await read({ ...grantPage, cursor: first.nextCursor });
+  expect(second.data.map((row) => row.recordKey)).toEqual(["b"]);
+  expect(second.nextCursor).toBeDefined();
+  const third = await read({ ...grantPage, cursor: second.nextCursor });
+  expect(third.data.map((row) => row.recordKey)).toEqual(["c"]);
+  const translated = decodeCursor(third.nextChangesSince!);
+  expect(translated).toMatchObject({ lifetimes: [activation.lifetime] });
+  const legacy = decodeCursor(first.nextCursor!);
+  if (translated.kind !== "changes_since" || legacy.kind !== "changes_since")
+    throw new Error("Unexpected grant cursor kind");
+  expect(translated.horizon).not.toBe(legacy.horizon);
+  const { lifetimes: _lifetimes, ...withoutLifetimeTag } = legacy;
+  expect(
+    (
+      await read({ ...grantPage, cursor: encodeCursor(withoutLifetimeTag) })
+    ).data.map((row) => row.recordKey),
+  ).toEqual(["b"]);
+  const later = await read({
+    ...grantPage,
+    changesSince: third.nextChangesSince,
+  });
+  expect(later.data.map((row) => row.recordKey)).toEqual(["aa"]);
+  expect(
+    await read({ ...grantPage, changesSince: later.nextChangesSince }),
+  ).toMatchObject({ data: [] });
+
+  const invalid = [
+    { ...translated, lifetimes: ["some-other-connection"] },
+    { ...legacy, horizon: String(Number(legacy.horizon) + 1) },
+    { ...legacy, epoch: translated.epoch },
+  ];
+  for (const binding of invalid)
+    await expect(
+      read({ ...grantPage, cursor: encodeCursor(binding) }),
+    ).rejects.toMatchObject({ reason: "lifetime-switched" });
+});
+
+it("expires a grant cursor when genesis also includes work absent from the legacy reader", async () => {
+  const { writer, peer } = await fixture();
+  await writer.run(
+    "basis",
+    ["a", "b"].map((id) => ({ stream: "s0", id })),
+  );
+  await writer.cycle();
+  const reader = await peer();
+  await reader.sync.apply();
+  const read = reader.sync.changesFor(grantLink);
+  const first = await read("s0", grantPage);
+  expect(first.data.map((row) => row.recordKey)).toEqual(["a"]);
+  expect(first.nextCursor).toBeDefined();
+
+  await writer.run("unpublished", [{ stream: "s0", id: "aa" }], {
+    full: false,
+  });
+  expect(
+    await writer.sync.seedReplicationLifetime({ connectionId: CONTROL }),
+  ).toMatchObject({ kind: "activated" });
+  await reader.sync.apply();
+  await expect(
+    read("s0", { ...grantPage, cursor: first.nextCursor }),
+  ).rejects.toMatchObject({ reason: "lifetime-switched" });
+  const restarted = await read("s0", { ...grantPage, limit: 10 });
+  expect(restarted.data.map((row) => row.recordKey)).toEqual(["a", "aa", "b"]);
+});
+
+it("expires at the signed basis when a legacy seen stamp did not survive the fold", async () => {
+  const { writer } = await fixture();
+  const observation = { stream: "s0", id: "a" };
+  await writer.run("older", [observation]);
+  await writer.cycle();
+  await writer.run("refresh", [observation, { stream: "s0", id: "b" }]);
+  await writer.cycle();
+  const read = writer.sync.changesFor(grantLink);
+  const first = await read("s0", grantPage);
+  expect(first.data[0]?.recordKey).toBe("a");
+  expect(first.nextCursor).toBeDefined();
+
+  expect(
+    await writer.sync.seedReplicationLifetime({ connectionId: CONTROL }),
+  ).toMatchObject({ kind: "activated" });
+  await writer.sync.apply();
+  const fresh = await read("s0", grantPage);
+  expect(fresh.data[0]?.recordKey).toBe("a");
+  expect(fresh.data[0]!.emittedAt < first.data[0]!.emittedAt).toBe(true);
+  await expect(
+    read("s0", { ...grantPage, cursor: first.nextCursor }),
+  ).rejects.toMatchObject({ reason: "lifetime-switched" });
+});
+
+it("reports a typed expiry for a grant behind the seed and still rejects a revoked grant", async () => {
+  const { writer } = await fixture();
+  await writer.run("formerly", [{ stream: "s0", id: "a" }]);
+  await writer.cycle();
+
+  const tokens: Record<string, PdppTokenContext> = {
+    token: {
+      active: true,
+      tokenKind: "client",
+      subjectId: OWNER,
+      grant: {
+        version: "0.1.0",
+        grant_id: "g",
+        issued_at: "2026-12-01T00:00:00Z",
+        subject: { id: OWNER },
+        client: { client_id: "client" },
+        source: { kind: "provider_native", id: "source" },
+        source_declaration: { version: "1" },
+        purpose_code: "test",
+        access_mode: "continuous",
+        streams: [{ name: "s0", instance_ids: ["handle"], fields: ["id"] }],
+      },
+    },
+  };
+  const store = createMemoryRecordStore();
+  try {
+    const app = pdppRecordsRoutes({
+      store,
+      accountStorageMode: { owner: OWNER, read: () => "switched" },
+      auth: createFixtureAuthorizationService(tokens),
+      declarations: createStreamDeclarationRegistry([
+        {
+          name: "s0",
+          semantics: "mutable_state",
+          primaryKey: ["id"],
+          cursorField: "emitted_at",
+          requiredFields: ["id"],
+        },
+      ]),
+      recordQuery: writer.sync.recordsFor(grantLink),
+      recordHistory: writer.sync.changesFor(grantLink),
+    });
+    const get = (token: string) =>
+      app.request(
+        `/streams/s0/records?changes_since=${encodeURIComponent(token)}`,
+        { headers: { Authorization: "Bearer token" } },
+      );
+    const initial = await get("beginning");
+    expect(initial.status).toBe(200);
+    const checkpoint = (await initial.json()).next_changes_since;
+    expect(checkpoint).toEqual(expect.any(String));
+
+    await writer.run("basis", [{ stream: "s0", id: "b" }], { full: false });
+    await writer.cycle();
+    const atBasis = (await (await get("beginning")).json()).next_changes_since;
+    expect(atBasis).toEqual(expect.any(String));
+    expect(
+      await writer.sync.seedReplicationLifetime({ connectionId: CONTROL }),
+    ).toMatchObject({ kind: "activated" });
+    await writer.sync.apply();
+    const expired = await get(checkpoint);
+    expect(expired.status).toBe(410);
+    expect((await expired.json()).error.code).toBe("cursor_expired");
+    expect(expired.headers.get("PDPP-Refusal-Reason")).toBe(
+      "lifetime-switched",
+    );
+    const resumed = await get(atBasis);
+    expect(resumed.status).toBe(200);
+    expect((await resumed.json()).data).toEqual([]);
+
+    tokens.token = {
+      active: false,
+      tokenKind: "client",
+      subjectId: OWNER,
+      inactiveReason: "grant_revoked",
+    };
+    const revoked = await get(atBasis);
+    expect(revoked.status).toBe(401);
+    expect((await revoked.json()).error.code).toBe("grant_revoked");
+  } finally {
+    store.close();
+  }
+});

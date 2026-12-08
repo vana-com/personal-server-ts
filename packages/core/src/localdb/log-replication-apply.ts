@@ -1,4 +1,5 @@
 import { installLogAttachments } from "./log-attachments.js";
+import { pinGenesisCursorHorizon } from "./log-cutover-cursors.js";
 import { assertCertifiedBase } from "./log-finalized-view.js";
 import { previewTouches, suppressedKeys } from "./log-owner-suppression.js";
 import { settleAttempt } from "./log-attempt.js";
@@ -351,6 +352,9 @@ export async function applyReplicatedLog(
         "final",
         receipt.acceptedAt,
       ),
+      ...(position === 1 && !historyOnly
+        ? await pinGenesisCursorHorizon(deps.db, connectionId, receipt)
+        : []),
       ...streams.map((meta) => ({
         sql: "INSERT OR REPLACE INTO log_final_heads VALUES (?,?,?,?,?,?,?,?,?,?)",
         params: [

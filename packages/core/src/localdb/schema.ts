@@ -891,6 +891,10 @@ END`,
   LOG_CUSTODY_INVENTORY_SCHEMA,
   LOG_RECONNECT_SCHEMA,
   ["ALTER TABLE log_cutovers ADD COLUMN seed_report TEXT"],
+  [
+    "ALTER TABLE log_cutovers ADD COLUMN legacy_cursor_horizon INTEGER",
+    "ALTER TABLE log_cutovers ADD COLUMN genesis_cursor_horizon INTEGER",
+  ],
   OWNER_RECORD_ACCEPTANCE_SCHEMA,
 ];
 

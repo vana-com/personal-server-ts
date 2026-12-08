@@ -32,6 +32,10 @@ import {
 import { createImportLedger } from "../../../core/src/localdb/import-ledger.js";
 import { migrate } from "../../../core/src/localdb/migrate.js";
 import { LOG_APPLY_JOURNAL_SCHEMA } from "../../../core/src/localdb/log-apply-journal.js";
+import {
+  LEGACY_READER_VERSION,
+  readSchemaExtension,
+} from "../../../core/src/localdb/reader-floor.js";
 import { MIGRATIONS } from "../../../core/src/localdb/schema.js";
 import { unwriteRefusedRun } from "../../../core/src/localdb/unwrite.js";
 import type { ImportSource } from "../../../core/src/localdb/legacy-import-types.js";
@@ -129,6 +133,8 @@ const dropReplicationSchema = [
   { sql: "DROP VIEW log_accepted_heads" },
   { sql: "DROP TRIGGER suppress_run_rows_insert" },
   ...[
+    "log_custody_closed",
+    "log_custody_inventory",
     "log_cutovers",
     "log_attachment_refs",
     "log_owner_suppression",
@@ -1202,8 +1208,9 @@ describe("view changes", () => {
 
     const upgraded = await device(s, "a", { driver: raw });
     expect(await upgraded.db.query("PRAGMA user_version")).toEqual([
-      { user_version: 55 },
+      { user_version: LEGACY_READER_VERSION },
     ]);
+    expect(await readSchemaExtension(upgraded.db)).toBe(MIGRATIONS.length);
     const tables = (
       await upgraded.db.query<{ name: string; sql: string }>(
         "SELECT name, sql FROM sqlite_master WHERE type = 'table'",
@@ -1322,8 +1329,9 @@ describe("view changes", () => {
     ]);
     await migrate(raw);
     expect(await raw.query("PRAGMA user_version")).toEqual([
-      { user_version: 55 },
+      { user_version: LEGACY_READER_VERSION },
     ]);
+    expect(await readSchemaExtension(raw)).toBe(MIGRATIONS.length);
   });
 
   it("(g) a listener that syncs or reads does not loop, and sees the commit", async () => {

@@ -455,7 +455,7 @@ function requestId(): string {
 function toPdppError(err: unknown): PdppError {
   if (err instanceof PdppError) return err;
   if (err instanceof CursorExpiredError) {
-    return new PdppError("cursor_expired", "changes_since cursor has expired");
+    return new PdppError("cursor_expired", err.message, { reason: err.reason });
   }
   // Two distinct classes reach here and both mean "this cursor is not usable":
   // the stores throw `InvalidCursorError` (decoded fine, but wrong order or

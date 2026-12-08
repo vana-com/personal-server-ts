@@ -581,7 +581,15 @@ export function createGrantHistory(
     const removals = options.removals === true;
     // An owner session's effective `fields`/`view` projection, if any.
     const projected = options.fields !== undefined;
-    const targets: { instance: string; id: string; generation: number }[] = [];
+    const targets: {
+      instance: string;
+      id: string;
+      generation: number;
+      legacyId: string;
+      legacyGeneration: number | null;
+      legacyHorizon: number | null;
+      genesisHorizon: number | null;
+    }[] = [];
     for (const instance of instances) {
       const resolved = link(instance, stream);
       if (!resolved) {
@@ -589,18 +597,46 @@ export function createGrantHistory(
           return { data: [], hasMore: false };
         throw new CursorExpiredError();
       }
-      const id = controlScope(resolved.connector, resolved.namespace);
-      const [row] = await db.query<{ generation: number }>(
-        `SELECT generation FROM connections WHERE connection_id=? AND control_state='active'
-        AND NOT EXISTS (SELECT 1 FROM delete_intents WHERE connector=connections.connector)`,
-        [id],
+      const legacyId = controlScope(resolved.connector, resolved.namespace);
+      const [row] = await db.query<{
+        id: string | null;
+        generation: number | null;
+        legacy_generation: number | null;
+        legacy_cursor_horizon: number | null;
+        genesis_cursor_horizon: number | null;
+        retired: string | null;
+      }>(
+        `WITH target(legacy_id) AS (VALUES (?))
+        SELECT c.connection_id AS id,c.generation,legacy.generation AS legacy_generation,
+          a.legacy_cursor_horizon,a.genesis_cursor_horizon,a.legacy_id AS retired
+        FROM target t LEFT JOIN log_cutovers a USING (legacy_id)
+        LEFT JOIN connections legacy ON legacy.connection_id=t.legacy_id
+          AND legacy.deleted_at IS NULL
+        LEFT JOIN connections c ON c.connection_id=COALESCE(a.lifetime,t.legacy_id)
+          AND c.control_state='active' AND c.deleted_at IS NULL
+          AND NOT EXISTS (SELECT 1 FROM delete_intents WHERE connector=c.connector)`,
+        [legacyId],
       );
-      if (!row || (await isRetired(db, id))) {
+      if (
+        !row?.id ||
+        row.generation === null ||
+        (await isRetired(db, row.id))
+      ) {
+        if (row?.retired && (options.cursor || options.changesSince))
+          throw new CursorExpiredError("lifetime-switched");
         if (options.purpose === "listing" && !options.cursor)
           return { data: [], hasMore: false };
         throw new CursorExpiredError();
       }
-      targets.push({ instance, id, generation: row.generation });
+      targets.push({
+        instance,
+        id: row.id,
+        generation: row.generation,
+        legacyId,
+        legacyGeneration: row.legacy_generation,
+        legacyHorizon: row.legacy_cursor_horizon,
+        genesisHorizon: row.genesis_cursor_horizon,
+      });
     }
     const [meta] = await db.query<{
       owner: string;
@@ -617,8 +653,9 @@ export function createGrantHistory(
         ? await Promise.all(connectionIds.map(readMode))
         : [readMode];
     const finalized = modes[0] ?? false;
+    const switched = targets.some(({ id, legacyId }) => id !== legacyId);
     if (modes.some((mode) => mode !== finalized))
-      throw new CursorExpiredError();
+      throw new CursorExpiredError(switched ? "lifetime-switched" : undefined);
     const view = recordsView(finalized);
     const revision = await viewRevision?.(connectionIds);
     const rowsTable = ownerView ? "owner_visible_records" : view.rows;
@@ -626,33 +663,54 @@ export function createGrantHistory(
     const confirmationColumns = ownerView
       ? ",r.confirmation,r.accepted_at"
       : "";
-    const signature = JSON.stringify([
-      meta,
-      ...(revision !== undefined
-        ? ["accepted", revision]
-        : finalized
-          ? ["finalized"]
-          : []),
-      ...(ownerView ? ["owner", ownerView.revision] : []),
-      stream,
+    const signatureFor = (
+      selection: readonly {
+        instance: string;
+        id: string;
+        generation: number | null;
+      }[],
+      mode: RecordReadMode,
+      viewRevision?: string,
+      ownerRevision?: string,
+    ) =>
+      JSON.stringify([
+        meta,
+        ...(viewRevision !== undefined
+          ? ["accepted", viewRevision]
+          : mode
+            ? ["finalized"]
+            : []),
+        ...(ownerRevision === undefined ? [] : ["owner", ownerRevision]),
+        stream,
+        selection.map(({ instance, id, generation }) => ({
+          instance,
+          id,
+          generation,
+        })),
+        options.fields?.slice().sort() ?? null,
+        options.purpose ?? "changes",
+        options.order ?? "asc",
+        ...(options.purpose === "listing" ? [options.sort ?? null] : []),
+        options.removals === true,
+      ]);
+    const signature = signatureFor(
       targets,
-      options.fields?.slice().sort() ?? null,
-      options.purpose ?? "changes",
-      options.order ?? "asc",
-      ...(options.purpose === "listing" ? [options.sort ?? null] : []),
-      options.removals === true,
-    ]);
+      finalized,
+      revision,
+      ownerView?.revision,
+    );
+    const lifetimes = JSON.stringify(connectionIds);
     const finalSequence =
       "COALESCE((SELECT seq FROM sqlite_sequence WHERE name='log_final_changes'),0)";
     const finalMark = (at: string) =>
       `COALESCE((SELECT cursor_mark FROM log_final_changes WHERE seq=${at}),
         CASE WHEN ${at}=final_floor THEN final_floor_mark END)`;
-    const mark = (at: string) =>
-      finalized === "accepted"
+    const mark = (at: string, mode: RecordReadMode) =>
+      mode === "accepted"
         ? `CASE WHEN ${at} > ${finalSequence}
           THEN (SELECT cursor_mark FROM log_preview_changes WHERE seq=${at}-${finalSequence})
           ELSE ${finalMark(at)} END`
-        : finalized
+        : mode
           ? finalMark(at)
           : `COALESCE((SELECT cursor_mark FROM record_changes WHERE seq=${at}),
             CASE WHEN ${at}=local_floor AND local_floor=(SELECT change_floor FROM db_meta WHERE id=1)
@@ -661,6 +719,8 @@ export function createGrantHistory(
       end: number,
       start: number | null,
       floor: number,
+      mode: RecordReadMode = finalized,
+      reason?: CursorExpiredError["reason"],
     ) => {
       const [history] = await db.query<{
         origin: string;
@@ -668,11 +728,11 @@ export function createGrantHistory(
         start_mark: string | null;
       }>(
         `WITH positions(last, first) AS (VALUES (?, ?))
-        SELECT origin,${mark("last")} AS end_mark,${mark("first")} AS start_mark
+        SELECT origin,${mark("last", mode)} AS end_mark,${mark("first", mode)} AS start_mark
         FROM local_cursor_history, positions WHERE id=1`,
         [end, start],
       );
-      if (!history) throw new CursorExpiredError();
+      if (!history) throw new CursorExpiredError(reason);
       // An empty history or a completely compacted baseline has no row to
       // mark. A token issued at a retained row cannot inherit that marker.
       if (
@@ -682,15 +742,15 @@ export function createGrantHistory(
           start !== floor &&
           start !== 0)
       )
-        throw new CursorExpiredError();
+        throw new CursorExpiredError(reason);
       return [history.origin, history.end_mark, history.start_mark] as const;
     };
-    const clock = async () => {
+    const clock = async (selected = view) => {
       const [row] = await db.query<{
         seq: number;
         floor: number;
-      }>(`SELECT ${view.sequence} AS seq,
-        MAX(${view.compacted},COALESCE((SELECT MIN(seq)-1 FROM ${view.floor}),(SELECT seq FROM sqlite_sequence WHERE name='${view.floor}'),0)) AS floor`);
+      }>(`SELECT ${selected.sequence} AS seq,
+        MAX(${selected.compacted},COALESCE((SELECT MIN(seq)-1 FROM ${selected.floor}),(SELECT seq FROM sqlite_sequence WHERE name='${selected.floor}'),0)) AS floor`);
       return row!;
     };
     const now = await clock();
@@ -699,18 +759,70 @@ export function createGrantHistory(
       offset = 0;
     const token = options.cursor ?? options.changesSince;
     let tokenEpoch: string | undefined;
+    let translated = false;
     if (token) {
       // Malformed syntax keeps the protocol's 400; a valid but obsolete
       // snapshot below is 410 and requires a fresh listing.
       const payload = decodeCursor(token);
-      if (
-        payload.kind !== "changes_since" ||
-        payload.query !== signature ||
-        payload.stream !== stream
-      )
+      if (payload.kind !== "changes_since" || payload.stream !== stream)
         throw new CursorExpiredError();
+      let pinned = Number(payload.horizon);
       tokenEpoch = payload.epoch;
-      const pinned = Number(payload.horizon);
+      const translate =
+        payload.lifetimes === undefined
+          ? switched && payload.query !== signature
+          : JSON.stringify(payload.lifetimes) !== lifetimes;
+      if (translate) {
+        const legacy = targets.map(
+          ({ instance, legacyId, legacyGeneration }) => ({
+            instance,
+            id: legacyId,
+            generation: legacyGeneration,
+          }),
+        );
+        const genesis = targets[0]?.genesisHorizon;
+        const legacyIds = legacy.map(({ id }) => id);
+        if (
+          !finalized ||
+          ownerView ||
+          !Number.isSafeInteger(pinned) ||
+          genesis == null ||
+          (payload.lifetimes !== undefined &&
+            JSON.stringify(payload.lifetimes) !== JSON.stringify(legacyIds)) ||
+          targets.some(
+            (target) =>
+              target.id === target.legacyId ||
+              target.legacyGeneration === null ||
+              target.legacyHorizon !== pinned ||
+              target.genesisHorizon !== genesis ||
+              target.generation !== 1,
+          ) ||
+          // A delta page still needs the old lower horizon, which genesis
+          // cannot reconstruct. A completed session only uses its upper bound.
+          (options.cursor && payload.sinceHorizon !== null) ||
+          genesis < now.floor ||
+          genesis > now.seq ||
+          payload.query !==
+            signatureFor(legacy, false, await viewRevision?.(legacyIds))
+        )
+          throw new CursorExpiredError("lifetime-switched");
+        const legacyClock = await clock(recordsView(false));
+        if (pinned < legacyClock.floor || pinned > legacyClock.seq)
+          throw new CursorExpiredError("lifetime-switched");
+        const legacyEpoch = await epochAt(
+          pinned,
+          null,
+          legacyClock.floor,
+          false,
+          "lifetime-switched",
+        );
+        if (payload.epoch !== JSON.stringify(legacyEpoch))
+          throw new CursorExpiredError("lifetime-switched");
+        pinned = genesis;
+        translated = true;
+      } else if (payload.query !== signature) {
+        throw new CursorExpiredError();
+      }
       if (
         !Number.isSafeInteger(pinned) ||
         pinned < now.floor ||
@@ -737,6 +849,7 @@ export function createGrantHistory(
     const epoch = JSON.stringify(marks);
     if (
       token &&
+      !translated &&
       tokenEpoch !==
         (options.cursor
           ? epoch
@@ -757,7 +870,8 @@ export function createGrantHistory(
         const resolved = link(target.instance, stream);
         if (
           !resolved ||
-          controlScope(resolved.connector, resolved.namespace) !== target.id
+          controlScope(resolved.connector, resolved.namespace) !==
+            target.legacyId
         )
           throw new CursorExpiredError();
         if (currentClock.floor > 0) {
@@ -785,8 +899,10 @@ export function createGrantHistory(
           control_state: string;
         }>(
           `SELECT generation,control_state FROM connections WHERE connection_id=?
+          AND deleted_at IS NULL
+          AND connection_id=COALESCE((SELECT lifetime FROM log_cutovers WHERE legacy_id=?),?)
           AND NOT EXISTS (SELECT 1 FROM delete_intents WHERE connector=connections.connector)`,
-          [target.id],
+          [target.id, target.legacyId, target.legacyId],
         );
         if (
           !state ||
@@ -1028,6 +1144,7 @@ export function createGrantHistory(
     const cursor = encodeCursor({
       kind: "changes_since",
       epoch: hasMore ? epoch : JSON.stringify([marks[0], marks[1], null]),
+      lifetimes: connectionIds,
       query: signature,
       stream,
       horizon: String(horizon),
