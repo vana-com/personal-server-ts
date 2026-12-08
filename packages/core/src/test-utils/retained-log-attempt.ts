@@ -16,6 +16,9 @@ export function retainedLogAttemptWriter() {
     async readSlot() {
       return { kind: "absent" };
     },
+    async readHead() {
+      return { kind: "unknown" };
+    },
     async verifyReceipt() {
       return false;
     },

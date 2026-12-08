@@ -10,7 +10,7 @@ import { pinStream, readMark } from "./complete-read.js";
 import { createLinkedRecordQuery } from "./connection-link.js";
 import type { LocalSyncDeps } from "./deps.js";
 import { readerOf } from "./driver.js";
-import { successorId } from "./log-cutover-state.js";
+import { readableId } from "./log-cutover-state.js";
 import { createGrantHistory } from "./query.js";
 import { complete, connectionsOf, loadStreams } from "./read-selection.js";
 
@@ -37,7 +37,7 @@ export async function sourceRecordReader(
   async function held(connector: string) {
     if (!verified(connector)) return undefined;
     const legacyId = controlScope(connector, "");
-    const id = await successorId(db, legacyId);
+    const id = await readableId(db, legacyId);
     const switched = id !== legacyId;
     const mode =
       finalized || (switched && deps.cutover)

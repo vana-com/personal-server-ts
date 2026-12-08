@@ -1,6 +1,6 @@
 import { CursorExpiredError } from "../storage/pdpp-records/types.js";
 import { controlScope } from "@opendatalabs/personal-server-ts-stream-sync";
-import { isRetired, successorId } from "./log-cutover-state.js";
+import { isReadRetired, readableId, readState } from "./log-cutover-state.js";
 import type { SqlReader } from "./driver.js";
 import {
   createCutoverRecordQuery,
@@ -28,13 +28,13 @@ function linkedTarget(
   const target = async (instance: string, stream: string) => {
     const resolved = link(instance, stream);
     if (!resolved || typeof resolved.namespace !== "string") return null;
-    const id = await successorId(
+    const id = await readableId(
       db,
       controlScope(resolved.connector, resolved.namespace),
     );
-    if (await isRetired(db, id)) return null;
+    if (await isReadRetired(db, id)) return null;
     const rows = await db.query<{ generation: number }>(
-      `SELECT generation FROM connections WHERE connection_id=? AND control_state='active'
+      `SELECT generation FROM connections WHERE connection_id=? AND ${readState("connections")}='active'
        AND NOT EXISTS (SELECT 1 FROM delete_intents WHERE connector=connections.connector)`,
       [id],
     );
@@ -55,16 +55,16 @@ function linkedTarget(
       generation: number;
       control_state: string;
     }>(
-      "SELECT generation,control_state FROM connections WHERE connection_id=?",
+      `SELECT generation,${readState("connections")} AS control_state FROM connections WHERE connection_id=?`,
       [target.id],
     );
     const current = link(instance, stream);
     return (
       state?.control_state === "active" &&
-      !(await isRetired(db, target.id)) &&
+      !(await isReadRetired(db, target.id)) &&
       state.generation === target.generation &&
       current !== null &&
-      (await successorId(
+      (await readableId(
         db,
         controlScope(current.connector, current.namespace),
       )) === target.id &&

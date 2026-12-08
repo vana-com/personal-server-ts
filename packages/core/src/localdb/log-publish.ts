@@ -15,11 +15,13 @@ import {
   type AttemptRunCoverage,
 } from "./exact-run-publication.js";
 import { assertCertifiedBase } from "./log-finalized-view.js";
+import { readAttemptFate } from "./log-attempt-fate.js";
 import { suppressionCount } from "./log-owner-suppression.js";
 import {
   attemptId,
   attemptObjects,
   attemptRefusal,
+  clearAttempt,
   discardSuppressedUnsubmittedAttempt,
   submitRetainedAttempt,
   readAttempt,
@@ -981,12 +983,26 @@ export async function uploadSeedAttempt(
   await putSpooled(deps, attempt.scope, objects, false, assertLive, custody);
 }
 
+/** Drop a retained attempt that the signed head or a pending owner delete
+ * supersedes. Nothing durable is lost: its rows are replanned from local state. */
+async function dropAttempt(deps: LocalSyncDeps, id: string, attemptId: string) {
+  const parsed = parseScope(id);
+  if (parsed?.kind !== "control") return;
+  await deps.queue.run(id, "publish", () =>
+    withDeletePublicationFence(deps.db, parsed.connector, async () => {
+      if ((await readAttempt(deps.db, id))?.attemptId === attemptId)
+        await deps.db.batch(clearAttempt(id));
+    }),
+  );
+}
+
 async function publishReplicated(
   deps: LocalSyncDeps,
   replication: StreamLogReplicationEvidence,
   id: string,
   clock: PhaseClock,
   assertLive?: CheckPublicationFence,
+  replanned = false,
 ): Promise<readonly PublishResult[] | undefined> {
   const applyAccepted = async () => {
     await assertLive?.();
@@ -1068,14 +1084,30 @@ async function publishReplicated(
       return undefined;
   }
   const writer = replication.writer;
-  if (
-    !writer ||
-    selected.kind === "unknown" ||
-    (await attemptRefusal(deps.db, id)) !== null
-  )
-    return undefined;
+  if (!writer || selected.kind === "unknown") return undefined;
   // An empty slot read cannot fence an older request that is still in flight.
-  // A suppression stops this sender and leaves settlement to verified control.
+  // The Gateway's signed head can: once the head is past the attempt's
+  // predecessor, the attempt can never be admitted, so it is dropped and the
+  // next pass replans from local state. When the head has not moved and an
+  // owner delete arrived after the attempt was planned, the delete goes first:
+  // the retained attempt is dropped and the replan, which applies the
+  // suppression, takes the slot. Either request can still win a race at the
+  // Gateway. A stale winner is then applied with the suppression still in
+  // force and the delete takes the next slot.
+  if (selected.kind === "absent") {
+    const fate = await readAttemptFate(replication, heldAttempt);
+    const deleted =
+      (await suppressionCount(deps, id)) !== heldAttempt.suppressionCount;
+    if (fate.kind === "moved" || (fate.kind === "unmoved" && deleted)) {
+      await dropAttempt(deps, id, heldAttempt.attemptId);
+      // One replan per pass; a head that keeps moving is the next pass's.
+      return replanned
+        ? undefined
+        : publishReplicated(deps, replication, id, clock, assertLive, true);
+    }
+    if (fate.kind === "unknown" && deleted) return undefined;
+  }
+  if ((await attemptRefusal(deps.db, id)) !== null) return undefined;
   if ((await suppressionCount(deps, id)) !== heldAttempt.suppressionCount)
     return undefined;
   const [connection] = await deps.db.query<{

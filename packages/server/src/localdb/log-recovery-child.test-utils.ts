@@ -71,6 +71,9 @@ if (existsSync(path(acceptedFile)))
   restore(read<StreamLogAttempt>(acceptedFile));
 const evidence: StreamLogReplicationEvidence = {
   environment: "test",
+  async readHead() {
+    return { kind: "unknown" };
+  },
   async readSlot({ position }) {
     if (!existsSync(path(acceptedFile))) return { kind: "absent" };
     const attempt = read<StreamLogAttempt>(acceptedFile);

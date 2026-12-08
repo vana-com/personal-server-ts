@@ -1,4 +1,7 @@
-import { isRetired, connectionUsesReplication } from "./log-cutover-state.js";
+import {
+  isReadRetired,
+  connectionUsesReplication,
+} from "./log-cutover-state.js";
 import { publishLog } from "./log-publish.js";
 import { ELIGIBLE_CHANGE } from "./publication-work.js";
 import type { LocalSyncDeps } from "./deps.js";
@@ -18,7 +21,7 @@ export async function registeredReadPosition(
   connectionId: string,
   streams: readonly string[],
 ): Promise<number | null> {
-  if (streams.length === 0 || (await isRetired(deps.db, connectionId)))
+  if (streams.length === 0 || (await isReadRetired(deps.db, connectionId)))
     return null;
   if (await connectionUsesReplication(deps, connectionId))
     return (

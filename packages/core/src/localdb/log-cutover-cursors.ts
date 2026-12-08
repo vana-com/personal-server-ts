@@ -7,7 +7,38 @@ import {
 import { seenStamp } from "./merge.js";
 import { ELIGIBLE_CHANGE } from "./publication-work.js";
 
-/** Pin the local change clock at the signed legacy head, before fencing the legacy reader. */
+/**
+ * What a cursor issued by the legacy reader can resume against after the
+ * switch. It resumes at its exact place only when the connection had no unsent
+ * edits at switch and the local legacy view matched the signed legacy head.
+ * Otherwise no earlier body can be reproduced, so the reader gets 410
+ * `cursor_expired` and re-reads: no gap and no duplicate. Before-images are
+ * not kept to widen this promise.
+ */
+export type LegacyCursorBasis =
+  | {
+      readonly kind: "exact";
+      readonly horizon: number;
+      readonly mark: string | null;
+    }
+  | { readonly kind: "unproven" };
+
+export function legacyCursorBasis(row: {
+  readonly legacy_cursor_horizon: number | null;
+  readonly legacy_cursor_mark: string | null;
+}): LegacyCursorBasis {
+  return row.legacy_cursor_horizon === null
+    ? { kind: "unproven" }
+    : {
+        kind: "exact",
+        horizon: row.legacy_cursor_horizon,
+        mark: row.legacy_cursor_mark,
+      };
+}
+
+/** Pin the local change clock at the signed legacy head, before fencing the legacy reader.
+ * The pin stays NULL (`unproven`) unless every eligible change was already
+ * published: `NOT EXISTS` below is the "no unsent edits at switch" condition. */
 export function pinLegacyCursorHorizon(
   cutover: StreamLogCutover,
 ): SqlStatement {

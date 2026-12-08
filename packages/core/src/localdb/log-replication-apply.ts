@@ -1,5 +1,5 @@
 import { installLogAttachments } from "./log-attachments.js";
-import { pinGenesisCursorHorizon } from "./log-cutover-cursors.js";
+import { publishSuccessor } from "./log-cutover-publish.js";
 import { assertCertifiedBase } from "./log-finalized-view.js";
 import { previewTouches, suppressedKeys } from "./log-owner-suppression.js";
 import { settleAttempt } from "./log-attempt.js";
@@ -401,7 +401,7 @@ async function applySlots(
         receipt.acceptedAt,
       ),
       ...(position === 1 && !historyOnly
-        ? await pinGenesisCursorHorizon(deps.db, connectionId, receipt)
+        ? await publishSuccessor(deps.db, connectionId, receipt, "finalized")
         : []),
       ...streams.map((meta) => ({
         sql: "INSERT OR REPLACE INTO log_final_heads VALUES (?,?,?,?,?,?,?,?,?,?)",
@@ -458,6 +458,19 @@ async function applySlots(
     pending.length = 0;
     dirty = false;
   }
-  if (dirty) await commit(rebuildPreview(deps, connectionId, previews));
+  if (dirty) {
+    const genesis = previews.find((preview) => preview.receipt.position === 1);
+    await commit([
+      ...rebuildPreview(deps, connectionId, previews),
+      ...(genesis
+        ? await publishSuccessor(
+            deps.db,
+            connectionId,
+            genesis.receipt,
+            "accepted",
+          )
+        : []),
+    ]);
+  }
   return { applied };
 }

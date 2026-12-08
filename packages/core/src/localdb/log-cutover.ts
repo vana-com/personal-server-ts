@@ -59,6 +59,9 @@ function rememberRetirement(id: string) {
   };
 }
 
+/** Write-fence the legacy connection from the moment its successor is staged.
+ * An open older reader stops writing it. The legacy view stays readable until
+ * the successor is published (`readState`). */
 function fenceLegacyConnection(id: string) {
   return [
     {

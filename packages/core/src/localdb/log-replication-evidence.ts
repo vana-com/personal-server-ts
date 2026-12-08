@@ -50,6 +50,34 @@ export type StreamLogSlotEvidence =
       readonly retryable?: true;
     };
 
+/**
+ * A Gateway-signed statement of a scope's head, true as of `issuedAt`. A head
+ * is evidence only at that moment: a failed-head rollback can lower it.
+ */
+export interface StreamLogHead {
+  readonly owner: string;
+  readonly scope: string;
+  readonly position: number;
+  readonly dataHash: string;
+  readonly metadataHash: string;
+  /** The attempt that wrote the head slot; null when no receipt covers it. */
+  readonly attemptId: string | null;
+  readonly state:
+    | "absent"
+    | "unreplicated"
+    | "accepted"
+    | "finalized"
+    | "history-only"
+    | "conflict";
+  /** Gateway clock, Unix milliseconds. */
+  readonly issuedAt: number;
+  readonly wire?: unknown;
+}
+
+export type StreamLogHeadEvidence =
+  | { readonly kind: "unknown" }
+  | { readonly kind: "head"; readonly head: StreamLogHead };
+
 export interface StreamLogReplicationEvidence {
   readonly environment: string;
   readonly writer?: StreamLogReplicationWriter;
@@ -61,6 +89,9 @@ export interface StreamLogReplicationEvidence {
     attemptId?: string,
     signal?: AbortSignal,
   ): Promise<StreamLogSlotEvidence>;
+  /** The signed current head of a scope, verified and no older than this
+   * request. Anything unverifiable or stale answers `unknown`. */
+  readHead(scope: string, signal?: AbortSignal): Promise<StreamLogHeadEvidence>;
   /** Authenticate the complete ordered acceptance and any final disposition
    * using the Gateway key for this environment. */
   verifyReceipt(receipt: StreamLogAcceptance): Promise<boolean>;

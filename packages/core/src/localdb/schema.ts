@@ -910,6 +910,14 @@ END`,
         INSERT OR REPLACE INTO record_connection_floors VALUES (OLD.connection_id,OLD.seq,OLD.cursor_mark);
       END`,
   ],
+  // A staged successor is read only after its verified genesis view is
+  // installed (log-cutover-publish.ts). A database written before this column
+  // publishes the successors that already hold a finalized genesis slot.
+  [
+    "ALTER TABLE log_cutovers ADD COLUMN published INTEGER NOT NULL DEFAULT 0 CHECK(published IN (0,1))",
+    `UPDATE log_cutovers SET published=1 WHERE lifetime IS NOT NULL
+       AND EXISTS (SELECT 1 FROM log_final_slots s WHERE s.connection_id=log_cutovers.lifetime)`,
+  ],
 ];
 
 export const LOG_APPLY_JOURNAL_VERSION =

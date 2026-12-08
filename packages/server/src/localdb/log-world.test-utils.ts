@@ -732,6 +732,9 @@ export function fixtureEvidence(
 ): StreamLogReplicationEvidence {
   return {
     environment: "test",
+    async readHead() {
+      return { kind: "unknown" };
+    },
     async readSlot({ position }) {
       const log = w.gateway.versions.get(LOG) ?? [];
       const current = log[position - 1];

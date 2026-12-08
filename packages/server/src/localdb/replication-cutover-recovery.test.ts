@@ -281,6 +281,9 @@ it.each([
           : null;
       },
     }),
+    async readHead() {
+      return { kind: "unknown" };
+    },
     async readSlot({ scope, position }) {
       const receipt = receipts.get(slotKey(scope, position));
       if (!receipt) return { kind: "absent" };

@@ -19,6 +19,7 @@ import {
 } from "../../../core/src/storage/pdpp-records/cursor.js";
 import { pdppRecordsRoutes } from "../../../core/src/pdpp-http/pdpp-records.js";
 import { readAttempt } from "../../../core/src/localdb/log-attempt.js";
+import { legacyCursorBasis } from "../../../core/src/localdb/log-cutover-cursors.js";
 import { publishLog } from "../../../core/src/localdb/log-publish.js";
 import type { SqlDriver } from "../../../core/src/localdb/driver.js";
 import type { LocalSyncDeps } from "../../../core/src/localdb/deps.js";
@@ -53,6 +54,10 @@ async function fixture() {
   const attempts: StreamLogAttempt[] = [];
   const receipts = new Map<number, StreamLogAcceptance>();
   const interrupts = new Set<number>();
+  /** Positions whose submission never reaches the Gateway (a crash before send). */
+  const drops = new Set<number>();
+  /** A one-shot head another device has already moved past our predecessor. */
+  const movedHead: { position?: number } = {};
   const awaitingFinality = new Set<number>();
   const cutover: NonNullable<LocalSyncDeps["cutover"]> = {
     replication: {
@@ -79,6 +84,31 @@ async function fixture() {
             ?.request.rows.find((row) => row.scope === scope)?.metadata,
         };
       },
+      async readHead(scope) {
+        const top = [...receipts.values()]
+          .filter((receipt) => receipt.scope === scope)
+          .sort((a, b) => b.position - a.position)[0];
+        const moved = movedHead.position;
+        delete movedHead.position;
+        const member = top?.members.find((row) => row.scope === scope);
+        const zero = `0x${"00".repeat(32)}`;
+        return {
+          kind: "head",
+          head: {
+            owner: OWNER,
+            scope,
+            position: moved ?? top?.position ?? 0,
+            dataHash: member?.dataHash ?? zero,
+            metadataHash: member?.metadataHash ?? zero,
+            attemptId:
+              moved === undefined
+                ? (top?.attemptId ?? null)
+                : `0x${"77".repeat(32)}`,
+            state: top ? "finalized" : "absent",
+            issuedAt: Date.now(),
+          },
+        };
+      },
       async verifyReceipt(receipt) {
         return receipt.signature === "0xface";
       },
@@ -96,6 +126,8 @@ async function fixture() {
           return true;
         },
         async submit(attempt) {
+          if (drops.delete(attempt.position))
+            throw new AmbiguousRegistryReplyError("lost before the Gateway");
           attempts.push(attempt);
           expect(receipts.has(attempt.position)).toBe(false);
           for (const row of attempt.request.rows)
@@ -167,6 +199,8 @@ async function fixture() {
     attempts,
     awaitingFinality,
     interrupts,
+    drops,
+    movedHead,
     objects,
     dbFile,
   };
@@ -839,3 +873,218 @@ it.skipIf(!publishedCore)(
     }
   },
 );
+
+it("keeps every read on the legacy view until the successor's genesis is applied, then serves the successor", async () => {
+  const { writer } = await fixture();
+  const bytes = new Uint8Array([2, 7, 1]);
+  const blobId = createHash("sha256").update(bytes).digest("hex");
+  await writer.run(
+    "with-attachment",
+    [
+      { stream: "s0", id: "a", blobId: `sha256:${blobId}` },
+      { stream: "s0", id: "b" },
+    ],
+    { blob: { hash: blobId, bytes } },
+  );
+  await writer.cycle();
+  const seed = await writer.sync.seedReplicationLifetime({
+    connectionId: CONTROL,
+  });
+  if (seed.kind !== "activated") throw new Error("Cutover failed");
+
+  const context: PdppTokenContext = {
+    active: true,
+    tokenKind: "client",
+    subjectId: OWNER,
+    grant: {
+      version: "0.1.0",
+      grant_id: "g",
+      issued_at: "2026-12-01T00:00:00Z",
+      subject: { id: OWNER },
+      client: { client_id: "client" },
+      source: { kind: "provider_native", id: "source" },
+      source_declaration: { version: "1" },
+      purpose_code: "test",
+      access_mode: "continuous",
+      streams: [
+        { name: "s0", instance_ids: ["handle"], fields: ["id", "blob_ref"] },
+      ],
+    },
+  };
+  const declarations = createStreamDeclarationRegistry([
+    {
+      name: "s0",
+      semantics: "mutable_state",
+      primaryKey: ["id"],
+      requiredFields: ["id"],
+      fields: ["id", "blob_ref"],
+    },
+  ]);
+  const readAll = async () => {
+    const at = { connectionId: "handle", stream: "s0", recordKey: "a" };
+    const listed = await writer.sync.changesFor(grantLink)("s0", {
+      instanceIds: ["handle"],
+      limit: 10,
+    });
+    const blob = await grantBlobStore({
+      local: writer.sync,
+      link: grantLink,
+      declarations,
+      context,
+      blobId: `sha256:${blobId}`,
+      ownerInstances: ["handle"],
+    });
+    return {
+      listed: listed.data.map((row) => row.recordKey),
+      byKey: (await writer.sync.recordsFor(grantLink).getRecord(at))?.recordKey,
+      owned: (await writer.sync.ownerRecordsFor(grantLink).getRecord(at))
+        ?.recordKey,
+      blob: [...(blob.getBlobBytes(`sha256:${blobId}`) ?? [])],
+    };
+  };
+  const view = {
+    listed: ["a", "b"],
+    byKey: "a",
+    owned: "a",
+    blob: [...bytes],
+  };
+
+  // Accepted by the Gateway, not yet applied: the legacy view is still the view.
+  expect(await readAll()).toEqual(view);
+  const remove = writer.sync.ownerRecordDelete(grantLink, () => CONNECTOR);
+  const target = { instance: "handle", stream: "s0", recordKey: "b" };
+  expect(await remove(target)).toMatchObject({
+    kind: "refused",
+    code: "switch_pending",
+    retryable: true,
+  });
+  await writer.sync.apply();
+  // The successor's verified view and the switch land together.
+  expect(await readAll()).toEqual(view);
+  expect(await remove(target)).toMatchObject({ kind: "deleted" });
+  expect(
+    await writer.db.query(
+      "SELECT published FROM log_cutovers WHERE legacy_id=?",
+      [CONTROL],
+    ),
+  ).toEqual([{ published: 1 }]);
+  expect(
+    await writer.db.query(
+      "SELECT control_state FROM connections WHERE connection_id=?",
+      [CONTROL],
+    ),
+  ).toEqual([{ control_state: "foreign" }]);
+});
+
+it.each([
+  { unsent: false, kind: "exact" },
+  { unsent: true, kind: "unproven" },
+] as const)(
+  "pins a legacy cursor basis as $kind when the connection has unsent edits: $unsent",
+  async ({ unsent, kind }) => {
+    const { writer } = await fixture();
+    await writer.run("basis", [{ stream: "s0", id: "a" }]);
+    await writer.cycle();
+    if (unsent)
+      await writer.run("unsent", [{ stream: "s0", id: "b" }], { full: false });
+    expect(
+      await writer.sync.seedReplicationLifetime({ connectionId: CONTROL }),
+    ).toMatchObject({ kind: "activated" });
+    const [row] = await writer.db.query<{
+      legacy_cursor_horizon: number | null;
+      legacy_cursor_mark: string | null;
+    }>(
+      "SELECT legacy_cursor_horizon, legacy_cursor_mark FROM log_cutovers WHERE legacy_id=?",
+      [CONTROL],
+    );
+    expect(legacyCursorBasis(row!).kind).toBe(kind);
+  },
+);
+
+async function pendingAppendAfterSeed(
+  fx: Awaited<ReturnType<typeof fixture>>,
+  ids: readonly string[],
+) {
+  const { writer, drops } = fx;
+  await writer.run("seed", [{ stream: "s0", id: "base" }]);
+  await writer.cycle();
+  const seed = await writer.sync.seedReplicationLifetime({
+    connectionId: CONTROL,
+  });
+  if (seed.kind !== "activated") throw new Error("Cutover failed");
+  await writer.sync.apply();
+  drops.add(2);
+  await writer.run(
+    "pending",
+    ids.map((id) => ({ stream: "s0", id })),
+    { full: false },
+  );
+  await publishLog(writer.deps, seed.lifetime);
+  return seed;
+}
+
+it("revives a retained append once after a crash before it reached the Gateway", async () => {
+  const fx = await fixture();
+  const seed = await pendingAppendAfterSeed(fx, ["kept"]);
+  expect(fx.attempts).toHaveLength(1);
+  const retained = await readAttempt(fx.writer.db, seed.lifetime);
+  expect(retained?.position).toBe(2);
+
+  const reopened = await fx.writer.restart();
+  await reopened.sync.drainReplicationAttempts();
+  await reopened.sync.drainReplicationAttempts();
+  expect(fx.attempts.map(({ attemptId }) => attemptId)).toEqual([
+    fx.attempts[0]!.attemptId,
+    retained!.attemptId,
+  ]);
+  expect(
+    (await keys(reopened, seed.lifetime)).map((row) => row.record_key),
+  ).toEqual(["base", "kept"]);
+});
+
+it("publishes a local owner delete first and discards the retained append it contradicts", async () => {
+  const fx = await fixture();
+  const seed = await pendingAppendAfterSeed(fx, ["doomed", "kept"]);
+  const retained = await readAttempt(fx.writer.db, seed.lifetime);
+  const record = await fx.writer.sync.ownerRecords.getRecord({
+    connectionId: seed.lifetime,
+    stream: "s0",
+    recordKey: "doomed",
+  });
+  if (!record) throw new Error("Pending record is not visible to its owner");
+  await suppressOwnerRecord(
+    fx.writer.deps,
+    { connector: CONNECTOR, connectionId: seed.lifetime },
+    record,
+  );
+  const peer = await fx.peer();
+  await peer.sync.apply();
+
+  const reopened = await fx.writer.restart();
+  await reopened.sync.drainReplicationAttempts();
+  expect(fx.attempts).toHaveLength(2);
+  expect(fx.attempts[1]!.attemptId).not.toBe(retained!.attemptId);
+  expect(fx.attempts.map(({ attemptId }) => attemptId)).not.toContain(
+    retained!.attemptId,
+  );
+  await peer.sync.apply();
+  for (const device of [reopened, peer])
+    expect(
+      (await keys(device, seed.lifetime)).map((row) => row.record_key),
+    ).toEqual(["base", "kept"]);
+});
+
+it("drops a retained append once the signed head moved past its predecessor", async () => {
+  const fx = await fixture();
+  const seed = await pendingAppendAfterSeed(fx, ["kept"]);
+  const retained = await readAttempt(fx.writer.db, seed.lifetime);
+  fx.movedHead.position = 2;
+  const reopened = await fx.writer.restart();
+  await reopened.sync.drainReplicationAttempts();
+  expect(fx.attempts).toHaveLength(2);
+  expect(fx.attempts[1]!.attemptId).not.toBe(retained!.attemptId);
+  expect(await readAttempt(reopened.db, seed.lifetime)).toBeNull();
+  expect(
+    (await keys(reopened, seed.lifetime)).map((row) => row.record_key),
+  ).toEqual(["base", "kept"]);
+});

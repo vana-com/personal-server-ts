@@ -2,6 +2,7 @@ import { sha256 } from "@noble/hashes/sha2";
 import { bytesToHex } from "@noble/hashes/utils";
 import {
   connectionUsesReplication,
+  readState,
   replicationForConnection,
 } from "./log-cutover-state.js";
 import {
@@ -286,7 +287,7 @@ export async function eligibleSuffix(
   }>(
     `SELECT c.connector,c.ns,c.generation,p.receipt FROM log_preview_segments p
         JOIN connections c ON c.connection_id=p.connection_id
-        WHERE c.connection_id=? AND c.control_state='active' AND c.deleted_at IS NULL
+        WHERE c.connection_id=? AND ${readState("c")}='active' AND c.deleted_at IS NULL
           AND NOT EXISTS (SELECT 1 FROM delete_intents d WHERE d.connector=c.connector)
         ORDER BY p.position`,
     [connectionId],
@@ -346,10 +347,10 @@ function ownerRows(
         SELECT t.connection_id,t.stream,t.replicated,t.suffix=(SELECT p.receipt FROM log_preview_segments p
           WHERE p.connection_id=t.connection_id ORDER BY p.position DESC LIMIT 1) AS preview
         FROM owner_targets t JOIN connections c USING(connection_id)
-        WHERE c.control_state IN ('active','absent') AND c.deleted_at IS NULL
+        WHERE ${readState("c")} IN ('active','absent') AND c.deleted_at IS NULL
           AND NOT EXISTS (SELECT 1 FROM delete_intents d WHERE d.connector=c.connector)
           AND NOT EXISTS (SELECT 1 FROM log_cutovers co
-            WHERE co.legacy_id=c.connection_id OR (co.lifetime=c.connection_id AND co.erased_at_version IS NOT NULL))
+            WHERE (co.legacy_id=c.connection_id AND co.published=1) OR (co.lifetime=c.connection_id AND co.erased_at_version IS NOT NULL))
       ), owner_records AS (
         SELECT r.connection_id,r.stream,r.record_key,r.pk_hash,r.body,${seenStamp("r.").o} AS stamp_o,
           CASE WHEN a.replicated=0 OR ${finalized} THEN 'finalized' ELSE 'local' END AS confirmation,

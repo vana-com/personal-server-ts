@@ -1,4 +1,8 @@
-import { isRetired, successorId } from "./log-cutover-state.js";
+import { isReadRetired, readableId, readState } from "./log-cutover-state.js";
+import {
+  legacyCursorBasis,
+  type LegacyCursorBasis,
+} from "./log-cutover-cursors.js";
 import {
   decodeBase64UrlUtf8,
   encodeBase64UrlUtf8,
@@ -290,7 +294,7 @@ export function createCutoverRecordQuery(
   db: SqlReader,
   mode: (id: string) => Promise<RecordReadMode>,
 ): RecordQuery {
-  const current = async (id: string) => !(await isRetired(db, id));
+  const current = async (id: string) => !(await isReadRetired(db, id));
   const select = async (id: string) => createRecordQuery(db, await mode(id));
   return {
     async getRecord(input) {
@@ -587,8 +591,7 @@ export function createGrantHistory(
       generation: number;
       legacyId: string;
       legacyGeneration: number | null;
-      legacyHorizon: number | null;
-      legacyMark: string | null;
+      legacyBasis: LegacyCursorBasis;
       genesisHorizon: number | null;
     }[] = [];
     for (const instance of instances) {
@@ -599,7 +602,7 @@ export function createGrantHistory(
         throw new CursorExpiredError();
       }
       const legacyId = controlScope(resolved.connector, resolved.namespace);
-      const currentId = await successorId(db, legacyId);
+      const currentId = await readableId(db, legacyId);
       const [row] = await db.query<{
         id: string | null;
         generation: number | null;
@@ -617,14 +620,14 @@ export function createGrantHistory(
         LEFT JOIN connections legacy ON legacy.connection_id=t.legacy_id
           AND legacy.deleted_at IS NULL
         LEFT JOIN connections c ON c.connection_id=t.connection_id
-          AND c.control_state='active' AND c.deleted_at IS NULL
+          AND ${readState("c")}='active' AND c.deleted_at IS NULL
           AND NOT EXISTS (SELECT 1 FROM delete_intents WHERE connector=c.connector)`,
         [legacyId, currentId],
       );
       if (
         !row?.id ||
         row.generation === null ||
-        (await isRetired(db, row.id))
+        (await isReadRetired(db, row.id))
       ) {
         if (
           (row?.retired || currentId !== legacyId) &&
@@ -641,8 +644,7 @@ export function createGrantHistory(
         generation: row.generation,
         legacyId,
         legacyGeneration: row.legacy_generation,
-        legacyHorizon: row.legacy_cursor_horizon,
-        legacyMark: row.legacy_cursor_mark,
+        legacyBasis: legacyCursorBasis(row),
         genesisHorizon: row.genesis_cursor_horizon,
       });
     }
@@ -801,8 +803,8 @@ export function createGrantHistory(
             (target) =>
               target.id === target.legacyId ||
               target.legacyGeneration === null ||
-              target.legacyHorizon === null ||
-              target.legacyHorizon > pinned ||
+              target.legacyBasis.kind !== "exact" ||
+              target.legacyBasis.horizon > pinned ||
               target.genesisHorizon !== genesis ||
               target.generation !== 1,
           ) ||
@@ -815,10 +817,14 @@ export function createGrantHistory(
             signatureFor(legacy, false, await viewRevision?.(legacyIds))
         )
           throw new CursorExpiredError("lifetime-switched");
-        const basis = targets.find(
-          ({ legacyHorizon, legacyMark }) =>
-            pinned === legacyHorizon && legacyMark !== null,
-        );
+        const basis = targets
+          .map(({ legacyBasis }) => legacyBasis)
+          .find(
+            (exact) =>
+              exact.kind === "exact" &&
+              pinned === exact.horizon &&
+              exact.mark !== null,
+          );
         const legacyClock = await clock(recordsView(false));
         if ((!basis && pinned < legacyClock.floor) || pinned > legacyClock.seq)
           throw new CursorExpiredError("lifetime-switched");
@@ -826,7 +832,7 @@ export function createGrantHistory(
           "SELECT origin FROM local_cursor_history WHERE id=1",
         );
         const legacyEpoch = basis
-          ? [origin?.origin, basis.legacyMark, null]
+          ? [origin?.origin, basis.kind === "exact" ? basis.mark : null, null]
           : await epochAt(
               pinned,
               null,
@@ -916,7 +922,7 @@ export function createGrantHistory(
           generation: number;
           control_state: string;
         }>(
-          `SELECT generation,control_state FROM connections WHERE connection_id=?
+          `SELECT generation,${readState("connections")} AS control_state FROM connections WHERE connection_id=?
           AND deleted_at IS NULL
           AND NOT EXISTS (SELECT 1 FROM delete_intents WHERE connector=connections.connector)`,
           [target.id],
@@ -925,8 +931,8 @@ export function createGrantHistory(
           !state ||
           state.generation !== target.generation ||
           state.control_state !== "active" ||
-          (await successorId(db, target.legacyId)) !== target.id ||
-          (await isRetired(db, target.id))
+          (await readableId(db, target.legacyId)) !== target.id ||
+          (await isReadRetired(db, target.id))
         )
           throw new CursorExpiredError();
         // An overwrite or removal destroyed a body required at either frozen horizon.

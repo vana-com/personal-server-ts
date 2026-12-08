@@ -12,11 +12,15 @@ import {
   type Hex,
 } from "viem";
 import { z } from "zod";
-import type { VersionInventoryClient } from "../additions/version-inventory.js";
+import {
+  type SignedHeadWire,
+  type VersionInventoryClient,
+} from "../additions/version-inventory.js";
 import {
   logMember,
   sameHash,
   type StreamLogAcceptance,
+  type StreamLogHead,
   type StreamLogReplicationEvidence,
 } from "./log-replication-evidence.js";
 
@@ -66,6 +70,30 @@ const disposition = z.object({
   blockHash: hash,
   signature,
 });
+const signedHeadSchemaParse = (wire: unknown) =>
+  z
+    .object({
+      environment: z.object({
+        origin: z.string(),
+        chainId: version,
+        registry: address,
+      }),
+      ownerAddress: address,
+      head: wireSlot,
+      attemptId: hash,
+      acceptanceHash: hash,
+      state: z.enum([
+        "absent",
+        "unreplicated",
+        "accepted",
+        "finalized",
+        "history-only",
+        "conflict",
+      ]),
+      issuedAt: z.number().int().nonnegative(),
+      signature,
+    })
+    .parse(wire);
 const slot = [
   { name: "scope", type: "string" },
   { name: "version", type: "uint256" },
@@ -99,6 +127,26 @@ const dispositionTypes = {
     { name: "blockHash", type: "bytes32" },
   ],
 } as const;
+
+const headTypes = {
+  Slot: slot,
+  ReplicationHead: [
+    { name: "origin", type: "string" },
+    { name: "ownerAddress", type: "address" },
+    { name: "head", type: "Slot" },
+    { name: "attemptId", type: "bytes32" },
+    { name: "acceptanceHash", type: "bytes32" },
+    { name: "state", type: "string" },
+    { name: "issuedAt", type: "uint256" },
+  ],
+} as const;
+
+/**
+ * The Gateway's request proofs allow 60 seconds of clock difference
+ * (data-gateway docs/version-inventory.md). A signed head gets the same
+ * allowance against this device's clock.
+ */
+export const HEAD_CLOCK_SKEW_MS = 60_000;
 
 type WireSlot = z.infer<typeof wireSlot>;
 type Acceptance = z.infer<typeof acceptance>;
@@ -326,7 +374,65 @@ function createReceiptVerifier(input: GatewayReceiptDeployment) {
     return normalized && (await authentic(normalized)) ? normalized : undefined;
   };
 
-  return { environment, verifyReceipt: authentic, verifySuccessor };
+  function headOf(wire: SignedHeadWire): StreamLogHead {
+    return {
+      owner: wire.ownerAddress,
+      scope: wire.head.scope,
+      position: Number(wire.head.version),
+      dataHash: wire.head.dataHash,
+      metadataHash: wire.head.metadataHash,
+      attemptId: sameHash(wire.attemptId, zeroHash) ? null : wire.attemptId,
+      state: wire.state,
+      issuedAt: wire.issuedAt,
+      wire,
+    };
+  }
+
+  /** The head is signed by the pinned Gateway key in this deployment and was
+   * issued no earlier than the request that asked for it, within the skew. */
+  async function verifyHead(head: StreamLogHead, requestedAt: number) {
+    try {
+      const wire = signedHeadSchemaParse(head.wire);
+      if (
+        wire.environment.origin !== input.origin ||
+        Number(wire.environment.chainId) !== input.chainId ||
+        !sameHash(wire.environment.registry, input.registry) ||
+        JSON.stringify({ ...headOf(wire), wire: undefined }) !==
+          JSON.stringify({ ...head, wire: undefined }) ||
+        head.issuedAt < requestedAt - HEAD_CLOCK_SKEW_MS ||
+        head.issuedAt > Date.now() + HEAD_CLOCK_SKEW_MS
+      )
+        return false;
+      return sameHash(
+        await recoverTypedDataAddress({
+          domain,
+          types: headTypes,
+          primaryType: "ReplicationHead",
+          message: {
+            origin: wire.environment.origin,
+            ownerAddress: wire.ownerAddress,
+            head: typed({ ...wire.head }),
+            attemptId: wire.attemptId,
+            acceptanceHash: wire.acceptanceHash,
+            state: wire.state,
+            issuedAt: BigInt(wire.issuedAt),
+          },
+          signature: wire.signature,
+        }),
+        input.gatewayReceiptSigner,
+      );
+    } catch {
+      return false;
+    }
+  }
+
+  return {
+    environment,
+    verifyReceipt: authentic,
+    verifySuccessor,
+    verifyHead,
+    headOf,
+  };
 }
 
 /** Bind the host's transport to deployment trust before it can enter LocalSync. */
@@ -340,7 +446,7 @@ export function pinGatewayStreamLogEvidence(
   evidence: StreamLogReplicationEvidence | undefined,
 ): StreamLogReplicationEvidence | undefined {
   if (!gatewayReceiptSigner || !evidence) return undefined;
-  const { environment, verifyReceipt } = createReceiptVerifier({
+  const { environment, verifyReceipt, verifyHead } = createReceiptVerifier({
     origin: new URL(gateway.url).origin,
     chainId: gateway.chainId,
     registry: address.parse(gateway.contracts.dataRegistry),
@@ -356,6 +462,15 @@ export function pinGatewayStreamLogEvidence(
         ? { kind: "unknown" }
         : result;
     },
+    async readHead(scope, signal) {
+      const requestedAt = Date.now();
+      const result = await evidence.readHead(scope, signal);
+      return result.kind === "head" &&
+        (result.head.scope !== scope ||
+          !(await verifyHead(result.head, requestedAt)))
+        ? { kind: "unknown" }
+        : result;
+    },
     async verifyFinality(receipt) {
       return (
         (await verifyReceipt(receipt)) &&
@@ -367,7 +482,7 @@ export function pinGatewayStreamLogEvidence(
 
 export function createGatewayStreamLogEvidence(
   input: GatewayReceiptDeployment & {
-    readonly inventory: Pick<VersionInventoryClient, "page">;
+    readonly inventory: Pick<VersionInventoryClient, "page" | "signedHead">;
     readonly rpc: StreamLogFinalityRpc;
     readonly writerAuthority: StreamLogReplicationEvidence["writerAuthority"];
     readonly writer?: StreamLogReplicationEvidence["writer"];
@@ -377,7 +492,7 @@ export function createGatewayStreamLogEvidence(
 ): StreamLogReplicationEvidence & {
   verifySuccessor: VerifyStreamLogSuccessor;
 } {
-  const { environment, verifyReceipt, verifySuccessor } =
+  const { environment, verifyReceipt, verifySuccessor, verifyHead, headOf } =
     createReceiptVerifier(input);
   const readCommitment = (
     owner: Hex,
@@ -461,6 +576,17 @@ export function createGatewayStreamLogEvidence(
           metadata: row.metadata,
           ...(retry && { retryable: true }),
         };
+      } catch {
+        return { kind: "unknown" };
+      }
+    },
+    async readHead(scope, signal) {
+      try {
+        const requestedAt = Date.now();
+        const head = headOf(await input.inventory.signedHead(scope, signal));
+        return head.scope === scope && (await verifyHead(head, requestedAt))
+          ? { kind: "head", head }
+          : { kind: "unknown" };
       } catch {
         return { kind: "unknown" };
       }

@@ -7,6 +7,7 @@ import {
   type StreamScopeResolver,
 } from "../stream-sync-read/scope-resolution.js";
 import type { SqlReader } from "./driver.js";
+import { readState } from "./log-cutover-state.js";
 import type { AliasTargets, LocalAliasTarget } from "./resolve.js";
 
 /**
@@ -152,7 +153,7 @@ export const servedStreamOf = (target: Target): string =>
 /** Effective control state while a connector deletion is pending. */
 export const effectiveControl = (connection: string): string =>
   `CASE WHEN EXISTS (SELECT 1 FROM delete_intents d WHERE d.connector = ${connection}.connector)
-    THEN 'deleted' ELSE ${connection}.control_state END`;
+    THEN 'deleted' ELSE ${readState(connection)} END`;
 
 /** Every connection of one connector, by namespace. */
 export function connectionsOf(

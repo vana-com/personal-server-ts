@@ -27,18 +27,48 @@ export const LOG_RECONNECT_SCHEMA = [
   )`,
 ];
 
-export async function successorId(db: SqlReader, id: string): Promise<string> {
-  const [row] = await db.query<{ id: string }>(
-    `WITH RECURSIVE successors(id) AS (
+/**
+ * The Gateway accepts a successor before this device holds its verified genesis
+ * view. From acceptance the successor is *staged*: writes, sync and verification
+ * route to it and the legacy connection is write-fenced. It is *published* in
+ * the transaction that installs the verified genesis view and the cursor rows.
+ * Reads follow only published links, so no read sees an empty successor.
+ */
+function chain(publishedOnly: boolean) {
+  const link = publishedOnly ? "AND c.published=1" : "";
+  return `WITH RECURSIVE successors(id) AS (
        VALUES (?) UNION SELECT c.lifetime FROM successors s
-       JOIN log_cutovers c ON c.legacy_id=s.id WHERE c.lifetime IS NOT NULL
+       JOIN log_cutovers c ON c.legacy_id=s.id WHERE c.lifetime IS NOT NULL ${link}
      )
      SELECT s.id FROM successors s
-     LEFT JOIN log_cutovers c ON c.legacy_id=s.id WHERE c.lifetime IS NULL`,
-    [id],
-  );
+     LEFT JOIN log_cutovers c ON c.legacy_id=s.id ${link}
+     WHERE c.lifetime IS NULL`;
+}
+
+async function tail(db: SqlReader, id: string, publishedOnly: boolean) {
+  const [row] = await db.query<{ id: string }>(chain(publishedOnly), [id]);
   if (!row) throw new Error("Invalid replication successor chain");
   return row.id;
+}
+
+/**
+ * SQL for a connection's control state as a reader sees it. A legacy
+ * connection is write-fenced (`foreign`) from the moment its successor is
+ * staged, yet it stays the readable view until the successor is published.
+ */
+export const readState = (connection: string): string =>
+  `CASE WHEN ${connection}.control_state='foreign' AND EXISTS (
+    SELECT 1 FROM log_cutovers s WHERE s.legacy_id=${connection}.connection_id AND s.published=0
+  ) THEN 'active' ELSE ${connection}.control_state END`;
+
+/** The staged tail of the chain: where writes, sync and verification go. */
+export function successorId(db: SqlReader, id: string): Promise<string> {
+  return tail(db, id, false);
+}
+
+/** The published tail of the chain: the connection every read serves. */
+export function readableId(db: SqlReader, id: string): Promise<string> {
+  return tail(db, id, true);
 }
 
 export async function isSuccessor(db: SqlReader, id: string): Promise<boolean> {
@@ -48,11 +78,27 @@ export async function isSuccessor(db: SqlReader, id: string): Promise<boolean> {
   );
 }
 
+/** Retired for writes from the moment a successor is staged. */
 export async function isRetired(db: SqlReader, id: string): Promise<boolean> {
   return (
     (
       await db.query(
         "SELECT 1 FROM log_cutovers WHERE legacy_id=? OR (lifetime=? AND erased_at_version IS NOT NULL)",
+        [id, id],
+      )
+    ).length > 0
+  );
+}
+
+/** Retired for reads once the successor is published, or once it is erased. */
+export async function isReadRetired(
+  db: SqlReader,
+  id: string,
+): Promise<boolean> {
+  return (
+    (
+      await db.query(
+        "SELECT 1 FROM log_cutovers WHERE (legacy_id=? AND published=1) OR (lifetime=? AND erased_at_version IS NOT NULL)",
         [id, id],
       )
     ).length > 0

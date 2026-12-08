@@ -175,7 +175,7 @@ export function createLocalListing(
     >(
       `SELECT connection_id, connector, ns, generation,
        ${effectiveControl("connections")} AS control_state, deleted_at,
-       EXISTS (SELECT 1 FROM log_cutovers WHERE lifetime=connections.connection_id) AS replicated
+       EXISTS (SELECT 1 FROM log_cutovers WHERE lifetime=connections.connection_id AND published=1) AS replicated
        FROM connections ORDER BY connector, ns, connection_id`,
     );
     const activated = new Set(
@@ -208,8 +208,8 @@ export function createLocalListing(
     }>(
       `SELECT connection_id, stream, COUNT(*) AS records, MAX(${SEEN_O}) AS stamped_at FROM ${
         activated.size > 0
-          ? `(SELECT connection_id,stream,pk_hash,stamp_o,seen_o FROM records WHERE connection_id NOT IN (SELECT lifetime FROM log_cutovers WHERE lifetime IS NOT NULL)
-          UNION ALL SELECT connection_id,stream,pk_hash,stamp_o,seen_o FROM log_accepted_records WHERE connection_id IN (SELECT lifetime FROM log_cutovers))`
+          ? `(SELECT connection_id,stream,pk_hash,stamp_o,seen_o FROM records WHERE connection_id NOT IN (SELECT lifetime FROM log_cutovers WHERE lifetime IS NOT NULL AND published=1)
+          UNION ALL SELECT connection_id,stream,pk_hash,stamp_o,seen_o FROM log_accepted_records WHERE connection_id IN (SELECT lifetime FROM log_cutovers WHERE published=1))`
           : deps.replication
             ? "log_accepted_records"
             : "records"

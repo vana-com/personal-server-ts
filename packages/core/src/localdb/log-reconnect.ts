@@ -84,7 +84,7 @@ async function installReconnect(
   await deps.db.batch([
     freshConnection(connector, ns, lifetime),
     {
-      sql: "INSERT INTO log_cutovers (legacy_id,lifetime,acceptance) VALUES (?,?,?)",
+      sql: "INSERT INTO log_cutovers (legacy_id,lifetime,acceptance,published) VALUES (?,?,?,1)",
       params: [previous, lifetime, JSON.stringify(receipt)],
     },
   ]);

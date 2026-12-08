@@ -1,7 +1,9 @@
 import { expect, it, vi } from "vitest";
 import { encodeAbiParameters, keccak256, zeroHash } from "viem";
+import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import {
   createGatewayStreamLogEvidence,
+  HEAD_CLOCK_SKEW_MS,
   pinGatewayStreamLogEvidence,
 } from "./log-gateway-evidence.js";
 
@@ -166,4 +168,111 @@ it("authenticates the Gateway fixture, then checks both commitments at the pinne
   expect(await adapter.verifyFinality(result.receipt)).toBe(false);
   signature = `0x${"00".repeat(65)}`;
   expect(await adapter.readSlot(target)).toEqual({ kind: "unknown" });
+});
+
+it("accepts only a fresh Gateway-signed head from the pinned key", async () => {
+  const gateway = privateKeyToAccount(generatePrivateKey());
+  const registry = environment.registry;
+  const slotType = [
+    { name: "scope", type: "string" },
+    { name: "version", type: "uint256" },
+    { name: "dataHash", type: "bytes32" },
+    { name: "metadataHash", type: "bytes32" },
+  ] as const;
+  // The contract's ReplicationHead types (CONTRACT-signed-head.md), written out
+  // independently of the verifier.
+  const sign = async (
+    wire: { state: string; issuedAt: number; attemptId: `0x${string}` },
+    signer = gateway,
+  ) => {
+    const head = {
+      scope,
+      version: "4",
+      dataHash: repeated("55"),
+      metadataHash: repeated("66"),
+    };
+    return {
+      environment,
+      ownerAddress: owner,
+      head,
+      acceptanceHash: zeroHash,
+      ...wire,
+      signature: await signer.signTypedData({
+        domain: {
+          name: "Vana Data Portability",
+          version: "1",
+          chainId: 14800,
+          verifyingContract: registry,
+        },
+        types: {
+          Slot: slotType,
+          ReplicationHead: [
+            { name: "origin", type: "string" },
+            { name: "ownerAddress", type: "address" },
+            { name: "head", type: "Slot" },
+            { name: "attemptId", type: "bytes32" },
+            { name: "acceptanceHash", type: "bytes32" },
+            { name: "state", type: "string" },
+            { name: "issuedAt", type: "uint256" },
+          ],
+        },
+        primaryType: "ReplicationHead",
+        message: {
+          origin: environment.origin,
+          ownerAddress: owner,
+          head: { ...head, version: 4n },
+          attemptId: wire.attemptId,
+          acceptanceHash: zeroHash,
+          state: wire.state,
+          issuedAt: BigInt(wire.issuedAt),
+        },
+      }),
+    };
+  };
+  const unexpected = async (): Promise<never> => {
+    throw new Error("not expected");
+  };
+  const read = (wire: object) =>
+    createGatewayStreamLogEvidence({
+      ...environment,
+      chainId: 14800,
+      gatewayReceiptSigner: gateway.address,
+      inventory: { page: unexpected, signedHead: async () => wire as never },
+      rpc: {
+        getChainId: unexpected,
+        getBlock: unexpected,
+        readContract: unexpected,
+      },
+      writerAuthority: unexpected,
+    }).readHead(scope);
+
+  const fresh = await sign({
+    state: "accepted",
+    issuedAt: Date.now(),
+    attemptId: zeroHash,
+  });
+  expect(await read(fresh)).toMatchObject({
+    kind: "head",
+    head: { position: 4, attemptId: null, state: "accepted", scope },
+  });
+  expect(await read({ ...fresh, state: "finalized" })).toEqual({
+    kind: "unknown",
+  });
+  expect(
+    await read(
+      await sign({
+        state: "accepted",
+        issuedAt: Date.now() - 2 * HEAD_CLOCK_SKEW_MS,
+        attemptId: zeroHash,
+      }),
+    ),
+  ).toEqual({ kind: "unknown" });
+  expect(
+    await read(
+      await sign(
+        { state: "accepted", issuedAt: Date.now(), attemptId: zeroHash },
+        privateKeyToAccount(generatePrivateKey()),
+      ),
+    ),
+  ).toEqual({ kind: "unknown" });
 });
