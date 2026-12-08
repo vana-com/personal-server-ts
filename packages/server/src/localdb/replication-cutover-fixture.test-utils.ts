@@ -1,6 +1,9 @@
 import { expect } from "vitest";
 import type { LocalSyncDeps } from "../../../core/src/localdb/deps.js";
-import type { LegacyCutoverBasis } from "../../../core/src/localdb/log-cutover-reads.js";
+import type {
+  LegacyCutoverBasis,
+  StreamLogSuccessor,
+} from "../../../core/src/localdb/log-cutover-reads.js";
 import type {
   StreamLogAcceptance,
   StreamLogAttempt,
@@ -11,7 +14,7 @@ import {
   AmbiguousRegistryReplyError,
   RegistryBatchLockLimitError,
 } from "../../../core/src/stream-sync/ports.js";
-import { OWNER, CONTROL, tempDbFile, world } from "./log-world.test-utils.js";
+import { OWNER, tempDbFile, world } from "./log-world.test-utils.js";
 
 // A cutover host over one fake Gateway, shared by the replication tests that
 // need a retained attempt, a lost reply, a head another device moved, or a
@@ -25,7 +28,15 @@ export async function cutoverFixture(
   const w = await world({ streams: 1 });
   const objects = new Map<string, Uint8Array>();
   const attempts: StreamLogAttempt[] = [];
-  const receipts = new Map<number, StreamLogAcceptance>();
+  const slotKey = (scope: string, position: number) => `${scope}#${position}`;
+  const receipts = new Map<string, StreamLogAcceptance>();
+  /** The Gateway's one successor of a legacy control: the first genesis it accepted. */
+  const successors = new Map<string, StreamLogSuccessor>();
+  /** Slots (`slotKey`) the chain finalized as a conflict: another claimant won. */
+  const conflicted = new Set<string>();
+  /** Positions whose submission the Gateway receives but answers only later (`land`). */
+  const holds = new Set<number>();
+  const held: StreamLogAttempt[] = [];
   const interrupts = new Set<number>();
   /** Positions whose submission never reaches the Gateway (a crash before send). */
   const drops = new Set<number>();
@@ -49,6 +60,52 @@ export async function cutoverFixture(
   const authority = { revoked: false };
   /** Every call of `submit`, whatever came of it. */
   const sends: StreamLogAttempt[] = [];
+  /** The Gateway accepts an attempt: it writes the rows and signs the receipt. */
+  function accept(attempt: StreamLogAttempt) {
+    attempts.push(attempt);
+    expect(receipts.has(slotKey(attempt.scope, attempt.position))).toBe(false);
+    for (const row of attempt.request.rows) w.gateway.write(row.scope, row);
+    const acceptance: StreamLogAcceptance = {
+      ...attempt,
+      environment: "test",
+      acceptedAt: 1000,
+      writer: OWNER,
+      signature: "0xface",
+      disposition: {
+        kind: "finalized",
+        block: { number: attempt.position, hash: "0xface" },
+        signature: "0xface",
+      },
+      members: attempt.request.rows.map((row) => ({
+        scope: row.scope,
+        position: Number(row.expectedVersion),
+        dataHash: row.dataHash,
+        metadataHash: row.metadataHash,
+      })),
+    };
+    receipts.set(slotKey(attempt.scope, attempt.position), acceptance);
+    if (attempt.cutover && !successors.has(attempt.cutover.control.scope))
+      successors.set(attempt.cutover.control.scope, {
+        lifetime: attempt.control.scope,
+        acceptance,
+      });
+    return acceptance;
+  }
+  /**
+   * The chain finalizes `loser`'s slot as a conflict: another claimant holds
+   * it, so the loser's rows never become canonical and are no longer listed.
+   */
+  function lose(loser: StreamLogAttempt) {
+    conflicted.add(slotKey(loser.scope, loser.position));
+    for (const row of loser.request.rows) {
+      // The legacy control stays as the winner's claim advanced it.
+      if (row.scope === loser.cutover?.control.scope) continue;
+      const rows = w.gateway.versions.get(row.scope);
+      const at = rows?.findIndex((v) => v.signature === row.signature) ?? -1;
+      if (rows && at >= 0) rows.splice(at, 1);
+      if (rows && !rows.length) w.gateway.versions.delete(row.scope);
+    }
+  }
   const cutover: NonNullable<LocalSyncDeps["cutover"]> = {
     replication: {
       environment: "test",
@@ -75,8 +132,20 @@ export async function cutoverFixture(
               .find((a) => a.attemptId === lost.attemptId)
               ?.request.rows.find((row) => row.scope === scope)?.metadata,
           };
-        const receipt = receipts.get(position);
-        if (receipt?.scope !== scope) return { kind: "absent" };
+        const stored = receipts.get(slotKey(scope, position));
+        if (stored?.scope !== scope) return { kind: "absent" };
+        const receipt: StreamLogAcceptance = conflicted.has(
+          slotKey(scope, position),
+        )
+          ? {
+              ...stored,
+              disposition: {
+                kind: "conflict",
+                block: { number: position, hash: "0xface" },
+                signature: "0xface",
+              },
+            }
+          : stored;
         return {
           kind: "receipt",
           receipt,
@@ -156,28 +225,11 @@ export async function cutoverFixture(
             throw new RegistryBatchLockLimitError(30, 24);
           if (drops.delete(attempt.position))
             throw new AmbiguousRegistryReplyError("lost before the Gateway");
-          attempts.push(attempt);
-          expect(receipts.has(attempt.position)).toBe(false);
-          for (const row of attempt.request.rows)
-            w.gateway.write(row.scope, row);
-          receipts.set(attempt.position, {
-            ...attempt,
-            environment: "test",
-            acceptedAt: 1000,
-            writer: OWNER,
-            signature: "0xface",
-            disposition: {
-              kind: "finalized",
-              block: { number: attempt.position, hash: "0xface" },
-              signature: "0xface",
-            },
-            members: attempt.request.rows.map((row) => ({
-              scope: row.scope,
-              position: Number(row.expectedVersion),
-              dataHash: row.dataHash,
-              metadataHash: row.metadataHash,
-            })),
-          });
+          if (holds.delete(attempt.position)) {
+            held.push(attempt);
+            throw new AmbiguousRegistryReplyError("answered later");
+          }
+          accept(attempt);
           if (interrupts.delete(attempt.position))
             throw new AmbiguousRegistryReplyError(
               "reply lost after acceptance",
@@ -208,11 +260,7 @@ export async function cutoverFixture(
         return { ...head, metadata };
       },
       async successor(scope) {
-        const acceptance = receipts.get(1);
-        const lifetime = attempts[0]?.control.scope;
-        return scope === CONTROL && acceptance && lifetime
-          ? { lifetime, acceptance }
-          : null;
+        return successors.get(scope) ?? null;
       },
     },
   };
@@ -239,6 +287,14 @@ export async function cutoverFixture(
     drops,
     lockLimited,
     movedHead,
+    /** Another claimant's genesis won: `lose(loser)` and `successors.set(...)`. */
+    successors,
+    conflicted,
+    lose,
+    holds,
+    held,
+    accept,
+    slotKey,
     objects,
     dbFile,
   };
