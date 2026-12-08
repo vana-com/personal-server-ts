@@ -311,13 +311,23 @@ export function runDriverConformance(
         ...TEMP_TABLES.map((sql) => ({ sql })),
       ]);
       await seedConnection(driver);
-      await merge(
-        driver,
-        "local",
-        "m",
-        stage("m", "bb02", "2", 1, "r", '{"v":"b"}'),
-        stage("m", "aa01", "1", 2, "r", '{"v":"a"}'),
-      );
+      // This fixture predates replication suppression. Seed its historical
+      // records directly so the migration starts from that installed schema.
+      await driver.batch([
+        {
+          sql: `INSERT INTO records
+            (connection_id,stream,pk_hash,record_key,stamp_o,stamp_r,body,body_sha256,body_bytes)
+            VALUES ('c1','s','bb02','2',1,'r',?,?,?), ('c1','s','aa01','1',2,'r',?,?,?)`,
+          params: [
+            '{"v":"b"}',
+            'sha-{"v":"b"}',
+            9,
+            '{"v":"a"}',
+            'sha-{"v":"a"}',
+            9,
+          ],
+        },
+      ]);
       const rows = () => driver.query("SELECT * FROM records ORDER BY pk_hash");
       const logged = () => log(driver);
       const objects = () =>

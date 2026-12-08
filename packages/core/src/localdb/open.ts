@@ -14,6 +14,7 @@ export interface LocalDbIdentity {
 }
 
 export interface OpenLocalDbOptions {
+  readonly durableReplication?: boolean;
   /**
    * The host's view-change recorder. Every host that serves a reader attaches
    * it here, so each commit through the returned driver reaches the
@@ -50,7 +51,11 @@ export async function openLocalDb(
 ): Promise<SqlDriver> {
   const journal = driver.info.host === "web" ? "TRUNCATE" : "WAL";
   await driver.query("PRAGMA recursive_triggers = OFF");
-  await driver.query("PRAGMA synchronous = NORMAL");
+  await driver.query(
+    options.durableReplication
+      ? "PRAGMA synchronous = FULL"
+      : "PRAGMA synchronous = NORMAL",
+  );
   await driver.query(`PRAGMA journal_mode = ${journal}`);
   let recoveredBeforeUpgrade = false;
   await migrate(driver, async (current) => {

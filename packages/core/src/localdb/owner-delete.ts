@@ -1,3 +1,4 @@
+import type { RecordQuery, StoredRecord } from "./query.js";
 /**
  * Owner record delete on a switched (stream-sync) account, as a run
  * (spec-core §8 "Delete a record"; §9 RS item 1).
@@ -52,6 +53,13 @@ export interface OwnerRecordDeleteDeps {
   readonly ownerAddress: string;
   readonly newRunId: () => string;
   readonly now: () => number;
+  readonly ownerView?: {
+    readonly getRecord: RecordQuery["getRecord"];
+    suppress(
+      target: { connector: string; namespace: string },
+      record: StoredRecord,
+    ): Promise<void>;
+  };
   /**
    * The digest of a connector artifact this host verified, for `connector`.
    * `version` is the artifact version the connection's runs last used, when
@@ -73,8 +81,11 @@ export function createOwnerRecordDelete(
   ): Promise<OwnerRecordDeleteResult> => {
     const target = link(input.instance, input.stream);
     if (!target) return { kind: "not_found" };
-    const record = await query.getRecord({
-      connectionId: input.instance,
+    const getRecord = deps.ownerView?.getRecord ?? query.getRecord;
+    const record = await getRecord({
+      connectionId: deps.ownerView
+        ? controlScope(target.connector, target.namespace)
+        : input.instance,
       stream: input.stream,
       recordKey: input.recordKey,
     });
@@ -110,10 +121,12 @@ export function createOwnerRecordDelete(
       };
     const runId = deps.newRunId();
     try {
+      await deps.ownerView?.suppress(target, record);
       const begun = await deps.intake.begin(runId, {
         connector: target.connector,
         artifactDigest,
         owner: { address: deps.ownerAddress, leaseId: null },
+        ...(deps.ownerView && { join: true as const }),
         selectedStreams: [input.stream],
         streams: [{ name: input.stream, resumed: true }],
         observedAt: deps.now(),

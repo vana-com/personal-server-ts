@@ -251,7 +251,24 @@ export async function loadStreams(
   deps: { readonly db: SqlReader },
   connectionId?: string,
   includeIncomplete = false,
+  replicationView?: "accepted" | "finalized",
 ): Promise<Stream[]> {
+  if (replicationView) {
+    const table =
+      replicationView === "accepted" ? "log_accepted_heads" : "log_final_heads";
+    return deps.db.query<Omit<Stream, "partial">>(
+      `SELECT connection_id, position AS installed_version, stream, profile_key, profile_version,
+        primary_key, complete, 0 AS last_delete_version, position AS head_version,
+        generation AS head_generation, data_hash AS head_data_hash,
+        's-' || substr(data_hash,3) AS head_blob, position AS version, generation,
+        's-' || substr(data_hash,3) AS version_blob, complete AS version_complete, observed_at,
+        'applied' AS kind
+      FROM ${table}
+      ${connectionId === undefined ? "" : "WHERE connection_id=?"}
+      ORDER BY connection_id,stream`,
+      connectionId === undefined ? [] : [connectionId],
+    );
+  }
   const rows = await deps.db.query<
     Omit<Stream, "partial"> & {
       partial_version: number | null;

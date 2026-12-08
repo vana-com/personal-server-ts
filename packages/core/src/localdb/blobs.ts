@@ -423,3 +423,31 @@ export async function uploadBlobs(
     uploaded.add(key);
   }
 }
+
+/** Seal attachments before the replication attempt takes custody. This
+ * reserves the same plaintext and ciphertext budget as normal uploads. */
+export async function spoolAttachments(
+  deps: LocalSyncDeps,
+  descriptors: readonly BlobDescriptor[],
+  add: (key: string, cipher: Uint8Array) => Promise<void>,
+) {
+  for (const { blobId, key, scope } of descriptors) {
+    const [stored] = await deps.db.query<{ size: number | null }>(
+      "SELECT length(bytes) AS size FROM blobs WHERE blob_id=?",
+      [blobId],
+    );
+    if (stored?.size == null) throw new MissingAttachmentError(blobId);
+    const release = await holdMemory(deps.blobs, 2 * stored.size, stored.size);
+    try {
+      const [row] = await deps.db.query<{ bytes: Uint8Array | null }>(
+        "SELECT bytes FROM blobs WHERE blob_id=?",
+        [blobId],
+      );
+      if (!row?.bytes) throw new MissingAttachmentError(blobId);
+      checkBytes(blobId, row.bytes);
+      await add(key, await deps.keys.encrypt(scope, row.bytes));
+    } finally {
+      release();
+    }
+  }
+}

@@ -239,12 +239,40 @@ function stored(row: RecordRow): StoredRecord {
   };
 }
 
-export function createRecordQuery(db: SqlReader): AliasRecordQuery {
+export type RecordReadMode = boolean | "accepted";
+
+function recordsView(mode: RecordReadMode) {
+  if (mode === "accepted")
+    return {
+      rows: "log_accepted_records",
+      changes: "log_accepted_changes",
+      compacted: "0",
+      sequence:
+        "MAX(COALESCE((SELECT MAX(seq) FROM log_accepted_changes),0),COALESCE((SELECT seq FROM sqlite_sequence WHERE name='log_final_changes'),0))",
+      floor: "log_final_changes",
+    };
+  const changes = mode ? "log_final_changes" : "record_changes";
+  return {
+    rows: mode ? "log_final_records" : "records",
+    changes,
+    compacted: mode
+      ? "0"
+      : "COALESCE((SELECT change_floor FROM db_meta WHERE id=1),0)",
+    sequence: `COALESCE((SELECT seq FROM sqlite_sequence WHERE name='${changes}'),0)`,
+    floor: changes,
+  };
+}
+
+export function createRecordQuery(
+  db: SqlReader,
+  finalized: RecordReadMode = false,
+): AliasRecordQuery {
+  const view = recordsView(finalized);
   return {
     async listRecords({ connectionId, stream, cursor, limit, withTotal }) {
       const size = pageLimit(limit);
       const after = cursor === undefined ? null : parseListCursor(cursor);
-      const pageSql = `SELECT ${RECORD_COLUMNS} FROM records
+      const pageSql = `SELECT ${RECORD_COLUMNS} FROM ${view.rows}
          WHERE connection_id = ? AND stream = ?
            ${
              after === null
@@ -274,7 +302,7 @@ export function createRecordQuery(db: SqlReader): AliasRecordQuery {
           { total: number } & { [K in keyof RecordRow]: RecordRow[K] | null }
         >(
           `WITH total AS (
-             SELECT COUNT(*) AS total FROM records
+             SELECT COUNT(*) AS total FROM ${view.rows}
              WHERE connection_id = ? AND stream = ?
            ), page AS (${pageSql})
            SELECT total.total AS total, page.* FROM total LEFT JOIN page ON 1 = 1
@@ -300,7 +328,7 @@ export function createRecordQuery(db: SqlReader): AliasRecordQuery {
       // rather than finding the few rows of the record key in
       // `records_by_key` and sorting them.
       const rows = await db.query<RecordRow>(
-        `SELECT ${RECORD_COLUMNS} FROM records
+        `SELECT ${RECORD_COLUMNS} FROM ${view.rows}
          WHERE connection_id = ? AND stream = ? AND record_key = ?
          ORDER BY +pk_hash LIMIT 1`,
         [connectionId, stream, recordKey],
@@ -325,11 +353,11 @@ export function createRecordQuery(db: SqlReader): AliasRecordQuery {
         stamp_o: number | null;
       }>(
         `WITH floor AS (
-           SELECT MAX(COALESCE((SELECT change_floor FROM db_meta WHERE id=1),0), COALESCE(MIN(seq) - 1,
-             (SELECT seq FROM sqlite_sequence WHERE name = 'record_changes'),
-             0)) AS floor FROM record_changes
+           SELECT MAX(${view.compacted}, COALESCE(MIN(seq) - 1,
+             (SELECT seq FROM sqlite_sequence WHERE name='${view.changes}'),
+             0)) AS floor FROM ${view.changes}
          ), page AS (
-           SELECT seq, op, record_key, pk_hash FROM record_changes
+           SELECT seq, op, record_key, pk_hash FROM ${view.changes}
            WHERE connection_id = ? AND stream = ? AND seq > ?
              AND ? >= (SELECT floor FROM floor)
            ORDER BY seq LIMIT ?
@@ -337,7 +365,7 @@ export function createRecordQuery(db: SqlReader): AliasRecordQuery {
          SELECT floor.floor, page.seq, page.op, page.record_key AS change_key,
                 r.stream, r.record_key, r.pk_hash, r.body, ${seenStamp("r.").o} AS stamp_o
          FROM floor LEFT JOIN page ON 1 = 1
-         LEFT JOIN records r ON page.op = 'upsert'
+         LEFT JOIN ${view.rows} r ON page.op = 'upsert'
            AND r.connection_id = ? AND r.stream = ? AND r.pk_hash = page.pk_hash
          ORDER BY page.seq`,
         [connectionId, stream, cursor, cursor, size + 1, connectionId, stream],
@@ -370,7 +398,7 @@ export function createRecordQuery(db: SqlReader): AliasRecordQuery {
       let cursor: string | undefined;
       for (;;) {
         const page = await db.query<RecordRow>(
-          `SELECT ${RECORD_COLUMNS} FROM records
+          `SELECT ${RECORD_COLUMNS} FROM ${view.rows}
            WHERE connection_id = ? AND stream = ?
              ${cursor === undefined ? "" : "AND pk_hash > ?"}
            ORDER BY pk_hash LIMIT ?`,
@@ -392,7 +420,7 @@ export function createRecordQuery(db: SqlReader): AliasRecordQuery {
       }>(
         `SELECT COUNT(*) AS rows, SUM(${BODY_BYTES}) AS bytes,
                 MAX(${BODY_BYTES}) AS max_bytes
-         FROM records WHERE connection_id = ? AND stream = ?`,
+         FROM ${view.rows} WHERE connection_id = ? AND stream = ?`,
         [connectionId, stream],
       );
       return {
@@ -410,7 +438,7 @@ export function createRecordQuery(db: SqlReader): AliasRecordQuery {
           body_sha256: string;
           bytes: number;
         }>(
-          `SELECT pk_hash, body_sha256, ${BODY_BYTES} AS bytes FROM records
+          `SELECT pk_hash, body_sha256, ${BODY_BYTES} AS bytes FROM ${view.rows}
            WHERE connection_id = ? AND stream = ?
              ${cursor === undefined ? "" : "AND pk_hash > ?"}
            ORDER BY pk_hash LIMIT ?`,
@@ -453,7 +481,7 @@ export function createRecordQuery(db: SqlReader): AliasRecordQuery {
           `WITH sized(want_hash, want_sha, want_bytes) AS (VALUES ${group
             .map(() => "(?, ?, ?)")
             .join(", ")})
-           SELECT ${RECORD_COLUMNS} FROM records JOIN sized ON want_hash = pk_hash
+           SELECT ${RECORD_COLUMNS} FROM ${view.rows} JOIN sized ON want_hash = pk_hash
            WHERE connection_id = ? AND stream = ?
              AND body_sha256 = want_sha AND ${BODY_BYTES} <= want_bytes
              ${guard ? `AND ${guard.sql}` : ""}`,
@@ -474,7 +502,13 @@ export function createRecordQuery(db: SqlReader): AliasRecordQuery {
 /** Frozen grant projections over the current table. Lost bodies expire the cursor;
  * no older body is kept: the connection log holds none per stream.
  */
-export function createGrantHistory(db: SqlReader, link: ConnectionLink) {
+export function createGrantHistory(
+  db: SqlReader,
+  link: ConnectionLink,
+  finalized: RecordReadMode = false,
+  viewRevision?: (connectionIds: readonly string[]) => Promise<string>,
+) {
+  const view = recordsView(finalized);
   return async (
     stream: string,
     options: ChangesSinceOptions,
@@ -513,8 +547,15 @@ export function createGrantHistory(db: SqlReader, link: ConnectionLink) {
       network: string;
       created_at: number;
     }>("SELECT owner,network,created_at FROM db_meta WHERE id=1");
+    const connectionIds = targets.map((target) => target.id);
+    const revision = await viewRevision?.(connectionIds);
     const signature = JSON.stringify([
       meta,
+      ...(revision !== undefined
+        ? ["accepted", revision]
+        : finalized
+          ? ["finalized"]
+          : []),
       stream,
       targets,
       options.fields?.slice().sort() ?? null,
@@ -527,8 +568,8 @@ export function createGrantHistory(db: SqlReader, link: ConnectionLink) {
       const [row] = await db.query<{
         seq: number;
         floor: number;
-      }>(`SELECT COALESCE((SELECT seq FROM sqlite_sequence WHERE name='record_changes'),0) AS seq,
-        MAX(COALESCE((SELECT change_floor FROM db_meta WHERE id=1),0),COALESCE((SELECT MIN(seq)-1 FROM record_changes),(SELECT seq FROM sqlite_sequence WHERE name='record_changes'),0)) AS floor`);
+      }>(`SELECT ${view.sequence} AS seq,
+        MAX(${view.compacted},COALESCE((SELECT MIN(seq)-1 FROM ${view.floor}),(SELECT seq FROM sqlite_sequence WHERE name='${view.floor}'),0)) AS floor`);
       return row!;
     };
     const now = await clock();
@@ -595,7 +636,7 @@ export function createGrantHistory(db: SqlReader, link: ConnectionLink) {
           // later page cannot tell which body the horizon held, and its ranked
           // set would shift under the page offset (spec-core §4: 410).
           const uncertain = await db.query<{ seq: number }>(
-            "SELECT seq FROM record_changes WHERE connection_id=? AND stream=? AND seq>? LIMIT 1",
+            `SELECT seq FROM ${view.changes} WHERE connection_id=? AND stream=? AND seq>? LIMIT 1`,
             [
               target.id,
               stream,
@@ -620,8 +661,8 @@ export function createGrantHistory(db: SqlReader, link: ConnectionLink) {
           throw new CursorExpiredError();
         // An overwrite or removal destroyed a body required at either frozen horizon.
         const missing = await db.query<{ seq: number }>(
-          `SELECT later.seq FROM record_changes later WHERE later.connection_id=? AND later.stream=?
-          AND ((later.seq>? AND EXISTS (SELECT 1 FROM record_changes prior WHERE prior.connection_id=later.connection_id AND prior.stream=later.stream AND prior.pk_hash=later.pk_hash AND prior.seq<=?))
+          `SELECT later.seq FROM ${view.changes} later WHERE later.connection_id=? AND later.stream=?
+          AND ((later.seq>? AND EXISTS (SELECT 1 FROM ${view.changes} prior WHERE prior.connection_id=later.connection_id AND prior.stream=later.stream AND prior.pk_hash=later.pk_hash AND prior.seq<=?))
           ${
             since === null || (removals && !projected)
               ? ""
@@ -632,8 +673,8 @@ export function createGrantHistory(db: SqlReader, link: ConnectionLink) {
                   // local DB keeps none. Fail the session (410) instead of
                   // returning it (spec-core §9 RS items 7, 20). A removal
                   // needs no body: it stays a tombstone.
-                  "OR (later.op='upsert' AND later.seq>? AND later.seq<=? AND (SELECT prior.op FROM record_changes prior WHERE prior.connection_id=later.connection_id AND prior.stream=later.stream AND prior.pk_hash=later.pk_hash AND prior.seq<=? ORDER BY prior.seq DESC LIMIT 1)='upsert')"
-                : "OR (later.seq>? AND later.seq<=? AND EXISTS (SELECT 1 FROM record_changes prior WHERE prior.connection_id=later.connection_id AND prior.stream=later.stream AND prior.pk_hash=later.pk_hash AND prior.seq<=?))"
+                  `OR (later.op='upsert' AND later.seq>? AND later.seq<=? AND (SELECT prior.op FROM ${view.changes} prior WHERE prior.connection_id=later.connection_id AND prior.stream=later.stream AND prior.pk_hash=later.pk_hash AND prior.seq<=? ORDER BY prior.seq DESC LIMIT 1)='upsert')`
+                : `OR (later.seq>? AND later.seq<=? AND EXISTS (SELECT 1 FROM ${view.changes} prior WHERE prior.connection_id=later.connection_id AND prior.stream=later.stream AND prior.pk_hash=later.pk_hash AND prior.seq<=?))`
           }) LIMIT 1`,
           since === null || (removals && !projected)
             ? [target.id, stream, horizon, horizon]
@@ -676,10 +717,10 @@ export function createGrantHistory(db: SqlReader, link: ConnectionLink) {
         stamp_o: number;
       }>(
         `WITH targets(instance,connection_id) AS (VALUES ${targets.map(() => "(?,?)").join(",")})
-         SELECT t.instance,r.connection_id,r.record_key,r.pk_hash,r.body,${seenStamp("r.").o} AS stamp_o FROM records r JOIN targets t ON t.connection_id=r.connection_id
+         SELECT t.instance,r.connection_id,r.record_key,r.pk_hash,r.body,${seenStamp("r.").o} AS stamp_o FROM ${view.rows} r JOIN targets t ON t.connection_id=r.connection_id
          WHERE r.stream=? ${after ? "AND (t.instance,r.record_key,r.pk_hash)>(?,?,?)" : ""}
-         ${since === null ? "" : "AND EXISTS (SELECT 1 FROM record_changes c WHERE c.connection_id=r.connection_id AND c.stream=r.stream AND c.pk_hash=r.pk_hash AND c.seq<=? AND c.seq>?)"}
-         AND NOT EXISTS (SELECT 1 FROM record_changes c WHERE c.connection_id=r.connection_id AND c.stream=r.stream AND c.pk_hash=r.pk_hash AND c.seq>?)
+         ${since === null ? "" : `AND EXISTS (SELECT 1 FROM ${view.changes} c WHERE c.connection_id=r.connection_id AND c.stream=r.stream AND c.pk_hash=r.pk_hash AND c.seq<=? AND c.seq>?)`}
+         AND NOT EXISTS (SELECT 1 FROM ${view.changes} c WHERE c.connection_id=r.connection_id AND c.stream=r.stream AND c.pk_hash=r.pk_hash AND c.seq>?)
          ORDER BY t.instance,r.record_key,r.pk_hash LIMIT 100`,
         [
           ...targets.flatMap((t) => [t.instance, t.id]),
@@ -730,9 +771,9 @@ export function createGrantHistory(db: SqlReader, link: ConnectionLink) {
         seq: number;
       }>(
         `WITH targets(instance,connection_id) AS (VALUES ${targets.map(() => "(?,?)").join(",")})
-         SELECT t.instance,c.connection_id,c.record_key,c.pk_hash,c.stamp_o,c.seq FROM record_changes c JOIN targets t ON t.connection_id=c.connection_id
+         SELECT t.instance,c.connection_id,c.record_key,c.pk_hash,c.stamp_o,c.seq FROM ${view.changes} c JOIN targets t ON t.connection_id=c.connection_id
          WHERE c.stream=? AND c.op='remove' AND c.seq>? AND c.seq<=?
-           AND c.seq=(SELECT MAX(c2.seq) FROM record_changes c2 WHERE c2.connection_id=c.connection_id AND c2.stream=c.stream AND c2.pk_hash=c.pk_hash AND c2.seq<=?)`,
+           AND c.seq=(SELECT MAX(c2.seq) FROM ${view.changes} c2 WHERE c2.connection_id=c.connection_id AND c2.stream=c.stream AND c2.pk_hash=c.pk_hash AND c2.seq<=?)`,
         [
           ...targets.flatMap((t) => [t.instance, t.id]),
           stream,
@@ -745,7 +786,7 @@ export function createGrantHistory(db: SqlReader, link: ConnectionLink) {
       const visibleAtSince = async (row: (typeof removed)[number]) => {
         const keyed = [row.connection_id, stream, row.pk_hash];
         const [prior] = await db.query<{ op: string }>(
-          "SELECT op FROM record_changes WHERE connection_id=? AND stream=? AND pk_hash=? AND seq<=? ORDER BY seq DESC LIMIT 1",
+          `SELECT op FROM ${view.changes} WHERE connection_id=? AND stream=? AND pk_hash=? AND seq<=? ORDER BY seq DESC LIMIT 1`,
           [...keyed, since],
         );
         if (prior) return prior.op === "upsert";
@@ -756,7 +797,7 @@ export function createGrantHistory(db: SqlReader, link: ConnectionLink) {
         // the session cannot be answered exactly (spec-core §4: 410).
         if (floor === 0) return false;
         const between = await db.query<{ seq: number }>(
-          "SELECT seq FROM record_changes WHERE connection_id=? AND stream=? AND pk_hash=? AND seq>? AND seq<? LIMIT 1",
+          `SELECT seq FROM ${view.changes} WHERE connection_id=? AND stream=? AND pk_hash=? AND seq>? AND seq<? LIMIT 1`,
           [...keyed, since, row.seq],
         );
         if (between.length) throw new CursorExpiredError();
@@ -794,7 +835,7 @@ export function createGrantHistory(db: SqlReader, link: ConnectionLink) {
           continue;
         }
         const [row] = await db.query<{ body: string; stamp_o: number }>(
-          `SELECT r.body,${seenStamp("r.").o} AS stamp_o FROM records r
+          `SELECT r.body,${seenStamp("r.").o} AS stamp_o FROM ${view.rows} r
            WHERE r.connection_id=? AND r.stream=? AND r.pk_hash=?`,
           [position.connectionId, stream, position.pkHash],
         );
@@ -812,6 +853,8 @@ export function createGrantHistory(db: SqlReader, link: ConnectionLink) {
       }
     }
     await assertExact();
+    if (viewRevision && (await viewRevision(connectionIds)) !== revision)
+      throw new CursorExpiredError();
     const data = rows.slice(0, limit),
       hasMore = visibleCount > offset + limit;
     const cursor = encodeCursor({

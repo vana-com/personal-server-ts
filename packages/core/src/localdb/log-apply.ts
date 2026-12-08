@@ -1,3 +1,4 @@
+import { applyReplicatedLog } from "./log-replication-apply.js";
 import {
   ConnectionEvidence,
   type ValidatedOutcome,
@@ -253,6 +254,27 @@ async function applyLogPlan(
     classification = classifyStreamRow(read, context.hashes);
   }
   read = evidence.log(scope, read);
+  if (deps.replication)
+    return applyReplicatedLog(
+      deps,
+      deps.replication,
+      connectionId,
+      context,
+      evidence,
+      local,
+      read,
+      (member) =>
+        fetchSegment(
+          deps,
+          scope,
+          context,
+          member.dataHash,
+          member.position,
+          false,
+          member.metadataHash,
+          false,
+        ),
+    );
   if (
     classification !== "present" ||
     !read.found ||
@@ -823,6 +845,7 @@ export async function fetchSegment(
   position: number,
   deletionsOnly = false,
   metadataHash?: string,
+  latchDeclaration = true,
 ): Promise<{ segment: Segment; bytes: number; cipherBytes: number }> {
   const { segment, bytes, cipherBytes } = await fetchWireSegment(
     deps,
@@ -831,6 +854,8 @@ export async function fetchSegment(
     dataHash,
     position,
     metadataHash,
+    undefined,
+    latchDeclaration,
   );
   return {
     segment: {
@@ -861,6 +886,7 @@ export async function fetchWireSegment(
   position: number,
   metadataHash?: string,
   signal?: AbortSignal,
+  latchDeclaration = true,
 ): Promise<{ segment: WireSegment; bytes: number; cipherBytes: number }> {
   const cipher = await deps.blobs.get(
     `${scope}/${segmentBlobName(dataHash)}`,
@@ -927,12 +953,13 @@ export async function fetchWireSegment(
       if (hash.toLowerCase() !== metadataHash.toLowerCase())
         throw new Error("apply: stream-log metadata hash mismatch");
       // A verified head is an observation even if a later body or part fails.
-      await observeDeclaration(
-        deps,
-        controlScope(context.connector, context.ns),
-        verified.segment.generation,
-        position,
-      );
+      if (latchDeclaration)
+        await observeDeclaration(
+          deps,
+          controlScope(context.connector, context.ns),
+          verified.segment.generation,
+          position,
+        );
     }
   }
   return {

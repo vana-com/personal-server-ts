@@ -1,0 +1,125 @@
+import type { SignedRegistryBatch } from "../stream-sync/ports.js";
+
+/** The exact Stream Sync slot whose evidence is requested. Registry heads
+ * and feed entries only tell the receiver which slots to look up. */
+export interface StreamLogSlot {
+  readonly owner: `0x${string}`;
+  readonly scope: string;
+  readonly generation: number;
+  readonly position: number;
+}
+
+export interface StreamLogCommitment {
+  readonly scope: string;
+  readonly position: number;
+  readonly dataHash: string;
+  readonly metadataHash: string;
+}
+
+export interface StreamLogAcceptance extends StreamLogSlot {
+  readonly environment: string;
+  readonly attemptId: string;
+  readonly writer: string;
+  readonly acceptedAt: number;
+  readonly predecessor: Omit<StreamLogCommitment, "scope"> | null;
+  readonly control: Omit<StreamLogCommitment, "scope">;
+  readonly members: readonly StreamLogCommitment[];
+  readonly signature: string;
+  readonly wire?: {
+    readonly acceptance: unknown;
+    readonly disposition: unknown;
+  };
+  readonly disposition?: {
+    readonly kind: "finalized" | "history_only" | "conflict";
+    readonly block: { readonly number: number; readonly hash: string };
+    readonly signature: string;
+  };
+}
+
+export type StreamLogSlotEvidence =
+  | { readonly kind: "unknown" }
+  | { readonly kind: "absent" | "retryable" }
+  | {
+      readonly kind: "receipt";
+      readonly receipt: StreamLogAcceptance;
+      readonly retryable?: true;
+    };
+
+export interface StreamLogReplicationEvidence {
+  readonly environment: string;
+  readonly writer?: StreamLogReplicationWriter;
+  readSlot(
+    slot: StreamLogSlot,
+    attemptId?: string,
+  ): Promise<StreamLogSlotEvidence>;
+  /** Authenticate the complete ordered acceptance and any final disposition
+   * using the Gateway key for this environment. */
+  verifyReceipt(receipt: StreamLogAcceptance): Promise<boolean>;
+  /** Independently verify all members at the cited block and recheck the
+   * finalized block hash. A lagging or unavailable chain answers false. */
+  verifyFinality(receipt: StreamLogAcceptance): Promise<boolean>;
+  /** Check this writer's current authority for the receipt's exact lifetime. */
+  writerAuthority(
+    receipt: StreamLogAcceptance,
+  ): Promise<"current" | "revoked" | "unknown">;
+}
+
+export const sameHash = (a: string, b: string) =>
+  a.toLowerCase() === b.toLowerCase();
+
+export function logMember(
+  receipt: StreamLogAcceptance,
+  slot: StreamLogSlot,
+  environment: string,
+): StreamLogCommitment | undefined {
+  if (
+    receipt.environment !== environment ||
+    !sameHash(receipt.owner, slot.owner) ||
+    receipt.generation !== slot.generation ||
+    receipt.scope !== slot.scope ||
+    receipt.position !== slot.position ||
+    !receipt.writer ||
+    !receipt.attemptId
+  )
+    return undefined;
+  const members = receipt.members.filter((row) => row.scope === slot.scope);
+  if (members.length !== 1 || members[0]!.position !== slot.position)
+    return undefined;
+  return members[0];
+}
+
+export interface StreamLogAttempt extends StreamLogSlot {
+  readonly attemptId: `0x${string}`;
+  readonly control: StreamLogCommitment;
+  readonly suppressionCount: number;
+  readonly cutover?: {
+    readonly control: StreamLogCommitment;
+    readonly head: StreamLogCommitment;
+  };
+  readonly request: SignedRegistryBatch;
+}
+
+export interface StreamLogReplicationWriter {
+  /** The authenticated submitting device must still be authorized for this
+   * lifetime. It may be different from the device that created the attempt. */
+  canSubmit(attempt: StreamLogAttempt): Promise<boolean>;
+  cutover?(slot: StreamLogSlot): Promise<StreamLogAttempt["cutover"]>;
+  /** Submit the exact group with replication protocol authorization. The
+   * adapter may renew request authentication for the device doing the send.
+   * An ambiguous response leaves the durable attempt unresolved. */
+  submit(attempt: StreamLogAttempt, signal?: AbortSignal): Promise<void>;
+  recoverHeldGroup?(
+    receipt: StreamLogAcceptance,
+  ): Promise<HeldStreamLogGroup | null>;
+}
+
+export interface HeldStreamLogGroup {
+  readonly attempt: StreamLogAttempt;
+  /** Exact sealed objects from verified custody. A host supplies these from an
+   * existing encrypted spool or custody repair. It must verify length,
+   * ciphertext digest and segment/part commitments before yielding bytes. */
+  readonly objects: AsyncIterable<{
+    readonly name: string;
+    readonly sealed: Uint8Array;
+  }>;
+}

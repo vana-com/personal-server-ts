@@ -13,11 +13,24 @@ import type { LocalSyncDeps } from "./deps.js";
  * keeps a later write from leaking into a paged body.
  */
 export async function registeredReadPosition(
-  deps: Pick<LocalSyncDeps, "db">,
+  deps: Pick<LocalSyncDeps, "db" | "replication">,
   connectionId: string,
   streams: readonly string[],
 ): Promise<number | null> {
   if (streams.length === 0) return null;
+  if (deps.replication) {
+    const [head] = await deps.db.query<{ position: number }>(
+      `SELECT f.position FROM log_final_slots f
+        JOIN connections c ON c.connection_id=f.connection_id AND c.generation=f.generation
+        WHERE f.connection_id=? AND c.control_state='active' AND c.deleted_at IS NULL
+          AND NOT EXISTS (SELECT 1 FROM delete_intents d WHERE d.connector=c.connector)
+          AND ?=(SELECT COUNT(*) FROM log_final_heads h
+            WHERE h.connection_id=f.connection_id AND h.generation=f.generation AND h.complete=1
+              AND h.stream IN (${streams.map(() => "?").join(",")}))`,
+      [connectionId, streams.length, ...streams],
+    );
+    return head?.position ?? null;
+  }
   const [row] = await deps.db.query<{ position: number }>(
     `SELECT l.position FROM log_state l WHERE l.connection_id=? AND l.position>0
        AND NOT EXISTS (SELECT 1 FROM log_keyed_pending k WHERE k.connection_id=l.connection_id)

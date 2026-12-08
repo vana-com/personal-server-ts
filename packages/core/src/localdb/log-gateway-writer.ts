@@ -1,0 +1,106 @@
+import type { RequestSigner } from "../signing/request-signer.js";
+import {
+  AmbiguousRegistryReplyError,
+  type StreamSyncSigner,
+} from "../stream-sync/ports.js";
+import type {
+  StreamLogAttempt,
+  StreamLogCommitment,
+  StreamLogReplicationWriter,
+} from "./log-replication-evidence.js";
+
+const slot = ({
+  scope,
+  position,
+  dataHash,
+  metadataHash,
+}: StreamLogCommitment) => ({
+  scope,
+  version: String(position),
+  dataHash,
+  metadataHash,
+});
+
+/** The host supplies its writer authority and deployment-issued protocol
+ * proof. Request authentication can be renewed without changing the group. */
+export function createGatewayStreamLogWriter(input: {
+  readonly origin: string;
+  readonly signer: StreamSyncSigner;
+  readonly requestSigner: RequestSigner;
+  readonly canSubmit: StreamLogReplicationWriter["canSubmit"];
+  readonly recoverHeldGroup?: StreamLogReplicationWriter["recoverHeldGroup"];
+  readonly protocolProof: (attempt: StreamLogAttempt) => Promise<`0x${string}`>;
+  readonly cutover?: StreamLogReplicationWriter["cutover"];
+  readonly fetch?: typeof globalThis.fetch;
+}): StreamLogReplicationWriter {
+  return {
+    canSubmit: input.canSubmit,
+    cutover: input.cutover,
+    recoverHeldGroup: input.recoverHeldGroup,
+    async submit(attempt, signal) {
+      const uri = "/v1/data/batch";
+      const proof = await input.protocolProof(attempt);
+      const { cutover } = attempt;
+      const rows = await Promise.all(
+        attempt.request.rows.map(async (row) => ({
+          ...row,
+          signature: await input.signer.signAddData({
+            ownerAddress: attempt.owner,
+            scope: row.scope,
+            dataHash: row.dataHash,
+            metadataHash: row.metadataHash,
+            expectedVersion: BigInt(row.expectedVersion),
+          }),
+        })),
+      );
+      const body = JSON.stringify({
+        ownerAddress: attempt.owner,
+        rows,
+        requires: [],
+        replication: {
+          protocolVersion: 1,
+          attemptId: attempt.attemptId,
+          control: slot(attempt.control),
+          protocolProof: proof,
+          ...(cutover && {
+            cutover: {
+              control: slot(cutover.control),
+              head: slot(cutover.head),
+            },
+          }),
+        },
+      });
+      const authorization = await input.requestSigner.signRequest({
+        aud: input.origin,
+        method: "POST",
+        uri,
+        body: new TextEncoder().encode(body),
+      });
+      signal?.throwIfAborted();
+      let response: Response;
+      try {
+        response = await (input.fetch ?? globalThis.fetch)(
+          new URL(uri, input.origin),
+          {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              Authorization: authorization,
+            },
+            body,
+            signal,
+          },
+        );
+      } catch (error) {
+        throw new AmbiguousRegistryReplyError(
+          `stream sync replication submission: ${String(error)}`,
+        );
+      }
+      await response.body?.cancel();
+      if (response.ok || response.status === 409) return;
+      throw new AmbiguousRegistryReplyError(
+        `stream sync replication submission: HTTP ${response.status}`,
+      );
+    },
+  };
+}

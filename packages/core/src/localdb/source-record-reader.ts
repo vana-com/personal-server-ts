@@ -1,3 +1,4 @@
+import { acceptedRevision } from "./log-accepted-read.js";
 import { controlScope } from "@opendatalabs/personal-server-ts-stream-sync";
 import type { ReadLinkedRecords } from "../api/pdpp-records-list.js";
 import { CursorExpiredError } from "../storage/pdpp-records/portable.js";
@@ -11,7 +12,7 @@ import { complete, connectionsOf, loadStreams } from "./read-selection.js";
 
 /** A complete canonical stream attributable to a single verified source. */
 export async function sourceRecordReader(
-  deps: Pick<LocalSyncDeps, "db" | "queue">,
+  deps: LocalSyncDeps,
   scopes: () => StreamScopeResolver,
   input: {
     sourceId: string;
@@ -23,6 +24,7 @@ export async function sourceRecordReader(
 ): Promise<ReadLinkedRecords | undefined> {
   const { sourceId, instance, stream } = input;
   const db = readerOf(deps.db);
+  const finalized = deps.replication !== undefined;
   const verified = (connector: string) => {
     const ids = scopes().sourceIdsForStream(connector, stream);
     return ids.length === 1 && ids[0] === sourceId;
@@ -31,6 +33,29 @@ export async function sourceRecordReader(
   async function held(connector: string) {
     if (!verified(connector)) return undefined;
     const id = controlScope(connector, "");
+    if (finalized) {
+      const [head] = await db.query<{
+        generation: number;
+        position: number;
+        observed_at: number;
+      }>(
+        `SELECT h.generation,h.position,h.observed_at FROM log_accepted_heads h
+          JOIN connections c ON c.connection_id=h.connection_id AND c.generation=h.generation
+          WHERE h.connection_id=? AND h.stream=? AND h.primary_key=? AND h.complete=1
+            AND c.control_state='active' AND c.deleted_at IS NULL
+            AND NOT EXISTS (SELECT 1 FROM delete_intents d WHERE d.connector=c.connector)`,
+        [id, stream, primaryKey],
+      );
+      return (
+        head && {
+          connector,
+          id,
+          generation: head.generation,
+          version: head.position,
+          observedAt: head.observed_at,
+        }
+      );
+    }
     const [connections, streams] = await Promise.all([
       connectionsOf({ db }, connector),
       loadStreams({ db }, id, true),
@@ -73,8 +98,18 @@ export async function sourceRecordReader(
       ? { connector: selected.connector, namespace: "" }
       : null;
   const reader = {
-    recordQuery: createLinkedRecordQuery(db, link),
-    recordHistory: createGrantHistory(db, link),
+    recordQuery: createLinkedRecordQuery(
+      db,
+      link,
+      finalized ? "accepted" : false,
+      finalized ? (id) => acceptedRevision(deps, [id]) : undefined,
+    ),
+    recordHistory: createGrantHistory(
+      db,
+      link,
+      finalized ? "accepted" : false,
+      finalized ? (ids) => acceptedRevision(deps, ids) : undefined,
+    ),
   };
   // Apply can change rows in multiple commits before installing a new head.
   // Pin the change mark and head together under the queue. Check both after
@@ -89,7 +124,12 @@ export async function sourceRecordReader(
       },
     );
     if (!before) throw new CursorExpiredError();
+    const revision = finalized
+      ? await acceptedRevision(deps, [selected.id])
+      : undefined;
     const result = await read(reader);
+    if (finalized && (await acceptedRevision(deps, [selected.id])) !== revision)
+      throw new CursorExpiredError();
     const after = await held(selected.connector);
     const mark = await readMark(deps.db, selected.id, stream);
     if (

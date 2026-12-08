@@ -1,3 +1,7 @@
+import { LOG_OWNER_SUPPRESSION_SCHEMA } from "./log-owner-suppression.js";
+import { LOG_FINALIZED_SCHEMA } from "./log-finalized-view.js";
+import { LOG_ATTEMPT_SCHEMA } from "./log-attempt.js";
+import { LOG_PREVIEW_SCHEMA } from "./log-preview.js";
 import { runRowsEvidenceTrigger } from "./run-record-evidence.js";
 import { checkpointClearedTrigger } from "./cursor.js";
 import { LOG_APPLY_JOURNAL_SCHEMA } from "./log-apply-journal.js";
@@ -816,6 +820,10 @@ END`,
       WHERE publication_attempt IS NOT NULL AND publication_attempt_outcome IS NULL`,
   ],
   LOG_APPLY_JOURNAL_SCHEMA,
+  LOG_PREVIEW_SCHEMA,
+  LOG_ATTEMPT_SCHEMA,
+  LOG_FINALIZED_SCHEMA,
+  LOG_OWNER_SUPPRESSION_SCHEMA,
 ];
 
 export const LOG_APPLY_JOURNAL_VERSION =

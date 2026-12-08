@@ -254,6 +254,10 @@ export async function prepareOperations(
 export function tombstoneStatements(
   connectionId: string,
   operations: readonly PreparedOperation[],
+  table:
+    | "log_tombstones"
+    | "log_preview_tombstones"
+    | "log_final_tombstones" = "log_tombstones",
 ): SqlStatement[] {
   const statements: SqlStatement[] = [];
   const tombstone = (
@@ -265,12 +269,12 @@ export function tombstoneStatements(
     rank: number,
   ): SqlStatement[] => [
     {
-      sql: `INSERT OR IGNORE INTO log_tombstones (connection_id, stream, pk_hash, record_key, stamp_o, stamp_r, rank)
+      sql: `INSERT OR IGNORE INTO ${table} (connection_id, stream, pk_hash, record_key, stamp_o, stamp_r, rank)
             VALUES (?, ?, ?, ?, ?, ?, ?)`,
       params: [connectionId, stream, pk, recordKey, o, r, rank],
     },
     {
-      sql: `UPDATE log_tombstones SET record_key = ?, stamp_o = ?, stamp_r = ?, rank = ?
+      sql: `UPDATE ${table} SET record_key = ?, stamp_o = ?, stamp_r = ?, rank = ?
              WHERE connection_id = ? AND stream = ? AND pk_hash = ?
                AND (stamp_o, stamp_r, rank) < (?, ?, ?)`,
       params: [recordKey, o, r, rank, connectionId, stream, pk, o, r, rank],
@@ -320,16 +324,34 @@ export function tombstoneStatements(
  * the deletes and omissions of rows this device holds, then the upserts
  * (staged under `op`, filtered by the tombstones, merged by stamp).
  */
+const mergeTables = {
+  working: { records: "records", tombstones: "log_tombstones" },
+  preview: {
+    records: "log_preview_records",
+    tombstones: "log_preview_tombstones",
+  },
+  final: { records: "log_final_records", tombstones: "log_final_tombstones" },
+} as const;
+
 export function operationStatements(
   connectionId: string,
   op: string,
   operations: readonly PreparedOperation[],
   steps: ReadonlyMap<string, BatchStep> = new Map(),
+  layer: "working" | "preview" | "final" = "working",
 ): SqlStatement[] {
   const statements: SqlStatement[] = [];
+  const records = mergeTables[layer].records;
 
   // 1. Tombstones first, so the upserts of this very segment see them.
-  appendAll(statements, tombstoneStatements(connectionId, operations));
+  appendAll(
+    statements,
+    tombstoneStatements(
+      connectionId,
+      operations,
+      mergeTables[layer].tombstones,
+    ),
+  );
 
   // 2. Deletes and omissions of rows this device holds, before the upserts: a
   // resurrection that follows a deletion then merges into no row, so its row
@@ -357,7 +379,7 @@ export function operationStatements(
           params: [],
         },
         {
-          sql: `UPDATE records SET stamp_o = seen_o, stamp_r = seen_r, stamp_n = 0
+          sql: `UPDATE ${records} SET stamp_o = seen_o, stamp_r = seen_r, stamp_n = 0
                  WHERE connection_id = ? AND stream = ? AND pk_hash IN (${marks})
                    AND seen_o IS NOT NULL AND NOT (${seenPair()} ${cmp} (?, ?))`,
           params: [connectionId, stream, ...group, o, r],
@@ -367,7 +389,7 @@ export function operationStatements(
           params: [],
         },
         {
-          sql: `DELETE FROM records
+          sql: `DELETE FROM ${records}
                  WHERE connection_id = ? AND stream = ? AND pk_hash IN (${marks})
                    AND ${seenPair()} ${cmp} (?, ?)`,
           params: [connectionId, stream, ...group, o, r],
@@ -431,7 +453,8 @@ export function operationStatements(
     });
     staged++;
   }
-  if (staged > 0) statements.push(...mergeStaged(connectionId, op, steps));
+  if (staged > 0)
+    statements.push(...mergeStaged(connectionId, op, steps, layer));
   return statements;
 }
 
@@ -443,13 +466,14 @@ export function mergeStaged(
   connectionId: string,
   op: string,
   steps: ReadonlyMap<string, BatchStep> = new Map(),
+  layer: "working" | "preview" | "final" = "working",
 ): SqlStatement[] {
   const statements: SqlStatement[] = [
     {
       // An upsert ranks between the two tombstone kinds at its stamp: an
       // explicit delete at the stamp refuses it, an omission there does not.
       sql: `DELETE FROM temp.incoming WHERE op = ? AND EXISTS (
-                SELECT 1 FROM log_tombstones t
+                SELECT 1 FROM ${mergeTables[layer].tombstones} t
                  WHERE t.connection_id = ? AND t.stream = incoming.stream
                    AND t.pk_hash = incoming.pk_hash
                    AND (t.stamp_o, t.stamp_r, t.rank) > (incoming.stamp_o, incoming.stamp_r, ${UPSERT_RANK}))`,
@@ -466,8 +490,9 @@ export function mergeStaged(
       );
   statements.push(
     ...mergeIncoming(op, connectionId, {
-      promoteSeen: true,
+      promoteSeen: layer !== "final",
       firstSeenOfWinner: true,
+      records: mergeTables[layer].records,
     }),
   );
   return statements;
@@ -579,12 +604,11 @@ export async function stageBatch(
   identity: BatchIdentity,
   state?: LogState,
   steps: ReadonlyMap<string, BatchStep> = new Map(),
+  finalized?: readonly PreparedOperation[],
 ): Promise<StagedBatch> {
   const op = deps.newOp();
-  const operations = await prepareOperations(
-    segment.streams,
-    segment.operations,
-  );
+  const operations =
+    finalized ?? (await prepareOperations(segment.streams, segment.operations));
   const statements: SqlStatement[] = [];
   for (const meta of segment.streams)
     statements.push(streamStateStatement(connectionId, meta));

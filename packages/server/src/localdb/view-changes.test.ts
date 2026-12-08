@@ -106,6 +106,32 @@ const dropRetainedPiecesSchema = [
   { sql: "DROP TABLE IF EXISTS legacy_retire_manifests" },
   { sql: "DROP TABLE IF EXISTS legacy_retire_receipts" },
 ];
+// Rewinding a current fixture removes every table introduced after the
+// historical version under test, including empty replication tables.
+const dropReplicationSchema = [
+  { sql: "DROP VIEW log_accepted_records" },
+  { sql: "DROP VIEW log_accepted_changes" },
+  { sql: "DROP VIEW log_accepted_heads" },
+  { sql: "DROP TRIGGER suppress_run_rows_insert" },
+  ...[
+    "log_owner_suppression",
+    "log_final_slots",
+    "log_final_heads",
+    "log_final_records",
+    "log_final_changes",
+    "log_final_tombstones",
+    "log_attempts",
+    "log_attempt_objects",
+    "log_attempt_completion",
+    "log_preview_heads",
+    "log_preview_changes",
+    "log_preview_segments",
+    "log_preview_keys",
+    "log_preview_records",
+    "log_preview_tombstones",
+  ].map((table) => ({ sql: `DROP TABLE ${table}` })),
+];
+
 const dropLogApplyJournal = LOG_APPLY_JOURNAL_SCHEMA.flatMap((sql) => {
   const object = /^CREATE (TABLE|TRIGGER) (\w+)/.exec(sql);
   return object ? [{ sql: `DROP ${object[1]} IF EXISTS ${object[2]}` }] : [];
@@ -998,6 +1024,7 @@ describe("view changes", () => {
     );
     expect(viewMigration).toBeGreaterThan(0);
     await raw.batch([
+      ...dropReplicationSchema,
       ...dropLogApplyJournal,
       ...added.map((t) => ({ sql: `DROP TRIGGER ${t.name}` })),
       { sql: "DROP TABLE view_versions" },
@@ -1103,6 +1130,7 @@ describe("view changes", () => {
     // the per-stream head path and the consumed-head columns, and its version
     // rows had no stream meta.
     await raw.batch([
+      ...dropReplicationSchema,
       ...dropLogApplyJournal,
       ...dropInterruptedPublicationSchema,
       ...dropRawEndSchema,
@@ -1226,6 +1254,7 @@ describe("view changes", () => {
     );
     expect(MIGRATIONS[metaMigration]).toHaveLength(3);
     await raw.batch([
+      ...dropReplicationSchema,
       ...dropLogApplyJournal,
       ...dropInterruptedPublicationSchema,
       ...dropRawEndSchema,

@@ -1,3 +1,4 @@
+import type { RecordReadMode } from "./query.js";
 import { readerOf, type SqlDriver, type SqlReader } from "./driver.js";
 import { PartialViewMoved, type PartialHead } from "./partial-read.js";
 
@@ -102,11 +103,26 @@ export function completePage(
   head: PartialHead,
   pin: number,
   after: string | undefined,
+  finalized: RecordReadMode = false,
 ): { sql: string; params: (string | number)[] } {
+  const heads =
+    finalized === "accepted"
+      ? "log_accepted_heads"
+      : finalized
+        ? "log_final_heads"
+        : "stream_state";
+  const position = finalized ? "position" : "head_version";
+  const hash = finalized ? "data_hash" : "head_data_hash";
+  const records =
+    finalized === "accepted"
+      ? "log_accepted_records"
+      : finalized
+        ? "log_final_records"
+        : "records";
   return {
     sql: `WITH g AS (SELECT (
-         EXISTS (SELECT 1 FROM stream_state s WHERE s.connection_id = ? AND s.stream = ?
-                   AND s.head_version = ? AND s.head_data_hash = ?)
+         EXISTS (SELECT 1 FROM ${heads} s WHERE s.connection_id = ? AND s.stream = ?
+                   AND s.${position} = ? AND s.${hash} = ?)
          AND EXISTS (SELECT 1 FROM connections c WHERE c.connection_id = ? AND c.generation = ?
                    AND c.control_state = 'active' AND c.deleted_at IS NULL
                    AND NOT EXISTS (SELECT 1 FROM delete_intents d WHERE d.connector = c.connector))
@@ -114,7 +130,7 @@ export function completePage(
                         WHERE m.connection_id = ? AND m.stream = ?), 0) = ?) AS ok)
        SELECT g.ok AS ok, r.pk_hash AS pk_hash, r.body AS body
        FROM g LEFT JOIN (
-         SELECT pk_hash, body FROM records r
+         SELECT pk_hash, body FROM ${records} r
          WHERE (SELECT ok FROM g) = 1 AND r.connection_id = ? AND r.stream = ?
            ${after === undefined ? "" : "AND r.pk_hash > ?"}
          ORDER BY r.pk_hash LIMIT ?) r
@@ -148,18 +164,21 @@ export async function* completeBody(
   db: SqlReader,
   head: PartialHead,
   pin: number,
+  finalized: RecordReadMode = false,
+  assertCurrent?: () => Promise<void>,
 ): AsyncGenerator<string> {
   yield '{"records":[';
   let first = true;
   let after: string | undefined;
   for (;;) {
-    const { sql, params } = completePage(head, pin, after);
+    const { sql, params } = completePage(head, pin, after, finalized);
     const page = await db.query<{
       ok: number;
       pk_hash: string | null;
       body: string | null;
     }>(sql, params);
     if (page[0]?.ok !== 1) throw new PartialViewMoved();
+    await assertCurrent?.();
     const rows = page.filter((row) => row.pk_hash !== null);
     for (const row of rows) {
       yield (first ? "" : ",") + row.body!;
