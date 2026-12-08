@@ -34,6 +34,8 @@ export async function cutoverFixture(
   const successors = new Map<string, StreamLogSuccessor>();
   /** Slots (`slotKey`) the chain finalized as a conflict: another claimant won. */
   const conflicted = new Set<string>();
+  /** Slots (`slotKey`) finalized as history only: the writer was not live at finality. */
+  const historyOnly = new Set<string>();
   /** Positions whose submission the Gateway receives but answers only later (`land`). */
   const holds = new Set<number>();
   const held: StreamLogAttempt[] = [];
@@ -138,13 +140,16 @@ export async function cutoverFixture(
           };
         const stored = receipts.get(slotKey(scope, position));
         if (stored?.scope !== scope) return { kind: "absent" };
-        const receipt: StreamLogAcceptance = conflicted.has(
-          slotKey(scope, position),
-        )
+        const settled = conflicted.has(slotKey(scope, position))
+          ? "conflict"
+          : historyOnly.has(slotKey(scope, position))
+            ? "history_only"
+            : undefined;
+        const receipt: StreamLogAcceptance = settled
           ? {
               ...stored,
               disposition: {
-                kind: "conflict",
+                kind: settled,
                 block: { number: position, hash: "0xface" },
                 signature: "0xface",
               },
@@ -299,6 +304,7 @@ export async function cutoverFixture(
     /** Another claimant's genesis won: `lose(loser)` and `successors.set(...)`. */
     successors,
     conflicted,
+    historyOnly,
     lose,
     holds,
     held,
