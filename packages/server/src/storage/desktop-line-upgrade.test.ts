@@ -1,3 +1,4 @@
+import { CursorExpiredError } from "@opendatalabs/personal-server-ts-core/storage/pdpp-records";
 import { afterEach, describe, expect, it } from "vitest";
 import Database from "better-sqlite3";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
@@ -40,7 +41,7 @@ const fixture = JSON.parse(
 function storedRows(db: Database.Database) {
   const tables = db
     .prepare(
-      "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name != 'pdpp_schema_version' ORDER BY name",
+      "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name != 'pdpp_schema_version' AND name NOT GLOB 'pdpp_cursor_*' ORDER BY name",
     )
     .all() as { name: string }[];
   return Object.fromEntries(
@@ -59,7 +60,7 @@ describe("Desktop D index.db upgrade", () => {
     if (dir) rmSync(dir, { recursive: true, force: true });
   });
 
-  it("preserves Desktop data, Oura replacement proofs, receipts and cursors through upgrade, writes and reopen", () => {
+  it("preserves Desktop data and receipts, and resumes newly bound cursors after the upgrade", () => {
     dir = mkdtempSync(join(tmpdir(), "ps-desktop-upgrade-"));
     const path = join(dir, "index.db");
     db = new Database(path);
@@ -85,7 +86,7 @@ describe("Desktop D index.db upgrade", () => {
     expect(db.pragma("user_version", { simple: true })).toBe(17);
     expect(db.prepare("SELECT version FROM pdpp_schema_version").get()).toEqual(
       {
-        version: 16,
+        version: 17,
       },
     );
     expect(
@@ -97,6 +98,28 @@ describe("Desktop D index.db upgrade", () => {
     // bindings, generation/reset clocks, epoch and takeover ledgers.
     expect(storedRows(db)).toEqual(original);
 
+    const listing = {
+      instanceIds: [fixture.instance],
+      limit: 1,
+      order: "asc" as const,
+    };
+    expect(() =>
+      store.listRecords("sleep", { ...listing, cursor: fixture.listingCursor }),
+    ).toThrow(CursorExpiredError);
+    expect(() =>
+      store.changesSince("sleep", {
+        instanceIds: [fixture.instance],
+        limit: 100,
+        changesSince: fixture.changesSince,
+      }),
+    ).toThrow(CursorExpiredError);
+    const listingCursor = store.listRecords("sleep", listing).nextCursor;
+    expect(listingCursor).toBeDefined();
+    const changesSince = store.changesSince("sleep", {
+      instanceIds: [fixture.instance],
+      limit: 100,
+    }).nextChangesSince;
+    expect(changesSince).toBeDefined();
     const assertDesktopState = () => {
       const authority = createLegacyScopeAuthority(db!);
       expect(authority.eligibleLegacyHead("oura.sleep")).toEqual(fixture.head);
@@ -120,9 +143,9 @@ describe("Desktop D index.db upgrade", () => {
           instanceIds: [fixture.instance],
           limit: 1,
           order: "asc",
-          cursor: fixture.listingCursor,
-        }),
-      ).toEqual(fixture.listingNext);
+          cursor: listingCursor,
+        }).data,
+      ).toEqual(fixture.listingNext.data);
       expect(store.getBlobMeta(fixture.historicalBlob.blobId)).toEqual(
         fixture.historicalBlob,
       );
@@ -138,11 +161,10 @@ describe("Desktop D index.db upgrade", () => {
       store.changesSince("sleep", {
         instanceIds: [fixture.instance],
         limit: 100,
-        changesSince: fixture.changesSince,
+        changesSince,
       }).data,
     ).toEqual([]);
-    // Opening a sync session reserves a write-clock horizon. Capture the
-    // resulting state so reopening must preserve that reservation too.
+    // Reopening preserves the same data and the newly minted cursor proof.
     const beforeReopen = storedRows(db);
     store.close();
 
@@ -183,7 +205,7 @@ describe("Desktop D index.db upgrade", () => {
         .changesSince("sleep", {
           instanceIds: [fixture.instance],
           limit: 100,
-          changesSince: fixture.changesSince,
+          changesSince,
         })
         .data.map((row) => row.recordKey),
     ).toEqual(["after-upgrade"]);

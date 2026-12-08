@@ -12,7 +12,7 @@ import {
   type StoredRecord,
 } from "../localdb/query.js";
 import type { PdppTokenContext, StreamGrant } from "../ports/pdpp-auth.js";
-import { clientHandleFor } from "../ports/pdpp-auth.js";
+import { clientHandleFor, pdppClientReadBinding } from "../ports/pdpp-auth.js";
 import {
   recordKeyWithinGrantResources,
   recordWithinGrantTimeConstraint,
@@ -525,8 +525,9 @@ export async function listPdppRecords(
           context.sourceId ?? null,
           [...new Set(instanceIds)].sort(),
         ]
-      : ["grant", context.grant?.grant_id ?? null],
+      : ["grant", ...pdppClientReadBinding(context)],
     stream,
+    [...new Set(instanceIds)].sort(),
     // For a `view`, the binding includes the resolved field set (§8).
     requested.view ?? null,
     requestedFields ?? null,

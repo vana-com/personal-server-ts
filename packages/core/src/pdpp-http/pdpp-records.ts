@@ -40,6 +40,7 @@ import type {
 import {
   clientHandleFor,
   PdppAuthorizationUnavailableError,
+  pdppClientReadBinding,
   storedInstanceFor,
 } from "../ports/pdpp-auth.js";
 
@@ -965,6 +966,28 @@ export function pdppRecordsRoutes(deps: PdppRecordsRouteDeps): Hono {
     return { context };
   }
 
+  async function recheckClient(
+    c: Context,
+    reqId: string,
+    initial: PdppTokenContext,
+  ) {
+    if (initial.tokenKind !== "client") return;
+    const result = await authenticate(c, reqId);
+    if (result.error) return result.error;
+    if (!result.context?.active)
+      return sendError(c, mapInactiveToError(result.context!), reqId);
+    if (
+      result.context.tokenKind !== "client" ||
+      JSON.stringify(pdppClientReadBinding(result.context)) !==
+        JSON.stringify(pdppClientReadBinding(initial))
+    )
+      return sendError(
+        c,
+        new PdppError("grant_revoked", "The read grant changed"),
+        reqId,
+      );
+  }
+
   // PDPP-Version negotiation (spec-core §8 "API versioning"). The outcome is
   // recorded here and reported by `authenticate` once the token is active,
   // so an inactive token still gets its 401 first.
@@ -1414,7 +1437,7 @@ export function pdppRecordsRoutes(deps: PdppRecordsRouteDeps): Hono {
       });
       if (result.feed)
         await logClientRead(c, context, stream, "completed", reqId);
-      return response;
+      return (await recheckClient(c, reqId, context)) ?? response;
     } catch (err) {
       const mapped = mapAndLog(
         deps,
@@ -1537,7 +1560,7 @@ export function pdppRecordsRoutes(deps: PdppRecordsRouteDeps): Hono {
           { "Request-Id": reqId, "PDPP-Version": PDPP_VERSION },
         );
         await logClientRead(c, context, stream, "completed", reqId);
-        return response;
+        return (await recheckClient(c, reqId, context)) ?? response;
       }
 
       let found;
@@ -1568,7 +1591,7 @@ export function pdppRecordsRoutes(deps: PdppRecordsRouteDeps): Hono {
         { "Request-Id": reqId, "PDPP-Version": PDPP_VERSION },
       );
       await logClientRead(c, context, stream, "completed", reqId);
-      return response;
+      return (await recheckClient(c, reqId, context)) ?? response;
     } catch (err) {
       const mapped = mapAndLog(
         deps,

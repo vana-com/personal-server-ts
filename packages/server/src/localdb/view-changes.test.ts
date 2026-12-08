@@ -108,6 +108,18 @@ const dropRetainedPiecesSchema = [
 ];
 // Rewinding a current fixture removes every table introduced after the
 // historical version under test, including empty replication tables.
+// The rewind fixtures keep record_changes, so remove the newer cursor
+// column as well as the triggers that write to it.
+const dropCursorHistorySchema = [
+  ...["record_changes", "log_final_changes", "log_preview_changes"].map(
+    (table) => ({ sql: `DROP TRIGGER ${table}_cursor_mark` }),
+  ),
+  { sql: "DROP TRIGGER record_changes_cursor_floor" },
+  { sql: "DROP TRIGGER log_final_changes_cursor_floor" },
+  { sql: "DROP TABLE local_cursor_history" },
+  { sql: "ALTER TABLE record_changes DROP COLUMN cursor_mark" },
+];
+
 const dropReplicationSchema = [
   { sql: "DROP VIEW log_accepted_records" },
   { sql: "DROP VIEW log_accepted_changes" },
@@ -1024,6 +1036,7 @@ describe("view changes", () => {
     );
     expect(viewMigration).toBeGreaterThan(0);
     await raw.batch([
+      ...dropCursorHistorySchema,
       ...dropReplicationSchema,
       ...dropLogApplyJournal,
       ...added.map((t) => ({ sql: `DROP TRIGGER ${t.name}` })),
@@ -1130,6 +1143,7 @@ describe("view changes", () => {
     // the per-stream head path and the consumed-head columns, and its version
     // rows had no stream meta.
     await raw.batch([
+      ...dropCursorHistorySchema,
       ...dropReplicationSchema,
       ...dropLogApplyJournal,
       ...dropInterruptedPublicationSchema,
@@ -1254,6 +1268,7 @@ describe("view changes", () => {
     );
     expect(MIGRATIONS[metaMigration]).toHaveLength(3);
     await raw.batch([
+      ...dropCursorHistorySchema,
       ...dropReplicationSchema,
       ...dropLogApplyJournal,
       ...dropInterruptedPublicationSchema,

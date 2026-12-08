@@ -69,6 +69,8 @@ interface HistoryEntry {
   recordKey: string;
   version: number;
   writtenAt: string; // monotonic wall-clock at write time (for changes_since horizon)
+  /** Present on persisted snapshots that can resume bound cursors. */
+  cursorMark?: string;
   row: PdppRecordRow;
 }
 
@@ -92,7 +94,13 @@ export function createMemoryRecordStore(
   snapshot?: MemoryRecordSnapshot,
 ): MemoryPdppRecordStore {
   const current = new Map<RowKey, PdppRecordRow>();
-  const history: HistoryEntry[] = [...(snapshot?.history ?? [])];
+  const history = (snapshot?.history ?? []).map((entry) => ({
+    ...entry,
+    cursorMark: entry.cursorMark ?? globalThis.crypto.randomUUID(),
+  }));
+  const marks = new Map(
+    history.map((entry) => [entry.writtenAt, entry.cursorMark]),
+  );
   const replacedStreams = new Map(
     snapshot?.replacedStreams?.map(([instance, stream]) => [
       rowKey(instance, stream, ""),
@@ -127,20 +135,39 @@ export function createMemoryRecordStore(
     return new Date(writeClock).toISOString();
   }
 
-  function cursorEpoch(): string {
-    return epoch;
+  const emptyHorizon = new Date(0).toISOString();
+  const currentHorizon = () => history.at(-1)?.writtenAt ?? emptyHorizon;
+
+  function append(entry: Omit<HistoryEntry, "cursorMark">) {
+    const cursorMark = globalThis.crypto.randomUUID();
+    history.push({ ...entry, cursorMark });
+    marks.set(entry.writtenAt, cursorMark);
+  }
+
+  function cursorEpoch(horizon: string, since: string | null = null): string {
+    const mark = (position: string) => {
+      if (position === emptyHorizon) return null;
+      const stored = marks.get(position);
+      if (!stored) throw new CursorExpiredError();
+      return stored;
+    };
+    return JSON.stringify([
+      epoch,
+      mark(horizon),
+      since === null ? null : mark(since),
+    ]);
   }
 
   function assertCursorScope(
-    payload: { stream?: string; epoch?: string },
+    payload: { stream?: string; epoch?: string; horizon: string },
     stream: string,
+    since: string | null = null,
   ): void {
-    if (payload.stream !== stream) {
+    if (
+      payload.stream !== stream ||
+      payload.epoch !== cursorEpoch(payload.horizon, since)
+    )
       throw new CursorExpiredError();
-    }
-    if (payload.epoch !== cursorEpoch()) {
-      throw new CursorExpiredError();
-    }
   }
 
   function ingestBatch(
@@ -219,7 +246,7 @@ export function createMemoryRecordStore(
     for (const [key, row] of staged) current.set(key, row);
     for (const row of staged.values())
       writtenStreams.add(rowKey(row.instance, row.stream, ""));
-    history.push(...stagedHistory);
+    for (const entry of stagedHistory) append(entry);
 
     return summarizeIngest(results);
   }
@@ -292,7 +319,7 @@ export function createMemoryRecordStore(
     options: ListRecordsOptions,
   ): ListRecordsPage {
     let after: ListPosition | undefined;
-    let horizon = new Date(writeClock).toISOString();
+    let horizon = currentHorizon();
     if (options.cursor) {
       const payload = decodeListCursor(options.cursor);
       assertCursorScope(payload, stream);
@@ -373,7 +400,7 @@ export function createMemoryRecordStore(
       options,
       {
         stream,
-        epoch: cursorEpoch(),
+        epoch: cursorEpoch(horizon),
         horizon,
       },
       (row) => erased.has(rowKey(row.instance, row.stream, row.recordKey)),
@@ -406,7 +433,7 @@ export function createMemoryRecordStore(
       deleted: true,
     };
     current.set(key, tombstone);
-    history.push({
+    append({
       instance,
       stream,
       recordKey,
@@ -429,9 +456,9 @@ export function createMemoryRecordStore(
       // Continuing an already-anchored session: horizon and sinceHorizon
       // both come from the page cursor, not re-derived from changesSince.
       const payload = decodeSyncPageCursor(options.cursor, options.order);
-      assertCursorScope(payload, stream);
       horizon = payload.horizon;
       sinceHorizon = payload.sinceHorizon;
+      assertCursorScope(payload, stream, sinceHorizon);
       offset = parseOffset(payload.offset);
     } else if (options.changesSince) {
       let payload;
@@ -449,11 +476,11 @@ export function createMemoryRecordStore(
       // session's page-1 horizon is anchored fresh at "now" so writes that
       // land mid-session don't leak into this session's later pages.
       sinceHorizon = payload.horizon;
-      horizon = new Date(writeClock).toISOString();
+      horizon = currentHorizon();
     } else {
       // First-ever sync: no baseline, every current record is "changed".
       sinceHorizon = null;
-      horizon = new Date(writeClock).toISOString();
+      horizon = currentHorizon();
     }
 
     // Every write strictly after `horizon` is excluded from every page of
@@ -535,7 +562,7 @@ export function createMemoryRecordStore(
         ? encodeCursor({
             kind: "changes_since",
             stream,
-            epoch: cursorEpoch(),
+            epoch: cursorEpoch(horizon, sinceHorizon),
             horizon,
             sinceHorizon,
             offset: offset + options.limit,
@@ -548,7 +575,7 @@ export function createMemoryRecordStore(
         : encodeCursor({
             kind: "changes_since",
             stream,
-            epoch: cursorEpoch(),
+            epoch: cursorEpoch(horizon),
             horizon,
             sinceHorizon: null,
             offset: 0,
