@@ -1,4 +1,8 @@
-import { retainedLogAttemptWriter } from "../../core/src/test-utils/retained-log-attempt.js";
+import { KEY_PIECE_LOG_FORMAT } from "@opendatalabs/personal-server-ts-stream-sync";
+import {
+  replayedLogHead,
+  retainedLogAttemptWriter,
+} from "../../core/src/test-utils/retained-log-attempt.js";
 import { startPersonalServer } from "./client.js";
 import { testStampClock } from "../../core/src/test-utils/stamp-clock.js";
 /**
@@ -229,6 +233,12 @@ it("replays a retained attempt when the Desktop server starts", async () => {
     expect(writer.submitted[0]).toEqual({
       ...writer.prepared[0],
       wireBody: JSON.stringify(writer.prepared[0]!.request),
+    });
+    expect(
+      await replayedLogHead(writer.submitted[0]!, remote.storage, signature),
+    ).toMatchObject({
+      kind: "ok",
+      segment: { format: KEY_PIECE_LOG_FORMAT },
     });
   } finally {
     await cold.stop();

@@ -15,6 +15,7 @@ import type {
 import { ProtocolError } from "@opendatalabs/personal-server-ts-core/errors";
 import {
   connectionQueue,
+  DEFAULT_KEY_PIECE_BUDGET,
   createLocalSync,
   createSaveWorkAdmission,
   createLocalSeed,
@@ -172,7 +173,7 @@ export interface PsLiteSyncOptions {
   streamSyncRegistry?: StreamSyncRegistry;
   /** Activated Stream Sync lifetimes require a verified ciphertext custody adapter. */
   streamSyncReplication?: LocalSyncDeps["replication"];
-  /** Set only for connections whose admitted readers support format-4 key pieces. */
+  /** Override the default format-4 key piece budget. */
   streamSyncKeyPieceBudget?: LocalSyncDeps["keyPieceBudget"];
   /** A custom registry must feed its trusted response time to this clock. */
   streamSyncStampClock?: StampClock;
@@ -710,7 +711,8 @@ export async function createPsLiteSyncManager(
           ownerAddress: serverOwner.toLowerCase() as `0x${string}`,
           registry: streamSyncRegistry,
           replication: options.streamSyncReplication,
-          keyPieceBudget: options.streamSyncKeyPieceBudget,
+          keyPieceBudget:
+            options.streamSyncKeyPieceBudget ?? DEFAULT_KEY_PIECE_BUDGET,
           blobs:
             options.streamSyncBlobs ??
             createStorageStreamSyncBlobs(storageAdapter),

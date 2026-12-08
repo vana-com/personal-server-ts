@@ -216,4 +216,8 @@ export type { OwnerRecord } from "./log-preview.js";
 
 export { createGatewayStreamLogWriter } from "./log-gateway-writer.js";
 
-export { phoneKeyPieceBudget, type KeyPieceBudget } from "./log-key-pieces.js";
+export {
+  DEFAULT_KEY_PIECE_BUDGET,
+  phoneKeyPieceBudget,
+  type KeyPieceBudget,
+} from "./log-key-pieces.js";

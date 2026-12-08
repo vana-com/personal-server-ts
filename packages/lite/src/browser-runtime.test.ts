@@ -1,7 +1,10 @@
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { retainedLogAttemptWriter } from "../../core/src/test-utils/retained-log-attempt.js";
+import {
+  replayedLogHead,
+  retainedLogAttemptWriter,
+} from "../../core/src/test-utils/retained-log-attempt.js";
 import { testStampClock } from "../../core/src/test-utils/stamp-clock.js";
 import type { LegacyWriteSeal } from "@opendatalabs/personal-server-ts-core/storage/legacy-write-seal";
 import { createPersistentPsLiteStorage } from "./storage.js";
@@ -35,6 +38,7 @@ import {
 } from "@opendatalabs/personal-server-ts-core/stream-sync";
 import {
   controlHashes,
+  KEY_PIECE_LOG_FORMAT,
   controlScope,
 } from "@opendatalabs/personal-server-ts-stream-sync";
 import { startPersonalServer } from "./client.js";
@@ -1137,6 +1141,16 @@ describe("startPersonalServer publication receipts", () => {
           expect(writer.submitted[0]).toEqual({
             ...writer.prepared[0],
             wireBody: JSON.stringify(writer.prepared[0]!.request),
+          });
+          expect(
+            await replayedLogHead(
+              writer.submitted[0]!,
+              options.streamSyncBlobs,
+              ownerSignature,
+            ),
+          ).toMatchObject({
+            kind: "ok",
+            segment: { format: KEY_PIECE_LOG_FORMAT },
           });
         } finally {
           await cold.syncManager!.stop();

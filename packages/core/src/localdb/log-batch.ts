@@ -26,7 +26,12 @@ import type { LocalSyncDeps } from "./deps.js";
 import { scratchDriver } from "./delete-epoch.js";
 import { resolveBodies } from "./log-bodies.js";
 import { logKeyReader } from "./log-key-pieces.js";
-import { APPLY_PAYLOADS, newSession, PROCESS } from "./log-scratch.js";
+import {
+  APPLY_PAYLOAD_GUARD,
+  APPLY_PAYLOADS,
+  newSession,
+  PROCESS,
+} from "./log-scratch.js";
 import type { SqlStatement } from "./driver.js";
 import type { LogState } from "./log-state.js";
 import { writeLogState } from "./log-state.js";
@@ -203,7 +208,7 @@ export function preparedText(
   return typeof value === "string"
     ? { expression: "?", value }
     : {
-        expression: `COALESCE((SELECT ${column} FROM ${APPLY_PAYLOADS} WHERE id=?), json('missing apply payload'))`,
+        expression: `(SELECT ${column} FROM ${APPLY_PAYLOADS} WHERE id=?)`,
         value: value.payloadId,
       };
 }
@@ -393,7 +398,16 @@ export function tombstoneStatements(
     rank: number,
   ): SqlStatement[] => {
     const key = preparedText(recordKey, "record_key");
-    return [
+    const statements: SqlStatement[] = [];
+    // Incoming upserts enforce NOT NULL on their payload. The tombstone
+    // tables allow a missing key on old rows, so require staged keys here.
+    if (typeof recordKey !== "string")
+      statements.push({
+        sql: `INSERT INTO ${APPLY_PAYLOAD_GUARD} (available)
+          SELECT 0 WHERE NOT EXISTS (SELECT 1 FROM ${APPLY_PAYLOADS} WHERE id=?)`,
+        params: [recordKey.payloadId],
+      });
+    statements.push(
       {
         sql: `INSERT OR IGNORE INTO ${table} (connection_id, stream, pk_hash, record_key, stamp_o, stamp_r, rank)
             VALUES (?, ?, ?, ${key.expression}, ?, ?, ?)`,
@@ -405,7 +419,8 @@ export function tombstoneStatements(
                AND (stamp_o, stamp_r, rank) < (?, ?, ?)`,
         params: [key.value, o, r, rank, connectionId, stream, pk, o, r, rank],
       },
-    ];
+    );
+    return statements;
   };
   for (const operation of operations) {
     if (operation.kind === "delete")

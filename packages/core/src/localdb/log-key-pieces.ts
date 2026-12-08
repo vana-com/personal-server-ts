@@ -13,6 +13,7 @@ import {
   type WireKey,
   type WireOperation,
 } from "@opendatalabs/personal-server-ts-stream-sync";
+import { MAX_BLOB_BYTES } from "./blobs.js";
 import type { LocalSyncDeps } from "./deps.js";
 import { SPOOL_CHUNK } from "./log-spool.js";
 import { streamSealedBytes } from "../stream-sync/stream-aead.js";
@@ -30,6 +31,10 @@ export function phoneKeyPieceBudget(maxKeyBytes: number): KeyPieceBudget {
   // framing and tags are deducted when deriving the clear piece size below.
   return { maxSealedPieceBytes: SPOOL_CHUNK, maxKeyBytes };
 }
+
+// A reassembled key uses the same byte budget as a local run blob. The
+// per-piece limit comes from the smallest supported SQLite bridge.
+export const DEFAULT_KEY_PIECE_BUDGET = phoneKeyPieceBudget(MAX_BLOB_BYTES);
 
 interface KeyPieceIO {
   seal(clear: Uint8Array): Promise<Uint8Array>;
@@ -253,13 +258,24 @@ export function connectionKeyPieces(
   if (!deps.keyPieceBudget) return undefined;
   const { getBounded } = deps.blobs;
   const { decryptPart } = deps.keys;
-  if (!getBounded || !decryptPart)
-    throw new Error("key pieces require bounded STREAM object reads");
+  const requireBoundedReads = () => {
+    if (!getBounded || !decryptPart)
+      throw new Error("key pieces require bounded STREAM object reads");
+    return { getBounded, decryptPart };
+  };
   return createKeyPieceTransport(deps.keyPieceBudget, {
-    seal: (clear) => deps.keys.encryptPart(scope, clear),
-    open: (cipher) => decryptPart.call(deps.keys, scope, cipher),
+    seal: (clear) => {
+      requireBoundedReads();
+      return deps.keys.encryptPart(scope, clear);
+    },
+    open: (cipher) =>
+      requireBoundedReads().decryptPart.call(deps.keys, scope, cipher),
     read: (name, maxBytes) =>
-      getBounded.call(deps.blobs, `${scope}/${name}`, maxBytes),
+      requireBoundedReads().getBounded.call(
+        deps.blobs,
+        `${scope}/${name}`,
+        maxBytes,
+      ),
   });
 }
 

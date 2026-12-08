@@ -12,6 +12,7 @@ import {
   openLocalDb,
   pendingBlobsFrom,
   connectionQueue,
+  DEFAULT_KEY_PIECE_BUDGET,
   type LegacyDeletePorts,
   type LocalSync,
   type LocalSyncDeps,
@@ -323,7 +324,7 @@ export interface ServerContext {
 export interface CreateServerOptions {
   /** Activated Stream Sync lifetimes require a verified ciphertext custody adapter. */
   streamSyncReplication?: LocalSyncDeps["replication"];
-  /** Set only for connections whose admitted readers support format-4 key pieces. */
+  /** Override the default format-4 key piece budget. */
   streamSyncKeyPieceBudget?: LocalSyncDeps["keyPieceBudget"];
   /**
    * Where the account-mode module keeps its per-owner records. Default: files
@@ -1131,7 +1132,8 @@ async function bootstrapServer(
           resumeSourceDeletes: () => resumeSourceDeletes(),
           registry: streamSyncRegistry(),
           replication: options?.streamSyncReplication,
-          keyPieceBudget: options?.streamSyncKeyPieceBudget,
+          keyPieceBudget:
+            options?.streamSyncKeyPieceBudget ?? DEFAULT_KEY_PIECE_BUDGET,
           blobs:
             options?.streamSyncBlobs ?? createStorageStreamSyncBlobs(storage),
           keys: createStreamSyncKeyPorts(masterKeySignature!, nodeStreamCrypto),

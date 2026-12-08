@@ -2,7 +2,7 @@
 // the fold of a history too large to hold (`log-fold-workspace.ts`) and the
 // sealed objects of a candidate waiting for upload (`log-spool.ts`). Both hold
 // a connection's record bodies, delete keys or ciphertext in the local
-// database. Nothing of them may outlive the operation that fills them.
+// database. Only payloads held by a retained preview outlive their apply.
 //
 // Ownership. Every row names the process that wrote it (`process`) and the
 // session that owns it (`session`: one fold, one candidate). The rule for
@@ -26,15 +26,16 @@
 // memory. The scratch exists to keep the log out of memory, so it is in the
 // file.
 //
-// The tables are not part of the schema the file keeps and need no migration:
-// they hold nothing a later process reads. An immutable replication attempt
-// copies its spool into the journal before sending and is checked before a sweep.
+// The tables are created on open. A retained preview pins its apply payloads
+// across processes. An immutable replication attempt copies its spool into
+// the journal before sending and is checked before a sweep.
 
 import type { SqlStatement } from "./driver.js";
 
 export const FOLD_CELLS = "log_fold_cells";
 export const FOLD_TIES = "log_fold_ties";
 export const APPLY_PAYLOADS = "log_apply_payloads";
+export const APPLY_PAYLOAD_GUARD = "temp.log_apply_payload_guard";
 export const SPOOL = "log_spool";
 
 /** Every scratch table with its shape; each has `connection_id` as its first column. */
@@ -95,7 +96,13 @@ export const newSession = (): string => `s${++sessions}`;
 
 /** Create the scratch tables when the file has none: the statements `openLocalDb` runs. */
 export function ensureScratch(): SqlStatement[] {
-  return SCRATCH.map(({ create }) => ({ sql: create }));
+  return [
+    ...SCRATCH.map(({ create }) => ({ sql: create })),
+    {
+      sql: `CREATE TABLE IF NOT EXISTS ${APPLY_PAYLOAD_GUARD} (
+      available INTEGER CONSTRAINT missing_apply_payload CHECK (available=1))`,
+    },
+  ];
 }
 
 /** Delete the rows of every other process: what a crash or a reload left. Runs once the file's owner is checked. */
@@ -106,12 +113,13 @@ export function abandonedScratch(): SqlStatement[] {
   }));
 }
 
-// A preview stores its prepared operation list, including the IDs needed to
-// rebuild it after restart. Everything else is owned by a live apply.
+// The preview stores compact JSON.stringify output. A generated payload ID
+// needs no JSON escapes. Match its full reference object with SQLite 3.22's
+// instr(), which also distinguishes a reference from an escaped body string.
 const unheldApplyPayload = `NOT EXISTS (
-  SELECT 1 FROM log_preview_segments p, json_tree(p.operations) j
+  SELECT 1 FROM log_preview_segments p
   WHERE p.connection_id = ${APPLY_PAYLOADS}.connection_id
-    AND j.key = 'payloadId' AND j.atom = ${APPLY_PAYLOADS}.id)`;
+    AND instr(p.operations, '{"payloadId":"' || ${APPLY_PAYLOADS}.id || '"}') > 0)`;
 
 export function releaseUnheldApplyPayloads(connectionId: string): SqlStatement {
   return {
