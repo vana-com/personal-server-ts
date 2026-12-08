@@ -11,6 +11,7 @@ import {
 import type { PdppAuthorizationService } from "../ports/pdpp-auth.js";
 import {
   PdppAuthorizationUnavailableError,
+  pdppClientReadBinding,
   storedInstanceFor,
 } from "../ports/pdpp-auth.js";
 import type {
@@ -226,10 +227,10 @@ export function pdppBlobsRoutes(deps: PdppBlobsRouteDeps): Hono {
 
     // Design 2: the chain gate, before any blob metadata is looked at, so a
     // client whose chain entry is gone learns nothing about the blob.
-    if (deps.chainEnforcement && context.tokenKind === "client") {
+    const verifyChain = async () => {
       const grantId = context.grant?.grant_id;
-      const decision = grantId
-        ? await deps.chainEnforcement.authorize({
+      return grantId && deps.chainEnforcement
+        ? deps.chainEnforcement.authorize({
             clientId: context.clientId ?? "",
             pdppGrantId: grantId,
           })
@@ -238,6 +239,9 @@ export function pdppBlobsRoutes(deps: PdppBlobsRouteDeps): Hono {
             retryable: false,
             reason: "No chain binding for this grant",
           } as const);
+    };
+    if (deps.chainEnforcement && context.tokenKind === "client") {
+      const decision = await verifyChain();
       if (!decision.ok) {
         if (decision.retryable)
           return {
@@ -373,11 +377,25 @@ export function pdppBlobsRoutes(deps: PdppBlobsRouteDeps): Hono {
         reqId,
       );
     if (!meta) return { error: notFound() };
+    const binding =
+      context.tokenKind === "client"
+        ? JSON.stringify(pdppClientReadBinding(context))
+        : undefined;
     return {
       ok: true,
       store,
       meta,
       runIfReadable: async (read) => {
+        if (binding !== undefined) {
+          if (deps.chainEnforcement && !(await verifyChain()).ok) return false;
+          const live = await deps.auth.resolveToken(token);
+          if (
+            !live.active ||
+            live.tokenKind !== "client" ||
+            JSON.stringify(pdppClientReadBinding(live)) !== binding
+          )
+            return false;
+        }
         if (store.validate && !(await store.validate())) return false;
         return inSnapshot(() => {
           if (!authorizedMeta()) return false;

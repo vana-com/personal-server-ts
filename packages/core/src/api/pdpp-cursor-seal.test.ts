@@ -42,6 +42,17 @@ describe("cursor seal", () => {
     ).rejects.toMatchObject({ code: "invalid_cursor" });
   });
 
+  it("expires a cursor this server sealed before history binding", async () => {
+    const token =
+      "cs_AIWZZggyxnCBZ7xhDVDsRyoBKZNUhdn3g-DbnNaoncdM42ilSP1y96YsjpiFCLfDthbibf6AN4noy0H1c--PTMhngbfluIPexUheiI9NadWirFJrlXxyzMLDLjANiDCOsrlojeF3";
+    await expect(
+      createCursorSeal(key).open("sync", ["new-context"], token),
+    ).rejects.toMatchObject({
+      code: "cursor_expired",
+      status: 410,
+    });
+  });
+
   it("expires an unsealed sync token this RS issued before sealing", async () => {
     const seal = createCursorSeal(key);
     const legacy = btoa(JSON.stringify({ kind: "changes_since", horizon: "3" }))

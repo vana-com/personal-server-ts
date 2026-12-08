@@ -347,6 +347,60 @@ CREATE INDEX IF NOT EXISTS idx_pdpp_record_changes_blob_ref
 CREATE INDEX IF NOT EXISTS idx_pdpp_record_changes_blob_ref
   ON pdpp_record_changes (CAST(CASE WHEN json_valid(data) THEN json_extract(data, '$.blob_ref.blob_id') END AS TEXT));
 `,
+  // v17: every retained write horizon identifies the history, even after
+  // an exact database copy forks at the same numeric write sequence.
+  `
+CREATE TABLE IF NOT EXISTS pdpp_cursor_history_control (
+  id INTEGER PRIMARY KEY CHECK (id = 1),
+  origin TEXT NOT NULL,
+  floor INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS pdpp_cursor_history_marks (
+  seq INTEGER PRIMARY KEY,
+  mark TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS pdpp_cursor_scope_marks (
+  instance TEXT NOT NULL,
+  stream TEXT NOT NULL,
+  mark TEXT NOT NULL,
+  PRIMARY KEY (instance, stream)
+) WITHOUT ROWID;
+INSERT OR IGNORE INTO pdpp_cursor_history_control
+  SELECT 1, lower(hex(randomblob(16))), value FROM pdpp_write_clock WHERE id = 1;
+INSERT OR IGNORE INTO pdpp_cursor_history_marks
+  SELECT value, lower(hex(randomblob(16))) FROM pdpp_write_clock WHERE id = 1;
+CREATE TRIGGER IF NOT EXISTS pdpp_cursor_history_retire AFTER UPDATE OF origin
+ON pdpp_cursor_history_control BEGIN
+  DELETE FROM pdpp_cursor_history_marks;
+  INSERT INTO pdpp_cursor_history_marks VALUES(NEW.floor, lower(hex(randomblob(16))));
+END;
+CREATE TRIGGER IF NOT EXISTS pdpp_cursor_clock_mark AFTER UPDATE OF value ON pdpp_write_clock
+WHEN NEW.value != OLD.value BEGIN
+  INSERT OR REPLACE INTO pdpp_cursor_history_marks VALUES(NEW.value, lower(hex(randomblob(16))));
+  UPDATE pdpp_cursor_history_control SET origin = lower(hex(randomblob(16))), floor = NEW.value
+    WHERE id = 1 AND NEW.value < OLD.value;
+END;
+CREATE TRIGGER IF NOT EXISTS pdpp_cursor_history_append AFTER INSERT ON pdpp_record_changes
+WHEN NEW.written_at = (SELECT value FROM pdpp_write_clock WHERE id = 1) BEGIN
+  UPDATE pdpp_cursor_history_marks SET mark = lower(hex(randomblob(16))) WHERE seq = NEW.written_at;
+END;
+CREATE TRIGGER IF NOT EXISTS pdpp_cursor_history_insert_past AFTER INSERT ON pdpp_record_changes
+WHEN NEW.written_at < (SELECT value FROM pdpp_write_clock WHERE id = 1) BEGIN
+  INSERT INTO pdpp_cursor_scope_marks VALUES (NEW.instance, NEW.stream, lower(hex(randomblob(16))))
+    ON CONFLICT(instance, stream) DO UPDATE SET mark = excluded.mark;
+END;
+CREATE TRIGGER IF NOT EXISTS pdpp_cursor_history_update AFTER UPDATE ON pdpp_record_changes BEGIN
+  INSERT INTO pdpp_cursor_scope_marks VALUES (OLD.instance, OLD.stream, lower(hex(randomblob(16))))
+    ON CONFLICT(instance, stream) DO UPDATE SET mark = excluded.mark;
+  INSERT INTO pdpp_cursor_scope_marks SELECT NEW.instance, NEW.stream, lower(hex(randomblob(16)))
+    WHERE NEW.instance != OLD.instance OR NEW.stream != OLD.stream
+    ON CONFLICT(instance, stream) DO UPDATE SET mark = excluded.mark;
+END;
+CREATE TRIGGER IF NOT EXISTS pdpp_cursor_history_delete AFTER DELETE ON pdpp_record_changes BEGIN
+  INSERT INTO pdpp_cursor_scope_marks VALUES (OLD.instance, OLD.stream, lower(hex(randomblob(16))))
+    ON CONFLICT(instance, stream) DO UPDATE SET mark = excluded.mark;
+END;
+`,
 ];
 
 /** The records namespace in the shared index.db; preflight before bootstrap effects. */
@@ -855,9 +909,9 @@ export function createSqliteRecordStore(
   /** Replica quarantine filter for read SQL; empty without replication. */
   const unquarantined = (alias: string) =>
     replica ? ` AND ${replica.unquarantinedRecordSql(alias)}` : "";
-  /** Without replication a read needs no snapshot beyond its write horizon. */
+  /** The history identity and rows must be read in the same SQLite snapshot. */
   const inReadSnapshot = <T>(read: () => T): T =>
-    replica ? db.transaction(read).deferred() : read();
+    db.transaction(read).deferred();
 
   const nextWriteSeq = db.prepare(
     "UPDATE pdpp_write_clock SET value = value + 1 WHERE id = 1 RETURNING value",
@@ -1906,22 +1960,71 @@ export function createSqliteRecordStore(
     }
   }
 
-  function cursorEpoch(): string {
+  function cursorEpoch(
+    stream: string,
+    instances: string[],
+    horizon: number,
+    sinceHorizon: number | null = null,
+  ): string {
     const row = db
       .prepare("SELECT epoch FROM pdpp_store_metadata WHERE id = 1")
       .get() as { epoch: string } | undefined;
     if (!row) throw new CursorExpiredError();
-    return row.epoch;
+    const control = db
+      .prepare(
+        "SELECT origin, floor FROM pdpp_cursor_history_control WHERE id = 1",
+      )
+      .get() as { origin: string; floor: number } | undefined;
+    if (!control) throw new CursorExpiredError();
+    const marker = (seq: number) => {
+      const value = db
+        .prepare("SELECT mark FROM pdpp_cursor_history_marks WHERE seq = ?")
+        .get(seq) as { mark: string } | undefined;
+      if (!value || seq < control.floor || seq > readWriteClock())
+        throw new CursorExpiredError();
+      return value.mark;
+    };
+    // Rewriting or pruning a stream retires its cursors without disturbing a
+    // grant for a different stream or connection.
+    const ids = [...new Set(instances)].sort();
+    const scopeMarks =
+      ids.length === 0
+        ? []
+        : db
+            .prepare(
+              `SELECT instance, mark FROM pdpp_cursor_scope_marks
+         WHERE stream = ? AND instance IN (${ids.map(() => "?").join(",")})
+         ORDER BY instance`,
+            )
+            .all(stream, ...ids);
+    return createHash("sha256")
+      .update(
+        JSON.stringify([
+          row.epoch,
+          ids,
+          scopeMarks,
+          control.origin,
+          control.floor,
+          marker(horizon),
+          sinceHorizon === null ? null : marker(sinceHorizon),
+        ]),
+      )
+      .digest("hex");
   }
 
   function assertCursorScope(
     payload: { stream?: string; epoch?: string },
     stream: string,
+    instances: string[],
+    horizon: number,
+    sinceHorizon: number | null = null,
   ): void {
     if (payload.stream !== stream) {
       throw new CursorExpiredError();
     }
-    if (payload.epoch !== cursorEpoch()) {
+    if (
+      payload.epoch !== cursorEpoch(stream, instances, horizon, sinceHorizon)
+    ) {
       throw new CursorExpiredError();
     }
   }
@@ -2003,7 +2106,7 @@ export function createSqliteRecordStore(
     stream: string,
     options: ListRecordsOptions,
   ): ListRecordsPage {
-    // With replication, one read snapshot: a fence that commits meanwhile
+    // Within one read snapshot, a fence that commits meanwhile
     // cannot mix into the page or label its cursor with the post-fence epoch.
     return inReadSnapshot(() => listRecordsAtHorizon(stream, options));
   }
@@ -2015,10 +2118,10 @@ export function createSqliteRecordStore(
     let horizon: number;
     if (options.cursor) {
       const payload = decodeListCursor(options.cursor);
-      assertCursorScope(payload, stream);
       if (payload.order !== options.order) throw new InvalidCursorError();
       assertListCursorSort(payload, options.sort);
       horizon = parseHorizon(payload.horizon);
+      assertCursorScope(payload, stream, options.instanceIds, horizon);
       replica?.assertCursorIntegrity(
         payload,
         options.instanceIds,
@@ -2050,7 +2153,7 @@ export function createSqliteRecordStore(
       options,
       {
         stream,
-        epoch: cursorEpoch(),
+        epoch: cursorEpoch(stream, options.instanceIds, horizon),
         ...replica?.cursorBinding(options.instanceIds, options.fields),
         horizon: String(horizon),
       },
@@ -2121,28 +2224,15 @@ export function createSqliteRecordStore(
     options: ChangesSinceOptions,
     visibleInstanceIds: string[] = options.instanceIds,
   ): ChangesSincePage {
-    if (!replica)
-      return changesSinceInSnapshot(
-        stream,
-        options,
-        visibleInstanceIds,
-        undefined,
-      );
-    // A new session allocates its horizon first, in its own write. The rest
-    // reads one snapshot, so a concurrent fence is wholly before or after it.
-    const fresh = options.cursor ? undefined : allocateHorizon();
     return inReadSnapshot(() =>
-      changesSinceInSnapshot(stream, options, visibleInstanceIds, fresh),
+      changesSinceInSnapshot(stream, options, visibleInstanceIds),
     );
   }
-  function allocateHorizon(): number {
-    return (nextWriteSeq.get() as { value: number }).value;
-  }
+
   function changesSinceInSnapshot(
     stream: string,
     options: ChangesSinceOptions,
     visibleInstanceIds: string[],
-    freshHorizon: number | undefined,
   ): ChangesSincePage {
     let horizon: number;
     let sinceHorizon: number | null;
@@ -2150,12 +2240,18 @@ export function createSqliteRecordStore(
 
     if (options.cursor) {
       const payload = decodeSyncPageCursor(options.cursor, options.order);
-      assertCursorScope(payload, stream);
       horizon = parseHorizon(payload.horizon);
       sinceHorizon =
         payload.sinceHorizon !== null
           ? parseHorizon(payload.sinceHorizon)
           : null;
+      assertCursorScope(
+        payload,
+        stream,
+        options.instanceIds,
+        horizon,
+        sinceHorizon,
+      );
       offset = parseOffset(payload.offset);
       replica?.assertCursorIntegrity(
         payload,
@@ -2172,13 +2268,13 @@ export function createSqliteRecordStore(
         throw err;
       }
       if (payload.kind !== "changes_since") throw new InvalidCursorError();
-      assertCursorScope(payload, stream);
       sinceHorizon = parseHorizon(payload.horizon);
+      assertCursorScope(payload, stream, options.instanceIds, sinceHorizon);
       replica?.assertCursorIntegrity(payload, options.instanceIds, undefined);
-      horizon = freshHorizon ?? allocateHorizon();
+      horizon = readWriteClock();
     } else {
       sinceHorizon = null;
-      horizon = freshHorizon ?? allocateHorizon();
+      horizon = readWriteClock();
     }
 
     assertNotResetSince(options.instanceIds, [
@@ -2265,7 +2361,12 @@ export function createSqliteRecordStore(
         ? encodeCursor({
             kind: "changes_since",
             stream,
-            epoch: cursorEpoch(),
+            epoch: cursorEpoch(
+              stream,
+              options.instanceIds,
+              horizon,
+              sinceHorizon,
+            ),
             ...replica?.cursorBinding(options.instanceIds, options.fields),
             horizon: String(horizon),
             sinceHorizon: sinceHorizon !== null ? String(sinceHorizon) : null,
@@ -2279,7 +2380,7 @@ export function createSqliteRecordStore(
         : encodeCursor({
             kind: "changes_since",
             stream,
-            epoch: cursorEpoch(),
+            epoch: cursorEpoch(stream, options.instanceIds, horizon),
             ...replica?.cursorBinding(options.instanceIds, undefined),
             horizon: String(horizon),
             sinceHorizon: null,

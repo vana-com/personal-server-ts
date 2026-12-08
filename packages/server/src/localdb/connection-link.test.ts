@@ -1,4 +1,7 @@
 import { createHash } from "node:crypto";
+import { copyFile, mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import {
   createMemoryRecordStore,
   createStreamDeclarationRegistry,
@@ -28,8 +31,8 @@ const run = (db: SqlDriver, sql: string, params: (string | number)[] = []) =>
 afterEach(async () => {
   for (const db of opened.splice(0)) await db.close();
 });
-async function fixture() {
-  const db = openBetterSqlite3(":memory:");
+async function fixture(path = ":memory:") {
+  const db = openBetterSqlite3(path);
   opened.push(db);
   await openLocalDb(db, {
     owner: "0xabc",
@@ -494,6 +497,54 @@ describe("grant reads through database HTTP ports", () => {
       store.close();
     }
   });
+});
+
+it("expires a switched change page whose copied database reused the same change sequence", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "switched-cursor-"));
+  const first = join(dir, "first.db");
+  const second = join(dir, "second.db");
+  const source = await fixture(first);
+  opened.pop();
+  await source.db.close();
+  await copyFile(first, second);
+  const left = openBetterSqlite3(first);
+  const right = openBetterSqlite3(second);
+  try {
+    const read = (db: SqlDriver) =>
+      createGrantHistory(db, () => ({
+        connector: "fixture",
+        namespace: "",
+      }));
+    const options = { instanceIds: ["handle-a"], limit: 1 };
+    const since = await read(left)("selected", options);
+    expect(
+      (
+        await read(right)("selected", {
+          ...options,
+          changesSince: since.nextChangesSince,
+        })
+      ).data,
+    ).toEqual([]);
+    const write = (db: SqlDriver, key: string) =>
+      run(
+        db,
+        "INSERT INTO records(connection_id,stream,pk_hash,record_key,stamp_o,stamp_r,body,body_sha256) VALUES (?,'selected',?,?,2,'run','{}','hash')",
+        [source.id, key, key],
+      );
+    await write(left, "b");
+    await write(right, "c");
+    const firstPage = await read(left)("selected", options);
+    expect(firstPage.nextCursor).toBeDefined();
+    await expect(
+      read(right)("selected", {
+        ...options,
+        cursor: firstPage.nextCursor,
+      }),
+    ).rejects.toThrow(/cursor/i);
+  } finally {
+    await Promise.all([left.close(), right.close()]);
+    await rm(dir, { recursive: true, force: true });
+  }
 });
 
 describe("grant change history after compaction", () => {
