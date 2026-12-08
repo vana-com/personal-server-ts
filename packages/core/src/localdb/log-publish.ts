@@ -787,6 +787,11 @@ async function expiredUnderQueue(
  * Prepare and retain once under the connection's turn. Future passes look up
  * the exact slot before attempting any transfer or submission.
  */
+interface CutoverAttemptReplacement {
+  readonly attemptId: string;
+  readonly suppressionCount: number;
+}
+
 async function retainReplicatedCandidate(
   held: LocalSyncDeps,
   id: string,
@@ -796,7 +801,8 @@ async function retainReplicatedCandidate(
   predecessor: StreamLogAttempt["predecessor"],
   assertLive?: CheckPublicationFence,
   seedBasis?: StreamLogCutover | null,
-): Promise<StreamLogAttempt> {
+  replacement?: CutoverAttemptReplacement,
+): Promise<StreamLogAttempt | null> {
   const scope = logScope(candidate.connector, candidate.ns);
   const control = controlScope(candidate.connector, candidate.ns);
   const zero = `0x${"0".repeat(64)}`;
@@ -872,20 +878,52 @@ async function retainReplicatedCandidate(
     const prepared =
       wireBody === undefined ? attempt : { ...attempt, wireBody };
     await assertLive?.();
-    await retainAttempt(
-      held.db,
-      id,
-      prepared,
-      [...candidate.objects, ...spool.objects()],
-      await candidateAcknowledgements(
-        held,
-        seedBasis ? control : id,
-        candidate,
-        "history",
-      ),
-      { runCoverage: candidate.runCoverage, seedReport: candidate.seedReport },
+    const completion = await candidateAcknowledgements(
+      held,
+      seedBasis ? control : id,
+      candidate,
+      "history",
     );
-    return prepared;
+    const retain = async () => {
+      await retainAttempt(
+        held.db,
+        id,
+        prepared,
+        [...candidate.objects, ...spool.objects()],
+        completion,
+        {
+          runCoverage: candidate.runCoverage,
+          seedReport: candidate.seedReport,
+          ...(replacement && {
+            replaceCutoverAttemptId: replacement.attemptId,
+          }),
+        },
+      );
+      return prepared;
+    };
+    if (!replacement) return await retain();
+    // Until the new attempt and its object/completion closure are durable,
+    // keep the stale attempt as the restart record. Suppression or a pending
+    // delete can still supersede the replacement plan.
+    return await withDeletePublicationFence(
+      held.db,
+      candidate.connector,
+      async () => {
+        await assertLive?.();
+        if (
+          !seedBasis ||
+          prepared.suppressionCount !== replacement.suppressionCount ||
+          (await suppressionCount(held, id)) !== replacement.suppressionCount ||
+          (await hasDeleteIntent(held, candidate.connector)) ||
+          (await readAttempt(held.db, id))?.attemptId !==
+            replacement.attemptId ||
+          (await attemptRefusal(held.db, id)) !== null ||
+          !(await writer.canSubmit(prepared))
+        )
+          return null;
+        return retain();
+      },
+    );
   } finally {
     await spool.discard();
   }
@@ -900,6 +938,7 @@ export async function prepareSeedAttempt(
   ns: string,
   cutover?: StreamLogCutover,
   assertLive?: CheckPublicationFence,
+  replacement?: CutoverAttemptReplacement,
 ): Promise<StreamLogAttempt | null> {
   const writer = held.replication?.writer;
   if (!writer) return null;
@@ -920,6 +959,7 @@ export async function prepareSeedAttempt(
       null,
       assertLive,
       cutover ?? null,
+      replacement,
     );
   } finally {
     await turn.candidate.discard();

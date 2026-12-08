@@ -19,6 +19,7 @@ import {
   type SegmentRef,
 } from "@opendatalabs/personal-server-ts-stream-sync";
 import { ciphertextLogMetadata } from "../stream-sync/log-metadata.js";
+import { scratchDriver } from "./delete-epoch.js";
 import type { LocalSyncDeps } from "./deps.js";
 import { submitBatch, type SqlStatement } from "./driver.js";
 import type { LogApplyContext } from "./log-apply.js";
@@ -85,7 +86,7 @@ async function prepareReplicatedBatch(
     );
   } catch (error) {
     const cleanup = releasePrepared(operations);
-    if (cleanup.length) await stage.deps.db.batch(cleanup);
+    if (cleanup.length) await scratchDriver(stage.deps.db).batch(cleanup);
     throw error;
   }
   return { operations, streams: [...streams.values()] };
@@ -101,6 +102,41 @@ export async function applyReplicatedLog(
   head: ControlRead,
   fetchSegment: FetchSegment,
   fetchSeedPart: FetchSeedPart,
+): Promise<{ readonly applied: number }> {
+  const pending: PreparedOperation[] = [];
+  try {
+    return await applySlots(
+      deps,
+      replication,
+      connectionId,
+      context,
+      evidence,
+      initial,
+      head,
+      fetchSegment,
+      fetchSeedPart,
+      pending,
+    );
+  } catch (error) {
+    // A rejected batch can have committed before a late authority check.
+    // Preserve any preview that now holds these IDs; final rows copy values.
+    const cleanup = releasePrepared(pending, { onlyUnheld: true });
+    if (cleanup.length) await scratchDriver(deps.db).batch(cleanup);
+    throw error;
+  }
+}
+
+async function applySlots(
+  deps: LocalSyncDeps,
+  replication: StreamLogReplicationEvidence,
+  connectionId: string,
+  context: LogApplyContext,
+  evidence: ConnectionEvidence,
+  initial: LogState,
+  head: ControlRead,
+  fetchSegment: FetchSegment,
+  fetchSeedPart: FetchSeedPart,
+  pending: PreparedOperation[],
 ): Promise<{ readonly applied: number }> {
   const scope = logScope(context.connector, context.ns);
   await assertCertifiedBase(deps.db, connectionId, context.generation, initial);
@@ -233,15 +269,21 @@ export async function applyReplicatedLog(
       break;
 
     if (finalized && position !== local.position + 1) break;
-    if (!finalized) {
-      if (existing && !matches) {
-        previews = previews.filter(
-          (preview) => preview.receipt.position < position,
-        );
-        dirty = true;
-      }
-      if ((await replication.writerAuthority(receipt)) !== "current") break;
+    if (existing && !matches) {
+      previews = previews.filter(
+        (preview) => preview.receipt.position < position,
+      );
+      // Persist the shortened overlay while the slot evidence is current,
+      // even if the competitor's blob cannot be retrieved or applied.
+      await commit(rebuildPreview(deps, connectionId, previews));
+      pending.length = 0;
+      dirty = false;
     }
+    if (
+      !finalized &&
+      (await replication.writerAuthority(receipt)) !== "current"
+    )
+      break;
     if (!finalized && matches) continue;
 
     const { segment, bytes } = await fetchSegment(member, result.metadata);
@@ -284,6 +326,7 @@ export async function applyReplicatedLog(
           connectionId,
           scope,
         });
+    appendAll(pending, operations);
     if (!finalized) {
       const preview = { receipt, operations, streams };
       if (previewTouches(preview, suppressed)) {
@@ -412,6 +455,7 @@ export async function applyReplicatedLog(
     };
     local = state;
     applied++;
+    pending.length = 0;
     dirty = false;
   }
   if (dirty) await commit(rebuildPreview(deps, connectionId, previews));

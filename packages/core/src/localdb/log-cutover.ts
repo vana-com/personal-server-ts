@@ -27,6 +27,7 @@ import {
 } from "./log-gateway-writer.js";
 import { prepareSeedAttempt, uploadSeedAttempt } from "./log-publish.js";
 import { suppressionCount } from "./log-owner-suppression.js";
+import type { StreamLogCutover } from "./log-replication-evidence.js";
 import { hasDeleteIntent } from "./publish.js";
 import { replicationReaderFloor } from "./reader-floor.js";
 import type {
@@ -184,29 +185,66 @@ export function createSeedReplicationLifetime(
           () => discardSuppressedUnsubmittedAttempt(deps.db, id),
         );
         const prepared = { ...locked, replication: host.replication };
-        if (!attempt) {
-          const basis = await verifyLegacyCutoverBasis(locked, id, host.reads);
-          if (basis.kind !== "verified") return basis;
+        const prepareSeed = (
+          cutover: StreamLogCutover,
+          replacement?: { attemptId: string; suppressionCount: number },
+        ) => {
           const entropy = globalThis.crypto.getRandomValues(new Uint8Array(8));
           const ns = Array.from(entropy, (byte) =>
             byte.toString(16).padStart(2, "0"),
           ).join("");
-          attempt = await prepareSeedAttempt(
+          return prepareSeedAttempt(
             prepared,
             id,
             ns,
-            basis.cutover,
+            cutover,
             assertLive,
+            replacement,
           );
+        };
+        if (!attempt) {
+          const basis = await verifyLegacyCutoverBasis(locked, id, host.reads);
+          if (basis.kind !== "verified") return basis;
+          attempt = await prepareSeed(basis.cutover);
           if (!attempt) return missingBasis;
         }
-        const retained = attempt;
-        if (!retained.cutover || !(await writer.canSubmit(retained)))
+        if (!attempt.cutover || !(await writer.canSubmit(attempt)))
           return unavailable;
-        const exact = await host.replication.readSlot(
-          retained,
-          retained.attemptId,
-        );
+        let exact = await host.replication.readSlot(attempt, attempt.attemptId);
+        if (exact.kind === "absent") {
+          const count = await suppressionCount(deps, id);
+          if (count !== attempt.suppressionCount) {
+            if ((await attemptRefusal(deps.db, id)) !== null)
+              return { kind: "refused", code: "gateway-refused" };
+            const old = attempt.cutover;
+            const basis = await verifyLegacyCutoverBasis(
+              locked,
+              id,
+              host.reads,
+            );
+            if (basis.kind !== "verified") return basis;
+            // Exact absence alone does not fence an older in-flight request.
+            // A verified, finalized later predecessor makes admission of the
+            // old cutover impossible. Atomically replace it with a fresh plan
+            // instead of dropping the restart record before planning succeeds.
+            const current = basis.cutover;
+            if (
+              current.control.scope !== old.control.scope ||
+              current.head.scope !== old.head.scope ||
+              (current.control.position <= old.control.position &&
+                current.head.position <= old.head.position)
+            )
+              return missingBasis;
+            attempt = await prepareSeed(current, {
+              attemptId: attempt.attemptId,
+              suppressionCount: count,
+            });
+            if (!attempt || !(await writer.canSubmit(attempt)))
+              return unavailable;
+            exact = await host.replication.readSlot(attempt, attempt.attemptId);
+          }
+        }
+        const retained = attempt;
         if (exact.kind === "receipt") {
           if (
             !receiptMatchesAttempt(exact.receipt, retained) ||

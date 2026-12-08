@@ -69,17 +69,25 @@ it("replays the exact prepared HTTP body while renewing request authorization", 
   expect(JSON.parse(String(sent[0]!.body)).rows[0].signature).toBe(signature);
   expect(sent[0]!.headers).not.toEqual(sent[1]!.headers);
 
-  for (const status of [400, 413]) {
-    reply = () => new Response(null, { status });
-    await expect(original.submit(prepared)).rejects.toMatchObject({
-      name: "GatewayPublicationRefusedError",
-      status,
-    });
-  }
-  for (const status of [408, 429, 503]) {
+  for (const status of [400, 408, 413, 426, 429, 503]) {
     reply = () => new Response(null, { status });
     await expect(original.submit(prepared)).rejects.toMatchObject({
       name: "AmbiguousRegistryReplyError",
+    });
+  }
+  reply = () => Response.json({ code: "deployment-mismatch" }, { status: 426 });
+  await expect(original.submit(prepared)).rejects.toMatchObject({
+    name: "AmbiguousRegistryReplyError",
+  });
+  for (const [status, code] of [
+    [410, "scope-retired"],
+    [403, "writer-unauthorised"],
+  ] as const) {
+    reply = () => Response.json({ code }, { status });
+    await expect(original.submit(prepared)).rejects.toMatchObject({
+      name: "GatewayPublicationRefusedError",
+      status,
+      code,
     });
   }
 

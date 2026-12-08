@@ -31,6 +31,7 @@ import {
   APPLY_PAYLOADS,
   newSession,
   PROCESS,
+  releaseUnheldApplyPayload,
 } from "./log-scratch.js";
 import type { SqlStatement } from "./driver.js";
 import type { LogState } from "./log-state.js";
@@ -221,6 +222,7 @@ export function preparedText(
 
 export function releasePrepared(
   operations: readonly PreparedOperation[],
+  { onlyUnheld = false }: { readonly onlyUnheld?: boolean } = {},
 ): SqlStatement[] {
   const ids = new Set<string>();
   for (const operation of operations) {
@@ -229,7 +231,9 @@ export function releasePrepared(
     for (const { recordKey } of keys)
       if (typeof recordKey !== "string") ids.add(recordKey.payloadId);
   }
-  return releasePayloads(ids);
+  return onlyUnheld
+    ? [...ids].map(releaseUnheldApplyPayload)
+    : releasePayloads(ids);
 }
 
 function releasePayloads(ids: ReadonlySet<string>): SqlStatement[] {
@@ -264,6 +268,8 @@ export async function prepareOperations(
   ): Promise<PreparedText> => {
     if (!stage) throw new Error("apply: key pieces require a payload stage");
     const id = `${PROCESS}:${newSession()}`;
+    // A late authority error may reject after this scratch insert is durable.
+    ids.add(id);
     await stage.deps.db.batch([
       {
         sql: `INSERT INTO ${APPLY_PAYLOADS} (id, connection_id, process, record_key, body)
@@ -271,7 +277,6 @@ export async function prepareOperations(
         params: [id, stage.connectionId, PROCESS, recordKey, body],
       },
     ]);
-    ids.add(id);
     return { payloadId: id };
   };
   const keyOf = async (

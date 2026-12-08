@@ -32,8 +32,13 @@ export class GatewayCutoverRefusedError extends Error {
   }
 }
 
+type PermanentPublicationRefusal = "scope-retired" | "writer-unauthorised";
+
 export class GatewayPublicationRefusedError extends Error {
-  constructor(readonly status: number) {
+  constructor(
+    readonly status: number,
+    readonly code: PermanentPublicationRefusal,
+  ) {
     super(`Stream Sync Gateway refused publication (HTTP ${status})`);
     this.name = "GatewayPublicationRefusedError";
   }
@@ -121,26 +126,35 @@ export function createGatewayStreamLogWriter(input: {
           `stream sync replication submission: ${String(error)}`,
         );
       }
-      if (response.status === 409 && attempt.cutover) {
+      if (response.ok) {
+        await response.body?.cancel();
+        return;
+      }
+      if (response.status >= 400 && response.status < 500) {
         const answer = (await readBoundedJson(
           response,
           new AdditionsBudget(HEAD_LIMIT_BYTES, undefined, signal),
         ).catch(() => null)) as { code?: unknown } | null;
-        if (answer?.code === "replication_cutover_basis_changed")
-          throw new GatewayCutoverRefusedError("legacy-head-moved");
-        if (answer?.code === "replication_cutover_not_finalized")
-          throw new GatewayCutoverRefusedError("legacy-head-not-finalized");
-        return;
-      }
-      await response.body?.cancel();
-      if (response.ok || response.status === 409) return;
-      if (
-        response.status >= 400 &&
-        response.status < 500 &&
-        response.status !== 408 &&
-        response.status !== 429
-      )
-        throw new GatewayPublicationRefusedError(response.status);
+        if (response.status === 409 && attempt.cutover) {
+          if (answer?.code === "replication_cutover_basis_changed")
+            throw new GatewayCutoverRefusedError("legacy-head-moved");
+          if (answer?.code === "replication_cutover_not_finalized")
+            throw new GatewayCutoverRefusedError("legacy-head-not-finalized");
+        }
+        if (
+          response.status !== 408 &&
+          response.status !== 429 &&
+          (answer?.code === "scope-retired" ||
+            answer?.code === "writer-unauthorised")
+        )
+          throw new GatewayPublicationRefusedError(
+            response.status,
+            answer.code,
+          );
+        // An ordinary conflict is only a wake for the independent exact
+        // receipt check. Other untyped refusals may be deployment failures.
+        if (response.status === 409) return;
+      } else await response.body?.cancel();
       throw new AmbiguousRegistryReplyError(
         `stream sync replication submission: HTTP ${response.status}`,
       );

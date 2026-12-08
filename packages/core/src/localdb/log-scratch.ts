@@ -121,6 +121,13 @@ const unheldApplyPayload = `NOT EXISTS (
   WHERE p.connection_id = ${APPLY_PAYLOADS}.connection_id
     AND instr(p.operations, '{"payloadId":"' || ${APPLY_PAYLOADS}.id || '"}') > 0)`;
 
+export function releaseUnheldApplyPayload(id: string): SqlStatement {
+  return {
+    sql: `DELETE FROM ${APPLY_PAYLOADS} WHERE id=? AND ${unheldApplyPayload}`,
+    params: [id],
+  };
+}
+
 export function releaseUnheldApplyPayloads(connectionId: string): SqlStatement {
   return {
     sql: `DELETE FROM ${APPLY_PAYLOADS} WHERE connection_id=? AND ${unheldApplyPayload}`,

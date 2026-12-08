@@ -129,7 +129,10 @@ export async function attemptRefusal(db: SqlDriver, id: string) {
     "SELECT refused_status FROM log_attempts WHERE connection_id=?",
     [id],
   );
-  return row?.refused_status ?? null;
+  // Old binaries stored a positive HTTP status without a proven domain
+  // refusal. Only the new negative encoding records a typed terminal answer.
+  const stored = row?.refused_status;
+  return typeof stored === "number" && stored < 0 ? -stored : null;
 }
 
 export async function submitRetainedAttempt(
@@ -141,7 +144,7 @@ export async function submitRetainedAttempt(
     "SELECT refused_status FROM log_attempts WHERE connection_id=?",
     [id],
   );
-  if (!row || row.refused_status !== null) return;
+  if (!row || (row.refused_status !== null && row.refused_status < 0)) return;
   await markAttemptSubmitted(db, id);
   try {
     await submit();
@@ -150,7 +153,7 @@ export async function submitRetainedAttempt(
       await db.batch([
         {
           sql: "UPDATE log_attempts SET refused_status=? WHERE connection_id=?",
-          params: [error.status, id],
+          params: [-error.status, id],
         },
       ]);
     throw error;
@@ -187,9 +190,15 @@ export async function retainAttempt(
     readonly runCoverage?: readonly AttemptRunCoverage[];
     readonly seedReport?: SeedReplicationReport;
     readonly submitted?: true;
+    readonly replaceCutoverAttemptId?: string;
   } = {},
 ) {
-  const { runCoverage = [], seedReport, submitted = false } = evidence;
+  const {
+    runCoverage = [],
+    seedReport,
+    submitted = false,
+    replaceCutoverAttemptId,
+  } = evidence;
   const request = JSON.stringify(attempt);
   const objectIntegrity: AttemptIntegrity["objects"][number][] = [];
   for (const object of objects) {
@@ -213,6 +222,19 @@ export async function retainAttempt(
   };
   await db.batch([
     {
+      sql: "CREATE TEMP TABLE attempt_guard(valid INTEGER CHECK(valid=1))",
+    },
+    ...(replaceCutoverAttemptId === undefined
+      ? []
+      : [
+          {
+            sql: `INSERT INTO attempt_guard SELECT COUNT(*)=1 FROM log_attempts
+              WHERE connection_id=? AND cutover=1 AND json_extract(attempt,'$.attemptId')=?`,
+            params: [id, replaceCutoverAttemptId],
+          },
+          ...clearAttempt(id),
+        ]),
+    {
       sql: "INSERT INTO log_attempts (connection_id,attempt,integrity,cutover,submitted) VALUES (?,?,?,?,?)",
       params: [
         id,
@@ -221,9 +243,6 @@ export async function retainAttempt(
         Number(attempt.cutover?.control.scope === id),
         Number(submitted),
       ],
-    },
-    {
-      sql: "CREATE TEMP TABLE attempt_guard(valid INTEGER CHECK(valid=1))",
     },
     ...objects.flatMap((object): SqlStatement[] => [
       {
