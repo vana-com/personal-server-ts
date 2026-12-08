@@ -358,6 +358,31 @@ export class RegistryRefusedError extends Error {
 }
 
 /**
+ * 422 `batch_lock_limit`: the batch's rows plus the connection log rows they
+ * fence would lock more scopes than this kind of batch may. Nothing was
+ * written and the same request never fits: split it.
+ */
+export class RegistryBatchLockLimitError extends RegistryRefusedError {
+  constructor(
+    readonly lockedScopes: number,
+    readonly limit: number,
+  ) {
+    super(
+      `registry refused the batch: ${lockedScopes} locked scopes over the limit of ${limit}`,
+      422,
+    );
+    this.name = "RegistryBatchLockLimitError";
+  }
+}
+
+export class RegistryScopeRetiredError extends RegistryRefusedError {
+  constructor(readonly lifetime: string) {
+    super("Stream Sync scope is retired", 409);
+    this.name = "RegistryScopeRetiredError";
+  }
+}
+
+/**
  * The gateway serves no batch contract: `POST /v1/data/batch` answered 404 or
  * 405, or the route advertises no `Batch-Policy`. Stream sync needs it: a
  * connection delete and a log publish each commit in one batch, and there is
@@ -513,6 +538,12 @@ export interface StreamSyncBlobs {
   ): Promise<void>;
   /** `null` when the blob does not exist. The caller may cancel the read. */
   get(key: string, signal?: AbortSignal): Promise<Uint8Array | null>;
+  /** Optional read that bounds object bytes before buffering the response. */
+  getBounded?(
+    key: string,
+    maxBytes: number,
+    signal?: AbortSignal,
+  ): Promise<Uint8Array | null>;
   /**
    * Whether the blob exists. The Vana adapter uses HEAD and reads no body; the
    * SDK fallback downloads the blob. Only a definitive
@@ -561,8 +592,10 @@ export interface StreamSyncKeyPorts {
   namespaceHmac(message: Uint8Array): Promise<Uint8Array>;
   /** Per-object encryption with the per-scope key of `scope` (heads). */
   encrypt(scope: string, clear: Uint8Array): Promise<Uint8Array>;
-  /** Format-2 part encryption: the age STREAM AEAD over 64 KiB chunks. */
+  /** Format-2 parts and v3 heads use age STREAM AEAD over 64 KiB chunks. */
   encryptPart(scope: string, clear: Uint8Array): Promise<Uint8Array>;
+  /** Opens only a STREAM part. Key piece reads must never decompress older formats. */
+  decryptPart?(scope: string, cipher: Uint8Array): Promise<Uint8Array>;
   /** Opens a head, a format-1 part (OpenPGP) or a format-2 part (STREAM). */
   decrypt(scope: string, cipher: Uint8Array): Promise<Uint8Array>;
 }

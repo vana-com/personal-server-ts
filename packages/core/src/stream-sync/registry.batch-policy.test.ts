@@ -49,3 +49,38 @@ it("rejects a known field whose value holds a second equals sign", () => {
   ).toBeUndefined();
   expect(parseBatchPolicy("rows=2=3;bytes=100;requires=3")).toBeUndefined();
 });
+
+it("answers 422 batch_lock_limit with a typed error and the policy it carries", async () => {
+  const registry = createGatewayStreamSyncRegistry({
+    gatewayUrl: "https://gateway.example.invalid/",
+    ownerAddress: "0x" + "11".repeat(20),
+    fetch: (async () =>
+      new Response(
+        JSON.stringify({
+          success: false,
+          code: "batch_lock_limit",
+          lockedScopes: 30,
+          limit: 24,
+        }),
+        {
+          status: 422,
+          headers: {
+            "batch-policy": "rows=24;bytes=100;requires=3;lockedScopes=24",
+          },
+        },
+      )) as typeof fetch,
+  });
+  await expect(
+    registry.postBatch!({
+      ownerAddress: "0x" + "11".repeat(20),
+      rows: [],
+      requires: [],
+    }),
+  ).rejects.toMatchObject({
+    name: "RegistryBatchLockLimitError",
+    lockedScopes: 30,
+    limit: 24,
+    status: 422,
+  });
+  expect(registry.batchPolicy!()).toMatchObject({ rows: 24, lockedScopes: 24 });
+});

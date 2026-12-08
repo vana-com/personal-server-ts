@@ -1,3 +1,10 @@
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import {
+  replayedLogHead,
+  retainedLogAttemptWriter,
+} from "../../core/src/test-utils/retained-log-attempt.js";
 import { testStampClock } from "../../core/src/test-utils/stamp-clock.js";
 import type { LegacyWriteSeal } from "@opendatalabs/personal-server-ts-core/storage/legacy-write-seal";
 import { createPersistentPsLiteStorage } from "./storage.js";
@@ -23,6 +30,7 @@ import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { privateKeyToAccount } from "viem/accounts";
 import { signOwnerMasterKey } from "@opendatalabs/personal-server-ts-core/keys";
 import { createIndexedDbPsLiteRuntime } from "./browser-runtime.js";
+import { savePsLiteConfig } from "./state.js";
 import {
   createMemoryStreamSyncRegistry,
   createMemoryStreamSyncBlobs,
@@ -30,6 +38,7 @@ import {
 } from "@opendatalabs/personal-server-ts-core/stream-sync";
 import {
   controlHashes,
+  LOG_FORMAT,
   controlScope,
 } from "@opendatalabs/personal-server-ts-stream-sync";
 import { startPersonalServer } from "./client.js";
@@ -1082,6 +1091,79 @@ describe("startPersonalServer publication receipts", () => {
       }),
     );
   }
+  it.each(["boot", "leader takeover"])(
+    "replays a retained attempt on browser %s",
+    async (entry) => {
+      const { options } = await setup();
+      const root = await mkdtemp(join(tmpdir(), "ps-lite-retained-"));
+      const writer = retainedLogAttemptWriter();
+      const runtimeOptions = {
+        ...options,
+        localDb: {
+          openDriver: async () =>
+            openBetterSqlite3(join(root, "records.sqlite")),
+        },
+        gateway: {
+          ...options.gateway,
+          getServer: vi.fn().mockResolvedValue({ id: "registered" }),
+        },
+        streamSyncReplicationFixture: writer.replication,
+        gatewayReceiptSigner: `0x${"12".repeat(20)}` as const,
+      };
+      try {
+        const first = await startPersonalServer(runtimeOptions);
+        try {
+          await write(first, "acme", "retained");
+          await expect(first.publish()).rejects.toThrow(
+            "Stream publication deferred: pdpp.acme~/items",
+          );
+          expect(writer.prepared).toHaveLength(1);
+          expect(writer.submitted).toEqual([]);
+        } finally {
+          await first.stop();
+        }
+        if (entry === "boot") writer.allowSubmission();
+        await savePsLiteConfig(options.persistence.state, {
+          ...runtimeOptions.configDefaults,
+          sync: { enabled: true },
+        });
+        const cold = await createIndexedDbPsLiteRuntime(runtimeOptions);
+        try {
+          if (entry === "leader takeover") {
+            await cold.syncManager!.stop();
+            expect(writer.submitted).toEqual([]);
+            writer.allowSubmission();
+            cold.syncManager!.start();
+          }
+          await vi.waitFor(() => expect(writer.submitted).toHaveLength(1), {
+            timeout: 5_000,
+          });
+          expect(writer.prepared).toHaveLength(1);
+          expect(writer.submitted[0]).toEqual({
+            ...writer.prepared[0],
+            wireBody: JSON.stringify(writer.prepared[0]!.request),
+          });
+          expect(
+            await replayedLogHead(
+              writer.submitted[0]!,
+              options.streamSyncBlobs,
+              ownerSignature,
+            ),
+          ).toMatchObject({
+            kind: "ok",
+            segment: { format: LOG_FORMAT },
+          });
+        } finally {
+          await cold.syncManager!.stop();
+          cold.importWaker?.stop();
+          await cold.closeStreamSync();
+          await cold.accountModeAuthority.close();
+        }
+      } finally {
+        await rm(root, { recursive: true, force: true });
+      }
+    },
+  );
   it("returns both connections' confirmed heads and run coverage, then nothing new", async () => {
     const { options } = await setup();
     const server = await startPersonalServer(options);

@@ -7,6 +7,7 @@ import {
   type StreamScopeResolver,
 } from "../stream-sync-read/scope-resolution.js";
 import type { SqlReader } from "./driver.js";
+import { readState } from "./log-cutover-state.js";
 import type { AliasTargets, LocalAliasTarget } from "./resolve.js";
 
 /**
@@ -152,7 +153,7 @@ export const servedStreamOf = (target: Target): string =>
 /** Effective control state while a connector deletion is pending. */
 export const effectiveControl = (connection: string): string =>
   `CASE WHEN EXISTS (SELECT 1 FROM delete_intents d WHERE d.connector = ${connection}.connector)
-    THEN 'deleted' ELSE ${connection}.control_state END`;
+    THEN 'deleted' ELSE ${readState(connection)} END`;
 
 /** Every connection of one connector, by namespace. */
 export function connectionsOf(
@@ -251,7 +252,24 @@ export async function loadStreams(
   deps: { readonly db: SqlReader },
   connectionId?: string,
   includeIncomplete = false,
+  replicationView?: "accepted" | "finalized",
 ): Promise<Stream[]> {
+  if (replicationView) {
+    const table =
+      replicationView === "accepted" ? "log_accepted_heads" : "log_final_heads";
+    return deps.db.query<Omit<Stream, "partial">>(
+      `SELECT connection_id, position AS installed_version, stream, profile_key, profile_version,
+        primary_key, complete, 0 AS last_delete_version, position AS head_version,
+        generation AS head_generation, data_hash AS head_data_hash,
+        's-' || substr(data_hash,3) AS head_blob, position AS version, generation,
+        's-' || substr(data_hash,3) AS version_blob, complete AS version_complete, observed_at,
+        'applied' AS kind
+      FROM ${table}
+      ${connectionId === undefined ? "" : "WHERE connection_id=?"}
+      ORDER BY connection_id,stream`,
+      connectionId === undefined ? [] : [connectionId],
+    );
+  }
   const rows = await deps.db.query<
     Omit<Stream, "partial"> & {
       partial_version: number | null;

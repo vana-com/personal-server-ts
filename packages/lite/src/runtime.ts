@@ -87,6 +87,7 @@ import type { LineageGatewayPort } from "@opendatalabs/personal-server-ts-core/l
 import {
   resolveDataListGrantScopes,
   verifyDataReadPolicy,
+  dataReadGrantRevision,
   type DataListPolicyPorts,
   type DataWritePolicyPorts,
 } from "@opendatalabs/personal-server-ts-core/policy";
@@ -161,7 +162,7 @@ import {
   createDefaultPsLiteSaveConfig,
   createDefaultPsLiteTokenStore,
 } from "./state.js";
-import { handleLitePdppRecordList } from "./pdpp-records.js";
+import { handleLitePdppRecords } from "./pdpp-records.js";
 import {
   collectDiagnosticsWithTimeout,
   DiagnosticsRecorder,
@@ -864,7 +865,11 @@ export function createWeb3SignedPsLiteAuth(
         },
         options.dataReadPolicyPorts,
       );
-      return { builder: auth.auth.signer, grantId: grant.id };
+      return {
+        builder: auth.auth.signer,
+        grantId: grant.id,
+        grantRevision: dataReadGrantRevision(grant),
+      };
     },
   };
 }
@@ -1309,13 +1314,22 @@ export function createPsLiteRuntime(
       accountStorageMode,
       localSync: options.localSync,
       ...(options.localSync && {
-        legacyRecordList: (request: Request, stream: string) =>
-          handleLitePdppRecordList(request, stream, {
-            localSync: options.localSync!,
-            accountStorageMode,
-            authorizeOwner: () => Promise.resolve(),
-            ownerAddress,
-          }),
+        localOwnerRecords: (
+          request: Request,
+          stream: string,
+          recordKey?: string,
+        ) =>
+          handleLitePdppRecords(
+            request,
+            stream,
+            {
+              localSync: options.localSync!,
+              accountStorageMode,
+              authorizeOwner: () => Promise.resolve(),
+              ownerAddress,
+            },
+            recordKey,
+          ),
       }),
       logger: options.logger,
     });
@@ -1697,9 +1711,8 @@ export function createPsLiteRuntime(
           }
         }
 
-        const pdppRecords = /^\/v1\/streams\/([^/]+)\/records$/.exec(
-          url.pathname,
-        );
+        const pdppRecords =
+          /^\/v1\/streams\/([^/]+)\/records(?:\/([^/]+))?$/.exec(url.pathname);
         if (pdppRecords && options.localSync) {
           if (request.method !== "GET")
             return errorResponse(
@@ -1707,7 +1720,7 @@ export function createPsLiteRuntime(
               "METHOD_NOT_ALLOWED",
               "Method not allowed",
             );
-          return handleLitePdppRecordList(
+          return handleLitePdppRecords(
             request,
             decodeURIComponent(pdppRecords[1]!),
             {
@@ -1716,6 +1729,9 @@ export function createPsLiteRuntime(
               authorizeOwner: (req) => auth.authorizeOwner(req),
               ownerAddress,
             },
+            pdppRecords[2] === undefined
+              ? undefined
+              : decodeURIComponent(pdppRecords[2]),
           );
         }
 
@@ -1938,10 +1954,26 @@ export function createPsLiteRuntime(
           if (!owner)
             return errorResponse(404, "RUN_NOT_FOUND", "Run not found");
           try {
+            const { intake } = await options.localSync();
+            const connectionId = url.searchParams.get("connectionId");
+            const endSha256 = url.searchParams.get("endSha256");
+            if (connectionId !== null || endSha256 !== null) {
+              return jsonResponse(
+                (connectionId &&
+                  endSha256 &&
+                  (await intake.exactRunPublication?.(
+                    {
+                      runId: runPublication[1],
+                      ownerAddress: owner,
+                      connectionId,
+                      endSha256,
+                    },
+                    request.signal,
+                  ))) || { state: "unknown" },
+              );
+            }
             return jsonResponse(
-              await (
-                await options.localSync()
-              ).intake.publicationStatus(runPublication[1], { owner }),
+              await intake.publicationStatus(runPublication[1], { owner }),
             );
           } catch (err) {
             if (

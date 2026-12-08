@@ -1,4 +1,3 @@
-import { snapshotPartDeclaration } from "../stream-sync/log-metadata.js";
 // What a late seed needs to know about deletions this device made before it
 // wrote its own tombstones.
 //
@@ -20,14 +19,18 @@ import { snapshotPartDeclaration } from "../stream-sync/log-metadata.js";
 import {
   deriveKeyCheck,
   logScope,
-  type LogOmitted,
-  type LogOperation,
+  type WireEntry,
+  type WireOperation,
   type LogStreamMeta,
 } from "@opendatalabs/personal-server-ts-stream-sync";
 import type { LocalSyncDeps } from "./deps.js";
 import { scratchDriver } from "./delete-epoch.js";
 import { fetchSegment, fetchSnapshotPart } from "./log-apply.js";
-import { prepareOperations, tombstoneStatements } from "./log-batch.js";
+import {
+  prepareOperations,
+  releasePrepared,
+  tombstoneStatements,
+} from "./log-batch.js";
 import { readLogState } from "./log-state.js";
 
 /**
@@ -60,12 +63,17 @@ export async function recoverLogTombstones(
     // Both fetches drop the upserts, so what is left is deletions.
     const write = async (
       streams: readonly LogStreamMeta[],
-      deletions: readonly (LogOperation | LogOmitted)[],
+      deletions: readonly (WireOperation | WireEntry)[],
     ) => {
-      const statements = tombstoneStatements(
+      const operations = await prepareOperations(streams, deletions, {
+        deps,
         connectionId,
-        await prepareOperations(streams, deletions),
-      );
+        scope,
+      });
+      const statements = [
+        ...tombstoneStatements(connectionId, operations),
+        ...releasePrepared(operations),
+      ];
       if (statements.length > 0) await deps.db.batch(statements);
     };
     for (const ref of log.snapshot?.parts ?? []) {
@@ -73,12 +81,11 @@ export async function recoverLogTombstones(
         deps,
         scope,
         context,
-        ref.dataHash,
+        ref,
         log.snapshot!.position,
-        snapshotPartDeclaration(ref),
         true,
       );
-      await write(part.streams, part.entries as (LogOperation | LogOmitted)[]);
+      await write(part.streams, part.entries);
     }
     for (const { dataHash, position } of log.refs) {
       const { segment } = await fetchSegment(

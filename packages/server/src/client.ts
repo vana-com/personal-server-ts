@@ -66,6 +66,12 @@ export interface StartPersonalServerNodeOptions
       | "mcpGrantTtlSeconds"
       | "rotateReplicaWriterIdentity"
       | "storageCredentials"
+      | "streamSyncRegistry"
+      | "gatewayReceiptSigner"
+      | "storageEraseSigner"
+      | "streamSyncReplicationHost"
+      | "streamSyncReplicationFixture"
+      | "streamSyncBlobs"
     >,
     LoadConfigOptions {
   config?: ServerConfig;
@@ -80,7 +86,10 @@ export interface StartPersonalServerNodeOptions
 
 export async function startPersonalServer(
   options: StartPersonalServerNodeOptions = {},
-): Promise<PersonalServerHandle> {
+): Promise<
+  PersonalServerHandle &
+    Pick<Awaited<ReturnType<typeof createServer>>, "seedReplicationLifetime">
+> {
   if (
     options.port !== undefined &&
     !(
@@ -161,6 +170,12 @@ export async function startPersonalServer(
         mcpGrantTtlSeconds: options.mcpGrantTtlSeconds,
         rotateReplicaWriterIdentity: options.rotateReplicaWriterIdentity,
         storageCredentials: options.storageCredentials,
+        streamSyncRegistry: options.streamSyncRegistry,
+        gatewayReceiptSigner: options.gatewayReceiptSigner,
+        storageEraseSigner: options.storageEraseSigner,
+        streamSyncReplicationHost: options.streamSyncReplicationHost,
+        streamSyncReplicationFixture: options.streamSyncReplicationFixture,
+        streamSyncBlobs: options.streamSyncBlobs,
       });
       appFetch = context.app.fetch;
       return { config, context };
@@ -504,6 +519,7 @@ export async function startPersonalServer(
   const { replicationStatus, replicaWriterRotation } = context;
   return {
     kind: "node",
+    seedReplicationLifetime: context.seedReplicationLifetime,
     submitAccountModeEvidence: (input) =>
       context.accountModeAuthority.submitEvidence(input),
     replication: {

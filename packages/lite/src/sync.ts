@@ -1,3 +1,4 @@
+import type { Address } from "viem";
 import type { SourceStreamDeclaration } from "@opendatalabs/personal-server-ts-core/stream-sync-read";
 import type { PsLiteStoragePort } from "./storage.js";
 import { createLegacyRetireRemote } from "@opendatalabs/personal-server-ts-core/localdb";
@@ -15,6 +16,7 @@ import type {
 import { ProtocolError } from "@opendatalabs/personal-server-ts-core/errors";
 import {
   connectionQueue,
+  DEFAULT_KEY_PIECE_BUDGET,
   createLocalSync,
   createSaveWorkAdmission,
   createLocalSeed,
@@ -24,6 +26,12 @@ import {
   legacyHeadFrom,
   modeOfAccount,
   pendingBlobsFrom,
+  createGatewayReplicationCutover,
+  pinGatewayStreamLogEvidence,
+  type SeedReplicationLifetime,
+  type StreamSyncReplicationHost,
+  assertReplicationSignerPins,
+  ReplicationBootError,
   type LocalSyncDeps,
   type LogErasurePorts,
   type SeedIntake,
@@ -41,6 +49,7 @@ import {
   createGatewayStreamSyncRegistry,
   withRegistryObservations,
   createRegistryStampClock,
+  createStorageLifetimeEraser,
   createStorageStreamSyncBlobs,
   createStreamSyncKeyPorts,
   streamSyncNetwork,
@@ -84,6 +93,7 @@ import {
 } from "@opendatalabs/personal-server-ts-core/storage/adapters";
 import {
   createServerSigner,
+  createRequestSigner,
   type ServerSigner,
 } from "@opendatalabs/personal-server-ts-core/signing";
 import type { RequestSigner } from "@opendatalabs/personal-server-ts-core/signing";
@@ -170,6 +180,15 @@ export interface PsLiteSyncOptions {
    * `createMemoryStreamSyncRegistry()`).
    */
   streamSyncRegistry?: StreamSyncRegistry;
+  /** Override the default format-4 key piece budget. */
+  streamSyncKeyPieceBudget?: LocalSyncDeps["keyPieceBudget"];
+  /** Deployment-pinned signer for the configured Gateway origin and chain. */
+  gatewayReceiptSigner?: Address;
+  /** Build-supplied signer of erasure receipts for the configured Vana Storage. */
+  storageEraseSigner?: Address;
+  streamSyncReplicationHost?: StreamSyncReplicationHost;
+  /** @internal Transport fixture for pre-seeded replication tests. */
+  streamSyncReplicationFixture?: LocalSyncDeps["replication"];
   /** A custom registry must feed its trusted response time to this clock. */
   streamSyncStampClock?: StampClock;
   /** Host transport for encrypted parts, heads and run blobs. */
@@ -430,7 +449,19 @@ export async function createPsLiteSyncManager(
   streamSyncSeed: SeedIntake | null;
   streamSyncRead?: StreamSyncReadPort;
   getLocalSync(): Promise<LocalSync>;
+  seedReplicationLifetime: SeedReplicationLifetime;
 }> {
+  assertReplicationSignerPins(options);
+  if (options.streamSyncReplicationHost && !options.ownerSyncSigner)
+    throw new ReplicationBootError("ownerRequestSigner");
+  if (
+    options.gatewayReceiptSigner &&
+    options.streamSyncReplicationFixture &&
+    !options.streamSyncBlobs
+  )
+    throw new Error(
+      "Stream Sync replication requires a ciphertext custody adapter",
+    );
   const additionsTimeBudgetMs = options.additionsTimeBudgetMs ?? 10_000;
   const additionsByteBudget = options.additionsByteBudget ?? 8 * 1024 * 1024;
   if (
@@ -589,6 +620,17 @@ export async function createPsLiteSyncManager(
     versions: inventoryVersionLister(versionInventory),
     finality: tombstoneFinality,
     objects: deleteData,
+    eraseStorageLifetime:
+      options.storageEraseSigner && ownerRequestSigner
+        ? createStorageLifetimeEraser({
+            endpoint: resolveVanaStorageEndpoint(options.config),
+            audience: options.storageAudience,
+            chainId: options.config.gateway.chainId,
+            ownerAddress: serverOwner,
+            ownerRequestSigner,
+            storageEraseSigner: options.storageEraseSigner,
+          })
+        : undefined,
   };
   const downloadDiagnostics = options.diagnostics
     ? buildDownloadDiagnosticsHook(options.diagnostics)
@@ -643,6 +685,22 @@ export async function createPsLiteSyncManager(
 
   // Which design flags are on: the host's list. A browser has no environment.
   const designFlags = streamSyncFlagsOn(options.streamSyncFlags);
+  const streamSyncReplicationFixture = pinGatewayStreamLogEvidence(
+    options.config.gateway,
+    options.gatewayReceiptSigner,
+    options.streamSyncReplicationFixture,
+  );
+  const cutover = createGatewayReplicationCutover({
+    gateway: options.config.gateway,
+    gatewayReceiptSigner: options.gatewayReceiptSigner,
+    host: options.streamSyncReplicationHost,
+    owner: serverOwner,
+    writer: syncAccount.address,
+    signer,
+    requestSigner:
+      ownerRequestSigner ?? createRequestSigner(options.serverAccount),
+    gatewayClient: gateway,
+  });
   const stampClock = options.streamSyncStampClock ?? createRegistryStampClock();
   // One registry client for the cycle's reads and the change probe.
   const streamSyncRegistry: StreamSyncRegistry = options.streamSyncRegistry
@@ -690,7 +748,11 @@ export async function createPsLiteSyncManager(
           network: streamSyncNet,
           deviceId: options.localDbDeviceId ?? options.serverAccount.address,
         },
-        { viewChanges: { recorder: viewChanges, logger } },
+        {
+          durableReplication:
+            (cutover ?? streamSyncReplicationFixture) !== undefined,
+          viewChanges: { recorder: viewChanges, logger },
+        },
       );
       if (localDb) {
         localSyncDeps = {
@@ -698,6 +760,10 @@ export async function createPsLiteSyncManager(
           queue: connectionQueue(),
           ownerAddress: serverOwner.toLowerCase() as `0x${string}`,
           registry: streamSyncRegistry,
+          keyPieceBudget:
+            options.streamSyncKeyPieceBudget ?? DEFAULT_KEY_PIECE_BUDGET,
+          cutover,
+          replication: cutover ? undefined : streamSyncReplicationFixture,
           blobs:
             options.streamSyncBlobs ??
             createStorageStreamSyncBlobs(storageAdapter),
@@ -880,6 +946,10 @@ export async function createPsLiteSyncManager(
       abort: async (...args) => (await getLocalSync()).intake.abort(...args),
       publicationStatus: async (...args) =>
         (await getLocalSync()).intake.publicationStatus(...args),
+      exactRunPublication: async (...args) =>
+        (await (
+          await getLocalSync()
+        ).intake.exactRunPublication?.(...args)) ?? { state: "unknown" },
       checkpoint: async (connector) =>
         (await (await getLocalSync()).intake.checkpoint?.(connector)) ?? null,
     };
@@ -985,6 +1055,10 @@ export async function createPsLiteSyncManager(
     if (options.autoStartSync !== false) syncManager.start();
     return {
       syncManager,
+      seedReplicationLifetime: async (input) =>
+        cutover && options.localDb
+          ? (await getLocalSync()).seedReplicationLifetime(input)
+          : { kind: "refused", code: "host-unavailable" },
       get localSync() {
         return localSync;
       },

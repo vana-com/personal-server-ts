@@ -1,3 +1,13 @@
+import { randomBytes } from "node:crypto";
+import {
+  isStreamAead,
+  openBytes,
+  sealBytes,
+} from "../../../core/src/stream-sync/stream-aead.js";
+import {
+  decryptWithPassword,
+  encryptWithPassword,
+} from "@opendatalabs/vana-sdk/browser";
 import { testStampClock } from "../../../core/src/test-utils/stamp-clock.js";
 import type { DeleteDataPort } from "../../../core/src/ports/index.js";
 import type { SaveWorkAdmission } from "../../../core/src/localdb/save-work-admission.js";
@@ -10,6 +20,11 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { keccak_256 } from "@noble/hashes/sha3";
+import type {
+  StreamLogAttempt,
+  StreamLogReplicationEvidence,
+} from "../../../core/src/localdb/log-replication-evidence.js";
+import { ciphertextLogMetadata } from "../../../core/src/stream-sync/log-metadata.js";
 import type { StreamCryptoPort } from "../../../core/src/stream-sync/crypto-port.js";
 import {
   controlHashes,
@@ -17,6 +32,10 @@ import {
   decodeSegment,
   decodeSnapshotPart,
   deriveKeyCheck,
+  digestSegment,
+  encodeSegment,
+  segmentRemoves,
+  type SegmentRef,
   logScope,
   pkHash,
   type JsonValue,
@@ -40,6 +59,14 @@ import {
   createStorageAccess,
   DEFAULT_STORAGE_ACCESS_POLICY,
 } from "../../../core/src/stream-sync/storage-retry.js";
+import {
+  assertStreamLogDeclaration,
+  snapshotPartDeclaration,
+  streamLogMetadataHash,
+  streamLogRunStamps,
+  streamLogRunStampsDigest,
+  type StreamLogDeclaration,
+} from "../../../core/src/stream-sync/log-metadata.js";
 import { endRequest } from "../../../core/src/test-utils/run-end.js";
 import { openBetterSqlite3 } from "./better-sqlite3-driver.js";
 import { createFakeGateway, type FakeGatewayOptions } from "./fake-gateway.js";
@@ -93,6 +120,7 @@ export function tempDbFile(): string {
 
 export async function world(options: {
   streams: number;
+  realCiphertext?: boolean;
   publishWhileCollecting?: boolean;
   /** The registry's rule that refuses a stream row write beside a log row (default on). */
   connectionLogFence?: boolean;
@@ -155,6 +183,9 @@ export async function world(options: {
     deviceId: string,
     hooks: {
       beforePut?: (key: string) => Promise<void>;
+      replication?: LocalSyncDeps["replication"];
+      keyPieceBudget?: LocalSyncDeps["keyPieceBudget"];
+      cutover?: LocalSyncDeps["cutover"];
       saveWorkAdmission?: SaveWorkAdmission;
       /** Awaited before a blob is returned: stops an apply where it fetches. */
       beforeGet?: (key: string, signal?: AbortSignal) => Promise<void>;
@@ -204,7 +235,9 @@ export async function world(options: {
       const physical = raw.batch.bind(raw);
       raw.batch = (statements) => hooks.batch!(statements, physical);
     }
-    const db = await openLocalDb(raw, identity);
+    const db = await openLocalDb(raw, identity, {
+      durableReplication: (hooks.replication ?? hooks.cutover) !== undefined,
+    });
     drivers.push(db);
     const puts: string[] = [];
     const gets: string[] = [];
@@ -237,6 +270,9 @@ export async function world(options: {
       db,
       // Ordinary-path reference fixtures opt out; bootstrap tests opt in.
       bootstrapFirstLoad: false,
+      ...(hooks.replication && { replication: hooks.replication }),
+      ...(hooks.keyPieceBudget && { keyPieceBudget: hooks.keyPieceBudget }),
+      ...(hooks.cutover && { cutover: hooks.cutover }),
       queue: connectionQueue(),
       registry: {
         ...registry,
@@ -271,6 +307,14 @@ export async function world(options: {
             ? trace.track("get", "", () => innerBlobs.get(key))
             : innerBlobs.get(key);
         },
+        async getBounded(key, maxBytes, signal) {
+          gets.push(key);
+          await hooks.beforeGet?.(key, signal);
+          const bytes = await innerBlobs.get(key);
+          if (bytes && bytes.length > maxBytes)
+            throw new Error("blob exceeds read limit");
+          return bytes;
+        },
         exists: (key) =>
           trace
             ? trace.track("exists", "", () => innerBlobs.exists(key))
@@ -286,9 +330,22 @@ export async function world(options: {
       ownerAddress: OWNER,
       keys: {
         namespaceHmac: async () => new Uint8Array(32),
-        encrypt: async (_s, b) => b,
-        encryptPart: async (_s, b) => b,
-        decrypt: async (_s, b) => b,
+        encrypt: async (_s, b) =>
+          options.realCiphertext
+            ? encryptWithPassword(b, "recovery fixture key")
+            : b,
+        encryptPart: async (_s, b) =>
+          options.realCiphertext || hooks.replication || hooks.cutover
+            ? sealBytes(new Uint8Array(32), b, randomBytes)
+            : b,
+        decryptPart: async (_s, b) =>
+          isStreamAead(b) ? openBytes(new Uint8Array(32), b) : b,
+        decrypt: async (_s, b) =>
+          isStreamAead(b)
+            ? openBytes(new Uint8Array(32), b)
+            : options.realCiphertext
+              ? decryptWithPassword(b, "recovery fixture key")
+              : b,
       },
       signer: { signAddData: async () => "0x00" },
       logger: { info: () => {}, warn: () => {} },
@@ -356,6 +413,10 @@ export async function world(options: {
       const reopened = await openLocalDb(
         openBetterSqlite3(hooks.dbFile),
         identity,
+        {
+          durableReplication:
+            (hooks.replication ?? hooks.cutover) !== undefined,
+        },
       );
       drivers.push(reopened);
       const next: LocalSyncDeps = {
@@ -618,4 +679,164 @@ export async function world(options: {
     writes,
     setClock: (t: number) => (clock = t),
   };
+}
+
+export async function publishFixtureSegment(
+  fixture: Awaited<ReturnType<typeof world>>,
+  segment: WireSegment,
+  replace = false,
+): Promise<SegmentRef> {
+  const copiedMax = Math.max(
+    0,
+    ...(segment.snapshot?.parts ?? []).map((part) => {
+      const declaration = snapshotPartDeclaration(part);
+      if (!declaration)
+        throw new Error("fixture snapshot must have a declaration");
+      return declaration.maxRunStamp;
+    }),
+  );
+  const stamps = streamLogRunStamps(segment.operations);
+  const metadata: StreamLogDeclaration = {
+    v: 2,
+    scope: LOG,
+    collectedAt: new Date(segment.observedAt).toISOString(),
+    maxRunStamp: Math.max(stamps.at(-1) ?? 0, copiedMax),
+    runStampsDigest: streamLogRunStampsDigest(stamps),
+  };
+  assertStreamLogDeclaration(metadata, LOG, segment.operations, copiedMax);
+  const bytes = encodeSegment({ ...segment, metadata });
+  const { dataHash, blobName } = await digestSegment(
+    async (clear) => keccak_256(clear),
+    bytes,
+  );
+  const metadataHash = await streamLogMetadataHash({
+    ...metadata,
+    sizeBytes: bytes.length,
+  });
+  await fixture.innerBlobs.put(`${LOG}/${blobName}`, bytes);
+  if (replace) fixture.gateway.replaceHead(LOG, { dataHash, metadataHash });
+  else fixture.gateway.write(LOG, { dataHash, metadataHash });
+  return {
+    declared: true,
+    position: segment.position,
+    dataHash,
+    bytes: bytes.length,
+    removes: segmentRemoves(segment.operations),
+  };
+}
+
+export function fixtureEvidence(
+  w: Awaited<ReturnType<typeof world>>,
+  state: { finalizedThrough: number; revoked?: boolean },
+  attempts: ReadonlyMap<number, StreamLogAttempt> = new Map(),
+): StreamLogReplicationEvidence {
+  return {
+    environment: "test",
+    async readHead() {
+      return { kind: "unknown" };
+    },
+    async readSlot({ position }) {
+      const log = w.gateway.versions.get(LOG) ?? [];
+      const current = log[position - 1];
+      if (!current) return { kind: "absent" };
+      const previous = log[position - 2];
+      const attempt = attempts.get(position);
+      const control = w.gateway.versions.get(CONTROL)![0]!;
+      return {
+        kind: "receipt",
+        metadata: attempt?.request.rows.find((row) => row.scope === LOG)
+          ?.metadata,
+        receipt: {
+          environment: "test",
+          owner: OWNER,
+          generation: 1,
+          scope: LOG,
+          position,
+          attemptId: attempt?.attemptId ?? current.dataHash,
+          writer: current.signature ?? "0x01",
+          acceptedAt: 1_000 * position,
+          predecessor: previous
+            ? {
+                position: position - 1,
+                dataHash: previous.dataHash,
+                metadataHash: previous.metadataHash,
+              }
+            : null,
+          control: attempt?.control ?? {
+            position: 1,
+            dataHash: control.dataHash,
+            metadataHash: control.metadataHash,
+          },
+          members: attempt?.request.rows.map((row) => ({
+            scope: row.scope,
+            position: Number(row.expectedVersion),
+            dataHash: row.dataHash,
+            metadataHash: row.metadataHash,
+          })) ?? [
+            {
+              scope: LOG,
+              position,
+              dataHash: current.dataHash,
+              metadataHash: current.metadataHash,
+            },
+          ],
+          ...(attempt?.cutover && { cutover: attempt.cutover }),
+          signature: "0xface",
+          ...(position <= state.finalizedThrough && {
+            disposition: {
+              kind: "finalized" as const,
+              block: { number: position, hash: "0xface" },
+              signature: "0xface",
+            },
+          }),
+        },
+      };
+    },
+    async verifyReceipt(receipt) {
+      return receipt.signature === "0xface";
+    },
+    async verifyFinality(receipt) {
+      return receipt.disposition?.block.number === receipt.position;
+    },
+    async writerAuthority() {
+      return state.revoked ? "revoked" : "current";
+    },
+  };
+}
+
+export function replicaLogFixture(
+  w: Awaited<ReturnType<typeof world>>,
+  state = { finalizedThrough: Number.POSITIVE_INFINITY },
+) {
+  const attempts = new Map<number, StreamLogAttempt>();
+  const evidence = fixtureEvidence(w, state, attempts);
+  const replication: StreamLogReplicationEvidence = {
+    ...evidence,
+    writer: {
+      async canSubmit() {
+        return true;
+      },
+      async submit(attempt) {
+        attempts.set(attempt.position, attempt);
+        for (const row of attempt.request.rows) w.gateway.write(row.scope, row);
+      },
+    },
+  };
+  const segmentAt = async (position: number) => {
+    const row = attempts
+      .get(position)
+      ?.request.rows.find(({ scope }) => scope === LOG);
+    const locator = ciphertextLogMetadata(row?.metadata, LOG);
+    if (!locator) throw new Error("Missing replicated fixture segment");
+    const bytes = await w.innerBlobs.get(
+      `${LOG}/${locator.cipherSha256.slice(2)}`,
+    );
+    if (!bytes) throw new Error("Missing replicated fixture ciphertext");
+    const clear = await openBytes(new Uint8Array(32), bytes);
+    const decoded = decodeSegment(clear);
+    if (decoded.kind !== "ok")
+      throw new Error("Invalid replicated fixture segment");
+    return decoded.segment;
+  };
+  return { replication, evidence, segmentAt };
 }

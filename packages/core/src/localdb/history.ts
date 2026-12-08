@@ -248,7 +248,7 @@ WHERE ${effectiveControl("c")} = 'active'
 UNION ALL
 SELECT c.connection_id, c.connector, r.stream, r.first_o,
        COUNT(*) AS row_count, NULL AS head_version
-FROM records r NOT INDEXED
+FROM ${deps.replication ? "log_final_records" : "records"} r NOT INDEXED
 JOIN connections c ON c.connection_id = r.connection_id
 WHERE ${effectiveControl("c")} = 'active'
 GROUP BY c.connection_id, c.connector, r.stream, r.first_o`);

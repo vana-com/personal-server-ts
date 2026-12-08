@@ -313,6 +313,7 @@ export class ConnectionEvidence {
 
   settleWithoutRead<const T extends object>(
     reason:
+      | "retired-connection"
       | "missing-connection"
       | "pending-delete"
       | "offline-intake"
@@ -322,7 +323,11 @@ export class ConnectionEvidence {
       | "newer-local-control",
     outcome: T,
   ): ValidatedOutcome<T> {
-    if (this.#reads.size !== 0 && reason !== "newer-local-control")
+    if (
+      this.#reads.size !== 0 &&
+      reason !== "newer-local-control" &&
+      reason !== "retired-connection"
+    )
       throw new Error("A registry-based outcome must settle its observations");
     return OutcomeValidation.settle(this.lifetimeCheck(), outcome);
   }

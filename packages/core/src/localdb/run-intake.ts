@@ -1,3 +1,9 @@
+import {
+  discoverReplicationSuccessor,
+  intakeConnection,
+} from "./log-cutover.js";
+import { isSuccessor } from "./log-cutover-state.js";
+import { reconnectErasedLifetime } from "./log-reconnect.js";
 import { ConnectionEvidence } from "./log-observation.js";
 import { nextRegistryObservation } from "../stream-sync/registry-observation.js";
 import { SourceWriteFencedError } from "./source-delete-admission.js";
@@ -11,13 +17,13 @@ import { readBeginReceipt } from "./run-receipts.js";
 import { StampClockUnavailableError } from "../stream-sync/stamp-clock.js";
 import {
   RegistryRefusedError,
+  RegistryScopeRetiredError,
   RegistryUnavailableError,
 } from "../stream-sync/ports.js";
 import { sha256 } from "@noble/hashes/sha2";
 import {
   canonicalJson,
   controlHashes,
-  controlScope,
   parseScope,
   deriveKeyCheck,
   isPlainObject,
@@ -99,7 +105,7 @@ async function readConnectionCheckpoint(
   connector: string,
 ): Promise<ConnectionCheckpoint | null> {
   const { db } = deps;
-  const id = controlScope(connector, "");
+  const id = await intakeConnection(deps, connector);
   const epochs = await captureDeleteEpochs(db);
   const epoch = epochs.get(connector) ?? 0;
   const synced = await syncBeforeBegin(
@@ -205,11 +211,13 @@ const replay: BatchResponse = {
 // and the write batch. RAISE aborts the WHOLE batch, including trigger creation.
 // No schema or driver-specific transaction API is needed (SQLite 3.22).
 const STOPPED = `EXISTS (SELECT 1 FROM connections c WHERE c.connection_id = NEW.connection_id
-  AND (c.control_state='deleted' OR EXISTS (SELECT 1 FROM delete_intents d WHERE d.connector=c.connector)))`;
+  AND (c.control_state='deleted'
+    OR EXISTS (SELECT 1 FROM log_cutovers WHERE legacy_id=c.connection_id)
+    OR EXISTS (SELECT 1 FROM delete_intents d WHERE d.connector=c.connector)))`;
 const FENCED = `EXISTS (SELECT 1 FROM runs r LEFT JOIN connections c ON c.connection_id=r.connection_id
   WHERE r.run_id=NEW.run_id AND (c.connection_id IS NULL OR r.delete_connector IS NULL
     OR r.delete_epoch <> COALESCE((SELECT epoch FROM connector_delete_epochs e WHERE e.connector=r.delete_connector),0)
-    OR c.control_state='deleted'
+    OR c.control_state='deleted' OR EXISTS (SELECT 1 FROM log_cutovers WHERE legacy_id=c.connection_id)
     OR EXISTS (SELECT 1 FROM delete_intents d WHERE d.connector=c.connector)
     OR (r.generation IS NOT NULL AND c.generation > r.generation)
     OR EXISTS (SELECT 1 FROM run_streams rs JOIN stream_state s
@@ -267,7 +275,9 @@ export function createRunIntakeStore(
       (
         await db.query<{ n: number }>(
           `SELECT 1 AS n FROM connections c WHERE c.connection_id=?
-      AND (c.control_state='deleted' OR EXISTS (SELECT 1 FROM delete_intents d WHERE d.connector=c.connector))`,
+      AND (c.control_state='deleted'
+        OR EXISTS (SELECT 1 FROM log_cutovers WHERE legacy_id=c.connection_id)
+        OR EXISTS (SELECT 1 FROM delete_intents d WHERE d.connector=c.connector))`,
           [id],
         )
       ).length > 0
@@ -433,7 +443,6 @@ export function createRunIntakeStore(
             req.selectedStreams.some((name) => !seen.has(name)))
         )
           throw invalid("invalid selected streams");
-        const id = controlScope(req.connector, "");
         const text = canonicalJson(JSON.parse(JSON.stringify(req)));
         // End is a separate owner. Reap its completed begin responses without
         // evicting live collectors (which must still replay idempotently).
@@ -467,7 +476,25 @@ export function createRunIntakeStore(
             ])
           ).length
         )
-          throw new RunIntakeError("connection_stopped");
+          throw new RunIntakeError(
+            req.connect === true &&
+              (await isSuccessor(
+                db,
+                await intakeConnection(deps, req.connector),
+              ))
+              ? "delete_pending"
+              : "connection_stopped",
+          );
+        const erasedVersion =
+          req.connect === true
+            ? await reconnectErasedLifetime(
+                deps,
+                req.connector,
+                req.expectedControlVersion,
+                beginEpoch,
+              )
+            : undefined;
+        const id = await intakeConnection(deps, req.connector);
         // A device without a participation row must learn from the registry
         // whether the connection exists; the local connect shortcut cannot.
         const participates = async () =>
@@ -489,12 +516,22 @@ export function createRunIntakeStore(
         if (synced.control?.kind === "foreign")
           throw new RunIntakeError("control_foreign");
         let observed: ControlState | undefined = synced.control ?? undefined;
-        if (req.expectedControlVersion !== undefined) {
+        if (
+          synced.connection?.controlState === "deleted" &&
+          (await isSuccessor(db, id))
+        )
+          throw new RunIntakeError(
+            req.connect === true ? "delete_pending" : "connection_stopped",
+          );
+        if (
+          req.expectedControlVersion !== undefined ||
+          erasedVersion !== undefined
+        ) {
           if (synced.unreachable)
             throw new RunIntakeError("control_basis_unavailable");
           if (
             (synced.connection?.controlVersion ?? 0) !==
-            req.expectedControlVersion
+            (erasedVersion === undefined ? req.expectedControlVersion : 1)
           )
             throw new RunIntakeError("control_basis_mismatch");
         }
@@ -530,6 +567,10 @@ export function createRunIntakeStore(
             if (posted.kind === "conflict")
               throw new RunIntakeError("control_basis_mismatch");
           } catch (error) {
+            if (error instanceof RegistryScopeRetiredError) {
+              await discoverReplicationSuccessor(deps, id, error.lifetime);
+              throw new RunIntakeError("connection_stopped");
+            }
             if (error instanceof RegistryRefusedError && error.status === 409)
               throw new RunIntakeError("control_basis_mismatch");
             throw error;
@@ -723,7 +764,9 @@ export function createRunIntakeStore(
               SELECT RAISE(ABORT,'connection_stopped') WHERE NEW.delete_epoch<>COALESCE((SELECT epoch FROM connector_delete_epochs WHERE connector=NEW.delete_connector),0);
               SELECT RAISE(ABORT,'control_basis_mismatch') WHERE NEW.begin_control_version IS NOT NULL
                 AND EXISTS (SELECT 1 FROM connections c WHERE c.connection_id=NEW.connection_id AND c.control_version<>NEW.begin_control_version);
-              SELECT RAISE(ABORT,'connection_stopped') WHERE ${STOPPED}; END`,
+              SELECT RAISE(ABORT,'connection_stopped') WHERE ${STOPPED}
+                OR EXISTS (SELECT 1 FROM log_attempts WHERE connection_id=NEW.connection_id
+                  AND cutover=1); END`,
           },
           insertRunAt(estimate),
         ];
@@ -1103,7 +1146,7 @@ async function collectionBasis(
     request.connect === true &&
     request.expectedControlVersion === undefined
   ) {
-    const id = controlScope(request.connector, "");
+    const id = await intakeConnection(deps, request.connector);
     const local = await deps.queue.run(id, "end", async () => {
       const [row] = await deps.db.query<
         ConnectionRow & { partial: number } & Record<string, string | number>

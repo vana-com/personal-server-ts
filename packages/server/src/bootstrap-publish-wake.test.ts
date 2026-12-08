@@ -1,3 +1,9 @@
+import { LOG_FORMAT } from "@opendatalabs/personal-server-ts-stream-sync";
+import {
+  replayedLogHead,
+  retainedLogAttemptWriter,
+} from "../../core/src/test-utils/retained-log-attempt.js";
+import { startPersonalServer } from "./client.js";
 import { testStampClock } from "../../core/src/test-utils/stamp-clock.js";
 /**
  * A run that ends with rows wakes the sync manager, so publish starts at once
@@ -20,7 +26,11 @@ import { endRequest } from "@opendatalabs/personal-server-ts-core/test-utils";
 import type * as SyncModule from "@opendatalabs/personal-server-ts-core/sync";
 import { createStreamSyncKeyPorts } from "../../core/src/stream-sync/crypto.js";
 import { remoteFixture } from "./localdb/apply-fixture.test-utils.js";
-import { createServer, type ServerContext } from "./bootstrap.js";
+import {
+  createServer,
+  type CreateServerOptions,
+  type ServerContext,
+} from "./bootstrap.js";
 
 vi.mock(
   "@opendatalabs/personal-server-ts-core/sync",
@@ -49,10 +59,13 @@ afterEach(async () => {
   vi.unstubAllEnvs();
 });
 
+const signatureSigner = `0x${"12".repeat(20)}` as const;
 const POLL_MS = 60_000;
 const headers = { Authorization: "Bearer publish-wake-fixture" };
 
-async function world() {
+async function world(
+  streamSyncReplicationFixture?: CreateServerOptions["streamSyncReplicationFixture"],
+) {
   const root = await mkdtemp(join(tmpdir(), "publish-wake-"));
   directories.push(root);
   const declaration = JSON.stringify({
@@ -92,33 +105,33 @@ async function world() {
   remote.registry.postBatch = post;
   vi.stubEnv("PS_ACCESS_TOKEN", "publish-wake-fixture");
   vi.stubEnv("VANA_OWNER_PRIVATE_KEY", "");
-  const context = await createServer(
-    ServerConfigSchema.parse({
-      tunnel: { enabled: false },
-      sync: { enabled: true },
-      logging: { level: "fatal", pretty: false },
-      pdpp: {
-        enabled: true,
-        declarationPaths: [join(root, "declaration.json")],
-        methods: [
-          {
-            method_id: "fixture-source",
-            declaration_path: join(root, "declaration.json"),
-            manifest_path: join(root, "manifest.json"),
-            manifest_sha256: digest,
-          },
-        ],
-      },
-    }),
-    {
-      rootPath: root,
-      ownerSignature: signature,
-      accountModeStore: createMemoryModeRecordStore(),
-      streamSyncStampClock: testStampClock(() => Date.now()),
-      streamSyncRegistry: remote.registry,
-      streamSyncBlobs: remote.storage,
+  const config = ServerConfigSchema.parse({
+    tunnel: { enabled: false },
+    sync: { enabled: true },
+    logging: { level: "fatal", pretty: false },
+    pdpp: {
+      enabled: true,
+      declarationPaths: [join(root, "declaration.json")],
+      methods: [
+        {
+          method_id: "fixture-source",
+          declaration_path: join(root, "declaration.json"),
+          manifest_path: join(root, "manifest.json"),
+          manifest_sha256: digest,
+        },
+      ],
     },
-  );
+  });
+  const context = await createServer(config, {
+    rootPath: root,
+    ownerSignature: signature,
+    ...(streamSyncReplicationFixture
+      ? { streamSyncReplicationFixture, gatewayReceiptSigner: signatureSigner }
+      : { accountModeStore: createMemoryModeRecordStore() }),
+    streamSyncStampClock: testStampClock(() => Date.now()),
+    streamSyncRegistry: remote.registry,
+    streamSyncBlobs: remote.storage,
+  });
   contexts.push(context);
   await context.accountModeAuthority.submitEvidence({
     owner: context.serverOwner!,
@@ -165,7 +178,7 @@ async function world() {
       );
     },
   });
-  return { context, post, intake };
+  return { context, post, intake, root, signature, config, remote };
 }
 
 it("publishes as the run ends, not after the notify debounce or the next poll", async () => {
@@ -190,4 +203,46 @@ it("publishes as the run ends, not after the notify debounce or the next poll", 
   await vi.advanceTimersByTimeAsync(600);
   expect(POLL_MS).toBeGreaterThan(600);
   expect(cycle).toHaveBeenCalledTimes(1);
+});
+
+it("replays a retained attempt when the Desktop server starts", async () => {
+  const writer = retainedLogAttemptWriter();
+  const { context, intake, root, signature, config, remote } = await world(
+    writer.replication,
+  );
+  const end = await intake("retained", "item-1", "succeeded").finish();
+  expect(end.status).toBe(200);
+  await vi.waitFor(() => expect(writer.prepared).toHaveLength(1));
+  expect(writer.submitted).toEqual([]);
+  await context.cleanup();
+  contexts.pop();
+
+  writer.allowSubmission();
+  const cold = await startPersonalServer({
+    rootPath: root,
+    ownerSignature: signature,
+    config,
+    port: 0,
+    localApproval: false,
+    startBackgroundServices: false,
+    streamSyncRegistry: remote.registry,
+    streamSyncBlobs: remote.storage,
+    streamSyncReplicationFixture: writer.replication,
+    gatewayReceiptSigner: signatureSigner,
+  });
+  try {
+    await vi.waitFor(() => expect(writer.submitted).toHaveLength(1));
+    expect(writer.submitted[0]).toEqual({
+      ...writer.prepared[0],
+      wireBody: JSON.stringify(writer.prepared[0]!.request),
+    });
+    expect(
+      await replayedLogHead(writer.submitted[0]!, remote.storage, signature),
+    ).toMatchObject({
+      kind: "ok",
+      segment: { format: LOG_FORMAT },
+    });
+  } finally {
+    await cold.stop();
+  }
 });

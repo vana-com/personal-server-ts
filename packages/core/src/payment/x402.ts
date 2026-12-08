@@ -61,6 +61,13 @@ export function paymentNonceIssueTimeMs(nonce: bigint): bigint {
   return nonce >> 32n;
 }
 
+/** Opening for the logical scope committed to by a finalized read's recordId. */
+export interface X402ReadBinding {
+  scope: string;
+  grantVersion: string;
+  viewDigest: `0x${string}`;
+}
+
 /**
  * AccessRecord fields the personal server emits in the 402 challenge AND
  * the builder echoes back in X-PAYMENT. Mirrors the gateway's wire shape
@@ -75,10 +82,11 @@ export interface X402AccessRecord {
   version: string;
   // The authenticated builder address (== payerAddress in this flow).
   accessor: `0x${string}`;
-  // 32 random bytes minted at challenge time.
+  // Unique per challenge. For finalized reads it also commits to readBinding.
   recordId: `0x${string}`;
   // Server-signed EIP-712 over RECORD_DATA_ACCESS_TYPES.
   signature: `0x${string}`;
+  readBinding?: X402ReadBinding;
 }
 
 /**
@@ -286,6 +294,7 @@ export type BuildChallengeInput = PaymentContext & {
   network: string;
   gatewayConfig: DataPortabilityGatewayConfig;
   serverSigner?: Pick<ServerSigner, "signRecordDataAccess">;
+  readBinding?: X402ReadBinding;
   // Optional test seam — defaults to ms-monotonic + random uint256.
   generateNonce?: () => bigint;
   // Optional test seam.
@@ -328,6 +337,7 @@ export async function buildChallenge(
       accessor: input.builder,
       recordId,
       signature,
+      ...(input.readBinding && { readBinding: input.readBinding }),
     };
   }
 
@@ -459,7 +469,31 @@ export function parsePaymentHeader(
     ) {
       return null;
     }
+    const binding = ar["readBinding"];
+    let readBinding: X402ReadBinding | undefined;
+    if (binding !== undefined) {
+      if (!binding || typeof binding !== "object") return null;
+      const { scope, grantVersion, viewDigest } = binding as Record<
+        string,
+        unknown
+      >;
+      if (
+        typeof scope !== "string" ||
+        !scope ||
+        typeof grantVersion !== "string" ||
+        !POSITIVE_DECIMAL_INT_REGEX.test(grantVersion) ||
+        typeof viewDigest !== "string" ||
+        !BYTES32_REGEX.test(viewDigest)
+      )
+        return null;
+      readBinding = {
+        scope,
+        grantVersion,
+        viewDigest: viewDigest as `0x${string}`,
+      };
+    }
     accessRecord = {
+      ...(readBinding && { readBinding }),
       dataPointId: ar["dataPointId"] as `0x${string}`,
       version: ar["version"],
       accessor: ar["accessor"] as `0x${string}`,
@@ -506,6 +540,8 @@ export type VerifyPaymentInput = PaymentContext & {
   // Required for EIP-712 domain construction during signature recovery.
   gatewayConfig: DataPortabilityGatewayConfig;
   payment: X402Payment;
+  /** Finalized reads can hand off an exact payment from a live, same-owner issuer. */
+  isTrustedReceiptIssuer?: (address: `0x${string}`) => Promise<boolean>;
   // Optional test seam — defaults to Date.now()
   nowMs?: () => number;
 };
@@ -653,10 +689,13 @@ export async function verifyPayment(
     } catch {
       return { ok: false, reason: "accessRecord signature recovery failed" };
     }
-    if (recoveredServer.toLowerCase() !== input.serverAddress.toLowerCase()) {
+    if (
+      recoveredServer.toLowerCase() !== input.serverAddress.toLowerCase() &&
+      !(await input.isTrustedReceiptIssuer?.(recoveredServer))
+    ) {
       return {
         ok: false,
-        reason: "accessRecord signer is not this personal server",
+        reason: "accessRecord signer is not a trusted issuer",
       };
     }
   }

@@ -1,3 +1,16 @@
+import { LOG_CUSTODY_INVENTORY_SCHEMA } from "./log-custody-inventory.js";
+import {
+  LOG_CUTOVER_SCHEMA,
+  LOG_RECONNECT_SCHEMA,
+} from "./log-cutover-state.js";
+import { LOG_ATTACHMENTS_SCHEMA } from "./log-attachments.js";
+import { LOG_OWNER_SUPPRESSION_SCHEMA } from "./log-owner-suppression.js";
+import { LOG_FINALIZED_SCHEMA } from "./log-finalized-view.js";
+import { LOG_ATTEMPT_SCHEMA } from "./log-attempt.js";
+import {
+  LOG_PREVIEW_SCHEMA,
+  OWNER_RECORD_ACCEPTANCE_SCHEMA,
+} from "./log-preview.js";
 import { runRowsEvidenceTrigger } from "./run-record-evidence.js";
 import { checkpointClearedTrigger } from "./cursor.js";
 import { LOG_APPLY_JOURNAL_SCHEMA } from "./log-apply-journal.js";
@@ -15,6 +28,31 @@ const bumpView = (row: "NEW" | "OLD") =>
 const bumpConnector = (row: "NEW" | "OLD") =>
   `INSERT OR REPLACE INTO view_versions(connection_id, version) SELECT c.connection_id, COALESCE(v.version, 0) + 1 FROM connections c LEFT JOIN view_versions v ON v.connection_id = c.connection_id WHERE c.connector = ${row}.connector AND c.control_state = 'active';`;
 
+const NEW_CURSOR_MARK = "lower(hex(randomblob(16)))";
+
+function recordChangeTriggers(withCursorMark = false) {
+  const columns = `connection_id,stream,pk_hash,record_key,op,stamp_o,stamp_r,origin${withCursorMark ? ",cursor_mark" : ""}`;
+  const origin = `(SELECT origin FROM write_ctx WHERE id = 1)${withCursorMark ? `,${NEW_CURSOR_MARK}` : ""}`;
+  return {
+    records_ai: `CREATE TRIGGER records_ai AFTER INSERT ON records BEGIN
+  INSERT INTO record_changes(${columns})
+  VALUES (NEW.connection_id,NEW.stream,NEW.pk_hash,NEW.record_key,'upsert',NEW.stamp_o,NEW.stamp_r,
+          ${origin});
+END`,
+    records_au: `CREATE TRIGGER records_au AFTER UPDATE OF stamp_o, stamp_r, body_sha256 ON records BEGIN
+  INSERT INTO record_changes(${columns})
+  VALUES (NEW.connection_id,NEW.stream,NEW.pk_hash,NEW.record_key,'upsert',NEW.stamp_o,NEW.stamp_r,
+          ${origin});
+END`,
+    records_ad: `CREATE TRIGGER records_ad AFTER DELETE ON records BEGIN
+  INSERT INTO record_changes(${columns})
+  VALUES (OLD.connection_id,OLD.stream,OLD.pk_hash,OLD.record_key,'remove',OLD.stamp_o,OLD.stamp_r,
+          ${origin});
+  DELETE FROM blob_refs WHERE connection_id = OLD.connection_id AND stream = OLD.stream AND pk_hash = OLD.pk_hash;
+END`,
+  };
+}
+
 /**
  * The triggers of `records` as the migrations up to the rowid rebuild left
  * them (`records_key_type_conflict`, `records_ai/au/ad` from migration 1,
@@ -27,22 +65,7 @@ WHEN (SELECT origin FROM write_ctx WHERE id = 1) <> 'remote'
  AND EXISTS (SELECT 1 FROM records x WHERE x.connection_id = NEW.connection_id
              AND x.stream = NEW.stream AND x.record_key = NEW.record_key AND x.pk_hash <> NEW.pk_hash)
 BEGIN SELECT RAISE(ABORT, 'key_type_conflict'); END`,
-  `CREATE TRIGGER records_ai AFTER INSERT ON records BEGIN
-  INSERT INTO record_changes(connection_id,stream,pk_hash,record_key,op,stamp_o,stamp_r,origin)
-  VALUES (NEW.connection_id,NEW.stream,NEW.pk_hash,NEW.record_key,'upsert',NEW.stamp_o,NEW.stamp_r,
-          (SELECT origin FROM write_ctx WHERE id = 1));
-END`,
-  `CREATE TRIGGER records_au AFTER UPDATE OF stamp_o, stamp_r, body_sha256 ON records BEGIN
-  INSERT INTO record_changes(connection_id,stream,pk_hash,record_key,op,stamp_o,stamp_r,origin)
-  VALUES (NEW.connection_id,NEW.stream,NEW.pk_hash,NEW.record_key,'upsert',NEW.stamp_o,NEW.stamp_r,
-          (SELECT origin FROM write_ctx WHERE id = 1));
-END`,
-  `CREATE TRIGGER records_ad AFTER DELETE ON records BEGIN
-  INSERT INTO record_changes(connection_id,stream,pk_hash,record_key,op,stamp_o,stamp_r,origin)
-  VALUES (OLD.connection_id,OLD.stream,OLD.pk_hash,OLD.record_key,'remove',OLD.stamp_o,OLD.stamp_r,
-          (SELECT origin FROM write_ctx WHERE id = 1));
-  DELETE FROM blob_refs WHERE connection_id = OLD.connection_id AND stream = OLD.stream AND pk_hash = OLD.pk_hash;
-END`,
+  ...Object.values(recordChangeTriggers()),
   `CREATE TRIGGER view_records_ai AFTER INSERT ON records BEGIN
   ${bumpView("NEW")}
 END`,
@@ -59,7 +82,8 @@ END`,
 /**
  * Migration 1 of the local database, taken from the SQL proof. Shared SQL keeps
  * to SQLite 3.22: no UPSERT, RETURNING, JSON1, window functions or STRICT.
- * Each migration is one batch; `migrate` appends `PRAGMA user_version`.
+ * Each migration is one batch. Before activation, additive extensions are
+ * tracked separately from `PRAGMA user_version` so 1.52.1 can still open.
  */
 export const MIGRATIONS: readonly (readonly string[])[] = [
   [
@@ -816,6 +840,84 @@ END`,
       WHERE publication_attempt IS NOT NULL AND publication_attempt_outcome IS NULL`,
   ],
   LOG_APPLY_JOURNAL_SCHEMA,
+  LOG_PREVIEW_SCHEMA,
+  LOG_ATTEMPT_SCHEMA,
+  LOG_FINALIZED_SCHEMA,
+  LOG_OWNER_SUPPRESSION_SCHEMA,
+  [
+    `ALTER TABLE runs ADD COLUMN end_sha256 TEXT`,
+    `ALTER TABLE log_attempts ADD COLUMN integrity TEXT`,
+    `CREATE TABLE log_exact_run_publications (
+      connection_id TEXT NOT NULL REFERENCES connections(connection_id) ON DELETE CASCADE,
+      generation INTEGER NOT NULL, proof TEXT NOT NULL,
+      PRIMARY KEY(connection_id,generation,proof)) WITHOUT ROWID`,
+  ],
+  [
+    `CREATE TABLE local_cursor_history (
+      id INTEGER PRIMARY KEY CHECK (id=1), origin TEXT NOT NULL,
+      local_floor INTEGER NOT NULL, local_floor_mark TEXT,
+      final_floor INTEGER NOT NULL, final_floor_mark TEXT)`,
+    `INSERT INTO local_cursor_history VALUES (1, lower(hex(randomblob(16))), 0, NULL, 0, NULL)`,
+    ...["record_changes", "log_final_changes", "log_preview_changes"].flatMap(
+      (journal) => [
+        `ALTER TABLE ${journal} ADD COLUMN cursor_mark TEXT`,
+        `UPDATE ${journal} SET cursor_mark=lower(hex(randomblob(16)))
+        WHERE seq=(SELECT MAX(seq) FROM ${journal})`,
+        `CREATE TRIGGER ${journal}_cursor_mark AFTER INSERT ON ${journal}
+        WHEN NEW.cursor_mark IS NULL BEGIN
+        UPDATE ${journal} SET cursor_mark=${NEW_CURSOR_MARK} WHERE seq=NEW.seq;
+      END`,
+      ],
+    ),
+    // Stamp record mutations on insert so a first load writes each journal
+    // row once. Seed and swap SQL can still rely on the fallback trigger.
+    ...Object.entries(recordChangeTriggers(true)).flatMap(([name, create]) => [
+      `DROP TRIGGER ${name}`,
+      create,
+    ]),
+    // Rollback removes provisional changes that no reader could observe.
+    `CREATE TRIGGER record_changes_cursor_floor AFTER DELETE ON record_changes
+      WHEN (SELECT log_apply_recording FROM write_ctx WHERE id=1) != -1 BEGIN
+      UPDATE local_cursor_history SET local_floor=OLD.seq, local_floor_mark=OLD.cursor_mark
+        WHERE id=1 AND OLD.seq >= (SELECT change_floor FROM db_meta WHERE id=1);
+    END`,
+    `CREATE TRIGGER log_final_changes_cursor_floor AFTER DELETE ON log_final_changes BEGIN
+      UPDATE local_cursor_history SET final_floor=OLD.seq, final_floor_mark=OLD.cursor_mark
+        WHERE id=1 AND OLD.seq >= final_floor;
+    END`,
+  ],
+  LOG_ATTACHMENTS_SCHEMA,
+  LOG_CUTOVER_SCHEMA,
+  LOG_CUSTODY_INVENTORY_SCHEMA,
+  LOG_RECONNECT_SCHEMA,
+  ["ALTER TABLE log_cutovers ADD COLUMN seed_report TEXT"],
+  [
+    "ALTER TABLE log_cutovers ADD COLUMN legacy_cursor_horizon INTEGER",
+    "ALTER TABLE log_cutovers ADD COLUMN genesis_cursor_horizon INTEGER",
+  ],
+  OWNER_RECORD_ACCEPTANCE_SCHEMA,
+  [
+    "ALTER TABLE log_attempts ADD COLUMN submitted INTEGER NOT NULL DEFAULT 1 CHECK(submitted IN (0,1))",
+    "ALTER TABLE log_attempts ADD COLUMN refused_status INTEGER",
+    "ALTER TABLE log_cutovers ADD COLUMN legacy_cursor_mark TEXT",
+    `CREATE TABLE record_connection_floors (
+      connection_id TEXT PRIMARY KEY, seq INTEGER NOT NULL, cursor_mark TEXT
+    ) WITHOUT ROWID`,
+    `CREATE TRIGGER record_connection_floor AFTER DELETE ON record_changes
+      WHEN (SELECT log_apply_recording FROM write_ctx WHERE id=1) != -1
+        AND OLD.seq > COALESCE((SELECT seq FROM record_connection_floors WHERE connection_id=OLD.connection_id),0)
+      BEGIN
+        INSERT OR REPLACE INTO record_connection_floors VALUES (OLD.connection_id,OLD.seq,OLD.cursor_mark);
+      END`,
+  ],
+  // A staged successor is read only after its verified genesis view is
+  // installed (log-cutover-publish.ts). A database written before this column
+  // publishes the successors that already hold a finalized genesis slot.
+  [
+    "ALTER TABLE log_cutovers ADD COLUMN published INTEGER NOT NULL DEFAULT 0 CHECK(published IN (0,1))",
+    `UPDATE log_cutovers SET published=1 WHERE lifetime IS NOT NULL
+       AND EXISTS (SELECT 1 FROM log_final_slots s WHERE s.connection_id=log_cutovers.lifetime)`,
+  ],
 ];
 
 export const LOG_APPLY_JOURNAL_VERSION =

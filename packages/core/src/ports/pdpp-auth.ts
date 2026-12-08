@@ -131,6 +131,17 @@ export interface PdppTokenContext {
   clientInstanceHandles?: Record<string, string>;
 }
 
+/** A client read may be delivered only for the same subject and frozen grant. */
+export function pdppClientReadBinding(context: PdppTokenContext): unknown[] {
+  return [
+    context.subjectId ?? null,
+    context.clientId ?? null,
+    context.grant ?? null,
+    Object.entries(context.clientInstanceHandles ?? {}).sort(([a], [b]) =>
+      a.localeCompare(b),
+    ),
+  ];
+}
 /** The handle a client sees for a stored instance. */
 export function clientHandleFor(
   context: Pick<PdppTokenContext, "tokenKind" | "clientInstanceHandles">,

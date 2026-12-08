@@ -1,7 +1,6 @@
 import {
   streamLogRunStamps,
   streamLogRunStampsDigest,
-  snapshotPartDeclaration,
   assertStreamLogDeclaration,
 } from "../stream-sync/log-metadata.js";
 // Compaction of the stream-sync log (stream-sync/src/log.ts, "Compaction").
@@ -28,7 +27,11 @@ import {
 
 import {
   DEFAULT_PART_TARGET_BYTES,
-  LOG_FORMAT,
+  formatForOperations,
+  keyPieceName,
+  keyPiecesOf,
+  primaryKeyValues,
+  type LogKey,
   compactionRequired,
   createPartitioner,
   denseCompactionCandidate,
@@ -37,20 +40,33 @@ import {
   shouldCompact,
   snapshotPartBlobName,
   type CompactionInputs,
+  type LogEntry,
   type SnapshotPointer,
+  type SnapshotPartRef,
   type WireSegment,
   type WireSnapshotPart,
 } from "@opendatalabs/personal-server-ts-stream-sync";
 import type { LocalSyncDeps } from "./deps.js";
 import { rootConnectionQueue } from "./slot.js";
 import { keccakOf } from "../stream-sync/crypto-port.js";
+import { ciphertextReference } from "../stream-sync/lifetime-custody.js";
 import {
   fetchWireSegment,
   fetchWireSnapshotPart,
   readLogState,
   type LogState,
 } from "./log-apply.js";
-import { putBodiesOutOfLine } from "./log-bodies.js";
+import {
+  canonicalBodyHash,
+  putBodiesOutOfLine,
+  resolveBodies,
+} from "./log-bodies.js";
+import {
+  connectionKeyPieces,
+  logKeyReader,
+  resolveFoldKey,
+  spillLogKeys,
+} from "./log-key-pieces.js";
 import { openFoldWorkspace } from "./log-fold-workspace.js";
 import { openSpool, type Spool, type SpooledObject } from "./log-spool.js";
 import { connectionLifetime } from "./purge.js";
@@ -258,7 +274,11 @@ export async function planCompaction(
   }
   return legacySnapshot(log) ||
     (log.refs.length > 0 &&
-      compactionRequired(log.refs.length, log.snapshot?.parts.length))
+      compactionRequired(
+        log.refs.length,
+        log.snapshot?.parts.length,
+        deps.replication?.custody !== undefined,
+      ))
     ? compactLog(deps, input, spool)
     : null;
 }
@@ -361,7 +381,11 @@ async function prepareCompaction(
       });
     } else if (
       !state.prepared.has(id) &&
-      !compactionRequired(0, result.snapshot.parts.length)
+      !compactionRequired(
+        0,
+        result.snapshot.parts.length,
+        deps.replication?.custody !== undefined,
+      )
     ) {
       state.prepared.set(id, { captured, plan: result, spool });
       state.rejected.delete(id);
@@ -394,6 +418,14 @@ export async function closeCompactionMaintenance(
   state.rejected.clear();
 }
 
+interface SeedFold {
+  readonly ns: string;
+  readonly scope: string;
+  readonly inventoryAttachments: (
+    entries: readonly LogEntry[],
+  ) => Promise<void>;
+}
+
 /**
  * Fold the log up to its position into snapshot parts, whether or not the
  * cost model asks for it. Memory does not grow with the log: the history
@@ -412,8 +444,9 @@ export async function compactLog(
   deps: LocalSyncDeps,
   input: CompactionInput,
   spool: Spool,
+  seed?: SeedFold,
 ): Promise<CompactionPlan> {
-  const result = await compactLogInternal(deps, input, spool);
+  const result = await compactLogInternal(deps, input, spool, undefined, seed);
   if ("folded" in result)
     throw new Error("compaction: unexpected rejected probe");
   return result;
@@ -428,8 +461,17 @@ async function compactLogInternal(
     readonly checkpoint: () => Promise<void>;
     readonly signal: AbortSignal;
   },
+  seed?: SeedFold,
 ): Promise<CompactionPlan | { folded: FoldedCost }> {
   const { log } = input;
+  const output = seed
+    ? { ns: seed.ns, scope: seed.scope, generation: 1, position: 0 }
+    : {
+        ns: input.ns,
+        scope: input.scope,
+        generation: input.generation,
+        position: log.position,
+      };
   const previous = log.snapshot?.parts ?? [];
   const target = deps.partTargetBytes ?? DEFAULT_PART_TARGET_BYTES;
   const context = {
@@ -446,7 +488,18 @@ async function compactLogInternal(
       .sort((a, b) => a.position - b.position)
       .map((ref) => ({ ref, bytes: ref.bytes })),
   ];
-  const workspace = await openFoldWorkspace(deps.db, input.connectionId);
+  const workspace = await openFoldWorkspace(
+    deps.db,
+    input.connectionId,
+    (body) => canonicalBodyHash(deps, input.scope, body, maintenance?.signal),
+  );
+  const newKeyPieces = new Set<string>();
+  const retainedKeyPieces = new Set<string>();
+  const spoolKeyPiece = async (name: string, cipher: Uint8Array) => {
+    if (spool.get(name)) return;
+    await spool.add(name, cipher);
+    newKeyPieces.add(name);
+  };
   try {
     const fetchSource = async (source: Source) =>
       "part" in source
@@ -454,9 +507,8 @@ async function compactLogInternal(
             deps,
             input.scope,
             context,
-            source.part.dataHash,
+            source.part,
             log.snapshot!.position,
-            snapshotPartDeclaration(source.part),
             maintenance?.signal,
           )
         : (
@@ -474,9 +526,33 @@ async function compactLogInternal(
       source: Source,
       fetched: WireSnapshotPart | WireSegment,
     ) => {
-      if ("part" in source)
-        await workspace.addPart(fetched as WireSnapshotPart);
-      else await workspace.addSegment(fetched as WireSegment);
+      if ("part" in source) {
+        const part = fetched as WireSnapshotPart;
+        await workspace.addPart({
+          ...part,
+          entries: seed
+            ? part.entries
+            : await spillLogKeys(
+                deps,
+                input.scope,
+                part.entries,
+                spoolKeyPiece,
+              ),
+        });
+      } else {
+        const segment = fetched as WireSegment;
+        await workspace.addSegment({
+          ...segment,
+          operations: seed
+            ? segment.operations
+            : await spillLogKeys(
+                deps,
+                input.scope,
+                segment.operations,
+                spoolKeyPiece,
+              ),
+        });
+      }
     };
     if (maintenance) {
       // Leave the foreground a transfer slot between reads. Required folds
@@ -504,7 +580,10 @@ async function compactLogInternal(
       const reader = readPartsAhead(deps.blobs, sources, fetchSource);
       try {
         for (const [index, source] of sources.entries()) {
-          await addSource(source, await reader.load(source, index));
+          const fetched = await reader.load(source, index);
+          if (seed && fetched.generation !== input.generation)
+            throw new Error("seed: source belongs to another generation");
+          await addSource(source, fetched);
           reader.committed(index);
         }
       } finally {
@@ -565,23 +644,22 @@ async function compactLogInternal(
       workspace.streams(),
       {
         connector: input.connector,
-        ns: input.ns,
-        generation: input.generation,
+        ns: output.ns,
+        generation: output.generation,
         keyCheck: input.keyCheck,
-        position: log.position,
+        position: output.position,
       },
       target,
     );
-    const pointer: {
-      dataHash: `0x${string}`;
-      bytes: number;
-      maxRunStamp: number;
-      runStampsDigest: `0x${string}`;
-    }[] = [];
+    const pointer: SnapshotPartRef[] = [];
     const seal = async (part: WireSnapshotPart) => {
+      for (const entry of part.entries)
+        for (const ref of keyPiecesOf(entry))
+          for (const [hash] of ref.pieces)
+            retainedKeyPieces.add(keyPieceName(hash));
       const metadata = {
         v: 2 as const,
-        scope: input.scope,
+        scope: output.scope,
         collectedAt: new Date(await deps.stampClock.waitUntil()).toISOString(),
         maxRunStamp: streamLogRunStamps(part.entries).at(-1) ?? 0,
         runStampsDigest: streamLogRunStampsDigest(
@@ -591,7 +669,7 @@ async function compactLogInternal(
       };
       assertStreamLogDeclaration(
         metadata,
-        input.scope,
+        output.scope,
         part.entries,
         0,
         deps.streamCrypto,
@@ -601,44 +679,101 @@ async function compactLogInternal(
         keccakOf(deps.streamCrypto),
         clear,
       );
+      const cipher = await deps.keys.encryptPart(output.scope, clear);
+      const custody = deps.replication?.custody
+        ? ciphertextReference(cipher)
+        : undefined;
       pointer.push({
         dataHash,
         bytes: clear.length,
         maxRunStamp: metadata.maxRunStamp,
         runStampsDigest: metadata.runStampsDigest,
+        ...(custody && { custody }),
       });
       await spool.add(
-        snapshotPartBlobName(dataHash),
-        await deps.keys.encryptPart(input.scope, clear),
+        custody?.cipherSha256.slice(2) ?? snapshotPartBlobName(dataHash),
+        cipher,
       );
     };
     let plannedIndex = 0;
     let plannedEntries: WireSnapshotPart["entries"][number][] = [];
     const sealPlanned = async () => {
       await seal({
-        format: LOG_FORMAT,
+        format: formatForOperations(plannedEntries, workspace.streams()),
         connector: input.connector,
-        ns: input.ns,
-        generation: input.generation,
+        ns: output.ns,
+        generation: output.generation,
         keyCheck: input.keyCheck,
-        position: log.position,
+        position: output.position,
         index: plannedIndex++,
         streams: workspace.streams(),
         entries: plannedEntries,
       });
       plannedEntries = [];
     };
+    const streams = workspace.streams();
+    const seedKeys = seed && connectionKeyPieces(deps, output.scope);
+    const readLegacyKey = logKeyReader(
+      seed ? { ...deps, replication: undefined } : deps,
+      input.scope,
+      streams,
+    );
+    const primaryKeys = new Map(
+      streams.map((meta) => [meta.stream, meta.primaryKey]),
+    );
+    const spoolBodies = async (
+      entries: readonly WireSnapshotPart["entries"][number][],
+      force = false,
+    ) => {
+      const result = await putBodiesOutOfLine(
+        deps,
+        output.scope,
+        entries,
+        target,
+        force,
+      );
+      for (const piece of result.pieces)
+        await spool.add(piece.name, piece.cipher);
+      return result.ops;
+    };
+    async function* snapshotEntries(page: WireSnapshotPart["entries"]) {
+      if (!seed) {
+        yield* await spoolBodies(page);
+        return;
+      }
+      // A compact locator can name a large body or key. Resolve and reseal
+      // just one record at a time, under the successor's scope.
+      for (const source of page) {
+        const entry = await resolveFoldKey(readLegacyKey, source);
+        const resolved = await resolveBodies(deps, input.scope, [entry]);
+        await seed.inventoryAttachments(resolved);
+        const row = resolved[0]!;
+        const key =
+          seedKeys && row.kind === "upsert"
+            ? (primaryKeyValues(
+                row.value,
+                primaryKeys.get(row.stream)!,
+              ) as LogKey)
+            : undefined;
+        const keyRef =
+          key && seedKeys && seedKeys.needsPieces(key)
+            ? await seedKeys.write(key, spoolKeyPiece)
+            : undefined;
+        const outputEntries = await spoolBodies(resolved, !!keyRef);
+        for (const operation of await spillLogKeys(
+          deps,
+          output.scope,
+          outputEntries,
+          spoolKeyPiece,
+        ))
+          yield keyRef && operation.kind === "upsert-ref"
+            ? { ...operation, keyRef }
+            : operation;
+      }
+    }
     for await (const page of workspace.pages()) {
       if (maintenance) await maintenance.checkpoint();
-      const outOfLine = await putBodiesOutOfLine(
-        deps,
-        input.scope,
-        page,
-        target,
-      );
-      for (const piece of outOfLine.pieces)
-        await spool.add(piece.name, piece.cipher);
-      for (const entry of outOfLine.ops) {
+      for await (const entry of snapshotEntries(page)) {
         if (plannedCounts) {
           plannedEntries.push(entry);
           if (plannedEntries.length === plannedCounts[plannedIndex])
@@ -654,8 +789,10 @@ async function compactLogInternal(
       if (plannedIndex !== plannedCounts.length || plannedEntries.length !== 0)
         throw new Error("compaction: folded partition plan changed");
     } else await seal(partitioner.finish());
+    for (const name of newKeyPieces)
+      if (!retainedKeyPieces.has(name)) await spool.forget(name);
     return {
-      snapshot: { position: log.position, parts: pointer },
+      snapshot: { position: output.position, parts: pointer },
       objects: spool.objects(),
     };
   } finally {

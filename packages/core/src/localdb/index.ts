@@ -6,6 +6,7 @@ export type {
   SqlValue,
 } from "./driver.js";
 export { readerOf } from "./driver.js";
+export { readState } from "./log-cutover-state.js";
 export { localDatabaseName } from "./name.js";
 export { LocalDbTooNew, migrate } from "./migrate.js";
 export { MIGRATIONS } from "./schema.js";
@@ -197,3 +198,54 @@ export {
   type SourceDeleteJournal,
 } from "./source-delete-admission.js";
 export { bumpDeleteEpoch } from "./delete-epoch.js";
+
+export {
+  createGatewayStreamLogEvidence,
+  pinGatewayStreamLogEvidence,
+  type StreamLogFinalityRpc,
+} from "./log-gateway-evidence.js";
+export type {
+  HeldStreamLogGroup,
+  StreamLogAcceptance,
+  StreamLogAttempt,
+  StreamLogCommitment,
+  StreamLogCutover,
+  StreamLogReplicationEvidence,
+  StreamLogReplicationWriter,
+  StreamLogSlot,
+  StreamLogSlotEvidence,
+} from "./log-replication-evidence.js";
+export type { OwnerRecord } from "./log-preview.js";
+
+export {
+  DEFAULT_KEY_PIECE_BUDGET,
+  phoneKeyPieceBudget,
+  type KeyPieceBudget,
+} from "./log-key-pieces.js";
+export {
+  createGatewayStreamLogWriter,
+  createReplyLossFault,
+  GatewayCutoverRefusedError,
+  GatewayPublicationRefusedError,
+} from "./log-gateway-writer.js";
+export type { GatewayWriterE2eFaults } from "./log-gateway-writer.js";
+export {
+  assertReplicationSignerPins,
+  ReplicationBootError,
+} from "./replication-host.js";
+export type {
+  ReplicationProtocolProofRefusal,
+  SeedAttachmentLoss,
+  SeedReplicationLifetime,
+  SeedReplicationReport,
+  SeedReplicationLifetimeResult,
+  StreamSyncReplicationHost,
+} from "./replication-host.js";
+
+export { createGatewayCutoverReads } from "./log-cutover-reads.js";
+export type {
+  LegacyCutoverBasis,
+  StreamLogSuccessor,
+} from "./log-cutover-reads.js";
+export { verifyLegacyCutoverBasis } from "./log-cutover-basis.js";
+export { createGatewayReplicationCutover } from "./log-cutover-host.js";

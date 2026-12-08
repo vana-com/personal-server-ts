@@ -57,6 +57,8 @@ export interface ListCursorPayload extends IntegrityBinding {
 
 export interface ChangesSinceCursorPayload extends IntegrityBinding {
   kind: "changes_since";
+  /** Physical connection lifetimes, in the order of the query's instances. */
+  lifetimes?: readonly string[];
   /** Stream this token was minted for. Absent only on legacy cursors. */
   stream?: string;
   /** Store reset epoch this token was minted in. Absent only on legacy cursors. */

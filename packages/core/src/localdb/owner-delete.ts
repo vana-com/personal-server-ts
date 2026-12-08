@@ -1,3 +1,4 @@
+import type { RecordQuery, StoredRecord } from "./query.js";
 /**
  * Owner record delete on a switched (stream-sync) account, as a run
  * (spec-core §8 "Delete a record"; §9 RS item 1).
@@ -22,6 +23,7 @@ import { RunIntakeError } from "../stream-sync/intake.js";
 import type { RawEndV1 } from "../stream-sync/raw-end.js";
 import type { ConnectionLink } from "./connection-link.js";
 import { createLinkedRecordQuery } from "./connection-link.js";
+import { isRetired, readableId, successorId } from "./log-cutover-state.js";
 import type { SqlReader } from "./driver.js";
 
 export type OwnerRecordDeleteResult =
@@ -33,7 +35,7 @@ export type OwnerRecordDeleteResult =
       readonly reason: string;
       /**
        * Machine-readable: `namespaced_connection`, `no_verified_artifact`,
-       * `registry_unreachable`, `delete_not_applied`, or the run intake's
+       * `registry_unreachable`, `delete_not_applied`, `switch_pending`, or the run intake's
        * own error code.
        */
       readonly code: string;
@@ -52,6 +54,14 @@ export interface OwnerRecordDeleteDeps {
   readonly ownerAddress: string;
   readonly newRunId: () => string;
   readonly now: () => number;
+  readonly ownerView?: {
+    usesReplication(connectionId: string): Promise<boolean>;
+    readonly getRecord: RecordQuery["getRecord"];
+    suppress(
+      target: { connector: string; connectionId: string },
+      record: StoredRecord,
+    ): Promise<void>;
+  };
   /**
    * The digest of a connector artifact this host verified, for `connector`.
    * `version` is the artifact version the connection's runs last used, when
@@ -73,7 +83,25 @@ export function createOwnerRecordDelete(
   ): Promise<OwnerRecordDeleteResult> => {
     const target = link(input.instance, input.stream);
     if (!target) return { kind: "not_found" };
-    const record = await query.getRecord({
+    const legacyId = controlScope(target.connector, target.namespace);
+    const connectionId = await successorId(deps.db, legacyId);
+    if (await isRetired(deps.db, connectionId)) return { kind: "not_found" };
+    // The owner still sees the legacy view, which is write-fenced, while the
+    // staged successor has no verified view to delete from.
+    if ((await readableId(deps.db, legacyId)) !== connectionId)
+      return {
+        kind: "refused",
+        code: "switch_pending",
+        reason:
+          "This connection is finishing a switch to its replicated copy. Try the delete again shortly.",
+        retryable: true,
+      };
+    const ownerView =
+      deps.ownerView && (await deps.ownerView.usesReplication(connectionId))
+        ? deps.ownerView
+        : undefined;
+    const getRecord = ownerView?.getRecord ?? query.getRecord;
+    const record = await getRecord({
       connectionId: input.instance,
       stream: input.stream,
       recordKey: input.recordKey,
@@ -91,7 +119,6 @@ export function createOwnerRecordDelete(
       };
     // Either stream semantics: spec-core §4, `append_only`: "Explicit
     // deletion is permitted."
-    const connectionId = controlScope(target.connector, "");
     const [last] = await deps.db.query<{ artifact_version: string }>(
       "SELECT artifact_version FROM runs WHERE connection_id=? ORDER BY o DESC LIMIT 1",
       [connectionId],
@@ -110,10 +137,15 @@ export function createOwnerRecordDelete(
       };
     const runId = deps.newRunId();
     try {
+      await ownerView?.suppress(
+        { connector: target.connector, connectionId },
+        record,
+      );
       const begun = await deps.intake.begin(runId, {
         connector: target.connector,
         artifactDigest,
         owner: { address: deps.ownerAddress, leaseId: null },
+        ...(ownerView && { join: true as const }),
         selectedStreams: [input.stream],
         streams: [{ name: input.stream, resumed: true }],
         observedAt: deps.now(),
@@ -167,7 +199,7 @@ export function createOwnerRecordDelete(
       throw error;
     }
     // The run's end is the commit: the row must be gone now.
-    const remains = await query.getRecord({
+    const remains = await getRecord({
       connectionId: input.instance,
       stream: input.stream,
       recordKey: input.recordKey,

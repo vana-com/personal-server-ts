@@ -123,6 +123,23 @@ describe("GET /v1/streams/:stream/records on the Lite runtime", () => {
     ).toEqual(["p1", "p2"]);
   });
 
+  it.each([undefined, {}])(
+    "serves owner single-record confirmation with PDPP options %j",
+    async (pdpp) => {
+      const runtime = await liteRuntime(await switchedStore(), pdpp);
+      const response = await liteGet(
+        runtime,
+        `/v1/streams/posts/records/p1?instance_id=${CONNECTOR}`,
+      );
+      expect(response.status, await response.clone().text()).toBe(200);
+      expect(await response.json()).toMatchObject({
+        id: "p1",
+        confirmation: "finalized",
+        acceptedAt: null,
+      });
+    },
+  );
+
   it("serves the switched owner's first page and a next cursor", async () => {
     const runtime = await liteRuntime(await switchedStore());
     const res = await liteGet(
@@ -136,6 +153,10 @@ describe("GET /v1/streams/:stream/records on the Lite runtime", () => {
       "p1",
       "p2",
     ]);
+    expect(body.data[0]).toMatchObject({
+      confirmation: "finalized",
+      acceptedAt: null,
+    });
     expect(body.has_more).toBe(true);
     expect(typeof body.next_cursor).toBe("string");
   });
@@ -231,13 +252,16 @@ describe("PDPP-Version negotiation on both hosts", () => {
       });
     }) as LocalSync["recordsFor"];
     // Owner lists read the frozen history (spec-core §8 "Stable sort").
-    counted.changesFor = ((link: Parameters<LocalSync["changesFor"]>[0]) => {
-      const history = base.changesFor(link);
-      return (...args: Parameters<typeof history>) => {
-        calls.queries++;
-        return history(...args);
+    counted.ownerRecordsFor = (link) => {
+      const owner = base.ownerRecordsFor(link);
+      return {
+        ...owner,
+        listRecords: (...args) => {
+          calls.queries++;
+          return owner.listRecords(...args);
+        },
       };
-    }) as LocalSync["changesFor"];
+    };
     return { local: counted, calls };
   }
 

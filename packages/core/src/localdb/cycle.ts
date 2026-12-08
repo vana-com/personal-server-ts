@@ -1,3 +1,7 @@
+import {
+  discoverReplicationCutovers,
+  resumeSeedAttempts,
+} from "./log-cutover.js";
 import { applyConnection, type ApplyOutcome } from "./apply.js";
 import {
   bootstrapConnections,
@@ -7,7 +11,13 @@ import {
   type OwnerRows,
 } from "./bootstrap.js";
 import type { ConnectionRow, LocalSyncDeps } from "./deps.js";
-import { publishLog, type CheckPublicationFence } from "./log-publish.js";
+import {
+  hasPendingLogPublication,
+  publishLog,
+  type CheckPublicationFence,
+} from "./log-publish.js";
+import { successorId } from "./log-cutover-state.js";
+import { readLogState } from "./log-state.js";
 import type { AttemptFailures } from "./partial-load.js";
 import { leavesUnconfirmed, type PublishResult } from "./publish.js";
 import { startBackgroundPhase } from "./save-work-admission.js";
@@ -57,6 +67,74 @@ export interface CycleScope {
   readonly connections: readonly string[];
 }
 
+/** Repay existing custody before selecting new work. Each invocation uses
+ * the normal per-connection publication queue and coalesces with its writer. */
+export async function drainReplicationAttempts(
+  deps: LocalSyncDeps,
+  assertLive?: CheckPublicationFence,
+): Promise<Map<string, EarlyPublish>> {
+  const outcomes = new Map<string, EarlyPublish>();
+  await resumeSeedAttempts(deps, assertLive);
+  if (!deps.replication && !deps.cutover) return outcomes;
+  const attempts = await deps.db.query<{
+    connection_id: string;
+    switched: number;
+    retained: number;
+  }>(
+    `SELECT connection_id, 0 AS switched, 1 AS retained FROM log_attempts a WHERE cutover=0
+       AND NOT EXISTS (SELECT 1 FROM log_cutovers WHERE lifetime=a.connection_id)
+     UNION ALL
+     SELECT c.connection_id, 1, EXISTS (SELECT 1 FROM log_attempts a
+       WHERE a.connection_id IN (l.legacy_id, l.lifetime))
+       FROM log_cutovers l JOIN connections c ON c.connection_id=l.lifetime
+       WHERE c.control_state='active'`,
+  );
+  for (const { connection_id: id, switched, retained } of attempts) {
+    try {
+      await assertLive?.();
+      if (!retained && !(await hasPendingLogPublication(deps, id))) continue;
+      const published = switched
+        ? await drainSuccessorPublication(deps, id, assertLive)
+        : await startBackgroundPhase(deps.admitBackgroundPhase, () =>
+            publishLog(deps, id, assertLive),
+          );
+      outcomes.set(id, { published, error: null });
+    } catch (error) {
+      outcomes.set(id, { published: [], error });
+    }
+  }
+  return outcomes;
+}
+
+/** Continue ordinary appends while verified finality advances their basis. */
+async function drainSuccessorPublication(
+  deps: LocalSyncDeps,
+  id: string,
+  assertLive?: CheckPublicationFence,
+) {
+  let position = (await readLogState(deps, id)).position;
+  if (position === 0) {
+    const fenced = assertLive
+      ? { ...deps, replicationApplyFence: assertLive }
+      : deps;
+    await startBackgroundPhase(deps.admitBackgroundPhase, () =>
+      applyConnection(fenced, id),
+    );
+    position = (await readLogState(deps, id)).position;
+    if (position === 0) return [];
+  }
+  for (;;) {
+    await assertLive?.();
+    const result = await startBackgroundPhase(deps.admitBackgroundPhase, () =>
+      publishLog(deps, id, assertLive),
+    );
+    const next = (await readLogState(deps, id)).position;
+    if (next <= position || !(await hasPendingLogPublication(deps, id)))
+      return result;
+    position = next;
+  }
+}
+
 /** What a connection's early publish did, before the cycle read the registry. */
 export interface EarlyPublish {
   readonly published: readonly PublishResult[];
@@ -80,16 +158,28 @@ export async function runCycle(
   made?: Map<string, EarlyPublish>,
   onApply?: (outcome: ApplyOutcome) => void,
 ): Promise<CycleReport> {
-  if (scope) return runScoped(deps, scope);
-  const early = made ?? (await publishEarly(deps, await earlyCandidates(deps)));
+  if (scope) {
+    await discoverReplicationCutovers(deps);
+    return runScoped(deps, scope);
+  }
+  const recovered = made ? undefined : await drainReplicationAttempts(deps);
+  const candidates = await earlyCandidates(deps);
+  const early =
+    made ??
+    (await publishEarly(deps, {
+      active: candidates.active.filter(
+        ({ connectionId }) => !recovered?.has(connectionId),
+      ),
+      fresh: candidates.fresh.filter(
+        ({ connectionId }) => !recovered?.has(connectionId),
+      ),
+    }));
+  if (recovered) for (const [id, result] of recovered) early.set(id, result);
   // One listing after early publish, shared by bootstrap and all applies.
   const planned = { ...deps, deleteEpochs: await captureDeleteEpochs(deps.db) };
-  return cycleOver(
-    planned,
-    await deps.registry.listOwnerRows(),
-    early,
-    onApply,
-  );
+  const listed = await deps.registry.listOwnerRows();
+  await discoverReplicationCutovers(deps, listed);
+  return cycleOver(planned, listed, early, onApply);
 }
 
 /**
@@ -174,7 +264,16 @@ async function runScoped(
       )
     ).map((row) => row.id),
   );
-  const ids = [...new Set(scope.connections)].filter((id) => held.has(id));
+  const requested = [...new Set(scope.connections)].filter((id) =>
+    held.has(id),
+  );
+  const ids = deps.cutover
+    ? [
+        ...new Set(
+          await Promise.all(requested.map((id) => successorId(deps.db, id))),
+        ),
+      ]
+    : requested;
   if (ids.length === 0) return { connections: [] };
   const only = new Set(ids);
   const candidates = await earlyCandidates(deps);
@@ -193,11 +292,10 @@ async function runScoped(
 
 /**
  * What a caller that saved something awaits: the publication of what is
- * pending, ending at the registry commit. It is the cycle's early publish
- * alone. The cycle's listing and apply read the registry for what other
- * devices wrote, and nothing the save wrote waits for them: a commit makes it
- * durable. The sync manager's own cycle (the wake a run's rows raise, the
- * timer) runs the rest.
+ * pending. The replication writer can report verified Gateway acceptance
+ * and retains its attempt until verified final disposition. The unswitched
+ * log writer uses its registry commit. The sync manager wakes on new local
+ * work and retries anything that still awaits evidence.
  *
  * A pass the early publish cannot settle takes the whole cycle, with the early
  * publish's results already in hand: a connection that has an error or any

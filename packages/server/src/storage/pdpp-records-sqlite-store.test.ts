@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { createSqliteRecordStore } from "./pdpp-records-sqlite-store.js";
 import { createTestBoundRecordStore } from "../__fixtures__/bound-record-store.js";
-import {} from "@opendatalabs/personal-server-ts-core/storage/pdpp-records";
+import { CursorExpiredError } from "@opendatalabs/personal-server-ts-core/storage/pdpp-records";
 import type { PdppRecordEnvelopeInput } from "@opendatalabs/personal-server-ts-core/storage/pdpp-records";
 
 function messagesSemantics() {
@@ -478,6 +478,69 @@ describe("sqlite record store", () => {
     });
     expect(page2.data).toHaveLength(1);
     expect(page2.hasMore).toBe(false);
+  });
+
+  it("resumes an exact database copy and expires the same sequence on a divergent copy", () => {
+    const write = (target: typeof store, key: string, label = key) =>
+      target.ingestBatch(
+        [
+          {
+            instance: "inst_1",
+            stream: "messages",
+            key,
+            data: { id: key, label },
+            emitted_at: "2026-04-01T00:00:00.000Z",
+          },
+        ],
+        messagesSemantics,
+        messagesPk,
+      );
+    const options = {
+      instanceIds: ["inst_1"],
+      limit: 1,
+      order: "asc" as const,
+    };
+    write(store, "a");
+    write(store, "b");
+    const clone = createTestBoundRecordStore(new Database(db.serialize()));
+    try {
+      const exact = store.listRecords("messages", options);
+      expect(exact.nextCursor).toBeDefined();
+      expect(
+        clone
+          .listRecords("messages", { ...options, cursor: exact.nextCursor })
+          .data.map((row) => row.recordKey),
+      ).toEqual(["b"]);
+
+      write(store, "c", "left");
+      write(clone, "c", "right");
+      expect(clone.writeClock()).toBe(store.writeClock());
+      const fork = store.listRecords("messages", options);
+      expect(fork.nextCursor).toBeDefined();
+      expect(() =>
+        clone.listRecords("messages", { ...options, cursor: fork.nextCursor }),
+      ).toThrow(CursorExpiredError);
+
+      const start = store.changesSince("messages", { ...options, limit: 10 });
+      write(store, "d");
+      write(store, "e");
+      const page = store.changesSince("messages", {
+        ...options,
+        changesSince: start.nextChangesSince,
+      });
+      expect(page.nextCursor).toBeDefined();
+      db.prepare("DELETE FROM pdpp_record_changes WHERE record_key = ?").run(
+        "b",
+      );
+      expect(() =>
+        store.changesSince("messages", {
+          ...options,
+          cursor: page.nextCursor,
+        }),
+      ).toThrow(CursorExpiredError);
+    } finally {
+      clone.close();
+    }
   });
 
   it("rejects a cursor reused against a different order", () => {
@@ -991,7 +1054,7 @@ describe("sqlite record store", () => {
           dbAfterUpgrade
             .prepare("SELECT version FROM pdpp_schema_version WHERE id = 1")
             .get(),
-        ).toEqual({ version: 16 });
+        ).toEqual({ version: 17 });
         expect(
           dbAfterUpgrade
             .prepare("SELECT value FROM pdpp_record_arrival_clock WHERE id = 1")
@@ -1132,7 +1195,7 @@ describe("sqlite record store", () => {
         "UPDATE pdpp_schema_version SET version = 9999 WHERE id = 1",
       ).run();
       expect(() => createSqliteRecordStore(db)).toThrow(
-        "Unsupported index.db PDPP schema version 9999; runtime supports 16",
+        "Unsupported index.db PDPP schema version 9999; runtime supports 17",
       );
     });
   });
@@ -1172,7 +1235,7 @@ describe("v13 emitted-time order key", () => {
         const upgraded = createSqliteRecordStore(after);
         expect(
           after.prepare("SELECT version FROM pdpp_schema_version").get(),
-        ).toEqual({ version: 16 });
+        ).toEqual({ version: 17 });
         expect(
           upgraded
             .listRecords("events", {

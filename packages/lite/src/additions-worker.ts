@@ -268,6 +268,9 @@ function createService(init: AdditionsWorkerInit) {
     head: (scope, signal) => {
       return inventoryFor().head(scope, signal);
     },
+    signedHead: (scope, signal) => {
+      return inventoryFor().signedHead(scope, signal);
+    },
   };
   const reported = new Set<string>();
   return createDurableAdditions({

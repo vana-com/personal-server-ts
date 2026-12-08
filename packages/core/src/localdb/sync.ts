@@ -1,3 +1,17 @@
+import { connectionUsesReplication } from "./log-cutover-state.js";
+import {
+  createSeedReplicationLifetime,
+  discoverReplicationCutovers,
+  resumeSeedAttempts,
+} from "./log-cutover.js";
+import { custodyInventoryIn } from "./log-custody-inventory.js";
+import type { SeedReplicationLifetime } from "./replication-host.js";
+import { acceptedRevision } from "./log-accepted-read.js";
+import { adoptHeldGroup } from "./log-attempt.js";
+import type { StreamLogSlot } from "./log-replication-evidence.js";
+import { publishLog } from "./log-publish.js";
+import { suppressOwnerRecord } from "./log-owner-suppression.js";
+import { createOwnerRecordQuery, type OwnerRecord } from "./log-preview.js";
 import {
   createStreamScopeResolver,
   manifestSourceStreams,
@@ -22,6 +36,7 @@ import { createGrantHistory } from "./query.js";
 import { sourceRecordReader } from "./source-record-reader.js";
 import {
   createLinkedRecordQuery,
+  linkRecordGetter,
   type ConnectionLink,
 } from "./connection-link.js";
 import {
@@ -37,6 +52,7 @@ import {
 import { bootstrapConnections } from "./bootstrap.js";
 import { createBlobStore, type BlobStore } from "./blobs.js";
 import {
+  drainReplicationAttempts,
   runCycle,
   runPublish,
   runPublishConnection,
@@ -65,7 +81,11 @@ import {
 import { readerOf } from "./driver.js";
 import { createLocalHistory, type LocalHistory } from "./history.js";
 import { createLocalListing, type LocalListing } from "./listing.js";
-import { createRecordQuery, type RecordQuery } from "./query.js";
+import {
+  createCutoverRecordQuery,
+  createRecordQuery,
+  type RecordQuery,
+} from "./query.js";
 import {
   createLocalResolver,
   type LocalResolver,
@@ -92,6 +112,7 @@ import {
   type BackgroundWaitBudget,
   type SaveWorkAdmission,
 } from "./save-work-admission.js";
+import { lookupExactRunPublication } from "./exact-run-publication.js";
 import { createRunIntakeStore } from "./run-intake.js";
 import {
   createOwnerRecordDelete,
@@ -115,7 +136,19 @@ export interface LocalSync {
   readonly resolver: LocalResolver;
   readonly listing: LocalListing;
   readonly query: RecordQuery;
+  readonly ownerRecords: ReturnType<typeof createOwnerRecordQuery>;
+  readonly seedReplicationLifetime: SeedReplicationLifetime;
+  /** Repay attempts on a reopened writer. Pass the current leader fence
+   * when ownership can change without closing the underlying database. */
+  drainReplicationAttempts(assertLive?: () => Promise<unknown>): Promise<void>;
+  reviveReplication(slot: StreamLogSlot, attemptId: string): Promise<boolean>;
   recordsFor(link: ConnectionLink): RecordQuery;
+  ownerRecordsFor(link: ConnectionLink): {
+    getRecord(
+      input: Parameters<RecordQuery["getRecord"]>[0],
+    ): Promise<OwnerRecord | null>;
+    listRecords: ReturnType<typeof createGrantHistory>;
+  };
   changesFor(link: ConnectionLink): ReturnType<typeof createGrantHistory>;
   recordsForSource(
     input: Parameters<typeof sourceRecordReader>[2],
@@ -323,12 +356,12 @@ export function createLocalSync(
       await checkRun(runId);
       return intake().batch(runId, req);
     },
-    async end(runId, req) {
+    async end(runId, req, originalBytes) {
       const receipt = await readEndReceipt(deps.db, runId);
       if (receipt) return { ...receipt, stuck: false };
       await checkRun(runId);
       // The store owns the atomic merge/checkpoint rule, including retry_pending.
-      const result = await endStore.end(runId, req);
+      const result = await endStore.end(runId, req, originalBytes);
       bindings.delete(runId);
       return { ...result, stuck: false };
     },
@@ -340,6 +373,8 @@ export function createLocalSync(
     checkpoint(connector) {
       return intake().checkpoint(connector);
     },
+    exactRunPublication: (identity, signal) =>
+      lookupExactRunPublication(deps, identity, signal),
     async publicationStatus(runId, binding) {
       if (
         binding?.owner !== undefined &&
@@ -352,7 +387,19 @@ export function createLocalSync(
       });
     },
   };
-  const query = createRecordQuery(deps.db);
+  const finalized = deps.replication !== undefined;
+  const query = createRecordQuery(deps.db, finalized);
+  const readMode = (id: string) => connectionUsesReplication(deps, id);
+  const grantMode = finalized
+    ? ("accepted" as const)
+    : async (id: string) => {
+        if (!(await readMode(id))) return false;
+        return deps.cutover ? ("accepted" as const) : true;
+      };
+  const ownerRecords = createOwnerRecordQuery(
+    deps,
+    createCutoverRecordQuery(readerOf(deps.db), async () => false),
+  );
   const makeDeleter = () =>
     createConnectionDeleter(deps, {
       ...(options.eraseLegacy && { eraseLegacy: options.eraseLegacy }),
@@ -368,6 +415,7 @@ export function createLocalSync(
                   streamCrypto: deps.streamCrypto,
                   logger: deps.logger,
                   retained: retainedPiecesIn(deps.db),
+                  custodyInventory: custodyInventoryIn(deps.db),
                   ...ports,
                 },
                 {
@@ -710,21 +758,42 @@ export function createLocalSync(
   let accountHydrated = false;
   const listing = createLocalListing(listingDeps);
   let closing: Promise<void> | undefined;
-  const startup = pendingInterruptedRuns(deps.db).then(
-    (pending) => {
-      if (pending.length && !closed) kickRetryLoop("local");
-    },
-    (error: unknown) =>
-      deps.logger.warn(
-        { error },
-        "stream sync: interrupted publication startup failed",
-      ),
-  );
+  const seedReplicationLifetime = createSeedReplicationLifetime(deps);
+  const startup = pendingInterruptedRuns(deps.db)
+    .then(
+      (pending) => {
+        if (pending.length && !closed) kickRetryLoop("local");
+      },
+      (error: unknown) =>
+        deps.logger.warn(
+          { error },
+          "stream sync: interrupted publication startup failed",
+        ),
+    )
+    .then(async () => {
+      if (!deps.cutover || closed) return;
+      await resumeSeedAttempts(deps);
+      await discoverReplicationCutovers(deps);
+      const offer = deps.cutover.activateConnection;
+      if (!offer || closed) return;
+      const active = await deps.db.query<{ connection_id: string }>(
+        `SELECT connection_id FROM connections c WHERE control_state='active'
+      AND NOT EXISTS (SELECT 1 FROM log_cutovers WHERE lifetime=c.connection_id)`,
+      );
+      for (const { connection_id: connectionId } of active) {
+        if (closed) break;
+        await offer({ connectionId, seedReplicationLifetime });
+      }
+    })
+    .catch((error: unknown) =>
+      deps.logger.warn({ error }, "Stream Sync cutover startup deferred"),
+    );
   return {
     intake: runIntake,
     hasPendingPublication: (budget) =>
       background(async () => {
         const rows = await deps.db.query(`SELECT 1 FROM system_stream_outbox
+        UNION ALL SELECT 1 FROM log_attempts
         UNION ALL SELECT 1 FROM record_changes JOIN stream_state s
           ON s.connection_id=record_changes.connection_id AND s.stream=record_changes.stream
           WHERE record_changes.seq>s.publish_watermark AND ${ELIGIBLE_CHANGE}
@@ -751,9 +820,53 @@ export function createLocalSync(
         return { ...(await listing.status(options)), accountHydrated };
       },
     },
-    query,
-    recordsFor: (link) => createLinkedRecordQuery(readerOf(deps.db), link),
-    changesFor: (link) => createGrantHistory(readerOf(deps.db), link),
+    query: createCutoverRecordQuery(readerOf(deps.db), readMode),
+    ownerRecords,
+    seedReplicationLifetime,
+    async drainReplicationAttempts(assertLive) {
+      await drainReplicationAttempts(deps, async () => {
+        if (closed) throw new RunIntakeError("lease_lost");
+        await assertLive?.();
+      });
+    },
+    async reviveReplication(slot, attemptId) {
+      const id = await adoptHeldGroup(deps, slot, attemptId);
+      if (!id) return false;
+      await publishLog(deps, id);
+      return true;
+    },
+    recordsFor: (link) =>
+      createLinkedRecordQuery(
+        readerOf(deps.db),
+        link,
+        grantMode,
+        finalized || deps.cutover
+          ? (id) => acceptedRevision(deps, [id])
+          : undefined,
+      ),
+    ownerRecordsFor: (link) => ({
+      getRecord: linkRecordGetter(
+        readerOf(deps.db),
+        link,
+        ownerRecords.getRecord,
+      ),
+      listRecords: createGrantHistory(
+        readerOf(deps.db),
+        link,
+        finalized ? "accepted" : false,
+        undefined,
+        finalized || deps.cutover ? ownerRecords.listingView : undefined,
+      ),
+    }),
+    changesFor: (link) =>
+      createGrantHistory(
+        readerOf(deps.db),
+        link,
+        grantMode,
+        finalized || deps.cutover
+          ? (ids) => acceptedRevision(deps, ids)
+          : undefined,
+      ),
     recordsForSource: (input) =>
       sourceRecordReader(deps, currentStreamScopes, input),
     ownerRecordDelete: (link, artifactDigestFor) =>
@@ -765,6 +878,16 @@ export function createLocalSync(
           newRunId: deps.newOp,
           now: deps.now,
           artifactDigestFor,
+          ownerView: {
+            usesReplication: readMode,
+            getRecord: linkRecordGetter(
+              readerOf(deps.db),
+              link,
+              ownerRecords.getRecord,
+            ),
+            suppress: (target, record) =>
+              suppressOwnerRecord(deps, target, record),
+          },
         },
         link,
       ),
@@ -777,13 +900,24 @@ export function createLocalSync(
       streamsOf: async (connector) =>
         isReservedSystemConnector(connector)
           ? []
-          : // A stream whose delete floor reaches its head is `tombstoned` for
-            // reads (read-selection.ts), unless a load of a newer head of this
-            // generation has applied parts (`partialReadable`). One with no head
-            // yet and no floor is mid first load.
-            (
-              await readerOf(deps.db).query<{ stream: string }>(
-                `SELECT DISTINCT s.stream FROM stream_state s
+          : finalized
+            ? (
+                await readerOf(deps.db).query<{ stream: string }>(
+                  `SELECT DISTINCT h.stream FROM log_accepted_heads h JOIN connections c
+                ON c.connection_id=h.connection_id AND c.generation=h.generation
+                WHERE c.connector=? AND c.control_state='active' AND c.deleted_at IS NULL
+                AND NOT EXISTS (SELECT 1 FROM delete_intents d WHERE d.connector=c.connector)
+                ORDER BY h.stream`,
+                  [connector],
+                )
+              ).map((row) => row.stream)
+            : // A stream whose delete floor reaches its head is `tombstoned` for
+              // reads (read-selection.ts), unless a load of a newer head of this
+              // generation has applied parts (`partialReadable`). One with no head
+              // yet and no floor is mid first load.
+              (
+                await readerOf(deps.db).query<{ stream: string }>(
+                  `SELECT DISTINCT s.stream FROM stream_state s
                JOIN connections c ON c.connection_id = s.connection_id
               WHERE c.connector = ? AND c.control_state = 'active'
                 AND c.deleted_at IS NULL
@@ -795,9 +929,9 @@ export function createLocalSync(
                                    AND p.generation = c.generation
                                    AND p.version > s.last_delete_version))
               ORDER BY s.stream`,
-                [connector],
-              )
-            ).map((row) => row.stream),
+                  [connector],
+                )
+              ).map((row) => row.stream),
       connectors: async () =>
         (
           await readerOf(deps.db).query<{ connector: string }>(
@@ -945,6 +1079,8 @@ export function createLocalSync(
       background(async (accountDeps) => {
         if ((await kickDeletes()).length > 0)
           return { outcome: "cycle", reason: "a delete is pending" };
+        if (accountDeps.cutover)
+          return { outcome: "cycle", reason: "check for replication cutovers" };
         const result = await applyRegistryDelta(accountDeps, delta, epochs);
         await startBackgroundPhase(accountDeps.admitBackgroundPhase, () =>
           accessActivity.project(),
@@ -959,6 +1095,7 @@ export function createLocalSync(
           deleteEpochs: await captureDeleteEpochs(deps.db),
         };
         const listed = await deps.registry.listOwnerRows();
+        await discoverReplicationCutovers(deps, listed);
         let failed = false;
         const outcomes: ApplyOutcome[] = [];
         let firstError: unknown;

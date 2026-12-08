@@ -1,3 +1,4 @@
+import type { RecordReadMode } from "./query.js";
 import {
   sizedBodies,
   WHOLE_STREAM_BATCH_BYTES,
@@ -47,6 +48,8 @@ export interface AliasEnv {
    * (`pinAliasStreams`). Absent: pinned here, after them.
    */
   readonly epochs?: ReadonlyMap<string, number>;
+  readonly mode?: RecordReadMode;
+  readonly assertCurrent?: () => Promise<void>;
   /**
    * Ends the read: a wait for memory stops, and its place in the governor's
    * line is given up. A read that holds memory gives it back when it ends.
@@ -239,6 +242,8 @@ async function inView(
     candidate.connection,
     candidate.streams,
     epochs,
+    env.mode,
+    env.assertCurrent,
   );
   try {
     return await work({ connectionId, fetched, current });

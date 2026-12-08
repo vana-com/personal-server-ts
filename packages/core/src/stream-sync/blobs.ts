@@ -16,6 +16,7 @@ import {
   StoredBlobConflictError,
   type StorageAdapter,
 } from "../storage/adapters/interface.js";
+import { AdditionsBudget } from "../additions/budget.js";
 import { isDefinitiveNotFound } from "../storage/adapters/sdk.js";
 import type { StreamSyncBlobs } from "./ports.js";
 import {
@@ -74,6 +75,29 @@ export function createStorageStreamSyncBlobs(
     // A HEAD probe through the same retry and limiter as `get`. The adapter
     // answers "absent" only for a definitive not-found.
     exists: probe,
+    ...(storage.downloadBounded && {
+      getBounded: (key: string, maxBytes: number, signal?: AbortSignal) =>
+        governor.run({ kind: "get", signal }, async (signal) => {
+          try {
+            // Budget both the incoming chunks and the contiguous response.
+            const bytes = await storage.downloadBounded!(
+              storage.urlForKey(key),
+              Object.assign(
+                new AdditionsBudget(2 * maxBytes, undefined, signal),
+                {
+                  maxResponseBytes: maxBytes,
+                },
+              ),
+            );
+            if (bytes.length > maxBytes)
+              throw new Error("stream object exceeds its declared length");
+            return bytes;
+          } catch (error) {
+            if (isDefinitiveNotFound(error)) return null;
+            throw error;
+          }
+        }),
+    }),
     get: async (key, signal) => {
       const url = storage.urlForKey(key);
       const read = await governor.run(

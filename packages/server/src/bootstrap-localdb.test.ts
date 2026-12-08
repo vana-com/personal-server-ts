@@ -35,6 +35,24 @@ const config = ServerConfigSchema.parse({
   sync: { enabled: false },
   logging: { level: "fatal", pretty: false },
 });
+it.each(["gatewayReceiptSigner", "storageEraseSigner"] as const)(
+  "refuses a replication host without a pinned %s in Node",
+  async (missing) => {
+    await expect(
+      createServer(config, {
+        gatewayReceiptSigner: "0x1111111111111111111111111111111111111111",
+        storageEraseSigner: "0x2222222222222222222222222222222222222222",
+        [missing]: undefined,
+        streamSyncReplicationHost: {
+          protocolProof: async () => "0x00",
+          custody() {
+            throw new Error("boot must validate pins before custody");
+          },
+        },
+      }),
+    ).rejects.toMatchObject({ name: "ReplicationBootError", missing });
+  },
+);
 async function boot(
   rootPath: string,
   store = createMemoryModeRecordStore(),

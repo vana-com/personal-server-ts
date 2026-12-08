@@ -599,6 +599,17 @@ export function createApp(deps: AppDeps): Hono {
         store: deps.pdpp.store,
         accountStorageMode,
         recordQuery,
+        ...(localSync &&
+          connectionLink && {
+            ownerRecordList: async (stream, options) =>
+              (await localSync())
+                .ownerRecordsFor(connectionLink)
+                .listRecords(stream, options),
+            ownerRecordGet: async (input) =>
+              (await localSync())
+                .ownerRecordsFor(connectionLink)
+                .getRecord(input),
+          }),
         recordHistory:
           localSync && connectionLink
             ? async (stream, options) =>

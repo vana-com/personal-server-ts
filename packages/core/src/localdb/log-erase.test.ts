@@ -1626,6 +1626,34 @@ describe("inventoryVersionLister", () => {
     expect(seen).toEqual(["scope", signal, "scope", signal]);
   });
 
+  it("keeps the metadata preimage and commitment for ciphertext-addressed versions", async () => {
+    const metadata = {
+      v: 3,
+      scope: "scope",
+      collectedAt: "2026-01-01T00:00:00.000Z",
+      maxRunStamp: 0,
+      runStampsDigest: `0x${hex64(1)}`,
+      sizeBytes: 128,
+      cipherSha256: `0x${hex64(2)}`,
+    };
+    const version = { ...row("1"), metadata };
+    const lister = inventoryVersionLister({
+      list: async () => ({ head: null, versions: [version] }),
+    });
+    await expect(lister.list("scope")).resolves.toEqual({
+      complete: true,
+      versions: [
+        {
+          expectedVersion: "1",
+          dataHash: version.dataHash,
+          metadataHash: version.metadataHash,
+          metadata,
+          isTombstone: false,
+        },
+      ],
+    });
+  });
+
   it("is complete only when a second traversal reads the same inventory", async () => {
     // A segment that compaction dropped from the head's refs can still be in
     // the registry's inventory; one traversal that misses it is not proof.

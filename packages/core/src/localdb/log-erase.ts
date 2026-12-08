@@ -1,4 +1,11 @@
+import {
+  StorageEraseRefusedError,
+  type EraseStorageLifetime,
+} from "../stream-sync/lifetime-erase.js";
+import type { custodyInventoryIn } from "./log-custody-inventory.js";
 // Physical erasure of a deleted connection's log objects from storage.
+// Replicated lifetimes use Storage's lifetime-wide fence and signed receipt.
+// The remaining algorithm describes legacy log objects.
 //
 // A connection delete writes one fence: the control row's tombstone. It leaves
 // the connection's encrypted objects in storage (segments `s-<hex>`, snapshot
@@ -74,6 +81,8 @@ import {
   controlHashes,
   controlScope,
   deriveKeyCheck,
+  keyPieceName,
+  keyPiecesOf,
   logScope,
   parseScope,
   segmentBlobName,
@@ -89,6 +98,10 @@ import {
 import type { VersionInventoryClient } from "../additions/version-inventory.js";
 import type { DeleteDataPort } from "../ports/index.js";
 import type { SqlDriver } from "./driver.js";
+import {
+  ciphertextLogMetadata,
+  streamLogMetadataHash,
+} from "../stream-sync/log-metadata.js";
 import { keccakOf, type StreamCryptoPort } from "../stream-sync/crypto-port.js";
 import type {
   StreamSyncBlobs,
@@ -108,6 +121,8 @@ export interface LogVersionLister {
     readonly versions: readonly {
       readonly expectedVersion: string;
       readonly dataHash: string;
+      readonly metadataHash?: string;
+      readonly metadata?: unknown;
       readonly isTombstone: boolean;
     }[];
   }>;
@@ -227,6 +242,8 @@ export interface LogErasureDeps {
   readonly streamCrypto?: StreamCryptoPort;
   readonly objects: LogObjectEraser & Pick<DeleteDataPort, "tombstone">;
   readonly retained: RetainedPieces;
+  readonly custodyInventory?: ReturnType<typeof custodyInventoryIn>;
+  readonly eraseStorageLifetime?: EraseStorageLifetime;
   readonly logger: {
     info(obj: Record<string, unknown>, msg?: string): void;
     warn(obj: Record<string, unknown>, msg?: string): void;
@@ -236,7 +253,7 @@ export interface LogErasureDeps {
 /** What a host supplies to erase; the rest of `LogErasureDeps` is the sync's own. */
 export type LogErasurePorts = Pick<
   LogErasureDeps,
-  "versions" | "finality" | "objects"
+  "versions" | "finality" | "objects" | "eraseStorageLifetime"
 >;
 
 /**
@@ -261,6 +278,10 @@ export function inventoryVersionLister(
         versions: second.versions.map((v) => ({
           expectedVersion: v.expectedVersion,
           dataHash: v.dataHash,
+          ...(v.metadata !== undefined && {
+            metadataHash: v.metadataHash,
+            metadata: v.metadata,
+          }),
           isTombstone: v.isTombstone,
         })),
       };
@@ -280,6 +301,12 @@ export type ErasureOutcome =
       readonly deleted: number;
       readonly retained: number;
       readonly unenumerated: number;
+      /**
+       * Replicated lifetime only: digests this device journaled before a PUT
+       * that Storage never admitted. The signed statement proves the lifetime
+       * is fenced, so they are not stored and do not block confirmation.
+       */
+      readonly neverStored?: readonly string[];
       /**
        * Whether this device's own evidence covers the log: it enumerated every
        * object the log's head reaches before it deleted any of them
@@ -306,7 +333,8 @@ export type ErasureOutcome =
        * `rolled-back`: the tombstone failed; the connection is live again.
        * `head-unreadable`: the newest segment does not open with this key.
        */
-      readonly why: "re-added" | "rolled-back" | "head-unreadable";
+      readonly why:
+        "re-added" | "rolled-back" | "head-unreadable" | "storage-refused";
     };
 
 export interface ConnectionErasure {
@@ -446,8 +474,12 @@ function report(deps: LogErasureDeps, connector: string, o: ErasureOutcome) {
         deleted: o.deleted,
         retained: o.retained,
         unenumerated: o.unenumerated,
+        ...(o.neverStored?.length && {
+          neverStored: o.neverStored.length,
+          neverStoredAddresses: o.neverStored,
+        }),
       },
-      "stream sync: erased a deleted connection's log objects, not its body pieces",
+      "stream sync: erased a deleted connection's log objects",
     );
   else
     deps.logger.warn(
@@ -520,7 +552,51 @@ async function eraseOne(
         ? { dataHash: previous!.dataHash, position: head.version - 1 }
         : { dataHash: head.dataHash, position: head.version }
       : null;
-    const headName = headRef ? segmentBlobName(headRef.dataHash) : null;
+    const locators = new Map<string, SegmentObject>();
+    for (const version of inventory.versions) {
+      if (version.isTombstone) continue;
+      const locator = ciphertextLogMetadata(version.metadata, scope);
+      if (
+        locator &&
+        (await streamLogMetadataHash(locator, deps.streamCrypto)) !==
+          version.metadataHash?.toLowerCase()
+      )
+        return {
+          kind: "pending",
+          why: "inventory",
+          detail: "invalid encrypted log locator",
+        };
+      locators.set(version.dataHash.toLowerCase(), {
+        dataHash: version.dataHash,
+        position: Number(version.expectedVersion),
+        name: locator
+          ? locator.cipherSha256.slice(2)
+          : segmentBlobName(version.dataHash),
+        locator,
+      });
+    }
+    const objectFor = (ref: {
+      dataHash: string;
+      position?: number;
+    }): SegmentObject =>
+      locators.get(ref.dataHash.toLowerCase()) ?? {
+        ...ref,
+        name: segmentBlobName(ref.dataHash),
+      };
+    const headObject = headRef ? objectFor(headRef) : null;
+    if (
+      headObject?.locator &&
+      head.found &&
+      !ended &&
+      (await streamLogMetadataHash(headObject.locator, deps.streamCrypto)) !==
+        head.metadataHash.toLowerCase()
+    )
+      return {
+        kind: "pending",
+        why: "inventory",
+        detail: "encrypted log locator differs from the fenced head",
+      };
+    const headName = headObject?.name ?? null;
     const endLog = async (): Promise<ErasureOutcome | null> => {
       await stillTombstoned(deps, target, signal);
       if (!head.found) return null;
@@ -554,18 +630,65 @@ async function eraseOne(
       return null;
     };
 
+    const replicas = [...locators.values()].filter(({ locator }) => locator);
+    if (replicas.length || (await deps.custodyInventory?.known(control))) {
+      if (!deps.eraseStorageLifetime || !deps.custodyInventory)
+        return {
+          kind: "pending",
+          why: "storage",
+          detail: "owner-authorized Storage erasure is unavailable",
+        };
+      if (
+        replicas.length !== locators.size ||
+        (headObject && !headObject.locator)
+      )
+        return {
+          kind: "pending",
+          why: "inventory",
+          detail: "replication log ciphertext inventory is incomplete",
+        };
+      const ending = await endLog();
+      if (ending !== null) return ending;
+
+      const known = await deps.custodyInventory.close(
+        control,
+        replicas.map(({ name }) => name),
+      );
+      try {
+        const erasure = await deps.eraseStorageLifetime(control, known, signal);
+        await deps.custodyInventory.confirmErased(control, tombstone);
+        return {
+          kind: "erased",
+          deleted: erasure.removed,
+          neverStored: erasure.neverStored,
+          retained: 0,
+          unenumerated: 0,
+          witnessed: true,
+        };
+      } catch (error) {
+        if (error instanceof StorageEraseRefusedError) {
+          deps.logger.warn(
+            { control, status: error.status },
+            "Storage erase refused",
+          );
+          return { kind: "stopped", why: "storage-refused" };
+        }
+        return {
+          kind: "pending",
+          why: "storage",
+          detail: error instanceof Error ? error.message : String(error),
+        };
+      }
+    }
+
     // Every object is found by the name its bytes hash to: the registry's
     // data hashes name the segments, and a verified segment names its parts.
     // `position` is set where the registry or a ref promised one.
-    const segments = new Map<
-      string,
-      { readonly dataHash: string; position?: number }
-    >();
-    for (const v of inventory.versions)
-      if (!v.isTombstone)
-        segments.set(segmentBlobName(v.dataHash), { dataHash: v.dataHash });
-    const opened = headRef
-      ? await openSegment(deps, scope, target, headRef)
+    const segments = new Map(
+      [...locators.values()].map((object) => [object.name, object]),
+    );
+    const opened = headObject
+      ? await openSegment(deps, scope, target, headObject)
       : "absent";
     if (headName === null || opened === "absent") {
       // A finished pass leaves no listed segment in storage (the head went
@@ -602,12 +725,11 @@ async function eraseOne(
     if (opened === "unreadable")
       return { kind: "stopped", why: "head-unreadable" };
 
-    segments.set(headName, headRef!);
-    for (const ref of opened.refs)
-      segments.set(segmentBlobName(ref.dataHash), {
-        dataHash: ref.dataHash,
-        position: ref.position,
-      });
+    segments.set(headName, headObject!);
+    for (const ref of opened.refs) {
+      const object = objectFor(ref);
+      segments.set(object.name, object);
+    }
 
     const parts = new Map<
       string,
@@ -620,10 +742,13 @@ async function eraseOne(
     const gone = new Set<string>();
     let unenumerated = 0;
     const note = (references: Iterable<WireOperation | WireEntry>) => {
-      for (const op of references)
+      for (const op of references) {
         if (op.kind === "upsert-ref")
           for (const piece of op.body.pieces)
             pieces.add(bodyPieceBlobName(piece));
+        for (const ref of keyPiecesOf(op))
+          for (const [hash] of ref.pieces) pieces.add(keyPieceName(hash));
+      }
     };
     await each([...segments.entries()], async ([name, expected]) => {
       const segment = await openSegment(deps, scope, target, expected);
@@ -778,14 +903,25 @@ async function open(
  * under this name, and is not read for what it names. `"absent"` when storage
  * has none.
  */
+interface SegmentObject {
+  readonly name: string;
+  readonly dataHash: string;
+  readonly position?: number;
+  readonly locator?: ReturnType<typeof ciphertextLogMetadata>;
+}
+
 async function openSegment(
   deps: LogErasureDeps,
   scope: string,
   target: Target,
-  expected: { readonly dataHash: string; readonly position?: number },
+  expected: SegmentObject,
 ): Promise<WireSegment | "absent" | "unreadable"> {
-  const bytes = await open(deps, scope, segmentBlobName(expected.dataHash));
-  if (bytes === "absent" || bytes === "unreadable") return bytes;
+  const cipher = await deps.blobs.get(`${scope}/${expected.name}`);
+  if (cipher === null) return "absent";
+  const bytes = await deps.keys
+    .decrypt(scope, cipher)
+    .catch(() => "unreadable" as const);
+  if (bytes === "unreadable") return bytes;
   const verified = await verifySegment(keccakOf(deps.streamCrypto), bytes, {
     dataHash: expected.dataHash,
     connector: target.connector,

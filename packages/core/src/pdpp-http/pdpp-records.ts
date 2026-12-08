@@ -1,7 +1,8 @@
-import type { OwnerRecordDeleteResult } from "../localdb/index.js";
+import type { OwnerRecord, OwnerRecordDeleteResult } from "../localdb/index.js";
 import {
   listPdppRecords,
   resolveOwnerSource,
+  finalizedWithoutReceipt,
   localRecord,
   localRecordJson,
   servedRecordJson,
@@ -40,6 +41,7 @@ import type {
 import {
   clientHandleFor,
   PdppAuthorizationUnavailableError,
+  pdppClientReadBinding,
   storedInstanceFor,
 } from "../ports/pdpp-auth.js";
 
@@ -255,6 +257,10 @@ export interface PdppRecordsRouteDeps {
    * when current records cannot answer exactly. No legacy or current-only
    * approximation may substitute for an unavailable historical body. */
   recordHistory?: RecordHistory;
+  ownerRecordList?: RecordHistory;
+  ownerRecordGet?(
+    input: Parameters<RecordQuery["getRecord"]>[0],
+  ): Promise<OwnerRecord | null>;
   /** A host can link a granted stream to a complete canonical copy. */
   grantRecordReader?: GrantRecordReader;
   /** Writes and write-side lookups. Reads go through `reads`. */
@@ -449,7 +455,7 @@ function requestId(): string {
 function toPdppError(err: unknown): PdppError {
   if (err instanceof PdppError) return err;
   if (err instanceof CursorExpiredError) {
-    return new PdppError("cursor_expired", "changes_since cursor has expired");
+    return new PdppError("cursor_expired", err.message, { reason: err.reason });
   }
   // Two distinct classes reach here and both mean "this cursor is not usable":
   // the stores throw `InvalidCursorError` (decoded fine, but wrong order or
@@ -965,6 +971,28 @@ export function pdppRecordsRoutes(deps: PdppRecordsRouteDeps): Hono {
     return { context };
   }
 
+  async function recheckClient(
+    c: Context,
+    reqId: string,
+    initial: PdppTokenContext,
+  ) {
+    if (initial.tokenKind !== "client") return;
+    const result = await authenticate(c, reqId);
+    if (result.error) return result.error;
+    if (!result.context?.active)
+      return sendError(c, mapInactiveToError(result.context!), reqId);
+    if (
+      result.context.tokenKind !== "client" ||
+      JSON.stringify(pdppClientReadBinding(result.context)) !==
+        JSON.stringify(pdppClientReadBinding(initial))
+    )
+      return sendError(
+        c,
+        new PdppError("grant_revoked", "The read grant changed"),
+        reqId,
+      );
+  }
+
   // PDPP-Version negotiation (spec-core §8 "API versioning"). The outcome is
   // recorded here and reported by `authenticate` once the token is active,
   // so an inactive token still gets its 401 first.
@@ -1393,6 +1421,7 @@ export function pdppRecordsRoutes(deps: PdppRecordsRouteDeps): Hono {
           accountMode: deps.accountStorageMode,
           recordQuery: deps.recordQuery,
           recordHistory: deps.recordHistory,
+          ownerRecordList: deps.ownerRecordList,
           grantRecordReader: deps.grantRecordReader,
           declarations: deps.declarations,
           ownerInstances,
@@ -1414,7 +1443,7 @@ export function pdppRecordsRoutes(deps: PdppRecordsRouteDeps): Hono {
       });
       if (result.feed)
         await logClientRead(c, context, stream, "completed", reqId);
-      return response;
+      return (await recheckClient(c, reqId, context)) ?? response;
     } catch (err) {
       const mapped = mapAndLog(
         deps,
@@ -1504,26 +1533,40 @@ export function pdppRecordsRoutes(deps: PdppRecordsRouteDeps): Hono {
       if (localQuery || linked) {
         const find = async (
           query: RecordQuery,
+          ownerGet?: PdppRecordsRouteDeps["ownerRecordGet"],
         ): Promise<LocalRecord | undefined> => {
           for (const instance of effectiveInstanceIds) {
-            const record = await query.getRecord({
-              connectionId: instance,
-              stream,
-              recordKey,
-            });
+            const input = { connectionId: instance, stream, recordKey };
+            const ownerRecord = ownerGet ? await ownerGet(input) : null;
+            const record = ownerGet
+              ? ownerRecord
+              : await query.getRecord(input);
             if (record) {
               const row = localRecord(instance, record);
               if (
                 recordWithinGrantTimeConstraint(row.data, scope.streamGrant)
               ) {
-                return row;
+                if (tokenKind === "client") return row;
+                return {
+                  ...row,
+                  ownerConfirmation: ownerRecord
+                    ? {
+                        confirmation: ownerRecord.confirmation,
+                        acceptedAt: ownerRecord.acceptedAt,
+                      }
+                    : finalizedWithoutReceipt,
+                };
               }
             }
           }
         };
         const found = linked
           ? await linked(({ recordQuery }) => find(recordQuery))
-          : localQuery && (await find(localQuery));
+          : localQuery &&
+            (await find(
+              localQuery,
+              tokenKind === "owner" ? deps.ownerRecordGet : undefined,
+            ));
         if (!found) throw new PdppError("not_found", "Record not found");
         const response = c.json(
           localRecordJson(
@@ -1537,7 +1580,7 @@ export function pdppRecordsRoutes(deps: PdppRecordsRouteDeps): Hono {
           { "Request-Id": reqId, "PDPP-Version": PDPP_VERSION },
         );
         await logClientRead(c, context, stream, "completed", reqId);
-        return response;
+        return (await recheckClient(c, reqId, context)) ?? response;
       }
 
       let found;
@@ -1568,7 +1611,7 @@ export function pdppRecordsRoutes(deps: PdppRecordsRouteDeps): Hono {
         { "Request-Id": reqId, "PDPP-Version": PDPP_VERSION },
       );
       await logClientRead(c, context, stream, "completed", reqId);
-      return response;
+      return (await recheckClient(c, reqId, context)) ?? response;
     } catch (err) {
       const mapped = mapAndLog(
         deps,

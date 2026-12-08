@@ -1,3 +1,7 @@
+import { connectionUsesReplication } from "./log-cutover-state.js";
+import { clearAttempt } from "./log-attempt.js";
+import { clearFinalized } from "./log-finalized-view.js";
+import { rebuildPreview } from "./log-preview.js";
 import { invalidateCompaction } from "./log-compact.js";
 import {
   invalidateLogHints,
@@ -220,6 +224,24 @@ export async function purgeConnection(
             deps.deleteEpochs.get(connection.connector) ?? 0,
           )
         : deps;
+    const replicationCleanup = (await connectionUsesReplication(
+      deps,
+      connectionId,
+    ))
+      ? [
+          ...clearAttempt(connectionId),
+          {
+            sql: "DELETE FROM log_exact_run_publications WHERE connection_id=?",
+            params: [connectionId],
+          },
+          ...clearFinalized(connectionId),
+          {
+            sql: "DELETE FROM log_attachment_refs WHERE connection_id=?",
+            params: [connectionId],
+          },
+          ...rebuildPreview(deps, connectionId, []),
+        ]
+      : [];
     const { changes } = await submitBatch(
       writer.db,
       withOrigin("purge", [
@@ -254,7 +276,9 @@ export async function purgeConnection(
         passWatermark(connectionId),
         // The fold and spool scratch holds the lifetime's bodies and keys: a
         // crash may have left it, and a purge must leave none of them.
-        ...(evidence ? [] : scratchDeletes(connectionId)),
+        ...(evidence
+          ? []
+          : [...scratchDeletes(connectionId), ...replicationCleanup]),
         // The log position and tombstones belong to the lifetime that ended.
         {
           sql: "DELETE FROM log_state WHERE connection_id = ?",
@@ -294,8 +318,10 @@ export async function purgeConnection(
     // Rotate only after the purge batch commits, before releasing its slot.
     invalidateLogHints(deps, connectionId);
     evidence?.continueInLifetime();
-    // Confirmation removes refs. Reap unreferenced payloads and scratch
-    // afterward, so provisional undo never has to copy attachment bytes.
+    // Provisional applies finish their independent replication cleanup only
+    // after the apply batch. A local delete commits it with the purge.
+    if (evidence && replicationCleanup.length)
+      await writer.db.batch(replicationCleanup);
     let blobsRemoved = changes[install.length + 4];
     if (evidence) {
       blobsRemoved = 0;

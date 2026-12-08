@@ -32,6 +32,10 @@ import {
 import { createImportLedger } from "../../../core/src/localdb/import-ledger.js";
 import { migrate } from "../../../core/src/localdb/migrate.js";
 import { LOG_APPLY_JOURNAL_SCHEMA } from "../../../core/src/localdb/log-apply-journal.js";
+import {
+  LEGACY_READER_VERSION,
+  readSchemaExtension,
+} from "../../../core/src/localdb/reader-floor.js";
 import { MIGRATIONS } from "../../../core/src/localdb/schema.js";
 import { unwriteRefusedRun } from "../../../core/src/localdb/unwrite.js";
 import type { ImportSource } from "../../../core/src/localdb/legacy-import-types.js";
@@ -106,6 +110,53 @@ const dropRetainedPiecesSchema = [
   { sql: "DROP TABLE IF EXISTS legacy_retire_manifests" },
   { sql: "DROP TABLE IF EXISTS legacy_retire_receipts" },
 ];
+// Rewinding a current fixture removes every table introduced after the
+// historical version under test, including empty replication tables.
+// The rewind fixtures keep record_changes, so remove the newer cursor
+// column as well as the triggers that write to it.
+const dropCursorHistorySchema = [
+  ...["record_changes", "log_final_changes", "log_preview_changes"].map(
+    (table) => ({ sql: `DROP TRIGGER ${table}_cursor_mark` }),
+  ),
+  { sql: "DROP TRIGGER record_changes_cursor_floor" },
+  { sql: "DROP TRIGGER record_connection_floor" },
+  { sql: "DROP TABLE record_connection_floors" },
+  { sql: "DROP TRIGGER log_final_changes_cursor_floor" },
+  { sql: "DROP TABLE local_cursor_history" },
+  { sql: "ALTER TABLE record_changes DROP COLUMN cursor_mark" },
+];
+
+const dropReplicationSchema = [
+  { sql: "DROP TABLE localdb_schema_extension" },
+  { sql: "DROP TABLE log_exact_run_publications" },
+  { sql: "ALTER TABLE runs DROP COLUMN end_sha256" },
+  { sql: "DROP VIEW log_accepted_records" },
+  { sql: "DROP VIEW log_accepted_changes" },
+  { sql: "DROP VIEW log_accepted_heads" },
+  { sql: "DROP TRIGGER suppress_run_rows_insert" },
+  ...[
+    "log_custody_closed",
+    "log_custody_inventory",
+    "log_cutovers",
+    "log_attachment_refs",
+    "log_owner_suppression",
+    "log_final_slots",
+    "log_final_heads",
+    "log_final_records",
+    "log_final_changes",
+    "log_final_tombstones",
+    "log_attempts",
+    "log_attempt_objects",
+    "log_attempt_completion",
+    "log_preview_heads",
+    "log_preview_changes",
+    "log_preview_segments",
+    "log_preview_keys",
+    "log_preview_records",
+    "log_preview_tombstones",
+  ].map((table) => ({ sql: `DROP TABLE ${table}` })),
+];
+
 const dropLogApplyJournal = LOG_APPLY_JOURNAL_SCHEMA.flatMap((sql) => {
   const object = /^CREATE (TABLE|TRIGGER) (\w+)/.exec(sql);
   return object ? [{ sql: `DROP ${object[1]} IF EXISTS ${object[2]}` }] : [];
@@ -998,6 +1049,8 @@ describe("view changes", () => {
     );
     expect(viewMigration).toBeGreaterThan(0);
     await raw.batch([
+      ...dropCursorHistorySchema,
+      ...dropReplicationSchema,
       ...dropLogApplyJournal,
       ...added.map((t) => ({ sql: `DROP TRIGGER ${t.name}` })),
       { sql: "DROP TABLE view_versions" },
@@ -1103,6 +1156,8 @@ describe("view changes", () => {
     // the per-stream head path and the consumed-head columns, and its version
     // rows had no stream meta.
     await raw.batch([
+      ...dropCursorHistorySchema,
+      ...dropReplicationSchema,
       ...dropLogApplyJournal,
       ...dropInterruptedPublicationSchema,
       ...dropRawEndSchema,
@@ -1155,8 +1210,9 @@ describe("view changes", () => {
 
     const upgraded = await device(s, "a", { driver: raw });
     expect(await upgraded.db.query("PRAGMA user_version")).toEqual([
-      { user_version: MIGRATIONS.length },
+      { user_version: LEGACY_READER_VERSION },
     ]);
+    expect(await readSchemaExtension(upgraded.db)).toBe(MIGRATIONS.length);
     const tables = (
       await upgraded.db.query<{ name: string; sql: string }>(
         "SELECT name, sql FROM sqlite_master WHERE type = 'table'",
@@ -1226,6 +1282,8 @@ describe("view changes", () => {
     );
     expect(MIGRATIONS[metaMigration]).toHaveLength(3);
     await raw.batch([
+      ...dropCursorHistorySchema,
+      ...dropReplicationSchema,
       ...dropLogApplyJournal,
       ...dropInterruptedPublicationSchema,
       ...dropRawEndSchema,
@@ -1273,8 +1331,9 @@ describe("view changes", () => {
     ]);
     await migrate(raw);
     expect(await raw.query("PRAGMA user_version")).toEqual([
-      { user_version: MIGRATIONS.length },
+      { user_version: LEGACY_READER_VERSION },
     ]);
+    expect(await readSchemaExtension(raw)).toBe(MIGRATIONS.length);
   });
 
   it("(g) a listener that syncs or reads does not loop, and sees the commit", async () => {
