@@ -603,6 +603,14 @@ export interface PersonalServerApiDispatchOptions {
    * handler treats that read. Absent, the handler behaves as it does for HTTP.
    */
   inProcess?: PersonalServerInProcessRead;
+  /**
+   * In-process only, never set from an HTTP request. The MCP read client
+   * sets it: its grant listings and reads serve a live installed head whose
+   * collection is not proven complete (`dataStatus: "incomplete"`), as the
+   * owner's own inspection does. Grant, scope and payment checks are
+   * unchanged; a scope whose first load is still running is not served.
+   */
+  includeIncomplete?: boolean;
 }
 
 /** A read the handler served, in the terms a fulfilment report needs. */
@@ -2867,7 +2875,8 @@ export async function handlePersonalServerDataRequest(
             !isSystemScope(scope) &&
             (!listAuth || listAuthCovers(listAuth, scope)),
           includeLoading: ownerInspection,
-          includeIncomplete: ownerInspection,
+          includeIncomplete:
+            ownerInspection || options.includeIncomplete === true,
         });
         const prefix = url.searchParams.get("scopePrefix") ?? "";
         const filtered = scopes.filter((row) => row.scope.startsWith(prefix));
@@ -3444,7 +3453,9 @@ export async function handlePersonalServerDataRequest(
           cursor: url.searchParams.get("cursor"),
           legacyFile: false,
           isOwnerView: isOwnerView(authResult),
-          includeIncomplete: !inProcess && isOwnerView(authResult),
+          includeIncomplete:
+            options.includeIncomplete === true ||
+            (!inProcess && isOwnerView(authResult)),
           requireComplete: url.searchParams.get("requireComplete") === "true",
           requireRegistered: charge !== null,
           signal: request.signal,

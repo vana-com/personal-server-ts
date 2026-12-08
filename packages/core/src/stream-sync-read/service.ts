@@ -94,7 +94,11 @@ export interface ResolveInput {
   readonly legacyFile: boolean;
   /** The caller reads as the owner (`isOwnerView`), not as a grantee. */
   readonly isOwnerView: boolean;
-  /** Explicit owner inspection only; never enables grantee or paid reads. */
+  /**
+   * Serve a live installed head that is not proven complete. Owner inspection
+   * and MCP grant reads set it; it never enables paid reads or a read that
+   * asks for completeness.
+   */
   readonly includeIncomplete?: boolean;
   /** Owner read-back for sharing uses the same completeness gate as grants. */
   readonly requireComplete?: boolean;
