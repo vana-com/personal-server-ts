@@ -38,6 +38,7 @@ import { insideQueue } from "./slot.js";
 import { installControl } from "./lifetime.js";
 import { UpdateRequiredError } from "./update-required.js";
 import { purgeConnection } from "./purge.js";
+import { retireWithdrawnSuccessor } from "./log-withdrawn-retire.js";
 import {
   RegistryUnavailableBeforeWriteError,
   RegistryUnavailableError,
@@ -572,6 +573,7 @@ async function control(
       evidence,
       install,
     );
+    await retireWithdrawnSuccessor(deps, id, state.version);
     return state;
   }
   const previousGeneration = connection.generation;

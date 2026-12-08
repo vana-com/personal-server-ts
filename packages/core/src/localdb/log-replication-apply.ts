@@ -1,5 +1,7 @@
 import { installLogAttachments } from "./log-attachments.js";
+import { oweEveryRecord, rebaseCutoverPending } from "./log-cutover-pending.js";
 import { publishSuccessor, withdrawSuccessor } from "./log-cutover-publish.js";
+import { hasDeleteIntent } from "./publish.js";
 import { assertCertifiedBase } from "./log-finalized-view.js";
 import { previewTouches, suppressedKeys } from "./log-owner-suppression.js";
 import { settleAttempt } from "./log-attempt.js";
@@ -124,6 +126,56 @@ export async function applyReplicatedLog(
     if (cleanup.length) await scratchDriver(deps.db).batch(cleanup);
     throw error;
   }
+}
+
+/**
+ * A cutover genesis finalized as history only: its writer was no longer live
+ * (revoked), so the Gateway does not stand behind its fold, yet it fenced the
+ * legacy connection when it accepted it. A live device keeps the connection
+ * whole. The successor stops reading as published; the whole legacy fold, and
+ * the records the writer held when it planned the genesis (accepted while it
+ * still had authority), are owed to the successor lifetime as ordinary
+ * records. The successor is read again once the first of those appends is
+ * accepted (`publishSuccessor` at a later position).
+ */
+async function carryWithdrawnGenesis(
+  deps: LocalSyncDeps,
+  connectionId: string,
+  receipt: { readonly cutover?: { readonly control: StreamLogCommitment } },
+  operations: readonly PreparedOperation[],
+  suppressed: ReadonlySet<string>,
+): Promise<SqlStatement[]> {
+  const legacy = receipt.cutover?.control;
+  if (!legacy) return [];
+  const [row] = await deps.db.query<{ generation: number; connector: string }>(
+    "SELECT generation, connector FROM connections WHERE connection_id=? AND deleted_at IS NULL",
+    [legacy.scope],
+  );
+  const owed =
+    row &&
+    row.generation === legacy.position &&
+    !(await hasDeleteIntent(deps, row.connector));
+  const held = operations.filter(
+    (op) =>
+      op.kind === "upsert" &&
+      !suppressed.has(JSON.stringify([op.stream, op.pkHash])),
+  );
+  const unpublish: SqlStatement = {
+    sql: "UPDATE log_cutovers SET published=0 WHERE lifetime=?",
+    params: [connectionId],
+  };
+  if (!owed) return [unpublish];
+  return [
+    unpublish,
+    ...rebaseCutoverPending(legacy.scope, connectionId, undefined, {
+      all: true,
+    }),
+    // What the revoked writer held and no live device does: the genesis's own
+    // records go in as remote rows, then every row is owed.
+    ...operationStatements(connectionId, deps.newOp(), held, new Map()),
+    oweEveryRecord(connectionId),
+    { sql: "UPDATE write_ctx SET origin='remote' WHERE id=1" },
+  ];
 }
 
 async function applySlots(
@@ -326,14 +378,23 @@ async function applySlots(
 
     const historyOnly =
       finalized && receipt.disposition?.kind === "history_only";
+    const stage = {
+      deps: { ...deps, db: evidence.writer(deps.db) },
+      connectionId,
+      scope,
+    };
     const { operations, streams } = historyOnly
       ? { operations: [], streams: [] }
-      : await prepareReplicatedBatch(segment, fetchSeedPart, {
-          deps: { ...deps, db: evidence.writer(deps.db) },
-          connectionId,
-          scope,
-        });
+      : await prepareReplicatedBatch(segment, fetchSeedPart, stage);
+    // What a withdrawn genesis held is read back (the segment was fetched and
+    // verified above) and owed again; nothing of it is served as final.
+    const withdrawn =
+      historyOnly && position === 1 && receipt.cutover
+        ? (await prepareReplicatedBatch(segment, fetchSeedPart, stage))
+            .operations
+        : [];
     appendAll(pending, operations);
+    appendAll(pending, withdrawn);
     if (!finalized) {
       const preview = { receipt, operations, streams };
       if (previewTouches(preview, suppressed)) {
@@ -453,6 +514,20 @@ async function applySlots(
           )
         : []),
       ...rebuildPreview(deps, connectionId, previews),
+      ...(historyOnly && position === 1 && receipt.cutover
+        ? await carryWithdrawnGenesis(
+            deps,
+            connectionId,
+            receipt,
+            withdrawn,
+            suppressed,
+          )
+        : []),
+      // A cutover successor whose genesis stands for nothing is read once an
+      // append after it is final.
+      ...(position > 1
+        ? await publishSuccessor(deps.db, connectionId, receipt, "accepted")
+        : []),
     ]);
     boundary = {
       first_position: declared,
@@ -476,7 +551,16 @@ async function applySlots(
             genesis.receipt,
             "accepted",
           )
-        : [withdrawSuccessor(connectionId)]),
+        : previews.length
+          ? // The genesis stands for nothing (finalized as history only): the
+            // first accepted append after it is the carried fold.
+            await publishSuccessor(
+              deps.db,
+              connectionId,
+              previews[0]!.receipt,
+              "accepted",
+            )
+          : [withdrawSuccessor(connectionId)]),
     ]);
   }
   return { applied };

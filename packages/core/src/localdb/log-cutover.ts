@@ -104,7 +104,11 @@ async function installSuccessor(
   const pending =
     legacy?.generation === acceptance.cutover.control.position &&
     !(await hasDeleteIntent(deps, scope.connector))
-      ? rebaseCutoverPending(id, lifetime, ownGenesis?.dataHash)
+      ? rebaseCutoverPending(id, lifetime, ownGenesis?.dataHash, {
+          // A genesis that already finalized as history only carries nothing:
+          // the whole legacy fold is owed to the successor.
+          all: acceptance.disposition?.kind === "history_only",
+        })
       : [];
   await deps.db.batch([
     {

@@ -1858,9 +1858,13 @@ async function snapshotRound(
                 version: row.profile_version ?? row.floor_version ?? "0",
               },
               // A seeded stream is what this device holds, head and all: its
-              // completeness is its own. Other changes with no run to describe
-              // them belong to a first collection that is still filling.
-              complete: seeded.has(stream) && row.complete === 1,
+              // completeness is its own. So is a withdrawn successor's carried
+              // fold: it has no head and says it is complete (`rebaseCutoverPending`).
+              // Other changes with no run to describe them belong to a first
+              // collection that is still filling.
+              complete:
+                (seeded.has(stream) || row.head_version === 0) &&
+                row.complete === 1,
             }
           : null);
       const metaChanged =

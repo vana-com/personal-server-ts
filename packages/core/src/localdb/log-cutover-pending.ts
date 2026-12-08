@@ -3,15 +3,41 @@ import { withOrigin } from "./merge.js";
 import { ELIGIBLE_CHANGE, PENDING_RUN } from "./publication-work.js";
 
 /**
+ * Owe every record the connection holds once: an upsert of its own stamps,
+ * unless a local change already owes it or the owner suppressed it.
+ */
+export function oweEveryRecord(connectionId: string): SqlStatement {
+  return {
+    sql: `INSERT INTO record_changes
+      (connection_id,stream,pk_hash,record_key,op,stamp_o,stamp_r,origin)
+      SELECT r.connection_id,r.stream,r.pk_hash,r.record_key,'upsert',r.stamp_o,r.stamp_r,'local'
+      FROM records r WHERE r.connection_id=?
+        AND NOT EXISTS (SELECT 1 FROM record_changes c
+          WHERE c.connection_id=r.connection_id AND c.stream=r.stream
+            AND c.pk_hash=r.pk_hash AND c.origin='local')
+        AND NOT EXISTS (SELECT 1 FROM log_owner_suppression d
+          WHERE d.connection_id=r.connection_id AND d.stream=r.stream AND d.pk_hash=r.pk_hash)`,
+    params: [connectionId],
+  };
+}
+
+/**
  * Rebase only locally owed work. The successor supplies the published fold.
  * Keep local sequence numbers so the ordinary planner can honor connector
  * checkpoints and acknowledge the exact prefix carried by genesis.
+ *
+ * `all` also owes the whole legacy fold: the successor's genesis was finalized
+ * as history only, so its fold stands for nothing and a live device appends
+ * the fold into the successor lifetime as ordinary records. The successor's
+ * publish watermark restarts at 0, so the planner sees every change as owed.
  */
 export function rebaseCutoverPending(
   legacy: string,
   successor: string,
   ownGenesisHash: string | undefined,
+  options: { readonly all?: boolean } = {},
 ): SqlStatement[] {
+  const all = options.all === true;
   const move: SqlStatement[] = [
     {
       sql: "CREATE TEMP TABLE cutover_guard (allowed INTEGER CHECK(allowed=1))",
@@ -48,21 +74,33 @@ export function rebaseCutoverPending(
         FROM stream_state WHERE connection_id=?`,
       params: [successor, legacy],
     },
+    ...(all
+      ? [
+          {
+            // The carried fold is as complete as the legacy fold it copies.
+            sql: `UPDATE stream_state SET publish_watermark=0,
+              complete=COALESCE((SELECT l.complete FROM stream_state l
+                WHERE l.connection_id=? AND l.stream=stream_state.stream), complete)
+              WHERE connection_id=?`,
+            params: [legacy, successor],
+          },
+        ]
+      : []),
     {
-      sql: `INSERT INTO records (
+      sql: `INSERT ${all ? "OR IGNORE " : ""}INTO records (
           connection_id,stream,pk_hash,record_key,stamp_o,stamp_r,body,
           body_sha256,first_o,seen_o,seen_r,body_bytes,stamp_n
         )
         SELECT ?,stream,pk_hash,record_key,stamp_o,stamp_r,body,
           body_sha256,first_o,seen_o,seen_r,body_bytes,stamp_n
         FROM records r WHERE connection_id=?
-          AND (stream,pk_hash) IN (SELECT stream,pk_hash FROM cutover_pending)
+          ${all ? "" : "AND (stream,pk_hash) IN (SELECT stream,pk_hash FROM cutover_pending)"}
           AND NOT EXISTS (SELECT 1 FROM log_owner_suppression d
             WHERE d.connection_id=r.connection_id AND d.stream=r.stream AND d.pk_hash=r.pk_hash)`,
       params: [successor, legacy],
     },
     {
-      sql: `INSERT INTO blob_refs (blob_id,connection_id,stream,pk_hash)
+      sql: `INSERT ${all ? "OR IGNORE " : ""}INTO blob_refs (blob_id,connection_id,stream,pk_hash)
         SELECT f.blob_id,?,f.stream,f.pk_hash FROM blob_refs f JOIN records r USING (stream,pk_hash)
         WHERE f.connection_id=? AND r.connection_id=?`,
       params: [successor, legacy, successor],
@@ -72,6 +110,7 @@ export function rebaseCutoverPending(
         WHERE seq IN (SELECT seq FROM cutover_pending)`,
       params: [successor],
     },
+    ...(all ? [oweEveryRecord(successor)] : []),
     { sql: "DROP TABLE cutover_pending" },
     {
       // A legacy replacement is meaningful only against the same stream
