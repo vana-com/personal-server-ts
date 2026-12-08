@@ -1,3 +1,4 @@
+import { isStreamAead } from "../../../core/src/stream-sync/stream-aead.js";
 import { createHash } from "node:crypto";
 import { keccak256, stringToHex } from "viem";
 import { endRequest } from "../../../core/src/test-utils/run-end.js";
@@ -643,6 +644,7 @@ it("locates a replicated head by its signed ciphertext digest and rejects substi
   const address = `${LOG}/${metadata.cipherSha256.slice(2)}`;
   const cipher = await w.innerBlobs.get(address);
   expect(cipher?.length).toBe(metadata.sizeBytes);
+  expect(isStreamAead(cipher!)).toBe(true);
 
   const reader = await w.device("reader", { replication: evidence });
   await reader.sync.apply();

@@ -1983,7 +1983,9 @@ async function snapshotRound(
       throw new Error(
         `publish: the log segment failed verification: ${verified.kind}`,
       );
-    const cipher = await held.keys.encrypt(scope, clear);
+    const cipher = held.replication
+      ? await held.keys.encryptPart(scope, clear)
+      : await held.keys.encrypt(scope, clear);
     clock.record("encode", encodeStart);
     for (const piece of outOfLine.pieces)
       await spool.add(piece.name, piece.cipher);

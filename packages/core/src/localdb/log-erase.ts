@@ -1,3 +1,4 @@
+import { isStreamAead } from "../stream-sync/stream-aead.js";
 // Physical erasure of a deleted connection's log objects from storage.
 //
 // A connection delete writes one fence: the control row's tombstone. It leaves
@@ -847,7 +848,8 @@ async function openSegment(
   if (
     locator &&
     (cipher.length !== locator.sizeBytes ||
-      ciphertextSha256(cipher) !== locator.cipherSha256)
+      ciphertextSha256(cipher) !== locator.cipherSha256 ||
+      !isStreamAead(cipher))
   )
     return "unreadable";
   const bytes = await deps.keys

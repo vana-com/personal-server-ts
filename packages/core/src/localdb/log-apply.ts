@@ -1,3 +1,4 @@
+import { isStreamAead } from "../stream-sync/stream-aead.js";
 import { logMember, sameHash } from "./log-replication-evidence.js";
 import { applyReplicatedLog } from "./log-replication-apply.js";
 import {
@@ -952,6 +953,8 @@ export async function fetchWireSegment(
       ciphertextSha256(cipher) !== locator.cipherSha256)
   )
     throw new Error("apply: log ciphertext differs from signed metadata");
+  if (locator && !isStreamAead(cipher))
+    throw new Error("apply: v3 log requires STREAM AEAD");
   const verified = await verifySegment(
     keccakOf(deps.streamCrypto),
     await deps.keys.decrypt(scope, cipher),

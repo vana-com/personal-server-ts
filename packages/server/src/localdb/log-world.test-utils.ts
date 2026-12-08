@@ -1,8 +1,13 @@
 import { randomBytes } from "node:crypto";
 import {
+  isStreamAead,
   openBytes,
   sealBytes,
 } from "../../../core/src/stream-sync/stream-aead.js";
+import {
+  decryptWithPassword,
+  encryptWithPassword,
+} from "@opendatalabs/vana-sdk/browser";
 import { testStampClock } from "../../../core/src/test-utils/stamp-clock.js";
 import type { DeleteDataPort } from "../../../core/src/ports/index.js";
 import type { SaveWorkAdmission } from "../../../core/src/localdb/save-work-admission.js";
@@ -298,14 +303,18 @@ export async function world(options: {
         namespaceHmac: async () => new Uint8Array(32),
         encrypt: async (_s, b) =>
           options.realCiphertext
-            ? sealBytes(new Uint8Array(32), b, randomBytes)
+            ? encryptWithPassword(b, "recovery fixture key")
             : b,
         encryptPart: async (_s, b) =>
-          options.realCiphertext
+          options.realCiphertext || hooks.replication
             ? sealBytes(new Uint8Array(32), b, randomBytes)
             : b,
         decrypt: async (_s, b) =>
-          options.realCiphertext ? openBytes(new Uint8Array(32), b) : b,
+          isStreamAead(b)
+            ? openBytes(new Uint8Array(32), b)
+            : options.realCiphertext
+              ? decryptWithPassword(b, "recovery fixture key")
+              : b,
       },
       signer: { signAddData: async () => "0x00" },
       logger: { info: () => {}, warn: () => {} },
