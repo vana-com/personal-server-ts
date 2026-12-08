@@ -10,8 +10,8 @@
 // what it cannot.
 //
 // This server derives one instance handle per source (`singleInstanceInventory` in
-// packages/server/src/pdpp/deployment.ts), so the cast's second instance cannot exist. A grant
-// that names it is refused by the server's own eligibility check and reads Not verified.
+// packages/server/src/pdpp/deployment.ts), so the cast's second instance cannot exist. The family
+// asks for no grant that names it, and the case reads Not verified.
 
 import type {
   ClientFixtureRecord,
@@ -52,7 +52,7 @@ const SCHEMA_DIALECT = "https://json-schema.org/draft/2020-12/schema";
 const PKCE_VERIFIER = "pdpp-conformance-verifier-0000000000000000000000000000";
 
 export const VANA_RESOURCES_LIMITS: readonly string[] = [
-  "This server derives one instance handle per source, so a grant that names a second instance is refused and the cases that need one read Not verified.",
+  "This server derives one instance handle per source, so the family asks for no grant that names a second instance and the cases that need one read Not verified.",
   "The family seeds its own fixture through the owner ingest and blob routes and restores it before each case.",
   "Sampled: every blob's media type is one the run uploaded (text/plain for the family blob, image/jpeg for the configured blob), so a pass on 4.10-1 or 8.L2367a shows the server returns a well-formed type it was given, not that it refuses an invalid one.",
   "Sampled: the fixture's frozen field floor is its primary key id alone, so a pass on 4.3-1, 8.L2223b or RS-30c shows the floor kept for a key field only.",
@@ -154,6 +154,60 @@ async function s256(verifier: string): Promise<string> {
   return Buffer.from(digest).toString("base64url");
 }
 
+/** A client token response: the bearer, the whole decoded body and its status. */
+interface Issued {
+  readonly response: Json;
+  readonly status: number;
+  readonly token: string;
+}
+
+/** Instance handles per stream name. */
+type HandlesByStream = Map<string, Set<string>>;
+
+function addHandles(into: HandlesByStream, stream: unknown, handles: readonly unknown[]): void {
+  const set = into.get(String(stream)) ?? new Set<string>();
+  for (const handle of handles) {
+    set.add(String(handle));
+  }
+  into.set(String(stream), set);
+}
+
+/** The handles each stream of the token response's PDPP grants gives the client (Core 1398). */
+function tokenResponseHandles(response: Json): HandlesByStream {
+  const handles: HandlesByStream = new Map();
+  const details = Array.isArray(response.authorization_details) ? response.authorization_details.map(object) : [];
+  for (const detail of details.filter(({ type }) => type === DATA_ACCESS_TYPE)) {
+    const { streams } = object(detail.grant);
+    for (const stream of Array.isArray(streams) ? streams.map(object) : []) {
+      addHandles(handles, stream.name, Array.isArray(stream.instance_ids) ? stream.instance_ids : []);
+    }
+  }
+  return handles;
+}
+
+/** The handles each stream's RS-side bindings name (Core 2002). */
+function boundHandles(bindings: readonly Json[]): HandlesByStream {
+  const handles: HandlesByStream = new Map();
+  for (const { stream, instance_id: handle } of bindings) {
+    addHandles(handles, stream, [handle]);
+  }
+  return handles;
+}
+
+/** Counts for the first stream whose handles differ between the two, or undefined when every stream agrees. */
+function handleDisagreement(
+  told: HandlesByStream,
+  bound: HandlesByStream
+): { readonly bound: number; readonly same: number; readonly told: number } | undefined {
+  return [...new Set([...told.keys(), ...bound.keys()])]
+    .map((stream) => {
+      const said = told.get(stream) ?? new Set<string>();
+      const kept = bound.get(stream) ?? new Set<string>();
+      return { told: said.size, bound: kept.size, same: [...said].filter((handle) => kept.has(handle)).length };
+    })
+    .find(({ told: said, bound: kept, same }) => same !== said || same !== kept);
+}
+
 export interface VanaResources {
   readonly family: ResourcesFamily;
   /** Learn the instance handle, mint the owner bearer and seed the fixture. Run once, before the cases. */
@@ -168,6 +222,9 @@ export function vanaResources(config: VanaResourcesConfig, http: Fetch = fetch):
   let owner: string | undefined;
   let data: ReturnType<typeof resourceData> | undefined;
   let blobId: string | undefined;
+  // The stored instance (`rs_instance`) each owner handle names, from the owner token's own bindings; undefined
+  // when the server's owner introspection carries none.
+  let ownerStored: Map<string, string> | undefined;
   // Keys (stream, instance, id) a case wrote that the seeded fixture does not hold; a reseed deletes them.
   const strayWrites = new Map<string, { stream: string; instance: string; key: string }>();
   const blobs: { bytes: Uint8Array; id: string; instanceId: string; recordId: string; contentType: string }[] = [];
@@ -231,6 +288,27 @@ export function vanaResources(config: VanaResourcesConfig, http: Fetch = fetch):
     return typeof artifact === "object" && artifact !== null && !Array.isArray(artifact)
       ? { status: response.status, artifact: artifact as Json }
       : { status: response.status };
+  };
+
+  /**
+   * The owner handle for each stored instance, from the owner token's own `pdpp_instance_bindings` (Core 2002:
+   * one `{ source_id, instance_id, rs_instance }` per instance in the owner's scope). Undefined when the
+   * introspection carries none. A stored instance two owner handles claim maps to neither.
+   */
+  const ownerBindings = async (bearer: string): Promise<Map<string, string> | undefined> => {
+    const { bindings } = await bindingsOf(bearer);
+    if (bindings === undefined || bindings.length === 0) {
+      return undefined;
+    }
+    const claims = new Map<string, Set<string>>();
+    for (const { source_id: source, instance_id: handle, rs_instance: stored } of bindings) {
+      if (typeof handle === "string" && typeof stored === "string" && (source === undefined || source === sourceId)) {
+        claims.set(stored, (claims.get(stored) ?? new Set()).add(handle));
+      }
+    }
+    return new Map(
+      [...claims].flatMap(([stored, handles]) => (handles.size === 1 ? [[stored, [...handles][0] as string]] : []))
+    );
   };
 
   /** The one instance handle the server's review publishes for the source. */
@@ -341,6 +419,7 @@ export function vanaResources(config: VanaResourcesConfig, http: Fetch = fetch):
   const prepare = async (): Promise<void> => {
     owner = await ownerBearer();
     family.ownerToken = owner;
+    ownerStored = await ownerBindings(owner);
     const first = await learnInstance(owner);
     // A second and an absent handle in the server's own form. The server serves neither.
     const [, subject = ""] = first.split(":");
@@ -370,8 +449,8 @@ export function vanaResources(config: VanaResourcesConfig, http: Fetch = fetch):
     }));
   };
 
-  /** Redeem an approved code as the pre-registered client, with the PKCE verifier. */
-  const redeem = async (code: string): Promise<string> => {
+  /** Redeem an approved code as the pre-registered client, with the PKCE verifier. The whole token response. */
+  const redeem = async (code: string): Promise<Issued> => {
     const exchanged = await http(`${base}/pdpp/v1/token`, {
       method: "POST",
       headers: { "content-type": "application/x-www-form-urlencoded" },
@@ -383,11 +462,11 @@ export function vanaResources(config: VanaResourcesConfig, http: Fetch = fetch):
         code_verifier: PKCE_VERIFIER,
       }).toString(),
     });
-    const token = object(await exchanged.json().catch(() => undefined));
-    if (!(exchanged.ok && typeof token.access_token === "string")) {
+    const response = object(await exchanged.json().catch(() => undefined));
+    if (!(exchanged.ok && typeof response.access_token === "string")) {
       throw new MissingFamilyInput(`A token for the approved grant (token ${exchanged.status})`);
     }
-    return token.access_token;
+    return { token: response.access_token, response, status: exchanged.status };
   };
 
   const grant = async (selections: readonly ResourceStreamSelection[]): Promise<ResourceGrant> => {
@@ -436,8 +515,9 @@ export function vanaResources(config: VanaResourcesConfig, http: Fetch = fetch):
         `A client grant the server approves for this selection (approve ${approved.status})`
       );
     }
-    const token = await redeem(code);
-    const handles = await servedHandles(token);
+    const issued = await redeem(code);
+    const { token } = issued;
+    const handles = await servedHandles(token, issued);
     return {
       grantId: approval.grant_id,
       token,
@@ -445,31 +525,76 @@ export function vanaResources(config: VanaResourcesConfig, http: Fetch = fetch):
     };
   };
 
-  /**
-   * The handle the client is served for each cast instance. The server gives a client pairwise handles (Core
-   * 1429), so a client read carries a handle the cast does not name. Its co-located introspection, called with
-   * the owner bearer as the RS would, reports in `pdpp_instance_bindings` the stored instance each handle names
-   * (`rs_instance`, Core 2002). This server names a stored instance by the owner's handle, which is the cast's
-   * own, so a binding maps a cast instance only when its `rs_instance` is exactly that handle, and only when
-   * every binding for it names one handle. Nothing is mapped by position.
-   */
-  const servedHandles = async (clientToken: string): Promise<Record<string, string>> => {
+  /** The RS-side bindings the co-located introspection reports for a token, read with the owner bearer as the RS would. */
+  const bindingsOf = async (token: string): Promise<{ readonly status: number; readonly bindings?: Json[] }> => {
     const response = await http(`${base}/pdpp/v1/introspect`, {
       method: "POST",
       headers: {
         authorization: `Bearer ${need(owner, "An owner bearer")}`,
         "content-type": "application/x-www-form-urlencoded",
       },
-      body: new URLSearchParams({ token: clientToken }).toString(),
+      body: new URLSearchParams({ token }).toString(),
     });
     const body = object(await response.json().catch(() => undefined));
-    const bindings = response.ok && Array.isArray(body.pdpp_instance_bindings) ? body.pdpp_instance_bindings : [];
+    return response.ok && Array.isArray(body.pdpp_instance_bindings)
+      ? { status: response.status, bindings: body.pdpp_instance_bindings.map(object) }
+      : { status: response.status };
+  };
+
+  /**
+   * The handle the client is served for each cast instance. The server gives a client pairwise handles (Core
+   * 1429), and the client learns them from the grant in its token response (`authorization_details[].grant.
+   * streams[].instance_ids`, Core 1398). The co-located introspection, called with the owner bearer as the RS
+   * would, reports in `pdpp_instance_bindings` the stored instance each of the client's handles names
+   * (`rs_instance`, Core 2002). Every stream must list the same handles in both; a difference is the server
+   * telling the client one thing and its RS another, and is a failure.
+   *
+   * A handle maps to a cast instance through the stored instance its binding names. The owner token's own
+   * bindings say which owner handle (the cast's) names that stored instance. Where the owner introspection
+   * carries no bindings (Core requires them only of a separated RS), a stored instance maps to a cast instance
+   * only when `rs_instance` is exactly that handle. A cast instance maps only when every binding for it names one
+   * handle. Nothing is mapped by position.
+   */
+  const servedHandles = async (clientToken: string, issued: Issued): Promise<Record<string, string>> => {
+    const { status, bindings } = await bindingsOf(clientToken);
+    if (bindings === undefined) {
+      return {};
+    }
+    const disagreement = handleDisagreement(tokenResponseHandles(issued.response), boundHandles(bindings));
+    if (disagreement !== undefined) {
+      throw new ObservedConformanceFailure(
+        "The instance handles the token response gave the client for a stream differ from the handles the server's own introspection binds for that grant.",
+        // Shape and counts only: the handles are the client's identifiers and are not published.
+        capturedExchanges(
+          {
+            request: { method: "POST", url: `${base}/pdpp/v1/token`, headerNames: ["content-type"] },
+            status: issued.status,
+            body: { tokenResponseHandleCount: disagreement.told },
+          },
+          {
+            request: {
+              method: "POST",
+              url: `${base}/pdpp/v1/introspect`,
+              headerNames: ["authorization", "content-type"],
+            },
+            status,
+            body: { bindingHandleCount: disagreement.bound, sameHandles: disagreement.same },
+          }
+        )
+      );
+    }
     const cast = new Set(Object.values(need(data, "The fixture seeded").cast.instances));
+    const castInstanceOf = (stored: string): string | undefined => {
+      if (ownerStored !== undefined) {
+        return ownerStored.get(stored);
+      }
+      return cast.has(stored) ? stored : undefined;
+    };
     const served = new Map<string, Set<string>>();
-    for (const entry of bindings) {
-      const { instance_id: handle, rs_instance: stored } = object(entry);
-      if (typeof handle === "string" && typeof stored === "string" && cast.has(stored)) {
-        served.set(stored, (served.get(stored) ?? new Set()).add(handle));
+    for (const { instance_id: handle, rs_instance: stored } of bindings) {
+      const instance = typeof stored === "string" ? castInstanceOf(stored) : undefined;
+      if (typeof handle === "string" && instance !== undefined && cast.has(instance)) {
+        served.set(instance, (served.get(instance) ?? new Set()).add(handle));
       }
     }
     return Object.fromEntries(

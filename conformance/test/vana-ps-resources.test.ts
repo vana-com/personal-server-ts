@@ -470,19 +470,41 @@ test("a patch whose current record could not be read is a missing input, not a p
   );
 });
 
-/** The fake server, with its co-located introspection answering the RS-side bindings given. */
+/**
+ * The fake server, with its co-located introspection answering the RS-side bindings given for a client token, and
+ * its token response naming the same handles per stream. Like the pinned server, the owner token's introspection
+ * carries no bindings.
+ */
 async function seededWithBindings(bindings: (token: string) => readonly Record<string, unknown>[]) {
   const server = fakeServer();
   const http = ((input: Parameters<typeof fetch>[0], init?: RequestInit) => {
     const request = new Request(input, init);
-    if (new URL(request.url).pathname !== "/pdpp/v1/introspect") {
+    const path = new URL(request.url).pathname;
+    if (path === "/pdpp/v1/token") {
+      return server.http(request).then(async (response) => {
+        const issued = (await response.json()) as { access_token: string };
+        const byStream = Map.groupBy(bindings(issued.access_token), ({ stream }) => String(stream));
+        const streams = [...byStream].map(([name, rows]) => ({
+          name,
+          instance_ids: rows.map((row) => row.instance_id),
+        }));
+        return Response.json({
+          ...issued,
+          authorization_details: [{ type: "https://pdpp.dev/data-access", grant: { streams } }],
+        });
+      });
+    }
+    if (path !== "/pdpp/v1/introspect") {
       return server.http(request);
     }
     return request.text().then((body) => {
       const token = new URLSearchParams(body).get("token") ?? "";
-      return request.headers.get("authorization") === `Bearer ${OWNER}`
-        ? Response.json({ active: true, pdpp_instance_bindings: bindings(token) })
-        : Response.json({ error: "invalid_client" }, { status: 401 });
+      if (request.headers.get("authorization") !== `Bearer ${OWNER}`) {
+        return Response.json({ error: "invalid_client" }, { status: 401 });
+      }
+      return token === OWNER
+        ? Response.json({ active: true, pdpp_token_kind: "owner" })
+        : Response.json({ active: true, pdpp_instance_bindings: bindings(token) });
     });
   }) as typeof fetch;
   const { family, prepare } = vanaResources(config, http);
