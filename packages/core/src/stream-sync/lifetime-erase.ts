@@ -39,11 +39,22 @@ export class StorageEraseRefusedError extends Error {
   }
 }
 
+/**
+ * What a confirmed lifetime erase proved. `neverStored` lists the addresses in
+ * this device's own inventory that Storage's signed `marked` list lacks.
+ */
+export interface LifetimeErasure {
+  /** Ciphertexts Storage deleted, as signed. */
+  readonly removed: number;
+  /** Ascending. Journaled before the PUT, never admitted by Storage. */
+  readonly neverStored: readonly string[];
+}
+
 export type EraseStorageLifetime = (
   lifetime: string,
   inventory: AsyncIterable<string>,
   signal?: AbortSignal,
-) => Promise<number>;
+) => Promise<LifetimeErasure>;
 
 async function waitForProgress(response: Response, signal?: AbortSignal) {
   const delay = await retryAfterMsOf(response);
@@ -62,7 +73,17 @@ async function waitForProgress(response: Response, signal?: AbortSignal) {
   });
 }
 
-/** Verify Storage's fixed-size signed statement and stream its address lists. */
+/**
+ * Verify Storage's fixed-size signed statement and stream its address lists.
+ *
+ * The statement also asserts that the lifetime path is fenced: Storage writes
+ * the fence before it inventories the path and refuses every later admission
+ * under it. So an address in the local inventory that `marked` lacks was never
+ * admitted and never can be (a crash or network failure after journaling and
+ * before Storage's create-only PUT). It is reported as `neverStored` and does
+ * not block confirmation. `removed ⊆ marked`, the signer, origin, path, counts
+ * and hashes stay mandatory.
+ */
 export function createStorageLifetimeEraser(input: {
   readonly endpoint: string;
   readonly audience?: string;
@@ -171,14 +192,15 @@ export function createStorageLifetimeEraser(input: {
 
     const local = inventory[Symbol.asyncIterator]();
     const removed = addresses("removed");
+    const neverStored: string[] = [];
     try {
       let expected = await local.next();
       let deleted = await removed.next();
       for await (const mark of addresses("marked")) {
-        if (!expected.done && expected.value < mark)
-          throw new Error(
-            "Storage erase statement is missing an inventoried address",
-          );
+        while (!expected.done && expected.value < mark) {
+          neverStored.push(expected.value);
+          expected = await local.next();
+        }
         if (!deleted.done && deleted.value < mark)
           throw new Error(
             "Storage erase statement is missing a removed address from the marked list",
@@ -188,11 +210,13 @@ export function createStorageLifetimeEraser(input: {
         if (!deleted.done && deleted.value === mark)
           deleted = await removed.next();
       }
-      if (!expected.done || !deleted.done)
+      for (; !expected.done; expected = await local.next())
+        neverStored.push(expected.value);
+      if (!deleted.done)
         throw new Error(
-          "Storage erase statement is missing an inventoried or removed address",
+          "Storage erase statement is missing a removed address from the marked list",
         );
-      return statement.removedCount;
+      return { removed: statement.removedCount, neverStored };
     } finally {
       await local.return?.();
       await removed.return(undefined);

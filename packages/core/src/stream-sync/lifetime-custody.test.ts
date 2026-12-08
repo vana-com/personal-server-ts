@@ -93,6 +93,9 @@ const digest = reference.cipherSha256.slice(2);
 const earlier = "0".repeat(64);
 const path = `/v1/chains/1480/replication-v1/${ownerAddress}/${ciphertextSha256(new TextEncoder().encode(lifetime)).slice(2)}`;
 
+const between = "0".repeat(63) + "1";
+const after = "f".repeat(64);
+
 const hashList = (addresses: readonly string[]) =>
   ciphertextSha256(
     new TextEncoder().encode(addresses.map((a) => a + "\n").join("")),
@@ -103,7 +106,7 @@ const inventory = async function* (addresses: readonly string[]) {
 
 it.each([
   "verified",
-  "missing",
+  "neverStored",
   "signer",
   "origin",
   "path",
@@ -166,12 +169,20 @@ it.each([
         });
       },
     });
+    expect(between > earlier && between < digest).toBe(true);
     const result = erase(
       lifetime,
-      inventory([scenario === "missing" ? "f".repeat(64) : digest]),
+      inventory(
+        scenario === "neverStored" ? [between, digest, after] : [digest],
+      ),
     );
-    if (scenario === "verified") {
-      await expect(result).resolves.toBe(1);
+    if (scenario === "verified" || scenario === "neverStored") {
+      // Storage never admitted these two: the signed statement proves the
+      // lifetime is fenced, so they do not block confirmation.
+      await expect(result).resolves.toEqual({
+        removed: 1,
+        neverStored: scenario === "neverStored" ? [between, after] : [],
+      });
       expect(requests).toEqual(["DELETE", "DELETE", "GET", "GET", "GET"]);
       expect(signRequest.mock.calls.map(([input]) => input)).toEqual(
         requests.map((method) => ({ aud: origin, method, uri: path })),

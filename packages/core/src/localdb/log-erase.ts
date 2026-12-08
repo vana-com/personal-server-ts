@@ -302,6 +302,12 @@ export type ErasureOutcome =
       readonly retained: number;
       readonly unenumerated: number;
       /**
+       * Replicated lifetime only: digests this device journaled before a PUT
+       * that Storage never admitted. The signed statement proves the lifetime
+       * is fenced, so they are not stored and do not block confirmation.
+       */
+      readonly neverStored?: readonly string[];
+      /**
        * Whether this device's own evidence covers the log: it enumerated every
        * object the log's head reaches before it deleted any of them
        * (`RetainedPieces.enumerated`), or the registry shows the log never
@@ -468,6 +474,10 @@ function report(deps: LogErasureDeps, connector: string, o: ErasureOutcome) {
         deleted: o.deleted,
         retained: o.retained,
         unenumerated: o.unenumerated,
+        ...(o.neverStored?.length && {
+          neverStored: o.neverStored.length,
+          neverStoredAddresses: o.neverStored,
+        }),
       },
       "stream sync: erased a deleted connection's log objects",
     );
@@ -645,11 +655,12 @@ async function eraseOne(
         replicas.map(({ name }) => name),
       );
       try {
-        const deleted = await deps.eraseStorageLifetime(control, known, signal);
+        const erasure = await deps.eraseStorageLifetime(control, known, signal);
         await deps.custodyInventory.confirmErased(control, tombstone);
         return {
           kind: "erased",
-          deleted,
+          deleted: erasure.removed,
+          neverStored: erasure.neverStored,
           retained: 0,
           unenumerated: 0,
           witnessed: true,

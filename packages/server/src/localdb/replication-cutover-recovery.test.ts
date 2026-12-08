@@ -9,7 +9,13 @@ import { GatewayCutoverRefusedError } from "../../../core/src/localdb/log-gatewa
 import type { StreamLogMetadata } from "../../../core/src/stream-sync/log-metadata.js";
 import { createGatewayStreamLogEvidence } from "../../../core/src/localdb/log-gateway-evidence.js";
 import { afterEach, expect, it, vi } from "vitest";
+import { createHash } from "node:crypto";
 import { zeroHash } from "viem";
+import { privateKeyToAccount } from "viem/accounts";
+import {
+  createStorageLifetimeEraser,
+  type EraseStorageLifetime,
+} from "../../../core/src/stream-sync/lifetime-erase.js";
 import { endRequest } from "../../../core/src/test-utils/run-end.js";
 import { TOMBSTONE_DATA_HASH } from "../../../core/src/sync/tombstone.js";
 import {
@@ -226,10 +232,17 @@ it.each([
   { scenario: "reconnects after confirmed erasure", large: false },
   {
     scenario:
+      "reconnects after Storage confirms a lifetime with a digest it never admitted",
+    large: false,
+    neverStored: true,
+  },
+  {
+    scenario:
       "preserves large keys and withholds confirmation for retained legacy pieces",
     large: true,
   },
-])("recovers an accepted seed and $scenario", async ({ large }) => {
+])("recovers an accepted seed and $scenario", async (row) => {
+  const { large, neverStored } = row;
   const w = await world({
     streams: 1,
     ...(large && { partTargetBytes: 4096 }),
@@ -394,6 +407,46 @@ it.each([
     missing: [...names],
     failed: [],
   });
+  // The real verifier against a fake Storage that signs v2 statements for the
+  // addresses the fake custody admitted.
+  const storageSigner = privateKeyToAccount(`0x${"11".repeat(32)}`);
+  const storageOrigin = "https://storage.example";
+  let erasing = "";
+  let erasure: Awaited<ReturnType<EraseStorageLifetime>> | undefined;
+  const listHash = (list: readonly string[]) =>
+    `0x${createHash("sha256")
+      .update(list.map((digest) => digest + "\n").join(""))
+      .digest("hex")}`;
+  const storageEraser = createStorageLifetimeEraser({
+    endpoint: storageOrigin,
+    chainId: 1480,
+    ownerAddress: OWNER,
+    ownerRequestSigner: { signRequest: async () => "owner-signed" },
+    storageEraseSigner: storageSigner.address,
+    async fetch(input, init) {
+      if (!allowErasure) return new Response(null, { status: 503 });
+      const url = new URL(String(input));
+      const marked = [...(addresses.get(erasing) ?? [])].sort();
+      if (init?.method === "GET")
+        return Response.json({ addresses: marked, next: null });
+      for (const digest of marked) objects.delete(`0x${digest}`);
+      const statement = {
+        type: "vana-storage/replication-erase-v2",
+        origin: storageOrigin,
+        path: url.pathname,
+        removedCount: marked.length,
+        markedCount: marked.length,
+        removedSha256: listHash(marked),
+        markedSha256: listHash(marked),
+      };
+      return Response.json({
+        statement,
+        signature: await storageSigner.signMessage({
+          message: JSON.stringify(statement),
+        }),
+      });
+    },
+  });
   const writer = await w.device("writer", {
     dbFile: tempDbFile(),
     keyPieceBudget,
@@ -414,11 +467,16 @@ it.each([
       finality,
       versions,
       objects: { tombstone: w.tombstone, deleteBlobVersions },
-      eraseStorageLifetime: async (scope) => {
+      eraseStorageLifetime: async (scope, inventory, signal) => {
+        if (neverStored) {
+          erasing = scope;
+          erasure = await storageEraser(scope, inventory, signal);
+          return erasure;
+        }
         if (!allowErasure) throw new Error("Storage confirmation pending");
         const digests = addresses.get(scope) ?? new Set<string>();
         for (const digest of digests) objects.delete(`0x${digest}`);
-        return digests.size;
+        return { removed: digests.size, neverStored: [] };
       },
     }),
   });
@@ -560,6 +618,15 @@ it.each([
   ).rejects.toMatchObject({ code: "delete_pending" });
   expect(attempts).toHaveLength(2);
 
+  // A digest journaled before a PUT that never reached Storage.
+  const neverAdmitted = "00".repeat(32);
+  if (neverStored)
+    await reopened.db.batch([
+      {
+        sql: "INSERT INTO log_custody_inventory(lifetime, digest, uploaded) VALUES (?, ?, 0)",
+        params: [lifetime, neverAdmitted],
+      },
+    ]);
   allowErasure = true;
   if (large) {
     await vi.waitFor(async () => {
@@ -579,6 +646,11 @@ it.each([
           [CONNECTOR, lifetime.split("~").at(-1)!],
         ),
       ).toHaveLength(1);
+    });
+  if (neverStored)
+    expect(erasure).toEqual({
+      removed: addresses.get(lifetime)!.size,
+      neverStored: [neverAdmitted],
     });
   const fresh = await writer.restart();
   loseReply = true;
