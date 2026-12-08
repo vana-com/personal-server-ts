@@ -1938,10 +1938,26 @@ export function createPsLiteRuntime(
           if (!owner)
             return errorResponse(404, "RUN_NOT_FOUND", "Run not found");
           try {
+            const { intake } = await options.localSync();
+            const connectionId = url.searchParams.get("connectionId");
+            const endSha256 = url.searchParams.get("endSha256");
+            if (connectionId !== null || endSha256 !== null) {
+              return jsonResponse(
+                (connectionId &&
+                  endSha256 &&
+                  (await intake.exactRunPublication?.(
+                    {
+                      runId: runPublication[1],
+                      ownerAddress: owner,
+                      connectionId,
+                      endSha256,
+                    },
+                    request.signal,
+                  ))) || { state: "unknown" },
+              );
+            }
             return jsonResponse(
-              await (
-                await options.localSync()
-              ).intake.publicationStatus(runPublication[1], { owner }),
+              await intake.publicationStatus(runPublication[1], { owner }),
             );
           } catch (err) {
             if (

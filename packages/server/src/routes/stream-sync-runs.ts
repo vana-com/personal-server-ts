@@ -48,20 +48,27 @@ export interface StreamSyncRunsRouteDeps {
   blobs?: BlobStore;
 }
 
-async function body(c: Context, limit: number): Promise<unknown> {
+async function jsonBody(c: Context, limit: number) {
   const declared = Number(c.req.header("content-length") ?? 0);
   if (declared > limit) {
     throw new RunIntakeError("invalid_request", "the body is too large");
   }
-  const text = await c.req.text();
-  if (text.length > limit) {
+  const bytes = new Uint8Array(await c.req.arrayBuffer());
+  if (bytes.byteLength > limit) {
     throw new RunIntakeError("invalid_request", "the body is too large");
   }
   try {
-    return JSON.parse(text);
+    return {
+      value: JSON.parse(new TextDecoder().decode(bytes)) as unknown,
+      bytes,
+    };
   } catch {
     throw new RunIntakeError("invalid_request", "the body is not JSON");
   }
+}
+
+async function body(c: Context, limit: number): Promise<unknown> {
+  return (await jsonBody(c, limit)).value;
 }
 
 export function streamSyncRunsRoutes(deps: StreamSyncRunsRouteDeps): Hono {
@@ -174,14 +181,34 @@ export function streamSyncRunsRoutes(deps: StreamSyncRunsRouteDeps): Hono {
   // observation body; both transports use the same validation and finish owner.
   // Raw key inventories scale with batches, so reuse the existing ingest ceiling.
   app.post("/:runId/end", (c) =>
-    answer(c, async () =>
-      intake.end(
+    answer(c, async () => {
+      const { value, bytes } = await jsonBody(c, MAX_BATCH_REQUEST_BYTES);
+      return intake.end(
         c.req.param("runId"),
-        (await body(c, MAX_BATCH_REQUEST_BYTES)) as Parameters<
-          typeof intake.end
-        >[1],
-      ),
-    ),
+        value as Parameters<typeof intake.end>[1],
+        bytes,
+      );
+    }),
+  );
+  app.get("/:runId/publication", (c) =>
+    answer(c, async () => {
+      const ownerAddress = deps.serverOwner;
+      if (!ownerAddress) return { state: "unknown" };
+      const connectionId = c.req.query("connectionId");
+      const endSha256 = c.req.query("endSha256");
+      if (!connectionId || !endSha256) return { state: "unknown" };
+      return (
+        (await intake.exactRunPublication?.(
+          {
+            runId: c.req.param("runId"),
+            ownerAddress,
+            connectionId,
+            endSha256,
+          },
+          c.req.raw.signal,
+        )) ?? { state: "unknown" }
+      );
+    }),
   );
   app.post("/:runId/abort", (c) =>
     answer(c, async () => {

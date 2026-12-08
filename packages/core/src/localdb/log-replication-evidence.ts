@@ -1,3 +1,4 @@
+import type { ExactRunEvidencePort } from "../stream-sync/intake.js";
 import type { SignedRegistryBatch } from "../stream-sync/ports.js";
 
 /** The exact Stream Sync slot whose evidence is requested. Registry heads
@@ -42,15 +43,19 @@ export type StreamLogSlotEvidence =
   | {
       readonly kind: "receipt";
       readonly receipt: StreamLogAcceptance;
+      /** Metadata preimage from exact-version inventory. Verify before use. */
+      readonly metadata?: unknown;
       readonly retryable?: true;
     };
 
 export interface StreamLogReplicationEvidence {
   readonly environment: string;
   readonly writer?: StreamLogReplicationWriter;
+  readonly exactRunEvidence?: ExactRunEvidencePort;
   readSlot(
     slot: StreamLogSlot,
     attemptId?: string,
+    signal?: AbortSignal,
   ): Promise<StreamLogSlotEvidence>;
   /** Authenticate the complete ordered acceptance and any final disposition
    * using the Gateway key for this environment. */
@@ -90,6 +95,7 @@ export function logMember(
 
 export interface StreamLogAttempt extends StreamLogSlot {
   readonly attemptId: `0x${string}`;
+  readonly predecessor: StreamLogAcceptance["predecessor"];
   readonly control: StreamLogCommitment;
   readonly suppressionCount: number;
   readonly cutover?: {
@@ -97,6 +103,8 @@ export interface StreamLogAttempt extends StreamLogSlot {
     readonly head: StreamLogCommitment;
   };
   readonly request: SignedRegistryBatch;
+  /** Prepared transport body when the writer has a wire protocol. */
+  readonly wireBody?: string;
 }
 
 export interface StreamLogReplicationWriter {
@@ -104,6 +112,9 @@ export interface StreamLogReplicationWriter {
    * lifetime. It may be different from the device that created the attempt. */
   canSubmit(attempt: StreamLogAttempt): Promise<boolean>;
   cutover?(slot: StreamLogSlot): Promise<StreamLogAttempt["cutover"]>;
+  /** Assemble the request before custody. An adopter may sign the same
+   * commitments as its own writer once, before retaining its new body. */
+  prepareBody?(attempt: StreamLogAttempt, adopted?: true): Promise<string>;
   /** Submit the exact group with replication protocol authorization. The
    * adapter may renew request authentication for the device doing the send.
    * An ambiguous response leaves the durable attempt unresolved. */

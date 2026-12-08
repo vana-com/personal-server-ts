@@ -373,7 +373,7 @@
     {
       "path": "/v1/stream-sync/runs",
       "hosts": ["server"],
-      "methods": ["POST", "PUT"]
+      "methods": ["GET", "POST", "PUT"]
     },
     {
       "path": "/v1/stream-sync/seed",

@@ -191,6 +191,7 @@ export function createGatewayStreamLogEvidence(input: {
   readonly rpc: StreamLogFinalityRpc;
   readonly writerAuthority: StreamLogReplicationEvidence["writerAuthority"];
   readonly writer?: StreamLogReplicationEvidence["writer"];
+  readonly exactRunEvidence?: StreamLogReplicationEvidence["exactRunEvidence"];
 }): StreamLogReplicationEvidence {
   const environment = `${input.origin}:${input.chainId}:${input.registry.toLowerCase()}`;
   const domain = {
@@ -299,11 +300,13 @@ export function createGatewayStreamLogEvidence(input: {
     verifyReceipt: authentic,
     writerAuthority: input.writerAuthority,
     writer: input.writer,
-    async readSlot(target, attemptId) {
+    exactRunEvidence: input.exactRunEvidence,
+    async readSlot(target, attemptId, signal) {
       try {
         const { data } = await input.inventory.page(target.scope, {
           after: String(target.position - 1),
           limit: 1,
+          signal,
         });
         if (
           data.scope !== target.scope ||
@@ -338,7 +341,12 @@ export function createGatewayStreamLogEvidence(input: {
           row.status === "failed" &&
           !receipt.disposition &&
           (await slotAbsent(owner, target.scope, target.position));
-        return { kind: "receipt", receipt, ...(retry && { retryable: true }) };
+        return {
+          kind: "receipt",
+          receipt,
+          metadata: row.metadata,
+          ...(retry && { retryable: true }),
+        };
       } catch {
         return { kind: "unknown" };
       }
