@@ -1,5 +1,8 @@
 import { LOG_CUSTODY_INVENTORY_SCHEMA } from "./log-custody-inventory.js";
-import { LOG_CUTOVER_SCHEMA } from "./log-cutover-state.js";
+import {
+  LOG_CUTOVER_SCHEMA,
+  LOG_RECONNECT_SCHEMA,
+} from "./log-cutover-state.js";
 import { LOG_ATTACHMENTS_SCHEMA } from "./log-attachments.js";
 import { LOG_OWNER_SUPPRESSION_SCHEMA } from "./log-owner-suppression.js";
 import { LOG_FINALIZED_SCHEMA } from "./log-finalized-view.js";
@@ -839,6 +842,7 @@ END`,
   LOG_ATTACHMENTS_SCHEMA,
   LOG_CUTOVER_SCHEMA,
   LOG_CUSTODY_INVENTORY_SCHEMA,
+  LOG_RECONNECT_SCHEMA,
 ];
 
 export const LOG_APPLY_JOURNAL_VERSION =

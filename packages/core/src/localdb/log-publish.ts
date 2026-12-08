@@ -402,7 +402,7 @@ export async function publishLog(
   if (
     deps.cutover &&
     !replication &&
-    (await readAttempt(deps.db, connectionId))?.cutover
+    (await readAttempt(deps.db, connectionId))
   )
     return [];
   deps = { ...deps, replication };
@@ -781,7 +781,7 @@ async function retainReplicatedCandidate(
   head: ControlRead,
   predecessor: StreamLogAttempt["predecessor"],
   assertLive?: CheckPublicationFence,
-  seedBasis?: StreamLogCutover,
+  seedBasis?: StreamLogCutover | null,
 ): Promise<StreamLogAttempt> {
   const scope = logScope(candidate.connector, candidate.ns);
   const control = controlScope(candidate.connector, candidate.ns);
@@ -828,7 +828,8 @@ async function retainReplicatedCandidate(
       generation: candidate.generation,
       owner: held.ownerAddress,
     };
-    const cutover = seedBasis ?? (await writer.cutover?.(slot));
+    const cutover =
+      seedBasis === undefined ? await writer.cutover?.(slot) : seedBasis;
     const attempt: StreamLogAttempt = {
       ...slot,
       ...(cutover && { cutover }),
@@ -871,13 +872,14 @@ async function retainReplicatedCandidate(
   }
 }
 
-/** Run the ordinary pending-work planner against the verified legacy basis,
- * but seal its position-one output under the new lifetime. */
+/** Seal a position-one seed with the ordinary planner. Cutover supplies a
+ * verified legacy basis. Reconnect plans against a fresh, empty connection.
+ */
 export async function prepareSeedAttempt(
   held: LocalSyncDeps,
   id: string,
   ns: string,
-  cutover: StreamLogCutover,
+  cutover?: StreamLogCutover,
   assertLive?: CheckPublicationFence,
 ): Promise<StreamLogAttempt | null> {
   const writer = held.replication?.writer;
@@ -898,7 +900,7 @@ export async function prepareSeedAttempt(
       { found: false },
       null,
       assertLive,
-      cutover,
+      cutover ?? null,
     );
   } finally {
     await turn.candidate.discard();
