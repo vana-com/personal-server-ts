@@ -1,12 +1,13 @@
 import { sha256 } from "@noble/hashes/sha2";
 import { bytesToHex } from "@noble/hashes/utils";
+import { replicationForConnection } from "./log-cutover-state.js";
 import {
   controlScope,
   type ControlRead,
   type LogStreamMeta,
 } from "@opendatalabs/personal-server-ts-stream-sync";
 import type { LocalSyncDeps } from "./deps.js";
-import { readerOf, type SqlStatement } from "./driver.js";
+import { readerOf, type SqlReader, type SqlStatement } from "./driver.js";
 import { operationStatements, type PreparedOperation } from "./log-batch.js";
 import { releaseUnheldApplyPayloads } from "./log-scratch.js";
 import {
@@ -76,19 +77,6 @@ export const OWNER_RECORD_ACCEPTANCE_SCHEMA = [
   "DROP VIEW log_accepted_records",
   "ALTER TABLE log_final_records ADD COLUMN accepted_at INTEGER",
   "ALTER TABLE log_preview_records ADD COLUMN accepted_at INTEGER",
-  // Provisional rows already have their verified receipts and operations.
-  // Older finalized slots retain only the most recent receipt per connection.
-  `UPDATE log_preview_records AS r SET accepted_at=(
-    SELECT json_extract(s.receipt,'$.acceptedAt')
-    FROM log_preview_segments s, json_each(s.operations) op
-    WHERE s.connection_id=r.connection_id AND json_extract(op.value,'$.kind')='upsert'
-      AND json_extract(op.value,'$.stream')=r.stream
-      AND json_extract(op.value,'$.pkHash')=r.pk_hash
-      AND json_extract(op.value,'$.stampO')=r.stamp_o
-      AND json_extract(op.value,'$.stampR')=r.stamp_r
-      AND json_extract(op.value,'$.ordinal')=r.stamp_n
-      AND json_extract(op.value,'$.bodySha256')=r.body_sha256
-    ORDER BY s.position LIMIT 1)`,
   // Keep the existing grant-facing view shape.
   `CREATE VIEW log_accepted_records AS
     SELECT ${recordColumns} FROM log_final_records f
@@ -96,6 +84,43 @@ export const OWNER_RECORD_ACCEPTANCE_SCHEMA = [
       WHERE p.connection_id=f.connection_id AND p.stream=f.stream AND p.pk_hash=f.pk_hash)
     UNION ALL SELECT ${recordColumns} FROM log_preview_records`,
 ];
+
+/** Recover the first verified acceptance of each still-visible legacy preview row. */
+export async function backfillPreviewAcceptance(
+  db: SqlReader,
+): Promise<SqlStatement[]> {
+  const segments = await db.query<{
+    connection_id: string;
+    receipt: string;
+    operations: string;
+  }>(
+    "SELECT connection_id,receipt,operations FROM log_preview_segments ORDER BY position",
+  );
+  const statements: SqlStatement[] = [];
+  for (const segment of segments) {
+    const receipt = JSON.parse(segment.receipt) as StreamLogAcceptance;
+    const operations = JSON.parse(segment.operations) as PreparedOperation[];
+    for (const operation of operations) {
+      if (operation.kind !== "upsert") continue;
+      statements.push({
+        sql: `UPDATE log_preview_records SET accepted_at=?
+          WHERE accepted_at IS NULL AND connection_id=? AND stream=? AND pk_hash=?
+            AND stamp_o=? AND stamp_r=? AND stamp_n=? AND body_sha256=?`,
+        params: [
+          receipt.acceptedAt,
+          segment.connection_id,
+          operation.stream,
+          operation.pkHash,
+          operation.stampO,
+          operation.stampR,
+          operation.ordinal,
+          operation.bodySha256,
+        ],
+      });
+    }
+  }
+  return statements;
+}
 
 export interface LogPreview {
   readonly receipt: StreamLogAcceptance;
@@ -263,6 +288,8 @@ export async function eligibleSuffix(
     [connectionId],
   );
   if (held.length === 0) return "";
+  const replication = await replicationForConnection(deps, connectionId);
+  if (!replication) return null;
   const { connector, ns, generation } = held[0]!;
   let control: ControlRead;
   try {
@@ -275,7 +302,7 @@ export async function eligibleSuffix(
     if (
       receipt.generation !== generation ||
       !sameControl(receipt, control) ||
-      (await deps.replication!.writerAuthority(receipt)) !== "current"
+      (await replication.writerAuthority(receipt)) !== "current"
     )
       return null;
   }
@@ -296,9 +323,9 @@ function ownerRows(
   stream: string,
 ) {
   return {
-    params: [stream, JSON.stringify(targets)],
+    params: targets.flatMap(({ id, suffix }) => [id, stream, suffix]),
     cte: `owner_targets(connection_id,stream,suffix) AS (
-        SELECT json_extract(value,'$.id'),?,json_extract(value,'$.suffix') FROM json_each(?)
+        VALUES ${targets.map(() => "(?,?,?)").join(",")}
       ),
       owner_active AS (
         SELECT t.connection_id,t.stream,t.suffix=(SELECT p.receipt FROM log_preview_segments p
@@ -306,6 +333,8 @@ function ownerRows(
         FROM owner_targets t JOIN connections c USING(connection_id)
         WHERE c.control_state IN ('active','absent') AND c.deleted_at IS NULL
           AND NOT EXISTS (SELECT 1 FROM delete_intents d WHERE d.connector=c.connector)
+          AND NOT EXISTS (SELECT 1 FROM log_cutovers co
+            WHERE co.legacy_id=c.connection_id OR (co.lifetime=c.connection_id AND co.erased_at_version IS NOT NULL))
       ), owner_records AS (
         SELECT r.connection_id,r.stream,r.record_key,r.pk_hash,r.body,${seenStamp("r.").o} AS stamp_o,
           CASE WHEN ${finalized} THEN 'finalized' ELSE 'local' END AS confirmation,
@@ -390,8 +419,8 @@ export function createOwnerRecordQuery(
           (SELECT seq FROM sqlite_sequence WHERE name='record_changes') AS working,
           (SELECT seq FROM sqlite_sequence WHERE name='log_preview_changes') AS preview,
           (SELECT seq FROM sqlite_sequence WHERE name='log_final_changes') AS finalized,
-          (SELECT COUNT(*) FROM log_owner_suppression WHERE connection_id IN (SELECT value FROM json_each(?))) AS suppression`,
-        [JSON.stringify(connectionIds)],
+          (SELECT COUNT(*) FROM log_owner_suppression WHERE connection_id IN (${connectionIds.map(() => "?").join(",")})) AS suppression`,
+        connectionIds,
       );
       return {
         ...ownerRows(targets, stream),
@@ -403,7 +432,7 @@ export function createOwnerRecordQuery(
     async getRecord(
       input: Parameters<RecordQuery["getRecord"]>[0],
     ): Promise<OwnerRecord | null> {
-      if (!deps.replication) {
+      if (!(await replicationForConnection(deps, input.connectionId))) {
         const row = await canonical.getRecord(input);
         return row && { ...row, confirmation: "finalized", acceptedAt: null };
       }
@@ -429,7 +458,7 @@ export function createOwnerRecordQuery(
       readonly hasMore: boolean;
     }> {
       const limit = Math.max(1, Math.min(100, Math.trunc(input.limit ?? 25)));
-      if (!deps.replication) {
+      if (!(await replicationForConnection(deps, input.connectionId))) {
         const page = await canonical.listRecords({
           connectionId: input.connectionId,
           stream: input.stream,

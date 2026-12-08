@@ -1,5 +1,8 @@
-import { isStreamAead } from "../stream-sync/stream-aead.js";
+import type { EraseStorageLifetime } from "../stream-sync/lifetime-erase.js";
+import type { custodyInventoryIn } from "./log-custody-inventory.js";
 // Physical erasure of a deleted connection's log objects from storage.
+// Replicated lifetimes use Storage's lifetime-wide fence and signed receipt.
+// The remaining algorithm describes legacy log objects.
 //
 // A connection delete writes one fence: the control row's tombstone. It leaves
 // the connection's encrypted objects in storage (segments `s-<hex>`, snapshot
@@ -94,7 +97,6 @@ import type { DeleteDataPort } from "../ports/index.js";
 import type { SqlDriver } from "./driver.js";
 import {
   ciphertextLogMetadata,
-  ciphertextSha256,
   streamLogMetadataHash,
 } from "../stream-sync/log-metadata.js";
 import { keccakOf, type StreamCryptoPort } from "../stream-sync/crypto-port.js";
@@ -237,6 +239,8 @@ export interface LogErasureDeps {
   readonly streamCrypto?: StreamCryptoPort;
   readonly objects: LogObjectEraser & Pick<DeleteDataPort, "tombstone">;
   readonly retained: RetainedPieces;
+  readonly custodyInventory?: ReturnType<typeof custodyInventoryIn>;
+  readonly eraseStorageLifetime?: EraseStorageLifetime;
   readonly logger: {
     info(obj: Record<string, unknown>, msg?: string): void;
     warn(obj: Record<string, unknown>, msg?: string): void;
@@ -246,7 +250,7 @@ export interface LogErasureDeps {
 /** What a host supplies to erase; the rest of `LogErasureDeps` is the sync's own. */
 export type LogErasurePorts = Pick<
   LogErasureDeps,
-  "versions" | "finality" | "objects"
+  "versions" | "finality" | "objects" | "eraseStorageLifetime"
 >;
 
 /**
@@ -461,7 +465,7 @@ function report(deps: LogErasureDeps, connector: string, o: ErasureOutcome) {
         retained: o.retained,
         unenumerated: o.unenumerated,
       },
-      "stream sync: erased a deleted connection's log objects, not its body pieces",
+      "stream sync: erased a deleted connection's log objects",
     );
   else
     deps.logger.warn(
@@ -611,6 +615,56 @@ async function eraseOne(
       await stillTombstoned(deps, target, signal);
       return null;
     };
+
+    const replicas = [...locators.values()].filter(({ locator }) => locator);
+    if (replicas.length || (await deps.custodyInventory?.known(control))) {
+      if (!deps.eraseStorageLifetime || !deps.custodyInventory)
+        return {
+          kind: "pending",
+          why: "storage",
+          detail: "owner-authorized Storage erasure is unavailable",
+        };
+      if (
+        replicas.length !== locators.size ||
+        (headObject && !headObject.locator)
+      )
+        return {
+          kind: "pending",
+          why: "inventory",
+          detail: "replication log ciphertext inventory is incomplete",
+        };
+      const ending = await endLog();
+      if (ending !== null) return ending;
+
+      const known = new Map(
+        (await deps.custodyInventory.close(control)).map((object) => [
+          object.digest,
+          object,
+        ]),
+      );
+      for (const { name } of replicas)
+        known.set(name, { digest: name, uploaded: true });
+      try {
+        const deleted = await deps.eraseStorageLifetime(
+          control,
+          [...known.values()],
+          signal,
+        );
+        return {
+          kind: "erased",
+          deleted,
+          retained: 0,
+          unenumerated: 0,
+          witnessed: true,
+        };
+      } catch (error) {
+        return {
+          kind: "pending",
+          why: "storage",
+          detail: error instanceof Error ? error.message : String(error),
+        };
+      }
+    }
 
     // Every object is found by the name its bytes hash to: the registry's
     // data hashes name the segments, and a verified segment names its parts.
@@ -849,14 +903,6 @@ async function openSegment(
 ): Promise<WireSegment | "absent" | "unreadable"> {
   const cipher = await deps.blobs.get(`${scope}/${expected.name}`);
   if (cipher === null) return "absent";
-  const locator = expected.locator;
-  if (
-    locator &&
-    (cipher.length !== locator.sizeBytes ||
-      ciphertextSha256(cipher) !== locator.cipherSha256 ||
-      !isStreamAead(cipher))
-  )
-    return "unreadable";
   const bytes = await deps.keys
     .decrypt(scope, cipher)
     .catch(() => "unreadable" as const);

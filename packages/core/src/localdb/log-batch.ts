@@ -192,7 +192,13 @@ export type PreparedOperation<Text = PreparedText> =
 type PayloadStage = {
   readonly deps: Pick<
     LocalSyncDeps,
-    "db" | "newOp" | "blobs" | "keys" | "keyPieceBudget" | "streamCrypto"
+    | "db"
+    | "newOp"
+    | "blobs"
+    | "keys"
+    | "keyPieceBudget"
+    | "streamCrypto"
+    | "replication"
   >;
   readonly connectionId: string;
   readonly scope: string;

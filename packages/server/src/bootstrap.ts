@@ -1,3 +1,4 @@
+import type { Address } from "viem";
 import {
   createLegacyRetireRemote,
   type LegacyRetirePipelinePorts,
@@ -11,6 +12,10 @@ import {
   modeFrom,
   openLocalDb,
   pendingBlobsFrom,
+  createGatewayReplicationCutover,
+  pinGatewayStreamLogEvidence,
+  type SeedReplicationLifetime,
+  type StreamSyncReplicationHost,
   connectionQueue,
   DEFAULT_KEY_PIECE_BUDGET,
   type LegacyDeletePorts,
@@ -240,6 +245,7 @@ import {
   createGatewayStreamSyncRegistry,
   withRegistryObservations,
   createRegistryStampClock,
+  createStorageLifetimeEraser,
   manifestArtifactResolver,
   manifestDigestFinder,
   createStorageStreamSyncBlobs,
@@ -281,6 +287,7 @@ export interface ServerContext {
   streamSyncWriter: null;
   /** Owner/network database composition; absent for enclaves and unconfigured owners. */
   getLocalSync?: () => Promise<LocalSync>;
+  seedReplicationLifetime: SeedReplicationLifetime;
   tunnelManager?: TunnelManager;
   tunnelUrl?: string;
   isServerRegistered: () => boolean;
@@ -322,10 +329,15 @@ export interface ServerContext {
 }
 
 export interface CreateServerOptions {
-  /** Activated Stream Sync lifetimes require a verified ciphertext custody adapter. */
-  streamSyncReplication?: LocalSyncDeps["replication"];
   /** Override the default format-4 key piece budget. */
   streamSyncKeyPieceBudget?: LocalSyncDeps["keyPieceBudget"];
+  /** Deployment-pinned signer for the configured Gateway origin and chain. */
+  gatewayReceiptSigner?: Address;
+  /** Build-supplied signer of erasure receipts for the configured Vana Storage. */
+  storageEraseSigner?: Address;
+  streamSyncReplicationHost?: StreamSyncReplicationHost;
+  /** @internal Transport fixture for pre-seeded replication tests. */
+  streamSyncReplicationFixture?: LocalSyncDeps["replication"];
   /**
    * Where the account-mode module keeps its per-owner records. Default: files
    * under the storage root, outside the data database. Tests inject a store.
@@ -505,7 +517,11 @@ export async function createServer(
   config: ServerConfig,
   options?: CreateServerOptions,
 ): Promise<ServerContext> {
-  if (options?.streamSyncReplication && !options.streamSyncBlobs)
+  if (
+    options?.gatewayReceiptSigner &&
+    options.streamSyncReplicationFixture &&
+    !options.streamSyncBlobs
+  )
     throw new Error(
       "Stream Sync replication requires a ciphertext custody adapter",
     );
@@ -1042,6 +1058,25 @@ async function bootstrapServer(
   }
   // Which design flags are on: the host's list, then the environment.
   const designFlags = streamSyncFlagsOn(options?.streamSyncFlags, process.env);
+  const streamSyncReplicationFixture = pinGatewayStreamLogEvidence(
+    config.gateway,
+    options?.gatewayReceiptSigner,
+    options?.streamSyncReplicationFixture,
+  );
+  const cutover =
+    serverOwner && serverAccount && serverSigner && requestSigner
+      ? createGatewayReplicationCutover({
+          gateway: config.gateway,
+          gatewayReceiptSigner: options?.gatewayReceiptSigner,
+          host: options?.streamSyncReplicationHost,
+          owner: serverOwner,
+          writer: serverAccount.address,
+          signer: serverSigner,
+          requestSigner,
+          gatewayClient,
+          fetch: outboundFetch,
+        })
+      : undefined;
   const stampClock =
     options?.streamSyncStampClock ?? createRegistryStampClock();
   // One registry client for the cycle's reads and the change probe.
@@ -1098,7 +1133,8 @@ async function bootstrapServer(
             deviceId: serverAccount!.address,
           },
           {
-            durableReplication: options?.streamSyncReplication !== undefined,
+            durableReplication:
+              (cutover ?? streamSyncReplicationFixture) !== undefined,
             viewChanges: { recorder: viewChanges, logger },
           },
         );
@@ -1131,9 +1167,10 @@ async function bootstrapServer(
           sourceAdmission: sourceDeletes.admission,
           resumeSourceDeletes: () => resumeSourceDeletes(),
           registry: streamSyncRegistry(),
-          replication: options?.streamSyncReplication,
           keyPieceBudget:
             options?.streamSyncKeyPieceBudget ?? DEFAULT_KEY_PIECE_BUDGET,
+          cutover,
+          replication: cutover ? undefined : streamSyncReplicationFixture,
           blobs:
             options?.streamSyncBlobs ?? createStorageStreamSyncBlobs(storage),
           keys: createStreamSyncKeyPorts(masterKeySignature!, nodeStreamCrypto),
@@ -1508,6 +1545,17 @@ async function bootstrapServer(
         ),
         finality: tombstoneFinality,
         objects: deleteData,
+        eraseStorageLifetime:
+          options?.storageEraseSigner && additionsOwnerSigner
+            ? createStorageLifetimeEraser({
+                endpoint: resolveVanaStorageEndpoint(config),
+                chainId: config.gateway.chainId,
+                ownerAddress: serverOwner,
+                ownerRequestSigner: additionsOwnerSigner,
+                storageEraseSigner: options.storageEraseSigner,
+                fetch: outboundFetch,
+              })
+            : undefined,
       };
     }
 
@@ -2399,6 +2447,10 @@ async function bootstrapServer(
     syncManager,
     streamSyncWriter,
     getLocalSync: localSyncSource,
+    seedReplicationLifetime: async (input) =>
+      cutover && localSyncSource
+        ? (await localSyncSource()).seedReplicationLifetime(input)
+        : { kind: "refused", code: "host-unavailable" },
     tunnelManager,
     tunnelUrl: undefined,
     isServerRegistered,

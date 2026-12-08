@@ -13,6 +13,7 @@ import {
   type WireKey,
   type WireOperation,
 } from "@opendatalabs/personal-server-ts-stream-sync";
+import { readCustodyObject } from "./log-custody.js";
 import type { LocalSyncDeps } from "./deps.js";
 import { SPOOL_CHUNK } from "./log-spool.js";
 import { streamSealedBytes } from "../stream-sync/stream-aead.js";
@@ -251,14 +252,17 @@ export function createKeyPieceTransport(
 }
 
 export function connectionKeyPieces(
-  deps: Pick<LocalSyncDeps, "blobs" | "keys" | "keyPieceBudget">,
+  deps: Pick<
+    LocalSyncDeps,
+    "blobs" | "keys" | "keyPieceBudget" | "replication"
+  >,
   scope: string,
 ) {
   if (!deps.keyPieceBudget) return undefined;
   const { getBounded } = deps.blobs;
   const { decryptPart } = deps.keys;
   const requireBoundedReads = () => {
-    if (!getBounded || !decryptPart)
+    if ((!getBounded && !deps.replication?.custody) || !decryptPart)
       throw new Error("key pieces require bounded STREAM object reads");
     return { getBounded, decryptPart };
   };
@@ -269,17 +273,26 @@ export function connectionKeyPieces(
     },
     open: (cipher) =>
       requireBoundedReads().decryptPart.call(deps.keys, scope, cipher),
-    read: (name, maxBytes) =>
-      requireBoundedReads().getBounded.call(
+    read: (name, maxBytes) => {
+      if (deps.replication?.custody)
+        return readCustodyObject(deps, scope, {
+          cipherSha256: `0x${name.slice(2)}`,
+          sizeBytes: maxBytes,
+        });
+      return requireBoundedReads().getBounded!.call(
         deps.blobs,
         `${scope}/${name}`,
         maxBytes,
-      ),
+      );
+    },
   });
 }
 
 export function logKeyReader(
-  deps: Pick<LocalSyncDeps, "blobs" | "keys" | "keyPieceBudget">,
+  deps: Pick<
+    LocalSyncDeps,
+    "blobs" | "keys" | "keyPieceBudget" | "replication"
+  >,
   scope: string,
   streams: readonly LogStreamMeta[],
 ) {
@@ -314,19 +327,28 @@ export async function resolveFoldKey(
 }
 
 export function spillLogKeys(
-  deps: Pick<LocalSyncDeps, "blobs" | "keys" | "keyPieceBudget">,
+  deps: Pick<
+    LocalSyncDeps,
+    "blobs" | "keys" | "keyPieceBudget" | "replication"
+  >,
   scope: string,
   operations: readonly WireOperation[],
   put: (name: string, cipher: Uint8Array) => Promise<void>,
 ): Promise<WireOperation[]>;
 export function spillLogKeys(
-  deps: Pick<LocalSyncDeps, "blobs" | "keys" | "keyPieceBudget">,
+  deps: Pick<
+    LocalSyncDeps,
+    "blobs" | "keys" | "keyPieceBudget" | "replication"
+  >,
   scope: string,
   operations: readonly WireEntry[],
   put: (name: string, cipher: Uint8Array) => Promise<void>,
 ): Promise<WireEntry[]>;
 export async function spillLogKeys(
-  deps: Pick<LocalSyncDeps, "blobs" | "keys" | "keyPieceBudget">,
+  deps: Pick<
+    LocalSyncDeps,
+    "blobs" | "keys" | "keyPieceBudget" | "replication"
+  >,
   scope: string,
   operations: readonly (WireOperation | WireEntry)[],
   put: (name: string, cipher: Uint8Array) => Promise<void>,

@@ -1,3 +1,4 @@
+import { isRetired, replicationForConnection } from "./log-cutover-state.js";
 import { SourceWriteFencedError } from "./source-delete-admission.js";
 import {
   classifyControl,
@@ -226,8 +227,17 @@ async function runJob(
     flight.closed = true;
 
     // Purge is a nested operation; this job already holds this connection.
-    const locked = insideQueue({ ...deps, deleteEpochs: epochs }, id);
+    const replication = await replicationForConnection(deps, id);
+    const locked = insideQueue(
+      { ...deps, replication, deleteEpochs: epochs },
+      id,
+    );
     const localOutcome = new ConnectionEvidence(locked, id, id);
+    if (await isRetired(deps.db, id))
+      return localOutcome.settleWithoutRead("retired-connection", {
+        kind: "deferred",
+        reason: "inactive-control",
+      });
     const [connection] = await deps.db.query<Connection>(
       "SELECT connector, ns, generation, apply_partial FROM connections WHERE connection_id = ?",
       [id],

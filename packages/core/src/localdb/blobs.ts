@@ -1,8 +1,14 @@
+import { controlScope } from "@opendatalabs/personal-server-ts-stream-sync";
+import { replicationForConnection } from "./log-cutover-state.js";
+import { readCustodyObject } from "./log-custody.js";
 import { seenStamp } from "./merge.js";
 import { holdMemory } from "./transfer-memory.js";
 import { sha256 } from "@noble/hashes/sha2";
 import { bytesToHex } from "@noble/hashes/utils";
-import { streamScope } from "@opendatalabs/personal-server-ts-stream-sync";
+import {
+  logScope,
+  streamScope,
+} from "@opendatalabs/personal-server-ts-stream-sync";
 import type { LocalSyncDeps } from "./deps.js";
 import type { SqlDriver, SqlStatement } from "./driver.js";
 import { meteredBlobs, type PublishMeter } from "./publish-meter.js";
@@ -189,12 +195,20 @@ export function createBlobStore(deps: LocalSyncDeps): BlobStore {
         ns: string;
         stream: string;
         generation: number;
+        replicated: number;
+        cipher_sha256: `0x${string}` | null;
+        size_bytes: number | null;
       }>(
         `SELECT DISTINCT c.connector, c.ns, r.stream,
+                f.position IS NOT NULL AS replicated, a.cipher_sha256, a.size_bytes,
                 COALESCE(s.head_generation, ?, c.generation) AS generation
          FROM blob_refs r JOIN connections c ON c.connection_id = r.connection_id
          LEFT JOIN stream_state s ON s.connection_id = r.connection_id AND s.stream = r.stream
-         WHERE r.blob_id = ?
+         LEFT JOIN log_final_slots f ON f.connection_id=r.connection_id AND f.generation=c.generation
+         LEFT JOIN log_attachment_refs a ON a.connection_id=r.connection_id
+           AND a.generation=c.generation AND a.stream=r.stream AND a.blob_id=r.blob_id
+         WHERE r.blob_id = ? AND c.control_state='active'
+           AND NOT EXISTS (SELECT 1 FROM delete_intents d WHERE d.connector=c.connector)
          ORDER BY c.connector, c.ns, r.stream`,
         [local?.generation ?? null, blobId],
       );
@@ -206,6 +220,26 @@ export function createBlobStore(deps: LocalSyncDeps): BlobStore {
           location.ns,
           location.stream,
         );
+        if (location.cipher_sha256 && location.size_bytes !== null) {
+          const cipher = await readCustodyObject(
+            {
+              replication: await replicationForConnection(
+                deps,
+                controlScope(location.connector, location.ns),
+              ),
+            },
+            logScope(location.connector, location.ns),
+            {
+              cipherSha256: location.cipher_sha256,
+              sizeBytes: location.size_bytes,
+            },
+          );
+          if (cipher === null) continue;
+          bytes = await deps.keys.decrypt(scope, cipher);
+          generation = location.generation;
+          break;
+        }
+        if (location.replicated) continue;
         const cipher = await deps.blobs.get(
           `${scope}/g${location.generation}-b-${blobId}`,
         );
@@ -331,6 +365,7 @@ export async function listStreamBlobs(
     readonly stream: string;
     readonly scope: string;
     readonly generation: number;
+    readonly custody?: boolean;
   },
 ): Promise<readonly BlobDescriptor[]> {
   const uploaded = uploadedBlobs.get(deps.db);
@@ -342,12 +377,21 @@ export async function listStreamBlobs(
       FROM blobs b JOIN blob_refs f ON f.blob_id=b.blob_id
       JOIN records r ON r.connection_id=f.connection_id AND r.stream=f.stream AND r.pk_hash=f.pk_hash
       WHERE f.connection_id=? AND f.stream=? AND b.bytes IS NOT NULL AND b.blob_id>?
+        AND (?=0 OR NOT EXISTS (
+          SELECT 1 FROM log_attachment_refs a WHERE a.connection_id=f.connection_id
+            AND a.generation=? AND a.stream=f.stream AND a.blob_id=b.blob_id))
       ORDER BY b.blob_id LIMIT 100`,
-      [input.connectionId, input.stream, after],
+      [
+        input.connectionId,
+        input.stream,
+        after,
+        input.custody ? 1 : 0,
+        input.generation,
+      ],
     );
     for (const row of rows) {
       const key = `${input.scope}/g${input.generation}-b-${row.blob_id}`;
-      if (uploaded?.has(key)) continue;
+      if (!input.custody && uploaded?.has(key)) continue;
       if (!(await someRecordNamesBlob(deps, input, row.blob_id))) continue;
       found.push({ blobId: row.blob_id, key, scope: input.scope });
     }
@@ -429,9 +473,10 @@ export async function uploadBlobs(
 export async function spoolAttachments(
   deps: LocalSyncDeps,
   descriptors: readonly BlobDescriptor[],
-  add: (key: string, cipher: Uint8Array) => Promise<void>,
+  add: (descriptor: BlobDescriptor, cipher: Uint8Array) => Promise<void>,
 ) {
-  for (const { blobId, key, scope } of descriptors) {
+  for (const descriptor of descriptors) {
+    const { blobId, scope } = descriptor;
     const [stored] = await deps.db.query<{ size: number | null }>(
       "SELECT length(bytes) AS size FROM blobs WHERE blob_id=?",
       [blobId],
@@ -445,7 +490,7 @@ export async function spoolAttachments(
       );
       if (!row?.bytes) throw new MissingAttachmentError(blobId);
       checkBytes(blobId, row.bytes);
-      await add(key, await deps.keys.encrypt(scope, row.bytes));
+      await add(descriptor, await deps.keys.encrypt(scope, row.bytes));
     } finally {
       release();
     }

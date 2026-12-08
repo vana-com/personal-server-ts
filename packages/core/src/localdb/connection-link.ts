@@ -1,10 +1,12 @@
 import { CursorExpiredError } from "../storage/pdpp-records/types.js";
 import { controlScope } from "@opendatalabs/personal-server-ts-stream-sync";
+import { isRetired } from "./log-cutover-state.js";
 import type { SqlReader } from "./driver.js";
 import {
+  createCutoverRecordQuery,
   createRecordQuery,
   type RecordQuery,
-  type RecordReadMode,
+  type ConnectionRecordReadMode,
 } from "./query.js";
 
 /** Host authority for one registered PDPP connection and declared stream.
@@ -27,6 +29,7 @@ function linkedTarget(
     const resolved = link(instance, stream);
     if (!resolved || typeof resolved.namespace !== "string") return null;
     const id = controlScope(resolved.connector, resolved.namespace);
+    if (await isRetired(db, id)) return null;
     const rows = await db.query<{ generation: number }>(
       `SELECT generation FROM connections WHERE connection_id=? AND control_state='active'
        AND NOT EXISTS (SELECT 1 FROM delete_intents WHERE connector=connections.connector)`,
@@ -55,6 +58,7 @@ function linkedTarget(
     const current = link(instance, stream);
     return (
       state?.control_state === "active" &&
+      !(await isRetired(db, target.id)) &&
       state.generation === target.generation &&
       current !== null &&
       controlScope(current.connector, current.namespace) === target.id &&
@@ -96,12 +100,19 @@ export function linkRecordGetter<T>(
 export function createLinkedRecordQuery(
   db: SqlReader,
   link: ConnectionLink,
-  finalized: RecordReadMode = false,
+  finalized: ConnectionRecordReadMode = false,
   viewRevision?: (connectionId: string) => Promise<string>,
 ): RecordQuery {
-  const query = createRecordQuery(db, finalized);
+  const query =
+    typeof finalized === "function"
+      ? createCutoverRecordQuery(db, finalized)
+      : createRecordQuery(db, finalized);
   const permanent =
-    finalized === "accepted" ? createRecordQuery(db, true) : query;
+    typeof finalized === "function"
+      ? createCutoverRecordQuery(db, async (id) => !!(await finalized(id)))
+      : finalized === "accepted"
+        ? createRecordQuery(db, true)
+        : query;
   const linked = linkedTarget(db, link, viewRevision);
   const { target, valid } = linked;
   return {

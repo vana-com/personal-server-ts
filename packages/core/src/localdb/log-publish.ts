@@ -1,3 +1,10 @@
+import { discoverReplicationSuccessor } from "./log-cutover.js";
+import {
+  isRetired,
+  isSuccessor,
+  replicationForConnection,
+} from "./log-cutover-state.js";
+import { sealLogAttachments } from "./log-attachments.js";
 import {
   prepareRunCoverage,
   type AttemptRunCoverage,
@@ -14,8 +21,13 @@ import {
 import {
   logMember,
   type StreamLogAttempt,
+  type StreamLogCutover,
+  type StreamLogReplicationWriter,
   type StreamLogReplicationEvidence,
 } from "./log-replication-evidence.js";
+import { custodyLifetime, logCustody } from "./log-custody.js";
+import { uploadInventoriedCiphertext } from "./log-custody-inventory.js";
+import type { LifetimeCustodyPort } from "../stream-sync/lifetime-custody.js";
 import {
   onDeletePublicationGraceExpired,
   withDeletePublicationFence,
@@ -90,8 +102,11 @@ import {
   LOG_FORMAT,
   KEY_PIECE_LOG_FORMAT,
   DEFAULT_PART_TARGET_BYTES,
+  HEAD_LIMIT_BYTES,
+  PART_LIMIT_BYTES,
   classifyControl,
   compactionRequired,
+  CIPHERTEXT_REFERENCE_MAX_BYTES,
   controlHashes,
   controlScope,
   deriveKeyCheck,
@@ -110,6 +125,7 @@ import {
   bodyPieceBlobName,
   verifySegment,
   type ControlHashes,
+  type ControlRead,
   type KeyFieldType,
   type LogKey,
   type LogOmission,
@@ -125,6 +141,7 @@ import {
 } from "@opendatalabs/personal-server-ts-stream-sync";
 import {
   RegistryBatchRouteMissingError,
+  RegistryScopeRetiredError,
   RegistryRefusedError,
   RegistryStampAheadError,
   type RegistryRequirementFailure,
@@ -174,6 +191,7 @@ import {
 } from "./log-changed-keys.js";
 import {
   captureCompaction,
+  compactLog,
   invalidateCompaction,
   planCompaction,
 } from "./log-compact.js";
@@ -383,6 +401,16 @@ export async function publishLog(
   connectionId: string,
   assertLive?: CheckPublicationFence,
 ): Promise<readonly PublishResult[]> {
+  if (await isRetired(deps.db, connectionId)) return [];
+  const replication = await replicationForConnection(deps, connectionId);
+  if (!replication && (await isSuccessor(deps.db, connectionId))) return [];
+  if (
+    deps.cutover &&
+    !replication &&
+    (await readAttempt(deps.db, connectionId))
+  )
+    return [];
+  deps = { ...deps, replication };
   if (!deps.registry.postBatch)
     throw new RegistryBatchRouteMissingError("this registry has no batch port");
   // Seed-only work can need a timestamp before any run asks for one. Contact
@@ -441,6 +469,10 @@ export async function publishLog(
       return deps.queue.run(connectionId, "publish", () =>
         completedResults(insideQueue(deps, connectionId), connectionId, work),
       );
+    } catch (error) {
+      if (!(error instanceof RegistryScopeRetiredError)) throw error;
+      await discoverReplicationSuccessor(deps, connectionId, error.lifetime);
+      return [];
     } finally {
       logPublishPhases(deps, connectionId, clock, diagnose);
     }
@@ -746,6 +778,155 @@ async function expiredUnderQueue(
  * Prepare and retain once under the connection's turn. Future passes look up
  * the exact slot before attempting any transfer or submission.
  */
+async function retainReplicatedCandidate(
+  held: LocalSyncDeps,
+  id: string,
+  candidate: Candidate,
+  writer: StreamLogReplicationWriter,
+  head: ControlRead,
+  predecessor: StreamLogAttempt["predecessor"],
+  assertLive?: CheckPublicationFence,
+  seedBasis?: StreamLogCutover | null,
+): Promise<StreamLogAttempt> {
+  const scope = logScope(candidate.connector, candidate.ns);
+  const control = controlScope(candidate.connector, candidate.ns);
+  const zero = `0x${"0".repeat(64)}`;
+  const spool = openSpool(held.db, id);
+  try {
+    const metadata = {
+      ...candidate.metadata,
+      v: 3 as const,
+      cipherSha256: ciphertextSha256(candidate.cipher),
+      sizeBytes: candidate.cipher.length,
+    };
+    const metadataHash = await streamLogMetadataHash(
+      metadata,
+      held.streamCrypto,
+    );
+    const row: SignedBatchRow = {
+      scope,
+      dataHash: candidate.dataHash,
+      metadataHash,
+      metadata,
+      expectedVersion: String(candidate.position),
+      signature: await held.signer.signAddData({
+        ownerAddress: held.ownerAddress,
+        scope,
+        dataHash: candidate.dataHash,
+        metadataHash,
+        expectedVersion: BigInt(candidate.position),
+      }),
+      ...(candidate.position === 1
+        ? { expectedHeadAbsent: true }
+        : candidate.prevHash
+          ? { expectedHeadDataHash: candidate.prevHash }
+          : {}),
+    };
+    const keyCheck = await deriveKeyCheck(held.keys.namespaceHmac);
+    const hashes = await controlHashes(keccakOf(held.streamCrypto), keyCheck);
+    const creation = candidate.createControl
+      ? [await controlCreation(held, control, hashes)]
+      : [];
+    const slot = {
+      scope,
+      position: candidate.position,
+      generation: candidate.generation,
+      owner: held.ownerAddress,
+    };
+    const cutover =
+      seedBasis === undefined ? await writer.cutover?.(slot) : seedBasis;
+    const attempt: StreamLogAttempt = {
+      ...slot,
+      ...(cutover && { cutover }),
+      attemptId: attemptId(),
+      predecessor,
+      suppressionCount: await suppressionCount(held, id),
+      control: {
+        scope: control,
+        position: head.found ? head.version : 0,
+        dataHash: head.found ? head.dataHash : zero,
+        metadataHash: head.found ? head.metadataHash : zero,
+      },
+      request: {
+        ownerAddress: held.ownerAddress,
+        rows: [...creation, row],
+        requires: [],
+      },
+    };
+    checkBatchRoom(batchBounds(held.registry), attempt.request);
+    await spool.add(metadata.cipherSha256.slice(2), candidate.cipher);
+    if (!held.replication?.custody)
+      await spoolAttachments(held, candidate.attachments, ({ key }, bytes) =>
+        spool.add(key, bytes),
+      );
+    const wireBody = await writer.prepareBody?.(attempt);
+    const prepared =
+      wireBody === undefined ? attempt : { ...attempt, wireBody };
+    await assertLive?.();
+    await retainAttempt(
+      held.db,
+      id,
+      prepared,
+      [...candidate.objects, ...spool.objects()],
+      await candidateAcknowledgements(held, id, candidate, "history"),
+      candidate.runCoverage,
+    );
+    return prepared;
+  } finally {
+    await spool.discard();
+  }
+}
+
+/** Seal a position-one seed with the ordinary planner. Cutover supplies a
+ * verified legacy basis. Reconnect plans against a fresh, empty connection.
+ */
+export async function prepareSeedAttempt(
+  held: LocalSyncDeps,
+  id: string,
+  ns: string,
+  cutover?: StreamLogCutover,
+  assertLive?: CheckPublicationFence,
+): Promise<StreamLogAttempt | null> {
+  const writer = held.replication?.writer;
+  if (!writer) return null;
+  if (held.stampClock.now() === null) {
+    if (held.registry.refreshStampClock)
+      await held.registry.refreshStampClock();
+    else await held.registry.read(id);
+  }
+  const turn = await snapshotRound(held, id, openPhases(held), { ns });
+  if (turn.kind !== "candidate") return null;
+  try {
+    return await retainReplicatedCandidate(
+      held,
+      id,
+      turn.candidate,
+      writer,
+      { found: false },
+      null,
+      assertLive,
+      cutover ?? null,
+    );
+  } finally {
+    await turn.candidate.discard();
+  }
+}
+
+/** Recreate the exact immutable object closure before attempting registration. */
+export async function uploadSeedAttempt(
+  deps: LocalSyncDeps,
+  id: string,
+  attempt: StreamLogAttempt,
+  assertLive?: CheckPublicationFence,
+): Promise<void> {
+  const custody = logCustody(deps, attempt.scope);
+  if (!custody) throw new Error("Replication lifetime custody is unavailable");
+  const objects = await attemptObjects(deps.db, id);
+  if (!objects.length)
+    throw new Error("Replication seed lacks retained objects");
+  await putSpooled(deps, attempt.scope, objects, false, assertLive, custody);
+}
+
 async function publishReplicated(
   deps: LocalSyncDeps,
   replication: StreamLogReplicationEvidence,
@@ -765,17 +946,16 @@ async function publishReplicated(
     const held = insideQueue(deps, id);
     const prior = await readAttempt(held.db, id);
     if (prior) return prior;
+    if (deps.cutover && (await readLogState(deps, id)).position === 0)
+      return null;
     if (!replication.writer || !(await publicationClockReady(held, id)))
       return null;
     const turn = await snapshotRound(held, id, clock);
     if (turn.kind !== "candidate") return null;
     const { candidate } = turn;
-    const scope = logScope(candidate.connector, candidate.ns);
     const control = controlScope(candidate.connector, candidate.ns);
-    const head = await held.registry.read(control);
-    const zero = `0x${"0".repeat(64)}`;
-    const spool = openSpool(held.db, id);
     try {
+      const head = await held.registry.read(control);
       const predecessor = await assertCertifiedBase(
         held.db,
         id,
@@ -791,85 +971,16 @@ async function publishReplicated(
             head.dataHash.toLowerCase() !== candidate.controlDataHash
       )
         return null;
-      const metadata = {
-        ...candidate.metadata,
-        v: 3 as const,
-        cipherSha256: ciphertextSha256(candidate.cipher),
-        sizeBytes: candidate.cipher.length,
-      };
-      const metadataHash = await streamLogMetadataHash(
-        metadata,
-        held.streamCrypto,
-      );
-      const row: SignedBatchRow = {
-        scope,
-        dataHash: candidate.dataHash,
-        metadataHash,
-        metadata,
-        expectedVersion: String(candidate.position),
-        signature: await held.signer.signAddData({
-          ownerAddress: held.ownerAddress,
-          scope,
-          dataHash: candidate.dataHash,
-          metadataHash,
-          expectedVersion: BigInt(candidate.position),
-        }),
-        ...(candidate.position === 1
-          ? { expectedHeadAbsent: true }
-          : candidate.prevHash
-            ? { expectedHeadDataHash: candidate.prevHash }
-            : {}),
-      };
-      const keyCheck = await deriveKeyCheck(held.keys.namespaceHmac);
-      const hashes = await controlHashes(keccakOf(held.streamCrypto), keyCheck);
-      const creation = candidate.createControl
-        ? [await controlCreation(held, control, hashes)]
-        : [];
-      const slot = {
-        scope,
-        position: candidate.position,
-        generation: candidate.generation,
-        owner: held.ownerAddress,
-      };
-      const cutover = await replication.writer.cutover?.(slot);
-      const attempt: StreamLogAttempt = {
-        ...slot,
-        ...(cutover && { cutover }),
-        attemptId: attemptId(),
-        predecessor,
-        suppressionCount: await suppressionCount(held, id),
-        control: {
-          scope: control,
-          position: head.found ? head.version : 0,
-          dataHash: head.found ? head.dataHash : zero,
-          metadataHash: head.found ? head.metadataHash : zero,
-        },
-        request: {
-          ownerAddress: held.ownerAddress,
-          rows: [...creation, row],
-          requires: [],
-        },
-      };
-      checkBatchRoom(batchBounds(held.registry), attempt.request);
-      await spool.add(metadata.cipherSha256.slice(2), candidate.cipher);
-      await spoolAttachments(held, candidate.attachments, (key, bytes) =>
-        spool.add(key, bytes),
-      );
-      const wireBody = await replication.writer.prepareBody?.(attempt);
-      const prepared =
-        wireBody === undefined ? attempt : { ...attempt, wireBody };
-      await assertLive?.();
-      await retainAttempt(
-        held.db,
+      return await retainReplicatedCandidate(
+        held,
         id,
-        prepared,
-        [...candidate.objects, ...spool.objects()],
-        await candidateAcknowledgements(held, id, candidate, "history"),
-        candidate.runCoverage,
+        candidate,
+        replication.writer,
+        head,
+        predecessor,
+        assertLive,
       );
-      return prepared;
     } finally {
-      await spool.discard();
       await candidate.discard();
     }
   });
@@ -920,7 +1031,14 @@ async function publishReplicated(
     if (objects.length === 0) return undefined;
     await assertLive?.();
     await clock.time("segment-put", () =>
-      putSpooled(deps, heldAttempt.scope, objects, false, assertLive),
+      putSpooled(
+        deps,
+        heldAttempt.scope,
+        objects,
+        false,
+        assertLive,
+        logCustody(deps, heldAttempt.scope),
+      ),
     );
     await clock.time("registry-commit", () =>
       withDeletePublicationFence(deps.db, connection.connector, async () => {
@@ -1195,6 +1313,7 @@ async function putSpooled(
   objects: readonly SpooledObject[],
   checkExisting: boolean,
   assertLive?: CheckPublicationFence,
+  custody?: LifetimeCustodyPort,
 ): Promise<void> {
   let next = 0;
   let failure: { readonly reason: unknown } | undefined;
@@ -1208,7 +1327,25 @@ async function putSpooled(
         if (checkExisting && (await deps.blobs.exists(key))) continue;
         const bytes = await object.read();
         await assertLive?.();
-        await deps.blobs.put(key, bytes);
+        if (custody) {
+          const digest = object.name.startsWith("k-")
+            ? object.name.slice(2)
+            : object.name;
+          if (!/^[0-9a-f]{64}$/.test(digest))
+            throw new Error(
+              "Replication ciphertext object has no digest address",
+            );
+          await uploadInventoriedCiphertext(
+            deps.db,
+            custodyLifetime(scope),
+            digest,
+            () =>
+              custody.create(
+                { cipherSha256: `0x${digest}`, sizeBytes: object.bytes },
+                bytes,
+              ),
+          );
+        } else await deps.blobs.put(key, bytes);
       } catch (reason) {
         failure ??= { reason };
       }
@@ -1281,6 +1418,7 @@ async function snapshotRound(
   held: LocalSyncDeps,
   connectionId: string,
   clock: PhaseClock,
+  seed?: { readonly ns: string },
 ): Promise<Snapshot> {
   const [connection] = await held.db.query<
     ConnectionRow & { control_state: string }
@@ -1312,8 +1450,9 @@ async function snapshotRound(
       watermark: null,
     })),
   });
+  if (await isRetired(held.db, connectionId)) return all("deferred");
   if (await hasDeleteIntent(held, connection.connector)) return all("deferred");
-  if (streams.length === 0) return { kind: "done", results: [] };
+  if (streams.length === 0 && !seed) return { kind: "done", results: [] };
   const keyCheck = await deriveKeyCheck(held.keys.namespaceHmac);
   const hashes = await controlHashes(keccakOf(held.streamCrypto), keyCheck);
 
@@ -1452,8 +1591,11 @@ async function snapshotRound(
     ),
   );
   const planned: Planned[] = [];
-  const target = held.partTargetBytes ?? DEFAULT_PART_TARGET_BYTES;
-  const scope = logScope(connection.connector, connection.ns);
+  const partTarget = held.partTargetBytes ?? DEFAULT_PART_TARGET_BYTES;
+  // Reserve the protocol head allowance for signed references and stream metadata.
+  const target = seed ? PART_LIMIT_BYTES - HEAD_LIMIT_BYTES : partTarget;
+  const outputNs = seed?.ns ?? connection.ns;
+  const scope = logScope(connection.connector, outputNs);
   // The sealed objects this round uploads wait on disk, not in the candidate:
   // the pieces of a body larger than the part target are sealed into the spool
   // as the planner selects the record, and the round keeps its reference. A
@@ -1498,8 +1640,14 @@ async function snapshotRound(
         key && keyPieces?.needsPieces(key)
           ? await keyPieces.write(key, spool.add)
           : undefined;
-      if (!keyRef && JSON.stringify(op.value).length <= target) return op;
-      const out = await putBodiesOutOfLine(held, scope, [op], target, !!keyRef);
+      if (!keyRef && JSON.stringify(op.value).length <= partTarget) return op;
+      const out = await putBodiesOutOfLine(
+        held,
+        scope,
+        [op],
+        partTarget,
+        !!keyRef,
+      );
       for (const piece of out.pieces) await spool.add(piece.name, piece.cipher);
       const wire = out.ops[0]!;
       return wire.kind === "upsert-ref" && keyRef ? { ...wire, keyRef } : wire;
@@ -1619,7 +1767,12 @@ async function snapshotRound(
       // interleave as they would with any other changes.
       const room = (size: number) => first || budget + size <= target;
       const sizeOf = (op: LogOperation) => {
-        const size = opSize(op, target, keySize);
+        const size = opSize(
+          op,
+          partTarget,
+          keySize,
+          held.replication?.custody !== undefined,
+        );
         if (!keyPieces || op.kind !== "upsert") return size;
         const key = primaryKeyValues(
           op.value,
@@ -1861,11 +2014,19 @@ async function snapshotRound(
           ...(await listStreamBlobs(held, {
             connectionId,
             stream: p.stream,
-            scope: streamScope(connection.connector, connection.ns, p.stream),
+            scope: streamScope(connection.connector, outputNs, p.stream),
             generation: connection.generation,
+            custody: held.replication?.custody !== undefined,
           })),
         );
-    if (included.length === 0) {
+    const immutableAttachments = held.replication?.custody !== undefined;
+    if (seed && planned.some((p) => p.rest || p.plan.deferred))
+      return all("deferred");
+    if (
+      !seed &&
+      included.length === 0 &&
+      !(immutableAttachments && attachments.length > 0)
+    ) {
       // Nothing to publish. A new connection's control row is still created, as
       // a request of its own. Record that every covered run was already saved
       // by what the log holds, move the watermarks, and compact.
@@ -1892,7 +2053,11 @@ async function snapshotRound(
         included.flatMap((p) =>
           p.operations.flatMap((op) => [
             ...(op.kind === "upsert-ref"
-              ? op.body.pieces.map(bodyPieceBlobName)
+              ? op.body.pieces.map(
+                  (hash, index) =>
+                    op.body.ciphertexts?.[index]?.cipherSha256.slice(2) ??
+                    bodyPieceBlobName(hash),
+                )
               : []),
             ...keyPiecesOf(op).flatMap((ref) =>
               ref.pieces.map(([hash]) => keyPieceName(hash)),
@@ -1903,31 +2068,36 @@ async function snapshotRound(
     );
     // Carry a current maintenance fold, or satisfy the hard cap and legacy
     // declaration requirements in the foreground.
-    const compaction = await planCompaction(
-      held,
-      {
-        connectionId,
-        connector: connection.connector,
-        ns: connection.ns,
-        generation: connection.generation,
-        keyCheck,
-        scope,
-        log,
-      },
-      spool,
-    );
+    const foldInput = {
+      connectionId,
+      connector: connection.connector,
+      ns: connection.ns,
+      generation: connection.generation,
+      keyCheck,
+      scope: logScope(connection.connector, connection.ns),
+      log,
+    };
+    const compaction: Awaited<ReturnType<typeof planCompaction>> = seed
+      ? await compactLog(held, foldInput, spool, { ns: outputNs, scope })
+      : await planCompaction(held, foldInput, spool);
     discardPrepared = compaction?.discard;
-    const base = compaction ? log.position : log.base;
+    const base = seed ? 0 : compaction ? log.position : log.base;
     const refs = compaction ? [] : log.refs;
     const snapshot = compaction ? compaction.snapshot : log.snapshot;
-    if (compactionRequired(refs.length, snapshot?.parts.length ?? 0)) {
+    if (
+      compactionRequired(
+        refs.length,
+        snapshot?.parts.length,
+        held.replication?.custody !== undefined,
+      )
+    ) {
       held.logger.warn(
         { connectionId, refs: refs.length, parts: snapshot?.parts.length ?? 0 },
         "stream sync: the log head is full even after compaction",
       );
       return all("deferred");
     }
-    const position = log.position + 1;
+    const position = seed ? 1 : log.position + 1;
     const observedAt = Math.max(
       ...included.map((p) => p.plan.newestRunObservedAt ?? 0),
       0,
@@ -1935,8 +2105,8 @@ async function snapshotRound(
     const segment: Segment<WireOperation> = {
       format: LOG_FORMAT,
       connector: connection.connector,
-      ns: connection.ns,
-      generation: connection.generation,
+      ns: outputNs,
+      generation: seed ? 1 : connection.generation,
       keyCheck,
       position,
       observedAt: observedAt || (await held.stampClock.waitUntil()),
@@ -1970,7 +2140,7 @@ async function snapshotRound(
       held,
       scope,
       segment.operations,
-      target,
+      partTarget,
     );
     const operations = await spillLogKeys(
       held,
@@ -2014,11 +2184,15 @@ async function snapshotRound(
             })),
         )
       : { coverage: [], proofs: [] };
+    const attachmentRefs = immutableAttachments
+      ? await sealLogAttachments(held, attachments, spool)
+      : [];
     const clear = encodeSegment({
       ...segment,
       format: keyPieces
         ? KEY_PIECE_LOG_FORMAT
         : formatForOperations(operations),
+      ...(attachmentRefs.length && { attachments: attachmentRefs }),
       metadata,
       ...(runEvidence.proofs.length && { runEnds: runEvidence.proofs }),
       operations,
@@ -2031,7 +2205,7 @@ async function snapshotRound(
     const verified = await verifySegment(keccakOf(held.streamCrypto), clear, {
       dataHash,
       connector: connection.connector,
-      ns: connection.ns,
+      ns: outputNs,
       keyCheck,
       position,
     });
@@ -2050,7 +2224,7 @@ async function snapshotRound(
     const candidate: Candidate = {
       lifetime: connectionLifetime(held.db, connectionId),
       connector: connection.connector,
-      ns: connection.ns,
+      ns: outputNs,
       basis: await basisOf(held, connectionId, planned, log),
       state: log,
       base,
@@ -2069,7 +2243,7 @@ async function snapshotRound(
       discard,
       runCoverage: runEvidence.coverage,
       position,
-      generation: connection.generation,
+      generation: segment.generation,
       dataHash,
       blobName,
       cipher,
@@ -2080,8 +2254,8 @@ async function snapshotRound(
       planned,
       attachments,
       controlDataHash,
-      createControl,
-      prevHash: log.refs.at(-1)?.dataHash ?? null,
+      createControl: seed !== undefined || createControl,
+      prevHash: seed ? null : (log.refs.at(-1)?.dataHash ?? null),
     };
     handedOver = true;
     return { kind: "candidate", candidate };
@@ -2188,12 +2362,16 @@ function opSize(
   op: LogOperation,
   target: number,
   keySize: typeof inlineKeySize,
+  custody: boolean,
 ): number {
   if (op.kind === "upsert") {
     const length = JSON.stringify(op.value).length;
-    return length > target
-      ? 260 + 70 * Math.ceil(length / target)
-      : 160 + length;
+    if (length <= target) return 160 + length;
+    const pieces = Math.ceil(length / target);
+    const custodyBytes = custody
+      ? ',"c":[]'.length + pieces * (CIPHERTEXT_REFERENCE_MAX_BYTES + 1)
+      : 0;
+    return 260 + 70 * pieces + custodyBytes;
   }
   return op.kind === "delete"
     ? 160 + keySize(op.key)
@@ -2985,7 +3163,11 @@ async function commitRound(
     "SELECT connector, ns, generation, control_state FROM connections WHERE connection_id = ?",
     [connectionId],
   );
-  if (!connection || connection.generation !== candidate.generation) {
+  if (
+    !connection ||
+    connection.generation !== candidate.generation ||
+    (await isRetired(held.db, connectionId))
+  ) {
     transition(entry, "invalidated");
     return { kind: "retry", conflict: false };
   }

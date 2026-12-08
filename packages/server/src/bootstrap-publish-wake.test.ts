@@ -59,11 +59,12 @@ afterEach(async () => {
   vi.unstubAllEnvs();
 });
 
+const signatureSigner = `0x${"12".repeat(20)}` as const;
 const POLL_MS = 60_000;
 const headers = { Authorization: "Bearer publish-wake-fixture" };
 
 async function world(
-  streamSyncReplication?: CreateServerOptions["streamSyncReplication"],
+  streamSyncReplicationFixture?: CreateServerOptions["streamSyncReplicationFixture"],
 ) {
   const root = await mkdtemp(join(tmpdir(), "publish-wake-"));
   directories.push(root);
@@ -124,8 +125,8 @@ async function world(
   const context = await createServer(config, {
     rootPath: root,
     ownerSignature: signature,
-    ...(streamSyncReplication
-      ? { streamSyncReplication }
+    ...(streamSyncReplicationFixture
+      ? { streamSyncReplicationFixture, gatewayReceiptSigner: signatureSigner }
       : { accountModeStore: createMemoryModeRecordStore() }),
     streamSyncStampClock: testStampClock(() => Date.now()),
     streamSyncRegistry: remote.registry,
@@ -226,7 +227,8 @@ it("replays a retained attempt when the Desktop server starts", async () => {
     startBackgroundServices: false,
     streamSyncRegistry: remote.registry,
     streamSyncBlobs: remote.storage,
-    streamSyncReplication: writer.replication,
+    streamSyncReplicationFixture: writer.replication,
+    gatewayReceiptSigner: signatureSigner,
   });
   try {
     await vi.waitFor(() => expect(writer.submitted).toHaveLength(1));

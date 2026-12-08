@@ -1,6 +1,7 @@
 import { isStreamAead } from "../stream-sync/stream-aead.js";
 import { logMember, sameHash } from "./log-replication-evidence.js";
 import { applyReplicatedLog } from "./log-replication-apply.js";
+import { readCustodyObject } from "./log-custody.js";
 import {
   ConnectionEvidence,
   type ValidatedOutcome,
@@ -20,7 +21,6 @@ import {
   ciphertextSha256,
   streamLogMetadataHash,
   snapshotPartDeclaration,
-  type RunStampDeclaration,
 } from "../stream-sync/log-metadata.js";
 import {
   loadBootstrap,
@@ -70,6 +70,7 @@ import {
   type LogStreamMeta,
   type Segment,
   type SegmentRef,
+  type SnapshotPartRef,
   type SnapshotPointer,
   type WireSegment,
   type WireSnapshotPart,
@@ -280,6 +281,7 @@ async function applyLogPlan(
           false,
           metadata,
         ),
+      (ref) => fetchSnapshotPart(deps, scope, context, ref, 0),
     );
   if (
     classification !== "present" ||
@@ -423,9 +425,8 @@ async function applyLogPlan(
             deps,
             scope,
             context,
-            ref.dataHash,
+            ref,
             named.segment.snapshot!.position,
-            snapshotPartDeclaration(ref),
           ),
       );
       return rebase(
@@ -461,6 +462,11 @@ async function applyLogPlan(
     read.metadataHash,
   );
   const head = newest.segment;
+  if (head.snapshot?.position === 0)
+    throw new UpdateRequiredError(
+      "A genesis seed requires verified replication evidence",
+      1,
+    );
   if (head.generation < context.generation) {
     if (pending !== null)
       throw unfinishedKeyedLoad(pending, "the log is of an earlier lifetime");
@@ -495,14 +501,7 @@ async function applyLogPlan(
       (await fetchWireSegment(deps, scope, context, ref.dataHash, ref.position))
         .segment,
     (ref) =>
-      fetchWireSnapshotPart(
-        deps,
-        scope,
-        context,
-        ref.dataHash,
-        head.snapshot!.position,
-        snapshotPartDeclaration(ref),
-      ),
+      fetchWireSnapshotPart(deps, scope, context, ref, head.snapshot!.position),
   );
   const headRef: SegmentRef = {
     ...(head.metadata ? { declared: true as const } : {}),
@@ -818,9 +817,8 @@ function snapshotItems(
         deps,
         scope,
         context,
-        ref.dataHash,
+        ref,
         snapshot.position,
-        snapshotPartDeclaration(ref),
       );
       if (part.index !== index)
         throw new Error("apply: invalid log snapshot part (inconsistent)");
@@ -962,7 +960,10 @@ export async function fetchWireSegment(
   const name = locator
     ? locator.cipherSha256.slice(2)
     : segmentBlobName(dataHash);
-  const cipher = await deps.blobs.get(`${scope}/${name}`, signal);
+  const cipher =
+    locator && deps.replication?.custody
+      ? await readCustodyObject(deps, scope, locator, signal)
+      : await deps.blobs.get(`${scope}/${name}`, signal);
   signal?.throwIfAborted();
   if (cipher === null)
     throw new Error(`apply: missing log segment ${position}`);
@@ -1063,19 +1064,11 @@ export async function fetchSnapshotPart(
   deps: LocalSyncDeps,
   scope: string,
   context: Pick<LogApplyContext, "connector" | "ns" | "keyCheck">,
-  dataHash: string,
+  ref: SnapshotPartRef,
   position: number,
-  expectedDeclaration: RunStampDeclaration | undefined,
   deletionsOnly = false,
 ): Promise<WireSnapshotPart> {
-  const part = await fetchWireSnapshotPart(
-    deps,
-    scope,
-    context,
-    dataHash,
-    position,
-    expectedDeclaration,
-  );
+  const part = await fetchWireSnapshotPart(deps, scope, context, ref, position);
   const entries = deletionsOnly
     ? part.entries.filter((entry) => !isUpsert(entry))
     : part.entries;
@@ -1093,15 +1086,18 @@ export async function fetchWireSnapshotPart(
   deps: LocalSyncDeps,
   scope: string,
   context: Pick<LogApplyContext, "connector" | "ns" | "keyCheck">,
-  dataHash: string,
+  ref: SnapshotPartRef,
   position: number,
-  expectedDeclaration: RunStampDeclaration | undefined,
   signal?: AbortSignal,
 ): Promise<WireSnapshotPart> {
-  const cipher = await deps.blobs.get(
-    `${scope}/${snapshotPartBlobName(dataHash)}`,
-    signal,
-  );
+  const { dataHash, custody } = ref;
+  const expectedDeclaration = snapshotPartDeclaration(ref);
+  const cipher = custody
+    ? await readCustodyObject(deps, scope, custody, signal)
+    : await deps.blobs.get(
+        `${scope}/${snapshotPartBlobName(dataHash)}`,
+        signal,
+      );
   signal?.throwIfAborted();
   if (cipher === null) throw new Error("apply: missing log snapshot part");
   const verified = await verifySnapshotPart(
@@ -1122,6 +1118,8 @@ export async function fetchWireSnapshotPart(
     );
   if (verified.kind !== "ok")
     throw new Error(`apply: invalid log snapshot part (${verified.kind})`);
+  if (custody && verified.bytes !== ref.bytes)
+    throw new Error("apply: snapshot part differs from declared clear length");
   if (verified.part.metadata === undefined) {
     if (expectedDeclaration !== undefined)
       throw new Error("apply: declared snapshot ref names an undeclared part");
@@ -1326,9 +1324,8 @@ async function loadProgressivelyWith(
         deps,
         scope,
         context,
-        partRefs[index]!.dataHash,
+        partRefs[index]!,
         snapshot!.position,
-        snapshotPartDeclaration(partRefs[index]!),
       );
       fetching.catch(() => undefined);
       parts[index] = fetching;
@@ -1672,9 +1669,8 @@ async function loadProgressivelyWith(
         deps,
         scope,
         context,
-        pointer.parts[0]!.dataHash,
+        pointer.parts[0]!,
         pointer.position,
-        snapshotPartDeclaration(pointer.parts[0]!),
       );
       for (const meta of part.streams)
         if (streams.includes(meta.stream) && !found.has(meta.stream))

@@ -1,3 +1,9 @@
+import { LOG_CUSTODY_INVENTORY_SCHEMA } from "./log-custody-inventory.js";
+import {
+  LOG_CUTOVER_SCHEMA,
+  LOG_RECONNECT_SCHEMA,
+} from "./log-cutover-state.js";
+import { LOG_ATTACHMENTS_SCHEMA } from "./log-attachments.js";
 import { LOG_OWNER_SUPPRESSION_SCHEMA } from "./log-owner-suppression.js";
 import { LOG_FINALIZED_SCHEMA } from "./log-finalized-view.js";
 import { LOG_ATTEMPT_SCHEMA } from "./log-attempt.js";
@@ -76,7 +82,8 @@ END`,
 /**
  * Migration 1 of the local database, taken from the SQL proof. Shared SQL keeps
  * to SQLite 3.22: no UPSERT, RETURNING, JSON1, window functions or STRICT.
- * Each migration is one batch; `migrate` appends `PRAGMA user_version`.
+ * Each migration is one batch. Before activation, additive extensions are
+ * tracked separately from `PRAGMA user_version` so 1.52.1 can still open.
  */
 export const MIGRATIONS: readonly (readonly string[])[] = [
   [
@@ -879,6 +886,10 @@ END`,
         WHERE id=1 AND OLD.seq >= final_floor;
     END`,
   ],
+  LOG_ATTACHMENTS_SCHEMA,
+  LOG_CUTOVER_SCHEMA,
+  LOG_CUSTODY_INVENTORY_SCHEMA,
+  LOG_RECONNECT_SCHEMA,
   OWNER_RECORD_ACCEPTANCE_SCHEMA,
 ];
 

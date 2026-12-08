@@ -357,6 +357,13 @@ export class RegistryRefusedError extends Error {
   }
 }
 
+export class RegistryScopeRetiredError extends RegistryRefusedError {
+  constructor(readonly lifetime: string) {
+    super("Stream Sync scope is retired", 409);
+    this.name = "RegistryScopeRetiredError";
+  }
+}
+
 /**
  * The gateway serves no batch contract: `POST /v1/data/batch` answered 404 or
  * 405, or the route advertises no `Batch-Policy`. Stream sync needs it: a

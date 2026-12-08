@@ -1,6 +1,30 @@
+import {
+  LOG_FORMAT,
+  PART_LIMIT_BYTES,
+  controlHashes,
+  deriveKeyCheck,
+  digestSegment,
+  digestSnapshotPart,
+  encodeSegment,
+  encodeSnapshotPart,
+  partitionFold,
+  type WireEntry,
+} from "@opendatalabs/personal-server-ts-stream-sync";
+import { keccak_256 } from "@noble/hashes/sha3";
+import {
+  streamLogMetadataHash,
+  streamLogRunStampsDigest,
+} from "../../../core/src/stream-sync/log-metadata.js";
+import { ciphertextReference } from "../../../core/src/stream-sync/lifetime-custody.js";
 import { isStreamAead } from "../../../core/src/stream-sync/stream-aead.js";
+import { createStorageLifetimeCustody } from "../../../core/src/stream-sync/lifetime-custody.js";
 import { createHash } from "node:crypto";
+import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { keccak256, stringToHex } from "viem";
+import { privateKeyToAccount } from "viem/accounts";
+import { createStorageLifetimeEraser } from "../../../core/src/stream-sync/lifetime-erase.js";
+import { TOMBSTONE_DATA_HASH } from "../../../core/src/sync/tombstone.js";
 import { endRequest } from "../../../core/src/test-utils/run-end.js";
 import { readLogState } from "../../../core/src/localdb/log-state.js";
 import { phoneKeyPieceBudget } from "../../../core/src/localdb/log-key-pieces.js";
@@ -12,9 +36,11 @@ import type {
   StreamLogAttempt,
   StreamLogReplicationEvidence,
 } from "../../../core/src/localdb/log-replication-evidence.js";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import {
   CONNECTION_ID,
+  CONNECTOR,
+  idHash,
   CONTROL,
   LOG,
   OWNER,
@@ -22,8 +48,548 @@ import {
   tempDbFile,
   world,
 } from "./log-world.test-utils.js";
+import { openBetterSqlite3 } from "./better-sqlite3-driver.js";
 
 afterEach(closeWorldDrivers);
+
+it("erases inventoried replicated PUTs after a signed retry and leaves legacy writes on their original addresses", async () => {
+  const w = await world({ streams: 1, partTargetBytes: 4096 });
+  const attempts = new Map<number, StreamLogAttempt>();
+  const legacy = await w.device("legacy", { partTargetBytes: 4096 });
+  const record = { stream: "s0", id: "large", pad: 10_000 };
+  await legacy.run("legacy", [record]);
+  await legacy.cycle();
+  expect(w.innerBlobs.keys().some((key) => key.startsWith(`${LOG}/v-`))).toBe(
+    true,
+  );
+
+  const next = await world({ streams: 1, partTargetBytes: 4096 });
+  const stored = new Map<string, Uint8Array>();
+  const signer = privateKeyToAccount(`0x${"11".repeat(32)}`);
+  const endpoint = "https://storage.example";
+  const requests: string[] = [];
+  let dropReplies = true;
+  let removed: string[] | undefined;
+  let firstCiphertext: Uint8Array | undefined;
+  const ownerRequestSigner = {
+    signRequest: vi.fn(async () => "owner-signed"),
+  };
+  const eraseStorageLifetime = createStorageLifetimeEraser({
+    endpoint,
+    chainId: 1480,
+    ownerAddress: OWNER,
+    ownerRequestSigner,
+    storageEraseSigner: signer.address,
+    async fetch(input, init) {
+      const path = new URL(String(input)).pathname;
+      expect(init?.method).toBe("DELETE");
+      expect(new Headers(init.headers).get("Authorization")).toBe(
+        "owner-signed",
+      );
+      requests.push(path);
+      if (!removed) {
+        removed = [...stored.keys()].map((url) => new URL(url).pathname);
+        stored.clear();
+      }
+      if (dropReplies) throw new Error("lost Storage reply");
+      const confirmation = {
+        type: "vana-storage.replication-erase.v1",
+        origin: endpoint,
+        path,
+        removed,
+        marked: removed,
+      };
+      return Response.json({
+        confirmation,
+        signature: await signer.signMessage({
+          message: JSON.stringify(confirmation),
+        }),
+      });
+    },
+  });
+  const ports = {
+    ...fixtureEvidence(next, { finalizedThrough: 1 }, attempts),
+    custody: (lifetime: string) =>
+      createStorageLifetimeCustody({
+        endpoint,
+        chainId: 1480,
+        ownerAddress: OWNER,
+        lifetime,
+        requestSigner: {
+          async signRequest() {
+            return "signed";
+          },
+        },
+        async fetch(input, init) {
+          const url = new URL(String(input));
+          expect(url.pathname.split("/").slice(-2)).toEqual([
+            createHash("sha256").update(CONTROL).digest("hex"),
+            expect.stringMatching(/^[0-9a-f]{64}$/),
+          ]);
+          if (init?.method === "PUT") {
+            if (removed) return new Response(null, { status: 410 });
+            const bytes = new Uint8Array(init.body as Uint8Array);
+            firstCiphertext ??= bytes;
+            expect(
+              await writer.db.query(
+                "SELECT 1 FROM log_custody_inventory WHERE lifetime=? AND digest=?",
+                [CONTROL, url.pathname.split("/").at(-1)!],
+              ),
+            ).toHaveLength(1);
+            expect(new Headers(init.headers).get("X-Ciphertext-Length")).toBe(
+              String(bytes.length),
+            );
+            expect(
+              url.pathname.endsWith(
+                createHash("sha256").update(bytes).digest("hex"),
+              ),
+            ).toBe(true);
+            const replay = stored.has(url.href);
+            if (replay) expect(stored.get(url.href)).toEqual(bytes);
+            else stored.set(url.href, bytes);
+            return new Response(null, { status: replay ? 200 : 201 });
+          }
+          const bytes = stored.get(url.href);
+          return bytes
+            ? new Response(Uint8Array.from(bytes))
+            : new Response(null, { status: 404 });
+        },
+      }),
+  } satisfies StreamLogReplicationEvidence;
+  const writer = await next.device("writer", {
+    dbFile: tempDbFile(),
+    partTargetBytes: 4096,
+    erasure: () => ({
+      versions: {
+        list: async (scope) => ({
+          complete: true,
+          versions: (next.gateway.versions.get(scope) ?? []).map((row, i) => ({
+            expectedVersion: String(i + 1),
+            dataHash: row.dataHash,
+            metadataHash: row.metadataHash,
+            metadata: attempts
+              .get(i + 1)
+              ?.request.rows.find((r) => r.scope === scope)?.metadata,
+            isTombstone: row.dataHash === TOMBSTONE_DATA_HASH,
+          })),
+        }),
+      },
+      finality: {
+        tombstoneState: async () => ({ finalized: "99", rolledBack: null }),
+      },
+      objects: {
+        tombstone: next.tombstone,
+        deleteBlobVersions: async () => {
+          throw new Error("replicated ciphertext used legacy delete");
+        },
+      },
+      eraseStorageLifetime,
+    }),
+    replication: {
+      ...ports,
+      writer: {
+        async canSubmit() {
+          return true;
+        },
+        async submit(attempt) {
+          attempts.set(attempt.position, attempt);
+          for (const row of attempt.request.rows)
+            next.gateway.write(row.scope, row);
+        },
+      },
+    },
+  });
+  await writer.run("replicated", [record]);
+  await writer.sync.publishRun("replicated");
+  expect(stored.size).toBeGreaterThan(1);
+  const inventory = [...stored.keys()]
+    .map((url) => url.split("/").at(-1)!)
+    .sort();
+  expect(
+    await writer.db.query(
+      "SELECT digest, uploaded FROM log_custody_inventory WHERE lifetime=? ORDER BY digest",
+      [CONTROL],
+    ),
+  ).toEqual(inventory.map((digest) => ({ digest, uploaded: 1 })));
+  expect(
+    next.innerBlobs.keys().filter((key) => key.startsWith(`${LOG}/`)),
+  ).toEqual([]);
+  const readerFile = tempDbFile();
+  const reader = await next.device("reader", {
+    replication: ports,
+    dbFile: readerFile,
+  });
+  await reader.sync.apply();
+  expect(
+    await reader.sync.query.getRecord({
+      connectionId: CONNECTION_ID,
+      stream: "s0",
+      recordKey: "large",
+    }),
+  ).toMatchObject({
+    body: JSON.stringify({ id: record.id, pad: "p".repeat(record.pad) }),
+  });
+  const [schema] = await reader.db.query<{ user_version: number }>(
+    "PRAGMA user_version",
+  );
+  expect(schema!.user_version).toBeGreaterThan(55);
+  const oldCore = process.env.PS_CORE_1_52_1_ROOT;
+  if (oldCore) {
+    await reader.db.close();
+    const oldOpenUrl = pathToFileURL(
+      join(oldCore, "dist/localdb/open.js"),
+    ).href;
+    const old = await import(oldOpenUrl);
+    const raw = openBetterSqlite3(readerFile);
+    try {
+      await expect(
+        old.openLocalDb(raw, {
+          owner: OWNER,
+          network: "test",
+          deviceId: "reader",
+        }),
+      ).rejects.toMatchObject({ name: "LocalDbTooNew", supported: 55 });
+    } finally {
+      await raw.close();
+    }
+  }
+
+  await writer.db.batch([
+    {
+      sql: "UPDATE connections SET checkpoint=? WHERE connection_id=?",
+      params: [JSON.stringify({ s0: "cursor before deletion" }), CONNECTION_ID],
+    },
+  ]);
+  await writer.begin("collecting");
+  await writer.sync.intake.batch("collecting", {
+    batch: 0,
+    records: [{ stream: "s0", data: { id: "pending" } }],
+  });
+  expect(
+    await writer.db.query("SELECT 1 FROM run_rows WHERE run_id='collecting'"),
+  ).toHaveLength(1);
+  expect(
+    await writer.sync.deleter.requestConnectionDelete(CONNECTOR),
+  ).toMatchObject({ fenced: true });
+  await vi.waitFor(async () => {
+    expect(requests.length).toBeGreaterThan(0);
+    expect(
+      (await writer.sync.deleter.deleteStatusSnapshot(CONNECTOR)).storage,
+    ).toMatchObject({ state: "pending" });
+  });
+  expect(await writer.records()).toEqual([]);
+  expect(await writer.db.query("SELECT 1 FROM run_rows")).toEqual([]);
+  expect(await writer.db.query("SELECT checkpoint FROM connections")).toEqual([
+    { checkpoint: null },
+  ]);
+  expect(await writer.db.query("SELECT 1 FROM log_attempts")).toEqual([]);
+  expect(await writer.db.query("SELECT 1 FROM log_final_records")).toEqual([]);
+  expect(await writer.db.query("SELECT 1 FROM log_preview_records")).toEqual(
+    [],
+  );
+  expect(stored.size).toBe(0);
+
+  dropReplies = false;
+  const reopened = await writer.restart();
+  await reopened.sync.deleter.resumeDeletes();
+  await vi.waitFor(async () => {
+    expect(
+      (await reopened.sync.deleter.deleteStatusSnapshot(CONNECTOR)).storage,
+    ).toEqual({ state: "done" });
+  });
+  expect(new Set(requests).size).toBe(1);
+  expect(removed?.length).toBe(inventory.length);
+  await expect(
+    ports
+      .custody(CONTROL)
+      .create(ciphertextReference(firstCiphertext!), firstCiphertext!),
+  ).rejects.toThrow(/410/);
+  expect(stored.size).toBe(0);
+});
+
+it.each(["with the record", "after the record"] as const)(
+  "lazily checks the signed ciphertext reference for a replicated attachment uploaded %s",
+  async (arrival) => {
+    const w = await world({ streams: 1 });
+    const attempts = new Map<number, StreamLogAttempt>();
+    const evidence = fixtureEvidence(w, { finalizedThrough: 2 }, attempts);
+    const objects = new Map<string, Uint8Array>();
+    let corrupt: "length" | "digest" | undefined;
+    const ports: StreamLogReplicationEvidence = {
+      ...evidence,
+      custody: () => ({
+        async create(reference, bytes) {
+          const address = reference.cipherSha256.slice(2);
+          expect(createHash("sha256").update(bytes).digest("hex")).toBe(
+            address,
+          );
+          expect(bytes.length).toBe(reference.sizeBytes);
+          objects.set(address, bytes);
+        },
+        async get(reference) {
+          const key = reference.cipherSha256.slice(2);
+          const bytes = objects.get(key);
+          if (!bytes) return null;
+          if (!corrupt || key !== attachmentAddress) return bytes;
+          if (corrupt === "length") return bytes.slice(1);
+          const changed = bytes.slice();
+          changed[0] = changed[0]! ^ 1;
+          return changed;
+        },
+      }),
+    };
+    const writer = await w.device("writer", {
+      replication: {
+        ...ports,
+        writer: {
+          async canSubmit() {
+            return true;
+          },
+          async submit(attempt) {
+            expect(objects.size).toBe(
+              arrival === "with the record"
+                ? 2
+                : attempt.position === 1
+                  ? 1
+                  : 3,
+            );
+            attempts.set(attempt.position, attempt);
+            for (const row of attempt.request.rows)
+              w.gateway.write(row.scope, row);
+          },
+        },
+      },
+    });
+    const bytes = Uint8Array.of(1, 2, 3, 4, 5);
+    const hash = createHash("sha256").update(bytes).digest("hex");
+    await writer.run(
+      "attachment",
+      [{ stream: "s0", id: "row", blobId: `sha256:${hash}` }],
+      arrival === "with the record" ? { blob: { hash, bytes } } : {},
+    );
+    await writer.sync.publishRun("attachment");
+    if (arrival === "after the record") {
+      await writer.sync.blobs.put({
+        runId: "attachment",
+        sha256: hash,
+        mimeType: "application/octet-stream",
+        bytes,
+      });
+      await writer.cycle();
+    }
+    expect(attempts.size).toBe(arrival === "with the record" ? 1 : 2);
+    expect(
+      await writer.db.query(
+        "SELECT digest FROM log_custody_inventory WHERE lifetime=? ORDER BY digest",
+        [CONTROL],
+      ),
+    ).toEqual([...objects.keys()].sort().map((digest) => ({ digest })));
+    const metadata = attempts
+      .get(attempts.size)
+      ?.request.rows.find((row) => row.scope === LOG)?.metadata;
+    if (metadata?.v !== 3) throw new Error("expected replicated head metadata");
+    const headAddresses = new Set(
+      [...attempts.values()].flatMap(({ request }) =>
+        request.rows.flatMap((row) =>
+          row.metadata?.v === 3 ? [row.metadata.cipherSha256.slice(2)] : [],
+        ),
+      ),
+    );
+    const attachmentAddress = [...objects.keys()].find(
+      (key) => !headAddresses.has(key),
+    );
+    expect(attachmentAddress).toBeDefined();
+    expect(w.innerBlobs.keys()).toEqual([]);
+
+    const peer = await w.device("peer", { replication: ports });
+    await peer.sync.apply();
+    corrupt = "length";
+    await expect(peer.sync.blobs.get(hash)).rejects.toThrow("length or digest");
+    corrupt = "digest";
+    await expect(peer.sync.blobs.get(hash)).rejects.toThrow("length or digest");
+    corrupt = undefined;
+    expect(await peer.sync.blobs.get(hash)).toMatchObject({ bytes });
+  },
+);
+
+it("installs a verified genesis snapshot larger than one segment on a second device", async () => {
+  const w = await world({ streams: 1 });
+  const attempts = new Map<number, StreamLogAttempt>();
+  const state = { finalizedThrough: 0 };
+  const objects = new Map<string, Uint8Array>();
+  let corrupt: string | undefined;
+  const ports: StreamLogReplicationEvidence = {
+    ...fixtureEvidence(w, state, attempts),
+    custody: () => ({
+      async create(reference, bytes) {
+        expect(objects.has(reference.cipherSha256)).toBe(false);
+        objects.set(reference.cipherSha256, bytes);
+      },
+      async get(reference) {
+        const bytes = objects.get(reference.cipherSha256);
+        if (!bytes || corrupt !== reference.cipherSha256) return bytes ?? null;
+        const changed = bytes.slice();
+        changed[0] = changed[0]! ^ 1;
+        return changed;
+      },
+    }),
+  };
+  const sender = await w.device("sender", { replication: ports });
+  const keyCheck = await deriveKeyCheck(sender.deps.keys.namespaceHmac);
+  const hashes = await controlHashes(
+    async (bytes) => keccak_256(bytes),
+    keyCheck,
+  );
+  const context = { connector: CONNECTOR, ns: "", generation: 1, keyCheck };
+  const streams = [
+    {
+      stream: "s0",
+      primaryKey: ["id"],
+      profile: { key: CONNECTOR, version: "1" },
+      complete: true,
+    },
+  ];
+  const pad = "a".repeat(PART_LIMIT_BYTES / 16);
+  const stamp = { o: 1000, r: "seed" };
+  const entries: WireEntry[] = await Promise.all(
+    Array.from({ length: 17 }, async (_, i) => ({
+      kind: "upsert" as const,
+      stream: "s0",
+      pkHash: await idHash(String(i)),
+      stamp,
+      firstSeen: null,
+      value: { id: String(i), pad },
+    })),
+  );
+  entries.push({
+    kind: "delete",
+    stream: "s0",
+    pkHash: await idHash("deleted"),
+    stamp,
+    key: ["deleted"],
+  });
+  entries.sort((a, b) => a.pkHash.localeCompare(b.pkHash));
+  const chunks = partitionFold(
+    { streams, entries },
+    { ...context, position: 0 },
+  );
+  const declaration = {
+    v: 2 as const,
+    scope: LOG,
+    collectedAt: new Date(1000).toISOString(),
+    maxRunStamp: stamp.o,
+    runStampsDigest: streamLogRunStampsDigest([stamp.o]),
+  };
+  const custody = ports.custody!(CONTROL);
+  const parts = [];
+  for (const chunk of chunks) {
+    const clear = encodeSnapshotPart({ ...chunk, metadata: declaration });
+    const { dataHash } = await digestSnapshotPart(
+      async (bytes) => keccak_256(bytes),
+      clear,
+    );
+    const cipher = await sender.deps.keys.encryptPart(LOG, clear);
+    const reference = ciphertextReference(cipher);
+    await custody.create(reference, cipher);
+    parts.push({
+      dataHash,
+      bytes: clear.length,
+      custody: reference,
+      maxRunStamp: declaration.maxRunStamp,
+      runStampsDigest: declaration.runStampsDigest,
+    });
+  }
+  expect(parts.reduce((sum, part) => sum + part.bytes, 0)).toBeGreaterThan(
+    PART_LIMIT_BYTES,
+  );
+  expect(parts.length).toBeGreaterThan(1);
+  const head = {
+    ...context,
+    position: 1,
+    base: 0,
+    refs: [],
+    observedAt: stamp.o,
+    format: LOG_FORMAT,
+    streams: [],
+    operations: [],
+    snapshot: { position: 0, parts },
+    metadata: { ...declaration, runStampsDigest: streamLogRunStampsDigest([]) },
+  };
+  expect(() => encodeSegment({ ...head, position: 2, base: 1 })).toThrow(
+    "snapshot position must equal base",
+  );
+  const clear = encodeSegment(head);
+  const { dataHash } = await digestSegment(
+    async (bytes) => keccak_256(bytes),
+    clear,
+  );
+  const cipher = await sender.deps.keys.encryptPart(LOG, clear);
+  const reference = ciphertextReference(cipher);
+  await custody.create(reference, cipher);
+  const metadata = { ...head.metadata, v: 3 as const, ...reference };
+  const metadataHash = await streamLogMetadataHash(metadata);
+  const control = {
+    scope: CONTROL,
+    position: 1,
+    dataHash: hashes.activeData,
+    metadataHash: hashes.activeMetadata,
+  };
+  const rows = [
+    { ...control, expectedVersion: "1", signature: "0x01" as const },
+    {
+      scope: LOG,
+      expectedVersion: "1",
+      dataHash,
+      metadataHash,
+      metadata,
+      signature: "0x01" as const,
+    },
+  ];
+  attempts.set(1, {
+    scope: LOG,
+    position: 1,
+    generation: 1,
+    owner: OWNER,
+    attemptId: dataHash,
+    control,
+    predecessor: null,
+    suppressionCount: 0,
+    request: { ownerAddress: OWNER, rows, requires: [] },
+  });
+  for (const row of rows) w.gateway.write(row.scope, row);
+
+  const peer = await w.device("peer", { replication: ports });
+  corrupt = parts.at(-1)!.custody.cipherSha256;
+  const refused = await peer.sync.cycle();
+  expect(
+    refused.connections.some((c) => c.error?.includes("length or digest")),
+  ).toBe(true);
+  expect(await peer.position()).toBe(0);
+  expect(await peer.db.query("SELECT 1 FROM log_accepted_records")).toEqual([]);
+
+  corrupt = undefined;
+  await peer.sync.apply();
+  expect(
+    await peer.db.query("SELECT COUNT(*) AS count FROM log_accepted_records"),
+  ).toEqual([{ count: 17 }]);
+  expect(await peer.position()).toBe(0);
+  state.finalizedThrough = 1;
+  await peer.sync.apply();
+  expect(await peer.position()).toBe(1);
+  expect(
+    await peer.db.query("SELECT COUNT(*) AS count FROM log_final_records"),
+  ).toEqual([{ count: 17 }]);
+  expect(
+    await peer.db.query("SELECT record_key FROM log_final_tombstones"),
+  ).toEqual([{ record_key: "deleted" }]);
+  expect(
+    await peer.sync.query.getRecord({
+      connectionId: CONNECTION_ID,
+      stream: "s0",
+      recordKey: "0",
+    }),
+  ).toMatchObject({ body: JSON.stringify({ id: "0", pad }) });
+});
 
 function fixtureEvidence(
   w: Awaited<ReturnType<typeof world>>,
@@ -388,7 +954,10 @@ it("migrates a finalized record whose version has no stored acceptance time", as
         sql.startsWith("CREATE VIEW log_accepted_records"),
       )!,
     },
-    { sql: `PRAGMA user_version = ${MIGRATIONS.length - 1}` },
+    {
+      sql: "UPDATE localdb_schema_extension SET version=? WHERE id=1",
+      params: [MIGRATIONS.length - 1],
+    },
   ]);
   const upgraded = await reader.restart();
   expect(

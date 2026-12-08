@@ -1,3 +1,4 @@
+import { isRetired } from "./log-cutover-state.js";
 import {
   decodeBase64UrlUtf8,
   encodeBase64UrlUtf8,
@@ -280,6 +281,48 @@ function recordsView(mode: RecordReadMode) {
   };
 }
 
+export type ConnectionRecordReadMode =
+  RecordReadMode | ((connectionId: string) => Promise<RecordReadMode>);
+
+/** Direct handles pin the physical connection. A successor never revives an
+ * older handle, including an iterator already waiting for another page. */
+export function createCutoverRecordQuery(
+  db: SqlReader,
+  mode: (id: string) => Promise<RecordReadMode>,
+): RecordQuery {
+  const current = async (id: string) => !(await isRetired(db, id));
+  const select = async (id: string) => createRecordQuery(db, await mode(id));
+  return {
+    async getRecord(input) {
+      if (!(await current(input.connectionId))) return null;
+      const row = await (await select(input.connectionId)).getRecord(input);
+      return (await current(input.connectionId)) ? row : null;
+    },
+    async listRecords(input) {
+      const empty = {
+        records: [],
+        nextCursor: null,
+        ...(input.withTotal && { total: 0 }),
+      };
+      if (!(await current(input.connectionId))) return empty;
+      const page = await (await select(input.connectionId)).listRecords(input);
+      return (await current(input.connectionId)) ? page : empty;
+    },
+    async changesSince(input) {
+      if (!(await current(input.connectionId))) return "gone";
+      const page = await (await select(input.connectionId)).changesSince(input);
+      return (await current(input.connectionId)) ? page : "gone";
+    },
+    async *streamRecords(id, stream) {
+      if (!(await current(id))) return;
+      for await (const row of (await select(id)).streamRecords(id, stream)) {
+        if (!(await current(id))) return;
+        yield row;
+      }
+    },
+  };
+}
+
 export function createRecordQuery(
   db: SqlReader,
   finalized: RecordReadMode = false,
@@ -522,11 +565,10 @@ export function createRecordQuery(
 export function createGrantHistory(
   db: SqlReader,
   link: ConnectionLink,
-  finalized: RecordReadMode = false,
+  readMode: ConnectionRecordReadMode = false,
   viewRevision?: (connectionIds: readonly string[]) => Promise<string>,
   ownerListingView?: OwnerListingView,
 ) {
-  const view = recordsView(finalized);
   return async (
     stream: string,
     options: ChangesSinceOptions,
@@ -553,7 +595,7 @@ export function createGrantHistory(
         AND NOT EXISTS (SELECT 1 FROM delete_intents WHERE connector=connections.connector)`,
         [id],
       );
-      if (!row) {
+      if (!row || (await isRetired(db, id))) {
         if (options.purpose === "listing" && !options.cursor)
           return { data: [], hasMore: false };
         throw new CursorExpiredError();
@@ -570,6 +612,14 @@ export function createGrantHistory(
       options.purpose === "listing" && connectionIds.length
         ? await ownerListingView?.(connectionIds, stream)
         : undefined;
+    const modes =
+      typeof readMode === "function"
+        ? await Promise.all(connectionIds.map(readMode))
+        : [readMode];
+    const finalized = modes[0] ?? false;
+    if (modes.some((mode) => mode !== finalized))
+      throw new CursorExpiredError();
+    const view = recordsView(finalized);
     const revision = await viewRevision?.(connectionIds);
     const rowsTable = ownerView ? "owner_visible_records" : view.rows;
     const stamp = ownerView ? "r.stamp_o" : seenStamp("r.").o;
@@ -741,7 +791,8 @@ export function createGrantHistory(
         if (
           !state ||
           state.generation !== target.generation ||
-          state.control_state !== "active"
+          state.control_state !== "active" ||
+          (await isRetired(db, target.id))
         )
           throw new CursorExpiredError();
         // An overwrite or removal destroyed a body required at either frozen horizon.
