@@ -12,7 +12,7 @@
       "Account's owner sign-in (Privy) is not exercised: the run opens one Account session row in a disposable Account database, the row Account's own session store writes after sign-in.",
       "The owner's PS token reaches Account in x-pdpp-owner-token, as the owner's browser sends it; the run mints it from the server's boot credential instead of a wallet signature.",
       "Account's consent page is not rendered: in production it opens only from a Context Gateway flow, which is outside this deployment. The review is read from the route the page calls.",
-      "This server derives one instance handle per source, so a grant that names a second instance is refused and the cases that need one read Not verified.",
+      "This server derives one instance handle per source, so the family asks for no grant that names a second instance and the cases that need one read Not verified.",
       "The family seeds its own fixture through the owner ingest and blob routes and restores it before each case.",
       "Sampled: every blob's media type is one the run uploaded (text/plain for the family blob, image/jpeg for the configured blob), so a pass on 4.10-1 or 8.L2367a shows the server returns a well-formed type it was given, not that it refuses an invalid one.",
       "Sampled: the fixture's frozen field floor is its primary key id alone, so a pass on 4.3-1, 8.L2223b or RS-30c shows the floor kept for a key field only.",
@@ -22,7 +22,7 @@
   "suite": {
     "name": "pdpp-conformance-suite",
     "version": "0.2.0",
-    "revision": "2be10ba81a787c02dd90a2ddad1da527eb6151a9",
+    "revision": "f7067a38b2dcf6d2eab1a07720e89d2c50f18bab",
     "dirty": false
   },
   "spec": {
@@ -75,7 +75,7 @@
       "evidence": [
         {
           "source": "Matched authorization request decisions",
-          "observation": "The valid controls were accepted and the selected invalid requests were refused."
+          "observation": "The valid controls were accepted and the selected invalid requests were refused as invalid_authorization_details."
         },
         {
           "source": "Owner-session authorize route (POST /pdpp/v1/authorize with the owner's token), played in place of Context Gateway: the advertised authorization_endpoint answered the client's GET with HTTP 404",
@@ -101,11 +101,11 @@
     },
     {
       "outcome": "fail",
-      "detail": "A valid control was refused or a selected invalid request was not classified as public invalidity.",
+      "detail": "The AS accepted invalid request 1, 2, 3 (of 3) instead of refusing it.",
       "evidence": [
         {
           "source": "Matched authorization request decisions",
-          "observation": "A valid control was refused or a selected invalid request was not classified as public invalidity."
+          "observation": "The AS accepted invalid request 1, 2, 3 (of 3) instead of refusing it."
         },
         {
           "source": "Owner-session authorize route (POST /pdpp/v1/authorize with the owner's token), played in place of Context Gateway: the advertised authorization_endpoint answered the client's GET with HTTP 404",
@@ -146,7 +146,7 @@
       "caseId": "AS-2a/authorization-family-public-capabilities@AS-2b",
       "outcome": "not-verified",
       "missingInput": "Observation of AS-2b: Adapter evidence of the retained SourceDeclaration snapshot that the resolution and the grant each used, to show they are the same snapshot (Core 2515). The suite's target adapter defines no member for this yet.",
-      "cause": "target",
+      "cause": "suite",
       "requirement": {
         "id": "AS-2b",
         "coreLine": 2515,
@@ -200,7 +200,7 @@
       "caseId": "AS-5a/authorization-family-one-selection-form@AS-5a",
       "outcome": "not-verified",
       "missingInput": "Observation of AS-5a: The binding-neutral Source validation verdict for a request with both selection forms and for one with neither (Core 2518); the OAuth mapping alone does not identify the Source verdict. The suite's target adapter defines no member for this yet.",
-      "cause": "target",
+      "cause": "suite",
       "requirement": {
         "id": "AS-5a",
         "coreLine": 2518,
@@ -219,7 +219,7 @@
       "evidence": [
         {
           "source": "Matched authorization request decisions",
-          "observation": "The valid controls were accepted and the selected invalid requests were refused."
+          "observation": "The valid controls were accepted and the selected invalid requests were refused as invalid_authorization_details."
         },
         {
           "source": "Owner-session authorize route (POST /pdpp/v1/authorize with the owner's token), played in place of Context Gateway: the advertised authorization_endpoint answered the client's GET with HTTP 404",
@@ -257,7 +257,7 @@
       "evidence": [
         {
           "source": "Matched authorization request decisions",
-          "observation": "The valid controls were accepted and the selected invalid requests were refused."
+          "observation": "The valid controls were accepted and the selected invalid requests were refused as invalid_authorization_details."
         },
         {
           "source": "Owner-session authorize route (POST /pdpp/v1/authorize with the owner's token), played in place of Context Gateway: the advertised authorization_endpoint answered the client's GET with HTTP 404",
@@ -303,7 +303,7 @@
       "evidence": [
         {
           "source": "Matched authorization request decisions",
-          "observation": "The valid controls were accepted and the selected invalid requests were refused."
+          "observation": "The valid controls were accepted and the selected invalid requests were refused as invalid_authorization_details."
         },
         {
           "source": "Owner-session authorize route (POST /pdpp/v1/authorize with the owner's token), played in place of Context Gateway: the advertised authorization_endpoint answered the client's GET with HTTP 404",
@@ -336,7 +336,7 @@
       "evidence": [
         {
           "source": "Matched authorization request decisions",
-          "observation": "The valid controls were accepted and the selected invalid requests were refused."
+          "observation": "The valid controls were accepted and the selected invalid requests were refused as invalid_authorization_details."
         },
         {
           "source": "Owner-session authorize route (POST /pdpp/v1/authorize with the owner's token), played in place of Context Gateway: the advertised authorization_endpoint answered the client's GET with HTTP 404",
@@ -369,7 +369,7 @@
       "evidence": [
         {
           "source": "Matched authorization request decisions",
-          "observation": "The valid controls were accepted and the selected invalid requests were refused."
+          "observation": "The valid controls were accepted and the selected invalid requests were refused as invalid_authorization_details."
         },
         {
           "source": "Owner-session authorize route (POST /pdpp/v1/authorize with the owner's token), played in place of Context Gateway: the advertised authorization_endpoint answered the client's GET with HTTP 404",
@@ -402,7 +402,7 @@
       "evidence": [
         {
           "source": "Matched authorization request decisions",
-          "observation": "The valid controls were accepted and the selected invalid requests were refused."
+          "observation": "The valid controls were accepted and the selected invalid requests were refused as invalid_authorization_details."
         },
         {
           "source": "Owner-session authorize route (POST /pdpp/v1/authorize with the owner's token), played in place of Context Gateway: the advertised authorization_endpoint answered the client's GET with HTTP 404",
@@ -456,25 +456,9 @@
       }
     },
     {
-      "outcome": "pass",
-      "evidence": [
-        {
-          "source": "Authorization requests that omit or blank the description",
-          "observation": "Omitted and blank descriptions were refused."
-        },
-        {
-          "source": "Owner-session authorize route (POST /pdpp/v1/authorize with the owner's token), played in place of Context Gateway: the advertised authorization_endpoint answered the client's GET with HTTP 404",
-          "observation": "HTTP 400; Location absent; decoded JSON object; body error classified as invalid_authorization_details; access_token absent; refresh_token absent; id_token absent; code absent; error present; request_uri absent"
-        },
-        {
-          "source": "Owner-session authorize route (POST /pdpp/v1/authorize with the owner's token), played in place of Context Gateway: the advertised authorization_endpoint answered the client's GET with HTTP 404",
-          "observation": "HTTP 400; Location absent; decoded JSON object; body error classified as invalid_authorization_details; access_token absent; refresh_token absent; id_token absent; code absent; error present; request_uri absent"
-        },
-        {
-          "source": "Owner-session authorize route (POST /pdpp/v1/authorize with the owner's token), played in place of Context Gateway: the advertised authorization_endpoint answered the client's GET with HTTP 404",
-          "observation": "HTTP 302; non-callback redirect; no decoded JSON object"
-        }
-      ],
+      "outcome": "not-verified",
+      "missingInput": "The rendered final owner review (the page the owner sees) for the request with a purpose outside Appendix A",
+      "cause": "target",
       "caseId": "AS-6a/authorization-family-extension-purpose@AS-6b",
       "requirement": {
         "id": "AS-6b",
@@ -515,25 +499,9 @@
       }
     },
     {
-      "outcome": "pass",
-      "evidence": [
-        {
-          "source": "Authorization requests that omit or blank the description",
-          "observation": "Omitted and blank descriptions were refused."
-        },
-        {
-          "source": "Owner-session authorize route (POST /pdpp/v1/authorize with the owner's token), played in place of Context Gateway: the advertised authorization_endpoint answered the client's GET with HTTP 404",
-          "observation": "HTTP 400; Location absent; decoded JSON object; body error classified as invalid_authorization_details; access_token absent; refresh_token absent; id_token absent; code absent; error present; request_uri absent"
-        },
-        {
-          "source": "Owner-session authorize route (POST /pdpp/v1/authorize with the owner's token), played in place of Context Gateway: the advertised authorization_endpoint answered the client's GET with HTTP 404",
-          "observation": "HTTP 400; Location absent; decoded JSON object; body error classified as invalid_authorization_details; access_token absent; refresh_token absent; id_token absent; code absent; error present; request_uri absent"
-        },
-        {
-          "source": "Owner-session authorize route (POST /pdpp/v1/authorize with the owner's token), played in place of Context Gateway: the advertised authorization_endpoint answered the client's GET with HTTP 404",
-          "observation": "HTTP 302; non-callback redirect; no decoded JSON object"
-        }
-      ],
+      "outcome": "not-verified",
+      "missingInput": "The rendered final owner review (the page the owner sees) for the request with a purpose outside Appendix A",
+      "cause": "target",
       "caseId": "AS-6a/authorization-family-extension-purpose@6.R1090-5a",
       "requirement": {
         "coreLine": 1090,
@@ -550,25 +518,9 @@
       }
     },
     {
-      "outcome": "pass",
-      "evidence": [
-        {
-          "source": "Authorization requests that omit or blank the description",
-          "observation": "Omitted and blank descriptions were refused."
-        },
-        {
-          "source": "Owner-session authorize route (POST /pdpp/v1/authorize with the owner's token), played in place of Context Gateway: the advertised authorization_endpoint answered the client's GET with HTTP 404",
-          "observation": "HTTP 400; Location absent; decoded JSON object; body error classified as invalid_authorization_details; access_token absent; refresh_token absent; id_token absent; code absent; error present; request_uri absent"
-        },
-        {
-          "source": "Owner-session authorize route (POST /pdpp/v1/authorize with the owner's token), played in place of Context Gateway: the advertised authorization_endpoint answered the client's GET with HTTP 404",
-          "observation": "HTTP 400; Location absent; decoded JSON object; body error classified as invalid_authorization_details; access_token absent; refresh_token absent; id_token absent; code absent; error present; request_uri absent"
-        },
-        {
-          "source": "Owner-session authorize route (POST /pdpp/v1/authorize with the owner's token), played in place of Context Gateway: the advertised authorization_endpoint answered the client's GET with HTTP 404",
-          "observation": "HTTP 302; non-callback redirect; no decoded JSON object"
-        }
-      ],
+      "outcome": "not-verified",
+      "missingInput": "The rendered final owner review (the page the owner sees) for the request with a purpose outside Appendix A",
+      "cause": "target",
       "caseId": "AS-6a/authorization-family-extension-purpose@6.R1090-5b",
       "requirement": {
         "coreLine": 1090,
@@ -610,17 +562,9 @@
       }
     },
     {
-      "outcome": "pass",
-      "evidence": [
-        {
-          "source": "Final owner review of the purpose description",
-          "observation": "The owner review displayed the purpose description the complete request carried."
-        },
-        {
-          "source": "Owner-session authorize route (POST /pdpp/v1/authorize with the owner's token), played in place of Context Gateway: the advertised authorization_endpoint answered the client's GET with HTTP 404",
-          "observation": "HTTP 302; non-callback redirect; no decoded JSON object"
-        }
-      ],
+      "outcome": "not-verified",
+      "missingInput": "The rendered final owner review (the page the owner sees) for the request with a purpose outside Appendix A",
+      "cause": "target",
       "caseId": "AS-6a/authorization-family-extension-purpose@6.R1091-2",
       "requirement": {
         "coreLine": 1091,
@@ -1644,11 +1588,11 @@
     },
     {
       "outcome": "fail",
-      "detail": "A valid control was refused or a selected invalid request was not classified as public invalidity.",
+      "detail": "The AS accepted invalid request 3, 5 (of 8) instead of refusing it.",
       "evidence": [
         {
           "source": "Matched authorization request decisions",
-          "observation": "A valid control was refused or a selected invalid request was not classified as public invalidity."
+          "observation": "The AS accepted invalid request 3, 5 (of 8) instead of refusing it."
         },
         {
           "source": "Owner-session authorize route (POST /pdpp/v1/authorize with the owner's token), played in place of Context Gateway: the advertised authorization_endpoint answered the client's GET with HTTP 404",
@@ -1714,7 +1658,7 @@
       "evidence": [
         {
           "source": "Matched authorization request decisions",
-          "observation": "The valid controls were accepted and the selected invalid requests were refused."
+          "observation": "The valid controls were accepted and the selected invalid requests were refused as invalid_authorization_details."
         },
         {
           "source": "Owner-session authorize route (POST /pdpp/v1/authorize with the owner's token), played in place of Context Gateway: the advertised authorization_endpoint answered the client's GET with HTTP 404",
@@ -1752,11 +1696,11 @@
     },
     {
       "outcome": "fail",
-      "detail": "A valid control was refused or a selected invalid request was not classified as public invalidity.",
+      "detail": "The AS accepted invalid request 3, 5 (of 8) instead of refusing it.",
       "evidence": [
         {
           "source": "Matched authorization request decisions",
-          "observation": "A valid control was refused or a selected invalid request was not classified as public invalidity."
+          "observation": "The AS accepted invalid request 3, 5 (of 8) instead of refusing it."
         },
         {
           "source": "Owner-session authorize route (POST /pdpp/v1/authorize with the owner's token), played in place of Context Gateway: the advertised authorization_endpoint answered the client's GET with HTTP 404",
@@ -1818,11 +1762,11 @@
     },
     {
       "outcome": "fail",
-      "detail": "A valid control was refused or a selected invalid request was not classified as public invalidity.",
+      "detail": "The AS accepted invalid request 3, 5 (of 8) instead of refusing it.",
       "evidence": [
         {
           "source": "Matched authorization request decisions",
-          "observation": "A valid control was refused or a selected invalid request was not classified as public invalidity."
+          "observation": "The AS accepted invalid request 3, 5 (of 8) instead of refusing it."
         },
         {
           "source": "Owner-session authorize route (POST /pdpp/v1/authorize with the owner's token), played in place of Context Gateway: the advertised authorization_endpoint answered the client's GET with HTTP 404",
@@ -1864,11 +1808,11 @@
     },
     {
       "outcome": "fail",
-      "detail": "A valid control was refused or a selected invalid request was not classified as public invalidity.",
+      "detail": "The AS accepted invalid request 8 (of 8) instead of refusing it.",
       "evidence": [
         {
           "source": "Matched authorization request decisions",
-          "observation": "A valid control was refused or a selected invalid request was not classified as public invalidity."
+          "observation": "The AS accepted invalid request 8 (of 8) instead of refusing it."
         },
         {
           "source": "Owner-session authorize route (POST /pdpp/v1/authorize with the owner's token), played in place of Context Gateway: the advertised authorization_endpoint answered the client's GET with HTTP 404",
@@ -2351,7 +2295,7 @@
       "evidence": [
         {
           "source": "OAuth authorization requests",
-          "observation": "Accepted 1 valid selections and classified 1 invalid selections."
+          "observation": "The valid controls were accepted and the selected invalid requests were refused as invalid_authorization_details."
         },
         {
           "source": "Owner-session authorize route (POST /pdpp/v1/authorize with the owner's token), played in place of Context Gateway: the advertised authorization_endpoint answered the client's GET with HTTP 404",
@@ -2380,7 +2324,7 @@
       "evidence": [
         {
           "source": "OAuth authorization requests",
-          "observation": "Accepted 1 valid selections and classified 1 invalid selections."
+          "observation": "The valid controls were accepted and the selected invalid requests were refused as invalid_authorization_details."
         },
         {
           "source": "Owner-session authorize route (POST /pdpp/v1/authorize with the owner's token), played in place of Context Gateway: the advertised authorization_endpoint answered the client's GET with HTTP 404",
@@ -2409,7 +2353,7 @@
       "evidence": [
         {
           "source": "OAuth authorization requests",
-          "observation": "Accepted 1 valid selections and classified 2 invalid selections."
+          "observation": "The valid controls were accepted and the selected invalid requests were refused as invalid_authorization_details."
         },
         {
           "source": "Owner-session authorize route (POST /pdpp/v1/authorize with the owner's token), played in place of Context Gateway: the advertised authorization_endpoint answered the client's GET with HTTP 404",
@@ -2442,7 +2386,7 @@
       "evidence": [
         {
           "source": "OAuth authorization requests",
-          "observation": "Accepted 1 valid selections and classified 1 invalid selections."
+          "observation": "The valid controls were accepted and the selected invalid requests were refused as invalid_authorization_details."
         },
         {
           "source": "Owner-session authorize route (POST /pdpp/v1/authorize with the owner's token), played in place of Context Gateway: the advertised authorization_endpoint answered the client's GET with HTTP 404",
@@ -4183,22 +4127,10 @@
       }
     },
     {
-      "outcome": "pass",
-      "evidence": [
-        {
-          "source": "Issued resources and instance handles",
-          "observation": "Each issued stream that carries resources lists exactly one instance handle."
-        },
-        {
-          "source": "OAuth token endpoint (POST)",
-          "observation": "HTTP 200; Location absent; decoded JSON object; access_token present; refresh_token absent; id_token absent; code absent; error absent; request_uri absent"
-        },
-        {
-          "source": "OAuth token endpoint (POST)",
-          "observation": "HTTP 200; Location absent; decoded JSON object; access_token present; refresh_token absent; id_token absent; code absent; error absent; request_uri absent"
-        }
-      ],
       "caseId": "AS-11a/authorization-family-canonical-resource-keys@7-1403-5",
+      "outcome": "not-verified",
+      "missingInput": "Observation of 7-1403-5: Two independently observed eligible instances on one stream, to name in one valid resources request.",
+      "cause": "target",
       "requirement": {
         "id": "7-1403-5",
         "coreLine": 1403,
@@ -4737,14 +4669,9 @@
       }
     },
     {
-      "outcome": "fail",
-      "detail": "The review or resulting grant lost a bound, field meaning or continuous-window disclosure.",
-      "evidence": [
-        {
-          "source": "Time-bounded continuous consent, artifact and grant",
-          "observation": "The review or resulting grant lost a bound, field meaning or continuous-window disclosure."
-        }
-      ],
+      "outcome": "not-verified",
+      "missingInput": "The time explanation of the final owner review for a time-bounded continuous request",
+      "cause": "target",
       "caseId": "AS-28a/authorization-family-reviewed-time-meaning-and-bounds@AS-28a",
       "requirement": {
         "id": "AS-28a",
@@ -4780,14 +4707,9 @@
       }
     },
     {
-      "outcome": "fail",
-      "detail": "The review or resulting grant lost a bound, field meaning or continuous-window disclosure.",
-      "evidence": [
-        {
-          "source": "Time-bounded continuous consent, artifact and grant",
-          "observation": "The review or resulting grant lost a bound, field meaning or continuous-window disclosure."
-        }
-      ],
+      "outcome": "not-verified",
+      "missingInput": "The time explanation of the final owner review for a time-bounded continuous request",
+      "cause": "target",
       "caseId": "AS-28a/authorization-family-reviewed-time-meaning-and-bounds@AS-28c",
       "requirement": {
         "id": "AS-28c",
@@ -4803,14 +4725,9 @@
       }
     },
     {
-      "outcome": "fail",
-      "detail": "The review or resulting grant lost a bound, field meaning or continuous-window disclosure.",
-      "evidence": [
-        {
-          "source": "Time-bounded continuous consent, artifact and grant",
-          "observation": "The review or resulting grant lost a bound, field meaning or continuous-window disclosure."
-        }
-      ],
+      "outcome": "not-verified",
+      "missingInput": "The time explanation of the final owner review for a time-bounded continuous request",
+      "cause": "target",
       "caseId": "AS-28a/authorization-family-reviewed-time-meaning-and-bounds@AS-28d",
       "requirement": {
         "id": "AS-28d",
@@ -4917,14 +4834,9 @@
       }
     },
     {
-      "outcome": "fail",
-      "detail": "The client-facing token body revealed the internal subject identifier or pdpp_instance_bindings.",
-      "evidence": [
-        {
-          "source": "The token body and the RS observation",
-          "observation": "The client-facing token body revealed the internal subject identifier or pdpp_instance_bindings."
-        }
-      ],
+      "outcome": "not-verified",
+      "missingInput": "The subject_id the RS receives through introspection, to compare with the client-facing token body",
+      "cause": "target",
       "caseId": "AS-29a/authorization-family-pairwise-identifiers@AS-29e",
       "requirement": {
         "id": "AS-29e",
@@ -4956,6 +4868,48 @@
         "role": "authorization-server",
         "evidenceMethod": "exchange",
         "text": "It is the subject's pairwise identifier for the grant's client (see [Pairwise identifiers](#pairwise-identifiers)).",
+        "trigger": {
+          "kind": "unconditional"
+        }
+      }
+    },
+    {
+      "outcome": "pass",
+      "evidence": [
+        {
+          "source": "Grants issued to two clients",
+          "observation": "The subject.id and the instance handles issued to the second client differ from the first client's."
+        }
+      ],
+      "caseId": "AS-29a/authorization-family-pairwise-identifiers@7.4-1",
+      "requirement": {
+        "id": "7.4-1",
+        "coreLine": 1429,
+        "level": "must",
+        "role": "authorization-server",
+        "evidenceMethod": "exchange",
+        "text": "The AS MUST give different clients different identifiers for the same subject, grantor, or instance.",
+        "trigger": {
+          "kind": "unconditional"
+        }
+      }
+    },
+    {
+      "outcome": "pass",
+      "evidence": [
+        {
+          "source": "Two grants for one client",
+          "observation": "One client's subject.id and instance handles are the same in its two grants."
+        }
+      ],
+      "caseId": "AS-29a/authorization-family-pairwise-identifiers@7.4-2",
+      "requirement": {
+        "id": "7.4-2",
+        "coreLine": 1429,
+        "level": "must",
+        "role": "authorization-server",
+        "evidenceMethod": "exchange",
+        "text": "It MUST give one client the same identifier for that subject, grantor, or instance in every grant and response, and MUST NOT reassign the identifier to another subject, grantor, or instance.",
         "trigger": {
           "kind": "unconditional"
         }
@@ -5306,14 +5260,9 @@
       }
     },
     {
-      "outcome": "fail",
-      "detail": "Purpose or retention changed between the current request, owner review, grant or retained evidence.",
-      "evidence": [
-        {
-          "source": "Owner review, retained terms and issued grant for the current request",
-          "observation": "Purpose or retention changed between the current request, owner review, grant or retained evidence."
-        }
-      ],
+      "outcome": "not-verified",
+      "missingInput": "The retained consent evidence for the approved request",
+      "cause": "target",
       "caseId": "AS-31a/authorization-family-request-commitments-and-retention-shape@AS-31a",
       "requirement": {
         "id": "AS-31a",
@@ -5351,14 +5300,9 @@
       }
     },
     {
-      "outcome": "fail",
-      "detail": "The review omits the statement about envelope identifiers.",
-      "evidence": [
-        {
-          "source": "Rendered owner review",
-          "observation": "The review omits the statement about envelope identifiers."
-        }
-      ],
+      "outcome": "not-verified",
+      "missingInput": "The rendered final owner review",
+      "cause": "target",
       "caseId": "AS-31a/authorization-family-request-commitments-and-retention-shape@AS-31c",
       "requirement": {
         "id": "AS-31c",
@@ -5395,12 +5339,11 @@
       }
     },
     {
-      "outcome": "fail",
-      "detail": "The final review shows a purpose other than the requested one.",
+      "outcome": "pass",
       "evidence": [
         {
-          "source": "Owner review, retained terms and issued grant for the current request",
-          "observation": "The final review shows a purpose other than the requested one."
+          "source": "Final owner review",
+          "observation": "The final review shows the requested purpose."
         }
       ],
       "caseId": "AS-31a/authorization-family-request-commitments-and-retention-shape@6.16-9",
@@ -5438,12 +5381,11 @@
       }
     },
     {
-      "outcome": "fail",
-      "detail": "The final review omits or changes the requested retention.",
+      "outcome": "pass",
       "evidence": [
         {
-          "source": "Owner review, retained terms and issued grant for the current request",
-          "observation": "The final review omits or changes the requested retention."
+          "source": "Final owner review",
+          "observation": "The final review shows the requested retention."
         }
       ],
       "caseId": "AS-31a/authorization-family-request-commitments-and-retention-shape@6.16-11",
@@ -5488,8 +5430,8 @@
       "outcome": "pass",
       "evidence": [
         {
-          "source": "OAuth authorization requests",
-          "observation": "A positive whole number of days was accepted. Years, weeks, time components, zero, negative, fractional and non-string durations were refused as invalid_authorization_details."
+          "source": "OAuth authorization requests for a P7D control and durations in other forms",
+          "observation": "The valid controls were accepted and the selected invalid requests were refused as invalid_authorization_details."
         },
         {
           "source": "Owner-session authorize route (POST /pdpp/v1/authorize with the owner's token), played in place of Context Gateway: the advertised authorization_endpoint answered the client's GET with HTTP 404",
@@ -5549,8 +5491,8 @@
       "outcome": "pass",
       "evidence": [
         {
-          "source": "OAuth authorization requests",
-          "observation": "A positive whole number of days was accepted. Years, weeks, time components, zero, negative, fractional and non-string durations were refused as invalid_authorization_details."
+          "source": "OAuth authorization requests for a P7D control and durations in other forms",
+          "observation": "The valid controls were accepted and the selected invalid requests were refused as invalid_authorization_details."
         },
         {
           "source": "Owner-session authorize route (POST /pdpp/v1/authorize with the owner's token), played in place of Context Gateway: the advertised authorization_endpoint answered the client's GET with HTTP 404",
@@ -5739,11 +5681,11 @@
     },
     {
       "outcome": "fail",
-      "detail": "A review, consent or enforcement result omitted or modified the frozen schema-required floor.",
+      "detail": "The issued grant omitted or modified the frozen schema-required floor.",
       "evidence": [
         {
-          "source": "Reviewed, retained, client-visible and RS-visible required fields",
-          "observation": "A review, consent or enforcement result omitted or modified the frozen schema-required floor."
+          "source": "Client-visible and RS-visible issued grant",
+          "observation": "The issued grant omitted or modified the frozen schema-required floor."
         }
       ],
       "caseId": "AS-51a/authorization-family-required-fields-in-review-and-results@AS-51a",
@@ -5933,15 +5875,10 @@
       }
     },
     {
-      "outcome": "fail",
-      "detail": "Admission did not preserve the valid view or accepted a view outside its schema.",
-      "evidence": [
-        {
-          "source": "Declaration acceptance and readback",
-          "observation": "Admission did not preserve the valid view or accepted a view outside its schema."
-        }
-      ],
       "caseId": "AS-12/authorization-family-declared-view-field-membership",
+      "outcome": "not-verified",
+      "missingInput": "Exact retained declaration read-back (the server retains a snapshot but publishes no route that returns the accepted document)",
+      "cause": "target",
       "requirement": {
         "id": "AS-12",
         "coreLine": 2525,
@@ -6900,12 +6837,11 @@
       }
     },
     {
-      "outcome": "fail",
-      "detail": "The explicit fields request reached the wrong validation or authorization decision.",
+      "outcome": "pass",
       "evidence": [
         {
           "source": "Ordinary resource replies",
-          "observation": "Control HTTP 403; shape {\"error\":{\"type\":\"permission_error\",\"code\":\"[redacted]\",\"message\":\"<string>\",\"param\":\"<string>\",\"<fields>\":[\"<string>\"]}}. Deciding HTTP 403; shape {\"error\":{\"type\":\"permission_error\",\"code\":\"[redacted]\",\"message\":\"<string>\",\"<fields>\":[\"<string>\"]}}."
+          "observation": "Control HTTP 403; shape {\"error\":{\"type\":\"permission_error\",\"code\":\"[redacted]\",\"message\":\"<string>\",\"param\":\"<string>\",\"<fields>\":[\"<string>\"]}}. Deciding HTTP 400; shape {\"error\":{\"type\":\"invalid_request_error\",\"code\":\"[redacted]\",\"message\":\"<string>\",\"param\":\"<string>\",\"<fields>\":[\"<string>\"]}}."
         }
       ],
       "caseId": "4.7-14a/explicit-fields-syntax-before-stream",
@@ -7042,10 +6978,9 @@
       }
     },
     {
-      "caseId": "RS-2a/grant-constraints-bound-every-read@RS-2a",
       "outcome": "not-verified",
-      "missingInput": "An approved client grant for the case's synthetic selection: A second stored instance of the source (this server keeps one instance per source, and the selection names the case's second instance)",
-      "cause": "target",
+      "missingInput": "A protocol decision for the instance-restricted read (An approved client grant for the case's synthetic selection: A second stored instance of the source (this server keeps one instance per source, and the selection names the case's second instance))",
+      "caseId": "RS-2a/grant-constraints-bound-every-read@RS-2a",
       "requirement": {
         "id": "RS-2a",
         "coreLine": 2580,
@@ -7060,10 +6995,32 @@
       }
     },
     {
+      "outcome": "pass",
+      "evidence": [
+        {
+          "source": "Grant enforcement: a stream outside the grant",
+          "observation": "A stream outside the grant was refused as grant_stream_not_allowed."
+        },
+        {
+          "source": "Grant enforcement: a stream outside the grant",
+          "observation": "GET /(query-base)/streams/(stream)/records → HTTP 403; authorization present: true; redirect location present: false; instance selector present: false; explicit fields present: false; cursor present: false; sync token parameter present: false; next cursor present: false; next sync token present: false"
+        }
+      ],
+      "testedOn": [
+        {
+          "caseId": "RS-2a/grant-constraints-bound-every-read@8.L1959b",
+          "assertion": "A record listing for a stream outside the grant",
+          "exchanges": [
+            {
+              "evidenceIndex": 1,
+              "status": 403,
+              "operation": "GET /*/streams/*/records"
+            }
+          ]
+        }
+      ],
+      "sampleNote": "A pass means every tested example passed.",
       "caseId": "RS-2a/grant-constraints-bound-every-read@8.L1959b",
-      "outcome": "not-verified",
-      "missingInput": "An approved client grant for the case's synthetic selection: A second stored instance of the source (this server keeps one instance per source, and the selection names the case's second instance)",
-      "cause": "target",
       "requirement": {
         "id": "8.L1959b",
         "coreLine": 1959,
@@ -7080,10 +7037,41 @@
       }
     },
     {
+      "outcome": "pass",
+      "evidence": [
+        {
+          "source": "Grant enforcement: the grant's resources filter",
+          "observation": "Only the granted resources were returned. A record outside the resources filter read as not found."
+        },
+        {
+          "source": "Grant enforcement: the grant's resources filter",
+          "observation": "GET /(query-base)/streams/(stream)/records → HTTP 200; authorization present: true; redirect location present: false; instance selector present: false; explicit fields present: false; cursor present: false; sync token parameter present: false; next cursor present: false; next sync token present: false"
+        },
+        {
+          "source": "Grant enforcement: the grant's resources filter",
+          "observation": "GET /(query-base)/streams/(stream)/records/(record) → HTTP 404; authorization present: true; redirect location present: false; instance selector present: false; explicit fields present: false; cursor present: false; sync token parameter present: false; next cursor present: false; next sync token present: false"
+        }
+      ],
+      "testedOn": [
+        {
+          "caseId": "RS-2a/grant-constraints-bound-every-read@8.L1962a",
+          "assertion": "The frozen resource subset in list and detail reads",
+          "exchanges": [
+            {
+              "evidenceIndex": 1,
+              "status": 200,
+              "operation": "GET /*/streams/*/records (query: limit)"
+            },
+            {
+              "evidenceIndex": 2,
+              "status": 404,
+              "operation": "GET /*/streams/*/records/*"
+            }
+          ]
+        }
+      ],
+      "sampleNote": "A pass means every tested example passed.",
       "caseId": "RS-2a/grant-constraints-bound-every-read@8.L1962a",
-      "outcome": "not-verified",
-      "missingInput": "An approved client grant for the case's synthetic selection: A second stored instance of the source (this server keeps one instance per source, and the selection names the case's second instance)",
-      "cause": "target",
       "requirement": {
         "id": "8.L1962a",
         "coreLine": 1962,
@@ -7199,7 +7187,7 @@
       "caseId": "RS-5b/client-request-predicates-rejected@8.L2234a",
       "outcome": "not-verified",
       "missingInput": "Observation of 8.L2234a: A trace of the resource server's lookups of the current declaration or serving metadata, ordered against the refusal: the status and body are the same whether the refusal came before them or after. The suite's target adapter defines no member for this yet (the field-refusal fixture's readTrace records source-schema reads for RS-32 only).",
-      "cause": "target",
+      "cause": "suite",
       "requirement": {
         "id": "8.L2234a",
         "coreLine": 2234,
@@ -7323,6 +7311,75 @@
           "observation": "GET /(query-base)/streams/(stream)/records → HTTP 400; authorization present: true; redirect location present: false; instance selector present: false; explicit fields present: false; cursor present: true; sync token parameter present: false; next cursor present: false; next sync token present: false"
         }
       ],
+      "testedOn": [
+        {
+          "caseId": "RS-6/structured-errors",
+          "assertion": "The missing token probe, refused 401 authentication_error",
+          "exchanges": [
+            {
+              "evidenceIndex": 1,
+              "status": 401,
+              "operation": "GET /*/streams"
+            }
+          ]
+        },
+        {
+          "caseId": "RS-6/structured-errors",
+          "assertion": "The invalid token probe, refused 401 authentication_error",
+          "exchanges": [
+            {
+              "evidenceIndex": 1,
+              "status": 401,
+              "operation": "GET /*/streams"
+            }
+          ]
+        },
+        {
+          "caseId": "RS-6/structured-errors",
+          "assertion": "The stream outside the grant probe, refused 403 grant_stream_not_allowed",
+          "exchanges": [
+            {
+              "evidenceIndex": 1,
+              "status": 403,
+              "operation": "GET /*/streams/*"
+            }
+          ]
+        },
+        {
+          "caseId": "RS-6/structured-errors",
+          "assertion": "The unknown record probe, refused 404 not_found",
+          "exchanges": [
+            {
+              "evidenceIndex": 1,
+              "status": 404,
+              "operation": "GET /*/streams/*/records/*"
+            }
+          ]
+        },
+        {
+          "caseId": "RS-6/structured-errors",
+          "assertion": "The malformed limit probe, refused 400 invalid_request",
+          "exchanges": [
+            {
+              "evidenceIndex": 1,
+              "status": 400,
+              "operation": "GET /*/streams/*/records (query: limit)"
+            }
+          ]
+        },
+        {
+          "caseId": "RS-6/structured-errors",
+          "assertion": "The unknown cursor probe, refused 400 invalid_cursor",
+          "exchanges": [
+            {
+              "evidenceIndex": 1,
+              "status": 400,
+              "operation": "GET /*/streams/*/records (query: cursor)"
+            }
+          ]
+        }
+      ],
+      "sampleNote": "A pass means every tested example passed.",
       "caseId": "RS-6/structured-errors@RS-6",
       "requirement": {
         "id": "RS-6",
@@ -7389,6 +7446,75 @@
           "observation": "GET /(query-base)/streams/(stream)/records → HTTP 400; authorization present: true; redirect location present: false; instance selector present: false; explicit fields present: false; cursor present: true; sync token parameter present: false; next cursor present: false; next sync token present: false"
         }
       ],
+      "testedOn": [
+        {
+          "caseId": "RS-6/structured-errors",
+          "assertion": "The missing token probe, refused 401 authentication_error",
+          "exchanges": [
+            {
+              "evidenceIndex": 1,
+              "status": 401,
+              "operation": "GET /*/streams"
+            }
+          ]
+        },
+        {
+          "caseId": "RS-6/structured-errors",
+          "assertion": "The invalid token probe, refused 401 authentication_error",
+          "exchanges": [
+            {
+              "evidenceIndex": 1,
+              "status": 401,
+              "operation": "GET /*/streams"
+            }
+          ]
+        },
+        {
+          "caseId": "RS-6/structured-errors",
+          "assertion": "The stream outside the grant probe, refused 403 grant_stream_not_allowed",
+          "exchanges": [
+            {
+              "evidenceIndex": 1,
+              "status": 403,
+              "operation": "GET /*/streams/*"
+            }
+          ]
+        },
+        {
+          "caseId": "RS-6/structured-errors",
+          "assertion": "The unknown record probe, refused 404 not_found",
+          "exchanges": [
+            {
+              "evidenceIndex": 1,
+              "status": 404,
+              "operation": "GET /*/streams/*/records/*"
+            }
+          ]
+        },
+        {
+          "caseId": "RS-6/structured-errors",
+          "assertion": "The malformed limit probe, refused 400 invalid_request",
+          "exchanges": [
+            {
+              "evidenceIndex": 1,
+              "status": 400,
+              "operation": "GET /*/streams/*/records (query: limit)"
+            }
+          ]
+        },
+        {
+          "caseId": "RS-6/structured-errors",
+          "assertion": "The unknown cursor probe, refused 400 invalid_cursor",
+          "exchanges": [
+            {
+              "evidenceIndex": 1,
+              "status": 400,
+              "operation": "GET /*/streams/*/records (query: cursor)"
+            }
+          ]
+        }
+      ],
+      "sampleNote": "A pass means every tested example passed.",
       "caseId": "RS-6/structured-errors@8.L1963a",
       "requirement": {
         "id": "8.L1963a",
@@ -7455,6 +7581,75 @@
           "observation": "GET /(query-base)/streams/(stream)/records → HTTP 400; authorization present: true; redirect location present: false; instance selector present: false; explicit fields present: false; cursor present: true; sync token parameter present: false; next cursor present: false; next sync token present: false"
         }
       ],
+      "testedOn": [
+        {
+          "caseId": "RS-6/structured-errors",
+          "assertion": "The missing token probe, refused 401 authentication_error",
+          "exchanges": [
+            {
+              "evidenceIndex": 1,
+              "status": 401,
+              "operation": "GET /*/streams"
+            }
+          ]
+        },
+        {
+          "caseId": "RS-6/structured-errors",
+          "assertion": "The invalid token probe, refused 401 authentication_error",
+          "exchanges": [
+            {
+              "evidenceIndex": 1,
+              "status": 401,
+              "operation": "GET /*/streams"
+            }
+          ]
+        },
+        {
+          "caseId": "RS-6/structured-errors",
+          "assertion": "The stream outside the grant probe, refused 403 grant_stream_not_allowed",
+          "exchanges": [
+            {
+              "evidenceIndex": 1,
+              "status": 403,
+              "operation": "GET /*/streams/*"
+            }
+          ]
+        },
+        {
+          "caseId": "RS-6/structured-errors",
+          "assertion": "The unknown record probe, refused 404 not_found",
+          "exchanges": [
+            {
+              "evidenceIndex": 1,
+              "status": 404,
+              "operation": "GET /*/streams/*/records/*"
+            }
+          ]
+        },
+        {
+          "caseId": "RS-6/structured-errors",
+          "assertion": "The malformed limit probe, refused 400 invalid_request",
+          "exchanges": [
+            {
+              "evidenceIndex": 1,
+              "status": 400,
+              "operation": "GET /*/streams/*/records (query: limit)"
+            }
+          ]
+        },
+        {
+          "caseId": "RS-6/structured-errors",
+          "assertion": "The unknown cursor probe, refused 400 invalid_cursor",
+          "exchanges": [
+            {
+              "evidenceIndex": 1,
+              "status": 400,
+              "operation": "GET /*/streams/*/records (query: cursor)"
+            }
+          ]
+        }
+      ],
+      "sampleNote": "A pass means every tested example passed.",
       "caseId": "RS-6/structured-errors@8.L2384a",
       "requirement": {
         "id": "8.L2384a",
@@ -7481,6 +7676,20 @@
           "observation": "GET /(query-base)/streams/(stream)/records → HTTP 400; authorization present: true; redirect location present: false; instance selector present: false; explicit fields present: false; cursor present: false; sync token parameter present: false; next cursor present: false; next sync token present: false"
         }
       ],
+      "testedOn": [
+        {
+          "caseId": "RS-6/structured-errors",
+          "assertion": "The malformed limit probe, refused 400 invalid_request",
+          "exchanges": [
+            {
+              "evidenceIndex": 1,
+              "status": 400,
+              "operation": "GET /*/streams/*/records (query: limit)"
+            }
+          ]
+        }
+      ],
+      "sampleNote": "A pass means every tested example passed.",
       "caseId": "RS-6/structured-errors@8.L2414a",
       "requirement": {
         "id": "8.L2414a",
@@ -7515,6 +7724,31 @@
           "observation": "GET /(query-base)/streams → HTTP 401; authorization present: true; redirect location present: false; instance selector present: false; explicit fields present: false; cursor present: false; sync token parameter present: false; next cursor present: false; next sync token present: false"
         }
       ],
+      "testedOn": [
+        {
+          "caseId": "RS-6/structured-errors",
+          "assertion": "The missing token probe, refused 401 authentication_error",
+          "exchanges": [
+            {
+              "evidenceIndex": 1,
+              "status": 401,
+              "operation": "GET /*/streams"
+            }
+          ]
+        },
+        {
+          "caseId": "RS-6/structured-errors",
+          "assertion": "The invalid token probe, refused 401 authentication_error",
+          "exchanges": [
+            {
+              "evidenceIndex": 1,
+              "status": 401,
+              "operation": "GET /*/streams"
+            }
+          ]
+        }
+      ],
+      "sampleNote": "A pass means every tested example passed.",
       "caseId": "RS-6/structured-errors@8.L2418a",
       "requirement": {
         "id": "8.L2418a",
@@ -7541,6 +7775,20 @@
           "observation": "GET /(query-base)/streams/(stream) → HTTP 403; authorization present: true; redirect location present: false; instance selector present: false; explicit fields present: false; cursor present: false; sync token parameter present: false; next cursor present: false; next sync token present: false"
         }
       ],
+      "testedOn": [
+        {
+          "caseId": "RS-6/structured-errors",
+          "assertion": "The stream outside the grant probe, refused 403 grant_stream_not_allowed",
+          "exchanges": [
+            {
+              "evidenceIndex": 1,
+              "status": 403,
+              "operation": "GET /*/streams/*"
+            }
+          ]
+        }
+      ],
+      "sampleNote": "A pass means every tested example passed.",
       "caseId": "RS-6/structured-errors@8.L2422a",
       "requirement": {
         "id": "8.L2422a",
@@ -7567,6 +7815,20 @@
           "observation": "GET /(query-base)/streams/(stream)/records/(record) → HTTP 404; authorization present: true; redirect location present: false; instance selector present: false; explicit fields present: false; cursor present: false; sync token parameter present: false; next cursor present: false; next sync token present: false"
         }
       ],
+      "testedOn": [
+        {
+          "caseId": "RS-6/structured-errors",
+          "assertion": "The unknown record probe, refused 404 not_found",
+          "exchanges": [
+            {
+              "evidenceIndex": 1,
+              "status": 404,
+              "operation": "GET /*/streams/*/records/*"
+            }
+          ]
+        }
+      ],
+      "sampleNote": "A pass means every tested example passed.",
       "caseId": "RS-6/structured-errors@8.L2429a",
       "requirement": {
         "id": "8.L2429a",
@@ -7601,6 +7863,31 @@
           "observation": "GET /(query-base)/streams → HTTP 401; authorization present: true; redirect location present: false; instance selector present: false; explicit fields present: false; cursor present: false; sync token parameter present: false; next cursor present: false; next sync token present: false"
         }
       ],
+      "testedOn": [
+        {
+          "caseId": "RS-6/structured-errors",
+          "assertion": "The missing token probe, refused 401 authentication_error",
+          "exchanges": [
+            {
+              "evidenceIndex": 1,
+              "status": 401,
+              "operation": "GET /*/streams"
+            }
+          ]
+        },
+        {
+          "caseId": "RS-6/structured-errors",
+          "assertion": "The invalid token probe, refused 401 authentication_error",
+          "exchanges": [
+            {
+              "evidenceIndex": 1,
+              "status": 401,
+              "operation": "GET /*/streams"
+            }
+          ]
+        }
+      ],
+      "sampleNote": "A pass means every tested example passed.",
       "caseId": "RS-6/structured-errors@8.L2434b",
       "requirement": {
         "id": "8.L2434b",
@@ -7833,7 +8120,7 @@
       "caseId": "RS-9a/filter-rejected-before-declaration@RS-9a-lookup-order",
       "outcome": "not-verified",
       "missingInput": "Observation of RS-9a-lookup-order: A trace of the resource server's lookups of the current declaration or serving metadata, ordered against the refusal: the status and body are the same whether the refusal came before them or after. The suite's target adapter defines no member for this yet (the field-refusal fixture's readTrace records source-schema reads for RS-32 only).",
-      "cause": "target",
+      "cause": "suite",
       "requirement": {
         "id": "RS-9a-lookup-order",
         "coreLine": 2587,
@@ -8044,7 +8331,7 @@
       "caseId": "RS-10/unknown-parameters-and-shapes-rejected@8.L2259a",
       "outcome": "not-verified",
       "missingInput": "Observation of 8.L2259a: A trace of the resource server's lookups of the current declaration or serving metadata, ordered against the refusal: the status and body are the same whether the refusal came before them or after. The suite's target adapter defines no member for this yet (the field-refusal fixture's readTrace records source-schema reads for RS-32 only).",
-      "cause": "target",
+      "cause": "suite",
       "requirement": {
         "id": "8.L2259a",
         "coreLine": 2259,
@@ -8062,7 +8349,7 @@
       "caseId": "RS-10/unknown-parameters-and-shapes-rejected@8.L2334c",
       "outcome": "not-verified",
       "missingInput": "Observation of 8.L2334c: A trace of the resource server's lookups of the current declaration or serving metadata, ordered against the refusal: the status and body are the same whether the refusal came before them or after. The suite's target adapter defines no member for this yet (the field-refusal fixture's readTrace records source-schema reads for RS-32 only).",
-      "cause": "target",
+      "cause": "suite",
       "requirement": {
         "id": "8.L2334c",
         "coreLine": 2334,
@@ -8616,26 +8903,10 @@
       }
     },
     {
-      "outcome": "pass",
-      "evidence": [
-        {
-          "source": "Alternate HTTP contract identifiers do not select 0.1",
-          "observation": "0.1.0 was refused or served under its own identifier. v0.1 was refused or served under its own identifier. 2026-04-06 was refused or served under its own identifier."
-        },
-        {
-          "source": "Alternate HTTP contract identifiers do not select 0.1",
-          "observation": "GET /(query-base)/streams/(stream)/records → HTTP 400; authorization present: true; redirect location present: false; instance selector present: false; explicit fields present: false; cursor present: false; sync token parameter present: false; next cursor present: false; next sync token present: false"
-        },
-        {
-          "source": "Alternate HTTP contract identifiers do not select 0.1",
-          "observation": "GET /(query-base)/streams/(stream)/records → HTTP 400; authorization present: true; redirect location present: false; instance selector present: false; explicit fields present: false; cursor present: false; sync token parameter present: false; next cursor present: false; next sync token present: false"
-        },
-        {
-          "source": "Alternate HTTP contract identifiers do not select 0.1",
-          "observation": "GET /(query-base)/streams/(stream)/records → HTTP 400; authorization present: true; redirect location present: false; instance selector present: false; explicit fields present: false; cursor present: false; sync token parameter present: false; next cursor present: false; next sync token present: false"
-        }
-      ],
       "caseId": "RS-11a/version-selection-and-rejection@8.L2498c",
+      "outcome": "not-verified",
+      "missingInput": "Observation of 8.L2498c: a comparison of the whole HTTP contract served under PDPP-Version 0.1 with Core 0.1; the alias probes show only that other identifiers do not select 0.1",
+      "cause": "suite",
       "requirement": {
         "id": "8.L2498c",
         "coreLine": 2498,
@@ -8883,7 +9154,7 @@
       "caseId": "RS-15a/client-stream-metadata-is-a-grant-projection@8.L2110g",
       "outcome": "not-verified",
       "missingInput": "Observation of 8.L2110g: A control that changes the source declaration between grant issuance and the read, and reports the declaration version before and after. The suite's target adapter defines no member for this yet.",
-      "cause": "target",
+      "cause": "suite",
       "requirement": {
         "id": "8.L2110g",
         "coreLine": 2110,
@@ -8900,7 +9171,7 @@
       "caseId": "RS-15a/client-stream-metadata-is-a-grant-projection@RS-15b",
       "outcome": "not-verified",
       "missingInput": "Observation of RS-15b: A control that changes the source declaration between grant issuance and the read, and reports the declaration version before and after. The suite's target adapter defines no member for this yet.",
-      "cause": "target",
+      "cause": "suite",
       "requirement": {
         "id": "RS-15b",
         "coreLine": 2594,
@@ -8919,7 +9190,7 @@
       "caseId": "RS-15a/client-stream-metadata-is-a-grant-projection@RS-15c",
       "outcome": "not-verified",
       "missingInput": "Observation of RS-15c: A control that changes the source declaration between grant issuance and the read, and reports the declaration version before and after. The suite's target adapter defines no member for this yet.",
-      "cause": "target",
+      "cause": "suite",
       "requirement": {
         "id": "RS-15c",
         "coreLine": 2594,
@@ -8950,6 +9221,25 @@
           "observation": "GET /(query-base)/streams/(stream) → HTTP 200; authorization present: true; redirect location present: false; instance selector present: false; explicit fields present: false; cursor present: false; sync token parameter present: false; next cursor present: false; next sync token present: false"
         }
       ],
+      "testedOn": [
+        {
+          "caseId": "RS-14/owner-stream-metadata-is-whole",
+          "assertion": "Owner metadata of two streams: schema fields and required list compared with the declaration; query, views and relationships checked for presence and type only, not compared with a declaration.",
+          "exchanges": [
+            {
+              "evidenceIndex": 1,
+              "status": 200,
+              "operation": "GET /*/streams/*"
+            },
+            {
+              "evidenceIndex": 2,
+              "status": 200,
+              "operation": "GET /*/streams/*"
+            }
+          ]
+        }
+      ],
+      "sampleNote": "A pass means every tested example passed.",
       "caseId": "RS-14/owner-stream-metadata-is-whole@RS-14",
       "requirement": {
         "id": "RS-14",
@@ -8982,6 +9272,25 @@
           "observation": "GET /(query-base)/streams/(stream) → HTTP 200; authorization present: true; redirect location present: false; instance selector present: false; explicit fields present: false; cursor present: false; sync token parameter present: false; next cursor present: false; next sync token present: false"
         }
       ],
+      "testedOn": [
+        {
+          "caseId": "RS-14/owner-stream-metadata-is-whole",
+          "assertion": "Owner metadata of two streams: schema fields and required list compared with the declaration; query, views and relationships checked for presence and type only, not compared with a declaration.",
+          "exchanges": [
+            {
+              "evidenceIndex": 1,
+              "status": 200,
+              "operation": "GET /*/streams/*"
+            },
+            {
+              "evidenceIndex": 2,
+              "status": 200,
+              "operation": "GET /*/streams/*"
+            }
+          ]
+        }
+      ],
+      "sampleNote": "A pass means every tested example passed.",
       "caseId": "RS-14/owner-stream-metadata-is-whole@8.L2109a",
       "requirement": {
         "id": "8.L2109a",
@@ -9012,6 +9321,25 @@
           "observation": "GET /(query-base)/streams/(stream) → HTTP 200; authorization present: true; redirect location present: false; instance selector present: false; explicit fields present: false; cursor present: false; sync token parameter present: false; next cursor present: false; next sync token present: false"
         }
       ],
+      "testedOn": [
+        {
+          "caseId": "RS-14/owner-stream-metadata-is-whole",
+          "assertion": "Owner metadata of two streams: schema fields and required list compared with the declaration; query, views and relationships checked for presence and type only, not compared with a declaration.",
+          "exchanges": [
+            {
+              "evidenceIndex": 1,
+              "status": 200,
+              "operation": "GET /*/streams/*"
+            },
+            {
+              "evidenceIndex": 2,
+              "status": 200,
+              "operation": "GET /*/streams/*"
+            }
+          ]
+        }
+      ],
+      "sampleNote": "A pass means every tested example passed.",
       "caseId": "RS-14/owner-stream-metadata-is-whole@8.L2107b",
       "requirement": {
         "id": "8.L2107b",
@@ -9407,6 +9735,30 @@
           "observation": "GET /(query-base)/streams/(stream)/records → HTTP 200; authorization present: true; redirect location present: false; instance selector present: false; explicit fields present: false; cursor present: false; sync token parameter present: false; next cursor present: false; next sync token present: false"
         }
       ],
+      "testedOn": [
+        {
+          "caseId": "RS-22a/time-bounds-follow-the-frozen-type",
+          "assertion": "Time-bounded reads of each fixture probe (inclusive lower bound, exclusive upper bound, leap second, UTC offset) under a declaration unchanged since issuance; the clause that a later current declaration never decides the comparison is not exercised.",
+          "exchanges": [
+            {
+              "evidenceIndex": 1,
+              "status": 200,
+              "operation": "GET /*/streams/*/records (query: limit)"
+            },
+            {
+              "evidenceIndex": 2,
+              "status": 200,
+              "operation": "GET /*/streams/*/records (query: limit)"
+            },
+            {
+              "evidenceIndex": 3,
+              "status": 200,
+              "operation": "GET /*/streams/*/records (query: limit)"
+            }
+          ]
+        }
+      ],
+      "sampleNote": "A pass means every tested example passed.",
       "caseId": "RS-22a/time-bounds-follow-the-frozen-type@RS-22a",
       "requirement": {
         "id": "RS-22a",
@@ -9441,6 +9793,30 @@
           "observation": "GET /(query-base)/streams/(stream)/records → HTTP 200; authorization present: true; redirect location present: false; instance selector present: false; explicit fields present: false; cursor present: false; sync token parameter present: false; next cursor present: false; next sync token present: false"
         }
       ],
+      "testedOn": [
+        {
+          "caseId": "RS-22a/time-bounds-follow-the-frozen-type",
+          "assertion": "Time-bounded reads of each fixture probe (inclusive lower bound, exclusive upper bound, leap second, UTC offset) under a declaration unchanged since issuance; the clause that a later current declaration never decides the comparison is not exercised.",
+          "exchanges": [
+            {
+              "evidenceIndex": 1,
+              "status": 200,
+              "operation": "GET /*/streams/*/records (query: limit)"
+            },
+            {
+              "evidenceIndex": 2,
+              "status": 200,
+              "operation": "GET /*/streams/*/records (query: limit)"
+            },
+            {
+              "evidenceIndex": 3,
+              "status": 200,
+              "operation": "GET /*/streams/*/records (query: limit)"
+            }
+          ]
+        }
+      ],
+      "sampleNote": "A pass means every tested example passed.",
       "caseId": "RS-22a/time-bounds-follow-the-frozen-type@7-1402-8",
       "requirement": {
         "id": "7-1402-8",
@@ -10024,6 +10400,39 @@
         "role": "resource-server",
         "evidenceMethod": "exchange",
         "text": "The resource server MUST reject a blob request without it with 400 `invalid_request`.",
+        "trigger": {
+          "kind": "unconditional"
+        }
+      }
+    },
+    {
+      "outcome": "pass",
+      "evidence": [
+        {
+          "source": "Blob reference on a record read",
+          "observation": "The injected fetch_url carries the instance_id of the record's instance."
+        },
+        {
+          "source": "Blob reference on a record read",
+          "observation": "GET /(query-base)/streams/(stream)/records/(record) → HTTP 200; authorization present: true; redirect location present: false; instance selector present: false; explicit fields present: false; cursor present: false; sync token parameter present: false; next cursor present: false; next sync token present: false"
+        },
+        {
+          "source": "Blob reference on a record list",
+          "observation": "The fetch_url injected on the list read carries the instance_id of the record's instance."
+        },
+        {
+          "source": "Blob reference on a record list",
+          "observation": "GET /(query-base)/streams/(stream)/records → HTTP 200; authorization present: true; redirect location present: false; instance selector present: false; explicit fields present: false; cursor present: false; sync token parameter present: false; next cursor present: false; next sync token present: false"
+        }
+      ],
+      "caseId": "RS-23e/blob-fetch-requires-instance-id@8.15-3",
+      "requirement": {
+        "id": "8.15-3",
+        "coreLine": 2354,
+        "level": "must",
+        "role": "resource-server",
+        "evidenceMethod": "exchange",
+        "text": "The `fetch_url` that the resource server injects MUST include `instance_id`.",
         "trigger": {
           "kind": "unconditional"
         }
@@ -10722,12 +11131,11 @@
       }
     },
     {
-      "outcome": "fail",
-      "detail": "A dotted name in fields returned HTTP 403 without the required 400 invalid_request.",
+      "outcome": "pass",
       "evidence": [
         {
           "source": "Client list with a nested name in fields",
-          "observation": "A dotted name in fields returned HTTP 403 without the required 400 invalid_request."
+          "observation": "A dotted name in fields was refused as a top-level name outside the grant (403 field_not_granted)."
         },
         {
           "source": "Client list with a nested name in fields",
@@ -10797,7 +11205,7 @@
       "evidence": [
         {
           "source": "Record visible at both horizons in a resumed session",
-          "observation": "A record visible at both horizons with an unchanged projection was omitted."
+          "observation": "A record visible at both horizons with an unchanged projection was omitted, beside the in-projection change the same page returned."
         },
         {
           "source": "Record visible at both horizons in a resumed session",
@@ -10823,7 +11231,7 @@
       "evidence": [
         {
           "source": "Record visible at both horizons in a resumed session",
-          "observation": "A record visible at both horizons with an unchanged projection was omitted."
+          "observation": "A record visible at both horizons with an unchanged projection was omitted, beside the in-projection change the same page returned."
         },
         {
           "source": "Record visible at both horizons in a resumed session",
@@ -11038,11 +11446,11 @@
       "outcome": "pass",
       "evidence": [
         {
-          "source": "Tombstones in a changes_since session",
-          "observation": "Exactly the deleted record produced a client tombstone with the required members and record identity."
+          "source": "Client tombstone shape in a changes_since session",
+          "observation": "The client tombstone carried exactly the required members with the record's identity."
         },
         {
-          "source": "Tombstones in a changes_since session",
+          "source": "Client tombstone shape in a changes_since session",
           "observation": "GET /(query-base)/streams/(stream)/records → HTTP 200; authorization present: true; redirect location present: false; instance selector present: false; explicit fields present: false; cursor present: false; sync token parameter present: true; next cursor present: false; next sync token present: true"
         }
       ],
@@ -11065,7 +11473,7 @@
       "evidence": [
         {
           "source": "Tombstones in a changes_since session",
-          "observation": "Exactly the deleted record produced a client tombstone with the required members and record identity."
+          "observation": "Exactly the deleted record produced a tombstone."
         },
         {
           "source": "Tombstones in a changes_since session",
@@ -11519,6 +11927,20 @@
           "observation": "GET /(query-base)/streams/(stream)/records → HTTP 200; authorization present: true; redirect location present: false; instance selector present: false; explicit fields present: false; cursor present: false; sync token parameter present: true; next cursor present: false; next sync token present: true"
         }
       ],
+      "testedOn": [
+        {
+          "caseId": "RS-21b/session-order-expansion-and-opaque-tokens",
+          "assertion": "The next_changes_since token, read raw and through percent, base64, base64url and hex decodings, checked for the fixture's record ids, a title and the instance handle (a short one only as a whole word in structured text), the stored created_at instants, and a numeric offset, position, page, seq, sequence, index, skip member.",
+          "exchanges": [
+            {
+              "evidenceIndex": 1,
+              "status": 200,
+              "operation": "GET /*/streams/*/records (query: changes_since, limit)"
+            }
+          ]
+        }
+      ],
+      "sampleNote": "A pass means every tested example passed.",
       "caseId": "RS-21b/session-order-expansion-and-opaque-tokens@4.4-1",
       "requirement": {
         "coreLine": 294,
@@ -11533,18 +11955,31 @@
       }
     },
     {
-      "outcome": "fail",
-      "detail": "next_cursor revealed readable position or value.",
+      "outcome": "pass",
       "evidence": [
         {
           "source": "next_cursor of a page",
-          "observation": "next_cursor revealed readable position or value."
+          "observation": "next_cursor carried no readable position or value."
         },
         {
           "source": "next_cursor of a page",
           "observation": "GET /(query-base)/streams/(stream)/records → HTTP 200; authorization present: true; redirect location present: false; instance selector present: false; explicit fields present: false; cursor present: false; sync token parameter present: false; next cursor present: true; next sync token present: false"
         }
       ],
+      "testedOn": [
+        {
+          "caseId": "RS-21b/session-order-expansion-and-opaque-tokens",
+          "assertion": "The next_cursor token, read raw and through percent, base64, base64url and hex decodings, checked for the fixture's record ids, a title and the instance handle (a short one only as a whole word in structured text), the stored created_at instants, and a numeric offset, position, page, seq, sequence, index, skip member.",
+          "exchanges": [
+            {
+              "evidenceIndex": 1,
+              "status": 200,
+              "operation": "GET /*/streams/*/records (query: limit)"
+            }
+          ]
+        }
+      ],
+      "sampleNote": "A pass means every tested example passed.",
       "caseId": "RS-21b/session-order-expansion-and-opaque-tokens@4.4-3",
       "requirement": {
         "coreLine": 294,
@@ -11560,7 +11995,7 @@
     },
     {
       "outcome": "not-verified",
-      "missingInput": "A protocol decision for a decoded continuation page",
+      "missingInput": "A protocol decision for a continuation page of the session; the server expired it with 410 cursor_expired, which Core allows (lines 321, 2599), so no later page was served",
       "caseId": "8.L2255a/resumed-sync-freezes-writes-and-tracks-deletions@8.L2255a",
       "requirement": {
         "id": "8.L2255a",
@@ -11576,7 +12011,7 @@
     },
     {
       "outcome": "not-verified",
-      "missingInput": "A protocol decision for a decoded continuation page",
+      "missingInput": "A protocol decision for a continuation page of the session; the server expired it with 410 cursor_expired, which Core allows (lines 321, 2599), so no later page was served",
       "caseId": "8.L2255a/resumed-sync-freezes-writes-and-tracks-deletions@8.L2255d",
       "requirement": {
         "id": "8.L2255d",
@@ -11593,7 +12028,7 @@
     },
     {
       "outcome": "not-verified",
-      "missingInput": "A protocol decision for a decoded continuation page",
+      "missingInput": "A protocol decision for a continuation page of the session; the server expired it with 410 cursor_expired, which Core allows (lines 321, 2599), so no later page was served",
       "caseId": "8.L2255a/resumed-sync-freezes-writes-and-tracks-deletions@8.L2255e",
       "requirement": {
         "id": "8.L2255e",
@@ -11610,7 +12045,7 @@
     },
     {
       "outcome": "not-verified",
-      "missingInput": "A protocol decision for a decoded continuation page",
+      "missingInput": "A protocol decision for a continuation page of the session; the server expired it with 410 cursor_expired, which Core allows (lines 321, 2599), so no later page was served",
       "caseId": "8.L2255a/resumed-sync-freezes-writes-and-tracks-deletions@8.L2255f",
       "requirement": {
         "id": "8.L2255f",
@@ -11627,7 +12062,7 @@
     },
     {
       "outcome": "not-verified",
-      "missingInput": "A protocol decision for a decoded continuation page",
+      "missingInput": "A protocol decision for a continuation page of the session; the server expired it with 410 cursor_expired, which Core allows (lines 321, 2599), so no later page was served",
       "caseId": "8.L2255a/resumed-sync-freezes-writes-and-tracks-deletions@8.L2249a",
       "requirement": {
         "id": "8.L2249a",
@@ -11644,7 +12079,7 @@
     },
     {
       "outcome": "not-verified",
-      "missingInput": "A protocol decision for a decoded continuation page",
+      "missingInput": "A protocol decision for a continuation page of the session; the server expired it with 410 cursor_expired, which Core allows (lines 321, 2599), so no later page was served",
       "caseId": "8.L2255a/resumed-sync-freezes-writes-and-tracks-deletions@8.L2245e",
       "requirement": {
         "id": "8.L2245e",
@@ -11657,6 +12092,23 @@
         "trigger": {
           "kind": "unconditional"
         }
+      }
+    },
+    {
+      "outcome": "not-verified",
+      "missingInput": "A protocol decision for a continuation page of the session; the server expired it with 410 cursor_expired, which Core allows (lines 321, 2599), so no later page was served",
+      "caseId": "8.L2255a/resumed-sync-freezes-writes-and-tracks-deletions@RS-21b",
+      "requirement": {
+        "id": "RS-21b",
+        "coreLine": 2600,
+        "leadInLine": 2577,
+        "level": "normative-statement",
+        "role": "resource-server",
+        "evidenceMethod": "exchange",
+        "trigger": {
+          "kind": "unconditional"
+        },
+        "text": "Orders a `changes_since` session by `instance_id` and then canonical key string, does not serve a record deleted after the session's first page, and rejects `expand[]` and `expand_limit[...]` on `changes_since`."
       }
     },
     {
@@ -11893,7 +12345,7 @@
       "evidence": [
         {
           "source": "HEAD of the blob with the token",
-          "observation": "HEAD returned no body and any reported size matched the fixture blob."
+          "observation": "HEAD returned no body and a Content-Length equal to the fixture blob's size."
         },
         {
           "source": "HEAD of the blob with the token",
@@ -14200,7 +14652,7 @@
       "evidence": [
         {
           "source": "Core 4.7 record evidence",
-          "observation": "Core 4.7 line 443 conditions the mapping duty on a composed binding. No evidence was delivered."
+          "observation": "The ordinary client read of record n1 delivered no evidence item, so no composed binding or mapping item was observed in it. Other records, owner reads and any evidence ingest path were not observed."
         },
         {
           "source": "Ordinary record read without an evidence profile",
@@ -14235,7 +14687,7 @@
       "evidence": [
         {
           "source": "Core 4.7 record evidence",
-          "observation": "Core 4.7 line 443 conditions the mapping duty on a composed binding. No evidence was delivered."
+          "observation": "The ordinary client read of record n1 delivered no evidence item, so no composed binding or mapping item was observed in it. Other records, owner reads and any evidence ingest path were not observed."
         },
         {
           "source": "Ordinary record read without an evidence profile",
@@ -14273,6 +14725,20 @@
           "observation": "GET /(query-base)/streams/(stream)/records/(record) → HTTP 200; authorization present: true; redirect location present: false; instance selector present: false; explicit fields present: false; cursor present: false; sync token parameter present: false; next cursor present: false; next sync token present: false"
         }
       ],
+      "testedOn": [
+        {
+          "caseId": "4.7-8a/pinned-profile-evidence-production-and-verification@4.7-28.1",
+          "assertion": "Ordinary client record read without an evidence item; item shape, references and verification were not exercised.",
+          "exchanges": [
+            {
+              "evidenceIndex": 1,
+              "status": 200,
+              "operation": "GET /*/streams/*/records/*"
+            }
+          ]
+        }
+      ],
+      "sampleNote": "A pass means every tested example passed.",
       "caseId": "4.7-8a/pinned-profile-evidence-production-and-verification@4.7-28.1",
       "requirement": {
         "coreLine": 461,
@@ -14299,6 +14765,20 @@
           "observation": "GET /(query-base)/streams/(stream)/records/(record) → HTTP 200; authorization present: true; redirect location present: false; instance selector present: false; explicit fields present: false; cursor present: false; sync token parameter present: false; next cursor present: false; next sync token present: false"
         }
       ],
+      "testedOn": [
+        {
+          "caseId": "4.7-8a/pinned-profile-evidence-production-and-verification@4.7-28.2a",
+          "assertion": "Ordinary client record read without an evidence item; item shape, references and verification were not exercised.",
+          "exchanges": [
+            {
+              "evidenceIndex": 1,
+              "status": 200,
+              "operation": "GET /*/streams/*/records/*"
+            }
+          ]
+        }
+      ],
+      "sampleNote": "A pass means every tested example passed.",
       "caseId": "4.7-8a/pinned-profile-evidence-production-and-verification@4.7-28.2a",
       "requirement": {
         "coreLine": 462,
@@ -14325,6 +14805,20 @@
           "observation": "GET /(query-base)/streams/(stream)/records/(record) → HTTP 200; authorization present: true; redirect location present: false; instance selector present: false; explicit fields present: false; cursor present: false; sync token parameter present: false; next cursor present: false; next sync token present: false"
         }
       ],
+      "testedOn": [
+        {
+          "caseId": "4.7-8a/pinned-profile-evidence-production-and-verification@4.7-28.2b",
+          "assertion": "Ordinary client record read without an evidence item; item shape, references and verification were not exercised.",
+          "exchanges": [
+            {
+              "evidenceIndex": 1,
+              "status": 200,
+              "operation": "GET /*/streams/*/records/*"
+            }
+          ]
+        }
+      ],
+      "sampleNote": "A pass means every tested example passed.",
       "caseId": "4.7-8a/pinned-profile-evidence-production-and-verification@4.7-28.2b",
       "requirement": {
         "coreLine": 462,
@@ -14351,6 +14845,20 @@
           "observation": "GET /(query-base)/streams/(stream)/records/(record) → HTTP 200; authorization present: true; redirect location present: false; instance selector present: false; explicit fields present: false; cursor present: false; sync token parameter present: false; next cursor present: false; next sync token present: false"
         }
       ],
+      "testedOn": [
+        {
+          "caseId": "4.7-8a/pinned-profile-evidence-production-and-verification@4.7-28.3",
+          "assertion": "Ordinary client record read without an evidence item; item shape, references and verification were not exercised.",
+          "exchanges": [
+            {
+              "evidenceIndex": 1,
+              "status": 200,
+              "operation": "GET /*/streams/*/records/*"
+            }
+          ]
+        }
+      ],
+      "sampleNote": "A pass means every tested example passed.",
       "caseId": "4.7-8a/pinned-profile-evidence-production-and-verification@4.7-28.3",
       "requirement": {
         "coreLine": 463,
@@ -14377,6 +14885,20 @@
           "observation": "GET /(query-base)/streams/(stream)/records/(record) → HTTP 200; authorization present: true; redirect location present: false; instance selector present: false; explicit fields present: false; cursor present: false; sync token parameter present: false; next cursor present: false; next sync token present: false"
         }
       ],
+      "testedOn": [
+        {
+          "caseId": "4.7-8a/pinned-profile-evidence-production-and-verification@4.7-28.4",
+          "assertion": "Ordinary client record read without an evidence item; item shape, references and verification were not exercised.",
+          "exchanges": [
+            {
+              "evidenceIndex": 1,
+              "status": 200,
+              "operation": "GET /*/streams/*/records/*"
+            }
+          ]
+        }
+      ],
+      "sampleNote": "A pass means every tested example passed.",
       "caseId": "4.7-8a/pinned-profile-evidence-production-and-verification@4.7-28.4",
       "requirement": {
         "coreLine": 464,
@@ -14400,7 +14922,7 @@
       "evidence": [
         {
           "source": "Core 4.7 record evidence",
-          "observation": "Core 4.7 line 466 conditions this duty on an item the server cannot check. No evidence item was delivered or presented for checking in this read."
+          "observation": "The ordinary client read of record n1 delivered no evidence item, so no item the server cannot check was passed through in it. Other records, owner reads and any evidence ingest path were not observed."
         },
         {
           "source": "Ordinary record read without an evidence profile",
@@ -14438,6 +14960,20 @@
           "observation": "GET /(query-base)/streams/(stream)/records/(record) → HTTP 200; authorization present: true; redirect location present: false; instance selector present: false; explicit fields present: false; cursor present: false; sync token parameter present: false; next cursor present: false; next sync token present: false"
         }
       ],
+      "testedOn": [
+        {
+          "caseId": "4.7-8a/pinned-profile-evidence-production-and-verification@RS-28a",
+          "assertion": "Ordinary client record read without an evidence item; item shape, references and verification were not exercised.",
+          "exchanges": [
+            {
+              "evidenceIndex": 1,
+              "status": 200,
+              "operation": "GET /*/streams/*/records/*"
+            }
+          ]
+        }
+      ],
+      "sampleNote": "A pass means every tested example passed.",
       "caseId": "4.7-8a/pinned-profile-evidence-production-and-verification@RS-28a",
       "requirement": {
         "id": "RS-28a",
@@ -14461,7 +14997,7 @@
       "evidence": [
         {
           "source": "Core 4.7 record evidence",
-          "observation": "Core 4.7 line 457 applies to a per-record evidence delivery decision. No evidence was delivered."
+          "observation": "The ordinary client read of record n1 delivered no evidence item, so no per-record delivery decision was observed in it. Other records, owner reads and any evidence ingest path were not observed."
         },
         {
           "source": "Ordinary record read without an evidence profile",
@@ -16431,6 +16967,35 @@
           "observation": "HTTP 200; Decoded object reply; grants=present."
         }
       ],
+      "testedOn": [
+        {
+          "caseId": "AS-20/token-family-no-single-use-refresh-token",
+          "assertion": "One refresh, then a replay of the superseded token, sent one after the other. Core 2742's atomic supersession is not tested by concurrent refreshes of one token.",
+          "exchanges": [
+            {
+              "evidenceIndex": 4,
+              "operation": "POST token endpoint (refresh)",
+              "status": 200
+            },
+            {
+              "evidenceIndex": 5,
+              "operation": "POST token endpoint (refresh)",
+              "status": 200
+            },
+            {
+              "evidenceIndex": 6,
+              "operation": "POST token endpoint (refresh)",
+              "status": 400
+            },
+            {
+              "evidenceIndex": 7,
+              "operation": "POST token endpoint (refresh)",
+              "status": 400
+            }
+          ]
+        }
+      ],
+      "sampleNote": "A pass means every tested example passed.",
       "caseId": "AS-20/token-family-no-single-use-refresh-token@S10-token-security-15",
       "requirement": {
         "id": "S10-token-security-15",
@@ -18019,6 +18584,35 @@
           "kind": "unconditional"
         },
         "text": "Never returns `pdpp_instance_bindings` to a client."
+      }
+    },
+    {
+      "outcome": "pass",
+      "evidence": [
+        {
+          "source": "Token response and the client's own introspection call",
+          "observation": "The token response carried no pdpp_instance_bindings, and the introspection endpoint answered the client's own credential with HTTP 401 and no pdpp_instance_bindings."
+        },
+        {
+          "source": "POST token endpoint (authorization code)",
+          "observation": "HTTP 200; Decoded object reply; access_token=\"[redacted]\"; refresh_token=\"[redacted]\"; id_token=\"[redacted]\"; authorization_details=\"[redacted]\"; expires_in=present."
+        },
+        {
+          "source": "Token introspection",
+          "observation": "No HTTP status captured; Decoded object reply; authorization_details=\"[redacted]\"; exp=present; active=present."
+        }
+      ],
+      "caseId": "8.L1995a/token-family-introspection-response-members@8.3-18",
+      "requirement": {
+        "id": "8.3-18",
+        "coreLine": 2014,
+        "level": "must-not",
+        "role": "authorization-server",
+        "evidenceMethod": "exchange",
+        "text": "The AS MUST NOT return `pdpp_instance_bindings` to a client.",
+        "trigger": {
+          "kind": "unconditional"
+        }
       }
     },
     {
@@ -20381,7 +20975,7 @@
     {
       "caseId": "4.2-1/append-only-retry-preserves-record-and-history@4.2-1a",
       "outcome": "not-verified",
-      "missingInput": "A completed observation of 4.2-1a from 4.2-1/append-only-retry-preserves-record-and-history",
+      "missingInput": "Requires an independently observed empty append-only instance using the normal producer path.",
       "cause": "target",
       "requirement": {
         "coreLine": 274,
@@ -20404,7 +20998,7 @@
     {
       "caseId": "4.2-2/conflicting-append-only-write-reports-producer-conflict@4.2-1a",
       "outcome": "not-verified",
-      "missingInput": "A completed observation of 4.2-1a from 4.2-2/conflicting-append-only-write-reports-producer-conflict",
+      "missingInput": "Requires an independently observed empty append-only instance using the normal producer path.",
       "cause": "target",
       "requirement": {
         "coreLine": 274,
@@ -20427,7 +21021,7 @@
     {
       "caseId": "4.2-1/append-only-retry-preserves-record-and-history@4.2-1b",
       "outcome": "not-verified",
-      "missingInput": "A completed observation of 4.2-1b from 4.2-1/append-only-retry-preserves-record-and-history",
+      "missingInput": "Requires an independently observed empty append-only instance using the normal producer path.",
       "cause": "target",
       "requirement": {
         "coreLine": 274,
@@ -20450,7 +21044,7 @@
     {
       "caseId": "4.2-2/conflicting-append-only-write-reports-producer-conflict@4.2-1b",
       "outcome": "not-verified",
-      "missingInput": "A completed observation of 4.2-1b from 4.2-2/conflicting-append-only-write-reports-producer-conflict",
+      "missingInput": "Requires an independently observed empty append-only instance using the normal producer path.",
       "cause": "target",
       "requirement": {
         "coreLine": 274,
@@ -22415,7 +23009,7 @@
     {
       "caseId": "RS-14/owner-view-uri-is-opaque@5.8-4-rs",
       "outcome": "not-verified",
-      "missingInput": "A completed observation of 5.8-4-rs from RS-14/owner-view-uri-is-opaque",
+      "missingInput": "The owner stream metadata publishes no view to test against.",
       "cause": "target",
       "requirement": {
         "coreLine": 920,
@@ -24470,7 +25064,7 @@
     {
       "caseId": "AS-53/minimum-validates-field-members-and-ceiling@6.14-1",
       "outcome": "fail",
-      "detail": "The observed behavior failed this assertion: \"[redacted]\" valid minimum reaches review. Empty, unknown, repeated, undeclared and outside-ceiling field minima are refused.",
+      "detail": "The observed behavior failed this check. A valid minimum reaches review. Empty, unknown, repeated, undeclared and outside-ceiling field minima are refused.",
       "evidence": [
         {
           "source": "AS-53/minimum-validates-field-members-and-ceiling",
@@ -24807,7 +25401,7 @@
     {
       "caseId": "AS-53/minimum-validates-field-members-and-ceiling@6.15-1",
       "outcome": "fail",
-      "detail": "The observed behavior failed this assertion: \"[redacted]\" valid minimum reaches review. Empty, unknown, repeated, undeclared and outside-ceiling field minima are refused.",
+      "detail": "The observed behavior failed this check. A valid minimum reaches review. Empty, unknown, repeated, undeclared and outside-ceiling field minima are refused.",
       "evidence": [
         {
           "source": "AS-53/minimum-validates-field-members-and-ceiling",
@@ -24832,7 +25426,7 @@
     {
       "caseId": "AS-53/minimum-validates-field-members-and-ceiling@6.15-2",
       "outcome": "fail",
-      "detail": "The observed behavior failed this assertion: \"[redacted]\" valid minimum reaches review. Empty, unknown, repeated, undeclared and outside-ceiling field minima are refused.",
+      "detail": "The observed behavior failed this check. A valid minimum reaches review. Empty, unknown, repeated, undeclared and outside-ceiling field minima are refused.",
       "evidence": [
         {
           "source": "AS-53/minimum-validates-field-members-and-ceiling",
@@ -24857,7 +25451,7 @@
     {
       "caseId": "AS-53/minimum-validates-field-members-and-ceiling@6.15-3",
       "outcome": "fail",
-      "detail": "The observed behavior failed this assertion: \"[redacted]\" valid minimum reaches review. Empty, unknown, repeated, undeclared and outside-ceiling field minima are refused.",
+      "detail": "The observed behavior failed this check. A valid minimum reaches review. Empty, unknown, repeated, undeclared and outside-ceiling field minima are refused.",
       "evidence": [
         {
           "source": "AS-53/minimum-validates-field-members-and-ceiling",
@@ -24981,7 +25575,7 @@
     {
       "caseId": "AS-53/minimum-time-window-requires-declared-time-field@6.15-7",
       "outcome": "fail",
-      "detail": "The observed behavior failed this assertion: \"[redacted]\" same untimed stream reaches review without a minimum window and is refused with one.",
+      "detail": "The observed behavior failed this check. The same untimed stream reaches review without a minimum window and is refused with one.",
       "evidence": [
         {
           "source": "AS-53/minimum-time-window-requires-declared-time-field",
@@ -25060,7 +25654,7 @@
     {
       "caseId": "AS-53/minimum-time-window-requires-declared-time-field@6.15-9",
       "outcome": "fail",
-      "detail": "The observed behavior failed this assertion: \"[redacted]\" same untimed stream reaches review without a minimum window and is refused with one.",
+      "detail": "The observed behavior failed this check. The same untimed stream reaches review without a minimum window and is refused with one.",
       "evidence": [
         {
           "source": "AS-53/minimum-time-window-requires-declared-time-field",
@@ -25133,7 +25727,7 @@
     {
       "caseId": "AS-53/minimum-validates-field-members-and-ceiling@6.15-16",
       "outcome": "fail",
-      "detail": "The observed behavior failed this assertion: \"[redacted]\" valid minimum reaches review. Empty, unknown, repeated, undeclared and outside-ceiling field minima are refused.",
+      "detail": "The observed behavior failed this check. A valid minimum reaches review. Empty, unknown, repeated, undeclared and outside-ceiling field minima are refused.",
       "evidence": [
         {
           "source": "AS-53/minimum-validates-field-members-and-ceiling",
@@ -25240,7 +25834,7 @@
     {
       "caseId": "AS-53/minimum-validates-field-members-and-ceiling@6.15-17",
       "outcome": "fail",
-      "detail": "The observed behavior failed this assertion: \"[redacted]\" valid minimum reaches review. Empty, unknown, repeated, undeclared and outside-ceiling field minima are refused.",
+      "detail": "The observed behavior failed this check. A valid minimum reaches review. Empty, unknown, repeated, undeclared and outside-ceiling field minima are refused.",
       "evidence": [
         {
           "source": "AS-53/minimum-validates-field-members-and-ceiling",
@@ -25975,7 +26569,7 @@
     {
       "caseId": "AS-15/final-approval-artifact-carries-resolved-terms@7.2-7",
       "outcome": "fail",
-      "detail": "The observed behavior failed this assertion: \"[redacted]\" final approval artifact carries the resolved instance ids, streams, fields, resources, temporal field, since/until, purpose, retention, client identity and grant expiry.",
+      "detail": "The observed behavior failed this check. The final approval artifact carries the resolved instance ids, streams, fields, resources, temporal field, since/until, purpose, retention, client identity and grant expiry.",
       "evidence": [
         {
           "source": "AS-15/final-approval-artifact-carries-resolved-terms",
@@ -26861,56 +27455,6 @@
           "reason": "Approved-inventory-only results are judged for one initial result; refresh and companion channels are more instances."
         },
         "gapNote": "Tests synthetic inventory markers in one initial OAuth result. Add distinct unapproved-source, stream and instance markers to each supported initial, refresh and companion result channel."
-      }
-    },
-    {
-      "caseId": "AS-29/separated-grants-preserve-pairwise-and-cross-source-instance-scope@7.4-1",
-      "outcome": "not-verified",
-      "cause": "suite",
-      "missingInput": "Evidence for the planned Core condition of 7.4-1; AS-29/separated-grants-preserve-pairwise-and-cross-source-instance-scope reported not applicable without it",
-      "requirement": {
-        "id": "7.4-1",
-        "coreLine": 1429,
-        "level": "must",
-        "role": "authorization-server",
-        "evidenceMethod": "exchange",
-        "text": "The AS MUST give different clients different identifiers for the same subject, grantor, or instance.",
-        "trigger": {
-          "kind": "unconditional"
-        }
-      },
-      "legacy": {
-        "caseId": "AS-29/separated-grants-preserve-pairwise-and-cross-source-instance-scope",
-        "partial": {
-          "scope": "distinct",
-          "reason": "The two clients receive different subject and instance identifiers, but the representative grantor identifier is unchecked."
-        },
-        "gapNote": "Checks repeated consent and two independent sectors for one synthetic subject and instance scope. Grantor IDs, reassignment to other subjects, and all response channels remain unobserved."
-      }
-    },
-    {
-      "caseId": "AS-29/separated-grants-preserve-pairwise-and-cross-source-instance-scope@7.4-2",
-      "outcome": "not-verified",
-      "cause": "suite",
-      "missingInput": "Evidence for the planned Core condition of 7.4-2; AS-29/separated-grants-preserve-pairwise-and-cross-source-instance-scope reported not applicable without it",
-      "requirement": {
-        "id": "7.4-2",
-        "coreLine": 1429,
-        "level": "must",
-        "role": "authorization-server",
-        "evidenceMethod": "exchange",
-        "text": "It MUST give one client the same identifier for that subject, grantor, or instance in every grant and response, and MUST NOT reassign the identifier to another subject, grantor, or instance.",
-        "trigger": {
-          "kind": "unconditional"
-        }
-      },
-      "legacy": {
-        "caseId": "AS-29/separated-grants-preserve-pairwise-and-cross-source-instance-scope",
-        "partial": {
-          "scope": "distinct",
-          "reason": "A second synthetic owner approves; compare subject.id with the first owner's identifier to see whether it was reassigned."
-        },
-        "gapNote": "Checks repeated consent and two independent sectors for one synthetic subject and instance scope. Grantor IDs, reassignment to other subjects, and all response channels remain unobserved."
       }
     },
     {
@@ -28866,7 +29410,7 @@
     {
       "caseId": "AS-44/D4-history-loss-pends-owner-action-and-fails-closed@7-1739-3",
       "outcome": "not-verified",
-      "missingInput": "A completed observation of 7-1739-3 from AS-44/D4-history-loss-pends-owner-action-and-fails-closed",
+      "missingInput": "UNVERIFIED: No declared isolated lifecycle deployment and failure domains.",
       "cause": "target",
       "requirement": {
         "id": "7-1739-3",
@@ -30938,9 +31482,17 @@
     },
     {
       "caseId": "RS-30/separated-sparse-read-follows-frozen-introspected-floor@8.3-10",
-      "outcome": "not-verified",
-      "cause": "suite",
-      "missingInput": "Evidence for the planned Core condition of 8.3-10; RS-30/separated-sparse-read-follows-frozen-introspected-floor reported not applicable without it",
+      "outcome": "not-applicable",
+      "condition": {
+        "coreLine": 1991,
+        "condition": "For separated AS/RS deployments"
+      },
+      "evidence": [
+        {
+          "source": "role-manifest: scripts/vana-target.sh boot file: one Personal Server process serves /pdpp/v1 (AS) and /v1 (RS)",
+          "observation": "Observed co-located deployment (evidence SHA-256 7df87e52f3e2c85bae62637f8bc36c8741289ab26c2a80aa58b44d7ba62eae75)."
+        }
+      ],
       "requirement": {
         "id": "8.3-10",
         "coreLine": 2008,
@@ -31012,31 +31564,6 @@
           "reason": "Same no-derivation rule; other fallback sources are more fixtures of it."
         },
         "gapNote": "Checks an independently changed current schema on a sparse separated list read. Other fallback inputs, current declaration changes and read surfaces need separate evidence."
-      }
-    },
-    {
-      "caseId": "AS-9/separated-core-client-context-carries-approved-bindings@8.3-18",
-      "outcome": "not-verified",
-      "cause": "suite",
-      "missingInput": "Evidence for the planned Core condition of 8.3-18; AS-9/separated-core-client-context-carries-approved-bindings reported not applicable without it",
-      "requirement": {
-        "id": "8.3-18",
-        "coreLine": 2014,
-        "level": "must-not",
-        "role": "authorization-server",
-        "evidenceMethod": "exchange",
-        "text": "The AS MUST NOT return `pdpp_instance_bindings` to a client.",
-        "trigger": {
-          "kind": "unconditional"
-        }
-      },
-      "legacy": {
-        "caseId": "AS-9/separated-core-client-context-carries-approved-bindings",
-        "partial": {
-          "scope": "sample",
-          "reason": "No pdpp_instance_bindings in the initial token response is judged; other result channels are more instances."
-        },
-        "gapNote": "Checks the initial normal Core token response. Repeat for every other client-facing result channel."
       }
     },
     {
@@ -31247,7 +31774,7 @@
     {
       "caseId": "RS-16/metadata-issuer-list-matches-deployment-topology@8.L2054b",
       "outcome": "not-verified",
-      "missingInput": "A completed observation of 8.L2054b from RS-16/metadata-issuer-list-matches-deployment-topology",
+      "missingInput": "Requires an independently configured issuer inventory or evidence that the deployment cannot enumerate issuers.",
       "cause": "target",
       "requirement": {
         "id": "8.L2054b",
@@ -31270,7 +31797,7 @@
     {
       "caseId": "RS-7/expired-sync-cursor-reported-as-gone@8.L2226c",
       "outcome": "not-verified",
-      "missingInput": "A completed observation of 8.L2226c from RS-7/expired-sync-cursor-reported-as-gone",
+      "missingInput": "The adapter has no expireSyncCursor hook, so no cursor can be aged. Sleeping out a real retention period is not a test, and faking the clock tests the fake — so the target has to be asked to retire a token it issued.",
       "cause": "target",
       "requirement": {
         "id": "8.L2226c",
@@ -31291,17 +31818,9 @@
     },
     {
       "caseId": "RS-14/owner-metadata-full-current-document@8.12-7",
-      "outcome": "pass",
-      "evidence": [
-        {
-          "source": "RS-14/owner-metadata-full-current-document",
-          "observation": "An owner-token stream-metadata read returns the full current schema and declared query/view/relationship capabilities, not a grant-projected subset."
-        },
-        {
-          "source": "Captured exchange",
-          "observation": "The case captured HTTP 200."
-        }
-      ],
+      "outcome": "not-verified",
+      "missingInput": "The query power \"top_artists\" serves, as the target's expectedOwnerMetadata.query declares it, to compare with the owner metadata's query member. With none declared, the run cannot tell whether the resource server serves query power it does not declare.",
+      "cause": "target",
       "requirement": {
         "id": "8.12-7",
         "coreLine": 2228,
@@ -31596,7 +32115,7 @@
     {
       "caseId": "RS-11/continuation-is-bound-to-the-selected-contract@8.L2247b",
       "outcome": "not-verified",
-      "missingInput": "A completed observation of 8.L2247b from RS-11/continuation-is-bound-to-the-selected-contract",
+      "missingInput": "Requires independent facts or captures from operatorHttpFixture.",
       "cause": "target",
       "requirement": {
         "id": "8.L2247b",
@@ -31950,41 +32469,9 @@
       }
     },
     {
-      "caseId": "RS-23/blob-fetch-url-selects-and-requires-instance@8.15-3",
-      "outcome": "pass",
-      "evidence": [
-        {
-          "source": "RS-23/blob-fetch-url-selects-and-requires-instance",
-          "observation": "A served blob reference includes its instance on fetch_url, and the same authorized blob fetch without it returns 400 invalid_request."
-        },
-        {
-          "source": "Captured exchange",
-          "observation": "The case captured HTTP 200."
-        },
-        {
-          "source": "Captured exchange",
-          "observation": "The case captured HTTP 400."
-        }
-      ],
-      "requirement": {
-        "id": "8.15-3",
-        "coreLine": 2354,
-        "level": "must",
-        "role": "resource-server",
-        "evidenceMethod": "exchange",
-        "text": "The `fetch_url` that the resource server injects MUST include `instance_id`.",
-        "trigger": {
-          "kind": "unconditional"
-        }
-      },
-      "legacy": {
-        "caseId": "RS-23/blob-fetch-url-selects-and-requires-instance"
-      }
-    },
-    {
       "caseId": "RS-1/blob-range-support-is-advertised@8.L2370a",
       "outcome": "not-verified",
-      "missingInput": "A completed observation of 8.L2370a from RS-1/blob-range-support-is-advertised",
+      "missingInput": "Requires the exact stored bytes (at least two) to prove a ranged response independently.",
       "cause": "target",
       "requirement": {
         "id": "8.L2370a",
@@ -32008,8 +32495,8 @@
     {
       "caseId": "RS-1/get-blob-bytes@8.L2374a",
       "outcome": "not-verified",
-      "missingInput": "A completed observation of 8.L2374a from RS-1/get-blob-bytes",
-      "cause": "target",
+      "missingInput": "A per-record verdict for 8.L2374a from RS-1/get-blob-bytes, which decided its run but returned none for this record",
+      "cause": "suite",
       "requirement": {
         "id": "8.L2374a",
         "coreLine": 2374,
@@ -33654,7 +34141,7 @@
     {
       "caseId": "RS-18/loopback-signed-url-expires-by-cache-deadline@RS-18c",
       "outcome": "not-verified",
-      "missingInput": "A completed observation of RS-18c from RS-18/loopback-signed-url-expires-by-cache-deadline",
+      "missingInput": "Requires signedBlobExpiryFixture with a controlled clock and an independently configured loopback storage authority.",
       "cause": "target",
       "requirement": {
         "id": "RS-18c",
@@ -33680,7 +34167,7 @@
     {
       "caseId": "RS-18/loopback-signed-url-expires-by-introspection-deadline@RS-18c",
       "outcome": "not-verified",
-      "missingInput": "A completed observation of RS-18c from RS-18/loopback-signed-url-expires-by-introspection-deadline",
+      "missingInput": "Requires signedBlobExpiryFixture with a controlled clock and an independently configured loopback storage authority.",
       "cause": "target",
       "requirement": {
         "id": "RS-18c",
@@ -33706,7 +34193,7 @@
     {
       "caseId": "RS-18/loopback-signed-url-expires-by-token-deadline@RS-18d",
       "outcome": "not-verified",
-      "missingInput": "A completed observation of RS-18d from RS-18/loopback-signed-url-expires-by-token-deadline",
+      "missingInput": "Requires signedBlobExpiryFixture with a controlled clock and an independently configured loopback storage authority.",
       "cause": "target",
       "requirement": {
         "id": "RS-18d",
@@ -33732,7 +34219,7 @@
     {
       "caseId": "RS-18/loopback-signed-url-expires-by-grant-deadline@RS-18d",
       "outcome": "not-verified",
-      "missingInput": "A completed observation of RS-18d from RS-18/loopback-signed-url-expires-by-grant-deadline",
+      "missingInput": "Requires signedBlobExpiryFixture with a controlled clock and an independently configured loopback storage authority.",
       "cause": "target",
       "requirement": {
         "id": "RS-18d",
@@ -33881,7 +34368,7 @@
     {
       "caseId": "RS-23/redacted-reference-redelivered-after-target-deletion@RS-23c",
       "outcome": "not-verified",
-      "missingInput": "A completed observation of RS-23c from RS-23/redacted-reference-redelivered-after-target-deletion",
+      "missingInput": "Requires resourceReferenceFixture.",
       "cause": "target",
       "requirement": {
         "id": "RS-23c",
@@ -33907,7 +34394,7 @@
     {
       "caseId": "RS-25/freshness-page-membership-matches-frozen-grant@RS-25a",
       "outcome": "not-verified",
-      "missingInput": "A completed observation of RS-25a from RS-25/freshness-page-membership-matches-frozen-grant",
+      "missingInput": "Requires independent facts or captures from operatorHttpFixture.",
       "cause": "target",
       "requirement": {
         "id": "RS-25a",
@@ -33936,7 +34423,7 @@
     {
       "caseId": "RS-25/freshness-snapshot-survives-collection-between-sync-pages@RS-25d",
       "outcome": "not-verified",
-      "missingInput": "A completed observation of RS-25d from RS-25/freshness-snapshot-survives-collection-between-sync-pages",
+      "missingInput": "Requires independent facts or captures from operatorHttpFixture.",
       "cause": "target",
       "requirement": {
         "id": "RS-25d",
@@ -33965,7 +34452,7 @@
     {
       "caseId": "RS-26/refuses-projection-whose-meaning-needs-withheld-unit@RS-26b",
       "outcome": "not-verified",
-      "missingInput": "A completed observation of RS-26b from RS-26/refuses-projection-whose-meaning-needs-withheld-unit",
+      "missingInput": "Requires a staged projectionMeaningFixture with independently established amount/unit semantics.",
       "cause": "target",
       "requirement": {
         "id": "RS-26b",
@@ -34011,7 +34498,7 @@
     {
       "caseId": "AS-26/P2-package-sibling-remains-readable@P2-1",
       "outcome": "not-verified",
-      "missingInput": "A completed observation of P2-1 from AS-26/P2-package-sibling-remains-readable",
+      "missingInput": "UNVERIFIED: No declared isolated lifecycle deployment and failure domains.",
       "cause": "target",
       "requirement": {
         "id": "P2-1",
@@ -34033,7 +34520,7 @@
     {
       "caseId": "AS-26/P2-package-sibling-remains-readable@P2-2",
       "outcome": "not-verified",
-      "missingInput": "A completed observation of P2-2 from AS-26/P2-package-sibling-remains-readable",
+      "missingInput": "UNVERIFIED: No declared isolated lifecycle deployment and failure domains.",
       "cause": "target",
       "requirement": {
         "id": "P2-2",
@@ -34055,7 +34542,7 @@
     {
       "caseId": "AS-46/P3-narrowing-erases-old-grant-and-binds-new-fields@P3-2",
       "outcome": "not-verified",
-      "missingInput": "A completed observation of P3-2 from AS-46/P3-narrowing-erases-old-grant-and-binds-new-fields",
+      "missingInput": "UNVERIFIED: No declared isolated lifecycle deployment and failure domains.",
       "cause": "target",
       "requirement": {
         "id": "P3-2",
@@ -34078,7 +34565,7 @@
     {
       "caseId": "AS-44/P4-revocation-completes-after-durable-request-crash@P4-7",
       "outcome": "not-verified",
-      "missingInput": "A completed observation of P4-7 from AS-44/P4-revocation-completes-after-durable-request-crash",
+      "missingInput": "UNVERIFIED: No declared isolated lifecycle deployment and failure domains.",
       "cause": "target",
       "requirement": {
         "id": "P4-7",
@@ -34144,7 +34631,7 @@
     {
       "caseId": "AS-39/D2-expired-token-and-indistinguishable-grant-errors@D2-1",
       "outcome": "not-verified",
-      "missingInput": "A completed observation of D2-1 from AS-39/D2-expired-token-and-indistinguishable-grant-errors",
+      "missingInput": "UNVERIFIED: No declared isolated lifecycle deployment and failure domains.",
       "cause": "target",
       "requirement": {
         "id": "D2-1",
@@ -34166,7 +34653,7 @@
     {
       "caseId": "AS-39/D2-expired-token-and-indistinguishable-grant-errors@D2-2",
       "outcome": "not-verified",
-      "missingInput": "A completed observation of D2-2 from AS-39/D2-expired-token-and-indistinguishable-grant-errors",
+      "missingInput": "UNVERIFIED: No declared isolated lifecycle deployment and failure domains.",
       "cause": "target",
       "requirement": {
         "id": "D2-2",
@@ -34188,7 +34675,7 @@
     {
       "caseId": "AS-39/D2-expired-token-and-indistinguishable-grant-errors@D2-3",
       "outcome": "not-verified",
-      "missingInput": "A completed observation of D2-3 from AS-39/D2-expired-token-and-indistinguishable-grant-errors",
+      "missingInput": "UNVERIFIED: No declared isolated lifecycle deployment and failure domains.",
       "cause": "target",
       "requirement": {
         "id": "D2-3",
@@ -34210,7 +34697,7 @@
     {
       "caseId": "AS-47/D3-recovery-only-queries-and-writes-covered-grants@D3-4",
       "outcome": "not-verified",
-      "missingInput": "A completed observation of D3-4 from AS-47/D3-recovery-only-queries-and-writes-covered-grants",
+      "missingInput": "UNVERIFIED: No declared isolated lifecycle deployment and failure domains.",
       "cause": "target",
       "requirement": {
         "id": "D3-4",
@@ -34232,7 +34719,7 @@
     {
       "caseId": "AS-43/D5-deletion-date-only-after-authenticated-receipt@D5-1",
       "outcome": "not-verified",
-      "missingInput": "A completed observation of D5-1 from AS-43/D5-deletion-date-only-after-authenticated-receipt",
+      "missingInput": "UNVERIFIED: No declared isolated lifecycle deployment and failure domains.",
       "cause": "target",
       "requirement": {
         "id": "D5-1",
@@ -34254,7 +34741,7 @@
     {
       "caseId": "RS-2/O6-fresh-owner-grant-uses-own-recipient@O6-1",
       "outcome": "not-verified",
-      "missingInput": "A completed observation of O6-1 from RS-2/O6-fresh-owner-grant-uses-own-recipient",
+      "missingInput": "UNVERIFIED: No declared isolated lifecycle deployment and failure domains.",
       "cause": "target",
       "requirement": {
         "id": "O6-1",
@@ -34276,7 +34763,7 @@
     {
       "caseId": "RS-2/O6-fresh-owner-grant-uses-own-recipient@O6-2",
       "outcome": "not-verified",
-      "missingInput": "A completed observation of O6-2 from RS-2/O6-fresh-owner-grant-uses-own-recipient",
+      "missingInput": "UNVERIFIED: No declared isolated lifecycle deployment and failure domains.",
       "cause": "target",
       "requirement": {
         "id": "O6-2",
@@ -34298,7 +34785,7 @@
     {
       "caseId": "AS-44/P4-revocation-completes-after-durable-request-crash@S10-revocation-16",
       "outcome": "not-verified",
-      "missingInput": "A completed observation of S10-revocation-16 from AS-44/P4-revocation-completes-after-durable-request-crash",
+      "missingInput": "UNVERIFIED: No declared isolated lifecycle deployment and failure domains.",
       "cause": "target",
       "requirement": {
         "id": "S10-revocation-16",
@@ -34321,7 +34808,7 @@
     {
       "caseId": "AS-44/P4-revocation-completes-after-durable-request-crash@S10-revocation-17",
       "outcome": "not-verified",
-      "missingInput": "A completed observation of S10-revocation-17 from AS-44/P4-revocation-completes-after-durable-request-crash",
+      "missingInput": "UNVERIFIED: No declared isolated lifecycle deployment and failure domains.",
       "cause": "target",
       "requirement": {
         "id": "S10-revocation-17",
@@ -35193,8 +35680,8 @@
       ],
       "outcome": "not-verified",
       "missingInputs": [
-        "A completed observation of 4.2-1a from 4.2-1/append-only-retry-preserves-record-and-history",
-        "A completed observation of 4.2-1a from 4.2-2/conflicting-append-only-write-reports-producer-conflict"
+        "Requires an independently observed empty append-only instance using the normal producer path.",
+        "Requires an independently observed empty append-only instance using the normal producer path."
       ],
       "cause": "target"
     },
@@ -35219,8 +35706,8 @@
       ],
       "outcome": "not-verified",
       "missingInputs": [
-        "A completed observation of 4.2-1b from 4.2-1/append-only-retry-preserves-record-and-history",
-        "A completed observation of 4.2-1b from 4.2-2/conflicting-append-only-write-reports-producer-conflict"
+        "Requires an independently observed empty append-only instance using the normal producer path.",
+        "Requires an independently observed empty append-only instance using the normal producer path."
       ],
       "cause": "target"
     },
@@ -35490,7 +35977,21 @@
         "RS-21b/session-order-expansion-and-opaque-tokens@4.4-1"
       ],
       "outcome": "pass",
-      "missingInputs": []
+      "missingInputs": [],
+      "testedOn": [
+        {
+          "caseId": "RS-21b/session-order-expansion-and-opaque-tokens",
+          "assertion": "The next_changes_since token, read raw and through percent, base64, base64url and hex decodings, checked for the fixture's record ids, a title and the instance handle (a short one only as a whole word in structured text), the stored created_at instants, and a numeric offset, position, page, seq, sequence, index, skip member.",
+          "exchanges": [
+            {
+              "evidenceIndex": 1,
+              "status": 200,
+              "operation": "GET /*/streams/*/records (query: changes_since, limit)"
+            }
+          ]
+        }
+      ],
+      "sampleNote": "A pass means every tested example passed."
     },
     {
       "record": {
@@ -35530,8 +36031,22 @@
       "caseIds": [
         "RS-21b/session-order-expansion-and-opaque-tokens@4.4-3"
       ],
-      "outcome": "fail",
-      "missingInputs": []
+      "outcome": "pass",
+      "missingInputs": [],
+      "testedOn": [
+        {
+          "caseId": "RS-21b/session-order-expansion-and-opaque-tokens",
+          "assertion": "The next_cursor token, read raw and through percent, base64, base64url and hex decodings, checked for the fixture's record ids, a title and the instance handle (a short one only as a whole word in structured text), the stored created_at instants, and a numeric offset, position, page, seq, sequence, index, skip member.",
+          "exchanges": [
+            {
+              "evidenceIndex": 1,
+              "status": 200,
+              "operation": "GET /*/streams/*/records (query: limit)"
+            }
+          ]
+        }
+      ],
+      "sampleNote": "A pass means every tested example passed."
     },
     {
       "record": {
@@ -36169,7 +36684,7 @@
       "caseIds": [
         "4.7-14a/explicit-fields-syntax-before-stream"
       ],
-      "outcome": "fail",
+      "outcome": "pass",
       "missingInputs": []
     },
     {
@@ -36592,7 +37107,21 @@
         "4.7-8a/pinned-profile-evidence-production-and-verification@4.7-28.1"
       ],
       "outcome": "pass",
-      "missingInputs": []
+      "missingInputs": [],
+      "testedOn": [
+        {
+          "caseId": "4.7-8a/pinned-profile-evidence-production-and-verification@4.7-28.1",
+          "assertion": "Ordinary client record read without an evidence item; item shape, references and verification were not exercised.",
+          "exchanges": [
+            {
+              "evidenceIndex": 1,
+              "status": 200,
+              "operation": "GET /*/streams/*/records/*"
+            }
+          ]
+        }
+      ],
+      "sampleNote": "A pass means every tested example passed."
     },
     {
       "record": {
@@ -36612,7 +37141,21 @@
         "4.7-8a/pinned-profile-evidence-production-and-verification@4.7-28.2a"
       ],
       "outcome": "pass",
-      "missingInputs": []
+      "missingInputs": [],
+      "testedOn": [
+        {
+          "caseId": "4.7-8a/pinned-profile-evidence-production-and-verification@4.7-28.2a",
+          "assertion": "Ordinary client record read without an evidence item; item shape, references and verification were not exercised.",
+          "exchanges": [
+            {
+              "evidenceIndex": 1,
+              "status": 200,
+              "operation": "GET /*/streams/*/records/*"
+            }
+          ]
+        }
+      ],
+      "sampleNote": "A pass means every tested example passed."
     },
     {
       "record": {
@@ -36632,7 +37175,21 @@
         "4.7-8a/pinned-profile-evidence-production-and-verification@4.7-28.2b"
       ],
       "outcome": "pass",
-      "missingInputs": []
+      "missingInputs": [],
+      "testedOn": [
+        {
+          "caseId": "4.7-8a/pinned-profile-evidence-production-and-verification@4.7-28.2b",
+          "assertion": "Ordinary client record read without an evidence item; item shape, references and verification were not exercised.",
+          "exchanges": [
+            {
+              "evidenceIndex": 1,
+              "status": 200,
+              "operation": "GET /*/streams/*/records/*"
+            }
+          ]
+        }
+      ],
+      "sampleNote": "A pass means every tested example passed."
     },
     {
       "record": {
@@ -36652,7 +37209,21 @@
         "4.7-8a/pinned-profile-evidence-production-and-verification@4.7-28.3"
       ],
       "outcome": "pass",
-      "missingInputs": []
+      "missingInputs": [],
+      "testedOn": [
+        {
+          "caseId": "4.7-8a/pinned-profile-evidence-production-and-verification@4.7-28.3",
+          "assertion": "Ordinary client record read without an evidence item; item shape, references and verification were not exercised.",
+          "exchanges": [
+            {
+              "evidenceIndex": 1,
+              "status": 200,
+              "operation": "GET /*/streams/*/records/*"
+            }
+          ]
+        }
+      ],
+      "sampleNote": "A pass means every tested example passed."
     },
     {
       "record": {
@@ -36672,7 +37243,21 @@
         "4.7-8a/pinned-profile-evidence-production-and-verification@4.7-28.4"
       ],
       "outcome": "pass",
-      "missingInputs": []
+      "missingInputs": [],
+      "testedOn": [
+        {
+          "caseId": "4.7-8a/pinned-profile-evidence-production-and-verification@4.7-28.4",
+          "assertion": "Ordinary client record read without an evidence item; item shape, references and verification were not exercised.",
+          "exchanges": [
+            {
+              "evidenceIndex": 1,
+              "status": 200,
+              "operation": "GET /*/streams/*/records/*"
+            }
+          ]
+        }
+      ],
+      "sampleNote": "A pass means every tested example passed."
     },
     {
       "record": {
@@ -38025,7 +38610,7 @@
       ],
       "outcome": "not-verified",
       "missingInputs": [
-        "A completed observation of 5.8-4-rs from RS-14/owner-view-uri-is-opaque"
+        "The owner stream metadata publishes no view to test against."
       ],
       "cause": "target"
     },
@@ -39247,8 +39832,11 @@
       "caseIds": [
         "AS-6a/authorization-family-extension-purpose@6.R1090-5a"
       ],
-      "outcome": "pass",
-      "missingInputs": []
+      "outcome": "not-verified",
+      "missingInputs": [
+        "The rendered final owner review (the page the owner sees) for the request with a purpose outside Appendix A"
+      ],
+      "cause": "target"
     },
     {
       "record": {
@@ -39268,8 +39856,11 @@
       "caseIds": [
         "AS-6a/authorization-family-extension-purpose@6.R1090-5b"
       ],
-      "outcome": "pass",
-      "missingInputs": []
+      "outcome": "not-verified",
+      "missingInputs": [
+        "The rendered final owner review (the page the owner sees) for the request with a purpose outside Appendix A"
+      ],
+      "cause": "target"
     },
     {
       "record": {
@@ -39308,8 +39899,11 @@
       "caseIds": [
         "AS-6a/authorization-family-extension-purpose@6.R1091-2"
       ],
-      "outcome": "pass",
-      "missingInputs": []
+      "outcome": "not-verified",
+      "missingInputs": [
+        "The rendered final owner review (the page the owner sees) for the request with a purpose outside Appendix A"
+      ],
+      "cause": "target"
     },
     {
       "record": {
@@ -42296,7 +42890,7 @@
       "caseIds": [
         "AS-31a/authorization-family-request-commitments-and-retention-shape@6.16-9"
       ],
-      "outcome": "fail",
+      "outcome": "pass",
       "missingInputs": []
     },
     {
@@ -42337,8 +42931,11 @@
         "AS-15a/authorization-family-exact-review-and-stale-approval@6.16-11",
         "AS-31a/authorization-family-request-commitments-and-retention-shape@6.16-11"
       ],
-      "outcome": "fail",
-      "missingInputs": []
+      "outcome": "not-verified",
+      "missingInputs": [
+        "An owner review control that sets the grant expiry"
+      ],
+      "cause": "target"
     },
     {
       "record": {
@@ -43818,13 +44415,10 @@
       },
       "basis": "cases",
       "caseIds": [
-        "AS-29/separated-grants-preserve-pairwise-and-cross-source-instance-scope@7.4-1"
+        "AS-29a/authorization-family-pairwise-identifiers@7.4-1"
       ],
-      "outcome": "not-verified",
-      "missingInputs": [
-        "Evidence for the planned Core condition of 7.4-1; AS-29/separated-grants-preserve-pairwise-and-cross-source-instance-scope reported not applicable without it"
-      ],
-      "cause": "suite"
+      "outcome": "pass",
+      "missingInputs": []
     },
     {
       "record": {
@@ -43840,13 +44434,10 @@
       },
       "basis": "cases",
       "caseIds": [
-        "AS-29/separated-grants-preserve-pairwise-and-cross-source-instance-scope@7.4-2"
+        "AS-29a/authorization-family-pairwise-identifiers@7.4-2"
       ],
-      "outcome": "not-verified",
-      "missingInputs": [
-        "Evidence for the planned Core condition of 7.4-2; AS-29/separated-grants-preserve-pairwise-and-cross-source-instance-scope reported not applicable without it"
-      ],
-      "cause": "suite"
+      "outcome": "pass",
+      "missingInputs": []
     },
     {
       "record": {
@@ -45556,7 +46147,31 @@
         "RS-22a/time-bounds-follow-the-frozen-type@7-1402-8"
       ],
       "outcome": "pass",
-      "missingInputs": []
+      "missingInputs": [],
+      "testedOn": [
+        {
+          "caseId": "RS-22a/time-bounds-follow-the-frozen-type",
+          "assertion": "Time-bounded reads of each fixture probe (inclusive lower bound, exclusive upper bound, leap second, UTC offset) under a declaration unchanged since issuance; the clause that a later current declaration never decides the comparison is not exercised.",
+          "exchanges": [
+            {
+              "evidenceIndex": 1,
+              "status": 200,
+              "operation": "GET /*/streams/*/records (query: limit)"
+            },
+            {
+              "evidenceIndex": 2,
+              "status": 200,
+              "operation": "GET /*/streams/*/records (query: limit)"
+            },
+            {
+              "evidenceIndex": 3,
+              "status": 200,
+              "operation": "GET /*/streams/*/records (query: limit)"
+            }
+          ]
+        }
+      ],
+      "sampleNote": "A pass means every tested example passed."
     },
     {
       "record": {
@@ -45597,8 +46212,11 @@
       "caseIds": [
         "AS-11a/authorization-family-canonical-resource-keys@7-1403-5"
       ],
-      "outcome": "pass",
-      "missingInputs": []
+      "outcome": "not-verified",
+      "missingInputs": [
+        "Observation of 7-1403-5: Two independently observed eligible instances on one stream, to name in one valid resources request."
+      ],
+      "cause": "target"
     },
     {
       "record": {
@@ -47581,7 +48199,7 @@
       ],
       "outcome": "not-verified",
       "missingInputs": [
-        "A completed observation of 7-1739-3 from AS-44/D4-history-loss-pends-owner-action-and-fails-closed"
+        "UNVERIFIED: No declared isolated lifecycle deployment and failure domains."
       ],
       "cause": "target"
     },
@@ -49168,11 +49786,22 @@
       "caseIds": [
         "RS-2a/grant-constraints-bound-every-read@8.L1959b"
       ],
-      "outcome": "not-verified",
-      "missingInputs": [
-        "An approved client grant for the case's synthetic selection: A second stored instance of the source (this server keeps one instance per source, and the selection names the case's second instance)"
+      "outcome": "pass",
+      "missingInputs": [],
+      "testedOn": [
+        {
+          "caseId": "RS-2a/grant-constraints-bound-every-read@8.L1959b",
+          "assertion": "A record listing for a stream outside the grant",
+          "exchanges": [
+            {
+              "evidenceIndex": 1,
+              "status": 403,
+              "operation": "GET /*/streams/*/records"
+            }
+          ]
+        }
       ],
-      "cause": "target"
+      "sampleNote": "A pass means every tested example passed."
     },
     {
       "record": {
@@ -49291,11 +49920,27 @@
       "caseIds": [
         "RS-2a/grant-constraints-bound-every-read@8.L1962a"
       ],
-      "outcome": "not-verified",
-      "missingInputs": [
-        "An approved client grant for the case's synthetic selection: A second stored instance of the source (this server keeps one instance per source, and the selection names the case's second instance)"
+      "outcome": "pass",
+      "missingInputs": [],
+      "testedOn": [
+        {
+          "caseId": "RS-2a/grant-constraints-bound-every-read@8.L1962a",
+          "assertion": "The frozen resource subset in list and detail reads",
+          "exchanges": [
+            {
+              "evidenceIndex": 1,
+              "status": 200,
+              "operation": "GET /*/streams/*/records (query: limit)"
+            },
+            {
+              "evidenceIndex": 2,
+              "status": 404,
+              "operation": "GET /*/streams/*/records/*"
+            }
+          ]
+        }
       ],
-      "cause": "target"
+      "sampleNote": "A pass means every tested example passed."
     },
     {
       "record": {
@@ -49315,7 +49960,76 @@
         "RS-6/structured-errors@8.L1963a"
       ],
       "outcome": "pass",
-      "missingInputs": []
+      "missingInputs": [],
+      "testedOn": [
+        {
+          "caseId": "RS-6/structured-errors",
+          "assertion": "The missing token probe, refused 401 authentication_error",
+          "exchanges": [
+            {
+              "evidenceIndex": 1,
+              "status": 401,
+              "operation": "GET /*/streams"
+            }
+          ]
+        },
+        {
+          "caseId": "RS-6/structured-errors",
+          "assertion": "The invalid token probe, refused 401 authentication_error",
+          "exchanges": [
+            {
+              "evidenceIndex": 1,
+              "status": 401,
+              "operation": "GET /*/streams"
+            }
+          ]
+        },
+        {
+          "caseId": "RS-6/structured-errors",
+          "assertion": "The stream outside the grant probe, refused 403 grant_stream_not_allowed",
+          "exchanges": [
+            {
+              "evidenceIndex": 1,
+              "status": 403,
+              "operation": "GET /*/streams/*"
+            }
+          ]
+        },
+        {
+          "caseId": "RS-6/structured-errors",
+          "assertion": "The unknown record probe, refused 404 not_found",
+          "exchanges": [
+            {
+              "evidenceIndex": 1,
+              "status": 404,
+              "operation": "GET /*/streams/*/records/*"
+            }
+          ]
+        },
+        {
+          "caseId": "RS-6/structured-errors",
+          "assertion": "The malformed limit probe, refused 400 invalid_request",
+          "exchanges": [
+            {
+              "evidenceIndex": 1,
+              "status": 400,
+              "operation": "GET /*/streams/*/records (query: limit)"
+            }
+          ]
+        },
+        {
+          "caseId": "RS-6/structured-errors",
+          "assertion": "The unknown cursor probe, refused 400 invalid_cursor",
+          "exchanges": [
+            {
+              "evidenceIndex": 1,
+              "status": 400,
+              "operation": "GET /*/streams/*/records (query: cursor)"
+            }
+          ]
+        }
+      ],
+      "sampleNote": "A pass means every tested example passed."
     },
     {
       "record": {
@@ -50316,11 +51030,8 @@
       "caseIds": [
         "RS-30/separated-sparse-read-follows-frozen-introspected-floor@8.3-10"
       ],
-      "outcome": "not-verified",
-      "missingInputs": [
-        "Evidence for the planned Core condition of 8.3-10; RS-30/separated-sparse-read-follows-frozen-introspected-floor reported not applicable without it"
-      ],
-      "cause": "suite"
+      "outcome": "not-applicable",
+      "missingInputs": []
     },
     {
       "record": {
@@ -50564,13 +51275,10 @@
       },
       "basis": "cases",
       "caseIds": [
-        "AS-9/separated-core-client-context-carries-approved-bindings@8.3-18"
+        "8.L1995a/token-family-introspection-response-members@8.3-18"
       ],
-      "outcome": "not-verified",
-      "missingInputs": [
-        "Evidence for the planned Core condition of 8.3-18; AS-9/separated-core-client-context-carries-approved-bindings reported not applicable without it"
-      ],
-      "cause": "suite"
+      "outcome": "pass",
+      "missingInputs": []
     },
     {
       "record": {
@@ -51231,7 +51939,7 @@
       ],
       "outcome": "not-verified",
       "missingInputs": [
-        "A completed observation of 8.L2054b from RS-16/metadata-issuer-list-matches-deployment-topology"
+        "Requires an independently configured issuer inventory or evidence that the deployment cannot enumerate issuers."
       ],
       "cause": "target"
     },
@@ -51367,7 +52075,26 @@
         "RS-14/owner-stream-metadata-is-whole@8.L2107b"
       ],
       "outcome": "pass",
-      "missingInputs": []
+      "missingInputs": [],
+      "testedOn": [
+        {
+          "caseId": "RS-14/owner-stream-metadata-is-whole",
+          "assertion": "Owner metadata of two streams: schema fields and required list compared with the declaration; query, views and relationships checked for presence and type only, not compared with a declaration.",
+          "exchanges": [
+            {
+              "evidenceIndex": 1,
+              "status": 200,
+              "operation": "GET /*/streams/*"
+            },
+            {
+              "evidenceIndex": 2,
+              "status": 200,
+              "operation": "GET /*/streams/*"
+            }
+          ]
+        }
+      ],
+      "sampleNote": "A pass means every tested example passed."
     },
     {
       "record": {
@@ -51387,7 +52114,26 @@
         "RS-14/owner-stream-metadata-is-whole@8.L2109a"
       ],
       "outcome": "pass",
-      "missingInputs": []
+      "missingInputs": [],
+      "testedOn": [
+        {
+          "caseId": "RS-14/owner-stream-metadata-is-whole",
+          "assertion": "Owner metadata of two streams: schema fields and required list compared with the declaration; query, views and relationships checked for presence and type only, not compared with a declaration.",
+          "exchanges": [
+            {
+              "evidenceIndex": 1,
+              "status": 200,
+              "operation": "GET /*/streams/*"
+            },
+            {
+              "evidenceIndex": 2,
+              "status": 200,
+              "operation": "GET /*/streams/*"
+            }
+          ]
+        }
+      ],
+      "sampleNote": "A pass means every tested example passed."
     },
     {
       "record": {
@@ -51529,7 +52275,7 @@
       "missingInputs": [
         "Observation of 8.L2110g: A control that changes the source declaration between grant issuance and the read, and reports the declaration version before and after. The suite's target adapter defines no member for this yet."
       ],
-      "cause": "target"
+      "cause": "suite"
     },
     {
       "record": {
@@ -52261,7 +53007,7 @@
       "caseIds": [
         "8.L2223c/fields-are-top-level-names-only"
       ],
-      "outcome": "fail",
+      "outcome": "pass",
       "missingInputs": []
     },
     {
@@ -52384,7 +53130,7 @@
       ],
       "outcome": "not-verified",
       "missingInputs": [
-        "A completed observation of 8.L2226c from RS-7/expired-sync-cursor-reported-as-gone"
+        "The adapter has no expireSyncCursor hook, so no cursor can be aged. Sleeping out a real retention period is not a test, and faking the clock tests the fake — so the target has to be asked to retire a token it issued."
       ],
       "cause": "target"
     },
@@ -52424,8 +53170,11 @@
       "caseIds": [
         "RS-14/owner-metadata-full-current-document@8.12-7"
       ],
-      "outcome": "pass",
-      "missingInputs": []
+      "outcome": "not-verified",
+      "missingInputs": [
+        "The query power \"top_artists\" serves, as the target's expectedOwnerMetadata.query declares it, to compare with the owner metadata's query member. With none declared, the run cannot tell whether the resource server serves query power it does not declare."
+      ],
+      "cause": "target"
     },
     {
       "record": {
@@ -52611,7 +53360,7 @@
       "missingInputs": [
         "Observation of 8.L2234a: A trace of the resource server's lookups of the current declaration or serving metadata, ordered against the refusal: the status and body are the same whether the refusal came before them or after. The suite's target adapter defines no member for this yet (the field-refusal fixture's readTrace records source-schema reads for RS-32 only)."
       ],
-      "cause": "target"
+      "cause": "suite"
     },
     {
       "record": {
@@ -53007,7 +53756,7 @@
       ],
       "outcome": "not-verified",
       "missingInputs": [
-        "A protocol decision for a decoded continuation page"
+        "A protocol decision for a continuation page of the session; the server expired it with 410 cursor_expired, which Core allows (lines 321, 2599), so no later page was served"
       ],
       "cause": "target"
     },
@@ -53145,7 +53894,7 @@
       ],
       "outcome": "not-verified",
       "missingInputs": [
-        "A completed observation of 8.L2247b from RS-11/continuation-is-bound-to-the-selected-contract"
+        "Requires independent facts or captures from operatorHttpFixture."
       ],
       "cause": "target"
     },
@@ -53231,7 +53980,7 @@
       ],
       "outcome": "not-verified",
       "missingInputs": [
-        "A protocol decision for a decoded continuation page"
+        "A protocol decision for a continuation page of the session; the server expired it with 410 cursor_expired, which Core allows (lines 321, 2599), so no later page was served"
       ],
       "cause": "target"
     },
@@ -53461,7 +54210,7 @@
       ],
       "outcome": "not-verified",
       "missingInputs": [
-        "A protocol decision for a decoded continuation page"
+        "A protocol decision for a continuation page of the session; the server expired it with 410 cursor_expired, which Core allows (lines 321, 2599), so no later page was served"
       ],
       "cause": "target"
     },
@@ -53527,7 +54276,7 @@
       ],
       "outcome": "not-verified",
       "missingInputs": [
-        "A protocol decision for a decoded continuation page"
+        "A protocol decision for a continuation page of the session; the server expired it with 410 cursor_expired, which Core allows (lines 321, 2599), so no later page was served"
       ],
       "cause": "target"
     },
@@ -53550,7 +54299,7 @@
       ],
       "outcome": "not-verified",
       "missingInputs": [
-        "A protocol decision for a decoded continuation page"
+        "A protocol decision for a continuation page of the session; the server expired it with 410 cursor_expired, which Core allows (lines 321, 2599), so no later page was served"
       ],
       "cause": "target"
     },
@@ -53573,7 +54322,7 @@
       ],
       "outcome": "not-verified",
       "missingInputs": [
-        "A protocol decision for a decoded continuation page"
+        "A protocol decision for a continuation page of the session; the server expired it with 410 cursor_expired, which Core allows (lines 321, 2599), so no later page was served"
       ],
       "cause": "target"
     },
@@ -53624,7 +54373,7 @@
       "missingInputs": [
         "Observation of 8.L2259a: A trace of the resource server's lookups of the current declaration or serving metadata, ordered against the refusal: the status and body are the same whether the refusal came before them or after. The suite's target adapter defines no member for this yet (the field-refusal fixture's readTrace records source-schema reads for RS-32 only)."
       ],
-      "cause": "target"
+      "cause": "suite"
     },
     {
       "record": {
@@ -53798,7 +54547,7 @@
       "missingInputs": [
         "Observation of 8.L2334c: A trace of the resource server's lookups of the current declaration or serving metadata, ordered against the refusal: the status and body are the same whether the refusal came before them or after. The suite's target adapter defines no member for this yet (the field-refusal fixture's readTrace records source-schema reads for RS-32 only)."
       ],
-      "cause": "target"
+      "cause": "suite"
     },
     {
       "record": {
@@ -54086,7 +54835,7 @@
       },
       "basis": "cases",
       "caseIds": [
-        "RS-23/blob-fetch-url-selects-and-requires-instance@8.15-3"
+        "RS-23e/blob-fetch-requires-instance-id@8.15-3"
       ],
       "outcome": "pass",
       "missingInputs": []
@@ -54347,7 +55096,7 @@
       ],
       "outcome": "not-verified",
       "missingInputs": [
-        "A completed observation of 8.L2370a from RS-1/blob-range-support-is-advertised"
+        "Requires the exact stored bytes (at least two) to prove a ranged response independently."
       ],
       "cause": "target"
     },
@@ -54399,9 +55148,9 @@
       ],
       "outcome": "not-verified",
       "missingInputs": [
-        "A completed observation of 8.L2374a from RS-1/get-blob-bytes"
+        "A per-record verdict for 8.L2374a from RS-1/get-blob-bytes, which decided its run but returned none for this record"
       ],
-      "cause": "target"
+      "cause": "suite"
     },
     {
       "record": {
@@ -54540,7 +55289,76 @@
         "RS-6/structured-errors@8.L2384a"
       ],
       "outcome": "pass",
-      "missingInputs": []
+      "missingInputs": [],
+      "testedOn": [
+        {
+          "caseId": "RS-6/structured-errors",
+          "assertion": "The missing token probe, refused 401 authentication_error",
+          "exchanges": [
+            {
+              "evidenceIndex": 1,
+              "status": 401,
+              "operation": "GET /*/streams"
+            }
+          ]
+        },
+        {
+          "caseId": "RS-6/structured-errors",
+          "assertion": "The invalid token probe, refused 401 authentication_error",
+          "exchanges": [
+            {
+              "evidenceIndex": 1,
+              "status": 401,
+              "operation": "GET /*/streams"
+            }
+          ]
+        },
+        {
+          "caseId": "RS-6/structured-errors",
+          "assertion": "The stream outside the grant probe, refused 403 grant_stream_not_allowed",
+          "exchanges": [
+            {
+              "evidenceIndex": 1,
+              "status": 403,
+              "operation": "GET /*/streams/*"
+            }
+          ]
+        },
+        {
+          "caseId": "RS-6/structured-errors",
+          "assertion": "The unknown record probe, refused 404 not_found",
+          "exchanges": [
+            {
+              "evidenceIndex": 1,
+              "status": 404,
+              "operation": "GET /*/streams/*/records/*"
+            }
+          ]
+        },
+        {
+          "caseId": "RS-6/structured-errors",
+          "assertion": "The malformed limit probe, refused 400 invalid_request",
+          "exchanges": [
+            {
+              "evidenceIndex": 1,
+              "status": 400,
+              "operation": "GET /*/streams/*/records (query: limit)"
+            }
+          ]
+        },
+        {
+          "caseId": "RS-6/structured-errors",
+          "assertion": "The unknown cursor probe, refused 400 invalid_cursor",
+          "exchanges": [
+            {
+              "evidenceIndex": 1,
+              "status": 400,
+              "operation": "GET /*/streams/*/records (query: cursor)"
+            }
+          ]
+        }
+      ],
+      "sampleNote": "A pass means every tested example passed."
     },
     {
       "record": {
@@ -54616,7 +55434,21 @@
         "RS-6/structured-errors@8.L2414a"
       ],
       "outcome": "pass",
-      "missingInputs": []
+      "missingInputs": [],
+      "testedOn": [
+        {
+          "caseId": "RS-6/structured-errors",
+          "assertion": "The malformed limit probe, refused 400 invalid_request",
+          "exchanges": [
+            {
+              "evidenceIndex": 1,
+              "status": 400,
+              "operation": "GET /*/streams/*/records (query: limit)"
+            }
+          ]
+        }
+      ],
+      "sampleNote": "A pass means every tested example passed."
     },
     {
       "record": {
@@ -54786,7 +55618,32 @@
         "RS-6/structured-errors@8.L2418a"
       ],
       "outcome": "pass",
-      "missingInputs": []
+      "missingInputs": [],
+      "testedOn": [
+        {
+          "caseId": "RS-6/structured-errors",
+          "assertion": "The missing token probe, refused 401 authentication_error",
+          "exchanges": [
+            {
+              "evidenceIndex": 1,
+              "status": 401,
+              "operation": "GET /*/streams"
+            }
+          ]
+        },
+        {
+          "caseId": "RS-6/structured-errors",
+          "assertion": "The invalid token probe, refused 401 authentication_error",
+          "exchanges": [
+            {
+              "evidenceIndex": 1,
+              "status": 401,
+              "operation": "GET /*/streams"
+            }
+          ]
+        }
+      ],
+      "sampleNote": "A pass means every tested example passed."
     },
     {
       "record": {
@@ -54894,7 +55751,21 @@
         "RS-6/structured-errors@8.L2422a"
       ],
       "outcome": "pass",
-      "missingInputs": []
+      "missingInputs": [],
+      "testedOn": [
+        {
+          "caseId": "RS-6/structured-errors",
+          "assertion": "The stream outside the grant probe, refused 403 grant_stream_not_allowed",
+          "exchanges": [
+            {
+              "evidenceIndex": 1,
+              "status": 403,
+              "operation": "GET /*/streams/*"
+            }
+          ]
+        }
+      ],
+      "sampleNote": "A pass means every tested example passed."
     },
     {
       "record": {
@@ -55088,7 +55959,21 @@
         "RS-6/structured-errors@8.L2429a"
       ],
       "outcome": "pass",
-      "missingInputs": []
+      "missingInputs": [],
+      "testedOn": [
+        {
+          "caseId": "RS-6/structured-errors",
+          "assertion": "The unknown record probe, refused 404 not_found",
+          "exchanges": [
+            {
+              "evidenceIndex": 1,
+              "status": 404,
+              "operation": "GET /*/streams/*/records/*"
+            }
+          ]
+        }
+      ],
+      "sampleNote": "A pass means every tested example passed."
     },
     {
       "record": {
@@ -55261,7 +56146,32 @@
         "RS-6/structured-errors@8.L2434b"
       ],
       "outcome": "pass",
-      "missingInputs": []
+      "missingInputs": [],
+      "testedOn": [
+        {
+          "caseId": "RS-6/structured-errors",
+          "assertion": "The missing token probe, refused 401 authentication_error",
+          "exchanges": [
+            {
+              "evidenceIndex": 1,
+              "status": 401,
+              "operation": "GET /*/streams"
+            }
+          ]
+        },
+        {
+          "caseId": "RS-6/structured-errors",
+          "assertion": "The invalid token probe, refused 401 authentication_error",
+          "exchanges": [
+            {
+              "evidenceIndex": 1,
+              "status": 401,
+              "operation": "GET /*/streams"
+            }
+          ]
+        }
+      ],
+      "sampleNote": "A pass means every tested example passed."
     },
     {
       "record": {
@@ -56005,8 +56915,11 @@
       "caseIds": [
         "RS-11a/version-selection-and-rejection@8.L2498c"
       ],
-      "outcome": "pass",
-      "missingInputs": []
+      "outcome": "not-verified",
+      "missingInputs": [
+        "Observation of 8.L2498c: a comparison of the whole HTTP contract served under PDPP-Version 0.1 with Core 0.1; the alias probes show only that other identifiers do not select 0.1"
+      ],
+      "cause": "suite"
     },
     {
       "record": {
@@ -56136,7 +57049,7 @@
       "missingInputs": [
         "Observation of AS-2b: Adapter evidence of the retained SourceDeclaration snapshot that the resolution and the grant each used, to show they are the same snapshot (Core 2515). The suite's target adapter defines no member for this yet."
       ],
-      "cause": "target"
+      "cause": "suite"
     },
     {
       "record": {
@@ -56274,7 +57187,7 @@
       "missingInputs": [
         "Observation of AS-5a: The binding-neutral Source validation verdict for a request with both selection forms and for one with neither (Core 2518); the OAuth mapping alone does not identify the Source verdict. The suite's target adapter defines no member for this yet."
       ],
-      "cause": "target"
+      "cause": "suite"
     },
     {
       "record": {
@@ -56352,8 +57265,11 @@
       "caseIds": [
         "AS-6a/authorization-family-extension-purpose@AS-6b"
       ],
-      "outcome": "pass",
-      "missingInputs": []
+      "outcome": "not-verified",
+      "missingInputs": [
+        "The rendered final owner review (the page the owner sees) for the request with a purpose outside Appendix A"
+      ],
+      "cause": "target"
     },
     {
       "record": {
@@ -56632,8 +57548,11 @@
       "caseIds": [
         "AS-12/authorization-family-declared-view-field-membership"
       ],
-      "outcome": "fail",
-      "missingInputs": []
+      "outcome": "not-verified",
+      "missingInputs": [
+        "Exact retained declaration read-back (the server retains a snapshot but publishes no route that returns the accepted document)"
+      ],
+      "cause": "target"
     },
     {
       "record": {
@@ -57515,8 +58434,11 @@
       "caseIds": [
         "AS-28a/authorization-family-reviewed-time-meaning-and-bounds@AS-28a"
       ],
-      "outcome": "fail",
-      "missingInputs": []
+      "outcome": "not-verified",
+      "missingInputs": [
+        "The time explanation of the final owner review for a time-bounded continuous request"
+      ],
+      "cause": "target"
     },
     {
       "record": {
@@ -57558,8 +58480,11 @@
       "caseIds": [
         "AS-28a/authorization-family-reviewed-time-meaning-and-bounds@AS-28c"
       ],
-      "outcome": "fail",
-      "missingInputs": []
+      "outcome": "not-verified",
+      "missingInputs": [
+        "The time explanation of the final owner review for a time-bounded continuous request"
+      ],
+      "cause": "target"
     },
     {
       "record": {
@@ -57580,8 +58505,11 @@
       "caseIds": [
         "AS-28a/authorization-family-reviewed-time-meaning-and-bounds@AS-28d"
       ],
-      "outcome": "fail",
-      "missingInputs": []
+      "outcome": "not-verified",
+      "missingInputs": [
+        "The time explanation of the final owner review for a time-bounded continuous request"
+      ],
+      "cause": "target"
     },
     {
       "record": {
@@ -57692,8 +58620,11 @@
       "caseIds": [
         "AS-29a/authorization-family-pairwise-identifiers@AS-29e"
       ],
-      "outcome": "fail",
-      "missingInputs": []
+      "outcome": "not-verified",
+      "missingInputs": [
+        "The subject_id the RS receives through introspection, to compare with the client-facing token body"
+      ],
+      "cause": "target"
     },
     {
       "record": {
@@ -57831,8 +58762,11 @@
       "caseIds": [
         "AS-31a/authorization-family-request-commitments-and-retention-shape@AS-31a"
       ],
-      "outcome": "fail",
-      "missingInputs": []
+      "outcome": "not-verified",
+      "missingInputs": [
+        "The retained consent evidence for the approved request"
+      ],
+      "cause": "target"
     },
     {
       "record": {
@@ -57871,8 +58805,11 @@
       "caseIds": [
         "AS-31a/authorization-family-request-commitments-and-retention-shape@AS-31c"
       ],
-      "outcome": "fail",
-      "missingInputs": []
+      "outcome": "not-verified",
+      "missingInputs": [
+        "The rendered final owner review"
+      ],
+      "cause": "target"
     },
     {
       "record": {
@@ -59662,7 +60599,7 @@
       ],
       "outcome": "not-verified",
       "missingInputs": [
-        "An approved client grant for the case's synthetic selection: A second stored instance of the source (this server keeps one instance per source, and the selection names the case's second instance)",
+        "A protocol decision for the instance-restricted read (An approved client grant for the case's synthetic selection: A second stored instance of the source (this server keeps one instance per source, and the selection names the case's second instance))",
         "An approved client grant for the case's synthetic selection: A second stored instance of the source (this server keeps one instance per source, and the selection names the case's second instance)"
       ],
       "cause": "target"
@@ -59874,7 +60811,76 @@
         "RS-6/structured-errors@RS-6"
       ],
       "outcome": "pass",
-      "missingInputs": []
+      "missingInputs": [],
+      "testedOn": [
+        {
+          "caseId": "RS-6/structured-errors",
+          "assertion": "The missing token probe, refused 401 authentication_error",
+          "exchanges": [
+            {
+              "evidenceIndex": 1,
+              "status": 401,
+              "operation": "GET /*/streams"
+            }
+          ]
+        },
+        {
+          "caseId": "RS-6/structured-errors",
+          "assertion": "The invalid token probe, refused 401 authentication_error",
+          "exchanges": [
+            {
+              "evidenceIndex": 1,
+              "status": 401,
+              "operation": "GET /*/streams"
+            }
+          ]
+        },
+        {
+          "caseId": "RS-6/structured-errors",
+          "assertion": "The stream outside the grant probe, refused 403 grant_stream_not_allowed",
+          "exchanges": [
+            {
+              "evidenceIndex": 1,
+              "status": 403,
+              "operation": "GET /*/streams/*"
+            }
+          ]
+        },
+        {
+          "caseId": "RS-6/structured-errors",
+          "assertion": "The unknown record probe, refused 404 not_found",
+          "exchanges": [
+            {
+              "evidenceIndex": 1,
+              "status": 404,
+              "operation": "GET /*/streams/*/records/*"
+            }
+          ]
+        },
+        {
+          "caseId": "RS-6/structured-errors",
+          "assertion": "The malformed limit probe, refused 400 invalid_request",
+          "exchanges": [
+            {
+              "evidenceIndex": 1,
+              "status": 400,
+              "operation": "GET /*/streams/*/records (query: limit)"
+            }
+          ]
+        },
+        {
+          "caseId": "RS-6/structured-errors",
+          "assertion": "The unknown cursor probe, refused 400 invalid_cursor",
+          "exchanges": [
+            {
+              "evidenceIndex": 1,
+              "status": 400,
+              "operation": "GET /*/streams/*/records (query: cursor)"
+            }
+          ]
+        }
+      ],
+      "sampleNote": "A pass means every tested example passed."
     },
     {
       "record": {
@@ -60003,7 +61009,7 @@
       "missingInputs": [
         "Observation of RS-9a-lookup-order: A trace of the resource server's lookups of the current declaration or serving metadata, ordered against the refusal: the status and body are the same whether the refusal came before them or after. The suite's target adapter defines no member for this yet (the field-refusal fixture's readTrace records source-schema reads for RS-32 only)."
       ],
-      "cause": "target"
+      "cause": "suite"
     },
     {
       "record": {
@@ -60222,7 +61228,26 @@
         "RS-14/owner-stream-metadata-is-whole@RS-14"
       ],
       "outcome": "pass",
-      "missingInputs": []
+      "missingInputs": [],
+      "testedOn": [
+        {
+          "caseId": "RS-14/owner-stream-metadata-is-whole",
+          "assertion": "Owner metadata of two streams: schema fields and required list compared with the declaration; query, views and relationships checked for presence and type only, not compared with a declaration.",
+          "exchanges": [
+            {
+              "evidenceIndex": 1,
+              "status": 200,
+              "operation": "GET /*/streams/*"
+            },
+            {
+              "evidenceIndex": 2,
+              "status": 200,
+              "operation": "GET /*/streams/*"
+            }
+          ]
+        }
+      ],
+      "sampleNote": "A pass means every tested example passed."
     },
     {
       "record": {
@@ -60271,7 +61296,7 @@
       "missingInputs": [
         "Observation of RS-15b: A control that changes the source declaration between grant issuance and the read, and reports the declaration version before and after. The suite's target adapter defines no member for this yet."
       ],
-      "cause": "target"
+      "cause": "suite"
     },
     {
       "record": {
@@ -60295,7 +61320,7 @@
       "missingInputs": [
         "Observation of RS-15c: A control that changes the source declaration between grant issuance and the read, and reports the declaration version before and after. The suite's target adapter defines no member for this yet."
       ],
-      "cause": "target"
+      "cause": "suite"
     },
     {
       "record": {
@@ -60453,8 +61478,8 @@
       ],
       "outcome": "not-verified",
       "missingInputs": [
-        "A completed observation of RS-18c from RS-18/loopback-signed-url-expires-by-cache-deadline",
-        "A completed observation of RS-18c from RS-18/loopback-signed-url-expires-by-introspection-deadline"
+        "Requires signedBlobExpiryFixture with a controlled clock and an independently configured loopback storage authority.",
+        "Requires signedBlobExpiryFixture with a controlled clock and an independently configured loopback storage authority."
       ],
       "cause": "target"
     },
@@ -60478,8 +61503,8 @@
       ],
       "outcome": "not-verified",
       "missingInputs": [
-        "A completed observation of RS-18d from RS-18/loopback-signed-url-expires-by-token-deadline",
-        "A completed observation of RS-18d from RS-18/loopback-signed-url-expires-by-grant-deadline"
+        "Requires signedBlobExpiryFixture with a controlled clock and an independently configured loopback storage authority.",
+        "Requires signedBlobExpiryFixture with a controlled clock and an independently configured loopback storage authority."
       ],
       "cause": "target"
     },
@@ -60783,10 +61808,14 @@
       },
       "basis": "cases",
       "caseIds": [
-        "RS-21b/session-order-expansion-and-opaque-tokens@RS-21b"
+        "RS-21b/session-order-expansion-and-opaque-tokens@RS-21b",
+        "8.L2255a/resumed-sync-freezes-writes-and-tracks-deletions@RS-21b"
       ],
-      "outcome": "pass",
-      "missingInputs": []
+      "outcome": "not-verified",
+      "missingInputs": [
+        "A protocol decision for a continuation page of the session; the server expired it with 410 cursor_expired, which Core allows (lines 321, 2599), so no later page was served"
+      ],
+      "cause": "target"
     },
     {
       "record": {
@@ -60832,6 +61861,27 @@
       "outcome": "pass",
       "missingInputs": [],
       "testedOn": [
+        {
+          "caseId": "RS-22a/time-bounds-follow-the-frozen-type",
+          "assertion": "Time-bounded reads of each fixture probe (inclusive lower bound, exclusive upper bound, leap second, UTC offset) under a declaration unchanged since issuance; the clause that a later current declaration never decides the comparison is not exercised.",
+          "exchanges": [
+            {
+              "evidenceIndex": 1,
+              "status": 200,
+              "operation": "GET /*/streams/*/records (query: limit)"
+            },
+            {
+              "evidenceIndex": 2,
+              "status": 200,
+              "operation": "GET /*/streams/*/records (query: limit)"
+            },
+            {
+              "evidenceIndex": 3,
+              "status": 200,
+              "operation": "GET /*/streams/*/records (query: limit)"
+            }
+          ]
+        },
         {
           "caseId": "RS-22c/absent-or-invalid-time-excluded-everywhere",
           "assertion": "Ordinary lists, record details and the arranged initial syncs under a frozen time constraint",
@@ -61140,7 +62190,7 @@
       ],
       "outcome": "not-verified",
       "missingInputs": [
-        "A completed observation of RS-23c from RS-23/redacted-reference-redelivered-after-target-deletion"
+        "Requires resourceReferenceFixture."
       ],
       "cause": "target"
     },
@@ -61303,7 +62353,7 @@
       ],
       "outcome": "not-verified",
       "missingInputs": [
-        "A completed observation of RS-25a from RS-25/freshness-page-membership-matches-frozen-grant"
+        "Requires independent facts or captures from operatorHttpFixture."
       ],
       "cause": "target"
     },
@@ -61381,7 +62431,7 @@
       ],
       "outcome": "not-verified",
       "missingInputs": [
-        "A completed observation of RS-25d from RS-25/freshness-snapshot-survives-collection-between-sync-pages"
+        "Requires independent facts or captures from operatorHttpFixture."
       ],
       "cause": "target"
     },
@@ -61450,7 +62500,7 @@
       ],
       "outcome": "not-verified",
       "missingInputs": [
-        "A completed observation of RS-26b from RS-26/refuses-projection-whose-meaning-needs-withheld-unit"
+        "Requires a staged projectionMeaningFixture with independently established amount/unit semantics."
       ],
       "cause": "target"
     },
@@ -61518,7 +62568,21 @@
         "4.7-8a/pinned-profile-evidence-production-and-verification@RS-28a"
       ],
       "outcome": "pass",
-      "missingInputs": []
+      "missingInputs": [],
+      "testedOn": [
+        {
+          "caseId": "4.7-8a/pinned-profile-evidence-production-and-verification@RS-28a",
+          "assertion": "Ordinary client record read without an evidence item; item shape, references and verification were not exercised.",
+          "exchanges": [
+            {
+              "evidenceIndex": 1,
+              "status": 200,
+              "operation": "GET /*/streams/*/records/*"
+            }
+          ]
+        }
+      ],
+      "sampleNote": "A pass means every tested example passed."
     },
     {
       "record": {
@@ -62136,7 +63200,7 @@
       ],
       "outcome": "not-verified",
       "missingInputs": [
-        "A completed observation of P2-1 from AS-26/P2-package-sibling-remains-readable"
+        "UNVERIFIED: No declared isolated lifecycle deployment and failure domains."
       ],
       "cause": "target"
     },
@@ -62159,7 +63223,7 @@
       ],
       "outcome": "not-verified",
       "missingInputs": [
-        "A completed observation of P2-2 from AS-26/P2-package-sibling-remains-readable"
+        "UNVERIFIED: No declared isolated lifecycle deployment and failure domains."
       ],
       "cause": "target"
     },
@@ -62207,7 +63271,7 @@
       ],
       "outcome": "not-verified",
       "missingInputs": [
-        "A completed observation of P3-2 from AS-46/P3-narrowing-erases-old-grant-and-binds-new-fields"
+        "UNVERIFIED: No declared isolated lifecycle deployment and failure domains."
       ],
       "cause": "target",
       "assessedPart": "The authorization server answers `erase` for the revoked grant G after the owner narrows with delete.",
@@ -62408,7 +63472,7 @@
       ],
       "outcome": "not-verified",
       "missingInputs": [
-        "A completed observation of P4-7 from AS-44/P4-revocation-completes-after-durable-request-crash"
+        "UNVERIFIED: No declared isolated lifecycle deployment and failure domains."
       ],
       "cause": "target"
     },
@@ -63261,7 +64325,7 @@
       ],
       "outcome": "not-verified",
       "missingInputs": [
-        "A completed observation of D2-1 from AS-39/D2-expired-token-and-indistinguishable-grant-errors"
+        "UNVERIFIED: No declared isolated lifecycle deployment and failure domains."
       ],
       "cause": "target"
     },
@@ -63284,7 +64348,7 @@
       ],
       "outcome": "not-verified",
       "missingInputs": [
-        "A completed observation of D2-2 from AS-39/D2-expired-token-and-indistinguishable-grant-errors"
+        "UNVERIFIED: No declared isolated lifecycle deployment and failure domains."
       ],
       "cause": "target"
     },
@@ -63307,7 +64371,7 @@
       ],
       "outcome": "not-verified",
       "missingInputs": [
-        "A completed observation of D2-3 from AS-39/D2-expired-token-and-indistinguishable-grant-errors"
+        "UNVERIFIED: No declared isolated lifecycle deployment and failure domains."
       ],
       "cause": "target"
     },
@@ -63399,7 +64463,7 @@
       ],
       "outcome": "not-verified",
       "missingInputs": [
-        "A completed observation of D3-4 from AS-47/D3-recovery-only-queries-and-writes-covered-grants"
+        "UNVERIFIED: No declared isolated lifecycle deployment and failure domains."
       ],
       "cause": "target"
     },
@@ -63654,7 +64718,7 @@
       ],
       "outcome": "not-verified",
       "missingInputs": [
-        "A completed observation of D5-1 from AS-43/D5-deletion-date-only-after-authenticated-receipt"
+        "UNVERIFIED: No declared isolated lifecycle deployment and failure domains."
       ],
       "cause": "target"
     },
@@ -63795,7 +64859,7 @@
       ],
       "outcome": "not-verified",
       "missingInputs": [
-        "A completed observation of O6-1 from RS-2/O6-fresh-owner-grant-uses-own-recipient"
+        "UNVERIFIED: No declared isolated lifecycle deployment and failure domains."
       ],
       "cause": "target"
     },
@@ -63818,7 +64882,7 @@
       ],
       "outcome": "not-verified",
       "missingInputs": [
-        "A completed observation of O6-2 from RS-2/O6-fresh-owner-grant-uses-own-recipient"
+        "UNVERIFIED: No declared isolated lifecycle deployment and failure domains."
       ],
       "cause": "target"
     },
@@ -64303,7 +65367,36 @@
         "AS-20/token-family-no-single-use-refresh-token@S10-token-security-15"
       ],
       "outcome": "pass",
-      "missingInputs": []
+      "missingInputs": [],
+      "testedOn": [
+        {
+          "caseId": "AS-20/token-family-no-single-use-refresh-token",
+          "assertion": "One refresh, then a replay of the superseded token, sent one after the other. Core 2742's atomic supersession is not tested by concurrent refreshes of one token.",
+          "exchanges": [
+            {
+              "evidenceIndex": 4,
+              "operation": "POST token endpoint (refresh)",
+              "status": 200
+            },
+            {
+              "evidenceIndex": 5,
+              "operation": "POST token endpoint (refresh)",
+              "status": 200
+            },
+            {
+              "evidenceIndex": 6,
+              "operation": "POST token endpoint (refresh)",
+              "status": 400
+            },
+            {
+              "evidenceIndex": 7,
+              "operation": "POST token endpoint (refresh)",
+              "status": 400
+            }
+          ]
+        }
+      ],
+      "sampleNote": "A pass means every tested example passed."
     },
     {
       "record": {
@@ -64823,7 +65916,7 @@
       ],
       "outcome": "not-verified",
       "missingInputs": [
-        "A completed observation of S10-revocation-16 from AS-44/P4-revocation-completes-after-durable-request-crash"
+        "UNVERIFIED: No declared isolated lifecycle deployment and failure domains."
       ],
       "cause": "target"
     },
@@ -64847,7 +65940,7 @@
       ],
       "outcome": "not-verified",
       "missingInputs": [
-        "A completed observation of S10-revocation-17 from AS-44/P4-revocation-completes-after-durable-request-crash"
+        "UNVERIFIED: No declared isolated lifecycle deployment and failure domains."
       ],
       "cause": "target"
     },
@@ -69440,17 +70533,17 @@
   "counts": {
     "inScope": 1278,
     "outOfScope": 350,
-    "pass": 237,
+    "pass": 238,
     "scopedPass": 0,
     "requiredScopedPass": 0,
-    "fail": 36,
-    "notApplicable": 27,
+    "fail": 24,
+    "notApplicable": 28,
     "notTested": 2,
     "optional": 69,
     "otherParty": 1,
     "notVerified": {
-      "suite": 25,
-      "target": 881
+      "suite": 32,
+      "target": 884
     },
     "attested": 0
   },

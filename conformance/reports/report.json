@@ -4,9 +4,9 @@
   "suite": {
     "name": "pdpp-conformance-suite",
     "version": "0.2.0",
-    "revision": "2be10ba81a787c02dd90a2ddad1da527eb6151a9",
+    "revision": "f7067a38b2dcf6d2eab1a07720e89d2c50f18bab",
     "dirty": false,
-    "sha256": "fedde21b772b248710a29ffd988a005ba1a9ae089b415052dd283e4dd25bf956"
+    "sha256": "cd4bc57b51d8db61051dd28e1e8aad6641578faad7b58bc558744cd4e2a6efd5"
   },
   "processingProfileClaim": {
     "status": "undeclared"
@@ -27,7 +27,7 @@
     "mustWithCase": 648,
     "mustWithoutCase": 74,
     "mustWithSourceCheck": 10,
-    "mustClausesPassed": 37
+    "mustClausesPassed": 36
   },
   "sampledPasses": [
     {
@@ -1154,8 +1154,8 @@
     ]
   },
   "run": {
-    "startedAt": "2026-12-08T20:46:41.614Z",
-    "finishedAt": "2026-12-08T20:46:50.024Z",
+    "startedAt": "2026-12-08T21:26:23.814Z",
+    "finishedAt": "2026-12-08T21:26:35.275Z",
     "timestampsFixed": false
   },
   "coverage": [
@@ -8235,7 +8235,8 @@
           "caseId": "RS-14/owner-metadata-full-current-document",
           "requirementId": "RS-14",
           "assertion": "An owner-token stream-metadata read returns the full current schema and declared query/view/relationship capabilities, not a grant-projected subset.",
-          "outcome": "pass",
+          "outcome": "not-verified",
+          "cause": "target",
           "httpStatuses": [
             200
           ]
@@ -9454,8 +9455,8 @@
           "outcome": "not-applicable",
           "applicability": {
             "condition": {
-              "condition": "For a separated AS and RS",
-              "coreLine": 2534
+              "condition": "For separated AS/RS deployments",
+              "coreLine": 1991
             }
           },
           "observation": {
@@ -11037,10 +11038,10 @@
   "evidenceReadiness": [
     {
       "role": "resource-server",
-      "tested": 25,
+      "tested": 24,
       "reviewed": 0,
       "notApplicable": 13,
-      "pending": 161,
+      "pending": 162,
       "failed": 2
     },
     {
@@ -12810,6 +12811,10 @@
       },
       {
         "clauseId": "8.12-4",
+        "result": "not-verified"
+      },
+      {
+        "clauseId": "8.12-7",
         "result": "not-verified"
       },
       {

@@ -1,12 +1,12 @@
 # Conformance report: sha256:50ad51e34cf65fa86a4211367ab2a44de36831fd5c56d1f505a7453a48e9fbda
 
-Suite: pdpp-conformance-suite v0.2.0 (SHA-256 fedde21b772b248710a29ffd988a005ba1a9ae089b415052dd283e4dd25bf956)
+Suite: pdpp-conformance-suite v0.2.0 (SHA-256 cd4bc57b51d8db61051dd28e1e8aad6641578faad7b58bc558744cd4e2a6efd5)
 Spec: PDPP Core v0.1.0 locked text (27 October 2026), Section 9 (packages/conformance-suite/spec/spec-core.md)
 Spec SHA-256: 176e0a2c1fd6a0e8cd5d13185d11172bb2ed315de256b8bf06505ef9b8bd6297
 Clause inventory: spec revision v0.1 (the adopted draft)
 Target ID, version and endpoint digests: sha256:50ad51e34cf65fa86a4211367ab2a44de36831fd5c56d1f505a7453a48e9fbda, sha256:0af8638a06f64785c6ab520dd21485f2fa426b38c6117bb76ebe80ffcf0e9aa9, sha256:149b79b2f40c0612e764e93f9a8f7caa5dc6355bc86a224bd78befe48c027b37 (roles: resource-server, authorization-server)
 Target deployment and adapter fixture identity: unpinned
-Run: started 2026-12-08T20:46:41.614Z, finished 2026-12-08T20:46:50.024Z
+Run: started 2026-12-08T21:26:23.814Z, finished 2026-12-08T21:26:35.275Z
 
 Technical result: failed MUST finding
 
@@ -18,7 +18,7 @@ Failed: 10
 
 A pass count alone does not describe this run. Read coverage first: a suite that tested a third of applicable requirements and passed all of them is not equivalent to a complete run.
 
-Clause coverage at v0.1: 648/722 MUST-level clauses have at least one case (89.8%), and 37 roll up to pass, out of 792 clauses in force at this revision. The report names sampled passes and the cases that support them.
+Clause coverage at v0.1: 648/722 MUST-level clauses have at least one case (89.8%), and 36 roll up to pass, out of 792 clauses in force at this revision. The report names sampled passes and the cases that support them.
 
 Requirement coverage counts Section 9 items, which are one-line summaries; clause coverage counts the normative sentences behind them. The second is always the harder number, and changing the spec revision changes its denominator.
 
@@ -1743,7 +1743,7 @@ These packets record human findings for the specified role and deployment. The g
 
 | Role | Passed cases | Passed review | Inapplicable | Pending evidence | Failed |
 | --- | --- | --- | --- | --- | --- |
-| resource-server | 25 | 0 | 13 | 161 | 2 |
+| resource-server | 24 | 0 | 13 | 162 | 2 |
 | authorization-server | 13 | 0 | 10 | 334 | 17 |
 
 ### Governance review readiness
