@@ -10,6 +10,18 @@
 # With no checkout given, fetches PDPP_SUITE_COMMIT from PDPP_SUITE_REPO once into
 # ${PDPP_SUITE_CACHE:-~/.cache/pdpp-conformance}/<commit>. This is the only step that needs a network.
 
+# link_into_place <target> <link>: make <link> a symlink to <target>, atomically. `ln -sfn` removes the old link and then
+# creates the new one, so launches started at once fail on each other ("File exists"). This creates the link under a
+# temporary name and renames it over <link> (rename is atomic), so every launch ends with a valid link and exit 0.
+link_into_place() {
+  local target=$1 link=$2 tmp
+  if [[ "$(readlink "$link" 2> /dev/null || true)" == "$target" ]]; then return 0; fi
+  tmp=$link.tmp.$$.$RANDOM
+  ln -s "$target" "$tmp"
+  # -T (GNU) and -h (BSD) both make mv replace a symlink to a directory instead of moving the new link into it.
+  mv -fT "$tmp" "$link" 2> /dev/null || mv -fh "$tmp" "$link" || { rm -f "$tmp"; return 1; }
+}
+
 pnpm_cmd() { if command -v corepack > /dev/null; then corepack pnpm "$@"; else pnpm "$@"; fi; }
 
 resolve_suite() {
@@ -41,6 +53,6 @@ resolve_suite() {
     fi
     # The link is Git-ignored (.gitignore), so it never dirties the checkout under assessment.
     mkdir -p "$conformance/node_modules/@pdpp"
-    ln -sfn "$suite" "$conformance/node_modules/@pdpp/conformance-suite"
+    link_into_place "$suite" "$conformance/node_modules/@pdpp/conformance-suite"
   fi
 }

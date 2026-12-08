@@ -20,7 +20,7 @@ if [[ "${1:-}" == --tsc ]]; then
   # The suite's TypeScript and Node types; the links are Git-ignored like the suite's own.
   types=$(cd "$suite" && node -p 'require("node:path").dirname(require.resolve("@types/node/package.json"))')
   mkdir -p "$conformance/node_modules/@types"
-  ln -sfn "$types" "$conformance/node_modules/@types/node"
+  link_into_place "$types" "$conformance/node_modules/@types/node"
   exec "$suite/node_modules/.bin/tsc" -p "$conformance/tsconfig.json"
 fi
 files=()
