@@ -2,54 +2,136 @@
 # Copyright The PDP-Connect Contributors
 # SPDX-License-Identifier: Apache-2.0
 #
-# One command: assess this Personal Server checkout, with Vana Account in front of it, with the pinned PDPP
-# conformance suite.
+# One command: assess the Personal Server, with Vana Account in front of it as the owner's consent screen, with the
+# pinned PDPP conformance suite.
 #
 #   conformance/run.sh --out DIR
 #
-# Options: --suite DIR uses an existing PDPP checkout (dependencies installed) instead of fetching one;
-# --allow-unpinned accepts that checkout at a commit other than suite.env's.
+# Options:
+#   --out DIR         write the reports here: an empty directory, best outside the checkout
+#   --suite DIR       use an existing PDPP checkout (dependencies installed) instead of fetching one
+#   --allow-unpinned  accept that --suite checkout at a commit other than suite.env's
+#   --account DIR     use an installed unity-surfaces checkout at ACCOUNT_COMMIT instead of fetching one
 #
-# Without --suite, the suite is fetched once at PDPP_SUITE_COMMIT (suite.env) from PDPP_SUITE_REPO into
-# ${PDPP_SUITE_CACHE:-~/.cache/pdpp-conformance}/<commit> and its dependencies are installed there.
+# suite.env pins the suite, the Personal Server commit and the Account commit. Without --suite, the suite is fetched
+# once at PDPP_SUITE_COMMIT into ${PDPP_SUITE_CACHE:-~/.cache/pdpp-conformance}/<commit> and its dependencies are
+# installed there. Without --account, unity-surfaces is fetched once at ACCOUNT_COMMIT into the same cache and
+# installed. The Personal Server is built from this clone's objects at PERSONAL_SERVER_COMMIT (`self`: this
+# checkout's HEAD) in a private worktree that scripts/vana-target.sh owns and removes.
 #
-# SCAFFOLD: the suite step works. The boot steps below are TODOs for the move step, so the run stops there (exit 69).
+# Needs: git, Node with pnpm (corepack), npm, docker (Account's disposable Postgres), doppler signed in with read
+# access to the vana-account dev config (Account's own development settings), flock, curl and python3.
+#
+# Exit codes: the suite's (0 complete pass, 1 a failure, 2 incomplete evidence), 64 a usage error, 70 a setup
+# failure.
 set -euo pipefail
 # Runs under macOS's Bash 3.2 too: no empty arrays under set -u, no mapfile.
 
 conformance=$(cd "$(dirname "$0")" && pwd)
+repo_root=$(cd "$conformance/.." && pwd)
 # shellcheck source=suite.env
 . "$conformance/suite.env"
-: "${PDPP_SUITE_REPO:?}" "${PDPP_SUITE_COMMIT:?}"
+: "${PDPP_SUITE_REPO:?}" "${PDPP_SUITE_COMMIT:?}" "${PERSONAL_SERVER_COMMIT:?}" "${ACCOUNT_REPO:?}" "${ACCOUNT_COMMIT:?}"
 
 out=
 suite_root=
-allow=
+allow_unpinned=false
+account=
 while (( $# )); do
   case "$1" in
     --out) out=${2:?}; shift 2 ;;
     --suite) suite_root=${2:?}; shift 2 ;;
-    --allow-unpinned) allow=--allow-unpinned; shift ;;
+    --allow-unpinned) allow_unpinned=true; shift ;;
+    --account) account=${2:?}; shift 2 ;;
     *) printf 'Unsupported option: %s\n' "$1" >&2; exit 64 ;;
   esac
 done
-[[ -n "$out" ]] || { printf 'Usage: %s --out DIR [--suite DIR [--allow-unpinned]]\n' "$0" >&2; exit 64; }
+[[ -n "$out" ]] || { printf 'Usage: %s --out DIR [--suite DIR [--allow-unpinned]] [--account DIR]\n' "$0" >&2; exit 64; }
+mkdir -p "$out"
+out=$(cd "$out" && pwd)
+[[ -z "$(ls -A "$out")" ]] || { printf 'The out directory %s is not empty.\n' "$out" >&2; exit 64; }
+
 # shellcheck source=scripts/suite.sh
 . "$conformance/scripts/suite.sh"
-
 resolve_suite "$suite_root" yes
+suite_head=$(git -C "$suite_root" rev-parse HEAD)
+if [[ "$suite_head" != "$PDPP_SUITE_COMMIT" && "$allow_unpinned" != true ]]; then
+  printf 'The suite at %s is at %s, not the pinned %s. Pass --allow-unpinned to run it anyway.\n' \
+    "$suite_root" "$suite_head" "$PDPP_SUITE_COMMIT" >&2
+  exit 64
+fi
 
-# TODO(move step): boot the Personal Server. Source: pdpp's packages/conformance-suite/scripts/vana-target.sh,
-#   cmd_up and what it calls: cmd_build, write_boot_file, launch_server, wait_until_ready, write_target_env,
-#   cmd_seed / seed_blobs / ingest_stream. Teardown: cmd_stop and stop_owned_process. This checkout is the tree
-#   under test, so the "compose a ref into a private worktree" step (cmd_compose) is replaced by this checkout's HEAD.
-# TODO(move step): boot Account (the owner's consent screen) from vana-com/unity-surfaces. Source: pdpp's
-#   packages/conformance-suite/scripts/vana-account.sh, cmd_up, cmd_env and cmd_stop (disposable Postgres,
-#   Account's migrations, `next dev`, one owner session row). It exports PDPP_VANA_ACCOUNT_URL and
-#   PDPP_VANA_ACCOUNT_SESSION. Pin the unity-surfaces commit in suite.env or a sibling pin file.
-# TODO(move step): run the suite CLI with --target conformance/src/<vana-ps-target>.ts, write the reports
-#   (vana-personal-server.report.json, .report.md) and a provenance file with the Personal Server and suite commits
-#   into "$out", then tear both servers down.
-printf 'Suite %s is ready at %s. The Personal Server and Account boot steps arrive in the move step.\n' \
-  "$PDPP_SUITE_COMMIT" "$suite_root" >&2
-exit 69
+# PDPP_VANA_REF, when set, overrides the pin for one run (scripts/vana-target.sh). The provenance names the commit.
+ref=${PDPP_VANA_REF:-$PERSONAL_SERVER_COMMIT}
+[[ "$ref" != self ]] || ref=HEAD
+PERSONAL_SERVER_COMMIT=$(git -C "$repo_root" rev-parse --verify --quiet "$ref^{commit}") ||
+  { printf 'Commit %s is not in this clone. Fetch it first.\n' "$ref" >&2; exit 64; }
+
+if [[ -n "$account" ]]; then
+  [[ -f "$account/apps/account/package.json" ]] || { printf 'No unity-surfaces checkout at %s.\n' "$account" >&2; exit 64; }
+  account=$(cd "$account" && pwd)
+else
+  cache_root=${PDPP_SUITE_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/pdpp-conformance}
+  account=$cache_root/unity-surfaces-$ACCOUNT_COMMIT
+  if [[ ! -e "$account.ready" ]]; then
+    mkdir -p "$cache_root"
+    rm -rf "$account"
+    printf 'Fetching Vana Account (unity-surfaces) at %s...\n' "$ACCOUNT_COMMIT" >&2
+    git init -q "$account"
+    git -C "$account" fetch -q --depth 1 "$ACCOUNT_REPO" "$ACCOUNT_COMMIT"
+    git -C "$account" -c advice.detachedHead=false checkout -q FETCH_HEAD
+    [[ "$(git -C "$account" rev-parse HEAD)" == "$ACCOUNT_COMMIT" ]] || { printf 'Fetched the wrong commit.\n' >&2; exit 70; }
+    # Account and the workspace packages it builds on; not the other apps.
+    (cd "$account" && pnpm_cmd install --frozen-lockfile --prefer-offline --filter '@opendatalabs/account...')
+    : > "$account.ready"
+  fi
+fi
+account_head=$(git -C "$account" rev-parse HEAD)
+
+# Both launchers read these. The Personal Server and Account must agree on the server's port.
+export PDPP_VANA_PS=$repo_root PDPP_VANA_REF=$PERSONAL_SERVER_COMMIT PDPP_SUITE_DIR=$suite
+export PDPP_VANA_PORT=${PDPP_VANA_PORT:-8420} PDPP_VANA_ACCOUNT_CHECKOUT=$account
+target=$conformance/scripts/vana-target.sh
+account_launcher=$conformance/scripts/vana-account.sh
+
+# Each launcher stops only what it started: the Personal Server by its recorded PID, Account by its process
+# group and the database container by its name.
+stop_all() {
+  bash "$account_launcher" stop || true
+  bash "$target" stop || true
+}
+trap stop_all EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM HUP
+
+bash "$target" up
+bash "$account_launcher" up
+
+rc=0
+(
+  set +x
+  eval "$(bash "$target" env)"
+  eval "$(bash "$account_launcher" env)"
+  cd "$suite"
+  PDPP_VANA_CONFIG=$conformance/vana-personal-server.target.json exec node --import tsx src/cli.ts \
+    --target "$conformance/src/vana-personal-server.ts" \
+    --json "$out/report.json" --markdown "$out/report.md" \
+    --assessment-json "$out/assessment.json" --assessment-markdown "$out/assessment.md" \
+    > "$out/suite.stdout" 2> "$out/suite.stderr"
+) || rc=$?
+
+# What was assessed, with what. No credential is recorded.
+node -e '
+  const [suiteRepo, suiteCommit, ps, accountRepo, account, node, rc] = process.argv.slice(1);
+  process.stdout.write(`${JSON.stringify({
+    suite: { repository: suiteRepo, commit: suiteCommit, path: "packages/conformance-suite" },
+    personalServer: { repository: "https://github.com/vana-com/personal-server-ts", commit: ps },
+    account: { repository: accountRepo, commit: account, path: "apps/account" },
+    node,
+    exitCode: Number(rc),
+  }, null, 2)}\n`);
+' "$PDPP_SUITE_REPO" "$suite_head" "$PERSONAL_SERVER_COMMIT" "$ACCOUNT_REPO" "$account_head" "$(node --version)" "$rc" \
+  > "$out/provenance.json"
+printf 'Suite %s; Personal Server %s; Account %s; reports in %s (exit %s)\n' \
+  "$suite_head" "$PERSONAL_SERVER_COMMIT" "$account_head" "$out" "$rc" >&2
+exit "$rc"

@@ -91,6 +91,9 @@ npm run test:e2e      # end-to-end tests (limited mocking)
 
 Tests are co-located with source (`foo.ts` → `foo.test.ts`).
 
+PDPP conformance: `conformance/run.sh --out DIR` assesses the Personal Server, with Vana Account in front of it,
+with the pinned PDPP conformance suite. See [conformance/README.md](conformance/README.md).
+
 ## API
 
 All authenticated endpoints use `Authorization: Web3Signed <base64url(json)>.<signature>` — no sessions, no cookies.
