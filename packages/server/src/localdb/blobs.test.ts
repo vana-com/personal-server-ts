@@ -11,9 +11,21 @@ import {
   type SqlDriver,
 } from "@opendatalabs/personal-server-ts-core/localdb";
 import { IDENTITYLESS_NS } from "@opendatalabs/personal-server-ts-stream-sync";
+import { stageBlobNames } from "../../../core/src/localdb/blob-names.js";
 import { listStreamBlobs } from "../../../core/src/localdb/blobs.js";
 import { openBetterSqlite3 } from "./better-sqlite3-driver.js";
 
+/** A staged row as run intake writes it: the row, then its blob names. */
+const stagedRow = (pk: string, body: unknown) => {
+  const text = JSON.stringify(body);
+  return [
+    {
+      sql: "INSERT OR REPLACE INTO run_rows(run_id, stream, pk_hash, record_key, body, body_sha256) VALUES ('run', 'files', ?, ?, ?, 'fixture')",
+      params: [pk, pk, text],
+    },
+    ...stageBlobNames("run", "files", pk, text),
+  ];
+};
 const digest = (bytes: Uint8Array) =>
   createHash("sha256").update(bytes).digest("hex");
 const dirs: string[] = [];
@@ -96,14 +108,8 @@ describe("local database blobs", () => {
     await db.batch([
       // An admitting run's records keep their staged row until the run ends.
       record("current", hash),
-      {
-        sql: "INSERT INTO run_rows(run_id, stream, pk_hash, record_key, body, body_sha256) VALUES ('run', 'files', 'current', 'current', ?, 'fixture')",
-        params: [JSON.stringify({ attachment: { sha256: hash } })],
-      },
-      {
-        sql: "INSERT INTO run_rows(run_id, stream, pk_hash, record_key, body, body_sha256) VALUES ('run', 'files', 'staged', 'staged', ?, 'fixture')",
-        params: [JSON.stringify({ attachments: [{ sha256: hash }] })],
-      },
+      ...stagedRow("current", { attachment: { sha256: hash } }),
+      ...stagedRow("staged", { attachments: [{ sha256: hash }] }),
       record("unrelated", `prefix-${hash}-suffix`),
     ]);
     await store.put({
@@ -201,10 +207,6 @@ describe("local database blobs", () => {
     const { db, store } = await fresh();
     const bytes = new Uint8Array([7, 7, 7]);
     const hash = digest(bytes);
-    const staged = (pk: string, body: unknown) => ({
-      sql: "INSERT OR REPLACE INTO run_rows(run_id, stream, pk_hash, record_key, body, body_sha256) VALUES ('run', 'files', ?, ?, ?, 'fixture')",
-      params: [pk, pk, JSON.stringify(body)],
-    });
     const stored = (pk: string, run: string, body: unknown) => ({
       sql: "INSERT INTO records(connection_id, stream, pk_hash, record_key, stamp_o, stamp_r, body, body_sha256) VALUES ('c', 'files', ?, ?, 100, ?, ?, 'fixture')",
       params: [pk, pk, run, JSON.stringify(body)],
@@ -240,10 +242,10 @@ describe("local database blobs", () => {
     // A row re-sent in the run with a body that no longer names the blob, and
     // a deleted row, leave no ref behind.
     await db.batch([
-      ...Object.entries(bodies).map(([pk, body]) => staged(pk, body)),
-      staged("replaced", { sha256: hash }),
-      staged("replaced", { sha256: "1".repeat(64) }),
-      staged("deleted", { sha256: hash }),
+      ...Object.entries(bodies).flatMap(([pk, body]) => stagedRow(pk, body)),
+      ...stagedRow("replaced", { sha256: hash }),
+      ...stagedRow("replaced", { sha256: "1".repeat(64) }),
+      ...stagedRow("deleted", { sha256: hash }),
       { sql: "DELETE FROM run_rows WHERE pk_hash = 'deleted'" },
       stored("other-run", "older", { sha256: hash }),
     ]);

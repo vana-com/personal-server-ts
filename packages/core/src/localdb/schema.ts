@@ -57,50 +57,33 @@ END`,
 ];
 
 /**
- * Migration 1 of the local database, taken from the SQL proof. Shared SQL keeps
- * to SQLite 3.22: no UPSERT, RETURNING, JSON1, window functions or STRICT.
- * Each migration is one batch; `migrate` appends `PRAGMA user_version`.
+ * The blob ids each staged row names (`blobNamesIn`), written by run intake in
+ * the same batch as the `run_rows` row, so a blob upload finds the rows that
+ * name it with one index seek instead of reading and parsing every staged body.
+ * Names are computed in code because the floor has no JSON functions. A delete
+ * trigger drops them with their row; intake clears a key's earlier names when
+ * it replaces the row. Runs already staged when this migration ran have no
+ * names: `run_blob_names_unindexed` lists them so an upload searches their
+ * rows the slow way.
  */
-/**
- * The blob ids each staged row names: every JSON string value of its body that
- * is a sha256 hex or `sha256:` and one, which is what `namesBlob` matches.
- * Triggers keep it an exact mirror of `run_rows`, in the same transaction, so a
- * blob upload finds the rows that name it with one index seek instead of
- * reading and parsing every staged body. With `recursive_triggers` OFF an
- * INSERT OR REPLACE fires no delete trigger, so the insert trigger first
- * clears the key's earlier names.
- */
-const blobNamesOf = (row: string, from = "") => `
-  INSERT OR IGNORE INTO run_blob_names(run_id, stream, pk_hash, blob_id)
-  SELECT ${row}.run_id, ${row}.stream, ${row}.pk_hash,
-         CASE WHEN length(j.value) = 71 THEN substr(j.value, 8) ELSE j.value END
-  FROM ${from}json_tree(CASE WHEN json_valid(${row}.body) THEN ${row}.body ELSE '[]' END) j
-  WHERE j.type = 'text' AND (
-    (length(j.value) = 64 AND j.value NOT GLOB '*[^0-9a-f]*')
-    OR (length(j.value) = 71 AND substr(j.value, 1, 7) = 'sha256:'
-        AND substr(j.value, 8) NOT GLOB '*[^0-9a-f]*'))`;
-const forgetBlobNames = `DELETE FROM run_blob_names
-  WHERE run_id = OLD.run_id AND stream = OLD.stream AND pk_hash = OLD.pk_hash`;
 const RUN_BLOB_NAMES_SCHEMA = [
   `CREATE TABLE run_blob_names (
     run_id TEXT NOT NULL, stream TEXT NOT NULL, pk_hash TEXT NOT NULL, blob_id TEXT NOT NULL,
     PRIMARY KEY (run_id, stream, pk_hash, blob_id)) WITHOUT ROWID`,
   `CREATE INDEX run_blob_names_by_blob ON run_blob_names(run_id, blob_id)`,
-  `CREATE TRIGGER run_rows_blob_names_ai AFTER INSERT ON run_rows BEGIN
-  DELETE FROM run_blob_names
-  WHERE run_id = NEW.run_id AND stream = NEW.stream AND pk_hash = NEW.pk_hash;
-  ${blobNamesOf("NEW")};
-END`,
-  `CREATE TRIGGER run_rows_blob_names_au AFTER UPDATE OF run_id, stream, pk_hash, body ON run_rows BEGIN
-  ${forgetBlobNames};
-  ${blobNamesOf("NEW")};
-END`,
   `CREATE TRIGGER run_rows_blob_names_ad AFTER DELETE ON run_rows BEGIN
-  ${forgetBlobNames};
+  DELETE FROM run_blob_names
+  WHERE run_id = OLD.run_id AND stream = OLD.stream AND pk_hash = OLD.pk_hash;
 END`,
-  blobNamesOf("run_rows", "run_rows, "),
+  `CREATE TABLE run_blob_names_unindexed (run_id TEXT NOT NULL PRIMARY KEY) WITHOUT ROWID`,
+  `INSERT INTO run_blob_names_unindexed(run_id) SELECT DISTINCT run_id FROM run_rows`,
 ];
 
+/**
+ * Migration 1 of the local database, taken from the SQL proof. Shared SQL keeps
+ * to SQLite 3.22: no UPSERT, RETURNING, JSON1, window functions or STRICT.
+ * Each migration is one batch; `migrate` appends `PRAGMA user_version`.
+ */
 export const MIGRATIONS: readonly (readonly string[])[] = [
   [
     `CREATE TABLE db_meta (

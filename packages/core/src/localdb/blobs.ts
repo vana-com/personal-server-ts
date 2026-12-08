@@ -1,3 +1,4 @@
+import { blobNamesIn } from "./blob-names.js";
 import { seenStamp } from "./merge.js";
 import { holdMemory } from "./transfer-memory.js";
 import { sha256 } from "@noble/hashes/sha2";
@@ -30,15 +31,7 @@ const MAX_BLOB_BYTES = 32 * 1024 * 1024;
 // There is no record argument in put: find exact hash values in this run's
 // JSON records, rather than matching substrings or assuming a connector shape.
 function namesBlob(body: string, blobId: string): boolean {
-  const pending: unknown[] = [JSON.parse(body)];
-  while (pending.length > 0) {
-    const value = pending.pop();
-    if (value === blobId || value === `sha256:${blobId}`) return true;
-    if (value !== null && typeof value === "object") {
-      for (const child of Object.values(value)) pending.push(child);
-    }
-  }
-  return false;
+  return blobNamesIn(body).includes(blobId);
 }
 
 function checkBytes(blobId: string, bytes: Uint8Array): void {
@@ -66,10 +59,32 @@ export function createBlobStore(deps: LocalSyncDeps): BlobStore {
       if (!run) throw new Error("blob run not found");
       // Every ref is written inside the commit transaction, from rows as they
       // are at commit, so no row read earlier can go stale. Staged rows come
-      // from `run_blob_names`, which triggers keep in step with `run_rows`:
-      // one index seek, no body read. While the run collects, each record it
-      // stamped mirrors a staged row (same key and body), so records are only
-      // searched once the run has left collecting and its staged rows are gone.
+      // from `run_blob_names`: one index seek, no body read. Runs staged before
+      // that table existed are searched by body. While the run collects, each
+      // record it stamped mirrors a staged row (same key and body), so records
+      // are only searched once the run has left collecting and its staged rows
+      // are gone. The JSON functions are not available on every driver, so
+      // records are narrowed by `instr` and checked exactly in code.
+      const unindexed = await deps.db.query<{
+        stream: string;
+        pk_hash: string;
+        body: string;
+      }>(
+        `SELECT stream, pk_hash, body FROM run_rows
+         WHERE run_id = ? AND run_id IN (SELECT run_id FROM run_blob_names_unindexed)
+           AND instr(body, ?) > 0`,
+        [input.runId, input.sha256],
+      );
+      const stored = await deps.db.query<{
+        stream: string;
+        pk_hash: string;
+        body: string;
+      }>(
+        `SELECT stream, pk_hash, body FROM records
+         WHERE NOT EXISTS (SELECT 1 FROM runs WHERE run_id = ? AND state = 'collecting')
+           AND connection_id = ? AND ${seenStamp().r} = ? AND instr(body, ?) > 0`,
+        [input.runId, run.connection_id, input.runId, input.sha256],
+      );
       const statements: SqlStatement[] = [
         {
           sql: "INSERT OR IGNORE INTO blobs(blob_id, mime_type, size_bytes, generation, bytes) VALUES (?, ?, ?, ?, ?)",
@@ -97,23 +112,39 @@ export function createBlobStore(deps: LocalSyncDeps): BlobStore {
           WHERE run_id = ? AND blob_id = ?`,
           params: [run.connection_id, input.runId, input.sha256],
         },
-        {
-          sql: `INSERT OR IGNORE INTO blob_refs(blob_id, connection_id, stream, pk_hash)
+        // Rechecked in the transaction, so a row deleted or replaced since
+        // the reads above leaves no stale ref.
+        ...unindexed
+          .filter((row) => namesBlob(row.body, input.sha256))
+          .map((row) => ({
+            sql: `INSERT OR IGNORE INTO blob_refs(blob_id, connection_id, stream, pk_hash)
+          SELECT ?, ?, stream, pk_hash FROM run_rows
+          WHERE run_id = ? AND stream = ? AND pk_hash = ? AND body = ?`,
+            params: [
+              input.sha256,
+              run.connection_id,
+              input.runId,
+              row.stream,
+              row.pk_hash,
+              row.body,
+            ],
+          })),
+        ...stored
+          .filter((row) => namesBlob(row.body, input.sha256))
+          .map((row) => ({
+            sql: `INSERT OR IGNORE INTO blob_refs(blob_id, connection_id, stream, pk_hash)
           SELECT ?, connection_id, stream, pk_hash FROM records
-          WHERE NOT EXISTS (SELECT 1 FROM runs WHERE run_id = ? AND state = 'collecting')
-            AND connection_id = ? AND ${seenStamp().r} = ? AND instr(body, ?) > 0
-            AND EXISTS (SELECT 1 FROM json_tree(CASE WHEN json_valid(body) THEN body ELSE '[]' END)
-                        WHERE type = 'text' AND value IN (?, 'sha256:' || ?))`,
-          params: [
-            input.sha256,
-            input.runId,
-            run.connection_id,
-            input.runId,
-            input.sha256,
-            input.sha256,
-            input.sha256,
-          ],
-        },
+          WHERE connection_id = ? AND stream = ? AND pk_hash = ?
+            AND ${seenStamp().r} = ? AND body = ?`,
+            params: [
+              input.sha256,
+              run.connection_id,
+              row.stream,
+              row.pk_hash,
+              input.runId,
+              row.body,
+            ],
+          })),
       ];
       const commit = () => deps.db.batch(statements);
       await (deps.sourceAdmission?.write(
