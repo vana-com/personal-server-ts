@@ -6,6 +6,7 @@ import {
 import type { LocalSyncDeps } from "./deps.js";
 import { readerOf, type SqlStatement } from "./driver.js";
 import { operationStatements, type PreparedOperation } from "./log-batch.js";
+import { releaseUnheldApplyPayloads } from "./log-scratch.js";
 import {
   sameHash,
   type StreamLogAcceptance,
@@ -101,7 +102,8 @@ export function rebuildPreview(
       }),
     ),
   ];
-  if (previews.length === 0) return statements;
+  if (previews.length === 0)
+    return [...statements, releaseUnheldApplyPayloads(connectionId)];
   for (const preview of previews) {
     statements.push({
       sql: "INSERT INTO log_preview_segments VALUES (?,?,?,?,?)",
@@ -183,6 +185,7 @@ export function rebuildPreview(
       ORDER BY k.stream,k.pk_hash`,
     params: [connectionId],
   });
+  statements.push(releaseUnheldApplyPayloads(connectionId));
   return statements;
 }
 

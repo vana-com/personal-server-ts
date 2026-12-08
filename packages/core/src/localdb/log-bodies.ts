@@ -19,6 +19,7 @@ import {
   canonicalJson,
   isPlainObject,
   keccakHex,
+  upsertBodyHash,
   utf8,
   type JsonObject,
   type LogBodyRef,
@@ -49,6 +50,7 @@ export async function putBodiesOutOfLine<T extends { readonly kind: string }>(
   scope: string,
   ops: readonly T[],
   targetBytes: number,
+  force = false,
 ): Promise<{
   readonly ops: (T | LogUpsertByRef)[];
   readonly pieces: BodyPiece[];
@@ -64,12 +66,12 @@ export async function putBodiesOutOfLine<T extends { readonly kind: string }>(
     let body = known.get(upsert.value);
     if (!body) {
       // A UTF-16 unit is at most three UTF-8 bytes: a body this short fits.
-      if (JSON.stringify(upsert.value).length * 3 <= targetBytes) {
+      if (!force && JSON.stringify(upsert.value).length * 3 <= targetBytes) {
         out.push(op);
         continue;
       }
       const bytes = utf8(canonicalJson(upsert.value));
-      if (bytes.length <= targetBytes) {
+      if (!force && bytes.length <= targetBytes) {
         out.push(op);
         continue;
       }
@@ -123,10 +125,21 @@ export async function resolveBodies<T extends { readonly kind: string }>(
   return out;
 }
 
+/** The digest used to compare observations, including historical body encodings. */
+export async function canonicalBodyHash(
+  deps: Pick<LocalSyncDeps, "blobs" | "keys" | "streamCrypto">,
+  scope: string,
+  body: LogBodyRef,
+  signal?: AbortSignal,
+): Promise<string> {
+  return upsertBodyHash(await fetchBody(deps, scope, body, signal));
+}
+
 async function fetchBody(
   deps: Pick<LocalSyncDeps, "blobs" | "keys" | "streamCrypto">,
   scope: string,
   body: LogBodyRef,
+  signal?: AbortSignal,
 ): Promise<JsonObject> {
   // At most the store gate's width of GETs at once: more would only wait in
   // the gate, ahead of every other reader's requests.
@@ -140,6 +153,7 @@ async function fetchBody(
       try {
         const cipher = await deps.blobs.get(
           `${scope}/${bodyPieceBlobName(hash)}`,
+          signal,
         );
         if (cipher === null)
           throw new Error("apply: missing a piece of an out-of-line body");

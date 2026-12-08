@@ -11,18 +11,22 @@ import { sha256 } from "@noble/hashes/sha2";
 import {
   HEAD_FORMAT,
   canonicalJson,
-  firstDeletionKeyMismatch,
+  deletionKeyMatchesHash,
+  isKeyPieces,
   pkHash,
   toHex,
-  type LogKey,
-  type LogOmitted,
-  type LogOperation,
+  type WireEntry,
+  type WireKey,
+  type WireOperation,
   type LogStreamMeta,
 } from "@opendatalabs/personal-server-ts-stream-sync";
 import { computeRecordKeyFromData } from "../storage/pdpp-records/record-key.js";
 import { cursorApplied } from "./cursor.js";
 import type { LocalSyncDeps } from "./deps.js";
 import { scratchDriver } from "./delete-epoch.js";
+import { resolveBodies } from "./log-bodies.js";
+import { logKeyReader } from "./log-key-pieces.js";
+import { APPLY_PAYLOADS, newSession, PROCESS } from "./log-scratch.js";
 import type { SqlStatement } from "./driver.js";
 import type { LogState } from "./log-state.js";
 import { writeLogState } from "./log-state.js";
@@ -85,7 +89,8 @@ export interface OperationBatch {
   readonly generation: number;
   readonly observedAt: number;
   readonly streams: readonly LogStreamMeta[];
-  readonly operations: readonly (LogOperation | LogOmitted)[];
+  readonly operations: readonly (WireOperation | WireEntry)[];
+  readonly scope?: string;
 }
 
 /** The hash and blob a batch's stream heads name. */
@@ -137,15 +142,17 @@ export function recordKeyOfKey(
  * canonical form (what the merge compares) with its hash; a deletion's and an
  * omission's record key derives from the typed key they carry.
  */
-export type PreparedOperation =
+export type PreparedText = string | { readonly payloadId: string };
+
+export type PreparedOperation<Text = PreparedText> =
   | {
       readonly kind: "upsert";
       readonly stream: string;
       readonly pkHash: string;
-      readonly recordKey: string;
+      readonly recordKey: Text;
       readonly stampO: number;
       readonly stampR: string;
-      readonly body: string;
+      readonly body: Text;
       readonly bodySha256: string;
       readonly firstO: number | null;
       /** The intake batch of its run that wrote it; 0 when absent. */
@@ -155,7 +162,7 @@ export type PreparedOperation =
       readonly kind: "delete" | "omitted";
       readonly stream: string;
       readonly pkHash: string;
-      readonly recordKey: string;
+      readonly recordKey: Text;
       readonly stampO: number;
       readonly stampR: string;
     }
@@ -166,7 +173,7 @@ export type PreparedOperation =
       readonly stampR: string;
       readonly omitted: readonly {
         readonly pkHash: string;
-        readonly recordKey: string;
+        readonly recordKey: Text;
       }[];
     };
 
@@ -177,62 +184,179 @@ export type PreparedOperation =
  * picks the row removed, the key is what a record-level reader deletes), and an
  * upsert's key must hash to the pkHash it carries.
  */
+type PayloadStage = {
+  readonly deps: Pick<
+    LocalSyncDeps,
+    "db" | "newOp" | "blobs" | "keys" | "keyPieceBudget" | "streamCrypto"
+  >;
+  readonly connectionId: string;
+  readonly scope: string;
+};
+
+export function preparedText(
+  value: PreparedText,
+  column: "record_key" | "body",
+): {
+  readonly expression: string;
+  readonly value: string;
+} {
+  return typeof value === "string"
+    ? { expression: "?", value }
+    : {
+        expression: `COALESCE((SELECT ${column} FROM ${APPLY_PAYLOADS} WHERE id=?), json('missing apply payload'))`,
+        value: value.payloadId,
+      };
+}
+
+export function releasePrepared(
+  operations: readonly PreparedOperation[],
+): SqlStatement[] {
+  const ids = new Set<string>();
+  for (const operation of operations) {
+    const keys =
+      operation.kind === "complete" ? operation.omitted : [operation];
+    for (const { recordKey } of keys)
+      if (typeof recordKey !== "string") ids.add(recordKey.payloadId);
+  }
+  return releasePayloads(ids);
+}
+
+function releasePayloads(ids: ReadonlySet<string>): SqlStatement[] {
+  return [...ids].map((id) => ({
+    sql: `DELETE FROM ${APPLY_PAYLOADS} WHERE id=?`,
+    params: [id],
+  }));
+}
+
+export function prepareOperations(
+  streams: readonly LogStreamMeta[],
+  operations: readonly (WireOperation | WireEntry)[],
+): Promise<PreparedOperation<string>[]>;
+export function prepareOperations(
+  streams: readonly LogStreamMeta[],
+  operations: readonly (WireOperation | WireEntry)[],
+  stage: PayloadStage | undefined,
+): Promise<PreparedOperation[]>;
 export async function prepareOperations(
   streams: readonly LogStreamMeta[],
-  operations: readonly (LogOperation | LogOmitted)[],
+  operations: readonly (WireOperation | WireEntry)[],
+  stage?: PayloadStage,
 ): Promise<PreparedOperation[]> {
-  const mismatch = await firstDeletionKeyMismatch(sha, streams, operations);
-  if (mismatch)
-    throw new Error(
-      `apply: log deletion key does not match its hash (${mismatch.stream}/${mismatch.pkHash})`,
-    );
   const primaryKeyOf = new Map(
     streams.map((meta) => [meta.stream, meta.primaryKey]),
   );
-  const keyOf = (stream: string, key: LogKey) =>
-    recordKeyOfKey(primaryKeyOf.get(stream)!, key);
+  const readKey = stage && logKeyReader(stage.deps, stage.scope, streams);
+  const ids = new Set<string>();
+  const cache = async (
+    recordKey: string,
+    body: string | null,
+  ): Promise<PreparedText> => {
+    if (!stage) throw new Error("apply: key pieces require a payload stage");
+    const id = `${PROCESS}:${newSession()}`;
+    await stage.deps.db.batch([
+      {
+        sql: `INSERT INTO ${APPLY_PAYLOADS} (id, connection_id, process, record_key, body)
+            VALUES (?,?,?,?,?)`,
+        params: [id, stage.connectionId, PROCESS, recordKey, body],
+      },
+    ]);
+    ids.add(id);
+    return { payloadId: id };
+  };
+  const keyOf = async (
+    stream: string,
+    pkHash: string,
+    source: WireKey,
+  ): Promise<PreparedText> => {
+    const primaryKey = primaryKeyOf.get(stream) ?? [];
+    if (isKeyPieces(source)) {
+      if (!readKey)
+        throw new Error("apply: key pieces require a payload stage");
+      const key = await readKey(stream, pkHash, source);
+      return cache(recordKeyOfKey(primaryKey, key), null);
+    }
+    if (!(await deletionKeyMatchesHash(sha, primaryKey, source, pkHash)))
+      throw new Error(
+        `apply: log deletion key does not match its hash (${stream}/${pkHash})`,
+      );
+    return recordKeyOfKey(primaryKey, source);
+  };
+
   const out: PreparedOperation[] = [];
-  for (const operation of operations) {
-    if (operation.kind === "upsert") {
-      const primaryKey = primaryKeyOf.get(operation.stream)!;
-      // The body the merge compares is the value's canonical form.
-      const canonical = canonicalJson(operation.value);
-      if ((await pkHash(sha, operation.value, primaryKey)) !== operation.pkHash)
-        throw new Error("apply: invalid log record key");
-      out.push({
-        kind: "upsert",
-        stream: operation.stream,
-        pkHash: operation.pkHash,
-        recordKey: computeRecordKeyFromData(operation.value, [...primaryKey]),
-        stampO: operation.stamp.o,
-        stampR: operation.stamp.r,
-        body: canonical,
-        bodySha256: toHex(sha256(new TextEncoder().encode(canonical))),
-        firstO: operation.firstSeen,
-        ordinal: operation.ordinal ?? 0,
-      });
-    } else if (operation.kind === "complete")
-      out.push({
-        kind: "complete",
-        stream: operation.stream,
-        stampO: operation.cutoff.o,
-        stampR: operation.cutoff.r,
-        omitted: operation.omitted.map((omission) => ({
-          pkHash: omission.pkHash,
-          recordKey: keyOf(operation.stream, omission.key),
-        })),
-      });
-    else
-      out.push({
-        kind: operation.kind,
-        stream: operation.stream,
-        pkHash: operation.pkHash,
-        recordKey: keyOf(operation.stream, operation.key),
-        stampO: operation.stamp.o,
-        stampR: operation.stamp.r,
-      });
+  try {
+    // Verify and stage one value at a time. Prepared operations carry SQLite
+    // handles for large values, so a batch retains at most one decoded large key.
+    for (const operation of operations) {
+      if (operation.kind === "upsert" || operation.kind === "upsert-ref") {
+        if (operation.kind === "upsert-ref" && !stage)
+          throw new Error(
+            "apply: an out-of-line observation requires a payload stage",
+          );
+        if (operation.kind === "upsert-ref" && operation.keyRef) {
+          if (!readKey)
+            throw new Error("apply: key pieces require a payload stage");
+          await readKey(operation.stream, operation.pkHash, operation.keyRef);
+        }
+        const op =
+          operation.kind === "upsert-ref"
+            ? (await resolveBodies(stage!.deps, stage!.scope, [operation]))[0]!
+            : operation;
+        const primaryKey = primaryKeyOf.get(op.stream)!;
+        const canonical = canonicalJson(op.value);
+        if ((await pkHash(sha, op.value, primaryKey)) !== op.pkHash)
+          throw new Error("apply: invalid log record key");
+        const recordKey = computeRecordKeyFromData(op.value, [...primaryKey]);
+        const staged =
+          operation.kind === "upsert-ref"
+            ? await cache(recordKey, canonical)
+            : undefined;
+        out.push({
+          kind: "upsert",
+          stream: op.stream,
+          pkHash: op.pkHash,
+          recordKey: staged ?? recordKey,
+          stampO: op.stamp.o,
+          stampR: op.stamp.r,
+          body: staged ?? canonical,
+          bodySha256: toHex(sha256(new TextEncoder().encode(canonical))),
+          firstO: op.firstSeen,
+          ordinal: op.ordinal ?? 0,
+        });
+      } else if (operation.kind === "complete") {
+        const omitted = [];
+        for (const item of operation.omitted)
+          omitted.push({
+            pkHash: item.pkHash,
+            recordKey: await keyOf(operation.stream, item.pkHash, item.key),
+          });
+        out.push({
+          kind: "complete",
+          stream: operation.stream,
+          stampO: operation.cutoff.o,
+          stampR: operation.cutoff.r,
+          omitted,
+        });
+      } else {
+        out.push({
+          kind: operation.kind,
+          stream: operation.stream,
+          pkHash: operation.pkHash,
+          recordKey: await keyOf(
+            operation.stream,
+            operation.pkHash,
+            operation.key,
+          ),
+          stampO: operation.stamp.o,
+          stampR: operation.stamp.r,
+        });
+      }
+    }
+    return out;
+  } catch (error) {
+    if (stage && ids.size > 0)
+      await scratchDriver(stage.deps.db).batch(releasePayloads(ids));
+    throw error;
   }
-  return out;
 }
 
 /**
@@ -263,23 +387,26 @@ export function tombstoneStatements(
   const tombstone = (
     stream: string,
     pk: string,
-    recordKey: string,
+    recordKey: PreparedText,
     o: number,
     r: string,
     rank: number,
-  ): SqlStatement[] => [
-    {
-      sql: `INSERT OR IGNORE INTO ${table} (connection_id, stream, pk_hash, record_key, stamp_o, stamp_r, rank)
-            VALUES (?, ?, ?, ?, ?, ?, ?)`,
-      params: [connectionId, stream, pk, recordKey, o, r, rank],
-    },
-    {
-      sql: `UPDATE ${table} SET record_key = ?, stamp_o = ?, stamp_r = ?, rank = ?
+  ): SqlStatement[] => {
+    const key = preparedText(recordKey, "record_key");
+    return [
+      {
+        sql: `INSERT OR IGNORE INTO ${table} (connection_id, stream, pk_hash, record_key, stamp_o, stamp_r, rank)
+            VALUES (?, ?, ?, ${key.expression}, ?, ?, ?)`,
+        params: [connectionId, stream, pk, key.value, o, r, rank],
+      },
+      {
+        sql: `UPDATE ${table} SET record_key = ${key.expression}, stamp_o = ?, stamp_r = ?, rank = ?
              WHERE connection_id = ? AND stream = ? AND pk_hash = ?
                AND (stamp_o, stamp_r, rank) < (?, ?, ?)`,
-      params: [recordKey, o, r, rank, connectionId, stream, pk, o, r, rank],
-    },
-  ];
+        params: [key.value, o, r, rank, connectionId, stream, pk, o, r, rank],
+      },
+    ];
+  };
   for (const operation of operations) {
     if (operation.kind === "delete")
       statements.push(
@@ -435,17 +562,19 @@ export function operationStatements(
   let staged = 0;
   for (const operation of operations) {
     if (operation.kind !== "upsert") continue;
+    const key = preparedText(operation.recordKey, "record_key");
+    const body = preparedText(operation.body, "body");
     statements.push({
       sql: `INSERT OR REPLACE INTO temp.incoming (op, stream, pk_hash, record_key, stamp_o, stamp_r, body, body_sha256, first_o, stamp_n)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            VALUES (?, ?, ?, ${key.expression}, ?, ?, ${body.expression}, ?, ?, ?)`,
       params: [
         op,
         operation.stream,
         operation.pkHash,
-        operation.recordKey,
+        key.value,
         operation.stampO,
         operation.stampR,
-        operation.body,
+        body.value,
         operation.bodySha256,
         operation.firstO,
         operation.ordinal,
@@ -579,6 +708,7 @@ export interface StagedBatch {
   /** The id of its rows in `temp.incoming`. */
   readonly op: string;
   readonly statements: readonly SqlStatement[];
+  readonly cleanup?: readonly SqlStatement[];
   /**
    * Per stream whose load begins here: the statements that hide what it
    * held. The commit writes them once per stream, ahead of the first batch
@@ -598,7 +728,7 @@ export interface StagedBatch {
  * so it runs while an earlier commit is writing (see `applyInGroups`).
  */
 export async function stageBatch(
-  deps: Pick<LocalSyncDeps, "newOp">,
+  deps: PayloadStage["deps"],
   connectionId: string,
   segment: OperationBatch,
   identity: BatchIdentity,
@@ -608,7 +738,12 @@ export async function stageBatch(
 ): Promise<StagedBatch> {
   const op = deps.newOp();
   const operations =
-    finalized ?? (await prepareOperations(segment.streams, segment.operations));
+    finalized ??
+    (await prepareOperations(
+      segment.streams,
+      segment.operations,
+      segment.scope ? { deps, connectionId, scope: segment.scope } : undefined,
+    ));
   const statements: SqlStatement[] = [];
   for (const meta of segment.streams)
     statements.push(streamStateStatement(connectionId, meta));
@@ -637,7 +772,12 @@ export async function stageBatch(
         partialRowStatement(step.row.head, step.row.applied, step.row.total, 0),
       );
   if (state) statements.push(writeLogState(connectionId, state));
-  return { op, statements, ...(begins.size > 0 ? { begins } : {}) };
+  return {
+    op,
+    statements,
+    ...(!finalized ? { cleanup: releasePrepared(operations) } : {}),
+    ...(begins.size > 0 ? { begins } : {}),
+  };
 }
 
 /**
@@ -674,10 +814,10 @@ export async function commitStaged(
     // error that ended the commit.
     try {
       await scratchDriver(deps.db).batch(
-        batches.map((batch) => ({
-          sql: "DELETE FROM temp.incoming WHERE op = ?",
-          params: [batch.op],
-        })),
+        batches.flatMap((batch) => [
+          { sql: "DELETE FROM temp.incoming WHERE op = ?", params: [batch.op] },
+          ...(batch.cleanup ?? []),
+        ]),
       );
     } catch (error) {
       // Reporting is best effort too: a throwing logger must not escape.
@@ -748,14 +888,24 @@ export async function applyInGroups(
   items: readonly PassItem[],
   options: {
     readonly firstAlone: boolean;
+    readonly serial?: boolean;
     /** Streams whose load a commit before the pass began (hidden rows included). */
     readonly begun?: Set<string>;
     /** The batches `first..last` are committed. */
     readonly onCommit?: (first: number, last: number) => void;
   },
 ): Promise<void> {
-  const ahead = readPartsAhead(deps.blobs, items, (item) => item.stage());
   const begun = options.begun ?? new Set<string>();
+  if (options.serial) {
+    // A staged key carries only a locator across the wire. Its wire size is
+    // no longer a useful upper bound on the memory needed to apply its value.
+    for (const [index, item] of items.entries()) {
+      await commitStaged(deps, [await item.stage()], begun);
+      options.onCommit?.(index, index);
+    }
+    return;
+  }
+  const ahead = readPartsAhead(deps.blobs, items, (item) => item.stage());
   let pending: StagedBatch[] = [];
   let first = 0;
   let began = !options.firstAlone;

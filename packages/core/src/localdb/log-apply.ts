@@ -55,6 +55,7 @@ import {
   classifyStreamRow,
   controlScope,
   digestSegment,
+  KEY_PIECE_LOG_FORMAT,
   digestSnapshotPart,
   encodeSegment,
   encodeSnapshotPart,
@@ -69,7 +70,6 @@ import {
   type LogStreamMeta,
   type Segment,
   type SegmentRef,
-  type SnapshotPart,
   type SnapshotPointer,
   type WireSegment,
   type WireSnapshotPart,
@@ -157,7 +157,7 @@ export async function applySegmentOperations(
 export async function applySnapshotPart(
   deps: LocalSyncDeps,
   connectionId: string,
-  part: SnapshotPart,
+  part: WireSnapshotPart,
   state?: LogState,
 ): Promise<void> {
   const bytes = encodeSnapshotPart(part);
@@ -173,6 +173,7 @@ export async function applySnapshotPart(
       observedAt: 0,
       streams: part.streams,
       operations: part.entries,
+      scope: logScope(part.connector, part.ns),
     },
     { dataHash, blobName },
     state,
@@ -549,7 +550,8 @@ async function applyLogPlan(
   if (pending !== null) {
     const last = tail.at(-1);
     const blocked = keyedLoadBlocked(deps, pending, {
-      snapshotPresent: snapshot !== null,
+      snapshotPresent:
+        snapshot !== null || head.format === KEY_PIECE_LOG_FORMAT,
       target: last
         ? {
             position: last.position,
@@ -572,11 +574,13 @@ async function applyLogPlan(
   // as long. The segment-by-segment load takes the logs that fit one commit's budget, and
   // what a key-ordered load cannot take (a snapshot, a device that holds
   // streams). The key-ordered load lists the source at the head all the same.
+  const stagedPayloads = head.format === KEY_PIECE_LOG_FORMAT;
   if (bootstrap) {
     const staged = await deps.db.query<{ position: number; data_hash: string }>(
       "SELECT position,data_hash FROM bootstrap_segments",
     );
     if (
+      stagedPayloads ||
       snapshot !== null ||
       bootstrap.base !== head.base ||
       staged.some(
@@ -591,6 +595,7 @@ async function applyLogPlan(
       await discardBootstrap(deps, connectionId);
   }
   if (
+    !stagedPayloads &&
     deps.bootstrapFirstLoad !== false &&
     deps.progressiveFirstLoad === true &&
     local.position === 0 &&
@@ -617,16 +622,21 @@ async function applyLogPlan(
     });
     if (applied !== null) return { applied };
   }
-  const buckets = await planKeyedLoad(
-    deps,
-    connectionId,
-    local,
-    snapshot !== null,
-    tail,
-    pending,
-  );
+  const buckets = stagedPayloads
+    ? null
+    : await planKeyedLoad(
+        deps,
+        connectionId,
+        local,
+        snapshot !== null,
+        tail,
+        pending,
+      );
   const progressive =
-    deps.progressiveFirstLoad === true && pending === null && buckets === null;
+    !stagedPayloads &&
+    deps.progressiveFirstLoad === true &&
+    pending === null &&
+    buckets === null;
   if (gap && progressive) {
     const after = planOpsSince(head, headRef, head.base);
     return {
@@ -693,7 +703,10 @@ async function applyLogPlan(
       segmentItem(deps, connectionId, scope, context, head, allRefs, ref),
     ),
   ];
-  await applyInGroups(deps, items, { firstAlone: false });
+  await applyInGroups(deps, items, {
+    firstAlone: false,
+    serial: stagedPayloads,
+  });
   return { applied: items.length };
 }
 
@@ -706,7 +719,7 @@ function segmentItem(
   connectionId: string,
   scope: string,
   context: Pick<LogApplyContext, "connector" | "ns" | "keyCheck">,
-  head: Segment,
+  head: WireSegment,
   allRefs: readonly SegmentRef[],
   ref: SegmentRef,
 ): PassItem {
@@ -728,7 +741,7 @@ function segmentItem(
       return stageBatch(
         deps,
         connectionId,
-        segment,
+        { ...segment, scope },
         {
           dataHash: ref.dataHash.toLowerCase(),
           blobName: segmentBlobName(ref.dataHash),
@@ -749,7 +762,7 @@ function segmentSource(
   deps: LocalSyncDeps,
   scope: string,
   context: Pick<LogApplyContext, "connector" | "ns" | "keyCheck">,
-  head: Segment,
+  head: WireSegment,
   allRefs: readonly SegmentRef[],
   ref: SegmentRef,
 ): KeyedSource {
@@ -793,7 +806,7 @@ function snapshotItems(
   connectionId: string,
   scope: string,
   context: Pick<LogApplyContext, "connector" | "ns" | "keyCheck">,
-  head: Segment,
+  head: WireSegment,
   allRefs: readonly SegmentRef[],
   snapshot: SnapshotPointer | null,
 ): PassItem[] {
@@ -819,6 +832,7 @@ function snapshotItems(
           observedAt: 0,
           streams: part.streams,
           operations: part.entries,
+          scope,
         },
         {
           dataHash: ref.dataHash.toLowerCase(),
@@ -852,7 +866,11 @@ export async function fetchSegment(
   metadataHash?: string,
   latchDeclaration = true,
   inventoryMetadata?: unknown,
-): Promise<{ segment: Segment; bytes: number; cipherBytes: number }> {
+): Promise<{
+  segment: WireSegment & { scope: string };
+  bytes: number;
+  cipherBytes: number;
+}> {
   const { segment, bytes, cipherBytes } = await fetchWireSegment(
     deps,
     scope,
@@ -864,16 +882,17 @@ export async function fetchSegment(
     latchDeclaration,
     inventoryMetadata,
   );
+  const operations = deletionsOnly
+    ? segment.operations.filter((op) => !isUpsert(op))
+    : segment.operations;
   return {
     segment: {
       ...segment,
-      operations: await resolveBodies(
-        deps,
-        scope,
-        deletionsOnly
-          ? segment.operations.filter((op) => !isUpsert(op))
-          : segment.operations,
-      ),
+      scope,
+      operations:
+        segment.format === KEY_PIECE_LOG_FORMAT
+          ? operations
+          : await resolveBodies(deps, scope, operations),
     },
     bytes,
     cipherBytes,
@@ -1048,7 +1067,7 @@ export async function fetchSnapshotPart(
   position: number,
   expectedDeclaration: RunStampDeclaration | undefined,
   deletionsOnly = false,
-): Promise<SnapshotPart> {
+): Promise<WireSnapshotPart> {
   const part = await fetchWireSnapshotPart(
     deps,
     scope,
@@ -1057,15 +1076,15 @@ export async function fetchSnapshotPart(
     position,
     expectedDeclaration,
   );
+  const entries = deletionsOnly
+    ? part.entries.filter((entry) => !isUpsert(entry))
+    : part.entries;
   return {
     ...part,
-    entries: await resolveBodies(
-      deps,
-      scope,
-      deletionsOnly
-        ? part.entries.filter((entry) => !isUpsert(entry))
-        : part.entries,
-    ),
+    entries:
+      part.format === KEY_PIECE_LOG_FORMAT
+        ? entries
+        : await resolveBodies(deps, scope, entries),
   };
 }
 
@@ -1140,7 +1159,7 @@ async function listKeyedLoad(
   deps: LocalSyncDeps,
   connectionId: string,
   context: LogApplyContext,
-  head: Segment,
+  head: WireSegment,
   tail: readonly SegmentRef[],
 ): Promise<{ failed: (error: unknown) => Promise<void> }> {
   const last = tail.at(-1);
@@ -1216,7 +1235,7 @@ async function loadProgressively(
   connectionId: string,
   scope: string,
   context: LogApplyContext,
-  head: Segment,
+  head: WireSegment,
   allRefs: readonly SegmentRef[],
   snapshot: SnapshotPointer | null,
   tail: readonly SegmentRef[],
@@ -1291,7 +1310,7 @@ async function loadProgressivelyWith(
   connectionId: string,
   scope: string,
   context: LogApplyContext,
-  head: Segment,
+  head: WireSegment,
   allRefs: readonly SegmentRef[],
   snapshot: SnapshotPointer | null,
   tail: readonly SegmentRef[],
@@ -1300,7 +1319,7 @@ async function loadProgressivelyWith(
   const partRefs = snapshot?.parts ?? [];
   // A part is fetched once, whoever asks first: the plan asks for the first,
   // the pass for the others as read-ahead reaches them.
-  const parts: (Promise<SnapshotPart> | undefined)[] = [];
+  const parts: (Promise<WireSnapshotPart> | undefined)[] = [];
   const partAt = (index: number) => {
     if (!parts[index]) {
       const fetching = fetchSnapshotPart(
@@ -1319,7 +1338,7 @@ async function loadProgressivelyWith(
   if (partRefs.length > 0) void partAt(0);
 
   // A segment is fetched once, whoever asks first. The head is in hand.
-  const segments = new Map<number, Promise<Segment>>([
+  const segments = new Map<number, Promise<WireSegment>>([
     [head.position, Promise.resolve(head)],
   ]);
   const segmentAt = (ref: SegmentRef) => {
@@ -1356,7 +1375,7 @@ async function loadProgressivelyWith(
   };
   // `PARTS_IN_FLIGHT` segments are read at a time; after a failure no read
   // starts and the ones in flight end before the prepass does.
-  const deletions = new Map<number, Segment["operations"]>();
+  const deletions = new Map<number, WireSegment["operations"]>();
   let halted = false;
   const prepass = (async () => {
     let next = 0;
@@ -1733,6 +1752,7 @@ async function loadProgressivelyWith(
           observedAt: 0,
           streams: part.streams,
           operations: part.entries,
+          scope,
         };
       } else {
         const ref = tail[index - partRefs.length]!;
@@ -1747,7 +1767,7 @@ async function loadProgressivelyWith(
       const staged = await stageBatch(
         deps,
         connectionId,
-        batch,
+        { ...batch, scope },
         identities[index]!,
         stateOf(index),
         stepsFor(index, batch),

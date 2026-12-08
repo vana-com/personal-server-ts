@@ -88,6 +88,7 @@ import { sha256 } from "@noble/hashes/sha2";
 import { bytesToHex } from "@noble/hashes/utils";
 import {
   LOG_FORMAT,
+  KEY_PIECE_LOG_FORMAT,
   DEFAULT_PART_TARGET_BYTES,
   classifyControl,
   compactionRequired,
@@ -99,7 +100,10 @@ import {
   segmentRemoves,
   deletionKeyMatchesHash,
   firstDeletionKeyMismatch,
+  formatForOperations,
   keyFromRecordKey,
+  keyPieceName,
+  keyPiecesOf,
   logScope,
   primaryKeyValues,
   streamScope,
@@ -133,6 +137,7 @@ import {
 import { sameHead, type PlanHead } from "../stream-sync/publish-plan.js";
 import { keccakOf } from "../stream-sync/crypto-port.js";
 import { putBodiesOutOfLine } from "./log-bodies.js";
+import { connectionKeyPieces, spillLogKeys } from "./log-key-pieces.js";
 import { seedFromRecords } from "./log-seed.js";
 import { applyConnection } from "./apply.js";
 import {
@@ -1455,6 +1460,17 @@ async function snapshotRound(
   // process that ended mid-round left rows nothing refers to; they are gone
   // when the file opens (`log-scratch.ts`).
   const spool = openSpool(held.db, connectionId);
+  const keyPieces = connectionKeyPieces(held, scope);
+  const keySize = keyPieces?.encodedSize ?? inlineKeySize;
+  const keyTypesByStream = new Map(
+    inputs.map(({ row }) => [row.stream, row.key_types]),
+  );
+  const primaryKeys = new Map(
+    inputs.map(({ row }) => [
+      row.stream,
+      JSON.parse(row.primary_key) as string[],
+    ]),
+  );
   let discardPrepared: (() => Promise<void>) | undefined;
   const discard = async () => {
     try {
@@ -1474,11 +1490,19 @@ async function snapshotRound(
      * Its size was counted before (`opSize`), so the round's budget is unchanged.
      */
     const spill = async (op: LogOperation): Promise<WireOperation> => {
-      if (op.kind !== "upsert" || JSON.stringify(op.value).length <= target)
-        return op;
-      const out = await putBodiesOutOfLine(held, scope, [op], target);
+      if (op.kind !== "upsert") return op;
+      const key = keyPieces
+        ? (primaryKeyValues(op.value, primaryKeys.get(op.stream)!) as LogKey)
+        : undefined;
+      const keyRef =
+        key && keyPieces?.needsPieces(key)
+          ? await keyPieces.write(key, spool.add)
+          : undefined;
+      if (!keyRef && JSON.stringify(op.value).length <= target) return op;
+      const out = await putBodiesOutOfLine(held, scope, [op], target, !!keyRef);
       for (const piece of out.pieces) await spool.add(piece.name, piece.cipher);
-      return out.ops[0]!;
+      const wire = out.ops[0]!;
+      return wire.kind === "upsert-ref" && keyRef ? { ...wire, keyRef } : wire;
     };
     // Streams this pass holds back, and streams it did not examine for it.
     const heldNow = new Set<string>();
@@ -1594,7 +1618,15 @@ async function snapshotRound(
       // merges per key by stamp, so rounds from other writers in between
       // interleave as they would with any other changes.
       const room = (size: number) => first || budget + size <= target;
-      const sizeOf = (op: LogOperation) => opSize(op, target);
+      const sizeOf = (op: LogOperation) => {
+        const size = opSize(op, target, keySize);
+        if (!keyPieces || op.kind !== "upsert") return size;
+        const key = primaryKeyValues(
+          op.value,
+          primaryKeys.get(stream)!,
+        ) as LogKey;
+        return keyPieces.needsPieces(key) ? size + keySize(key) : size;
+      };
       // What the round takes: how many keys, the last one's change, and their operations.
       let selectedCount = 0;
       let lastSelectedSeq = 0;
@@ -1653,7 +1685,7 @@ async function snapshotRound(
           stop(untypedKeys);
           continue;
         }
-        let size = bytes + 100 + omittedSize(omitted);
+        let size = bytes + 100 + omittedSize(omitted, keySize);
         const found = new Map<string, WireOperation>();
         let count = 0;
         probe: for await (const page of hasChanges ? pages() : []) {
@@ -1726,15 +1758,19 @@ async function snapshotRound(
       let piece: LogOmission[] = [];
       if (replace !== null && !whole && !rowsRest) {
         // An empty segment takes at least one key, so a round always progresses.
-        const fit = omissionsThatFit(omitted, target - budget - bytes - 100);
+        const fit = omissionsThatFit(
+          omitted,
+          target - budget - bytes - 100,
+          keySize,
+        );
         const take = fit === 0 && first ? 1 : fit;
         if (take >= omitted.length) {
           completes = true;
-          bytes += 100 + omittedSize(omitted);
+          bytes += 100 + omittedSize(omitted, keySize);
         } else {
           rest = true;
           piece = omitted.slice(0, take);
-          if (piece.length > 0) bytes += 100 + omittedSize(piece);
+          if (piece.length > 0) bytes += 100 + omittedSize(piece, keySize);
         }
       }
       // A replace whose completion waits, with no rows or piece of its
@@ -1854,11 +1890,14 @@ async function snapshotRound(
     await spool.keepOnly(
       new Set(
         included.flatMap((p) =>
-          p.operations.flatMap((op) =>
-            op.kind === "upsert-ref"
-              ? op.body.pieces.map((hash) => bodyPieceBlobName(hash))
-              : [],
-          ),
+          p.operations.flatMap((op) => [
+            ...(op.kind === "upsert-ref"
+              ? op.body.pieces.map(bodyPieceBlobName)
+              : []),
+            ...keyPiecesOf(op).flatMap((ref) =>
+              ref.pieces.map(([hash]) => keyPieceName(hash)),
+            ),
+          ]),
         ),
       ),
     );
@@ -1904,7 +1943,15 @@ async function snapshotRound(
       base,
       snapshot,
       refs,
-      streams: included.map((p) => p.meta!),
+      streams: included.map((p) => {
+        const keyTypes = keyTypesByStream.get(p.stream);
+        return keyPieces && keyTypes
+          ? {
+              ...p.meta!,
+              keyTypes: JSON.parse(keyTypes) as (KeyFieldType | null)[],
+            }
+          : p.meta!;
+      }),
       operations: included.flatMap((p) => p.operations),
     };
     // A deletion's key is the one its hash covers, or the segment is not written.
@@ -1925,6 +1972,12 @@ async function snapshotRound(
       segment.operations,
       target,
     );
+    const operations = await spillLogKeys(
+      held,
+      scope,
+      outOfLine.ops,
+      spool.add,
+    );
     let copiedMax = 0;
     for (const part of snapshot?.parts ?? []) {
       const declaration = snapshotPartDeclaration(part);
@@ -1932,7 +1985,7 @@ async function snapshotRound(
         throw new Error("publish: snapshot part has no declaration");
       copiedMax = Math.max(copiedMax, declaration.maxRunStamp);
     }
-    const ownStamps = streamLogRunStamps(outOfLine.ops);
+    const ownStamps = streamLogRunStamps(operations);
     const metadata: StreamLogDeclaration = {
       v: 2,
       scope,
@@ -1943,7 +1996,7 @@ async function snapshotRound(
     assertStreamLogDeclaration(
       metadata,
       scope,
-      outOfLine.ops,
+      operations,
       copiedMax,
       held.streamCrypto,
     );
@@ -1963,9 +2016,12 @@ async function snapshotRound(
       : { coverage: [], proofs: [] };
     const clear = encodeSegment({
       ...segment,
+      format: keyPieces
+        ? KEY_PIECE_LOG_FORMAT
+        : formatForOperations(operations),
       metadata,
       ...(runEvidence.proofs.length && { runEnds: runEvidence.proofs }),
-      operations: outOfLine.ops,
+      operations,
     });
     const { dataHash, blobName } = await digestSegment(
       keccakOf(held.streamCrypto),
@@ -2128,7 +2184,11 @@ function cursorOnlyMeta(
  * What `op` adds to a segment. A body longer than `target` goes out of line
  * (`log-bodies.ts`): the segment carries only its piece hashes.
  */
-function opSize(op: LogOperation, target: number): number {
+function opSize(
+  op: LogOperation,
+  target: number,
+  keySize: typeof inlineKeySize,
+): number {
   if (op.kind === "upsert") {
     const length = JSON.stringify(op.value).length;
     return length > target
@@ -2136,27 +2196,35 @@ function opSize(op: LogOperation, target: number): number {
       : 160 + length;
   }
   return op.kind === "delete"
-    ? 160 + JSON.stringify(op.key).length
-    : 100 + omittedSize(op.omitted);
+    ? 160 + keySize(op.key)
+    : 100 + omittedSize(op.omitted, keySize);
 }
 
 /** An omission lists its hash and its typed key. */
-function omissionSize(o: LogOmission): number {
-  return 70 + JSON.stringify(o.key).length;
+function inlineKeySize(key: LogKey): number {
+  return JSON.stringify(key).length;
 }
 
-function omittedSize(omitted: readonly LogOmission[]): number {
-  return omitted.reduce((n, o) => n + omissionSize(o), 0);
+function omissionSize(o: LogOmission, keySize: typeof inlineKeySize): number {
+  return 70 + keySize(o.key);
+}
+
+function omittedSize(
+  omitted: readonly LogOmission[],
+  keySize: typeof inlineKeySize,
+): number {
+  return omitted.reduce((n, o) => n + omissionSize(o, keySize), 0);
 }
 
 /** How many of `omitted`, from the first, fit in `room` bytes. */
 function omissionsThatFit(
   omitted: readonly LogOmission[],
   room: number,
+  keySize: typeof inlineKeySize,
 ): number {
   let n = 0;
   for (let used = 0; n < omitted.length; n += 1) {
-    used += omissionSize(omitted[n]!);
+    used += omissionSize(omitted[n]!, keySize);
     if (used > room) break;
   }
   return n;

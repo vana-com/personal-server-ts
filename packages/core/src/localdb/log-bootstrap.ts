@@ -3,7 +3,7 @@ import {
   followMeta,
   segmentBlobName,
   segmentRemoves,
-  type Segment,
+  type WireSegment,
   type SegmentRef,
 } from "@opendatalabs/personal-server-ts-stream-sync";
 import type { LocalSyncDeps } from "./deps.js";
@@ -80,9 +80,9 @@ async function runBootstrap(input: {
   connectionId: string;
   generation: number;
   base: number;
-  head: Segment;
+  head: WireSegment;
   refs: readonly SegmentRef[];
-  fetch: (ref: SegmentRef) => Promise<Segment>;
+  fetch: (ref: SegmentRef) => Promise<WireSegment>;
   state: LogState;
 }): Promise<number | null> {
   const { connectionId, generation, base, head, refs } = input;
@@ -197,7 +197,7 @@ async function runBootstrap(input: {
     headBlob: segmentBlobName(target.dataHash),
     observedAt: head.observedAt,
   });
-  const known = new Map<string, Segment["streams"][number]>();
+  const known = new Map<string, WireSegment["streams"][number]>();
   for (const receipt of receipts)
     for (const meta of JSON.parse(receipt.metas)) known.set(meta.stream, meta);
   for (const meta of head.streams) known.set(meta.stream, meta);
@@ -211,12 +211,12 @@ async function runBootstrap(input: {
         0,
       ),
     ]);
-  let ahead: PartReader<SegmentRef, Segment> | undefined;
+  let ahead: PartReader<SegmentRef, WireSegment> | undefined;
   let indexes = new Map<number, number>();
   try {
     await deps.db.batch(seed());
     announceApplied(deps, connectionId);
-    let previewSegment: Segment | undefined;
+    let previewSegment: WireSegment | undefined;
     const stage = async (ref: SegmentRef) => {
       const old = receipts.find((r) => r.position === ref.position);
       if (old) {
@@ -475,7 +475,7 @@ async function runBootstrap(input: {
     );
     const latest = new Map<
       string,
-      { receipt: Receipt; meta: Segment["streams"][number] }
+      { receipt: Receipt; meta: WireSegment["streams"][number] }
     >();
     // The last meta of each stream gives its head; the last one that carried
     // a cursor gives its cursor.

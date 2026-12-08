@@ -323,6 +323,8 @@ export interface ServerContext {
 export interface CreateServerOptions {
   /** Activated Stream Sync lifetimes require a verified ciphertext custody adapter. */
   streamSyncReplication?: LocalSyncDeps["replication"];
+  /** Set only for connections whose admitted readers support format-4 key pieces. */
+  streamSyncKeyPieceBudget?: LocalSyncDeps["keyPieceBudget"];
   /**
    * Where the account-mode module keeps its per-owner records. Default: files
    * under the storage root, outside the data database. Tests inject a store.
@@ -1129,6 +1131,7 @@ async function bootstrapServer(
           resumeSourceDeletes: () => resumeSourceDeletes(),
           registry: streamSyncRegistry(),
           replication: options?.streamSyncReplication,
+          keyPieceBudget: options?.streamSyncKeyPieceBudget,
           blobs:
             options?.streamSyncBlobs ?? createStorageStreamSyncBlobs(storage),
           keys: createStreamSyncKeyPorts(masterKeySignature!, nodeStreamCrypto),

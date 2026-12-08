@@ -21,6 +21,7 @@ import {
   isSegmentBlobName,
   logScope,
   LOG_FORMAT,
+  KEY_PIECE_LOG_FORMAT,
   maxSegmentRefs,
   planOpsSince,
   segmentBlobName,
@@ -1253,12 +1254,13 @@ describe("the stream cursor (format 3)", () => {
   });
 
   it("a newer format is unsupported, not malformed", () => {
+    const newer = KEY_PIECE_LOG_FORMAT + 1;
     const text = new TextDecoder()
       .decode(encodeSegment(cursorSeg(2, [withCursor("a", 7)])))
-      .replace(`"format":${LOG_FORMAT}`, '"format":4');
+      .replace(`"format":${LOG_FORMAT}`, `"format":${newer}`);
     expect(decodeSegment(utf8(text))).toEqual({
       kind: "unsupported_format",
-      format: 4,
+      format: newer,
     });
     const part = new TextDecoder()
       .decode(
@@ -1272,10 +1274,10 @@ describe("the stream cursor (format 3)", () => {
           )[0]!,
         ),
       )
-      .replace(`"format":${LOG_FORMAT}`, '"format":4');
+      .replace(`"format":${LOG_FORMAT}`, `"format":${newer}`);
     expect(decodeSnapshotPart(utf8(part))).toEqual({
       kind: "unsupported_format",
-      format: 4,
+      format: newer,
     });
   });
 
