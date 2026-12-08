@@ -465,7 +465,7 @@ export function createRunEndStore(deps: LocalSyncDeps): RunEndStore {
               coverageStrategy: stream.coverage_strategy,
               semantics: stream.semantics,
               outcome,
-              collectionMode: run.collection_mode,
+              streamMode: declarations[stream.stream]!.mode,
               coveredStreams: plan.covered,
               provenFullStreams: plan.provenFull,
             });
