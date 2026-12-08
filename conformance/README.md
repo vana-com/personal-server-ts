@@ -42,7 +42,8 @@ conformance/test.sh --tsc
 
 - `suite.env` pins three commits: the suite (`PDPP_SUITE_COMMIT`), the Personal Server under test
   (`PERSONAL_SERVER_COMMIT`) and Account (`ACCOUNT_COMMIT`). To change one, edit it, run the assessment again and
-  commit the report difference in `reports/` in the same commit.
+  commit the report difference in `reports/` in the same commit. `scripts/move-pin.sh <40-hex commit>` sets
+  `PDPP_SUITE_COMMIT` and changes no other line.
 - `scripts/suite.sh` fetches the suite once (`git fetch --depth 1`) into `~/.cache/pdpp-conformance/<commit>`
   (override with `PDPP_SUITE_CACHE`), installs its dependencies with pnpm, and links
   `node_modules/@pdpp/conformance-suite` here to its `packages/conformance-suite`. Git ignores the link. `src/` and
