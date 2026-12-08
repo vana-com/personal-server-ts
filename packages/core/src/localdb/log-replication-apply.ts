@@ -276,6 +276,7 @@ export async function applyReplicatedLog(
         operations,
         new Map(),
         "final",
+        receipt.acceptedAt,
       ),
       ...(historyOnly ? [] : segment.streams).map((meta) => ({
         sql: "INSERT OR REPLACE INTO log_final_heads VALUES (?,?,?,?,?,?,?,?,?,?)",

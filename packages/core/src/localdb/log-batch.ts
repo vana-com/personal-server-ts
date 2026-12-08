@@ -339,6 +339,7 @@ export function operationStatements(
   operations: readonly PreparedOperation[],
   steps: ReadonlyMap<string, BatchStep> = new Map(),
   layer: "working" | "preview" | "final" = "working",
+  acceptedAt?: number,
 ): SqlStatement[] {
   const statements: SqlStatement[] = [];
   const records = mergeTables[layer].records;
@@ -379,7 +380,7 @@ export function operationStatements(
           params: [],
         },
         {
-          sql: `UPDATE ${records} SET stamp_o = seen_o, stamp_r = seen_r, stamp_n = 0
+          sql: `UPDATE ${records} SET stamp_o = seen_o, stamp_r = seen_r, stamp_n = 0${layer === "preview" ? ", accepted_at = NULL" : ""}
                  WHERE connection_id = ? AND stream = ? AND pk_hash IN (${marks})
                    AND seen_o IS NOT NULL AND NOT (${seenPair()} ${cmp} (?, ?))`,
           params: [connectionId, stream, ...group, o, r],
@@ -454,7 +455,7 @@ export function operationStatements(
     staged++;
   }
   if (staged > 0)
-    statements.push(...mergeStaged(connectionId, op, steps, layer));
+    statements.push(...mergeStaged(connectionId, op, steps, layer, acceptedAt));
   return statements;
 }
 
@@ -467,6 +468,7 @@ export function mergeStaged(
   op: string,
   steps: ReadonlyMap<string, BatchStep> = new Map(),
   layer: "working" | "preview" | "final" = "working",
+  acceptedAt?: number,
 ): SqlStatement[] {
   const statements: SqlStatement[] = [
     {
@@ -493,6 +495,7 @@ export function mergeStaged(
       promoteSeen: layer !== "final",
       firstSeenOfWinner: true,
       records: mergeTables[layer].records,
+      acceptedAt,
     }),
   );
   return statements;

@@ -26,6 +26,7 @@ import type {
   ChangesSinceOptions,
   ChangesSincePage,
   ListSort,
+  OwnerRecordConfirmation,
   PdppRecordRow,
   PdppStoredRecord,
 } from "../storage/pdpp-records/types.js";
@@ -37,6 +38,13 @@ import type {
 } from "../storage/pdpp-records/stream-declaration.js";
 import { parseRecordQuery, requestedCountGrade } from "./pdpp-record-query.js";
 
+export type { OwnerRecordConfirmation } from "../storage/pdpp-records/types.js";
+
+export const finalizedWithoutReceipt: OwnerRecordConfirmation = {
+  confirmation: "finalized",
+  acceptedAt: null,
+};
+
 export interface LocalRecord {
   readonly instance: string;
   readonly recordKey: string;
@@ -45,6 +53,7 @@ export interface LocalRecord {
   readonly deleted?: boolean;
   /** Tombstones from the change history: the removal time. */
   readonly deletedAt?: string;
+  readonly ownerConfirmation?: OwnerRecordConfirmation;
 }
 
 export function localRecord(
@@ -102,6 +111,7 @@ export interface ServedRow {
   /** Owner tombstones only: why the record left the query (spec-core §4). */
   readonly removal?: "deleted" | "left_query";
   readonly confirmation?: string;
+  readonly ownerConfirmation?: OwnerRecordConfirmation;
   readonly visibility?: string;
   readonly status?: string;
 }
@@ -137,6 +147,7 @@ export function servedRecordJson(
   const preview = owner
     ? {
         ...(row.confirmation && { confirmation: row.confirmation }),
+        ...row.ownerConfirmation,
         ...(row.status && { visibility: row.visibility, status: row.status }),
       }
     : {};
@@ -226,6 +237,11 @@ export async function localRecordPage(
     emittedAt: row.emittedAt,
     deleted: row.deleted,
     ...(row.deleted && { deletedAt: row.deletedAt }),
+    ...(owner &&
+      input.changesSince === undefined &&
+      !row.deleted && {
+        ownerConfirmation: row.ownerConfirmation ?? finalizedWithoutReceipt,
+      }),
   });
   if (input.changesSince !== undefined) {
     // Both token kinds read the frozen two-horizon history: one horizon for
@@ -346,7 +362,10 @@ export async function localRecordPage(
         );
   return {
     data: page
-      .map(({ index, record }) => localRecord(instances[index]!, record))
+      .map(({ index, record }) => ({
+        ...localRecord(instances[index]!, record),
+        ...(owner && { ownerConfirmation: finalizedWithoutReceipt }),
+      }))
       .filter(visible),
     hasMore,
     nextCursor,
@@ -418,6 +437,7 @@ export interface PdppRecordListPorts {
   /** The linked query a switched account reads through. */
   recordQuery?: RecordQuery;
   recordHistory?: RecordHistory;
+  ownerRecordList?: RecordHistory;
   /** Optional host reader, selected after the client's effective scope is resolved. */
   grantRecordReader?: GrantRecordReader;
   declarations: StreamDeclarationRegistry;
@@ -617,7 +637,9 @@ export async function listPdppRecords(
         query,
         scope.streamGrant,
         owner,
-        recordHistory,
+        (owner && query.changesSince === undefined
+          ? ports.ownerRecordList
+          : undefined) ?? recordHistory,
         candidate,
         owner ? scope.fields : scope.streamGrant?.fields,
         wantsCount && countable,

@@ -9,6 +9,7 @@ import {
   type ChangesSinceOptions,
   type ChangesSincePage,
   type ListSort,
+  type OwnerRecordConfirmation,
   type PdppRecordRow,
   type PdppStoredRecord,
 } from "../storage/pdpp-records/types.js";
@@ -238,6 +239,22 @@ function stored(row: RecordRow): StoredRecord {
     emittedAt: row.stamp_o,
   };
 }
+
+export function recordConfirmation(row: {
+  confirmation: OwnerRecordConfirmation["confirmation"];
+  accepted_at: number | null;
+}): OwnerRecordConfirmation {
+  return {
+    confirmation: row.confirmation,
+    acceptedAt:
+      row.accepted_at === null ? null : new Date(row.accepted_at).toISOString(),
+  };
+}
+
+type OwnerListingView = (
+  connectionIds: readonly string[],
+  stream: string,
+) => Promise<{ cte: string; params: SqlValue[]; revision: string }>;
 
 export type RecordReadMode = boolean | "accepted";
 
@@ -507,6 +524,7 @@ export function createGrantHistory(
   link: ConnectionLink,
   finalized: RecordReadMode = false,
   viewRevision?: (connectionIds: readonly string[]) => Promise<string>,
+  ownerListingView?: OwnerListingView,
 ) {
   const view = recordsView(finalized);
   return async (
@@ -548,7 +566,16 @@ export function createGrantHistory(
       created_at: number;
     }>("SELECT owner,network,created_at FROM db_meta WHERE id=1");
     const connectionIds = targets.map((target) => target.id);
+    const ownerView =
+      options.purpose === "listing" && connectionIds.length
+        ? await ownerListingView?.(connectionIds, stream)
+        : undefined;
     const revision = await viewRevision?.(connectionIds);
+    const rowsTable = ownerView ? "owner_visible_records" : view.rows;
+    const stamp = ownerView ? "r.stamp_o" : seenStamp("r.").o;
+    const confirmationColumns = ownerView
+      ? ",r.confirmation,r.accepted_at"
+      : "";
     const signature = JSON.stringify([
       meta,
       ...(revision !== undefined
@@ -556,6 +583,7 @@ export function createGrantHistory(
         : finalized
           ? ["finalized"]
           : []),
+      ...(ownerView ? ["owner", ownerView.revision] : []),
       stream,
       targets,
       options.fields?.slice().sort() ?? null,
@@ -715,19 +743,22 @@ export function createGrantHistory(
         pk_hash: string;
         body: string;
         stamp_o: number;
+        confirmation?: OwnerRecordConfirmation["confirmation"];
+        accepted_at: number | null;
       }>(
-        `WITH targets(instance,connection_id) AS (VALUES ${targets.map(() => "(?,?)").join(",")})
-         SELECT t.instance,r.connection_id,r.record_key,r.pk_hash,r.body,${seenStamp("r.").o} AS stamp_o FROM ${view.rows} r JOIN targets t ON t.connection_id=r.connection_id
+        `WITH ${ownerView ? ownerView.cte + "," : ""} targets(instance,connection_id) AS (VALUES ${targets.map(() => "(?,?)").join(",")})
+         SELECT t.instance,r.connection_id,r.record_key,r.pk_hash,r.body,${stamp} AS stamp_o${confirmationColumns} FROM ${rowsTable} r JOIN targets t ON t.connection_id=r.connection_id
          WHERE r.stream=? ${after ? "AND (t.instance,r.record_key,r.pk_hash)>(?,?,?)" : ""}
          ${since === null ? "" : `AND EXISTS (SELECT 1 FROM ${view.changes} c WHERE c.connection_id=r.connection_id AND c.stream=r.stream AND c.pk_hash=r.pk_hash AND c.seq<=? AND c.seq>?)`}
-         AND NOT EXISTS (SELECT 1 FROM ${view.changes} c WHERE c.connection_id=r.connection_id AND c.stream=r.stream AND c.pk_hash=r.pk_hash AND c.seq>?)
+         ${ownerView ? "" : `AND NOT EXISTS (SELECT 1 FROM ${view.changes} c WHERE c.connection_id=r.connection_id AND c.stream=r.stream AND c.pk_hash=r.pk_hash AND c.seq>?)`}
          ORDER BY t.instance,r.record_key,r.pk_hash LIMIT 100`,
         [
+          ...(ownerView?.params ?? []),
           ...targets.flatMap((t) => [t.instance, t.id]),
           stream,
           ...(after ?? []),
           ...(since === null ? [] : [horizon, since]),
-          horizon,
+          ...(ownerView ? [] : [horizon]),
         ],
       );
       for (const row of current) {
@@ -739,6 +770,12 @@ export function createGrantHistory(
           emittedAt: new Date(row.stamp_o).toISOString(),
           version: 1,
           deleted: false,
+          ...(row.confirmation && {
+            ownerConfirmation: recordConfirmation({
+              confirmation: row.confirmation,
+              accepted_at: row.accepted_at,
+            }),
+          }),
         };
         if (!options.isVisible || options.isVisible(value)) {
           if (ranked) {
@@ -834,10 +871,21 @@ export function createGrantHistory(
           });
           continue;
         }
-        const [row] = await db.query<{ body: string; stamp_o: number }>(
-          `SELECT r.body,${seenStamp("r.").o} AS stamp_o FROM ${view.rows} r
+        const [row] = await db.query<{
+          body: string;
+          stamp_o: number;
+          confirmation?: OwnerRecordConfirmation["confirmation"];
+          accepted_at: number | null;
+        }>(
+          `${ownerView ? "WITH " + ownerView.cte : ""}
+           SELECT r.body,${stamp} AS stamp_o${confirmationColumns} FROM ${rowsTable} r
            WHERE r.connection_id=? AND r.stream=? AND r.pk_hash=?`,
-          [position.connectionId, stream, position.pkHash],
+          [
+            ...(ownerView?.params ?? []),
+            position.connectionId,
+            stream,
+            position.pkHash,
+          ],
         );
         // The final exactness check below expires a page whose body moved.
         if (!row) throw new CursorExpiredError();
@@ -849,10 +897,22 @@ export function createGrantHistory(
           emittedAt: new Date(row.stamp_o).toISOString(),
           version: 1,
           deleted: false,
+          ...(row.confirmation && {
+            ownerConfirmation: recordConfirmation({
+              confirmation: row.confirmation,
+              accepted_at: row.accepted_at,
+            }),
+          }),
         });
       }
     }
     await assertExact();
+    if (
+      ownerView &&
+      (await ownerListingView!(connectionIds, stream)).revision !==
+        ownerView.revision
+    )
+      throw new CursorExpiredError();
     if (viewRevision && (await viewRevision(connectionIds)) !== revision)
       throw new CursorExpiredError();
     const data = rows.slice(0, limit),

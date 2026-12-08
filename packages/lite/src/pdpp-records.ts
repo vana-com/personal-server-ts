@@ -21,7 +21,7 @@ export interface LitePdppRecordsDeps {
 
 /**
  * `GET /v1/streams/:stream/records` for a switched account: the shared core
- * handler over this runtime's linked `RecordQuery`. The owner credential is
+ * handler over this runtime's linked owner view. The owner credential is
  * the runtime's own; a source (`?source=<connector id>`) is required because
  * no credential here carries one.
  */
@@ -76,6 +76,7 @@ export async function handleLitePdppRecordList(
     // The frozen two-horizon history serves owner lists and change sessions,
     // as on Node (spec-core §4, §8; RS items 7, 20, 21).
     const history = local.changesFor(link);
+    const ownerList = local.ownerRecordsFor(link).listRecords;
     const connectors = await local.declarations.connectors();
     // The port is synchronous: read each connector's streams once per request.
     const streams = new Map(
@@ -89,7 +90,8 @@ export async function handleLitePdppRecordList(
     const ports: PdppRecordListPorts = {
       accountMode: deps.accountStorageMode,
       recordQuery: linked,
-      recordHistory: (stream, options) => history(stream, options),
+      recordHistory: history,
+      ownerRecordList: ownerList,
       declarations: liteDeclarations(connectors, streams),
       // Lite holds connector ids only, not canonical source ids. `source`
       // names a held connector exactly; any other string names no source here
