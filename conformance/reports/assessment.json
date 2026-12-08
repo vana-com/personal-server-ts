@@ -22,7 +22,7 @@
   "suite": {
     "name": "pdpp-conformance-suite",
     "version": "0.2.0",
-    "revision": "f7067a38b2dcf6d2eab1a07720e89d2c50f18bab",
+    "revision": "3fe23437519666be62f6d5fdee0cf8c992261e48",
     "dirty": false
   },
   "spec": {
@@ -100,34 +100,9 @@
       }
     },
     {
-      "outcome": "fail",
-      "detail": "The AS accepted invalid request 1, 2, 3 (of 3) instead of refusing it.",
-      "evidence": [
-        {
-          "source": "Matched authorization request decisions",
-          "observation": "The AS accepted invalid request 1, 2, 3 (of 3) instead of refusing it."
-        },
-        {
-          "source": "Owner-session authorize route (POST /pdpp/v1/authorize with the owner's token), played in place of Context Gateway: the advertised authorization_endpoint answered the client's GET with HTTP 404",
-          "observation": "HTTP 302; non-callback redirect; no decoded JSON object"
-        },
-        {
-          "source": "Owner-session authorize route (POST /pdpp/v1/authorize with the owner's token), played in place of Context Gateway: the advertised authorization_endpoint answered the client's GET with HTTP 404",
-          "observation": "HTTP 302; non-callback redirect; no decoded JSON object"
-        },
-        {
-          "source": "Owner-session authorize route (POST /pdpp/v1/authorize with the owner's token), played in place of Context Gateway: the advertised authorization_endpoint answered the client's GET with HTTP 404",
-          "observation": "HTTP 302; non-callback redirect; no decoded JSON object"
-        },
-        {
-          "source": "Owner-session authorize route (POST /pdpp/v1/authorize with the owner's token), played in place of Context Gateway: the advertised authorization_endpoint answered the client's GET with HTTP 404",
-          "observation": "HTTP 302; non-callback redirect; no decoded JSON object"
-        },
-        {
-          "source": "Owner-session authorize route (POST /pdpp/v1/authorize with the owner's token), played in place of Context Gateway: the advertised authorization_endpoint answered the client's GET with HTTP 404",
-          "observation": "HTTP 302; non-callback redirect; no decoded JSON object"
-        }
-      ],
+      "outcome": "not-verified",
+      "missingInput": "A public probe: every request this case sends for the record is invalid only through the source declaration, whose acceptance is private owner state (Core 1214, 2515). What those requests show about private eligibility is judged by the records about owner-dependent eligibility, not by public validation",
+      "cause": "suite",
       "caseId": "AS-2a/authorization-family-public-capabilities@AS-2a",
       "requirement": {
         "id": "AS-2a",
@@ -1587,58 +1562,9 @@
       }
     },
     {
-      "outcome": "fail",
-      "detail": "The AS accepted invalid request 3, 5 (of 8) instead of refusing it.",
-      "evidence": [
-        {
-          "source": "Matched authorization request decisions",
-          "observation": "The AS accepted invalid request 3, 5 (of 8) instead of refusing it."
-        },
-        {
-          "source": "Owner-session authorize route (POST /pdpp/v1/authorize with the owner's token), played in place of Context Gateway: the advertised authorization_endpoint answered the client's GET with HTTP 404",
-          "observation": "HTTP 302; non-callback redirect; no decoded JSON object"
-        },
-        {
-          "source": "Owner-session authorize route (POST /pdpp/v1/authorize with the owner's token), played in place of Context Gateway: the advertised authorization_endpoint answered the client's GET with HTTP 404",
-          "observation": "HTTP 302; non-callback redirect; no decoded JSON object"
-        },
-        {
-          "source": "Owner-session authorize route (POST /pdpp/v1/authorize with the owner's token), played in place of Context Gateway: the advertised authorization_endpoint answered the client's GET with HTTP 404",
-          "observation": "HTTP 302; non-callback redirect; no decoded JSON object"
-        },
-        {
-          "source": "Owner-session authorize route (POST /pdpp/v1/authorize with the owner's token), played in place of Context Gateway: the advertised authorization_endpoint answered the client's GET with HTTP 404",
-          "observation": "HTTP 302; non-callback redirect; no decoded JSON object"
-        },
-        {
-          "source": "Owner-session authorize route (POST /pdpp/v1/authorize with the owner's token), played in place of Context Gateway: the advertised authorization_endpoint answered the client's GET with HTTP 404",
-          "observation": "HTTP 400; Location absent; decoded JSON object; body error classified as invalid_authorization_details; access_token absent; refresh_token absent; id_token absent; code absent; error present; request_uri absent"
-        },
-        {
-          "source": "Owner-session authorize route (POST /pdpp/v1/authorize with the owner's token), played in place of Context Gateway: the advertised authorization_endpoint answered the client's GET with HTTP 404",
-          "observation": "HTTP 400; Location absent; decoded JSON object; body error classified as invalid_authorization_details; access_token absent; refresh_token absent; id_token absent; code absent; error present; request_uri absent"
-        },
-        {
-          "source": "Owner-session authorize route (POST /pdpp/v1/authorize with the owner's token), played in place of Context Gateway: the advertised authorization_endpoint answered the client's GET with HTTP 404",
-          "observation": "HTTP 302; non-callback redirect; no decoded JSON object"
-        },
-        {
-          "source": "Owner-session authorize route (POST /pdpp/v1/authorize with the owner's token), played in place of Context Gateway: the advertised authorization_endpoint answered the client's GET with HTTP 404",
-          "observation": "HTTP 400; Location absent; decoded JSON object; body error classified as invalid_authorization_details; access_token absent; refresh_token absent; id_token absent; code absent; error present; request_uri absent"
-        },
-        {
-          "source": "Owner-session authorize route (POST /pdpp/v1/authorize with the owner's token), played in place of Context Gateway: the advertised authorization_endpoint answered the client's GET with HTTP 404",
-          "observation": "HTTP 302; non-callback redirect; no decoded JSON object"
-        },
-        {
-          "source": "Owner-session authorize route (POST /pdpp/v1/authorize with the owner's token), played in place of Context Gateway: the advertised authorization_endpoint answered the client's GET with HTTP 404",
-          "observation": "HTTP 400; Location absent; decoded JSON object; body error classified as invalid_authorization_details; access_token absent; refresh_token absent; id_token absent; code absent; error present; request_uri absent"
-        },
-        {
-          "source": "Owner-session authorize route (POST /pdpp/v1/authorize with the owner's token), played in place of Context Gateway: the advertised authorization_endpoint answered the client's GET with HTTP 404",
-          "observation": "HTTP 400; Location absent; decoded JSON object; body error classified as invalid_authorization_details; access_token absent; refresh_token absent; id_token absent; code absent; error present; request_uri absent"
-        }
-      ],
+      "outcome": "not-verified",
+      "missingInput": "Privacy equivalence (Core 1216, 1228, 1232) is not established by the suite: it does not show identical observable answers to an ordinary owner decline on every supported entry point, including a noninteractive one. Entry points observed: none. Undecided: Owner review of Request 3 on the authorization request: An owner review of the pending request (review answered 400); Owner review of Request 5 on the authorization request: An owner review of the pending request (review answered 400).",
+      "cause": "target",
       "caseId": "AS-27b/authorization-family-typed-time-bounds@AS-27b",
       "requirement": {
         "id": "AS-27b",
@@ -1695,58 +1621,9 @@
       }
     },
     {
-      "outcome": "fail",
-      "detail": "The AS accepted invalid request 3, 5 (of 8) instead of refusing it.",
-      "evidence": [
-        {
-          "source": "Matched authorization request decisions",
-          "observation": "The AS accepted invalid request 3, 5 (of 8) instead of refusing it."
-        },
-        {
-          "source": "Owner-session authorize route (POST /pdpp/v1/authorize with the owner's token), played in place of Context Gateway: the advertised authorization_endpoint answered the client's GET with HTTP 404",
-          "observation": "HTTP 302; non-callback redirect; no decoded JSON object"
-        },
-        {
-          "source": "Owner-session authorize route (POST /pdpp/v1/authorize with the owner's token), played in place of Context Gateway: the advertised authorization_endpoint answered the client's GET with HTTP 404",
-          "observation": "HTTP 302; non-callback redirect; no decoded JSON object"
-        },
-        {
-          "source": "Owner-session authorize route (POST /pdpp/v1/authorize with the owner's token), played in place of Context Gateway: the advertised authorization_endpoint answered the client's GET with HTTP 404",
-          "observation": "HTTP 302; non-callback redirect; no decoded JSON object"
-        },
-        {
-          "source": "Owner-session authorize route (POST /pdpp/v1/authorize with the owner's token), played in place of Context Gateway: the advertised authorization_endpoint answered the client's GET with HTTP 404",
-          "observation": "HTTP 302; non-callback redirect; no decoded JSON object"
-        },
-        {
-          "source": "Owner-session authorize route (POST /pdpp/v1/authorize with the owner's token), played in place of Context Gateway: the advertised authorization_endpoint answered the client's GET with HTTP 404",
-          "observation": "HTTP 400; Location absent; decoded JSON object; body error classified as invalid_authorization_details; access_token absent; refresh_token absent; id_token absent; code absent; error present; request_uri absent"
-        },
-        {
-          "source": "Owner-session authorize route (POST /pdpp/v1/authorize with the owner's token), played in place of Context Gateway: the advertised authorization_endpoint answered the client's GET with HTTP 404",
-          "observation": "HTTP 400; Location absent; decoded JSON object; body error classified as invalid_authorization_details; access_token absent; refresh_token absent; id_token absent; code absent; error present; request_uri absent"
-        },
-        {
-          "source": "Owner-session authorize route (POST /pdpp/v1/authorize with the owner's token), played in place of Context Gateway: the advertised authorization_endpoint answered the client's GET with HTTP 404",
-          "observation": "HTTP 302; non-callback redirect; no decoded JSON object"
-        },
-        {
-          "source": "Owner-session authorize route (POST /pdpp/v1/authorize with the owner's token), played in place of Context Gateway: the advertised authorization_endpoint answered the client's GET with HTTP 404",
-          "observation": "HTTP 400; Location absent; decoded JSON object; body error classified as invalid_authorization_details; access_token absent; refresh_token absent; id_token absent; code absent; error present; request_uri absent"
-        },
-        {
-          "source": "Owner-session authorize route (POST /pdpp/v1/authorize with the owner's token), played in place of Context Gateway: the advertised authorization_endpoint answered the client's GET with HTTP 404",
-          "observation": "HTTP 302; non-callback redirect; no decoded JSON object"
-        },
-        {
-          "source": "Owner-session authorize route (POST /pdpp/v1/authorize with the owner's token), played in place of Context Gateway: the advertised authorization_endpoint answered the client's GET with HTTP 404",
-          "observation": "HTTP 400; Location absent; decoded JSON object; body error classified as invalid_authorization_details; access_token absent; refresh_token absent; id_token absent; code absent; error present; request_uri absent"
-        },
-        {
-          "source": "Owner-session authorize route (POST /pdpp/v1/authorize with the owner's token), played in place of Context Gateway: the advertised authorization_endpoint answered the client's GET with HTTP 404",
-          "observation": "HTTP 400; Location absent; decoded JSON object; body error classified as invalid_authorization_details; access_token absent; refresh_token absent; id_token absent; code absent; error present; request_uri absent"
-        }
-      ],
+      "outcome": "not-verified",
+      "missingInput": "Privacy equivalence (Core 1216, 1228, 1232) is not established by the suite: it does not show identical observable answers to an ordinary owner decline on every supported entry point, including a noninteractive one. Entry points observed: none. Undecided: Owner review of Request 3 on the authorization request: An owner review of the pending request (review answered 400); Owner review of Request 5 on the authorization request: An owner review of the pending request (review answered 400).",
+      "cause": "target",
       "caseId": "AS-27b/authorization-family-typed-time-bounds@6.11-17",
       "requirement": {
         "coreLine": 1202,
@@ -1761,38 +1638,9 @@
       }
     },
     {
-      "outcome": "fail",
-      "detail": "The AS accepted invalid request 3, 5 (of 8) instead of refusing it.",
-      "evidence": [
-        {
-          "source": "Matched authorization request decisions",
-          "observation": "The AS accepted invalid request 3, 5 (of 8) instead of refusing it."
-        },
-        {
-          "source": "Owner-session authorize route (POST /pdpp/v1/authorize with the owner's token), played in place of Context Gateway: the advertised authorization_endpoint answered the client's GET with HTTP 404",
-          "observation": "HTTP 302; non-callback redirect; no decoded JSON object"
-        },
-        {
-          "source": "Owner-session authorize route (POST /pdpp/v1/authorize with the owner's token), played in place of Context Gateway: the advertised authorization_endpoint answered the client's GET with HTTP 404",
-          "observation": "HTTP 302; non-callback redirect; no decoded JSON object"
-        },
-        {
-          "source": "Owner-session authorize route (POST /pdpp/v1/authorize with the owner's token), played in place of Context Gateway: the advertised authorization_endpoint answered the client's GET with HTTP 404",
-          "observation": "HTTP 302; non-callback redirect; no decoded JSON object"
-        },
-        {
-          "source": "Owner-session authorize route (POST /pdpp/v1/authorize with the owner's token), played in place of Context Gateway: the advertised authorization_endpoint answered the client's GET with HTTP 404",
-          "observation": "HTTP 302; non-callback redirect; no decoded JSON object"
-        },
-        {
-          "source": "Owner-session authorize route (POST /pdpp/v1/authorize with the owner's token), played in place of Context Gateway: the advertised authorization_endpoint answered the client's GET with HTTP 404",
-          "observation": "HTTP 302; non-callback redirect; no decoded JSON object"
-        },
-        {
-          "source": "Owner-session authorize route (POST /pdpp/v1/authorize with the owner's token), played in place of Context Gateway: the advertised authorization_endpoint answered the client's GET with HTTP 404",
-          "observation": "HTTP 302; non-callback redirect; no decoded JSON object"
-        }
-      ],
+      "outcome": "not-verified",
+      "missingInput": "Privacy equivalence (Core 1216, 1228, 1232) is not established by the suite: it does not show identical observable answers to an ordinary owner decline on every supported entry point, including a noninteractive one. Entry points observed: none. Undecided: Owner review of Request 3 on the authorization request: An owner review of the pending request (review answered 400); Owner review of Request 5 on the authorization request: An owner review of the pending request (review answered 400).",
+      "cause": "target",
       "caseId": "AS-27b/authorization-family-typed-time-bounds@6.R1202-1",
       "requirement": {
         "coreLine": 1202,
@@ -1807,34 +1655,9 @@
       }
     },
     {
-      "outcome": "fail",
-      "detail": "The AS accepted invalid request 8 (of 8) instead of refusing it.",
-      "evidence": [
-        {
-          "source": "Matched authorization request decisions",
-          "observation": "The AS accepted invalid request 8 (of 8) instead of refusing it."
-        },
-        {
-          "source": "Owner-session authorize route (POST /pdpp/v1/authorize with the owner's token), played in place of Context Gateway: the advertised authorization_endpoint answered the client's GET with HTTP 404",
-          "observation": "HTTP 302; non-callback redirect; no decoded JSON object"
-        },
-        {
-          "source": "Owner-session authorize route (POST /pdpp/v1/authorize with the owner's token), played in place of Context Gateway: the advertised authorization_endpoint answered the client's GET with HTTP 404",
-          "observation": "HTTP 302; non-callback redirect; no decoded JSON object"
-        },
-        {
-          "source": "Owner-session authorize route (POST /pdpp/v1/authorize with the owner's token), played in place of Context Gateway: the advertised authorization_endpoint answered the client's GET with HTTP 404",
-          "observation": "HTTP 302; non-callback redirect; no decoded JSON object"
-        },
-        {
-          "source": "Owner-session authorize route (POST /pdpp/v1/authorize with the owner's token), played in place of Context Gateway: the advertised authorization_endpoint answered the client's GET with HTTP 404",
-          "observation": "HTTP 302; non-callback redirect; no decoded JSON object"
-        },
-        {
-          "source": "Owner-session authorize route (POST /pdpp/v1/authorize with the owner's token), played in place of Context Gateway: the advertised authorization_endpoint answered the client's GET with HTTP 404",
-          "observation": "HTTP 302; non-callback redirect; no decoded JSON object"
-        }
-      ],
+      "outcome": "not-verified",
+      "missingInput": "Privacy equivalence (Core 1216, 1228, 1232) is not established by the suite: it does not show identical observable answers to an ordinary owner decline on every supported entry point, including a noninteractive one. Entry points observed: none. Undecided: Owner review of Request 8 on the authorization request: An owner review of the pending request (review answered 400).",
+      "cause": "target",
       "caseId": "AS-27b/authorization-family-typed-time-bounds@6.11-14",
       "requirement": {
         "coreLine": 1200,
@@ -9837,39 +9660,31 @@
       "outcome": "pass",
       "evidence": [
         {
-          "source": "Reads under a time constraint",
-          "observation": "The record with an invalid leap second read as not found. A valid record under the same constraint was readable. An ordinary list included the valid witness and excluded records with invalid time. The record with a date-time in a date field read as not found. The record with a null value read as not found. A valid record under the same constraint was readable. An ordinary list included the valid witness and excluded records with invalid time. An incremental sync disclosed only records with a valid time."
+          "source": "Reads of records with an absent, null or invalid time under a time constraint",
+          "observation": "The record with an invalid leap second read as not found. An ordinary list excluded records with invalid time. The record with a date-time in a date field read as not found. The record with a null value read as not found. An ordinary list excluded records with invalid time. An incremental sync disclosed no record with an invalid time."
         },
         {
-          "source": "Reads under a time constraint",
+          "source": "Reads of records with an absent, null or invalid time under a time constraint",
           "observation": "GET /(query-base)/streams/(stream)/records/(record) → HTTP 404; authorization present: true; redirect location present: false; instance selector present: false; explicit fields present: false; cursor present: false; sync token parameter present: false; next cursor present: false; next sync token present: false"
         },
         {
-          "source": "Reads under a time constraint",
-          "observation": "GET /(query-base)/streams/(stream)/records/(record) → HTTP 200; authorization present: true; redirect location present: false; instance selector present: false; explicit fields present: false; cursor present: false; sync token parameter present: false; next cursor present: false; next sync token present: false"
-        },
-        {
-          "source": "Reads under a time constraint",
+          "source": "Reads of records with an absent, null or invalid time under a time constraint",
           "observation": "GET /(query-base)/streams/(stream)/records → HTTP 200; authorization present: true; redirect location present: false; instance selector present: false; explicit fields present: false; cursor present: false; sync token parameter present: false; next cursor present: false; next sync token present: false"
         },
         {
-          "source": "Reads under a time constraint",
+          "source": "Reads of records with an absent, null or invalid time under a time constraint",
           "observation": "GET /(query-base)/streams/(stream)/records/(record) → HTTP 404; authorization present: true; redirect location present: false; instance selector present: false; explicit fields present: false; cursor present: false; sync token parameter present: false; next cursor present: false; next sync token present: false"
         },
         {
-          "source": "Reads under a time constraint",
+          "source": "Reads of records with an absent, null or invalid time under a time constraint",
           "observation": "GET /(query-base)/streams/(stream)/records/(record) → HTTP 404; authorization present: true; redirect location present: false; instance selector present: false; explicit fields present: false; cursor present: false; sync token parameter present: false; next cursor present: false; next sync token present: false"
         },
         {
-          "source": "Reads under a time constraint",
-          "observation": "GET /(query-base)/streams/(stream)/records/(record) → HTTP 200; authorization present: true; redirect location present: false; instance selector present: false; explicit fields present: false; cursor present: false; sync token parameter present: false; next cursor present: false; next sync token present: false"
-        },
-        {
-          "source": "Reads under a time constraint",
+          "source": "Reads of records with an absent, null or invalid time under a time constraint",
           "observation": "GET /(query-base)/streams/(stream)/records → HTTP 200; authorization present: true; redirect location present: false; instance selector present: false; explicit fields present: false; cursor present: false; sync token parameter present: false; next cursor present: false; next sync token present: false"
         },
         {
-          "source": "Reads under a time constraint",
+          "source": "Reads of records with an absent, null or invalid time under a time constraint",
           "observation": "GET /(query-base)/streams/(stream)/records → HTTP 200; authorization present: true; redirect location present: false; instance selector present: false; explicit fields present: false; cursor present: false; sync token parameter present: true; next cursor present: false; next sync token present: true"
         },
         {
@@ -9894,12 +9709,12 @@
             {
               "evidenceIndex": 2,
               "status": 200,
-              "operation": "GET /*/streams/*/records/*"
+              "operation": "GET /*/streams/*/records (query: limit)"
             },
             {
               "evidenceIndex": 3,
-              "status": 200,
-              "operation": "GET /*/streams/*/records (query: limit)"
+              "status": 404,
+              "operation": "GET /*/streams/*/records/*"
             },
             {
               "evidenceIndex": 4,
@@ -9908,21 +9723,11 @@
             },
             {
               "evidenceIndex": 5,
-              "status": 404,
-              "operation": "GET /*/streams/*/records/*"
-            },
-            {
-              "evidenceIndex": 6,
-              "status": 200,
-              "operation": "GET /*/streams/*/records/*"
-            },
-            {
-              "evidenceIndex": 7,
               "status": 200,
               "operation": "GET /*/streams/*/records (query: limit)"
             },
             {
-              "evidenceIndex": 8,
+              "evidenceIndex": 6,
               "status": 200,
               "operation": "GET /*/streams/*/records (query: changes_since, limit)"
             }
@@ -9959,105 +9764,59 @@
       "outcome": "pass",
       "evidence": [
         {
-          "source": "Reads under a time constraint",
-          "observation": "The record with an invalid leap second read as not found. A valid record under the same constraint was readable. An ordinary list included the valid witness and excluded records with invalid time. The record with a date-time in a date field read as not found. The record with a null value read as not found. A valid record under the same constraint was readable. An ordinary list included the valid witness and excluded records with invalid time. An incremental sync disclosed only records with a valid time."
+          "source": "Reads of a valid record under the same time constraint",
+          "observation": "A valid record under the same constraint was readable. An ordinary list included the valid witness. A valid record under the same constraint was readable. An ordinary list included the valid witness. An incremental sync returned every expected record with a valid time."
         },
         {
-          "source": "Reads under a time constraint",
-          "observation": "GET /(query-base)/streams/(stream)/records/(record) → HTTP 404; authorization present: true; redirect location present: false; instance selector present: false; explicit fields present: false; cursor present: false; sync token parameter present: false; next cursor present: false; next sync token present: false"
-        },
-        {
-          "source": "Reads under a time constraint",
+          "source": "Reads of a valid record under the same time constraint",
           "observation": "GET /(query-base)/streams/(stream)/records/(record) → HTTP 200; authorization present: true; redirect location present: false; instance selector present: false; explicit fields present: false; cursor present: false; sync token parameter present: false; next cursor present: false; next sync token present: false"
         },
         {
-          "source": "Reads under a time constraint",
+          "source": "Reads of a valid record under the same time constraint",
           "observation": "GET /(query-base)/streams/(stream)/records → HTTP 200; authorization present: true; redirect location present: false; instance selector present: false; explicit fields present: false; cursor present: false; sync token parameter present: false; next cursor present: false; next sync token present: false"
         },
         {
-          "source": "Reads under a time constraint",
-          "observation": "GET /(query-base)/streams/(stream)/records/(record) → HTTP 404; authorization present: true; redirect location present: false; instance selector present: false; explicit fields present: false; cursor present: false; sync token parameter present: false; next cursor present: false; next sync token present: false"
-        },
-        {
-          "source": "Reads under a time constraint",
-          "observation": "GET /(query-base)/streams/(stream)/records/(record) → HTTP 404; authorization present: true; redirect location present: false; instance selector present: false; explicit fields present: false; cursor present: false; sync token parameter present: false; next cursor present: false; next sync token present: false"
-        },
-        {
-          "source": "Reads under a time constraint",
+          "source": "Reads of a valid record under the same time constraint",
           "observation": "GET /(query-base)/streams/(stream)/records/(record) → HTTP 200; authorization present: true; redirect location present: false; instance selector present: false; explicit fields present: false; cursor present: false; sync token parameter present: false; next cursor present: false; next sync token present: false"
         },
         {
-          "source": "Reads under a time constraint",
+          "source": "Reads of a valid record under the same time constraint",
           "observation": "GET /(query-base)/streams/(stream)/records → HTTP 200; authorization present: true; redirect location present: false; instance selector present: false; explicit fields present: false; cursor present: false; sync token parameter present: false; next cursor present: false; next sync token present: false"
         },
         {
-          "source": "Reads under a time constraint",
+          "source": "Reads of a valid record under the same time constraint",
           "observation": "GET /(query-base)/streams/(stream)/records → HTTP 200; authorization present: true; redirect location present: false; instance selector present: false; explicit fields present: false; cursor present: false; sync token parameter present: true; next cursor present: false; next sync token present: true"
-        },
-        {
-          "source": "A blob reference with time outside the frozen grant",
-          "observation": "The frozen time grant could no longer fetch the blob."
-        },
-        {
-          "source": "A blob reference with time outside the frozen grant",
-          "observation": "GET /(query-base)/blobs/(blob) → HTTP 404; authorization present: true; redirect location present: false; instance selector present: true; explicit fields present: false; cursor present: false; sync token parameter present: false; next cursor present: false; next sync token present: false"
         }
       ],
       "testedOn": [
         {
           "caseId": "RS-22c/absent-or-invalid-time-excluded-everywhere",
-          "assertion": "Ordinary lists, record details and the arranged initial syncs under a frozen time constraint",
+          "assertion": "Valid records read, listed and synced under the same frozen time constraint",
           "exchanges": [
             {
               "evidenceIndex": 1,
-              "status": 404,
+              "status": 200,
               "operation": "GET /*/streams/*/records/*"
             },
             {
               "evidenceIndex": 2,
               "status": 200,
-              "operation": "GET /*/streams/*/records/*"
+              "operation": "GET /*/streams/*/records (query: limit)"
             },
             {
               "evidenceIndex": 3,
               "status": 200,
-              "operation": "GET /*/streams/*/records (query: limit)"
+              "operation": "GET /*/streams/*/records/*"
             },
             {
               "evidenceIndex": 4,
-              "status": 404,
-              "operation": "GET /*/streams/*/records/*"
-            },
-            {
-              "evidenceIndex": 5,
-              "status": 404,
-              "operation": "GET /*/streams/*/records/*"
-            },
-            {
-              "evidenceIndex": 6,
-              "status": 200,
-              "operation": "GET /*/streams/*/records/*"
-            },
-            {
-              "evidenceIndex": 7,
               "status": 200,
               "operation": "GET /*/streams/*/records (query: limit)"
             },
             {
-              "evidenceIndex": 8,
+              "evidenceIndex": 5,
               "status": 200,
               "operation": "GET /*/streams/*/records (query: changes_since, limit)"
-            }
-          ]
-        },
-        {
-          "caseId": "RS-22c/absent-or-invalid-time-excluded-everywhere",
-          "assertion": "Blob fetch under the same frozen time grant before and after its referencing record acquires an invalid time",
-          "exchanges": [
-            {
-              "evidenceIndex": 1,
-              "status": 404,
-              "operation": "GET /v1/blobs/* (query: instance_id)"
             }
           ]
         }
@@ -10081,39 +9840,31 @@
       "outcome": "pass",
       "evidence": [
         {
-          "source": "Reads under a time constraint",
-          "observation": "The record with an invalid leap second read as not found. A valid record under the same constraint was readable. An ordinary list included the valid witness and excluded records with invalid time. The record with a date-time in a date field read as not found. The record with a null value read as not found. A valid record under the same constraint was readable. An ordinary list included the valid witness and excluded records with invalid time. An incremental sync disclosed only records with a valid time."
+          "source": "Reads of records with an absent, null or invalid time under a time constraint",
+          "observation": "The record with an invalid leap second read as not found. An ordinary list excluded records with invalid time. The record with a date-time in a date field read as not found. The record with a null value read as not found. An ordinary list excluded records with invalid time. An incremental sync disclosed no record with an invalid time."
         },
         {
-          "source": "Reads under a time constraint",
+          "source": "Reads of records with an absent, null or invalid time under a time constraint",
           "observation": "GET /(query-base)/streams/(stream)/records/(record) → HTTP 404; authorization present: true; redirect location present: false; instance selector present: false; explicit fields present: false; cursor present: false; sync token parameter present: false; next cursor present: false; next sync token present: false"
         },
         {
-          "source": "Reads under a time constraint",
-          "observation": "GET /(query-base)/streams/(stream)/records/(record) → HTTP 200; authorization present: true; redirect location present: false; instance selector present: false; explicit fields present: false; cursor present: false; sync token parameter present: false; next cursor present: false; next sync token present: false"
-        },
-        {
-          "source": "Reads under a time constraint",
+          "source": "Reads of records with an absent, null or invalid time under a time constraint",
           "observation": "GET /(query-base)/streams/(stream)/records → HTTP 200; authorization present: true; redirect location present: false; instance selector present: false; explicit fields present: false; cursor present: false; sync token parameter present: false; next cursor present: false; next sync token present: false"
         },
         {
-          "source": "Reads under a time constraint",
+          "source": "Reads of records with an absent, null or invalid time under a time constraint",
           "observation": "GET /(query-base)/streams/(stream)/records/(record) → HTTP 404; authorization present: true; redirect location present: false; instance selector present: false; explicit fields present: false; cursor present: false; sync token parameter present: false; next cursor present: false; next sync token present: false"
         },
         {
-          "source": "Reads under a time constraint",
+          "source": "Reads of records with an absent, null or invalid time under a time constraint",
           "observation": "GET /(query-base)/streams/(stream)/records/(record) → HTTP 404; authorization present: true; redirect location present: false; instance selector present: false; explicit fields present: false; cursor present: false; sync token parameter present: false; next cursor present: false; next sync token present: false"
         },
         {
-          "source": "Reads under a time constraint",
-          "observation": "GET /(query-base)/streams/(stream)/records/(record) → HTTP 200; authorization present: true; redirect location present: false; instance selector present: false; explicit fields present: false; cursor present: false; sync token parameter present: false; next cursor present: false; next sync token present: false"
-        },
-        {
-          "source": "Reads under a time constraint",
+          "source": "Reads of records with an absent, null or invalid time under a time constraint",
           "observation": "GET /(query-base)/streams/(stream)/records → HTTP 200; authorization present: true; redirect location present: false; instance selector present: false; explicit fields present: false; cursor present: false; sync token parameter present: false; next cursor present: false; next sync token present: false"
         },
         {
-          "source": "Reads under a time constraint",
+          "source": "Reads of records with an absent, null or invalid time under a time constraint",
           "observation": "GET /(query-base)/streams/(stream)/records → HTTP 200; authorization present: true; redirect location present: false; instance selector present: false; explicit fields present: false; cursor present: false; sync token parameter present: true; next cursor present: false; next sync token present: true"
         },
         {
@@ -10138,12 +9889,12 @@
             {
               "evidenceIndex": 2,
               "status": 200,
-              "operation": "GET /*/streams/*/records/*"
+              "operation": "GET /*/streams/*/records (query: limit)"
             },
             {
               "evidenceIndex": 3,
-              "status": 200,
-              "operation": "GET /*/streams/*/records (query: limit)"
+              "status": 404,
+              "operation": "GET /*/streams/*/records/*"
             },
             {
               "evidenceIndex": 4,
@@ -10152,21 +9903,11 @@
             },
             {
               "evidenceIndex": 5,
-              "status": 404,
-              "operation": "GET /*/streams/*/records/*"
-            },
-            {
-              "evidenceIndex": 6,
-              "status": 200,
-              "operation": "GET /*/streams/*/records/*"
-            },
-            {
-              "evidenceIndex": 7,
               "status": 200,
               "operation": "GET /*/streams/*/records (query: limit)"
             },
             {
-              "evidenceIndex": 8,
+              "evidenceIndex": 6,
               "status": 200,
               "operation": "GET /*/streams/*/records (query: changes_since, limit)"
             }
@@ -11930,7 +11671,7 @@
       "testedOn": [
         {
           "caseId": "RS-21b/session-order-expansion-and-opaque-tokens",
-          "assertion": "The next_changes_since token, read raw and through percent, base64, base64url and hex decodings, checked for the fixture's record ids, a title and the instance handle (a short one only as a whole word in structured text), the stored created_at instants, and a numeric offset, position, page, seq, sequence, index, skip member.",
+          "assertion": "The next_changes_since token, read raw and through percent, base64, base64url and hex decodings, checked for the fixture's record ids, a title and the instance handle (a short one only in readable form, including an exact id and decimal position), the stored created_at instants, and a numeric offset, position, page, seq, sequence, index, skip member.",
           "exchanges": [
             {
               "evidenceIndex": 1,
@@ -11969,7 +11710,7 @@
       "testedOn": [
         {
           "caseId": "RS-21b/session-order-expansion-and-opaque-tokens",
-          "assertion": "The next_cursor token, read raw and through percent, base64, base64url and hex decodings, checked for the fixture's record ids, a title and the instance handle (a short one only as a whole word in structured text), the stored created_at instants, and a numeric offset, position, page, seq, sequence, index, skip member.",
+          "assertion": "The next_cursor token, read raw and through percent, base64, base64url and hex decodings, checked for the fixture's record ids, a title and the instance handle (a short one only in readable form, including an exact id and decimal position), the stored created_at instants, and a numeric offset, position, page, seq, sequence, index, skip member.",
           "exchanges": [
             {
               "evidenceIndex": 1,
@@ -11995,7 +11736,7 @@
     },
     {
       "outcome": "not-verified",
-      "missingInput": "A protocol decision for a continuation page of the session; the server expired it with 410 cursor_expired, which Core allows (lines 321, 2599), so no later page was served",
+      "missingInput": "A protocol decision for a continuation page of the session; the server expired it with 410 cursor_expired, which Core allows (lines 321, 2599), so it was not observed",
       "caseId": "8.L2255a/resumed-sync-freezes-writes-and-tracks-deletions@8.L2255a",
       "requirement": {
         "id": "8.L2255a",
@@ -12011,7 +11752,23 @@
     },
     {
       "outcome": "not-verified",
-      "missingInput": "A protocol decision for a continuation page of the session; the server expired it with 410 cursor_expired, which Core allows (lines 321, 2599), so no later page was served",
+      "missingInput": "A protocol decision for a continuation page of the session; the server expired it with 410 cursor_expired, which Core allows (lines 321, 2599), so it was not observed",
+      "caseId": "8.L2255a/resumed-sync-freezes-writes-and-tracks-deletions@8.12-17",
+      "requirement": {
+        "id": "8.12-17",
+        "coreLine": 2255,
+        "level": "must-not",
+        "role": "resource-server",
+        "evidenceMethod": "exchange",
+        "text": "Deletion is the exception: the resource server MUST NOT serve a record on a later page if the record was deleted after page 1.",
+        "trigger": {
+          "kind": "unconditional"
+        }
+      }
+    },
+    {
+      "outcome": "not-verified",
+      "missingInput": "A protocol decision for a continuation page of the session; the server expired it with 410 cursor_expired, which Core allows (lines 321, 2599), so it was not observed",
       "caseId": "8.L2255a/resumed-sync-freezes-writes-and-tracks-deletions@8.L2255d",
       "requirement": {
         "id": "8.L2255d",
@@ -12028,7 +11785,7 @@
     },
     {
       "outcome": "not-verified",
-      "missingInput": "A protocol decision for a continuation page of the session; the server expired it with 410 cursor_expired, which Core allows (lines 321, 2599), so no later page was served",
+      "missingInput": "A protocol decision for a continuation page of the session; the server expired it with 410 cursor_expired, which Core allows (lines 321, 2599), so it was not observed",
       "caseId": "8.L2255a/resumed-sync-freezes-writes-and-tracks-deletions@8.L2255e",
       "requirement": {
         "id": "8.L2255e",
@@ -12045,7 +11802,7 @@
     },
     {
       "outcome": "not-verified",
-      "missingInput": "A protocol decision for a continuation page of the session; the server expired it with 410 cursor_expired, which Core allows (lines 321, 2599), so no later page was served",
+      "missingInput": "A protocol decision for a continuation page of the session; the server expired it with 410 cursor_expired, which Core allows (lines 321, 2599), so it was not observed",
       "caseId": "8.L2255a/resumed-sync-freezes-writes-and-tracks-deletions@8.L2255f",
       "requirement": {
         "id": "8.L2255f",
@@ -12062,7 +11819,7 @@
     },
     {
       "outcome": "not-verified",
-      "missingInput": "A protocol decision for a continuation page of the session; the server expired it with 410 cursor_expired, which Core allows (lines 321, 2599), so no later page was served",
+      "missingInput": "A protocol decision for a continuation page of the session; the server expired it with 410 cursor_expired, which Core allows (lines 321, 2599), so it was not observed",
       "caseId": "8.L2255a/resumed-sync-freezes-writes-and-tracks-deletions@8.L2249a",
       "requirement": {
         "id": "8.L2249a",
@@ -12079,7 +11836,7 @@
     },
     {
       "outcome": "not-verified",
-      "missingInput": "A protocol decision for a continuation page of the session; the server expired it with 410 cursor_expired, which Core allows (lines 321, 2599), so no later page was served",
+      "missingInput": "A protocol decision for a continuation page of the session; the server expired it with 410 cursor_expired, which Core allows (lines 321, 2599), so it was not observed",
       "caseId": "8.L2255a/resumed-sync-freezes-writes-and-tracks-deletions@8.L2245e",
       "requirement": {
         "id": "8.L2245e",
@@ -12096,7 +11853,7 @@
     },
     {
       "outcome": "not-verified",
-      "missingInput": "A protocol decision for a continuation page of the session; the server expired it with 410 cursor_expired, which Core allows (lines 321, 2599), so no later page was served",
+      "missingInput": "A protocol decision for a continuation page of the session; the server expired it with 410 cursor_expired, which Core allows (lines 321, 2599), so it was not observed",
       "caseId": "8.L2255a/resumed-sync-freezes-writes-and-tracks-deletions@RS-21b",
       "requirement": {
         "id": "RS-21b",
@@ -15702,6 +15459,10 @@
           "observation": "GET /(query-base)/streams/(stream)/records → HTTP 200; authorization present: true; redirect location present: false; instance selector present: false; explicit fields present: false; cursor present: false; sync token parameter present: false; next cursor present: false; next sync token present: false"
         },
         {
+          "source": "Core HTTP 0.1 client request expand[]",
+          "observation": "GET /(query-base)/streams/(stream)/records → HTTP 400; authorization present: true; redirect location present: false; instance selector present: false; explicit fields present: false; cursor present: false; sync token parameter present: false; next cursor present: false; next sync token present: false"
+        },
+        {
           "source": "Core 0.1",
           "observation": "Core lines 2224–2225 and 2239 reject client expansion before declaration lookup. Owner expansion carries no client grant."
         }
@@ -15732,6 +15493,10 @@
         {
           "source": "Core HTTP 0.1 protected read",
           "observation": "GET /(query-base)/streams/(stream)/records → HTTP 200; authorization present: true; redirect location present: false; instance selector present: false; explicit fields present: false; cursor present: false; sync token parameter present: false; next cursor present: false; next sync token present: false"
+        },
+        {
+          "source": "Core HTTP 0.1 client request filter[created_at][gte]",
+          "observation": "GET /(query-base)/streams/(stream)/records → HTTP 400; authorization present: true; redirect location present: false; instance selector present: false; explicit fields present: false; cursor present: false; sync token parameter present: false; next cursor present: false; next sync token present: false"
         },
         {
           "source": "Core 0.1",
@@ -19166,7 +18931,7 @@
       "caseId": "AS-26/token-family-shared-credential-ending@AS-26",
       "outcome": "not-verified",
       "missingInput": "Owner-approved grants that share one credential, with one ended by owner action; the token stand-in issues one grant per credential",
-      "cause": "target",
+      "cause": "suite",
       "requirement": {
         "id": "AS-26",
         "coreLine": 2542,
@@ -19184,7 +18949,7 @@
       "caseId": "AS-26/token-family-shared-credential-ending@S10-revocation-7",
       "outcome": "not-verified",
       "missingInput": "Owner-approved grants that share one credential, with one ended by owner action; the token stand-in issues one grant per credential",
-      "cause": "target",
+      "cause": "suite",
       "requirement": {
         "id": "S10-revocation-7",
         "coreLine": 2777,
@@ -19203,7 +18968,7 @@
       "caseId": "P4-3/token-family-receipt-time-view@P4-3",
       "outcome": "not-verified",
       "missingInput": "An owner receipt view showing the receipt time recorded for an erasure instruction and the deletion date it implies",
-      "cause": "target",
+      "cause": "suite",
       "requirement": {
         "id": "P4-3",
         "coreLine": 2670,
@@ -19223,7 +18988,7 @@
       "caseId": "P4-3/token-family-receipt-time-view@P4-4",
       "outcome": "not-verified",
       "missingInput": "An owner receipt view showing the receipt time recorded for an erasure instruction and the deletion date it implies",
-      "cause": "target",
+      "cause": "suite",
       "requirement": {
         "id": "P4-4",
         "coreLine": 2670,
@@ -19243,7 +19008,7 @@
       "caseId": "P4-3/token-family-receipt-time-view@S10-revocation-15",
       "outcome": "not-verified",
       "missingInput": "An owner receipt view showing the receipt time recorded for an erasure instruction and the deletion date it implies",
-      "cause": "target",
+      "cause": "suite",
       "requirement": {
         "id": "S10-revocation-15",
         "coreLine": 2781,
@@ -19263,7 +19028,7 @@
       "caseId": "S10-revocation-19/token-family-retry-authorizes-no-new-disposition",
       "outcome": "not-verified",
       "missingInput": "A matching retry, by the client that recorded a revocation, that carries a new scope, disposition or report with the revoked credential",
-      "cause": "target",
+      "cause": "suite",
       "requirement": {
         "id": "S10-revocation-19",
         "coreLine": 2783,
@@ -19282,7 +19047,7 @@
       "caseId": "AS-44a/token-family-restored-history-fails-closed@AS-44a",
       "outcome": "not-verified",
       "missingInput": "A restore fixture: the terminal-event history restored from a backup or with a lost suffix, through a declared restore path, followed by lifecycle queries, introspection and refresh",
-      "cause": "target",
+      "cause": "suite",
       "requirement": {
         "id": "AS-44a",
         "coreLine": 2560,
@@ -19300,7 +19065,7 @@
       "caseId": "AS-44a/token-family-restored-history-fails-closed@AS-44d",
       "outcome": "not-verified",
       "missingInput": "A restore fixture: the terminal-event history restored from a backup or with a lost suffix, through a declared restore path, followed by lifecycle queries, introspection and refresh",
-      "cause": "target",
+      "cause": "suite",
       "requirement": {
         "id": "AS-44d",
         "coreLine": 2560,
@@ -19318,7 +19083,7 @@
       "caseId": "AS-44a/token-family-restored-history-fails-closed@AS-44e",
       "outcome": "not-verified",
       "missingInput": "A restore fixture: the terminal-event history restored from a backup or with a lost suffix, through a declared restore path, followed by lifecycle queries, introspection and refresh",
-      "cause": "target",
+      "cause": "suite",
       "requirement": {
         "id": "AS-44e",
         "coreLine": 2560,
@@ -19338,7 +19103,7 @@
       "caseId": "AS-44a/token-family-restored-history-fails-closed@D4-1",
       "outcome": "not-verified",
       "missingInput": "A restore fixture: the terminal-event history restored from a backup or with a lost suffix, through a declared restore path, followed by lifecycle queries, introspection and refresh",
-      "cause": "target",
+      "cause": "suite",
       "requirement": {
         "id": "D4-1",
         "coreLine": 2689,
@@ -19358,7 +19123,7 @@
       "caseId": "AS-44a/token-family-restored-history-fails-closed@D4-3",
       "outcome": "not-verified",
       "missingInput": "A restore fixture: the terminal-event history restored from a backup or with a lost suffix, through a declared restore path, followed by lifecycle queries, introspection and refresh",
-      "cause": "target",
+      "cause": "suite",
       "requirement": {
         "id": "D4-3",
         "coreLine": 2689,
@@ -19376,7 +19141,7 @@
       "caseId": "AS-44a/token-family-restored-history-fails-closed@D4-6",
       "outcome": "not-verified",
       "missingInput": "A restore fixture: the terminal-event history restored from a backup or with a lost suffix, through a declared restore path, followed by lifecycle queries, introspection and refresh",
-      "cause": "target",
+      "cause": "suite",
       "requirement": {
         "id": "D4-6",
         "coreLine": 2689,
@@ -19396,7 +19161,7 @@
       "caseId": "AS-44a/token-family-restored-history-fails-closed@D4-7",
       "outcome": "not-verified",
       "missingInput": "A restore fixture: the terminal-event history restored from a backup or with a lost suffix, through a declared restore path, followed by lifecycle queries, introspection and refresh",
-      "cause": "target",
+      "cause": "suite",
       "requirement": {
         "id": "D4-7",
         "coreLine": 2689,
@@ -19414,7 +19179,7 @@
       "caseId": "AS-44a/token-family-restored-history-fails-closed@D4-8",
       "outcome": "not-verified",
       "missingInput": "A restore fixture: the terminal-event history restored from a backup or with a lost suffix, through a declared restore path, followed by lifecycle queries, introspection and refresh",
-      "cause": "target",
+      "cause": "suite",
       "requirement": {
         "id": "D4-8",
         "coreLine": 2689,
@@ -19434,7 +19199,7 @@
       "caseId": "AS-44a/token-family-restored-history-fails-closed@D4-9",
       "outcome": "not-verified",
       "missingInput": "A restore fixture: the terminal-event history restored from a backup or with a lost suffix, through a declared restore path, followed by lifecycle queries, introspection and refresh",
-      "cause": "target",
+      "cause": "suite",
       "requirement": {
         "id": "D4-9",
         "coreLine": 2689,
@@ -19454,7 +19219,7 @@
       "caseId": "AS-44a/token-family-restored-history-fails-closed@D4-10",
       "outcome": "not-verified",
       "missingInput": "A restore fixture: the terminal-event history restored from a backup or with a lost suffix, through a declared restore path, followed by lifecycle queries, introspection and refresh",
-      "cause": "target",
+      "cause": "suite",
       "requirement": {
         "id": "D4-10",
         "coreLine": 2689,
@@ -19472,7 +19237,7 @@
       "caseId": "AS-44g/token-family-history-unavailable-owner-requests@AS-44g",
       "outcome": "not-verified",
       "missingInput": "A fixture that takes the terminal-event history out of service, sends an owner revocation, disposition or erasure request, then re-establishes the history",
-      "cause": "target",
+      "cause": "suite",
       "requirement": {
         "id": "AS-44g",
         "coreLine": 2560,
@@ -19492,7 +19257,7 @@
       "caseId": "AS-44g/token-family-history-unavailable-owner-requests@7.23-22b",
       "outcome": "not-verified",
       "missingInput": "A fixture that takes the terminal-event history out of service, sends an owner revocation, disposition or erasure request, then re-establishes the history",
-      "cause": "target",
+      "cause": "suite",
       "requirement": {
         "id": "7.23-22b",
         "coreLine": 1826,
@@ -19511,7 +19276,7 @@
       "caseId": "AS-44g/token-family-history-unavailable-owner-requests@7.23-23b",
       "outcome": "not-verified",
       "missingInput": "A fixture that takes the terminal-event history out of service, sends an owner revocation, disposition or erasure request, then re-establishes the history",
-      "cause": "target",
+      "cause": "suite",
       "requirement": {
         "id": "7.23-23b",
         "coreLine": 1826,
@@ -19530,7 +19295,7 @@
       "caseId": "AS-44g/token-family-history-unavailable-owner-requests@D4-4",
       "outcome": "not-verified",
       "missingInput": "A fixture that takes the terminal-event history out of service, sends an owner revocation, disposition or erasure request, then re-establishes the history",
-      "cause": "target",
+      "cause": "suite",
       "requirement": {
         "id": "D4-4",
         "coreLine": 2689,
@@ -19548,7 +19313,7 @@
       "caseId": "D1-1/token-family-restore-across-issuance-paths@D1-1",
       "outcome": "not-verified",
       "missingInput": "A restore fixture: a backup in which an acknowledged revocation's grant and tokens are live, restored, then refresh, code and device exchanges, minted-token re-delivery, a package fan-out call, a lifecycle write and introspection",
-      "cause": "target",
+      "cause": "suite",
       "requirement": {
         "id": "D1-1",
         "coreLine": 2685,
@@ -19566,7 +19331,7 @@
       "caseId": "D1-1/token-family-restore-across-issuance-paths@D1-2",
       "outcome": "not-verified",
       "missingInput": "A restore fixture: a backup in which an acknowledged revocation's grant and tokens are live, restored, then refresh, code and device exchanges, minted-token re-delivery, a package fan-out call, a lifecycle write and introspection",
-      "cause": "target",
+      "cause": "suite",
       "requirement": {
         "id": "D1-2",
         "coreLine": 2685,
@@ -19584,7 +19349,7 @@
       "caseId": "D1-1/token-family-restore-across-issuance-paths@D1-4",
       "outcome": "not-verified",
       "missingInput": "A restore fixture: a backup in which an acknowledged revocation's grant and tokens are live, restored, then refresh, code and device exchanges, minted-token re-delivery, a package fan-out call, a lifecycle write and introspection",
-      "cause": "target",
+      "cause": "suite",
       "requirement": {
         "id": "D1-4",
         "coreLine": 2685,
@@ -19602,7 +19367,7 @@
       "caseId": "D1-1/token-family-restore-across-issuance-paths@D1a-1",
       "outcome": "not-verified",
       "missingInput": "A restore fixture: a backup in which an acknowledged revocation's grant and tokens are live, restored, then refresh, code and device exchanges, minted-token re-delivery, a package fan-out call, a lifecycle write and introspection",
-      "cause": "target",
+      "cause": "suite",
       "requirement": {
         "id": "D1a-1",
         "coreLine": 2686,
@@ -19620,7 +19385,7 @@
       "caseId": "D1-1/token-family-restore-across-issuance-paths@D1a-2",
       "outcome": "not-verified",
       "missingInput": "A restore fixture: a backup in which an acknowledged revocation's grant and tokens are live, restored, then refresh, code and device exchanges, minted-token re-delivery, a package fan-out call, a lifecycle write and introspection",
-      "cause": "target",
+      "cause": "suite",
       "requirement": {
         "id": "D1a-2",
         "coreLine": 2686,
@@ -19638,7 +19403,7 @@
       "caseId": "D1-1/token-family-restore-across-issuance-paths@D1a-3",
       "outcome": "not-verified",
       "missingInput": "A restore fixture: a backup in which an acknowledged revocation's grant and tokens are live, restored, then refresh, code and device exchanges, minted-token re-delivery, a package fan-out call, a lifecycle write and introspection",
-      "cause": "target",
+      "cause": "suite",
       "requirement": {
         "id": "D1a-3",
         "coreLine": 2686,
@@ -19656,7 +19421,7 @@
       "caseId": "D1-1/token-family-restore-across-issuance-paths@D1a-4",
       "outcome": "not-verified",
       "missingInput": "A restore fixture: a backup in which an acknowledged revocation's grant and tokens are live, restored, then refresh, code and device exchanges, minted-token re-delivery, a package fan-out call, a lifecycle write and introspection",
-      "cause": "target",
+      "cause": "suite",
       "requirement": {
         "id": "D1a-4",
         "coreLine": 2686,
@@ -19674,7 +19439,7 @@
       "caseId": "D1-1/token-family-restore-across-issuance-paths@D1a-6",
       "outcome": "not-verified",
       "missingInput": "A restore fixture: a backup in which an acknowledged revocation's grant and tokens are live, restored, then refresh, code and device exchanges, minted-token re-delivery, a package fan-out call, a lifecycle write and introspection",
-      "cause": "target",
+      "cause": "suite",
       "requirement": {
         "id": "D1a-6",
         "coreLine": 2686,
@@ -19691,7 +19456,7 @@
       "caseId": "D1-1/token-family-restore-across-issuance-paths@D1a-8",
       "outcome": "not-verified",
       "missingInput": "A restore fixture: a backup in which an acknowledged revocation's grant and tokens are live, restored, then refresh, code and device exchanges, minted-token re-delivery, a package fan-out call, a lifecycle write and introspection",
-      "cause": "target",
+      "cause": "suite",
       "requirement": {
         "id": "D1a-8",
         "coreLine": 2686,
@@ -19711,7 +19476,7 @@
       "caseId": "D4-2/token-family-durability-statement-matches-exercise@D4-2",
       "outcome": "not-verified",
       "missingInput": "The AS's published durability statement, to compare with the failure domains and rollback path a history-loss fixture exercises",
-      "cause": "target",
+      "cause": "suite",
       "requirement": {
         "id": "D4-2",
         "coreLine": 2689,
@@ -19729,7 +19494,7 @@
       "caseId": "D4-2/token-family-durability-statement-matches-exercise@7.23-2",
       "outcome": "not-verified",
       "missingInput": "The AS's published durability statement, to compare with the failure domains and rollback path a history-loss fixture exercises",
-      "cause": "target",
+      "cause": "suite",
       "requirement": {
         "id": "7.23-2",
         "coreLine": 1814,
@@ -19746,7 +19511,7 @@
       "caseId": "D4-2/token-family-durability-statement-matches-exercise@7.23-30",
       "outcome": "not-verified",
       "missingInput": "The AS's published durability statement, to compare with the failure domains and rollback path a history-loss fixture exercises",
-      "cause": "target",
+      "cause": "suite",
       "requirement": {
         "id": "7.23-30",
         "coreLine": 1828,
@@ -19763,7 +19528,7 @@
       "caseId": "D4-2/token-family-durability-statement-matches-exercise@7.23-31",
       "outcome": "not-verified",
       "missingInput": "The AS's published durability statement, to compare with the failure domains and rollback path a history-loss fixture exercises",
-      "cause": "target",
+      "cause": "suite",
       "requirement": {
         "id": "7.23-31",
         "coreLine": 1828,
@@ -19782,7 +19547,7 @@
       "caseId": "D4-2/token-family-durability-statement-matches-exercise@7.23-32",
       "outcome": "not-verified",
       "missingInput": "The AS's published durability statement, to compare with the failure domains and rollback path a history-loss fixture exercises",
-      "cause": "target",
+      "cause": "suite",
       "requirement": {
         "id": "7.23-32",
         "coreLine": 1828,
@@ -19801,7 +19566,7 @@
       "caseId": "AS-44b/token-family-events-recorded-before-disclosure",
       "outcome": "not-verified",
       "missingInput": "A durable event store observed before each response that discloses or relies on a lifecycle event, and the grant and instruction identifiers issued across restarts",
-      "cause": "target",
+      "cause": "suite",
       "requirement": {
         "id": "AS-44b",
         "coreLine": 2560,
@@ -19819,7 +19584,7 @@
       "caseId": "AS-44h/token-family-per-grant-results",
       "outcome": "not-verified",
       "missingInput": "An owner action that ends several grants at once, with the result recorded for each grant",
-      "cause": "target",
+      "cause": "suite",
       "requirement": {
         "id": "AS-44h",
         "coreLine": 2560,
@@ -19839,7 +19604,7 @@
       "caseId": "7-1718-0/token-digests-at-rest",
       "outcome": "not-verified",
       "missingInput": "Inspection of the AS's token store, to see the representation it keeps for each issued token",
-      "cause": "target",
+      "cause": "suite",
       "requirement": {
         "id": "7-1718-0",
         "coreLine": 1718,
@@ -19856,7 +19621,7 @@
       "caseId": "7.23-36b/token-history-compaction",
       "outcome": "not-verified",
       "missingInput": "A control that compacts the AS's resolved history to terminal records, then a restore, replay or later issuance attempt against the compacted history",
-      "cause": "target",
+      "cause": "suite",
       "requirement": {
         "id": "7.23-36b",
         "coreLine": 1829,
@@ -19875,7 +19640,7 @@
       "caseId": "7-1822-0/token-family-processing-stop-time",
       "outcome": "not-verified",
       "missingInput": "A processing stop time the owner was shown, and processing authority the AS returned before or after that time",
-      "cause": "target",
+      "cause": "suite",
       "requirement": {
         "id": "7-1822-0",
         "coreLine": 1822,
@@ -25063,14 +24828,9 @@
     },
     {
       "caseId": "AS-53/minimum-validates-field-members-and-ceiling@6.14-1",
-      "outcome": "fail",
-      "detail": "The observed behavior failed this check. A valid minimum reaches review. Empty, unknown, repeated, undeclared and outside-ceiling field minima are refused.",
-      "evidence": [
-        {
-          "source": "AS-53/minimum-validates-field-members-and-ceiling",
-          "observation": "A valid minimum reaches review. Empty, unknown, repeated, undeclared and outside-ceiling field minima are refused."
-        }
-      ],
+      "outcome": "not-verified",
+      "missingInput": "An owner review of the pending request (review answered 400)",
+      "cause": "target",
       "requirement": {
         "coreLine": 1248,
         "evidenceMethod": "exchange",
@@ -25084,6 +24844,7 @@
       },
       "legacy": {
         "caseId": "AS-53/minimum-validates-field-members-and-ceiling",
+        "perRecord": true,
         "partial": {
           "scope": "statement",
           "reason": "The operation order of ceiling, narrowing and minimum checks is internal; the AS must state its order."
@@ -25400,14 +25161,9 @@
     },
     {
       "caseId": "AS-53/minimum-validates-field-members-and-ceiling@6.15-1",
-      "outcome": "fail",
-      "detail": "The observed behavior failed this check. A valid minimum reaches review. Empty, unknown, repeated, undeclared and outside-ceiling field minima are refused.",
-      "evidence": [
-        {
-          "source": "AS-53/minimum-validates-field-members-and-ceiling",
-          "observation": "A valid minimum reaches review. Empty, unknown, repeated, undeclared and outside-ceiling field minima are refused."
-        }
-      ],
+      "outcome": "not-verified",
+      "missingInput": "An owner review of the pending request (review answered 400)",
+      "cause": "target",
       "requirement": {
         "coreLine": 1258,
         "evidenceMethod": "exchange",
@@ -25420,19 +25176,15 @@
         }
       },
       "legacy": {
-        "caseId": "AS-53/minimum-validates-field-members-and-ceiling"
+        "caseId": "AS-53/minimum-validates-field-members-and-ceiling",
+        "perRecord": true
       }
     },
     {
       "caseId": "AS-53/minimum-validates-field-members-and-ceiling@6.15-2",
-      "outcome": "fail",
-      "detail": "The observed behavior failed this check. A valid minimum reaches review. Empty, unknown, repeated, undeclared and outside-ceiling field minima are refused.",
-      "evidence": [
-        {
-          "source": "AS-53/minimum-validates-field-members-and-ceiling",
-          "observation": "A valid minimum reaches review. Empty, unknown, repeated, undeclared and outside-ceiling field minima are refused."
-        }
-      ],
+      "outcome": "not-verified",
+      "missingInput": "An owner review of the pending request (review answered 400)",
+      "cause": "target",
       "requirement": {
         "coreLine": 1258,
         "evidenceMethod": "exchange",
@@ -25445,19 +25197,15 @@
         }
       },
       "legacy": {
-        "caseId": "AS-53/minimum-validates-field-members-and-ceiling"
+        "caseId": "AS-53/minimum-validates-field-members-and-ceiling",
+        "perRecord": true
       }
     },
     {
       "caseId": "AS-53/minimum-validates-field-members-and-ceiling@6.15-3",
-      "outcome": "fail",
-      "detail": "The observed behavior failed this check. A valid minimum reaches review. Empty, unknown, repeated, undeclared and outside-ceiling field minima are refused.",
-      "evidence": [
-        {
-          "source": "AS-53/minimum-validates-field-members-and-ceiling",
-          "observation": "A valid minimum reaches review. Empty, unknown, repeated, undeclared and outside-ceiling field minima are refused."
-        }
-      ],
+      "outcome": "not-verified",
+      "missingInput": "An owner review of the pending request (review answered 400)",
+      "cause": "target",
       "requirement": {
         "coreLine": 1258,
         "evidenceMethod": "exchange",
@@ -25472,7 +25220,8 @@
         }
       },
       "legacy": {
-        "caseId": "AS-53/minimum-validates-field-members-and-ceiling"
+        "caseId": "AS-53/minimum-validates-field-members-and-ceiling",
+        "perRecord": true
       }
     },
     {
@@ -25526,8 +25275,8 @@
     {
       "caseId": "AS-53/minimum-validates-time-window-and-capability@6.15-6",
       "outcome": "not-verified",
-      "cause": "suite",
-      "missingInput": "A recorded exchange from the same run that decides 6.15-6; AS-53/minimum-validates-time-window-and-capability passed without recording one",
+      "missingInput": "An owner review of the pending request (review answered 400)",
+      "cause": "target",
       "requirement": {
         "coreLine": 1262,
         "evidenceMethod": "exchange",
@@ -25542,14 +25291,15 @@
         }
       },
       "legacy": {
-        "caseId": "AS-53/minimum-validates-time-window-and-capability"
+        "caseId": "AS-53/minimum-validates-time-window-and-capability",
+        "perRecord": true
       }
     },
     {
       "caseId": "AS-53/minimum-validates-time-window-and-capability@6.15-7",
       "outcome": "not-verified",
-      "cause": "suite",
-      "missingInput": "A recorded exchange from the same run that decides 6.15-7; AS-53/minimum-validates-time-window-and-capability passed without recording one",
+      "missingInput": "An owner review of the pending request (review answered 400)",
+      "cause": "target",
       "requirement": {
         "coreLine": 1262,
         "evidenceMethod": "exchange",
@@ -25565,50 +25315,19 @@
       },
       "legacy": {
         "caseId": "AS-53/minimum-validates-time-window-and-capability",
+        "perRecord": true,
         "partial": {
           "scope": "sample",
           "reason": "Date-time grammar and private capability variants are other instances of the same type rule."
         },
-        "gapNote": "Exercises date minimum errors and an untimed stream. Run the corresponding date-time minimum grammar and private declaration capability variants separately."
-      }
-    },
-    {
-      "caseId": "AS-53/minimum-time-window-requires-declared-time-field@6.15-7",
-      "outcome": "fail",
-      "detail": "The observed behavior failed this check. The same untimed stream reaches review without a minimum window and is refused with one.",
-      "evidence": [
-        {
-          "source": "AS-53/minimum-time-window-requires-declared-time-field",
-          "observation": "The same untimed stream reaches review without a minimum window and is refused with one."
-        }
-      ],
-      "requirement": {
-        "coreLine": 1262,
-        "evidenceMethod": "exchange",
-        "id": "6.15-7",
-        "level": "must",
-        "role": "authorization-server",
-        "text": "Each bound MUST have the type of the stream's retained `consent_time_field` and MUST be valid under [Time constraint semantics](#time-constraint-semantics).",
-        "trigger": {
-          "condition": "A supplied `minimum.time_range`",
-          "coreLine": 1262,
-          "kind": "core-condition"
-        }
-      },
-      "legacy": {
-        "caseId": "AS-53/minimum-time-window-requires-declared-time-field",
-        "partial": {
-          "scope": "sample",
-          "reason": "Date-time grammar and private capability variants are other instances of the same type rule."
-        },
-        "gapNote": "Exercises date minimum errors and an untimed stream. Run the corresponding date-time minimum grammar and private declaration capability variants separately."
+        "gapNote": "Exercises date minimum errors against a retained date consent_time_field, including a date-time range and date-time minimum on it, which only the declaration makes wrong, beside a valid date-bounded request. Under per-owner declaration acceptance that variant fails only on a client-visible refusal beside its accepted control or a grant issued in review; otherwise it is Not verified, because the suite does not establish the privacy equivalence of Core 1216, 1228 and 1232. A stream with no consent_time_field is a different duty (6.15-9). Run the corresponding date-time minimum grammar and private declaration capability variants separately."
       }
     },
     {
       "caseId": "AS-53/minimum-validates-time-window-and-capability@6.15-8",
       "outcome": "not-verified",
-      "cause": "suite",
-      "missingInput": "A recorded exchange from the same run that decides 6.15-8; AS-53/minimum-validates-time-window-and-capability passed without recording one",
+      "missingInput": "An owner review of the pending request (review answered 400)",
+      "cause": "target",
       "requirement": {
         "coreLine": 1262,
         "evidenceMethod": "exchange",
@@ -25623,14 +25342,15 @@
         }
       },
       "legacy": {
-        "caseId": "AS-53/minimum-validates-time-window-and-capability"
+        "caseId": "AS-53/minimum-validates-time-window-and-capability",
+        "perRecord": true
       }
     },
     {
       "caseId": "AS-53/minimum-validates-time-window-and-capability@6.15-9",
       "outcome": "not-verified",
-      "cause": "suite",
-      "missingInput": "A recorded exchange from the same run that decides 6.15-9; AS-53/minimum-validates-time-window-and-capability passed without recording one",
+      "missingInput": "An owner review of the pending request (review answered 400)",
+      "cause": "target",
       "requirement": {
         "coreLine": 1262,
         "evidenceMethod": "exchange",
@@ -25644,6 +25364,7 @@
       },
       "legacy": {
         "caseId": "AS-53/minimum-validates-time-window-and-capability",
+        "perRecord": true,
         "partial": {
           "scope": "sample",
           "reason": "Private capability variants are other instances of the same window rule."
@@ -25653,14 +25374,9 @@
     },
     {
       "caseId": "AS-53/minimum-time-window-requires-declared-time-field@6.15-9",
-      "outcome": "fail",
-      "detail": "The observed behavior failed this check. The same untimed stream reaches review without a minimum window and is refused with one.",
-      "evidence": [
-        {
-          "source": "AS-53/minimum-time-window-requires-declared-time-field",
-          "observation": "The same untimed stream reaches review without a minimum window and is refused with one."
-        }
-      ],
+      "outcome": "not-verified",
+      "missingInput": "An owner review of the pending request (review answered 400)",
+      "cause": "target",
       "requirement": {
         "coreLine": 1262,
         "evidenceMethod": "exchange",
@@ -25674,6 +25390,7 @@
       },
       "legacy": {
         "caseId": "AS-53/minimum-time-window-requires-declared-time-field",
+        "perRecord": true,
         "partial": {
           "scope": "sample",
           "reason": "Private capability variants are other instances of the same window rule."
@@ -25726,14 +25443,9 @@
     },
     {
       "caseId": "AS-53/minimum-validates-field-members-and-ceiling@6.15-16",
-      "outcome": "fail",
-      "detail": "The observed behavior failed this check. A valid minimum reaches review. Empty, unknown, repeated, undeclared and outside-ceiling field minima are refused.",
-      "evidence": [
-        {
-          "source": "AS-53/minimum-validates-field-members-and-ceiling",
-          "observation": "A valid minimum reaches review. Empty, unknown, repeated, undeclared and outside-ceiling field minima are refused."
-        }
-      ],
+      "outcome": "not-verified",
+      "missingInput": "An owner review of the pending request (review answered 400)",
+      "cause": "target",
       "requirement": {
         "coreLine": 1270,
         "evidenceMethod": "exchange",
@@ -25746,14 +25458,15 @@
         }
       },
       "legacy": {
-        "caseId": "AS-53/minimum-validates-field-members-and-ceiling"
+        "caseId": "AS-53/minimum-validates-field-members-and-ceiling",
+        "perRecord": true
       }
     },
     {
       "caseId": "AS-53/minimum-validates-time-window-and-capability@6.15-16",
       "outcome": "not-verified",
-      "cause": "suite",
-      "missingInput": "A recorded exchange from the same run that decides 6.15-16; AS-53/minimum-validates-time-window-and-capability passed without recording one",
+      "missingInput": "An owner review of the pending request (review answered 400)",
+      "cause": "target",
       "requirement": {
         "coreLine": 1270,
         "evidenceMethod": "exchange",
@@ -25766,7 +25479,8 @@
         }
       },
       "legacy": {
-        "caseId": "AS-53/minimum-validates-time-window-and-capability"
+        "caseId": "AS-53/minimum-validates-time-window-and-capability",
+        "perRecord": true
       }
     },
     {
@@ -25824,36 +25538,6 @@
       },
       "legacy": {
         "caseId": "AS-52/private-review-finishes-before-client-denial",
-        "partial": {
-          "scope": "distinct",
-          "reason": "A privately accepted declaration whose minimum cannot be met is a separate combined path; an exchange against an operator fixture shows the outcome."
-        },
-        "gapNote": "Covers public minimum syntax and separate authenticated ineligibility. Use a privately accepted declaration whose minimum cannot be met to observe this combined path."
-      }
-    },
-    {
-      "caseId": "AS-53/minimum-validates-field-members-and-ceiling@6.15-17",
-      "outcome": "fail",
-      "detail": "The observed behavior failed this check. A valid minimum reaches review. Empty, unknown, repeated, undeclared and outside-ceiling field minima are refused.",
-      "evidence": [
-        {
-          "source": "AS-53/minimum-validates-field-members-and-ceiling",
-          "observation": "A valid minimum reaches review. Empty, unknown, repeated, undeclared and outside-ceiling field minima are refused."
-        }
-      ],
-      "requirement": {
-        "coreLine": 1270,
-        "evidenceMethod": "exchange",
-        "id": "6.15-17",
-        "level": "must",
-        "role": "authorization-server",
-        "text": "The AS MUST apply [Authorization privacy boundary](#authorization-privacy) to each check.",
-        "trigger": {
-          "kind": "unconditional"
-        }
-      },
-      "legacy": {
-        "caseId": "AS-53/minimum-validates-field-members-and-ceiling",
         "partial": {
           "scope": "distinct",
           "reason": "A privately accepted declaration whose minimum cannot be met is a separate combined path; an exchange against an operator fixture shows the outcome."
@@ -32240,54 +31924,6 @@
       }
     },
     {
-      "caseId": "8.12-17/append_only-record-deleted-after-page-one-is-not-served-later@8.12-17",
-      "outcome": "not-verified",
-      "missingInput": "Requires a fresh append_only recordOperatorFixture.",
-      "requirement": {
-        "id": "8.12-17",
-        "coreLine": 2255,
-        "level": "must-not",
-        "role": "resource-server",
-        "evidenceMethod": "exchange",
-        "text": "Deletion is the exception: the resource server MUST NOT serve a record on a later page if the record was deleted after page 1.",
-        "trigger": {
-          "kind": "unconditional"
-        }
-      },
-      "legacy": {
-        "caseId": "8.12-17/append_only-record-deleted-after-page-one-is-not-served-later",
-        "partial": {
-          "scope": "sample",
-          "reason": "Same deletion exception; client sessions are more instances."
-        },
-        "gapNote": "Deletes a not-yet-served record after page one of an owner changes_since session on each stream semantics and checks later pages. Client-token sessions and deletion followed by reinsertion during the session are unobserved. See 8.12-28 for the next session."
-      }
-    },
-    {
-      "caseId": "8.12-17/mutable_state-record-deleted-after-page-one-is-not-served-later@8.12-17",
-      "outcome": "not-verified",
-      "missingInput": "Requires a fresh mutable_state recordOperatorFixture.",
-      "requirement": {
-        "id": "8.12-17",
-        "coreLine": 2255,
-        "level": "must-not",
-        "role": "resource-server",
-        "evidenceMethod": "exchange",
-        "text": "Deletion is the exception: the resource server MUST NOT serve a record on a later page if the record was deleted after page 1.",
-        "trigger": {
-          "kind": "unconditional"
-        }
-      },
-      "legacy": {
-        "caseId": "8.12-17/mutable_state-record-deleted-after-page-one-is-not-served-later",
-        "partial": {
-          "scope": "sample",
-          "reason": "Same deletion exception; client sessions are more instances."
-        },
-        "gapNote": "Deletes a not-yet-served record after page one of an owner changes_since session on each stream semantics and checks later pages. Client-token sessions and deletion followed by reinsertion during the session are unobserved. See 8.12-28 for the next session."
-      }
-    },
-    {
       "caseId": "RS-23/single-record-needs-explicit-instance-for-fan-in@8.13-2",
       "outcome": "not-verified",
       "missingInput": "Requires a grant with at least two instance handles for one disposable stream.",
@@ -35981,7 +35617,7 @@
       "testedOn": [
         {
           "caseId": "RS-21b/session-order-expansion-and-opaque-tokens",
-          "assertion": "The next_changes_since token, read raw and through percent, base64, base64url and hex decodings, checked for the fixture's record ids, a title and the instance handle (a short one only as a whole word in structured text), the stored created_at instants, and a numeric offset, position, page, seq, sequence, index, skip member.",
+          "assertion": "The next_changes_since token, read raw and through percent, base64, base64url and hex decodings, checked for the fixture's record ids, a title and the instance handle (a short one only in readable form, including an exact id and decimal position), the stored created_at instants, and a numeric offset, position, page, seq, sequence, index, skip member.",
           "exchanges": [
             {
               "evidenceIndex": 1,
@@ -36036,7 +35672,7 @@
       "testedOn": [
         {
           "caseId": "RS-21b/session-order-expansion-and-opaque-tokens",
-          "assertion": "The next_cursor token, read raw and through percent, base64, base64url and hex decodings, checked for the fixture's record ids, a title and the instance handle (a short one only as a whole word in structured text), the stored created_at instants, and a numeric offset, position, page, seq, sequence, index, skip member.",
+          "assertion": "The next_cursor token, read raw and through percent, base64, base64url and hex decodings, checked for the fixture's record ids, a title and the instance handle (a short one only in readable form, including an exact id and decimal position), the stored created_at instants, and a numeric offset, position, page, seq, sequence, index, skip member.",
           "exchanges": [
             {
               "evidenceIndex": 1,
@@ -40952,8 +40588,11 @@
       "caseIds": [
         "AS-27b/authorization-family-typed-time-bounds@6.11-14"
       ],
-      "outcome": "fail",
-      "missingInputs": []
+      "outcome": "not-verified",
+      "missingInputs": [
+        "Privacy equivalence (Core 1216, 1228, 1232) is not established by the suite: it does not show identical observable answers to an ordinary owner decline on every supported entry point, including a noninteractive one. Entry points observed: none. Undecided: Owner review of Request 8 on the authorization request: An owner review of the pending request (review answered 400)."
+      ],
+      "cause": "target"
     },
     {
       "record": {
@@ -40971,8 +40610,11 @@
       "caseIds": [
         "AS-27b/authorization-family-typed-time-bounds@6.R1202-1"
       ],
-      "outcome": "fail",
-      "missingInputs": []
+      "outcome": "not-verified",
+      "missingInputs": [
+        "Privacy equivalence (Core 1216, 1228, 1232) is not established by the suite: it does not show identical observable answers to an ordinary owner decline on every supported entry point, including a noninteractive one. Entry points observed: none. Undecided: Owner review of Request 3 on the authorization request: An owner review of the pending request (review answered 400); Owner review of Request 5 on the authorization request: An owner review of the pending request (review answered 400)."
+      ],
+      "cause": "target"
     },
     {
       "record": {
@@ -41009,8 +40651,11 @@
       "caseIds": [
         "AS-27b/authorization-family-typed-time-bounds@6.11-17"
       ],
-      "outcome": "fail",
-      "missingInputs": []
+      "outcome": "not-verified",
+      "missingInputs": [
+        "Privacy equivalence (Core 1216, 1228, 1232) is not established by the suite: it does not show identical observable answers to an ordinary owner decline on every supported entry point, including a noninteractive one. Entry points observed: none. Undecided: Owner review of Request 3 on the authorization request: An owner review of the pending request (review answered 400); Owner review of Request 5 on the authorization request: An owner review of the pending request (review answered 400)."
+      ],
+      "cause": "target"
     },
     {
       "record": {
@@ -42088,8 +41733,12 @@
         "AS-53/minimum-validates-field-members-and-ceiling@6.14-1",
         "AS-51/floor-and-recipient-terms-bind-review-and-retained-evidence@6.14-1"
       ],
-      "outcome": "fail",
-      "missingInputs": []
+      "outcome": "not-verified",
+      "missingInputs": [
+        "An owner review of the pending request (review answered 400)",
+        "This owner choice was not exercised on the fixture's consent surface."
+      ],
+      "cause": "target"
     },
     {
       "record": {
@@ -42327,8 +41976,11 @@
       "caseIds": [
         "AS-53/minimum-validates-field-members-and-ceiling@6.15-1"
       ],
-      "outcome": "fail",
-      "missingInputs": []
+      "outcome": "not-verified",
+      "missingInputs": [
+        "An owner review of the pending request (review answered 400)"
+      ],
+      "cause": "target"
     },
     {
       "record": {
@@ -42346,8 +41998,11 @@
       "caseIds": [
         "AS-53/minimum-validates-field-members-and-ceiling@6.15-2"
       ],
-      "outcome": "fail",
-      "missingInputs": []
+      "outcome": "not-verified",
+      "missingInputs": [
+        "An owner review of the pending request (review answered 400)"
+      ],
+      "cause": "target"
     },
     {
       "record": {
@@ -42367,8 +42022,11 @@
       "caseIds": [
         "AS-53/minimum-validates-field-members-and-ceiling@6.15-3"
       ],
-      "outcome": "fail",
-      "missingInputs": []
+      "outcome": "not-verified",
+      "missingInputs": [
+        "An owner review of the pending request (review answered 400)"
+      ],
+      "cause": "target"
     },
     {
       "record": {
@@ -42436,9 +42094,9 @@
       ],
       "outcome": "not-verified",
       "missingInputs": [
-        "A recorded exchange from the same run that decides 6.15-6; AS-53/minimum-validates-time-window-and-capability passed without recording one"
+        "An owner review of the pending request (review answered 400)"
       ],
-      "cause": "suite"
+      "cause": "target"
     },
     {
       "record": {
@@ -42456,11 +42114,13 @@
       },
       "basis": "cases",
       "caseIds": [
-        "AS-53/minimum-validates-time-window-and-capability@6.15-7",
-        "AS-53/minimum-time-window-requires-declared-time-field@6.15-7"
+        "AS-53/minimum-validates-time-window-and-capability@6.15-7"
       ],
-      "outcome": "fail",
-      "missingInputs": []
+      "outcome": "not-verified",
+      "missingInputs": [
+        "An owner review of the pending request (review answered 400)"
+      ],
+      "cause": "target"
     },
     {
       "record": {
@@ -42482,9 +42142,9 @@
       ],
       "outcome": "not-verified",
       "missingInputs": [
-        "A recorded exchange from the same run that decides 6.15-8; AS-53/minimum-validates-time-window-and-capability passed without recording one"
+        "An owner review of the pending request (review answered 400)"
       ],
-      "cause": "suite"
+      "cause": "target"
     },
     {
       "record": {
@@ -42522,8 +42182,12 @@
         "AS-53/minimum-validates-time-window-and-capability@6.15-9",
         "AS-53/minimum-time-window-requires-declared-time-field@6.15-9"
       ],
-      "outcome": "fail",
-      "missingInputs": []
+      "outcome": "not-verified",
+      "missingInputs": [
+        "An owner review of the pending request (review answered 400)",
+        "An owner review of the pending request (review answered 400)"
+      ],
+      "cause": "target"
     },
     {
       "record": {
@@ -42654,8 +42318,14 @@
         "AS-53/unmet-required-field-minimum-denies@6.15-16",
         "AS-53/unmet-required-time-minimum-denies@6.15-16"
       ],
-      "outcome": "fail",
-      "missingInputs": []
+      "outcome": "not-verified",
+      "missingInputs": [
+        "An owner review of the pending request (review answered 400)",
+        "An owner review of the pending request (review answered 400)",
+        "This owner choice was not exercised on the fixture's consent surface.",
+        "This owner choice was not exercised on the fixture's consent surface."
+      ],
+      "cause": "target"
     },
     {
       "record": {
@@ -42672,12 +42342,16 @@
       "basis": "cases",
       "caseIds": [
         "AS-52/private-review-finishes-before-client-denial@6.15-17",
-        "AS-53/minimum-validates-field-members-and-ceiling@6.15-17",
         "AS-53/unmet-required-field-minimum-denies@6.15-17",
         "AS-53/unmet-required-time-minimum-denies@6.15-17"
       ],
-      "outcome": "fail",
-      "missingInputs": []
+      "outcome": "not-verified",
+      "missingInputs": [
+        "Requires paired chronological owner and client captures from ordinary synthetic interactive authorization.",
+        "This owner choice was not exercised on the fixture's consent surface.",
+        "This owner choice was not exercised on the fixture's consent surface."
+      ],
+      "cause": "target"
     },
     {
       "record": {
@@ -47505,7 +47179,7 @@
       "missingInputs": [
         "Inspection of the AS's token store, to see the representation it keeps for each issued token"
       ],
-      "cause": "target"
+      "cause": "suite"
     },
     {
       "record": {
@@ -48461,7 +48135,7 @@
       "missingInputs": [
         "The AS's published durability statement, to compare with the failure domains and rollback path a history-loss fixture exercises"
       ],
-      "cause": "target"
+      "cause": "suite"
     },
     {
       "record": {
@@ -48873,7 +48547,7 @@
       "missingInputs": [
         "A processing stop time the owner was shown, and processing authority the AS returned before or after that time"
       ],
-      "cause": "target"
+      "cause": "suite"
     },
     {
       "record": {
@@ -49192,7 +48866,7 @@
       "missingInputs": [
         "A fixture that takes the terminal-event history out of service, sends an owner revocation, disposition or erasure request, then re-establishes the history"
       ],
-      "cause": "target"
+      "cause": "suite"
     },
     {
       "record": {
@@ -49240,7 +48914,7 @@
       "missingInputs": [
         "A fixture that takes the terminal-event history out of service, sends an owner revocation, disposition or erasure request, then re-establishes the history"
       ],
-      "cause": "target"
+      "cause": "suite"
     },
     {
       "record": {
@@ -49425,7 +49099,7 @@
       "missingInputs": [
         "The AS's published durability statement, to compare with the failure domains and rollback path a history-loss fixture exercises"
       ],
-      "cause": "target"
+      "cause": "suite"
     },
     {
       "record": {
@@ -49449,7 +49123,7 @@
       "missingInputs": [
         "The AS's published durability statement, to compare with the failure domains and rollback path a history-loss fixture exercises"
       ],
-      "cause": "target"
+      "cause": "suite"
     },
     {
       "record": {
@@ -49473,7 +49147,7 @@
       "missingInputs": [
         "The AS's published durability statement, to compare with the failure domains and rollback path a history-loss fixture exercises"
       ],
-      "cause": "target"
+      "cause": "suite"
     },
     {
       "record": {
@@ -49587,7 +49261,7 @@
       "missingInputs": [
         "A control that compacts the AS's resolved history to terminal records, then a restore, replay or later issuance attempt against the compacted history"
       ],
-      "cause": "target"
+      "cause": "suite"
     },
     {
       "record": {
@@ -53756,7 +53430,7 @@
       ],
       "outcome": "not-verified",
       "missingInputs": [
-        "A protocol decision for a continuation page of the session; the server expired it with 410 cursor_expired, which Core allows (lines 321, 2599), so no later page was served"
+        "A protocol decision for a continuation page of the session; the server expired it with 410 cursor_expired, which Core allows (lines 321, 2599), so it was not observed"
       ],
       "cause": "target"
     },
@@ -53980,7 +53654,7 @@
       ],
       "outcome": "not-verified",
       "missingInputs": [
-        "A protocol decision for a continuation page of the session; the server expired it with 410 cursor_expired, which Core allows (lines 321, 2599), so no later page was served"
+        "A protocol decision for a continuation page of the session; the server expired it with 410 cursor_expired, which Core allows (lines 321, 2599), so it was not observed"
       ],
       "cause": "target"
     },
@@ -54210,7 +53884,7 @@
       ],
       "outcome": "not-verified",
       "missingInputs": [
-        "A protocol decision for a continuation page of the session; the server expired it with 410 cursor_expired, which Core allows (lines 321, 2599), so no later page was served"
+        "A protocol decision for a continuation page of the session; the server expired it with 410 cursor_expired, which Core allows (lines 321, 2599), so it was not observed"
       ],
       "cause": "target"
     },
@@ -54247,13 +53921,11 @@
       },
       "basis": "cases",
       "caseIds": [
-        "8.12-17/append_only-record-deleted-after-page-one-is-not-served-later@8.12-17",
-        "8.12-17/mutable_state-record-deleted-after-page-one-is-not-served-later@8.12-17"
+        "8.L2255a/resumed-sync-freezes-writes-and-tracks-deletions@8.12-17"
       ],
       "outcome": "not-verified",
       "missingInputs": [
-        "Requires a fresh append_only recordOperatorFixture.",
-        "Requires a fresh mutable_state recordOperatorFixture."
+        "A protocol decision for a continuation page of the session; the server expired it with 410 cursor_expired, which Core allows (lines 321, 2599), so it was not observed"
       ],
       "cause": "target"
     },
@@ -54276,7 +53948,7 @@
       ],
       "outcome": "not-verified",
       "missingInputs": [
-        "A protocol decision for a continuation page of the session; the server expired it with 410 cursor_expired, which Core allows (lines 321, 2599), so no later page was served"
+        "A protocol decision for a continuation page of the session; the server expired it with 410 cursor_expired, which Core allows (lines 321, 2599), so it was not observed"
       ],
       "cause": "target"
     },
@@ -54299,7 +53971,7 @@
       ],
       "outcome": "not-verified",
       "missingInputs": [
-        "A protocol decision for a continuation page of the session; the server expired it with 410 cursor_expired, which Core allows (lines 321, 2599), so no later page was served"
+        "A protocol decision for a continuation page of the session; the server expired it with 410 cursor_expired, which Core allows (lines 321, 2599), so it was not observed"
       ],
       "cause": "target"
     },
@@ -54322,7 +53994,7 @@
       ],
       "outcome": "not-verified",
       "missingInputs": [
-        "A protocol decision for a continuation page of the session; the server expired it with 410 cursor_expired, which Core allows (lines 321, 2599), so no later page was served"
+        "A protocol decision for a continuation page of the session; the server expired it with 410 cursor_expired, which Core allows (lines 321, 2599), so it was not observed"
       ],
       "cause": "target"
     },
@@ -57025,8 +56697,11 @@
       "caseIds": [
         "AS-2a/authorization-family-public-capabilities@AS-2a"
       ],
-      "outcome": "fail",
-      "missingInputs": []
+      "outcome": "not-verified",
+      "missingInputs": [
+        "A public probe: every request this case sends for the record is invalid only through the source declaration, whose acceptance is private owner state (Core 1214, 2515). What those requests show about private eligibility is judged by the records about owner-dependent eligibility, not by public validation"
+      ],
+      "cause": "suite"
     },
     {
       "record": {
@@ -58288,7 +57963,7 @@
       "missingInputs": [
         "Owner-approved grants that share one credential, with one ended by owner action; the token stand-in issues one grant per credential"
       ],
-      "cause": "target"
+      "cause": "suite"
     },
     {
       "record": {
@@ -58327,8 +58002,11 @@
       "caseIds": [
         "AS-27b/authorization-family-typed-time-bounds@AS-27b"
       ],
-      "outcome": "fail",
-      "missingInputs": []
+      "outcome": "not-verified",
+      "missingInputs": [
+        "Privacy equivalence (Core 1216, 1228, 1232) is not established by the suite: it does not show identical observable answers to an ordinary owner decline on every supported entry point, including a noninteractive one. Entry points observed: none. Undecided: Owner review of Request 3 on the authorization request: An owner review of the pending request (review answered 400); Owner review of Request 5 on the authorization request: An owner review of the pending request (review answered 400)."
+      ],
+      "cause": "target"
     },
     {
       "record": {
@@ -59603,7 +59281,7 @@
       "missingInputs": [
         "A restore fixture: the terminal-event history restored from a backup or with a lost suffix, through a declared restore path, followed by lifecycle queries, introspection and refresh"
       ],
-      "cause": "target"
+      "cause": "suite"
     },
     {
       "record": {
@@ -59626,7 +59304,7 @@
       "missingInputs": [
         "A durable event store observed before each response that discloses or relies on a lifecycle event, and the grant and instruction identifiers issued across restarts"
       ],
-      "cause": "target"
+      "cause": "suite"
     },
     {
       "record": {
@@ -59673,7 +59351,7 @@
       "missingInputs": [
         "A restore fixture: the terminal-event history restored from a backup or with a lost suffix, through a declared restore path, followed by lifecycle queries, introspection and refresh"
       ],
-      "cause": "target"
+      "cause": "suite"
     },
     {
       "record": {
@@ -59698,7 +59376,7 @@
       "missingInputs": [
         "A restore fixture: the terminal-event history restored from a backup or with a lost suffix, through a declared restore path, followed by lifecycle queries, introspection and refresh"
       ],
-      "cause": "target"
+      "cause": "suite"
     },
     {
       "record": {
@@ -59744,7 +59422,7 @@
       "missingInputs": [
         "A fixture that takes the terminal-event history out of service, sends an owner revocation, disposition or erasure request, then re-establishes the history"
       ],
-      "cause": "target"
+      "cause": "suite"
     },
     {
       "record": {
@@ -59769,7 +59447,7 @@
       "missingInputs": [
         "An owner action that ends several grants at once, with the result recorded for each grant"
       ],
-      "cause": "target"
+      "cause": "suite"
     },
     {
       "record": {
@@ -61813,7 +61491,7 @@
       ],
       "outcome": "not-verified",
       "missingInputs": [
-        "A protocol decision for a continuation page of the session; the server expired it with 410 cursor_expired, which Core allows (lines 321, 2599), so no later page was served"
+        "A protocol decision for a continuation page of the session; the server expired it with 410 cursor_expired, which Core allows (lines 321, 2599), so it was not observed"
       ],
       "cause": "target"
     },
@@ -61884,58 +61562,32 @@
         },
         {
           "caseId": "RS-22c/absent-or-invalid-time-excluded-everywhere",
-          "assertion": "Ordinary lists, record details and the arranged initial syncs under a frozen time constraint",
+          "assertion": "Valid records read, listed and synced under the same frozen time constraint",
           "exchanges": [
             {
               "evidenceIndex": 1,
-              "status": 404,
+              "status": 200,
               "operation": "GET /*/streams/*/records/*"
             },
             {
               "evidenceIndex": 2,
               "status": 200,
-              "operation": "GET /*/streams/*/records/*"
+              "operation": "GET /*/streams/*/records (query: limit)"
             },
             {
               "evidenceIndex": 3,
               "status": 200,
-              "operation": "GET /*/streams/*/records (query: limit)"
+              "operation": "GET /*/streams/*/records/*"
             },
             {
               "evidenceIndex": 4,
-              "status": 404,
-              "operation": "GET /*/streams/*/records/*"
-            },
-            {
-              "evidenceIndex": 5,
-              "status": 404,
-              "operation": "GET /*/streams/*/records/*"
-            },
-            {
-              "evidenceIndex": 6,
-              "status": 200,
-              "operation": "GET /*/streams/*/records/*"
-            },
-            {
-              "evidenceIndex": 7,
               "status": 200,
               "operation": "GET /*/streams/*/records (query: limit)"
             },
             {
-              "evidenceIndex": 8,
+              "evidenceIndex": 5,
               "status": 200,
               "operation": "GET /*/streams/*/records (query: changes_since, limit)"
-            }
-          ]
-        },
-        {
-          "caseId": "RS-22c/absent-or-invalid-time-excluded-everywhere",
-          "assertion": "Blob fetch under the same frozen time grant before and after its referencing record acquires an invalid time",
-          "exchanges": [
-            {
-              "evidenceIndex": 1,
-              "status": 404,
-              "operation": "GET /v1/blobs/* (query: instance_id)"
             }
           ]
         }
@@ -61974,12 +61626,12 @@
             {
               "evidenceIndex": 2,
               "status": 200,
-              "operation": "GET /*/streams/*/records/*"
+              "operation": "GET /*/streams/*/records (query: limit)"
             },
             {
               "evidenceIndex": 3,
-              "status": 200,
-              "operation": "GET /*/streams/*/records (query: limit)"
+              "status": 404,
+              "operation": "GET /*/streams/*/records/*"
             },
             {
               "evidenceIndex": 4,
@@ -61988,21 +61640,11 @@
             },
             {
               "evidenceIndex": 5,
-              "status": 404,
-              "operation": "GET /*/streams/*/records/*"
-            },
-            {
-              "evidenceIndex": 6,
-              "status": 200,
-              "operation": "GET /*/streams/*/records/*"
-            },
-            {
-              "evidenceIndex": 7,
               "status": 200,
               "operation": "GET /*/streams/*/records (query: limit)"
             },
             {
-              "evidenceIndex": 8,
+              "evidenceIndex": 6,
               "status": 200,
               "operation": "GET /*/streams/*/records (query: changes_since, limit)"
             }
@@ -62054,12 +61696,12 @@
             {
               "evidenceIndex": 2,
               "status": 200,
-              "operation": "GET /*/streams/*/records/*"
+              "operation": "GET /*/streams/*/records (query: limit)"
             },
             {
               "evidenceIndex": 3,
-              "status": 200,
-              "operation": "GET /*/streams/*/records (query: limit)"
+              "status": 404,
+              "operation": "GET /*/streams/*/records/*"
             },
             {
               "evidenceIndex": 4,
@@ -62068,21 +61710,11 @@
             },
             {
               "evidenceIndex": 5,
-              "status": 404,
-              "operation": "GET /*/streams/*/records/*"
-            },
-            {
-              "evidenceIndex": 6,
-              "status": 200,
-              "operation": "GET /*/streams/*/records/*"
-            },
-            {
-              "evidenceIndex": 7,
               "status": 200,
               "operation": "GET /*/streams/*/records (query: limit)"
             },
             {
-              "evidenceIndex": 8,
+              "evidenceIndex": 6,
               "status": 200,
               "operation": "GET /*/streams/*/records (query: changes_since, limit)"
             }
@@ -63379,7 +63011,7 @@
       "missingInputs": [
         "An owner receipt view showing the receipt time recorded for an erasure instruction and the deletion date it implies"
       ],
-      "cause": "target"
+      "cause": "suite"
     },
     {
       "record": {
@@ -63404,7 +63036,7 @@
       "missingInputs": [
         "An owner receipt view showing the receipt time recorded for an erasure instruction and the deletion date it implies"
       ],
-      "cause": "target"
+      "cause": "suite"
     },
     {
       "record": {
@@ -64060,7 +63692,7 @@
       "missingInputs": [
         "A restore fixture: a backup in which an acknowledged revocation's grant and tokens are live, restored, then refresh, code and device exchanges, minted-token re-delivery, a package fan-out call, a lifecycle write and introspection"
       ],
-      "cause": "target"
+      "cause": "suite"
     },
     {
       "record": {
@@ -64083,7 +63715,7 @@
       "missingInputs": [
         "A restore fixture: a backup in which an acknowledged revocation's grant and tokens are live, restored, then refresh, code and device exchanges, minted-token re-delivery, a package fan-out call, a lifecycle write and introspection"
       ],
-      "cause": "target"
+      "cause": "suite"
     },
     {
       "record": {
@@ -64123,7 +63755,7 @@
       "missingInputs": [
         "A restore fixture: a backup in which an acknowledged revocation's grant and tokens are live, restored, then refresh, code and device exchanges, minted-token re-delivery, a package fan-out call, a lifecycle write and introspection"
       ],
-      "cause": "target"
+      "cause": "suite"
     },
     {
       "record": {
@@ -64146,7 +63778,7 @@
       "missingInputs": [
         "A restore fixture: a backup in which an acknowledged revocation's grant and tokens are live, restored, then refresh, code and device exchanges, minted-token re-delivery, a package fan-out call, a lifecycle write and introspection"
       ],
-      "cause": "target"
+      "cause": "suite"
     },
     {
       "record": {
@@ -64169,7 +63801,7 @@
       "missingInputs": [
         "A restore fixture: a backup in which an acknowledged revocation's grant and tokens are live, restored, then refresh, code and device exchanges, minted-token re-delivery, a package fan-out call, a lifecycle write and introspection"
       ],
-      "cause": "target"
+      "cause": "suite"
     },
     {
       "record": {
@@ -64192,7 +63824,7 @@
       "missingInputs": [
         "A restore fixture: a backup in which an acknowledged revocation's grant and tokens are live, restored, then refresh, code and device exchanges, minted-token re-delivery, a package fan-out call, a lifecycle write and introspection"
       ],
-      "cause": "target"
+      "cause": "suite"
     },
     {
       "record": {
@@ -64215,7 +63847,7 @@
       "missingInputs": [
         "A restore fixture: a backup in which an acknowledged revocation's grant and tokens are live, restored, then refresh, code and device exchanges, minted-token re-delivery, a package fan-out call, a lifecycle write and introspection"
       ],
-      "cause": "target"
+      "cause": "suite"
     },
     {
       "record": {
@@ -64254,7 +63886,7 @@
       "missingInputs": [
         "A restore fixture: a backup in which an acknowledged revocation's grant and tokens are live, restored, then refresh, code and device exchanges, minted-token re-delivery, a package fan-out call, a lifecycle write and introspection"
       ],
-      "cause": "target"
+      "cause": "suite"
     },
     {
       "record": {
@@ -64304,7 +63936,7 @@
       "missingInputs": [
         "A restore fixture: a backup in which an acknowledged revocation's grant and tokens are live, restored, then refresh, code and device exchanges, minted-token re-delivery, a package fan-out call, a lifecycle write and introspection"
       ],
-      "cause": "target"
+      "cause": "suite"
     },
     {
       "record": {
@@ -64490,7 +64122,7 @@
       "missingInputs": [
         "A restore fixture: the terminal-event history restored from a backup or with a lost suffix, through a declared restore path, followed by lifecycle queries, introspection and refresh"
       ],
-      "cause": "target"
+      "cause": "suite"
     },
     {
       "record": {
@@ -64513,7 +64145,7 @@
       "missingInputs": [
         "The AS's published durability statement, to compare with the failure domains and rollback path a history-loss fixture exercises"
       ],
-      "cause": "target"
+      "cause": "suite"
     },
     {
       "record": {
@@ -64536,7 +64168,7 @@
       "missingInputs": [
         "A restore fixture: the terminal-event history restored from a backup or with a lost suffix, through a declared restore path, followed by lifecycle queries, introspection and refresh"
       ],
-      "cause": "target"
+      "cause": "suite"
     },
     {
       "record": {
@@ -64559,7 +64191,7 @@
       "missingInputs": [
         "A fixture that takes the terminal-event history out of service, sends an owner revocation, disposition or erasure request, then re-establishes the history"
       ],
-      "cause": "target"
+      "cause": "suite"
     },
     {
       "record": {
@@ -64601,7 +64233,7 @@
       "missingInputs": [
         "A restore fixture: the terminal-event history restored from a backup or with a lost suffix, through a declared restore path, followed by lifecycle queries, introspection and refresh"
       ],
-      "cause": "target"
+      "cause": "suite"
     },
     {
       "record": {
@@ -64624,7 +64256,7 @@
       "missingInputs": [
         "A restore fixture: the terminal-event history restored from a backup or with a lost suffix, through a declared restore path, followed by lifecycle queries, introspection and refresh"
       ],
-      "cause": "target"
+      "cause": "suite"
     },
     {
       "record": {
@@ -64649,7 +64281,7 @@
       "missingInputs": [
         "A restore fixture: the terminal-event history restored from a backup or with a lost suffix, through a declared restore path, followed by lifecycle queries, introspection and refresh"
       ],
-      "cause": "target"
+      "cause": "suite"
     },
     {
       "record": {
@@ -64674,7 +64306,7 @@
       "missingInputs": [
         "A restore fixture: the terminal-event history restored from a backup or with a lost suffix, through a declared restore path, followed by lifecycle queries, introspection and refresh"
       ],
-      "cause": "target"
+      "cause": "suite"
     },
     {
       "record": {
@@ -64697,7 +64329,7 @@
       "missingInputs": [
         "A restore fixture: the terminal-event history restored from a backup or with a lost suffix, through a declared restore path, followed by lifecycle queries, introspection and refresh"
       ],
-      "cause": "target"
+      "cause": "suite"
     },
     {
       "record": {
@@ -65733,7 +65365,7 @@
       "missingInputs": [
         "Owner-approved grants that share one credential, with one ended by owner action; the token stand-in issues one grant per credential"
       ],
-      "cause": "target"
+      "cause": "suite"
     },
     {
       "record": {
@@ -65894,7 +65526,7 @@
       "missingInputs": [
         "An owner receipt view showing the receipt time recorded for an erasure instruction and the deletion date it implies"
       ],
-      "cause": "target"
+      "cause": "suite"
     },
     {
       "record": {
@@ -65985,7 +65617,7 @@
       "missingInputs": [
         "A matching retry, by the client that recorded a revocation, that carries a new scope, disposition or report with the revoked credential"
       ],
-      "cause": "target"
+      "cause": "suite"
     },
     {
       "record": {
@@ -67933,7 +67565,7 @@
       "trigger": {
         "kind": "core-condition",
         "coreLine": 1650,
-        "condition": "processing authority issued before its effective time"
+        "condition": "an effective erasure instruction … processing authority issued before its effective time"
       }
     },
     {
@@ -70536,14 +70168,14 @@
     "pass": 238,
     "scopedPass": 0,
     "requiredScopedPass": 0,
-    "fail": 24,
+    "fail": 11,
     "notApplicable": 28,
     "notTested": 2,
     "optional": 69,
     "otherParty": 1,
     "notVerified": {
-      "suite": 32,
-      "target": 884
+      "suite": 70,
+      "target": 859
     },
     "attested": 0
   },

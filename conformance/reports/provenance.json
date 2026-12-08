@@ -1,7 +1,7 @@
 {
   "suite": {
     "repository": "https://github.com/PDP-Connect/pdpp.git",
-    "commit": "f7067a38b2dcf6d2eab1a07720e89d2c50f18bab",
+    "commit": "3fe23437519666be62f6d5fdee0cf8c992261e48",
     "path": "packages/conformance-suite"
   },
   "personalServer": {

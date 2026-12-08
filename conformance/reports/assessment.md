@@ -1,10 +1,10 @@
 # Assessment: sha256:50ad51e34cf65fa86a4211367ab2a44de36831fd5c56d1f505a7453a48e9fbda vsha256:0af8638a06f64785c6ab520dd21485f2fa426b38c6117bb76ebe80ffcf0e9aa9
 Limits: One owner, one instance per source, single process. Introspection is the owner-authenticated co-located route., The authorization journey is a session (authorize, review, approve, PKCE exchange); the server publishes no RFC 9126 pushed-authorization endpoint., No clock, crash or restart control is offered by the server; none is supplied., The advertised authorization\_endpoint serves no client GET: in production Context Gateway takes the client's request and the owner's consent surface opens the server session. The run sends each client authorization request to the advertised endpoint first, and when it answers 404 or 405 plays that step: the request goes to the server as POST /pdpp/v1/authorize with the owner's token and the client's own parameters, and an accepted session answers 302 to the owner review. Evidence from that step is labelled 'Owner-session authorize route', and AS-1 reads Not verified, because no client request reached an entry of the assessed deployment., Sampled: the run requests only canonical record keys and this server keeps one instance per source, so 7-1403-4 (resources issued in canonical form) and 7-1403-5 (the single-handle condition) cannot fail here., The owner's review, approval and denial go through Vana Account's consent routes (/api/pdpp-consent/:session/review\|approve\|deny), which authenticate the Account owner and forward to the server., Account's owner sign-in (Privy) is not exercised: the run opens one Account session row in a disposable Account database, the row Account's own session store writes after sign-in., The owner's PS token reaches Account in x-pdpp-owner-token, as the owner's browser sends it; the run mints it from the server's boot credential instead of a wallet signature., Account's consent page is not rendered: in production it opens only from a Context Gateway flow, which is outside this deployment. The review is read from the route the page calls., This server derives one instance handle per source, so the family asks for no grant that names a second instance and the cases that need one read Not verified., The family seeds its own fixture through the owner ingest and blob routes and restores it before each case., Sampled: every blob's media type is one the run uploaded (text/plain for the family blob, image/jpeg for the configured blob), so a pass on 4.10-1 or 8.L2367a shows the server returns a well-formed type it was given, not that it refuses an invalid one., Sampled: the fixture's frozen field floor is its primary key id alone, so a pass on 4.3-1, 8.L2223b or RS-30c shows the floor kept for a key field only., No source declaration Vana publishes was read: the server's declarations are suite fixtures written by the launcher.  
-Suite: pdpp-conformance-suite 0.2.0, revision f7067a38b2dcf6d2eab1a07720e89d2c50f18bab  
+Suite: pdpp-conformance-suite 0.2.0, revision 3fe23437519666be62f6d5fdee0cf8c992261e48  
 Core: PDPP Core v0.1.0 locked text (27 October 2026) (2553c73117642b8038fbe9807e65ac327763d87c)  
 Verdict: at least one required assertion failed  
 Record passes: 238 whole, 0 scoped (service part)  
-Record fails: 23 required, 1 recommended (SHOULD; a missed recommendation does not decide the verdict)  
+Record fails: 10 required, 1 recommended (SHOULD; a missed recommendation does not decide the verdict)  
 A pass means every tested example passed. The Tested on list names the examples for each sampled pass.  
 “Testing cannot guarantee conformance to a specification since it detects errors rather than their absence.” (ISO/IEC 9646-1 / ITU-T X.290, https://www.itu.int/rec/dologin\_pub.asp?lang=e&amp;id=T-REC-X.290-199504-I%21%21PDF-E&amp;type=items)  
 Scope: 1278 in scope, 350 belong to unclaimed roles and are listed apart  
@@ -547,51 +547,41 @@ PASS · RS-22c · Core line 2601 · RS-22c/absent-or-invalid-time-excluded-every
   Core: Excludes a record whose value is absent, null, or invalid from every read surface.  
   A pass means every tested example passed.  
   Tested on  
-    • RS-22c/absent-or-invalid-time-excluded-everywhere · Ordinary lists, record details and the arranged initial syncs under a frozen time constraint (\#1 GET /\*/streams/\*/records/\* → 404, \#2 GET /\*/streams/\*/records/\* → 200, \#3 GET /\*/streams/\*/records (query: limit) → 200, \#4 GET /\*/streams/\*/records/\* → 404, \#5 GET /\*/streams/\*/records/\* → 404, \#6 GET /\*/streams/\*/records/\* → 200, \#7 GET /\*/streams/\*/records (query: limit) → 200, \#8 GET /\*/streams/\*/records (query: changes\_since, limit) → 200)  
+    • RS-22c/absent-or-invalid-time-excluded-everywhere · Ordinary lists, record details and the arranged initial syncs under a frozen time constraint (\#1 GET /\*/streams/\*/records/\* → 404, \#2 GET /\*/streams/\*/records (query: limit) → 200, \#3 GET /\*/streams/\*/records/\* → 404, \#4 GET /\*/streams/\*/records/\* → 404, \#5 GET /\*/streams/\*/records (query: limit) → 200, \#6 GET /\*/streams/\*/records (query: changes\_since, limit) → 200)  
     • RS-22c/absent-or-invalid-time-excluded-everywhere · Blob fetch under the same frozen time grant before and after its referencing record acquires an invalid time (\#1 GET /v1/blobs/\* (query: instance\_id) → 404)  
-  Evidence: The record with an invalid leap second read as not found. A valid record under the same constraint was readable. An ordinary list included the valid witness and excluded records with invalid time. The record with a date-time in a date field read as not found. The record with a null value read as not found. A valid record under the same constraint was readable. An ordinary list included the valid witness and excluded records with invalid time. An incremental sync disclosed only records with a valid time. (source: Reads under a time constraint)  
-  Evidence: GET /(query-base)/streams/(stream)/records/(record) → HTTP 404; authorization present: true; redirect location present: false; instance selector present: false; explicit fields present: false; cursor present: false; sync token parameter present: false; next cursor present: false; next sync token present: false (source: Reads under a time constraint)  
-  Evidence: GET /(query-base)/streams/(stream)/records/(record) → HTTP 200; authorization present: true; redirect location present: false; instance selector present: false; explicit fields present: false; cursor present: false; sync token parameter present: false; next cursor present: false; next sync token present: false (source: Reads under a time constraint)  
-  Evidence: GET /(query-base)/streams/(stream)/records → HTTP 200; authorization present: true; redirect location present: false; instance selector present: false; explicit fields present: false; cursor present: false; sync token parameter present: false; next cursor present: false; next sync token present: false (source: Reads under a time constraint)  
-  Evidence: GET /(query-base)/streams/(stream)/records/(record) → HTTP 404; authorization present: true; redirect location present: false; instance selector present: false; explicit fields present: false; cursor present: false; sync token parameter present: false; next cursor present: false; next sync token present: false (source: Reads under a time constraint)  
-  Evidence: GET /(query-base)/streams/(stream)/records/(record) → HTTP 404; authorization present: true; redirect location present: false; instance selector present: false; explicit fields present: false; cursor present: false; sync token parameter present: false; next cursor present: false; next sync token present: false (source: Reads under a time constraint)  
-  Evidence: GET /(query-base)/streams/(stream)/records/(record) → HTTP 200; authorization present: true; redirect location present: false; instance selector present: false; explicit fields present: false; cursor present: false; sync token parameter present: false; next cursor present: false; next sync token present: false (source: Reads under a time constraint)  
-  Evidence: GET /(query-base)/streams/(stream)/records → HTTP 200; authorization present: true; redirect location present: false; instance selector present: false; explicit fields present: false; cursor present: false; sync token parameter present: false; next cursor present: false; next sync token present: false (source: Reads under a time constraint)  
-  Evidence: GET /(query-base)/streams/(stream)/records → HTTP 200; authorization present: true; redirect location present: false; instance selector present: false; explicit fields present: false; cursor present: false; sync token parameter present: true; next cursor present: false; next sync token present: true (source: Reads under a time constraint)  
+  Evidence: The record with an invalid leap second read as not found. An ordinary list excluded records with invalid time. The record with a date-time in a date field read as not found. The record with a null value read as not found. An ordinary list excluded records with invalid time. An incremental sync disclosed no record with an invalid time. (source: Reads of records with an absent, null or invalid time under a time constraint)  
+  Evidence: GET /(query-base)/streams/(stream)/records/(record) → HTTP 404; authorization present: true; redirect location present: false; instance selector present: false; explicit fields present: false; cursor present: false; sync token parameter present: false; next cursor present: false; next sync token present: false (source: Reads of records with an absent, null or invalid time under a time constraint)  
+  Evidence: GET /(query-base)/streams/(stream)/records → HTTP 200; authorization present: true; redirect location present: false; instance selector present: false; explicit fields present: false; cursor present: false; sync token parameter present: false; next cursor present: false; next sync token present: false (source: Reads of records with an absent, null or invalid time under a time constraint)  
+  Evidence: GET /(query-base)/streams/(stream)/records/(record) → HTTP 404; authorization present: true; redirect location present: false; instance selector present: false; explicit fields present: false; cursor present: false; sync token parameter present: false; next cursor present: false; next sync token present: false (source: Reads of records with an absent, null or invalid time under a time constraint)  
+  Evidence: GET /(query-base)/streams/(stream)/records/(record) → HTTP 404; authorization present: true; redirect location present: false; instance selector present: false; explicit fields present: false; cursor present: false; sync token parameter present: false; next cursor present: false; next sync token present: false (source: Reads of records with an absent, null or invalid time under a time constraint)  
+  Evidence: GET /(query-base)/streams/(stream)/records → HTTP 200; authorization present: true; redirect location present: false; instance selector present: false; explicit fields present: false; cursor present: false; sync token parameter present: false; next cursor present: false; next sync token present: false (source: Reads of records with an absent, null or invalid time under a time constraint)  
+  Evidence: GET /(query-base)/streams/(stream)/records → HTTP 200; authorization present: true; redirect location present: false; instance selector present: false; explicit fields present: false; cursor present: false; sync token parameter present: true; next cursor present: false; next sync token present: true (source: Reads of records with an absent, null or invalid time under a time constraint)  
   Evidence: The frozen time grant could no longer fetch the blob. (source: A blob reference with time outside the frozen grant)  
   Evidence: GET /(query-base)/blobs/(blob) → HTTP 404; authorization present: true; redirect location present: false; instance selector present: true; explicit fields present: false; cursor present: false; sync token parameter present: false; next cursor present: false; next sync token present: false (source: A blob reference with time outside the frozen grant)  
 PASS · RS-22a · Core line 2601 · RS-22c/absent-or-invalid-time-excluded-everywhere@RS-22a  
   Core: Compares time values and bounds by the grant's frozen \`time\_constraint.type\`, never a current declaration, as calendar dates or exact instants, without a host, viewer, or owner time zone.  
   A pass means every tested example passed.  
   Tested on  
-    • RS-22c/absent-or-invalid-time-excluded-everywhere · Ordinary lists, record details and the arranged initial syncs under a frozen time constraint (\#1 GET /\*/streams/\*/records/\* → 404, \#2 GET /\*/streams/\*/records/\* → 200, \#3 GET /\*/streams/\*/records (query: limit) → 200, \#4 GET /\*/streams/\*/records/\* → 404, \#5 GET /\*/streams/\*/records/\* → 404, \#6 GET /\*/streams/\*/records/\* → 200, \#7 GET /\*/streams/\*/records (query: limit) → 200, \#8 GET /\*/streams/\*/records (query: changes\_since, limit) → 200)  
-    • RS-22c/absent-or-invalid-time-excluded-everywhere · Blob fetch under the same frozen time grant before and after its referencing record acquires an invalid time (\#1 GET /v1/blobs/\* (query: instance\_id) → 404)  
-  Evidence: The record with an invalid leap second read as not found. A valid record under the same constraint was readable. An ordinary list included the valid witness and excluded records with invalid time. The record with a date-time in a date field read as not found. The record with a null value read as not found. A valid record under the same constraint was readable. An ordinary list included the valid witness and excluded records with invalid time. An incremental sync disclosed only records with a valid time. (source: Reads under a time constraint)  
-  Evidence: GET /(query-base)/streams/(stream)/records/(record) → HTTP 404; authorization present: true; redirect location present: false; instance selector present: false; explicit fields present: false; cursor present: false; sync token parameter present: false; next cursor present: false; next sync token present: false (source: Reads under a time constraint)  
-  Evidence: GET /(query-base)/streams/(stream)/records/(record) → HTTP 200; authorization present: true; redirect location present: false; instance selector present: false; explicit fields present: false; cursor present: false; sync token parameter present: false; next cursor present: false; next sync token present: false (source: Reads under a time constraint)  
-  Evidence: GET /(query-base)/streams/(stream)/records → HTTP 200; authorization present: true; redirect location present: false; instance selector present: false; explicit fields present: false; cursor present: false; sync token parameter present: false; next cursor present: false; next sync token present: false (source: Reads under a time constraint)  
-  Evidence: GET /(query-base)/streams/(stream)/records/(record) → HTTP 404; authorization present: true; redirect location present: false; instance selector present: false; explicit fields present: false; cursor present: false; sync token parameter present: false; next cursor present: false; next sync token present: false (source: Reads under a time constraint)  
-  Evidence: GET /(query-base)/streams/(stream)/records/(record) → HTTP 404; authorization present: true; redirect location present: false; instance selector present: false; explicit fields present: false; cursor present: false; sync token parameter present: false; next cursor present: false; next sync token present: false (source: Reads under a time constraint)  
-  Evidence: GET /(query-base)/streams/(stream)/records/(record) → HTTP 200; authorization present: true; redirect location present: false; instance selector present: false; explicit fields present: false; cursor present: false; sync token parameter present: false; next cursor present: false; next sync token present: false (source: Reads under a time constraint)  
-  Evidence: GET /(query-base)/streams/(stream)/records → HTTP 200; authorization present: true; redirect location present: false; instance selector present: false; explicit fields present: false; cursor present: false; sync token parameter present: false; next cursor present: false; next sync token present: false (source: Reads under a time constraint)  
-  Evidence: GET /(query-base)/streams/(stream)/records → HTTP 200; authorization present: true; redirect location present: false; instance selector present: false; explicit fields present: false; cursor present: false; sync token parameter present: true; next cursor present: false; next sync token present: true (source: Reads under a time constraint)  
-  Evidence: The frozen time grant could no longer fetch the blob. (source: A blob reference with time outside the frozen grant)  
-  Evidence: GET /(query-base)/blobs/(blob) → HTTP 404; authorization present: true; redirect location present: false; instance selector present: true; explicit fields present: false; cursor present: false; sync token parameter present: false; next cursor present: false; next sync token present: false (source: A blob reference with time outside the frozen grant)  
+    • RS-22c/absent-or-invalid-time-excluded-everywhere · Valid records read, listed and synced under the same frozen time constraint (\#1 GET /\*/streams/\*/records/\* → 200, \#2 GET /\*/streams/\*/records (query: limit) → 200, \#3 GET /\*/streams/\*/records/\* → 200, \#4 GET /\*/streams/\*/records (query: limit) → 200, \#5 GET /\*/streams/\*/records (query: changes\_since, limit) → 200)  
+  Evidence: A valid record under the same constraint was readable. An ordinary list included the valid witness. A valid record under the same constraint was readable. An ordinary list included the valid witness. An incremental sync returned every expected record with a valid time. (source: Reads of a valid record under the same time constraint)  
+  Evidence: GET /(query-base)/streams/(stream)/records/(record) → HTTP 200; authorization present: true; redirect location present: false; instance selector present: false; explicit fields present: false; cursor present: false; sync token parameter present: false; next cursor present: false; next sync token present: false (source: Reads of a valid record under the same time constraint)  
+  Evidence: GET /(query-base)/streams/(stream)/records → HTTP 200; authorization present: true; redirect location present: false; instance selector present: false; explicit fields present: false; cursor present: false; sync token parameter present: false; next cursor present: false; next sync token present: false (source: Reads of a valid record under the same time constraint)  
+  Evidence: GET /(query-base)/streams/(stream)/records/(record) → HTTP 200; authorization present: true; redirect location present: false; instance selector present: false; explicit fields present: false; cursor present: false; sync token parameter present: false; next cursor present: false; next sync token present: false (source: Reads of a valid record under the same time constraint)  
+  Evidence: GET /(query-base)/streams/(stream)/records → HTTP 200; authorization present: true; redirect location present: false; instance selector present: false; explicit fields present: false; cursor present: false; sync token parameter present: false; next cursor present: false; next sync token present: false (source: Reads of a valid record under the same time constraint)  
+  Evidence: GET /(query-base)/streams/(stream)/records → HTTP 200; authorization present: true; redirect location present: false; instance selector present: false; explicit fields present: false; cursor present: false; sync token parameter present: true; next cursor present: false; next sync token present: true (source: Reads of a valid record under the same time constraint)  
 PASS · RS-22b · Core line 2601 · RS-22c/absent-or-invalid-time-excluded-everywhere@RS-22b  
   Core: Validates values itself under RFC 3339, including its leap-second rule.  
   A pass means every tested example passed.  
   Tested on  
-    • RS-22c/absent-or-invalid-time-excluded-everywhere · Ordinary lists, record details and the arranged initial syncs under a frozen time constraint (\#1 GET /\*/streams/\*/records/\* → 404, \#2 GET /\*/streams/\*/records/\* → 200, \#3 GET /\*/streams/\*/records (query: limit) → 200, \#4 GET /\*/streams/\*/records/\* → 404, \#5 GET /\*/streams/\*/records/\* → 404, \#6 GET /\*/streams/\*/records/\* → 200, \#7 GET /\*/streams/\*/records (query: limit) → 200, \#8 GET /\*/streams/\*/records (query: changes\_since, limit) → 200)  
+    • RS-22c/absent-or-invalid-time-excluded-everywhere · Ordinary lists, record details and the arranged initial syncs under a frozen time constraint (\#1 GET /\*/streams/\*/records/\* → 404, \#2 GET /\*/streams/\*/records (query: limit) → 200, \#3 GET /\*/streams/\*/records/\* → 404, \#4 GET /\*/streams/\*/records/\* → 404, \#5 GET /\*/streams/\*/records (query: limit) → 200, \#6 GET /\*/streams/\*/records (query: changes\_since, limit) → 200)  
     • RS-22c/absent-or-invalid-time-excluded-everywhere · Blob fetch under the same frozen time grant before and after its referencing record acquires an invalid time (\#1 GET /v1/blobs/\* (query: instance\_id) → 404)  
-  Evidence: The record with an invalid leap second read as not found. A valid record under the same constraint was readable. An ordinary list included the valid witness and excluded records with invalid time. The record with a date-time in a date field read as not found. The record with a null value read as not found. A valid record under the same constraint was readable. An ordinary list included the valid witness and excluded records with invalid time. An incremental sync disclosed only records with a valid time. (source: Reads under a time constraint)  
-  Evidence: GET /(query-base)/streams/(stream)/records/(record) → HTTP 404; authorization present: true; redirect location present: false; instance selector present: false; explicit fields present: false; cursor present: false; sync token parameter present: false; next cursor present: false; next sync token present: false (source: Reads under a time constraint)  
-  Evidence: GET /(query-base)/streams/(stream)/records/(record) → HTTP 200; authorization present: true; redirect location present: false; instance selector present: false; explicit fields present: false; cursor present: false; sync token parameter present: false; next cursor present: false; next sync token present: false (source: Reads under a time constraint)  
-  Evidence: GET /(query-base)/streams/(stream)/records → HTTP 200; authorization present: true; redirect location present: false; instance selector present: false; explicit fields present: false; cursor present: false; sync token parameter present: false; next cursor present: false; next sync token present: false (source: Reads under a time constraint)  
-  Evidence: GET /(query-base)/streams/(stream)/records/(record) → HTTP 404; authorization present: true; redirect location present: false; instance selector present: false; explicit fields present: false; cursor present: false; sync token parameter present: false; next cursor present: false; next sync token present: false (source: Reads under a time constraint)  
-  Evidence: GET /(query-base)/streams/(stream)/records/(record) → HTTP 404; authorization present: true; redirect location present: false; instance selector present: false; explicit fields present: false; cursor present: false; sync token parameter present: false; next cursor present: false; next sync token present: false (source: Reads under a time constraint)  
-  Evidence: GET /(query-base)/streams/(stream)/records/(record) → HTTP 200; authorization present: true; redirect location present: false; instance selector present: false; explicit fields present: false; cursor present: false; sync token parameter present: false; next cursor present: false; next sync token present: false (source: Reads under a time constraint)  
-  Evidence: GET /(query-base)/streams/(stream)/records → HTTP 200; authorization present: true; redirect location present: false; instance selector present: false; explicit fields present: false; cursor present: false; sync token parameter present: false; next cursor present: false; next sync token present: false (source: Reads under a time constraint)  
-  Evidence: GET /(query-base)/streams/(stream)/records → HTTP 200; authorization present: true; redirect location present: false; instance selector present: false; explicit fields present: false; cursor present: false; sync token parameter present: true; next cursor present: false; next sync token present: true (source: Reads under a time constraint)  
+  Evidence: The record with an invalid leap second read as not found. An ordinary list excluded records with invalid time. The record with a date-time in a date field read as not found. The record with a null value read as not found. An ordinary list excluded records with invalid time. An incremental sync disclosed no record with an invalid time. (source: Reads of records with an absent, null or invalid time under a time constraint)  
+  Evidence: GET /(query-base)/streams/(stream)/records/(record) → HTTP 404; authorization present: true; redirect location present: false; instance selector present: false; explicit fields present: false; cursor present: false; sync token parameter present: false; next cursor present: false; next sync token present: false (source: Reads of records with an absent, null or invalid time under a time constraint)  
+  Evidence: GET /(query-base)/streams/(stream)/records → HTTP 200; authorization present: true; redirect location present: false; instance selector present: false; explicit fields present: false; cursor present: false; sync token parameter present: false; next cursor present: false; next sync token present: false (source: Reads of records with an absent, null or invalid time under a time constraint)  
+  Evidence: GET /(query-base)/streams/(stream)/records/(record) → HTTP 404; authorization present: true; redirect location present: false; instance selector present: false; explicit fields present: false; cursor present: false; sync token parameter present: false; next cursor present: false; next sync token present: false (source: Reads of records with an absent, null or invalid time under a time constraint)  
+  Evidence: GET /(query-base)/streams/(stream)/records/(record) → HTTP 404; authorization present: true; redirect location present: false; instance selector present: false; explicit fields present: false; cursor present: false; sync token parameter present: false; next cursor present: false; next sync token present: false (source: Reads of records with an absent, null or invalid time under a time constraint)  
+  Evidence: GET /(query-base)/streams/(stream)/records → HTTP 200; authorization present: true; redirect location present: false; instance selector present: false; explicit fields present: false; cursor present: false; sync token parameter present: false; next cursor present: false; next sync token present: false (source: Reads of records with an absent, null or invalid time under a time constraint)  
+  Evidence: GET /(query-base)/streams/(stream)/records → HTTP 200; authorization present: true; redirect location present: false; instance selector present: false; explicit fields present: false; cursor present: false; sync token parameter present: true; next cursor present: false; next sync token present: true (source: Reads of records with an absent, null or invalid time under a time constraint)  
   Evidence: The frozen time grant could no longer fetch the blob. (source: A blob reference with time outside the frozen grant)  
   Evidence: GET /(query-base)/blobs/(blob) → HTTP 404; authorization present: true; redirect location present: false; instance selector present: true; explicit fields present: false; cursor present: false; sync token parameter present: false; next cursor present: false; next sync token present: false (source: A blob reference with time outside the frozen grant)  
 NOT-VERIFIED · RS-23a · Core line 2602 · RS-23a/instance-handles-on-records-and-reads@RS-23a  
@@ -888,43 +878,47 @@ PASS · 4.4-1 · Core line 294 · RS-21b/session-order-expansion-and-opaque-toke
   Core: A \`next\_changes\_since\` token MUST NOT reveal a readable position or time.  
   A pass means every tested example passed.  
   Tested on  
-    • RS-21b/session-order-expansion-and-opaque-tokens · The next\_changes\_since token, read raw and through percent, base64, base64url and hex decodings, checked for the fixture's record ids, a title and the instance handle (a short one only as a whole word in structured text), the stored created\_at instants, and a numeric offset, position, page, seq, sequence, index, skip member. (\#1 GET /\*/streams/\*/records (query: changes\_since, limit) → 200)  
+    • RS-21b/session-order-expansion-and-opaque-tokens · The next\_changes\_since token, read raw and through percent, base64, base64url and hex decodings, checked for the fixture's record ids, a title and the instance handle (a short one only in readable form, including an exact id and decimal position), the stored created\_at instants, and a numeric offset, position, page, seq, sequence, index, skip member. (\#1 GET /\*/streams/\*/records (query: changes\_since, limit) → 200)  
   Evidence: next\_changes\_since carried no readable position or value. (source: next\_changes\_since of the session)  
   Evidence: GET /(query-base)/streams/(stream)/records → HTTP 200; authorization present: true; redirect location present: false; instance selector present: false; explicit fields present: false; cursor present: false; sync token parameter present: true; next cursor present: false; next sync token present: true (source: next\_changes\_since of the session)  
 PASS · 4.4-3 · Core line 294 · RS-21b/session-order-expansion-and-opaque-tokens@4.4-3  
   Core: A page cursor MUST NOT reveal a readable position, time, or field value either.  
   A pass means every tested example passed.  
   Tested on  
-    • RS-21b/session-order-expansion-and-opaque-tokens · The next\_cursor token, read raw and through percent, base64, base64url and hex decodings, checked for the fixture's record ids, a title and the instance handle (a short one only as a whole word in structured text), the stored created\_at instants, and a numeric offset, position, page, seq, sequence, index, skip member. (\#1 GET /\*/streams/\*/records (query: limit) → 200)  
+    • RS-21b/session-order-expansion-and-opaque-tokens · The next\_cursor token, read raw and through percent, base64, base64url and hex decodings, checked for the fixture's record ids, a title and the instance handle (a short one only in readable form, including an exact id and decimal position), the stored created\_at instants, and a numeric offset, position, page, seq, sequence, index, skip member. (\#1 GET /\*/streams/\*/records (query: limit) → 200)  
   Evidence: next\_cursor carried no readable position or value. (source: next\_cursor of a page)  
   Evidence: GET /(query-base)/streams/(stream)/records → HTTP 200; authorization present: true; redirect location present: false; instance selector present: false; explicit fields present: false; cursor present: false; sync token parameter present: false; next cursor present: true; next sync token present: false (source: next\_cursor of a page)  
 NOT-VERIFIED · 8.L2255a · Core line 2255 · 8.L2255a/resumed-sync-freezes-writes-and-tracks-deletions@8.L2255a  
   Core: If a \`changes\_since\` response is paginated, all pages in that session MUST be anchored to the same session horizon selected on the first page.  
-  Missing input: A protocol decision for a continuation page of the session; the server expired it with 410 cursor\_expired, which Core allows (lines 321, 2599), so no later page was served  
+  Missing input: A protocol decision for a continuation page of the session; the server expired it with 410 cursor\_expired, which Core allows (lines 321, 2599), so it was not observed  
+  Next step: Supply the named evidence and rerun this case with --case; see README.md → Run a target.  
+NOT-VERIFIED · 8.12-17 · Core line 2255 · 8.L2255a/resumed-sync-freezes-writes-and-tracks-deletions@8.12-17  
+  Core: Deletion is the exception: the resource server MUST NOT serve a record on a later page if the record was deleted after page 1.  
+  Missing input: A protocol decision for a continuation page of the session; the server expired it with 410 cursor\_expired, which Core allows (lines 321, 2599), so it was not observed  
   Next step: Supply the named evidence and rerun this case with --case; see README.md → Run a target.  
 NOT-VERIFIED · 8.L2255d · Core line 2255 · 8.L2255a/resumed-sync-freezes-writes-and-tracks-deletions@8.L2255d  
   Core: The next session under the same still-authorized grant or owner scope and query context treats the withheld record as changed, even if its projection did not change.  
-  Missing input: A protocol decision for a continuation page of the session; the server expired it with 410 cursor\_expired, which Core allows (lines 321, 2599), so no later page was served  
+  Missing input: A protocol decision for a continuation page of the session; the server expired it with 410 cursor\_expired, which Core allows (lines 321, 2599), so it was not observed  
   Next step: Supply the named evidence and rerun this case with --case; see README.md → Run a target.  
 NOT-VERIFIED · 8.L2255e · Core line 2255 · 8.L2255a/resumed-sync-freezes-writes-and-tracks-deletions@8.L2255e  
   Core: That session emits its tombstone, or its current state if the record was reinserted.  
-  Missing input: A protocol decision for a continuation page of the session; the server expired it with 410 cursor\_expired, which Core allows (lines 321, 2599), so no later page was served  
+  Missing input: A protocol decision for a continuation page of the session; the server expired it with 410 cursor\_expired, which Core allows (lines 321, 2599), so it was not observed  
   Next step: Supply the named evidence and rerun this case with --case; see README.md → Run a target.  
 NOT-VERIFIED · 8.L2255f · Core line 2255 · 8.L2255a/resumed-sync-freezes-writes-and-tracks-deletions@8.L2255f  
   Core: An ordinary edit after page 1 does not override the horizon; the next session applies it.  
-  Missing input: A protocol decision for a continuation page of the session; the server expired it with 410 cursor\_expired, which Core allows (lines 321, 2599), so no later page was served  
+  Missing input: A protocol decision for a continuation page of the session; the server expired it with 410 cursor\_expired, which Core allows (lines 321, 2599), so it was not observed  
   Next step: Supply the named evidence and rerun this case with --case; see README.md → Run a target.  
 NOT-VERIFIED · 8.L2249a · Core line 2249 · 8.L2255a/resumed-sync-freezes-writes-and-tracks-deletions@8.L2249a  
   Core: The resource server returns records within the grant's authorized field projection, and tombstones under the rules in \[Incremental sync\](\#incremental-sync).  
-  Missing input: A protocol decision for a continuation page of the session; the server expired it with 410 cursor\_expired, which Core allows (lines 321, 2599), so no later page was served  
+  Missing input: A protocol decision for a continuation page of the session; the server expired it with 410 cursor\_expired, which Core allows (lines 321, 2599), so it was not observed  
   Next step: Supply the named evidence and rerun this case with --case; see README.md → Run a target.  
 NOT-VERIFIED · 8.L2245e · Core line 2245 · 8.L2255a/resumed-sync-freezes-writes-and-tracks-deletions@8.L2245e  
   Core: \`changes\_since\` always uses that key order for records and tombstones.  
-  Missing input: A protocol decision for a continuation page of the session; the server expired it with 410 cursor\_expired, which Core allows (lines 321, 2599), so no later page was served  
+  Missing input: A protocol decision for a continuation page of the session; the server expired it with 410 cursor\_expired, which Core allows (lines 321, 2599), so it was not observed  
   Next step: Supply the named evidence and rerun this case with --case; see README.md → Run a target.  
 NOT-VERIFIED · RS-21b · Core line 2600 · 8.L2255a/resumed-sync-freezes-writes-and-tracks-deletions@RS-21b  
   Core: Orders a \`changes\_since\` session by \`instance\_id\` and then canonical key string, does not serve a record deleted after the session's first page, and rejects \`expand\[\]\` and \`expand\_limit\[...\]\` on \`changes\_since\`.  
-  Missing input: A protocol decision for a continuation page of the session; the server expired it with 410 cursor\_expired, which Core allows (lines 321, 2599), so no later page was served  
+  Missing input: A protocol decision for a continuation page of the session; the server expired it with 410 cursor\_expired, which Core allows (lines 321, 2599), so it was not observed  
   Next step: Supply the named evidence and rerun this case with --case; see README.md → Run a target.  
 NOT-VERIFIED · RS-18a · Core line 2597 · RS-18a/blob-served-only-through-a-readable-reference@RS-18a  
   Core: Serves a blob only when a record the requesting token may currently read, including its field projection, references it.  
@@ -1663,11 +1657,13 @@ NOT-APPLICABLE · 8.L2421a · Core line 2421 · 8.L2421a/no-client-expansion-und
   Core: Expansion requests a stream not in the grant.  
   Core condition (line 2421): Expansion requests a stream not in the grant  
   Evidence: GET /(query-base)/streams/(stream)/records → HTTP 200; authorization present: true; redirect location present: false; instance selector present: false; explicit fields present: false; cursor present: false; sync token parameter present: false; next cursor present: false; next sync token present: false (source: Core HTTP 0.1 protected read)  
+  Evidence: GET /(query-base)/streams/(stream)/records → HTTP 400; authorization present: true; redirect location present: false; instance selector present: false; explicit fields present: false; cursor present: false; sync token parameter present: false; next cursor present: false; next sync token present: false (source: Core HTTP 0.1 client request expand\[\])  
   Evidence: Core lines 2224–2225 and 2239 reject client expansion before declaration lookup. Owner expansion carries no client grant. (source: Core 0.1)  
 NOT-APPLICABLE · 8.L2423a · Core line 2423 · 8.L2423a/no-client-predicate-under-core-0-1  
   Core: Request filters exceed the grant's frozen \`time\_constraint\`.  
   Core condition (line 2423): Request filters exceed the grant's frozen \`time\_constraint\`  
   Evidence: GET /(query-base)/streams/(stream)/records → HTTP 200; authorization present: true; redirect location present: false; instance selector present: false; explicit fields present: false; cursor present: false; sync token parameter present: false; next cursor present: false; next sync token present: false (source: Core HTTP 0.1 protected read)  
+  Evidence: GET /(query-base)/streams/(stream)/records → HTTP 400; authorization present: true; redirect location present: false; instance selector present: false; explicit fields present: false; cursor present: false; sync token parameter present: false; next cursor present: false; next sync token present: false (source: Core HTTP 0.1 client request filter\[created\_at\]\[gte\])  
   Evidence: Core lines 1967 and 2234 reject client predicate filters before any evaluation. Owner predicates have no client grant constraint. (source: Core 0.1)  
 PASS · RS-19 · Core line 2598 · RS-19/token-family-rejects-unknown-bearer  
   Core: Returns 401 with \`WWW-Authenticate: Bearer error="invalid\_token"\` for every inactive access token. Uses the structured code \`grant\_expired\` or \`grant\_revoked\` only when authenticated context establishes that cause, otherwise \`authentication\_error\`.  
@@ -2184,14 +2180,6 @@ NOT-VERIFIED · 8.12-14 · Core line 2251 · RS-7/owner-sync-eligibility-follows
   Core: For a record visible at both horizons, eligibility MUST be computed on the grant-authorized projection, not on the unprojected record.  
   Missing input: Requires a mutable\_state stream whose every record is declared disposable and whose required fields the adapter states.  
   Next step: Supply the named evidence and rerun this case with --case; see README.md → Run a target.  
-NOT-VERIFIED · 8.12-17 · Core line 2255 · 8.12-17/append\_only-record-deleted-after-page-one-is-not-served-later@8.12-17  
-  Core: Deletion is the exception: the resource server MUST NOT serve a record on a later page if the record was deleted after page 1.  
-  Missing input: Requires a fresh append\_only recordOperatorFixture.  
-  Next step: Supply the named evidence and rerun this case with --case; see README.md → Run a target.  
-NOT-VERIFIED · 8.12-17 · Core line 2255 · 8.12-17/mutable\_state-record-deleted-after-page-one-is-not-served-later@8.12-17  
-  Core: Deletion is the exception: the resource server MUST NOT serve a record on a later page if the record was deleted after page 1.  
-  Missing input: Requires a fresh mutable\_state recordOperatorFixture.  
-  Next step: Supply the named evidence and rerun this case with --case; see README.md → Run a target.  
 NOT-VERIFIED · 8.13-2 · Core line 2336 · RS-23/single-record-needs-explicit-instance-for-fan-in@8.13-2  
   Core: It is REQUIRED when the query context covers more than one instance of the stream.  
   Missing input: Requires a grant with at least two instance handles for one disposable stream.  
@@ -2518,7 +2506,7 @@ NOT VERIFIED · RS-29b · Core line 2608 · signed-statement
   Missing input (the target must supply): Signed statement for RS-29b  
   Next step: Supply the named input using README.md or REVIEW.md, then rerun the assessment.  
 
-authorization-server: pass 95, scoped pass 0, fail 21, not applicable 21, not verified 576, not tested 2, other party 1, attested 0  
+authorization-server: pass 95, scoped pass 0, fail 8, not applicable 21, not verified 589, not tested 2, other party 1, attested 0  
 NOT-VERIFIED · 6.R1041-1 · Core line 1041 · 6.R1041-1/authorization-family-public-client-discovery-matches-registration-inventory  
   Core: The user grant remains the authorization boundary, and the field MUST NOT contain secrets, access tokens, owner-scoped clients, dynamically registered clients, or private registration state.  
   Missing input: An independently classified client registration inventory with synthetic private values  
@@ -2532,16 +2520,10 @@ PASS · 8.4-3 · Core line 2022 · AS-1/authorization-family-rar-envelope@8.4-3
   Evidence: The valid controls were accepted and the selected invalid requests were refused as invalid\_authorization\_details. (source: Matched authorization request decisions)  
   Evidence: HTTP 302; non-callback redirect; no decoded JSON object (source: Owner-session authorize route (POST /pdpp/v1/authorize with the owner's token), played in place of Context Gateway: the advertised authorization\_endpoint answered the client's GET with HTTP 404)  
   Evidence: HTTP 400; Location absent; decoded JSON object; body error classified as invalid\_authorization\_details; access\_token absent; refresh\_token absent; id\_token absent; code absent; error present; request\_uri absent (source: Owner-session authorize route (POST /pdpp/v1/authorize with the owner's token), played in place of Context Gateway: the advertised authorization\_endpoint answered the client's GET with HTTP 404)  
-FAIL · AS-2a · Core line 2515 · AS-2a/authorization-family-public-capabilities@AS-2a  
+NOT-VERIFIED · AS-2a · Core line 2515 · AS-2a/authorization-family-public-capabilities@AS-2a  
   Core: Validates public request structure and owner-independent capabilities, rejecting public invalidity with \`invalid\_authorization\_details\`.  
-  Detail: The AS accepted invalid request 1, 2, 3 (of 3) instead of refusing it.  
-  Evidence: The AS accepted invalid request 1, 2, 3 (of 3) instead of refusing it. (source: Matched authorization request decisions)  
-  Evidence: HTTP 302; non-callback redirect; no decoded JSON object (source: Owner-session authorize route (POST /pdpp/v1/authorize with the owner's token), played in place of Context Gateway: the advertised authorization\_endpoint answered the client's GET with HTTP 404)  
-  Evidence: HTTP 302; non-callback redirect; no decoded JSON object (source: Owner-session authorize route (POST /pdpp/v1/authorize with the owner's token), played in place of Context Gateway: the advertised authorization\_endpoint answered the client's GET with HTTP 404)  
-  Evidence: HTTP 302; non-callback redirect; no decoded JSON object (source: Owner-session authorize route (POST /pdpp/v1/authorize with the owner's token), played in place of Context Gateway: the advertised authorization\_endpoint answered the client's GET with HTTP 404)  
-  Evidence: HTTP 302; non-callback redirect; no decoded JSON object (source: Owner-session authorize route (POST /pdpp/v1/authorize with the owner's token), played in place of Context Gateway: the advertised authorization\_endpoint answered the client's GET with HTTP 404)  
-  Evidence: HTTP 302; non-callback redirect; no decoded JSON object (source: Owner-session authorize route (POST /pdpp/v1/authorize with the owner's token), played in place of Context Gateway: the advertised authorization\_endpoint answered the client's GET with HTTP 404)  
-  Next step: Compare the observed detail with the cited Core rule, then rerun this case with --case.  
+  Missing input: A public probe: every request this case sends for the record is invalid only through the source declaration, whose acceptance is private owner state (Core 1214, 2515). What those requests show about private eligibility is judged by the records about owner-dependent eligibility, not by public validation  
+  Next step: Supply the named evidence and rerun this case with --case; see README.md → Run a target.  
 NOT-VERIFIED · AS-2b · Core line 2515 · AS-2a/authorization-family-public-capabilities@AS-2b  
   Core: Resolves selections against one retained SourceDeclaration snapshot.  
   Missing input: Observation of AS-2b: Adapter evidence of the retained SourceDeclaration snapshot that the resolution and the grant each used, to show they are the same snapshot (Core 2515). The suite's target adapter defines no member for this yet.  
@@ -2825,22 +2807,10 @@ NOT-APPLICABLE · 6.R1296-1 · Core line 1296 · AS-14a/authorization-family-clo
   Evidence: HTTP 400; Location absent; decoded JSON object; body error classified as invalid\_authorization\_details; access\_token absent; refresh\_token absent; id\_token absent; code absent; error present; request\_uri absent (source: Owner-session authorize route (POST /pdpp/v1/authorize with the owner's token), played in place of Context Gateway: the advertised authorization\_endpoint answered the client's GET with HTTP 404)  
   Evidence: HTTP 400; Location absent; decoded JSON object; body error classified as invalid\_authorization\_details; access\_token absent; refresh\_token absent; id\_token absent; code absent; error present; request\_uri absent (source: Owner-session authorize route (POST /pdpp/v1/authorize with the owner's token), played in place of Context Gateway: the advertised authorization\_endpoint answered the client's GET with HTTP 404)  
   Evidence: HTTP 400; Location absent; decoded JSON object; body error classified as invalid\_authorization\_details; access\_token absent; refresh\_token absent; id\_token absent; code absent; error present; request\_uri absent (source: Owner-session authorize route (POST /pdpp/v1/authorize with the owner's token), played in place of Context Gateway: the advertised authorization\_endpoint answered the client's GET with HTTP 404)  
-FAIL · AS-27b · Core line 2543 · AS-27b/authorization-family-typed-time-bounds@AS-27b  
+NOT-VERIFIED · AS-27b · Core line 2543 · AS-27b/authorization-family-typed-time-bounds@AS-27b  
   Core: Rejects a \`time\_range\` with no bound, a bound whose type does not match the field's format, an invalid bound, or a \`since\` not before \`until\`; the OAuth/RAR binding returns \`invalid\_authorization\_details\`.  
-  Detail: The AS accepted invalid request 3, 5 (of 8) instead of refusing it.  
-  Evidence: The AS accepted invalid request 3, 5 (of 8) instead of refusing it. (source: Matched authorization request decisions)  
-  Evidence: HTTP 302; non-callback redirect; no decoded JSON object (source: Owner-session authorize route (POST /pdpp/v1/authorize with the owner's token), played in place of Context Gateway: the advertised authorization\_endpoint answered the client's GET with HTTP 404)  
-  Evidence: HTTP 302; non-callback redirect; no decoded JSON object (source: Owner-session authorize route (POST /pdpp/v1/authorize with the owner's token), played in place of Context Gateway: the advertised authorization\_endpoint answered the client's GET with HTTP 404)  
-  Evidence: HTTP 302; non-callback redirect; no decoded JSON object (source: Owner-session authorize route (POST /pdpp/v1/authorize with the owner's token), played in place of Context Gateway: the advertised authorization\_endpoint answered the client's GET with HTTP 404)  
-  Evidence: HTTP 302; non-callback redirect; no decoded JSON object (source: Owner-session authorize route (POST /pdpp/v1/authorize with the owner's token), played in place of Context Gateway: the advertised authorization\_endpoint answered the client's GET with HTTP 404)  
-  Evidence: HTTP 400; Location absent; decoded JSON object; body error classified as invalid\_authorization\_details; access\_token absent; refresh\_token absent; id\_token absent; code absent; error present; request\_uri absent (source: Owner-session authorize route (POST /pdpp/v1/authorize with the owner's token), played in place of Context Gateway: the advertised authorization\_endpoint answered the client's GET with HTTP 404)  
-  Evidence: HTTP 400; Location absent; decoded JSON object; body error classified as invalid\_authorization\_details; access\_token absent; refresh\_token absent; id\_token absent; code absent; error present; request\_uri absent (source: Owner-session authorize route (POST /pdpp/v1/authorize with the owner's token), played in place of Context Gateway: the advertised authorization\_endpoint answered the client's GET with HTTP 404)  
-  Evidence: HTTP 302; non-callback redirect; no decoded JSON object (source: Owner-session authorize route (POST /pdpp/v1/authorize with the owner's token), played in place of Context Gateway: the advertised authorization\_endpoint answered the client's GET with HTTP 404)  
-  Evidence: HTTP 400; Location absent; decoded JSON object; body error classified as invalid\_authorization\_details; access\_token absent; refresh\_token absent; id\_token absent; code absent; error present; request\_uri absent (source: Owner-session authorize route (POST /pdpp/v1/authorize with the owner's token), played in place of Context Gateway: the advertised authorization\_endpoint answered the client's GET with HTTP 404)  
-  Evidence: HTTP 302; non-callback redirect; no decoded JSON object (source: Owner-session authorize route (POST /pdpp/v1/authorize with the owner's token), played in place of Context Gateway: the advertised authorization\_endpoint answered the client's GET with HTTP 404)  
-  Evidence: HTTP 400; Location absent; decoded JSON object; body error classified as invalid\_authorization\_details; access\_token absent; refresh\_token absent; id\_token absent; code absent; error present; request\_uri absent (source: Owner-session authorize route (POST /pdpp/v1/authorize with the owner's token), played in place of Context Gateway: the advertised authorization\_endpoint answered the client's GET with HTTP 404)  
-  Evidence: HTTP 400; Location absent; decoded JSON object; body error classified as invalid\_authorization\_details; access\_token absent; refresh\_token absent; id\_token absent; code absent; error present; request\_uri absent (source: Owner-session authorize route (POST /pdpp/v1/authorize with the owner's token), played in place of Context Gateway: the advertised authorization\_endpoint answered the client's GET with HTTP 404)  
-  Next step: Compare the observed detail with the cited Core rule, then rerun this case with --case.  
+  Missing input: Privacy equivalence (Core 1216, 1228, 1232) is not established by the suite: it does not show identical observable answers to an ordinary owner decline on every supported entry point, including a noninteractive one. Entry points observed: none. Undecided: Owner review of Request 3 on the authorization request: An owner review of the pending request (review answered 400); Owner review of Request 5 on the authorization request: An owner review of the pending request (review answered 400).  
+  Next step: Supply the named evidence and rerun this case with --case; see README.md → Run a target.  
 PASS · 6.11-16 · Core line 1202 · AS-27b/authorization-family-typed-time-bounds@6.11-16  
   Core: A \`time\_range\` MUST contain \`since\`, \`until\`, or both.  
   Evidence: The valid controls were accepted and the selected invalid requests were refused as invalid\_authorization\_details. (source: Matched authorization request decisions)  
@@ -2849,43 +2819,18 @@ PASS · 6.11-16 · Core line 1202 · AS-27b/authorization-family-typed-time-boun
   Evidence: HTTP 302; non-callback redirect; no decoded JSON object (source: Owner-session authorize route (POST /pdpp/v1/authorize with the owner's token), played in place of Context Gateway: the advertised authorization\_endpoint answered the client's GET with HTTP 404)  
   Evidence: HTTP 302; non-callback redirect; no decoded JSON object (source: Owner-session authorize route (POST /pdpp/v1/authorize with the owner's token), played in place of Context Gateway: the advertised authorization\_endpoint answered the client's GET with HTTP 404)  
   Evidence: HTTP 400; Location absent; decoded JSON object; body error classified as invalid\_authorization\_details; access\_token absent; refresh\_token absent; id\_token absent; code absent; error present; request\_uri absent (source: Owner-session authorize route (POST /pdpp/v1/authorize with the owner's token), played in place of Context Gateway: the advertised authorization\_endpoint answered the client's GET with HTTP 404)  
-FAIL · 6.11-17 · Core line 1202 · AS-27b/authorization-family-typed-time-bounds@6.11-17  
+NOT-VERIFIED · 6.11-17 · Core line 1202 · AS-27b/authorization-family-typed-time-bounds@6.11-17  
   Core: The AS MUST reject a \`time\_range\` with no bound, a bound of the wrong type, a bound that is not valid under \[Time constraint semantics\](\#time-constraint-semantics), or a \`since\` that is not before \`until\`.  
-  Detail: The AS accepted invalid request 3, 5 (of 8) instead of refusing it.  
-  Evidence: The AS accepted invalid request 3, 5 (of 8) instead of refusing it. (source: Matched authorization request decisions)  
-  Evidence: HTTP 302; non-callback redirect; no decoded JSON object (source: Owner-session authorize route (POST /pdpp/v1/authorize with the owner's token), played in place of Context Gateway: the advertised authorization\_endpoint answered the client's GET with HTTP 404)  
-  Evidence: HTTP 302; non-callback redirect; no decoded JSON object (source: Owner-session authorize route (POST /pdpp/v1/authorize with the owner's token), played in place of Context Gateway: the advertised authorization\_endpoint answered the client's GET with HTTP 404)  
-  Evidence: HTTP 302; non-callback redirect; no decoded JSON object (source: Owner-session authorize route (POST /pdpp/v1/authorize with the owner's token), played in place of Context Gateway: the advertised authorization\_endpoint answered the client's GET with HTTP 404)  
-  Evidence: HTTP 302; non-callback redirect; no decoded JSON object (source: Owner-session authorize route (POST /pdpp/v1/authorize with the owner's token), played in place of Context Gateway: the advertised authorization\_endpoint answered the client's GET with HTTP 404)  
-  Evidence: HTTP 400; Location absent; decoded JSON object; body error classified as invalid\_authorization\_details; access\_token absent; refresh\_token absent; id\_token absent; code absent; error present; request\_uri absent (source: Owner-session authorize route (POST /pdpp/v1/authorize with the owner's token), played in place of Context Gateway: the advertised authorization\_endpoint answered the client's GET with HTTP 404)  
-  Evidence: HTTP 400; Location absent; decoded JSON object; body error classified as invalid\_authorization\_details; access\_token absent; refresh\_token absent; id\_token absent; code absent; error present; request\_uri absent (source: Owner-session authorize route (POST /pdpp/v1/authorize with the owner's token), played in place of Context Gateway: the advertised authorization\_endpoint answered the client's GET with HTTP 404)  
-  Evidence: HTTP 302; non-callback redirect; no decoded JSON object (source: Owner-session authorize route (POST /pdpp/v1/authorize with the owner's token), played in place of Context Gateway: the advertised authorization\_endpoint answered the client's GET with HTTP 404)  
-  Evidence: HTTP 400; Location absent; decoded JSON object; body error classified as invalid\_authorization\_details; access\_token absent; refresh\_token absent; id\_token absent; code absent; error present; request\_uri absent (source: Owner-session authorize route (POST /pdpp/v1/authorize with the owner's token), played in place of Context Gateway: the advertised authorization\_endpoint answered the client's GET with HTTP 404)  
-  Evidence: HTTP 302; non-callback redirect; no decoded JSON object (source: Owner-session authorize route (POST /pdpp/v1/authorize with the owner's token), played in place of Context Gateway: the advertised authorization\_endpoint answered the client's GET with HTTP 404)  
-  Evidence: HTTP 400; Location absent; decoded JSON object; body error classified as invalid\_authorization\_details; access\_token absent; refresh\_token absent; id\_token absent; code absent; error present; request\_uri absent (source: Owner-session authorize route (POST /pdpp/v1/authorize with the owner's token), played in place of Context Gateway: the advertised authorization\_endpoint answered the client's GET with HTTP 404)  
-  Evidence: HTTP 400; Location absent; decoded JSON object; body error classified as invalid\_authorization\_details; access\_token absent; refresh\_token absent; id\_token absent; code absent; error present; request\_uri absent (source: Owner-session authorize route (POST /pdpp/v1/authorize with the owner's token), played in place of Context Gateway: the advertised authorization\_endpoint answered the client's GET with HTTP 404)  
-  Next step: Compare the observed detail with the cited Core rule, then rerun this case with --case.  
-FAIL · 6.R1202-1 · Core line 1202 · AS-27b/authorization-family-typed-time-bounds@6.R1202-1  
+  Missing input: Privacy equivalence (Core 1216, 1228, 1232) is not established by the suite: it does not show identical observable answers to an ordinary owner decline on every supported entry point, including a noninteractive one. Entry points observed: none. Undecided: Owner review of Request 3 on the authorization request: An owner review of the pending request (review answered 400); Owner review of Request 5 on the authorization request: An owner review of the pending request (review answered 400).  
+  Next step: Supply the named evidence and rerun this case with --case; see README.md → Run a target.  
+NOT-VERIFIED · 6.R1202-1 · Core line 1202 · AS-27b/authorization-family-typed-time-bounds@6.R1202-1  
   Core: Time range bounds: Each bound MUST have the type of the stream's \`consent\_time\_field\`: a \`full-date\` for a \`date\` field, and a \`date-time\` for a \`date-time\` field.  
-  Detail: The AS accepted invalid request 3, 5 (of 8) instead of refusing it.  
-  Evidence: The AS accepted invalid request 3, 5 (of 8) instead of refusing it. (source: Matched authorization request decisions)  
-  Evidence: HTTP 302; non-callback redirect; no decoded JSON object (source: Owner-session authorize route (POST /pdpp/v1/authorize with the owner's token), played in place of Context Gateway: the advertised authorization\_endpoint answered the client's GET with HTTP 404)  
-  Evidence: HTTP 302; non-callback redirect; no decoded JSON object (source: Owner-session authorize route (POST /pdpp/v1/authorize with the owner's token), played in place of Context Gateway: the advertised authorization\_endpoint answered the client's GET with HTTP 404)  
-  Evidence: HTTP 302; non-callback redirect; no decoded JSON object (source: Owner-session authorize route (POST /pdpp/v1/authorize with the owner's token), played in place of Context Gateway: the advertised authorization\_endpoint answered the client's GET with HTTP 404)  
-  Evidence: HTTP 302; non-callback redirect; no decoded JSON object (source: Owner-session authorize route (POST /pdpp/v1/authorize with the owner's token), played in place of Context Gateway: the advertised authorization\_endpoint answered the client's GET with HTTP 404)  
-  Evidence: HTTP 302; non-callback redirect; no decoded JSON object (source: Owner-session authorize route (POST /pdpp/v1/authorize with the owner's token), played in place of Context Gateway: the advertised authorization\_endpoint answered the client's GET with HTTP 404)  
-  Evidence: HTTP 302; non-callback redirect; no decoded JSON object (source: Owner-session authorize route (POST /pdpp/v1/authorize with the owner's token), played in place of Context Gateway: the advertised authorization\_endpoint answered the client's GET with HTTP 404)  
-  Next step: Compare the observed detail with the cited Core rule, then rerun this case with --case.  
-FAIL · 6.11-14 · Core line 1200 · AS-27b/authorization-family-typed-time-bounds@6.11-14  
+  Missing input: Privacy equivalence (Core 1216, 1228, 1232) is not established by the suite: it does not show identical observable answers to an ordinary owner decline on every supported entry point, including a noninteractive one. Entry points observed: none. Undecided: Owner review of Request 3 on the authorization request: An owner review of the pending request (review answered 400); Owner review of Request 5 on the authorization request: An owner review of the pending request (review answered 400).  
+  Next step: Supply the named evidence and rerun this case with --case; see README.md → Run a target.  
+NOT-VERIFIED · 6.11-14 · Core line 1200 · AS-27b/authorization-family-typed-time-bounds@6.11-14  
   Core: The authorization server MUST reject selection requests that specify \`time\_range\` on a stream without that field.  
-  Detail: The AS accepted invalid request 8 (of 8) instead of refusing it.  
-  Evidence: The AS accepted invalid request 8 (of 8) instead of refusing it. (source: Matched authorization request decisions)  
-  Evidence: HTTP 302; non-callback redirect; no decoded JSON object (source: Owner-session authorize route (POST /pdpp/v1/authorize with the owner's token), played in place of Context Gateway: the advertised authorization\_endpoint answered the client's GET with HTTP 404)  
-  Evidence: HTTP 302; non-callback redirect; no decoded JSON object (source: Owner-session authorize route (POST /pdpp/v1/authorize with the owner's token), played in place of Context Gateway: the advertised authorization\_endpoint answered the client's GET with HTTP 404)  
-  Evidence: HTTP 302; non-callback redirect; no decoded JSON object (source: Owner-session authorize route (POST /pdpp/v1/authorize with the owner's token), played in place of Context Gateway: the advertised authorization\_endpoint answered the client's GET with HTTP 404)  
-  Evidence: HTTP 302; non-callback redirect; no decoded JSON object (source: Owner-session authorize route (POST /pdpp/v1/authorize with the owner's token), played in place of Context Gateway: the advertised authorization\_endpoint answered the client's GET with HTTP 404)  
-  Evidence: HTTP 302; non-callback redirect; no decoded JSON object (source: Owner-session authorize route (POST /pdpp/v1/authorize with the owner's token), played in place of Context Gateway: the advertised authorization\_endpoint answered the client's GET with HTTP 404)  
-  Next step: Compare the observed detail with the cited Core rule, then rerun this case with --case.  
+  Missing input: Privacy equivalence (Core 1216, 1228, 1232) is not established by the suite: it does not show identical observable answers to an ordinary owner decline on every supported entry point, including a noninteractive one. Entry points observed: none. Undecided: Owner review of Request 8 on the authorization request: An owner review of the pending request (review answered 400).  
+  Next step: Supply the named evidence and rerun this case with --case; see README.md → Run a target.  
 NOT-VERIFIED · 5.3-7 · Core line 792 · 5.3-7/authorization-family-unsupported-selection-parameter  
   Core: The AS MUST reject grants that request \`time\_range\` on a stream without a \`consent\_time\_field\`, or that request an unsupported selection parameter.  
   Missing input: Source declaration control for a stream whose selection supports only fields  
@@ -5262,12 +5207,11 @@ NOT-VERIFIED · 6.13-3 · Core line 1244 · AS-51/floor-and-recipient-terms-bind
   Core: It MUST preserve the client identity associated with the authorization request.  
   Missing input: This owner choice was not exercised on the fixture's consent surface.  
   Next step: Supply the named evidence and rerun this case with --case; see README.md → Run a target.  
-FAIL · 6.14-1 · Core line 1248 · AS-53/minimum-validates-field-members-and-ceiling@6.14-1  
+NOT-VERIFIED · 6.14-1 · Core line 1248 · AS-53/minimum-validates-field-members-and-ceiling@6.14-1  
   Core: The AS MUST compute the ceiling before owner narrowing and minimum checks.  
-  Detail: The observed behavior failed this check. A valid minimum reaches review. Empty, unknown, repeated, undeclared and outside-ceiling field minima are refused.  
-  Evidence: A valid minimum reaches review. Empty, unknown, repeated, undeclared and outside-ceiling field minima are refused. (source: AS-53/minimum-validates-field-members-and-ceiling)  
-  Next step: Compare the observed detail with the cited Core rule, then rerun this case with --case.  
-CASE NOT VERIFIED (record: FAIL) · 6.14-1 · Core line 1248 · AS-51/floor-and-recipient-terms-bind-review-and-retained-evidence@6.14-1  
+  Missing input: An owner review of the pending request (review answered 400)  
+  Next step: Supply the named evidence and rerun this case with --case; see README.md → Run a target.  
+NOT-VERIFIED · 6.14-1 · Core line 1248 · AS-51/floor-and-recipient-terms-bind-review-and-retained-evidence@6.14-1  
   Core: The AS MUST compute the ceiling before owner narrowing and minimum checks.  
   Missing input: This owner choice was not exercised on the fixture's consent surface.  
   Next step: Supply the named evidence and rerun this case with --case; see README.md → Run a target.  
@@ -5319,21 +5263,18 @@ NOT-VERIFIED · 6.14-9 · Core line 1254 · AS-53/optional-preview-choice-is-abs
   Core: It MUST NOT present optional selections as compulsory.  
   Missing input: This owner choice was not exercised on the fixture's consent surface.  
   Next step: Supply the named evidence and rerun this case with --case; see README.md → Run a target.  
-FAIL · 6.15-1 · Core line 1258 · AS-53/minimum-validates-field-members-and-ceiling@6.15-1  
+NOT-VERIFIED · 6.15-1 · Core line 1258 · AS-53/minimum-validates-field-members-and-ceiling@6.15-1  
   Core: The AS MUST recognize only \`fields\` and \`time\_range\` inside \`minimum\`.  
-  Detail: The observed behavior failed this check. A valid minimum reaches review. Empty, unknown, repeated, undeclared and outside-ceiling field minima are refused.  
-  Evidence: A valid minimum reaches review. Empty, unknown, repeated, undeclared and outside-ceiling field minima are refused. (source: AS-53/minimum-validates-field-members-and-ceiling)  
-  Next step: Compare the observed detail with the cited Core rule, then rerun this case with --case.  
-FAIL · 6.15-2 · Core line 1258 · AS-53/minimum-validates-field-members-and-ceiling@6.15-2  
+  Missing input: An owner review of the pending request (review answered 400)  
+  Next step: Supply the named evidence and rerun this case with --case; see README.md → Run a target.  
+NOT-VERIFIED · 6.15-2 · Core line 1258 · AS-53/minimum-validates-field-members-and-ceiling@6.15-2  
   Core: It MUST reject empty minimum objects, unknown minimum members, duplicate field names, and fields outside the stream's field ceiling.  
-  Detail: The observed behavior failed this check. A valid minimum reaches review. Empty, unknown, repeated, undeclared and outside-ceiling field minima are refused.  
-  Evidence: A valid minimum reaches review. Empty, unknown, repeated, undeclared and outside-ceiling field minima are refused. (source: AS-53/minimum-validates-field-members-and-ceiling)  
-  Next step: Compare the observed detail with the cited Core rule, then rerun this case with --case.  
-FAIL · 6.15-3 · Core line 1258 · AS-53/minimum-validates-field-members-and-ceiling@6.15-3  
+  Missing input: An owner review of the pending request (review answered 400)  
+  Next step: Supply the named evidence and rerun this case with --case; see README.md → Run a target.  
+NOT-VERIFIED · 6.15-3 · Core line 1258 · AS-53/minimum-validates-field-members-and-ceiling@6.15-3  
   Core: A supplied \`minimum.fields\` MUST be a non-empty array of declared top-level field names.  
-  Detail: The observed behavior failed this check. A valid minimum reaches review. Empty, unknown, repeated, undeclared and outside-ceiling field minima are refused.  
-  Evidence: A valid minimum reaches review. Empty, unknown, repeated, undeclared and outside-ceiling field minima are refused. (source: AS-53/minimum-validates-field-members-and-ceiling)  
-  Next step: Compare the observed detail with the cited Core rule, then rerun this case with --case.  
+  Missing input: An owner review of the pending request (review answered 400)  
+  Next step: Supply the named evidence and rerun this case with --case; see README.md → Run a target.  
 NOT-VERIFIED · 6.15-5 · Core line 1260 · AS-53/empty-stream-permission-minimum@6.15-5  
   Core: The AS MUST NOT treat a schema's \`required\` array as \`minimum.fields\`.  
   Missing input: Requires an independent owner read observing zero records before authorization.  
@@ -5344,30 +5285,24 @@ NOT-VERIFIED · 6.15-5 · Core line 1260 · AS-51/floor-and-recipient-terms-bind
   Next step: Supply the named evidence and rerun this case with --case; see README.md → Run a target.  
 NOT-VERIFIED · 6.15-6 · Core line 1262 · AS-53/minimum-validates-time-window-and-capability@6.15-6  
   Core: A supplied \`minimum.time\_range\` MUST contain both \`since\` and \`until\`.  
-  Missing input: A recorded exchange from the same run that decides 6.15-6; AS-53/minimum-validates-time-window-and-capability passed without recording one  
+  Missing input: An owner review of the pending request (review answered 400)  
   Next step: Supply the named evidence and rerun this case with --case; see README.md → Run a target.  
-CASE NOT VERIFIED (record: FAIL) · 6.15-7 · Core line 1262 · AS-53/minimum-validates-time-window-and-capability@6.15-7  
+NOT-VERIFIED · 6.15-7 · Core line 1262 · AS-53/minimum-validates-time-window-and-capability@6.15-7  
   Core: Each bound MUST have the type of the stream's retained \`consent\_time\_field\` and MUST be valid under \[Time constraint semantics\](\#time-constraint-semantics).  
-  Missing input: A recorded exchange from the same run that decides 6.15-7; AS-53/minimum-validates-time-window-and-capability passed without recording one  
+  Missing input: An owner review of the pending request (review answered 400)  
   Next step: Supply the named evidence and rerun this case with --case; see README.md → Run a target.  
-FAIL · 6.15-7 · Core line 1262 · AS-53/minimum-time-window-requires-declared-time-field@6.15-7  
-  Core: Each bound MUST have the type of the stream's retained \`consent\_time\_field\` and MUST be valid under \[Time constraint semantics\](\#time-constraint-semantics).  
-  Detail: The observed behavior failed this check. The same untimed stream reaches review without a minimum window and is refused with one.  
-  Evidence: The same untimed stream reaches review without a minimum window and is refused with one. (source: AS-53/minimum-time-window-requires-declared-time-field)  
-  Next step: Compare the observed detail with the cited Core rule, then rerun this case with --case.  
 NOT-VERIFIED · 6.15-8 · Core line 1262 · AS-53/minimum-validates-time-window-and-capability@6.15-8  
   Core: \`since\` MUST be before \`until\`.  
-  Missing input: A recorded exchange from the same run that decides 6.15-8; AS-53/minimum-validates-time-window-and-capability passed without recording one  
+  Missing input: An owner review of the pending request (review answered 400)  
   Next step: Supply the named evidence and rerun this case with --case; see README.md → Run a target.  
-CASE NOT VERIFIED (record: FAIL) · 6.15-9 · Core line 1262 · AS-53/minimum-validates-time-window-and-capability@6.15-9  
+NOT-VERIFIED · 6.15-9 · Core line 1262 · AS-53/minimum-validates-time-window-and-capability@6.15-9  
   Core: The AS MUST reject a minimum window outside the requested time window or on a stream without \`consent\_time\_field\`.  
-  Missing input: A recorded exchange from the same run that decides 6.15-9; AS-53/minimum-validates-time-window-and-capability passed without recording one  
+  Missing input: An owner review of the pending request (review answered 400)  
   Next step: Supply the named evidence and rerun this case with --case; see README.md → Run a target.  
-FAIL · 6.15-9 · Core line 1262 · AS-53/minimum-time-window-requires-declared-time-field@6.15-9  
+NOT-VERIFIED · 6.15-9 · Core line 1262 · AS-53/minimum-time-window-requires-declared-time-field@6.15-9  
   Core: The AS MUST reject a minimum window outside the requested time window or on a stream without \`consent\_time\_field\`.  
-  Detail: The observed behavior failed this check. The same untimed stream reaches review without a minimum window and is refused with one.  
-  Evidence: The same untimed stream reaches review without a minimum window and is refused with one. (source: AS-53/minimum-time-window-requires-declared-time-field)  
-  Next step: Compare the observed detail with the cited Core rule, then rerun this case with --case.  
+  Missing input: An owner review of the pending request (review answered 400)  
+  Next step: Supply the named evidence and rerun this case with --case; see README.md → Run a target.  
 NOT-VERIFIED · 6.15-13 · Core line 1266 · AS-30/minimum-refusal-withholds-private-identifiers@6.15-13  
   Core: Error descriptions MUST NOT reveal unapproved source, instance, record, or field existence.  
   Missing input: Requires private source, instance, record and field fixtures and the complete OAuth refusal.  
@@ -5376,37 +5311,31 @@ NOT-VERIFIED · 6.15-14 · Core line 1268 · AS-53/empty-stream-permission-minim
   Core: The AS MUST NOT require records to exist to satisfy an authorization minimum.  
   Missing input: Requires an independent owner read observing zero records before authorization.  
   Next step: Supply the named evidence and rerun this case with --case; see README.md → Run a target.  
-FAIL · 6.15-16 · Core line 1270 · AS-53/minimum-validates-field-members-and-ceiling@6.15-16  
+NOT-VERIFIED · 6.15-16 · Core line 1270 · AS-53/minimum-validates-field-members-and-ceiling@6.15-16  
   Core: The AS MUST distinguish validation of a minimum's syntax and declared capability from satisfaction of that minimum by the owner's approved selection.  
-  Detail: The observed behavior failed this check. A valid minimum reaches review. Empty, unknown, repeated, undeclared and outside-ceiling field minima are refused.  
-  Evidence: A valid minimum reaches review. Empty, unknown, repeated, undeclared and outside-ceiling field minima are refused. (source: AS-53/minimum-validates-field-members-and-ceiling)  
-  Next step: Compare the observed detail with the cited Core rule, then rerun this case with --case.  
-CASE NOT VERIFIED (record: FAIL) · 6.15-16 · Core line 1270 · AS-53/minimum-validates-time-window-and-capability@6.15-16  
-  Core: The AS MUST distinguish validation of a minimum's syntax and declared capability from satisfaction of that minimum by the owner's approved selection.  
-  Missing input: A recorded exchange from the same run that decides 6.15-16; AS-53/minimum-validates-time-window-and-capability passed without recording one  
+  Missing input: An owner review of the pending request (review answered 400)  
   Next step: Supply the named evidence and rerun this case with --case; see README.md → Run a target.  
-CASE NOT VERIFIED (record: FAIL) · 6.15-16 · Core line 1270 · AS-53/unmet-required-field-minimum-denies@6.15-16  
+NOT-VERIFIED · 6.15-16 · Core line 1270 · AS-53/minimum-validates-time-window-and-capability@6.15-16  
+  Core: The AS MUST distinguish validation of a minimum's syntax and declared capability from satisfaction of that minimum by the owner's approved selection.  
+  Missing input: An owner review of the pending request (review answered 400)  
+  Next step: Supply the named evidence and rerun this case with --case; see README.md → Run a target.  
+NOT-VERIFIED · 6.15-16 · Core line 1270 · AS-53/unmet-required-field-minimum-denies@6.15-16  
   Core: The AS MUST distinguish validation of a minimum's syntax and declared capability from satisfaction of that minimum by the owner's approved selection.  
   Missing input: This owner choice was not exercised on the fixture's consent surface.  
   Next step: Supply the named evidence and rerun this case with --case; see README.md → Run a target.  
-CASE NOT VERIFIED (record: FAIL) · 6.15-16 · Core line 1270 · AS-53/unmet-required-time-minimum-denies@6.15-16  
+NOT-VERIFIED · 6.15-16 · Core line 1270 · AS-53/unmet-required-time-minimum-denies@6.15-16  
   Core: The AS MUST distinguish validation of a minimum's syntax and declared capability from satisfaction of that minimum by the owner's approved selection.  
   Missing input: This owner choice was not exercised on the fixture's consent surface.  
   Next step: Supply the named evidence and rerun this case with --case; see README.md → Run a target.  
-CASE NOT VERIFIED (record: FAIL) · 6.15-17 · Core line 1270 · AS-52/private-review-finishes-before-client-denial@6.15-17  
+NOT-VERIFIED · 6.15-17 · Core line 1270 · AS-52/private-review-finishes-before-client-denial@6.15-17  
   Core: The AS MUST apply \[Authorization privacy boundary\](\#authorization-privacy) to each check.  
   Missing input: Requires paired chronological owner and client captures from ordinary synthetic interactive authorization.  
   Next step: Supply the named evidence and rerun this case with --case; see README.md → Run a target.  
-FAIL · 6.15-17 · Core line 1270 · AS-53/minimum-validates-field-members-and-ceiling@6.15-17  
-  Core: The AS MUST apply \[Authorization privacy boundary\](\#authorization-privacy) to each check.  
-  Detail: The observed behavior failed this check. A valid minimum reaches review. Empty, unknown, repeated, undeclared and outside-ceiling field minima are refused.  
-  Evidence: A valid minimum reaches review. Empty, unknown, repeated, undeclared and outside-ceiling field minima are refused. (source: AS-53/minimum-validates-field-members-and-ceiling)  
-  Next step: Compare the observed detail with the cited Core rule, then rerun this case with --case.  
-CASE NOT VERIFIED (record: FAIL) · 6.15-17 · Core line 1270 · AS-53/unmet-required-field-minimum-denies@6.15-17  
+NOT-VERIFIED · 6.15-17 · Core line 1270 · AS-53/unmet-required-field-minimum-denies@6.15-17  
   Core: The AS MUST apply \[Authorization privacy boundary\](\#authorization-privacy) to each check.  
   Missing input: This owner choice was not exercised on the fixture's consent surface.  
   Next step: Supply the named evidence and rerun this case with --case; see README.md → Run a target.  
-CASE NOT VERIFIED (record: FAIL) · 6.15-17 · Core line 1270 · AS-53/unmet-required-time-minimum-denies@6.15-17  
+NOT-VERIFIED · 6.15-17 · Core line 1270 · AS-53/unmet-required-time-minimum-denies@6.15-17  
   Core: The AS MUST apply \[Authorization privacy boundary\](\#authorization-privacy) to each check.  
   Missing input: This owner choice was not exercised on the fixture's consent surface.  
   Next step: Supply the named evidence and rerun this case with --case; see README.md → Run a target.  

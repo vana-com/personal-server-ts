@@ -1,24 +1,24 @@
 # Conformance report: sha256:50ad51e34cf65fa86a4211367ab2a44de36831fd5c56d1f505a7453a48e9fbda
 
-Suite: pdpp-conformance-suite v0.2.0 (SHA-256 cd4bc57b51d8db61051dd28e1e8aad6641578faad7b58bc558744cd4e2a6efd5)
+Suite: pdpp-conformance-suite v0.2.0 (SHA-256 847d17f84e164d14b29558cfb4bbdc1ab511c61c0bb880f48c14b7c5405ee393)
 Spec: PDPP Core v0.1.0 locked text (27 October 2026), Section 9 (packages/conformance-suite/spec/spec-core.md)
 Spec SHA-256: 176e0a2c1fd6a0e8cd5d13185d11172bb2ed315de256b8bf06505ef9b8bd6297
 Clause inventory: spec revision v0.1 (the adopted draft)
 Target ID, version and endpoint digests: sha256:50ad51e34cf65fa86a4211367ab2a44de36831fd5c56d1f505a7453a48e9fbda, sha256:0af8638a06f64785c6ab520dd21485f2fa426b38c6117bb76ebe80ffcf0e9aa9, sha256:149b79b2f40c0612e764e93f9a8f7caa5dc6355bc86a224bd78befe48c027b37 (roles: resource-server, authorization-server)
 Target deployment and adapter fixture identity: unpinned
-Run: started 2026-12-08T21:26:23.814Z, finished 2026-12-08T21:26:35.275Z
+Run: started 2026-12-08T23:44:25.314Z, finished 2026-12-08T23:44:35.918Z
 
 Technical result: failed MUST finding
 
 ## Coverage
 
-Coverage (tested/applicable): 14/86 (16.3%)
-Passed/tested: 4/14
-Failed: 10
+Coverage (tested/applicable): 12/86 (14.0%)
+Passed/tested: 4/12
+Failed: 8
 
 A pass count alone does not describe this run. Read coverage first: a suite that tested a third of applicable requirements and passed all of them is not equivalent to a complete run.
 
-Clause coverage at v0.1: 648/722 MUST-level clauses have at least one case (89.8%), and 36 roll up to pass, out of 792 clauses in force at this revision. The report names sampled passes and the cases that support them.
+Clause coverage at v0.1: 648/722 MUST-level clauses have at least one case (89.8%), and 34 roll up to pass, out of 792 clauses in force at this revision. The report names sampled passes and the cases that support them.
 
 Requirement coverage counts Section 9 items, which are one-line summaries; clause coverage counts the normative sentences behind them. The second is always the harder number, and changing the spec revision changes its denominator.
 
@@ -45,11 +45,11 @@ This report records technical evidence for the named target and scope. Status de
 | Role | Total | Applicable | Tested | Passed | Failed | Not applicable | Not verified |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | resource-server | 33 | 32 | 5 | 2 | 3 | 1 | 27 |
-| authorization-server | 57 | 54 | 9 | 2 | 7 | 3 | 45 |
+| authorization-server | 57 | 54 | 7 | 2 | 5 | 3 | 47 |
 
 ## Failures
 
-Failed MUST clauses: `6.8-1`, `6.8-2`, `6.9-7`, `6.11-15`, `6.11-16`, `6.11-17`, `6.14-1`, `6.15-1`, `6.15-2`, `6.15-3`, `6.15-7`, `6.15-9`, `6.15-16`, `6.15-17`, `7.2-1`, `7.2-7`, `7.10-2`, `8.12-16`, `8.12-21`
+Failed MUST clauses: `6.8-1`, `6.8-2`, `6.9-7`, `6.11-15`, `6.11-16`, `6.11-17`, `7.2-1`, `7.2-7`, `7.10-2`, `8.12-16`, `8.12-21`
 
 ### Failed MUSTs
 
@@ -81,17 +81,6 @@ A mapped MUST clause for this role failed. See Failed MUST clauses above.
   - Assertion: Valid full-date bounds reach review. Empty ranges, invalid dates, reversed bounds and wrong bound types are refused.
 - Case `AS-27/instant-time-range-shape`
   - Assertion: Date-time ranges compare precise instants across offsets and reject wrong-type, invalid, or reversed bounds.
-
-### AS-30 (#request-resolution)
-
-A mapped MUST clause for this role failed. See Failed MUST clauses above.
-
-### AS-53 (#conformance)
-
-- Case `AS-53/minimum-validates-field-members-and-ceiling`
-  - Assertion: A valid minimum reaches review. Empty, unknown, repeated, undeclared and outside-ceiling field minima are refused.
-- Case `AS-53/minimum-time-window-requires-declared-time-field`
-  - Assertion: The same untimed stream reaches review without a minimum window and is refused with one.
 
 ### RS-1 (#resource-server-interface)
 
@@ -146,6 +135,7 @@ These requirements have missing case or clause evidence, or a missing input.
 | AS-25 | authorization-server | must | #conformance |
 | AS-26 | authorization-server | must | #conformance |
 | AS-28 | authorization-server | must | #conformance |
+| AS-30 | authorization-server | must | #request-resolution |
 | AS-31 | authorization-server | must | #conformance |
 | AS-32 | authorization-server | must | #authorization-result |
 | AS-33 | authorization-server | must | #conformance |
@@ -168,6 +158,7 @@ These requirements have missing case or clause evidence, or a missing input.
 | AS-50 | authorization-server | must | #conformance |
 | AS-51 | authorization-server | must | #conformance |
 | AS-52 | authorization-server | must | #authorization-privacy |
+| AS-53 | authorization-server | must | #conformance |
 | AS-54 | authorization-server | must | #conformance |
 | AS-55 | authorization-server | must | #conformance |
 | AS-56 | authorization-server | must | #conformance |
@@ -235,7 +226,7 @@ Case evidence summarizes the registered cases. The requirement outcome also incl
 | AS-27 | authorization-server | must | FAIL | FAIL | #authorization-privacy |
 | AS-28 | authorization-server | must | NOT VERIFIED | NOT VERIFIED | #conformance |
 | AS-29 | authorization-server | must | NOT APPLICABLE | NOT APPLICABLE | #conformance |
-| AS-30 | authorization-server | must | NOT VERIFIED | FAIL | #request-resolution |
+| AS-30 | authorization-server | must | NOT VERIFIED | NOT VERIFIED | #request-resolution |
 | AS-31 | authorization-server | must | NOT VERIFIED | NOT VERIFIED | #conformance |
 | AS-32 | authorization-server | must | NOT VERIFIED | NOT VERIFIED | #authorization-result |
 | AS-33 | authorization-server | must | NOT VERIFIED | NOT VERIFIED | #conformance |
@@ -258,7 +249,7 @@ Case evidence summarizes the registered cases. The requirement outcome also incl
 | AS-50 | authorization-server | must | NOT VERIFIED | NOT VERIFIED | #conformance |
 | AS-51 | authorization-server | must | NOT VERIFIED | NOT VERIFIED | #conformance |
 | AS-52 | authorization-server | must | NOT VERIFIED | NOT VERIFIED | #authorization-privacy |
-| AS-53 | authorization-server | must | FAIL | FAIL | #conformance |
+| AS-53 | authorization-server | must | NOT VERIFIED | NOT VERIFIED | #conformance |
 | AS-54 | authorization-server | must | NOT VERIFIED | NOT VERIFIED | #conformance |
 | AS-55 | authorization-server | must | NOT VERIFIED | NOT VERIFIED | #conformance |
 | AS-56 | authorization-server | must | NOT VERIFIED | NOT VERIFIED | #conformance |
@@ -642,7 +633,7 @@ Uncovered MUST clauses:
 
 - `7.4-1`: Checks repeated consent and two independent sectors for one synthetic subject and instance scope. Grantor IDs, reassignment to other subjects, and all response channels remain unobserved.
 
-### AS-30 (FAIL)
+### AS-30 (NOT VERIFIED)
 
 Clauses: `6.13-1`, `6.13-2`, `6.13-3`, `6.14-1`, `6.14-2`, `6.14-3`, `6.14-4`, `6.14-5`, `6.14-6`, `6.14-7`, `6.14-8`, `6.14-9`, `6.15-1`, `6.15-2`, `6.15-3`, `6.15-4`, `6.15-5`, `6.15-6`, `6.15-7`, `6.15-8`, `6.15-9`, `6.15-10`, `6.15-11`, `6.15-12`, `6.15-13`, `6.15-14`, `6.15-16`, `6.15-17`, `6.15-18`, `6.15-19`, `6.16-1`, `6.16-2`, `6.16-3`, `6.16-4`, `6.16-5`, `6.16-6`, `6.16-7`, `6.16-8`, `6.16-9`, `6.16-10`, `6.16-11`, `6.16-12`, `6.16-13`, `6.16-14`, `6.16-15`, `6.16-16`, `6.16-17`, `6.16-18`, `6.16-19`, `6.16-20`
 
@@ -660,7 +651,7 @@ Uncovered MUST clauses:
 - `6.14-9`: Checks controlled English labels for an optional stream whose schema has a required field. Inspect alternative wording, implicit choices, localized review, and other consent layouts.
 - `6.15-4`: Covers one field minimum and a finite date window. Repeat for unbounded requests, fractional instant windows, and multi-stream choices.
 - `6.15-5`: Distinguishes the authorized client's named minimum from the retained schema floor in one resolved row. Repeat with no explicit minimum and inspect the recorded minimum inputs.
-- `6.15-7`: Exercises date minimum errors and an untimed stream. Run the corresponding date-time minimum grammar and private declaration capability variants separately.
+- `6.15-7`: Exercises date minimum errors against a retained date consent_time_field, including a date-time range and date-time minimum on it, which only the declaration makes wrong, beside a valid date-bounded request. Under per-owner declaration acceptance that variant fails only on a client-visible refusal beside its accepted control or a grant issued in review; otherwise it is Not verified, because the suite does not establish the privacy equivalence of Core 1216, 1228 and 1232. A stream with no consent_time_field is a different duty (6.15-9). Run the corresponding date-time minimum grammar and private declaration capability variants separately.
 - `6.15-9`: Exercises date minimum errors and an untimed stream. Run the corresponding date-time minimum grammar and private declaration capability variants separately.
 - `6.15-10`: Covers one field minimum and a finite date window. Repeat for unbounded requests, fractional instant windows, and multi-stream choices.
 - `6.15-13`: Compares OAuth error descriptions with four private fixture identifiers. Indirect descriptions of existence still need review.
@@ -1038,7 +1029,7 @@ Uncovered MUST clauses:
 - `6.12-33`: An ineligibility result is observed during ordinary review. Change eligibility after the final review has been staged and capture the same ordering in the replacement flow.
 - `6.12-34`: Compare the tested eligibility denial and owner decline, including the private explanation. Repeat with a stale explicit handle and inspect each client-visible result.
 
-### AS-53 (FAIL)
+### AS-53 (NOT VERIFIED)
 
 Clauses: `6.15-11`
 
@@ -1590,7 +1581,7 @@ Uncovered MUST clauses:
 - `8.5-4`: Checks for a granularity declaration when sampled client responses or ordinary collection captures attach freshness.
 - `8.5-6`: Observes discovery when the metadata response carries no PDPP-Version header or an unrelated one, against a matching-header control. Discovery through a 401 challenge's resource_metadata parameter and whether the application sends PDPP-Version on the metadata request remain unobserved.
 - `8.12-4`: Observes a client list with a mixed granted and denied fieldset and an owner list pairing one declared view with one schema field. Other fieldsets and selector pairs remain unobserved.
-- `8.12-17`: Deletes a not-yet-served record after page one of an owner changes_since session on each stream semantics and checks later pages. Client-token sessions and deletion followed by reinsertion during the session are unobserved. See 8.12-28 for the next session.
+- `8.12-17`: Deletes a not-yet-served record after page one of an owner changes_since session on each stream semantics and checks later pages. A client-token session is observed by the resumed-session horizon case 8.L2255a/resumed-sync-freezes-writes-and-tracks-deletions, which deletes a record after page one and checks the old session's later pages. Deletion followed by reinsertion during the session is judged under 8.L2255d. See 8.12-28 for the next session.
 - `8.12-29`: Uses passive captures of a six-record synthetic stream in both owner sort directions after a declaration change, with the historical client grant as a control. Checks instance and key ties and null and absent values. Other cursor field types and page boundaries are unobserved.
 - `8.13-6`: Partial. RS-23/client-detail-refuses-instance-outside-grant names a handle the grant never lists, which need not exist. It does not name an existing instance outside the grant, so a server that serves a record from another instance it recognises is not caught. Owner scope is not exercised.
 - `8.13-7`: Checks the wire refusal defined in §8.12 for one ordinary client detail read with expand[]. Declaration lookup order and other detail contexts require further evidence.
@@ -1744,7 +1735,7 @@ These packets record human findings for the specified role and deployment. The g
 | Role | Passed cases | Passed review | Inapplicable | Pending evidence | Failed |
 | --- | --- | --- | --- | --- | --- |
 | resource-server | 24 | 0 | 13 | 162 | 2 |
-| authorization-server | 13 | 0 | 10 | 334 | 17 |
+| authorization-server | 11 | 0 | 10 | 344 | 9 |
 
 ### Governance review readiness
 
@@ -1753,7 +1744,7 @@ Overall: **failed**. Status decisions follow GOVERNANCE.md Section 5.
 | Role | Readiness | Missing registered cases | Reviewed numbered MUSTs | Pending numbered MUSTs | Pending scenario assertions | Failed scenario assertions |
 | --- | --- | --- | --- | --- | --- | --- |
 | resource-server | failed | 0 | — | RS-2, RS-3, RS-4, RS-5, RS-9, RS-11, RS-12, RS-14, RS-16, RS-17, RS-18, RS-20, RS-21, RS-22, RS-23, RS-25, RS-26, RS-27, RS-28, RS-29, RS-30, RS-31, RS-32, RS-33 | 17 | 0 |
-| authorization-server | failed | 0 | — | AS-3, AS-4, AS-5, AS-6, AS-7, AS-8, AS-10, AS-12, AS-13, AS-16, AS-20, AS-21, AS-22, AS-23, AS-25, AS-26, AS-28, AS-31, AS-32, AS-33, AS-34, AS-36, AS-37, AS-38, AS-39, AS-40, AS-41, AS-42, AS-43, AS-44, AS-45, AS-46, AS-47, AS-48, AS-49, AS-50, AS-51, AS-52, AS-54, AS-55, AS-56, AS-57 | 62 | 0 |
+| authorization-server | failed | 0 | — | AS-3, AS-4, AS-5, AS-6, AS-7, AS-8, AS-10, AS-12, AS-13, AS-16, AS-20, AS-21, AS-22, AS-23, AS-25, AS-26, AS-28, AS-30, AS-31, AS-32, AS-33, AS-34, AS-36, AS-37, AS-38, AS-39, AS-40, AS-41, AS-42, AS-43, AS-44, AS-45, AS-46, AS-47, AS-48, AS-49, AS-50, AS-51, AS-52, AS-53, AS-54, AS-55, AS-56, AS-57 | 62 | 0 |
 
 ## Held-data and independent-recipient scenarios
 

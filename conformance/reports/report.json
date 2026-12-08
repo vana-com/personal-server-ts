@@ -4,9 +4,9 @@
   "suite": {
     "name": "pdpp-conformance-suite",
     "version": "0.2.0",
-    "revision": "f7067a38b2dcf6d2eab1a07720e89d2c50f18bab",
+    "revision": "3fe23437519666be62f6d5fdee0cf8c992261e48",
     "dirty": false,
-    "sha256": "cd4bc57b51d8db61051dd28e1e8aad6641578faad7b58bc558744cd4e2a6efd5"
+    "sha256": "847d17f84e164d14b29558cfb4bbdc1ab511c61c0bb880f48c14b7c5405ee393"
   },
   "processingProfileClaim": {
     "status": "undeclared"
@@ -27,7 +27,7 @@
     "mustWithCase": 648,
     "mustWithoutCase": 74,
     "mustWithSourceCheck": 10,
-    "mustClausesPassed": 36
+    "mustClausesPassed": 34
   },
   "sampledPasses": [
     {
@@ -1077,7 +1077,7 @@
     },
     {
       "clauseId": "8.12-17",
-      "gapNote": "Deletes a not-yet-served record after page one of an owner changes_since session on each stream semantics and checks later pages. Client-token sessions and deletion followed by reinsertion during the session are unobserved. See 8.12-28 for the next session."
+      "gapNote": "Deletes a not-yet-served record after page one of an owner changes_since session on each stream semantics and checks later pages. A client-token session is observed by the resumed-session horizon case 8.L2255a/resumed-sync-freezes-writes-and-tracks-deletions, which deletes a record after page one and checks the old session's later pages. Deletion followed by reinsertion during the session is judged under 8.L2255d. See 8.12-28 for the next session."
     },
     {
       "clauseId": "8.12-29",
@@ -1154,8 +1154,8 @@
     ]
   },
   "run": {
-    "startedAt": "2026-12-08T21:26:23.814Z",
-    "finishedAt": "2026-12-08T21:26:35.275Z",
+    "startedAt": "2026-12-08T23:44:25.314Z",
+    "finishedAt": "2026-12-08T23:44:35.918Z",
     "timestampsFixed": false
   },
   "coverage": [
@@ -1174,12 +1174,12 @@
       "role": "authorization-server",
       "total": 57,
       "applicable": 54,
-      "tested": 9,
+      "tested": 7,
       "passed": 2,
-      "failed": 7,
+      "failed": 5,
       "advisory": 0,
       "notApplicable": 3,
-      "notVerified": 45
+      "notVerified": 47
     }
   ],
   "requirements": [
@@ -3449,7 +3449,7 @@
         "statement": "Resolves each request as Request resolution defines before final approval. Treats requested instances, resources, time bounds, and the field ceiling as upper limits, never narrows below schema-required fields, and adds nothing to compensate for a refused selection. Checks required streams and each retained stream's `minimum` before issuing a grant or client token. Reports an unmet minimum on a required stream as `access_denied` and a malformed `minimum` as `invalid_authorization_details`.",
         "specAnchor": "#request-resolution"
       },
-      "outcome": "fail",
+      "outcome": "not-verified",
       "caseOutcome": "not-verified",
       "missingCaseIds": [],
       "cases": [
@@ -3575,7 +3575,7 @@
         },
         {
           "clauseId": "6.15-7",
-          "gapNote": "Exercises date minimum errors and an untimed stream. Run the corresponding date-time minimum grammar and private declaration capability variants separately."
+          "gapNote": "Exercises date minimum errors against a retained date consent_time_field, including a date-time range and date-time minimum on it, which only the declaration makes wrong, beside a valid date-bounded request. Under per-owner declaration acceptance that variant fails only on a client-visible refusal beside its accepted control or a grant issued in review; otherwise it is Not verified, because the suite does not establish the privacy equivalence of Core 1216, 1228 and 1232. A stream with no consent_time_field is a different duty (6.15-9). Run the corresponding date-time minimum grammar and private declaration capability variants separately."
         },
         {
           "clauseId": "6.15-9",
@@ -6244,15 +6244,16 @@
         "statement": "Keeps optional ineligible streams unapproved. Refuses required ineligible streams and unmet required authorization minima with `access_denied`. Preserves `invalid_authorization_details` for malformed or unsupported details and any error defined for a specific authorization-details type.",
         "specAnchor": "#conformance"
       },
-      "outcome": "fail",
-      "caseOutcome": "fail",
+      "outcome": "not-verified",
+      "caseOutcome": "not-verified",
       "missingCaseIds": [],
       "cases": [
         {
           "caseId": "AS-53/minimum-validates-field-members-and-ceiling",
           "requirementId": "AS-53",
           "assertion": "A valid minimum reaches review. Empty, unknown, repeated, undeclared and outside-ceiling field minima are refused.",
-          "outcome": "fail",
+          "outcome": "not-verified",
+          "cause": "target",
           "observation": {
             "kind": "adapter-observed"
           }
@@ -6261,7 +6262,8 @@
           "caseId": "AS-53/minimum-validates-time-window-and-capability",
           "requirementId": "AS-53",
           "assertion": "A valid minimum range reaches review. Partial, invalid, reversed and out-of-ceiling windows are refused.",
-          "outcome": "pass",
+          "outcome": "not-verified",
+          "cause": "target",
           "observation": {
             "kind": "adapter-observed"
           }
@@ -6270,7 +6272,8 @@
           "caseId": "AS-53/minimum-time-window-requires-declared-time-field",
           "requirementId": "AS-53",
           "assertion": "The same untimed stream reaches review without a minimum window and is refused with one.",
-          "outcome": "fail",
+          "outcome": "not-verified",
+          "cause": "target",
           "observation": {
             "kind": "adapter-observed"
           }
@@ -11001,6 +11004,7 @@
           "AS-25",
           "AS-26",
           "AS-28",
+          "AS-30",
           "AS-31",
           "AS-32",
           "AS-33",
@@ -11022,6 +11026,7 @@
           "AS-50",
           "AS-51",
           "AS-52",
+          "AS-53",
           "AS-54",
           "AS-55",
           "AS-56",
@@ -11046,11 +11051,11 @@
     },
     {
       "role": "authorization-server",
-      "tested": 13,
+      "tested": 11,
       "reviewed": 0,
       "notApplicable": 10,
-      "pending": 334,
-      "failed": 17
+      "pending": 344,
+      "failed": 9
     }
   ],
   "summary": {
@@ -11060,8 +11065,6 @@
       "AS-14",
       "AS-15",
       "AS-27",
-      "AS-30",
-      "AS-53",
       "RS-1",
       "RS-7",
       "RS-8"
@@ -11088,6 +11091,7 @@
       "AS-25",
       "AS-26",
       "AS-28",
+      "AS-30",
       "AS-31",
       "AS-32",
       "AS-33",
@@ -11110,6 +11114,7 @@
       "AS-50",
       "AS-51",
       "AS-52",
+      "AS-53",
       "AS-54",
       "AS-55",
       "AS-56",
@@ -11150,14 +11155,6 @@
       "6.11-15",
       "6.11-16",
       "6.11-17",
-      "6.14-1",
-      "6.15-1",
-      "6.15-2",
-      "6.15-3",
-      "6.15-7",
-      "6.15-9",
-      "6.15-16",
-      "6.15-17",
       "7.2-1",
       "7.2-7",
       "7.10-2",
@@ -11898,6 +11895,10 @@
         "result": "not-verified"
       },
       {
+        "clauseId": "6.14-1",
+        "result": "not-verified"
+      },
+      {
         "clauseId": "6.14-2",
         "result": "not-verified"
       },
@@ -11930,11 +11931,39 @@
         "result": "not-verified"
       },
       {
+        "clauseId": "6.15-1",
+        "result": "not-verified"
+      },
+      {
+        "clauseId": "6.15-2",
+        "result": "not-verified"
+      },
+      {
+        "clauseId": "6.15-3",
+        "result": "not-verified"
+      },
+      {
         "clauseId": "6.15-4",
         "result": "not-verified"
       },
       {
         "clauseId": "6.15-5",
+        "result": "not-verified"
+      },
+      {
+        "clauseId": "6.15-6",
+        "result": "not-verified"
+      },
+      {
+        "clauseId": "6.15-7",
+        "result": "not-verified"
+      },
+      {
+        "clauseId": "6.15-8",
+        "result": "not-verified"
+      },
+      {
+        "clauseId": "6.15-9",
         "result": "not-verified"
       },
       {
@@ -11955,6 +11984,14 @@
       },
       {
         "clauseId": "6.15-14",
+        "result": "not-verified"
+      },
+      {
+        "clauseId": "6.15-16",
+        "result": "not-verified"
+      },
+      {
+        "clauseId": "6.15-17",
         "result": "not-verified"
       },
       {
