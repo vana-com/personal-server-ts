@@ -94,7 +94,12 @@ describe("local database blobs", () => {
     const bytes = new Uint8Array([0, 1, 127, 255]);
     const hash = digest(bytes);
     await db.batch([
+      // An admitting run's records keep their staged row until the run ends.
       record("current", hash),
+      {
+        sql: "INSERT INTO run_rows(run_id, stream, pk_hash, record_key, body, body_sha256) VALUES ('run', 'files', 'current', 'current', ?, 'fixture')",
+        params: [JSON.stringify({ attachment: { sha256: hash } })],
+      },
       {
         sql: "INSERT INTO run_rows(run_id, stream, pk_hash, record_key, body, body_sha256) VALUES ('run', 'files', 'staged', 'staged', ?, 'fixture')",
         params: [JSON.stringify({ attachments: [{ sha256: hash }] })],
@@ -192,11 +197,91 @@ describe("local database blobs", () => {
     expect((await db.query("SELECT blob_id FROM blobs")).length).toBe(2);
   });
 
+  it("refs the same rows the body-by-body search did, during and after the run", async () => {
+    const { db, store } = await fresh();
+    const bytes = new Uint8Array([7, 7, 7]);
+    const hash = digest(bytes);
+    const staged = (pk: string, body: unknown) => ({
+      sql: "INSERT OR REPLACE INTO run_rows(run_id, stream, pk_hash, record_key, body, body_sha256) VALUES ('run', 'files', ?, ?, ?, 'fixture')",
+      params: [pk, pk, JSON.stringify(body)],
+    });
+    const stored = (pk: string, run: string, body: unknown) => ({
+      sql: "INSERT INTO records(connection_id, stream, pk_hash, record_key, stamp_o, stamp_r, body, body_sha256) VALUES ('c', 'files', ?, ?, 100, ?, ?, 'fixture')",
+      params: [pk, pk, run, JSON.stringify(body)],
+    });
+    const bodies: Record<string, unknown> = {
+      value: { parts: [{ file: { sha256: hash } }] },
+      prefixed: { blob_id: `sha256:${hash}` },
+      root: hash,
+      "key-only": { [hash]: true },
+      longer: { sha256: `${hash}0` },
+      upper: { sha256: hash.toUpperCase() },
+      "in-text": { note: `see ${hash}` },
+      unrelated: { sha256: "0".repeat(64) },
+    };
+    // The search this replaces: parse each body and compare every value.
+    const namedBefore = (body: unknown): boolean =>
+      body === hash ||
+      body === `sha256:${hash}` ||
+      (body !== null &&
+        typeof body === "object" &&
+        Object.values(body).some(namedBefore));
+    const expected = Object.keys(bodies)
+      .filter((pk) => namedBefore(bodies[pk]))
+      .sort();
+    expect(expected).toEqual(["prefixed", "root", "value"]);
+    const refs = async () =>
+      (
+        await db.query<{ pk_hash: string }>(
+          "SELECT pk_hash FROM blob_refs ORDER BY pk_hash",
+        )
+      ).map((row) => row.pk_hash);
+
+    // A row re-sent in the run with a body that no longer names the blob, and
+    // a deleted row, leave no ref behind.
+    await db.batch([
+      ...Object.entries(bodies).map(([pk, body]) => staged(pk, body)),
+      staged("replaced", { sha256: hash }),
+      staged("replaced", { sha256: "1".repeat(64) }),
+      staged("deleted", { sha256: hash }),
+      { sql: "DELETE FROM run_rows WHERE pk_hash = 'deleted'" },
+      stored("other-run", "older", { sha256: hash }),
+    ]);
+    await store.put({
+      runId: "run",
+      sha256: hash,
+      mimeType: "image/png",
+      bytes,
+    });
+    expect(await refs()).toEqual(expected);
+
+    // After End the staged rows are merged into records and gone; a retried
+    // upload finds the same rows there.
+    await db.batch([
+      { sql: "DELETE FROM blob_refs" },
+      { sql: "DELETE FROM run_rows" },
+      { sql: "UPDATE runs SET state = 'ended' WHERE run_id = 'run'" },
+      ...Object.entries(bodies).map(([pk, body]) => stored(pk, "run", body)),
+    ]);
+    await store.put({
+      runId: "run",
+      sha256: hash,
+      mimeType: "image/png",
+      bytes,
+    });
+    expect(await refs()).toEqual(expected);
+  });
+
   it("removes refs when their records are deleted and permits dropping only unreferenced blobs", async () => {
     const { db, store } = await fresh();
     const bytes = new Uint8Array([5, 6]);
     const hash = digest(bytes);
-    await db.batch([record("one", hash), record("two", hash)]);
+    // The run has ended: its rows are records now, with no staged copy.
+    await db.batch([
+      record("one", hash),
+      record("two", hash),
+      { sql: "UPDATE runs SET state = 'ended' WHERE run_id = 'run'" },
+    ]);
     await store.put({
       runId: "run",
       sha256: hash,
