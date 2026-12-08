@@ -75,7 +75,9 @@ export function createBlobStore(deps: LocalSyncDeps): BlobStore {
            AND instr(body, ?) > 0`,
         [input.runId, input.sha256],
       );
-      const statements: SqlStatement[] = [
+      // The blob row itself. The late pass below writes it again, so a purge
+      // that swept the not-yet-linked row in between cannot leave a ref with no bytes.
+      const blobWrites: SqlStatement[] = [
         {
           sql: "INSERT OR IGNORE INTO blobs(blob_id, mime_type, size_bytes, generation, bytes) VALUES (?, ?, ?, ?, ?)",
           params: [
@@ -96,6 +98,9 @@ export function createBlobStore(deps: LocalSyncDeps): BlobStore {
             input.sha256,
           ],
         },
+      ];
+      const statements: SqlStatement[] = [
+        ...blobWrites,
         {
           sql: `INSERT OR IGNORE INTO blob_refs(blob_id, connection_id, stream, pk_hash)
           SELECT blob_id, ?, stream, pk_hash FROM run_blob_names
@@ -166,7 +171,7 @@ export function createBlobStore(deps: LocalSyncDeps): BlobStore {
         await deps.db.batch(statements);
         if (wasCollecting && !(await collecting())) {
           const late = await recordRefs();
-          if (late.length > 0) await deps.db.batch(late);
+          if (late.length > 0) await deps.db.batch([...blobWrites, ...late]);
         }
       };
       await (deps.sourceAdmission?.write(

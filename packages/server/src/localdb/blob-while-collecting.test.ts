@@ -36,3 +36,35 @@ describe.each([false, true])(
     });
   },
 );
+
+// Run intake keeps `run_blob_names` in step with the staged rows. A replaced
+// row fires no delete trigger, so intake itself must clear what the row it
+// replaces named, and a delete row names nothing.
+describe("staged blob names through run intake", () => {
+  const names = (a: { db: { query: (sql: string) => Promise<unknown[]> } }) =>
+    a.db.query("SELECT stream, pk_hash, blob_id FROM run_blob_names");
+
+  it.each([
+    ["a delete with no file in its data", undefined],
+    ["a delete whose data holds a file id", "f".repeat(64)],
+  ])("%s staged over an upsert leaves no name", async (_label, deleted) => {
+    const w = await world({ streams: 1 });
+    const a = await w.device("a");
+    const hash = "e".repeat(64);
+    let seen: unknown[] | undefined;
+    await a.run(
+      "first",
+      [
+        { stream: sName(0), id: "k", blobId: `sha256:${hash}` },
+        {
+          stream: sName(0),
+          id: "k",
+          remove: true,
+          ...(deleted ? { blobId: deleted } : {}),
+        },
+      ],
+      { full: false, during: async () => void (seen = await names(a)) },
+    );
+    expect(seen).toEqual([]);
+  });
+});

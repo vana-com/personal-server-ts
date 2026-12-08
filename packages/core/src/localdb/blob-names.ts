@@ -21,12 +21,16 @@ export function blobNamesIn(body: string): string[] {
   return [...names];
 }
 
-/** Statements that replace the staged-row names of one `run_rows` key. */
+/**
+ * Statements that replace the staged-row names of one `run_rows` key. A delete
+ * row passes `body: null`: it clears the key's earlier names (a replaced row
+ * fires no delete trigger) and names nothing itself.
+ */
 export function stageBlobNames(
   runId: string,
   stream: string,
   pkHash: string,
-  body: string,
+  body: string | null,
 ): SqlStatement[] {
   const guard = `EXISTS (SELECT 1 FROM run_rows WHERE run_id = ? AND stream = ? AND pk_hash = ? AND body = ?)`;
   return [
@@ -34,7 +38,7 @@ export function stageBlobNames(
       sql: "DELETE FROM run_blob_names WHERE run_id = ? AND stream = ? AND pk_hash = ?",
       params: [runId, stream, pkHash],
     },
-    ...blobNamesIn(body).map((id) => ({
+    ...(body === null ? [] : blobNamesIn(body)).map((id) => ({
       sql: `INSERT OR IGNORE INTO run_blob_names(run_id, stream, pk_hash, blob_id)
         SELECT ?, ?, ?, ? WHERE ${guard}`,
       params: [runId, stream, pkHash, id, runId, stream, pkHash, body],

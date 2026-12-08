@@ -32,9 +32,9 @@ const dirs: string[] = [];
 const drivers: SqlDriver[] = [];
 
 async function fresh() {
-  // Runs once before the next batch the store issues: what happens on the
-  // device between the store's reads and its commit.
-  let beforeBatch: (() => Promise<unknown>) | undefined;
+  // Hooks run before the batches the store issues: what happens on the
+  // device between the store's reads and its commits.
+  const beforeBatch: (() => Promise<unknown>)[] = [];
   const dir = mkdtempSync(join(process.cwd(), ".blobs-test-"));
   dirs.push(dir);
   const driver = openBetterSqlite3(join(dir, "db.sqlite"));
@@ -52,9 +52,7 @@ async function fresh() {
     get(target, key) {
       if (key === "batch")
         return async (statements: Parameters<SqlDriver["batch"]>[0]) => {
-          const hook = beforeBatch;
-          beforeBatch = undefined;
-          await hook?.();
+          await beforeBatch.shift()?.();
           return target.batch(statements);
         };
       const value = Reflect.get(target, key);
@@ -105,8 +103,9 @@ async function fresh() {
     store: createBlobStore(deps),
     get,
     decrypt,
-    before: (fn: () => Promise<unknown>) => {
-      beforeBatch = fn;
+    // One hook per batch the store issues, in order.
+    before: (...fns: (() => Promise<unknown>)[]) => {
+      beforeBatch.push(...fns);
     },
   };
 }
@@ -322,22 +321,40 @@ describe("local database blobs", () => {
     ]);
   });
 
-  it("a delete staged over an upsert of the key leaves no name behind", async () => {
-    const { db, store } = await fresh();
-    const bytes = new Uint8Array([3, 3]);
+  it("keeps the bytes when another connection's purge sweeps between the two commits", async () => {
+    const { db, store, before } = await fresh();
+    const bytes = new Uint8Array([8, 8]);
     const hash = digest(bytes);
-    await db.batch([
-      ...stagedRow("k", { sha256: hash }),
-      ...stagedRow("k", { id: "k" }),
-    ]);
-    expect(await db.query("SELECT * FROM run_blob_names")).toEqual([]);
+    await db.batch(stagedRow("one", { sha256: hash }));
+    before(
+      // The run ends before the first commit, which then links nothing...
+      () =>
+        db.batch([
+          record("one", hash),
+          { sql: "DELETE FROM run_rows" },
+          { sql: "UPDATE runs SET state = 'ended' WHERE run_id = 'run'" },
+        ]),
+      // ...and the orphan sweep of a purge runs before the late commit.
+      () =>
+        db.batch([
+          {
+            sql: "DELETE FROM blobs WHERE NOT EXISTS (SELECT 1 FROM blob_refs r WHERE r.blob_id = blobs.blob_id)",
+          },
+        ]),
+    );
     await store.put({
       runId: "run",
       sha256: hash,
       mimeType: "image/png",
       bytes,
     });
-    expect(await db.query("SELECT * FROM blob_refs")).toEqual([]);
+    expect(await db.query("SELECT pk_hash FROM blob_refs")).toEqual([
+      { pk_hash: "one" },
+    ]);
+    expect(
+      (await db.query<{ n: number }>("SELECT length(bytes) AS n FROM blobs"))[0]
+        ?.n,
+    ).toBe(2);
   });
 
   it("removes refs when their records are deleted and permits dropping only unreferenced blobs", async () => {
