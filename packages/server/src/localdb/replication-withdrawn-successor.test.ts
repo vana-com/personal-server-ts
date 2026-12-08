@@ -7,6 +7,7 @@ import { afterEach, expect, it } from "vitest";
 import {
   readableId,
   successorId,
+  isReadRetired,
   isRetired,
 } from "../../../core/src/localdb/log-cutover-state.js";
 import { publishLog } from "../../../core/src/localdb/log-publish.js";
@@ -55,11 +56,16 @@ async function finalKeys(device: Device, lifetime: string) {
  * genesis is still provisional and applies it. `own` is a record only the
  * writer held when it planned the genesis.
  */
-async function stage(fx: Fixture, own: readonly string[] = []) {
-  await fx.writer.run("seed", [
-    { stream: "s0", id: "a" },
-    { stream: "s0", id: "b" },
-  ]);
+async function stage(
+  fx: Fixture,
+  own: readonly string[] = [],
+  seeds: readonly string[] = ["a", "b"],
+  pad?: number,
+) {
+  await fx.writer.run(
+    "seed",
+    seeds.map((id) => ({ stream: "s0", id, ...(pad ? { pad } : {}) })),
+  );
   await fx.writer.cycle();
   const live = await fx.peer({ dbFile: tempDbFile() });
   await live.sync.apply();
@@ -158,4 +164,135 @@ it("treats a successor whose control the owner deleted as ended, not as a switch
   await live.sync.apply();
 
   expect(await isRetired(live.db, lifetime)).toBe(true);
+});
+
+// The review of d9464ff86: a withdrawn successor is read only once the whole
+// carried fold is in the log, on every device, and every live device carries.
+
+it("reads the legacy view, not an empty successor, when another device's write is applied before this device's carry is final", async () => {
+  const fx = await cutoverFixture();
+  const { live, lifetime } = await stage(fx);
+  revoke(fx, lifetime);
+  await live.sync.apply();
+  // Another live device writes after the history-only genesis; its append is
+  // accepted and final at position 2 before `live` has sent anything.
+  const other = await fx.peer({ dbFile: tempDbFile() });
+  await other.sync.cycle();
+  await other.sync.apply();
+  await other.run("b1", [{ stream: "s0", id: "b1" }], { full: false });
+  await publishLog(other.deps, lifetime);
+  await live.sync.apply();
+
+  // `live`'s own carry is not in the log: the one complete view is the legacy one.
+  expect(await published(live)).toEqual([{ published: 0 }]);
+  expect(await resolved(live)).toEqual(["a", "b"]);
+
+  await publishLog(live.deps, lifetime);
+  await live.sync.apply();
+  expect(await published(live)).toEqual([{ published: 1 }]);
+  expect(await resolved(live)).toEqual(["a", "b", "b1"]);
+});
+
+it("reads the legacy view until a carry of several rounds is final, with applies between the rounds", async () => {
+  const fx = await cutoverFixture({}, { partTargetBytes: 3000 });
+  const ids = Array.from(
+    { length: 60 },
+    (_, i) => `r-${String(i).padStart(3, "0")}`,
+  );
+  const { live, lifetime } = await stage(fx, [], ids, 200);
+  revoke(fx, lifetime);
+  await live.sync.apply();
+  expect(await resolved(live)).toEqual(ids);
+
+  // Round one lands; the carry then stops (a lost send), and an apply runs.
+  fx.drops.add(3);
+  await publishLog(live.deps, lifetime);
+  await live.sync.apply();
+  expect(
+    await finalKeys(live, lifetime).then((keys) => keys.length),
+  ).toBeGreaterThan(0);
+  expect(await published(live)).toEqual([{ published: 0 }]);
+  expect(await resolved(live)).toEqual(ids);
+  // A stream is complete only on the round that closes it.
+  const mid = await live.db.query<{ complete: number }>(
+    "SELECT complete FROM log_final_heads WHERE connection_id=?",
+    [lifetime],
+  );
+  expect(mid.map((row) => row.complete)).toEqual([0]);
+
+  await publishLog(live.deps, lifetime);
+  await live.sync.apply();
+  expect(await published(live)).toEqual([{ published: 1 }]);
+  expect(await resolved(live)).toEqual(ids);
+  const done = await live.db.query<{ complete: number }>(
+    "SELECT complete FROM log_final_heads WHERE connection_id=?",
+    [lifetime],
+  );
+  expect(done.map((row) => row.complete)).toEqual([1]);
+});
+
+it("carries the genesis fold on a device that never held the legacy connection", async () => {
+  const fx = await cutoverFixture();
+  const { lifetime } = await stage(fx);
+  revoke(fx, lifetime);
+  // A fresh install: no legacy connection, no other device carries.
+  const fresh = await fx.peer({ dbFile: tempDbFile() });
+  await fresh.sync.cycle();
+  await fresh.sync.apply();
+  await publishLog(fresh.deps, lifetime);
+  await fresh.sync.apply();
+
+  expect(await published(fresh)).toEqual([{ published: 1 }]);
+  expect(await resolved(fresh)).toEqual(["a", "b"]);
+});
+
+it("does not bring back a record the revoked writer deleted before it planned the genesis", async () => {
+  const fx = await cutoverFixture();
+  await fx.writer.run("seed", [
+    { stream: "s0", id: "a" },
+    { stream: "s0", id: "b" },
+    { stream: "s0", id: "gone" },
+  ]);
+  await fx.writer.cycle();
+  const live = await fx.peer({ dbFile: tempDbFile() });
+  await live.sync.apply();
+  expect(await resolved(live)).toEqual(["a", "b", "gone"]);
+  await fx.writer.run("drop", [{ stream: "s0", id: "gone", remove: true }], {
+    full: false,
+  });
+  fx.awaitingFinality.add(1);
+  const seed = await fx.writer.sync.seedReplicationLifetime({
+    connectionId: CONTROL,
+  });
+  if (seed.kind !== "activated") throw new Error("Cutover failed");
+  revoke(fx, seed.lifetime);
+  await live.sync.cycle();
+  await live.sync.apply();
+  await publishLog(live.deps, seed.lifetime);
+  await live.sync.apply();
+
+  expect(await resolved(live)).toEqual(["a", "b"]);
+});
+
+it("reads a deleted successor as gone on a device that installs it after the tombstone", async () => {
+  const fx = await cutoverFixture();
+  await fx.writer.run("seed", [
+    { stream: "s0", id: "a" },
+    { stream: "s0", id: "b" },
+  ]);
+  await fx.writer.cycle();
+  const late = await fx.peer({ dbFile: tempDbFile() });
+  await late.sync.apply();
+  fx.awaitingFinality.add(1);
+  const seed = await fx.writer.sync.seedReplicationLifetime({
+    connectionId: CONTROL,
+  });
+  if (seed.kind !== "activated") throw new Error("Cutover failed");
+  revoke(fx, seed.lifetime);
+  await fx.w.tombstone(seed.lifetime);
+  await late.sync.cycle();
+  await late.sync.apply();
+
+  expect(await isRetired(late.db, seed.lifetime)).toBe(true);
+  expect(await isReadRetired(late.db, CONTROL)).toBe(true);
 });

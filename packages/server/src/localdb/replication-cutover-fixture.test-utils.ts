@@ -24,8 +24,9 @@ export async function cutoverFixture(
     Parameters<Awaited<ReturnType<typeof world>>["device"]>[1] & {},
     "dbFile" | "cutover"
   > = {},
+  worldOptions: { readonly partTargetBytes?: number } = {},
 ) {
-  const w = await world({ streams: 1 });
+  const w = await world({ streams: 1, ...worldOptions });
   const objects = new Map<string, Uint8Array>();
   const attempts: StreamLogAttempt[] = [];
   const slotKey = (scope: string, position: number) => `${scope}#${position}`;
