@@ -50,6 +50,24 @@ import { UPSERT_RANK } from "./log-batch.js";
  */
 type RunEndResponse = Omit<EndResponse, "stuck">;
 
+/**
+ * A staged upsert `rr` is shadowed when a delete of its key, from this device
+ * or another, is newer than the run. End never merges a shadowed upsert.
+ * Params: connection id, run `o`, run id, then the same three again.
+ */
+const NEWER_TOMBSTONE = `SELECT 1 FROM record_tombstones t
+   WHERE t.connection_id = ? AND t.stream = rr.stream
+     AND t.pk_hash = rr.pk_hash AND (t.stamp_o, t.stamp_r) > (?, ?)
+  UNION ALL
+  SELECT 1 FROM log_tombstones t
+   WHERE t.connection_id = ? AND t.stream = rr.stream AND t.pk_hash = rr.pk_hash
+     AND (t.stamp_o, t.stamp_r, t.rank) > (?, ?, ${UPSERT_RANK})`;
+const newerTombstoneParams = (
+  connectionId: string,
+  o: number,
+  runId: string,
+) => [connectionId, o, runId, connectionId, o, runId];
+
 export interface RunEndStore {
   /** `body` is the host's `EndRequest`; its shape is checked here. */
   end(runId: string, body: unknown): Promise<RunEndResponse>;
@@ -150,6 +168,8 @@ type Stream = {
   floor_o: number | null;
   floor_r: string | null;
   upserts: number;
+  /** 1 when at least one staged upsert is not shadowed by a newer delete. */
+  unshadowed_upsert: number;
   deletes: number;
   /** Set by batch admission: the connector is below the head's version or key. */
   marked_reason: string | null;
@@ -238,12 +258,18 @@ export function createRunEndStore(deps: LocalSyncDeps): RunEndStore {
                 s.profile_version AS local_profile_version, s.complete,
                 s.head_version, s.head_generation, s.floor_version, s.floor_o, s.floor_r,
                 (SELECT COUNT(*) FROM run_rows rr WHERE rr.run_id = rs.run_id AND rr.stream = rs.stream AND rr.op = 'upsert') AS upserts,
+                EXISTS (SELECT 1 FROM run_rows rr WHERE rr.run_id = rs.run_id AND rr.stream = rs.stream AND rr.op = 'upsert'
+                          AND NOT EXISTS (${NEWER_TOMBSTONE})) AS unshadowed_upsert,
                 (SELECT COUNT(*) FROM run_rows rr WHERE rr.run_id = rs.run_id AND rr.stream = rs.stream AND rr.op = 'delete') AS deletes,
                 rs.reason AS marked_reason, rs.unadmitted
            FROM run_streams rs LEFT JOIN stream_state s
              ON s.connection_id = ? AND s.stream = rs.stream
           WHERE rs.run_id = ? ORDER BY rs.stream`,
-          [run.connection_id, runId],
+          [
+            ...newerTombstoneParams(run.connection_id, run.o, runId),
+            run.connection_id,
+            runId,
+          ],
         );
         const raw =
           body !== null && typeof body === "object" && "wireDialect" in body;
@@ -510,15 +536,7 @@ export function createRunEndStore(deps: LocalSyncDeps): RunEndStore {
               sql: `INSERT INTO incoming (op, stream, pk_hash, record_key, stamp_o, stamp_r, body, body_sha256, first_o)
               SELECT ?, stream, pk_hash, record_key, ?, ?, body, body_sha256, ?
                 FROM run_rows rr WHERE run_id = ? AND stream = ? AND op = 'upsert'
-                  AND (? OR NOT EXISTS (
-                    SELECT 1 FROM record_tombstones t
-                     WHERE t.connection_id = ? AND t.stream = rr.stream
-                       AND t.pk_hash = rr.pk_hash AND (t.stamp_o, t.stamp_r) > (?, ?)
-                    UNION ALL
-                    SELECT 1 FROM log_tombstones t
-                     WHERE t.connection_id = ? AND t.stream = rr.stream AND t.pk_hash = rr.pk_hash
-                       AND (t.stamp_o, t.stamp_r, t.rank) > (?, ?, ${UPSERT_RANK})
-                  ))`,
+                  AND (? OR NOT EXISTS (${NEWER_TOMBSTONE}))`,
               params: [
                 op,
                 run.o,
@@ -527,12 +545,7 @@ export function createRunEndStore(deps: LocalSyncDeps): RunEndStore {
                 runId,
                 stream.stream,
                 isCovered ? 1 : 0,
-                run.connection_id,
-                run.o,
-                runId,
-                run.connection_id,
-                run.o,
-                runId,
+                ...newerTombstoneParams(run.connection_id, run.o, runId),
               ],
             });
           if (isCovered && skipZeroDeletes && stream.deletes === 0)
@@ -804,11 +817,14 @@ export function createRunEndStore(deps: LocalSyncDeps): RunEndStore {
               ),
             }
           : plan;
-        // Uncovered streams whose upserts this end merged (refused ones are dropped).
+        // Uncovered streams whose upserts this end merged (refused ones are
+        // dropped). A stream whose every upsert a newer delete shadowed saved
+        // nothing, so it is not kept.
         const keptStreams = streams
           .filter(
             (stream) =>
               keepUnfinished(stream) &&
+              stream.unshadowed_upsert === 1 &&
               results[stream.stream]?.state !== "discarded",
           )
           .map((stream) => stream.stream);
