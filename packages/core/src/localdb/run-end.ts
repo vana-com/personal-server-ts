@@ -404,6 +404,11 @@ export function createRunEndStore(deps: LocalSyncDeps): RunEndStore {
         let updateRequired = false;
         const outcome = plan.outcome;
         const retry = outcome === "retry_pending";
+        // A retryable skip makes the whole run a retry, even when its outcome
+        // is partial because other streams were covered.
+        const retryableSkip = Object.values(req.streams).some(
+          (stream) => stream.retryableSkip,
+        );
         for (const stream of streams) {
           if (stream.local_primary_key === null) {
             throw new Error("Missing local stream state");
@@ -423,6 +428,7 @@ export function createRunEndStore(deps: LocalSyncDeps): RunEndStore {
             (isCovered ? stream.deletes : 0);
           const full =
             !retry &&
+            !retryableSkip &&
             isCovered &&
             stream.full_read === 1 &&
             (outcome === "succeeded" ||
@@ -664,7 +670,7 @@ export function createRunEndStore(deps: LocalSyncDeps): RunEndStore {
           retry ||
           (outcome === "partial" &&
             req.finish === "completed" &&
-            Object.values(req.streams).some((stream) => stream.retryableSkip));
+            retryableSkip);
         let retryCanSave = retryCheckpoint;
         if (retryCheckpoint && refused.length > 0) {
           // Cursors are opaque: only unchanged or absent refused-stream entries

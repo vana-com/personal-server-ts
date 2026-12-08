@@ -14,7 +14,12 @@ const streams = ["s0", "s1"];
 /** A first, whole read of both streams that ends with `end`'s DONE and coverage. */
 async function firstRun(
   options: { stateParents?: Record<string, string[]> },
-  end: { status: "succeeded" | "failed"; covered: string[] },
+  end: {
+    status: "succeeded" | "failed";
+    covered: string[];
+    /** Streams the connector skipped with a retryable error. */
+    retryableSkips?: string[];
+  },
 ) {
   const w = await world({ streams: 2, ...options });
   const writer = await w.device("writer");
@@ -45,7 +50,12 @@ async function firstRun(
             status: "failed",
             error: { code: "timeout", retryable: false, message: "x" },
           },
-    errors: [],
+    errors: (end.retryableSkips ?? []).map((stream) => ({
+      kind: "skip_result",
+      scope: { kind: "stream", stream },
+      code: "fixture_skip",
+      recoveryHint: { retryable: true },
+    })),
     checkpoints: { s0: "cursor-0", s1: "cursor-1" },
     preflightExcludedStreams: [],
     detailCoverage: {},
@@ -108,4 +118,15 @@ it("a held child keeps its covered state parent incomplete", async () => {
   expect(r.reply).toMatchObject({ outcome: "partial", coveredStreams: ["s0"] });
   expect(r.complete).toEqual({ s0: 0, s1: 0 });
   expect(r.cursors).toEqual([]);
+});
+
+it("a partial run that will retry a skipped stream completes no stream", async () => {
+  // s1 was skipped with a retryable error, so the run is a retry even though
+  // its outcome is partial: the covered s0 must not become complete.
+  const r = await firstRun(
+    {},
+    { status: "succeeded", covered: ["s0"], retryableSkips: ["s1"] },
+  );
+  expect(r.reply).toMatchObject({ outcome: "partial", coveredStreams: ["s0"] });
+  expect(r.complete).toEqual({ s0: 0, s1: 0 });
 });
