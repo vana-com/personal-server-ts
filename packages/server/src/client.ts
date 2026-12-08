@@ -67,6 +67,7 @@ export interface StartPersonalServerNodeOptions
       | "rotateReplicaWriterIdentity"
       | "storageCredentials"
       | "streamSyncRegistry"
+      | "gatewayReceiptSigner"
       | "streamSyncReplication"
       | "streamSyncBlobs"
     >,
@@ -165,6 +166,7 @@ export async function startPersonalServer(
         rotateReplicaWriterIdentity: options.rotateReplicaWriterIdentity,
         storageCredentials: options.storageCredentials,
         streamSyncRegistry: options.streamSyncRegistry,
+        gatewayReceiptSigner: options.gatewayReceiptSigner,
         streamSyncReplication: options.streamSyncReplication,
         streamSyncBlobs: options.streamSyncBlobs,
       });

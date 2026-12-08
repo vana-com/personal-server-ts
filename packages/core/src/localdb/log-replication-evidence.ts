@@ -26,6 +26,7 @@ export interface StreamLogAcceptance extends StreamLogSlot {
   readonly predecessor: Omit<StreamLogCommitment, "scope"> | null;
   readonly control: Omit<StreamLogCommitment, "scope">;
   readonly members: readonly StreamLogCommitment[];
+  readonly cutover?: StreamLogCutover;
   readonly signature: string;
   readonly wire?: {
     readonly acceptance: unknown;
@@ -96,15 +97,17 @@ export function logMember(
   return members[0];
 }
 
+export interface StreamLogCutover {
+  readonly control: StreamLogCommitment;
+  readonly head: StreamLogCommitment;
+}
+
 export interface StreamLogAttempt extends StreamLogSlot {
   readonly attemptId: `0x${string}`;
   readonly predecessor: StreamLogAcceptance["predecessor"];
   readonly control: StreamLogCommitment;
   readonly suppressionCount: number;
-  readonly cutover?: {
-    readonly control: StreamLogCommitment;
-    readonly head: StreamLogCommitment;
-  };
+  readonly cutover?: StreamLogCutover;
   readonly request: SignedRegistryBatch;
   /** Prepared transport body when the writer has a wire protocol. */
   readonly wireBody?: string;

@@ -41,6 +41,7 @@ it("replays the exact prepared HTTP body while renewing request authorization", 
   };
   const sent: RequestInit[] = [];
   let authorization = 0;
+  let reply = () => new Response(null, { status: 200 });
   const wire = () =>
     createGatewayStreamLogWriter({
       origin: "https://gateway.test",
@@ -52,7 +53,7 @@ it("replays the exact prepared HTTP body while renewing request authorization", 
       },
       fetch: (async (_input: unknown, init: RequestInit) => {
         sent.push(init);
-        return new Response(null, { status: 200 });
+        return reply();
       }) as typeof fetch,
     });
   const original = wire();
@@ -67,4 +68,37 @@ it("replays the exact prepared HTTP body while renewing request authorization", 
   expect(sent[0]!.body).toBe(sent[1]!.body);
   expect(JSON.parse(String(sent[0]!.body)).rows[0].signature).toBe(signature);
   expect(sent[0]!.headers).not.toEqual(sent[1]!.headers);
+
+  const legacy = "pdpp.fixture~0123456789abcdef";
+  const cutover = {
+    control: { ...control, scope: legacy, position: 1 },
+    head: { ...control, scope: `${legacy}.~log`, position: 7 },
+  };
+  const basis = { ...attempt, cutover };
+  const genesis = { ...basis, wireBody: await original.prepareBody!(basis) };
+  expect(JSON.parse(genesis.wireBody).replication.cutover.head).toEqual({
+    scope: cutover.head.scope,
+    version: "7",
+    dataHash: zeroHash,
+    metadataHash: zeroHash,
+  });
+  reply = () =>
+    Response.json(
+      { code: "replication_cutover_basis_changed" },
+      { status: 409 },
+    );
+  await expect(original.submit(genesis)).rejects.toMatchObject({
+    code: "legacy-head-moved",
+  });
+  reply = () =>
+    Response.json(
+      { code: "replication_cutover_not_finalized" },
+      { status: 409 },
+    );
+  await expect(original.submit(genesis)).rejects.toMatchObject({
+    code: "legacy-head-not-finalized",
+  });
+  reply = () =>
+    Response.json({ code: "replication_slot_conflict" }, { status: 409 });
+  await expect(original.submit(genesis)).resolves.toBeUndefined();
 });

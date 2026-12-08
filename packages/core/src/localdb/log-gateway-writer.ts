@@ -1,3 +1,5 @@
+import { HEAD_LIMIT_BYTES } from "@opendatalabs/personal-server-ts-stream-sync";
+import { AdditionsBudget, readBoundedJson } from "../additions/budget.js";
 import type { RequestSigner } from "../signing/request-signer.js";
 import {
   AmbiguousRegistryReplyError,
@@ -20,6 +22,15 @@ const slot = ({
   dataHash,
   metadataHash,
 });
+
+export class GatewayCutoverRefusedError extends Error {
+  constructor(
+    readonly code: "legacy-head-moved" | "legacy-head-not-finalized",
+  ) {
+    super(code);
+    this.name = "GatewayCutoverRefusedError";
+  }
+}
 
 /** The host supplies its writer authority and deployment-issued protocol
  * proof. Request authentication can be renewed without changing the group. */
@@ -102,6 +113,17 @@ export function createGatewayStreamLogWriter(input: {
         throw new AmbiguousRegistryReplyError(
           `stream sync replication submission: ${String(error)}`,
         );
+      }
+      if (response.status === 409 && attempt.cutover) {
+        const answer = (await readBoundedJson(
+          response,
+          new AdditionsBudget(HEAD_LIMIT_BYTES, undefined, signal),
+        ).catch(() => null)) as { code?: unknown } | null;
+        if (answer?.code === "replication_cutover_basis_changed")
+          throw new GatewayCutoverRefusedError("legacy-head-moved");
+        if (answer?.code === "replication_cutover_not_finalized")
+          throw new GatewayCutoverRefusedError("legacy-head-not-finalized");
+        return;
       }
       await response.body?.cancel();
       if (response.ok || response.status === 409) return;

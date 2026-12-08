@@ -1,3 +1,4 @@
+import { sealLogAttachments } from "./log-attachments.js";
 import {
   prepareRunCoverage,
   type AttemptRunCoverage,
@@ -774,10 +775,6 @@ async function publishReplicated(
     const zero = `0x${"0".repeat(64)}`;
     const spool = openSpool(held.db, id);
     try {
-      if (replication.custody && candidate.attachments.length > 0)
-        throw new Error(
-          "Replicated attachments require signed ciphertext references",
-        );
       const predecessor = await assertCertifiedBase(
         held.db,
         id,
@@ -854,9 +851,10 @@ async function publishReplicated(
       };
       checkBatchRoom(batchBounds(held.registry), attempt.request);
       await spool.add(metadata.cipherSha256.slice(2), candidate.cipher);
-      await spoolAttachments(held, candidate.attachments, (key, bytes) =>
-        spool.add(key, bytes),
-      );
+      if (!replication.custody)
+        await spoolAttachments(held, candidate.attachments, ({ key }, bytes) =>
+          spool.add(key, bytes),
+        );
       const wireBody = await replication.writer.prepareBody?.(attempt);
       const prepared =
         wireBody === undefined ? attempt : { ...attempt, wireBody };
@@ -1852,9 +1850,14 @@ async function snapshotRound(
             stream: p.stream,
             scope: streamScope(connection.connector, connection.ns, p.stream),
             generation: connection.generation,
+            custody: held.replication?.custody !== undefined,
           })),
         );
-    if (included.length === 0) {
+    const immutableAttachments = held.replication?.custody !== undefined;
+    if (
+      included.length === 0 &&
+      !(immutableAttachments && attachments.length > 0)
+    ) {
       // Nothing to publish. A new connection's control row is still created, as
       // a request of its own. Record that every covered run was already saved
       // by what the log holds, move the watermarks, and compact.
@@ -1996,8 +1999,12 @@ async function snapshotRound(
             })),
         )
       : { coverage: [], proofs: [] };
+    const attachmentRefs = immutableAttachments
+      ? await sealLogAttachments(held, attachments, spool)
+      : [];
     const clear = encodeSegment({
       ...segment,
+      ...(attachmentRefs.length && { attachments: attachmentRefs }),
       metadata,
       ...(runEvidence.proofs.length && { runEnds: runEvidence.proofs }),
       operations: outOfLine.ops,

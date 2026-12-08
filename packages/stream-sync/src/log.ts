@@ -258,6 +258,14 @@ export interface CiphertextReference {
   readonly sizeBytes: number;
 }
 
+/** An attachment named by a record's clear SHA-256 in this stream. */
+export interface LogAttachmentReference extends CiphertextReference {
+  readonly stream: string;
+  readonly blobId: string;
+  /** The Storage address is the unprefixed ciphertext SHA-256. */
+  readonly address: string;
+}
+
 export const CIPHERTEXT_REFERENCE_MAX_BYTES = JSON.stringify({
   cipherSha256: `0x${"f".repeat(64)}`,
   sizeBytes: Number.MAX_SAFE_INTEGER,
@@ -438,6 +446,7 @@ export interface LogPublicationDeclaration {
 
 export interface Segment<Op extends WireOperation = LogOperation> {
   readonly metadata?: LogPublicationDeclaration;
+  readonly attachments?: readonly LogAttachmentReference[];
   /** Digests of exact ENDs fully covered through this segment. */
   readonly runEnds?: readonly `0x${string}`[];
   readonly format: LogFormat;
@@ -524,6 +533,7 @@ export type WireEntry = LogEntry | LogUpsertByRef;
 
 export interface SnapshotPart<E extends WireEntry = LogEntry> {
   readonly metadata?: LogPublicationDeclaration;
+  readonly attachments?: readonly LogAttachmentReference[];
   readonly format: LogFormat;
   readonly connector: string;
   readonly ns: string;
@@ -1282,11 +1292,48 @@ function streamsProblem(
   return { problem: null, seen };
 }
 
+function attachmentReferenceProblem(value: unknown): string | null {
+  if (!Array.isArray(value) || value.length === 0)
+    return "attachments must be a non-empty list of ciphertext references";
+  let previous: { stream: string; blobId: string } | undefined;
+  for (const ref of value) {
+    if (
+      !isPlainObject(ref) ||
+      !exactKeys(ref, [
+        "address",
+        "blobId",
+        "cipherSha256",
+        "sizeBytes",
+        "stream",
+      ]) ||
+      typeof ref["stream"] !== "string" ||
+      !ref["stream"] ||
+      !isHex64(ref["blobId"]) ||
+      typeof ref["cipherSha256"] !== "string" ||
+      !REGISTRY_HASH.test(ref["cipherSha256"]) ||
+      ref["address"] !== ref["cipherSha256"].slice(2) ||
+      !isCount(ref["sizeBytes"], 1)
+    )
+      return "invalid attachment ciphertext reference";
+    const stream = ref["stream"];
+    const blobId = ref["blobId"];
+    if (
+      previous &&
+      (previous.stream > stream ||
+        (previous.stream === stream && previous.blobId >= blobId))
+    )
+      return "attachment references must be ordered and unique by stream and blob id";
+    previous = { stream, blobId };
+  }
+  return null;
+}
+
 function segmentProblem(value: Record<string, unknown>): string | null {
   const hasRunEnds = hasOwn(value, "runEnds");
   const optional = [
     ...(hasOwn(value, "metadata") ? ["metadata"] : []),
     ...(hasRunEnds ? ["runEnds"] : []),
+    ...(hasOwn(value, "attachments") ? ["attachments"] : []),
   ];
   if (!exactKeys(value, [...SEGMENT_FIELDS, ...optional].sort()))
     return `fields must be exactly: ${SEGMENT_FIELDS.join(", ")}`;
@@ -1304,6 +1351,11 @@ function segmentProblem(value: Record<string, unknown>): string | null {
       )
     )
       return "runEnds must be a non-empty ordered set of SHA-256 digests";
+  }
+  if (hasOwn(value, "attachments")) {
+    if (!hasOwn(value, "metadata")) return "attachments require a declaration";
+    const problem = attachmentReferenceProblem(value["attachments"]);
+    if (problem) return problem;
   }
   const v = value;
   if (typeof v["connector"] !== "string" || v["connector"] === "")
@@ -1470,6 +1522,7 @@ function toWire(segment: WireSegment): Record<string, unknown> {
   return {
     ...(segment.metadata === undefined ? {} : { metadata: segment.metadata }),
     ...(segment.runEnds && { runEnds: segment.runEnds }),
+    ...(segment.attachments && { attachments: segment.attachments }),
     base: segment.base,
     connector: segment.connector,
     format: segment.format,
@@ -1627,6 +1680,9 @@ export function decodeSegment(bytes: Uint8Array): DecodedSegment {
       ...(hasOwn(p, "metadata")
         ? { metadata: p["metadata"] as LogPublicationDeclaration }
         : {}),
+      ...(hasOwn(p, "attachments") && {
+        attachments: p["attachments"] as WireSegment["attachments"],
+      }),
       ...(hasOwn(p, "runEnds") && {
         runEnds: p["runEnds"] as WireSegment["runEnds"],
       }),

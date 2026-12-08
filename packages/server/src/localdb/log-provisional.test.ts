@@ -141,6 +141,105 @@ it("publishes a large replicated record through create-only lifetime custody and
   }
 });
 
+it.each(["with the record", "after the record"] as const)(
+  "lazily checks the signed ciphertext reference for a replicated attachment uploaded %s",
+  async (arrival) => {
+    const w = await world({ streams: 1 });
+    const attempts = new Map<number, StreamLogAttempt>();
+    const evidence = fixtureEvidence(w, { finalizedThrough: 2 }, attempts);
+    const objects = new Map<string, Uint8Array>();
+    let corrupt: "length" | "digest" | undefined;
+    const ports: StreamLogReplicationEvidence = {
+      ...evidence,
+      custody: () => ({
+        async create(reference, bytes) {
+          const address = reference.cipherSha256.slice(2);
+          expect(createHash("sha256").update(bytes).digest("hex")).toBe(
+            address,
+          );
+          expect(bytes.length).toBe(reference.sizeBytes);
+          objects.set(address, bytes);
+        },
+        async get(reference) {
+          const key = reference.cipherSha256.slice(2);
+          const bytes = objects.get(key);
+          if (!bytes) return null;
+          if (!corrupt || key !== attachmentAddress) return bytes;
+          if (corrupt === "length") return bytes.slice(1);
+          const changed = bytes.slice();
+          changed[0] = changed[0]! ^ 1;
+          return changed;
+        },
+      }),
+    };
+    const writer = await w.device("writer", {
+      replication: {
+        ...ports,
+        writer: {
+          async canSubmit() {
+            return true;
+          },
+          async submit(attempt) {
+            expect(objects.size).toBe(
+              arrival === "with the record"
+                ? 2
+                : attempt.position === 1
+                  ? 1
+                  : 3,
+            );
+            attempts.set(attempt.position, attempt);
+            for (const row of attempt.request.rows)
+              w.gateway.write(row.scope, row);
+          },
+        },
+      },
+    });
+    const bytes = Uint8Array.of(1, 2, 3, 4, 5);
+    const hash = createHash("sha256").update(bytes).digest("hex");
+    await writer.run(
+      "attachment",
+      [{ stream: "s0", id: "row", blobId: `sha256:${hash}` }],
+      arrival === "with the record" ? { blob: { hash, bytes } } : {},
+    );
+    await writer.sync.publishRun("attachment");
+    if (arrival === "after the record") {
+      await writer.sync.blobs.put({
+        runId: "attachment",
+        sha256: hash,
+        mimeType: "application/octet-stream",
+        bytes,
+      });
+      await writer.cycle();
+    }
+    expect(attempts.size).toBe(arrival === "with the record" ? 1 : 2);
+    const metadata = attempts
+      .get(attempts.size)
+      ?.request.rows.find((row) => row.scope === LOG)?.metadata;
+    if (metadata?.v !== 3) throw new Error("expected replicated head metadata");
+    const headAddresses = new Set(
+      [...attempts.values()].flatMap(({ request }) =>
+        request.rows.flatMap((row) =>
+          row.metadata?.v === 3 ? [row.metadata.cipherSha256.slice(2)] : [],
+        ),
+      ),
+    );
+    const attachmentAddress = [...objects.keys()].find(
+      (key) => !headAddresses.has(key),
+    );
+    expect(attachmentAddress).toBeDefined();
+    expect(w.innerBlobs.keys()).toEqual([]);
+
+    const peer = await w.device("peer", { replication: ports });
+    await peer.sync.apply();
+    corrupt = "length";
+    await expect(peer.sync.blobs.get(hash)).rejects.toThrow("length or digest");
+    corrupt = "digest";
+    await expect(peer.sync.blobs.get(hash)).rejects.toThrow("length or digest");
+    corrupt = undefined;
+    expect(await peer.sync.blobs.get(hash)).toMatchObject({ bytes });
+  },
+);
+
 function fixtureEvidence(
   w: Awaited<ReturnType<typeof world>>,
   state: { finalizedThrough: number; revoked?: boolean },

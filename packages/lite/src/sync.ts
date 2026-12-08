@@ -1,3 +1,4 @@
+import type { Address } from "viem";
 import type { SourceStreamDeclaration } from "@opendatalabs/personal-server-ts-core/stream-sync-read";
 import type { PsLiteStoragePort } from "./storage.js";
 import { createLegacyRetireRemote } from "@opendatalabs/personal-server-ts-core/localdb";
@@ -24,6 +25,7 @@ import {
   legacyHeadFrom,
   modeOfAccount,
   pendingBlobsFrom,
+  pinGatewayStreamLogEvidence,
   type LocalSyncDeps,
   type LogErasurePorts,
   type SeedIntake,
@@ -170,6 +172,8 @@ export interface PsLiteSyncOptions {
    * `createMemoryStreamSyncRegistry()`).
    */
   streamSyncRegistry?: StreamSyncRegistry;
+  /** Deployment-pinned signer for the configured Gateway origin and chain. */
+  gatewayReceiptSigner?: Address;
   /** Activated Stream Sync lifetimes require a verified ciphertext custody adapter. */
   streamSyncReplication?: LocalSyncDeps["replication"];
   /** A custom registry must feed its trusted response time to this clock. */
@@ -433,7 +437,11 @@ export async function createPsLiteSyncManager(
   streamSyncRead?: StreamSyncReadPort;
   getLocalSync(): Promise<LocalSync>;
 }> {
-  if (options.streamSyncReplication && !options.streamSyncBlobs)
+  if (
+    options.gatewayReceiptSigner &&
+    options.streamSyncReplication &&
+    !options.streamSyncBlobs
+  )
     throw new Error(
       "Stream Sync replication requires a ciphertext custody adapter",
     );
@@ -649,6 +657,11 @@ export async function createPsLiteSyncManager(
 
   // Which design flags are on: the host's list. A browser has no environment.
   const designFlags = streamSyncFlagsOn(options.streamSyncFlags);
+  const streamSyncReplication = pinGatewayStreamLogEvidence(
+    options.config.gateway,
+    options.gatewayReceiptSigner,
+    options.streamSyncReplication,
+  );
   const stampClock = options.streamSyncStampClock ?? createRegistryStampClock();
   // One registry client for the cycle's reads and the change probe.
   const streamSyncRegistry: StreamSyncRegistry = options.streamSyncRegistry
@@ -697,7 +710,7 @@ export async function createPsLiteSyncManager(
           deviceId: options.localDbDeviceId ?? options.serverAccount.address,
         },
         {
-          durableReplication: options.streamSyncReplication !== undefined,
+          durableReplication: streamSyncReplication !== undefined,
           viewChanges: { recorder: viewChanges, logger },
         },
       );
@@ -707,7 +720,7 @@ export async function createPsLiteSyncManager(
           queue: connectionQueue(),
           ownerAddress: serverOwner.toLowerCase() as `0x${string}`,
           registry: streamSyncRegistry,
-          replication: options.streamSyncReplication,
+          replication: streamSyncReplication,
           blobs:
             options.streamSyncBlobs ??
             createStorageStreamSyncBlobs(storageAdapter),

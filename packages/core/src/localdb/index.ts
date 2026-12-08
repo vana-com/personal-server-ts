@@ -200,6 +200,7 @@ export { bumpDeleteEpoch } from "./delete-epoch.js";
 
 export {
   createGatewayStreamLogEvidence,
+  pinGatewayStreamLogEvidence,
   type StreamLogFinalityRpc,
 } from "./log-gateway-evidence.js";
 export type {
@@ -207,6 +208,7 @@ export type {
   StreamLogAcceptance,
   StreamLogAttempt,
   StreamLogCommitment,
+  StreamLogCutover,
   StreamLogReplicationEvidence,
   StreamLogReplicationWriter,
   StreamLogSlot,
@@ -214,10 +216,20 @@ export type {
 } from "./log-replication-evidence.js";
 export type { OwnerRecord } from "./log-preview.js";
 
-export { createGatewayStreamLogWriter } from "./log-gateway-writer.js";
+export {
+  createGatewayStreamLogWriter,
+  GatewayCutoverRefusedError,
+} from "./log-gateway-writer.js";
 export type {
   ReplicationProtocolProofRefusal,
   SeedReplicationLifetime,
   SeedReplicationLifetimeResult,
   StreamSyncReplicationHost,
 } from "./replication-host.js";
+
+export { createGatewayCutoverReads } from "./log-cutover-reads.js";
+export type {
+  LegacyCutoverBasis,
+  StreamLogSuccessor,
+} from "./log-cutover-reads.js";
+export { verifyLegacyCutoverBasis } from "./log-cutover-basis.js";

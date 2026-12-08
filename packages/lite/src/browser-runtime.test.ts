@@ -1104,6 +1104,7 @@ describe("startPersonalServer publication receipts", () => {
           getServer: vi.fn().mockResolvedValue({ id: "registered" }),
         },
         streamSyncReplication: writer.replication,
+        gatewayReceiptSigner: `0x${"12".repeat(20)}` as const,
       };
       try {
         const first = await startPersonalServer(runtimeOptions);

@@ -169,6 +169,7 @@ export interface IndexedDbPsLiteRuntimeOptions extends Omit<
   streamSyncDeclarations?: PsLiteSyncOptions["streamSyncDeclarations"];
   streamSyncRegistry?: PsLiteSyncOptions["streamSyncRegistry"];
   streamSyncStampClock?: PsLiteSyncOptions["streamSyncStampClock"];
+  gatewayReceiptSigner?: PsLiteSyncOptions["gatewayReceiptSigner"];
   /** The writer and receipt verifier used to replay retained Stream Sync attempts. */
   streamSyncReplication?: PsLiteSyncOptions["streamSyncReplication"];
   streamSyncBlobs?: PsLiteSyncOptions["streamSyncBlobs"];
@@ -480,6 +481,7 @@ export async function createIndexedDbPsLiteRuntime(
       streamSyncDeclarations: options.streamSyncDeclarations,
       streamSyncRegistry: options.streamSyncRegistry,
       streamSyncStampClock: options.streamSyncStampClock,
+      gatewayReceiptSigner: options.gatewayReceiptSigner,
       streamSyncReplication: options.streamSyncReplication,
       streamSyncBlobs: options.streamSyncBlobs,
       streamSyncRetainedManifests: options.streamSyncRetainedManifests,

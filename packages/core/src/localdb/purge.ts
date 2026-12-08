@@ -307,6 +307,10 @@ export async function purgeConnection(
           params: [connectionId],
         },
         ...clearFinalized(connectionId),
+        {
+          sql: "DELETE FROM log_attachment_refs WHERE connection_id=?",
+          params: [connectionId],
+        },
         ...rebuildPreview(deps, connectionId, []),
       ]);
     let blobsRemoved = changes[install.length + 4];

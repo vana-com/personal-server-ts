@@ -1,3 +1,4 @@
+import { installLogAttachments } from "./log-attachments.js";
 import { assertCertifiedBase } from "./log-finalized-view.js";
 import { previewTouches, suppressedKeys } from "./log-owner-suppression.js";
 import { settleAttempt } from "./log-attempt.js";
@@ -321,6 +322,11 @@ export async function applyReplicatedLog(
         sql: "INSERT OR IGNORE INTO log_exact_run_publications VALUES (?,?,?)",
         params: [connectionId, context.generation, proof],
       })),
+      ...installLogAttachments(
+        connectionId,
+        context.generation,
+        historyOnly ? [] : (segment.attachments ?? []),
+      ),
       ...(await settleAttempt(deps.db, connectionId, receipt, !historyOnly)),
       ...rebuildPreview(deps, connectionId, previews),
     ]);

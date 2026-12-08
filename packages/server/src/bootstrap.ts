@@ -1,3 +1,4 @@
+import type { Address } from "viem";
 import {
   createLegacyRetireRemote,
   type LegacyRetirePipelinePorts,
@@ -11,6 +12,7 @@ import {
   modeFrom,
   openLocalDb,
   pendingBlobsFrom,
+  pinGatewayStreamLogEvidence,
   connectionQueue,
   type LegacyDeletePorts,
   type LocalSync,
@@ -321,6 +323,8 @@ export interface ServerContext {
 }
 
 export interface CreateServerOptions {
+  /** Deployment-pinned signer for the configured Gateway origin and chain. */
+  gatewayReceiptSigner?: Address;
   /** Activated Stream Sync lifetimes require a verified ciphertext custody adapter. */
   streamSyncReplication?: LocalSyncDeps["replication"];
   /**
@@ -502,7 +506,11 @@ export async function createServer(
   config: ServerConfig,
   options?: CreateServerOptions,
 ): Promise<ServerContext> {
-  if (options?.streamSyncReplication && !options.streamSyncBlobs)
+  if (
+    options?.gatewayReceiptSigner &&
+    options.streamSyncReplication &&
+    !options.streamSyncBlobs
+  )
     throw new Error(
       "Stream Sync replication requires a ciphertext custody adapter",
     );
@@ -1039,6 +1047,11 @@ async function bootstrapServer(
   }
   // Which design flags are on: the host's list, then the environment.
   const designFlags = streamSyncFlagsOn(options?.streamSyncFlags, process.env);
+  const streamSyncReplication = pinGatewayStreamLogEvidence(
+    config.gateway,
+    options?.gatewayReceiptSigner,
+    options?.streamSyncReplication,
+  );
   const stampClock =
     options?.streamSyncStampClock ?? createRegistryStampClock();
   // One registry client for the cycle's reads and the change probe.
@@ -1095,7 +1108,7 @@ async function bootstrapServer(
             deviceId: serverAccount!.address,
           },
           {
-            durableReplication: options?.streamSyncReplication !== undefined,
+            durableReplication: streamSyncReplication !== undefined,
             viewChanges: { recorder: viewChanges, logger },
           },
         );
@@ -1128,7 +1141,7 @@ async function bootstrapServer(
           sourceAdmission: sourceDeletes.admission,
           resumeSourceDeletes: () => resumeSourceDeletes(),
           registry: streamSyncRegistry(),
-          replication: options?.streamSyncReplication,
+          replication: streamSyncReplication,
           blobs:
             options?.streamSyncBlobs ?? createStorageStreamSyncBlobs(storage),
           keys: createStreamSyncKeyPorts(masterKeySignature!, nodeStreamCrypto),

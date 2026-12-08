@@ -22,6 +22,7 @@ import {
   sameHash,
   type StreamLogAcceptance,
   type StreamLogAttempt,
+  type StreamLogCommitment,
   type StreamLogSlot,
 } from "./log-replication-evidence.js";
 
@@ -53,6 +54,20 @@ interface AttemptIntegrity {
 const hashText = (text: string) =>
   ciphertextSha256(new TextEncoder().encode(text));
 
+function attemptBelongsToConnection(attempt: StreamLogAttempt, id: string) {
+  const logScope = `${attempt.control.scope}.~log`;
+  if (attempt.scope !== logScope) return false;
+  const { cutover } = attempt;
+  return cutover
+    ? attempt.control.scope !== cutover.control.scope &&
+        (id === cutover.control.scope || id === attempt.control.scope) &&
+        cutover.head.scope === `${cutover.control.scope}.~log` &&
+        attempt.position === 1 &&
+        attempt.control.position === 0 &&
+        attempt.predecessor === null
+    : attempt.control.scope === id;
+}
+
 async function readJournal(db: SqlDriver, id: string) {
   const [row] = await db.query<{ attempt: string; integrity: string | null }>(
     "SELECT attempt,integrity FROM log_attempts WHERE connection_id=?",
@@ -66,7 +81,7 @@ async function readJournal(db: SqlDriver, id: string) {
     !integrity ||
     integrity.v !== 1 ||
     hashText(row.attempt) !== integrity.requestSha256 ||
-    attempt.scope !== `${id}.~log` ||
+    !attemptBelongsToConnection(attempt, id) ||
     !sameHash(attempt.owner, attempt.request.ownerAddress)
   )
     throw new Error("publish: unverified durable replication attempt");
@@ -204,6 +219,12 @@ export function clearAttempt(id: string): SqlStatement[] {
   );
 }
 
+const sameCommitment = (a: StreamLogCommitment, b: StreamLogCommitment) =>
+  a.scope === b.scope &&
+  a.position === b.position &&
+  sameHash(a.dataHash, b.dataHash) &&
+  sameHash(a.metadataHash, b.metadataHash);
+
 export function receiptMatchesAttempt(
   receipt: StreamLogAcceptance,
   attempt: StreamLogAttempt,
@@ -223,6 +244,11 @@ export function receiptMatchesAttempt(
           receipt.predecessor.metadataHash,
           attempt.predecessor.metadataHash,
         )) &&
+    (attempt.cutover === undefined
+      ? receipt.cutover === undefined
+      : receipt.cutover !== undefined &&
+        sameCommitment(receipt.cutover.control, attempt.cutover.control) &&
+        sameCommitment(receipt.cutover.head, attempt.cutover.head)) &&
     receipt.control.position === attempt.control.position &&
     sameHash(receipt.control.dataHash, attempt.control.dataHash) &&
     sameHash(receipt.control.metadataHash, attempt.control.metadataHash) &&
@@ -253,6 +279,7 @@ export async function settleAttempt(
   if (
     !journal ||
     !attempt ||
+    attempt.scope !== receipt.scope ||
     attempt.position !== receipt.position ||
     attempt.generation !== receipt.generation
   )
