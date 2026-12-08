@@ -253,6 +253,16 @@ export interface LogUpsert {
  * An upsert's body stored out of line (see "Bodies out of line" above): the
  * clear pieces, in order, are the canonical JSON of the body.
  */
+export interface CiphertextReference {
+  readonly cipherSha256: `0x${string}`;
+  readonly sizeBytes: number;
+}
+
+export const CIPHERTEXT_REFERENCE_MAX_BYTES = JSON.stringify({
+  cipherSha256: `0x${"f".repeat(64)}`,
+  sizeBytes: Number.MAX_SAFE_INTEGER,
+}).length;
+
 export interface LogBodyRef {
   /** SHA-256 hex of the canonical JSON: `records.body_sha256`. */
   readonly sha256: string;
@@ -260,6 +270,8 @@ export interface LogBodyRef {
   readonly bytes: number;
   /** Keccak-256 of each clear piece: blob `v-<hex>` (`bodyPieceBlobName`). */
   readonly pieces: readonly `0x${string}`[];
+  /** Replicated bodies pair every clear hash with its immutable ciphertext. */
+  readonly ciphertexts?: readonly CiphertextReference[];
 }
 
 /**
@@ -385,6 +397,8 @@ export interface SegmentRef {
 
 /** One snapshot part, as the head names it. */
 export interface SnapshotPartRef {
+  /** Replicated snapshot parts use the lifetime's immutable ciphertext. */
+  readonly custody?: CiphertextReference;
   /** Stamps copied by this part, authenticated by the enclosing segment. */
   readonly maxRunStamp?: number;
   readonly runStampsDigest?: `0x${string}`;
@@ -458,13 +472,21 @@ export type WireSegment = Segment<WireOperation>;
 // A declared snapshot ref holds two bytes32 hashes, two safe integers and
 // its field names, plus the separating comma. Legacy refs retain their limit.
 const REF_ENCODED_BOUND = 225;
-export function maxSegmentRefs(declared = true): number {
-  return Math.floor(HEAD_LIMIT_BYTES / (declared ? REF_ENCODED_BOUND : 160));
+export function maxSegmentRefs(declared = true, custody = false): number {
+  const refBytes = declared ? REF_ENCODED_BOUND : 160;
+  const custodyBytes = custody
+    ? ',"custody":'.length + CIPHERTEXT_REFERENCE_MAX_BYTES
+    : 0;
+  return Math.floor(HEAD_LIMIT_BYTES / (refBytes + custodyBytes));
 }
 
 /** Why a head cannot take another segment without compaction, or `null`. */
-export function compactionRequired(refs: number, parts = 0): boolean {
-  return refs + parts + 1 > maxSegmentRefs();
+export function compactionRequired(
+  refs: number,
+  parts = 0,
+  custody = false,
+): boolean {
+  return refs + parts + 1 > maxSegmentRefs(true, custody);
 }
 
 // ---------------------------------------------------------------------------
@@ -1026,6 +1048,7 @@ const UPSERT_ORDINAL_FIELDS = ["f", "k", "n", "o", "p", "r", "s", "v"];
 const UPSERT_REF_FIELDS = ["f", "k", "o", "p", "r", "s", "x"];
 const UPSERT_REF_ORDINAL_FIELDS = ["f", "k", "n", "o", "p", "r", "s", "x"];
 const BODY_FIELDS = ["b", "h", "p"];
+const BODY_FIELDS_WITH_CUSTODY = ["b", "c", "h", "p"];
 const DELETE_FIELDS = ["k", "o", "p", "r", "rk", "s"];
 const COMPLETE_FIELDS = ["k", "o", "omit", "r", "s"];
 const OMISSION_FIELDS = ["p", "rk"];
@@ -1100,7 +1123,11 @@ function isKeyValues(value: unknown): boolean {
 
 /** A `LogBodyRef` on the wire: `{b: bytes, h: sha256 hex, p: piece hashes}`. */
 function bodyProblem(body: unknown): string | null {
-  if (!isPlainObject(body) || !exactKeys(body, BODY_FIELDS))
+  if (
+    !isPlainObject(body) ||
+    (!exactKeys(body, BODY_FIELDS) &&
+      !exactKeys(body, BODY_FIELDS_WITH_CUSTODY))
+  )
     return "out-of-line body must be {b, h, p}";
   const pieces = body["p"];
   if (
@@ -1110,6 +1137,13 @@ function bodyProblem(body: unknown): string | null {
   )
     return "out-of-line body pieces must be a non-empty list of 0x + 64 hex";
   if (!isHex64(body["h"])) return "out-of-line body sha256 must be 64 hex";
+  if (
+    hasOwn(body, "c") &&
+    (!Array.isArray(body["c"]) ||
+      body["c"].length !== pieces.length ||
+      !body["c"].every(isCiphertextReference))
+  )
+    return "out-of-line body requires one ciphertext reference per piece";
   // Every piece holds at least one byte and fits one part.
   if (
     !isCount(body["b"], pieces.length) ||
@@ -1117,6 +1151,16 @@ function bodyProblem(body: unknown): string | null {
   )
     return "out-of-line body length does not fit its pieces";
   return null;
+}
+
+function isCiphertextReference(value: unknown): value is CiphertextReference {
+  return (
+    isPlainObject(value) &&
+    exactKeys(value, ["cipherSha256", "sizeBytes"]) &&
+    typeof value["cipherSha256"] === "string" &&
+    REGISTRY_HASH.test(value["cipherSha256"]) &&
+    isCount(value["sizeBytes"], 1)
+  );
 }
 
 function operationProblem(op: unknown, at: string): string | null {
@@ -1286,6 +1330,7 @@ function segmentProblem(value: Record<string, unknown>): string | null {
   }
   const snapshot = v["snapshot"];
   let snapshotParts = 0;
+  let snapshotCustody = false;
   if (snapshot !== null) {
     if (!isPlainObject(snapshot) || !exactKeys(snapshot, SNAPSHOT_FIELDS))
       return "snapshot must be null or {parts, position}";
@@ -1303,7 +1348,15 @@ function segmentProblem(value: Record<string, unknown>): string | null {
               ...SNAPSHOT_PART_REF_FIELDS,
               "maxRunStamp",
               "runStampsDigest",
+            ]) &&
+            !exactKeys(h, [
+              "bytes",
+              "custody",
+              "dataHash",
+              "maxRunStamp",
+              "runStampsDigest",
             ])) ||
+          (hasOwn(h, "custody") && !isCiphertextReference(h["custody"])) ||
           (hasOwn(h, "maxRunStamp") &&
             (!isCount(h["maxRunStamp"], 0) ||
               typeof h["runStampsDigest"] !== "string" ||
@@ -1315,8 +1368,12 @@ function segmentProblem(value: Record<string, unknown>): string | null {
     )
       return "snapshot parts must be a non-empty list of {dataHash, bytes}";
     snapshotParts = parts.length;
+    snapshotCustody = parts.some((part) => hasOwn(part, "custody"));
   }
-  if (refs.length + snapshotParts > maxSegmentRefs(hasOwn(v, "metadata")))
+  if (
+    refs.length + snapshotParts >
+    maxSegmentRefs(hasOwn(v, "metadata"), snapshotCustody)
+  )
     return "refs and snapshot parts exceed the head bound";
   const checked = streamsProblem(v["streams"], v["format"]);
   if (checked.problem) return checked.problem;
@@ -1345,7 +1402,12 @@ function opToWire(op: WireOperation | WireEntry): Record<string, unknown> {
         p: op.pkHash,
         r: op.stamp.r,
         s: op.stream,
-        x: { b: op.body.bytes, h: op.body.sha256, p: [...op.body.pieces] },
+        x: {
+          b: op.body.bytes,
+          h: op.body.sha256,
+          p: [...op.body.pieces],
+          ...(op.body.ciphertexts && { c: op.body.ciphertexts }),
+        },
       };
     case "upsert":
       return {
@@ -1428,6 +1490,7 @@ function toWire(segment: WireSegment): Record<string, unknown> {
       ? {
           parts: segment.snapshot.parts.map((h) => ({
             bytes: h.bytes,
+            ...(h.custody && { custody: h.custody }),
             dataHash: h.dataHash,
             ...(h.maxRunStamp === undefined
               ? {}
@@ -1479,7 +1542,12 @@ function opFromWire(op: Record<string, unknown>): WireOperation | WireEntry {
   const stream = op["s"] as string;
   const stamp = { o: op["o"] as number, r: op["r"] as string };
   if (op["k"] === "u" && hasOwn(op, "x")) {
-    const x = op["x"] as { b: number; h: string; p: `0x${string}`[] };
+    const x = op["x"] as {
+      b: number;
+      h: string;
+      p: `0x${string}`[];
+      c?: CiphertextReference[];
+    };
     return {
       kind: "upsert-ref",
       stream,
@@ -1487,7 +1555,12 @@ function opFromWire(op: Record<string, unknown>): WireOperation | WireEntry {
       stamp,
       ...(hasOwn(op, "n") ? { ordinal: op["n"] as number } : {}),
       firstSeen: op["f"] as number | null,
-      body: { sha256: x.h, bytes: x.b, pieces: x.p },
+      body: {
+        sha256: x.h,
+        bytes: x.b,
+        pieces: x.p,
+        ...(x.c && { ciphertexts: x.c }),
+      },
     };
   }
   if (op["k"] === "u")

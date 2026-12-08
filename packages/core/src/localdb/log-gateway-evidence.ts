@@ -191,6 +191,7 @@ export function createGatewayStreamLogEvidence(input: {
   readonly rpc: StreamLogFinalityRpc;
   readonly writerAuthority: StreamLogReplicationEvidence["writerAuthority"];
   readonly writer?: StreamLogReplicationEvidence["writer"];
+  readonly custody?: StreamLogReplicationEvidence["custody"];
   readonly exactRunEvidence?: StreamLogReplicationEvidence["exactRunEvidence"];
 }): StreamLogReplicationEvidence {
   const environment = `${input.origin}:${input.chainId}:${input.registry.toLowerCase()}`;
@@ -301,6 +302,7 @@ export function createGatewayStreamLogEvidence(input: {
     writerAuthority: input.writerAuthority,
     writer: input.writer,
     exactRunEvidence: input.exactRunEvidence,
+    custody: input.custody,
     async readSlot(target, attemptId, signal) {
       try {
         const { data } = await input.inventory.page(target.scope, {

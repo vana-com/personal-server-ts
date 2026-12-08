@@ -215,3 +215,9 @@ export type {
 export type { OwnerRecord } from "./log-preview.js";
 
 export { createGatewayStreamLogWriter } from "./log-gateway-writer.js";
+export type {
+  ReplicationProtocolProofRefusal,
+  SeedReplicationLifetime,
+  SeedReplicationLifetimeResult,
+  StreamSyncReplicationHost,
+} from "./replication-host.js";

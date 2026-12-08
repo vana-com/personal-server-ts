@@ -16,6 +16,8 @@ import {
   type StreamLogAttempt,
   type StreamLogReplicationEvidence,
 } from "./log-replication-evidence.js";
+import { logCustody } from "./log-custody.js";
+import type { LifetimeCustodyPort } from "../stream-sync/lifetime-custody.js";
 import {
   onDeletePublicationGraceExpired,
   withDeletePublicationFence,
@@ -91,6 +93,7 @@ import {
   DEFAULT_PART_TARGET_BYTES,
   classifyControl,
   compactionRequired,
+  CIPHERTEXT_REFERENCE_MAX_BYTES,
   controlHashes,
   controlScope,
   deriveKeyCheck,
@@ -771,6 +774,10 @@ async function publishReplicated(
     const zero = `0x${"0".repeat(64)}`;
     const spool = openSpool(held.db, id);
     try {
+      if (replication.custody && candidate.attachments.length > 0)
+        throw new Error(
+          "Replicated attachments require signed ciphertext references",
+        );
       const predecessor = await assertCertifiedBase(
         held.db,
         id,
@@ -915,7 +922,14 @@ async function publishReplicated(
     if (objects.length === 0) return undefined;
     await assertLive?.();
     await clock.time("segment-put", () =>
-      putSpooled(deps, heldAttempt.scope, objects, false, assertLive),
+      putSpooled(
+        deps,
+        heldAttempt.scope,
+        objects,
+        false,
+        assertLive,
+        logCustody(deps, heldAttempt.scope),
+      ),
     );
     await clock.time("registry-commit", () =>
       withDeletePublicationFence(deps.db, connection.connector, async () => {
@@ -1190,6 +1204,7 @@ async function putSpooled(
   objects: readonly SpooledObject[],
   checkExisting: boolean,
   assertLive?: CheckPublicationFence,
+  custody?: LifetimeCustodyPort,
 ): Promise<void> {
   let next = 0;
   let failure: { readonly reason: unknown } | undefined;
@@ -1203,7 +1218,16 @@ async function putSpooled(
         if (checkExisting && (await deps.blobs.exists(key))) continue;
         const bytes = await object.read();
         await assertLive?.();
-        await deps.blobs.put(key, bytes);
+        if (custody) {
+          if (!/^[0-9a-f]{64}$/.test(object.name))
+            throw new Error(
+              "Replication ciphertext object has no digest address",
+            );
+          await custody.create(
+            { cipherSha256: `0x${object.name}`, sizeBytes: object.bytes },
+            bytes,
+          );
+        } else await deps.blobs.put(key, bytes);
       } catch (reason) {
         failure ??= { reason };
       }
@@ -1594,7 +1618,8 @@ async function snapshotRound(
       // merges per key by stamp, so rounds from other writers in between
       // interleave as they would with any other changes.
       const room = (size: number) => first || budget + size <= target;
-      const sizeOf = (op: LogOperation) => opSize(op, target);
+      const sizeOf = (op: LogOperation) =>
+        opSize(op, target, held.replication?.custody !== undefined);
       // What the round takes: how many keys, the last one's change, and their operations.
       let selectedCount = 0;
       let lastSelectedSeq = 0;
@@ -1856,7 +1881,11 @@ async function snapshotRound(
         included.flatMap((p) =>
           p.operations.flatMap((op) =>
             op.kind === "upsert-ref"
-              ? op.body.pieces.map((hash) => bodyPieceBlobName(hash))
+              ? op.body.pieces.map(
+                  (hash, index) =>
+                    op.body.ciphertexts?.[index]?.cipherSha256.slice(2) ??
+                    bodyPieceBlobName(hash),
+                )
               : [],
           ),
         ),
@@ -1881,7 +1910,13 @@ async function snapshotRound(
     const base = compaction ? log.position : log.base;
     const refs = compaction ? [] : log.refs;
     const snapshot = compaction ? compaction.snapshot : log.snapshot;
-    if (compactionRequired(refs.length, snapshot?.parts.length ?? 0)) {
+    if (
+      compactionRequired(
+        refs.length,
+        snapshot?.parts.length,
+        held.replication?.custody !== undefined,
+      )
+    ) {
       held.logger.warn(
         { connectionId, refs: refs.length, parts: snapshot?.parts.length ?? 0 },
         "stream sync: the log head is full even after compaction",
@@ -2128,12 +2163,15 @@ function cursorOnlyMeta(
  * What `op` adds to a segment. A body longer than `target` goes out of line
  * (`log-bodies.ts`): the segment carries only its piece hashes.
  */
-function opSize(op: LogOperation, target: number): number {
+function opSize(op: LogOperation, target: number, custody: boolean): number {
   if (op.kind === "upsert") {
     const length = JSON.stringify(op.value).length;
-    return length > target
-      ? 260 + 70 * Math.ceil(length / target)
-      : 160 + length;
+    if (length <= target) return 160 + length;
+    const pieces = Math.ceil(length / target);
+    const custodyBytes = custody
+      ? ',"c":[]'.length + pieces * (CIPHERTEXT_REFERENCE_MAX_BYTES + 1)
+      : 0;
+    return 260 + 70 * pieces + custodyBytes;
   }
   return op.kind === "delete"
     ? 160 + JSON.stringify(op.key).length

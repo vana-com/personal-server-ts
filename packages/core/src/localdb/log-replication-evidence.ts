@@ -1,4 +1,5 @@
 import type { ExactRunEvidencePort } from "../stream-sync/intake.js";
+import type { LifetimeCustodyPort } from "../stream-sync/lifetime-custody.js";
 import type { SignedRegistryBatch } from "../stream-sync/ports.js";
 
 /** The exact Stream Sync slot whose evidence is requested. Registry heads
@@ -51,6 +52,8 @@ export type StreamLogSlotEvidence =
 export interface StreamLogReplicationEvidence {
   readonly environment: string;
   readonly writer?: StreamLogReplicationWriter;
+  /** Immutable storage, scoped to the Gateway control row for the lifetime. */
+  readonly custody?: (lifetime: string) => LifetimeCustodyPort;
   readonly exactRunEvidence?: ExactRunEvidencePort;
   readSlot(
     slot: StreamLogSlot,

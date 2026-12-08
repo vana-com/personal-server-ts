@@ -1,7 +1,6 @@
 import {
   streamLogRunStamps,
   streamLogRunStampsDigest,
-  snapshotPartDeclaration,
   assertStreamLogDeclaration,
 } from "../stream-sync/log-metadata.js";
 // Compaction of the stream-sync log (stream-sync/src/log.ts, "Compaction").
@@ -38,12 +37,14 @@ import {
   snapshotPartBlobName,
   type CompactionInputs,
   type SnapshotPointer,
+  type SnapshotPartRef,
   type WireSegment,
   type WireSnapshotPart,
 } from "@opendatalabs/personal-server-ts-stream-sync";
 import type { LocalSyncDeps } from "./deps.js";
 import { rootConnectionQueue } from "./slot.js";
 import { keccakOf } from "../stream-sync/crypto-port.js";
+import { ciphertextReference } from "../stream-sync/lifetime-custody.js";
 import {
   fetchWireSegment,
   fetchWireSnapshotPart,
@@ -258,7 +259,11 @@ export async function planCompaction(
   }
   return legacySnapshot(log) ||
     (log.refs.length > 0 &&
-      compactionRequired(log.refs.length, log.snapshot?.parts.length))
+      compactionRequired(
+        log.refs.length,
+        log.snapshot?.parts.length,
+        deps.replication?.custody !== undefined,
+      ))
     ? compactLog(deps, input, spool)
     : null;
 }
@@ -361,7 +366,11 @@ async function prepareCompaction(
       });
     } else if (
       !state.prepared.has(id) &&
-      !compactionRequired(0, result.snapshot.parts.length)
+      !compactionRequired(
+        0,
+        result.snapshot.parts.length,
+        deps.replication?.custody !== undefined,
+      )
     ) {
       state.prepared.set(id, { captured, plan: result, spool });
       state.rejected.delete(id);
@@ -454,9 +463,8 @@ async function compactLogInternal(
             deps,
             input.scope,
             context,
-            source.part.dataHash,
+            source.part,
             log.snapshot!.position,
-            snapshotPartDeclaration(source.part),
             maintenance?.signal,
           )
         : (
@@ -572,12 +580,7 @@ async function compactLogInternal(
       },
       target,
     );
-    const pointer: {
-      dataHash: `0x${string}`;
-      bytes: number;
-      maxRunStamp: number;
-      runStampsDigest: `0x${string}`;
-    }[] = [];
+    const pointer: SnapshotPartRef[] = [];
     const seal = async (part: WireSnapshotPart) => {
       const metadata = {
         v: 2 as const,
@@ -601,15 +604,20 @@ async function compactLogInternal(
         keccakOf(deps.streamCrypto),
         clear,
       );
+      const cipher = await deps.keys.encryptPart(input.scope, clear);
+      const custody = deps.replication?.custody
+        ? ciphertextReference(cipher)
+        : undefined;
       pointer.push({
         dataHash,
         bytes: clear.length,
         maxRunStamp: metadata.maxRunStamp,
         runStampsDigest: metadata.runStampsDigest,
+        ...(custody && { custody }),
       });
       await spool.add(
-        snapshotPartBlobName(dataHash),
-        await deps.keys.encryptPart(input.scope, clear),
+        custody?.cipherSha256.slice(2) ?? snapshotPartBlobName(dataHash),
+        cipher,
       );
     };
     let plannedIndex = 0;

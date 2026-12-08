@@ -35,6 +35,7 @@ import {
 } from "./log-replication-evidence.js";
 import { type LogState } from "./log-state.js";
 import { withOrigin } from "./merge.js";
+import { replicationReaderFloor } from "./reader-floor.js";
 
 type FetchSegment = (
   member: StreamLogCommitment,
@@ -70,6 +71,10 @@ export async function applyReplicatedLog(
       withOrigin("remote", statements),
       evidence.checkpoint(),
     );
+  };
+  const protectReader = async () => {
+    const floor = await replicationReaderFloor(deps.db);
+    if (floor.length > 0) await commit(floor);
   };
 
   if (
@@ -223,11 +228,15 @@ export async function applyReplicatedLog(
     if (!finalized) {
       const preview = { receipt, operations, streams: segment.streams };
       if (previewTouches(preview, suppressed)) break;
+      if (position === 1 && replication.custody && !result.retryable)
+        await protectReader();
       previews.push(preview);
       dirty = true;
       continue;
     }
 
+    if (position === 1 && replication.custody && !historyOnly)
+      await protectReader();
     if (historyOnly || (existing && !matches)) previews = [];
     else
       previews = previews.filter(

@@ -1,5 +1,8 @@
 import { isStreamAead } from "../../../core/src/stream-sync/stream-aead.js";
+import { createStorageLifetimeCustody } from "../../../core/src/stream-sync/lifetime-custody.js";
 import { createHash } from "node:crypto";
+import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { keccak256, stringToHex } from "viem";
 import { endRequest } from "../../../core/src/test-utils/run-end.js";
 import { AmbiguousRegistryReplyError } from "../../../core/src/stream-sync/ports.js";
@@ -17,8 +20,126 @@ import {
   tempDbFile,
   world,
 } from "./log-world.test-utils.js";
+import { openBetterSqlite3 } from "./better-sqlite3-driver.js";
 
 afterEach(closeWorldDrivers);
+
+it("publishes a large replicated record through create-only lifetime custody and leaves legacy writes on their original addresses", async () => {
+  const w = await world({ streams: 1, partTargetBytes: 4096 });
+  const attempts = new Map<number, StreamLogAttempt>();
+  const legacy = await w.device("legacy", { partTargetBytes: 4096 });
+  const record = { stream: "s0", id: "large", pad: 10_000 };
+  await legacy.run("legacy", [record]);
+  await legacy.cycle();
+  expect(w.innerBlobs.keys().some((key) => key.startsWith(`${LOG}/v-`))).toBe(
+    true,
+  );
+
+  const next = await world({ streams: 1, partTargetBytes: 4096 });
+  const stored = new Map<string, Uint8Array>();
+  const ports = {
+    ...fixtureEvidence(next, { finalizedThrough: 1 }, attempts),
+    custody: (lifetime: string) =>
+      createStorageLifetimeCustody({
+        endpoint: "https://storage.example",
+        chainId: 1480,
+        ownerAddress: OWNER,
+        lifetime,
+        requestSigner: {
+          async signRequest() {
+            return "signed";
+          },
+        },
+        async fetch(input, init) {
+          const url = new URL(String(input));
+          expect(url.pathname.split("/").slice(-2)).toEqual([
+            createHash("sha256").update(CONTROL).digest("hex"),
+            expect.stringMatching(/^[0-9a-f]{64}$/),
+          ]);
+          if (init?.method === "PUT") {
+            const bytes = new Uint8Array(init.body as Uint8Array);
+            expect(new Headers(init.headers).get("X-Ciphertext-Length")).toBe(
+              String(bytes.length),
+            );
+            expect(
+              url.pathname.endsWith(
+                createHash("sha256").update(bytes).digest("hex"),
+              ),
+            ).toBe(true);
+            const replay = stored.has(url.href);
+            if (replay) expect(stored.get(url.href)).toEqual(bytes);
+            else stored.set(url.href, bytes);
+            return new Response(null, { status: replay ? 200 : 201 });
+          }
+          const bytes = stored.get(url.href);
+          return bytes
+            ? new Response(Uint8Array.from(bytes))
+            : new Response(null, { status: 404 });
+        },
+      }),
+  } satisfies StreamLogReplicationEvidence;
+  const writer = await next.device("writer", {
+    partTargetBytes: 4096,
+    replication: {
+      ...ports,
+      writer: {
+        async canSubmit() {
+          return true;
+        },
+        async submit(attempt) {
+          attempts.set(attempt.position, attempt);
+          for (const row of attempt.request.rows)
+            next.gateway.write(row.scope, row);
+        },
+      },
+    },
+  });
+  await writer.run("replicated", [record]);
+  await writer.sync.publishRun("replicated");
+  expect(stored.size).toBeGreaterThan(1);
+  expect(
+    next.innerBlobs.keys().filter((key) => key.startsWith(`${LOG}/`)),
+  ).toEqual([]);
+  const readerFile = tempDbFile();
+  const reader = await next.device("reader", {
+    replication: ports,
+    dbFile: readerFile,
+  });
+  await reader.sync.apply();
+  expect(
+    await reader.sync.query.getRecord({
+      connectionId: CONNECTION_ID,
+      stream: "s0",
+      recordKey: "large",
+    }),
+  ).toMatchObject({
+    body: JSON.stringify({ id: record.id, pad: "p".repeat(record.pad) }),
+  });
+  const [schema] = await reader.db.query<{ user_version: number }>(
+    "PRAGMA user_version",
+  );
+  expect(schema!.user_version).toBeGreaterThan(55);
+  const oldCore = process.env.PS_CORE_1_52_1_ROOT;
+  if (oldCore) {
+    await reader.db.close();
+    const oldOpenUrl = pathToFileURL(
+      join(oldCore, "dist/localdb/open.js"),
+    ).href;
+    const old = await import(oldOpenUrl);
+    const raw = openBetterSqlite3(readerFile);
+    try {
+      await expect(
+        old.openLocalDb(raw, {
+          owner: OWNER,
+          network: "test",
+          deviceId: "reader",
+        }),
+      ).rejects.toMatchObject({ name: "LocalDbTooNew", supported: 55 });
+    } finally {
+      await raw.close();
+    }
+  }
+});
 
 function fixtureEvidence(
   w: Awaited<ReturnType<typeof world>>,

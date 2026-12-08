@@ -20,14 +20,17 @@ import {
   isPlainObject,
   keccakHex,
   utf8,
+  type CiphertextReference,
   type JsonObject,
   type LogBodyRef,
   type LogUpsert,
   type LogUpsertByRef,
 } from "@opendatalabs/personal-server-ts-stream-sync";
 import { keccakOf } from "../stream-sync/crypto-port.js";
+import { ciphertextReference } from "../stream-sync/lifetime-custody.js";
 import { PARTS_IN_FLIGHT } from "../stream-sync/storage-retry.js";
 import type { LocalSyncDeps } from "./deps.js";
+import { readCustodyObject } from "./log-custody.js";
 
 /** One piece of an out-of-line body, encrypted, by its blob name in the log scope. */
 export interface BodyPiece {
@@ -36,7 +39,7 @@ export interface BodyPiece {
 }
 
 /** Bodies this device resolved, by the body object, with the pieces that hold them. */
-const known = new WeakMap<JsonObject, LogBodyRef>();
+const known = new WeakMap<JsonObject, { scope: string; body: LogBodyRef }>();
 
 /**
  * `ops` with every upsert whose body is longer than `targetBytes` named out
@@ -45,7 +48,7 @@ const known = new WeakMap<JsonObject, LogBodyRef>();
  * nothing to upload: they are in storage.
  */
 export async function putBodiesOutOfLine<T extends { readonly kind: string }>(
-  deps: Pick<LocalSyncDeps, "keys" | "streamCrypto">,
+  deps: Pick<LocalSyncDeps, "keys" | "streamCrypto" | "replication">,
   scope: string,
   ops: readonly T[],
   targetBytes: number,
@@ -55,13 +58,19 @@ export async function putBodiesOutOfLine<T extends { readonly kind: string }>(
 }> {
   const out: (T | LogUpsertByRef)[] = [];
   const pieces: BodyPiece[] = [];
+  const useCustody = deps.replication?.custody !== undefined;
   for (const op of ops) {
     if (op.kind !== "upsert") {
       out.push(op);
       continue;
     }
     const upsert = op as unknown as LogUpsert;
-    let body = known.get(upsert.value);
+    const cached = known.get(upsert.value);
+    let body =
+      cached?.scope === scope &&
+      (cached.body.ciphertexts !== undefined) === useCustody
+        ? cached.body
+        : undefined;
     if (!body) {
       // A UTF-16 unit is at most three UTF-8 bytes: a body this short fits.
       if (JSON.stringify(upsert.value).length * 3 <= targetBytes) {
@@ -74,19 +83,24 @@ export async function putBodiesOutOfLine<T extends { readonly kind: string }>(
         continue;
       }
       const hashes: `0x${string}`[] = [];
+      const ciphertexts: CiphertextReference[] = [];
       for (let at = 0; at < bytes.length; at += targetBytes) {
         const clear = bytes.subarray(at, at + targetBytes);
         const hash = await keccakHex(keccakOf(deps.streamCrypto), clear);
         hashes.push(hash);
+        const cipher = await deps.keys.encryptPart(scope, clear);
+        const reference = useCustody ? ciphertextReference(cipher) : undefined;
+        if (reference) ciphertexts.push(reference);
         pieces.push({
-          name: bodyPieceBlobName(hash),
-          cipher: await deps.keys.encryptPart(scope, clear),
+          name: reference?.cipherSha256.slice(2) ?? bodyPieceBlobName(hash),
+          cipher,
         });
       }
       body = {
         sha256: bytesToHex(sha256(bytes)),
         bytes: bytes.length,
         pieces: hashes,
+        ...(useCustody && { ciphertexts }),
       };
     }
     const { kind: _kind, value: _value, ...rest } = upsert;
@@ -102,7 +116,7 @@ const decoder = new TextDecoder("utf-8", { fatal: true });
  * is missing or any check fails: the object that names it is not applied.
  */
 export async function resolveBodies<T extends { readonly kind: string }>(
-  deps: Pick<LocalSyncDeps, "blobs" | "keys" | "streamCrypto">,
+  deps: Pick<LocalSyncDeps, "blobs" | "keys" | "streamCrypto" | "replication">,
   scope: string,
   ops: readonly T[],
 ): Promise<Exclude<T, LogUpsertByRef>[]> {
@@ -117,14 +131,14 @@ export async function resolveBodies<T extends { readonly kind: string }>(
     const { kind: _kind, body, ...rest } = op as unknown as LogUpsertByRef;
     const value = await fetchBody(deps, scope, body);
     const upsert: LogUpsert = { ...rest, kind: "upsert", value };
-    known.set(value, body);
+    known.set(value, { scope, body });
     out.push(upsert as unknown as Resolved);
   }
   return out;
 }
 
 async function fetchBody(
-  deps: Pick<LocalSyncDeps, "blobs" | "keys" | "streamCrypto">,
+  deps: Pick<LocalSyncDeps, "blobs" | "keys" | "streamCrypto" | "replication">,
   scope: string,
   body: LogBodyRef,
 ): Promise<JsonObject> {
@@ -138,9 +152,10 @@ async function fetchBody(
       const index = next++;
       const hash = body.pieces[index]!;
       try {
-        const cipher = await deps.blobs.get(
-          `${scope}/${bodyPieceBlobName(hash)}`,
-        );
+        const reference = body.ciphertexts?.[index];
+        const cipher = reference
+          ? await readCustodyObject(deps, scope, reference)
+          : await deps.blobs.get(`${scope}/${bodyPieceBlobName(hash)}`);
         if (cipher === null)
           throw new Error("apply: missing a piece of an out-of-line body");
         const piece = await deps.keys.decrypt(scope, cipher);
