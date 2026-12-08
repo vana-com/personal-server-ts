@@ -63,7 +63,8 @@ END`,
 /**
  * Migration 1 of the local database, taken from the SQL proof. Shared SQL keeps
  * to SQLite 3.22: no UPSERT, RETURNING, JSON1, window functions or STRICT.
- * Each migration is one batch; `migrate` appends `PRAGMA user_version`.
+ * Each migration is one batch. Before activation, additive extensions are
+ * tracked separately from `PRAGMA user_version` so 1.52.1 can still open.
  */
 export const MIGRATIONS: readonly (readonly string[])[] = [
   [
