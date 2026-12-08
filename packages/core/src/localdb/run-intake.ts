@@ -592,10 +592,15 @@ export function createRunIntakeStore(
           `SELECT c.checkpoint,EXISTS(SELECT 1 FROM stream_state s WHERE s.connection_id=c.connection_id AND s.needs_full=1) AS needs_full FROM connections c WHERE c.connection_id=?`,
           [id],
         );
+        // A connect of a live connection resumes from its cursors, as a
+        // scheduled run does. Only a connect that starts a new lifetime of a
+        // deleted connection (`reconnected`) reads it whole: its old cursors
+        // belong to rows that are gone. A connector update or a changed
+        // declaration resets per stream below.
         const full =
           !systemStream &&
-          (req.connect === true ||
-            req.wantFull === true ||
+          (asksFullRead(req) ||
+            reconnected ||
             cached?.checkpoint == null ||
             cached.needs_full === 1);
         const collection = full ? "full_refresh" : "incremental";
@@ -1085,6 +1090,20 @@ export function createRunIntakeStore(
 }
 
 /**
+ * Whether a run asks to read its connection in full. `wantFull` says so; a
+ * `connect` that leaves `wantFull` out keeps the meaning `connect` had before
+ * it resumed: Account's embed writer sends exactly that for a stream RSS read
+ * whole. A connect that sends `wantFull: false` (the desktop's Import)
+ * resumes from the connection's cursors.
+ */
+function asksFullRead(request: BeginRequest): boolean {
+  return (
+    request.wantFull === true ||
+    (request.connect === true && request.wantFull === undefined)
+  );
+}
+
+/**
  * An explicit full collection needs no remote checkpoint. Its local head is
  * the immutable replacement basis; publish compares that log position and
  * control lifetime atomically. A competing commit applies the winner and
@@ -1092,6 +1111,8 @@ export function createRunIntakeStore(
  * Retry admission, reconnect and repair still need an authoritative read, and
  * so does a device that has not joined the connection (`authoritative`). A
  * cold stamp clock also needs that contact; the local shortcut cannot anchor it.
+ * A connect that resumes reads the registry as a scheduled run does: its
+ * cursors hold only while the lifetime that wrote them is still the live one.
  */
 async function collectionBasis(
   deps: LocalSyncDeps,
@@ -1101,6 +1122,7 @@ async function collectionBasis(
   if (
     !authoritative &&
     request.connect === true &&
+    asksFullRead(request) &&
     request.expectedControlVersion === undefined
   ) {
     const id = controlScope(request.connector, "");

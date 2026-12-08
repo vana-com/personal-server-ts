@@ -416,6 +416,112 @@ it("only an explicit connect starts a deleted connection, bound to its new gener
   await f.store.batch("connected", { batch: 0, records: [] });
 });
 
+describe("connect on a connection with saved cursors", () => {
+  // A connection this device collected, with a saved cursor for `items`.
+  async function connected() {
+    const f = await fixture();
+    await f.head("items", [{ id: "base" }]);
+    await f.store.begin("first", request, declaration);
+    await f.db.batch([
+      {
+        sql: "UPDATE connections SET checkpoint=?",
+        params: [JSON.stringify({ items: "C1" })],
+      },
+    ]);
+    return f;
+  }
+  const commitReconnect = (f: Awaited<ReturnType<typeof fixture>>) => {
+    f.registry.post = async (post) => {
+      f.reads.set(post.scope, {
+        found: true,
+        version: Number(post.expectedVersion),
+        dataHash: post.dataHash,
+        metadataHash: post.metadataHash,
+        deleted: false,
+      });
+      return { kind: "committed" };
+    };
+  };
+
+  it("resumes a live connection from its saved cursors, after reading the registry", async () => {
+    const f = await connected();
+    const read = vi.spyOn(f.registry, "read");
+    const response = await f.store.begin(
+      "import",
+      { ...request, connect: true, wantFull: false },
+      declaration,
+    );
+    expect(response.start).toEqual({
+      collection_mode: "incremental",
+      state: { items: "C1" },
+    });
+    expect(response.streams.map((s) => s.mode)).toEqual(["incremental"]);
+    expect(
+      await f.db.query(
+        "SELECT full_read FROM run_streams WHERE run_id='import'",
+      ),
+    ).toEqual([{ full_read: 0 }]);
+    // A resume must see a deletion made on another device, so it reads the
+    // registry as a scheduled run does (no local connect shortcut).
+    expect(read).toHaveBeenCalled();
+  });
+
+  it("reads a connection deleted on another device in full when it is reconnected", async () => {
+    const f = await connected();
+    f.setControl(2, true);
+    commitReconnect(f);
+    const response = await f.store.begin(
+      "import",
+      { ...request, connect: true, wantFull: false },
+      declaration,
+    );
+    expect(response.start).toEqual({
+      collection_mode: "full_refresh",
+      state: null,
+    });
+    expect(
+      await f.db.query("SELECT generation FROM runs WHERE run_id='import'"),
+    ).toEqual([{ generation: 3 }]);
+  });
+
+  it("reads in full when the connect asks for it, or does not say (Account's embed writes)", async () => {
+    for (const asked of [
+      { connect: true, wantFull: true },
+      // Account's embed writer sends `connect` with no `wantFull` for a
+      // stream RSS read whole; it relies on that meaning a full read.
+      { connect: true },
+    ] as const) {
+      const f = await connected();
+      const response = await f.store.begin(
+        "import",
+        { ...request, ...asked },
+        declaration,
+      );
+      expect(response.start).toEqual({
+        collection_mode: "full_refresh",
+        state: null,
+      });
+    }
+  });
+
+  it("reads a stream in full when its cursor's connector version cannot be ordered", async () => {
+    const f = await connected();
+    await f.db.batch([
+      {
+        sql: "UPDATE stream_state SET cursor_version='not-semver' WHERE stream='items'",
+        params: [],
+      },
+    ]);
+    const response = await f.store.begin(
+      "import",
+      { ...request, connect: true, wantFull: false },
+      declaration,
+    );
+    expect(response.streams.map((s) => s.mode)).toEqual(["full_refresh"]);
+    expect(response.start.state).toBeNull();
+  });
+});
+
 it("cannot lift an unfinished delete intent by asking to reconnect", async () => {
   const f = await fixture();
   await f.db.batch([
