@@ -75,16 +75,6 @@ export function createBlobStore(deps: LocalSyncDeps): BlobStore {
            AND instr(body, ?) > 0`,
         [input.runId, input.sha256],
       );
-      const stored = await deps.db.query<{
-        stream: string;
-        pk_hash: string;
-        body: string;
-      }>(
-        `SELECT stream, pk_hash, body FROM records
-         WHERE NOT EXISTS (SELECT 1 FROM runs WHERE run_id = ? AND state = 'collecting')
-           AND connection_id = ? AND ${seenStamp().r} = ? AND instr(body, ?) > 0`,
-        [input.runId, run.connection_id, input.runId, input.sha256],
-      );
       const statements: SqlStatement[] = [
         {
           sql: "INSERT OR IGNORE INTO blobs(blob_id, mime_type, size_bytes, generation, bytes) VALUES (?, ?, ?, ?, ?)",
@@ -129,7 +119,24 @@ export function createBlobStore(deps: LocalSyncDeps): BlobStore {
               row.body,
             ],
           })),
-        ...stored
+      ];
+      // The records of a run that is no longer collecting. A run that ends
+      // between this read and the commit moves its staged rows into records
+      // and drops their names, so the commit below would find neither: run it
+      // again, once, if the run left collecting meanwhile. Both passes only
+      // insert refs, so repeating one is harmless.
+      const recordRefs = async (): Promise<SqlStatement[]> => {
+        const stored = await deps.db.query<{
+          stream: string;
+          pk_hash: string;
+          body: string;
+        }>(
+          `SELECT stream, pk_hash, body FROM records
+         WHERE NOT EXISTS (SELECT 1 FROM runs WHERE run_id = ? AND state = 'collecting')
+           AND connection_id = ? AND ${seenStamp().r} = ? AND instr(body, ?) > 0`,
+          [input.runId, run.connection_id, input.runId, input.sha256],
+        );
+        return stored
           .filter((row) => namesBlob(row.body, input.sha256))
           .map((row) => ({
             sql: `INSERT OR IGNORE INTO blob_refs(blob_id, connection_id, stream, pk_hash)
@@ -144,9 +151,24 @@ export function createBlobStore(deps: LocalSyncDeps): BlobStore {
               input.runId,
               row.body,
             ],
-          })),
-      ];
-      const commit = () => deps.db.batch(statements);
+          }));
+      };
+      const collecting = async () =>
+        (
+          await deps.db.query(
+            "SELECT 1 FROM runs WHERE run_id = ? AND state = 'collecting'",
+            [input.runId],
+          )
+        ).length > 0;
+      const wasCollecting = await collecting();
+      statements.push(...(wasCollecting ? [] : await recordRefs()));
+      const commit = async () => {
+        await deps.db.batch(statements);
+        if (wasCollecting && !(await collecting())) {
+          const late = await recordRefs();
+          if (late.length > 0) await deps.db.batch(late);
+        }
+      };
       await (deps.sourceAdmission?.write(
         { connector: run.connector },
         commit,
