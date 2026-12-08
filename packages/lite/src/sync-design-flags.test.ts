@@ -61,7 +61,9 @@ type Flags = {
   streamSyncProgressiveFirstLoad?: boolean;
 };
 
-async function depsFor(flags: Flags) {
+async function depsFor(
+  flags: Flags & Partial<Parameters<typeof createPsLiteSyncManager>[0]>,
+) {
   const stateStore = createMemoryPsLiteStateStore();
   const identity = await loadOrCreatePsLiteServerIdentity({
     store: stateStore,
@@ -183,3 +185,22 @@ describe("PS-Lite stream-sync design flags", () => {
     },
   );
 });
+
+it.each(["gatewayReceiptSigner", "storageEraseSigner"] as const)(
+  "refuses a replication host without a pinned %s in Lite",
+  async (missing) => {
+    await expect(
+      depsFor({
+        gatewayReceiptSigner: "0x1111111111111111111111111111111111111111",
+        storageEraseSigner: "0x2222222222222222222222222222222222222222",
+        [missing]: undefined,
+        streamSyncReplicationHost: {
+          protocolProof: async () => "0x00",
+          custody() {
+            throw new Error("boot must validate pins before custody");
+          },
+        },
+      }),
+    ).rejects.toMatchObject({ name: "ReplicationBootError", missing });
+  },
+);

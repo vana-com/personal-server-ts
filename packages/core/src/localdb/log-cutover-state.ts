@@ -1,5 +1,5 @@
 import type { LocalSyncDeps } from "./deps.js";
-import type { SqlReader, SqlStatement } from "./driver.js";
+import type { SqlReader } from "./driver.js";
 import type { StreamSyncReplicationHost } from "./replication-host.js";
 import type {
   createGatewayCutoverReads,
@@ -26,21 +26,6 @@ export const LOG_RECONNECT_SCHEMA = [
      WHERE c.connection_id=log_cutovers.lifetime AND t.done_at IS NOT NULL
   )`,
 ];
-
-export function retireIntakeMapping(
-  lifetime: string,
-  connector: string,
-  ns: string,
-  version: number,
-): SqlStatement {
-  return {
-    sql: `UPDATE log_cutovers SET erased_at_version=?
-      WHERE lifetime=? AND erased_at_version IS NULL
-        AND EXISTS (SELECT 1 FROM delete_tombstones
-          WHERE connector=? AND ns=? AND version=? AND done_at IS NOT NULL)`,
-    params: [version, lifetime, connector, ns, version],
-  };
-}
 
 export async function successorId(db: SqlReader, id: string): Promise<string> {
   const [row] = await db.query<{ id: string }>(

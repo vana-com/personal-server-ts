@@ -1,6 +1,6 @@
 import { CursorExpiredError } from "../storage/pdpp-records/types.js";
 import { controlScope } from "@opendatalabs/personal-server-ts-stream-sync";
-import { isRetired } from "./log-cutover-state.js";
+import { isRetired, successorId } from "./log-cutover-state.js";
 import type { SqlReader } from "./driver.js";
 import {
   createCutoverRecordQuery,
@@ -28,7 +28,10 @@ function linkedTarget(
   const target = async (instance: string, stream: string) => {
     const resolved = link(instance, stream);
     if (!resolved || typeof resolved.namespace !== "string") return null;
-    const id = controlScope(resolved.connector, resolved.namespace);
+    const id = await successorId(
+      db,
+      controlScope(resolved.connector, resolved.namespace),
+    );
     if (await isRetired(db, id)) return null;
     const rows = await db.query<{ generation: number }>(
       `SELECT generation FROM connections WHERE connection_id=? AND control_state='active'
@@ -61,7 +64,10 @@ function linkedTarget(
       !(await isRetired(db, target.id)) &&
       state.generation === target.generation &&
       current !== null &&
-      controlScope(current.connector, current.namespace) === target.id &&
+      (await successorId(
+        db,
+        controlScope(current.connector, current.namespace),
+      )) === target.id &&
       (!viewRevision || (await viewRevision(target.id)) === target.revision)
     );
   };

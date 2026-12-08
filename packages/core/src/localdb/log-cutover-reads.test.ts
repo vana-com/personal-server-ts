@@ -1,5 +1,7 @@
 import { expect, it, vi } from "vitest";
 import { zeroHash } from "viem";
+import { ServerConfigSchema } from "../schemas/server-config.js";
+import { createGatewayReplicationCutover } from "./log-cutover-host.js";
 import { createGatewayCutoverReads } from "./log-cutover-reads.js";
 import { streamLogMetadataHash } from "../stream-sync/log-metadata.js";
 
@@ -105,5 +107,30 @@ it("only treats the contract's no-successor response as absence", async () => {
   await expect(reads.successor(scope)).rejects.toThrow("404");
   await expect(reads.successor(scope)).rejects.toThrow(
     "Unverified replication successor",
+  );
+});
+
+it("refuses a host custody route that differs from the Storage erase path", () => {
+  const gateway = ServerConfigSchema.parse({}).gateway;
+  const cutover = createGatewayReplicationCutover({
+    gateway,
+    gatewayReceiptSigner: ownerAddress,
+    owner: ownerAddress,
+    writer: ownerAddress,
+    requestSigner: { signRequest: async () => "signed" },
+    signer: { signAddData: async () => "0x00" },
+    gatewayClient: { getServer: async () => null },
+    host: {
+      protocolProof: async () => "0x00",
+      custody: () => ({
+        storagePath: "/wrong-lifetime",
+        create: async () => {},
+        get: async () => null,
+      }),
+    },
+  });
+  expect(cutover).toBeDefined();
+  expect(() => cutover!.replication.custody!(scope)).toThrow(
+    "Replication custody path differs from the Storage erase target",
   );
 });

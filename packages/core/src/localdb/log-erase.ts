@@ -1,4 +1,7 @@
-import type { EraseStorageLifetime } from "../stream-sync/lifetime-erase.js";
+import {
+  StorageEraseRefusedError,
+  type EraseStorageLifetime,
+} from "../stream-sync/lifetime-erase.js";
 import type { custodyInventoryIn } from "./log-custody-inventory.js";
 // Physical erasure of a deleted connection's log objects from storage.
 // Replicated lifetimes use Storage's lifetime-wide fence and signed receipt.
@@ -324,7 +327,8 @@ export type ErasureOutcome =
        * `rolled-back`: the tombstone failed; the connection is live again.
        * `head-unreadable`: the newest segment does not open with this key.
        */
-      readonly why: "re-added" | "rolled-back" | "head-unreadable";
+      readonly why:
+        "re-added" | "rolled-back" | "head-unreadable" | "storage-refused";
     };
 
 export interface ConnectionErasure {
@@ -636,20 +640,13 @@ async function eraseOne(
       const ending = await endLog();
       if (ending !== null) return ending;
 
-      const known = new Map(
-        (await deps.custodyInventory.close(control)).map((object) => [
-          object.digest,
-          object,
-        ]),
+      const known = await deps.custodyInventory.close(
+        control,
+        replicas.map(({ name }) => name),
       );
-      for (const { name } of replicas)
-        known.set(name, { digest: name, uploaded: true });
       try {
-        const deleted = await deps.eraseStorageLifetime(
-          control,
-          [...known.values()],
-          signal,
-        );
+        const deleted = await deps.eraseStorageLifetime(control, known, signal);
+        await deps.custodyInventory.confirmErased(control, tombstone);
         return {
           kind: "erased",
           deleted,
@@ -658,6 +655,13 @@ async function eraseOne(
           witnessed: true,
         };
       } catch (error) {
+        if (error instanceof StorageEraseRefusedError) {
+          deps.logger.warn(
+            { control, status: error.status },
+            "Storage erase refused",
+          );
+          return { kind: "stopped", why: "storage-refused" };
+        }
         return {
           kind: "pending",
           why: "storage",

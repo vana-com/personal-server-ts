@@ -162,7 +162,7 @@ import {
   createDefaultPsLiteSaveConfig,
   createDefaultPsLiteTokenStore,
 } from "./state.js";
-import { handleLitePdppRecordList } from "./pdpp-records.js";
+import { handleLitePdppRecords } from "./pdpp-records.js";
 import {
   collectDiagnosticsWithTimeout,
   DiagnosticsRecorder,
@@ -1314,13 +1314,22 @@ export function createPsLiteRuntime(
       accountStorageMode,
       localSync: options.localSync,
       ...(options.localSync && {
-        legacyRecordList: (request: Request, stream: string) =>
-          handleLitePdppRecordList(request, stream, {
-            localSync: options.localSync!,
-            accountStorageMode,
-            authorizeOwner: () => Promise.resolve(),
-            ownerAddress,
-          }),
+        localOwnerRecords: (
+          request: Request,
+          stream: string,
+          recordKey?: string,
+        ) =>
+          handleLitePdppRecords(
+            request,
+            stream,
+            {
+              localSync: options.localSync!,
+              accountStorageMode,
+              authorizeOwner: () => Promise.resolve(),
+              ownerAddress,
+            },
+            recordKey,
+          ),
       }),
       logger: options.logger,
     });
@@ -1702,9 +1711,8 @@ export function createPsLiteRuntime(
           }
         }
 
-        const pdppRecords = /^\/v1\/streams\/([^/]+)\/records$/.exec(
-          url.pathname,
-        );
+        const pdppRecords =
+          /^\/v1\/streams\/([^/]+)\/records(?:\/([^/]+))?$/.exec(url.pathname);
         if (pdppRecords && options.localSync) {
           if (request.method !== "GET")
             return errorResponse(
@@ -1712,7 +1720,7 @@ export function createPsLiteRuntime(
               "METHOD_NOT_ALLOWED",
               "Method not allowed",
             );
-          return handleLitePdppRecordList(
+          return handleLitePdppRecords(
             request,
             decodeURIComponent(pdppRecords[1]!),
             {
@@ -1721,6 +1729,9 @@ export function createPsLiteRuntime(
               authorizeOwner: (req) => auth.authorizeOwner(req),
               ownerAddress,
             },
+            pdppRecords[2] === undefined
+              ? undefined
+              : decodeURIComponent(pdppRecords[2]),
           );
         }
 

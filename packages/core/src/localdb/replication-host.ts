@@ -28,6 +28,7 @@ export type SeedReplicationLifetimeResult =
       readonly code:
         | ReplicationProtocolProofRefusal
         | "host-unavailable"
+        | "gateway-refused"
         | "connection-not-found";
     }
   | {
@@ -51,9 +52,39 @@ export interface StreamSyncReplicationHost {
     signal?: AbortSignal,
   ): Promise<`0x${string}`>;
   /** Receives the exact Gateway control scope and a signing capability. */
-  custody(lifetime: string, requestSigner: RequestSigner): LifetimeCustodyPort;
+  custody(
+    lifetime: string,
+    requestSigner: RequestSigner,
+  ): LifetimeCustodyPort & { readonly storagePath: string };
   activateConnection?(input: {
     readonly connectionId: string;
     readonly seedReplicationLifetime: SeedReplicationLifetime;
   }): void | Promise<void>;
+}
+
+export class ReplicationBootError extends Error {
+  constructor(
+    readonly missing:
+      "gatewayReceiptSigner" | "storageEraseSigner" | "ownerRequestSigner",
+  ) {
+    super(`Stream Sync replication requires ${missing}`);
+    this.name = "ReplicationBootError";
+  }
+}
+
+export function assertReplicationSignerPins(options?: {
+  streamSyncReplicationHost?: StreamSyncReplicationHost;
+  gatewayReceiptSigner?: string;
+  storageEraseSigner?: string;
+}) {
+  if (!options?.streamSyncReplicationHost) return;
+  for (const key of ["gatewayReceiptSigner", "storageEraseSigner"] as const) {
+    const address = options[key];
+    if (
+      !address ||
+      !/^0x[0-9a-f]{40}$/i.test(address) ||
+      /^0x0{40}$/i.test(address)
+    )
+      throw new ReplicationBootError(key);
+  }
 }

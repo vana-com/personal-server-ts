@@ -123,6 +123,23 @@ describe("GET /v1/streams/:stream/records on the Lite runtime", () => {
     ).toEqual(["p1", "p2"]);
   });
 
+  it.each([undefined, {}])(
+    "serves owner single-record confirmation with PDPP options %j",
+    async (pdpp) => {
+      const runtime = await liteRuntime(await switchedStore(), pdpp);
+      const response = await liteGet(
+        runtime,
+        `/v1/streams/posts/records/p1?instance_id=${CONNECTOR}`,
+      );
+      expect(response.status, await response.clone().text()).toBe(200);
+      expect(await response.json()).toMatchObject({
+        id: "p1",
+        confirmation: "finalized",
+        acceptedAt: null,
+      });
+    },
+  );
+
   it("serves the switched owner's first page and a next cursor", async () => {
     const runtime = await liteRuntime(await switchedStore());
     const res = await liteGet(

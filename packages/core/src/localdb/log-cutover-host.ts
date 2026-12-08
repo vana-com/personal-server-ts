@@ -6,6 +6,7 @@ import { createPublicClient, http, type Address } from "viem";
 import { createVersionInventoryClient } from "../additions/version-inventory.js";
 import type { ServerConfig } from "../schemas/server-config.js";
 import type { RequestSigner } from "../signing/request-signer.js";
+import { storageLifetimePath } from "../stream-sync/lifetime-custody.js";
 import type { StreamSyncSigner } from "../stream-sync/ports.js";
 import { createGatewayCutoverReads } from "./log-cutover-reads.js";
 import type { LocalReplicationCutover } from "./log-cutover-state.js";
@@ -69,7 +70,19 @@ export function createGatewayReplicationCutover(input: {
       fetch: input.fetch,
     }),
     writerAuthority: (receipt) => authority(receipt.writer),
-    custody: (lifetime) => host.custody(lifetime, requestSigner),
+    custody(lifetime) {
+      const custody = host.custody(lifetime, requestSigner);
+      const expected = storageLifetimePath({
+        chainId: gateway.chainId,
+        ownerAddress: owner,
+        lifetime,
+      });
+      if (custody.storagePath !== expected)
+        throw new Error(
+          "Replication custody path differs from the Storage erase target",
+        );
+      return custody;
+    },
     writer,
   });
   return {

@@ -37,7 +37,7 @@ export function rebaseCutoverPending(
       params: [legacy],
     },
     {
-      sql: `INSERT INTO stream_state (
+      sql: `INSERT OR IGNORE INTO stream_state (
           connection_id,stream,primary_key,semantics,incremental,key_types,
           floor_version,floor_o,floor_r,needs_full,publish_watermark,
           cursor_unpublished,cursor_seq,cursor_children,cursor_version,cursor_write

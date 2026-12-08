@@ -19,6 +19,9 @@ import { suppressionCount } from "./log-owner-suppression.js";
 import {
   attemptId,
   attemptObjects,
+  attemptRefusal,
+  discardSuppressedUnsubmittedAttempt,
+  submitRetainedAttempt,
   readAttempt,
   receiptMatchesAttempt,
   retainAttempt,
@@ -105,7 +108,6 @@ import { sha256 } from "@noble/hashes/sha2";
 import { bytesToHex } from "@noble/hashes/utils";
 import {
   LOG_FORMAT,
-  KEY_PIECE_LOG_FORMAT,
   DEFAULT_PART_TARGET_BYTES,
   HEAD_LIMIT_BYTES,
   PART_LIMIT_BYTES,
@@ -881,8 +883,7 @@ async function retainReplicatedCandidate(
         candidate,
         "history",
       ),
-      candidate.runCoverage,
-      candidate.seedReport,
+      { runCoverage: candidate.runCoverage, seedReport: candidate.seedReport },
     );
     return prepared;
   } finally {
@@ -957,7 +958,14 @@ async function publishReplicated(
   const heldAttempt = await deps.queue.run(id, "publish", async () => {
     await assertLive?.();
     const held = insideQueue(deps, id);
-    const prior = await readAttempt(held.db, id);
+    const parsed = parseScope(id);
+    if (parsed?.kind !== "control") return null;
+    const prior = await withDeletePublicationFence(
+      held.db,
+      parsed.connector,
+      () => discardSuppressedUnsubmittedAttempt(held.db, id),
+    );
+
     if (prior) return prior;
     if (deps.cutover && (await readLogState(deps, id)).position === 0)
       return null;
@@ -1020,7 +1028,12 @@ async function publishReplicated(
       return undefined;
   }
   const writer = replication.writer;
-  if (!writer || selected.kind === "unknown") return undefined;
+  if (
+    !writer ||
+    selected.kind === "unknown" ||
+    (await attemptRefusal(deps.db, id)) !== null
+  )
+    return undefined;
   // An empty slot read cannot fence an older request that is still in flight.
   // A suppression stops this sender and leaves settlement to verified control.
   if ((await suppressionCount(deps, id)) !== heldAttempt.suppressionCount)
@@ -1082,7 +1095,9 @@ async function publishReplicated(
         });
         try {
           await Promise.race([
-            writer.submit(heldAttempt, controller.signal),
+            submitRetainedAttempt(deps.db, id, () =>
+              writer.submit(heldAttempt, controller.signal),
+            ),
             interrupted,
           ]);
         } finally {
@@ -1337,7 +1352,8 @@ async function putSpooled(
         const key = object.name.includes("/")
           ? object.name
           : `${scope}/${object.name}`;
-        if (checkExisting && (await deps.blobs.exists(key))) continue;
+        if (!custody && checkExisting && (await deps.blobs.exists(key)))
+          continue;
         const bytes = await object.read();
         await assertLive?.();
         if (custody) {
@@ -1615,7 +1631,9 @@ async function snapshotRound(
   // process that ended mid-round left rows nothing refers to; they are gone
   // when the file opens (`log-scratch.ts`).
   const spool = openSpool(held.db, connectionId);
-  const keyPieces = connectionKeyPieces(held, scope);
+  const keyPieces = held.replication
+    ? connectionKeyPieces(held, scope)
+    : undefined;
   const keySize = keyPieces?.encodedSize ?? inlineKeySize;
   const keyTypesByStream = new Map(
     inputs.map(({ row }) => [row.stream, row.key_types]),
@@ -2089,7 +2107,9 @@ async function snapshotRound(
       log,
     };
     const inventory =
-      seed && createSeedAttachmentInventory(held, spool, foldInput, outputNs);
+      seed && log.position > 0
+        ? createSeedAttachmentInventory(held, spool, foldInput, outputNs)
+        : undefined;
     const compaction: Awaited<ReturnType<typeof planCompaction>> = inventory
       ? await compactLog(held, foldInput, spool, {
           ns: outputNs,
@@ -2159,12 +2179,20 @@ async function snapshotRound(
       segment.operations,
       partTarget,
     );
-    const operations = await spillLogKeys(
-      held,
-      scope,
-      outOfLine.ops,
-      spool.add,
+    const operations = keyPieces
+      ? await spillLogKeys(held, scope, outOfLine.ops, spool.add)
+      : outOfLine.ops;
+    const pieceStreams = new Set(
+      operations
+        .filter((op) => keyPiecesOf(op).length > 0)
+        .map((op) => op.stream),
     );
+    const wireStreams = segment.streams.map((meta) => {
+      if (pieceStreams.has(meta.stream) || meta.keyTypes === undefined)
+        return meta;
+      const { keyTypes: _keyTypes, ...inline } = meta;
+      return inline;
+    });
     let copiedMax = 0;
     for (const part of snapshot?.parts ?? []) {
       const declaration = snapshotPartDeclaration(part);
@@ -2219,9 +2247,8 @@ async function snapshotRound(
     );
     const clear = encodeSegment({
       ...segment,
-      format: keyPieces
-        ? KEY_PIECE_LOG_FORMAT
-        : formatForOperations(operations),
+      format: formatForOperations(operations, wireStreams),
+      streams: wireStreams,
       ...(attachmentRefs.size && {
         attachments: orderedAttachmentReferences(attachmentRefs.values()),
       }),

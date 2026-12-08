@@ -878,13 +878,16 @@ export function createLocalSync(
           newRunId: deps.newOp,
           now: deps.now,
           artifactDigestFor,
-          ...(finalized && {
-            ownerView: {
-              getRecord: ownerRecords.getRecord,
-              suppress: (target, record) =>
-                suppressOwnerRecord(deps, target, record),
-            },
-          }),
+          ownerView: {
+            usesReplication: readMode,
+            getRecord: linkRecordGetter(
+              readerOf(deps.db),
+              link,
+              ownerRecords.getRecord,
+            ),
+            suppress: (target, record) =>
+              suppressOwnerRecord(deps, target, record),
+          },
         },
         link,
       ),

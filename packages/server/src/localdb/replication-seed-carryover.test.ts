@@ -1,3 +1,9 @@
+import { join } from "node:path";
+import { pathToFileURL } from "node:url";
+import { openBetterSqlite3 } from "./better-sqlite3-driver.js";
+import type * as LegacyConnectionLink from "../../../core/src/localdb/connection-link.js";
+import type * as LegacyQuery from "../../../core/src/localdb/query.js";
+import type { openLocalDb } from "../../../core/src/localdb/open.js";
 import { createHash } from "node:crypto";
 import { afterEach, expect, it, vi } from "vitest";
 import {
@@ -35,6 +41,9 @@ import {
   tempDbFile,
   world,
 } from "./log-world.test-utils.js";
+
+import { suppressOwnerRecord } from "../../../core/src/localdb/log-owner-suppression.js";
+import { grantBlobStore } from "./grant-blobs.js";
 
 afterEach(closeWorldDrivers);
 
@@ -147,10 +156,20 @@ async function fixture() {
       },
     },
   };
-  const writer = await w.device("writer", { dbFile: tempDbFile(), cutover });
+  const dbFile = tempDbFile();
+  const writer = await w.device("writer", { dbFile, cutover });
   const peer = (options?: Parameters<typeof w.device>[1]) =>
     w.device("peer", { ...options, cutover });
-  return { w, writer, peer, attempts, awaitingFinality, interrupts, objects };
+  return {
+    w,
+    writer,
+    peer,
+    attempts,
+    awaitingFinality,
+    interrupts,
+    objects,
+    dbFile,
+  };
 }
 
 function keys(device: { db: SqlDriver }, lifetime: string) {
@@ -236,6 +255,18 @@ it.each(["G3", "409"] as const)(
     expect(activation.kind).toBe("activated");
     if (activation.kind !== "activated") return;
     if (discovery === "G3") {
+      const ns = activation.lifetime.split("~")[1]!;
+      await second.db.batch([
+        {
+          sql: "INSERT INTO connections(connection_id,connector,ns,generation,control_state,control_version) VALUES (?,?,?,1,'active',1)",
+          params: [activation.lifetime, CONNECTOR, ns],
+        },
+        {
+          sql: `INSERT INTO stream_state(connection_id,stream,primary_key,semantics,incremental)
+            SELECT ?,stream,primary_key,semantics,incremental FROM stream_state WHERE connection_id=?`,
+          params: [activation.lifetime, CONTROL],
+        },
+      ]);
       await second.sync.apply();
     } else {
       const retired = vi.fn(async () => {
@@ -350,6 +381,13 @@ it("resumes a source-bound grant page at the seed basis and delivers later accep
   expect(first.data.map((row) => row.recordKey)).toEqual(["a"]);
   expect(first.nextCursor).toBeDefined();
 
+  await writer.run(
+    "different-connection",
+    [{ stream: "s0", id: "elsewhere" }],
+    {
+      connector: "other",
+    },
+  );
   const activation = await writer.sync.seedReplicationLifetime({
     connectionId: CONTROL,
   });
@@ -535,3 +573,269 @@ it("reports a typed expiry for a grant behind the seed and still rejects a revok
     store.close();
   }
 });
+
+it("serves linked record and blob reads and deletes the record after cutover", async () => {
+  const { writer } = await fixture();
+  const bytes = new Uint8Array([3, 1, 4]);
+  const blobId = createHash("sha256").update(bytes).digest("hex");
+  await writer.run(
+    "with-attachment",
+    [{ stream: "s0", id: "a", blobId: `sha256:${blobId}` }],
+    { blob: { hash: blobId, bytes } },
+  );
+  await writer.cycle();
+  expect(
+    await writer.sync.seedReplicationLifetime({ connectionId: CONTROL }),
+  ).toMatchObject({ kind: "activated" });
+  await writer.sync.apply();
+  const tokens: Record<string, PdppTokenContext> = {
+    owner: {
+      active: true,
+      tokenKind: "owner",
+      subjectId: OWNER,
+      instanceIds: ["handle"],
+    },
+    token: {
+      active: true,
+      tokenKind: "client",
+      subjectId: OWNER,
+      grant: {
+        version: "0.1.0",
+        grant_id: "g",
+        issued_at: "2026-12-01T00:00:00Z",
+        subject: { id: OWNER },
+        client: { client_id: "client" },
+        source: { kind: "provider_native", id: "source" },
+        source_declaration: { version: "1" },
+        purpose_code: "test",
+        access_mode: "continuous",
+        streams: [
+          { name: "s0", instance_ids: ["handle"], fields: ["id", "blob_ref"] },
+        ],
+      },
+    },
+  };
+
+  const declarations = createStreamDeclarationRegistry([
+    {
+      name: "s0",
+      semantics: "mutable_state",
+      primaryKey: ["id"],
+      requiredFields: ["id"],
+      fields: ["id", "blob_ref"],
+    },
+  ]);
+  const store = createMemoryRecordStore();
+  const owner = writer.sync.ownerRecordsFor(grantLink);
+  const query = writer.sync.recordsFor(grantLink);
+  try {
+    const app = pdppRecordsRoutes({
+      store,
+      accountStorageMode: { owner: OWNER, read: () => "switched" },
+      auth: createFixtureAuthorizationService(tokens),
+      declarations,
+      recordQuery: query,
+      ownerRecordGet: owner.getRecord,
+      instancesForSubject: () => ["handle"],
+    });
+    const get = (token: string) =>
+      app.request("/streams/s0/records/a", {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+    const client = await get("token");
+    expect(client.status, await client.clone().text()).toBe(200);
+    expect(await client.json()).not.toHaveProperty("confirmation");
+    const owned = await get("owner");
+    expect(owned.status, await owned.clone().text()).toBe(200);
+    expect(await owned.json()).toMatchObject({ confirmation: "finalized" });
+    const blob = await grantBlobStore({
+      local: writer.sync,
+      link: grantLink,
+      declarations,
+      context: tokens.token!,
+      blobId: `sha256:${blobId}`,
+      ownerInstances: ["handle"],
+    });
+    expect([...blob.getBlobBytes(`sha256:${blobId}`)!]).toEqual([...bytes]);
+    expect(await blob.validate?.()).toBe(true);
+    expect(
+      await writer.sync.ownerRecordDelete(
+        grantLink,
+        () => CONNECTOR,
+      )({
+        instance: "handle",
+        stream: "s0",
+        recordKey: "a",
+      }),
+    ).toMatchObject({ kind: "deleted" });
+    expect(
+      await owner.getRecord({
+        connectionId: "handle",
+        stream: "s0",
+        recordKey: "a",
+      }),
+    ).toBeNull();
+  } finally {
+    store.close();
+  }
+});
+
+it("suppresses an owner delete on a cutover host and refuses a later replay", async () => {
+  const { writer } = await fixture();
+  await writer.run("seed", [{ stream: "s0", id: "a" }]);
+  await writer.cycle();
+  const seed = await writer.sync.seedReplicationLifetime({
+    connectionId: CONTROL,
+  });
+  if (seed.kind !== "activated") throw new Error("Cutover failed");
+  await writer.sync.apply();
+  expect(
+    await writer.sync.ownerRecordDelete(
+      grantLink,
+      () => CONNECTOR,
+    )({
+      instance: "handle",
+      stream: "s0",
+      recordKey: "a",
+    }),
+  ).toMatchObject({ kind: "deleted" });
+  await writer.run("replay", [{ stream: "s0", id: "a" }], { full: false });
+  await writer.cycle();
+  expect(
+    await writer.db.query(
+      "SELECT stream FROM log_owner_suppression WHERE connection_id=?",
+      [seed.lifetime],
+    ),
+  ).toEqual([{ stream: "s0" }]);
+  expect(
+    await writer.sync.ownerRecords.getRecord({
+      connectionId: seed.lifetime,
+      stream: "s0",
+      recordKey: "a",
+    }),
+  ).toBeNull();
+});
+
+it("replans the retained unsubmitted append after an owner suppression and reopen", async () => {
+  const { writer, attempts } = await fixture();
+  await writer.run("seed", [{ stream: "s0", id: "erase" }]);
+  await writer.cycle();
+  const seed = await writer.sync.seedReplicationLifetime({
+    connectionId: CONTROL,
+  });
+  if (seed.kind !== "activated") throw new Error("Cutover failed");
+  await writer.sync.apply();
+  const canSubmit = vi
+    .spyOn(writer.deps.cutover!.replication.writer!, "canSubmit")
+    .mockResolvedValue(false);
+  await writer.run("pending", [{ stream: "s0", id: "kept" }], { full: false });
+  await publishLog(writer.deps, seed.lifetime);
+  const prior = await readAttempt(writer.db, seed.lifetime);
+  expect(prior?.position).toBe(2);
+  expect(attempts).toHaveLength(1);
+  const record = await writer.sync.ownerRecords.getRecord({
+    connectionId: seed.lifetime,
+    stream: "s0",
+    recordKey: "erase",
+  });
+  if (!record) throw new Error("Record missing before suppression");
+  await suppressOwnerRecord(
+    writer.deps,
+    {
+      connector: CONNECTOR,
+      connectionId: seed.lifetime,
+    },
+    record,
+  );
+  canSubmit.mockResolvedValue(true);
+  const reopened = await writer.restart();
+  await reopened.sync.drainReplicationAttempts();
+  expect(attempts).toHaveLength(2);
+  expect(attempts[1]?.attemptId).not.toBe(prior?.attemptId);
+  expect(await keys(reopened, seed.lifetime)).toEqual([
+    { record_key: "kept", body_bytes: expect.any(Number) },
+  ]);
+});
+
+it("uses the same confirmation on legacy owner lists and detail on a cutover host", async () => {
+  const { writer } = await fixture();
+  await writer.run("legacy", [{ stream: "s0", id: "a" }]);
+  await writer.cycle();
+  const owner = writer.sync.ownerRecordsFor(grantLink);
+  const detail = await owner.getRecord({
+    connectionId: "handle",
+    stream: "s0",
+    recordKey: "a",
+  });
+  expect(detail).toMatchObject({ confirmation: "finalized", acceptedAt: null });
+  const list = await owner.listRecords("s0", {
+    instanceIds: ["handle"],
+    purpose: "listing",
+    limit: 25,
+  });
+  expect(list.data).toMatchObject([
+    {
+      ownerConfirmation: {
+        confirmation: "finalized",
+        acceptedAt: null,
+      },
+    },
+  ]);
+});
+
+const publishedCore = process.env.PS_CORE_1_52_1_ROOT;
+it.skipIf(!publishedCore)(
+  "fences an open 1.52.1 reader and its cached grant and refuses reopen after cutover",
+  async () => {
+    const { writer, dbFile } = await fixture();
+    await writer.run("before", [
+      { stream: "s0", id: "persisted" },
+      { stream: "s0", id: "second" },
+    ]);
+    await writer.cycle();
+    const load = (entry: string) =>
+      import(
+        pathToFileURL(join(publishedCore!, "dist/localdb", entry + ".js")).href
+      );
+    const { openLocalDb: open } = (await load("open")) as {
+      openLocalDb: typeof openLocalDb;
+    };
+    const { createLinkedRecordQuery } = (await load(
+      "connection-link",
+    )) as typeof LegacyConnectionLink;
+    const { createGrantHistory } = (await load("query")) as typeof LegacyQuery;
+    const identity = { owner: OWNER, network: "test", deviceId: "writer" };
+    // Node grants keep the driver's reader, which shares the writer's SQLite
+    // file lock. Bind the released reader code to that already-open handle.
+    const reader = writer.db.reads ?? writer.db;
+    const cached = createGrantHistory(reader, grantLink);
+    const { nextCursor } = await cached("s0", grantPage);
+    expect(nextCursor).toBeDefined();
+    const link = createLinkedRecordQuery(reader, grantLink);
+    const record = {
+      connectionId: "handle",
+      stream: "s0",
+      recordKey: "persisted",
+    };
+    expect(await link.getRecord(record)).toMatchObject({
+      recordKey: "persisted",
+    });
+    expect(
+      await writer.sync.seedReplicationLifetime({ connectionId: CONTROL }),
+    ).toMatchObject({ kind: "activated" });
+    expect(await link.getRecord(record)).toBeNull();
+    await expect(
+      cached("s0", { ...grantPage, cursor: nextCursor }),
+    ).rejects.toThrow("changes_since cursor has expired");
+    await writer.sync.close();
+    const reopening = openBetterSqlite3(dbFile);
+    try {
+      await expect(open(reopening, identity)).rejects.toMatchObject({
+        name: "LocalDbTooNew",
+        supported: 55,
+      });
+    } finally {
+      await reopening.close();
+    }
+  },
+);

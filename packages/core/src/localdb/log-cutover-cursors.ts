@@ -13,9 +13,12 @@ export function pinLegacyCursorHorizon(
 ): SqlStatement {
   const { control, head } = cutover;
   return {
-    sql: `UPDATE log_cutovers SET legacy_cursor_horizon=(
-      SELECT COALESCE((SELECT seq FROM sqlite_sequence WHERE name='record_changes'),0)
+    sql: `WITH basis AS (
+      SELECT c.connection_id,COALESCE((
+        SELECT seq FROM record_changes WHERE connection_id=c.connection_id ORDER BY seq DESC LIMIT 1
+      ),0) AS current_seq, COALESCE(f.seq,0) AS compacted_seq, f.cursor_mark
       FROM connections c JOIN log_state l USING (connection_id)
+      LEFT JOIN record_connection_floors f USING(connection_id)
       JOIN log_declaration_boundaries b USING (connection_id,generation)
       WHERE c.connection_id=log_cutovers.legacy_id
         AND c.control_state IN ('active','foreign') AND c.deleted_at IS NULL AND c.apply_partial=0
@@ -28,6 +31,14 @@ export function pinLegacyCursorHorizon(
             AND seq>COALESCE((SELECT publish_watermark FROM stream_state s
               WHERE s.connection_id=c.connection_id AND s.stream=record_changes.stream),0)
         )
+    )
+    UPDATE log_cutovers SET legacy_cursor_horizon=(
+      SELECT MAX(current_seq,compacted_seq) FROM basis
+    ), legacy_cursor_mark=(
+      SELECT CASE WHEN current_seq>compacted_seq
+        THEN (SELECT cursor_mark FROM record_changes WHERE seq=current_seq)
+        ELSE cursor_mark END
+      FROM basis
     ) WHERE legacy_id=? AND lifetime IS NULL`,
     params: [
       control.position,

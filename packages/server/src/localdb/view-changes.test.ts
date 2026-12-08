@@ -119,6 +119,8 @@ const dropCursorHistorySchema = [
     (table) => ({ sql: `DROP TRIGGER ${table}_cursor_mark` }),
   ),
   { sql: "DROP TRIGGER record_changes_cursor_floor" },
+  { sql: "DROP TRIGGER record_connection_floor" },
+  { sql: "DROP TABLE record_connection_floors" },
   { sql: "DROP TRIGGER log_final_changes_cursor_floor" },
   { sql: "DROP TABLE local_cursor_history" },
   { sql: "ALTER TABLE record_changes DROP COLUMN cursor_mark" },

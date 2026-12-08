@@ -66,7 +66,7 @@ export function createStorageLifetimeCustody(input: {
   readonly lifetime: string;
   readonly requestSigner: RequestSigner;
   readonly fetch?: typeof globalThis.fetch;
-}): LifetimeCustodyPort {
+}): LifetimeCustodyPort & { readonly storagePath: string } {
   const origin = new URL(input.endpoint).origin;
   const prefix = storageLifetimePath(input);
   async function request(
@@ -123,6 +123,7 @@ export function createStorageLifetimeCustody(input: {
     return response;
   }
   return {
+    storagePath: prefix,
     async create(reference, ciphertext, signal) {
       assertCustodyCiphertext(reference, ciphertext);
       const response = await request(

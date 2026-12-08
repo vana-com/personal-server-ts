@@ -1,3 +1,4 @@
+import type { RequestSigner } from "../signing/request-signer.js";
 import { expect, it, vi } from "vitest";
 import { ciphertextSha256 } from "./log-metadata.js";
 import { createStorageLifetimeCustody } from "./lifetime-custody.js";
@@ -86,89 +87,103 @@ it("propagates storage rejection without treating an existing conflict as succes
   await expect(port.get(reference)).rejects.toThrow(/503/);
 });
 
-it("requires a pinned Storage signature and coverage for the same lifetime on retry", async () => {
-  const { privateKeyToAccount } = await import("viem/accounts");
-  const signer = privateKeyToAccount(`0x${"11".repeat(32)}`);
-  const other = privateKeyToAccount(`0x${"22".repeat(32)}`);
-  const origin = "https://storage.example";
-  const lifetime = "pdpp.example~0000000000000001";
-  const path = `/v1/chains/1480/replication-v1/${ownerAddress}/${ciphertextSha256(new TextEncoder().encode(lifetime)).slice(2)}`;
-  const address = `${path}/${reference.cipherSha256.slice(2)}`;
-  const signRequest = vi.fn(async () => "owner-signed");
-  let calls = 0;
-  const erase = createStorageLifetimeEraser({
-    endpoint: origin,
-    chainId: 1480,
-    ownerAddress,
-    ownerRequestSigner: { signRequest },
-    storageEraseSigner: signer.address,
-    async fetch(input, init) {
-      expect(new URL(String(input)).pathname).toBe(path);
-      expect(init).toMatchObject({ method: "DELETE", redirect: "error" });
-      calls++;
-      if (calls === 1) throw new Error("lost reply");
-      const confirmation = {
-        type: "vana-storage.replication-erase.v1",
-        origin,
-        path,
-        removed: [],
-        marked: calls === 2 ? [] : [address],
-      };
-      const signature = await (calls === 3 ? other : signer).signMessage({
-        message: JSON.stringify(confirmation),
-      });
-      return Response.json({ confirmation, signature });
-    },
-  });
-  const inventory = [
-    { digest: reference.cipherSha256.slice(2), uploaded: true },
-  ];
-  await expect(erase(lifetime, inventory)).rejects.toThrow("lost reply");
-  await expect(erase(lifetime, inventory)).rejects.toThrow(/missing/i);
-  await expect(erase(lifetime, inventory)).rejects.toThrow(/signer/i);
-  await expect(erase(lifetime, inventory)).resolves.toBe(0);
-  expect(signRequest.mock.calls).toEqual(
-    Array.from({ length: 4 }, () => [
-      { aud: origin, uri: path, method: "DELETE" },
-    ]),
-  );
-});
+const origin = "https://storage-audience.example";
+const lifetime = "pdpp.example~0000000000000001";
+const digest = reference.cipherSha256.slice(2);
+const earlier = "0".repeat(64);
+const path = `/v1/chains/1480/replication-v1/${ownerAddress}/${ciphertextSha256(new TextEncoder().encode(lifetime)).slice(2)}`;
 
-it("requires an exact marker when a locally inventoried PUT never reached Storage", async () => {
-  const { privateKeyToAccount } = await import("viem/accounts");
-  const signer = privateKeyToAccount(`0x${"11".repeat(32)}`);
-  const origin = "https://storage.example";
-  const lifetime = "pdpp.example~0000000000000001";
-  const digest = reference.cipherSha256.slice(2);
-  const paths: string[] = [];
-  const erase = createStorageLifetimeEraser({
-    endpoint: origin,
-    chainId: 1480,
-    ownerAddress,
-    ownerRequestSigner: { signRequest: async () => "owner-signed" },
-    storageEraseSigner: signer.address,
-    async fetch(input) {
-      const path = new URL(String(input)).pathname;
-      paths.push(path);
-      if (paths.length === 1)
-        return Response.json({ status: "erasing" }, { status: 202 });
-      const confirmation = {
-        type: "vana-storage.replication-erase.v1",
-        origin,
-        path,
-        removed: [],
-        marked: path.endsWith(`/${digest}`) ? [path] : [],
-      };
-      return Response.json({
-        confirmation,
-        signature: await signer.signMessage({
-          message: JSON.stringify(confirmation),
-        }),
+const hashList = (addresses: readonly string[]) =>
+  ciphertextSha256(
+    new TextEncoder().encode(addresses.map((a) => a + "\n").join("")),
+  );
+const inventory = async function* (addresses: readonly string[]) {
+  yield* addresses;
+};
+
+it.each([
+  "verified",
+  "missing",
+  "signer",
+  "origin",
+  "path",
+  "hash",
+  "order",
+  "subset",
+  "refused",
+] as const)(
+  "verifies paginated erase statements and classifies %s evidence",
+  async (scenario) => {
+    const { privateKeyToAccount } = await import("viem/accounts");
+    const signer = privateKeyToAccount(`0x${"11".repeat(32)}`);
+    const other = privateKeyToAccount(`0x${"22".repeat(32)}`);
+    const marked = scenario === "order" ? [digest, earlier] : [earlier, digest];
+    const removed = [scenario === "subset" ? "f".repeat(64) : digest];
+    const statement = {
+      type: "vana-storage/replication-erase-v2",
+      origin: scenario === "origin" ? "https://other.example" : origin,
+      path: scenario === "path" ? path + "0" : path,
+      removedCount: removed.length,
+      markedCount: marked.length,
+      removedSha256: hashList(removed),
+      markedSha256: hashList(scenario === "hash" ? [] : marked),
+    };
+    const requests: string[] = [];
+    const signRequest = vi.fn<RequestSigner["signRequest"]>(
+      async () => "owner-signed",
+    );
+    const erase = createStorageLifetimeEraser({
+      endpoint: "https://storage.example",
+      audience: origin,
+      chainId: 1480,
+      ownerAddress,
+      ownerRequestSigner: { signRequest },
+      storageEraseSigner: signer.address,
+      async fetch(input, init) {
+        const url = new URL(String(input));
+        requests.push(init!.method!);
+        expect(url.pathname).toBe(path);
+        expect(init).toMatchObject({ redirect: "error" });
+        if (scenario === "refused") return new Response(null, { status: 403 });
+        if (requests.length === 1)
+          return Response.json(
+            { state: "in_progress", marked: 0, remaining: null },
+            { status: 202, headers: { "Retry-After": "0" } },
+          );
+        if (init!.method === "DELETE")
+          return Response.json({
+            statement,
+            signature: await (
+              scenario === "signer" ? other : signer
+            ).signMessage({ message: JSON.stringify(statement) }),
+          });
+        if (url.searchParams.get("erasure") === "removed")
+          return Response.json({ addresses: removed, next: null });
+        const second = url.searchParams.get("cursor") === "next";
+        return Response.json({
+          addresses: [marked[second ? 1 : 0]],
+          next: second ? null : "next",
+        });
+      },
+    });
+    const result = erase(
+      lifetime,
+      inventory([scenario === "missing" ? "f".repeat(64) : digest]),
+    );
+    if (scenario === "verified") {
+      await expect(result).resolves.toBe(1);
+      expect(requests).toEqual(["DELETE", "DELETE", "GET", "GET", "GET"]);
+      expect(signRequest.mock.calls.map(([input]) => input)).toEqual(
+        requests.map((method) => ({ aud: origin, method, uri: path })),
+      );
+    } else if (scenario === "refused") {
+      await expect(result).rejects.toMatchObject({
+        name: "StorageEraseRefusedError",
+        status: 403,
       });
-    },
-  });
-  const inventory = [{ digest, uploaded: false }];
-  await expect(erase(lifetime, inventory)).rejects.toThrow(/202/);
-  await expect(erase(lifetime, inventory)).resolves.toBe(0);
-  expect(paths).toEqual([paths[0], paths[0], `${paths[0]}/${digest}`]);
-});
+      expect(requests).toEqual(["DELETE"]);
+    } else {
+      await expect(result).rejects.toThrow(/Storage erase/);
+    }
+  },
+);

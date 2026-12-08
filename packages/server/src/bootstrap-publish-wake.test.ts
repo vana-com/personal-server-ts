@@ -1,4 +1,4 @@
-import { KEY_PIECE_LOG_FORMAT } from "@opendatalabs/personal-server-ts-stream-sync";
+import { LOG_FORMAT } from "@opendatalabs/personal-server-ts-stream-sync";
 import {
   replayedLogHead,
   retainedLogAttemptWriter,
@@ -240,7 +240,7 @@ it("replays a retained attempt when the Desktop server starts", async () => {
       await replayedLogHead(writer.submitted[0]!, remote.storage, signature),
     ).toMatchObject({
       kind: "ok",
-      segment: { format: KEY_PIECE_LOG_FORMAT },
+      segment: { format: LOG_FORMAT },
     });
   } finally {
     await cold.stop();

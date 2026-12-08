@@ -1,6 +1,9 @@
 import { sha256 } from "@noble/hashes/sha2";
 import { bytesToHex } from "@noble/hashes/utils";
-import { replicationForConnection } from "./log-cutover-state.js";
+import {
+  connectionUsesReplication,
+  replicationForConnection,
+} from "./log-cutover-state.js";
 import {
   controlScope,
   type ControlRead,
@@ -272,6 +275,7 @@ export function sameControl(
 export async function eligibleSuffix(
   deps: LocalSyncDeps,
   connectionId: string,
+  ownerOffline = false,
 ) {
   const db = readerOf(deps.db);
   const held = await db.query<{
@@ -295,15 +299,17 @@ export async function eligibleSuffix(
   try {
     control = await deps.registry.read(controlScope(connector, ns));
   } catch {
-    return null;
+    // The owner can see a previously verified local preview while offline.
+    // Grants still require live control and writer authority before delivery.
+    if (!ownerOffline) return null;
+    return held.at(-1)!.receipt;
   }
   for (const { receipt: encoded } of held) {
     const receipt = JSON.parse(encoded) as StreamLogAcceptance;
-    if (
-      receipt.generation !== generation ||
-      !sameControl(receipt, control) ||
-      (await replication.writerAuthority(receipt)) !== "current"
-    )
+    if (receipt.generation !== generation || !sameControl(receipt, control))
+      return null;
+    const authority = await replication.writerAuthority(receipt);
+    if (authority === "revoked" || (!ownerOffline && authority !== "current"))
       return null;
   }
   return held.at(-1)!.receipt;
@@ -319,16 +325,25 @@ const finalAcceptance = `(SELECT f.accepted_at ${finalMatch})`;
 
 /** Used by the direct owner query and the linked, sorted HTTP listing. */
 function ownerRows(
-  targets: readonly { id: string; suffix: string | null }[],
+  targets: readonly {
+    id: string;
+    suffix: string | null;
+    replicated: boolean;
+  }[],
   stream: string,
 ) {
   return {
-    params: targets.flatMap(({ id, suffix }) => [id, stream, suffix]),
-    cte: `owner_targets(connection_id,stream,suffix) AS (
-        VALUES ${targets.map(() => "(?,?,?)").join(",")}
+    params: targets.flatMap(({ id, suffix, replicated }) => [
+      id,
+      stream,
+      suffix,
+      Number(replicated),
+    ]),
+    cte: `owner_targets(connection_id,stream,suffix,replicated) AS (
+        VALUES ${targets.map(() => "(?,?,?,?)").join(",")}
       ),
       owner_active AS (
-        SELECT t.connection_id,t.stream,t.suffix=(SELECT p.receipt FROM log_preview_segments p
+        SELECT t.connection_id,t.stream,t.replicated,t.suffix=(SELECT p.receipt FROM log_preview_segments p
           WHERE p.connection_id=t.connection_id ORDER BY p.position DESC LIMIT 1) AS preview
         FROM owner_targets t JOIN connections c USING(connection_id)
         WHERE c.control_state IN ('active','absent') AND c.deleted_at IS NULL
@@ -337,7 +352,7 @@ function ownerRows(
             WHERE co.legacy_id=c.connection_id OR (co.lifetime=c.connection_id AND co.erased_at_version IS NOT NULL))
       ), owner_records AS (
         SELECT r.connection_id,r.stream,r.record_key,r.pk_hash,r.body,${seenStamp("r.").o} AS stamp_o,
-          CASE WHEN ${finalized} THEN 'finalized' ELSE 'local' END AS confirmation,
+          CASE WHEN a.replicated=0 OR ${finalized} THEN 'finalized' ELSE 'local' END AS confirmation,
           ${finalAcceptance} AS accepted_at
         FROM records r JOIN owner_active a USING(connection_id,stream)
         WHERE NOT (COALESCE(a.preview,0)=1 AND EXISTS (SELECT 1 FROM log_preview_keys k
@@ -373,8 +388,11 @@ export function createOwnerRecordQuery(
     after: { recordKey: string; pkHash: string } | undefined,
     limit: number,
   ): Promise<OwnerRecord[]> {
-    const suffix = await eligibleSuffix(deps, connectionId);
-    const view = ownerRows([{ id: connectionId, suffix }], stream);
+    const suffix = await eligibleSuffix(deps, connectionId, true);
+    const view = ownerRows(
+      [{ id: connectionId, suffix, replicated: true }],
+      stream,
+    );
     const rows = await db.query<{
       record_key: string;
       pk_hash: string;
@@ -409,7 +427,8 @@ export function createOwnerRecordQuery(
       const targets = await Promise.all(
         [...new Set(connectionIds)].map(async (id) => ({
           id,
-          suffix: await eligibleSuffix(deps, id),
+          suffix: await eligibleSuffix(deps, id, true),
+          replicated: await connectionUsesReplication(deps, id),
         })),
       );
       // A page uses both the working and the accepted fold. Expire its offset
@@ -432,7 +451,7 @@ export function createOwnerRecordQuery(
     async getRecord(
       input: Parameters<RecordQuery["getRecord"]>[0],
     ): Promise<OwnerRecord | null> {
-      if (!(await replicationForConnection(deps, input.connectionId))) {
+      if (!(await connectionUsesReplication(deps, input.connectionId))) {
         const row = await canonical.getRecord(input);
         return row && { ...row, confirmation: "finalized", acceptedAt: null };
       }
@@ -458,7 +477,7 @@ export function createOwnerRecordQuery(
       readonly hasMore: boolean;
     }> {
       const limit = Math.max(1, Math.min(100, Math.trunc(input.limit ?? 25)));
-      if (!(await replicationForConnection(deps, input.connectionId))) {
+      if (!(await connectionUsesReplication(deps, input.connectionId))) {
         const page = await canonical.listRecords({
           connectionId: input.connectionId,
           stream: input.stream,

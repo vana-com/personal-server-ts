@@ -351,7 +351,7 @@ export interface ExactRunIdentity {
 
 export type ExactRunEvidence =
   | {
-      readonly state: "published" | "absent";
+      readonly state: "accepted" | "published" | "absent";
       readonly identity: ExactRunIdentity;
     }
   | { readonly state: "unknown" };

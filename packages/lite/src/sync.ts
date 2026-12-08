@@ -30,6 +30,8 @@ import {
   pinGatewayStreamLogEvidence,
   type SeedReplicationLifetime,
   type StreamSyncReplicationHost,
+  assertReplicationSignerPins,
+  ReplicationBootError,
   type LocalSyncDeps,
   type LogErasurePorts,
   type SeedIntake,
@@ -449,6 +451,9 @@ export async function createPsLiteSyncManager(
   getLocalSync(): Promise<LocalSync>;
   seedReplicationLifetime: SeedReplicationLifetime;
 }> {
+  assertReplicationSignerPins(options);
+  if (options.streamSyncReplicationHost && !options.ownerSyncSigner)
+    throw new ReplicationBootError("ownerRequestSigner");
   if (
     options.gatewayReceiptSigner &&
     options.streamSyncReplicationFixture &&

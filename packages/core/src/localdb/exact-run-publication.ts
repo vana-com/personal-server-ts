@@ -12,6 +12,7 @@ import type {
 } from "../stream-sync/intake.js";
 import { ciphertextSha256 } from "../stream-sync/log-metadata.js";
 import { keccakOf } from "../stream-sync/crypto-port.js";
+import { replicationForConnection } from "./log-cutover-state.js";
 import type { LocalSyncDeps } from "./deps.js";
 import type { SqlReader } from "./driver.js";
 import { fetchWireSegment } from "./log-apply.js";
@@ -117,7 +118,10 @@ export async function lookupExactRunPublication(
     return unknown;
   const parsed = parseScope(identity.connectionId);
   if (parsed?.kind !== "control") return unknown;
-  const replication = deps.replication;
+  const replication = await replicationForConnection(
+    deps,
+    identity.connectionId,
+  );
   if (!replication) return unknown;
 
   try {
@@ -197,7 +201,7 @@ export async function lookupExactRunPublication(
       if (!verified) return unknown;
       expected = receipt.predecessor;
       const { segment } = await fetchWireSegment(
-        deps,
+        { ...deps, replication },
         scope,
         { ...parsed, keyCheck },
         member.dataHash,
@@ -218,7 +222,10 @@ export async function lookupExactRunPublication(
         ) &&
         !(await hasDeleteIntent(deps, parsed.connector))
       )
-        return { state: "published", identity };
+        return {
+          state: receipt.disposition ? "published" : "accepted",
+          identity,
+        };
       return unknown;
     }
   } catch {

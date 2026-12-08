@@ -23,6 +23,7 @@ import { RunIntakeError } from "../stream-sync/intake.js";
 import type { RawEndV1 } from "../stream-sync/raw-end.js";
 import type { ConnectionLink } from "./connection-link.js";
 import { createLinkedRecordQuery } from "./connection-link.js";
+import { isRetired, successorId } from "./log-cutover-state.js";
 import type { SqlReader } from "./driver.js";
 
 export type OwnerRecordDeleteResult =
@@ -54,9 +55,10 @@ export interface OwnerRecordDeleteDeps {
   readonly newRunId: () => string;
   readonly now: () => number;
   readonly ownerView?: {
+    usesReplication(connectionId: string): Promise<boolean>;
     readonly getRecord: RecordQuery["getRecord"];
     suppress(
-      target: { connector: string; namespace: string },
+      target: { connector: string; connectionId: string },
       record: StoredRecord,
     ): Promise<void>;
   };
@@ -81,11 +83,18 @@ export function createOwnerRecordDelete(
   ): Promise<OwnerRecordDeleteResult> => {
     const target = link(input.instance, input.stream);
     if (!target) return { kind: "not_found" };
-    const getRecord = deps.ownerView?.getRecord ?? query.getRecord;
+    const connectionId = await successorId(
+      deps.db,
+      controlScope(target.connector, target.namespace),
+    );
+    if (await isRetired(deps.db, connectionId)) return { kind: "not_found" };
+    const ownerView =
+      deps.ownerView && (await deps.ownerView.usesReplication(connectionId))
+        ? deps.ownerView
+        : undefined;
+    const getRecord = ownerView?.getRecord ?? query.getRecord;
     const record = await getRecord({
-      connectionId: deps.ownerView
-        ? controlScope(target.connector, target.namespace)
-        : input.instance,
+      connectionId: input.instance,
       stream: input.stream,
       recordKey: input.recordKey,
     });
@@ -102,7 +111,6 @@ export function createOwnerRecordDelete(
       };
     // Either stream semantics: spec-core §4, `append_only`: "Explicit
     // deletion is permitted."
-    const connectionId = controlScope(target.connector, "");
     const [last] = await deps.db.query<{ artifact_version: string }>(
       "SELECT artifact_version FROM runs WHERE connection_id=? ORDER BY o DESC LIMIT 1",
       [connectionId],
@@ -121,12 +129,15 @@ export function createOwnerRecordDelete(
       };
     const runId = deps.newRunId();
     try {
-      await deps.ownerView?.suppress(target, record);
+      await ownerView?.suppress(
+        { connector: target.connector, connectionId },
+        record,
+      );
       const begun = await deps.intake.begin(runId, {
         connector: target.connector,
         artifactDigest,
         owner: { address: deps.ownerAddress, leaseId: null },
-        ...(deps.ownerView && { join: true as const }),
+        ...(ownerView && { join: true as const }),
         selectedStreams: [input.stream],
         streams: [{ name: input.stream, resumed: true }],
         observedAt: deps.now(),
@@ -180,7 +191,7 @@ export function createOwnerRecordDelete(
       throw error;
     }
     // The run's end is the commit: the row must be gone now.
-    const remains = await query.getRecord({
+    const remains = await getRecord({
       connectionId: input.instance,
       stream: input.stream,
       recordKey: input.recordKey,

@@ -1,6 +1,9 @@
 import {
   assertSupportedPdppVersion,
   listPdppRecords,
+  localRecord,
+  localRecordJson,
+  parseRecordQuery,
   resolveOwnerSource,
   type OwnedAccountStorageMode,
   type PdppRecordListPorts,
@@ -25,10 +28,11 @@ export interface LitePdppRecordsDeps {
  * the runtime's own; a source (`?source=<connector id>`) is required because
  * no credential here carries one.
  */
-export async function handleLitePdppRecordList(
+export async function handleLitePdppRecords(
   request: Request,
   stream: string,
   deps: LitePdppRecordsDeps,
+  recordKey?: string,
 ): Promise<Response> {
   const requestId = `req_${globalThis.crypto.randomUUID()}`;
   const headers: Record<string, string> = {
@@ -76,7 +80,7 @@ export async function handleLitePdppRecordList(
     // The frozen two-horizon history serves owner lists and change sessions,
     // as on Node (spec-core §4, §8; RS items 7, 20, 21).
     const history = local.changesFor(link);
-    const ownerList = local.ownerRecordsFor(link).listRecords;
+    const owner = local.ownerRecordsFor(link);
     const connectors = await local.declarations.connectors();
     // The port is synchronous: read each connector's streams once per request.
     const streams = new Map(
@@ -87,11 +91,46 @@ export async function handleLitePdppRecordList(
         ),
       ),
     );
+    if (recordKey !== undefined) {
+      if (deps.accountStorageMode.read() !== "switched")
+        throw new PdppError("not_found", "Record not found");
+      const query = parseRecordQuery(request.url, "getRecord", "owner");
+      const held = connectors.filter((connector) =>
+        streams.get(connector)?.includes(stream),
+      );
+      if (query.instanceId === undefined && held.length > 1)
+        throw new PdppError("invalid_request", "instance_id is required", {
+          param: "instance_id",
+        });
+      const connectionId = query.instanceId ?? held[0];
+      const record =
+        connectionId && held.includes(connectionId)
+          ? await owner.getRecord({ connectionId, stream, recordKey })
+          : null;
+      if (!record || !connectionId)
+        throw new PdppError("not_found", "Record not found");
+      return Response.json(
+        localRecordJson(
+          stream,
+          {
+            ...localRecord(connectionId, record),
+            ownerConfirmation: {
+              confirmation: record.confirmation,
+              acceptedAt: record.acceptedAt,
+            },
+          },
+          query.fields,
+          "owner",
+          new URL(request.url).origin,
+        ),
+        { headers },
+      );
+    }
     const ports: PdppRecordListPorts = {
       accountMode: deps.accountStorageMode,
       recordQuery: linked,
       recordHistory: history,
-      ownerRecordList: ownerList,
+      ownerRecordList: owner.listRecords,
       declarations: liteDeclarations(connectors, streams),
       // Lite holds connector ids only, not canonical source ids. `source`
       // names a held connector exactly; any other string names no source here

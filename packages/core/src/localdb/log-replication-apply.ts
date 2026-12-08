@@ -233,17 +233,22 @@ export async function applyReplicatedLog(
       break;
 
     if (finalized && position !== local.position + 1) break;
-    if (
-      !finalized &&
-      ((existing && !matches) ||
-        (await replication.writerAuthority(receipt)) !== "current")
-    )
-      break;
+    if (!finalized) {
+      if (existing && !matches) {
+        previews = previews.filter(
+          (preview) => preview.receipt.position < position,
+        );
+        dirty = true;
+      }
+      if ((await replication.writerAuthority(receipt)) !== "current") break;
+    }
     if (!finalized && matches) continue;
 
     const { segment, bytes } = await fetchSegment(member, result.metadata);
     if (segment.generation !== context.generation || !segment.metadata) break;
     if (segment.base > position - 1) break;
+    if (position === 1 && segment.snapshot?.position === 0 && !receipt.cutover)
+      throw new Error("apply: seed snapshot lacks a verified cutover binding");
     if (
       receipt.predecessor &&
       segment.base < position - 1 &&

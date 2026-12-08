@@ -20,6 +20,11 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { keccak_256 } from "@noble/hashes/sha3";
+import type {
+  StreamLogAttempt,
+  StreamLogReplicationEvidence,
+} from "../../../core/src/localdb/log-replication-evidence.js";
+import { ciphertextLogMetadata } from "../../../core/src/stream-sync/log-metadata.js";
 import type { StreamCryptoPort } from "../../../core/src/stream-sync/crypto-port.js";
 import {
   controlHashes,
@@ -718,4 +723,117 @@ export async function publishFixtureSegment(
     bytes: bytes.length,
     removes: segmentRemoves(segment.operations),
   };
+}
+
+export function fixtureEvidence(
+  w: Awaited<ReturnType<typeof world>>,
+  state: { finalizedThrough: number; revoked?: boolean },
+  attempts: ReadonlyMap<number, StreamLogAttempt> = new Map(),
+): StreamLogReplicationEvidence {
+  return {
+    environment: "test",
+    async readSlot({ position }) {
+      const log = w.gateway.versions.get(LOG) ?? [];
+      const current = log[position - 1];
+      if (!current) return { kind: "absent" };
+      const previous = log[position - 2];
+      const attempt = attempts.get(position);
+      const control = w.gateway.versions.get(CONTROL)![0]!;
+      return {
+        kind: "receipt",
+        metadata: attempt?.request.rows.find((row) => row.scope === LOG)
+          ?.metadata,
+        receipt: {
+          environment: "test",
+          owner: OWNER,
+          generation: 1,
+          scope: LOG,
+          position,
+          attemptId: attempt?.attemptId ?? current.dataHash,
+          writer: current.signature ?? "0x01",
+          acceptedAt: 1_000 * position,
+          predecessor: previous
+            ? {
+                position: position - 1,
+                dataHash: previous.dataHash,
+                metadataHash: previous.metadataHash,
+              }
+            : null,
+          control: attempt?.control ?? {
+            position: 1,
+            dataHash: control.dataHash,
+            metadataHash: control.metadataHash,
+          },
+          members: attempt?.request.rows.map((row) => ({
+            scope: row.scope,
+            position: Number(row.expectedVersion),
+            dataHash: row.dataHash,
+            metadataHash: row.metadataHash,
+          })) ?? [
+            {
+              scope: LOG,
+              position,
+              dataHash: current.dataHash,
+              metadataHash: current.metadataHash,
+            },
+          ],
+          ...(attempt?.cutover && { cutover: attempt.cutover }),
+          signature: "0xface",
+          ...(position <= state.finalizedThrough && {
+            disposition: {
+              kind: "finalized" as const,
+              block: { number: position, hash: "0xface" },
+              signature: "0xface",
+            },
+          }),
+        },
+      };
+    },
+    async verifyReceipt(receipt) {
+      return receipt.signature === "0xface";
+    },
+    async verifyFinality(receipt) {
+      return receipt.disposition?.block.number === receipt.position;
+    },
+    async writerAuthority() {
+      return state.revoked ? "revoked" : "current";
+    },
+  };
+}
+
+export function replicaLogFixture(
+  w: Awaited<ReturnType<typeof world>>,
+  state = { finalizedThrough: Number.POSITIVE_INFINITY },
+) {
+  const attempts = new Map<number, StreamLogAttempt>();
+  const evidence = fixtureEvidence(w, state, attempts);
+  const replication: StreamLogReplicationEvidence = {
+    ...evidence,
+    writer: {
+      async canSubmit() {
+        return true;
+      },
+      async submit(attempt) {
+        attempts.set(attempt.position, attempt);
+        for (const row of attempt.request.rows) w.gateway.write(row.scope, row);
+      },
+    },
+  };
+  const segmentAt = async (position: number) => {
+    const row = attempts
+      .get(position)
+      ?.request.rows.find(({ scope }) => scope === LOG);
+    const locator = ciphertextLogMetadata(row?.metadata, LOG);
+    if (!locator) throw new Error("Missing replicated fixture segment");
+    const bytes = await w.innerBlobs.get(
+      `${LOG}/${locator.cipherSha256.slice(2)}`,
+    );
+    if (!bytes) throw new Error("Missing replicated fixture ciphertext");
+    const clear = await openBytes(new Uint8Array(32), bytes);
+    const decoded = decodeSegment(clear);
+    if (decoded.kind !== "ok")
+      throw new Error("Invalid replicated fixture segment");
+    return decoded.segment;
+  };
+  return { replication, evidence, segmentAt };
 }

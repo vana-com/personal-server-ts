@@ -1,3 +1,4 @@
+import { releaseUnheldApplyPayloads } from "./log-scratch.js";
 import { isStreamAead } from "../stream-sync/stream-aead.js";
 import { logMember, sameHash } from "./log-replication-evidence.js";
 import { applyReplicatedLog } from "./log-replication-apply.js";
@@ -282,7 +283,12 @@ async function applyLogPlan(
           metadata,
         ),
       (ref) => fetchSnapshotPart(deps, scope, context, ref, 0),
-    );
+    ).catch(async (error: unknown) => {
+      // Staging writes precede the preview/final batch. Keep payloads pinned
+      // by committed previews and release scratch from this failed pass.
+      await deps.db.batch([releaseUnheldApplyPayloads(connectionId)]);
+      throw error;
+    });
   if (
     classification !== "present" ||
     !read.found ||
@@ -957,6 +963,10 @@ export async function fetchWireSegment(
         metadataHash.toLowerCase())
   )
     throw new Error("apply: stream-log metadata hash mismatch");
+  if (locator && !deps.replication)
+    throw new Error(
+      "apply: replicated connection awaits a verified lifetime mapping",
+    );
   const name = locator
     ? locator.cipherSha256.slice(2)
     : segmentBlobName(dataHash);

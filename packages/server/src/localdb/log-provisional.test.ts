@@ -18,6 +18,7 @@ import {
 import { ciphertextReference } from "../../../core/src/stream-sync/lifetime-custody.js";
 import { isStreamAead } from "../../../core/src/stream-sync/stream-aead.js";
 import { createStorageLifetimeCustody } from "../../../core/src/stream-sync/lifetime-custody.js";
+import { GatewayPublicationRefusedError } from "../../../core/src/localdb/log-gateway-writer.js";
 import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -32,7 +33,7 @@ import {
   LOG_PREVIEW_SCHEMA,
   OWNER_RECORD_ACCEPTANCE_SCHEMA,
 } from "../../../core/src/localdb/log-preview.js";
-import { handleLitePdppRecordList } from "../../../lite/src/pdpp-records.js";
+import { handleLitePdppRecords } from "../../../lite/src/pdpp-records.js";
 import { MIGRATIONS } from "../../../core/src/localdb/schema.js";
 import { AmbiguousRegistryReplyError } from "../../../core/src/stream-sync/ports.js";
 import type {
@@ -44,6 +45,8 @@ import {
   CONNECTION_ID,
   CONNECTOR,
   idHash,
+  fixtureEvidence,
+  replicaLogFixture,
   CONTROL,
   LOG,
   OWNER,
@@ -84,28 +87,39 @@ it("erases inventoried replicated PUTs after a signed retry and leaves legacy wr
     ownerRequestSigner,
     storageEraseSigner: signer.address,
     async fetch(input, init) {
-      const path = new URL(String(input)).pathname;
-      expect(init?.method).toBe("DELETE");
-      expect(new Headers(init.headers).get("Authorization")).toBe(
+      const url = new URL(String(input));
+      const path = url.pathname;
+      expect(new Headers(init?.headers).get("Authorization")).toBe(
         "owner-signed",
       );
+      if (init?.method === "GET") {
+        return Response.json({ addresses: removed, next: null });
+      }
+      expect(init?.method).toBe("DELETE");
       requests.push(path);
       if (!removed) {
-        removed = [...stored.keys()].map((url) => new URL(url).pathname);
+        removed = [...stored.keys()]
+          .map((url) => url.split("/").at(-1)!)
+          .sort();
         stored.clear();
       }
       if (dropReplies) throw new Error("lost Storage reply");
-      const confirmation = {
-        type: "vana-storage.replication-erase.v1",
+      const hash = `0x${createHash("sha256")
+        .update(removed.map((digest) => digest + "\n").join(""))
+        .digest("hex")}`;
+      const statement = {
+        type: "vana-storage/replication-erase-v2",
         origin: endpoint,
         path,
-        removed,
-        marked: removed,
+        removedCount: removed.length,
+        markedCount: removed.length,
+        removedSha256: hash,
+        markedSha256: hash,
       };
       return Response.json({
-        confirmation,
+        statement,
         signature: await signer.signMessage({
-          message: JSON.stringify(confirmation),
+          message: JSON.stringify(statement),
         }),
       });
     },
@@ -561,6 +575,22 @@ it("installs a verified genesis snapshot larger than one segment on a second dev
   });
   for (const row of rows) w.gateway.write(row.scope, row);
 
+  const unbound = await w.device("unbound", { replication: ports });
+  const rejected = await unbound.sync.cycle();
+  expect(
+    rejected.connections.some((c) => c.error?.includes("cutover binding")),
+  ).toBe(true);
+  expect(await unbound.db.query("SELECT 1 FROM log_accepted_records")).toEqual(
+    [],
+  );
+  attempts.set(1, {
+    ...attempts.get(1)!,
+    cutover: {
+      control: { ...control, scope: "pdpp.fixture~legacy" },
+      head: { ...control, scope: "pdpp.fixture~legacy.~log" },
+    },
+  });
+
   const peer = await w.device("peer", { replication: ports });
   corrupt = parts.at(-1)!.custody.cipherSha256;
   const refused = await peer.sync.cycle();
@@ -593,81 +623,6 @@ it("installs a verified genesis snapshot larger than one segment on a second dev
     }),
   ).toMatchObject({ body: JSON.stringify({ id: "0", pad }) });
 });
-
-function fixtureEvidence(
-  w: Awaited<ReturnType<typeof world>>,
-  state: { finalizedThrough: number; revoked?: boolean },
-  attempts: ReadonlyMap<number, StreamLogAttempt> = new Map(),
-): StreamLogReplicationEvidence {
-  return {
-    environment: "test",
-    async readSlot({ position }) {
-      const log = w.gateway.versions.get(LOG) ?? [];
-      const current = log[position - 1];
-      if (!current) return { kind: "absent" };
-      const previous = log[position - 2];
-      const attempt = attempts.get(position);
-      const control = w.gateway.versions.get(CONTROL)![0]!;
-      return {
-        kind: "receipt",
-        metadata: attempt?.request.rows.find((row) => row.scope === LOG)
-          ?.metadata,
-        receipt: {
-          environment: "test",
-          owner: OWNER,
-          generation: 1,
-          scope: LOG,
-          position,
-          attemptId: attempt?.attemptId ?? current.dataHash,
-          writer: current.signature ?? "0x01",
-          acceptedAt: 1_000 * position,
-          predecessor: previous
-            ? {
-                position: position - 1,
-                dataHash: previous.dataHash,
-                metadataHash: previous.metadataHash,
-              }
-            : null,
-          control: attempt?.control ?? {
-            position: 1,
-            dataHash: control.dataHash,
-            metadataHash: control.metadataHash,
-          },
-          members: attempt?.request.rows.map((row) => ({
-            scope: row.scope,
-            position: Number(row.expectedVersion),
-            dataHash: row.dataHash,
-            metadataHash: row.metadataHash,
-          })) ?? [
-            {
-              scope: LOG,
-              position,
-              dataHash: current.dataHash,
-              metadataHash: current.metadataHash,
-            },
-          ],
-          signature: "0xface",
-          ...(position <= state.finalizedThrough && {
-            disposition: {
-              kind: "finalized" as const,
-              block: { number: position, hash: "0xface" },
-              signature: "0xface",
-            },
-          }),
-        },
-      };
-    },
-    async verifyReceipt(receipt) {
-      return receipt.signature === "0xface";
-    },
-    async verifyFinality(receipt) {
-      return receipt.disposition?.block.number === receipt.position;
-    },
-    async writerAuthority() {
-      return state.revoked ? "revoked" : "current";
-    },
-  };
-}
 
 it("folds an accepted segment for the owner and removes its rows, history and completion when another segment finalizes", async () => {
   const w = await world({ streams: 2 });
@@ -775,6 +730,14 @@ it("folds an accepted segment for the owner and removes its rows, history and co
     observedAt: 3_000,
   });
   await winner.cycle();
+  await reader.sync.apply();
+  expect(await reader.position()).toBe(1);
+  expect(await reader.sync.ownerRecords.getRecord(withdrawn)).toBeNull();
+  expect(await reader.sync.ownerRecords.getRecord(dependent)).toBeNull();
+  expect(await reader.sync.ownerRecords.getRecord(row)).toMatchObject({
+    confirmation: "provisional",
+    body: '{"id":"row","v":3}',
+  });
   state.finalizedThrough = 2;
   await reader.sync.apply();
   await reader.sync.apply();
@@ -828,7 +791,7 @@ it("keeps the verified acceptance time of each record version across finality an
   });
   const stream = { connectionId: CONNECTION_ID, stream: "s0" };
   const list = async (device: typeof reader) => {
-    const res = await handleLitePdppRecordList(
+    const res = await handleLitePdppRecords(
       new Request(
         "http://ps.test/v1/streams/s0/records?source=fixture&order=desc",
         {
@@ -950,6 +913,11 @@ it("migrates a finalized record whose version has no stored acceptance time", as
   // Recreate the prior schema with its original durable record and log rows.
   await reader.db.batch([
     { sql: "DROP VIEW log_accepted_records" },
+    { sql: "DROP TRIGGER record_connection_floor" },
+    { sql: "DROP TABLE record_connection_floors" },
+    { sql: "ALTER TABLE log_attempts DROP COLUMN submitted" },
+    { sql: "ALTER TABLE log_attempts DROP COLUMN refused_status" },
+    { sql: "ALTER TABLE log_cutovers DROP COLUMN legacy_cursor_mark" },
     { sql: "ALTER TABLE log_final_records DROP COLUMN accepted_at" },
     { sql: "ALTER TABLE log_preview_records DROP COLUMN accepted_at" },
     {
@@ -1252,6 +1220,27 @@ it("keeps a preview during settlement delay and withdraws it after the writer is
   expect(await reader.sync.ownerRecords.getRecord(row)).toMatchObject({
     confirmation: "provisional",
   });
+  const registry = reader.deps.registry.read;
+  reader.deps.registry.read = async () => {
+    throw new Error("offline");
+  };
+  expect(await reader.sync.ownerRecords.getRecord(row)).toMatchObject({
+    confirmation: "provisional",
+  });
+  const offlineList = await reader.sync
+    .ownerRecordsFor(() => ({
+      connector: CONNECTOR,
+      namespace: "",
+    }))
+    .listRecords("s0", {
+      purpose: "listing",
+      instanceIds: ["handle"],
+      limit: 5,
+    });
+  expect(offlineList.data).toMatchObject([
+    { ownerConfirmation: { confirmation: "provisional" } },
+  ]);
+  reader.deps.registry.read = registry;
   state.revoked = true;
   expect(await reader.sync.ownerRecords.getRecord(row)).toBeNull();
   await reader.sync.apply();
@@ -1503,7 +1492,7 @@ it("proves the original noncanonical END bytes from a Gateway-accepted segment o
   });
   await writer.sync.publishRun("exact-end");
   expect(await cold.sync.intake.exactRunPublication!(identity)).toEqual({
-    state: "published",
+    state: "accepted",
     identity,
   });
   expect(
@@ -1578,18 +1567,38 @@ it("a former leader cannot settle a replay after a new leader takes over", async
 it("reopens an accepted large record and releases its staged value on finality", async () => {
   const keyPieceBudget = phoneKeyPieceBudget(32 * 1024 * 1024);
   const w = await world({ streams: 1 });
-  const writer = await w.device("writer", { keyPieceBudget });
   const state = { finalizedThrough: 0 };
+  const { replication, evidence } = replicaLogFixture(w, state);
+  let interrupt = false;
+  const writer = await w.device("writer", { keyPieceBudget, replication });
   const reader = await w.device("reader", {
     dbFile: tempDbFile(),
     keyPieceBudget,
-    replication: fixtureEvidence(w, state),
+    replication: {
+      ...evidence,
+      async readSlot(slot, attemptId, signal) {
+        if (interrupt && slot.position === 2)
+          throw new Error("interrupted after staging");
+        return evidence.readSlot(slot, attemptId, signal);
+      },
+    },
   });
   const size = 17 * 1024 * 1024;
   await writer.run("large", [{ stream: "s0", id: "k".repeat(size) }], {
     full: false,
   });
   await writer.cycle();
+  const history = w.gateway.versions.get(LOG)!;
+  history.push(history[0]!);
+  interrupt = true;
+  await expect(reader.sync.apply()).rejects.toThrow(
+    "interrupted after staging",
+  );
+  expect(
+    await reader.db.query("SELECT 1 FROM log_apply_payloads"),
+  ).toHaveLength(0);
+  history.pop();
+  interrupt = false;
   await reader.sync.apply();
   expect(await reader.position()).toBe(0);
   expect(
@@ -1623,3 +1632,23 @@ it("reopens an accepted large record and releases its staged value on finality",
     [],
   );
 }, 60_000);
+
+it("keeps a deterministic Gateway refusal terminal across reopening", async () => {
+  const w = await world({ streams: 1 });
+  const { replication } = replicaLogFixture(w);
+  const submit = vi
+    .spyOn(replication.writer!, "submit")
+    .mockRejectedValue(new GatewayPublicationRefusedError(413));
+  const writer = await w.device("writer", {
+    replication,
+    dbFile: tempDbFile(),
+  });
+  await writer.run("refusal", [{ stream: "s0", id: "retained" }]);
+  await expect(writer.sync.publishRun("refusal")).rejects.toThrow("HTTP 413");
+  const reopened = await writer.restart();
+  await reopened.sync.drainReplicationAttempts();
+  expect(submit).toHaveBeenCalledOnce();
+  expect(
+    await reopened.db.query("SELECT refused_status FROM log_attempts"),
+  ).toEqual([{ refused_status: 413 }]);
+});

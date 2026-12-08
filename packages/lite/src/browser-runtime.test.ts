@@ -38,7 +38,7 @@ import {
 } from "@opendatalabs/personal-server-ts-core/stream-sync";
 import {
   controlHashes,
-  KEY_PIECE_LOG_FORMAT,
+  LOG_FORMAT,
   controlScope,
 } from "@opendatalabs/personal-server-ts-stream-sync";
 import { startPersonalServer } from "./client.js";
@@ -1151,7 +1151,7 @@ describe("startPersonalServer publication receipts", () => {
             ),
           ).toMatchObject({
             kind: "ok",
-            segment: { format: KEY_PIECE_LOG_FORMAT },
+            segment: { format: LOG_FORMAT },
           });
         } finally {
           await cold.syncManager!.stop();

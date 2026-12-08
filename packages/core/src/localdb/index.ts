@@ -224,7 +224,12 @@ export {
 export {
   createGatewayStreamLogWriter,
   GatewayCutoverRefusedError,
+  GatewayPublicationRefusedError,
 } from "./log-gateway-writer.js";
+export {
+  assertReplicationSignerPins,
+  ReplicationBootError,
+} from "./replication-host.js";
 export type {
   ReplicationProtocolProofRefusal,
   SeedAttachmentLoss,

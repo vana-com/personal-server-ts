@@ -7,6 +7,7 @@ import { segmentBlobName } from "@opendatalabs/personal-server-ts-stream-sync";
 import type { SeedReplicationReport } from "./replication-host.js";
 import type { LocalSyncDeps } from "./deps.js";
 import { suppressionCount } from "./log-owner-suppression.js";
+import { GatewayPublicationRefusedError } from "./log-gateway-writer.js";
 import { hasDeleteIntent } from "./publish.js";
 import { sha256 } from "@noble/hashes/sha2";
 import { bytesToHex } from "@noble/hashes/utils";
@@ -71,8 +72,12 @@ function attemptBelongsToConnection(attempt: StreamLogAttempt, id: string) {
 }
 
 async function readJournal(db: SqlDriver, id: string) {
-  const [row] = await db.query<{ attempt: string; integrity: string | null }>(
-    "SELECT attempt,integrity FROM log_attempts WHERE connection_id=?",
+  const [row] = await db.query<{
+    attempt: string;
+    integrity: string | null;
+    submitted: number;
+  }>(
+    "SELECT attempt,integrity,submitted FROM log_attempts WHERE connection_id=?",
     [id],
   );
   if (!row) return null;
@@ -87,11 +92,69 @@ async function readJournal(db: SqlDriver, id: string) {
     !sameHash(attempt.owner, attempt.request.ownerAddress)
   )
     throw new Error("publish: unverified durable replication attempt");
-  return { attempt, integrity };
+  return { attempt, integrity, submitted: row.submitted === 1 };
 }
 
 export async function readAttempt(db: SqlDriver, id: string) {
   return (await readJournal(db, id))?.attempt ?? null;
+}
+
+/** The caller holds the connection queue and the delete publication fence. */
+export async function discardSuppressedUnsubmittedAttempt(
+  db: SqlDriver,
+  id: string,
+) {
+  const journal = await readJournal(db, id);
+  if (!journal) return null;
+  if (
+    journal.submitted ||
+    journal.attempt.suppressionCount === (await suppressionCount({ db }, id))
+  )
+    return journal.attempt;
+  await db.batch(clearAttempt(id));
+  return null;
+}
+
+async function markAttemptSubmitted(db: SqlDriver, id: string) {
+  await db.batch([
+    {
+      sql: "UPDATE log_attempts SET submitted=1 WHERE connection_id=? AND submitted=0",
+      params: [id],
+    },
+  ]);
+}
+
+export async function attemptRefusal(db: SqlDriver, id: string) {
+  const [row] = await db.query<{ refused_status: number | null }>(
+    "SELECT refused_status FROM log_attempts WHERE connection_id=?",
+    [id],
+  );
+  return row?.refused_status ?? null;
+}
+
+export async function submitRetainedAttempt(
+  db: SqlDriver,
+  id: string,
+  submit: () => Promise<void>,
+) {
+  const [row] = await db.query<{ refused_status: number | null }>(
+    "SELECT refused_status FROM log_attempts WHERE connection_id=?",
+    [id],
+  );
+  if (!row || row.refused_status !== null) return;
+  await markAttemptSubmitted(db, id);
+  try {
+    await submit();
+  } catch (error) {
+    if (error instanceof GatewayPublicationRefusedError)
+      await db.batch([
+        {
+          sql: "UPDATE log_attempts SET refused_status=? WHERE connection_id=?",
+          params: [error.status, id],
+        },
+      ]);
+    throw error;
+  }
 }
 
 export async function verifyRecoveredAttempts(db: SqlDriver, owner: string) {
@@ -120,9 +183,13 @@ export async function retainAttempt(
   attempt: StreamLogAttempt,
   objects: readonly SpooledObject[],
   completion: readonly SqlStatement[],
-  runCoverage: readonly AttemptRunCoverage[] = [],
-  seedReport?: SeedReplicationReport,
+  evidence: {
+    readonly runCoverage?: readonly AttemptRunCoverage[];
+    readonly seedReport?: SeedReplicationReport;
+    readonly submitted?: true;
+  } = {},
 ) {
+  const { runCoverage = [], seedReport, submitted = false } = evidence;
   const request = JSON.stringify(attempt);
   const objectIntegrity: AttemptIntegrity["objects"][number][] = [];
   for (const object of objects) {
@@ -146,12 +213,13 @@ export async function retainAttempt(
   };
   await db.batch([
     {
-      sql: "INSERT INTO log_attempts (connection_id,attempt,integrity,cutover) VALUES (?,?,?,?)",
+      sql: "INSERT INTO log_attempts (connection_id,attempt,integrity,cutover,submitted) VALUES (?,?,?,?,?)",
       params: [
         id,
         request,
         JSON.stringify(integrity),
         Number(attempt.cutover?.control.scope === id),
+        Number(submitted),
       ],
     },
     {
@@ -399,6 +467,7 @@ export async function adoptHeldGroup(
         wireBody === undefined ? attempt : { ...attempt, wireBody },
         spool.objects(),
         [],
+        { submitted: true },
       );
       return id;
     } finally {

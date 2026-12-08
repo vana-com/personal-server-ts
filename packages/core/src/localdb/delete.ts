@@ -31,7 +31,6 @@ import { RegistryRefusedError } from "../stream-sync/ports.js";
 import { commitFences } from "./delete-batch.js";
 import type { LocalSyncDeps } from "./deps.js";
 import type { SqlStatement } from "./driver.js";
-import { retireIntakeMapping } from "./log-cutover-state.js";
 import { finalizedAtOrAbove } from "./log-erase.js";
 import type { ErasureReport, TombstoneFinality } from "./log-erase.js";
 import {
@@ -95,9 +94,11 @@ function storagePartOf(
             ? blocked("tombstone_rolled_back")
             : outcome.why === "head-unreadable"
               ? blocked("log_unreadable")
-              : // A reconnect replaced the lifetime: its objects share the
-                // log scope with the new one and are not deleted.
-                blocked("re_added")
+              : outcome.why === "storage-refused"
+                ? blocked("storage_refused")
+                : // A reconnect replaced the lifetime: its objects share the
+                  // log scope with the new one and are not deleted.
+                  blocked("re_added")
           : outcome.retained > 0
             ? blocked("body_pieces_retained")
             : outcome.witnessed
@@ -482,18 +483,10 @@ export function createConnectionDeleter(
     const held = tombstonesOf(connector);
     if (held.size === 0) return;
     await deps.db.batch(
-      [...held].flatMap(([ns, version]) => [
-        {
-          sql: "UPDATE delete_tombstones SET done_at = CAST(strftime('%s','now') AS INTEGER) * 1000 WHERE connector=? AND ns=? AND version=? AND done_at IS NULL",
-          params: [connector, ns, version],
-        },
-        retireIntakeMapping(
-          controlScope(connector, ns),
-          connector,
-          ns,
-          version,
-        ),
-      ]),
+      [...held].map(([ns, version]) => ({
+        sql: "UPDATE delete_tombstones SET done_at = CAST(strftime('%s','now') AS INTEGER) * 1000 WHERE connector=? AND ns=? AND version=? AND done_at IS NULL",
+        params: [connector, ns, version],
+      })),
     );
   }
   /** The durable rows of a connector's delete: its identity and whether it finished. */

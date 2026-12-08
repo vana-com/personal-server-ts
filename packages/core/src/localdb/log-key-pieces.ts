@@ -32,9 +32,12 @@ export function phoneKeyPieceBudget(maxKeyBytes: number): KeyPieceBudget {
   return { maxSealedPieceBytes: SPOOL_CHUNK, maxKeyBytes };
 }
 
-// A reassembled key uses the same byte budget as a local run blob. The
-// per-piece limit comes from the smallest supported SQLite bridge.
-export const DEFAULT_KEY_PIECE_BUDGET = phoneKeyPieceBudget(32 * 1024 * 1024);
+// The bridge sends each stage piece within a frame and caps a request's
+// staged values at 64 MiB. Reserve half for the accompanying record body.
+const PHONE_STAGED_REQUEST_BYTES = 64 * SPOOL_CHUNK;
+export const DEFAULT_KEY_PIECE_BUDGET = phoneKeyPieceBudget(
+  PHONE_STAGED_REQUEST_BYTES / 2,
+);
 
 interface KeyPieceIO {
   seal(clear: Uint8Array): Promise<Uint8Array>;

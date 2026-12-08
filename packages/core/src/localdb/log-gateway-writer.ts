@@ -32,6 +32,13 @@ export class GatewayCutoverRefusedError extends Error {
   }
 }
 
+export class GatewayPublicationRefusedError extends Error {
+  constructor(readonly status: number) {
+    super(`Stream Sync Gateway refused publication (HTTP ${status})`);
+    this.name = "GatewayPublicationRefusedError";
+  }
+}
+
 /** The host supplies its writer authority and deployment-issued protocol
  * proof. Request authentication can be renewed without changing the group. */
 export function createGatewayStreamLogWriter(input: {
@@ -127,6 +134,13 @@ export function createGatewayStreamLogWriter(input: {
       }
       await response.body?.cancel();
       if (response.ok || response.status === 409) return;
+      if (
+        response.status >= 400 &&
+        response.status < 500 &&
+        response.status !== 408 &&
+        response.status !== 429
+      )
+        throw new GatewayPublicationRefusedError(response.status);
       throw new AmbiguousRegistryReplyError(
         `stream sync replication submission: HTTP ${response.status}`,
       );

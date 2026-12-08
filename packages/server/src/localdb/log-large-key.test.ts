@@ -15,6 +15,7 @@ import {
 } from "./frame-limited-driver.test-utils.js";
 import {
   LOG,
+  CONTROL,
   CONNECTION_ID,
   CONNECTOR,
   publishFixtureSegment,
@@ -23,6 +24,7 @@ import {
   idHash,
   sName,
   world,
+  replicaLogFixture,
 } from "./log-world.test-utils.js";
 
 afterEach(closeWorldDrivers);
@@ -36,10 +38,15 @@ it("replicates two 17 MiB keys in each batch, staging one large value at a time"
     streams: 1,
     database: (id) => (id === "reader" ? phone : openBetterSqlite3(":memory:")),
   });
-  const writer = await fixture.device("writer", { keyPieceBudget });
+  const { replication, evidence, segmentAt } = replicaLogFixture(fixture);
+  const writer = await fixture.device("writer", {
+    keyPieceBudget,
+    replication,
+  });
   const stageWrites: number[] = [];
   const reader = await fixture.device("reader", {
     keyPieceBudget,
+    replication: evidence,
     batch(statements, commit) {
       const staged = statements.filter(({ sql }) =>
         sql.includes("INSERT INTO log_apply_payloads"),
@@ -62,7 +69,7 @@ it("replicates two 17 MiB keys in each batch, staging one large value at a time"
     },
   );
   await writer.cycle();
-  const first = (await fixture.segments()).get(1)!;
+  const first = await segmentAt(1);
   expect(first.operations).toHaveLength(2);
   expect(
     first.operations.every(
@@ -85,7 +92,7 @@ it("replicates two 17 MiB keys in each batch, staging one large value at a time"
     },
   );
   await writer.cycle();
-  const last = (await fixture.segments()).get(2)!;
+  const last = await segmentAt(2);
   expect(last.operations).toHaveLength(2);
   const second = last.operations[1]!;
   if (second.kind !== "delete" || !isKeyPieces(second.key))
@@ -134,7 +141,12 @@ it("replicates two 17 MiB keys in each batch, staging one large value at a time"
 
 it("reopens two compacted bases with large deletion and omission locators", async () => {
   const fixture = await world({ streams: 1 });
-  const writer = await fixture.device("writer", { keyPieceBudget });
+  const source = await world({ streams: 1 });
+  const { replication, segmentAt } = replicaLogFixture(source);
+  const writer = await source.device("writer", {
+    keyPieceBudget,
+    replication,
+  });
   const offline = await fixture.device("offline", {
     keyPieceBudget,
     dbFile: tempDbFile(),
@@ -156,7 +168,7 @@ it("reopens two compacted bases with large deletion and omission locators", asyn
     { observedAt: 1100 },
   );
   await writer.cycle();
-  await offline.cycle();
+
   await writer.run("delete", [{ stream, id: deleted, remove: true }], {
     full: false,
     observedAt: 1200,
@@ -164,14 +176,27 @@ it("reopens two compacted bases with large deletion and omission locators", asyn
   await writer.cycle();
   await writer.run("refresh", [{ stream, id: "keep" }], { observedAt: 1300 });
   await writer.cycle();
+  // The legacy reader still accepts historical format-4 fixtures. Reuse the
+  // replicated writer's verified wire entries with legacy log declarations.
+  fixture.gateway.write(CONTROL, source.gateway.versions.get(CONTROL)![0]!);
+  for (const name of source.innerBlobs.keys()) {
+    if (name.startsWith(`${LOG}/v-`) || name.startsWith(`${LOG}/k-`))
+      await fixture.innerBlobs.put(name, (await source.innerBlobs.get(name))!);
+  }
+  for (const position of [1, 2, 3]) {
+    await publishFixtureSegment(fixture, await segmentAt(position));
+    if (position === 1) await offline.cycle();
+  }
+  const compactor = await fixture.device("compactor", { keyPieceBudget });
+  await compactor.cycle();
 
   const checkpoint = async () => {
-    const log = await readLogState(writer.deps, CONNECTION_ID);
+    const log = await readLogState(compactor.deps, CONNECTION_ID);
     const head = (await fixture.segments()).get(log.position)!;
-    const spool = openSpool(writer.db, CONNECTION_ID);
+    const spool = openSpool(compactor.db, CONNECTION_ID);
     try {
       const plan = await compactLog(
-        writer.deps,
+        compactor.deps,
         {
           connectionId: CONNECTION_ID,
           connector: CONNECTOR,
@@ -196,7 +221,7 @@ it("reopens two compacted bases with large deletion and omission locators", asyn
         refs: [],
         operations: [],
       });
-      await writer.cycle();
+      await compactor.cycle();
       const installed = (await fixture.segments()).get(log.position + 1)!;
       return (await fixture.snapshotParts(installed)).flatMap(
         (part) => part.entries,

@@ -1,5 +1,4 @@
 import { withDeletePublicationFence } from "./delete-epoch.js";
-import { controlScope } from "@opendatalabs/personal-server-ts-stream-sync";
 import type { LocalSyncDeps } from "./deps.js";
 import {
   heldPreviews,
@@ -46,10 +45,10 @@ export async function suppressedKeys(
  * The ordinary delete run still publishes the record's typed deletion key. */
 export async function suppressOwnerRecord(
   deps: LocalSyncDeps,
-  target: { connector: string; namespace: string },
+  target: { connector: string; connectionId: string },
   record: StoredRecord,
 ) {
-  const id = controlScope(target.connector, target.namespace);
+  const id = target.connectionId;
   return deps.queue.run(id, "end", () =>
     withDeletePublicationFence(deps.db, target.connector, async () => {
       const keys = new Set([JSON.stringify([record.stream, record.pkHash])]);

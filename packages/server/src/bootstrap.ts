@@ -16,6 +16,8 @@ import {
   pinGatewayStreamLogEvidence,
   type SeedReplicationLifetime,
   type StreamSyncReplicationHost,
+  assertReplicationSignerPins,
+  ReplicationBootError,
   connectionQueue,
   DEFAULT_KEY_PIECE_BUDGET,
   type LegacyDeletePorts,
@@ -335,6 +337,8 @@ export interface CreateServerOptions {
   gatewayReceiptSigner?: Address;
   /** Build-supplied signer of erasure receipts for the configured Vana Storage. */
   storageEraseSigner?: Address;
+  /** Storage origin used in request authorization and signed erase statements. */
+  storageAudience?: string;
   streamSyncReplicationHost?: StreamSyncReplicationHost;
   /** @internal Transport fixture for pre-seeded replication tests. */
   streamSyncReplicationFixture?: LocalSyncDeps["replication"];
@@ -517,6 +521,7 @@ export async function createServer(
   config: ServerConfig,
   options?: CreateServerOptions,
 ): Promise<ServerContext> {
+  assertReplicationSignerPins(options);
   if (
     options?.gatewayReceiptSigner &&
     options.streamSyncReplicationFixture &&
@@ -1003,6 +1008,9 @@ async function bootstrapServer(
             }),
         }
       : undefined);
+
+  if (options?.streamSyncReplicationHost && !additionsOwnerSigner)
+    throw new ReplicationBootError("ownerRequestSigner");
 
   // --- Sync engine setup ---
   let syncManager: SyncManager | null = null;
@@ -1549,6 +1557,7 @@ async function bootstrapServer(
           options?.storageEraseSigner && additionsOwnerSigner
             ? createStorageLifetimeEraser({
                 endpoint: resolveVanaStorageEndpoint(config),
+                audience: options.storageAudience,
                 chainId: config.gateway.chainId,
                 ownerAddress: serverOwner,
                 ownerRequestSigner: additionsOwnerSigner,

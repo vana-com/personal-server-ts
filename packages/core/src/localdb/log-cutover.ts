@@ -8,7 +8,10 @@ import {
   withDeletePublicationFence,
 } from "./delete-epoch.js";
 import {
+  attemptRefusal,
   clearAttempt,
+  discardSuppressedUnsubmittedAttempt,
+  submitRetainedAttempt,
   readAttempt,
   readSeedReport,
   receiptMatchesAttempt,
@@ -18,7 +21,10 @@ import { rebaseCutoverPending } from "./log-cutover-pending.js";
 import { verifyLegacyCutoverBasis } from "./log-cutover-basis.js";
 import { isSuccessor, successorId } from "./log-cutover-state.js";
 import type { StreamLogSuccessor } from "./log-cutover-reads.js";
-import { GatewayCutoverRefusedError } from "./log-gateway-writer.js";
+import {
+  GatewayCutoverRefusedError,
+  GatewayPublicationRefusedError,
+} from "./log-gateway-writer.js";
 import { prepareSeedAttempt, uploadSeedAttempt } from "./log-publish.js";
 import { suppressionCount } from "./log-owner-suppression.js";
 import { hasDeleteIntent } from "./publish.js";
@@ -28,6 +34,7 @@ import type {
   SeedReplicationReport,
   SeedReplicationLifetimeResult,
 } from "./replication-host.js";
+import { discoverReconnectedLifetimes } from "./log-reconnect.js";
 import { insideQueue } from "./slot.js";
 
 const unavailable = { kind: "retry", code: "gateway-unavailable" } as const;
@@ -171,6 +178,11 @@ export function createSeedReplicationLifetime(
           ).length
         )
           return missingBasis;
+        attempt = await withDeletePublicationFence(
+          deps.db,
+          parsed.connector,
+          () => discardSuppressedUnsubmittedAttempt(deps.db, id),
+        );
         const prepared = { ...locked, replication: host.replication };
         if (!attempt) {
           const basis = await verifyLegacyCutoverBasis(locked, id, host.reads);
@@ -211,6 +223,8 @@ export function createSeedReplicationLifetime(
           }
         }
         if (exact.kind === "unknown") return unavailable;
+        if ((await attemptRefusal(deps.db, id)) !== null)
+          return { kind: "refused", code: "gateway-refused" };
 
         await uploadSeedAttempt(prepared, id, retained, assertLive);
         return await withDeletePublicationFence(
@@ -230,7 +244,9 @@ export function createSeedReplicationLifetime(
               () => controller.abort(),
             );
             try {
-              await writer.submit(retained, controller.signal);
+              await submitRetainedAttempt(deps.db, id, () =>
+                writer.submit(retained, controller.signal),
+              );
             } finally {
               unwatch();
             }
@@ -246,6 +262,13 @@ export function createSeedReplicationLifetime(
           },
         );
       } catch (error) {
+        if (error instanceof GatewayPublicationRefusedError) {
+          deps.logger.warn(
+            { connectionId: id, status: error.status },
+            "Stream Sync cutover refused",
+          );
+          return { kind: "refused", code: "gateway-refused" };
+        }
         if (error instanceof GatewayCutoverRefusedError) {
           await deps.db.batch(clearAttempt(id));
           return { kind: "retry", code: error.code };
@@ -279,13 +302,6 @@ export async function discoverReplicationSuccessor(
   return deps.queue.run(id, "end", async () => {
     const prior = await successorId(deps.db, id);
     if (prior !== id || (await isSuccessor(deps.db, id))) return prior;
-    if (expected !== undefined) {
-      await deps.db.batch(await replicationReaderFloor(deps.db));
-      await deps.db.batch([
-        rememberRetirement(id),
-        ...fenceLegacyConnection(id),
-      ]);
-    }
     if (!host) return id;
     const successor = await host.reads.successor(id);
     if (
@@ -328,6 +344,7 @@ export async function discoverReplicationCutovers(
         "Successor lookup deferred",
       ),
     );
+  await discoverReconnectedLifetimes(deps);
 }
 
 export async function resumeSeedAttempts(

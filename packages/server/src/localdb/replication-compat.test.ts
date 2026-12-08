@@ -5,6 +5,8 @@ import { pathToFileURL } from "node:url";
 import { afterEach, expect, it } from "vitest";
 import { openLocalDb } from "../../../core/src/localdb/open.js";
 import type { SqlDriver } from "../../../core/src/localdb/driver.js";
+import { DEFAULT_KEY_PIECE_BUDGET } from "../../../core/src/localdb/log-key-pieces.js";
+import { closeWorldDrivers, world } from "./log-world.test-utils.js";
 import { openBetterSqlite3 } from "./better-sqlite3-driver.js";
 
 const identity = { owner: "0xabc", network: "test", deviceId: "compat" };
@@ -15,6 +17,8 @@ async function file() {
   root = await mkdtemp(join(tmpdir(), "ps-replication-compat-"));
   return join(root, "data.sqlite");
 }
+
+afterEach(closeWorldDrivers);
 
 afterEach(async () => {
   if (root) await rm(root, { recursive: true, force: true });
@@ -85,5 +89,33 @@ it.skipIf(!oldCore)(
     } finally {
       await legacy.close();
     }
+  },
+);
+
+it.skipIf(!oldCore)(
+  "reads a new unswitched publication with the published 1.52.1 log reader",
+  async () => {
+    const readerUrl = pathToFileURL(
+      join(
+        oldCore!,
+        "node_modules/@opendatalabs/personal-server-ts-stream-sync/dist/index.js",
+      ),
+    ).href;
+    const legacy = (await import(readerUrl)) as {
+      decodeSegment(bytes: Uint8Array): { kind: string };
+    };
+    const w = await world({ streams: 1 });
+    const writer = await w.device("compat-writer", {
+      keyPieceBudget: DEFAULT_KEY_PIECE_BUDGET,
+    });
+    await writer.run("unswitched", [{ stream: "s0", id: "a" }]);
+    await writer.cycle();
+    const key = (await w.segmentKeys()).get(1);
+    expect(key).toBeDefined();
+    const segment = await w.innerBlobs.get(key!);
+    expect(legacy.decodeSegment(segment!)).toMatchObject({
+      kind: "ok",
+      segment: { position: 1 },
+    });
   },
 );

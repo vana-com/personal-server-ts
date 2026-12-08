@@ -230,7 +230,10 @@ it.each([
     large: true,
   },
 ])("recovers an accepted seed and $scenario", async ({ large }) => {
-  const w = await world({ streams: 1 });
+  const w = await world({
+    streams: 1,
+    ...(large && { partTargetBytes: 4096 }),
+  });
   const keyPieceBudget = large
     ? { ...phoneKeyPieceBudget(4096), maxSealedPieceBytes: 256 }
     : undefined;
@@ -313,7 +316,7 @@ it.each([
         }
         if (!accepted) expect(attempt.cutover?.head.scope).toBe(LOG);
         expect(attempt.wireBody).toBe("exact request");
-        expect(objects.size).toBeGreaterThan(1);
+        if (attempt.cutover) expect(objects.size).toBeGreaterThan(1);
         for (const row of attempt.request.rows) w.gateway.write(row.scope, row);
         const receipt = {
           ...attempt,
@@ -421,7 +424,7 @@ it.each([
   });
   const peer = await w.device("peer", { cutover, keyPieceBudget });
   await writer.run("published", [
-    { stream: "s0", id: seedKey },
+    { stream: "s0", id: seedKey, ...(large && { pad: 8192 }) },
     { stream: "s0", id: deletedKey, remove: true },
   ]);
   await writer.cycle();
@@ -567,17 +570,16 @@ it.each([
       for (const digest of addresses.get(lifetime)!)
         expect(objects.has(`0x${digest}`)).toBe(false);
     });
-    return;
-  }
-  await vi.waitFor(async () => {
-    await reopened.sync.deleter.resumeDeletes();
-    expect(
-      await reopened.db.query(
-        "SELECT 1 FROM delete_tombstones WHERE connector=? AND ns=? AND done_at IS NOT NULL",
-        [CONNECTOR, lifetime.split("~").at(-1)!],
-      ),
-    ).toHaveLength(1);
-  });
+  } else
+    await vi.waitFor(async () => {
+      await reopened.sync.deleter.resumeDeletes();
+      expect(
+        await reopened.db.query(
+          "SELECT 1 FROM delete_tombstones WHERE connector=? AND ns=? AND done_at IS NOT NULL",
+          [CONNECTOR, lifetime.split("~").at(-1)!],
+        ),
+      ).toHaveLength(1);
+    });
   const fresh = await writer.restart();
   loseReply = true;
   await expect(
@@ -617,6 +619,25 @@ it.each([
       recordKey: "fresh",
     }),
   ).toMatchObject({ recordKey: "fresh" });
+  await peer.sync.apply();
+  expect(
+    await peer.sync
+      .ownerRecordsFor(() => ({ connector: CONNECTOR, namespace: "" }))
+      .getRecord({
+        connectionId: "owner",
+        stream: "s0",
+        recordKey: "fresh",
+      }),
+  ).toMatchObject({ recordKey: "fresh" });
+  expect(
+    await peer.sync
+      .ownerRecordsFor(() => ({ connector: CONNECTOR, namespace: "" }))
+      .listRecords("s0", {
+        purpose: "listing",
+        instanceIds: ["owner"],
+        limit: 5,
+      }),
+  ).toMatchObject({ data: [{ recordKey: "fresh" }] });
   for (const connectionId of [lifetime, newLifetime]) {
     expect(
       await fresh.sync.ownerRecords.getRecord({
@@ -628,7 +649,7 @@ it.each([
   }
 });
 
-it("durably fences a retired connection while successor evidence is unavailable", async () => {
+it("leaves a legacy connection usable when a retirement hint cannot be verified", async () => {
   const w = await world({ streams: 1 });
   const writer = await w.device("writer", { dbFile: tempDbFile() });
   await writer.run("published", [{ stream: "s0", id: "seed" }]);
@@ -644,13 +665,17 @@ it("durably fences a retired connection while successor evidence is unavailable"
     `${CONTROL}0123456789abcdef`,
   );
   const reopened = await writer.restart();
-  expect(await reopened.sync.query.getRecord(query)).toBeNull();
-  expect(await reopened.sync.ownerRecords.getRecord(query)).toBeNull();
+  expect(await reopened.sync.query.getRecord(query)).toMatchObject({
+    recordKey: "seed",
+  });
+  expect(await reopened.sync.ownerRecords.getRecord(query)).toMatchObject({
+    recordKey: "seed",
+  });
   await reopened.sync.apply();
   expect(
     await reopened.db.query(
       "SELECT control_state FROM connections WHERE connection_id=?",
       [CONTROL],
     ),
-  ).toEqual([{ control_state: "foreign" }]);
+  ).toEqual([{ control_state: "active" }]);
 });

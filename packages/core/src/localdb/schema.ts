@@ -896,6 +896,20 @@ END`,
     "ALTER TABLE log_cutovers ADD COLUMN genesis_cursor_horizon INTEGER",
   ],
   OWNER_RECORD_ACCEPTANCE_SCHEMA,
+  [
+    "ALTER TABLE log_attempts ADD COLUMN submitted INTEGER NOT NULL DEFAULT 1 CHECK(submitted IN (0,1))",
+    "ALTER TABLE log_attempts ADD COLUMN refused_status INTEGER",
+    "ALTER TABLE log_cutovers ADD COLUMN legacy_cursor_mark TEXT",
+    `CREATE TABLE record_connection_floors (
+      connection_id TEXT PRIMARY KEY, seq INTEGER NOT NULL, cursor_mark TEXT
+    ) WITHOUT ROWID`,
+    `CREATE TRIGGER record_connection_floor AFTER DELETE ON record_changes
+      WHEN (SELECT log_apply_recording FROM write_ctx WHERE id=1) != -1
+        AND OLD.seq > COALESCE((SELECT seq FROM record_connection_floors WHERE connection_id=OLD.connection_id),0)
+      BEGIN
+        INSERT OR REPLACE INTO record_connection_floors VALUES (OLD.connection_id,OLD.seq,OLD.cursor_mark);
+      END`,
+  ],
 ];
 
 export const LOG_APPLY_JOURNAL_VERSION =
