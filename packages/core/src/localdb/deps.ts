@@ -1,6 +1,7 @@
 import type { StreamLogReplicationEvidence } from "./log-replication-evidence.js";
 import type { SourceDeleteAdmission } from "./source-delete-admission.js";
 import type { StampClock } from "../stream-sync/stamp-clock.js";
+import type { KeyPieceBudget } from "./log-key-pieces.js";
 import type { AttemptFailures } from "./partial-load.js";
 import type { SqlDriver } from "./driver.js";
 import type { SaveWorkAdmission } from "./save-work-admission.js";
@@ -64,6 +65,8 @@ export interface LocalSyncDeps {
   readonly streamCrypto?: StreamCryptoPort;
   /** Part target in bytes; default 4 MiB (C.2). */
   readonly partTargetBytes?: number;
+  /** Enable format-4 key pieces on a host that admits this memory and I/O budget. */
+  readonly keyPieceBudget?: KeyPieceBudget;
   /**
    * The host's wake for publish. Called after rows of a run or an import
    * commit, so a publish starts soon after them and not at the next poll.

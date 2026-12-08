@@ -172,6 +172,8 @@ export interface PsLiteSyncOptions {
   streamSyncRegistry?: StreamSyncRegistry;
   /** Activated Stream Sync lifetimes require a verified ciphertext custody adapter. */
   streamSyncReplication?: LocalSyncDeps["replication"];
+  /** Set only for connections whose admitted readers support format-4 key pieces. */
+  streamSyncKeyPieceBudget?: LocalSyncDeps["keyPieceBudget"];
   /** A custom registry must feed its trusted response time to this clock. */
   streamSyncStampClock?: StampClock;
   /** Host transport for encrypted parts, heads and run blobs. */
@@ -708,6 +710,7 @@ export async function createPsLiteSyncManager(
           ownerAddress: serverOwner.toLowerCase() as `0x${string}`,
           registry: streamSyncRegistry,
           replication: options.streamSyncReplication,
+          keyPieceBudget: options.streamSyncKeyPieceBudget,
           blobs:
             options.streamSyncBlobs ??
             createStorageStreamSyncBlobs(storageAdapter),

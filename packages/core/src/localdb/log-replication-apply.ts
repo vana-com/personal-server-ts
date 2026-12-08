@@ -9,7 +9,7 @@ import {
   segmentBlobName,
   segmentRemoves,
   type ControlRead,
-  type Segment,
+  type WireSegment,
   type SegmentRef,
 } from "@opendatalabs/personal-server-ts-stream-sync";
 import type { LocalSyncDeps } from "./deps.js";
@@ -18,6 +18,7 @@ import type { LogApplyContext } from "./log-apply.js";
 import {
   operationStatements,
   prepareOperations,
+  releasePrepared,
   stageBatch,
 } from "./log-batch.js";
 import {
@@ -37,7 +38,7 @@ import { withOrigin } from "./merge.js";
 
 type FetchSegment = (
   member: StreamLogCommitment,
-) => Promise<{ segment: Segment; bytes: number }>;
+) => Promise<{ segment: WireSegment; bytes: number }>;
 
 export async function applyReplicatedLog(
   deps: LocalSyncDeps,
@@ -215,10 +216,18 @@ export async function applyReplicatedLog(
       finalized && receipt.disposition?.kind === "history_only";
     const operations = historyOnly
       ? []
-      : await prepareOperations(segment.streams, segment.operations);
+      : await prepareOperations(segment.streams, segment.operations, {
+          deps: { ...deps, db: evidence.writer(deps.db) },
+          connectionId,
+          scope,
+        });
     if (!finalized) {
       const preview = { receipt, operations, streams: segment.streams };
-      if (previewTouches(preview, suppressed)) break;
+      if (previewTouches(preview, suppressed)) {
+        const cleanup = releasePrepared(operations);
+        if (cleanup.length) await deps.db.batch(cleanup);
+        break;
+      }
       previews.push(preview);
       dirty = true;
       continue;

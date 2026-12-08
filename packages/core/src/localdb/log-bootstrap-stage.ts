@@ -12,7 +12,7 @@ export const BOOTSTRAP_HEAP = `CREATE TABLE IF NOT EXISTS bootstrap_rows (
 
 export function appendBootstrapRows(
   connectionId: string,
-  operations: readonly PreparedOperation[],
+  operations: readonly PreparedOperation<string>[],
 ): SqlStatement[] {
   const rows: SqlValue[][] = [];
   const deletion = (

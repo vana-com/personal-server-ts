@@ -450,7 +450,7 @@ function stageStatements(
   tag: string,
   buckets: number,
   position: number,
-  operations: readonly PreparedOperation[],
+  operations: readonly PreparedOperation<string>[],
 ): SqlStatement[] {
   const rowsOf = new Map<number, SqlValue[][]>();
   const add = (

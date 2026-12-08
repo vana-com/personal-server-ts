@@ -3,6 +3,7 @@ export class AdditionsBudgetExceeded extends Error {}
 
 export interface ByteBudget {
   readonly signal?: AbortSignal;
+  readonly maxResponseBytes?: number;
   readonly remaining: number;
   readonly remainingMilliseconds?: number;
   charge(bytes?: number): void;
@@ -115,9 +116,11 @@ export async function readBoundedResponse(
   try {
     budget.charge();
     const length = response.headers.get("content-length");
+    const responseLimit = budget.maxResponseBytes ?? Infinity;
     if (
       length !== null &&
-      (!/^\d+$/.test(length) || Number(length) > budget.remaining)
+      (!/^\d+$/.test(length) ||
+        Number(length) > Math.min(responseLimit, budget.remaining))
     )
       budget.charge(budget.remaining + 1);
     const chunks: Uint8Array[] = [];
@@ -126,6 +129,10 @@ export async function readBoundedResponse(
       const { done, value } = await reader.read();
       budget.charge();
       if (done) break;
+      if (size + value.byteLength > responseLimit)
+        throw new AdditionsBudgetExceeded(
+          "Response exceeds its declared byte limit",
+        );
       budget.charge(value.byteLength);
       size += value.byteLength;
       chunks.push(value);

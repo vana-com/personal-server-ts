@@ -1,3 +1,5 @@
+import { readLogState } from "../../../core/src/localdb/log-state.js";
+import { phoneKeyPieceBudget } from "../../../core/src/localdb/log-key-pieces.js";
 import { AmbiguousRegistryReplyError } from "../../../core/src/stream-sync/ports.js";
 import type {
   StreamLogAttempt,
@@ -606,3 +608,52 @@ it("sends nothing when SQLite rejects the attempt custody commit", async () => {
   expect(submits).toBeGreaterThan(0);
   expect(await device.db.query("SELECT 1 FROM log_attempts")).toHaveLength(1);
 });
+
+it("reopens an accepted large record and releases its staged value on finality", async () => {
+  const keyPieceBudget = phoneKeyPieceBudget(32 * 1024 * 1024);
+  const w = await world({ streams: 1 });
+  const writer = await w.device("writer", { keyPieceBudget });
+  const state = { finalizedThrough: 0 };
+  const reader = await w.device("reader", {
+    dbFile: tempDbFile(),
+    keyPieceBudget,
+    replication: fixtureEvidence(w, state),
+  });
+  const size = 17 * 1024 * 1024;
+  await writer.run("large", [{ stream: "s0", id: "k".repeat(size) }], {
+    full: false,
+  });
+  await writer.cycle();
+  await reader.sync.apply();
+  expect(await reader.position()).toBe(0);
+  expect(
+    await reader.db.query(
+      "SELECT length(record_key) AS size FROM log_preview_records",
+    ),
+  ).toEqual([{ size }]);
+  expect(
+    await reader.db.query(
+      "SELECT length(record_key) AS size FROM log_apply_payloads",
+    ),
+  ).toEqual([{ size }]);
+  await reader.db.batch([
+    { sql: "UPDATE log_apply_payloads SET process='prior-process'" },
+  ]);
+  const reopened = await reader.restart();
+  expect(
+    await reopened.db.query(
+      "SELECT length(record_key) AS size FROM log_apply_payloads",
+    ),
+  ).toEqual([{ size }]);
+  state.finalizedThrough = 1;
+  await reopened.sync.apply();
+  expect((await readLogState(reopened.deps, CONNECTION_ID)).position).toBe(1);
+  expect(
+    await reopened.db.query(
+      "SELECT length(record_key) AS size FROM log_final_records",
+    ),
+  ).toEqual([{ size }]);
+  expect(await reopened.db.query("SELECT id FROM log_apply_payloads")).toEqual(
+    [],
+  );
+}, 60_000);
