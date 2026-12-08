@@ -259,7 +259,11 @@ try {
       for (const block of r.parsed.blocks ?? []) {
         blocks += 1;
         bytes += block.sizeBytes ?? 0;
+        // Records arrive as `$.data.records[a:b]` slices, or inside one
+        // `$.data` block for a small scope.
         if (Array.isArray(block.value)) records += block.value.length;
+        else if (Array.isArray(block.value?.records))
+          records += block.value.records.length;
         paths.add(block.path);
       }
       cursor = r.parsed.nextCursor;
@@ -267,7 +271,7 @@ try {
     if (error) fail(`3 read_scope ${scope}`, error);
     else
       log(
-        `  read_scope ${scope}: pages=${pages} blocks=${blocks} bytes=${bytes} array items=${records} block paths=${[...paths].slice(0, 4).join(" ")}${cursor ? " (stopped at page cap)" : ""}`,
+        `  read_scope ${scope}: pages=${pages} blocks=${blocks} bytes=${bytes} records=${records} block paths=${[...paths].slice(0, 4).join(" ")}${cursor ? " (stopped at page cap)" : ""}`,
       );
   }
   await client.close();
