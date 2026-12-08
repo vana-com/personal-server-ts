@@ -321,6 +321,8 @@ export interface ServerContext {
 }
 
 export interface CreateServerOptions {
+  /** Activated Stream Sync lifetimes require a verified ciphertext custody adapter. */
+  streamSyncReplication?: LocalSyncDeps["replication"];
   /**
    * Where the account-mode module keeps its per-owner records. Default: files
    * under the storage root, outside the data database. Tests inject a store.
@@ -500,6 +502,10 @@ export async function createServer(
   config: ServerConfig,
   options?: CreateServerOptions,
 ): Promise<ServerContext> {
+  if (options?.streamSyncReplication && !options.streamSyncBlobs)
+    throw new Error(
+      "Stream Sync replication requires a ciphertext custody adapter",
+    );
   return bootstrapServer(config, options);
 }
 
@@ -1088,7 +1094,10 @@ async function bootstrapServer(
             network,
             deviceId: serverAccount!.address,
           },
-          { viewChanges: { recorder: viewChanges, logger } },
+          {
+            durableReplication: options?.streamSyncReplication !== undefined,
+            viewChanges: { recorder: viewChanges, logger },
+          },
         );
         const storage = createSyncStorageAdapter({
           config,
@@ -1119,6 +1128,7 @@ async function bootstrapServer(
           sourceAdmission: sourceDeletes.admission,
           resumeSourceDeletes: () => resumeSourceDeletes(),
           registry: streamSyncRegistry(),
+          replication: options?.streamSyncReplication,
           blobs:
             options?.streamSyncBlobs ?? createStorageStreamSyncBlobs(storage),
           keys: createStreamSyncKeyPorts(masterKeySignature!, nodeStreamCrypto),

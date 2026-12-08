@@ -197,3 +197,21 @@ export {
   type SourceDeleteJournal,
 } from "./source-delete-admission.js";
 export { bumpDeleteEpoch } from "./delete-epoch.js";
+
+export {
+  createGatewayStreamLogEvidence,
+  type StreamLogFinalityRpc,
+} from "./log-gateway-evidence.js";
+export type {
+  HeldStreamLogGroup,
+  StreamLogAcceptance,
+  StreamLogAttempt,
+  StreamLogCommitment,
+  StreamLogReplicationEvidence,
+  StreamLogReplicationWriter,
+  StreamLogSlot,
+  StreamLogSlotEvidence,
+} from "./log-replication-evidence.js";
+export type { OwnerRecord } from "./log-preview.js";
+
+export { createGatewayStreamLogWriter } from "./log-gateway-writer.js";

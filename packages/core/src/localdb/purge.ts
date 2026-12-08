@@ -1,3 +1,6 @@
+import { clearAttempt } from "./log-attempt.js";
+import { clearFinalized } from "./log-finalized-view.js";
+import { rebuildPreview } from "./log-preview.js";
 import { invalidateCompaction } from "./log-compact.js";
 import {
   invalidateLogHints,
@@ -296,6 +299,12 @@ export async function purgeConnection(
     evidence?.continueInLifetime();
     // Confirmation removes refs. Reap unreferenced payloads and scratch
     // afterward, so provisional undo never has to copy attachment bytes.
+    if (deps.replication)
+      await writer.db.batch([
+        ...clearAttempt(connectionId),
+        ...clearFinalized(connectionId),
+        ...rebuildPreview(deps, connectionId, []),
+      ]);
     let blobsRemoved = changes[install.length + 4];
     if (evidence) {
       blobsRemoved = 0;

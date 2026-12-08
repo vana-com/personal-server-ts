@@ -1,3 +1,5 @@
+import { acceptedRevision } from "./log-accepted-read.js";
+import { createRecordQuery } from "./query.js";
 import {
   logScope,
   streamScope,
@@ -25,7 +27,7 @@ import { readerOf } from "./driver.js";
 import { pinAliasStreams } from "./alias-view.js";
 import { projectAlias } from "./alias-projection.js";
 import { completeBody, pinStream } from "./complete-read.js";
-import { partialBody } from "./partial-read.js";
+import { partialBody, PartialViewMoved } from "./partial-read.js";
 import type { AliasRecordQuery, RecordQuery } from "./query.js";
 import {
   chooseCandidate,
@@ -152,10 +154,11 @@ const deleted = (): ReadDecision => ({
   kind: "unavailable",
   reason: "deleted",
 });
-function cursorFor(c: Candidate): string {
+function cursorFor(c: Candidate, revision?: string): string {
   const json = JSON.stringify({
     c: c.connection.connector,
     ns: c.connection.ns,
+    ...(revision && { accepted: revision }),
     s: Object.fromEntries(
       c.streams.map((s) => [
         s.stream,
@@ -304,11 +307,14 @@ export function createLocalResolver(
   const streams = (
     connectionId: string,
     includeIncomplete = false,
-  ): Promise<Stream[]> => loadStreams(deps, connectionId, includeIncomplete);
+    view?: "accepted" | "finalized",
+  ): Promise<Stream[]> =>
+    loadStreams(deps, connectionId, includeIncomplete, view);
 
   const connections = (connector: string): Promise<Connection[]> =>
     connectionsOf(deps, connector);
-  const progressiveFirstLoad = deps.progressiveFirstLoad === true;
+  const progressiveFirstLoad =
+    !deps.replication && deps.progressiveFirstLoad === true;
 
   /** What a progressive read of the target can serve from this connection now. */
   async function readableNow(
@@ -496,7 +502,16 @@ export function createLocalResolver(
     }
     if (connection.control_state === "foreign") return { kind: "key_mismatch" };
     const includeIncomplete = input.includeIncomplete === true && !alias;
-    const all = await streams(connection.connection_id, includeIncomplete);
+    const viewType = deps.replication
+      ? input.requireRegistered
+        ? "finalized"
+        : "accepted"
+      : undefined;
+    const all = await streams(
+      connection.connection_id,
+      includeIncomplete,
+      viewType,
+    );
     const { streams: installed, missingRequired } = servedStreams(
       candidate.target,
       candidate.target.streams.flatMap((name) => {
@@ -514,7 +529,21 @@ export function createLocalResolver(
     )
       return noData();
     const current = { ...candidate, connection, streams: installed };
-    const cursor = cursorFor(current);
+    const revision =
+      viewType === "accepted"
+        ? await acceptedRevision(deps, [connection.connection_id])
+        : undefined;
+    const assertCurrent =
+      revision === undefined
+        ? undefined
+        : async () => {
+            if (
+              (await acceptedRevision(deps, [connection.connection_id])) !==
+              revision
+            )
+              throw new PartialViewMoved();
+          };
+    const cursor = cursorFor(current, revision);
     if (input.cursor !== null && input.cursor !== cursor)
       return { kind: "cursor_stale" };
 
@@ -572,6 +601,8 @@ export function createLocalResolver(
             dataHash: only.head_data_hash!,
           },
           pin,
+          viewType === "accepted" ? "accepted" : viewType === "finalized",
+          assertCurrent,
         ),
       );
     }
@@ -588,12 +619,17 @@ export function createLocalResolver(
           projected = await projectAlias(
             binding,
             current,
-            aliasQuery,
+            viewType === "accepted"
+              ? createRecordQuery(readerOf(deps.db), "accepted")
+              : aliasQuery,
             new Date(deps.now()).toISOString(),
             {
               db: deps.db,
               memory: deps.blobs,
               epochs,
+              mode:
+                viewType === "accepted" ? "accepted" : viewType === "finalized",
+              assertCurrent,
               signal,
               spool,
             },
@@ -725,6 +761,11 @@ export function createLocalResolver(
         const available = await streams(
           connection.connection_id,
           includeIncomplete && !target.alias,
+          deps.replication
+            ? input.requireRegistered
+              ? "finalized"
+              : "accepted"
+            : undefined,
         );
         if (connection.control_state === "active")
           loaded.push({ connection, streams: available });

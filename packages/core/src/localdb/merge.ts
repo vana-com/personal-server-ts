@@ -57,9 +57,6 @@ export const seenBeforeParams = (
 /** `SEEN.o` as a column name for reads that show when a record was last collected. */
 export const SEEN_O = SEEN.o;
 
-const SAME_BODY =
-  "i.body_sha256 = records.body_sha256 AND i.body = records.body";
-
 /**
  * The order of two observations of one key, as one row value:
  * (stamp, batch ordinal, body hash). It is the SQL form of `upsertAfter` in
@@ -140,17 +137,30 @@ export function mergeIncoming(
   options: {
     readonly promoteSeen?: boolean;
     readonly firstSeenOfWinner?: boolean;
+    readonly records?: "records" | "log_preview_records" | "log_final_records";
   } = {},
 ): SqlStatement[] {
+  const records = options.records ?? "records";
+  const prefix = `${records}.`;
+  const sameBody = `i.body_sha256 = ${prefix}body_sha256 AND i.body = ${prefix}body`;
   const pick = (f: string) =>
-    `(SELECT i.${f} FROM incoming i WHERE i.op = ? AND i.stream = records.stream AND i.pk_hash = records.pk_hash)`;
+    `(SELECT i.${f} FROM incoming i WHERE i.op = ? AND i.stream = ${prefix}stream AND i.pk_hash = ${prefix}pk_hash)`;
   const incomingKeys = `(connection_id, stream, pk_hash) IN
    (SELECT ?, stream, pk_hash FROM incoming WHERE op = ?)`;
   const statements: SqlStatement[] = [
     {
-      // Until publication acknowledges an explicit delete, an older downloaded
-      // row must not recreate it. Newer writes still win by the normal stamp.
       sql: `DELETE FROM temp.incoming WHERE op=? AND EXISTS (
+        SELECT 1 FROM log_owner_suppression d WHERE d.connection_id=?
+          AND d.stream=incoming.stream AND d.pk_hash=incoming.pk_hash)`,
+      params: [op, connectionId],
+    },
+    ...(records === "log_final_records"
+      ? []
+      : [
+          {
+            // Until publication acknowledges an explicit delete, an older downloaded
+            // row must not recreate it. Newer writes still win by the normal stamp.
+            sql: `DELETE FROM temp.incoming WHERE op=? AND EXISTS (
         SELECT 1 FROM record_changes ch WHERE ch.connection_id=?
           AND ch.stream=incoming.stream AND ch.pk_hash=incoming.pk_hash
           AND ch.explicit_delete=1
@@ -158,14 +168,15 @@ export function mergeIncoming(
             WHERE connection_id=? AND stream=incoming.stream),0)
           AND (ch.stamp_o>incoming.stamp_o OR
             (ch.stamp_o=incoming.stamp_o AND ch.stamp_r>=incoming.stamp_r)))`,
-      params: [op, connectionId, connectionId],
-    },
+            params: [op, connectionId, connectionId],
+          },
+        ]),
     ...(options.firstSeenOfWinner
       ? []
       : [
           {
             // This statement must not assign a column watched by records_au.
-            sql: `UPDATE records SET first_o = CASE
+            sql: `UPDATE ${records} SET first_o = CASE
    WHEN (SELECT origin FROM write_ctx WHERE id = 1) = 'import'
      OR first_o IS NULL OR ${pick("first_o")} IS NULL THEN NULL
    WHEN ${pick("first_o")} < first_o THEN ${pick("first_o")}
@@ -178,31 +189,31 @@ export function mergeIncoming(
     {
       // A run saw a body the row already holds. Neither assigned column is
       // watched by records_au, so nothing is logged.
-      sql: `UPDATE records SET seen_o = ${pick("stamp_o")}, seen_r = ${pick("stamp_r")}
+      sql: `UPDATE ${records} SET seen_o = ${pick("stamp_o")}, seen_r = ${pick("stamp_r")}
  WHERE ${incomingKeys}
    AND (SELECT origin FROM write_ctx WHERE id = 1) = 'local'
-   AND EXISTS (SELECT 1 FROM incoming i WHERE i.op = ? AND i.stream = records.stream AND i.pk_hash = records.pk_hash
-               AND ${SAME_BODY}
-               AND (i.stamp_o, i.stamp_r) > ${seenPair("records.")})`,
+   AND EXISTS (SELECT 1 FROM incoming i WHERE i.op = ? AND i.stream = ${prefix}stream AND i.pk_hash = ${prefix}pk_hash
+               AND ${sameBody}
+               AND (i.stamp_o, i.stamp_r) > ${seenPair(prefix)})`,
       params: [op, op, connectionId, op, op],
     },
     {
       // A seen stamp newer than the incoming one survives; an older one is
       // the incoming row's own observation.
-      sql: `UPDATE records SET ${[...FIELDS, ...(options.firstSeenOfWinner ? ["first_o"] : [])].map((f) => `${f} = ${pick(f)}`).join(", ")},
-   body_bytes = (SELECT ${STORED_BYTES} FROM incoming i WHERE i.op = ? AND i.stream = records.stream AND i.pk_hash = records.pk_hash),
+      sql: `UPDATE ${records} SET ${[...FIELDS, ...(options.firstSeenOfWinner ? ["first_o"] : [])].map((f) => `${f} = ${pick(f)}`).join(", ")},
+   body_bytes = (SELECT ${STORED_BYTES} FROM incoming i WHERE i.op = ? AND i.stream = ${prefix}stream AND i.pk_hash = ${prefix}pk_hash),
    seen_o = CASE WHEN (seen_o, seen_r) > (${pick("stamp_o")}, ${pick("stamp_r")}) THEN seen_o END,
    seen_r = CASE WHEN (seen_o, seen_r) > (${pick("stamp_o")}, ${pick("stamp_r")}) THEN seen_r END
  WHERE ${incomingKeys}
-   AND EXISTS (SELECT 1 FROM incoming i WHERE i.op = ? AND i.stream = records.stream AND i.pk_hash = records.pk_hash
-               AND CASE WHEN ${SAME_BODY}
+   AND EXISTS (SELECT 1 FROM incoming i WHERE i.op = ? AND i.stream = ${prefix}stream AND i.pk_hash = ${prefix}pk_hash
+               AND CASE WHEN ${sameBody}
                         THEN (SELECT origin FROM write_ctx WHERE id = 1) <> 'local'
-                             AND ${rankAfter("i.", "records.")}
-                        ELSE (i.stamp_o, i.stamp_r) > ${seenPair("records.")}
+                             AND ${rankAfter("i.", prefix)}
+                        ELSE (i.stamp_o, i.stamp_r) > ${seenPair(prefix)}
                           OR ((SELECT origin FROM write_ctx WHERE id = 1) <> 'import'
-                              AND (i.stamp_o, i.stamp_r) = (records.stamp_o, records.stamp_r)
-                              AND (i.stamp_o, i.stamp_r) = ${seenPair("records.")}
-                              AND ${rankAfter("i.", "records.")}) END)`,
+                              AND (i.stamp_o, i.stamp_r) = (${prefix}stamp_o, ${prefix}stamp_r)
+                              AND (i.stamp_o, i.stamp_r) = ${seenPair(prefix)}
+                              AND ${rankAfter("i.", prefix)}) END)`,
       params: [
         ...FIELDS.map(() => op),
         ...(options.firstSeenOfWinner ? [op] : []),
@@ -226,12 +237,12 @@ export function mergeIncoming(
         params: [],
       },
       {
-        sql: `UPDATE records SET stamp_o = ${SEEN.o}, stamp_r = ${SEEN.r}, stamp_n = 0
+        sql: `UPDATE ${records} SET stamp_o = ${SEEN.o}, stamp_r = ${SEEN.r}, stamp_n = 0
  WHERE ${incomingKeys}
    AND (seen_o, seen_r) > (stamp_o, stamp_r)
-   AND EXISTS (SELECT 1 FROM incoming i WHERE i.op = ? AND i.stream = records.stream AND i.pk_hash = records.pk_hash
-               AND NOT (${SAME_BODY})
-               AND (i.stamp_o, i.stamp_r) > (records.stamp_o, records.stamp_r))`,
+   AND EXISTS (SELECT 1 FROM incoming i WHERE i.op = ? AND i.stream = ${prefix}stream AND i.pk_hash = ${prefix}pk_hash
+               AND NOT (${sameBody})
+               AND (i.stamp_o, i.stamp_r) > (${prefix}stamp_o, ${prefix}stamp_r))`,
         params: [connectionId, op, op],
       },
       {
@@ -242,11 +253,11 @@ export function mergeIncoming(
   }
   statements.push(
     {
-      sql: `INSERT INTO records (connection_id, stream, pk_hash, ${FIELDS.join(", ")}, body_bytes, first_o)
+      sql: `INSERT INTO ${records} (connection_id, stream, pk_hash, ${FIELDS.join(", ")}, body_bytes, first_o)
 SELECT ?, i.stream, i.pk_hash, ${FIELDS.map((f) => `i.${f}`).join(", ")}, ${STORED_BYTES},
        CASE WHEN (SELECT origin FROM write_ctx WHERE id = 1) = 'import' THEN NULL ELSE i.first_o END
  FROM incoming i
- WHERE i.op = ? AND NOT EXISTS (SELECT 1 FROM records r WHERE r.connection_id = ? AND r.stream = i.stream AND r.pk_hash = i.pk_hash)`,
+ WHERE i.op = ? AND NOT EXISTS (SELECT 1 FROM ${records} r WHERE r.connection_id = ? AND r.stream = i.stream AND r.pk_hash = i.pk_hash)`,
       params: [connectionId, op, connectionId],
     },
     { sql: "DELETE FROM incoming WHERE op = ?", params: [op] },

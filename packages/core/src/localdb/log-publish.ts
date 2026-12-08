@@ -1,3 +1,23 @@
+import { assertCertifiedBase } from "./log-finalized-view.js";
+import { suppressionCount } from "./log-owner-suppression.js";
+import {
+  attemptId,
+  attemptObjects,
+  clearAttempt,
+  readAttempt,
+  receiptMatchesAttempt,
+  retainAttempt,
+} from "./log-attempt.js";
+import {
+  logMember,
+  type StreamLogAttempt,
+  type StreamLogReplicationEvidence,
+} from "./log-replication-evidence.js";
+import {
+  onDeletePublicationGraceExpired,
+  withDeletePublicationFence,
+} from "./delete-epoch.js";
+import { AmbiguousRegistryReplyError } from "../stream-sync/ports.js";
 import {
   ConnectionEvidence,
   type ValidatedOutcome,
@@ -114,6 +134,7 @@ import { applyConnection } from "./apply.js";
 import {
   listStreamBlobs,
   streamsWithLocalBlobs,
+  spoolAttachments,
   uploadBlobs,
   type BlobDescriptor,
 } from "./blobs.js";
@@ -397,12 +418,15 @@ export async function publishLog(
     const clock = openPhases(deps);
     const diagnose = beginPublishDiagnostic(deps.db);
     try {
-      const interrupted = await publishRounds(
-        deps,
-        connectionId,
-        clock,
-        assertLive,
-      );
+      const interrupted = deps.replication
+        ? await publishReplicated(
+            deps,
+            deps.replication,
+            connectionId,
+            clock,
+            assertLive,
+          )
+        : await publishRounds(deps, connectionId, clock, assertLive);
       if (interrupted) return interrupted;
       return deps.queue.run(connectionId, "publish", () =>
         completedResults(insideQueue(deps, connectionId), connectionId, work),
@@ -708,6 +732,219 @@ async function expiredUnderQueue(
   });
 }
 
+/**
+ * Prepare and retain once under the connection's turn. Future passes look up
+ * the exact slot before attempting any transfer or submission.
+ */
+async function publishReplicated(
+  deps: LocalSyncDeps,
+  replication: StreamLogReplicationEvidence,
+  id: string,
+  clock: PhaseClock,
+  assertLive?: CheckPublicationFence,
+): Promise<readonly PublishResult[] | undefined> {
+  const heldAttempt = await deps.queue.run(id, "publish", async () => {
+    await assertLive?.();
+    const held = insideQueue(deps, id);
+    const prior = await readAttempt(held.db, id);
+    if (prior) return prior;
+    if (!replication.writer || !(await publicationClockReady(held, id)))
+      return null;
+    const turn = await snapshotRound(held, id, clock);
+    if (turn.kind !== "candidate") return null;
+    const { candidate } = turn;
+    const scope = logScope(candidate.connector, candidate.ns);
+    const control = controlScope(candidate.connector, candidate.ns);
+    const head = await held.registry.read(control);
+    const zero = `0x${"0".repeat(64)}`;
+    const spool = openSpool(held.db, id);
+    try {
+      await assertCertifiedBase(
+        held.db,
+        id,
+        candidate.generation,
+        candidate.state,
+      );
+      if (
+        candidate.createControl
+          ? head.found
+          : !head.found ||
+            head.deleted ||
+            head.version !== candidate.generation ||
+            head.dataHash.toLowerCase() !== candidate.controlDataHash
+      )
+        return null;
+      const metadata = {
+        ...candidate.metadata,
+        sizeBytes: candidate.cipher.length,
+      };
+      const metadataHash = await streamLogMetadataHash(
+        metadata,
+        held.streamCrypto,
+      );
+      const row: SignedBatchRow = {
+        scope,
+        dataHash: candidate.dataHash,
+        metadataHash,
+        metadata,
+        expectedVersion: String(candidate.position),
+        signature: await held.signer.signAddData({
+          ownerAddress: held.ownerAddress,
+          scope,
+          dataHash: candidate.dataHash,
+          metadataHash,
+          expectedVersion: BigInt(candidate.position),
+        }),
+        ...(candidate.position === 1
+          ? { expectedHeadAbsent: true }
+          : candidate.prevHash
+            ? { expectedHeadDataHash: candidate.prevHash }
+            : {}),
+      };
+      const keyCheck = await deriveKeyCheck(held.keys.namespaceHmac);
+      const hashes = await controlHashes(keccakOf(held.streamCrypto), keyCheck);
+      const creation = candidate.createControl
+        ? [await controlCreation(held, control, hashes)]
+        : [];
+      const slot = {
+        scope,
+        position: candidate.position,
+        generation: candidate.generation,
+        owner: held.ownerAddress,
+      };
+      const cutover = await replication.writer.cutover?.(slot);
+      const attempt: StreamLogAttempt = {
+        ...slot,
+        ...(cutover && { cutover }),
+        attemptId: attemptId(),
+        suppressionCount: await suppressionCount(held, id),
+        control: {
+          scope: control,
+          position: head.found ? head.version : 0,
+          dataHash: head.found ? head.dataHash : zero,
+          metadataHash: head.found ? head.metadataHash : zero,
+        },
+        request: {
+          ownerAddress: held.ownerAddress,
+          rows: [...creation, row],
+          requires: [],
+        },
+      };
+      checkBatchRoom(batchBounds(held.registry), attempt.request);
+      await spool.add(candidate.blobName, candidate.cipher);
+      await spoolAttachments(held, candidate.attachments, (key, bytes) =>
+        spool.add(key, bytes),
+      );
+      await retainAttempt(
+        held.db,
+        id,
+        attempt,
+        [...candidate.objects, ...spool.objects()],
+        await candidateAcknowledgements(held, id, candidate, "history"),
+      );
+      return attempt;
+    } finally {
+      await spool.discard();
+      await candidate.discard();
+    }
+  });
+  if (!heldAttempt) return undefined;
+  const selected = await replication.readSlot(
+    heldAttempt,
+    heldAttempt.attemptId,
+  );
+  if (selected.kind === "receipt") {
+    const receipt = selected.receipt;
+    if (
+      !logMember(receipt, heldAttempt, replication.environment) ||
+      !(await replication.verifyReceipt(receipt))
+    )
+      return undefined;
+    if (receipt.disposition) {
+      await applyConnection(deps, id);
+      return undefined;
+    }
+    if (!selected.retryable || !receiptMatchesAttempt(receipt, heldAttempt))
+      return undefined;
+  }
+  const writer = replication.writer;
+  if (!writer || selected.kind === "unknown") return undefined;
+  if ((await suppressionCount(deps, id)) !== heldAttempt.suppressionCount) {
+    if (selected.kind === "absent")
+      await deps.queue.run(id, "publish", async () => {
+        const current = await readAttempt(deps.db, id);
+        if (current?.attemptId === heldAttempt.attemptId)
+          await deps.db.batch(clearAttempt(id));
+      });
+    return undefined;
+  }
+  const [connection] = await deps.db.query<{
+    connector: string;
+    generation: number;
+  }>("SELECT connector,generation FROM connections WHERE connection_id=?", [
+    id,
+  ]);
+  if (
+    !connection ||
+    connection.generation !== heldAttempt.generation ||
+    (await hasDeleteIntent(deps, connection.connector)) ||
+    !(await writer.canSubmit(heldAttempt))
+  )
+    return undefined;
+
+  try {
+    const objects = await attemptObjects(deps.db, id);
+    if (objects.length === 0) return undefined;
+    await clock.time("segment-put", () =>
+      putSpooled(deps, heldAttempt.scope, objects, false),
+    );
+    await clock.time("registry-commit", () =>
+      withDeletePublicationFence(deps.db, connection.connector, async () => {
+        await assertLive?.();
+        if (
+          (await hasDeleteIntent(deps, connection.connector)) ||
+          (await suppressionCount(deps, id)) !== heldAttempt.suppressionCount ||
+          !(await writer.canSubmit(heldAttempt))
+        )
+          return;
+        const current = await readAttempt(deps.db, id);
+        if (current?.attemptId !== heldAttempt.attemptId) return;
+        const controller = new AbortController();
+        let unwatch: (() => void) | undefined;
+        const interrupted = new Promise<never>((_resolve, reject) => {
+          unwatch = onDeletePublicationGraceExpired(
+            deps.db,
+            connection.connector,
+            () => {
+              const error = new RegistryLogDeleteInterrupted(
+                "replication interrupted for a waiting delete",
+              );
+              controller.abort(error);
+              reject(error);
+            },
+          );
+        });
+        try {
+          await Promise.race([
+            writer.submit(heldAttempt, controller.signal),
+            interrupted,
+          ]);
+        } finally {
+          unwatch?.();
+        }
+      }),
+    );
+  } catch (error) {
+    if (!(
+      error instanceof AmbiguousRegistryReplyError ||
+      error instanceof StorageDeferredError ||
+      error instanceof SpooledObjectGoneError
+    ))
+      throw error;
+  }
+  return undefined;
+}
+
 async function publishRounds(
   deps: LocalSyncDeps,
   connectionId: string,
@@ -936,7 +1173,9 @@ async function putSpooled(
     while (!failure && next < objects.length) {
       const object = objects[next++]!;
       try {
-        const key = `${scope}/${object.name}`;
+        const key = object.name.includes("/")
+          ? object.name
+          : `${scope}/${object.name}`;
         if (checkExisting && (await deps.blobs.exists(key))) continue;
         await deps.blobs.put(key, await object.read());
       } catch (reason) {

@@ -1,6 +1,11 @@
+import { CursorExpiredError } from "../storage/pdpp-records/types.js";
 import { controlScope } from "@opendatalabs/personal-server-ts-stream-sync";
 import type { SqlReader } from "./driver.js";
-import { createRecordQuery, type RecordQuery } from "./query.js";
+import {
+  createRecordQuery,
+  type RecordQuery,
+  type RecordReadMode,
+} from "./query.js";
 
 /** Host authority for one registered PDPP connection and declared stream.
  * Null means unknown, deleted or unresolved; the database never infers a link.
@@ -17,8 +22,12 @@ export type ConnectionLink = (
 export function createLinkedRecordQuery(
   db: SqlReader,
   link: ConnectionLink,
+  finalized: RecordReadMode = false,
+  viewRevision?: (connectionId: string) => Promise<string>,
 ): RecordQuery {
-  const query = createRecordQuery(db);
+  const query = createRecordQuery(db, finalized);
+  const permanent =
+    finalized === "accepted" ? createRecordQuery(db, true) : query;
   const target = async (instance: string, stream: string) => {
     const resolved = link(instance, stream);
     if (!resolved || typeof resolved.namespace !== "string") return null;
@@ -28,10 +37,16 @@ export function createLinkedRecordQuery(
        AND NOT EXISTS (SELECT 1 FROM delete_intents WHERE connector=connections.connector)`,
       [id],
     );
-    return rows.length > 0 ? { id, generation: rows[0]!.generation } : null;
+    return rows.length > 0
+      ? {
+          id,
+          generation: rows[0]!.generation,
+          revision: await viewRevision?.(id),
+        }
+      : null;
   };
   const valid = async (
-    target: { id: string; generation: number },
+    target: { id: string; generation: number; revision?: string },
     instance: string,
     stream: string,
   ) => {
@@ -47,7 +62,8 @@ export function createLinkedRecordQuery(
       state?.control_state === "active" &&
       state.generation === target.generation &&
       current !== null &&
-      controlScope(current.connector, current.namespace) === target.id
+      controlScope(current.connector, current.namespace) === target.id &&
+      (!viewRevision || (await viewRevision(target.id)) === target.revision)
     );
   };
   return {
@@ -61,13 +77,38 @@ export function createLinkedRecordQuery(
       };
       const selected = await target(input.connectionId, input.stream);
       if (!selected) return none;
+      let cursor = input.cursor;
+      if (cursor && viewRevision) {
+        let parsed: unknown;
+        try {
+          parsed = JSON.parse(cursor);
+        } catch {
+          throw new CursorExpiredError();
+        }
+        if (
+          !Array.isArray(parsed) ||
+          parsed.length !== 2 ||
+          parsed[0] !== selected.revision ||
+          typeof parsed[1] !== "string"
+        )
+          throw new CursorExpiredError();
+        cursor = parsed[1];
+      }
       const page = await query.listRecords({
         ...input,
+        cursor,
         connectionId: selected.id,
       });
-      return (await valid(selected, input.connectionId, input.stream))
-        ? page
-        : none;
+      if (!(await valid(selected, input.connectionId, input.stream))) {
+        if (viewRevision) throw new CursorExpiredError();
+        return none;
+      }
+      return viewRevision && page.nextCursor
+        ? {
+            ...page,
+            nextCursor: JSON.stringify([selected.revision, page.nextCursor]),
+          }
+        : page;
     },
     async getRecord(input) {
       const selected = await target(input.connectionId, input.stream);
@@ -83,7 +124,7 @@ export function createLinkedRecordQuery(
     async changesSince(input) {
       const selected = await target(input.connectionId, input.stream);
       if (!selected) return "gone";
-      const page = await query.changesSince({
+      const page = await permanent.changesSince({
         ...input,
         connectionId: selected.id,
       });

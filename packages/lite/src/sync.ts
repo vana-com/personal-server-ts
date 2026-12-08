@@ -170,6 +170,8 @@ export interface PsLiteSyncOptions {
    * `createMemoryStreamSyncRegistry()`).
    */
   streamSyncRegistry?: StreamSyncRegistry;
+  /** Activated Stream Sync lifetimes require a verified ciphertext custody adapter. */
+  streamSyncReplication?: LocalSyncDeps["replication"];
   /** A custom registry must feed its trusted response time to this clock. */
   streamSyncStampClock?: StampClock;
   /** Host transport for encrypted parts, heads and run blobs. */
@@ -431,6 +433,10 @@ export async function createPsLiteSyncManager(
   streamSyncRead?: StreamSyncReadPort;
   getLocalSync(): Promise<LocalSync>;
 }> {
+  if (options.streamSyncReplication && !options.streamSyncBlobs)
+    throw new Error(
+      "Stream Sync replication requires a ciphertext custody adapter",
+    );
   const additionsTimeBudgetMs = options.additionsTimeBudgetMs ?? 10_000;
   const additionsByteBudget = options.additionsByteBudget ?? 8 * 1024 * 1024;
   if (
@@ -690,7 +696,10 @@ export async function createPsLiteSyncManager(
           network: streamSyncNet,
           deviceId: options.localDbDeviceId ?? options.serverAccount.address,
         },
-        { viewChanges: { recorder: viewChanges, logger } },
+        {
+          durableReplication: options.streamSyncReplication !== undefined,
+          viewChanges: { recorder: viewChanges, logger },
+        },
       );
       if (localDb) {
         localSyncDeps = {
@@ -698,6 +707,7 @@ export async function createPsLiteSyncManager(
           queue: connectionQueue(),
           ownerAddress: serverOwner.toLowerCase() as `0x${string}`,
           registry: streamSyncRegistry,
+          replication: options.streamSyncReplication,
           blobs:
             options.streamSyncBlobs ??
             createStorageStreamSyncBlobs(storageAdapter),

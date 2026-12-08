@@ -1,0 +1,146 @@
+import { expect, it, vi } from "vitest";
+import { encodeAbiParameters, keccak256, zeroHash } from "viem";
+import { createGatewayStreamLogEvidence } from "./log-gateway-evidence.js";
+
+const repeated = (pair: string) => `0x${pair.repeat(32)}` as const;
+const environment = {
+  origin: "https://gateway.test",
+  registry: `0x${"22".repeat(20)}` as const,
+  chainId: "14800",
+};
+const owner = `0x${"11".repeat(20)}` as const;
+const scope = "pdpp.fixture~.~log";
+const control = {
+  scope: "pdpp.fixture~",
+  version: "1",
+  dataHash: repeated("33"),
+  metadataHash: repeated("44"),
+};
+const member = {
+  scope,
+  version: "1",
+  dataHash: repeated("55"),
+  metadataHash: repeated("66"),
+  predecessor: {
+    scope,
+    version: "0",
+    dataHash: zeroHash,
+    metadataHash: zeroHash,
+  },
+};
+// Signed using the Gateway's replicationAcceptanceTypedData and
+// replicationDispositionTypedData with the fixture-only account.
+const acceptanceReceipt = {
+  environment,
+  protocolVersion: 1,
+  ownerAddress: owner,
+  writer: owner,
+  lifetime: control.scope,
+  control,
+  members: [member],
+  attemptId: repeated("77"),
+  acceptedAt: 1000,
+  signature:
+    "0xde3d40cdc0e35c3265ca8dd789648e9c984b55aac925f8ca6fd60824b5b53bdc709f795f257b7ecd1e0ce81387d3b188d067b15df07d992ed3b8a72b20b9f9ea1b",
+};
+const finalDisposition = {
+  kind: "finalized",
+  control,
+  blockNumber: "128",
+  blockHash: repeated("88"),
+  acceptanceHash:
+    "0xe46f421eefa077d6ca3b04203d93b2edc6d02dc574ad979c7ec4136bc0249bec",
+  signature:
+    "0x4d763a1f825535fb26bb8ea7e0281b8ef73b57309f73ccfb62f3d80dd171e825359b97605c0bd1cd91c3ade0d176af4cb3d6c86facd0e0ba065fe9624f9d77c11c",
+};
+
+it("authenticates the Gateway fixture, then checks both commitments at the pinned finalized block", async () => {
+  let finalHeight = 127n;
+  let changedBlock = false;
+  let wrongCommitment = false;
+  let signature = acceptanceReceipt.signature;
+  const readContract = vi.fn(
+    async ({ args }: { args: [string, string, bigint] }) => {
+      const row = args[1] === scope ? member : control;
+      return wrongCommitment
+        ? zeroHash
+        : keccak256(
+            encodeAbiParameters(
+              [{ type: "bytes32" }, { type: "bytes32" }],
+              [row.dataHash, row.metadataHash],
+            ),
+          );
+    },
+  );
+  const adapter = createGatewayStreamLogEvidence({
+    ...environment,
+    chainId: 14800,
+    gatewaySigner: "0x8fd379246834eac74B8419FfdA202CF8051F7A03",
+    inventory: {
+      async page() {
+        return {
+          data: {
+            dataPointId: repeated("00"),
+            ownerAddress: owner,
+            scope,
+            head: null,
+            versions: [
+              {
+                expectedVersion: "1",
+                dataHash: member.dataHash,
+                metadataHash: member.metadataHash,
+                status: "finalized",
+                addedAt: "2026-12-08T00:00:00.000Z",
+                isTombstone: false,
+                acceptanceReceipt: { ...acceptanceReceipt, signature },
+                finalDisposition,
+              },
+            ],
+          },
+          pagination: { limit: 1, nextAfter: null, hasMore: false },
+        };
+      },
+    },
+    rpc: {
+      async getChainId() {
+        return 14800;
+      },
+      async getBlock(input) {
+        return "blockTag" in input
+          ? { number: finalHeight, hash: repeated("99") }
+          : {
+              number: input.blockNumber,
+              hash: changedBlock ? repeated("99") : finalDisposition.blockHash,
+            };
+      },
+      readContract,
+    },
+    async writerAuthority() {
+      return "current";
+    },
+  });
+  const target = { owner, scope, generation: 1, position: 1 };
+  const result = await adapter.readSlot(target);
+  expect(result.kind).toBe("receipt");
+  if (result.kind !== "receipt")
+    throw new Error("fixture receipt did not verify");
+  expect(await adapter.verifyFinality(result.receipt)).toBe(false);
+  expect(readContract).not.toHaveBeenCalled();
+  finalHeight = 128n;
+  expect(await adapter.verifyFinality(result.receipt)).toBe(true);
+  expect(readContract).toHaveBeenCalledTimes(2);
+  expect(readContract).toHaveBeenCalledWith(
+    expect.objectContaining({
+      address: environment.registry,
+      blockNumber: 128n,
+      args: [owner, scope, 1n],
+    }),
+  );
+  wrongCommitment = true;
+  expect(await adapter.verifyFinality(result.receipt)).toBe(false);
+  wrongCommitment = false;
+  changedBlock = true;
+  expect(await adapter.verifyFinality(result.receipt)).toBe(false);
+  signature = `0x${"00".repeat(65)}`;
+  expect(await adapter.readSlot(target)).toEqual({ kind: "unknown" });
+});

@@ -1,3 +1,9 @@
+import { acceptedRevision } from "./log-accepted-read.js";
+import { adoptHeldGroup } from "./log-attempt.js";
+import type { StreamLogSlot } from "./log-replication-evidence.js";
+import { publishLog } from "./log-publish.js";
+import { suppressOwnerRecord } from "./log-owner-suppression.js";
+import { createOwnerRecordQuery } from "./log-preview.js";
 import {
   createStreamScopeResolver,
   manifestSourceStreams,
@@ -115,6 +121,8 @@ export interface LocalSync {
   readonly resolver: LocalResolver;
   readonly listing: LocalListing;
   readonly query: RecordQuery;
+  readonly ownerRecords: ReturnType<typeof createOwnerRecordQuery>;
+  reviveReplication(slot: StreamLogSlot, attemptId: string): Promise<boolean>;
   recordsFor(link: ConnectionLink): RecordQuery;
   changesFor(link: ConnectionLink): ReturnType<typeof createGrantHistory>;
   recordsForSource(
@@ -352,7 +360,9 @@ export function createLocalSync(
       });
     },
   };
-  const query = createRecordQuery(deps.db);
+  const finalized = deps.replication !== undefined;
+  const query = createRecordQuery(deps.db, finalized);
+  const ownerRecords = createOwnerRecordQuery(deps, createRecordQuery(deps.db));
   const makeDeleter = () =>
     createConnectionDeleter(deps, {
       ...(options.eraseLegacy && { eraseLegacy: options.eraseLegacy }),
@@ -725,6 +735,7 @@ export function createLocalSync(
     hasPendingPublication: (budget) =>
       background(async () => {
         const rows = await deps.db.query(`SELECT 1 FROM system_stream_outbox
+        UNION ALL SELECT 1 FROM log_attempts
         UNION ALL SELECT 1 FROM record_changes JOIN stream_state s
           ON s.connection_id=record_changes.connection_id AND s.stream=record_changes.stream
           WHERE record_changes.seq>s.publish_watermark AND ${ELIGIBLE_CHANGE}
@@ -752,8 +763,27 @@ export function createLocalSync(
       },
     },
     query,
-    recordsFor: (link) => createLinkedRecordQuery(readerOf(deps.db), link),
-    changesFor: (link) => createGrantHistory(readerOf(deps.db), link),
+    ownerRecords,
+    async reviveReplication(slot, attemptId) {
+      const id = await adoptHeldGroup(deps, slot, attemptId);
+      if (!id) return false;
+      await publishLog(deps, id);
+      return true;
+    },
+    recordsFor: (link) =>
+      createLinkedRecordQuery(
+        readerOf(deps.db),
+        link,
+        finalized ? "accepted" : false,
+        finalized ? (id) => acceptedRevision(deps, [id]) : undefined,
+      ),
+    changesFor: (link) =>
+      createGrantHistory(
+        readerOf(deps.db),
+        link,
+        finalized ? "accepted" : false,
+        finalized ? (ids) => acceptedRevision(deps, ids) : undefined,
+      ),
     recordsForSource: (input) =>
       sourceRecordReader(deps, currentStreamScopes, input),
     ownerRecordDelete: (link, artifactDigestFor) =>
@@ -765,6 +795,13 @@ export function createLocalSync(
           newRunId: deps.newOp,
           now: deps.now,
           artifactDigestFor,
+          ...(finalized && {
+            ownerView: {
+              getRecord: ownerRecords.getRecord,
+              suppress: (target, record) =>
+                suppressOwnerRecord(deps, target, record),
+            },
+          }),
         },
         link,
       ),
@@ -777,13 +814,24 @@ export function createLocalSync(
       streamsOf: async (connector) =>
         isReservedSystemConnector(connector)
           ? []
-          : // A stream whose delete floor reaches its head is `tombstoned` for
-            // reads (read-selection.ts), unless a load of a newer head of this
-            // generation has applied parts (`partialReadable`). One with no head
-            // yet and no floor is mid first load.
-            (
-              await readerOf(deps.db).query<{ stream: string }>(
-                `SELECT DISTINCT s.stream FROM stream_state s
+          : finalized
+            ? (
+                await readerOf(deps.db).query<{ stream: string }>(
+                  `SELECT DISTINCT h.stream FROM log_accepted_heads h JOIN connections c
+                ON c.connection_id=h.connection_id AND c.generation=h.generation
+                WHERE c.connector=? AND c.control_state='active' AND c.deleted_at IS NULL
+                AND NOT EXISTS (SELECT 1 FROM delete_intents d WHERE d.connector=c.connector)
+                ORDER BY h.stream`,
+                  [connector],
+                )
+              ).map((row) => row.stream)
+            : // A stream whose delete floor reaches its head is `tombstoned` for
+              // reads (read-selection.ts), unless a load of a newer head of this
+              // generation has applied parts (`partialReadable`). One with no head
+              // yet and no floor is mid first load.
+              (
+                await readerOf(deps.db).query<{ stream: string }>(
+                  `SELECT DISTINCT s.stream FROM stream_state s
                JOIN connections c ON c.connection_id = s.connection_id
               WHERE c.connector = ? AND c.control_state = 'active'
                 AND c.deleted_at IS NULL
@@ -795,9 +843,9 @@ export function createLocalSync(
                                    AND p.generation = c.generation
                                    AND p.version > s.last_delete_version))
               ORDER BY s.stream`,
-                [connector],
-              )
-            ).map((row) => row.stream),
+                  [connector],
+                )
+              ).map((row) => row.stream),
       connectors: async () =>
         (
           await readerOf(deps.db).query<{ connector: string }>(

@@ -1,3 +1,4 @@
+import type { StreamLogReplicationEvidence } from "./log-replication-evidence.js";
 import type { SourceDeleteAdmission } from "./source-delete-admission.js";
 import type { StampClock } from "../stream-sync/stamp-clock.js";
 import type { AttemptFailures } from "./partial-load.js";
@@ -42,6 +43,7 @@ export interface LocalSyncDeps {
   readonly resumeSourceDeletes?: () => Promise<void>;
   readonly ownerAddress: `0x${string}`;
   readonly registry: StreamSyncRegistry;
+  readonly replication?: StreamLogReplicationEvidence;
   readonly blobs: StreamSyncBlobs;
   readonly keys: StreamSyncKeyPorts;
   readonly signer: StreamSyncSigner;

@@ -155,6 +155,7 @@ export async function world(options: {
     deviceId: string,
     hooks: {
       beforePut?: (key: string) => Promise<void>;
+      replication?: LocalSyncDeps["replication"];
       saveWorkAdmission?: SaveWorkAdmission;
       /** Awaited before a blob is returned: stops an apply where it fetches. */
       beforeGet?: (key: string, signal?: AbortSignal) => Promise<void>;
@@ -204,7 +205,9 @@ export async function world(options: {
       const physical = raw.batch.bind(raw);
       raw.batch = (statements) => hooks.batch!(statements, physical);
     }
-    const db = await openLocalDb(raw, identity);
+    const db = await openLocalDb(raw, identity, {
+      durableReplication: hooks.replication !== undefined,
+    });
     drivers.push(db);
     const puts: string[] = [];
     const gets: string[] = [];
@@ -237,6 +240,7 @@ export async function world(options: {
       db,
       // Ordinary-path reference fixtures opt out; bootstrap tests opt in.
       bootstrapFirstLoad: false,
+      ...(hooks.replication && { replication: hooks.replication }),
       queue: connectionQueue(),
       registry: {
         ...registry,
@@ -356,6 +360,7 @@ export async function world(options: {
       const reopened = await openLocalDb(
         openBetterSqlite3(hooks.dbFile),
         identity,
+        { durableReplication: hooks.replication !== undefined },
       );
       drivers.push(reopened);
       const next: LocalSyncDeps = {

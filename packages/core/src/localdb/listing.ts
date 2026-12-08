@@ -175,9 +175,19 @@ export function createLocalListing(
        ${effectiveControl("connections")} AS control_state, deleted_at
        FROM connections ORDER BY connector, ns, connection_id`,
     );
-    const streams = await loadStreams(reads);
+    const streams = await loadStreams(
+      reads,
+      undefined,
+      false,
+      deps.replication ? "accepted" : undefined,
+    );
     const ownerStreams = includeIncomplete
-      ? await loadStreams(reads, undefined, true)
+      ? await loadStreams(
+          reads,
+          undefined,
+          true,
+          deps.replication ? "accepted" : undefined,
+        )
       : streams;
     const stamps = await reads.db.query<{
       connection_id: string;
@@ -185,7 +195,7 @@ export function createLocalListing(
       records: number;
       stamped_at: number | null;
     }>(
-      `SELECT connection_id, stream, COUNT(*) AS records, MAX(${SEEN_O}) AS stamped_at FROM records r
+      `SELECT connection_id, stream, COUNT(*) AS records, MAX(${SEEN_O}) AS stamped_at FROM ${deps.replication ? "log_accepted_records" : "records"} r
        ${progressive ? "WHERE NOT EXISTS (SELECT 1 FROM partial_hidden h WHERE h.connection_id=r.connection_id AND h.stream=r.stream AND h.pk_hash=r.pk_hash)" : ""}
        GROUP BY connection_id, stream`,
     );
