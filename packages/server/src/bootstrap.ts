@@ -18,7 +18,10 @@ import {
   type LogErasurePorts,
   type SqlDriver,
 } from "@opendatalabs/personal-server-ts-core/localdb";
-import { ProtocolError } from "@opendatalabs/personal-server-ts-core/errors";
+import {
+  ProtocolError,
+  ServerSigningUnavailableError,
+} from "@opendatalabs/personal-server-ts-core/errors";
 import {
   accountStorageModeFor,
   deleteCanonicalSource,
@@ -176,6 +179,7 @@ import {
   createSyncStorageAdapter,
   resolveVanaStorageEndpoint,
   type StorageCredentialProvider,
+  type StorageReadAuthorizer,
 } from "@opendatalabs/personal-server-ts-core/storage/adapters";
 import { createFilePendingBlobDeletionStore } from "./pending-blob-deletions.js";
 import { createFileUploadAttemptStore } from "./upload-attempts.js";
@@ -470,6 +474,11 @@ export interface CreateServerOptions {
    * backends (e.g. Google Drive). Refresh tokens remain in the host boundary.
    */
   storageCredentials?: StorageCredentialProvider;
+  /**
+   * Enclave profile only: signs the sandbox's storage reads (GET and HEAD) on
+   * its behalf, as the sandbox holds no key. Absent, enclave reads are refused.
+   */
+  storageReadAuthorizer?: StorageReadAuthorizer;
 }
 
 const DEFAULT_LOCAL_APPROVAL_PORT = 34127;
@@ -510,6 +519,22 @@ async function bootstrapServer(
   const logger = createLogger(config.logging);
   const startedAt = new Date();
   const isEnclave = options?.profile === "enclave";
+  // How this host's storage adapters sign reads. The enclave sandbox holds no
+  // key: the agent signs its reads, and a read the agent cannot sign goes
+  // unsigned (see `readClaims`). Elsewhere the server account is a key this
+  // host holds, so it also signs HEAD probes and bounded GETs.
+  const storageReads = isEnclave
+    ? {
+        readOnly: {
+          authorizeRead:
+            options?.storageReadAuthorizer ??
+            (async () => {
+              throw new ServerSigningUnavailableError();
+            }),
+        },
+        logger,
+      }
+    : { serverAccountKind: "server-key" as const, logger };
   // The host's own pool, closed at cleanup. An injected fetch belongs to its
   // caller.
   const keepAlive =
@@ -1094,7 +1119,7 @@ async function bootstrapServer(
           config,
           serverOwner: serverOwner!,
           serverAccount: serverAccount!,
-          reads: "signed",
+          ...storageReads,
           fetch: outboundFetch,
           storageCredentials: options?.storageCredentials,
           fallbackReadToVana: config.storage.backend === "gdrive",
@@ -1374,7 +1399,7 @@ async function bootstrapServer(
           config,
           serverOwner,
           serverAccount,
-          reads: isEnclave ? "public" : "signed",
+          ...storageReads,
           fetch: outboundFetch,
           storageCredentials: options?.storageCredentials,
           fallbackReadToVana: config.storage.backend === "gdrive",
@@ -1398,7 +1423,7 @@ async function bootstrapServer(
       config,
       serverOwner,
       serverAccount,
-      reads: isEnclave ? "public" : "signed",
+      ...storageReads,
       fetch: outboundFetch,
       storageCredentials: options?.storageCredentials,
       fallbackReadToVana: config.storage.backend === "gdrive",
@@ -1778,7 +1803,7 @@ async function bootstrapServer(
                   config,
                   serverOwner,
                   serverAccount,
-                  reads: "signed",
+                  ...storageReads,
                   fetch: outboundFetch,
                   storageCredentials: options?.storageCredentials,
                   fallbackReadToVana: config.storage.backend === "gdrive",

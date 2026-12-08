@@ -469,10 +469,16 @@ export async function createPsLiteSyncManager(
     );
   const uploadAttemptNamespace =
     options.uploadAttemptNamespace ?? options.stateStore.namespace;
+  const logger = createBrowserLogger(options.logger);
   const storageAdapter = createSyncStorageAdapter({
     config: options.config,
     serverOwner,
     serverAccount: syncAccount,
+    // The Lite server key signs locally; the owner sync signer is a host
+    // round trip, so with it the adapter's own probes and bounded reads stay
+    // unsigned.
+    serverAccountKind: options.ownerSyncSigner ? "owner-signer" : "server-key",
+    logger,
     audience: options.storageAudience,
     storageCredentials: options.storageCredentials,
     fallbackReadToVana: options.config.storage.backend === "gdrive",
@@ -534,7 +540,6 @@ export async function createPsLiteSyncManager(
         })
       : undefined;
   const cursor = createPsLiteSyncCursor(options.stateStore);
-  const logger = createBrowserLogger(options.logger);
   if (!uploadAttemptNamespace)
     logger.warn(
       {},

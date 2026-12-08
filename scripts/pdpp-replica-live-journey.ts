@@ -349,6 +349,7 @@ export async function openReplicaRuntime(init: Init) {
     config,
     serverOwner: init.owner,
     serverAccount: account,
+    serverAccountKind: "server-key",
   });
   const transport = createDpv2ReplicaTransport({
     finality: createReplicaFinalityHints({

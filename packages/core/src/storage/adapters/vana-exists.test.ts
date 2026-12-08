@@ -16,6 +16,7 @@ function adapter() {
       address: owner.address,
       signMessage: (message) => owner.signMessage({ message }),
     },
+    serverAccountKind: "owner-signer",
   });
 }
 

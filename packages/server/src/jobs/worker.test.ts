@@ -451,6 +451,9 @@ describe("executeJob", () => {
         "Content-Length": String(sealedBytes.byteLength),
       },
     });
+    expect((init.headers as Record<string, string>)["x-vana-grantee"]).toBe(
+      builder.address.toLowerCase(),
+    );
     expect((init as RequestInit & { duplex: string }).duplex).toBe("half");
     expect(init.body).toBeInstanceOf(Readable);
     expect(response).toEqual({
@@ -851,10 +854,68 @@ describe("executeJob", () => {
     }
   });
 
+  it("names the same verified grantee on a retry after a transient upload failure", async () => {
+    const fixture = await createFixture();
+    const signature = () =>
+      new Response(
+        JSON.stringify({ authorization: "Web3Signed result-signature" }),
+        { status: 200 },
+      );
+    fixture.resultUploadFetch.mockReset();
+    fixture.resultUploadFetch
+      .mockResolvedValueOnce(signature())
+      .mockResolvedValueOnce(new Response(null, { status: 503 }))
+      .mockResolvedValueOnce(signature())
+      .mockResolvedValueOnce(new Response(null, { status: 201 }));
+
+    await expectFailure(fixture, "RESULT_UPLOAD_FAILED", true);
+    await executeJob(fixture.envelope, fixture.deps);
+
+    const attempts = fixture.resultUploadFetch.mock.calls
+      .map(([, init]) => init as RequestInit)
+      .filter((init) => init.method === "PUT")
+      .map((init) => ({
+        grantee: (init.headers as Record<string, string>)["x-vana-grantee"],
+        body: init.body,
+      }));
+    expect(attempts).toHaveLength(2);
+    expect(attempts[0]!.body).not.toBe(attempts[1]!.body);
+    expect(attempts.map(({ grantee }) => grantee)).toEqual([
+      builder.address.toLowerCase(),
+      builder.address.toLowerCase(),
+    ]);
+    // The grantee is the request's builder, which the job auth binds.
+    expect(fixture.envelope.request.builder).toBe(builder.address);
+  });
+
+  it("ends the job when storage already holds another result or grantee for it", async () => {
+    const fixture = await createFixture();
+    fixture.resultUploadFetch.mockReset();
+    fixture.resultUploadFetch
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({ authorization: "Web3Signed result-signature" }),
+          { status: 200 },
+        ),
+      )
+      .mockResolvedValueOnce(
+        Response.json(
+          {
+            error: "JOB_RESULT_EXISTS",
+            message: "Job result already exists with a different grantee",
+          },
+          { status: 409 },
+        ),
+      );
+
+    await expectFailure(fixture, "RESULT_UPLOAD_FAILED", false);
+  });
+
   it.each([
     [413, "RESULT_TOO_LARGE", false],
     [500, "RESULT_UPLOAD_FAILED", true],
     [403, "RESULT_UPLOAD_FAILED", false],
+    [409, "RESULT_UPLOAD_FAILED", false],
   ] as const)(
     "maps storage status %i to %s (retryable=%s)",
     async (status, code, retryable) => {

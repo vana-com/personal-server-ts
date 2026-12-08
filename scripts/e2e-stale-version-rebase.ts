@@ -237,6 +237,7 @@ async function makeStoreSide(
     config,
     serverOwner,
     serverAccount,
+    serverAccountKind: "server-key",
   });
   const signer = createServerSigner(serverAccount, config.gateway);
   return {

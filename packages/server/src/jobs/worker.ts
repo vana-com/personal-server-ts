@@ -361,6 +361,10 @@ async function executeJobUnsafe(
       storageEndpoint: deps.resultUpload.storageEndpoint,
       path: uploadPath,
       authorization,
+      // The builder whose signature authorized this request and whose grant
+      // and registered key were verified above. It is part of the signed job
+      // request, so every attempt at this job names the same grantee.
+      grantee: request.builder,
       filePath: sealedPath,
       byteLength: resultSize,
     });
@@ -623,6 +627,8 @@ interface ResultUploadRequest {
   storageEndpoint: string;
   path: string;
   authorization: string;
+  /** Who besides the owner and the owner's servers may read the result. */
+  grantee: Address;
   filePath: string;
   byteLength: number;
 }
@@ -642,6 +648,7 @@ async function uploadResult(
         Authorization: request.authorization,
         "Content-Type": "application/octet-stream",
         "Content-Length": String(request.byteLength),
+        "x-vana-grantee": request.grantee.toLowerCase(),
       },
       body,
       duplex: "half",
@@ -663,6 +670,17 @@ async function uploadResult(
     throw new JobFailure(
       "RESULT_TOO_LARGE",
       "sealed result exceeds the 100 MB storage limit",
+      false,
+    );
+  }
+  // Result keys are write-once and every attempt seals afresh, so a stored
+  // result with other bytes or another grantee (an earlier attempt, perhaps
+  // by a build that sent none) can never be replaced. Final: a retry would
+  // get the same answer.
+  if (response.status === 409) {
+    throw new JobFailure(
+      "RESULT_UPLOAD_FAILED",
+      "a different result is already stored for this job",
       false,
     );
   }

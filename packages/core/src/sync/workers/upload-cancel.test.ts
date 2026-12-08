@@ -166,6 +166,7 @@ describe("attempt deadline closes the request in flight", () => {
         config,
         serverOwner: OWNER,
         serverAccount: account,
+        serverAccountKind: "owner-signer",
       }),
       gateway: withCancellableRegistration(
         createGatewayClient(registry.url),
@@ -208,6 +209,7 @@ describe("attempt deadline closes the request in flight", () => {
         config,
         serverOwner: OWNER,
         serverAccount: account,
+        serverAccountKind: "owner-signer",
       }),
       gateway: withCancellableRegistration(
         createGatewayClient(registry.url),
