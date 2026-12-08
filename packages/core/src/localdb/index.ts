@@ -6,6 +6,7 @@ export type {
   SqlValue,
 } from "./driver.js";
 export { readerOf } from "./driver.js";
+export { readState } from "./log-cutover-state.js";
 export { localDatabaseName } from "./name.js";
 export { LocalDbTooNew, migrate } from "./migrate.js";
 export { MIGRATIONS } from "./schema.js";

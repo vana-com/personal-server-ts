@@ -189,8 +189,12 @@ async function adoptWinner(
       params: [winner.lifetime, lost],
     },
     ...owed,
-    // Retired: apply, publish and delete skip the lost lifetime from here on.
-    rememberRetirement(lost),
+    // Retired: apply, publish and delete skip the lost lifetime from here on,
+    // and no read treats its copies as live (`published=1`, see `readState`).
+    {
+      sql: "INSERT OR IGNORE INTO log_cutovers (legacy_id,published) VALUES (?,1)",
+      params: [lost],
+    },
     {
       sql: "UPDATE connections SET control_state='foreign' WHERE connection_id=?",
       params: [lost],
@@ -218,6 +222,9 @@ async function adoptWinner(
  * and leave no winner: a final conflict always has one, and a conflict with
  * none named is only logged, never undone.
  */
+/** Lost lifetimes already reported as having no named successor. */
+const warnedNoSuccessor = new Set<string>();
+
 async function adoptWinnerIfLost(
   deps: LocalSyncDeps,
   id: string,
@@ -255,6 +262,8 @@ async function adoptWinnerIfLost(
   )
     return undefined;
   if (!winner) {
+    if (warnedNoSuccessor.has(lost)) return undefined;
+    warnedNoSuccessor.add(lost);
     deps.logger.warn(
       { connectionId: id, lost },
       "Stream Sync cutover lost the final conflict but the Gateway names no successor; the Gateway fences legacy writes at accept, so this is unexpected: check the Gateway",
@@ -465,6 +474,9 @@ export function createSeedReplicationLifetime(
             { connectionId: id, status: error.status },
             "Stream Sync cutover refused",
           );
+          // Too large is not a verdict on the data: plan a fresh request.
+          if (error.code === "request-too-large")
+            await deps.db.batch(clearAttempt(id));
           return { kind: "refused", code: "gateway-refused" };
         }
         if (error instanceof GatewayCutoverRefusedError) {
@@ -500,7 +512,17 @@ export async function discoverReplicationSuccessor(
   return deps.queue.run(id, "end", async () => {
     const prior = await successorId(deps.db, id);
     if (prior !== id)
-      return (await adoptWinnerIfLost(deps, id, expected)) ?? prior;
+      // Already switched: a Gateway outage must not break the caller, which
+      // asked only for the successor this device holds.
+      return (
+        (await adoptWinnerIfLost(deps, id, expected).catch((error: unknown) => {
+          deps.logger.warn(
+            { connectionId: id, error: String(error) },
+            "Stream Sync winner lookup is pending",
+          );
+          return undefined;
+        })) ?? prior
+      );
     if (await isSuccessor(deps.db, id)) return prior;
     if (!host) return id;
     const successor = await host.reads.successor(id);

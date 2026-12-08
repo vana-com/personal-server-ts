@@ -1639,18 +1639,20 @@ it("keeps a deterministic Gateway refusal terminal across reopening", async () =
   const { replication } = replicaLogFixture(w);
   const submit = vi
     .spyOn(replication.writer!, "submit")
-    .mockRejectedValue(new GatewayPublicationRefusedError(413));
+    .mockRejectedValue(
+      new GatewayPublicationRefusedError(403, "writer-unauthorised"),
+    );
   const writer = await w.device("writer", {
     replication,
     dbFile: tempDbFile(),
   });
   await writer.run("refusal", [{ stream: "s0", id: "retained" }]);
-  await expect(writer.sync.publishRun("refusal")).rejects.toThrow("HTTP 413");
+  await expect(writer.sync.publishRun("refusal")).rejects.toThrow("HTTP 403");
   const reopened = await writer.restart();
   await reopened.sync.drainReplicationAttempts();
   expect(submit).toHaveBeenCalledOnce();
   expect(
     await reopened.db.query("SELECT refused_status FROM log_attempts"),
     // A typed Gateway refusal is stored negated; a positive status is legacy.
-  ).toEqual([{ refused_status: -413 }]);
+  ).toEqual([{ refused_status: -403 }]);
 });

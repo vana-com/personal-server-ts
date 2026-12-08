@@ -149,7 +149,12 @@ export async function submitRetainedAttempt(
   try {
     await submit();
   } catch (error) {
-    if (error instanceof GatewayPublicationRefusedError)
+    // A 413 says only that this request was too large for this path. Parking
+    // it would stop the connection for good; the caller drops it and replans.
+    if (
+      error instanceof GatewayPublicationRefusedError &&
+      error.code !== "request-too-large"
+    )
       await db.batch([
         {
           sql: "UPDATE log_attempts SET refused_status=? WHERE connection_id=?",

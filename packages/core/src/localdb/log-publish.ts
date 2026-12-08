@@ -1,4 +1,5 @@
 import { discoverReplicationSuccessor } from "./log-cutover.js";
+import { GatewayPublicationRefusedError } from "./log-gateway-writer.js";
 import {
   isRetired,
   isSuccessor,
@@ -1198,7 +1199,13 @@ async function publishReplicated(
   } catch (error) {
     // The Gateway says this request can never fit its lock budget. Keeping it
     // would resend it forever, so drop it and surface the refusal.
-    if (error instanceof RegistryBatchLockLimitError)
+    // A 413 is dropped the same way: parked, it would never publish again,
+    // even once the limit is raised. The refusal is rethrown below.
+    if (
+      error instanceof RegistryBatchLockLimitError ||
+      (error instanceof GatewayPublicationRefusedError &&
+        error.code === "request-too-large")
+    )
       await dropAttempt(deps, id, heldAttempt.attemptId);
     if (!(
       error instanceof AmbiguousRegistryReplyError ||
