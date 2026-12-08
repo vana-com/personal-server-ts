@@ -931,18 +931,17 @@ async function listNotSharedScopes(
   return owned
     .filter(
       (summary) =>
-        (isReadableScopeEntry(summary.scope) &&
-          !isMemoryScope(summary.scope) &&
-          !resolveGrantForScope(connection, summary.scope) &&
-          // Only what bounded read can serve after approval. "ready" is the
-          // listing's own readiness: legacy `storage.hasScopeBlocks`, or, for a
-          // switched account, a scope the stream listing selected (the
-          // resolver's rule). "incomplete" is a switched account's live
-          // installed head whose import did not prove the source complete; MCP
-          // reads serve it. An "indexing" scope (legacy without block sidecars,
-          // or a first load still running) is not served, so not offered.
-          summary.dataStatus === "ready") ||
-        summary.dataStatus === "incomplete",
+        isReadableScopeEntry(summary.scope) &&
+        !isMemoryScope(summary.scope) &&
+        !resolveGrantForScope(connection, summary.scope) &&
+        // Only what bounded read can serve after approval. "ready" is the
+        // listing's own readiness: legacy `storage.hasScopeBlocks`, or, for a
+        // switched account, a scope the stream listing selected (the
+        // resolver's rule). "incomplete" is a switched account's live
+        // installed head whose import did not prove the source complete; MCP
+        // reads serve it. An "indexing" scope (legacy without block sidecars,
+        // or a first load still running) is not served, so not offered.
+        (summary.dataStatus === "ready" || summary.dataStatus === "incomplete"),
     )
     .sort((a, b) => (a.scope < b.scope ? -1 : a.scope > b.scope ? 1 : 0))
     .map((summary) => ({
