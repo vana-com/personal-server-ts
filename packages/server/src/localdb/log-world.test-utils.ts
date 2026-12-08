@@ -1,3 +1,13 @@
+import { randomBytes } from "node:crypto";
+import {
+  isStreamAead,
+  openBytes,
+  sealBytes,
+} from "../../../core/src/stream-sync/stream-aead.js";
+import {
+  decryptWithPassword,
+  encryptWithPassword,
+} from "@opendatalabs/vana-sdk/browser";
 import { testStampClock } from "../../../core/src/test-utils/stamp-clock.js";
 import type { DeleteDataPort } from "../../../core/src/ports/index.js";
 import type { SaveWorkAdmission } from "../../../core/src/localdb/save-work-admission.js";
@@ -93,6 +103,7 @@ export function tempDbFile(): string {
 
 export async function world(options: {
   streams: number;
+  realCiphertext?: boolean;
   publishWhileCollecting?: boolean;
   /** The registry's rule that refuses a stream row write beside a log row (default on). */
   connectionLogFence?: boolean;
@@ -290,9 +301,20 @@ export async function world(options: {
       ownerAddress: OWNER,
       keys: {
         namespaceHmac: async () => new Uint8Array(32),
-        encrypt: async (_s, b) => b,
-        encryptPart: async (_s, b) => b,
-        decrypt: async (_s, b) => b,
+        encrypt: async (_s, b) =>
+          options.realCiphertext
+            ? encryptWithPassword(b, "recovery fixture key")
+            : b,
+        encryptPart: async (_s, b) =>
+          options.realCiphertext || hooks.replication
+            ? sealBytes(new Uint8Array(32), b, randomBytes)
+            : b,
+        decrypt: async (_s, b) =>
+          isStreamAead(b)
+            ? openBytes(new Uint8Array(32), b)
+            : options.realCiphertext
+              ? decryptWithPassword(b, "recovery fixture key")
+              : b,
       },
       signer: { signAddData: async () => "0x00" },
       logger: { info: () => {}, warn: () => {} },

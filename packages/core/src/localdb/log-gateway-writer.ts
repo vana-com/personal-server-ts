@@ -37,26 +37,27 @@ export function createGatewayStreamLogWriter(input: {
     canSubmit: input.canSubmit,
     cutover: input.cutover,
     recoverHeldGroup: input.recoverHeldGroup,
-    async submit(attempt, signal) {
-      const uri = "/v1/data/batch";
+    async prepareBody(attempt, adopted) {
       const proof = await input.protocolProof(attempt);
       const { cutover } = attempt;
-      const rows = await Promise.all(
-        attempt.request.rows.map(async (row) => ({
-          ...row,
-          signature: await input.signer.signAddData({
-            ownerAddress: attempt.owner,
-            scope: row.scope,
-            dataHash: row.dataHash,
-            metadataHash: row.metadataHash,
-            expectedVersion: BigInt(row.expectedVersion),
-          }),
-        })),
-      );
-      const body = JSON.stringify({
+      const rows = adopted
+        ? await Promise.all(
+            attempt.request.rows.map(async (row) => ({
+              ...row,
+              signature: await input.signer.signAddData({
+                ownerAddress: attempt.owner,
+                scope: row.scope,
+                dataHash: row.dataHash,
+                metadataHash: row.metadataHash,
+                expectedVersion: BigInt(row.expectedVersion),
+              }),
+            })),
+          )
+        : attempt.request.rows;
+      return JSON.stringify({
         ownerAddress: attempt.owner,
         rows,
-        requires: [],
+        requires: attempt.request.requires,
         replication: {
           protocolVersion: 1,
           attemptId: attempt.attemptId,
@@ -70,6 +71,12 @@ export function createGatewayStreamLogWriter(input: {
           }),
         },
       });
+    },
+    async submit(attempt, signal) {
+      const uri = "/v1/data/batch";
+      const body = attempt.wireBody;
+      if (!body)
+        throw new Error("publish: replication request was not prepared");
       const authorization = await input.requestSigner.signRequest({
         aud: input.origin,
         method: "POST",

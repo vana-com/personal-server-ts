@@ -109,6 +109,8 @@ const dropRetainedPiecesSchema = [
 // Rewinding a current fixture removes every table introduced after the
 // historical version under test, including empty replication tables.
 const dropReplicationSchema = [
+  { sql: "DROP TABLE log_exact_run_publications" },
+  { sql: "ALTER TABLE runs DROP COLUMN end_sha256" },
   { sql: "DROP VIEW log_accepted_records" },
   { sql: "DROP VIEW log_accepted_changes" },
   { sql: "DROP VIEW log_accepted_heads" },

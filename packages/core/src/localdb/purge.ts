@@ -302,6 +302,10 @@ export async function purgeConnection(
     if (deps.replication)
       await writer.db.batch([
         ...clearAttempt(connectionId),
+        {
+          sql: "DELETE FROM log_exact_run_publications WHERE connection_id=?",
+          params: [connectionId],
+        },
         ...clearFinalized(connectionId),
         ...rebuildPreview(deps, connectionId, []),
       ]);

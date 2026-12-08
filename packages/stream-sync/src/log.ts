@@ -424,6 +424,8 @@ export interface LogPublicationDeclaration {
 
 export interface Segment<Op extends WireOperation = LogOperation> {
   readonly metadata?: LogPublicationDeclaration;
+  /** Digests of exact ENDs fully covered through this segment. */
+  readonly runEnds?: readonly `0x${string}`[];
   readonly format: LogFormat;
   readonly connector: string;
   readonly ns: string;
@@ -1237,11 +1239,28 @@ function streamsProblem(
 }
 
 function segmentProblem(value: Record<string, unknown>): string | null {
-  if (
-    !exactKeys(value, SEGMENT_FIELDS) &&
-    !exactKeys(value, [...SEGMENT_FIELDS, "metadata"].sort())
-  )
+  const hasRunEnds = hasOwn(value, "runEnds");
+  const optional = [
+    ...(hasOwn(value, "metadata") ? ["metadata"] : []),
+    ...(hasRunEnds ? ["runEnds"] : []),
+  ];
+  if (!exactKeys(value, [...SEGMENT_FIELDS, ...optional].sort()))
     return `fields must be exactly: ${SEGMENT_FIELDS.join(", ")}`;
+  if (hasRunEnds) {
+    const stamps = value["runEnds"];
+    if (
+      !hasOwn(value, "metadata") ||
+      !Array.isArray(stamps) ||
+      !stamps.length ||
+      stamps.some(
+        (stamp, i) =>
+          typeof stamp !== "string" ||
+          !/^0x[0-9a-f]{64}$/.test(stamp) ||
+          (i > 0 && stamps[i - 1] >= stamp),
+      )
+    )
+      return "runEnds must be a non-empty ordered set of SHA-256 digests";
+  }
   const v = value;
   if (typeof v["connector"] !== "string" || v["connector"] === "")
     return "connector must be non-empty";
@@ -1388,6 +1407,7 @@ function metaToWire(m: LogStreamMeta): Record<string, unknown> {
 function toWire(segment: WireSegment): Record<string, unknown> {
   return {
     ...(segment.metadata === undefined ? {} : { metadata: segment.metadata }),
+    ...(segment.runEnds && { runEnds: segment.runEnds }),
     base: segment.base,
     connector: segment.connector,
     format: segment.format,
@@ -1534,6 +1554,9 @@ export function decodeSegment(bytes: Uint8Array): DecodedSegment {
       ...(hasOwn(p, "metadata")
         ? { metadata: p["metadata"] as LogPublicationDeclaration }
         : {}),
+      ...(hasOwn(p, "runEnds") && {
+        runEnds: p["runEnds"] as WireSegment["runEnds"],
+      }),
       format: format as LogFormat,
       connector: p["connector"] as string,
       ns: p["ns"] as string,

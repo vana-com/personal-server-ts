@@ -57,6 +57,32 @@ export interface CycleScope {
   readonly connections: readonly string[];
 }
 
+/** Repay existing custody before selecting new work. Each invocation uses
+ * the normal per-connection publication queue and coalesces with its writer. */
+export async function drainReplicationAttempts(
+  deps: LocalSyncDeps,
+  assertLive?: CheckPublicationFence,
+): Promise<Map<string, EarlyPublish>> {
+  const outcomes = new Map<string, EarlyPublish>();
+  if (!deps.replication) return outcomes;
+  const attempts = await deps.db.query<{ connection_id: string }>(
+    "SELECT connection_id FROM log_attempts",
+  );
+  for (const { connection_id: id } of attempts) {
+    try {
+      await assertLive?.();
+      const published = await startBackgroundPhase(
+        deps.admitBackgroundPhase,
+        () => publishLog(deps, id, assertLive),
+      );
+      outcomes.set(id, { published, error: null });
+    } catch (error) {
+      outcomes.set(id, { published: [], error });
+    }
+  }
+  return outcomes;
+}
+
 /** What a connection's early publish did, before the cycle read the registry. */
 export interface EarlyPublish {
   readonly published: readonly PublishResult[];
@@ -81,7 +107,19 @@ export async function runCycle(
   onApply?: (outcome: ApplyOutcome) => void,
 ): Promise<CycleReport> {
   if (scope) return runScoped(deps, scope);
-  const early = made ?? (await publishEarly(deps, await earlyCandidates(deps)));
+  const recovered = made ? undefined : await drainReplicationAttempts(deps);
+  const candidates = await earlyCandidates(deps);
+  const early =
+    made ??
+    (await publishEarly(deps, {
+      active: candidates.active.filter(
+        ({ connectionId }) => !recovered?.has(connectionId),
+      ),
+      fresh: candidates.fresh.filter(
+        ({ connectionId }) => !recovered?.has(connectionId),
+      ),
+    }));
+  if (recovered) for (const [id, result] of recovered) early.set(id, result);
   // One listing after early publish, shared by bootstrap and all applies.
   const planned = { ...deps, deleteEpochs: await captureDeleteEpochs(deps.db) };
   return cycleOver(
@@ -193,11 +231,10 @@ async function runScoped(
 
 /**
  * What a caller that saved something awaits: the publication of what is
- * pending, ending at the registry commit. It is the cycle's early publish
- * alone. The cycle's listing and apply read the registry for what other
- * devices wrote, and nothing the save wrote waits for them: a commit makes it
- * durable. The sync manager's own cycle (the wake a run's rows raise, the
- * timer) runs the rest.
+ * pending. The replication writer can report verified Gateway acceptance
+ * and retains its attempt until verified final disposition. The unswitched
+ * log writer uses its registry commit. The sync manager wakes on new local
+ * work and retries anything that still awaits evidence.
  *
  * A pass the early publish cannot settle takes the whole cycle, with the early
  * publish's results already in hand: a connection that has an error or any

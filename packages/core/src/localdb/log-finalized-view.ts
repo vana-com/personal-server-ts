@@ -51,13 +51,14 @@ export async function assertCertifiedBase(
   generation: number,
   state: LogState,
 ) {
-  if (state.position === 0) return;
+  if (state.position === 0) return null;
   const [prior] = await db.query<{
     position: number;
     generation: number;
     data_hash: string;
+    metadata_hash: string;
   }>(
-    "SELECT position,generation,data_hash FROM log_final_slots WHERE connection_id=?",
+    "SELECT position,generation,data_hash,metadata_hash FROM log_final_slots WHERE connection_id=?",
     [id],
   );
   if (
@@ -69,6 +70,11 @@ export async function assertCertifiedBase(
       "Stream Sync replication requires a verified lifetime seed",
       1,
     );
+  return {
+    position: prior.position,
+    dataHash: prior.data_hash,
+    metadataHash: prior.metadata_hash,
+  };
 }
 
 export function clearFinalized(id: string): SqlStatement[] {

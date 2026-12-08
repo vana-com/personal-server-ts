@@ -34,6 +34,7 @@ const headSchema = commitments.extend({ deletedAt: timestamp.nullable() });
 const versionSchema = commitments.extend({
   addedAt: timestamp,
   isTombstone: z.boolean(),
+  metadata: z.unknown().optional(),
   acceptanceReceipt: z.unknown().optional(),
   finalDisposition: z.unknown().optional(),
 });

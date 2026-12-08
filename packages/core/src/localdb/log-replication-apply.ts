@@ -12,6 +12,7 @@ import {
   type Segment,
   type SegmentRef,
 } from "@opendatalabs/personal-server-ts-stream-sync";
+import { ciphertextLogMetadata } from "../stream-sync/log-metadata.js";
 import type { LocalSyncDeps } from "./deps.js";
 import { submitBatch, type SqlStatement } from "./driver.js";
 import type { LogApplyContext } from "./log-apply.js";
@@ -37,6 +38,7 @@ import { withOrigin } from "./merge.js";
 
 type FetchSegment = (
   member: StreamLogCommitment,
+  metadata: unknown,
 ) => Promise<{ segment: Segment; bytes: number }>;
 
 export async function applyReplicatedLog(
@@ -61,12 +63,14 @@ export async function applyReplicatedLog(
   let applied = 0;
   let dirty = false;
   const suppressed = await suppressedKeys(deps, connectionId);
-  const commit = (statements: readonly SqlStatement[]) =>
-    submitBatch(
+  const commit = async (statements: readonly SqlStatement[]) => {
+    await deps.replicationApplyFence?.();
+    return submitBatch(
       deps.db,
       withOrigin("remote", statements),
       evidence.checkpoint(),
     );
+  };
 
   if (
     lifetime.kind !== "active" ||
@@ -182,7 +186,7 @@ export async function applyReplicatedLog(
       break;
     if (!finalized && matches) continue;
 
-    const { segment, bytes } = await fetchSegment(member);
+    const { segment, bytes } = await fetchSegment(member, result.metadata);
     if (segment.generation !== context.generation || !segment.metadata) break;
     if (segment.base > position - 1) break;
     if (
@@ -248,7 +252,10 @@ export async function applyReplicatedLog(
       historyOnly ? { ...segment, streams: [] } : segment,
       {
         dataHash: current.dataHash,
-        blobName: segmentBlobName(current.dataHash),
+        blobName:
+          ciphertextLogMetadata(result.metadata, scope)?.cipherSha256.slice(
+            2,
+          ) ?? segmentBlobName(current.dataHash),
       },
       state,
       new Map(),
@@ -301,6 +308,10 @@ export async function applyReplicatedLog(
         member.dataHash,
         member.metadataHash,
       ),
+      ...(historyOnly ? [] : (segment.runEnds ?? [])).map((proof) => ({
+        sql: "INSERT OR IGNORE INTO log_exact_run_publications VALUES (?,?,?)",
+        params: [connectionId, context.generation, proof],
+      })),
       ...(await settleAttempt(deps.db, connectionId, receipt, !historyOnly)),
       ...rebuildPreview(deps, connectionId, previews),
     ]);

@@ -1,4 +1,5 @@
 import { logApplyWriter, recoverLogApply } from "./log-apply-journal.js";
+import { verifyRecoveredAttempts } from "./log-attempt.js";
 import type { SqlDriver } from "./driver.js";
 import { abandonedScratch, ensureScratch } from "./log-scratch.js";
 import { migrate } from "./migrate.js";
@@ -80,6 +81,7 @@ export async function openLocalDb(
   ]);
   await assertIdentity(driver, identity);
   if (!recoveredBeforeUpgrade) await recoverLogApply(driver);
+  await verifyRecoveredAttempts(driver, identity.owner);
   await driver.batch(abandonedScratch());
   const writer = logApplyWriter(driver);
   const views = options.viewChanges;

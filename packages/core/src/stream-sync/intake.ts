@@ -341,6 +341,29 @@ export interface RunPublicationStatus {
   readonly streams: readonly RunStreamPublication[];
 }
 
+/** Identity of the original END at the caller, across database lifetimes. */
+export interface ExactRunIdentity {
+  readonly runId: string;
+  readonly ownerAddress: string;
+  readonly connectionId: string;
+  readonly endSha256: string;
+}
+
+export type ExactRunEvidence =
+  | {
+      readonly state: "published" | "absent";
+      readonly identity: ExactRunIdentity;
+    }
+  | { readonly state: "unknown" };
+
+/** An absent answer requires an authority that fences a later acceptance. */
+export interface ExactRunEvidencePort {
+  lookupVerified(
+    identity: ExactRunIdentity,
+    signal?: AbortSignal,
+  ): Promise<ExactRunEvidence>;
+}
+
 /** The observation request is retained until every host has migrated to V1. */
 export type RunEndRequest = EndRequest | RawEndV1;
 
@@ -382,7 +405,15 @@ export interface ConnectionCheckpoint {
 export interface RunIntake {
   begin(runId: string, req: BeginRequest): Promise<BeginResponse>;
   batch(runId: string, req: BatchRequest): Promise<BatchResponse>;
-  end(runId: string, req: RunEndRequest): Promise<EndResponse>;
+  end(
+    runId: string,
+    req: RunEndRequest,
+    originalBytes?: Uint8Array,
+  ): Promise<EndResponse>;
+  exactRunPublication?(
+    identity: ExactRunIdentity,
+    signal?: AbortSignal,
+  ): Promise<ExactRunEvidence>;
   /** Give a local save's bounded settlement work priority on a serial host.
    * This changes admission order. It grants no run, write or publication authority.
    */

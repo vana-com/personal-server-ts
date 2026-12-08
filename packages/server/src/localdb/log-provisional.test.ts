@@ -1,3 +1,7 @@
+import { isStreamAead } from "../../../core/src/stream-sync/stream-aead.js";
+import { createHash } from "node:crypto";
+import { keccak256, stringToHex } from "viem";
+import { endRequest } from "../../../core/src/test-utils/run-end.js";
 import { AmbiguousRegistryReplyError } from "../../../core/src/stream-sync/ports.js";
 import type {
   StreamLogAttempt,
@@ -32,6 +36,8 @@ function fixtureEvidence(
       const control = w.gateway.versions.get(CONTROL)![0]!;
       return {
         kind: "receipt",
+        metadata: attempt?.request.rows.find((row) => row.scope === LOG)
+          ?.metadata,
         receipt: {
           environment: "test",
           owner: OWNER,
@@ -536,9 +542,11 @@ it("resends identical sealed bytes after exact absence is proven following resta
           return true;
         },
         async submit(attempt) {
-          const key = w.innerBlobs
-            .keys()
-            .find((key) => key.startsWith(LOG + "/s-"))!;
+          const metadata = attempt.request.rows.find(
+            (row) => row.scope === LOG,
+          )?.metadata;
+          if (metadata?.v !== 3) throw new Error("missing ciphertext metadata");
+          const key = `${LOG}/${metadata.cipherSha256.slice(2)}`;
           submitted.push({ attempt, sealed: (await w.innerBlobs.get(key))! });
           if (!accept)
             throw new AmbiguousRegistryReplyError(
@@ -605,4 +613,224 @@ it("sends nothing when SQLite rejects the attempt custody commit", async () => {
   await device.sync.publishRun("seed");
   expect(submits).toBeGreaterThan(0);
   expect(await device.db.query("SELECT 1 FROM log_attempts")).toHaveLength(1);
+});
+
+it("locates a replicated head by its signed ciphertext digest and rejects substituted bytes", async () => {
+  const w = await world({ streams: 1, realCiphertext: true });
+  const attempts = new Map<number, StreamLogAttempt>();
+  const evidence = fixtureEvidence(w, { finalizedThrough: 0 }, attempts);
+  const writer = await w.device("writer", {
+    replication: {
+      ...evidence,
+      writer: {
+        async canSubmit() {
+          return true;
+        },
+        async submit(attempt) {
+          attempts.set(attempt.position, attempt);
+          for (const row of attempt.request.rows)
+            w.gateway.write(row.scope, row);
+        },
+      },
+    },
+  });
+  await writer.run("seal", [{ stream: "s0", id: "row" }]);
+  await writer.sync.publishRun("seal");
+  const metadata = attempts
+    .get(1)
+    ?.request.rows.find((row) => row.scope === LOG)?.metadata;
+  expect(metadata).toMatchObject({ v: 3, cipherSha256: /^0x[0-9a-f]{64}$/ });
+  if (metadata?.v !== 3) throw new Error("missing ciphertext metadata");
+  const address = `${LOG}/${metadata.cipherSha256.slice(2)}`;
+  const cipher = await w.innerBlobs.get(address);
+  expect(cipher?.length).toBe(metadata.sizeBytes);
+  expect(isStreamAead(cipher!)).toBe(true);
+
+  const reader = await w.device("reader", { replication: evidence });
+  await reader.sync.apply();
+  const row = { connectionId: CONNECTION_ID, stream: "s0", recordKey: "row" };
+  expect(reader.gets).toContain(address);
+  expect(await reader.sync.ownerRecords.getRecord(row)).toMatchObject({
+    confirmation: "provisional",
+  });
+
+  const substitute = cipher!.slice();
+  substitute[0] = substitute[0]! ^ 1;
+  await w.innerBlobs.put(address, substitute);
+  const cold = await w.device("cold", { replication: evidence });
+  await expect(cold.sync.apply()).rejects.toThrow("ciphertext differs");
+  expect(await cold.sync.ownerRecords.getRecord(row)).toBeNull();
+});
+
+it("answers an exact END query on a fresh database from verified evidence", async () => {
+  const w = await world({ streams: 1 });
+  const identity = {
+    runId: "original",
+    ownerAddress: OWNER,
+    connectionId: CONNECTION_ID,
+    endSha256: `0x${"12".repeat(32)}`,
+  };
+  let state: "published" | "absent" | "unknown" = "unknown";
+  let unavailable = false;
+  const cold = await w.device("cold", {
+    replication: {
+      ...fixtureEvidence(w, { finalizedThrough: 0 }),
+      exactRunEvidence: {
+        async lookupVerified() {
+          if (unavailable) throw new Error("Gateway unavailable");
+          return state === "unknown" ? { state } : { state, identity };
+        },
+      },
+    },
+  });
+  expect(await cold.sync.intake.exactRunPublication!(identity)).toEqual({
+    state: "unknown",
+  });
+  state = "published";
+  expect(await cold.sync.intake.exactRunPublication!(identity)).toEqual({
+    state,
+    identity,
+  });
+  expect(
+    await cold.sync.intake.exactRunPublication!({
+      ...identity,
+      endSha256: `0x${"13".repeat(32)}`,
+    }),
+  ).toEqual({ state: "unknown" });
+  state = "absent";
+  expect(await cold.sync.intake.exactRunPublication!(identity)).toEqual({
+    state,
+    identity,
+  });
+  unavailable = true;
+  expect(await cold.sync.intake.exactRunPublication!(identity)).toEqual({
+    state: "unknown",
+  });
+});
+
+it("proves the original noncanonical END bytes from a Gateway-accepted segment on a cold database", async () => {
+  const w = await world({ streams: 1, realCiphertext: true });
+  const attempts = new Map<number, StreamLogAttempt>();
+  const state = { finalizedThrough: 0 };
+  const evidence = fixtureEvidence(w, state, attempts);
+  const writer = await w.device("writer", {
+    replication: {
+      ...evidence,
+      writer: {
+        async canSubmit() {
+          return true;
+        },
+        async submit(attempt) {
+          const log = attempt.request.rows.find((row) => row.scope === LOG)!;
+          const metadata = log.metadata!;
+          expect(Object.keys(metadata).sort()).toEqual(
+            "cipherSha256,collectedAt,maxRunStamp,runStampsDigest,scope,sizeBytes,v".split(
+              ",",
+            ),
+          );
+          const canonical = JSON.stringify(
+            Object.fromEntries(
+              Object.keys(metadata)
+                .sort()
+                .map((key) => [key, metadata[key as keyof typeof metadata]]),
+            ),
+          );
+          expect(log.metadataHash).toBe(keccak256(stringToHex(canonical)));
+          attempts.set(attempt.position, attempt);
+          for (const row of attempt.request.rows)
+            w.gateway.write(row.scope, row);
+        },
+      },
+    },
+  });
+  await writer.begin("exact-end");
+  await writer.sync.intake.batch("exact-end", {
+    batch: 0,
+    records: [{ stream: "s0", data: { id: "row" } }],
+  });
+  const end = endRequest({ lastBatch: 0, streams: ["s0"], live: ["s0"] });
+  const bytes = new TextEncoder().encode(JSON.stringify(end, null, 2) + "\n");
+  const identity = {
+    runId: "exact-end",
+    ownerAddress: OWNER,
+    connectionId: CONNECTION_ID,
+    endSha256: `0x${createHash("sha256").update(bytes).digest("hex")}`,
+  };
+  await writer.sync.intake.end("exact-end", end, bytes);
+  const cold = await w.device("cold", { replication: evidence });
+  expect(await cold.sync.intake.exactRunPublication!(identity)).toEqual({
+    state: "unknown",
+  });
+  await writer.sync.publishRun("exact-end");
+  expect(await cold.sync.intake.exactRunPublication!(identity)).toEqual({
+    state: "published",
+    identity,
+  });
+  expect(
+    await cold.sync.intake.exactRunPublication!({
+      ...identity,
+      endSha256: `0x${"0".repeat(64)}`,
+    }),
+  ).toEqual({ state: "unknown" });
+  state.finalizedThrough = 1;
+  await cold.sync.apply();
+  // An independently finalized receipt remains queryable from local evidence
+  // after the covered ciphertext has left the live inventory's recovery tail.
+  for (const key of w.innerBlobs.keys()) w.innerBlobs.delete(key);
+  expect(await cold.sync.intake.exactRunPublication!(identity)).toEqual({
+    state: "published",
+    identity,
+  });
+});
+
+it("a former leader cannot settle a replay after a new leader takes over", async () => {
+  const w = await world({ streams: 1 });
+  const attempts = new Map<number, StreamLogAttempt>();
+  const evidence = fixtureEvidence(w, { finalizedThrough: 1 }, attempts);
+  let owner = 1;
+  let canSubmit = false;
+  let loseDuringRead = true;
+  let submissions = 0;
+  const device = await w.device("writer", {
+    dbFile: tempDbFile(),
+    async beforeGet(key) {
+      if (loseDuringRead && key.startsWith(LOG + "/")) {
+        owner = 2;
+        loseDuringRead = false;
+      }
+    },
+    replication: {
+      ...evidence,
+      writer: {
+        async canSubmit() {
+          return canSubmit;
+        },
+        async submit(attempt) {
+          submissions++;
+          attempts.set(attempt.position, attempt);
+          for (const row of attempt.request.rows)
+            w.gateway.write(row.scope, row);
+        },
+      },
+    },
+  });
+  await device.run("replay", [{ stream: "s0", id: "row" }]);
+  await device.sync.publishRun("replay");
+  const reopened = await device.restart();
+  const assertLeader = (leader: number) => async () => {
+    if (owner !== leader) throw new Error("expired writer lease");
+  };
+  canSubmit = true;
+  await reopened.sync.drainReplicationAttempts(assertLeader(1));
+  expect(submissions).toBe(1);
+  expect(await reopened.db.query("SELECT 1 FROM log_attempts")).toHaveLength(1);
+  expect(await reopened.db.query("SELECT 1 FROM log_final_slots")).toHaveLength(
+    0,
+  );
+  await reopened.sync.drainReplicationAttempts(assertLeader(2));
+  expect(submissions).toBe(1);
+  expect(await reopened.db.query("SELECT 1 FROM log_attempts")).toHaveLength(0);
+  expect(await reopened.db.query("SELECT 1 FROM log_final_slots")).toHaveLength(
+    1,
+  );
 });

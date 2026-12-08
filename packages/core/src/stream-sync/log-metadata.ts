@@ -4,6 +4,8 @@ import {
   type WireEntry,
   type SnapshotPartRef,
 } from "@opendatalabs/personal-server-ts-stream-sync";
+import { sha256 } from "@noble/hashes/sha2";
+import { bytesToHex } from "@noble/hashes/utils";
 import { nobleStreamCrypto, type StreamCryptoPort } from "./crypto-port.js";
 
 export interface RunStampDeclaration {
@@ -16,9 +18,49 @@ export interface StreamLogDeclaration extends RunStampDeclaration {
   readonly scope: string;
   readonly collectedAt: string;
 }
-export type StreamLogMetadata = StreamLogDeclaration & {
+export type CiphertextLogMetadata = Omit<StreamLogDeclaration, "v"> & {
+  readonly v: 3;
+  readonly cipherSha256: `0x${string}`;
   readonly sizeBytes: number;
 };
+
+export type StreamLogMetadata =
+  | (StreamLogDeclaration & { readonly sizeBytes: number })
+  | CiphertextLogMetadata;
+
+export const ciphertextSha256 = (bytes: Uint8Array): `0x${string}` =>
+  `0x${bytesToHex(sha256(bytes))}`;
+
+export function ciphertextLogMetadata(
+  value: unknown,
+  scope: string,
+): CiphertextLogMetadata | undefined {
+  if (
+    value === null ||
+    typeof value !== "object" ||
+    !("v" in value) ||
+    value.v !== 3
+  )
+    return undefined;
+  const m = value as Partial<CiphertextLogMetadata>;
+  if (
+    Object.keys(m).sort().join(",") !==
+      "cipherSha256,collectedAt,maxRunStamp,runStampsDigest,scope,sizeBytes,v" ||
+    m.scope !== scope ||
+    typeof m.cipherSha256 !== "string" ||
+    !/^0x[0-9a-f]{64}$/.test(m.cipherSha256) ||
+    !Number.isSafeInteger(m.sizeBytes) ||
+    m.sizeBytes! <= 0 ||
+    typeof m.collectedAt !== "string" ||
+    !Number.isFinite(Date.parse(m.collectedAt)) ||
+    !Number.isSafeInteger(m.maxRunStamp) ||
+    m.maxRunStamp! < 0 ||
+    typeof m.runStampsDigest !== "string" ||
+    !/^0x[0-9a-f]{64}$/.test(m.runStampsDigest)
+  )
+    throw new Error("invalid ciphertext log metadata");
+  return m as CiphertextLogMetadata;
+}
 
 export function streamLogRunStamps(
   operations: readonly (WireOperation | WireEntry)[],

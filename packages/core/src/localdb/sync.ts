@@ -43,6 +43,7 @@ import {
 import { bootstrapConnections } from "./bootstrap.js";
 import { createBlobStore, type BlobStore } from "./blobs.js";
 import {
+  drainReplicationAttempts,
   runCycle,
   runPublish,
   runPublishConnection,
@@ -98,6 +99,7 @@ import {
   type BackgroundWaitBudget,
   type SaveWorkAdmission,
 } from "./save-work-admission.js";
+import { lookupExactRunPublication } from "./exact-run-publication.js";
 import { createRunIntakeStore } from "./run-intake.js";
 import {
   createOwnerRecordDelete,
@@ -122,6 +124,9 @@ export interface LocalSync {
   readonly listing: LocalListing;
   readonly query: RecordQuery;
   readonly ownerRecords: ReturnType<typeof createOwnerRecordQuery>;
+  /** Repay attempts on a reopened writer. Pass the current leader fence
+   * when ownership can change without closing the underlying database. */
+  drainReplicationAttempts(assertLive?: () => Promise<unknown>): Promise<void>;
   reviveReplication(slot: StreamLogSlot, attemptId: string): Promise<boolean>;
   recordsFor(link: ConnectionLink): RecordQuery;
   changesFor(link: ConnectionLink): ReturnType<typeof createGrantHistory>;
@@ -331,12 +336,12 @@ export function createLocalSync(
       await checkRun(runId);
       return intake().batch(runId, req);
     },
-    async end(runId, req) {
+    async end(runId, req, originalBytes) {
       const receipt = await readEndReceipt(deps.db, runId);
       if (receipt) return { ...receipt, stuck: false };
       await checkRun(runId);
       // The store owns the atomic merge/checkpoint rule, including retry_pending.
-      const result = await endStore.end(runId, req);
+      const result = await endStore.end(runId, req, originalBytes);
       bindings.delete(runId);
       return { ...result, stuck: false };
     },
@@ -348,6 +353,8 @@ export function createLocalSync(
     checkpoint(connector) {
       return intake().checkpoint(connector);
     },
+    exactRunPublication: (identity, signal) =>
+      lookupExactRunPublication(deps, identity, signal),
     async publicationStatus(runId, binding) {
       if (
         binding?.owner !== undefined &&
@@ -764,6 +771,12 @@ export function createLocalSync(
     },
     query,
     ownerRecords,
+    async drainReplicationAttempts(assertLive) {
+      await drainReplicationAttempts(deps, async () => {
+        if (closed) throw new RunIntakeError("lease_lost");
+        await assertLive?.();
+      });
+    },
     async reviveReplication(slot, attemptId) {
       const id = await adoptHeldGroup(deps, slot, attemptId);
       if (!id) return false;
