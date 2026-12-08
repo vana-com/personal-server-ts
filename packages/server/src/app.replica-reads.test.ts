@@ -169,8 +169,30 @@ function host({
       hasMore: false,
     });
   });
+  const ownerRecordsFor = vi.fn((link: ConnectionLink) => ({
+    getRecord: async (input: Parameters<RecordQuery["getRecord"]>[0]) => {
+      const row = await recordsFor(link).getRecord(input);
+      return (
+        row && { ...row, confirmation: "local" as const, acceptedAt: null }
+      );
+    },
+    listRecords: async (name: string, options: { instanceIds: string[] }) => {
+      const page = await changesFor(link)(name, options);
+      return {
+        ...page,
+        data: page.data.map((row) => ({
+          ...row,
+          ownerConfirmation: {
+            confirmation: "local" as const,
+            acceptedAt: null,
+          },
+        })),
+      };
+    },
+  }));
   const localSync = vi.fn(
-    async () => ({ recordsFor, changesFor }) as unknown as LocalSync,
+    async () =>
+      ({ recordsFor, changesFor, ownerRecordsFor }) as unknown as LocalSync,
   );
   const legacyReads = vi.fn((reader: "owner" | "grant") =>
     receiver.readStore({ reader }),
@@ -282,6 +304,7 @@ function host({
     localRows,
     recordsFor,
     changesFor,
+    ownerRecordsFor,
     localSync,
     legacyReads,
     get,
@@ -698,6 +721,29 @@ describe("createApp with an enabled replica receiver", () => {
 });
 
 describe("createApp switched records require the host connection-link capability", () => {
+  it("preserves the exact grant record JSON and never selects the owner view", async () => {
+    const h = host({ local: "linked" });
+    const path = `/v1/streams/${stream}/records`;
+    const point = await h.get("app", `${path}/local-key`);
+    expect(point.status).toBe(200);
+    expect(JSON.stringify(point.body)).toBe(
+      JSON.stringify({
+        object: "record",
+        id: "local-key",
+        instance_id: instance,
+        stream,
+        data: { id: "local-key", day: "2026-08-02", score: 90 },
+      }),
+    );
+
+    const page = await h.get("app", path);
+    expect(page.status).toBe(200);
+    expect(JSON.stringify(page.body.data)).toBe(
+      `[${JSON.stringify(point.body)}]`,
+    );
+    expect(h.ownerRecordsFor).not.toHaveBeenCalled();
+  });
+
   it.each(["missing-link", "linked", "unresolved"] as const)(
     "keeps populated legacy rows out of %s reads",
     async (local) => {
@@ -739,7 +785,15 @@ describe("createApp switched records require the host connection-link capability
           "local-key",
         ]);
         expect(point.status).toBe(200);
-        expect(point.body.id).toBe("local-key");
+        expect(point.body).toMatchObject({
+          id: "local-key",
+          confirmation: "local",
+          acceptedAt: null,
+        });
+        expect(page.body.data[0]).toMatchObject({
+          confirmation: "local",
+          acceptedAt: null,
+        });
         expect(h.recordsFor).toHaveBeenCalled();
       } else {
         expect(page.status).toBe(200);

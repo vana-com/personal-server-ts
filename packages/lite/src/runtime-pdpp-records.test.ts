@@ -136,6 +136,10 @@ describe("GET /v1/streams/:stream/records on the Lite runtime", () => {
       "p1",
       "p2",
     ]);
+    expect(body.data[0]).toMatchObject({
+      confirmation: "finalized",
+      acceptedAt: null,
+    });
     expect(body.has_more).toBe(true);
     expect(typeof body.next_cursor).toBe("string");
   });
@@ -231,13 +235,16 @@ describe("PDPP-Version negotiation on both hosts", () => {
       });
     }) as LocalSync["recordsFor"];
     // Owner lists read the frozen history (spec-core §8 "Stable sort").
-    counted.changesFor = ((link: Parameters<LocalSync["changesFor"]>[0]) => {
-      const history = base.changesFor(link);
-      return (...args: Parameters<typeof history>) => {
-        calls.queries++;
-        return history(...args);
+    counted.ownerRecordsFor = (link) => {
+      const owner = base.ownerRecordsFor(link);
+      return {
+        ...owner,
+        listRecords: (...args) => {
+          calls.queries++;
+          return owner.listRecords(...args);
+        },
       };
-    }) as LocalSync["changesFor"];
+    };
     return { local: counted, calls };
   }
 

@@ -1,7 +1,8 @@
-import type { OwnerRecordDeleteResult } from "../localdb/index.js";
+import type { OwnerRecord, OwnerRecordDeleteResult } from "../localdb/index.js";
 import {
   listPdppRecords,
   resolveOwnerSource,
+  finalizedWithoutReceipt,
   localRecord,
   localRecordJson,
   servedRecordJson,
@@ -255,6 +256,10 @@ export interface PdppRecordsRouteDeps {
    * when current records cannot answer exactly. No legacy or current-only
    * approximation may substitute for an unavailable historical body. */
   recordHistory?: RecordHistory;
+  ownerRecordList?: RecordHistory;
+  ownerRecordGet?(
+    input: Parameters<RecordQuery["getRecord"]>[0],
+  ): Promise<OwnerRecord | null>;
   /** A host can link a granted stream to a complete canonical copy. */
   grantRecordReader?: GrantRecordReader;
   /** Writes and write-side lookups. Reads go through `reads`. */
@@ -1393,6 +1398,7 @@ export function pdppRecordsRoutes(deps: PdppRecordsRouteDeps): Hono {
           accountMode: deps.accountStorageMode,
           recordQuery: deps.recordQuery,
           recordHistory: deps.recordHistory,
+          ownerRecordList: deps.ownerRecordList,
           grantRecordReader: deps.grantRecordReader,
           declarations: deps.declarations,
           ownerInstances,
@@ -1504,26 +1510,40 @@ export function pdppRecordsRoutes(deps: PdppRecordsRouteDeps): Hono {
       if (localQuery || linked) {
         const find = async (
           query: RecordQuery,
+          ownerGet?: PdppRecordsRouteDeps["ownerRecordGet"],
         ): Promise<LocalRecord | undefined> => {
           for (const instance of effectiveInstanceIds) {
-            const record = await query.getRecord({
-              connectionId: instance,
-              stream,
-              recordKey,
-            });
+            const input = { connectionId: instance, stream, recordKey };
+            const ownerRecord = ownerGet ? await ownerGet(input) : null;
+            const record = ownerGet
+              ? ownerRecord
+              : await query.getRecord(input);
             if (record) {
               const row = localRecord(instance, record);
               if (
                 recordWithinGrantTimeConstraint(row.data, scope.streamGrant)
               ) {
-                return row;
+                if (tokenKind === "client") return row;
+                return {
+                  ...row,
+                  ownerConfirmation: ownerRecord
+                    ? {
+                        confirmation: ownerRecord.confirmation,
+                        acceptedAt: ownerRecord.acceptedAt,
+                      }
+                    : finalizedWithoutReceipt,
+                };
               }
             }
           }
         };
         const found = linked
           ? await linked(({ recordQuery }) => find(recordQuery))
-          : localQuery && (await find(localQuery));
+          : localQuery &&
+            (await find(
+              localQuery,
+              tokenKind === "owner" ? deps.ownerRecordGet : undefined,
+            ));
         if (!found) throw new PdppError("not_found", "Record not found");
         const response = c.json(
           localRecordJson(
