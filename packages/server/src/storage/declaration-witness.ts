@@ -1,19 +1,49 @@
 import { createHash } from "node:crypto";
-import { statSync } from "node:fs";
+import { readFileSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { performance } from "node:perf_hooks";
 import Database from "better-sqlite3";
 import {
+  witnessLocalStream,
+  type SqlReader,
+} from "@opendatalabs/personal-server-ts-core/localdb";
+import { ServerConfigSchema } from "@opendatalabs/personal-server-ts-core/schemas";
+import { streamSyncNetwork } from "@opendatalabs/personal-server-ts-core/stream-sync";
+import {
+  createModeAuthority,
+  normalizeOwner,
+} from "@opendatalabs/personal-server-ts-core/sync/account-mode";
+import {
+  compileDeclarationWitness,
   DeclarationWitnessSchemaError,
   fromSyncRecordStore,
   witnessDeclarationUpgrade,
   type DeclarationWitnessResult,
 } from "@opendatalabs/personal-server-ts-core/storage/pdpp-records";
+import { createFileModeRecordStore } from "../account-mode/file-record-store.js";
+import { parseConfigJson } from "../config/loader.js";
+import { localDatabaseFile } from "../localdb/database-file.js";
 import { createSqliteRecordStore } from "./pdpp-records-sqlite-store.js";
 
 export interface OfflineDeclarationWitnessOptions {
-  /** Exact existing PDPP records database path used by the caller's server. */
+  /**
+   * Exact existing PDPP records database path used by the caller's server.
+   * Its folder is the server root, which holds the owner's account-mode
+   * record and stream-sync database.
+   */
   dbPath: string;
+  /**
+   * The owner this server root acts for. Its account-mode record picks the
+   * store the server reads records from, and so the store this walk checks.
+   */
+  owner: string;
+  /** The server's config file; defaults to config.json beside dbPath. Read only for stream sync. */
+  serverConfigPath?: string;
+  /**
+   * Every connector (method id) that collects the source on this device.
+   * Required for a switched owner: stream sync stores records by connector.
+   */
+  connectors?: readonly string[];
   /** Existing registry file; defaults to pdpp-declarations.db beside dbPath. */
   declarationsDbPath?: string;
   /** A live connection instance ID; its binding selects the entire source. */
@@ -30,12 +60,22 @@ export interface OfflineDeclarationWitnessOptions {
   budgetMs: number;
 }
 
+/** The record store a server reads for an owner, by its account mode. */
+export type WitnessStore = "legacy" | "stream_sync";
+
 export type OfflineDeclarationWitnessResult = Omit<
   DeclarationWitnessResult,
   "nextCursor"
 > & {
   /** SHA-256 of the failing connection instance ID, only on fail. */
   connectionHash?: string;
+  /** The store this walk read. A caller must check it matches the owner's mode. */
+  store: WitnessStore;
+  /**
+   * Records the store holds for the source's stream, counted without reading
+   * them. A pass never has `checked: 0` while this is above zero.
+   */
+  storeRows: number;
 };
 
 export type OfflineDeclarationWitnessErrorCode =
@@ -49,7 +89,11 @@ export type OfflineDeclarationWitnessErrorCode =
   | "unverifiable_source"
   | "invalid_schema"
   | "read_failed"
-  | "close_failed";
+  | "close_failed"
+  /** The owner has no readable account-mode answer, so no store is known. */
+  | "mode_unknown"
+  /** The store is not the owner's, or the walk checked none of its records. */
+  | "unverifiable_store";
 
 /** Fixed, value-free errors. Native errors and their causes are never exposed. */
 export class OfflineDeclarationWitnessError extends Error {
@@ -150,6 +194,14 @@ function assertRetainedStreamDeclaration(
 /**
  * Validate a declaration offline, before starting the server.
  *
+ * The walk reads the store the server reads for `owner`: its saved
+ * account-mode answer (`account-mode/`, read as the server reads it) picks the
+ * stream-sync database for an owner switched On and the PDPP records database
+ * for Off. No answer, or a store that is missing or not the owner's, throws;
+ * it never passes. The result names the store it read and how many records
+ * that store holds for the stream, and a pass that checked none of them
+ * throws `unverifiable_store`.
+ *
  * The caller supplies the exact bootstrap database path and MUST guarantee
  * exclusive use of BOTH databases from the start of this call through the upgrade decision.
  * No shared bootstrap lock is available here: readonly is NOT a writer fence
@@ -161,8 +213,8 @@ function assertRetainedStreamDeclaration(
  * No main database is created, migrated or pruned. SQLite may create WAL/SHM
  * sidecars or update SHM reader marks, including during crash recovery; main
  * database bytes and existing WAL frame contents remain unchanged. Missing/incompatible databases
- * throw typed errors. Only a registered source and a declared stream may pass
- * with checked: 0. Stream authority comes from the current declaration in the
+ * throw typed errors. Only a registered source and a declared stream whose
+ * store holds no records for it may pass with checked: 0. Stream authority comes from the current declaration in the
  * separate registry; absent or malformed authority fails closed.
  *
  * The deadline is checked before and after every bounded page, including the
@@ -184,6 +236,16 @@ export async function runDeclarationWitness(
     (options.declarationsDbPath !== undefined &&
       (typeof options.declarationsDbPath !== "string" ||
         !options.declarationsDbPath)) ||
+    typeof options.owner !== "string" ||
+    !options.owner ||
+    (options.serverConfigPath !== undefined &&
+      (typeof options.serverConfigPath !== "string" ||
+        !options.serverConfigPath)) ||
+    (options.connectors !== undefined &&
+      (!Array.isArray(options.connectors) ||
+        !options.connectors.every(
+          (connector) => typeof connector === "string" && connector.length > 0,
+        ))) ||
     (options.sourceKey === undefined) === (options.sourceId === undefined) ||
     (options.sourceKey !== undefined &&
       (typeof options.sourceKey !== "string" || !options.sourceKey)) ||
@@ -202,6 +264,7 @@ export async function runDeclarationWitness(
 
   const started = performance.now();
   const { dbPath, sourceKey, stream, budgetMs } = options;
+  const expired = () => performance.now() - started >= budgetMs;
   const limit = Math.min(pageSize, 1_000);
   let schema: Record<string, unknown>;
   try {
@@ -215,20 +278,68 @@ export async function runDeclarationWitness(
   let declarationsDb: InstanceType<typeof Database> | undefined;
   let stage: OfflineDeclarationWitnessErrorCode = "open_failed";
   let primaryError: OfflineDeclarationWitnessError | undefined;
-  try {
+  const openDeclarations = () => {
     try {
-      if (!statSync(dbPath).isFile()) {
-        throw new OfflineDeclarationWitnessError("store_unreadable");
-      }
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "ENOENT") {
-        throw new OfflineDeclarationWitnessError("missing_database");
-      }
-      if (error instanceof OfflineDeclarationWitnessError) throw error;
-      throw new OfflineDeclarationWitnessError(
-        isUnreadable(error) ? "store_unreadable" : "open_failed",
-      );
+      const path =
+        options.declarationsDbPath ??
+        join(dirname(dbPath), "pdpp-declarations.db");
+      if (!statSync(path).isFile()) throw new Error("unavailable");
+      return new Database(path, {
+        readonly: true,
+        fileMustExist: true,
+        timeout: 0,
+      });
+    } catch {
+      throw new OfflineDeclarationWitnessError("unverifiable_source");
     }
+  };
+  try {
+    const root = dirname(dbPath);
+    const mode = await readAccountStore(root, options.owner);
+    if (mode === "stream_sync") {
+      // Stream sync keeps records by connector, so the walk takes the
+      // connectors and the declaration's source ID, never a legacy binding.
+      if (options.sourceId === undefined || !options.connectors?.length)
+        throw new OfflineDeclarationWitnessError("invalid_argument");
+      stage = "unverifiable_source";
+      declarationsDb = openDeclarations();
+      assertRetainedStreamDeclaration(declarationsDb, options.sourceId, stream);
+      stage = "invalid_schema";
+      const witness = compileDeclarationWitness(schema);
+      stage = "unverifiable_store";
+      const network = readStreamSyncNetwork(
+        options.serverConfigPath ?? join(root, "config.json"),
+      );
+      const path = localDatabaseFile(root, options.owner, network);
+      assertFile(path);
+      stage = "open_failed";
+      db = new Database(path, {
+        readonly: true,
+        fileMustExist: true,
+        timeout: 0,
+      });
+      stage = "unverifiable_store";
+      assertLocalDatabaseOf(db, options.owner, network);
+      stage = "read_failed";
+      const result = await witnessLocalStream(sqlReader(db), {
+        connectors: options.connectors,
+        stream,
+        witness,
+        expired,
+      });
+      const { connectionId, ...walk } = result;
+      return settled("stream_sync", {
+        ...walk,
+        ...(connectionId === undefined
+          ? {}
+          : {
+              connectionHash: createHash("sha256")
+                .update(connectionId)
+                .digest("hex"),
+            }),
+      });
+    }
+    assertFile(dbPath);
     db = new Database(dbPath, {
       readonly: true,
       fileMustExist: true,
@@ -241,22 +352,22 @@ export async function runDeclarationWitness(
         "SELECT instance FROM pdpp_instance_binding WHERE source_id = ? AND deleted_at IS NULL ORDER BY instance",
       )
       .all(sourceId) as { instance: string }[];
+    stage = "read_failed";
+    const { rows: storeRows } = db
+      .prepare(
+        `SELECT COUNT(*) AS rows FROM pdpp_records r
+           JOIN pdpp_instance_binding b ON b.instance = r.instance
+          WHERE b.source_id = ? AND b.deleted_at IS NULL
+            AND r.stream = ? AND r.deleted = 0`,
+      )
+      .get(sourceId, stream) as { rows: number };
+    const legacy = (
+      result: Omit<OfflineDeclarationWitnessResult, "store" | "storeRows">,
+    ) => settled("legacy", { ...result, storeRows });
     stage = "unsupported_store";
     const store = createSqliteRecordStore(db);
     stage = "unverifiable_source";
-    try {
-      const path =
-        options.declarationsDbPath ??
-        join(dirname(dbPath), "pdpp-declarations.db");
-      if (!statSync(path).isFile()) throw new Error("unavailable");
-      declarationsDb = new Database(path, {
-        readonly: true,
-        fileMustExist: true,
-        timeout: 0,
-      });
-    } catch {
-      throw new OfflineDeclarationWitnessError("unverifiable_source");
-    }
+    declarationsDb = openDeclarations();
     assertRetainedStreamDeclaration(declarationsDb, sourceId, stream);
     // Witness validation uses nextSchema, never declaration registry lookups.
     const readPort = fromSyncRecordStore({
@@ -267,7 +378,7 @@ export async function runDeclarationWitness(
     let checked = 0;
     if (connections.length === 0) {
       if (performance.now() - started >= budgetMs)
-        return { verdict: "partial", checked };
+        return legacy({ verdict: "partial", checked });
       // Still compile/validate nextSchema, but never read orphaned or unrelated
       // rows merely because an instance happens to share the source ID.
       const emptyPort = fromSyncRecordStore({
@@ -287,7 +398,7 @@ export async function runDeclarationWitness(
       let cursor: string | undefined;
       for (;;) {
         if (performance.now() - started >= budgetMs) {
-          return { verdict: "partial", checked };
+          return legacy({ verdict: "partial", checked });
         }
         const page = await witnessDeclarationUpgrade({
           readPort,
@@ -299,15 +410,15 @@ export async function runDeclarationWitness(
         });
         checked += page.checked;
         if (page.verdict === "fail") {
-          return {
+          return legacy({
             verdict: "fail",
             checked,
             failure: page.failure,
             connectionHash: createHash("sha256").update(instance).digest("hex"),
-          };
+          });
         }
         if (performance.now() - started >= budgetMs) {
-          return { verdict: "partial", checked };
+          return legacy({ verdict: "partial", checked });
         }
         if (page.verdict === "pass") break;
         if (!page.nextCursor)
@@ -316,9 +427,11 @@ export async function runDeclarationWitness(
       }
     }
     // Also enforce the deadline for a declared source with no live bindings.
-    return performance.now() - started >= budgetMs
-      ? { verdict: "partial", checked }
-      : { verdict: "pass", checked };
+    return legacy(
+      expired()
+        ? { verdict: "partial", checked }
+        : { verdict: "pass", checked },
+    );
   } catch (error) {
     primaryError =
       error instanceof OfflineDeclarationWitnessError
@@ -347,4 +460,91 @@ export async function runDeclarationWitness(
       primaryError.cleanupErrorCode = "close_failed";
     }
   }
+}
+
+/** The store the server reads for this owner, from its saved account-mode answer. */
+async function readAccountStore(
+  root: string,
+  owner: string,
+): Promise<WitnessStore> {
+  // The same record store and authority the server boots with
+  // (bootstrap.ts); `read` is the decision reads and listings follow.
+  const authority = createModeAuthority({
+    store: createFileModeRecordStore(join(root, "account-mode")),
+    onWarning: () => undefined,
+  });
+  await authority.ready;
+  const decision = authority.read(owner);
+  await authority.close();
+  if (decision.kind === "streams") return "stream_sync";
+  if (decision.kind === "legacy") return "legacy";
+  throw new OfflineDeclarationWitnessError("mode_unknown");
+}
+
+/** The stream-sync network the server's saved config names (bootstrap.ts). */
+function readStreamSyncNetwork(configPath: string): string {
+  try {
+    const config = ServerConfigSchema.parse(
+      parseConfigJson(readFileSync(configPath, "utf8")),
+    );
+    return streamSyncNetwork(config.gateway);
+  } catch {
+    throw new OfflineDeclarationWitnessError("unverifiable_store");
+  }
+}
+
+function assertFile(path: string): void {
+  try {
+    if (!statSync(path).isFile()) {
+      throw new OfflineDeclarationWitnessError("store_unreadable");
+    }
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+      throw new OfflineDeclarationWitnessError("missing_database");
+    }
+    if (error instanceof OfflineDeclarationWitnessError) throw error;
+    throw new OfflineDeclarationWitnessError(
+      isUnreadable(error) ? "store_unreadable" : "open_failed",
+    );
+  }
+}
+
+/** The stream-sync database records which owner and network it belongs to. */
+function assertLocalDatabaseOf(
+  db: InstanceType<typeof Database>,
+  owner: string,
+  network: string,
+): void {
+  const meta = db
+    .prepare("SELECT owner, network FROM db_meta WHERE id = 1")
+    .get() as { owner: string; network: string } | undefined;
+  if (
+    !meta ||
+    normalizeOwner(meta.owner) !== normalizeOwner(owner) ||
+    meta.network !== network
+  ) {
+    throw new OfflineDeclarationWitnessError("unverifiable_store");
+  }
+}
+
+function sqlReader(db: InstanceType<typeof Database>): SqlReader {
+  return {
+    query: async <R>(sql: string, params: readonly unknown[] = []) =>
+      db.prepare(sql).all(...params) as R[],
+  };
+}
+
+/** A pass that checked no records of a store that holds some proves nothing. */
+function settled(
+  store: WitnessStore,
+  result: Omit<OfflineDeclarationWitnessResult, "store">,
+): OfflineDeclarationWitnessResult {
+  if (
+    result.verdict === "pass" &&
+    result.checked === 0 &&
+    result.storeRows > 0
+  ) {
+    throw new OfflineDeclarationWitnessError("unverifiable_store");
+  }
+  return { ...result, store };
 }
