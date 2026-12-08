@@ -74,6 +74,8 @@ import {
   controlHashes,
   controlScope,
   deriveKeyCheck,
+  keyPieceName,
+  keyPiecesOf,
   logScope,
   parseScope,
   segmentBlobName,
@@ -620,10 +622,13 @@ async function eraseOne(
     const gone = new Set<string>();
     let unenumerated = 0;
     const note = (references: Iterable<WireOperation | WireEntry>) => {
-      for (const op of references)
+      for (const op of references) {
         if (op.kind === "upsert-ref")
           for (const piece of op.body.pieces)
             pieces.add(bodyPieceBlobName(piece));
+        for (const ref of keyPiecesOf(op))
+          for (const [hash] of ref.pieces) pieces.add(keyPieceName(hash));
+      }
     };
     await each([...segments.entries()], async ([name, expected]) => {
       const segment = await openSegment(deps, scope, target, expected);

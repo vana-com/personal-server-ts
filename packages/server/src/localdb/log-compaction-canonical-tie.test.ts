@@ -1,13 +1,7 @@
 import { bytesToHex } from "@noble/hashes/utils";
 import { keccak_256 } from "@noble/hashes/sha3";
 import { sha256 } from "@noble/hashes/sha2";
-import {
-  bodyPieceBlobName,
-  digestSegment,
-  encodeSegment,
-  type SegmentRef,
-  type WireSegment,
-} from "@opendatalabs/personal-server-ts-stream-sync";
+import { bodyPieceBlobName } from "@opendatalabs/personal-server-ts-stream-sync";
 import { afterEach, expect, it } from "vitest";
 import type { SqlDriver } from "../../../core/src/localdb/driver.js";
 import {
@@ -17,19 +11,12 @@ import {
 import { openSpool } from "../../../core/src/localdb/log-spool.js";
 import { readLogState } from "../../../core/src/localdb/log-state.js";
 import {
-  assertStreamLogDeclaration,
-  snapshotPartDeclaration,
-  streamLogMetadataHash,
-  streamLogRunStamps,
-  streamLogRunStampsDigest,
-  type StreamLogDeclaration,
-} from "../../../core/src/stream-sync/log-metadata.js";
-import {
   closeWorldDrivers,
   CONNECTION_ID,
   CONNECTOR,
   idHash,
   LOG,
+  publishFixtureSegment,
   sName,
   tempDbFile,
   world,
@@ -40,50 +27,6 @@ afterEach(closeWorldDrivers);
 const bodyA = '{"id":"one","n":0}';
 const bodyB = '{"id":"one","n":3}';
 const encoder = new TextEncoder();
-
-async function publishFixtureSegment(
-  fixture: Awaited<ReturnType<typeof world>>,
-  segment: WireSegment,
-  replace: boolean,
-): Promise<SegmentRef> {
-  const copiedMax = Math.max(
-    0,
-    ...(segment.snapshot?.parts ?? []).map((part) => {
-      const declaration = snapshotPartDeclaration(part);
-      if (!declaration)
-        throw new Error("fixture snapshot must have a declaration");
-      return declaration.maxRunStamp;
-    }),
-  );
-  const stamps = streamLogRunStamps(segment.operations);
-  const metadata: StreamLogDeclaration = {
-    v: 2,
-    scope: LOG,
-    collectedAt: new Date(segment.observedAt).toISOString(),
-    maxRunStamp: Math.max(stamps.at(-1) ?? 0, copiedMax),
-    runStampsDigest: streamLogRunStampsDigest(stamps),
-  };
-  assertStreamLogDeclaration(metadata, LOG, segment.operations, copiedMax);
-  const bytes = encodeSegment({ ...segment, metadata });
-  const { dataHash, blobName } = await digestSegment(
-    async (clear) => keccak_256(clear),
-    bytes,
-  );
-  const metadataHash = await streamLogMetadataHash({
-    ...metadata,
-    sizeBytes: bytes.length,
-  });
-  await fixture.innerBlobs.put(`${LOG}/${blobName}`, bytes);
-  if (replace) fixture.gateway.replaceHead(LOG, { dataHash, metadataHash });
-  else fixture.gateway.write(LOG, { dataHash, metadataHash });
-  return {
-    declared: true,
-    position: segment.position,
-    dataHash,
-    bytes: bytes.length,
-    removes: false,
-  };
-}
 
 async function installedBody(
   db: Pick<SqlDriver, "query">,

@@ -108,7 +108,7 @@ import {
   type JsonValue,
 } from "./json.js";
 import { streamScope } from "./names.js";
-import { deletionKeyMatchesHash } from "./records.js";
+import { deletionKeyMatchesHash, type KeyFieldType } from "./records.js";
 
 /**
  * The segment and snapshot-part format this build writes and reads.
@@ -130,17 +130,23 @@ import { deletionKeyMatchesHash } from "./records.js";
  *    meta as malformed, not as a format it cannot read; the new number makes
  *    it say `unsupported_format` (update required) instead.
  *
+ * 4  A primary-key tuple may be carried in authenticated pieces. The
+ *    operation's pkHash commits to the complete canonical typed tuple. A
+ *    deletion or omission carries its own locator, so its original upsert
+ *    need not be available to verify it. Hosts opt in before writing format 4.
+ *
  * Format 1 is `unsupported_format`: not read, and not read as keyless. Nothing
  * wrote it, so there is nothing to carry forward, and a reader that took a
  * hash-only deletion would apply it in a form this format forbids. Format 2 is
  * read (it is format 3 with no cursor) and written again as itself, so its
- * hash holds; this build writes only format 3.
+ * hash holds. Writers default to format 3.
  */
 export const LOG_FORMAT = 3;
+export const KEY_PIECE_LOG_FORMAT = 4;
 
-/** The formats this build reads: `LOG_FORMAT` and the cursorless format 2. */
-export type LogFormat = 2 | typeof LOG_FORMAT;
-const READ_FORMATS: readonly unknown[] = [2, LOG_FORMAT];
+/** The formats this build reads, including cursorless format 2. */
+export type LogFormat = 2 | typeof LOG_FORMAT | typeof KEY_PIECE_LOG_FORMAT;
+const READ_FORMATS: readonly unknown[] = [2, LOG_FORMAT, KEY_PIECE_LOG_FORMAT];
 
 /**
  * The reserved stream name of the log row. A connector stream is a manifest
@@ -269,6 +275,7 @@ export interface LogBodyRef {
 export interface LogUpsertByRef extends Omit<LogUpsert, "kind" | "value"> {
   readonly kind: "upsert-ref";
   readonly body: LogBodyRef;
+  readonly keyRef?: LogKeyPieces;
 }
 
 /** One primary-key value. A key is never null, an object or an array. */
@@ -276,6 +283,24 @@ export type LogKeyValue = string | number | boolean;
 
 /** A record's primary-key values in `primaryKey` order: what `pkHash` hashes. */
 export type LogKey = readonly LogKeyValue[];
+
+/** A canonical typed key tuple whose SHA-256 is the operation's pkHash. */
+export interface LogKeyPieces {
+  readonly bytes: number;
+  readonly pieceBytes: number;
+  /** Ordered pairs of ciphertext SHA-256 and clear length. */
+  readonly pieces: readonly (readonly [sha256: string, clearBytes: number])[];
+}
+
+export type WireKey = LogKey | LogKeyPieces;
+
+export function isKeyPieces(key: WireKey): key is LogKeyPieces {
+  return "pieces" in key;
+}
+
+export function keyPieceName(hash: string): string {
+  return `k-${hash}`;
+}
 
 /**
  * The record is gone as of `stamp`. A reader keeps a tombstone `(stream,
@@ -287,18 +312,18 @@ export type LogKey = readonly LogKeyValue[];
  * derives from the value and the stream's primary key; a deletion carries no
  * data and must say the key itself.
  */
-export interface LogDelete {
+export interface LogDelete<Key = LogKey> {
   readonly kind: "delete";
   readonly stream: string;
   readonly pkHash: string;
-  readonly key: LogKey;
+  readonly key: Key;
   readonly stamp: LogStamp;
 }
 
 /** One key a completion dropped: its hash (the log's identity) and typed key. */
-export interface LogOmission {
+export interface LogOmission<Key = LogKey> {
   readonly pkHash: string;
-  readonly key: LogKey;
+  readonly key: Key;
 }
 
 /**
@@ -308,11 +333,11 @@ export interface LogOmission {
  * deletes a listed record only if it has not observed the record at or after
  * `cutoff`.
  */
-export interface LogCompletion {
+export interface LogCompletion<Key = LogKey> {
   readonly kind: "complete";
   readonly stream: string;
   readonly cutoff: LogStamp;
-  readonly omitted: readonly LogOmission[];
+  readonly omitted: readonly LogOmission<Key>[];
 }
 
 export type LogOperation = LogUpsert | LogDelete | LogCompletion;
@@ -343,6 +368,8 @@ export interface LogCursor {
 export interface LogStreamMeta {
   readonly stream: string;
   readonly primaryKey: readonly string[];
+  /** Format 4: known schema types in primary-key order. */
+  readonly keyTypes?: readonly (KeyFieldType | null)[];
   readonly profile: { readonly key: string | null; readonly version: string };
   readonly complete: boolean;
   /** Format 3: the stream's cursor, only in a segment that closes its rows. */
@@ -406,7 +433,8 @@ export interface SnapshotPointer {
 }
 
 /** An operation as a segment encodes it: an upsert's body may be out of line. */
-export type WireOperation = LogOperation | LogUpsertByRef;
+export type WireOperation =
+  LogUpsert | LogUpsertByRef | LogDelete<WireKey> | LogCompletion<WireKey>;
 
 /**
  * One batch of the log. `Op` is `LogOperation` once every body is in hand;
@@ -477,11 +505,11 @@ export function compactionRequired(refs: number, parts = 0): boolean {
  * delete above it). Only parts carry this kind; a segment lists the omitted
  * keys in its completion.
  */
-export interface LogOmitted {
+export interface LogOmitted<Key = LogKey> {
   readonly kind: "omitted";
   readonly stream: string;
   readonly pkHash: string;
-  readonly key: LogKey;
+  readonly key: Key;
   readonly stamp: LogStamp;
 }
 
@@ -496,7 +524,31 @@ export type LogEntry = LogUpsert | LogDelete | LogOmitted;
  * pkHash). Each part carries the stream metas, so a part applies by itself.
  */
 /** A snapshot entry as a part encodes it: an upsert's body may be out of line. */
-export type WireEntry = LogEntry | LogUpsertByRef;
+export type WireEntry =
+  LogUpsert | LogUpsertByRef | LogDelete<WireKey> | LogOmitted<WireKey>;
+
+export function keyPiecesOf(op: WireOperation | WireEntry): LogKeyPieces[] {
+  switch (op.kind) {
+    case "upsert":
+      return [];
+    case "upsert-ref":
+      return op.keyRef ? [op.keyRef] : [];
+    case "delete":
+    case "omitted":
+      return isKeyPieces(op.key) ? [op.key] : [];
+    case "complete":
+      return op.omitted.flatMap(({ key }) => (isKeyPieces(key) ? [key] : []));
+  }
+}
+
+export const formatForOperations = (
+  ops: readonly (WireOperation | WireEntry)[],
+  streams: readonly LogStreamMeta[] = [],
+): LogFormat =>
+  streams.some((meta) => meta.keyTypes !== undefined) ||
+  ops.some((op) => keyPiecesOf(op).length > 0)
+    ? KEY_PIECE_LOG_FORMAT
+    : LOG_FORMAT;
 
 export interface SnapshotPart<E extends WireEntry = LogEntry> {
   readonly metadata?: LogPublicationDeclaration;
@@ -572,6 +624,7 @@ export async function firstDeletionKeyMismatch(
           : [op];
     for (const { pkHash, key } of named)
       if (
+        isKeyPieces(key) ||
         !(await deletionKeyMatchesHash(
           sha256,
           primaryKeyOf.get(op.stream) ?? [],
@@ -585,10 +638,10 @@ export async function firstDeletionKeyMismatch(
 }
 
 /** A key's greatest deletion in a fold: an explicit delete, or a completion's omission. */
-export interface FoldDeletion {
+export interface FoldDeletion<Key = LogKey> {
   readonly stamp: LogStamp;
   readonly explicit: boolean;
-  readonly key: LogKey;
+  readonly key: Key;
 }
 
 /**
@@ -600,13 +653,18 @@ export interface FoldDeletion {
  * erased nothing and is left out. `U` is the upsert as the caller holds it
  * (with its body, or by reference).
  */
-export function foldCellEntries<U extends { readonly stamp: LogStamp }>(
+export function foldCellEntries<
+  U extends { readonly stamp: LogStamp },
+  Key = LogKey,
+>(
   stream: string,
   pkHash: string,
   upsert: U | null,
-  d: FoldDeletion | null,
-): (LogDelete | LogOmitted | (U & { stream: string; pkHash: string }))[] {
-  const tombstone = (): LogDelete | LogOmitted => {
+  d: FoldDeletion<Key> | null,
+): (
+  LogDelete<Key> | LogOmitted<Key> | (U & { stream: string; pkHash: string })
+)[] {
+  const tombstone = (): LogDelete<Key> | LogOmitted<Key> => {
     const { stamp, key } = d!;
     return d!.explicit
       ? { kind: "delete", stream, pkHash, key, stamp }
@@ -772,7 +830,7 @@ export function createPartitioner(
   let size = metaBytes;
   const close = (): WireSnapshotPart => {
     const part: WireSnapshotPart = {
-      format: LOG_FORMAT,
+      format: formatForOperations(current, streams),
       ...context,
       index: index++,
       streams,
@@ -975,7 +1033,7 @@ export type OpsSincePlan =
  * `since+1 .. head.position`, or it is a gap.
  */
 export function planOpsSince(
-  head: Segment,
+  head: Pick<WireSegment, "position" | "base" | "refs">,
   headRef: SegmentRef,
   since: number,
 ): OpsSincePlan {
@@ -1117,15 +1175,49 @@ function bodyProblem(body: unknown): string | null {
   return null;
 }
 
-function operationProblem(op: unknown, at: string): string | null {
+function validKeyPieces(value: unknown): value is LogKeyPieces {
+  if (
+    !isPlainObject(value) ||
+    !exactKeys(value, ["bytes", "pieceBytes", "pieces"])
+  )
+    return false;
+  const { bytes, pieceBytes, pieces } = value;
+  return (
+    isCount(bytes, 1) &&
+    isCount(pieceBytes, 1) &&
+    pieceBytes <= PART_LIMIT_BYTES &&
+    Array.isArray(pieces) &&
+    pieces.length === Math.ceil(bytes / pieceBytes) &&
+    pieces.every(
+      (piece, index) =>
+        Array.isArray(piece) &&
+        piece.length === 2 &&
+        isHex64(piece[0]) &&
+        piece[1] === Math.min(pieceBytes, bytes - index * pieceBytes),
+    )
+  );
+}
+
+function operationProblem(
+  op: unknown,
+  at: string,
+  format: unknown,
+): string | null {
   if (!isPlainObject(op)) return `${at} must be an object`;
+  const allowsKeyPieces = format === KEY_PIECE_LOG_FORMAT;
+  const validKey = (value: unknown) =>
+    isKeyValues(value) || (allowsKeyPieces && validKeyPieces(value));
   const kind = op["k"];
   if (kind === "u") {
     const inline =
       exactKeys(op, UPSERT_FIELDS) || exactKeys(op, UPSERT_ORDINAL_FIELDS);
     const byRef =
       exactKeys(op, UPSERT_REF_FIELDS) ||
-      exactKeys(op, UPSERT_REF_ORDINAL_FIELDS);
+      exactKeys(op, UPSERT_REF_ORDINAL_FIELDS) ||
+      (allowsKeyPieces &&
+        validKeyPieces(op["kr"]) &&
+        (exactKeys(op, [...UPSERT_REF_FIELDS, "kr"].sort()) ||
+          exactKeys(op, [...UPSERT_REF_ORDINAL_FIELDS, "kr"].sort())));
     if (!inline && !byRef) return `${at} upsert fields`;
     if (hasOwn(op, "n") && !isCount(op["n"], 1))
       return `${at} ordinal must be a count of at least 1`;
@@ -1149,7 +1241,7 @@ function operationProblem(op: unknown, at: string): string | null {
           !isPlainObject(k) ||
           !exactKeys(k, OMISSION_FIELDS) ||
           !isHex64(k["p"]) ||
-          !isKeyValues(k["rk"]),
+          !validKey(k["rk"]),
       )
     )
       return `${at} omit must list {p: 64 hex, rk: primary-key values}`;
@@ -1164,7 +1256,7 @@ function operationProblem(op: unknown, at: string): string | null {
     return `${at} stream must be non-empty`;
   if (isLogStream(op["s"])) return `${at} names the reserved log stream`;
   if (kind !== "c" && !isHex64(op["p"])) return `${at} pkHash must be 64 hex`;
-  if (kind !== "c" && kind !== "u" && !isKeyValues(op["rk"]))
+  if (kind !== "c" && kind !== "u" && !validKey(op["rk"]))
     return `${at} key must be a non-empty array of strings, numbers or booleans`;
   if (!isStamp(op["o"], op["r"])) return `${at} stamp must be (count, run id)`;
   return null;
@@ -1182,11 +1274,17 @@ function streamsProblem(
     return { problem: "streams must be an array", seen };
   for (let i = 0; i < streams.length; i += 1) {
     const meta: unknown = streams[i];
+    const fields =
+      isPlainObject(meta) && format !== 2 && hasOwn(meta, "cursor")
+        ? META_CURSOR_FIELDS
+        : META_FIELDS;
     if (
       !isPlainObject(meta) ||
-      !(
-        exactKeys(meta, META_FIELDS) ||
-        (format !== 2 && exactKeys(meta, META_CURSOR_FIELDS))
+      !exactKeys(
+        meta,
+        format === KEY_PIECE_LOG_FORMAT && hasOwn(meta, "keyTypes")
+          ? [...fields, "keyTypes"].sort()
+          : fields,
       )
     )
       return {
@@ -1221,6 +1319,24 @@ function streamsProblem(
     )
       return {
         problem: `stream ${i} primaryKey must be non-empty strings`,
+        seen,
+      };
+    const keyTypes = meta["keyTypes"];
+    if (
+      keyTypes !== undefined &&
+      (!Array.isArray(keyTypes) ||
+        keyTypes.length !== pk.length ||
+        !keyTypes.every(
+          (type) =>
+            type === null ||
+            type === "string" ||
+            type === "number" ||
+            type === "integer" ||
+            type === "boolean",
+        ))
+    )
+      return {
+        problem: `stream ${i} keyTypes must describe the primary key`,
         seen,
       };
     const profile = meta["profile"];
@@ -1305,7 +1421,11 @@ function segmentProblem(value: Record<string, unknown>): string | null {
   const operations = v["operations"];
   if (!Array.isArray(operations)) return "operations must be an array";
   for (let i = 0; i < operations.length; i += 1) {
-    const problem = operationProblem(operations[i], `operation ${i}`);
+    const problem = operationProblem(
+      operations[i],
+      `operation ${i}`,
+      v["format"],
+    );
     if (problem) return problem;
     if ((operations[i] as { k: string }).k === "o")
       return `operation ${i} is a snapshot entry, not an operation`;
@@ -1321,6 +1441,7 @@ function opToWire(op: WireOperation | WireEntry): Record<string, unknown> {
       return {
         f: op.firstSeen,
         k: "u",
+        ...(op.keyRef ? { kr: op.keyRef } : {}),
         ...(op.ordinal ? { n: op.ordinal } : {}),
         o: op.stamp.o,
         p: op.pkHash,
@@ -1371,6 +1492,7 @@ function opToWire(op: WireOperation | WireEntry): Record<string, unknown> {
 function metaToWire(m: LogStreamMeta): Record<string, unknown> {
   return {
     complete: m.complete,
+    ...(m.keyTypes === undefined ? {} : { keyTypes: m.keyTypes }),
     ...(m.cursor === undefined
       ? {}
       : {
@@ -1468,6 +1590,7 @@ function opFromWire(op: Record<string, unknown>): WireOperation | WireEntry {
       ...(hasOwn(op, "n") ? { ordinal: op["n"] as number } : {}),
       firstSeen: op["f"] as number | null,
       body: { sha256: x.h, bytes: x.b, pieces: x.p },
+      ...(hasOwn(op, "kr") ? { keyRef: op["kr"] as LogKeyPieces } : {}),
     };
   }
   if (op["k"] === "u")
@@ -1485,7 +1608,7 @@ function opFromWire(op: Record<string, unknown>): WireOperation | WireEntry {
       kind: "delete",
       stream,
       pkHash: op["p"] as string,
-      key: op["rk"] as LogKey,
+      key: op["rk"] as WireKey,
       stamp,
     };
   if (op["k"] === "o")
@@ -1493,14 +1616,14 @@ function opFromWire(op: Record<string, unknown>): WireOperation | WireEntry {
       kind: "omitted",
       stream,
       pkHash: op["p"] as string,
-      key: op["rk"] as LogKey,
+      key: op["rk"] as WireKey,
       stamp,
     };
   return {
     kind: "complete",
     stream,
     cutoff: stamp,
-    omitted: (op["omit"] as { p: string; rk: LogKey }[]).map((o) => ({
+    omitted: (op["omit"] as { p: string; rk: WireKey }[]).map((o) => ({
       pkHash: o.p,
       key: o.rk,
     })),
@@ -1626,7 +1749,7 @@ function partProblem(value: Record<string, unknown>): string | null {
   let previousKind = "";
   for (let i = 0; i < entries.length; i += 1) {
     const entry = entries[i] as unknown;
-    const problem = operationProblem(entry, `entry ${i}`);
+    const problem = operationProblem(entry, `entry ${i}`, value["format"]);
     if (problem) return problem;
     const op = entry as { k: string; s: string; p: string };
     if (op.k === "c") return `entry ${i} must be an upsert or a delete`;

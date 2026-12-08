@@ -33,6 +33,7 @@ import type { SqlStatement } from "./driver.js";
 
 export const FOLD_CELLS = "log_fold_cells";
 export const FOLD_TIES = "log_fold_ties";
+export const APPLY_PAYLOADS = "log_apply_payloads";
 export const SPOOL = "log_spool";
 
 /** Every scratch table with its shape; each has `connection_id` as its first column. */
@@ -65,6 +66,12 @@ const SCRATCH: ReadonlyArray<{ table: string; create: string }> = [
   PRIMARY KEY (connection_id, session, stream, pk_hash, stamp_o, stamp_r, ordinal, seq)) WITHOUT ROWID`,
   },
   {
+    table: APPLY_PAYLOADS,
+    create: `CREATE TABLE IF NOT EXISTS ${APPLY_PAYLOADS} (
+  id TEXT PRIMARY KEY, connection_id TEXT NOT NULL, process TEXT NOT NULL,
+  record_key TEXT NOT NULL, body TEXT) WITHOUT ROWID`,
+  },
+  {
     table: SPOOL,
     // A sealed object is stored in rows of at most `SPOOL_CHUNK` bytes: one
     // row is one read, and a phone's SQL bridge refuses a frame over 4 MiB.
@@ -93,9 +100,23 @@ export function ensureScratch(): SqlStatement[] {
 /** Delete the rows of every other process: what a crash or a reload left. Runs once the file's owner is checked. */
 export function abandonedScratch(): SqlStatement[] {
   return SCRATCH.map(({ table }) => ({
-    sql: `DELETE FROM ${table} WHERE process <> ?`,
+    sql: `DELETE FROM ${table} WHERE process <> ?${table === APPLY_PAYLOADS ? ` AND ${unheldApplyPayload}` : ""}`,
     params: [PROCESS],
   }));
+}
+
+// A preview stores its prepared operation list, including the IDs needed to
+// rebuild it after restart. Everything else is owned by a live apply.
+const unheldApplyPayload = `NOT EXISTS (
+  SELECT 1 FROM log_preview_segments p, json_tree(p.operations) j
+  WHERE p.connection_id = ${APPLY_PAYLOADS}.connection_id
+    AND j.key = 'payloadId' AND j.atom = ${APPLY_PAYLOADS}.id)`;
+
+export function releaseUnheldApplyPayloads(connectionId: string): SqlStatement {
+  return {
+    sql: `DELETE FROM ${APPLY_PAYLOADS} WHERE connection_id=? AND ${unheldApplyPayload}`,
+    params: [connectionId],
+  };
 }
 
 /** Delete one session's rows of `table`: what a fold or a candidate does when it ends. */

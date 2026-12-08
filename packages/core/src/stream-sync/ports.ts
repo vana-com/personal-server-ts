@@ -513,6 +513,12 @@ export interface StreamSyncBlobs {
   ): Promise<void>;
   /** `null` when the blob does not exist. The caller may cancel the read. */
   get(key: string, signal?: AbortSignal): Promise<Uint8Array | null>;
+  /** Optional read that bounds object bytes before buffering the response. */
+  getBounded?(
+    key: string,
+    maxBytes: number,
+    signal?: AbortSignal,
+  ): Promise<Uint8Array | null>;
   /**
    * Whether the blob exists. The Vana adapter uses HEAD and reads no body; the
    * SDK fallback downloads the blob. Only a definitive
@@ -563,6 +569,8 @@ export interface StreamSyncKeyPorts {
   encrypt(scope: string, clear: Uint8Array): Promise<Uint8Array>;
   /** Format-2 part encryption: the age STREAM AEAD over 64 KiB chunks. */
   encryptPart(scope: string, clear: Uint8Array): Promise<Uint8Array>;
+  /** Opens only a STREAM part. Key piece reads must never decompress older formats. */
+  decryptPart?(scope: string, cipher: Uint8Array): Promise<Uint8Array>;
   /** Opens a head, a format-1 part (OpenPGP) or a format-2 part (STREAM). */
   decrypt(scope: string, cipher: Uint8Array): Promise<Uint8Array>;
 }

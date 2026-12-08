@@ -73,6 +73,9 @@ export function createStreamSyncKeyPorts(
     async encryptPart(scope, clear) {
       return sealBytes(scopeKey(scope), clear, randomBytes, port);
     },
+    async decryptPart(scope, cipher) {
+      return openBytes(scopeKey(scope), cipher, port);
+    },
     async decrypt(scope, cipher) {
       // A format-2 part is a STREAM blob; a head and a format-1 part are OpenPGP.
       return isStreamAead(cipher)

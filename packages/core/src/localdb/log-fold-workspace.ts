@@ -46,10 +46,11 @@ import {
   upsertBodyHash,
   type FoldDeletion,
   type LogBodyRef,
-  type LogKey,
+  type LogKeyPieces,
   type LogStreamMeta,
   type Segment,
   type WireEntry,
+  type WireKey,
   type WireOperation,
   type WireSnapshotPart,
 } from "@opendatalabs/personal-server-ts-stream-sync";
@@ -156,7 +157,13 @@ export async function openFoldWorkspace(
       byRef ? op.body.sha256 : upsertBodyHash(op.value)
     ).toLowerCase();
     const ordinal = op.ordinal ?? null;
-    const body = JSON.stringify(byRef ? op.body : op.value);
+    const body = JSON.stringify(
+      byRef && op.keyRef
+        ? { ref: op.body, keyRef: op.keyRef }
+        : byRef
+          ? op.body
+          : op.value,
+    );
     const run = utf16Key(op.stamp.r);
     const stream = utf16Key(op.stream);
     const tie = [op.stamp.o, run, ordinal ?? 0] as const;
@@ -260,7 +267,7 @@ export async function openFoldWorkspace(
         params: [offset, length, ...params, candidate.seq],
       }));
       const hash = candidate.by_ref
-        ? await canonicalRefHash(JSON.parse(textOf(body)) as LogBodyRef)
+        ? await canonicalRefHash(storedBodyRef(body).body)
         : candidate.hash;
       if (hash <= bestHash) continue;
       bestHash = hash;
@@ -277,7 +284,7 @@ export async function openFoldWorkspace(
     pk: string,
     stamp: { o: number; r: string },
     explicit: boolean,
-    key: LogKey,
+    key: WireKey,
   ): SqlStatement[] => {
     const run = utf16Key(stamp.r);
     const body = JSON.stringify(key);
@@ -439,20 +446,31 @@ function entriesOf(row: CellRow): WireEntry[] {
           ...(row.up_ref === 1
             ? {
                 kind: "upsert-ref" as const,
-                body: JSON.parse(textOf(row.up_body!)) as LogBodyRef,
+                ...storedBodyRef(row.up_body!),
               }
             : {
                 kind: "upsert" as const,
                 value: JSON.parse(textOf(row.up_body!)),
               }),
         };
-  const deletion: FoldDeletion | null =
+  const deletion: FoldDeletion<WireKey> | null =
     row.del_o === null
       ? null
       : {
           stamp: { o: row.del_o, r: fromUtf16Key(row.del_r!) },
           explicit: row.del_explicit === 1,
-          key: JSON.parse(textOf(row.del_key!)) as LogKey,
+          key: JSON.parse(textOf(row.del_key!)) as WireKey,
         };
   return foldCellEntries(stream, row.pk_hash, upsert, deletion) as WireEntry[];
+}
+
+function storedBodyRef(bytes: Uint8Array): {
+  body: LogBodyRef;
+  keyRef?: LogKeyPieces;
+} {
+  const stored = JSON.parse(textOf(bytes)) as
+    LogBodyRef | { ref: LogBodyRef; keyRef: LogKeyPieces };
+  return "ref" in stored
+    ? { body: stored.ref, keyRef: stored.keyRef }
+    : { body: stored };
 }
