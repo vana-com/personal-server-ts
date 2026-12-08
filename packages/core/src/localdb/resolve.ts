@@ -661,9 +661,12 @@ export function createLocalResolver(
     // A stream that is still loading is served to its owner alone.
     const ownerInspection = input.isOwnerView && !input.requireComplete;
     const progressive = progressiveFirstLoad && ownerInspection;
+    // The caller decides who may read a live installed incomplete head (owner
+    // inspection, MCP grant reads). A read that asks for completeness, or a
+    // paid read bound to a registered fold, still serves complete heads only.
     const includeIncomplete =
-      ownerInspection &&
       input.includeIncomplete === true &&
+      !input.requireComplete &&
       !input.requireRegistered;
     const candidates: Candidate[] = [];
     let sawDeleted = false;
