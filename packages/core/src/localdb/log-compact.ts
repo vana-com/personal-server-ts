@@ -36,6 +36,7 @@ import {
   shouldCompact,
   snapshotPartBlobName,
   type CompactionInputs,
+  type LogEntry,
   type SnapshotPointer,
   type SnapshotPartRef,
   type WireSegment,
@@ -403,6 +404,14 @@ export async function closeCompactionMaintenance(
   state.rejected.clear();
 }
 
+interface SeedFold {
+  readonly ns: string;
+  readonly scope: string;
+  readonly inventoryAttachments: (
+    entries: readonly LogEntry[],
+  ) => Promise<void>;
+}
+
 /**
  * Fold the log up to its position into snapshot parts, whether or not the
  * cost model asks for it. Memory does not grow with the log: the history
@@ -421,7 +430,7 @@ export async function compactLog(
   deps: LocalSyncDeps,
   input: CompactionInput,
   spool: Spool,
-  seed?: { readonly ns: string; readonly scope: string },
+  seed?: SeedFold,
 ): Promise<CompactionPlan> {
   const result = await compactLogInternal(deps, input, spool, undefined, seed);
   if ("folded" in result)
@@ -438,7 +447,7 @@ async function compactLogInternal(
     readonly checkpoint: () => Promise<void>;
     readonly signal: AbortSignal;
   },
-  seed?: { readonly ns: string; readonly scope: string },
+  seed?: SeedFold,
 ): Promise<CompactionPlan | { folded: FoldedCost }> {
   const { log } = input;
   const output = seed
@@ -651,10 +660,16 @@ async function compactLogInternal(
     };
     for await (const page of workspace.pages()) {
       if (maintenance) await maintenance.checkpoint();
+      let entries: WireSnapshotPart["entries"] = page;
+      if (seed) {
+        const resolved = await resolveBodies(deps, input.scope, page);
+        await seed.inventoryAttachments(resolved);
+        entries = resolved;
+      }
       const outOfLine = await putBodiesOutOfLine(
         deps,
         output.scope,
-        seed ? await resolveBodies(deps, input.scope, page) : page,
+        entries,
         target,
       );
       for (const piece of outOfLine.pieces)

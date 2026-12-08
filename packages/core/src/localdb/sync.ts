@@ -70,7 +70,7 @@ import {
   pendingInterruptedRuns,
   resolveInterruptedPublication,
 } from "./log-publish-interrupted.js";
-import { announceRecordsCommitted, type LocalSyncDeps } from "./deps.js";
+import type { LocalSyncDeps } from "./deps.js";
 import {
   eraseDeletedConnectionLogs,
   retainedPiecesIn,
@@ -813,11 +813,7 @@ export function createLocalSync(
     },
     query: createCutoverRecordQuery(readerOf(deps.db), readMode),
     ownerRecords,
-    async seedReplicationLifetime(input) {
-      const result = await seedReplicationLifetime(input);
-      if (result.kind === "activated") announceRecordsCommitted(deps);
-      return result;
-    },
+    seedReplicationLifetime,
     async drainReplicationAttempts(assertLive) {
       await drainReplicationAttempts(deps, async () => {
         if (closed) throw new RunIntakeError("lease_lost");

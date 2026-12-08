@@ -47,7 +47,7 @@ function namesBlob(body: string, blobId: string): boolean {
   return false;
 }
 
-function checkBytes(blobId: string, bytes: Uint8Array): void {
+export function checkAttachmentBytes(blobId: string, bytes: Uint8Array): void {
   if (bytes.byteLength > MAX_BLOB_BYTES)
     throw new RangeError("blob exceeds 32 MiB");
   if (!/^[0-9a-f]{64}$/.test(blobId) || bytesToHex(sha256(bytes)) !== blobId)
@@ -60,7 +60,7 @@ export function createBlobStore(deps: LocalSyncDeps): BlobStore {
       if (input.bytes.byteLength > MAX_BLOB_BYTES)
         throw new RangeError("blob exceeds 32 MiB");
       const bytes = new Uint8Array(input.bytes);
-      checkBytes(input.sha256, bytes);
+      checkAttachmentBytes(input.sha256, bytes);
       const [run] = await deps.db.query<{
         connection_id: string;
         connector: string;
@@ -155,7 +155,7 @@ export function createBlobStore(deps: LocalSyncDeps): BlobStore {
         blobId,
       ]);
       if (local?.bytes !== null && local?.bytes !== undefined) {
-        checkBytes(blobId, local.bytes);
+        checkAttachmentBytes(blobId, local.bytes);
         return { mimeType: local.mime_type, bytes: local.bytes };
       }
       // A new device has records before it has fetched any blob bytes. Rebuild
@@ -252,7 +252,7 @@ export function createBlobStore(deps: LocalSyncDeps): BlobStore {
       // key. Known stream references always use the scoped encrypted path above.
       if (locations.length === 0) bytes = await deps.blobs.get(blobId);
       if (bytes === null) return null;
-      checkBytes(blobId, bytes);
+      checkAttachmentBytes(blobId, bytes);
       const mimeType = local?.mime_type ?? "application/octet-stream";
       await deps.db.batch([
         {
@@ -455,7 +455,7 @@ export async function uploadBlobs(
       if (plain === null || plain === undefined) {
         throw new MissingAttachmentError(blobId);
       }
-      checkBytes(blobId, plain);
+      checkAttachmentBytes(blobId, plain);
       const cipher = await deps.keys.encrypt(scope, plain);
       plain = undefined;
       release.shrink(cipher.length);
@@ -489,7 +489,7 @@ export async function spoolAttachments(
         [blobId],
       );
       if (!row?.bytes) throw new MissingAttachmentError(blobId);
-      checkBytes(blobId, row.bytes);
+      checkAttachmentBytes(blobId, row.bytes);
       await add(descriptor, await deps.keys.encrypt(scope, row.bytes));
     } finally {
       release();

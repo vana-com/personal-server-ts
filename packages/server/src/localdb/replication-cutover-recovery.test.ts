@@ -373,6 +373,7 @@ it("recovers a seeded lifetime after acceptance before the activation commit and
     kind: "activated",
     connectionId: CONTROL,
     lifetime,
+    report: { attachmentLossCount: 0, attachmentLosses: [] },
   });
   expect(attempts).toHaveLength(2);
   expect(w.gateway.rowsOf(`${lifetime}.~log`)).toBe(1);
