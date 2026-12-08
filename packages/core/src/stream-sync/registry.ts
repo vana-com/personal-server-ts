@@ -36,6 +36,7 @@ import {
   ChangeCursorRejectedError,
   ChangeFeedAbsentError,
   RegistryRefusedError,
+  RegistryBatchLockLimitError,
   RegistryScopeRetiredError,
   RegistryStampAheadError,
   RegistryBatchRouteMissingError,
@@ -741,6 +742,15 @@ export function createGatewayStreamSyncRegistry(
           kind: "precondition_failed",
           failure: requirementFailure(body),
         };
+      }
+      if (res.status === 422) {
+        const body = asRecord(await jsonOf(res.clone()));
+        if (
+          body?.code === "batch_lock_limit" &&
+          typeof body.lockedScopes === "number" &&
+          typeof body.limit === "number"
+        )
+          throw new RegistryBatchLockLimitError(body.lockedScopes, body.limit);
       }
       if (res.status < 200 || res.status >= 300) {
         throw ambiguousOrRefused(what, res, await res.text().catch(() => ""));

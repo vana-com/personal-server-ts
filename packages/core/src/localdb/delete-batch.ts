@@ -20,6 +20,7 @@
  */
 import {
   AmbiguousRegistryReplyError,
+  RegistryBatchLockLimitError,
   RegistryBatchRouteMissingError,
   RegistryRefusedError,
   type SignedBatchRow,
@@ -64,7 +65,7 @@ export async function commitFences(options: {
   if (failed) throw failure;
   return turns;
 
-  async function send(chunk: readonly number[]) {
+  async function send(chunk: readonly number[]): Promise<void> {
     let pending = chunk;
     try {
       while (pending.length > 0) {
@@ -77,6 +78,16 @@ export async function commitFences(options: {
         try {
           answer = await options.registry.postBatch!(request);
         } catch (error) {
+          // Nothing was written and the same request never fits: send halves.
+          if (
+            error instanceof RegistryBatchLockLimitError &&
+            pending.length > 1
+          ) {
+            const half = Math.ceil(pending.length / 2);
+            await send(pending.slice(0, half));
+            await send(pending.slice(half));
+            return;
+          }
           if (!(error instanceof AmbiguousRegistryReplyError)) throw error;
           // The first send may have landed. The same request again answers
           // the rows it holds as replays.

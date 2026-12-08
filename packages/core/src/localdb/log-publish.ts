@@ -150,6 +150,7 @@ import {
   type WireOperation,
 } from "@opendatalabs/personal-server-ts-stream-sync";
 import {
+  RegistryBatchLockLimitError,
   RegistryBatchRouteMissingError,
   RegistryScopeRetiredError,
   RegistryRefusedError,
@@ -1181,6 +1182,10 @@ async function publishReplicated(
     // acceptance before crediting a preview, or finality before moving floors.
     await applyAccepted();
   } catch (error) {
+    // The Gateway says this request can never fit its lock budget. Keeping it
+    // would resend it forever, so drop it and surface the refusal.
+    if (error instanceof RegistryBatchLockLimitError)
+      await dropAttempt(deps, id, heldAttempt.attemptId);
     if (!(
       error instanceof AmbiguousRegistryReplyError ||
       error instanceof StorageDeferredError ||

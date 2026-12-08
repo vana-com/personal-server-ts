@@ -3,6 +3,7 @@ import { AdditionsBudget, readBoundedJson } from "../additions/budget.js";
 import type { RequestSigner } from "../signing/request-signer.js";
 import {
   AmbiguousRegistryReplyError,
+  RegistryBatchLockLimitError,
   type StreamSyncSigner,
 } from "../stream-sync/ports.js";
 import type {
@@ -134,7 +135,11 @@ export function createGatewayStreamLogWriter(input: {
         const answer = (await readBoundedJson(
           response,
           new AdditionsBudget(HEAD_LIMIT_BYTES, undefined, signal),
-        ).catch(() => null)) as { code?: unknown } | null;
+        ).catch(() => null)) as {
+          code?: unknown;
+          lockedScopes?: unknown;
+          limit?: unknown;
+        } | null;
         if (response.status === 409 && attempt.cutover) {
           if (answer?.code === "replication_cutover_basis_changed")
             throw new GatewayCutoverRefusedError("legacy-head-moved");
@@ -150,6 +155,18 @@ export function createGatewayStreamLogWriter(input: {
           throw new GatewayPublicationRefusedError(
             response.status,
             answer.code,
+          );
+        // The batch can never fit its lock budget: retaining it would retry
+        // forever. The caller drops it and replans.
+        if (
+          response.status === 422 &&
+          answer?.code === "batch_lock_limit" &&
+          typeof answer.lockedScopes === "number" &&
+          typeof answer.limit === "number"
+        )
+          throw new RegistryBatchLockLimitError(
+            answer.lockedScopes,
+            answer.limit,
           );
         // An ordinary conflict is only a wake for the independent exact
         // receipt check. Other untyped refusals may be deployment failures.

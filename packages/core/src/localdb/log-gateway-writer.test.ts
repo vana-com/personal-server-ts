@@ -79,6 +79,16 @@ it("replays the exact prepared HTTP body while renewing request authorization", 
   await expect(original.submit(prepared)).rejects.toMatchObject({
     name: "AmbiguousRegistryReplyError",
   });
+  reply = () =>
+    Response.json(
+      { code: "batch_lock_limit", lockedScopes: 30, limit: 24 },
+      { status: 422 },
+    );
+  await expect(original.submit(prepared)).rejects.toMatchObject({
+    name: "RegistryBatchLockLimitError",
+    lockedScopes: 30,
+    limit: 24,
+  });
   for (const [status, code] of [
     [410, "scope-retired"],
     [403, "writer-unauthorised"],

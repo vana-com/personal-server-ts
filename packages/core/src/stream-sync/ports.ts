@@ -357,6 +357,24 @@ export class RegistryRefusedError extends Error {
   }
 }
 
+/**
+ * 422 `batch_lock_limit`: the batch's rows plus the connection log rows they
+ * fence would lock more scopes than this kind of batch may. Nothing was
+ * written and the same request never fits: split it.
+ */
+export class RegistryBatchLockLimitError extends RegistryRefusedError {
+  constructor(
+    readonly lockedScopes: number,
+    readonly limit: number,
+  ) {
+    super(
+      `registry refused the batch: ${lockedScopes} locked scopes over the limit of ${limit}`,
+      422,
+    );
+    this.name = "RegistryBatchLockLimitError";
+  }
+}
+
 export class RegistryScopeRetiredError extends RegistryRefusedError {
   constructor(readonly lifetime: string) {
     super("Stream Sync scope is retired", 409);

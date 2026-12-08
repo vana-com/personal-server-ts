@@ -31,6 +31,7 @@ import type {
 import type { StreamLogMetadata } from "../../../core/src/stream-sync/log-metadata.js";
 import {
   AmbiguousRegistryReplyError,
+  RegistryBatchLockLimitError,
   RegistryScopeRetiredError,
 } from "../../../core/src/stream-sync/ports.js";
 import {
@@ -56,6 +57,8 @@ async function fixture() {
   const interrupts = new Set<number>();
   /** Positions whose submission never reaches the Gateway (a crash before send). */
   const drops = new Set<number>();
+  /** Positions the Gateway refuses with 422 batch_lock_limit. */
+  const lockLimited = new Set<number>();
   /** A one-shot head another device has already moved past our predecessor. */
   const movedHead: { position?: number } = {};
   const awaitingFinality = new Set<number>();
@@ -126,6 +129,8 @@ async function fixture() {
           return true;
         },
         async submit(attempt) {
+          if (lockLimited.delete(attempt.position))
+            throw new RegistryBatchLockLimitError(30, 24);
           if (drops.delete(attempt.position))
             throw new AmbiguousRegistryReplyError("lost before the Gateway");
           attempts.push(attempt);
@@ -200,6 +205,7 @@ async function fixture() {
     awaitingFinality,
     interrupts,
     drops,
+    lockLimited,
     movedHead,
     objects,
     dbFile,
@@ -1087,4 +1093,15 @@ it("drops a retained append once the signed head moved past its predecessor", as
   expect(
     (await keys(reopened, seed.lifetime)).map((row) => row.record_key),
   ).toEqual(["base", "kept"]);
+});
+
+it("drops a retained append the Gateway refuses for its lock budget instead of resending it forever", async () => {
+  const fx = await fixture();
+  const seed = await pendingAppendAfterSeed(fx, ["kept"]);
+  // The seed helper's first send was dropped; the retained append is next.
+  fx.lockLimited.add(2);
+  await expect(publishLog(fx.writer.deps, seed.lifetime)).rejects.toMatchObject(
+    { name: "RegistryBatchLockLimitError" },
+  );
+  expect(await readAttempt(fx.writer.db, seed.lifetime)).toBeNull();
 });
