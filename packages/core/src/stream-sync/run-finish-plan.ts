@@ -65,6 +65,19 @@ export function blockUpward(
   }
 }
 
+/** A blocked parent blocks the streams read through it, transitively. */
+export function blockDownward(
+  blocked: Set<string>,
+  dependencies: StreamDependencies,
+): void {
+  for (;;) {
+    const before = blocked.size;
+    for (const [child, parents] of dependencies)
+      if (parents.some((parent) => blocked.has(parent))) blocked.add(child);
+    if (blocked.size === before) return;
+  }
+}
+
 /**
  * Against the surviving cursors, a child whose parent has none loses its own.
  * A child pruned here never blocks its other parents.
