@@ -222,6 +222,7 @@ describe("run end", () => {
       updateRequired: false,
       outcome: "failed",
       coveredStreams: [],
+      keptStreams: ["s"],
       provenFullStreams: [],
       unconfirmed: true,
     });

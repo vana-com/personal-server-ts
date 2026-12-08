@@ -115,12 +115,14 @@ function answer(
   },
   result: EndResponse["result"],
   updateRequired: boolean,
+  kept: readonly string[] = [],
 ): RunEndResponse {
   return {
     result,
     updateRequired,
     outcome: plan.outcome,
     coveredStreams: plan.covered,
+    ...(kept.length > 0 ? { keptStreams: kept } : {}),
     provenFullStreams: plan.provenFull,
     ...(plan.streamStatus ? { streamStatus: plan.streamStatus } : {}),
     unconfirmed: plan.unconfirmed,
@@ -782,10 +784,19 @@ export function createRunEndStore(deps: LocalSyncDeps): RunEndStore {
               ),
             }
           : plan;
+        // Uncovered streams whose upserts this end merged (refused ones are dropped).
+        const keptStreams = streams
+          .filter(
+            (stream) =>
+              keepUnfinished(stream) &&
+              results[stream.stream]?.state !== "discarded",
+          )
+          .map((stream) => stream.stream);
         const response = answer(
           receiptPlan,
           queued ? "queued" : saved ? "checkpoint_only" : "no_checkpoint",
           updateRequired,
+          keptStreams,
         );
         statements.push(...cleanup(response));
         // Counts above are a planning hint. Intake does not use the connection
