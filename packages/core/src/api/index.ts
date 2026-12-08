@@ -439,7 +439,7 @@ export interface PersonalServerDataApiDeps {
    * Errors on non-2xx and loses the gateway's structured error body — we
    * need that body to map gateway 402/409/400 into fresh challenges.
    */
-  gateway?: Pick<GatewayClient, "getGrant">;
+  gateway?: ReadPaymentGateway;
   /**
    * Gateway base URL. Used for the direct-fetch forwarding of validated
    * X-PAYMENTs to POST /v1/escrow/pay so we can inspect the gateway's
@@ -1312,11 +1312,14 @@ async function ownAppReadStatus(
   }
 }
 
+type ReadPaymentGateway = Pick<GatewayClient, "getGrant"> &
+  Partial<Pick<GatewayClient, "getServer">>;
+
 /** What a charged builder read pays with; see `readCharge`. */
 interface ReadCharge {
   grantId: string;
   builder: `0x${string}`;
-  gateway: Pick<GatewayClient, "getGrant">;
+  gateway: ReadPaymentGateway;
   gatewayConfig: DataPortabilityGatewayConfig;
   gatewayUrl: string;
 }
@@ -1485,7 +1488,7 @@ export interface X402CycleInput {
   paymentQuery?: string;
   grantId: string;
   builder: `0x${string}`;
-  gateway: Pick<GatewayClient, "getGrant">;
+  gateway: ReadPaymentGateway;
   gatewayConfig: DataPortabilityGatewayConfig;
   gatewayUrl: string;
 }
@@ -1594,31 +1597,44 @@ export async function handleX402Cycle(
       reason: "A server address is required for payment access records",
     });
   }
-  // The existing server signature authenticates recordId, so the random
-  // half of the ID can also commit to the read and payment. No challenge
-  // state or second ledger has to survive a restart.
+  // The registry signature authenticates recordId against the physical
+  // slot. Gateway can open the logical scope and grant commitment without
+  // knowing this server's finalized view, query, or grant projection.
+  const readBinding = boundView
+    ? {
+        scope,
+        grantVersion: grant.grantVersion,
+        viewDigest: await sha256Hex(
+          canonicalJsonBytes([
+            deps.serverOwner?.toLowerCase() ?? null,
+            gatewayConfig.chainId,
+            builder.toLowerCase(),
+            dataReadGrantRevision(grant),
+            boundView,
+            new URL(input.request.url).search,
+            input.paymentQuery ?? null,
+          ]),
+        ),
+      }
+    : undefined;
   const paymentRecordId = async (
     salt: string,
     asset: string,
     amount: string,
     paymentNonce: string,
+    binding: NonNullable<typeof readBinding>,
   ): Promise<`0x${string}`> => {
     const digest = await sha256Hex(
       canonicalJsonBytes([
         "ps-finalized-paid-read-v1",
         salt,
-        deps.serverOwner?.toLowerCase() ?? null,
-        gatewayConfig.chainId,
-        builder.toLowerCase(),
+        binding.scope,
         opIdLower,
-        dataReadGrantRevision(grant),
-        boundView,
-        scope,
-        new URL(input.request.url).search,
-        input.paymentQuery ?? null,
+        binding.grantVersion,
         asset.toLowerCase(),
         amount,
         paymentNonce,
+        binding.viewDigest,
       ]),
     );
     return `0x${salt}${digest.slice(2, 34)}`;
@@ -1628,13 +1644,14 @@ export async function handleX402Cycle(
       ? (deps.generatePaymentNonce ?? nextPaymentNonce)()
       : undefined;
     const recordId =
-      nonce === undefined
+      nonce === undefined || !readBinding
         ? undefined
         : await paymentRecordId(
             (deps.generateRecordId ?? generateRecordId)().slice(2, 34),
             terms.asset,
             terms.amount,
             nonce.toString(),
+            readBinding,
           );
     await input.authorizeDelivery?.();
     return buildChallenge({
@@ -1644,6 +1661,7 @@ export async function handleX402Cycle(
       network: deps.network ?? `vana:${gatewayConfig.chainId}`,
       gatewayConfig,
       serverSigner: deps.serverSigner,
+      readBinding,
       generateNonce:
         nonce === undefined ? deps.generatePaymentNonce : () => nonce,
       generateRecordIdFn:
@@ -1669,18 +1687,22 @@ export async function handleX402Cycle(
   }
 
   let verificationTerms = terms;
-  if (boundView) {
+  if (readBinding) {
     const access = parsed.payload.accessRecord;
     const { asset, amount, paymentNonce } = parsed.payload.message;
     if (
-      !access ||
+      !access?.readBinding ||
       !terms.accessRecord ||
+      access.readBinding.scope !== readBinding.scope ||
+      access.readBinding.grantVersion !== readBinding.grantVersion ||
+      access.readBinding.viewDigest !== readBinding.viewDigest ||
       access.recordId.toLowerCase() !==
         (await paymentRecordId(
           access.recordId.slice(2, 34).toLowerCase(),
           asset,
           amount,
           paymentNonce,
+          readBinding,
         ))
     )
       return changedPayment();
@@ -1695,6 +1717,16 @@ export async function handleX402Cycle(
     serverAddress: deps.serverAddress,
     gatewayConfig,
     payment: parsed,
+    ...(readBinding && {
+      isTrustedReceiptIssuer: async (address) => {
+        const issuer = await gateway.getServer?.(address);
+        return (
+          issuer?.revokedAt === null &&
+          issuer.serverAddress.toLowerCase() === address.toLowerCase() &&
+          issuer.ownerAddress.toLowerCase() === deps.serverOwner?.toLowerCase()
+        );
+      },
+    }),
   });
   if (!verify.ok) {
     if (boundView) return changedPayment();

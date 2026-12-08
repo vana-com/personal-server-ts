@@ -3538,6 +3538,8 @@ describe("X402 payment on GET /v1/data/:scope", () => {
     const scope = "instagram.profile";
     let finalizedView = "finalized-view-a";
     const liveGrant = paidGrant();
+    const handoff = createTestWallet(8).address;
+    let issuerRevoked = false;
     const payments = new Map<string, object>();
     const gatewayFetch = vi.fn(async (_url: string, init: RequestInit) => {
       const request = String(init.body);
@@ -3548,10 +3550,26 @@ describe("X402 payment on GET /v1/data/:scope", () => {
       throw new Error("gateway accepted the debit, but its reply was lost");
     });
     vi.stubGlobal("fetch", gatewayFetch);
-    const open = () =>
+    const open = (serverAddress = serverAccount.address) =>
       createX402App({
         accountStorageMode: fixedOwnedAccountStorageMode("switched"),
-        gateway: createMockGateway({ getGrant: vi.fn(async () => liveGrant) }),
+        serverAddress,
+        gateway: createMockGateway({
+          getGrant: vi.fn(async () => liveGrant),
+          getServer: vi.fn(async (address) =>
+            address === serverAccount.address
+              ? {
+                  id: "issuer",
+                  ownerAddress: ownerForX402.address,
+                  serverAddress: address,
+                  publicKey: serverAccount.publicKey,
+                  serverUrl: SERVER_ORIGIN,
+                  addedAt: "2026-01-21T10:00:05Z",
+                  revokedAt: issuerRevoked ? "2026-01-22T10:00:05Z" : null,
+                }
+              : null,
+          ),
+        }),
         streamSyncRead: {
           resolve: async () => ({
             kind: "view",
@@ -3592,15 +3610,27 @@ describe("X402 payment on GET /v1/data/:scope", () => {
       },
     });
 
+    expect(accept.accessRecord.readBinding).toEqual({
+      scope,
+      grantVersion: liveGrant.grantVersion,
+      viewDigest: expect.stringMatching(/^0x[0-9a-f]{64}$/),
+    });
     const lost = await getWithPayment(initial, scope, header);
     expect(lost.status).toBe(503);
     expect(gatewayFetch).toHaveBeenCalledTimes(1);
+    expect(
+      JSON.parse(String(gatewayFetch.mock.calls[0]![1].body)),
+    ).toMatchObject({
+      opType: "grant",
+      opId: GRANT_FOR_X402,
+      accessRecord: { readBinding: accept.accessRecord.readBinding },
+    });
 
     // Recording the first charge changes the current fee. The exact replay
     // still submits its original signed amount to retrieve its receipt.
     liveGrant.paymentStatus = "paid";
     liveGrant.fee.totalDue = liveGrant.fee.dataAccessFee;
-    const restarted = open();
+    const restarted = open(handoff);
     const replay = await getWithPayment(restarted, scope, header);
     expect(replay.status).toBe(200);
     expect(await replay.json()).toEqual({ data: { username: "test" } });
@@ -3608,6 +3638,10 @@ describe("X402 payment on GET /v1/data/:scope", () => {
       [...payments.values()][0],
     );
     expect(payments.size).toBe(1);
+
+    issuerRevoked = true;
+    expect((await getWithPayment(restarted, scope, header)).status).toBe(409);
+    issuerRevoked = false;
 
     const auth = await buildWeb3SignedHeader({
       wallet: builderWallet,
