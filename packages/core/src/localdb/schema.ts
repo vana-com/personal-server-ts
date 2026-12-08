@@ -57,6 +57,29 @@ END`,
 ];
 
 /**
+ * The blob ids each staged row names (`blobNamesIn`), written by run intake in
+ * the same batch as the `run_rows` row, so a blob upload finds the rows that
+ * name it with one index seek instead of reading and parsing every staged body.
+ * Names are computed in code because the floor has no JSON functions. A delete
+ * trigger drops them with their row; intake clears a key's earlier names when
+ * it replaces the row. Runs already staged when this migration ran have no
+ * names: `run_blob_names_unindexed` lists them so an upload searches their
+ * rows the slow way.
+ */
+const RUN_BLOB_NAMES_SCHEMA = [
+  `CREATE TABLE run_blob_names (
+    run_id TEXT NOT NULL, stream TEXT NOT NULL, pk_hash TEXT NOT NULL, blob_id TEXT NOT NULL,
+    PRIMARY KEY (run_id, stream, pk_hash, blob_id)) WITHOUT ROWID`,
+  `CREATE INDEX run_blob_names_by_blob ON run_blob_names(run_id, blob_id)`,
+  `CREATE TRIGGER run_rows_blob_names_ad AFTER DELETE ON run_rows BEGIN
+  DELETE FROM run_blob_names
+  WHERE run_id = OLD.run_id AND stream = OLD.stream AND pk_hash = OLD.pk_hash;
+END`,
+  `CREATE TABLE run_blob_names_unindexed (run_id TEXT NOT NULL PRIMARY KEY) WITHOUT ROWID`,
+  `INSERT INTO run_blob_names_unindexed(run_id) SELECT DISTINCT run_id FROM run_rows`,
+];
+
+/**
  * Migration 1 of the local database, taken from the SQL proof. Shared SQL keeps
  * to SQLite 3.22: no UPSERT, RETURNING, JSON1, window functions or STRICT.
  * Each migration is one batch; `migrate` appends `PRAGMA user_version`.
@@ -816,6 +839,7 @@ END`,
       WHERE publication_attempt IS NOT NULL AND publication_attempt_outcome IS NULL`,
   ],
   LOG_APPLY_JOURNAL_SCHEMA,
+  RUN_BLOB_NAMES_SCHEMA,
 ];
 
 export const LOG_APPLY_JOURNAL_VERSION =

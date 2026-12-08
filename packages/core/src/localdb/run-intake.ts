@@ -1,3 +1,4 @@
+import { stageBlobNames } from "./blob-names.js";
 import { ConnectionEvidence } from "./log-observation.js";
 import { nextRegistryObservation } from "../stream-sync/registry-observation.js";
 import { SourceWriteFencedError } from "./source-delete-admission.js";
@@ -962,6 +963,16 @@ export function createRunIntakeStore(
               run.last_batch,
             ],
           });
+          // Always: a replaced row fires no delete trigger, so a delete staged
+          // over an upsert of the key must clear the upsert's names itself.
+          rows.push(
+            ...stageBlobNames(
+              runId,
+              record.stream,
+              hash,
+              record.op === "delete" ? null : body,
+            ),
+          );
           if (record.op !== "delete")
             upserts.push({
               stream: record.stream,
