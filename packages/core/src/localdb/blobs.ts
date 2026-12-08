@@ -25,7 +25,7 @@ export interface BlobStore {
   ): Promise<{ readonly mimeType: string; readonly bytes: Uint8Array } | null>;
 }
 
-export const MAX_BLOB_BYTES = 32 * 1024 * 1024;
+const MAX_BLOB_BYTES = 32 * 1024 * 1024;
 
 // There is no record argument in put: find exact hash values in this run's
 // JSON records, rather than matching substrings or assuming a connector shape.

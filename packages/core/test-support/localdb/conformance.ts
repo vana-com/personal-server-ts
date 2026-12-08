@@ -346,28 +346,28 @@ export function runDriverConformance(
 
       expect(await rows()).toEqual(before.rows);
       expect(await logged()).toEqual(before.log);
-      // The same indexes and triggers, every later migration's records
-      // trigger, and the unique index that replaces the WITHOUT ROWID key.
+      // Preserve the old objects, with replacements only where a later
+      // migration explicitly supplies a new definition for the same trigger.
+      const expected = new Map(
+        before.objects.map((object) => [object.name, object]),
+      );
+      for (const sql of MIGRATIONS.slice(rebuild + 1).flat()) {
+        if (!sql.startsWith("CREATE TRIGGER ") || !/\bON records\b/.test(sql))
+          continue;
+        const name = /^CREATE TRIGGER (\w+)/.exec(sql)![1]!;
+        expected.set(name, {
+          type: "trigger",
+          name,
+          sql: sql.replaceAll("\n", " "),
+        });
+      }
+      expected.set("records_key", {
+        type: "index",
+        name: "records_key",
+        sql: "CREATE UNIQUE INDEX records_key ON records(connection_id, stream, pk_hash)",
+      });
       expect(await objects()).toEqual(
-        [
-          ...before.objects,
-          ...MIGRATIONS.slice(rebuild + 1)
-            .flat()
-            .filter(
-              (sql) =>
-                sql.startsWith("CREATE TRIGGER ") && /\bON records\b/.test(sql),
-            )
-            .map((sql) => ({
-              type: "trigger",
-              name: /^CREATE TRIGGER (\w+)/.exec(sql)![1]!,
-              sql: sql.replaceAll("\n", " "),
-            })),
-          {
-            type: "index",
-            name: "records_key",
-            sql: "CREATE UNIQUE INDEX records_key ON records(connection_id, stream, pk_hash)",
-          },
-        ].sort((a, b) => (a.name < b.name ? -1 : 1)),
+        [...expected.values()].sort((a, b) => (a.name < b.name ? -1 : 1)),
       );
       const [table] = await driver.query<{ sql: string }>(
         "SELECT replace(sql, char(10), ' ') AS sql FROM sqlite_master WHERE type = 'table' AND name = 'records'",

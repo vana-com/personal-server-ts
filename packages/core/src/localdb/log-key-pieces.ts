@@ -13,7 +13,6 @@ import {
   type WireKey,
   type WireOperation,
 } from "@opendatalabs/personal-server-ts-stream-sync";
-import { MAX_BLOB_BYTES } from "./blobs.js";
 import type { LocalSyncDeps } from "./deps.js";
 import { SPOOL_CHUNK } from "./log-spool.js";
 import { streamSealedBytes } from "../stream-sync/stream-aead.js";
@@ -34,7 +33,7 @@ export function phoneKeyPieceBudget(maxKeyBytes: number): KeyPieceBudget {
 
 // A reassembled key uses the same byte budget as a local run blob. The
 // per-piece limit comes from the smallest supported SQLite bridge.
-export const DEFAULT_KEY_PIECE_BUDGET = phoneKeyPieceBudget(MAX_BLOB_BYTES);
+export const DEFAULT_KEY_PIECE_BUDGET = phoneKeyPieceBudget(32 * 1024 * 1024);
 
 interface KeyPieceIO {
   seal(clear: Uint8Array): Promise<Uint8Array>;

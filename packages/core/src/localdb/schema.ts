@@ -19,6 +19,31 @@ const bumpView = (row: "NEW" | "OLD") =>
 const bumpConnector = (row: "NEW" | "OLD") =>
   `INSERT OR REPLACE INTO view_versions(connection_id, version) SELECT c.connection_id, COALESCE(v.version, 0) + 1 FROM connections c LEFT JOIN view_versions v ON v.connection_id = c.connection_id WHERE c.connector = ${row}.connector AND c.control_state = 'active';`;
 
+const NEW_CURSOR_MARK = "lower(hex(randomblob(16)))";
+
+function recordChangeTriggers(withCursorMark = false) {
+  const columns = `connection_id,stream,pk_hash,record_key,op,stamp_o,stamp_r,origin${withCursorMark ? ",cursor_mark" : ""}`;
+  const origin = `(SELECT origin FROM write_ctx WHERE id = 1)${withCursorMark ? `,${NEW_CURSOR_MARK}` : ""}`;
+  return {
+    records_ai: `CREATE TRIGGER records_ai AFTER INSERT ON records BEGIN
+  INSERT INTO record_changes(${columns})
+  VALUES (NEW.connection_id,NEW.stream,NEW.pk_hash,NEW.record_key,'upsert',NEW.stamp_o,NEW.stamp_r,
+          ${origin});
+END`,
+    records_au: `CREATE TRIGGER records_au AFTER UPDATE OF stamp_o, stamp_r, body_sha256 ON records BEGIN
+  INSERT INTO record_changes(${columns})
+  VALUES (NEW.connection_id,NEW.stream,NEW.pk_hash,NEW.record_key,'upsert',NEW.stamp_o,NEW.stamp_r,
+          ${origin});
+END`,
+    records_ad: `CREATE TRIGGER records_ad AFTER DELETE ON records BEGIN
+  INSERT INTO record_changes(${columns})
+  VALUES (OLD.connection_id,OLD.stream,OLD.pk_hash,OLD.record_key,'remove',OLD.stamp_o,OLD.stamp_r,
+          ${origin});
+  DELETE FROM blob_refs WHERE connection_id = OLD.connection_id AND stream = OLD.stream AND pk_hash = OLD.pk_hash;
+END`,
+  };
+}
+
 /**
  * The triggers of `records` as the migrations up to the rowid rebuild left
  * them (`records_key_type_conflict`, `records_ai/au/ad` from migration 1,
@@ -31,22 +56,7 @@ WHEN (SELECT origin FROM write_ctx WHERE id = 1) <> 'remote'
  AND EXISTS (SELECT 1 FROM records x WHERE x.connection_id = NEW.connection_id
              AND x.stream = NEW.stream AND x.record_key = NEW.record_key AND x.pk_hash <> NEW.pk_hash)
 BEGIN SELECT RAISE(ABORT, 'key_type_conflict'); END`,
-  `CREATE TRIGGER records_ai AFTER INSERT ON records BEGIN
-  INSERT INTO record_changes(connection_id,stream,pk_hash,record_key,op,stamp_o,stamp_r,origin)
-  VALUES (NEW.connection_id,NEW.stream,NEW.pk_hash,NEW.record_key,'upsert',NEW.stamp_o,NEW.stamp_r,
-          (SELECT origin FROM write_ctx WHERE id = 1));
-END`,
-  `CREATE TRIGGER records_au AFTER UPDATE OF stamp_o, stamp_r, body_sha256 ON records BEGIN
-  INSERT INTO record_changes(connection_id,stream,pk_hash,record_key,op,stamp_o,stamp_r,origin)
-  VALUES (NEW.connection_id,NEW.stream,NEW.pk_hash,NEW.record_key,'upsert',NEW.stamp_o,NEW.stamp_r,
-          (SELECT origin FROM write_ctx WHERE id = 1));
-END`,
-  `CREATE TRIGGER records_ad AFTER DELETE ON records BEGIN
-  INSERT INTO record_changes(connection_id,stream,pk_hash,record_key,op,stamp_o,stamp_r,origin)
-  VALUES (OLD.connection_id,OLD.stream,OLD.pk_hash,OLD.record_key,'remove',OLD.stamp_o,OLD.stamp_r,
-          (SELECT origin FROM write_ctx WHERE id = 1));
-  DELETE FROM blob_refs WHERE connection_id = OLD.connection_id AND stream = OLD.stream AND pk_hash = OLD.pk_hash;
-END`,
+  ...Object.values(recordChangeTriggers()),
   `CREATE TRIGGER view_records_ai AFTER INSERT ON records BEGIN
   ${bumpView("NEW")}
 END`,
@@ -843,11 +853,18 @@ END`,
         `ALTER TABLE ${journal} ADD COLUMN cursor_mark TEXT`,
         `UPDATE ${journal} SET cursor_mark=lower(hex(randomblob(16)))
         WHERE seq=(SELECT MAX(seq) FROM ${journal})`,
-        `CREATE TRIGGER ${journal}_cursor_mark AFTER INSERT ON ${journal} BEGIN
-        UPDATE ${journal} SET cursor_mark=lower(hex(randomblob(16))) WHERE seq=NEW.seq;
+        `CREATE TRIGGER ${journal}_cursor_mark AFTER INSERT ON ${journal}
+        WHEN NEW.cursor_mark IS NULL BEGIN
+        UPDATE ${journal} SET cursor_mark=${NEW_CURSOR_MARK} WHERE seq=NEW.seq;
       END`,
       ],
     ),
+    // Stamp record mutations on insert so a first load writes each journal
+    // row once. Seed and swap SQL can still rely on the fallback trigger.
+    ...Object.entries(recordChangeTriggers(true)).flatMap(([name, create]) => [
+      `DROP TRIGGER ${name}`,
+      create,
+    ]),
     // Rollback removes provisional changes that no reader could observe.
     `CREATE TRIGGER record_changes_cursor_floor AFTER DELETE ON record_changes
       WHEN (SELECT log_apply_recording FROM write_ctx WHERE id=1) != -1 BEGIN
