@@ -84,7 +84,7 @@ export function createCursorSeal(key?: Uint8Array): CursorSeal {
           { name: "AES-GCM", iv, additionalData: encoder.encode(kind) },
           await secret,
           encoder.encode(
-            JSON.stringify({ c: await digest(context), t: inner }),
+            JSON.stringify({ v: 1, c: await digest(context), t: inner }),
           ),
         ),
       );
@@ -111,7 +111,7 @@ export function createCursorSeal(key?: Uint8Array): CursorSeal {
       if (!/^[A-Za-z0-9_-]+$/.test(text)) throw invalid();
       const bytes = new Uint8Array(decodeBase64Url(text));
       if (bytes.byteLength < IV_BYTES + TAG_BYTES + 1) throw invalid();
-      let plain: { c?: unknown; t?: unknown };
+      let plain: { v?: unknown; c?: unknown; t?: unknown } | null;
       try {
         plain = JSON.parse(
           new TextDecoder().decode(
@@ -129,8 +129,14 @@ export function createCursorSeal(key?: Uint8Array): CursorSeal {
       } catch {
         throw invalid();
       }
-      if (plain.c !== (await digest(context)) || typeof plain.t !== "string")
+      if (typeof plain?.c !== "string" || typeof plain.t !== "string")
         throw invalid();
+      if (plain.v === undefined)
+        throw new PdppError(
+          "cursor_expired",
+          "Cursor token predates history binding; start again",
+        );
+      if (plain.v !== 1 || plain.c !== (await digest(context))) throw invalid();
       return plain.t;
     },
   };

@@ -832,6 +832,33 @@ END`,
       generation INTEGER NOT NULL, proof TEXT NOT NULL,
       PRIMARY KEY(connection_id,generation,proof)) WITHOUT ROWID`,
   ],
+  [
+    `CREATE TABLE local_cursor_history (
+      id INTEGER PRIMARY KEY CHECK (id=1), origin TEXT NOT NULL,
+      local_floor INTEGER NOT NULL, local_floor_mark TEXT,
+      final_floor INTEGER NOT NULL, final_floor_mark TEXT)`,
+    `INSERT INTO local_cursor_history VALUES (1, lower(hex(randomblob(16))), 0, NULL, 0, NULL)`,
+    ...["record_changes", "log_final_changes", "log_preview_changes"].flatMap(
+      (journal) => [
+        `ALTER TABLE ${journal} ADD COLUMN cursor_mark TEXT`,
+        `UPDATE ${journal} SET cursor_mark=lower(hex(randomblob(16)))
+        WHERE seq=(SELECT MAX(seq) FROM ${journal})`,
+        `CREATE TRIGGER ${journal}_cursor_mark AFTER INSERT ON ${journal} BEGIN
+        UPDATE ${journal} SET cursor_mark=lower(hex(randomblob(16))) WHERE seq=NEW.seq;
+      END`,
+      ],
+    ),
+    // Rollback removes provisional changes that no reader could observe.
+    `CREATE TRIGGER record_changes_cursor_floor AFTER DELETE ON record_changes
+      WHEN (SELECT log_apply_recording FROM write_ctx WHERE id=1) != -1 BEGIN
+      UPDATE local_cursor_history SET local_floor=OLD.seq, local_floor_mark=OLD.cursor_mark
+        WHERE id=1 AND OLD.seq >= (SELECT change_floor FROM db_meta WHERE id=1);
+    END`,
+    `CREATE TRIGGER log_final_changes_cursor_floor AFTER DELETE ON log_final_changes BEGIN
+      UPDATE local_cursor_history SET final_floor=OLD.seq, final_floor_mark=OLD.cursor_mark
+        WHERE id=1 AND OLD.seq >= final_floor;
+    END`,
+  ],
 ];
 
 export const LOG_APPLY_JOURNAL_VERSION =

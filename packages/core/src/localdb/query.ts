@@ -246,7 +246,7 @@ function recordsView(mode: RecordReadMode) {
     return {
       rows: "log_accepted_records",
       changes: "log_accepted_changes",
-      compacted: "0",
+      compacted: "(SELECT final_floor FROM local_cursor_history WHERE id=1)",
       sequence:
         "MAX(COALESCE((SELECT MAX(seq) FROM log_accepted_changes),0),COALESCE((SELECT seq FROM sqlite_sequence WHERE name='log_final_changes'),0))",
       floor: "log_final_changes",
@@ -256,7 +256,7 @@ function recordsView(mode: RecordReadMode) {
     rows: mode ? "log_final_records" : "records",
     changes,
     compacted: mode
-      ? "0"
+      ? "(SELECT final_floor FROM local_cursor_history WHERE id=1)"
       : "COALESCE((SELECT change_floor FROM db_meta WHERE id=1),0)",
     sequence: `COALESCE((SELECT seq FROM sqlite_sequence WHERE name='${changes}'),0)`,
     floor: changes,
@@ -564,6 +564,49 @@ export function createGrantHistory(
       ...(options.purpose === "listing" ? [options.sort ?? null] : []),
       options.removals === true,
     ]);
+    const finalSequence =
+      "COALESCE((SELECT seq FROM sqlite_sequence WHERE name='log_final_changes'),0)";
+    const finalMark = (at: string) =>
+      `COALESCE((SELECT cursor_mark FROM log_final_changes WHERE seq=${at}),
+        CASE WHEN ${at}=final_floor THEN final_floor_mark END)`;
+    const mark = (at: string) =>
+      finalized === "accepted"
+        ? `CASE WHEN ${at} > ${finalSequence}
+          THEN (SELECT cursor_mark FROM log_preview_changes WHERE seq=${at}-${finalSequence})
+          ELSE ${finalMark(at)} END`
+        : finalized
+          ? finalMark(at)
+          : `COALESCE((SELECT cursor_mark FROM record_changes WHERE seq=${at}),
+            CASE WHEN ${at}=local_floor AND local_floor=(SELECT change_floor FROM db_meta WHERE id=1)
+              THEN local_floor_mark END)`;
+    const epochAt = async (
+      end: number,
+      start: number | null,
+      floor: number,
+    ) => {
+      const [history] = await db.query<{
+        origin: string;
+        end_mark: string | null;
+        start_mark: string | null;
+      }>(
+        `WITH positions(last, first) AS (VALUES (?, ?))
+        SELECT origin,${mark("last")} AS end_mark,${mark("first")} AS start_mark
+        FROM local_cursor_history, positions WHERE id=1`,
+        [end, start],
+      );
+      if (!history) throw new CursorExpiredError();
+      // An empty history or a completely compacted baseline has no row to
+      // mark. A token issued at a retained row cannot inherit that marker.
+      if (
+        (history.end_mark === null && end !== floor && end !== 0) ||
+        (history.start_mark === null &&
+          start !== null &&
+          start !== floor &&
+          start !== 0)
+      )
+        throw new CursorExpiredError();
+      return [history.origin, history.end_mark, history.start_mark] as const;
+    };
     const clock = async () => {
       const [row] = await db.query<{
         seq: number;
@@ -577,17 +620,18 @@ export function createGrantHistory(
       since: number | null = null,
       offset = 0;
     const token = options.cursor ?? options.changesSince;
+    let tokenEpoch: string | undefined;
     if (token) {
       // Malformed syntax keeps the protocol's 400; a valid but obsolete
       // snapshot below is 410 and requires a fresh listing.
       const payload = decodeCursor(token);
       if (
         payload.kind !== "changes_since" ||
-        payload.epoch !== "ps2-current" ||
         payload.query !== signature ||
         payload.stream !== stream
       )
         throw new CursorExpiredError();
+      tokenEpoch = payload.epoch;
       const pinned = Number(payload.horizon);
       if (
         !Number.isSafeInteger(pinned) ||
@@ -611,11 +655,24 @@ export function createGrantHistory(
       )
         throw new CursorExpiredError();
     }
+    const marks = await epochAt(horizon, since, now.floor);
+    const epoch = JSON.stringify(marks);
+    if (
+      token &&
+      tokenEpoch !==
+        (options.cursor
+          ? epoch
+          : JSON.stringify(await epochAt(since!, null, now.floor)))
+    )
+      throw new CursorExpiredError();
     const assertExact = async () => {
       const currentClock = await clock();
       if (
-        horizon < currentClock.floor ||
-        (since !== null && since < currentClock.floor)
+        // The driver exposes statement snapshots. Refuse a page if an
+        // intervening write could have changed any of its separate reads.
+        currentClock.seq !== now.seq ||
+        currentClock.floor !== now.floor ||
+        JSON.stringify(await epochAt(horizon, since, now.floor)) !== epoch
       )
         throw new CursorExpiredError();
       for (const target of targets) {
@@ -859,7 +916,7 @@ export function createGrantHistory(
       hasMore = visibleCount > offset + limit;
     const cursor = encodeCursor({
       kind: "changes_since",
-      epoch: "ps2-current",
+      epoch: hasMore ? epoch : JSON.stringify([marks[0], marks[1], null]),
       query: signature,
       stream,
       horizon: String(horizon),

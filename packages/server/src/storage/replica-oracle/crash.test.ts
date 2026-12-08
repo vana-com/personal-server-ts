@@ -257,6 +257,24 @@ function withoutNodeRevisions(dump: Record<string, string[]>) {
       .sort(),
   };
 }
+/** Independently prepared files get their own cursor identities. Keep
+ * every horizon, scope and floor in the crash comparison. */
+function nodeCrashDump(driver: NodeDriver) {
+  const dump = sqliteDump(driver.db);
+  for (const [table, column] of [
+    ["pdpp_cursor_history_control", "origin"],
+    ["pdpp_cursor_history_marks", "mark"],
+    ["pdpp_cursor_scope_marks", "mark"],
+  ] as const)
+    dump[table] = dump[table]
+      .map((row) => {
+        const columns = JSON.parse(row) as Record<string, unknown>;
+        return JSON.stringify({ ...columns, [column]: "cursor-identity" });
+      })
+      .sort();
+  return dump;
+}
+
 const nodePort: Port<NodeDriver> = {
   open: async () =>
     nodeDriver({
@@ -264,7 +282,7 @@ const nodePort: Port<NodeDriver> = {
       declarations: [BINDINGS.m, BINDINGS.a],
       provisioned: ["c1", "c2"],
     }),
-  dump: (driver) => sqliteDump(driver.db),
+  dump: nodeCrashDump,
   acrossReopen: (dump) =>
     withoutNodeRevisions(dump as Record<string, string[]>),
   // A repeated unchanged ingest refreshes key arrival order. That predates
@@ -274,7 +292,7 @@ const nodePort: Port<NodeDriver> = {
       pdpp_record_arrival: _arrival,
       pdpp_record_arrival_clock: _clock,
       ...rest
-    } = sqliteDump(driver.db);
+    } = nodeCrashDump(driver);
     return rest;
   },
   // Node local writes carry no request id and a repeated promotion returns

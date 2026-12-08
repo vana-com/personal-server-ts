@@ -87,6 +87,7 @@ import type { LineageGatewayPort } from "@opendatalabs/personal-server-ts-core/l
 import {
   resolveDataListGrantScopes,
   verifyDataReadPolicy,
+  dataReadGrantRevision,
   type DataListPolicyPorts,
   type DataWritePolicyPorts,
 } from "@opendatalabs/personal-server-ts-core/policy";
@@ -864,7 +865,11 @@ export function createWeb3SignedPsLiteAuth(
         },
         options.dataReadPolicyPorts,
       );
-      return { builder: auth.auth.signer, grantId: grant.id };
+      return {
+        builder: auth.auth.signer,
+        grantId: grant.id,
+        grantRevision: dataReadGrantRevision(grant),
+      };
     },
   };
 }

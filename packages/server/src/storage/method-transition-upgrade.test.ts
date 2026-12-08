@@ -342,7 +342,7 @@ describe("upgrade of an install with a pending method transition (pre-prod gap)"
     });
     // The upgrade ran, and kept the transition's snapshot and reset clock.
     expect(db.prepare("SELECT version FROM pdpp_schema_version").get()).toEqual(
-      { version: 16 },
+      { version: 17 },
     );
     expect(resetClock).toBeGreaterThan(0);
     expect(store.getInstanceBinding(CLAUDE_CONNECTION)).toMatchObject({

@@ -81,7 +81,7 @@ export interface PartialView {
 }
 
 export interface ResolveInput {
-  /** Paid reads must bind the body to an accepted connection-log fold. */
+  /** Paid reads require a registered log basis. Replication uses the finalized fold. */
   readonly requireRegistered?: boolean;
   /** The request lifetime, including its existing deadline. */
   readonly signal?: AbortSignal;
@@ -200,9 +200,13 @@ export type ReadDecision =
       readonly ns: string;
       /** Pins `(stream → head version)` of every input head. */
       readonly cursor: string;
+      /** Recheck the selected view immediately before releasing data. */
+      readonly assertCurrent?: () => Promise<void>;
+      /** Exact verified finalized slot used to authorize a payment. */
+      readonly finalizedView?: string;
       /**
-       * Receipt identity for the selected body. Paid views name the accepted
-       * connection log and the position covering every contributing stream.
+       * Receipt identity for the selected body. Paid views name the
+       * connection-log position covering every contributing stream.
        * Free views may name the local stream head. `null` for an
        * owner-only view with an input stream that has no imported head: there
        * is no registry entry to bind or charge.

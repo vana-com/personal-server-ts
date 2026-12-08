@@ -634,7 +634,7 @@ export function createMcpDataReadClient(
     payment?: string;
     read: Pick<
       PersonalServerInProcessRead,
-      "metadataOnly" | "logAccess" | "validateBody"
+      "metadataOnly" | "logAccess" | "validateBody" | "paymentQuery"
     >;
   }): Promise<WholeScopeRead> {
     let served: PersonalServerServedRead | undefined;
@@ -928,6 +928,11 @@ export function createMcpDataReadClient(
             grantId,
             payment,
             read: {
+              paymentQuery: JSON.stringify([
+                cursor ?? null,
+                maxBytes ?? 16_384,
+                blockIds ?? null,
+              ]),
               validateBody: async (body, served) => {
                 const built = await buildDataBlocksAsync({
                   scope,

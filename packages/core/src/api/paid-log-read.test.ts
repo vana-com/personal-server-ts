@@ -48,3 +48,48 @@ describe("paid stream read refusal before payment", () => {
     },
   );
 });
+
+it("stops a resumed stream before the first chunk pulled after grant revocation", async () => {
+  let revoked = false;
+  const authorizeBuilderRead = vi.fn(async () => {
+    if (revoked) throw new Error("grant revoked");
+    return { builder: "app", grantId: "grant" };
+  });
+  const chunks = [new Uint8Array([1]), new Uint8Array([2])];
+  const cancel = vi.fn();
+  const response = await handlePersonalServerDataRequest(
+    new Request("https://server.test/pdpp.fixture.items?cursor=saved"),
+    {
+      storage: createMemoryDataStorage(),
+      accountStorageMode: { owner: "fixture", read: () => "switched" },
+      streamSyncRead: {
+        resolve: async () => ({
+          kind: "view",
+          connector: "fixture",
+          ns: "",
+          cursor: "saved",
+          served: { scope: "pdpp.fixture~.items", version: 1 },
+          body: new ReadableStream(
+            {
+              pull(controller) {
+                const chunk = chunks.shift();
+                if (chunk) controller.enqueue(chunk);
+                else controller.close();
+              },
+              cancel,
+            },
+            { highWaterMark: 0 },
+          ),
+        }),
+      },
+      auth: { authorizeBuilderRead },
+      accessLogWriter: { write: async () => undefined },
+    } as unknown as PersonalServerDataApiDeps,
+  );
+  expect(response.status).toBe(200);
+  const reader = response.body!.getReader();
+  expect((await reader.read()).value).toEqual(new Uint8Array([1]));
+  revoked = true;
+  await expect(reader.read()).rejects.toThrow("grant revoked");
+  expect(cancel).toHaveBeenCalledOnce();
+});
