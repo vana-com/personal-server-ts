@@ -51,7 +51,7 @@ import {
   readLogState,
   type LogState,
 } from "./log-apply.js";
-import { putBodiesOutOfLine } from "./log-bodies.js";
+import { putBodiesOutOfLine, resolveBodies } from "./log-bodies.js";
 import { openFoldWorkspace } from "./log-fold-workspace.js";
 import { openSpool, type Spool, type SpooledObject } from "./log-spool.js";
 import { connectionLifetime } from "./purge.js";
@@ -421,8 +421,9 @@ export async function compactLog(
   deps: LocalSyncDeps,
   input: CompactionInput,
   spool: Spool,
+  seed?: { readonly ns: string; readonly scope: string },
 ): Promise<CompactionPlan> {
-  const result = await compactLogInternal(deps, input, spool);
+  const result = await compactLogInternal(deps, input, spool, undefined, seed);
   if ("folded" in result)
     throw new Error("compaction: unexpected rejected probe");
   return result;
@@ -437,8 +438,17 @@ async function compactLogInternal(
     readonly checkpoint: () => Promise<void>;
     readonly signal: AbortSignal;
   },
+  seed?: { readonly ns: string; readonly scope: string },
 ): Promise<CompactionPlan | { folded: FoldedCost }> {
   const { log } = input;
+  const output = seed
+    ? { ns: seed.ns, scope: seed.scope, generation: 1, position: 0 }
+    : {
+        ns: input.ns,
+        scope: input.scope,
+        generation: input.generation,
+        position: log.position,
+      };
   const previous = log.snapshot?.parts ?? [];
   const target = deps.partTargetBytes ?? DEFAULT_PART_TARGET_BYTES;
   const context = {
@@ -512,7 +522,10 @@ async function compactLogInternal(
       const reader = readPartsAhead(deps.blobs, sources, fetchSource);
       try {
         for (const [index, source] of sources.entries()) {
-          await addSource(source, await reader.load(source, index));
+          const fetched = await reader.load(source, index);
+          if (seed && fetched.generation !== input.generation)
+            throw new Error("seed: source belongs to another generation");
+          await addSource(source, fetched);
           reader.committed(index);
         }
       } finally {
@@ -573,10 +586,10 @@ async function compactLogInternal(
       workspace.streams(),
       {
         connector: input.connector,
-        ns: input.ns,
-        generation: input.generation,
+        ns: output.ns,
+        generation: output.generation,
         keyCheck: input.keyCheck,
-        position: log.position,
+        position: output.position,
       },
       target,
     );
@@ -584,7 +597,7 @@ async function compactLogInternal(
     const seal = async (part: WireSnapshotPart) => {
       const metadata = {
         v: 2 as const,
-        scope: input.scope,
+        scope: output.scope,
         collectedAt: new Date(await deps.stampClock.waitUntil()).toISOString(),
         maxRunStamp: streamLogRunStamps(part.entries).at(-1) ?? 0,
         runStampsDigest: streamLogRunStampsDigest(
@@ -594,7 +607,7 @@ async function compactLogInternal(
       };
       assertStreamLogDeclaration(
         metadata,
-        input.scope,
+        output.scope,
         part.entries,
         0,
         deps.streamCrypto,
@@ -604,7 +617,7 @@ async function compactLogInternal(
         keccakOf(deps.streamCrypto),
         clear,
       );
-      const cipher = await deps.keys.encryptPart(input.scope, clear);
+      const cipher = await deps.keys.encryptPart(output.scope, clear);
       const custody = deps.replication?.custody
         ? ciphertextReference(cipher)
         : undefined;
@@ -626,10 +639,10 @@ async function compactLogInternal(
       await seal({
         format: LOG_FORMAT,
         connector: input.connector,
-        ns: input.ns,
-        generation: input.generation,
+        ns: output.ns,
+        generation: output.generation,
         keyCheck: input.keyCheck,
-        position: log.position,
+        position: output.position,
         index: plannedIndex++,
         streams: workspace.streams(),
         entries: plannedEntries,
@@ -640,8 +653,8 @@ async function compactLogInternal(
       if (maintenance) await maintenance.checkpoint();
       const outOfLine = await putBodiesOutOfLine(
         deps,
-        input.scope,
-        page,
+        output.scope,
+        seed ? await resolveBodies(deps, input.scope, page) : page,
         target,
       );
       for (const piece of outOfLine.pieces)
@@ -663,7 +676,7 @@ async function compactLogInternal(
         throw new Error("compaction: folded partition plan changed");
     } else await seal(partitioner.finish());
     return {
-      snapshot: { position: log.position, parts: pointer },
+      snapshot: { position: output.position, parts: pointer },
       objects: spool.objects(),
     };
   } finally {

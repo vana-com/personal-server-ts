@@ -2,9 +2,10 @@ import { CursorExpiredError } from "../storage/pdpp-records/types.js";
 import { controlScope } from "@opendatalabs/personal-server-ts-stream-sync";
 import type { SqlReader } from "./driver.js";
 import {
+  createCutoverRecordQuery,
   createRecordQuery,
   type RecordQuery,
-  type RecordReadMode,
+  type ConnectionRecordReadMode,
 } from "./query.js";
 
 /** Host authority for one registered PDPP connection and declared stream.
@@ -22,12 +23,19 @@ export type ConnectionLink = (
 export function createLinkedRecordQuery(
   db: SqlReader,
   link: ConnectionLink,
-  finalized: RecordReadMode = false,
+  finalized: ConnectionRecordReadMode = false,
   viewRevision?: (connectionId: string) => Promise<string>,
 ): RecordQuery {
-  const query = createRecordQuery(db, finalized);
+  const query =
+    typeof finalized === "function"
+      ? createCutoverRecordQuery(db, finalized)
+      : createRecordQuery(db, finalized);
   const permanent =
-    finalized === "accepted" ? createRecordQuery(db, true) : query;
+    typeof finalized === "function"
+      ? createCutoverRecordQuery(db, async (id) => !!(await finalized(id)))
+      : finalized === "accepted"
+        ? createRecordQuery(db, true)
+        : query;
   const target = async (instance: string, stream: string) => {
     const resolved = link(instance, stream);
     if (!resolved || typeof resolved.namespace !== "string") return null;

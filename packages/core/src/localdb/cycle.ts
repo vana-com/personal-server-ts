@@ -1,3 +1,7 @@
+import {
+  discoverReplicationCutovers,
+  resumeSeedAttempts,
+} from "./log-cutover.js";
 import { applyConnection, type ApplyOutcome } from "./apply.js";
 import {
   bootstrapConnections,
@@ -64,7 +68,8 @@ export async function drainReplicationAttempts(
   assertLive?: CheckPublicationFence,
 ): Promise<Map<string, EarlyPublish>> {
   const outcomes = new Map<string, EarlyPublish>();
-  if (!deps.replication) return outcomes;
+  await resumeSeedAttempts(deps, assertLive);
+  if (!deps.replication && !deps.cutover) return outcomes;
   const attempts = await deps.db.query<{ connection_id: string }>(
     "SELECT connection_id FROM log_attempts",
   );
@@ -106,7 +111,10 @@ export async function runCycle(
   made?: Map<string, EarlyPublish>,
   onApply?: (outcome: ApplyOutcome) => void,
 ): Promise<CycleReport> {
-  if (scope) return runScoped(deps, scope);
+  if (scope) {
+    await discoverReplicationCutovers(deps);
+    return runScoped(deps, scope);
+  }
   const recovered = made ? undefined : await drainReplicationAttempts(deps);
   const candidates = await earlyCandidates(deps);
   const early =
@@ -122,12 +130,9 @@ export async function runCycle(
   if (recovered) for (const [id, result] of recovered) early.set(id, result);
   // One listing after early publish, shared by bootstrap and all applies.
   const planned = { ...deps, deleteEpochs: await captureDeleteEpochs(deps.db) };
-  return cycleOver(
-    planned,
-    await deps.registry.listOwnerRows(),
-    early,
-    onApply,
-  );
+  const listed = await deps.registry.listOwnerRows();
+  await discoverReplicationCutovers(deps, listed);
+  return cycleOver(planned, listed, early, onApply);
 }
 
 /**

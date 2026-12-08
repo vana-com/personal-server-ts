@@ -68,7 +68,8 @@ export interface StartPersonalServerNodeOptions
       | "storageCredentials"
       | "streamSyncRegistry"
       | "gatewayReceiptSigner"
-      | "streamSyncReplication"
+      | "streamSyncReplicationHost"
+      | "streamSyncReplicationFixture"
       | "streamSyncBlobs"
     >,
     LoadConfigOptions {
@@ -84,7 +85,10 @@ export interface StartPersonalServerNodeOptions
 
 export async function startPersonalServer(
   options: StartPersonalServerNodeOptions = {},
-): Promise<PersonalServerHandle> {
+): Promise<
+  PersonalServerHandle &
+    Pick<Awaited<ReturnType<typeof createServer>>, "seedReplicationLifetime">
+> {
   if (
     options.port !== undefined &&
     !(
@@ -167,7 +171,8 @@ export async function startPersonalServer(
         storageCredentials: options.storageCredentials,
         streamSyncRegistry: options.streamSyncRegistry,
         gatewayReceiptSigner: options.gatewayReceiptSigner,
-        streamSyncReplication: options.streamSyncReplication,
+        streamSyncReplicationHost: options.streamSyncReplicationHost,
+        streamSyncReplicationFixture: options.streamSyncReplicationFixture,
         streamSyncBlobs: options.streamSyncBlobs,
       });
       appFetch = context.app.fetch;
@@ -512,6 +517,7 @@ export async function startPersonalServer(
   const { replicationStatus, replicaWriterRotation } = context;
   return {
     kind: "node",
+    seedReplicationLifetime: context.seedReplicationLifetime,
     submitAccountModeEvidence: (input) =>
       context.accountModeAuthority.submitEvidence(input),
     replication: {

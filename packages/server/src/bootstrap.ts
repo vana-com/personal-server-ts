@@ -12,7 +12,10 @@ import {
   modeFrom,
   openLocalDb,
   pendingBlobsFrom,
+  createGatewayReplicationCutover,
   pinGatewayStreamLogEvidence,
+  type SeedReplicationLifetime,
+  type StreamSyncReplicationHost,
   connectionQueue,
   type LegacyDeletePorts,
   type LocalSync,
@@ -282,6 +285,7 @@ export interface ServerContext {
   streamSyncWriter: null;
   /** Owner/network database composition; absent for enclaves and unconfigured owners. */
   getLocalSync?: () => Promise<LocalSync>;
+  seedReplicationLifetime: SeedReplicationLifetime;
   tunnelManager?: TunnelManager;
   tunnelUrl?: string;
   isServerRegistered: () => boolean;
@@ -325,8 +329,9 @@ export interface ServerContext {
 export interface CreateServerOptions {
   /** Deployment-pinned signer for the configured Gateway origin and chain. */
   gatewayReceiptSigner?: Address;
-  /** Activated Stream Sync lifetimes require a verified ciphertext custody adapter. */
-  streamSyncReplication?: LocalSyncDeps["replication"];
+  streamSyncReplicationHost?: StreamSyncReplicationHost;
+  /** @internal Transport fixture for pre-seeded replication tests. */
+  streamSyncReplicationFixture?: LocalSyncDeps["replication"];
   /**
    * Where the account-mode module keeps its per-owner records. Default: files
    * under the storage root, outside the data database. Tests inject a store.
@@ -508,7 +513,7 @@ export async function createServer(
 ): Promise<ServerContext> {
   if (
     options?.gatewayReceiptSigner &&
-    options.streamSyncReplication &&
+    options.streamSyncReplicationFixture &&
     !options.streamSyncBlobs
   )
     throw new Error(
@@ -1047,11 +1052,25 @@ async function bootstrapServer(
   }
   // Which design flags are on: the host's list, then the environment.
   const designFlags = streamSyncFlagsOn(options?.streamSyncFlags, process.env);
-  const streamSyncReplication = pinGatewayStreamLogEvidence(
+  const streamSyncReplicationFixture = pinGatewayStreamLogEvidence(
     config.gateway,
     options?.gatewayReceiptSigner,
-    options?.streamSyncReplication,
+    options?.streamSyncReplicationFixture,
   );
+  const cutover =
+    serverOwner && serverAccount && serverSigner && requestSigner
+      ? createGatewayReplicationCutover({
+          gateway: config.gateway,
+          gatewayReceiptSigner: options?.gatewayReceiptSigner,
+          host: options?.streamSyncReplicationHost,
+          owner: serverOwner,
+          writer: serverAccount.address,
+          signer: serverSigner,
+          requestSigner,
+          gatewayClient,
+          fetch: outboundFetch,
+        })
+      : undefined;
   const stampClock =
     options?.streamSyncStampClock ?? createRegistryStampClock();
   // One registry client for the cycle's reads and the change probe.
@@ -1108,7 +1127,8 @@ async function bootstrapServer(
             deviceId: serverAccount!.address,
           },
           {
-            durableReplication: streamSyncReplication !== undefined,
+            durableReplication:
+              (cutover ?? streamSyncReplicationFixture) !== undefined,
             viewChanges: { recorder: viewChanges, logger },
           },
         );
@@ -1141,7 +1161,8 @@ async function bootstrapServer(
           sourceAdmission: sourceDeletes.admission,
           resumeSourceDeletes: () => resumeSourceDeletes(),
           registry: streamSyncRegistry(),
-          replication: streamSyncReplication,
+          cutover,
+          replication: cutover ? undefined : streamSyncReplicationFixture,
           blobs:
             options?.streamSyncBlobs ?? createStorageStreamSyncBlobs(storage),
           keys: createStreamSyncKeyPorts(masterKeySignature!, nodeStreamCrypto),
@@ -2407,6 +2428,10 @@ async function bootstrapServer(
     syncManager,
     streamSyncWriter,
     getLocalSync: localSyncSource,
+    seedReplicationLifetime: async (input) =>
+      cutover && localSyncSource
+        ? (await localSyncSource()).seedReplicationLifetime(input)
+        : { kind: "refused", code: "host-unavailable" },
     tunnelManager,
     tunnelUrl: undefined,
     isServerRegistered,

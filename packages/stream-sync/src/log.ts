@@ -418,9 +418,9 @@ export interface SnapshotPartRef {
 
 /**
  * The snapshot a compacted log rests on: the parts that hold the fold of
- * every segment up to `position`, which is the head's `base`. `null` until the
- * log has been compacted once. A reader behind `base` installs every part,
- * then applies the segments after `position`.
+ * every segment up to `position`, which is the head's `base`. Position zero
+ * holds the verified seed from before the lifetime began. A reader installs
+ * the parts before applying any later segments it needs.
  */
 export interface SnapshotPointer {
   readonly position: number;
@@ -1386,7 +1386,7 @@ function segmentProblem(value: Record<string, unknown>): string | null {
   if (snapshot !== null) {
     if (!isPlainObject(snapshot) || !exactKeys(snapshot, SNAPSHOT_FIELDS))
       return "snapshot must be null or {parts, position}";
-    if (!isCount(snapshot["position"], 1) || snapshot["position"] !== base)
+    if (!isCount(snapshot["position"], 0) || snapshot["position"] !== base)
       return "snapshot position must equal base";
     const parts = snapshot["parts"];
     if (
@@ -1768,7 +1768,7 @@ function partProblem(value: Record<string, unknown>): string | null {
   if (!isCount(value["generation"], 1)) return "generation must be >= 1";
   if (typeof value["keyCheck"] !== "string" || !HEX16.test(value["keyCheck"]))
     return "keyCheck must be 16 lowercase hex";
-  if (!isCount(value["position"], 1)) return "position must be >= 1";
+  if (!isCount(value["position"], 0)) return "position must be a count";
   if (!isCount(value["index"], 0)) return "index must be a count";
   const checked = streamsProblem(value["streams"], value["format"]);
   if (checked.problem) return checked.problem;

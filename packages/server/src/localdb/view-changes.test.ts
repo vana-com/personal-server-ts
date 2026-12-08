@@ -117,6 +117,8 @@ const dropReplicationSchema = [
   { sql: "DROP VIEW log_accepted_heads" },
   { sql: "DROP TRIGGER suppress_run_rows_insert" },
   ...[
+    "log_cutovers",
+    "log_attachment_refs",
     "log_owner_suppression",
     "log_final_slots",
     "log_final_heads",

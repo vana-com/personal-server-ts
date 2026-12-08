@@ -1,3 +1,5 @@
+import { controlScope } from "@opendatalabs/personal-server-ts-stream-sync";
+import { replicationForConnection } from "./log-cutover-state.js";
 import { readCustodyObject } from "./log-custody.js";
 import { seenStamp } from "./merge.js";
 import { holdMemory } from "./transfer-memory.js";
@@ -220,7 +222,12 @@ export function createBlobStore(deps: LocalSyncDeps): BlobStore {
         );
         if (location.cipher_sha256 && location.size_bytes !== null) {
           const cipher = await readCustodyObject(
-            deps,
+            {
+              replication: await replicationForConnection(
+                deps,
+                controlScope(location.connector, location.ns),
+              ),
+            },
             logScope(location.connector, location.ns),
             {
               cipherSha256: location.cipher_sha256,

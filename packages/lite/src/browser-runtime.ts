@@ -170,8 +170,9 @@ export interface IndexedDbPsLiteRuntimeOptions extends Omit<
   streamSyncRegistry?: PsLiteSyncOptions["streamSyncRegistry"];
   streamSyncStampClock?: PsLiteSyncOptions["streamSyncStampClock"];
   gatewayReceiptSigner?: PsLiteSyncOptions["gatewayReceiptSigner"];
-  /** The writer and receipt verifier used to replay retained Stream Sync attempts. */
-  streamSyncReplication?: PsLiteSyncOptions["streamSyncReplication"];
+  streamSyncReplicationHost?: PsLiteSyncOptions["streamSyncReplicationHost"];
+  /** @internal Transport fixture for pre-seeded replication tests. */
+  streamSyncReplicationFixture?: PsLiteSyncOptions["streamSyncReplicationFixture"];
   streamSyncBlobs?: PsLiteSyncOptions["streamSyncBlobs"];
   /** Retained manifest documents for the delete fence; see `PsLiteSyncOptions`. */
   streamSyncRetainedManifests?: PsLiteSyncOptions["streamSyncRetainedManifests"];
@@ -245,6 +246,9 @@ export interface IndexedDbPsLiteRuntime {
   localSync?: LocalSync | null;
   /** Lazily open the database after Account mode is known. */
   getLocalSync?(): Promise<LocalSync>;
+  seedReplicationLifetime: Awaited<
+    ReturnType<typeof createPsLiteSyncManager>
+  >["seedReplicationLifetime"];
   /**
    * Calls `listener` once after each operation that changed what the local
    * database serves: records applied, purged or deleted, connections added
@@ -482,7 +486,8 @@ export async function createIndexedDbPsLiteRuntime(
       streamSyncRegistry: options.streamSyncRegistry,
       streamSyncStampClock: options.streamSyncStampClock,
       gatewayReceiptSigner: options.gatewayReceiptSigner,
-      streamSyncReplication: options.streamSyncReplication,
+      streamSyncReplicationHost: options.streamSyncReplicationHost,
+      streamSyncReplicationFixture: options.streamSyncReplicationFixture,
       streamSyncBlobs: options.streamSyncBlobs,
       streamSyncRetainedManifests: options.streamSyncRetainedManifests,
       streamSyncSourceStreams: options.streamSyncSourceStreams,
@@ -737,6 +742,11 @@ export async function createIndexedDbPsLiteRuntime(
       return syncRuntime?.localSync ?? null;
     },
     getLocalSync: syncRuntime?.getLocalSync,
+    seedReplicationLifetime: async (input) =>
+      syncRuntime?.seedReplicationLifetime(input) ?? {
+        kind: "refused",
+        code: "host-unavailable",
+      },
     closeStreamSync: async () => {
       streamSyncClosing = true;
       for (const unsubscribe of [...statusSubscriptions]) unsubscribe();

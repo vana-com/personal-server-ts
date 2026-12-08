@@ -1,3 +1,4 @@
+import type { LocalReplicationCutover } from "./log-cutover-state.js";
 import type { StreamLogReplicationEvidence } from "./log-replication-evidence.js";
 import type { SourceDeleteAdmission } from "./source-delete-admission.js";
 import type { StampClock } from "../stream-sync/stamp-clock.js";
@@ -44,6 +45,7 @@ export interface LocalSyncDeps {
   readonly ownerAddress: `0x${string}`;
   readonly registry: StreamSyncRegistry;
   readonly replication?: StreamLogReplicationEvidence;
+  readonly cutover?: LocalReplicationCutover;
   /** A scoped publisher's authority to settle on this open host. */
   readonly replicationApplyFence?: () => Promise<unknown>;
   readonly blobs: StreamSyncBlobs;

@@ -233,3 +233,4 @@ export type {
   StreamLogSuccessor,
 } from "./log-cutover-reads.js";
 export { verifyLegacyCutoverBasis } from "./log-cutover-basis.js";
+export { createGatewayReplicationCutover } from "./log-cutover-host.js";

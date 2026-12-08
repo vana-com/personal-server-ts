@@ -1,3 +1,4 @@
+import { LOG_CUTOVER_SCHEMA } from "./log-cutover-state.js";
 import { LOG_ATTACHMENTS_SCHEMA } from "./log-attachments.js";
 import { LOG_OWNER_SUPPRESSION_SCHEMA } from "./log-owner-suppression.js";
 import { LOG_FINALIZED_SCHEMA } from "./log-finalized-view.js";
@@ -835,6 +836,7 @@ END`,
       PRIMARY KEY(connection_id,generation,proof)) WITHOUT ROWID`,
   ],
   LOG_ATTACHMENTS_SCHEMA,
+  LOG_CUTOVER_SCHEMA,
 ];
 
 export const LOG_APPLY_JOURNAL_VERSION =

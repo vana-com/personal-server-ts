@@ -138,8 +138,13 @@ export async function retainAttempt(
   };
   await db.batch([
     {
-      sql: "INSERT INTO log_attempts (connection_id,attempt,integrity) VALUES (?,?,?)",
-      params: [id, request, JSON.stringify(integrity)],
+      sql: "INSERT INTO log_attempts (connection_id,attempt,integrity,cutover) VALUES (?,?,?,?)",
+      params: [
+        id,
+        request,
+        JSON.stringify(integrity),
+        Number(attempt.cutover?.control.scope === id),
+      ],
     },
     {
       sql: "CREATE TEMP TABLE attempt_guard(valid INTEGER CHECK(valid=1))",

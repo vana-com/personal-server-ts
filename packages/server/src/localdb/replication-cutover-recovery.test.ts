@@ -1,5 +1,12 @@
+import { discoverReplicationSuccessor } from "../../../core/src/localdb/log-cutover.js";
 import { verifyLegacyCutoverBasis } from "../../../core/src/localdb/log-cutover-basis.js";
-import { createGatewayCutoverReads } from "../../../core/src/localdb/log-cutover-reads.js";
+import {
+  createGatewayCutoverReads,
+  type LegacyCutoverBasis,
+  type StreamLogSuccessor,
+} from "../../../core/src/localdb/log-cutover-reads.js";
+import { GatewayCutoverRefusedError } from "../../../core/src/localdb/log-gateway-writer.js";
+import type { StreamLogMetadata } from "../../../core/src/stream-sync/log-metadata.js";
 import { createGatewayStreamLogEvidence } from "../../../core/src/localdb/log-gateway-evidence.js";
 import { afterEach, expect, it, vi } from "vitest";
 import { zeroHash } from "viem";
@@ -9,7 +16,10 @@ import {
   retainAttempt,
 } from "../../../core/src/localdb/log-attempt.js";
 import { openSpool } from "../../../core/src/localdb/log-spool.js";
-import type { StreamLogAttempt } from "../../../core/src/localdb/log-replication-evidence.js";
+import type {
+  StreamLogAttempt,
+  StreamLogReplicationEvidence,
+} from "../../../core/src/localdb/log-replication-evidence.js";
 import {
   closeWorldDrivers,
   CONTROL,
@@ -206,4 +216,245 @@ it("repairs missing v2 basis metadata from the locally verified legacy head and 
     kind: "retry",
     code: "legacy-head-moved",
   });
+});
+
+it("recovers a seeded lifetime after acceptance before the activation commit and fences a peer", async () => {
+  const w = await world({ streams: 1 });
+  const objects = new Map<string, Uint8Array>();
+  const attempts: StreamLogAttempt[] = [];
+  let accepted: StreamLogSuccessor | null = null;
+  let admit = false;
+  let race = false;
+  let loseReply = false;
+  const replication: StreamLogReplicationEvidence = {
+    environment: "test",
+    custody: () => ({
+      async create(ref, bytes) {
+        const old = objects.get(ref.cipherSha256);
+        if (old) expect(old).toEqual(bytes);
+        else objects.set(ref.cipherSha256, bytes);
+      },
+      async get(ref) {
+        return objects.get(ref.cipherSha256) ?? null;
+      },
+    }),
+    async readSlot(slot) {
+      if (slot.scope !== accepted?.acceptance.scope || slot.position !== 1)
+        return { kind: "absent" };
+      return {
+        kind: "receipt",
+        receipt: accepted.acceptance,
+        metadata: attempts.at(-1)?.request.rows.at(-1)?.metadata,
+      };
+    },
+    async verifyReceipt(receipt) {
+      return receipt.signature === "0xface";
+    },
+    async verifyFinality() {
+      return false;
+    },
+    async writerAuthority() {
+      return "current";
+    },
+    writer: {
+      async canSubmit() {
+        return true;
+      },
+      async prepareBody() {
+        if (!admit)
+          throw Object.assign(new Error("unqualified"), {
+            code: "not-qualified",
+          });
+        return "exact request";
+      },
+      async submit(attempt) {
+        attempts.push(attempt);
+        if (race) {
+          throw new GatewayCutoverRefusedError("legacy-head-moved");
+        }
+        expect(attempt.cutover?.head.scope).toBe(LOG);
+        expect(attempt.wireBody).toBe("exact request");
+        expect(objects.size).toBeGreaterThan(1);
+        for (const row of attempt.request.rows) w.gateway.write(row.scope, row);
+        accepted = {
+          lifetime: attempt.control.scope,
+          acceptance: {
+            ...attempt,
+            environment: "test",
+            acceptedAt: 1000,
+            writer: OWNER,
+            signature: "0xface",
+            members: attempt.request.rows.map((row) => ({
+              scope: row.scope,
+              position: Number(row.expectedVersion),
+              dataHash: row.dataHash,
+              metadataHash: row.metadataHash,
+            })),
+          },
+        };
+        if (loseReply) throw new Error("reply lost after acceptance");
+      },
+    },
+  };
+  const reads = {
+    async legacyBasis(scope: string) {
+      const row = w.gateway.versions.get(scope)?.at(-1);
+      return row
+        ? {
+            scope,
+            position: w.gateway.rowsOf(scope),
+            dataHash: row.dataHash,
+            metadataHash: row.metadataHash,
+            metadata: null,
+            finalized: true,
+            blockNumber: 42,
+            observedAt: "2026-12-08T00:00:00.000Z",
+          }
+        : null;
+    },
+    async repairLegacyBasis(
+      head: LegacyCutoverBasis,
+      metadata: StreamLogMetadata,
+    ) {
+      expect(metadata).toMatchObject({ v: 2, scope: LOG });
+      return { ...head, metadata };
+    },
+    async successor(scope: string) {
+      return scope === CONTROL ? accepted : null;
+    },
+  };
+  const cutover = { replication, reads };
+  const writer = await w.device("writer", { dbFile: tempDbFile(), cutover });
+  const peer = await w.device("peer", { cutover });
+  await writer.run("published", [{ stream: "s0", id: "seed" }]);
+  await writer.cycle();
+  await peer.sync.apply();
+  await peer.begin("old-run");
+  await writer.run("second-connection", [{ stream: "s0", id: "legacy" }], {
+    connector: "other",
+  });
+  await writer.cycle();
+  const other = "pdpp.other~";
+  expect(w.gateway.rowsOf(`${other}.~log`)).toBe(1);
+  await writer.run("pending", [{ stream: "s0", id: "pending" }], {
+    full: false,
+  });
+  const input = { connectionId: CONTROL };
+  await expect(writer.sync.seedReplicationLifetime(input)).resolves.toEqual({
+    kind: "refused",
+    code: "not-qualified",
+  });
+  expect(await readAttempt(writer.db, CONTROL)).toBeNull();
+  expect(objects.size).toBe(0);
+
+  admit = true;
+  race = true;
+  await expect(writer.sync.seedReplicationLifetime(input)).resolves.toEqual({
+    kind: "retry",
+    code: "legacy-head-moved",
+  });
+  expect(await readAttempt(writer.db, CONTROL)).toBeNull();
+
+  race = false;
+  loseReply = true;
+  await expect(writer.sync.seedReplicationLifetime(input)).resolves.toEqual({
+    kind: "retry",
+    code: "gateway-unavailable",
+  });
+  expect((await readAttempt(writer.db, CONTROL))?.attemptId).toBe(
+    attempts.at(-1)?.attemptId,
+  );
+  expect(await writer.db.query("SELECT 1 FROM log_cutovers")).toEqual([]);
+
+  const reopened = await writer.restart();
+  await reopened.sync.drainReplicationAttempts();
+  const lifetime = (await reads.successor(CONTROL))!.lifetime;
+  await expect(reopened.sync.seedReplicationLifetime(input)).resolves.toEqual({
+    kind: "activated",
+    connectionId: CONTROL,
+    lifetime,
+  });
+  expect(attempts).toHaveLength(2);
+  expect(w.gateway.rowsOf(`${lifetime}.~log`)).toBe(1);
+  await reopened.sync.apply();
+  await peer.sync.apply();
+  await expect(
+    peer.sync.intake.batch("old-run", { batch: 0, records: [] }),
+  ).rejects.toMatchObject({ code: "connection_stopped" });
+  expect(
+    await reopened.sync.query.getRecord({
+      connectionId: other,
+      stream: "s0",
+      recordKey: "legacy",
+    }),
+  ).toMatchObject({ recordKey: "legacy" });
+  expect(
+    await peer.sync.listing.listScopes({
+      canRead: () => true,
+      includeIncomplete: true,
+    }),
+  ).toBeInstanceOf(Array);
+
+  for (const device of [reopened, peer]) {
+    expect(
+      await device.sync.query.getRecord({
+        connectionId: CONTROL,
+        stream: "s0",
+        recordKey: "seed",
+      }),
+    ).toBeNull();
+    expect(
+      await device.sync.ownerRecords.getRecord({
+        connectionId: CONTROL,
+        stream: "s0",
+        recordKey: "seed",
+      }),
+    ).toBeNull();
+    expect(
+      await device.sync.ownerRecords.getRecord({
+        connectionId: lifetime,
+        stream: "s0",
+        recordKey: "seed",
+      }),
+    ).toMatchObject({ confirmation: "provisional" });
+    expect(
+      await device.db.query(
+        "SELECT record_key FROM log_accepted_records WHERE connection_id=? ORDER BY record_key",
+        [lifetime],
+      ),
+    ).toEqual([{ record_key: "pending" }, { record_key: "seed" }]);
+    expect(
+      await device.db.query(
+        "SELECT control_state FROM connections WHERE connection_id=?",
+        [CONTROL],
+      ),
+    ).toEqual([{ control_state: "foreign" }]);
+  }
+});
+
+it("durably fences a retired connection while successor evidence is unavailable", async () => {
+  const w = await world({ streams: 1 });
+  const writer = await w.device("writer", { dbFile: tempDbFile() });
+  await writer.run("published", [{ stream: "s0", id: "seed" }]);
+  await writer.cycle();
+  const query = { connectionId: CONTROL, stream: "s0", recordKey: "seed" };
+  expect(await writer.sync.query.getRecord(query)).toMatchObject({
+    recordKey: "seed",
+  });
+
+  await discoverReplicationSuccessor(
+    writer.deps,
+    CONTROL,
+    `${CONTROL}0123456789abcdef`,
+  );
+  const reopened = await writer.restart();
+  expect(await reopened.sync.query.getRecord(query)).toBeNull();
+  expect(await reopened.sync.ownerRecords.getRecord(query)).toBeNull();
+  await reopened.sync.apply();
+  expect(
+    await reopened.db.query(
+      "SELECT control_state FROM connections WHERE connection_id=?",
+      [CONTROL],
+    ),
+  ).toEqual([{ control_state: "foreign" }]);
 });

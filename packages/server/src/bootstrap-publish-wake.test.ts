@@ -60,7 +60,7 @@ const POLL_MS = 60_000;
 const headers = { Authorization: "Bearer publish-wake-fixture" };
 
 async function world(
-  streamSyncReplication?: CreateServerOptions["streamSyncReplication"],
+  streamSyncReplicationFixture?: CreateServerOptions["streamSyncReplicationFixture"],
 ) {
   const root = await mkdtemp(join(tmpdir(), "publish-wake-"));
   directories.push(root);
@@ -121,8 +121,8 @@ async function world(
   const context = await createServer(config, {
     rootPath: root,
     ownerSignature: signature,
-    ...(streamSyncReplication
-      ? { streamSyncReplication, gatewayReceiptSigner: signatureSigner }
+    ...(streamSyncReplicationFixture
+      ? { streamSyncReplicationFixture, gatewayReceiptSigner: signatureSigner }
       : { accountModeStore: createMemoryModeRecordStore() }),
     streamSyncStampClock: testStampClock(() => Date.now()),
     streamSyncRegistry: remote.registry,
@@ -223,7 +223,7 @@ it("replays a retained attempt when the Desktop server starts", async () => {
     startBackgroundServices: false,
     streamSyncRegistry: remote.registry,
     streamSyncBlobs: remote.storage,
-    streamSyncReplication: writer.replication,
+    streamSyncReplicationFixture: writer.replication,
     gatewayReceiptSigner: signatureSigner,
   });
   try {

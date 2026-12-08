@@ -280,6 +280,7 @@ async function applyLogPlan(
           false,
           metadata,
         ),
+      (ref) => fetchSnapshotPart(deps, scope, context, ref, 0),
     );
   if (
     classification !== "present" ||
@@ -460,6 +461,11 @@ async function applyLogPlan(
     read.metadataHash,
   );
   const head = newest.segment;
+  if (head.snapshot?.position === 0)
+    throw new UpdateRequiredError(
+      "A genesis seed requires verified replication evidence",
+      1,
+    );
   if (head.generation < context.generation) {
     if (pending !== null)
       throw unfinishedKeyedLoad(pending, "the log is of an earlier lifetime");
@@ -1093,6 +1099,8 @@ export async function fetchWireSnapshotPart(
     );
   if (verified.kind !== "ok")
     throw new Error(`apply: invalid log snapshot part (${verified.kind})`);
+  if (custody && verified.bytes !== ref.bytes)
+    throw new Error("apply: snapshot part differs from declared clear length");
   if (verified.part.metadata === undefined) {
     if (expectedDeclaration !== undefined)
       throw new Error("apply: declared snapshot ref names an undeclared part");

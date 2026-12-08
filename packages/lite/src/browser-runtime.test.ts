@@ -1103,7 +1103,7 @@ describe("startPersonalServer publication receipts", () => {
           ...options.gateway,
           getServer: vi.fn().mockResolvedValue({ id: "registered" }),
         },
-        streamSyncReplication: writer.replication,
+        streamSyncReplicationFixture: writer.replication,
         gatewayReceiptSigner: `0x${"12".repeat(20)}` as const,
       };
       try {

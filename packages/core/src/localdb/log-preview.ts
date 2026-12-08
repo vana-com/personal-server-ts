@@ -1,3 +1,4 @@
+import { replicationForConnection } from "./log-cutover-state.js";
 import {
   controlScope,
   type ControlRead,
@@ -224,6 +225,8 @@ export async function eligibleSuffix(
     [connectionId],
   );
   if (held.length === 0) return "";
+  const replication = await replicationForConnection(deps, connectionId);
+  if (!replication) return null;
   const { connector, ns, generation } = held[0]!;
   let control: ControlRead;
   try {
@@ -236,7 +239,7 @@ export async function eligibleSuffix(
     if (
       receipt.generation !== generation ||
       !sameControl(receipt, control) ||
-      (await deps.replication!.writerAuthority(receipt)) !== "current"
+      (await replication.writerAuthority(receipt)) !== "current"
     )
       return null;
   }
@@ -324,7 +327,7 @@ export function createOwnerRecordQuery(
     async getRecord(
       input: Parameters<RecordQuery["getRecord"]>[0],
     ): Promise<OwnerRecord | null> {
-      if (!deps.replication) {
+      if (!(await replicationForConnection(deps, input.connectionId))) {
         const row = await canonical.getRecord(input);
         return row && { ...row, confirmation: "finalized" };
       }
@@ -350,7 +353,7 @@ export function createOwnerRecordQuery(
       readonly hasMore: boolean;
     }> {
       const limit = Math.max(1, Math.min(100, Math.trunc(input.limit ?? 25)));
-      if (!deps.replication) {
+      if (!(await replicationForConnection(deps, input.connectionId))) {
         const page = await canonical.listRecords({
           connectionId: input.connectionId,
           stream: input.stream,

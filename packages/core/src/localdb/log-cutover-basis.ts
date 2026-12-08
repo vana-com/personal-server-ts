@@ -1,4 +1,5 @@
 import {
+  canonicalJson,
   controlHashes,
   deriveKeyCheck,
   logScope,
@@ -6,6 +7,7 @@ import {
 } from "@opendatalabs/personal-server-ts-stream-sync";
 import { keccakOf } from "../stream-sync/crypto-port.js";
 import type { LocalSyncDeps } from "./deps.js";
+import { readLogState } from "./log-state.js";
 import { fetchWireSegment } from "./log-apply.js";
 import type { createGatewayCutoverReads } from "./log-cutover-reads.js";
 import {
@@ -92,23 +94,43 @@ export async function verifyLegacyCutoverBasis(
   )
     return unavailable;
 
+  const fetched = await fetchWireSegment(
+    deps,
+    scope,
+    { ...connection, keyCheck },
+    head.dataHash,
+    head.position,
+    head.metadataHash,
+    signal,
+    false,
+    head.metadata ?? undefined,
+  ).catch(() => null);
+  signal?.throwIfAborted();
+  if (
+    !fetched?.segment.metadata ||
+    fetched.segment.generation !== control.position
+  )
+    return unavailable;
+  const segment = fetched.segment;
+  const local = await readLogState(deps, connectionId);
+  const heldHead = local.refs.at(-1);
+  if (
+    local.position !== head.position ||
+    local.base !== segment.base ||
+    heldHead?.position !== head.position ||
+    !sameHash(heldHead.dataHash, head.dataHash) ||
+    local.refs.length !== segment.refs.length + 1 ||
+    !segment.refs.every((ref, index) => {
+      const known = local.refs[index];
+      return (
+        known?.position === ref.position &&
+        sameHash(known.dataHash, ref.dataHash)
+      );
+    }) ||
+    canonicalJson(local.snapshot) !== canonicalJson(segment.snapshot)
+  )
+    return unavailable;
   if (!head.metadata) {
-    const fetched = await fetchWireSegment(
-      deps,
-      scope,
-      { ...connection, keyCheck },
-      head.dataHash,
-      head.position,
-      head.metadataHash,
-      signal,
-      false,
-    ).catch(() => null);
-    signal?.throwIfAborted();
-    if (
-      !fetched?.segment.metadata ||
-      fetched.segment.generation !== control.position
-    )
-      return unavailable;
     const repaired = await reads
       .repairLegacyBasis(
         head,

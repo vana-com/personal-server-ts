@@ -1,3 +1,4 @@
+import { connectionUsesReplication } from "./log-cutover-state.js";
 import { acceptedRevision } from "./log-accepted-read.js";
 import { createRecordQuery } from "./query.js";
 import {
@@ -502,7 +503,10 @@ export function createLocalResolver(
     }
     if (connection.control_state === "foreign") return { kind: "key_mismatch" };
     const includeIncomplete = input.includeIncomplete === true && !alias;
-    const viewType = deps.replication
+    const viewType = (await connectionUsesReplication(
+      deps,
+      connection.connection_id,
+    ))
       ? input.requireRegistered
         ? "finalized"
         : "accepted"
@@ -619,8 +623,11 @@ export function createLocalResolver(
           projected = await projectAlias(
             binding,
             current,
-            viewType === "accepted"
-              ? createRecordQuery(readerOf(deps.db), "accepted")
+            viewType
+              ? createRecordQuery(
+                  readerOf(deps.db),
+                  viewType === "accepted" ? "accepted" : true,
+                )
               : aliasQuery,
             new Date(deps.now()).toISOString(),
             {
@@ -761,7 +768,7 @@ export function createLocalResolver(
         const available = await streams(
           connection.connection_id,
           includeIncomplete && !target.alias,
-          deps.replication
+          (await connectionUsesReplication(deps, connection.connection_id))
             ? input.requireRegistered
               ? "finalized"
               : "accepted"

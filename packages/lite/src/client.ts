@@ -138,6 +138,7 @@ export type PersonalServerLitePublishOptions =
 
 /** The Lite handle: the shared handle plus the host's run-intake door. */
 export type PersonalServerLiteHandle = PersonalServerHandle & {
+  readonly seedReplicationLifetime: IndexedDbPsLiteRuntime["seedReplicationLifetime"];
   /** True only when this handle admits verified owner pulls before registration. */
   readonly ownerReadBeforeRegistration: boolean;
   readonly pdpp?: PsLiteRuntime["pdpp"];
@@ -797,6 +798,11 @@ export async function startPersonalServer(
   const replicationStatus = runtimeBundle?.replication;
   return {
     kind: "lite",
+    seedReplicationLifetime: async (input) =>
+      runtimeBundle?.seedReplicationLifetime(input) ?? {
+        kind: "refused",
+        code: "host-unavailable",
+      },
     ...(runtime.pdpp && { pdpp: runtime.pdpp }),
     ownerReadBeforeRegistration: earlyOwnerReads,
     localInfo: () => readInfo(false),
