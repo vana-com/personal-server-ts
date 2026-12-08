@@ -1,0 +1,215 @@
+diff --git a/packages/core/src/sync/engine/sync-manager.ts b/packages/core/src/sync/engine/sync-manager.ts
+index a5c4cfb..878d303 100644
+--- a/packages/core/src/sync/engine/sync-manager.ts
++++ b/packages/core/src/sync/engine/sync-manager.ts
+@@ -1593,9 +1593,20 @@ export function createSyncManager(
+       nextLifecycle("stopped");
+       statusMayHaveChanged(); // running: false
+ 
+-      // Wait for any in-flight cycle to complete
++      // Wait for any in-flight cycle to complete. A rejecting cycle must not
++      // skip the close/repair below: hold its error until the repair has
++      // been awaited, then report it, so a failed cycle still ends the stop
++      // loudly (the server's shutdown collects it) but never before the
++      // repair duty is done.
++      let cycleError: unknown;
++      let cycleRejected = false;
+       if (cycleInFlight) {
+-        await cycleInFlight;
++        try {
++          await cycleInFlight;
++        } catch (error) {
++          cycleError = error;
++          cycleRejected = true;
++        }
+       }
+       // Hand the upload markers to the next manager over this store, once no
+       // attempt is still running (a running one keeps its entry excluded).
+@@ -1616,6 +1627,7 @@ export function createSyncManager(
+           "Upload attempt store could not be repaired on stop",
+         );
+       }
++      if (cycleRejected) throw cycleError;
+     },
+ 
+     async trigger() {
+diff --git a/packages/core/src/sync/engine/kfx_L3_sync_manager_f1_263923a9.test.ts b/packages/core/src/sync/engine/kfx_L3_sync_manager_f1_263923a9.test.ts
+new file mode 100644
+index 0000000..2d107f3
+--- /dev/null
++++ b/packages/core/src/sync/engine/kfx_L3_sync_manager_f1_263923a9.test.ts
+@@ -0,0 +1,174 @@
++import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
++
++import type { UploadWorkerDeps } from "../workers/upload.js";
++import type { DownloadWorkerDeps } from "../workers/download.js";
++import type { StorageAdapter } from "../../storage/adapters/interface.js";
++import type { GatewayClient } from "@opendatalabs/vana-sdk/browser";
++import type { ServerSigner } from "../../signing/signer.js";
++import type { SyncCursor } from "../cursor.js";
++import type { Logger } from "../../logger/index.js";
++import type { DataStoragePort } from "../../ports/index.js";
++import {
++  createMemoryUploadAttemptStore,
++  type UploadAttemptStore,
++} from "../upload-attempts.js";
++
++// Mock workers so we control their behavior
++vi.mock("../workers/upload.js", () => ({
++  uploadAll: vi.fn(),
++}));
++
++vi.mock("../workers/download.js", () => ({
++  downloadAll: vi.fn(),
++  downloadScopes: vi.fn(),
++}));
++
++vi.mock("../workers/lost-data-points.js", () => ({
++  requeueLostDataPoints: vi.fn(async () => ({ requeued: [], failed: [] })),
++}));
++
++import { uploadAll } from "../workers/upload.js";
++import { downloadAll, downloadScopes } from "../workers/download.js";
++import { createSyncManager } from "./sync-manager.js";
++
++function makeMockLogger(): Logger {
++  return {
++    info: vi.fn(),
++    error: vi.fn(),
++    warn: vi.fn(),
++    debug: vi.fn(),
++    trace: vi.fn(),
++    fatal: vi.fn(),
++  } as unknown as Logger;
++}
++
++function makeMockUploadDeps(): UploadWorkerDeps {
++  const mockStorage: Partial<DataStoragePort> = {
++    findUnsynced: vi.fn().mockReturnValue([]),
++    updateFileId: vi.fn().mockReturnValue(true),
++  };
++
++  return {
++    storage: mockStorage as DataStoragePort,
++    storageAdapter: {} as StorageAdapter,
++    gateway: {} as GatewayClient,
++    signer: {} as ServerSigner,
++    masterKey: new Uint8Array(65).fill(0xaa),
++    serverOwner: "0xAbCdEf1234567890AbCdEf1234567890AbCdEf12",
++    logger: makeMockLogger(),
++  };
++}
++
++function makeMockDownloadDeps(): DownloadWorkerDeps {
++  const mockCursor: SyncCursor = {
++    read: vi.fn().mockResolvedValue(null),
++    write: vi.fn().mockResolvedValue(undefined),
++  };
++
++  return {
++    storage: {} as DataStoragePort,
++    storageAdapter: {} as StorageAdapter,
++    gateway: {} as GatewayClient,
++    cursor: mockCursor,
++    masterKey: new Uint8Array(65).fill(0xaa),
++    serverOwner: "0xAbCdEf1234567890AbCdEf1234567890AbCdEf12",
++    logger: makeMockLogger(),
++  };
++}
++
++describe("sync manager stop with a rejecting in-flight cycle", () => {
++  beforeEach(() => {
++    vi.clearAllMocks();
++    vi.useFakeTimers();
++    (uploadAll as ReturnType<typeof vi.fn>).mockResolvedValue([]);
++    (downloadAll as ReturnType<typeof vi.fn>).mockResolvedValue([]);
++    (downloadScopes as ReturnType<typeof vi.fn>).mockResolvedValue([]);
++  });
++
++  afterEach(() => {
++    vi.useRealTimers();
++  });
++
++  it("waits for the upload-attempt repair before reporting the failed cycle", async () => {
++    const uploadDeps = makeMockUploadDeps();
++    const downloadDeps = makeMockDownloadDeps();
++
++    // The store the ledger saves its markers to. Writes fail once the stop
++    // starts, so a repair that stop skips leaves no trace, while a repair
++    // stop waits for is reported in the status errors.
++    const memoryStore = createMemoryUploadAttemptStore();
++    let failWrites = false;
++    const store: UploadAttemptStore = {
++      namespace: memoryStore.namespace,
++      read: () => memoryStore.read(),
++      write: (envelope) => {
++        if (failWrites) return Promise.reject(new Error("store down"));
++        return memoryStore.write(envelope);
++      },
++      preserveCorrupt: (value, stamp) =>
++        memoryStore.preserveCorrupt(value, stamp),
++    };
++
++    // The first cycle runs clean; the second parks at canSync so it is in
++    // flight when stop() is called.
++    let canSyncGate: Promise<{ ok: true }> | null = null;
++    let rejectCanSync!: (error: unknown) => void;
++    const manager = createSyncManager(uploadDeps, downloadDeps, {
++      pollInterval: 60_000,
++      uploadAttemptStore: store,
++      async canSync(): Promise<{ ok: true }> {
++        if (canSyncGate) return canSyncGate;
++        return { ok: true };
++      },
++    });
++
++    // Give the repair something to save: an attempt begun and never settled.
++    let seenUploadDeps: UploadWorkerDeps | undefined;
++    vi.mocked(uploadAll).mockImplementation(async (deps) => {
++      seenUploadDeps = deps;
++      return [];
++    });
++    manager.start();
++    await vi.waitFor(() => expect(seenUploadDeps).toBeDefined());
++    await vi.advanceTimersByTimeAsync(0);
++    const ledger = seenUploadDeps!.uploadAttempts!;
++    await ledger.recover();
++    await ledger.begin({
++      id: 1,
++      scope: "s.crashy",
++      path: "s/1.json",
++      collectedAt: "2026-11-07T10:00:00Z",
++      version: 1,
++      sizeBytes: 10,
++    } as never);
++
++    canSyncGate = new Promise<{ ok: true }>((_resolve, reject) => {
++      rejectCanSync = reject;
++    });
++    const triggering = manager.trigger();
++    await vi.advanceTimersByTimeAsync(0);
++    expect(manager.getStatus().syncing).toBe(true);
++
++    failWrites = true;
++    const stopping = manager.stop();
++    rejectCanSync(new Error("cycle broke"));
++    await vi.advanceTimersByTimeAsync(0);
++
++    // The cycle still failed, and stop still says so ...
++    await expect(triggering).rejects.toThrow("cycle broke");
++    await expect(stopping).rejects.toThrow("cycle broke");
++    // ... but only after the repair was awaited: its failure is reported
++    // instead of being skipped with the throw.
++    expect(manager.getStatus().errors).toContainEqual(
++      expect.objectContaining({
++        message: expect.stringContaining(
++          "Upload crash protection could not be saved on stop",
++        ),
++      }),
++    );
++    expect(uploadDeps.logger.error).toHaveBeenCalledWith(
++      expect.anything(),
++      "Upload attempt store could not be repaired on stop",
++    );
++  });
++});
