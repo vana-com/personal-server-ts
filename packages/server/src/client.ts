@@ -66,6 +66,9 @@ export interface StartPersonalServerNodeOptions
       | "mcpGrantTtlSeconds"
       | "rotateReplicaWriterIdentity"
       | "storageCredentials"
+      | "streamSyncRegistry"
+      | "streamSyncReplication"
+      | "streamSyncBlobs"
     >,
     LoadConfigOptions {
   config?: ServerConfig;
@@ -161,6 +164,9 @@ export async function startPersonalServer(
         mcpGrantTtlSeconds: options.mcpGrantTtlSeconds,
         rotateReplicaWriterIdentity: options.rotateReplicaWriterIdentity,
         storageCredentials: options.storageCredentials,
+        streamSyncRegistry: options.streamSyncRegistry,
+        streamSyncReplication: options.streamSyncReplication,
+        streamSyncBlobs: options.streamSyncBlobs,
       });
       appFetch = context.app.fetch;
       return { config, context };
