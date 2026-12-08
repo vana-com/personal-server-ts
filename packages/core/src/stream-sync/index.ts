@@ -32,3 +32,8 @@ export {
 export * from "./stamp-clock.js";
 
 export * from "./log-metadata.js";
+export {
+  createStorageLifetimeCustody,
+  type CiphertextReference,
+  type LifetimeCustodyPort,
+} from "./lifetime-custody.js";

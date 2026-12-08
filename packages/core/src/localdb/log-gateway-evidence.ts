@@ -1,10 +1,14 @@
+import { parseScope } from "@opendatalabs/personal-server-ts-stream-sync";
+import type { VerifyStreamLogSuccessor } from "./log-cutover-reads.js";
 import {
   encodeAbiParameters,
   hashTypedData,
   keccak256,
   parseAbi,
   recoverTypedDataAddress,
+  zeroAddress,
   zeroHash,
+  type Address,
   type Hex,
 } from "viem";
 import { z } from "zod";
@@ -161,6 +165,12 @@ function normalize(
       member.predecessor.version === "0" ? null : identity(member.predecessor),
     control: identity(receipt.control),
     members: receipt.members.map(identity),
+    ...(receipt.cutover && {
+      cutover: {
+        control: identity(receipt.cutover.control),
+        head: identity(receipt.cutover.head),
+      },
+    }),
     signature: receipt.signature,
     wire: { acceptance: receipt, disposition: final },
     ...(final && {
@@ -182,17 +192,19 @@ const slotMatches = (a: WireSlot, b: WireSlot) =>
   sameHash(a.dataHash, b.dataHash) &&
   sameHash(a.metadataHash, b.metadataHash);
 
-export function createGatewayStreamLogEvidence(input: {
+interface GatewayReceiptDeployment {
   readonly origin: string;
   readonly chainId: number;
-  readonly registry: Hex;
-  readonly gatewaySigner: Hex;
-  readonly inventory: Pick<VersionInventoryClient, "page">;
-  readonly rpc: StreamLogFinalityRpc;
-  readonly writerAuthority: StreamLogReplicationEvidence["writerAuthority"];
-  readonly writer?: StreamLogReplicationEvidence["writer"];
-  readonly exactRunEvidence?: StreamLogReplicationEvidence["exactRunEvidence"];
-}): StreamLogReplicationEvidence {
+  readonly registry: Address;
+  readonly gatewayReceiptSigner: Address;
+}
+
+function createReceiptVerifier(input: GatewayReceiptDeployment) {
+  if (
+    !address.safeParse(input.gatewayReceiptSigner).success ||
+    sameHash(input.gatewayReceiptSigner, zeroAddress)
+  )
+    throw new Error("A deployment-pinned Gateway receipt signer is required");
   const environment = `${input.origin}:${input.chainId}:${input.registry.toLowerCase()}`;
   const domain = {
     name: "Vana Data Portability",
@@ -240,7 +252,7 @@ export function createGatewayStreamLogEvidence(input: {
             ...signed,
             signature: receipt.signature,
           }),
-          input.gatewaySigner,
+          input.gatewayReceiptSigner,
         )
       )
         return false;
@@ -260,13 +272,113 @@ export function createGatewayStreamLogEvidence(input: {
           },
           signature: final.signature,
         }),
-        input.gatewaySigner,
+        input.gatewayReceiptSigner,
       );
     } catch {
       return false;
     }
   }
 
+  const verifySuccessor: VerifyStreamLogSuccessor = async ({
+    acceptance: wire,
+    owner,
+    legacyScope,
+    lifetime,
+  }) => {
+    const parsed = acceptance.safeParse(wire);
+    if (!parsed.success) return undefined;
+    const receipt = parsed.data;
+    const prior = parseScope(legacyScope);
+    const successor = parseScope(lifetime);
+    if (
+      !prior ||
+      (prior.kind === "stream" && prior.stream !== "~log") ||
+      successor?.kind !== "control" ||
+      prior.connector !== successor.connector
+    )
+      return undefined;
+    const legacy =
+      prior.kind === "control"
+        ? legacyScope
+        : legacyScope.slice(0, -".~log".length);
+    const cutover = receipt.cutover;
+    if (
+      !cutover ||
+      !sameHash(receipt.ownerAddress, owner) ||
+      receipt.lifetime !== lifetime ||
+      lifetime === legacy ||
+      cutover.control.scope !== legacy ||
+      cutover.control.version === "0" ||
+      cutover.head.scope !== `${legacy}.~log` ||
+      cutover.head.version === "0" ||
+      !slotMatches(receipt.control, { ...absent, scope: lifetime }) ||
+      receipt.members.length !== 2 ||
+      !receipt.members.some((row) => row.scope === lifetime) ||
+      !receipt.members.some((row) => row.scope === `${lifetime}.~log`) ||
+      receipt.members.some(
+        (row) =>
+          row.version !== "1" ||
+          !slotMatches(row.predecessor, { ...absent, scope: row.scope }),
+      )
+    )
+      return undefined;
+    const normalized = normalize(receipt, null, environment);
+    return normalized && (await authentic(normalized)) ? normalized : undefined;
+  };
+
+  return { environment, verifyReceipt: authentic, verifySuccessor };
+}
+
+/** Bind the host's transport to deployment trust before it can enter LocalSync. */
+export function pinGatewayStreamLogEvidence(
+  gateway: {
+    readonly url: string;
+    readonly chainId: number;
+    readonly contracts: { readonly dataRegistry: string };
+  },
+  gatewayReceiptSigner: Address | undefined,
+  evidence: StreamLogReplicationEvidence | undefined,
+): StreamLogReplicationEvidence | undefined {
+  if (!gatewayReceiptSigner || !evidence) return undefined;
+  const { environment, verifyReceipt } = createReceiptVerifier({
+    origin: new URL(gateway.url).origin,
+    chainId: gateway.chainId,
+    registry: address.parse(gateway.contracts.dataRegistry),
+    gatewayReceiptSigner,
+  });
+  return {
+    ...evidence,
+    environment,
+    verifyReceipt,
+    async readSlot(slot, attemptId, signal) {
+      const result = await evidence.readSlot(slot, attemptId, signal);
+      return result.kind === "receipt" && !(await verifyReceipt(result.receipt))
+        ? { kind: "unknown" }
+        : result;
+    },
+    async verifyFinality(receipt) {
+      return (
+        (await verifyReceipt(receipt)) &&
+        (await evidence.verifyFinality(receipt))
+      );
+    },
+  };
+}
+
+export function createGatewayStreamLogEvidence(
+  input: GatewayReceiptDeployment & {
+    readonly inventory: Pick<VersionInventoryClient, "page">;
+    readonly rpc: StreamLogFinalityRpc;
+    readonly writerAuthority: StreamLogReplicationEvidence["writerAuthority"];
+    readonly writer?: StreamLogReplicationEvidence["writer"];
+    readonly custody?: StreamLogReplicationEvidence["custody"];
+    readonly exactRunEvidence?: StreamLogReplicationEvidence["exactRunEvidence"];
+  },
+): StreamLogReplicationEvidence & {
+  verifySuccessor: VerifyStreamLogSuccessor;
+} {
+  const { environment, verifyReceipt, verifySuccessor } =
+    createReceiptVerifier(input);
   const readCommitment = (
     owner: Hex,
     scope: string,
@@ -297,10 +409,12 @@ export function createGatewayStreamLogEvidence(input: {
 
   return {
     environment,
-    verifyReceipt: authentic,
+    verifyReceipt,
+    verifySuccessor,
     writerAuthority: input.writerAuthority,
     writer: input.writer,
     exactRunEvidence: input.exactRunEvidence,
+    custody: input.custody,
     async readSlot(target, attemptId, signal) {
       try {
         const { data } = await input.inventory.page(target.scope, {
@@ -332,7 +446,7 @@ export function createGatewayStreamLogEvidence(input: {
           !receipt ||
           !sameHash(member.dataHash, row.dataHash) ||
           !sameHash(member.metadataHash, row.metadataHash) ||
-          !(await authentic(receipt))
+          !(await verifyReceipt(receipt))
         )
           return { kind: "unknown" };
         const retry =
@@ -352,6 +466,7 @@ export function createGatewayStreamLogEvidence(input: {
       }
     },
     async verifyFinality(candidate) {
+      if (!(await verifyReceipt(candidate))) return false;
       try {
         const receipt = acceptance.parse(candidate.wire?.acceptance);
         const claim = disposition.parse(candidate.wire?.disposition);

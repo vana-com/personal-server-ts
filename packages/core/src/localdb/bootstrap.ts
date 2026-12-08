@@ -1,3 +1,5 @@
+import { intakeConnection } from "./log-cutover.js";
+import { isRetired } from "./log-cutover-state.js";
 import {
   ConnectionEvidence,
   knownLogGeneration,
@@ -10,7 +12,6 @@ import {
   controlHashes,
   controlScope,
   deriveKeyCheck,
-  IDENTITYLESS_NS,
   parseScope,
   type ControlRead,
   type ControlHashes,
@@ -75,6 +76,12 @@ export async function saveControl(
   purge: "always" | "when-held" = "when-held",
 ): Promise<ValidatedOutcome<ConnectionRow>> {
   const id = connectionId(connector, ns);
+  if (await isRetired(deps.db, id)) {
+    return evidence.settleWithoutRead("retired-connection", {
+      ...(await cachedConnection(deps, id))!,
+      controlState: "foreign" as const,
+    });
+  }
   read = await evidence.control(read);
   const state = classifyControl(read, control);
   const version = read.found ? read.version : 0;
@@ -209,6 +216,7 @@ export async function bootstrapConnections(
     : controls;
   for (const { parsed, read, tombstone } of ordered) {
     const id = connectionId(parsed.connector, parsed.ns);
+    if (await isRetired(deps.db, id)) continue;
     try {
       await startBackgroundPhase(tombstone ? undefined : admit, () =>
         deps.queue.run(id, "end", async () => {
@@ -311,8 +319,10 @@ export async function syncBeforeBegin(
   }>
 > {
   // The pinned intake contract has no account identity (R23).
-  const ns = IDENTITYLESS_NS;
-  const id = connectionId(connector, ns);
+  const id = await intakeConnection(deps, connector);
+  const parsed = parseScope(id);
+  if (parsed?.kind !== "control") throw new Error("Invalid intake scope");
+  const { ns } = parsed;
   const planned = {
     ...deps,
     deleteEpochs: deps.deleteEpochs ?? (await captureDeleteEpochs(deps.db)),

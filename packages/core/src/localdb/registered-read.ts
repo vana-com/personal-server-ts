@@ -1,3 +1,4 @@
+import { isRetired, connectionUsesReplication } from "./log-cutover-state.js";
 import { publishLog } from "./log-publish.js";
 import { ELIGIBLE_CHANGE } from "./publication-work.js";
 import type { LocalSyncDeps } from "./deps.js";
@@ -13,12 +14,13 @@ import type { LocalSyncDeps } from "./deps.js";
  * keeps a later write from leaking into a paged body.
  */
 export async function registeredReadPosition(
-  deps: Pick<LocalSyncDeps, "db" | "replication">,
+  deps: Pick<LocalSyncDeps, "db" | "replication" | "cutover">,
   connectionId: string,
   streams: readonly string[],
 ): Promise<number | null> {
-  if (streams.length === 0) return null;
-  if (deps.replication) {
+  if (streams.length === 0 || (await isRetired(deps.db, connectionId)))
+    return null;
+  if (await connectionUsesReplication(deps, connectionId)) {
     const [head] = await deps.db.query<{ position: number }>(
       `SELECT f.position FROM log_final_slots f
         JOIN connections c ON c.connection_id=f.connection_id AND c.generation=f.generation

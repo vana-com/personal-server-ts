@@ -1,3 +1,4 @@
+import type { Address } from "viem";
 import type { SourceStreamDeclaration } from "@opendatalabs/personal-server-ts-core/stream-sync-read";
 import type { PsLiteStoragePort } from "./storage.js";
 import { createLegacyRetireRemote } from "@opendatalabs/personal-server-ts-core/localdb";
@@ -24,6 +25,10 @@ import {
   legacyHeadFrom,
   modeOfAccount,
   pendingBlobsFrom,
+  createGatewayReplicationCutover,
+  pinGatewayStreamLogEvidence,
+  type SeedReplicationLifetime,
+  type StreamSyncReplicationHost,
   type LocalSyncDeps,
   type LogErasurePorts,
   type SeedIntake,
@@ -84,6 +89,7 @@ import {
 } from "@opendatalabs/personal-server-ts-core/storage/adapters";
 import {
   createServerSigner,
+  createRequestSigner,
   type ServerSigner,
 } from "@opendatalabs/personal-server-ts-core/signing";
 import type { RequestSigner } from "@opendatalabs/personal-server-ts-core/signing";
@@ -170,8 +176,11 @@ export interface PsLiteSyncOptions {
    * `createMemoryStreamSyncRegistry()`).
    */
   streamSyncRegistry?: StreamSyncRegistry;
-  /** Activated Stream Sync lifetimes require a verified ciphertext custody adapter. */
-  streamSyncReplication?: LocalSyncDeps["replication"];
+  /** Deployment-pinned signer for the configured Gateway origin and chain. */
+  gatewayReceiptSigner?: Address;
+  streamSyncReplicationHost?: StreamSyncReplicationHost;
+  /** @internal Transport fixture for pre-seeded replication tests. */
+  streamSyncReplicationFixture?: LocalSyncDeps["replication"];
   /** A custom registry must feed its trusted response time to this clock. */
   streamSyncStampClock?: StampClock;
   /** Host transport for encrypted parts, heads and run blobs. */
@@ -432,8 +441,13 @@ export async function createPsLiteSyncManager(
   streamSyncSeed: SeedIntake | null;
   streamSyncRead?: StreamSyncReadPort;
   getLocalSync(): Promise<LocalSync>;
+  seedReplicationLifetime: SeedReplicationLifetime;
 }> {
-  if (options.streamSyncReplication && !options.streamSyncBlobs)
+  if (
+    options.gatewayReceiptSigner &&
+    options.streamSyncReplicationFixture &&
+    !options.streamSyncBlobs
+  )
     throw new Error(
       "Stream Sync replication requires a ciphertext custody adapter",
     );
@@ -649,6 +663,22 @@ export async function createPsLiteSyncManager(
 
   // Which design flags are on: the host's list. A browser has no environment.
   const designFlags = streamSyncFlagsOn(options.streamSyncFlags);
+  const streamSyncReplicationFixture = pinGatewayStreamLogEvidence(
+    options.config.gateway,
+    options.gatewayReceiptSigner,
+    options.streamSyncReplicationFixture,
+  );
+  const cutover = createGatewayReplicationCutover({
+    gateway: options.config.gateway,
+    gatewayReceiptSigner: options.gatewayReceiptSigner,
+    host: options.streamSyncReplicationHost,
+    owner: serverOwner,
+    writer: syncAccount.address,
+    signer,
+    requestSigner:
+      ownerRequestSigner ?? createRequestSigner(options.serverAccount),
+    gatewayClient: gateway,
+  });
   const stampClock = options.streamSyncStampClock ?? createRegistryStampClock();
   // One registry client for the cycle's reads and the change probe.
   const streamSyncRegistry: StreamSyncRegistry = options.streamSyncRegistry
@@ -697,7 +727,8 @@ export async function createPsLiteSyncManager(
           deviceId: options.localDbDeviceId ?? options.serverAccount.address,
         },
         {
-          durableReplication: options.streamSyncReplication !== undefined,
+          durableReplication:
+            (cutover ?? streamSyncReplicationFixture) !== undefined,
           viewChanges: { recorder: viewChanges, logger },
         },
       );
@@ -707,7 +738,8 @@ export async function createPsLiteSyncManager(
           queue: connectionQueue(),
           ownerAddress: serverOwner.toLowerCase() as `0x${string}`,
           registry: streamSyncRegistry,
-          replication: options.streamSyncReplication,
+          cutover,
+          replication: cutover ? undefined : streamSyncReplicationFixture,
           blobs:
             options.streamSyncBlobs ??
             createStorageStreamSyncBlobs(storageAdapter),
@@ -999,6 +1031,10 @@ export async function createPsLiteSyncManager(
     if (options.autoStartSync !== false) syncManager.start();
     return {
       syncManager,
+      seedReplicationLifetime: async (input) =>
+        cutover && options.localDb
+          ? (await getLocalSync()).seedReplicationLifetime(input)
+          : { kind: "refused", code: "host-unavailable" },
       get localSync() {
         return localSync;
       },

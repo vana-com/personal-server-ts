@@ -619,6 +619,12 @@ async function eraseOne(
     const opened = headObject
       ? await openSegment(deps, scope, target, headObject)
       : "absent";
+    if (headObject?.locator && opened === "absent")
+      return {
+        kind: "pending",
+        why: "inventory",
+        detail: "replication custody erasure requires a Storage confirmation",
+      };
     if (headName === null || opened === "absent") {
       // A finished pass leaves no listed segment in storage (the head went
       // last). Do not treat a missing head with surviving segments as proof.

@@ -4,6 +4,7 @@ import {
 } from "../stream-sync/log-metadata.js";
 import type { AttemptRunCoverage } from "./exact-run-publication.js";
 import { segmentBlobName } from "@opendatalabs/personal-server-ts-stream-sync";
+import type { SeedReplicationReport } from "./replication-host.js";
 import type { LocalSyncDeps } from "./deps.js";
 import { suppressionCount } from "./log-owner-suppression.js";
 import { hasDeleteIntent } from "./publish.js";
@@ -22,6 +23,7 @@ import {
   sameHash,
   type StreamLogAcceptance,
   type StreamLogAttempt,
+  type StreamLogCommitment,
   type StreamLogSlot,
 } from "./log-replication-evidence.js";
 
@@ -48,10 +50,25 @@ interface AttemptIntegrity {
   readonly completionSha256: string;
   readonly objects: readonly { name: string; bytes: number; sha256: string }[];
   readonly runCoverage: readonly AttemptRunCoverage[];
+  readonly seedReport?: SeedReplicationReport;
 }
 
 const hashText = (text: string) =>
   ciphertextSha256(new TextEncoder().encode(text));
+
+function attemptBelongsToConnection(attempt: StreamLogAttempt, id: string) {
+  const logScope = `${attempt.control.scope}.~log`;
+  if (attempt.scope !== logScope) return false;
+  const { cutover } = attempt;
+  return cutover
+    ? attempt.control.scope !== cutover.control.scope &&
+        (id === cutover.control.scope || id === attempt.control.scope) &&
+        cutover.head.scope === `${cutover.control.scope}.~log` &&
+        attempt.position === 1 &&
+        attempt.control.position === 0 &&
+        attempt.predecessor === null
+    : attempt.control.scope === id;
+}
 
 async function readJournal(db: SqlDriver, id: string) {
   const [row] = await db.query<{ attempt: string; integrity: string | null }>(
@@ -66,7 +83,7 @@ async function readJournal(db: SqlDriver, id: string) {
     !integrity ||
     integrity.v !== 1 ||
     hashText(row.attempt) !== integrity.requestSha256 ||
-    attempt.scope !== `${id}.~log` ||
+    !attemptBelongsToConnection(attempt, id) ||
     !sameHash(attempt.owner, attempt.request.ownerAddress)
   )
     throw new Error("publish: unverified durable replication attempt");
@@ -91,6 +108,10 @@ export async function verifyRecoveredAttempts(db: SqlDriver, owner: string) {
   }
 }
 
+export async function readSeedReport(db: SqlDriver, id: string) {
+  return (await readJournal(db, id))?.integrity.seedReport ?? null;
+}
+
 /** The immutable request, its sealed object closure and the exact local
  * completion statements acquire custody in one commit before any PUT. */
 export async function retainAttempt(
@@ -100,6 +121,7 @@ export async function retainAttempt(
   objects: readonly SpooledObject[],
   completion: readonly SqlStatement[],
   runCoverage: readonly AttemptRunCoverage[] = [],
+  seedReport?: SeedReplicationReport,
 ) {
   const request = JSON.stringify(attempt);
   const objectIntegrity: AttemptIntegrity["objects"][number][] = [];
@@ -120,11 +142,17 @@ export async function retainAttempt(
     completionSha256: hashText(JSON.stringify(serializedCompletion)),
     objects: objectIntegrity,
     runCoverage,
+    ...(seedReport && { seedReport }),
   };
   await db.batch([
     {
-      sql: "INSERT INTO log_attempts (connection_id,attempt,integrity) VALUES (?,?,?)",
-      params: [id, request, JSON.stringify(integrity)],
+      sql: "INSERT INTO log_attempts (connection_id,attempt,integrity,cutover) VALUES (?,?,?,?)",
+      params: [
+        id,
+        request,
+        JSON.stringify(integrity),
+        Number(attempt.cutover?.control.scope === id),
+      ],
     },
     {
       sql: "CREATE TEMP TABLE attempt_guard(valid INTEGER CHECK(valid=1))",
@@ -204,6 +232,12 @@ export function clearAttempt(id: string): SqlStatement[] {
   );
 }
 
+const sameCommitment = (a: StreamLogCommitment, b: StreamLogCommitment) =>
+  a.scope === b.scope &&
+  a.position === b.position &&
+  sameHash(a.dataHash, b.dataHash) &&
+  sameHash(a.metadataHash, b.metadataHash);
+
 export function receiptMatchesAttempt(
   receipt: StreamLogAcceptance,
   attempt: StreamLogAttempt,
@@ -223,6 +257,11 @@ export function receiptMatchesAttempt(
           receipt.predecessor.metadataHash,
           attempt.predecessor.metadataHash,
         )) &&
+    (attempt.cutover === undefined
+      ? receipt.cutover === undefined
+      : receipt.cutover !== undefined &&
+        sameCommitment(receipt.cutover.control, attempt.cutover.control) &&
+        sameCommitment(receipt.cutover.head, attempt.cutover.head)) &&
     receipt.control.position === attempt.control.position &&
     sameHash(receipt.control.dataHash, attempt.control.dataHash) &&
     sameHash(receipt.control.metadataHash, attempt.control.metadataHash) &&
@@ -253,6 +292,7 @@ export async function settleAttempt(
   if (
     !journal ||
     !attempt ||
+    attempt.scope !== receipt.scope ||
     attempt.position !== receipt.position ||
     attempt.generation !== receipt.generation
   )

@@ -1,6 +1,9 @@
 import { expect, it, vi } from "vitest";
 import { encodeAbiParameters, keccak256, zeroHash } from "viem";
-import { createGatewayStreamLogEvidence } from "./log-gateway-evidence.js";
+import {
+  createGatewayStreamLogEvidence,
+  pinGatewayStreamLogEvidence,
+} from "./log-gateway-evidence.js";
 
 const repeated = (pair: string) => `0x${pair.repeat(32)}` as const;
 const environment = {
@@ -72,10 +75,10 @@ it("authenticates the Gateway fixture, then checks both commitments at the pinne
           );
     },
   );
-  const adapter = createGatewayStreamLogEvidence({
+  const deployment = {
     ...environment,
     chainId: 14800,
-    gatewaySigner: "0x8fd379246834eac74B8419FfdA202CF8051F7A03",
+    gatewayReceiptSigner: "0x8fd379246834eac74B8419FfdA202CF8051F7A03",
     inventory: {
       async page() {
         return {
@@ -116,9 +119,10 @@ it("authenticates the Gateway fixture, then checks both commitments at the pinne
       readContract,
     },
     async writerAuthority() {
-      return "current";
+      return "current" as const;
     },
-  });
+  } satisfies Parameters<typeof createGatewayStreamLogEvidence>[0];
+  const adapter = createGatewayStreamLogEvidence(deployment);
   const target = { owner, scope, generation: 1, position: 1 };
   const result = await adapter.readSlot(target);
   expect(result.kind).toBe("receipt");
@@ -127,6 +131,25 @@ it("authenticates the Gateway fixture, then checks both commitments at the pinne
   expect(await adapter.verifyFinality(result.receipt)).toBe(false);
   expect(readContract).not.toHaveBeenCalled();
   finalHeight = 128n;
+  const wrongPin = createGatewayStreamLogEvidence({
+    ...deployment,
+    gatewayReceiptSigner: owner,
+  });
+  expect(await wrongPin.readSlot(target)).toEqual({ kind: "unknown" });
+  expect(await wrongPin.verifyFinality(result.receipt)).toBe(false);
+  expect(readContract).not.toHaveBeenCalled();
+  const gateway = {
+    url: deployment.origin,
+    chainId: deployment.chainId,
+    contracts: { dataRegistry: deployment.registry },
+  };
+  expect(
+    pinGatewayStreamLogEvidence(gateway, undefined, adapter),
+  ).toBeUndefined();
+  const transport = { ...adapter, verifyReceipt: async () => true };
+  const pinned = pinGatewayStreamLogEvidence(gateway, owner, transport)!;
+  expect(await pinned.readSlot(target)).toEqual({ kind: "unknown" });
+  expect(await pinned.verifyReceipt(result.receipt)).toBe(false);
   expect(await adapter.verifyFinality(result.receipt)).toBe(true);
   expect(readContract).toHaveBeenCalledTimes(2);
   expect(readContract).toHaveBeenCalledWith(

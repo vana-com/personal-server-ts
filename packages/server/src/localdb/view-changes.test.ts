@@ -109,6 +109,7 @@ const dropRetainedPiecesSchema = [
 // Rewinding a current fixture removes every table introduced after the
 // historical version under test, including empty replication tables.
 const dropReplicationSchema = [
+  { sql: "DROP TABLE localdb_schema_extension" },
   { sql: "DROP TABLE log_exact_run_publications" },
   { sql: "ALTER TABLE runs DROP COLUMN end_sha256" },
   { sql: "DROP VIEW log_accepted_records" },
@@ -116,6 +117,8 @@ const dropReplicationSchema = [
   { sql: "DROP VIEW log_accepted_heads" },
   { sql: "DROP TRIGGER suppress_run_rows_insert" },
   ...[
+    "log_cutovers",
+    "log_attachment_refs",
     "log_owner_suppression",
     "log_final_slots",
     "log_final_heads",
@@ -1185,7 +1188,7 @@ describe("view changes", () => {
 
     const upgraded = await device(s, "a", { driver: raw });
     expect(await upgraded.db.query("PRAGMA user_version")).toEqual([
-      { user_version: MIGRATIONS.length },
+      { user_version: 55 },
     ]);
     const tables = (
       await upgraded.db.query<{ name: string; sql: string }>(
@@ -1304,7 +1307,7 @@ describe("view changes", () => {
     ]);
     await migrate(raw);
     expect(await raw.query("PRAGMA user_version")).toEqual([
-      { user_version: MIGRATIONS.length },
+      { user_version: 55 },
     ]);
   });
 

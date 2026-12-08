@@ -1,3 +1,5 @@
+import { installLogAttachments } from "./log-attachments.js";
+import { pinGenesisCursorHorizon } from "./log-cutover-cursors.js";
 import { assertCertifiedBase } from "./log-finalized-view.js";
 import { previewTouches, suppressedKeys } from "./log-owner-suppression.js";
 import { settleAttempt } from "./log-attempt.js";
@@ -5,10 +7,14 @@ import {
   classifyControl,
   classifyStreamRow,
   controlScope,
+  followMeta,
   logScope,
   segmentBlobName,
   segmentRemoves,
   type ControlRead,
+  type LogStreamMeta,
+  type SnapshotPart,
+  type SnapshotPartRef,
   type Segment,
   type SegmentRef,
 } from "@opendatalabs/personal-server-ts-stream-sync";
@@ -17,7 +23,9 @@ import type { LocalSyncDeps } from "./deps.js";
 import { submitBatch, type SqlStatement } from "./driver.js";
 import type { LogApplyContext } from "./log-apply.js";
 import {
+  appendAll,
   operationStatements,
+  type PreparedOperation,
   prepareOperations,
   stageBatch,
 } from "./log-batch.js";
@@ -35,11 +43,43 @@ import {
 } from "./log-replication-evidence.js";
 import { type LogState } from "./log-state.js";
 import { withOrigin } from "./merge.js";
+import { replicationReaderFloor } from "./reader-floor.js";
 
 type FetchSegment = (
   member: StreamLogCommitment,
   metadata: unknown,
 ) => Promise<{ segment: Segment; bytes: number }>;
+
+type FetchSeedPart = (ref: SnapshotPartRef) => Promise<SnapshotPart>;
+
+async function prepareReplicatedBatch(
+  segment: Segment,
+  fetchSeedPart: FetchSeedPart,
+) {
+  const operations: PreparedOperation[] = [];
+  const streams = new Map<string, LogStreamMeta>();
+  if (segment.position === 1 && segment.snapshot?.position === 0) {
+    for (const [index, ref] of segment.snapshot.parts.entries()) {
+      if (!ref.custody || ref.maxRunStamp === undefined)
+        throw new Error("apply: seed snapshot part lacks custody or coverage");
+      const part = await fetchSeedPart(ref);
+      if (part.index !== index || part.generation !== segment.generation)
+        throw new Error("apply: inconsistent seed snapshot part");
+      for (const meta of part.streams) streams.set(meta.stream, meta);
+      appendAll(
+        operations,
+        await prepareOperations(part.streams, part.entries),
+      );
+    }
+  }
+  for (const meta of segment.streams)
+    streams.set(meta.stream, followMeta(streams.get(meta.stream), meta));
+  appendAll(
+    operations,
+    await prepareOperations(segment.streams, segment.operations),
+  );
+  return { operations, streams: [...streams.values()] };
+}
 
 export async function applyReplicatedLog(
   deps: LocalSyncDeps,
@@ -50,6 +90,7 @@ export async function applyReplicatedLog(
   initial: LogState,
   head: ControlRead,
   fetchSegment: FetchSegment,
+  fetchSeedPart: FetchSeedPart,
 ): Promise<{ readonly applied: number }> {
   const scope = logScope(context.connector, context.ns);
   await assertCertifiedBase(deps.db, connectionId, context.generation, initial);
@@ -70,6 +111,10 @@ export async function applyReplicatedLog(
       withOrigin("remote", statements),
       evidence.checkpoint(),
     );
+  };
+  const protectReader = async () => {
+    const floor = await replicationReaderFloor(deps.db);
+    if (floor.length > 0) await commit(floor);
   };
 
   if (
@@ -217,17 +262,21 @@ export async function applyReplicatedLog(
 
     const historyOnly =
       finalized && receipt.disposition?.kind === "history_only";
-    const operations = historyOnly
-      ? []
-      : await prepareOperations(segment.streams, segment.operations);
+    const { operations, streams } = historyOnly
+      ? { operations: [], streams: [] }
+      : await prepareReplicatedBatch(segment, fetchSeedPart);
     if (!finalized) {
-      const preview = { receipt, operations, streams: segment.streams };
+      const preview = { receipt, operations, streams };
       if (previewTouches(preview, suppressed)) break;
+      if (position === 1 && replication.custody && !result.retryable)
+        await protectReader();
       previews.push(preview);
       dirty = true;
       continue;
     }
 
+    if (position === 1 && replication.custody && !historyOnly)
+      await protectReader();
     if (historyOnly || (existing && !matches)) previews = [];
     else
       previews = previews.filter(
@@ -249,7 +298,7 @@ export async function applyReplicatedLog(
     const staged = await stageBatch(
       deps,
       connectionId,
-      historyOnly ? { ...segment, streams: [] } : segment,
+      { ...segment, streams },
       {
         dataHash: current.dataHash,
         blobName:
@@ -284,7 +333,10 @@ export async function applyReplicatedLog(
         new Map(),
         "final",
       ),
-      ...(historyOnly ? [] : segment.streams).map((meta) => ({
+      ...(position === 1 && !historyOnly
+        ? await pinGenesisCursorHorizon(deps.db, connectionId, receipt)
+        : []),
+      ...streams.map((meta) => ({
         sql: "INSERT OR REPLACE INTO log_final_heads VALUES (?,?,?,?,?,?,?,?,?,?)",
         params: [
           connectionId,
@@ -312,7 +364,20 @@ export async function applyReplicatedLog(
         sql: "INSERT OR IGNORE INTO log_exact_run_publications VALUES (?,?,?)",
         params: [connectionId, context.generation, proof],
       })),
+      ...installLogAttachments(
+        connectionId,
+        context.generation,
+        historyOnly ? [] : (segment.attachments ?? []),
+      ),
       ...(await settleAttempt(deps.db, connectionId, receipt, !historyOnly)),
+      ...(receipt.cutover
+        ? await settleAttempt(
+            deps.db,
+            receipt.cutover.control.scope,
+            receipt,
+            !historyOnly,
+          )
+        : []),
       ...rebuildPreview(deps, connectionId, previews),
     ]);
     boundary = {

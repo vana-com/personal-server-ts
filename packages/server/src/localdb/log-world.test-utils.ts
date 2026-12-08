@@ -167,6 +167,7 @@ export async function world(options: {
     hooks: {
       beforePut?: (key: string) => Promise<void>;
       replication?: LocalSyncDeps["replication"];
+      cutover?: LocalSyncDeps["cutover"];
       saveWorkAdmission?: SaveWorkAdmission;
       /** Awaited before a blob is returned: stops an apply where it fetches. */
       beforeGet?: (key: string, signal?: AbortSignal) => Promise<void>;
@@ -217,7 +218,7 @@ export async function world(options: {
       raw.batch = (statements) => hooks.batch!(statements, physical);
     }
     const db = await openLocalDb(raw, identity, {
-      durableReplication: hooks.replication !== undefined,
+      durableReplication: (hooks.replication ?? hooks.cutover) !== undefined,
     });
     drivers.push(db);
     const puts: string[] = [];
@@ -252,6 +253,7 @@ export async function world(options: {
       // Ordinary-path reference fixtures opt out; bootstrap tests opt in.
       bootstrapFirstLoad: false,
       ...(hooks.replication && { replication: hooks.replication }),
+      ...(hooks.cutover && { cutover: hooks.cutover }),
       queue: connectionQueue(),
       registry: {
         ...registry,
@@ -306,7 +308,7 @@ export async function world(options: {
             ? encryptWithPassword(b, "recovery fixture key")
             : b,
         encryptPart: async (_s, b) =>
-          options.realCiphertext || hooks.replication
+          options.realCiphertext || hooks.replication || hooks.cutover
             ? sealBytes(new Uint8Array(32), b, randomBytes)
             : b,
         decrypt: async (_s, b) =>
@@ -382,7 +384,10 @@ export async function world(options: {
       const reopened = await openLocalDb(
         openBetterSqlite3(hooks.dbFile),
         identity,
-        { durableReplication: hooks.replication !== undefined },
+        {
+          durableReplication:
+            (hooks.replication ?? hooks.cutover) !== undefined,
+        },
       );
       drivers.push(reopened);
       const next: LocalSyncDeps = {

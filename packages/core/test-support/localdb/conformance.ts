@@ -15,6 +15,10 @@ import {
 } from "../../dist/localdb/index.js";
 import { pendingInterruptedRuns } from "../../dist/localdb/log-publish-interrupted.js";
 import { readPublicationStatus } from "../../dist/localdb/run-receipts.js";
+import {
+  LEGACY_READER_VERSION,
+  readSchemaExtension,
+} from "../../dist/localdb/reader-floor.js";
 import { MIGRATIONS } from "../../dist/localdb/schema.js";
 
 const ID = { owner: "0xAbC", network: "moksha", deviceId: "dev-1" };
@@ -143,8 +147,9 @@ export function runDriverConformance(
     it("migrates a new file to the current schema and keeps data on reopen", async () => {
       const { driver, db } = await fresh();
       expect(await db.query("PRAGMA user_version")).toEqual([
-        { user_version: MIGRATIONS.length },
+        { user_version: LEGACY_READER_VERSION },
       ]);
+      expect(await readSchemaExtension(db)).toBe(MIGRATIONS.length);
       await seedConnection(db);
       await driver.close();
       const again = await makeDriver();
@@ -206,8 +211,9 @@ export function runDriverConformance(
       await driver.close();
       const reopened = await openLocalDb(await makeDriver(), ID);
       expect(await reopened.query("PRAGMA user_version")).toEqual([
-        { user_version: MIGRATIONS.length },
+        { user_version: LEGACY_READER_VERSION },
       ]);
+      expect(await readSchemaExtension(reopened)).toBe(MIGRATIONS.length);
       expect(
         await reopened.query(
           `SELECT run_id, publication_state, publication_attempt, publication_attempt_outcome FROM run_streams`,
@@ -239,7 +245,13 @@ export function runDriverConformance(
         async batch(statements) {
           const result = await driver.batch(statements);
           if (
-            statements.some(({ sql }) => /^PRAGMA user_version = /.test(sql))
+            statements.some(
+              ({ sql }) =>
+                /^PRAGMA user_version = /.test(sql) ||
+                sql.startsWith(
+                  "INSERT OR REPLACE INTO localdb_schema_extension",
+                ),
+            )
           ) {
             const [version] = await driver.query<{ user_version: number }>(
               "PRAGMA user_version",
@@ -251,7 +263,8 @@ export function runDriverConformance(
               "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'legacy_erase_intents'",
             );
             steps.push({
-              version: version!.user_version,
+              version:
+                (await readSchemaExtension(driver)) ?? version!.user_version,
               receiptRevision: columns.some(
                 (column) => column.name === "revision",
               ),
