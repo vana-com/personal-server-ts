@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { it } from "node:test";
 import { MissingFamilyInput } from "@pdpp/conformance-suite";
-import { vanaFamilies } from "../src/vana-ps-families.ts";
+import { vanaFamilies, vanaSelectionFixture } from "../src/vana-ps-families.ts";
 
 const config = {
   baseUrl: "https://ps.example",
@@ -90,4 +90,14 @@ it("does not count a 415 media-type rejection as a declaration judgment", async 
     () => admit(Response.json({ error: "unsupported_media_type" }, { status: 415 })),
     MissingFamilyInput
   );
+});
+
+it("says declaration acceptance is per owner on the authorization family and the selection fixture, citing the server code", async () => {
+  const families = vanaFamilies(config, (() => Promise.resolve(new Response(null, { status: 204 }))) as typeof fetch);
+  const fixture = await vanaSelectionFixture(config, fetch, () => "instance")();
+  for (const acceptance of [families.authorization?.declarationAcceptance, fixture?.declarationAcceptance]) {
+    assert.equal(acceptance?.scope, "owner");
+    assert.match(acceptance?.source ?? "", /public-validation\.ts:23-28/);
+    assert.match(acceptance?.source ?? "", /pdpp-auth\.ts:1165-1172/);
+  }
 });

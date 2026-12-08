@@ -57,6 +57,19 @@ export const VANA_SERVER_LIMITS: readonly string[] = [
   "No clock, crash or restart control is offered by the server; none is supplied.",
 ];
 
+/**
+ * Whose state the acceptance of a source's declaration is on this server: the owner's. The authorization endpoint
+ * checks only owner-independent facts in public (packages/core/src/pdpp/public-validation.ts:23-28 says the
+ * declaration registry is per-owner state, so every check that needs the declaration runs later), and defers the
+ * declaration-dependent checks to authenticated review, where a failure ends for the client in the same `access_denied`
+ * as an owner decline (packages/core/src/pdpp-http/pdpp-auth.ts:1165-1172, at the commit pinned as PERSONAL_SERVER_COMMIT).
+ */
+export const VANA_DECLARATION_ACCEPTANCE: NonNullable<AuthorizationFamily["declarationAcceptance"]> = {
+  scope: "owner",
+  source:
+    "Personal Server code: packages/core/src/pdpp/public-validation.ts:23-28 (the declaration registry is per-owner state) and packages/core/src/pdpp-http/pdpp-auth.ts:1165-1172 (declaration acceptance is checked in authenticated review, not on the authorization endpoint)",
+};
+
 /** The client entry the family plays, because the deployment's client-facing step is outside it. */
 export const VANA_ENTRY_LIMIT =
   "The advertised authorization_endpoint serves no client GET: in production Context Gateway takes the client's request and the owner's consent surface opens the server session. The run sends each client authorization request to the advertised endpoint first, and when it answers 404 or 405 plays that step: the request goes to the server as POST /pdpp/v1/authorize with the owner's token and the client's own parameters, and an accepted session answers 302 to the owner review. Evidence from that step is labelled 'Owner-session authorize route', and AS-1 reads Not verified, because no client request reached an entry of the assessed deployment.";
@@ -463,6 +476,7 @@ function authorizationFamily(
     ],
     authorizationEntry: "direct",
     client: { id: config.clientId, redirectUri: config.redirectUri },
+    declarationAcceptance: VANA_DECLARATION_ACCEPTANCE,
     ...(config.otherClientId ? { otherClient: { id: config.otherClientId, redirectUri: config.redirectUri } } : {}),
     introspect: introspector(config, http),
     metadataUrl: `${config.baseUrl}${METADATA_PATH}`,
@@ -660,6 +674,7 @@ export function vanaSelectionFixture(
     await Promise.resolve();
     return {
       clientId: config.clientId,
+      declarationAcceptance: VANA_DECLARATION_ACCEPTANCE,
       instanceId,
       submit: async (details, options) => {
         const verifier = randomBytes(32).toString("base64url");
