@@ -4,6 +4,9 @@ import { keccak256, stringToHex } from "viem";
 import { endRequest } from "../../../core/src/test-utils/run-end.js";
 import { readLogState } from "../../../core/src/localdb/log-state.js";
 import { phoneKeyPieceBudget } from "../../../core/src/localdb/log-key-pieces.js";
+import { LOG_PREVIEW_SCHEMA } from "../../../core/src/localdb/log-preview.js";
+import { handleLitePdppRecordList } from "../../../lite/src/pdpp-records.js";
+import { MIGRATIONS } from "../../../core/src/localdb/schema.js";
 import { AmbiguousRegistryReplyError } from "../../../core/src/stream-sync/ports.js";
 import type {
   StreamLogAttempt,
@@ -48,7 +51,7 @@ function fixtureEvidence(
           position,
           attemptId: attempt?.attemptId ?? current.dataHash,
           writer: current.signature ?? "0x01",
-          acceptedAt: 1_000,
+          acceptedAt: 1_000 * position,
           predecessor: previous
             ? {
                 position: position - 1,
@@ -244,6 +247,169 @@ it("folds an accepted segment for the owner and removes its rows, history and co
       "SELECT complete FROM stream_state WHERE stream='s1'",
     ),
   ).toEqual([]);
+});
+
+it("keeps the verified acceptance time of each record version across finality and restart", async () => {
+  const w = await world({ streams: 1 });
+  const state = { finalizedThrough: 0, revoked: false };
+  const sender = await w.device("sender");
+  const reader = await w.device("reader", {
+    dbFile: tempDbFile(),
+    replication: fixtureEvidence(w, state),
+  });
+  const stream = { connectionId: CONNECTION_ID, stream: "s0" };
+  const list = async (device: typeof reader) => {
+    const res = await handleLitePdppRecordList(
+      new Request(
+        "http://ps.test/v1/streams/s0/records?source=fixture&order=desc",
+        {
+          headers: { Prefer: "count=exact" },
+        },
+      ),
+      "s0",
+      {
+        localSync: async () => device.sync,
+        accountStorageMode: { owner: OWNER, read: () => "switched" },
+        authorizeOwner: async () => {},
+        ownerAddress: () => OWNER,
+      },
+    );
+    expect(res.status, await res.clone().text()).toBe(200);
+    return res.json();
+  };
+
+  await reader.run("local", [{ stream: "s0", id: "local" }], { full: false });
+  expect((await reader.sync.ownerRecords.listRecords(stream)).records).toEqual([
+    expect.objectContaining({
+      recordKey: "local",
+      confirmation: "local",
+      acceptedAt: null,
+    }),
+  ]);
+
+  await sender.run("first", [{ stream: "s0", id: "first" }], { full: false });
+  await sender.cycle();
+  await reader.sync.apply();
+  expect(
+    await reader.sync.ownerRecords.getRecord({ ...stream, recordKey: "first" }),
+  ).toMatchObject({
+    confirmation: "provisional",
+    acceptedAt: "1970-01-01T00:00:01.000Z",
+  });
+  expect(await list(reader)).toMatchObject({
+    data: [
+      { id: "local", confirmation: "local", acceptedAt: null },
+      {
+        id: "first",
+        confirmation: "provisional",
+        acceptedAt: "1970-01-01T00:00:01.000Z",
+      },
+    ],
+    meta: { count: { kind: "exact", value: 2 } },
+  });
+
+  state.finalizedThrough = 1;
+  await reader.sync.apply();
+  await sender.run("second", [{ stream: "s0", id: "second" }], { full: false });
+  await sender.cycle();
+  state.finalizedThrough = 2;
+  await reader.sync.apply();
+  const reopened = await reader.restart();
+  const { records } = await reopened.sync.ownerRecords.listRecords(stream);
+  expect(records).toEqual([
+    expect.objectContaining({
+      recordKey: "first",
+      confirmation: "finalized",
+      acceptedAt: "1970-01-01T00:00:01.000Z",
+    }),
+    expect.objectContaining({
+      recordKey: "local",
+      confirmation: "local",
+      acceptedAt: null,
+    }),
+    expect.objectContaining({
+      recordKey: "second",
+      confirmation: "finalized",
+      acceptedAt: "1970-01-01T00:00:02.000Z",
+    }),
+  ]);
+  expect((await list(reopened)).data).toMatchObject([
+    {
+      id: "second",
+      confirmation: "finalized",
+      acceptedAt: "1970-01-01T00:00:02.000Z",
+    },
+    { id: "local", confirmation: "local", acceptedAt: null },
+    {
+      id: "first",
+      confirmation: "finalized",
+      acceptedAt: "1970-01-01T00:00:01.000Z",
+    },
+  ]);
+
+  await sender.run("withdrawn", [{ stream: "s0", id: "withdrawn" }], {
+    full: false,
+  });
+  await sender.cycle();
+  await reopened.sync.apply();
+  expect((await list(reopened)).data).toContainEqual(
+    expect.objectContaining({ id: "withdrawn", confirmation: "provisional" }),
+  );
+
+  state.revoked = true;
+  await reopened.sync.apply();
+  expect((await list(reopened)).data).not.toContainEqual(
+    expect.objectContaining({ id: "withdrawn" }),
+  );
+});
+
+it("migrates a finalized record whose version has no stored acceptance time", async () => {
+  const w = await world({ streams: 1 });
+  const sender = await w.device("sender");
+  const reader = await w.device("reader", {
+    dbFile: tempDbFile(),
+    replication: fixtureEvidence(w, { finalizedThrough: 1 }),
+  });
+  await sender.run("seed", [{ stream: "s0", id: "row" }]);
+  await sender.cycle();
+  await reader.sync.apply();
+
+  await sender.run("held", [{ stream: "s0", id: "held" }], { full: false });
+  await sender.cycle();
+  await reader.sync.apply();
+
+  // Recreate the prior schema with its original durable record and log rows.
+  await reader.db.batch([
+    { sql: "DROP VIEW log_accepted_records" },
+    { sql: "ALTER TABLE log_final_records DROP COLUMN accepted_at" },
+    { sql: "ALTER TABLE log_preview_records DROP COLUMN accepted_at" },
+    {
+      sql: LOG_PREVIEW_SCHEMA.find((sql) =>
+        sql.startsWith("CREATE VIEW log_accepted_records"),
+      )!,
+    },
+    { sql: `PRAGMA user_version = ${MIGRATIONS.length - 1}` },
+  ]);
+  const upgraded = await reader.restart();
+  expect(
+    (
+      await upgraded.sync.ownerRecords.listRecords({
+        connectionId: CONNECTION_ID,
+        stream: "s0",
+      })
+    ).records,
+  ).toEqual([
+    expect.objectContaining({
+      recordKey: "held",
+      confirmation: "provisional",
+      acceptedAt: "1970-01-01T00:00:02.000Z",
+    }),
+    expect.objectContaining({
+      recordKey: "row",
+      confirmation: "finalized",
+      acceptedAt: null,
+    }),
+  ]);
 });
 
 it("recovers a lost reply over reopen and promotes the original attempt once on both devices", async () => {

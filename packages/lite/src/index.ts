@@ -319,3 +319,5 @@ export {
   createIndexedDbLitePdppPersistence,
   type LitePdppPersistence,
 } from "./pdpp-persistence.js";
+
+export type { OwnerRecordConfirmation } from "@opendatalabs/personal-server-ts-core/api";

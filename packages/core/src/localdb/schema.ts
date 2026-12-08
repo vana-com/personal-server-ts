@@ -1,7 +1,10 @@
 import { LOG_OWNER_SUPPRESSION_SCHEMA } from "./log-owner-suppression.js";
 import { LOG_FINALIZED_SCHEMA } from "./log-finalized-view.js";
 import { LOG_ATTEMPT_SCHEMA } from "./log-attempt.js";
-import { LOG_PREVIEW_SCHEMA } from "./log-preview.js";
+import {
+  LOG_PREVIEW_SCHEMA,
+  OWNER_RECORD_ACCEPTANCE_SCHEMA,
+} from "./log-preview.js";
 import { runRowsEvidenceTrigger } from "./run-record-evidence.js";
 import { checkpointClearedTrigger } from "./cursor.js";
 import { LOG_APPLY_JOURNAL_SCHEMA } from "./log-apply-journal.js";
@@ -876,6 +879,7 @@ END`,
         WHERE id=1 AND OLD.seq >= final_floor;
     END`,
   ],
+  OWNER_RECORD_ACCEPTANCE_SCHEMA,
 ];
 
 export const LOG_APPLY_JOURNAL_VERSION =

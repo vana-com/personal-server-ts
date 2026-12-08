@@ -18,16 +18,11 @@ export type ConnectionLink = (
   readonly namespace: string;
 } | null;
 
-/** Apply the host's consent identity before querying the owner's current generation. */
-export function createLinkedRecordQuery(
+function linkedTarget(
   db: SqlReader,
   link: ConnectionLink,
-  finalized: RecordReadMode = false,
   viewRevision?: (connectionId: string) => Promise<string>,
-): RecordQuery {
-  const query = createRecordQuery(db, finalized);
-  const permanent =
-    finalized === "accepted" ? createRecordQuery(db, true) : query;
+) {
   const target = async (instance: string, stream: string) => {
     const resolved = link(instance, stream);
     if (!resolved || typeof resolved.namespace !== "string") return null;
@@ -66,6 +61,49 @@ export function createLinkedRecordQuery(
       (!viewRevision || (await viewRevision(target.id)) === target.revision)
     );
   };
+  return { target, valid };
+}
+
+function linkedGetRecord<T>(
+  { target, valid }: ReturnType<typeof linkedTarget>,
+  getRecord: (
+    input: Parameters<RecordQuery["getRecord"]>[0],
+  ) => Promise<T | null>,
+) {
+  return async (
+    input: Parameters<RecordQuery["getRecord"]>[0],
+  ): Promise<T | null> => {
+    const selected = await target(input.connectionId, input.stream);
+    if (!selected) return null;
+    const row = await getRecord({ ...input, connectionId: selected.id });
+    return (await valid(selected, input.connectionId, input.stream))
+      ? row
+      : null;
+  };
+}
+
+export function linkRecordGetter<T>(
+  db: SqlReader,
+  link: ConnectionLink,
+  getRecord: (
+    input: Parameters<RecordQuery["getRecord"]>[0],
+  ) => Promise<T | null>,
+) {
+  return linkedGetRecord(linkedTarget(db, link), getRecord);
+}
+
+/** Apply the host's consent identity before querying the owner's current generation. */
+export function createLinkedRecordQuery(
+  db: SqlReader,
+  link: ConnectionLink,
+  finalized: RecordReadMode = false,
+  viewRevision?: (connectionId: string) => Promise<string>,
+): RecordQuery {
+  const query = createRecordQuery(db, finalized);
+  const permanent =
+    finalized === "accepted" ? createRecordQuery(db, true) : query;
+  const linked = linkedTarget(db, link, viewRevision);
+  const { target, valid } = linked;
   return {
     async listRecords(input) {
       // A read that fails the link, or loses it while reading, states an empty
@@ -110,17 +148,7 @@ export function createLinkedRecordQuery(
           }
         : page;
     },
-    async getRecord(input) {
-      const selected = await target(input.connectionId, input.stream);
-      if (!selected) return null;
-      const row = await query.getRecord({
-        ...input,
-        connectionId: selected.id,
-      });
-      return (await valid(selected, input.connectionId, input.stream))
-        ? row
-        : null;
-    },
+    getRecord: linkedGetRecord(linked, query.getRecord),
     async changesSince(input) {
       const selected = await target(input.connectionId, input.stream);
       if (!selected) return "gone";

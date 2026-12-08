@@ -1,3 +1,5 @@
+import { sha256 } from "@noble/hashes/sha2";
+import { bytesToHex } from "@noble/hashes/utils";
 import {
   controlScope,
   type ControlRead,
@@ -12,7 +14,13 @@ import {
   type StreamLogAcceptance,
 } from "./log-replication-evidence.js";
 import { seenStamp } from "./merge.js";
-import { listCursor, type RecordQuery, type StoredRecord } from "./query.js";
+import {
+  listCursor,
+  recordConfirmation,
+  type RecordQuery,
+  type StoredRecord,
+} from "./query.js";
+import type { OwnerRecordConfirmation } from "../storage/pdpp-records/types.js";
 
 export const LOG_PREVIEW_SCHEMA = [
   `CREATE TABLE log_preview_segments (
@@ -59,6 +67,34 @@ export const LOG_PREVIEW_SCHEMA = [
       p.seq+COALESCE((SELECT seq FROM sqlite_sequence WHERE name='log_final_changes'),0),
       p.connection_id,p.stream,p.pk_hash,p.record_key,p.op,p.stamp_o
     FROM log_preview_changes p`,
+];
+
+const recordColumns =
+  "connection_id,stream,pk_hash,record_key,stamp_o,stamp_r,body,body_sha256,first_o,seen_o,seen_r,body_bytes,stamp_n";
+
+export const OWNER_RECORD_ACCEPTANCE_SCHEMA = [
+  "DROP VIEW log_accepted_records",
+  "ALTER TABLE log_final_records ADD COLUMN accepted_at INTEGER",
+  "ALTER TABLE log_preview_records ADD COLUMN accepted_at INTEGER",
+  // Provisional rows already have their verified receipts and operations.
+  // Older finalized slots retain only the most recent receipt per connection.
+  `UPDATE log_preview_records AS r SET accepted_at=(
+    SELECT json_extract(s.receipt,'$.acceptedAt')
+    FROM log_preview_segments s, json_each(s.operations) op
+    WHERE s.connection_id=r.connection_id AND json_extract(op.value,'$.kind')='upsert'
+      AND json_extract(op.value,'$.stream')=r.stream
+      AND json_extract(op.value,'$.pkHash')=r.pk_hash
+      AND json_extract(op.value,'$.stampO')=r.stamp_o
+      AND json_extract(op.value,'$.stampR')=r.stamp_r
+      AND json_extract(op.value,'$.ordinal')=r.stamp_n
+      AND json_extract(op.value,'$.bodySha256')=r.body_sha256
+    ORDER BY s.position LIMIT 1)`,
+  // Keep the existing grant-facing view shape.
+  `CREATE VIEW log_accepted_records AS
+    SELECT ${recordColumns} FROM log_final_records f
+    WHERE NOT EXISTS (SELECT 1 FROM log_preview_keys p
+      WHERE p.connection_id=f.connection_id AND p.stream=f.stream AND p.pk_hash=f.pk_hash)
+    UNION ALL SELECT ${recordColumns} FROM log_preview_records`,
 ];
 
 export interface LogPreview {
@@ -143,8 +179,7 @@ export function rebuildPreview(
         });
     }
   }
-  const columns =
-    "connection_id,stream,pk_hash,record_key,stamp_o,stamp_r,body,body_sha256,first_o,seen_o,seen_r,body_bytes,stamp_n";
+  const columns = `${recordColumns},accepted_at`;
   const tombstoneColumns =
     "connection_id,stream,pk_hash,stamp_o,stamp_r,rank,record_key";
   statements.push(
@@ -168,6 +203,7 @@ export function rebuildPreview(
       preview.operations,
       new Map(),
       "preview",
+      preview.receipt.acceptedAt,
     ))
       statements.push(statement);
   statements.push({
@@ -246,8 +282,53 @@ export async function eligibleSuffix(
   return held.at(-1)!.receipt;
 }
 
-export interface OwnerRecord extends StoredRecord {
-  readonly confirmation: "finalized" | "provisional" | "local";
+export interface OwnerRecord extends StoredRecord, OwnerRecordConfirmation {}
+
+const finalMatch = `FROM log_final_records f WHERE f.connection_id=r.connection_id
+  AND f.stream=r.stream AND f.pk_hash=r.pk_hash AND f.body_sha256=r.body_sha256
+  AND f.body=r.body AND f.stamp_o=r.stamp_o AND f.stamp_r=r.stamp_r AND f.stamp_n=r.stamp_n`;
+const finalized = `EXISTS(SELECT 1 ${finalMatch})`;
+const finalAcceptance = `(SELECT f.accepted_at ${finalMatch})`;
+
+/** Used by the direct owner query and the linked, sorted HTTP listing. */
+function ownerRows(
+  targets: readonly { id: string; suffix: string | null }[],
+  stream: string,
+) {
+  return {
+    params: [stream, JSON.stringify(targets)],
+    cte: `owner_targets(connection_id,stream,suffix) AS (
+        SELECT json_extract(value,'$.id'),?,json_extract(value,'$.suffix') FROM json_each(?)
+      ),
+      owner_active AS (
+        SELECT t.connection_id,t.stream,t.suffix=(SELECT p.receipt FROM log_preview_segments p
+          WHERE p.connection_id=t.connection_id ORDER BY p.position DESC LIMIT 1) AS preview
+        FROM owner_targets t JOIN connections c USING(connection_id)
+        WHERE c.control_state IN ('active','absent') AND c.deleted_at IS NULL
+          AND NOT EXISTS (SELECT 1 FROM delete_intents d WHERE d.connector=c.connector)
+      ), owner_records AS (
+        SELECT r.connection_id,r.stream,r.record_key,r.pk_hash,r.body,${seenStamp("r.").o} AS stamp_o,
+          CASE WHEN ${finalized} THEN 'finalized' ELSE 'local' END AS confirmation,
+          ${finalAcceptance} AS accepted_at
+        FROM records r JOIN owner_active a USING(connection_id,stream)
+        WHERE NOT (COALESCE(a.preview,0)=1 AND EXISTS (SELECT 1 FROM log_preview_keys k
+          WHERE k.connection_id=r.connection_id AND k.stream=r.stream AND k.pk_hash=r.pk_hash
+            AND ${seenStamp("r.").o} <= COALESCE(
+              (SELECT MAX(p.stamp_o) FROM log_preview_records p WHERE p.connection_id=k.connection_id AND p.stream=k.stream AND p.pk_hash=k.pk_hash),
+              (SELECT MAX(t.stamp_o) FROM log_preview_tombstones t WHERE t.connection_id=k.connection_id AND t.stream=k.stream AND t.pk_hash=k.pk_hash),
+              0)))
+        UNION ALL
+        SELECT r.connection_id,r.stream,r.record_key,r.pk_hash,r.body,${seenStamp("r.").o} AS stamp_o,
+          CASE WHEN ${finalized} THEN 'finalized' ELSE 'provisional' END AS confirmation,
+          CASE WHEN ${finalized} THEN ${finalAcceptance} ELSE r.accepted_at END AS accepted_at
+        FROM log_preview_records r JOIN owner_active a USING(connection_id,stream)
+        WHERE COALESCE(a.preview,0)=1 AND NOT EXISTS (SELECT 1 FROM records local WHERE local.connection_id=r.connection_id
+          AND local.stream=r.stream AND local.pk_hash=r.pk_hash AND ${seenStamp("local.").o}>r.stamp_o)
+      ), owner_visible_records AS (
+        SELECT r.* FROM owner_records r WHERE NOT EXISTS (SELECT 1 FROM log_owner_suppression d
+          WHERE d.connection_id=r.connection_id AND d.stream=r.stream AND d.pk_hash=r.pk_hash)
+      )`,
+  };
 }
 
 export function createOwnerRecordQuery(
@@ -264,72 +345,67 @@ export function createOwnerRecordQuery(
     limit: number,
   ): Promise<OwnerRecord[]> {
     const suffix = await eligibleSuffix(deps, connectionId);
-    const filter = `r.connection_id = ? AND r.stream = ?
-      ${recordKey === null ? "" : "AND r.record_key=?"}
-      ${after ? "AND (r.record_key,r.pk_hash)>(?,?)" : ""}
-      AND EXISTS (SELECT 1 FROM active)
-      AND NOT EXISTS (SELECT 1 FROM log_owner_suppression d
-        WHERE d.connection_id=r.connection_id AND d.stream=r.stream AND d.pk_hash=r.pk_hash)`;
-    const params = [
-      connectionId,
-      stream,
-      ...(recordKey === null ? [] : [recordKey]),
-      ...(after ? [after.recordKey, after.pkHash] : []),
-    ];
-    const finalized = `EXISTS(SELECT 1 FROM log_final_records f WHERE f.connection_id=r.connection_id
-      AND f.stream=r.stream AND f.pk_hash=r.pk_hash AND f.body_sha256=r.body_sha256
-      AND f.body=r.body AND f.stamp_o=r.stamp_o AND f.stamp_r=r.stamp_r)`;
+    const view = ownerRows([{ id: connectionId, suffix }], stream);
     const rows = await db.query<{
       record_key: string;
       pk_hash: string;
       body: string;
-      emitted_at: number;
+      stamp_o: number;
       confirmation: OwnerRecord["confirmation"];
+      accepted_at: number | null;
     }>(
-      `WITH active AS (
-        SELECT 1 FROM connections c WHERE c.connection_id=? AND c.control_state IN ('active','absent')
-          AND c.deleted_at IS NULL
-          AND NOT EXISTS (SELECT 1 FROM delete_intents d WHERE d.connector=c.connector)
-      ), preview AS (
-        SELECT 1 FROM active WHERE ?=(SELECT receipt FROM log_preview_segments
-          WHERE connection_id=? ORDER BY position DESC LIMIT 1)
-      )
-      SELECT r.record_key,r.pk_hash,r.body,${seenStamp("r.").o} AS emitted_at,
-        CASE WHEN ${finalized} THEN 'finalized' ELSE 'local' END AS confirmation
-      FROM records r WHERE ${filter}
-        AND NOT (EXISTS (SELECT 1 FROM preview) AND EXISTS (SELECT 1 FROM log_preview_keys k
-          WHERE k.connection_id=r.connection_id AND k.stream=r.stream AND k.pk_hash=r.pk_hash
-            AND NOT EXISTS (SELECT 1 FROM records local
-              WHERE local.connection_id=k.connection_id AND local.stream=k.stream AND local.pk_hash=k.pk_hash
-                AND ${seenStamp("local.").o} > COALESCE(
-                  (SELECT MAX(p.stamp_o) FROM log_preview_records p WHERE p.connection_id=k.connection_id AND p.stream=k.stream AND p.pk_hash=k.pk_hash),
-                  (SELECT MAX(t.stamp_o) FROM log_preview_tombstones t WHERE t.connection_id=k.connection_id AND t.stream=k.stream AND t.pk_hash=k.pk_hash),
-                  0))))
-      UNION ALL
-      SELECT r.record_key,r.pk_hash,r.body,${seenStamp("r.").o} AS emitted_at,
-        CASE WHEN ${finalized} THEN 'finalized' ELSE 'provisional' END AS confirmation
-      FROM log_preview_records r WHERE ${filter} AND EXISTS (SELECT 1 FROM preview)
-        AND NOT EXISTS (SELECT 1 FROM records local WHERE local.connection_id=r.connection_id
-          AND local.stream=r.stream AND local.pk_hash=r.pk_hash AND ${seenStamp("local.").o}>r.stamp_o)
+      `WITH ${view.cte}
+      SELECT record_key,pk_hash,body,stamp_o,confirmation,accepted_at FROM owner_visible_records
+      WHERE 1=1 ${recordKey === null ? "" : "AND record_key=?"}
+        ${after ? "AND (record_key,pk_hash)>(?,?)" : ""}
       ORDER BY record_key,pk_hash LIMIT ?`,
-      [connectionId, suffix, connectionId, ...params, ...params, limit],
+      [
+        ...view.params,
+        ...(recordKey === null ? [] : [recordKey]),
+        ...(after ? [after.recordKey, after.pkHash] : []),
+        limit,
+      ],
     );
     return rows.map((row) => ({
       stream,
       recordKey: row.record_key,
       pkHash: row.pk_hash,
       body: row.body,
-      emittedAt: row.emitted_at,
-      confirmation: row.confirmation,
+      emittedAt: row.stamp_o,
+      ...recordConfirmation(row),
     }));
   }
   return {
+    async listingView(connectionIds: readonly string[], stream: string) {
+      const targets = await Promise.all(
+        [...new Set(connectionIds)].map(async (id) => ({
+          id,
+          suffix: await eligibleSuffix(deps, id),
+        })),
+      );
+      // A page uses both the working and the accepted fold. Expire its offset
+      // when either changes, even when the accepted history itself is static.
+      const [clocks] = await db.query(
+        `SELECT
+          (SELECT seq FROM sqlite_sequence WHERE name='record_changes') AS working,
+          (SELECT seq FROM sqlite_sequence WHERE name='log_preview_changes') AS preview,
+          (SELECT seq FROM sqlite_sequence WHERE name='log_final_changes') AS finalized,
+          (SELECT COUNT(*) FROM log_owner_suppression WHERE connection_id IN (SELECT value FROM json_each(?))) AS suppression`,
+        [JSON.stringify(connectionIds)],
+      );
+      return {
+        ...ownerRows(targets, stream),
+        revision: bytesToHex(
+          sha256(new TextEncoder().encode(JSON.stringify([targets, clocks]))),
+        ),
+      };
+    },
     async getRecord(
       input: Parameters<RecordQuery["getRecord"]>[0],
     ): Promise<OwnerRecord | null> {
       if (!deps.replication) {
         const row = await canonical.getRecord(input);
-        return row && { ...row, confirmation: "finalized" };
+        return row && { ...row, confirmation: "finalized", acceptedAt: null };
       }
       return (
         (
@@ -366,6 +442,7 @@ export function createOwnerRecordQuery(
           records: page.records.map((row) => ({
             ...row,
             confirmation: "finalized",
+            acceptedAt: null,
           })),
           hasMore: page.nextCursor !== null,
         };

@@ -138,10 +138,13 @@ export function mergeIncoming(
     readonly promoteSeen?: boolean;
     readonly firstSeenOfWinner?: boolean;
     readonly records?: "records" | "log_preview_records" | "log_final_records";
+    readonly acceptedAt?: number;
   } = {},
 ): SqlStatement[] {
   const records = options.records ?? "records";
   const prefix = `${records}.`;
+  const acceptance =
+    options.acceptedAt === undefined ? [] : [options.acceptedAt];
   const sameBody = `i.body_sha256 = ${prefix}body_sha256 AND i.body = ${prefix}body`;
   const pick = (f: string) =>
     `(SELECT i.${f} FROM incoming i WHERE i.op = ? AND i.stream = ${prefix}stream AND i.pk_hash = ${prefix}pk_hash)`;
@@ -201,6 +204,7 @@ export function mergeIncoming(
       // A seen stamp newer than the incoming one survives; an older one is
       // the incoming row's own observation.
       sql: `UPDATE ${records} SET ${[...FIELDS, ...(options.firstSeenOfWinner ? ["first_o"] : [])].map((f) => `${f} = ${pick(f)}`).join(", ")},
+   ${acceptance.length ? "accepted_at = ?," : ""}
    body_bytes = (SELECT ${STORED_BYTES} FROM incoming i WHERE i.op = ? AND i.stream = ${prefix}stream AND i.pk_hash = ${prefix}pk_hash),
    seen_o = CASE WHEN (seen_o, seen_r) > (${pick("stamp_o")}, ${pick("stamp_r")}) THEN seen_o END,
    seen_r = CASE WHEN (seen_o, seen_r) > (${pick("stamp_o")}, ${pick("stamp_r")}) THEN seen_r END
@@ -217,6 +221,7 @@ export function mergeIncoming(
       params: [
         ...FIELDS.map(() => op),
         ...(options.firstSeenOfWinner ? [op] : []),
+        ...acceptance,
         op,
         op,
         op,
@@ -237,7 +242,7 @@ export function mergeIncoming(
         params: [],
       },
       {
-        sql: `UPDATE ${records} SET stamp_o = ${SEEN.o}, stamp_r = ${SEEN.r}, stamp_n = 0
+        sql: `UPDATE ${records} SET stamp_o = ${SEEN.o}, stamp_r = ${SEEN.r}, stamp_n = 0${records === "log_preview_records" ? ", accepted_at = NULL" : ""}
  WHERE ${incomingKeys}
    AND (seen_o, seen_r) > (stamp_o, stamp_r)
    AND EXISTS (SELECT 1 FROM incoming i WHERE i.op = ? AND i.stream = ${prefix}stream AND i.pk_hash = ${prefix}pk_hash
@@ -253,12 +258,12 @@ export function mergeIncoming(
   }
   statements.push(
     {
-      sql: `INSERT INTO ${records} (connection_id, stream, pk_hash, ${FIELDS.join(", ")}, body_bytes, first_o)
+      sql: `INSERT INTO ${records} (connection_id, stream, pk_hash, ${FIELDS.join(", ")}, body_bytes, first_o${acceptance.length ? ", accepted_at" : ""})
 SELECT ?, i.stream, i.pk_hash, ${FIELDS.map((f) => `i.${f}`).join(", ")}, ${STORED_BYTES},
-       CASE WHEN (SELECT origin FROM write_ctx WHERE id = 1) = 'import' THEN NULL ELSE i.first_o END
+       CASE WHEN (SELECT origin FROM write_ctx WHERE id = 1) = 'import' THEN NULL ELSE i.first_o END${acceptance.length ? ", ?" : ""}
  FROM incoming i
  WHERE i.op = ? AND NOT EXISTS (SELECT 1 FROM ${records} r WHERE r.connection_id = ? AND r.stream = i.stream AND r.pk_hash = i.pk_hash)`,
-      params: [connectionId, op, connectionId],
+      params: [connectionId, ...acceptance, op, connectionId],
     },
     { sql: "DELETE FROM incoming WHERE op = ?", params: [op] },
   );

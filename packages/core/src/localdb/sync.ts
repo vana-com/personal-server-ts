@@ -3,7 +3,7 @@ import { adoptHeldGroup } from "./log-attempt.js";
 import type { StreamLogSlot } from "./log-replication-evidence.js";
 import { publishLog } from "./log-publish.js";
 import { suppressOwnerRecord } from "./log-owner-suppression.js";
-import { createOwnerRecordQuery } from "./log-preview.js";
+import { createOwnerRecordQuery, type OwnerRecord } from "./log-preview.js";
 import {
   createStreamScopeResolver,
   manifestSourceStreams,
@@ -28,6 +28,7 @@ import { createGrantHistory } from "./query.js";
 import { sourceRecordReader } from "./source-record-reader.js";
 import {
   createLinkedRecordQuery,
+  linkRecordGetter,
   type ConnectionLink,
 } from "./connection-link.js";
 import {
@@ -129,6 +130,12 @@ export interface LocalSync {
   drainReplicationAttempts(assertLive?: () => Promise<unknown>): Promise<void>;
   reviveReplication(slot: StreamLogSlot, attemptId: string): Promise<boolean>;
   recordsFor(link: ConnectionLink): RecordQuery;
+  ownerRecordsFor(link: ConnectionLink): {
+    getRecord(
+      input: Parameters<RecordQuery["getRecord"]>[0],
+    ): Promise<OwnerRecord | null>;
+    listRecords: ReturnType<typeof createGrantHistory>;
+  };
   changesFor(link: ConnectionLink): ReturnType<typeof createGrantHistory>;
   recordsForSource(
     input: Parameters<typeof sourceRecordReader>[2],
@@ -790,6 +797,20 @@ export function createLocalSync(
         finalized ? "accepted" : false,
         finalized ? (id) => acceptedRevision(deps, [id]) : undefined,
       ),
+    ownerRecordsFor: (link) => ({
+      getRecord: linkRecordGetter(
+        readerOf(deps.db),
+        link,
+        ownerRecords.getRecord,
+      ),
+      listRecords: createGrantHistory(
+        readerOf(deps.db),
+        link,
+        finalized ? "accepted" : false,
+        undefined,
+        finalized ? ownerRecords.listingView : undefined,
+      ),
+    }),
     changesFor: (link) =>
       createGrantHistory(
         readerOf(deps.db),
