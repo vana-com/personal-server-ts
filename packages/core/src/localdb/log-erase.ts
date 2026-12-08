@@ -268,8 +268,10 @@ export function inventoryVersionLister(
         versions: second.versions.map((v) => ({
           expectedVersion: v.expectedVersion,
           dataHash: v.dataHash,
-          metadataHash: v.metadataHash,
-          metadata: v.metadata,
+          ...(v.metadata !== undefined && {
+            metadataHash: v.metadataHash,
+            metadata: v.metadata,
+          }),
           isTombstone: v.isTombstone,
         })),
       };
