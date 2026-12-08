@@ -11,7 +11,13 @@ import {
   type OwnerRows,
 } from "./bootstrap.js";
 import type { ConnectionRow, LocalSyncDeps } from "./deps.js";
-import { publishLog, type CheckPublicationFence } from "./log-publish.js";
+import {
+  hasPendingLogPublication,
+  publishLog,
+  type CheckPublicationFence,
+} from "./log-publish.js";
+import { successorId } from "./log-cutover-state.js";
+import { readLogState } from "./log-state.js";
 import type { AttemptFailures } from "./partial-load.js";
 import { leavesUnconfirmed, type PublishResult } from "./publish.js";
 import { startBackgroundPhase } from "./save-work-admission.js";
@@ -70,22 +76,63 @@ export async function drainReplicationAttempts(
   const outcomes = new Map<string, EarlyPublish>();
   await resumeSeedAttempts(deps, assertLive);
   if (!deps.replication && !deps.cutover) return outcomes;
-  const attempts = await deps.db.query<{ connection_id: string }>(
-    "SELECT connection_id FROM log_attempts",
+  const attempts = await deps.db.query<{
+    connection_id: string;
+    switched: number;
+    retained: number;
+  }>(
+    `SELECT connection_id, 0 AS switched, 1 AS retained FROM log_attempts a WHERE cutover=0
+       AND NOT EXISTS (SELECT 1 FROM log_cutovers WHERE lifetime=a.connection_id)
+     UNION ALL
+     SELECT c.connection_id, 1, EXISTS (SELECT 1 FROM log_attempts a
+       WHERE a.connection_id IN (l.legacy_id, l.lifetime))
+       FROM log_cutovers l JOIN connections c ON c.connection_id=l.lifetime
+       WHERE c.control_state='active'`,
   );
-  for (const { connection_id: id } of attempts) {
+  for (const { connection_id: id, switched, retained } of attempts) {
     try {
       await assertLive?.();
-      const published = await startBackgroundPhase(
-        deps.admitBackgroundPhase,
-        () => publishLog(deps, id, assertLive),
-      );
+      if (!retained && !(await hasPendingLogPublication(deps, id))) continue;
+      const published = switched
+        ? await drainSuccessorPublication(deps, id, assertLive)
+        : await startBackgroundPhase(deps.admitBackgroundPhase, () =>
+            publishLog(deps, id, assertLive),
+          );
       outcomes.set(id, { published, error: null });
     } catch (error) {
       outcomes.set(id, { published: [], error });
     }
   }
   return outcomes;
+}
+
+/** Continue ordinary appends while verified finality advances their basis. */
+async function drainSuccessorPublication(
+  deps: LocalSyncDeps,
+  id: string,
+  assertLive?: CheckPublicationFence,
+) {
+  let position = (await readLogState(deps, id)).position;
+  if (position === 0) {
+    const fenced = assertLive
+      ? { ...deps, replicationApplyFence: assertLive }
+      : deps;
+    await startBackgroundPhase(deps.admitBackgroundPhase, () =>
+      applyConnection(fenced, id),
+    );
+    position = (await readLogState(deps, id)).position;
+    if (position === 0) return [];
+  }
+  for (;;) {
+    await assertLive?.();
+    const result = await startBackgroundPhase(deps.admitBackgroundPhase, () =>
+      publishLog(deps, id, assertLive),
+    );
+    const next = (await readLogState(deps, id)).position;
+    if (next <= position || !(await hasPendingLogPublication(deps, id)))
+      return result;
+    position = next;
+  }
 }
 
 /** What a connection's early publish did, before the cycle read the registry. */
@@ -217,7 +264,16 @@ async function runScoped(
       )
     ).map((row) => row.id),
   );
-  const ids = [...new Set(scope.connections)].filter((id) => held.has(id));
+  const requested = [...new Set(scope.connections)].filter((id) =>
+    held.has(id),
+  );
+  const ids = deps.cutover
+    ? [
+        ...new Set(
+          await Promise.all(requested.map((id) => successorId(deps.db, id))),
+        ),
+      ]
+    : requested;
   if (ids.length === 0) return { connections: [] };
   const only = new Set(ids);
   const candidates = await earlyCandidates(deps);

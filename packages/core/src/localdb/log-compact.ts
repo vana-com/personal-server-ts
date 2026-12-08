@@ -30,6 +30,8 @@ import {
   formatForOperations,
   keyPieceName,
   keyPiecesOf,
+  primaryKeyValues,
+  type LogKey,
   compactionRequired,
   createPartitioner,
   denseCompactionCandidate,
@@ -38,6 +40,7 @@ import {
   shouldCompact,
   snapshotPartBlobName,
   type CompactionInputs,
+  type LogEntry,
   type SnapshotPointer,
   type SnapshotPartRef,
   type WireSegment,
@@ -59,6 +62,7 @@ import {
   resolveBodies,
 } from "./log-bodies.js";
 import {
+  connectionKeyPieces,
   logKeyReader,
   resolveFoldKey,
   spillLogKeys,
@@ -414,6 +418,14 @@ export async function closeCompactionMaintenance(
   state.rejected.clear();
 }
 
+interface SeedFold {
+  readonly ns: string;
+  readonly scope: string;
+  readonly inventoryAttachments: (
+    entries: readonly LogEntry[],
+  ) => Promise<void>;
+}
+
 /**
  * Fold the log up to its position into snapshot parts, whether or not the
  * cost model asks for it. Memory does not grow with the log: the history
@@ -432,7 +444,7 @@ export async function compactLog(
   deps: LocalSyncDeps,
   input: CompactionInput,
   spool: Spool,
-  seed?: { readonly ns: string; readonly scope: string },
+  seed?: SeedFold,
 ): Promise<CompactionPlan> {
   const result = await compactLogInternal(deps, input, spool, undefined, seed);
   if ("folded" in result)
@@ -449,7 +461,7 @@ async function compactLogInternal(
     readonly checkpoint: () => Promise<void>;
     readonly signal: AbortSignal;
   },
-  seed?: { readonly ns: string; readonly scope: string },
+  seed?: SeedFold,
 ): Promise<CompactionPlan | { folded: FoldedCost }> {
   const { log } = input;
   const output = seed
@@ -699,32 +711,69 @@ async function compactLogInternal(
       });
       plannedEntries = [];
     };
-    for await (const page of workspace.pages()) {
-      if (maintenance) await maintenance.checkpoint();
-      let entries = page;
-      if (seed) {
-        const readKey = logKeyReader(
-          { ...deps, replication: undefined },
-          input.scope,
-          workspace.streams(),
-        );
-        entries = [];
-        for (const entry of page)
-          entries.push(await resolveFoldKey(readKey, entry));
-        entries = await resolveBodies(deps, input.scope, entries);
-      }
-      const outOfLine = await putBodiesOutOfLine(
+    const streams = workspace.streams();
+    const seedKeys = seed && connectionKeyPieces(deps, output.scope);
+    const readLegacyKey = logKeyReader(
+      seed ? { ...deps, replication: undefined } : deps,
+      input.scope,
+      streams,
+    );
+    const primaryKeys = new Map(
+      streams.map((meta) => [meta.stream, meta.primaryKey]),
+    );
+    const spoolBodies = async (
+      entries: readonly WireSnapshotPart["entries"][number][],
+      force = false,
+    ) => {
+      const result = await putBodiesOutOfLine(
         deps,
         output.scope,
         entries,
         target,
+        force,
       );
-      const outputEntries = seed
-        ? await spillLogKeys(deps, output.scope, outOfLine.ops, spoolKeyPiece)
-        : outOfLine.ops;
-      for (const piece of outOfLine.pieces)
+      for (const piece of result.pieces)
         await spool.add(piece.name, piece.cipher);
-      for (const entry of outputEntries) {
+      return result.ops;
+    };
+    async function* snapshotEntries(page: WireSnapshotPart["entries"]) {
+      if (!seed) {
+        yield* await spoolBodies(page);
+        return;
+      }
+      // A compact locator can name a large body or key. Resolve and reseal
+      // just one record at a time, under the successor's scope.
+      for (const source of page) {
+        const entry = await resolveFoldKey(readLegacyKey, source);
+        const resolved = await resolveBodies(deps, input.scope, [entry]);
+        await seed.inventoryAttachments(resolved);
+        const row = resolved[0]!;
+        const key =
+          seedKeys && row.kind === "upsert"
+            ? (primaryKeyValues(
+                row.value,
+                primaryKeys.get(row.stream)!,
+              ) as LogKey)
+            : undefined;
+        const keyRef =
+          key && seedKeys && seedKeys.needsPieces(key)
+            ? await seedKeys.write(key, spoolKeyPiece)
+            : undefined;
+        const outputEntries = await spoolBodies(resolved, !!keyRef);
+        for (const operation of await spillLogKeys(
+          deps,
+          output.scope,
+          outputEntries,
+          spoolKeyPiece,
+        ))
+          yield keyRef && operation.kind === "upsert-ref"
+            ? { ...operation, keyRef }
+            : operation;
+      }
+    }
+    for await (const page of workspace.pages()) {
+      if (maintenance) await maintenance.checkpoint();
+      for await (const entry of snapshotEntries(page)) {
         if (plannedCounts) {
           plannedEntries.push(entry);
           if (plannedEntries.length === plannedCounts[plannedIndex])

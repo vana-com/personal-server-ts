@@ -59,26 +59,34 @@ async function prepareReplicatedBatch(
 ) {
   const operations: PreparedOperation[] = [];
   const streams = new Map<string, LogStreamMeta>();
-  if (segment.position === 1 && segment.snapshot?.position === 0) {
-    for (const [index, ref] of segment.snapshot.parts.entries()) {
-      if (!ref.custody || ref.maxRunStamp === undefined)
-        throw new Error("apply: seed snapshot part lacks custody or coverage");
-      const part = await fetchSeedPart(ref);
-      if (part.index !== index || part.generation !== segment.generation)
-        throw new Error("apply: inconsistent seed snapshot part");
-      for (const meta of part.streams) streams.set(meta.stream, meta);
-      appendAll(
-        operations,
-        await prepareOperations(part.streams, part.entries, stage),
-      );
+  try {
+    if (segment.position === 1 && segment.snapshot?.position === 0) {
+      for (const [index, ref] of segment.snapshot.parts.entries()) {
+        if (!ref.custody || ref.maxRunStamp === undefined)
+          throw new Error(
+            "apply: seed snapshot part lacks custody or coverage",
+          );
+        const part = await fetchSeedPart(ref);
+        if (part.index !== index || part.generation !== segment.generation)
+          throw new Error("apply: inconsistent seed snapshot part");
+        for (const meta of part.streams) streams.set(meta.stream, meta);
+        appendAll(
+          operations,
+          await prepareOperations(part.streams, part.entries, stage),
+        );
+      }
     }
+    for (const meta of segment.streams)
+      streams.set(meta.stream, followMeta(streams.get(meta.stream), meta));
+    appendAll(
+      operations,
+      await prepareOperations(segment.streams, segment.operations, stage),
+    );
+  } catch (error) {
+    const cleanup = releasePrepared(operations);
+    if (cleanup.length) await stage.deps.db.batch(cleanup);
+    throw error;
   }
-  for (const meta of segment.streams)
-    streams.set(meta.stream, followMeta(streams.get(meta.stream), meta));
-  appendAll(
-    operations,
-    await prepareOperations(segment.streams, segment.operations, stage),
-  );
   return { operations, streams: [...streams.values()] };
 }
 

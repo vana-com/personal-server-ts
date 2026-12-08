@@ -5,11 +5,23 @@ import type { StreamLogAttempt } from "./log-replication-evidence.js";
 export type ReplicationProtocolProofRefusal =
   "not-qualified" | "setting-off" | "owner-mismatch" | "writer-unauthorised";
 
+export interface SeedAttachmentLoss {
+  readonly stream: string;
+  readonly blobId: string;
+}
+
+export interface SeedReplicationReport {
+  readonly attachmentLossCount: number;
+  readonly attachmentLosses: readonly SeedAttachmentLoss[];
+}
+
 export type SeedReplicationLifetimeResult =
   | {
       readonly kind: "activated";
       readonly connectionId: string;
       readonly lifetime: string;
+      /** The original seeding device retains this report across restart. */
+      readonly report: SeedReplicationReport | null;
     }
   | {
       readonly kind: "refused";

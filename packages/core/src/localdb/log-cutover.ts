@@ -2,7 +2,7 @@ import {
   controlScope,
   parseScope,
 } from "@opendatalabs/personal-server-ts-stream-sync";
-import type { LocalSyncDeps } from "./deps.js";
+import { announceRecordsCommitted, type LocalSyncDeps } from "./deps.js";
 import {
   onDeletePublicationGraceExpired,
   withDeletePublicationFence,
@@ -10,8 +10,10 @@ import {
 import {
   clearAttempt,
   readAttempt,
+  readSeedReport,
   receiptMatchesAttempt,
 } from "./log-attempt.js";
+import { rebaseCutoverPending } from "./log-cutover-pending.js";
 import { verifyLegacyCutoverBasis } from "./log-cutover-basis.js";
 import { isSuccessor, successorId } from "./log-cutover-state.js";
 import type { StreamLogSuccessor } from "./log-cutover-reads.js";
@@ -22,6 +24,7 @@ import { hasDeleteIntent } from "./publish.js";
 import { replicationReaderFloor } from "./reader-floor.js";
 import type {
   SeedReplicationLifetime,
+  SeedReplicationReport,
   SeedReplicationLifetimeResult,
 } from "./replication-host.js";
 import { insideQueue } from "./slot.js";
@@ -35,8 +38,9 @@ const missingBasis = {
 function activated(
   connectionId: string,
   lifetime: string,
+  report: SeedReplicationReport | null,
 ): SeedReplicationLifetimeResult {
-  return { kind: "activated", connectionId, lifetime };
+  return { kind: "activated", connectionId, lifetime, report };
 }
 
 function fenceLegacyConnection(id: string) {
@@ -68,6 +72,21 @@ async function installSuccessor(
   const [journal] = await deps.db.query("SELECT 1 FROM log_apply_journal");
   if (journal) throw new Error("Legacy apply recovery is pending");
   await deps.db.batch(await replicationReaderFloor(deps.db));
+  const attempt = await readAttempt(deps.db, id);
+  const exact = attempt && receiptMatchesAttempt(acceptance, attempt);
+  const ownGenesis = exact
+    ? attempt.request.rows.find((row) => row.scope === attempt.scope)
+    : undefined;
+  const report = exact ? await readSeedReport(deps.db, id) : null;
+  const [legacy] = await deps.db.query<{ generation: number }>(
+    "SELECT generation FROM connections WHERE connection_id=? AND deleted_at IS NULL",
+    [id],
+  );
+  const pending =
+    legacy?.generation === acceptance.cutover.control.position &&
+    !(await hasDeleteIntent(deps, scope.connector))
+      ? rebaseCutoverPending(id, lifetime, ownGenesis?.dataHash)
+      : [];
   await deps.db.batch([
     {
       sql: `INSERT OR IGNORE INTO connections
@@ -75,12 +94,25 @@ async function installSuccessor(
         VALUES (?,?,?,1,'active',1)`,
       params: [lifetime, scope.connector, scope.ns],
     },
+    {
+      sql: `INSERT OR IGNORE INTO log_owner_suppression (connection_id,stream,pk_hash)
+        SELECT ?,stream,pk_hash FROM log_owner_suppression WHERE connection_id=?`,
+      params: [lifetime, id],
+    },
+    ...pending,
     ...fenceLegacyConnection(id),
     {
-      sql: "UPDATE log_cutovers SET lifetime=?, acceptance=? WHERE legacy_id=? AND lifetime IS NULL",
-      params: [lifetime, JSON.stringify(acceptance), id],
+      sql: "UPDATE log_cutovers SET lifetime=?, acceptance=?, seed_report=? WHERE legacy_id=? AND lifetime IS NULL",
+      params: [
+        lifetime,
+        JSON.stringify(acceptance),
+        report ? JSON.stringify(report) : null,
+        id,
+      ],
     },
   ]);
+  announceRecordsCommitted(deps);
+  return report;
 }
 
 /** A qualified device and a peer use the same signed successor decision. */
@@ -97,8 +129,19 @@ export function createSeedReplicationLifetime(
       await assertLive?.();
       const locked = insideQueue(deps, id);
       const prior = await successorId(deps.db, id);
-      if (prior !== id || (await isSuccessor(deps.db, id)))
-        return activated(id, prior);
+      if (prior !== id || (await isSuccessor(deps.db, id))) {
+        const [stored] = await deps.db.query<{ seed_report: string | null }>(
+          "SELECT seed_report FROM log_cutovers WHERE lifetime=?",
+          [prior],
+        );
+        return activated(
+          id,
+          prior,
+          stored?.seed_report
+            ? (JSON.parse(stored.seed_report) as SeedReplicationReport)
+            : null,
+        );
+      }
       const parsed = parseScope(id);
       if (parsed?.kind !== "control")
         return { kind: "refused", code: "connection-not-found" };
@@ -109,8 +152,8 @@ export function createSeedReplicationLifetime(
           if (attempt && !receiptMatchesAttempt(discovered.acceptance, attempt))
             await deps.db.batch(clearAttempt(id));
           await assertLive?.();
-          await installSuccessor(deps, id, discovered);
-          return activated(id, discovered.lifetime);
+          const report = await installSuccessor(deps, id, discovered);
+          return activated(id, discovered.lifetime, report);
         }
         if (await hasDeleteIntent(deps, parsed.connector)) return missingBasis;
         if (
@@ -154,11 +197,11 @@ export function createSeedReplicationLifetime(
             return unavailable;
           if (!exact.retryable) {
             await assertLive?.();
-            await installSuccessor(deps, id, {
+            const report = await installSuccessor(deps, id, {
               lifetime: retained.control.scope,
               acceptance: exact.receipt,
             });
-            return activated(id, retained.control.scope);
+            return activated(id, retained.control.scope, report);
           }
         }
         if (exact.kind === "unknown") return unavailable;
@@ -192,8 +235,8 @@ export function createSeedReplicationLifetime(
             )
               return unavailable;
             await assertLive?.();
-            await installSuccessor(deps, id, accepted);
-            return activated(id, accepted.lifetime);
+            const report = await installSuccessor(deps, id, accepted);
+            return activated(id, accepted.lifetime, report);
           },
         );
       } catch (error) {

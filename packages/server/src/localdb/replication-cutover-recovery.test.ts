@@ -17,6 +17,7 @@ import {
   receiptMatchesAttempt,
   retainAttempt,
 } from "../../../core/src/localdb/log-attempt.js";
+import { phoneKeyPieceBudget } from "../../../core/src/localdb/log-key-pieces.js";
 import { openSpool } from "../../../core/src/localdb/log-spool.js";
 import type {
   StreamLogAttempt,
@@ -221,8 +222,21 @@ it("repairs missing v2 basis metadata from the locally verified legacy head and 
   });
 });
 
-it("recovers an accepted seed, blocks reconnect during erasure, and publishes to a fresh lifetime", async () => {
+it.each([
+  { scenario: "reconnects after confirmed erasure", large: false },
+  {
+    scenario:
+      "preserves large keys and withholds confirmation for retained legacy pieces",
+    large: true,
+  },
+])("recovers an accepted seed and $scenario", async ({ large }) => {
   const w = await world({ streams: 1 });
+  const keyPieceBudget = large
+    ? { ...phoneKeyPieceBudget(4096), maxSealedPieceBytes: 256 }
+    : undefined;
+  const seedKey = "seed".repeat(large ? 128 : 1);
+  const pendingKey = "pending".repeat(large ? 96 : 1);
+  const deletedKey = "delete".repeat(large ? 128 : 1);
   const objects = new Map<string, Uint8Array>();
   const addresses = new Map<string, Set<string>>();
   const attempts: StreamLogAttempt[] = [];
@@ -246,7 +260,9 @@ it("recovers an accepted seed, blocks reconnect during erasure, and publishes to
         else objects.set(ref.cipherSha256, bytes);
       },
       async get(ref) {
-        return objects.get(ref.cipherSha256) ?? null;
+        return addresses.get(lifetime)?.has(ref.cipherSha256.slice(2))
+          ? (objects.get(ref.cipherSha256) ?? null)
+          : null;
       },
     }),
     async readSlot({ scope, position }) {
@@ -377,6 +393,7 @@ it("recovers an accepted seed, blocks reconnect during erasure, and publishes to
   });
   const writer = await w.device("writer", {
     dbFile: tempDbFile(),
+    keyPieceBudget,
     cutover,
     legacyDelete: () => ({
       scopesOf: () => [],
@@ -402,8 +419,11 @@ it("recovers an accepted seed, blocks reconnect during erasure, and publishes to
       },
     }),
   });
-  const peer = await w.device("peer", { cutover });
-  await writer.run("published", [{ stream: "s0", id: "seed" }]);
+  const peer = await w.device("peer", { cutover, keyPieceBudget });
+  await writer.run("published", [
+    { stream: "s0", id: seedKey },
+    { stream: "s0", id: deletedKey, remove: true },
+  ]);
   await writer.cycle();
   await peer.sync.apply();
   await peer.begin("old-run");
@@ -413,7 +433,7 @@ it("recovers an accepted seed, blocks reconnect during erasure, and publishes to
   await writer.cycle();
   const other = "pdpp.other~";
   expect(w.gateway.rowsOf(`${other}.~log`)).toBe(1);
-  await writer.run("pending", [{ stream: "s0", id: "pending" }], {
+  await writer.run("pending", [{ stream: "s0", id: pendingKey }], {
     full: false,
   });
   const input = { connectionId: CONTROL };
@@ -450,6 +470,7 @@ it("recovers an accepted seed, blocks reconnect during erasure, and publishes to
     kind: "activated",
     connectionId: CONTROL,
     lifetime,
+    report: { attachmentLossCount: 0, attachmentLosses: [] },
   });
   expect(attempts).toHaveLength(2);
   expect(w.gateway.rowsOf(`${lifetime}.~log`)).toBe(1);
@@ -483,21 +504,21 @@ it("recovers an accepted seed, blocks reconnect during erasure, and publishes to
       await device.sync.query.getRecord({
         connectionId: CONTROL,
         stream: "s0",
-        recordKey: "seed",
+        recordKey: seedKey,
       }),
     ).toBeNull();
     expect(
       await device.sync.ownerRecords.getRecord({
         connectionId: CONTROL,
         stream: "s0",
-        recordKey: "seed",
+        recordKey: seedKey,
       }),
     ).toBeNull();
     expect(
       await device.sync.ownerRecords.getRecord({
         connectionId: lifetime,
         stream: "s0",
-        recordKey: "seed",
+        recordKey: seedKey,
       }),
     ).toMatchObject({ confirmation: "provisional" });
     expect(
@@ -505,7 +526,13 @@ it("recovers an accepted seed, blocks reconnect during erasure, and publishes to
         "SELECT record_key FROM log_accepted_records WHERE connection_id=? ORDER BY record_key",
         [lifetime],
       ),
-    ).toEqual([{ record_key: "pending" }, { record_key: "seed" }]);
+    ).toEqual([{ record_key: pendingKey }, { record_key: seedKey }]);
+    expect(
+      await device.db.query(
+        "SELECT record_key FROM log_preview_tombstones WHERE connection_id=?",
+        [lifetime],
+      ),
+    ).toEqual([{ record_key: deletedKey }]);
     expect(
       await device.db.query(
         "SELECT control_state FROM connections WHERE connection_id=?",
@@ -531,6 +558,17 @@ it("recovers an accepted seed, blocks reconnect during erasure, and publishes to
   expect(attempts).toHaveLength(2);
 
   allowErasure = true;
+  if (large) {
+    await vi.waitFor(async () => {
+      await reopened.sync.deleter.resumeDeletes();
+      expect(
+        (await reopened.sync.deleter.deleteStatus(CONNECTOR)).storage,
+      ).toEqual({ state: "blocked", reason: "body_pieces_retained" });
+      for (const digest of addresses.get(lifetime)!)
+        expect(objects.has(`0x${digest}`)).toBe(false);
+    });
+    return;
+  }
   await vi.waitFor(async () => {
     await reopened.sync.deleter.resumeDeletes();
     expect(
@@ -584,7 +622,7 @@ it("recovers an accepted seed, blocks reconnect during erasure, and publishes to
       await fresh.sync.ownerRecords.getRecord({
         connectionId,
         stream: "s0",
-        recordKey: "seed",
+        recordKey: seedKey,
       }),
     ).toBeNull();
   }

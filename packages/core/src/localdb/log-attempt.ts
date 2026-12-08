@@ -4,6 +4,7 @@ import {
 } from "../stream-sync/log-metadata.js";
 import type { AttemptRunCoverage } from "./exact-run-publication.js";
 import { segmentBlobName } from "@opendatalabs/personal-server-ts-stream-sync";
+import type { SeedReplicationReport } from "./replication-host.js";
 import type { LocalSyncDeps } from "./deps.js";
 import { suppressionCount } from "./log-owner-suppression.js";
 import { hasDeleteIntent } from "./publish.js";
@@ -49,6 +50,7 @@ interface AttemptIntegrity {
   readonly completionSha256: string;
   readonly objects: readonly { name: string; bytes: number; sha256: string }[];
   readonly runCoverage: readonly AttemptRunCoverage[];
+  readonly seedReport?: SeedReplicationReport;
 }
 
 const hashText = (text: string) =>
@@ -106,6 +108,10 @@ export async function verifyRecoveredAttempts(db: SqlDriver, owner: string) {
   }
 }
 
+export async function readSeedReport(db: SqlDriver, id: string) {
+  return (await readJournal(db, id))?.integrity.seedReport ?? null;
+}
+
 /** The immutable request, its sealed object closure and the exact local
  * completion statements acquire custody in one commit before any PUT. */
 export async function retainAttempt(
@@ -115,6 +121,7 @@ export async function retainAttempt(
   objects: readonly SpooledObject[],
   completion: readonly SqlStatement[],
   runCoverage: readonly AttemptRunCoverage[] = [],
+  seedReport?: SeedReplicationReport,
 ) {
   const request = JSON.stringify(attempt);
   const objectIntegrity: AttemptIntegrity["objects"][number][] = [];
@@ -135,6 +142,7 @@ export async function retainAttempt(
     completionSha256: hashText(JSON.stringify(serializedCompletion)),
     objects: objectIntegrity,
     runCoverage,
+    ...(seedReport && { seedReport }),
   };
   await db.batch([
     {

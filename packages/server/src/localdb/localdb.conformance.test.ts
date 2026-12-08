@@ -8,6 +8,10 @@ import {
 } from "@opendatalabs/personal-server-ts-core/localdb";
 import { runDriverConformance } from "@opendatalabs/personal-server-ts-core/localdb/conformance";
 import { openLocalDb } from "../../../core/src/localdb/open.js";
+import {
+  LEGACY_READER_VERSION,
+  readSchemaExtension,
+} from "../../../core/src/localdb/reader-floor.js";
 import { submitBatch } from "../../../core/src/localdb/driver.js";
 import { openBetterSqlite3 } from "./better-sqlite3-driver.js";
 import { openSqlite3Cli } from "./sqlite3-cli-driver.test-utils.js";
@@ -83,8 +87,13 @@ describe.each(rows)("local database on %s", (row, factory) => {
       const upgraded = await openLocalDb(older, identity);
       const current = await openLocalDb(await fresh(), identity);
       const schema =
-        "SELECT type,name,tbl_name,sql FROM sqlite_master ORDER BY type,name";
+        "SELECT type,name,tbl_name,sql FROM sqlite_master WHERE name <> 'localdb_schema_extension' ORDER BY type,name";
       expect(await upgraded.query(schema)).toEqual(await current.query(schema));
+      expect(await readSchemaExtension(upgraded)).toBeUndefined();
+      expect(await current.query("PRAGMA user_version")).toEqual([
+        { user_version: LEGACY_READER_VERSION },
+      ]);
+      expect(await readSchemaExtension(current)).toBe(MIGRATIONS.length);
       expect(await upgraded.query("PRAGMA user_version")).toEqual([
         { user_version: MIGRATIONS.length },
       ]);

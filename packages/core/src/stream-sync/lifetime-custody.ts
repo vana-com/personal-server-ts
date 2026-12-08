@@ -1,3 +1,4 @@
+import { AdditionsBudget, readBoundedResponse } from "../additions/budget.js";
 import type { RequestSigner } from "../signing/request-signer.js";
 import type { CiphertextReference } from "@opendatalabs/personal-server-ts-stream-sync";
 import { settleFailure } from "../storage/adapters/throttle.js";
@@ -138,7 +139,12 @@ export function createStorageLifetimeCustody(input: {
         await response.body?.cancel();
         return null;
       }
-      const ciphertext = new Uint8Array(await response.arrayBuffer());
+      // Account for the retained chunks and their contiguous copy.
+      const budget = Object.assign(
+        new AdditionsBudget(2 * reference.sizeBytes, undefined, signal),
+        { maxResponseBytes: reference.sizeBytes },
+      );
+      const ciphertext = await readBoundedResponse(response, budget);
       assertCustodyCiphertext(reference, ciphertext);
       return ciphertext;
     },

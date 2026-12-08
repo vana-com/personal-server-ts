@@ -28,7 +28,10 @@ import { TOMBSTONE_DATA_HASH } from "../../../core/src/sync/tombstone.js";
 import { endRequest } from "../../../core/src/test-utils/run-end.js";
 import { readLogState } from "../../../core/src/localdb/log-state.js";
 import { phoneKeyPieceBudget } from "../../../core/src/localdb/log-key-pieces.js";
-import { LOG_PREVIEW_SCHEMA } from "../../../core/src/localdb/log-preview.js";
+import {
+  LOG_PREVIEW_SCHEMA,
+  OWNER_RECORD_ACCEPTANCE_SCHEMA,
+} from "../../../core/src/localdb/log-preview.js";
 import { handleLitePdppRecordList } from "../../../lite/src/pdpp-records.js";
 import { MIGRATIONS } from "../../../core/src/localdb/schema.js";
 import { AmbiguousRegistryReplyError } from "../../../core/src/stream-sync/ports.js";
@@ -956,7 +959,7 @@ it("migrates a finalized record whose version has no stored acceptance time", as
     },
     {
       sql: "UPDATE localdb_schema_extension SET version=? WHERE id=1",
-      params: [MIGRATIONS.length - 1],
+      params: [MIGRATIONS.indexOf(OWNER_RECORD_ACCEPTANCE_SCHEMA)],
     },
   ]);
   const upgraded = await reader.restart();

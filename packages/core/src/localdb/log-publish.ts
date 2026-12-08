@@ -4,7 +4,12 @@ import {
   isSuccessor,
   replicationForConnection,
 } from "./log-cutover-state.js";
-import { sealLogAttachments } from "./log-attachments.js";
+import type { SeedReplicationReport } from "./replication-host.js";
+import {
+  createSeedAttachmentInventory,
+  orderedAttachmentReferences,
+  sealLogAttachments,
+} from "./log-attachments.js";
 import {
   prepareRunCoverage,
   type AttemptRunCoverage,
@@ -120,6 +125,7 @@ import {
   keyPieceName,
   keyPiecesOf,
   logScope,
+  parseScope,
   primaryKeyValues,
   streamScope,
   bodyPieceBlobName,
@@ -362,6 +368,7 @@ type Candidate = {
   readonly removes: boolean;
   readonly observedAt: number;
   readonly planned: readonly Planned[];
+  readonly seedReport?: SeedReplicationReport;
   readonly runCoverage: readonly AttemptRunCoverage[];
   readonly attachments: readonly BlobDescriptor[];
   readonly controlDataHash: `0x${string}`;
@@ -868,8 +875,14 @@ async function retainReplicatedCandidate(
       id,
       prepared,
       [...candidate.objects, ...spool.objects()],
-      await candidateAcknowledgements(held, id, candidate, "history"),
+      await candidateAcknowledgements(
+        held,
+        seedBasis ? control : id,
+        candidate,
+        "history",
+      ),
       candidate.runCoverage,
+      candidate.seedReport,
     );
     return prepared;
   } finally {
@@ -2020,8 +2033,6 @@ async function snapshotRound(
           })),
         );
     const immutableAttachments = held.replication?.custody !== undefined;
-    if (seed && planned.some((p) => p.rest || p.plan.deferred))
-      return all("deferred");
     if (
       !seed &&
       included.length === 0 &&
@@ -2077,8 +2088,14 @@ async function snapshotRound(
       scope: logScope(connection.connector, connection.ns),
       log,
     };
-    const compaction: Awaited<ReturnType<typeof planCompaction>> = seed
-      ? await compactLog(held, foldInput, spool, { ns: outputNs, scope })
+    const inventory =
+      seed && createSeedAttachmentInventory(held, spool, foldInput, outputNs);
+    const compaction: Awaited<ReturnType<typeof planCompaction>> = inventory
+      ? await compactLog(held, foldInput, spool, {
+          ns: outputNs,
+          scope,
+          inventoryAttachments: inventory.add,
+        })
       : await planCompaction(held, foldInput, spool);
     discardPrepared = compaction?.discard;
     const base = seed ? 0 : compaction ? log.position : log.base;
@@ -2184,15 +2201,30 @@ async function snapshotRound(
             })),
         )
       : { coverage: [], proofs: [] };
-    const attachmentRefs = immutableAttachments
-      ? await sealLogAttachments(held, attachments, spool)
-      : [];
+    const attachmentRefs = inventory?.references ?? new Map();
+    if (immutableAttachments) {
+      const cached = attachments.filter(({ scope, blobId }) => {
+        const parsed = parseScope(scope);
+        return (
+          parsed?.kind === "stream" &&
+          !attachmentRefs.has(JSON.stringify([parsed.stream, blobId]))
+        );
+      });
+      for (const ref of await sealLogAttachments(held, cached, spool))
+        attachmentRefs.set(JSON.stringify([ref.stream, ref.blobId]), ref);
+    }
+    const attachmentLosses = inventory?.losses.filter(
+      ({ stream, blobId }) =>
+        !attachmentRefs.has(JSON.stringify([stream, blobId])),
+    );
     const clear = encodeSegment({
       ...segment,
       format: keyPieces
         ? KEY_PIECE_LOG_FORMAT
         : formatForOperations(operations),
-      ...(attachmentRefs.length && { attachments: attachmentRefs }),
+      ...(attachmentRefs.size && {
+        attachments: orderedAttachmentReferences(attachmentRefs.values()),
+      }),
       metadata,
       ...(runEvidence.proofs.length && { runEnds: runEvidence.proofs }),
       operations,
@@ -2242,6 +2274,12 @@ async function snapshotRound(
         : spool.objects(),
       discard,
       runCoverage: runEvidence.coverage,
+      ...(attachmentLosses && {
+        seedReport: {
+          attachmentLossCount: attachmentLosses.length,
+          attachmentLosses,
+        },
+      }),
       position,
       generation: segment.generation,
       dataHash,

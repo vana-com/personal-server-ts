@@ -227,7 +227,9 @@ export {
 } from "./log-gateway-writer.js";
 export type {
   ReplicationProtocolProofRefusal,
+  SeedAttachmentLoss,
   SeedReplicationLifetime,
+  SeedReplicationReport,
   SeedReplicationLifetimeResult,
   StreamSyncReplicationHost,
 } from "./replication-host.js";
