@@ -1,3 +1,4 @@
+import { logMember, sameHash } from "./log-replication-evidence.js";
 import { applyReplicatedLog } from "./log-replication-apply.js";
 import {
   ConnectionEvidence,
@@ -14,6 +15,8 @@ import {
 } from "./log-declaration-chain.js";
 import {
   assertStreamLogDeclaration,
+  ciphertextLogMetadata,
+  ciphertextSha256,
   streamLogMetadataHash,
   snapshotPartDeclaration,
   type RunStampDeclaration,
@@ -263,7 +266,7 @@ async function applyLogPlan(
       evidence,
       local,
       read,
-      (member) =>
+      (member, metadata) =>
         fetchSegment(
           deps,
           scope,
@@ -273,6 +276,7 @@ async function applyLogPlan(
           false,
           member.metadataHash,
           false,
+          metadata,
         ),
     );
   if (
@@ -846,6 +850,7 @@ export async function fetchSegment(
   deletionsOnly = false,
   metadataHash?: string,
   latchDeclaration = true,
+  inventoryMetadata?: unknown,
 ): Promise<{ segment: Segment; bytes: number; cipherBytes: number }> {
   const { segment, bytes, cipherBytes } = await fetchWireSegment(
     deps,
@@ -856,6 +861,7 @@ export async function fetchSegment(
     metadataHash,
     undefined,
     latchDeclaration,
+    inventoryMetadata,
   );
   return {
     segment: {
@@ -887,14 +893,65 @@ export async function fetchWireSegment(
   metadataHash?: string,
   signal?: AbortSignal,
   latchDeclaration = true,
+  inventoryMetadata?: unknown,
 ): Promise<{ segment: WireSegment; bytes: number; cipherBytes: number }> {
-  const cipher = await deps.blobs.get(
-    `${scope}/${segmentBlobName(dataHash)}`,
-    signal,
-  );
+  if (
+    inventoryMetadata === undefined &&
+    metadataHash === undefined &&
+    deps.replication
+  ) {
+    const [connection] = await deps.db.query<{ generation: number }>(
+      "SELECT generation FROM connections WHERE connection_id=?",
+      [controlScope(context.connector, context.ns)],
+    );
+    if (connection) {
+      const slot = {
+        owner: deps.ownerAddress,
+        scope,
+        position,
+        generation: connection.generation,
+      };
+      const outcome = await deps.replication.readSlot(slot, undefined, signal);
+      if (outcome.kind === "receipt" && outcome.metadata !== undefined) {
+        const member = logMember(
+          outcome.receipt,
+          slot,
+          deps.replication.environment,
+        );
+        if (
+          !member ||
+          !sameHash(member.dataHash, dataHash) ||
+          !(await deps.replication.verifyReceipt(outcome.receipt))
+        )
+          throw new Error(
+            "apply: historical log locator lacks signed evidence",
+          );
+        inventoryMetadata = outcome.metadata;
+        metadataHash = member.metadataHash;
+      }
+    }
+  }
+  const locator = ciphertextLogMetadata(inventoryMetadata, scope);
+  if (
+    locator &&
+    (!metadataHash ||
+      (await streamLogMetadataHash(locator, deps.streamCrypto)) !==
+        metadataHash.toLowerCase())
+  )
+    throw new Error("apply: stream-log metadata hash mismatch");
+  const name = locator
+    ? locator.cipherSha256.slice(2)
+    : segmentBlobName(dataHash);
+  const cipher = await deps.blobs.get(`${scope}/${name}`, signal);
   signal?.throwIfAborted();
   if (cipher === null)
     throw new Error(`apply: missing log segment ${position}`);
+  if (
+    locator &&
+    (cipher.length !== locator.sizeBytes ||
+      ciphertextSha256(cipher) !== locator.cipherSha256)
+  )
+    throw new Error("apply: log ciphertext differs from signed metadata");
   const verified = await verifySegment(
     keccakOf(deps.streamCrypto),
     await deps.keys.decrypt(scope, cipher),
@@ -921,6 +978,7 @@ export async function fetchWireSegment(
     verified.segment.generation,
   );
   if (verified.segment.metadata === undefined) {
+    if (locator) throw new Error("apply: ciphertext log has no declaration");
     const first = boundary?.first_position;
     if (first !== null && first !== undefined) {
       if (position < first && metadataHash !== undefined)
@@ -946,8 +1004,14 @@ export async function fetchWireSegment(
       deps.streamCrypto,
     );
     if (metadataHash !== undefined) {
+      const declaration = {
+        ...verified.segment.metadata,
+        sizeBytes: cipher.length,
+      };
       const hash = await streamLogMetadataHash(
-        { ...verified.segment.metadata, sizeBytes: cipher.length },
+        locator
+          ? { ...declaration, v: 3, cipherSha256: locator.cipherSha256 }
+          : declaration,
         deps.streamCrypto,
       );
       if (hash.toLowerCase() !== metadataHash.toLowerCase())

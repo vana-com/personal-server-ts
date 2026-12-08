@@ -1,3 +1,8 @@
+import {
+  ciphertextLogMetadata,
+  ciphertextSha256,
+} from "../stream-sync/log-metadata.js";
+import type { AttemptRunCoverage } from "./exact-run-publication.js";
 import { segmentBlobName } from "@opendatalabs/personal-server-ts-stream-sync";
 import type { LocalSyncDeps } from "./deps.js";
 import { suppressionCount } from "./log-owner-suppression.js";
@@ -37,12 +42,53 @@ export function attemptId() {
   return `0x${bytesToHex(sha256(nonce))}` as const;
 }
 
-export async function readAttempt(db: SqlDriver, id: string) {
-  const [row] = await db.query<{ attempt: string }>(
-    "SELECT attempt FROM log_attempts WHERE connection_id=?",
+interface AttemptIntegrity {
+  readonly v: 1;
+  readonly requestSha256: string;
+  readonly completionSha256: string;
+  readonly objects: readonly { name: string; bytes: number; sha256: string }[];
+  readonly runCoverage: readonly AttemptRunCoverage[];
+}
+
+const hashText = (text: string) =>
+  ciphertextSha256(new TextEncoder().encode(text));
+
+async function readJournal(db: SqlDriver, id: string) {
+  const [row] = await db.query<{ attempt: string; integrity: string | null }>(
+    "SELECT attempt,integrity FROM log_attempts WHERE connection_id=?",
     [id],
   );
-  return row ? (JSON.parse(row.attempt) as StreamLogAttempt) : null;
+  if (!row) return null;
+  const attempt = JSON.parse(row.attempt) as StreamLogAttempt;
+  const integrity =
+    row.integrity && (JSON.parse(row.integrity) as AttemptIntegrity);
+  if (
+    !integrity ||
+    integrity.v !== 1 ||
+    hashText(row.attempt) !== integrity.requestSha256 ||
+    attempt.scope !== `${id}.~log` ||
+    !sameHash(attempt.owner, attempt.request.ownerAddress)
+  )
+    throw new Error("publish: unverified durable replication attempt");
+  return { attempt, integrity };
+}
+
+export async function readAttempt(db: SqlDriver, id: string) {
+  return (await readJournal(db, id))?.attempt ?? null;
+}
+
+export async function verifyRecoveredAttempts(db: SqlDriver, owner: string) {
+  const rows = await db.query<{ connection_id: string }>(
+    "SELECT connection_id FROM log_attempts",
+  );
+  for (const { connection_id: id } of rows) {
+    const journal = await readJournal(db, id);
+    if (!journal || !sameHash(journal.attempt.owner, owner))
+      throw new Error("publish: durable attempt belongs to another owner");
+    await readCompletion(db, id, journal.integrity);
+    const objects = await attemptObjects(db, id);
+    for (const object of objects) await object.read();
+  }
 }
 
 /** The immutable request, its sealed object closure and the exact local
@@ -53,11 +99,32 @@ export async function retainAttempt(
   attempt: StreamLogAttempt,
   objects: readonly SpooledObject[],
   completion: readonly SqlStatement[],
+  runCoverage: readonly AttemptRunCoverage[] = [],
 ) {
+  const request = JSON.stringify(attempt);
+  const objectIntegrity: AttemptIntegrity["objects"][number][] = [];
+  for (const object of objects) {
+    const bytes = await object.read();
+    objectIntegrity.push({
+      name: object.name,
+      bytes: bytes.length,
+      sha256: ciphertextSha256(bytes),
+    });
+  }
+  const serializedCompletion = completion.map((statement) =>
+    JSON.stringify(statement),
+  );
+  const integrity: AttemptIntegrity = {
+    v: 1,
+    requestSha256: hashText(request),
+    completionSha256: hashText(JSON.stringify(serializedCompletion)),
+    objects: objectIntegrity,
+    runCoverage,
+  };
   await db.batch([
     {
-      sql: "INSERT INTO log_attempts VALUES (?,?)",
-      params: [id, JSON.stringify(attempt)],
+      sql: "INSERT INTO log_attempts (connection_id,attempt,integrity) VALUES (?,?,?)",
+      params: [id, request, JSON.stringify(integrity)],
     },
     {
       sql: "CREATE TEMP TABLE attempt_guard(valid INTEGER CHECK(valid=1))",
@@ -81,9 +148,9 @@ export async function retainAttempt(
       },
     ]),
     { sql: "DROP TABLE attempt_guard" },
-    ...completion.map((statement, i) => ({
+    ...serializedCompletion.map((statement, i) => ({
       sql: "INSERT INTO log_attempt_completion VALUES (?,?,?)",
-      params: [id, i, JSON.stringify(statement)],
+      params: [id, i, statement],
     })),
   ]);
 }
@@ -92,15 +159,24 @@ export async function attemptObjects(
   db: SqlDriver,
   id: string,
 ): Promise<readonly SpooledObject[]> {
+  const journal = await readJournal(db, id);
+  if (!journal) return [];
+  const manifest = new Map(
+    journal.integrity.objects.map((object) => [object.name, object]),
+  );
   const rows = await db.query<{ name: string; bytes: number; chunks: number }>(
-    "SELECT name,MAX(bytes) AS bytes,COUNT(*) AS chunks FROM log_attempt_objects WHERE connection_id=? GROUP BY name",
+    "SELECT name,SUM(bytes) AS bytes,COUNT(*) AS chunks FROM log_attempt_objects WHERE connection_id=? GROUP BY name",
     [id],
   );
+  if (rows.length !== manifest.size || !rows.length)
+    throw new Error("publish: durable attempt object closure is incomplete");
   return rows.map(({ name, bytes, chunks }) => ({
     name,
     bytes,
     session: "",
     async read() {
+      const expected = manifest.get(name);
+      if (expected?.bytes !== bytes) throw new SpooledObjectGoneError(name);
       const whole = new Uint8Array(bytes);
       let at = 0;
       for (let chunk = 0; chunk < chunks; chunk++) {
@@ -112,7 +188,8 @@ export async function attemptObjects(
         whole.set(row.cipher, at);
         at += row.cipher.length;
       }
-      if (at !== bytes) throw new SpooledObjectGoneError(name);
+      if (at !== bytes || ciphertextSha256(whole) !== expected.sha256)
+        throw new SpooledObjectGoneError(name);
       return whole;
     },
   }));
@@ -137,6 +214,15 @@ export function receiptMatchesAttempt(
     receipt.generation === attempt.generation &&
     receipt.scope === attempt.scope &&
     receipt.position === attempt.position &&
+    (attempt.predecessor === null
+      ? receipt.predecessor === null
+      : receipt.predecessor !== null &&
+        receipt.predecessor.position === attempt.predecessor.position &&
+        sameHash(receipt.predecessor.dataHash, attempt.predecessor.dataHash) &&
+        sameHash(
+          receipt.predecessor.metadataHash,
+          attempt.predecessor.metadataHash,
+        )) &&
     receipt.control.position === attempt.control.position &&
     sameHash(receipt.control.dataHash, attempt.control.dataHash) &&
     sameHash(receipt.control.metadataHash, attempt.control.metadataHash) &&
@@ -162,24 +248,36 @@ export async function settleAttempt(
   receipt: StreamLogAcceptance,
   applyCompletion = true,
 ): Promise<SqlStatement[]> {
-  const attempt = await readAttempt(db, id);
+  const journal = await readJournal(db, id);
+  const attempt = journal?.attempt;
   if (
+    !journal ||
     !attempt ||
     attempt.position !== receipt.position ||
     attempt.generation !== receipt.generation
   )
     return [];
-  const completion =
-    applyCompletion && receiptMatchesAttempt(receipt, attempt)
-      ? await db.query<{ statement: string }>(
-          "SELECT statement FROM log_attempt_completion WHERE connection_id=? ORDER BY ordinal",
-          [id],
-        )
-      : [];
-  return [
-    ...completion.map(({ statement }) => JSON.parse(statement) as SqlStatement),
-    ...clearAttempt(id),
-  ];
+  const useCompletion =
+    applyCompletion && receiptMatchesAttempt(receipt, attempt);
+  const completion = useCompletion
+    ? await readCompletion(db, id, journal.integrity)
+    : [];
+  return [...completion, ...clearAttempt(id)];
+}
+
+async function readCompletion(
+  db: SqlDriver,
+  id: string,
+  integrity: AttemptIntegrity,
+) {
+  const rows = await db.query<{ statement: string }>(
+    "SELECT statement FROM log_attempt_completion WHERE connection_id=? ORDER BY ordinal",
+    [id],
+  );
+  const statements = rows.map(({ statement }) => statement);
+  if (hashText(JSON.stringify(statements)) !== integrity.completionSha256)
+    throw new Error("publish: durable attempt completion is damaged");
+  return statements.map((statement) => JSON.parse(statement) as SqlStatement);
 }
 
 /** Adopt a verified exact group already held on this device. It takes the
@@ -240,8 +338,28 @@ export async function adoptHeldGroup(
     try {
       for await (const object of group.objects)
         await spool.add(object.name, object.sealed);
-      if (!spool.get(segmentBlobName(member.dataHash))) return null;
-      await retainAttempt(deps.db, id, attempt, spool.objects(), []);
+      const row = attempt.request.rows.find(
+        (candidate) => candidate.scope === slot.scope,
+      );
+      const locator = ciphertextLogMetadata(row?.metadata, slot.scope);
+      const name =
+        locator?.cipherSha256.slice(2) ?? segmentBlobName(member.dataHash);
+      const head = spool.get(name);
+      if (!head) return null;
+      if (
+        locator &&
+        (head.bytes !== locator.sizeBytes ||
+          ciphertextSha256(await head.read()) !== locator.cipherSha256)
+      )
+        return null;
+      const wireBody = await writer.prepareBody?.(attempt, true);
+      await retainAttempt(
+        deps.db,
+        id,
+        wireBody === undefined ? attempt : { ...attempt, wireBody },
+        spool.objects(),
+        [],
+      );
       return id;
     } finally {
       await spool.discard();

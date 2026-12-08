@@ -824,6 +824,14 @@ END`,
   LOG_ATTEMPT_SCHEMA,
   LOG_FINALIZED_SCHEMA,
   LOG_OWNER_SUPPRESSION_SCHEMA,
+  [
+    `ALTER TABLE runs ADD COLUMN end_sha256 TEXT`,
+    `ALTER TABLE log_attempts ADD COLUMN integrity TEXT`,
+    `CREATE TABLE log_exact_run_publications (
+      connection_id TEXT NOT NULL REFERENCES connections(connection_id) ON DELETE CASCADE,
+      generation INTEGER NOT NULL, proof TEXT NOT NULL,
+      PRIMARY KEY(connection_id,generation,proof)) WITHOUT ROWID`,
+  ],
 ];
 
 export const LOG_APPLY_JOURNAL_VERSION =

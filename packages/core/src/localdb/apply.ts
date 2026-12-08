@@ -296,6 +296,7 @@ async function runJob(
         );
         const local = await readLogState(deps, id);
         if (
+          !deps.replication &&
           read.found &&
           classifyStreamRow(read, hashes) === "present" &&
           read.version >= local.position &&

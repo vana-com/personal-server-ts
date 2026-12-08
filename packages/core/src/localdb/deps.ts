@@ -44,6 +44,8 @@ export interface LocalSyncDeps {
   readonly ownerAddress: `0x${string}`;
   readonly registry: StreamSyncRegistry;
   readonly replication?: StreamLogReplicationEvidence;
+  /** A scoped publisher's authority to settle on this open host. */
+  readonly replicationApplyFence?: () => Promise<unknown>;
   readonly blobs: StreamSyncBlobs;
   readonly keys: StreamSyncKeyPorts;
   readonly signer: StreamSyncSigner;

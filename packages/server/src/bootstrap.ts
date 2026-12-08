@@ -2018,6 +2018,10 @@ async function bootstrapServer(
           (await localSyncSource()).intake.abort(...args),
         publicationStatus: async (...args) =>
           (await localSyncSource()).intake.publicationStatus(...args),
+        exactRunPublication: async (...args) =>
+          (await (
+            await localSyncSource()
+          ).intake.exactRunPublication?.(...args)) ?? { state: "unknown" },
       }
     : undefined;
 

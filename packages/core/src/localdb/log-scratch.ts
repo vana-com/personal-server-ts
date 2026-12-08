@@ -27,7 +27,8 @@
 // file.
 //
 // The tables are not part of the schema the file keeps and need no migration:
-// they hold nothing a later process reads.
+// they hold nothing a later process reads. An immutable replication attempt
+// copies its spool into the journal before sending and is checked before a sweep.
 
 import type { SqlStatement } from "./driver.js";
 

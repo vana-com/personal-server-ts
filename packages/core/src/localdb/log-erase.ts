@@ -89,6 +89,11 @@ import {
 import type { VersionInventoryClient } from "../additions/version-inventory.js";
 import type { DeleteDataPort } from "../ports/index.js";
 import type { SqlDriver } from "./driver.js";
+import {
+  ciphertextLogMetadata,
+  ciphertextSha256,
+  streamLogMetadataHash,
+} from "../stream-sync/log-metadata.js";
 import { keccakOf, type StreamCryptoPort } from "../stream-sync/crypto-port.js";
 import type {
   StreamSyncBlobs,
@@ -108,6 +113,8 @@ export interface LogVersionLister {
     readonly versions: readonly {
       readonly expectedVersion: string;
       readonly dataHash: string;
+      readonly metadataHash?: string;
+      readonly metadata?: unknown;
       readonly isTombstone: boolean;
     }[];
   }>;
@@ -261,6 +268,8 @@ export function inventoryVersionLister(
         versions: second.versions.map((v) => ({
           expectedVersion: v.expectedVersion,
           dataHash: v.dataHash,
+          metadataHash: v.metadataHash,
+          metadata: v.metadata,
           isTombstone: v.isTombstone,
         })),
       };
@@ -520,7 +529,51 @@ async function eraseOne(
         ? { dataHash: previous!.dataHash, position: head.version - 1 }
         : { dataHash: head.dataHash, position: head.version }
       : null;
-    const headName = headRef ? segmentBlobName(headRef.dataHash) : null;
+    const locators = new Map<string, SegmentObject>();
+    for (const version of inventory.versions) {
+      if (version.isTombstone) continue;
+      const locator = ciphertextLogMetadata(version.metadata, scope);
+      if (
+        locator &&
+        (await streamLogMetadataHash(locator, deps.streamCrypto)) !==
+          version.metadataHash?.toLowerCase()
+      )
+        return {
+          kind: "pending",
+          why: "inventory",
+          detail: "invalid encrypted log locator",
+        };
+      locators.set(version.dataHash.toLowerCase(), {
+        dataHash: version.dataHash,
+        position: Number(version.expectedVersion),
+        name: locator
+          ? locator.cipherSha256.slice(2)
+          : segmentBlobName(version.dataHash),
+        locator,
+      });
+    }
+    const objectFor = (ref: {
+      dataHash: string;
+      position?: number;
+    }): SegmentObject =>
+      locators.get(ref.dataHash.toLowerCase()) ?? {
+        ...ref,
+        name: segmentBlobName(ref.dataHash),
+      };
+    const headObject = headRef ? objectFor(headRef) : null;
+    if (
+      headObject?.locator &&
+      head.found &&
+      !ended &&
+      (await streamLogMetadataHash(headObject.locator, deps.streamCrypto)) !==
+        head.metadataHash.toLowerCase()
+    )
+      return {
+        kind: "pending",
+        why: "inventory",
+        detail: "encrypted log locator differs from the fenced head",
+      };
+    const headName = headObject?.name ?? null;
     const endLog = async (): Promise<ErasureOutcome | null> => {
       await stillTombstoned(deps, target, signal);
       if (!head.found) return null;
@@ -557,15 +610,11 @@ async function eraseOne(
     // Every object is found by the name its bytes hash to: the registry's
     // data hashes name the segments, and a verified segment names its parts.
     // `position` is set where the registry or a ref promised one.
-    const segments = new Map<
-      string,
-      { readonly dataHash: string; position?: number }
-    >();
-    for (const v of inventory.versions)
-      if (!v.isTombstone)
-        segments.set(segmentBlobName(v.dataHash), { dataHash: v.dataHash });
-    const opened = headRef
-      ? await openSegment(deps, scope, target, headRef)
+    const segments = new Map(
+      [...locators.values()].map((object) => [object.name, object]),
+    );
+    const opened = headObject
+      ? await openSegment(deps, scope, target, headObject)
       : "absent";
     if (headName === null || opened === "absent") {
       // A finished pass leaves no listed segment in storage (the head went
@@ -602,12 +651,11 @@ async function eraseOne(
     if (opened === "unreadable")
       return { kind: "stopped", why: "head-unreadable" };
 
-    segments.set(headName, headRef!);
-    for (const ref of opened.refs)
-      segments.set(segmentBlobName(ref.dataHash), {
-        dataHash: ref.dataHash,
-        position: ref.position,
-      });
+    segments.set(headName, headObject!);
+    for (const ref of opened.refs) {
+      const object = objectFor(ref);
+      segments.set(object.name, object);
+    }
 
     const parts = new Map<
       string,
@@ -778,14 +826,32 @@ async function open(
  * under this name, and is not read for what it names. `"absent"` when storage
  * has none.
  */
+interface SegmentObject {
+  readonly name: string;
+  readonly dataHash: string;
+  readonly position?: number;
+  readonly locator?: ReturnType<typeof ciphertextLogMetadata>;
+}
+
 async function openSegment(
   deps: LogErasureDeps,
   scope: string,
   target: Target,
-  expected: { readonly dataHash: string; readonly position?: number },
+  expected: SegmentObject,
 ): Promise<WireSegment | "absent" | "unreadable"> {
-  const bytes = await open(deps, scope, segmentBlobName(expected.dataHash));
-  if (bytes === "absent" || bytes === "unreadable") return bytes;
+  const cipher = await deps.blobs.get(`${scope}/${expected.name}`);
+  if (cipher === null) return "absent";
+  const locator = expected.locator;
+  if (
+    locator &&
+    (cipher.length !== locator.sizeBytes ||
+      ciphertextSha256(cipher) !== locator.cipherSha256)
+  )
+    return "unreadable";
+  const bytes = await deps.keys
+    .decrypt(scope, cipher)
+    .catch(() => "unreadable" as const);
+  if (bytes === "unreadable") return bytes;
   const verified = await verifySegment(keccakOf(deps.streamCrypto), bytes, {
     dataHash: expected.dataHash,
     connector: target.connector,

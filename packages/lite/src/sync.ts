@@ -890,6 +890,10 @@ export async function createPsLiteSyncManager(
       abort: async (...args) => (await getLocalSync()).intake.abort(...args),
       publicationStatus: async (...args) =>
         (await getLocalSync()).intake.publicationStatus(...args),
+      exactRunPublication: async (...args) =>
+        (await (
+          await getLocalSync()
+        ).intake.exactRunPublication?.(...args)) ?? { state: "unknown" },
       checkpoint: async (connector) =>
         (await (await getLocalSync()).intake.checkpoint?.(connector)) ?? null,
     };

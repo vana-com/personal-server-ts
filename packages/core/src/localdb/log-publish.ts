@@ -1,9 +1,12 @@
+import {
+  prepareRunCoverage,
+  type AttemptRunCoverage,
+} from "./exact-run-publication.js";
 import { assertCertifiedBase } from "./log-finalized-view.js";
 import { suppressionCount } from "./log-owner-suppression.js";
 import {
   attemptId,
   attemptObjects,
-  clearAttempt,
   readAttempt,
   receiptMatchesAttempt,
   retainAttempt,
@@ -32,6 +35,7 @@ import {
 } from "./log-publication-clock.js";
 import {
   assertStreamLogDeclaration,
+  ciphertextSha256,
   streamLogRunStamps,
   streamLogRunStampsDigest,
   snapshotPartDeclaration,
@@ -335,6 +339,7 @@ type Candidate = {
   readonly removes: boolean;
   readonly observedAt: number;
   readonly planned: readonly Planned[];
+  readonly runCoverage: readonly AttemptRunCoverage[];
   readonly attachments: readonly BlobDescriptor[];
   readonly controlDataHash: `0x${string}`;
   readonly prevHash: `0x${string}` | null;
@@ -743,6 +748,13 @@ async function publishReplicated(
   clock: PhaseClock,
   assertLive?: CheckPublicationFence,
 ): Promise<readonly PublishResult[] | undefined> {
+  const applyAccepted = async () => {
+    await assertLive?.();
+    return applyConnection(
+      assertLive ? { ...deps, replicationApplyFence: assertLive } : deps,
+      id,
+    );
+  };
   const heldAttempt = await deps.queue.run(id, "publish", async () => {
     await assertLive?.();
     const held = insideQueue(deps, id);
@@ -759,7 +771,7 @@ async function publishReplicated(
     const zero = `0x${"0".repeat(64)}`;
     const spool = openSpool(held.db, id);
     try {
-      await assertCertifiedBase(
+      const predecessor = await assertCertifiedBase(
         held.db,
         id,
         candidate.generation,
@@ -776,6 +788,8 @@ async function publishReplicated(
         return null;
       const metadata = {
         ...candidate.metadata,
+        v: 3 as const,
+        cipherSha256: ciphertextSha256(candidate.cipher),
         sizeBytes: candidate.cipher.length,
       };
       const metadataHash = await streamLogMetadataHash(
@@ -817,6 +831,7 @@ async function publishReplicated(
         ...slot,
         ...(cutover && { cutover }),
         attemptId: attemptId(),
+        predecessor,
         suppressionCount: await suppressionCount(held, id),
         control: {
           scope: control,
@@ -831,18 +846,23 @@ async function publishReplicated(
         },
       };
       checkBatchRoom(batchBounds(held.registry), attempt.request);
-      await spool.add(candidate.blobName, candidate.cipher);
+      await spool.add(metadata.cipherSha256.slice(2), candidate.cipher);
       await spoolAttachments(held, candidate.attachments, (key, bytes) =>
         spool.add(key, bytes),
       );
+      const wireBody = await replication.writer.prepareBody?.(attempt);
+      const prepared =
+        wireBody === undefined ? attempt : { ...attempt, wireBody };
+      await assertLive?.();
       await retainAttempt(
         held.db,
         id,
-        attempt,
+        prepared,
         [...candidate.objects, ...spool.objects()],
         await candidateAcknowledgements(held, id, candidate, "history"),
+        candidate.runCoverage,
       );
-      return attempt;
+      return prepared;
     } finally {
       await spool.discard();
       await candidate.discard();
@@ -860,8 +880,11 @@ async function publishReplicated(
       !(await replication.verifyReceipt(receipt))
     )
       return undefined;
-    if (receipt.disposition) {
-      await applyConnection(deps, id);
+    if (
+      receipt.disposition ||
+      (!selected.retryable && receiptMatchesAttempt(receipt, heldAttempt))
+    ) {
+      await applyAccepted();
       return undefined;
     }
     if (!selected.retryable || !receiptMatchesAttempt(receipt, heldAttempt))
@@ -869,15 +892,10 @@ async function publishReplicated(
   }
   const writer = replication.writer;
   if (!writer || selected.kind === "unknown") return undefined;
-  if ((await suppressionCount(deps, id)) !== heldAttempt.suppressionCount) {
-    if (selected.kind === "absent")
-      await deps.queue.run(id, "publish", async () => {
-        const current = await readAttempt(deps.db, id);
-        if (current?.attemptId === heldAttempt.attemptId)
-          await deps.db.batch(clearAttempt(id));
-      });
+  // An empty slot read cannot fence an older request that is still in flight.
+  // A suppression stops this sender and leaves settlement to verified control.
+  if ((await suppressionCount(deps, id)) !== heldAttempt.suppressionCount)
     return undefined;
-  }
   const [connection] = await deps.db.query<{
     connector: string;
     generation: number;
@@ -895,8 +913,9 @@ async function publishReplicated(
   try {
     const objects = await attemptObjects(deps.db, id);
     if (objects.length === 0) return undefined;
+    await assertLive?.();
     await clock.time("segment-put", () =>
-      putSpooled(deps, heldAttempt.scope, objects, false),
+      putSpooled(deps, heldAttempt.scope, objects, false, assertLive),
     );
     await clock.time("registry-commit", () =>
       withDeletePublicationFence(deps.db, connection.connector, async () => {
@@ -909,6 +928,7 @@ async function publishReplicated(
           return;
         const current = await readAttempt(deps.db, id);
         if (current?.attemptId !== heldAttempt.attemptId) return;
+        await assertLive?.();
         const controller = new AbortController();
         let unwatch: (() => void) | undefined;
         const interrupted = new Promise<never>((_resolve, reject) => {
@@ -934,6 +954,9 @@ async function publishReplicated(
         }
       }),
     );
+    // A successful submit is only a wake. Apply verifies the independent
+    // acceptance before crediting a preview, or finality before moving floors.
+    await applyAccepted();
   } catch (error) {
     if (!(
       error instanceof AmbiguousRegistryReplyError ||
@@ -1166,6 +1189,7 @@ async function putSpooled(
   scope: string,
   objects: readonly SpooledObject[],
   checkExisting: boolean,
+  assertLive?: CheckPublicationFence,
 ): Promise<void> {
   let next = 0;
   let failure: { readonly reason: unknown } | undefined;
@@ -1177,7 +1201,9 @@ async function putSpooled(
           ? object.name
           : `${scope}/${object.name}`;
         if (checkExisting && (await deps.blobs.exists(key))) continue;
-        await deps.blobs.put(key, await object.read());
+        const bytes = await object.read();
+        await assertLive?.();
+        await deps.blobs.put(key, bytes);
       } catch (reason) {
         failure ??= { reason };
       }
@@ -1921,9 +1947,24 @@ async function snapshotRound(
       copiedMax,
       held.streamCrypto,
     );
+    const runEvidence = held.replication
+      ? await prepareRunCoverage(
+          held.db,
+          connectionId,
+          planned
+            .filter((p) => !p.plan.deferred && (p.included || !p.rest))
+            .map((p) => ({
+              stream: p.stream,
+              watermark: p.ack,
+              runIds: p.runIds,
+              closesStream: !p.rest,
+            })),
+        )
+      : { coverage: [], proofs: [] };
     const clear = encodeSegment({
       ...segment,
       metadata,
+      ...(runEvidence.proofs.length && { runEnds: runEvidence.proofs }),
       operations: outOfLine.ops,
     });
     const { dataHash, blobName } = await digestSegment(
@@ -1968,6 +2009,7 @@ async function snapshotRound(
           ]
         : spool.objects(),
       discard,
+      runCoverage: runEvidence.coverage,
       position,
       generation: connection.generation,
       dataHash,
