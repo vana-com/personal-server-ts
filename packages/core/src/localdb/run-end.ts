@@ -792,8 +792,22 @@ export function createRunEndStore(deps: LocalSyncDeps): RunEndStore {
               results[stream.stream]?.state !== "discarded",
           )
           .map((stream) => stream.stream);
+        // Stored rows mean the run saved part of its data: a partial run, not
+        // a failed or unconfirmed one. Only the reply changes; the decisions
+        // above used the plan's outcome.
+        const keptReceiptPlan =
+          keptStreams.length === 0
+            ? receiptPlan
+            : {
+                ...receiptPlan,
+                unconfirmed: false,
+                outcome:
+                  receiptPlan.outcome === "failed"
+                    ? ("partial" as const)
+                    : receiptPlan.outcome,
+              };
         const response = answer(
-          receiptPlan,
+          keptReceiptPlan,
           queued ? "queued" : saved ? "checkpoint_only" : "no_checkpoint",
           updateRequired,
           keptStreams,

@@ -406,8 +406,9 @@ describe("local sync intake adapter", () => {
     ]);
   });
 
+  // Stored rows make a would-be failed run partial and confirmed.
   it.each([
-    { deleted: [], outcome: "failed" },
+    { deleted: [], outcome: "partial" },
     { deleted: ["items"], outcome: "retry_pending" },
   ])(
     "queues staged upserts with no finished stream ($outcome)",
@@ -450,7 +451,6 @@ describe("local sync intake adapter", () => {
       ).toEqual({
         ...answer("queued", outcome, []),
         keptStreams: ["items"],
-        unconfirmed: true,
       });
       expect(await db.query("SELECT COUNT(*) AS count FROM run_rows")).toEqual([
         { count: 0 },

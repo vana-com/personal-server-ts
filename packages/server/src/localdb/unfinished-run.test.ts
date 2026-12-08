@@ -158,7 +158,7 @@ it.each([false, true])(
         outcome: "retry_pending",
         coveredStreams: [],
         keptStreams: ["s0"],
-        unconfirmed: true,
+        unconfirmed: false,
         streamStatus: { s0: "held" },
       });
     }
