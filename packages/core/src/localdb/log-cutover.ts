@@ -26,6 +26,7 @@ import {
   GatewayPublicationRefusedError,
 } from "./log-gateway-writer.js";
 import { prepareSeedAttempt, uploadSeedAttempt } from "./log-publish.js";
+import { RegistryBatchLockLimitError } from "../stream-sync/ports.js";
 import { suppressionCount } from "./log-owner-suppression.js";
 import type { StreamLogCutover } from "./log-replication-evidence.js";
 import { hasDeleteIntent } from "./publish.js";
@@ -303,6 +304,16 @@ export function createSeedReplicationLifetime(
           },
         );
       } catch (error) {
+        // The Gateway says this genesis can never fit its lock budget:
+        // keeping the retained attempt would resend it forever.
+        if (error instanceof RegistryBatchLockLimitError) {
+          deps.logger.warn(
+            { connectionId: id, status: error.status },
+            "Stream Sync cutover exceeds the batch lock limit",
+          );
+          await deps.db.batch(clearAttempt(id));
+          return { kind: "refused", code: "gateway-refused" };
+        }
         if (error instanceof GatewayPublicationRefusedError) {
           deps.logger.warn(
             { connectionId: id, status: error.status },

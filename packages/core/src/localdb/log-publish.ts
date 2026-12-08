@@ -1095,7 +1095,12 @@ async function publishReplicated(
   // suppression, takes the slot. Either request can still win a race at the
   // Gateway. A stale winner is then applied with the suppression still in
   // force and the delete takes the next slot.
-  if (selected.kind === "absent") {
+  // A retryable own receipt is an empty slot the Gateway released (its row
+  // failed): the same rules apply, or a delete behind it waits forever.
+  if (
+    selected.kind === "absent" ||
+    (selected.kind === "receipt" && selected.retryable)
+  ) {
     const fate = await readAttemptFate(replication, heldAttempt);
     const deleted =
       (await suppressionCount(deps, id)) !== heldAttempt.suppressionCount;
@@ -1106,7 +1111,16 @@ async function publishReplicated(
         ? undefined
         : publishReplicated(deps, replication, id, clock, assertLive, true);
     }
-    if (fate.kind === "unknown" && deleted) return undefined;
+    if (fate.kind === "unknown" && deleted) {
+      // Waiting is right while the Gateway is unreachable. It is also what a
+      // device clock more than a minute off the Gateway's causes: the signed
+      // head fails its freshness check. Say so, or the delete waits unseen.
+      deps.logger.warn(
+        { connectionId: id },
+        "A pending owner delete is waiting for a verifiable Gateway head; check the Gateway and this device's clock",
+      );
+      return undefined;
+    }
   }
   if ((await attemptRefusal(deps.db, id)) !== null) return undefined;
   if ((await suppressionCount(deps, id)) !== heldAttempt.suppressionCount)
@@ -1192,6 +1206,11 @@ async function publishReplicated(
       error instanceof SpooledObjectGoneError
     ))
       throw error;
+    if (error instanceof AmbiguousRegistryReplyError)
+      deps.logger.warn(
+        { connectionId: id, error: String(error) },
+        "Replication submission is pending; the same request is retried",
+      );
   }
   return undefined;
 }

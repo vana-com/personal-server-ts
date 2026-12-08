@@ -1,3 +1,4 @@
+import { readState } from "./log-cutover-state.js";
 import { withDeletePublicationFence } from "./delete-epoch.js";
 import type { LocalSyncDeps } from "./deps.js";
 import {
@@ -62,7 +63,7 @@ export async function suppressOwnerRecord(
           {
             sql: `INSERT OR IGNORE INTO log_owner_suppression
           SELECT connection_id,?,? FROM connections c WHERE c.connection_id=?
-            AND c.control_state='active' AND c.deleted_at IS NULL
+            AND ${readState("c")}='active' AND c.deleted_at IS NULL
             AND NOT EXISTS (SELECT 1 FROM delete_intents d WHERE d.connector=c.connector)`,
             params: [record.stream, record.pkHash, id],
           },

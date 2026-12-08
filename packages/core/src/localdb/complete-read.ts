@@ -1,3 +1,4 @@
+import { readState } from "./log-cutover-state.js";
 import type { RecordReadMode } from "./query.js";
 import { readerOf, type SqlDriver, type SqlReader } from "./driver.js";
 import { PartialViewMoved, type PartialHead } from "./partial-read.js";
@@ -124,7 +125,7 @@ export function completePage(
          EXISTS (SELECT 1 FROM ${heads} s WHERE s.connection_id = ? AND s.stream = ?
                    AND s.${position} = ? AND s.${hash} = ?)
          AND EXISTS (SELECT 1 FROM connections c WHERE c.connection_id = ? AND c.generation = ?
-                   AND c.control_state = 'active' AND c.deleted_at IS NULL
+                   AND ${readState("c")} = 'active' AND c.deleted_at IS NULL
                    AND NOT EXISTS (SELECT 1 FROM delete_intents d WHERE d.connector = c.connector))
          AND COALESCE((SELECT m.epoch FROM stream_change_marks m
                         WHERE m.connection_id = ? AND m.stream = ?), 0) = ?) AS ok)

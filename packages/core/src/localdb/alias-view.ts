@@ -1,3 +1,4 @@
+import { readState } from "./log-cutover-state.js";
 import type { SqlDriver, SqlReader } from "./driver.js";
 import {
   MAX_STATEMENT_PARAMS,
@@ -84,7 +85,7 @@ export function aliasViewCheck(
   );
   const condition = `(
        EXISTS (SELECT 1 FROM connections c WHERE c.connection_id = ? AND c.generation = ?
-                 AND c.control_state = 'active' AND c.deleted_at IS NULL
+                 AND ${readState("c")} = 'active' AND c.deleted_at IS NULL
                  AND NOT EXISTS (SELECT 1 FROM delete_intents d WHERE d.connector = c.connector))
        ${heads.map((h) => `AND ${h}`).join("\n       ")})`;
   const sql = `SELECT ${condition} AS ok`;

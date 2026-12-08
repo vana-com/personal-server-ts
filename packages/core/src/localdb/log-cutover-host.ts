@@ -11,7 +11,10 @@ import type { StreamSyncSigner } from "../stream-sync/ports.js";
 import { createGatewayCutoverReads } from "./log-cutover-reads.js";
 import type { LocalReplicationCutover } from "./log-cutover-state.js";
 import { createGatewayStreamLogEvidence } from "./log-gateway-evidence.js";
-import { createGatewayStreamLogWriter } from "./log-gateway-writer.js";
+import {
+  createGatewayStreamLogWriter,
+  type GatewayWriterE2eFaults,
+} from "./log-gateway-writer.js";
 import { sameHash } from "./log-replication-evidence.js";
 import type { StreamSyncReplicationHost } from "./replication-host.js";
 
@@ -26,6 +29,8 @@ export function createGatewayReplicationCutover(input: {
   readonly signer: StreamSyncSigner;
   readonly gatewayClient: Pick<GatewayClient, "getServer">;
   readonly fetch?: typeof globalThis.fetch;
+  /** End-to-end runs only; a host passes it from its e2e configuration. */
+  readonly e2eFaults?: GatewayWriterE2eFaults;
 }): LocalReplicationCutover | undefined {
   const { gateway, gatewayReceiptSigner, host, owner, requestSigner } = input;
   if (!host || !gatewayReceiptSigner) return undefined;
@@ -56,6 +61,7 @@ export function createGatewayReplicationCutover(input: {
       (await authority(input.writer)) === "current",
     protocolProof: (attempt) => host.protocolProof(attempt, input.writer),
     fetch: input.fetch,
+    e2eFaults: input.e2eFaults,
   });
   const replication = createGatewayStreamLogEvidence({
     origin,

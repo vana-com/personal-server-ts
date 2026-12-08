@@ -223,9 +223,11 @@ export {
 } from "./log-key-pieces.js";
 export {
   createGatewayStreamLogWriter,
+  createReplyLossFault,
   GatewayCutoverRefusedError,
   GatewayPublicationRefusedError,
 } from "./log-gateway-writer.js";
+export type { GatewayWriterE2eFaults } from "./log-gateway-writer.js";
 export {
   assertReplicationSignerPins,
   ReplicationBootError,

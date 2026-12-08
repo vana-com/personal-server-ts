@@ -1,3 +1,4 @@
+import { readState } from "./log-cutover-state.js";
 import {
   isReadRetired,
   connectionUsesReplication,
@@ -62,7 +63,7 @@ export async function finalizedReadBasis(
         )), '') AS suppressed
       FROM log_final_slots f
       JOIN connections c ON c.connection_id=f.connection_id AND c.generation=f.generation
-      WHERE f.connection_id=? AND c.control_state='active' AND c.deleted_at IS NULL
+      WHERE f.connection_id=? AND ${readState("c")}='active' AND c.deleted_at IS NULL
         AND NOT EXISTS (SELECT 1 FROM delete_intents d WHERE d.connector=c.connector)
         AND ?=(SELECT COUNT(*) FROM log_final_heads h
           WHERE h.connection_id=f.connection_id AND h.generation=f.generation AND h.complete=1

@@ -22,18 +22,7 @@ import { readAttempt } from "../../../core/src/localdb/log-attempt.js";
 import { legacyCursorBasis } from "../../../core/src/localdb/log-cutover-cursors.js";
 import { publishLog } from "../../../core/src/localdb/log-publish.js";
 import type { SqlDriver } from "../../../core/src/localdb/driver.js";
-import type { LocalSyncDeps } from "../../../core/src/localdb/deps.js";
-import type { LegacyCutoverBasis } from "../../../core/src/localdb/log-cutover-reads.js";
-import type {
-  StreamLogAcceptance,
-  StreamLogAttempt,
-} from "../../../core/src/localdb/log-replication-evidence.js";
-import type { StreamLogMetadata } from "../../../core/src/stream-sync/log-metadata.js";
-import {
-  AmbiguousRegistryReplyError,
-  RegistryBatchLockLimitError,
-  RegistryScopeRetiredError,
-} from "../../../core/src/stream-sync/ports.js";
+import { RegistryScopeRetiredError } from "../../../core/src/stream-sync/ports.js";
 import {
   closeWorldDrivers,
   CONTROL,
@@ -41,176 +30,13 @@ import {
   LOG,
   OWNER,
   tempDbFile,
-  world,
 } from "./log-world.test-utils.js";
 
 import { suppressOwnerRecord } from "../../../core/src/localdb/log-owner-suppression.js";
 import { grantBlobStore } from "./grant-blobs.js";
+import { cutoverFixture } from "./replication-cutover-fixture.test-utils.js";
 
 afterEach(closeWorldDrivers);
-
-async function fixture() {
-  const w = await world({ streams: 1 });
-  const objects = new Map<string, Uint8Array>();
-  const attempts: StreamLogAttempt[] = [];
-  const receipts = new Map<number, StreamLogAcceptance>();
-  const interrupts = new Set<number>();
-  /** Positions whose submission never reaches the Gateway (a crash before send). */
-  const drops = new Set<number>();
-  /** Positions the Gateway refuses with 422 batch_lock_limit. */
-  const lockLimited = new Set<number>();
-  /** A one-shot head another device has already moved past our predecessor. */
-  const movedHead: { position?: number } = {};
-  const awaitingFinality = new Set<number>();
-  const cutover: NonNullable<LocalSyncDeps["cutover"]> = {
-    replication: {
-      environment: "test",
-      custody: (lifetime) => ({
-        async create(ref, bytes) {
-          const key = `${lifetime}/${ref.cipherSha256}`;
-          const old = objects.get(key);
-          if (old) expect(old).toEqual(bytes);
-          else objects.set(key, bytes);
-        },
-        async get(ref) {
-          return objects.get(`${lifetime}/${ref.cipherSha256}`) ?? null;
-        },
-      }),
-      async readSlot({ scope, position }) {
-        const receipt = receipts.get(position);
-        if (receipt?.scope !== scope) return { kind: "absent" };
-        return {
-          kind: "receipt",
-          receipt,
-          metadata: attempts
-            .find((a) => a.attemptId === receipt.attemptId)
-            ?.request.rows.find((row) => row.scope === scope)?.metadata,
-        };
-      },
-      async readHead(scope) {
-        const top = [...receipts.values()]
-          .filter((receipt) => receipt.scope === scope)
-          .sort((a, b) => b.position - a.position)[0];
-        const moved = movedHead.position;
-        delete movedHead.position;
-        const member = top?.members.find((row) => row.scope === scope);
-        const zero = `0x${"00".repeat(32)}`;
-        return {
-          kind: "head",
-          head: {
-            owner: OWNER,
-            scope,
-            position: moved ?? top?.position ?? 0,
-            dataHash: member?.dataHash ?? zero,
-            metadataHash: member?.metadataHash ?? zero,
-            attemptId:
-              moved === undefined
-                ? (top?.attemptId ?? null)
-                : `0x${"77".repeat(32)}`,
-            state: top ? "finalized" : "absent",
-            issuedAt: Date.now(),
-          },
-        };
-      },
-      async verifyReceipt(receipt) {
-        return receipt.signature === "0xface";
-      },
-      async verifyFinality(receipt) {
-        return (
-          !awaitingFinality.has(receipt.position) &&
-          receipt.disposition?.block.number === receipt.position
-        );
-      },
-      async writerAuthority() {
-        return "current";
-      },
-      writer: {
-        async canSubmit() {
-          return true;
-        },
-        async submit(attempt) {
-          if (lockLimited.delete(attempt.position))
-            throw new RegistryBatchLockLimitError(30, 24);
-          if (drops.delete(attempt.position))
-            throw new AmbiguousRegistryReplyError("lost before the Gateway");
-          attempts.push(attempt);
-          expect(receipts.has(attempt.position)).toBe(false);
-          for (const row of attempt.request.rows)
-            w.gateway.write(row.scope, row);
-          receipts.set(attempt.position, {
-            ...attempt,
-            environment: "test",
-            acceptedAt: 1000,
-            writer: OWNER,
-            signature: "0xface",
-            disposition: {
-              kind: "finalized",
-              block: { number: attempt.position, hash: "0xface" },
-              signature: "0xface",
-            },
-            members: attempt.request.rows.map((row) => ({
-              scope: row.scope,
-              position: Number(row.expectedVersion),
-              dataHash: row.dataHash,
-              metadataHash: row.metadataHash,
-            })),
-          });
-          if (interrupts.delete(attempt.position))
-            throw new AmbiguousRegistryReplyError(
-              "reply lost after acceptance",
-            );
-        },
-      },
-    },
-    reads: {
-      async legacyBasis(scope) {
-        const row = w.gateway.versions.get(scope)?.at(-1);
-        return row
-          ? {
-              scope,
-              position: w.gateway.rowsOf(scope),
-              dataHash: row.dataHash,
-              metadataHash: row.metadataHash,
-              metadata: null,
-              finalized: true,
-              blockNumber: 42,
-              observedAt: "2026-12-08T00:00:00.000Z",
-            }
-          : null;
-      },
-      async repairLegacyBasis(
-        head: LegacyCutoverBasis,
-        metadata: StreamLogMetadata,
-      ) {
-        return { ...head, metadata };
-      },
-      async successor(scope) {
-        const acceptance = receipts.get(1);
-        const lifetime = attempts[0]?.control.scope;
-        return scope === CONTROL && acceptance && lifetime
-          ? { lifetime, acceptance }
-          : null;
-      },
-    },
-  };
-  const dbFile = tempDbFile();
-  const writer = await w.device("writer", { dbFile, cutover });
-  const peer = (options?: Parameters<typeof w.device>[1]) =>
-    w.device("peer", { ...options, cutover });
-  return {
-    w,
-    writer,
-    peer,
-    attempts,
-    awaitingFinality,
-    interrupts,
-    drops,
-    lockLimited,
-    movedHead,
-    objects,
-    dbFile,
-  };
-}
 
 function keys(device: { db: SqlDriver }, lifetime: string) {
   return device.db.query<{ record_key: string; body_bytes: number }>(
@@ -220,7 +46,7 @@ function keys(device: { db: SqlDriver }, lifetime: string) {
 }
 
 it("publishes 40 MiB of unsent edits in ordinary groups and recovers an accepted append after reopen", async () => {
-  const { writer, peer, attempts, interrupts } = await fixture();
+  const { writer, peer, attempts, interrupts } = await cutoverFixture();
   await writer.run("seed", [{ stream: "s0", id: "seed" }]);
   await writer.cycle();
   const edits = Array.from({ length: 40 }, (_, index) => ({
@@ -274,7 +100,7 @@ it("publishes 40 MiB of unsent edits in ordinary groups and recovers an accepted
 it.each(["G3", "409"] as const)(
   "rebases a peer's legacy edits on %s only once",
   async (discovery) => {
-    const { w, writer, peer, attempts } = await fixture();
+    const { w, writer, peer, attempts } = await cutoverFixture();
     await writer.run("seed", [
       { stream: "s0", id: "seed" },
       { stream: "s0", id: "peer-deletes" },
@@ -340,7 +166,7 @@ it.each(["G3", "409"] as const)(
 it.each(["present", "missing", "corrupt", "unavailable"] as const)(
   "migrates a %s uncached attachment with a durable seed report",
   async (condition) => {
-    const { w, writer, peer, interrupts } = await fixture();
+    const { w, writer, peer, interrupts } = await cutoverFixture();
     const bytes = new Uint8Array([3, 1, 4]);
     const blobId = createHash("sha256").update(bytes).digest("hex");
     await writer.run(
@@ -407,7 +233,7 @@ async function sourceHistory(sync: LocalSync) {
 }
 
 it("resumes a source-bound grant page at the seed basis and delivers later accepted changes once", async () => {
-  const { writer, awaitingFinality } = await fixture();
+  const { writer, awaitingFinality } = await cutoverFixture();
   await writer.run("older", [{ stream: "s0", id: "a", v: 1 }]);
   await writer.cycle();
   await writer.run("basis", [
@@ -479,7 +305,7 @@ it("resumes a source-bound grant page at the seed basis and delivers later accep
 });
 
 it("expires a grant cursor when genesis also includes work absent from the legacy reader", async () => {
-  const { writer, peer } = await fixture();
+  const { writer, peer } = await cutoverFixture();
   await writer.run(
     "basis",
     ["a", "b"].map((id) => ({ stream: "s0", id })),
@@ -507,7 +333,7 @@ it("expires a grant cursor when genesis also includes work absent from the legac
 });
 
 it("expires at the signed basis when a legacy seen stamp did not survive the fold", async () => {
-  const { writer } = await fixture();
+  const { writer } = await cutoverFixture();
   const observation = { stream: "s0", id: "a" };
   await writer.run("older", [observation]);
   await writer.cycle();
@@ -531,7 +357,7 @@ it("expires at the signed basis when a legacy seen stamp did not survive the fol
 });
 
 it("reports a typed expiry for a grant behind the seed and still rejects a revoked grant", async () => {
-  const { writer } = await fixture();
+  const { writer } = await cutoverFixture();
   await writer.run("formerly", [{ stream: "s0", id: "a" }]);
   await writer.cycle();
 
@@ -615,7 +441,7 @@ it("reports a typed expiry for a grant behind the seed and still rejects a revok
 });
 
 it("serves linked record and blob reads and deletes the record after cutover", async () => {
-  const { writer } = await fixture();
+  const { writer } = await cutoverFixture();
   const bytes = new Uint8Array([3, 1, 4]);
   const blobId = createHash("sha256").update(bytes).digest("hex");
   await writer.run(
@@ -721,7 +547,7 @@ it("serves linked record and blob reads and deletes the record after cutover", a
 });
 
 it("suppresses an owner delete on a cutover host and refuses a later replay", async () => {
-  const { writer } = await fixture();
+  const { writer } = await cutoverFixture();
   await writer.run("seed", [{ stream: "s0", id: "a" }]);
   await writer.cycle();
   const seed = await writer.sync.seedReplicationLifetime({
@@ -757,7 +583,7 @@ it("suppresses an owner delete on a cutover host and refuses a later replay", as
 });
 
 it("replans the retained unsubmitted append after an owner suppression and reopen", async () => {
-  const { writer, attempts } = await fixture();
+  const { writer, attempts } = await cutoverFixture();
   await writer.run("seed", [{ stream: "s0", id: "erase" }]);
   await writer.cycle();
   const seed = await writer.sync.seedReplicationLifetime({
@@ -798,7 +624,7 @@ it("replans the retained unsubmitted append after an owner suppression and reope
 });
 
 it("uses the same confirmation on legacy owner lists and detail on a cutover host", async () => {
-  const { writer } = await fixture();
+  const { writer } = await cutoverFixture();
   await writer.run("legacy", [{ stream: "s0", id: "a" }]);
   await writer.cycle();
   const owner = writer.sync.ownerRecordsFor(grantLink);
@@ -827,7 +653,7 @@ const publishedCore = process.env.PS_CORE_1_52_1_ROOT;
 it.skipIf(!publishedCore)(
   "fences an open 1.52.1 reader and its cached grant and refuses reopen after cutover",
   async () => {
-    const { writer, dbFile } = await fixture();
+    const { writer, dbFile } = await cutoverFixture();
     await writer.run("before", [
       { stream: "s0", id: "persisted" },
       { stream: "s0", id: "second" },
@@ -881,7 +707,7 @@ it.skipIf(!publishedCore)(
 );
 
 it("keeps every read on the legacy view until the successor's genesis is applied, then serves the successor", async () => {
-  const { writer } = await fixture();
+  const { writer } = await cutoverFixture();
   const bytes = new Uint8Array([2, 7, 1]);
   const blobId = createHash("sha256").update(bytes).digest("hex");
   await writer.run(
@@ -988,7 +814,7 @@ it.each([
 ] as const)(
   "pins a legacy cursor basis as $kind when the connection has unsent edits: $unsent",
   async ({ unsent, kind }) => {
-    const { writer } = await fixture();
+    const { writer } = await cutoverFixture();
     await writer.run("basis", [{ stream: "s0", id: "a" }]);
     await writer.cycle();
     if (unsent)
@@ -1008,7 +834,7 @@ it.each([
 );
 
 async function pendingAppendAfterSeed(
-  fx: Awaited<ReturnType<typeof fixture>>,
+  fx: Awaited<ReturnType<typeof cutoverFixture>>,
   ids: readonly string[],
 ) {
   const { writer, drops } = fx;
@@ -1030,7 +856,7 @@ async function pendingAppendAfterSeed(
 }
 
 it("revives a retained append once after a crash before it reached the Gateway", async () => {
-  const fx = await fixture();
+  const fx = await cutoverFixture();
   const seed = await pendingAppendAfterSeed(fx, ["kept"]);
   expect(fx.attempts).toHaveLength(1);
   const retained = await readAttempt(fx.writer.db, seed.lifetime);
@@ -1049,7 +875,7 @@ it("revives a retained append once after a crash before it reached the Gateway",
 });
 
 it("publishes a local owner delete first and discards the retained append it contradicts", async () => {
-  const fx = await fixture();
+  const fx = await cutoverFixture();
   const seed = await pendingAppendAfterSeed(fx, ["doomed", "kept"]);
   const retained = await readAttempt(fx.writer.db, seed.lifetime);
   const record = await fx.writer.sync.ownerRecords.getRecord({
@@ -1081,7 +907,7 @@ it("publishes a local owner delete first and discards the retained append it con
 });
 
 it("drops a retained append once the signed head moved past its predecessor", async () => {
-  const fx = await fixture();
+  const fx = await cutoverFixture();
   const seed = await pendingAppendAfterSeed(fx, ["kept"]);
   const retained = await readAttempt(fx.writer.db, seed.lifetime);
   fx.movedHead.position = 2;
@@ -1096,7 +922,7 @@ it("drops a retained append once the signed head moved past its predecessor", as
 });
 
 it("drops a retained append the Gateway refuses for its lock budget instead of resending it forever", async () => {
-  const fx = await fixture();
+  const fx = await cutoverFixture();
   const seed = await pendingAppendAfterSeed(fx, ["kept"]);
   // The seed helper's first send was dropped; the retained append is next.
   fx.lockLimited.add(2);

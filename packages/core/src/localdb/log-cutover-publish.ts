@@ -26,3 +26,24 @@ export async function publishSuccessor(
     },
   ];
 }
+
+/**
+ * Take a staged cutover successor back out of the read path when no genesis
+ * view stands for it any more: its provisional genesis was withdrawn (the
+ * writer was revoked, the control changed, or the slot finalized as another
+ * attempt) and no finalized genesis slot exists. The legacy view is the one
+ * complete view again. Only a cutover successor qualifies: a reconnect
+ * lifetime is published with its genesis receipt, before its view applies.
+ * Run it after the commit's `rebuildPreview`, in the same batch.
+ */
+export function withdrawSuccessor(successor: string): SqlStatement {
+  return {
+    sql: `UPDATE log_cutovers SET published=0
+      WHERE lifetime=? AND published=1 AND json_extract(acceptance,'$.cutover') IS NOT NULL
+        AND NOT EXISTS (SELECT 1 FROM log_final_slots s
+          WHERE s.connection_id=log_cutovers.lifetime AND s.position=1)
+        AND NOT EXISTS (SELECT 1 FROM log_preview_segments p
+          WHERE p.connection_id=log_cutovers.lifetime AND p.position=1)`,
+    params: [successor],
+  };
+}

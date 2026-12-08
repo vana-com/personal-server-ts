@@ -1,5 +1,5 @@
 import { installLogAttachments } from "./log-attachments.js";
-import { publishSuccessor } from "./log-cutover-publish.js";
+import { publishSuccessor, withdrawSuccessor } from "./log-cutover-publish.js";
 import { assertCertifiedBase } from "./log-finalized-view.js";
 import { previewTouches, suppressedKeys } from "./log-owner-suppression.js";
 import { settleAttempt } from "./log-attempt.js";
@@ -168,7 +168,11 @@ async function applySlots(
     lifetime.generation !== context.generation ||
     classifyStreamRow(head, context.hashes) === "tombstoned"
   ) {
-    if (held.length) await commit(rebuildPreview(deps, connectionId, []));
+    if (held.length)
+      await commit([
+        ...rebuildPreview(deps, connectionId, []),
+        withdrawSuccessor(connectionId),
+      ]);
     return { applied };
   }
 
@@ -275,7 +279,10 @@ async function applySlots(
       );
       // Persist the shortened overlay while the slot evidence is current,
       // even if the competitor's blob cannot be retrieved or applied.
-      await commit(rebuildPreview(deps, connectionId, previews));
+      await commit([
+        ...rebuildPreview(deps, connectionId, previews),
+        withdrawSuccessor(connectionId),
+      ]);
       pending.length = 0;
       dirty = false;
     }
@@ -469,7 +476,7 @@ async function applySlots(
             genesis.receipt,
             "accepted",
           )
-        : []),
+        : [withdrawSuccessor(connectionId)]),
     ]);
   }
   return { applied };

@@ -33,7 +33,11 @@ export class GatewayCutoverRefusedError extends Error {
   }
 }
 
-type PermanentPublicationRefusal = "scope-retired" | "writer-unauthorised";
+type PermanentPublicationRefusal =
+  | "scope-retired"
+  | "writer-unauthorised"
+  /** HTTP 413: the same bytes can never fit, so resending them loops. */
+  | "request-too-large";
 
 export class GatewayPublicationRefusedError extends Error {
   constructor(
@@ -43,6 +47,38 @@ export class GatewayPublicationRefusedError extends Error {
     super(`Stream Sync Gateway refused publication (HTTP ${status})`);
     this.name = "GatewayPublicationRefusedError";
   }
+}
+
+/**
+ * Faults an end-to-end run injects into the writer. Only a host's e2e
+ * configuration supplies them: nothing in a production build passes this
+ * option, as the phone shell passes `faultHooksEnabled` only from its
+ * `VANA_E2E_FAULT_HOOKS` build.
+ */
+export interface GatewayWriterE2eFaults {
+  /**
+   * Asked once the Gateway has answered a submission. `true` discards that
+   * answer and behaves as a lost reply: the request was applied, the writer
+   * never learns it (the exact receipt read resolves it later).
+   */
+  readonly loseReplyAfterSend: (attempt: StreamLogAttempt) => boolean;
+}
+
+/** A fault that loses the reply of the next `count` submissions after `arm`. */
+export function createReplyLossFault() {
+  let remaining = 0;
+  return {
+    arm(count = 1) {
+      remaining = count;
+    },
+    faults: {
+      loseReplyAfterSend: () => {
+        if (remaining === 0) return false;
+        remaining--;
+        return true;
+      },
+    } satisfies GatewayWriterE2eFaults,
+  };
 }
 
 /** The host supplies its writer authority and deployment-issued protocol
@@ -56,6 +92,8 @@ export function createGatewayStreamLogWriter(input: {
   readonly protocolProof: (attempt: StreamLogAttempt) => Promise<`0x${string}`>;
   readonly cutover?: StreamLogReplicationWriter["cutover"];
   readonly fetch?: typeof globalThis.fetch;
+  /** End-to-end runs only; see `GatewayWriterE2eFaults`. */
+  readonly e2eFaults?: GatewayWriterE2eFaults;
 }): StreamLogReplicationWriter {
   return {
     canSubmit: input.canSubmit,
@@ -127,6 +165,14 @@ export function createGatewayStreamLogWriter(input: {
           `stream sync replication submission: ${String(error)}`,
         );
       }
+      // The request is sent. A lost reply is what the caller sees when the
+      // answer never arrives, whatever the Gateway made of the request.
+      if (input.e2eFaults?.loseReplyAfterSend(attempt)) {
+        await response.body?.cancel();
+        throw new AmbiguousRegistryReplyError(
+          "stream sync replication submission: e2e fault discarded the reply",
+        );
+      }
       if (response.ok) {
         await response.body?.cancel();
         return;
@@ -140,6 +186,8 @@ export function createGatewayStreamLogWriter(input: {
           lockedScopes?: unknown;
           limit?: unknown;
         } | null;
+        if (response.status === 413)
+          throw new GatewayPublicationRefusedError(413, "request-too-large");
         if (response.status === 409 && attempt.cutover) {
           if (answer?.code === "replication_cutover_basis_changed")
             throw new GatewayCutoverRefusedError("legacy-head-moved");
