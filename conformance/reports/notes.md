@@ -1,23 +1,50 @@
 # Reading the Vana report
 
-Report: `vana-personal-server.report.json` and `vana-personal-server.report.md`, one run of the composed Vana deployment:
-the Vana Personal Server (`scripts/vana-target.sh`, personal-server-ts `31958b7054fc6f023ce714453452943aa7e005d7`, the
-`main` tip of 2026-12-07) as authorization server and resource server, with Vana Account (`scripts/vana-account.sh`,
-unity-surfaces `origin/pdpp-conformance` at `dd18fd5b7`) as the owner's consent surface in front of it. Suite revision
-`a43657e9c1` (named in the report's `suite` field). Two full runs on this tree gave the same outcome for every record.
+Report: `assessment.json` and `assessment.md` (per record), `report.json` and `report.md` (per case), one run of
+`conformance/run.sh` at the pins in `provenance.json`: the Vana Personal Server (`scripts/vana-target.sh`,
+personal-server-ts `31958b7054fc6f023ce714453452943aa7e005d7`, v1.52.1, the `main` tip of 2026-12-07) as authorization
+server and resource server, with Vana Account (`scripts/vana-account.sh`, unity-surfaces `dd18fd5b78`) as the owner's
+consent surface in front of it, assessed with suite `2be10ba81a`.
 
-Counts: in scope 1278; pass 218; fail 51 (50 required, 1 recommended: 8.L2052a, a SHOULD); not applicable 34; not verified 903 (target 878, suite 25); optional 69;
-not tested 2; other party 1.
+Counts: in scope 1278; pass 237; fail 36 (35 required, 1 recommended: 8.L2052a, a SHOULD); not applicable 27; not
+verified 906 (target 881, suite 25); optional 69; not tested 2; other party 1.
 
 | Role                 | Pass | Fail | Not applicable | Not verified |
 | -------------------- | ---: | ---: | -------------: | -----------: |
-| authorization-server |  100 |   31 |             21 |          588 |
-| resource-server      |  110 |   20 |              2 |          306 |
-| source-declaration   |    8 |    0 |             11 |            9 |
+| authorization-server |  101 |   30 |             21 |          588 |
+| resource-server      |  136 |    6 |              6 |          290 |
+| source-declaration   |    0 |    0 |              0 |           28 |
 
-The resource-server Fail column counts the one recommended Fail, 8.L2052a (SHOULD); 19 of its 20 are required.
+## Same outcomes as the run inside the suite
 
-## What changed and why
+This target ran inside the PDPP suite until suite `2be10ba81a`. Before the move, the old in-suite target ran once at
+suite `965dd8e939` with the same Personal Server and Account commits. Every outcome matches this run: 1278 of 1278
+records, 1364 of 1364 per-record case results, 350 of 350 out-of-scope records and 432 of 432 per-case results. The
+suite commits between the two remove the target and add type exports, so no case or oracle differs.
+
+## Changes since the suite's last in-repository Vana report
+
+The sections after this one were written for the report the suite last committed (suite `a43657e9c1`, the same
+Personal Server and Account commits). The suite changed between `a43657e9c1` and `965dd8e939`, and 57 records moved.
+None is a product change. Where a section below names one of these records, this list is current:
+
+- Not verified to Pass (16): 4.7-28.1, 4.7-28.2a, 4.7-28.2b, 4.7-28.3, 4.7-28.4, 8.15-1, 8.15-2, 8.L2356b, 8.L2359a,
+  8.L2360a, 8.L2368a, AS-56d, RS-28a, RS-28c, RS-28d, RS-28e.
+- Fail to Pass (13): 4.6-5b, 7-1403-6, 8.L2226a, 8.L2251a, 8.L2255b, 8.L2334a, 8.L2334b, AS-18b, RS-1, RS-20a, RS-20c,
+  RS-23e, RS-7b.
+- Not applicable to Not verified (11): 5.3-2, 5.4-4-sd, 5.5-1, 5.5-2, 5.5-3, 5.5-6, 5.8-1, 5.L856-1, 5.R798-3,
+  5.R875-2, 5.R936-1.
+- Pass to Not verified (9): 4.6-3, 4.6-4, 5.3-3, 5.3-5, 5.4-1, 5.R798-1, 5.R798-4, 5.R875-1, AS-1.
+- Not verified to Not applicable (4): 4.7-29a, 4.7-8a, 4.7-8b, RS-28b.
+- Fail to Not verified (3): 8.L1959b, 8.L1962a, RS-2a.
+- Pass to Fail (1): 4.4-3.
+
+The source-declaration records are all Not verified now: the declarations the server boots with are fixtures the
+launcher writes, not declarations Vana publishes (`docs/vana-personal-server.md`).
+
+## Notes written for the suite-`a43657e9c1` report
+
+### What changed and why
 
 The previous report (suite `544f443919`, personal-server-ts `9b19e89c34`, the tip of `feat/pdpp-as-grants` of
 2026-09-19) was a run of a branch that `main` has since left behind. This report is the run of `main`. Previous counts:
@@ -53,7 +80,7 @@ Account code changed):
 - `POST /pdpp/v1/revoke` takes the owner's disposition ("keep" or "delete") and answers 400 without one. The adapter sends it.
   Blob ids are now `sha256:` digests.
 
-## Read with care
+### Read with care
 
 - **The client entry is played by the run.** The server's advertised `authorization_endpoint` (`/pdpp/v1/authorize`)
   answers a client `GET` with 404. In Vana's deployment a client never calls it: Context Gateway takes the client's
@@ -72,7 +99,7 @@ Account code changed):
   lacked the disposition, so grants stayed live: 8.16-7, 8.L2425a, RS-19-revoked) were found and fixed before this run.
   The rest read as the server's answer on the deployment's seeded fixture but have not each been replayed by hand.
 
-## Product Fails, with the Core text they break
+### Product Fails, with the Core text they break
 
 Each group was read on the wire: the server's own `error_description` for the request named.
 
@@ -106,7 +133,7 @@ owner review's disclosure of time, purpose, retention and required fields (AS-28
 AS-51a, AS-51b); canonical resource keys (AS-11a, AS-11c); a declaration that names an integer field as a consent time
 (AS-27a); and the token body revealing `pdpp_instance_bindings` or the internal subject to the client (AS-29e).
 
-## What stays Not verified, and why
+### What stays Not verified, and why
 
 | Records | Missing input                                              | Why the deployment cannot supply it                                                                                                             |
 | ------: | ---------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
