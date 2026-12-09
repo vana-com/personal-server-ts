@@ -21,6 +21,7 @@ import { vanaFieldRefusalFixture, withExcludedBlobs, withProjectionCaptures, wit
 import { vanaOperatorHttpFixture } from "./vana-ps-http.ts";
 import { vanaHostedClientIdentity } from "./vana-ps-hosted-identity.ts";
 import { vanaAuthorizationPrivacyFixture, vanaRedirectValidation, vanaResultDelivery } from "./vana-ps-privacy.ts";
+import { namedOwnerLifecycleLaunch } from "./vana-fan-f05.ts";
 import { vanaClockFixtures, vanaLifecycleDeployment } from "./vana-ps-lifecycle.ts";
 import { vanaRecordOperatorFixture } from "./vana-ps-operator.ts";
 import { OwnerPage, vanaEnvelopeConsentFixture } from "./vana-ps-page.ts";
@@ -161,7 +162,7 @@ export function createVanaTarget(configPath: string, env: NodeJS.ProcessEnv = pr
     })
   );
   const clockedFamilies = clocks && b3Families.tokens
-    ? { ...b3Families, tokens: { ...b3Families.tokens, openOwnerLifecycle: clocks.openOwner } }
+    ? { ...b3Families, tokens: { ...b3Families.tokens, openOwnerLifecycle: namedOwnerLifecycleLaunch(clocks.openOwner) } }
     : b3Families;
   // Record fixtures the legacy cases ask for, written through the server's normal routes.
   const seedConfig = {
