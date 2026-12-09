@@ -476,23 +476,6 @@ function ownerReview(config: VanaFamilyConfig, http: Fetch, sessions: SessionSou
       page.note({ path: "json-fallback", entrySession, reason: outcome.reason });
       return json(location, choice);
     }
-    if (outcome.kind === "refused") {
-      // The route behind the page refused the owner's review. That answer, as received, is the product's answer to the
-      // owner step: it goes to the suite as it came, with the page's own outcome kept in pages/index.json. The JSON
-      // route is not asked instead: it may answer differently, and the owner is the page's.
-      page.note({ path: "page-refused", entrySession, status: outcome.status, reason: outcome.reason });
-      throw new ProductAnswer("authorization.review", {
-        status: outcome.status,
-        body: (() => {
-          try {
-            return JSON.parse(outcome.body) as unknown;
-          } catch {
-            return outcome.body;
-          }
-        })(),
-        request: { method: outcome.method, url: outcome.url },
-      });
-    }
     const { review: shownByPage } = outcome;
     const pageReview = object(shownByPage.envelope.review ?? shownByPage.envelope.recovery);
     const digest = text(pageReview.review_digest);

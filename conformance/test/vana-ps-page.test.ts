@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { it } from "node:test";
 import type { AuthorizationReviewTerms } from "@pdpp/conformance-suite";
-import { inputValue, pushedRequestFrom, ReviewAnswers } from "../src/vana-ps-page.ts";
+import { inputValue, pushedRequestFrom } from "../src/vana-ps-page.ts";
 import {
   accessEndsAt,
   accessModeOf,
@@ -188,51 +188,4 @@ it("sets the page's date and date-time inputs in UTC", () => {
   assert.equal(inputValue("2024-01-01T00:00:00.000Z", "date"), "2024-01-01");
   assert.equal(inputValue("2024-01-01T10:20:30.456Z", "datetime-local"), "2024-01-01T10:20:30.456");
   assert.equal(inputValue("not a date", "date"), null);
-});
-
-const answer = (status: number, body = "{}") => ({
-  body,
-  status,
-  method: "GET",
-  url: "https://account.example/api/pdpp-consent/s1/review",
-});
-
-it("credits no refusal when no review was fetched after the owner's choice", () => {
-  const reviews = new ReviewAnswers();
-  reviews.settle(reviews.sent(), answer(403));
-  // The earlier 403 is stale: the choice sent no review fetch after it.
-  assert.equal(reviews.refusal(reviews.fetches), undefined);
-});
-
-it("credits no earlier refusal when the latest review fetch succeeded", () => {
-  const reviews = new ReviewAnswers();
-  reviews.settle(reviews.sent(), answer(403));
-  reviews.settle(reviews.sent(), answer(200));
-  assert.equal(reviews.refusal(), undefined);
-});
-
-it("keeps the highest-sequence answer when bodies settle out of order", () => {
-  const reviews = new ReviewAnswers();
-  const first = reviews.sent();
-  const second = reviews.sent();
-  reviews.settle(second, answer(200));
-  assert.equal(reviews.settled, false, "the first body is still unread");
-  assert.equal(reviews.refusal(), undefined);
-  reviews.settle(first, answer(403));
-  assert.equal(reviews.settled, true);
-  assert.equal(reviews.refusal(), undefined, "the later 200 is the latest answer, the late 403 is not");
-});
-
-it("credits the refusal of a review fetched after the choice", () => {
-  const reviews = new ReviewAnswers();
-  reviews.settle(reviews.sent(), answer(200));
-  const before = reviews.fetches;
-  reviews.settle(reviews.sent(), answer(422, '{"error":"x"}'));
-  assert.equal(reviews.refusal(before)?.status, 422);
-});
-
-it("treats a 5xx review answer as no refusal", () => {
-  const reviews = new ReviewAnswers();
-  reviews.settle(reviews.sent(), answer(503));
-  assert.equal(reviews.refusal(), undefined);
 });
