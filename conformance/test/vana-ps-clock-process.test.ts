@@ -7,6 +7,7 @@ import { EventEmitter } from "node:events";
 import { join } from "node:path";
 import test from "node:test";
 import { launchVanaClockProcess } from "../src/vana-ps-clock-process.ts";
+import { startRecordingProxy } from "../src/vana-ps-recording-proxy.ts";
 
 type ClockHost = NonNullable<Parameters<typeof launchVanaClockProcess>[2]>;
 
@@ -16,6 +17,7 @@ function inertHost(origin: string | ((launch: number) => string) = "http://127.0
   const events: string[] = [];
   let seq = 0;
   const host: ClockHost = {
+    startProxy: (upstream) => startRecordingProxy(upstream),
     temp: (async () => `/synthetic-clock-${++seq}`) as unknown as ClockHost["temp"],
     read: async (name) => files.get(name) ?? "",
     write: async (name, value) => {
@@ -153,4 +155,54 @@ test("after a restart the process reports the new boot credential", async () => 
   await proc.restart();
   assert.equal(proc.ownerBootstrapToken, "boot-2");
   await proc.close();
+});
+
+test("the server is booted with the proxy's origin, and callers reach it through the proxy", async () => {
+  const { createServer } = await import("node:http");
+  const upstream = createServer((_req, res) => { res.writeHead(200, { "content-type": "text/plain" }); res.end("product"); });
+  await new Promise<void>((ok) => upstream.listen(0, "127.0.0.1", ok));
+  const port = (upstream.address() as import("node:net").AddressInfo).port;
+  const inert = inertHost(`http://127.0.0.1:${port}`);
+  let bootedWith = "";
+  const host: ClockHost = {
+    ...inert.host,
+    launch: (boot, dir, origin) => { bootedWith = origin; return inert.host.launch(boot, dir, origin); },
+  };
+  const proc = await launchVanaClockProcess("/synthetic/boot.mts", Date.UTC(2026, 6, 1), host);
+  try {
+    assert.equal(proc.baseUrl, proc.proxy.url);
+    assert.equal(bootedWith, proc.proxy.url);
+    assert.notEqual(proc.baseUrl, `http://127.0.0.1:${port}`);
+    const answer = await fetch(`${proc.baseUrl}/x`);
+    assert.equal(await answer.text(), "product");
+    assert.equal(proc.proxy.exchanges().length, 1);
+  } finally {
+    await proc.close();
+    await new Promise<void>((ok) => { upstream.closeAllConnections(); upstream.close(() => ok()); });
+  }
+});
+
+test("a restart boots the new process with the same proxy origin, and the proxy keeps forwarding to it", async () => {
+  const { createServer } = await import("node:http");
+  const upstream = createServer((_req, res) => { res.writeHead(200, { "content-type": "text/plain" }); res.end("product"); });
+  await new Promise<void>((ok) => upstream.listen(0, "127.0.0.1", ok));
+  const port = (upstream.address() as import("node:net").AddressInfo).port;
+  const inert = inertHost(`http://127.0.0.1:${port}`);
+  const bootedWith: string[] = [];
+  const host: ClockHost = {
+    ...inert.host,
+    launch: (boot, dir, origin) => { bootedWith.push(origin); return inert.host.launch(boot, dir, origin); },
+  };
+  const proc = await launchVanaClockProcess("/synthetic/boot.mts", Date.UTC(2026, 6, 1), host);
+  try {
+    const front = proc.baseUrl;
+    await proc.restart();
+    assert.deepEqual(bootedWith, [proc.proxy.url, proc.proxy.url]);
+    assert.equal(proc.baseUrl, front);
+    const answer = await fetch(`${proc.baseUrl}/x`);
+    assert.equal(await answer.text(), "product");
+  } finally {
+    await proc.close();
+    await new Promise<void>((ok) => { upstream.closeAllConnections(); upstream.close(() => ok()); });
+  }
 });

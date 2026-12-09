@@ -28,6 +28,7 @@ import { pdppRequest, ProductAnswer, requestCore, stop } from "@pdpp/conformance
 import { VanaPsAdapter, type VanaPsConfig } from "./vana-ps-adapter.ts";
 import { vanaOwnerHistory } from "./vana-ps-owner-history-ending.ts";
 import { launchVanaClockProcess, type VanaClockProcess } from "./vana-ps-clock-process.ts";
+import { classifyLifecycleRequest } from "./vana-ps-lifecycle-hold.ts";
 import { vanaClientRoster, vanaLifecycleReads } from "./vana-ps-lifecycle-reads.ts";
 import { stageSingleUseCode, storeSnapshotMembers } from "./vana-ps-store-restore-hook.ts";
 
@@ -45,11 +46,12 @@ const CLOCK =
  *                                                          grant: the one code of a grant is redeemed when it is issued
  *   securityRevoke                                         no owner route ends a grant for security
  *   freezeLifecycleReplica, compactLifecycleHistory        no way to hold a stale replica or compact the history
- *   holdLifecycleRequest                                   pauses a request after it arrives and before its authority decision
  *   crashAfterRetainingRevocation, failNextTerminalEvidenceWrite, failNextChildWrite
  *                                                          fault injection at a chosen write
  *   issuePackage                                           a multi-grant package credential (not offered)
  * Supplied: restartFromDurableHistory, the launcher's stop and start of the disposable server on its state directory.
+ * Supplied: holdLifecycleRequest, the recording proxy in front of the disposable server pauses the named request after
+ *   it arrives and before the server sees it (vana-ps-lifecycle-hold.ts).
  * Supplied (operator controls): captureMain and restoreMain (the launcher stops the server, copies or puts back its
  * own store file, and starts it) and stageSingleUseCode (an ordinary authorize and owner approval). The credential
  * storage evidence (capturedLifecycleDuties) is not supplied: a separate throwaway server's store cannot be tied to the
@@ -379,6 +381,12 @@ function fixtureFor(process: VanaClockProcess, config: VanaPsConfig & { readonly
     close: process.close,
     // The launcher's own stop and start of the disposable server on its state directory (vana-ps-clock-process.ts).
     restartFromDurableHistory: process.restart,
+    // The case's own lifecycle request goes through the proxy the server's published origin names; the proxy
+    // pauses it after it arrives and before the server sees it, then forwards it unchanged.
+    holdLifecycleRequest: async (operation) => {
+      const hold = process.proxy.hold((request) => classifyLifecycleRequest(request) === operation);
+      return { started: hold.started, release: hold.release };
+    },
     issue: async (options) => {
       if (options.clientAuthentication === "confidential")
         throw stop.control("lifecycleDeployment.issue.identity", "A separately provisioned confidential client in this fixture");

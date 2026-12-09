@@ -5,6 +5,7 @@ import { fork, type ChildProcess } from "node:child_process";
 import { mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { startRecordingProxy, type RecordingProxy } from "./vana-ps-recording-proxy.ts";
 
 interface Ready {
   readonly baseUrl: string;
@@ -15,6 +16,8 @@ interface Ready {
 }
 
 export interface VanaClockProcess extends Ready {
+  /** The proxy in front of the server. `baseUrl` is its origin, which is also the origin the server publishes. */
+  readonly proxy: RecordingProxy;
   now(): number;
   advanceTo(time: number): Promise<void>;
   close(): Promise<void>;
@@ -36,7 +39,8 @@ interface ClockProcessIo {
   readonly write: (path: string, value: string) => Promise<void>;
   readonly move: (from: string, to: string) => Promise<void>;
   readonly remove: (path: string) => Promise<void>;
-  readonly launch: (bootPath: string, stateDir: string) => ChildProcess;
+  readonly launch: (bootPath: string, stateDir: string, origin: string) => ChildProcess;
+  readonly startProxy: (upstream: () => string) => Promise<RecordingProxy>;
 }
 
 const io: ClockProcessIo = {
@@ -45,8 +49,9 @@ const io: ClockProcessIo = {
   write: (path, value) => writeFile(path, value, { mode: 0o600, flag: "wx" }),
   move: rename,
   remove: (path) => rm(path, { recursive: true, force: true }),
-  launch: (bootPath, stateDir) =>
-    fork(bootPath, [stateDir], {
+  startProxy: (upstream) => startRecordingProxy(upstream),
+  launch: (bootPath, stateDir, origin) =>
+    fork(bootPath, [stateDir, origin], {
       cwd: dirname(bootPath),
       // A fixture cannot inherit the main run's owner, operator, service or log configuration.
       env: { HOME: stateDir, PATH: process.env.PATH ?? "" },
@@ -99,6 +104,8 @@ export async function launchVanaClockProcess(
   let stopped = false;
   let restarting = false;
   let child: ChildProcess | undefined;
+  let proxy: RecordingProxy | undefined;
+  let serverUrl = "";
   let childClosed: Promise<boolean> | undefined;
   let updates: Promise<void> = Promise.resolve();
   let cleanup: Promise<void> | undefined;
@@ -118,6 +125,7 @@ export async function launchVanaClockProcess(
     cleanup ??= (async () => {
       await updates;
       await stopChild("The disposable clock server could not be stopped; its state was retained", 5000);
+      await proxy?.close();
       await host.remove(state);
     })();
     return cleanup;
@@ -125,7 +133,7 @@ export async function launchVanaClockProcess(
 
   /** Start the server on the state directory and wait for its readiness receipt. */
   const boot = async (): Promise<Ready> => {
-    const proc = host.launch(bootPath, state);
+    const proc = host.launch(bootPath, state, proxy!.url);
     child = proc;
     childClosed = new Promise((resolve) => proc.once("close", () => {
       // A stop the restart asked for is not the end of the fixture.
@@ -145,15 +153,21 @@ export async function launchVanaClockProcess(
       30_000,
     );
     if (!received) throw new Error("The disposable clock server did not become ready");
+    // The proxy forwards to the server's own address, which a restart must keep.
+    serverUrl = received.baseUrl;
     return received;
   };
 
   try {
     await host.write(clock, `${current}\n`);
+    // The proxy is up before the server boots, so the origin the server publishes is the proxy's.
+    proxy = await host.startProxy(() => serverUrl);
+    const front = proxy;
     ready = await boot();
     if (await host.read(clock) !== `${current}\n`) throw new Error("The disposable clock changed during launch");
     return {
-      get baseUrl() { return ready!.baseUrl; },
+      baseUrl: front.url,
+      proxy: front,
       get ownerBootstrapToken() { return ready!.ownerBootstrapToken; },
       get clientId() { return ready!.clientId; },
       get redirectUri() { return ready!.redirectUri; },
