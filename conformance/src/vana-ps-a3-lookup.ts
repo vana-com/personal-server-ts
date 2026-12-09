@@ -1,0 +1,255 @@
+// Copyright The PDP-Connect Contributors
+// SPDX-License-Identifier: Apache-2.0
+//
+// `resourceReferenceFixture.independentLookup`: one connection of the seed source holds a referring record and the
+// one record it points at, in two streams. Three client grants over that connection are issued through the ordinary
+// authorize, review, approve and token journey, one stream-limited and one time-limited besides the target-only one:
+//
+//   - target-only: the target stream, ending at 2026-04-04T00:00:01Z, which includes the target's instant;
+//   - source-only: the referring stream alone (the `stream` leg);
+//   - time-limited: the referring stream, and the target stream with the same terms but a window ending at
+//     2026-04-04T00:00:00Z, which excludes the target's instant (the `time` leg).
+//
+// Every row goes in through the owner ingest route and every grant comes from the grant journey. Handles are read
+// from the server's own introspection bindings, never mapped by position. A step the product refuses leaves the
+// whole addition out and the case stays Not run. The suite's own checks decide whether the grants the product
+// issued have the shape the case needs.
+
+import type { IssuedGrant, ResourceReferenceFixture } from "@pdpp/conformance-suite";
+import { VANA_SEED_SOURCE_ID, VANA_SEED_STREAM, VANA_SEED_TARGET_STREAM } from "./vana-ps-seed-fixtures.ts";
+import type { VanaSeedConfig, VanaSeedKit } from "./vana-ps-seed-fixtures.ts";
+
+type Fetch = typeof fetch;
+type Json = Record<string, unknown>;
+
+const DATA_ACCESS_TYPE = "https://pdpp.dev/data-access";
+const PKCE_VERIFIER = "pdpp-conformance-verifier-0000000000000000000000000000";
+
+const REFERRING_ID = "lookup-referrer-1";
+const TARGET_ID = "lookup-target-1";
+/** The target's stored instant: the same moment as 2026-04-04T00:00:00Z, written on the preceding date at -05:00. */
+const TARGET_INSTANT = "2026-04-03T19:00:00-05:00";
+const TARGET_FIELDS = ["id", "event_at"] as const;
+const REFERRING_FIELDS = ["id", "ref"] as const;
+const UNTIL_INCLUDING = "2026-04-04T00:00:01Z";
+const UNTIL_EXCLUDING = "2026-04-04T00:00:00Z";
+
+const object = (value: unknown): Json =>
+  typeof value === "object" && value !== null && !Array.isArray(value) ? (value as Json) : {};
+const strings = (value: unknown): string[] => (Array.isArray(value) ? value.filter((v) => typeof v === "string") : []);
+
+async function s256(verifier: string): Promise<string> {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(verifier));
+  return Buffer.from(digest).toString("base64url");
+}
+
+interface StreamRequest {
+  readonly fields: readonly string[];
+  readonly name: string;
+  readonly until?: string;
+}
+
+interface Granted {
+  readonly grant: IssuedGrant;
+  /** The client's handle for the connection, per stream of the grant, from the introspection bindings. */
+  readonly handleOf: ReadonlyMap<string, string>;
+}
+
+/** Issue one client grant over the given streams of the seed source, scoped to one connection. Null when refused. */
+async function issue(
+  config: VanaSeedConfig,
+  http: Fetch,
+  owner: string,
+  connection: string,
+  streams: readonly StreamRequest[]
+): Promise<Granted | null> {
+  const base = config.baseUrl.replace(/\/$/u, "");
+  const ownerHeaders = { authorization: `Bearer ${owner}`, "content-type": "application/json" };
+  const submitted = await http(`${base}/pdpp/v1/authorize`, {
+    method: "POST",
+    headers: ownerHeaders,
+    body: JSON.stringify({
+      client_id: config.clientId,
+      redirect_uri: config.redirectUri,
+      code_challenge: await s256(PKCE_VERIFIER),
+      code_challenge_method: "S256",
+      client_display: { name: "pdpp-conformance-suite" },
+      authorization_details: [
+        {
+          type: DATA_ACCESS_TYPE,
+          source: { id: VANA_SEED_SOURCE_ID },
+          purpose_code: config.purposeCode,
+          access_mode: "continuous",
+          streams: streams.map((stream) => ({
+            name: stream.name,
+            fields: [...stream.fields],
+            instance_ids: [connection],
+            ...(stream.until ? { time_range: { until: stream.until } } : {}),
+          })),
+        },
+      ],
+    }),
+  });
+  const session = object(await submitted.json().catch(() => undefined)).session_id;
+  if (submitted.status !== 201 || typeof session !== "string") {
+    return null;
+  }
+  const reviewed = await http(`${base}/pdpp/v1/authorize/${encodeURIComponent(session)}/review`, {
+    headers: { authorization: `Bearer ${owner}` },
+  });
+  const artifact = object(object(await reviewed.json().catch(() => undefined)).review);
+  if (!reviewed.ok || Object.keys(artifact).length === 0) {
+    return null;
+  }
+  const approved = await http(`${base}/pdpp/v1/authorize/${encodeURIComponent(session)}/approve`, {
+    method: "POST",
+    headers: ownerHeaders,
+    body: JSON.stringify(typeof artifact.review_digest === "string" ? { review_digest: artifact.review_digest } : {}),
+  });
+  const approval = object(await approved.json().catch(() => undefined));
+  const code = typeof approval.redirect_uri === "string" ? new URL(approval.redirect_uri).searchParams.get("code") : null;
+  if (!(approved.ok && code && typeof approval.grant_id === "string")) {
+    return null;
+  }
+  const exchanged = await http(`${base}/pdpp/v1/token`, {
+    method: "POST",
+    headers: { "content-type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({
+      grant_type: "authorization_code",
+      code,
+      client_id: config.clientId,
+      redirect_uri: config.redirectUri,
+      code_verifier: PKCE_VERIFIER,
+    }).toString(),
+  });
+  const tokenResponse = object(await exchanged.json().catch(() => undefined));
+  if (typeof tokenResponse.access_token !== "string") {
+    return null;
+  }
+  const detail = (Array.isArray(tokenResponse.authorization_details) ? tokenResponse.authorization_details : [])
+    .map(object)
+    .find(({ type }) => type === DATA_ACCESS_TYPE);
+  const rawGrant = object(detail?.grant);
+  const granted = (Array.isArray(rawGrant.streams) ? rawGrant.streams : []).map(object);
+  if (rawGrant.grant_id !== approval.grant_id || granted.length !== streams.length) {
+    return null;
+  }
+  const introspected = await http(`${base}/pdpp/v1/introspect`, {
+    method: "POST",
+    headers: { authorization: `Bearer ${owner}`, "content-type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({ token: tokenResponse.access_token }).toString(),
+  });
+  const bound = object(await introspected.json().catch(() => undefined)).pdpp_instance_bindings;
+  const bindings = (Array.isArray(bound) ? bound : []).map(object);
+  const handleOf = new Map<string, string>();
+  for (const stream of streams) {
+    const listed = strings(granted.find(({ name }) => name === stream.name)?.instance_ids);
+    // The handle must be one the grant lists for this stream and one the server binds to this connection.
+    const matching = bindings.filter(
+      (binding) =>
+        binding.stream === stream.name && binding.rs_instance === connection && typeof binding.instance_id === "string"
+    );
+    const handle = matching.length === 1 ? (matching[0]?.instance_id as string) : undefined;
+    if (listed.length !== 1 || handle === undefined || listed[0] !== handle) {
+      return null;
+    }
+    handleOf.set(stream.name, handle);
+  }
+  return {
+    grant: {
+      accessToken: tokenResponse.access_token,
+      grantId: approval.grant_id,
+      rawGrant,
+      streams: granted.map((stream) => ({ name: String(stream.name), fields: strings(stream.fields) })),
+      tokenResponseBody: tokenResponse,
+    },
+    handleOf,
+  };
+}
+
+/** The members this fixture adds to the base reference fixture. `target` and `referring` name the isolated pair. */
+export type IndependentLookupAddition = Pick<ResourceReferenceFixture, "independentLookup" | "referring" | "restricted" | "target">;
+
+/**
+ * Build the isolated pair and the three grants. Null when any step is refused, so the case stays Not run. The result
+ * is made once per run and shared, as one connection and three grants are all the case needs.
+ */
+export function vanaIndependentLookup(
+  kit: VanaSeedKit,
+  config: VanaSeedConfig,
+  http: Fetch = fetch
+): () => Promise<IndependentLookupAddition | null> {
+  let made: Promise<IndependentLookupAddition | null> | undefined;
+  const make = async (): Promise<IndependentLookupAddition | null> => {
+    const owner = await kit.sourceOwner();
+    const instance = owner ? await kit.openInstance(owner, "Independent lookup fixture") : null;
+    if (!(owner && instance)) {
+      return null;
+    }
+    const ref = { source_id: VANA_SEED_SOURCE_ID, stream: VANA_SEED_TARGET_STREAM, record_id: TARGET_ID };
+    const stored =
+      (await kit.ingest(
+        owner,
+        instance.id,
+        [{ id: TARGET_ID, data: { id: TARGET_ID, event_at: TARGET_INSTANT } }],
+        VANA_SEED_TARGET_STREAM
+      )) &&
+      (await kit.ingest(owner, instance.id, [
+        { id: REFERRING_ID, data: { id: REFERRING_ID, label: "Independent lookup referrer", ref } },
+      ]));
+    if (!stored) {
+      return null;
+    }
+    const target = { name: VANA_SEED_TARGET_STREAM, fields: TARGET_FIELDS };
+    const referring = { name: VANA_SEED_STREAM, fields: REFERRING_FIELDS };
+    const targetOnly = await issue(config, http, owner, instance.id, [{ ...target, until: UNTIL_INCLUDING }]);
+    const sourceOnly = await issue(config, http, owner, instance.id, [referring]);
+    const excluded = await issue(config, http, owner, instance.id, [referring, { ...target, until: UNTIL_EXCLUDING }]);
+    const targetHandle = targetOnly?.handleOf.get(VANA_SEED_TARGET_STREAM);
+    const sourceHandle = sourceOnly?.handleOf.get(VANA_SEED_STREAM);
+    const excludedHandle = excluded?.handleOf.get(VANA_SEED_STREAM);
+    if (!(targetOnly && sourceOnly && excluded && targetHandle && sourceHandle && excludedHandle)) {
+      return null;
+    }
+    return {
+      independentLookup: {
+        // What the seed wrote, narrowed to the fields the owner approved for the target stream.
+        expectedData: { id: TARGET_ID, event_at: TARGET_INSTANT },
+        targetOnly: targetOnly.grant,
+      },
+      referring: { stream: VANA_SEED_STREAM, id: REFERRING_ID, field: "ref" },
+      restricted: [
+        { constraint: "stream", grant: sourceOnly.grant, referringInstanceId: sourceHandle },
+        { constraint: "time", grant: excluded.grant, referringInstanceId: excludedHandle },
+      ],
+      target: {
+        sourceId: VANA_SEED_SOURCE_ID,
+        stream: VANA_SEED_TARGET_STREAM,
+        recordId: TARGET_ID,
+        instanceId: targetHandle,
+      },
+    };
+  };
+  return () => {
+    made ??= make().catch(() => null);
+    return made;
+  };
+}
+
+/**
+ * The base reference fixture with the isolated pair's `referring`, `target` and `restricted` members and its
+ * `independentLookup`. The other members are the base's. When the pair cannot be made the base is returned as it was.
+ */
+export function withIndependentLookup(
+  base: () => Promise<ResourceReferenceFixture | null>,
+  lookup: () => Promise<IndependentLookupAddition | null>
+): () => Promise<ResourceReferenceFixture | null> {
+  return async () => {
+    const fixture = await base();
+    if (!fixture) {
+      return fixture;
+    }
+    const addition = await lookup();
+    return addition ? { ...fixture, ...addition } : fixture;
+  };
+}
