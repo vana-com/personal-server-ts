@@ -16,6 +16,7 @@ import type { VanaPsConfig } from "./vana-ps-adapter.ts";
 import { VanaPsAdapter } from "./vana-ps-adapter.ts";
 import { vanaB3Authorization, withB3Authorization } from "./vana-ps-b3.ts";
 import { vanaFamiliesWithSetup } from "./vana-ps-families.ts";
+import { vanaF32Inapplicable } from "./vana-fan-f32.ts";
 import { vanaInapplicable } from "./vana-ps-inapplicable.ts";
 import { vanaFieldRefusalFixture, withExcludedBlobs, withProjectionCaptures, withTimeBoundGrant } from "./vana-ps-blobhttp.ts";
 import { vanaOperatorHttpFixture } from "./vana-ps-http.ts";
@@ -250,7 +251,7 @@ export function createVanaTarget(configPath: string, env: NodeJS.ProcessEnv = pr
     fieldRefusalFixture: vanaFieldRefusalFixture(blobhttp),
     selectionCapabilitiesArePrivate,
     ...(applicability ? { applicability } : {}),
-    declarations: { inapplicable: vanaInapplicable },
+    declarations: { inapplicable: [...vanaInapplicable, ...vanaF32Inapplicable] },
     teardown: async () => {
       try {
         await clocks?.close();
