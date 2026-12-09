@@ -46,6 +46,7 @@ const CLIENT_B = "app_b";
 const REDIRECT = "https://app.example.com/callback";
 const SOURCE_ID = "https://registry.pdpp.dev/connectors/photos";
 const INSTANCE = "photos-account-1";
+const SECOND_INSTANCE = "photos-account-2";
 const VERIFIER = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
 
 const snapshot: DeclarationSnapshot = {
@@ -69,8 +70,10 @@ let tokens: PdppTokenService;
 let records: PdppRecordStore;
 let app: Hono;
 let chainDecision: Awaited<ReturnType<PdppChainEnforcementPort["authorize"]>>;
+let eligibleInstances: string[];
 
 beforeEach(() => {
+  eligibleInstances = [INSTANCE];
   dir = mkdtempSync(join(tmpdir(), "pdpp-as29-handles-"));
   store = openPdppAuthStore(join(dir, "auth.db"));
   tokens = new PdppTokenService(store);
@@ -128,7 +131,7 @@ beforeEach(() => {
       sessions: new AuthorizationSessionStore(),
       issuer: "https://ps.example",
       resolveDeclaration: (id) => (id === SOURCE_ID ? snapshot : null),
-      inventoryFor: () => ({ eligibleFor: () => [INSTANCE] }),
+      inventoryFor: () => ({ eligibleFor: () => eligibleInstances }),
       currentSubjectId: (c: Context) =>
         c.req.header("authorization") ? OWNER : null,
       registeredClient: (id) =>
@@ -171,7 +174,11 @@ function ownerToken(): string {
 }
 
 /** Approve and redeem; returns the client token and its grant document. */
-async function grantFor(clientId: string, instanceIds?: string[]) {
+async function grantFor(
+  clientId: string,
+  instanceIds?: string[],
+  ownerChoice?: string,
+) {
   const token = ownerToken();
   const headers = {
     "content-type": "application/json",
@@ -203,8 +210,11 @@ async function grantFor(clientId: string, instanceIds?: string[]) {
     }),
   });
   const { session_id } = (await created.json()) as { session_id: string };
+  const choiceQuery = ownerChoice
+    ? `?${new URLSearchParams({ "instance[media]": ownerChoice })}`
+    : "";
   const reviewed = await app.request(
-    `/pdpp/v1/authorize/${session_id}/review`,
+    `/pdpp/v1/authorize/${session_id}/review${choiceQuery}`,
     { headers },
   );
   const reviewBody = (await reviewed.json()) as {
@@ -220,6 +230,7 @@ async function grantFor(clientId: string, instanceIds?: string[]) {
       headers,
       body: JSON.stringify({
         review_digest: reviewBody.review?.review_digest ?? "",
+        ...(ownerChoice && { instance_choices: { media: [ownerChoice] } }),
       }),
     },
   );
@@ -260,6 +271,50 @@ function get(path: string, token: string) {
 }
 
 describe("AS item 29: pairwise instance handles", () => {
+  it.each([
+    {
+      name: "single eligible instance",
+      inventory: [INSTANCE],
+      choice: undefined,
+      expected: INSTANCE,
+    },
+    {
+      name: "explicit second-instance choice",
+      inventory: [INSTANCE, SECOND_INSTANCE],
+      choice: SECOND_INSTANCE,
+      expected: SECOND_INSTANCE,
+    },
+  ])(
+    "binds the owner review and client grant to the same selection ($name)",
+    async ({ inventory, choice, expected }) => {
+      eligibleInstances = inventory;
+      const result = await grantFor(CLIENT_A, undefined, choice);
+      expect(result.status).toBe(200);
+      const reviewed = result.review!;
+      const clientGrant = result.grant!;
+      const clientHandles = clientGrant.streams[0].instance_ids;
+
+      // The two surfaces use different namespaces intentionally. Resolve the
+      // client's alias in the trusted store; don't compare the two strings.
+      expect(reviewed.data.streams[0].instance_ids).toEqual([expected]);
+      expect(clientHandles).toHaveLength(1);
+      expect(clientHandles[0]).toMatch(/^pwi_[A-Za-z0-9_-]{43}$/);
+      expect(clientHandles[0]).not.toBe(expected);
+      expect(
+        clientHandles.map((handle) =>
+          store.instanceForHandle(OWNER, CLIENT_A, handle)
+        ),
+      ).toEqual(reviewed.data.streams[0].instance_ids);
+      expect(
+        store.getGrant(clientGrant.grant_id)?.grant.streams[0].instance_ids,
+      ).toEqual(reviewed.data.streams[0].instance_ids);
+      expect(
+        store.getConsentEvidence(clientGrant.grant_id)?.review_digest,
+      ).toBe(reviewed.review_digest);
+      expect(JSON.stringify(clientGrant)).not.toContain(expected);
+    },
+  );
+
   it("two clients of one owner cannot match handles", async () => {
     const a = await grantFor(CLIENT_A);
     const b = await grantFor(CLIENT_B);
