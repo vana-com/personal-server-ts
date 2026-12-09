@@ -69,24 +69,49 @@ export function vanaSecondInstance(config: SecondInstanceConfig) {
     });
   };
 
+  /** Delete the connection this control added and keep it recorded until the ordinary list no longer shows it. */
+  const restore = async (): Promise<void> => {
+    if (added === undefined) return;
+    const id = added;
+    if ((await listed()).includes(id)) {
+      await call("secondInstance.delete", "DELETE", `/pdpp/connections/${encodeURIComponent(id)}`, "/pdpp/connections/{connection}");
+      if ((await listed()).includes(id)) {
+        throw stop.fixture(
+          "second-instance",
+          "The connection this control added is still listed by the owner route after its deletion; it stays recorded"
+        );
+      }
+    }
+    added = undefined;
+  };
+
   const setSecondInstance: NonNullable<AuthorizationControls["setSecondInstance"]> = async () => {
-    if ((await listed()).length === 0) {
+    // A connection left by an earlier arrangement must be confirmed gone first; otherwise the state is dirty.
+    if (added !== undefined) {
+      await restore().catch((error: unknown) => {
+        throw stop.fixture("second-instance", "A connection added by an earlier arrangement is not confirmed removed", error);
+      });
+    }
+    if (new Set(await listed()).size === 0) {
       await config.makeEligible();
     }
-    if ((await listed()).length < 2) {
+    if (new Set(await listed()).size < 2) {
       const id = `conn_${crypto.randomUUID()}`;
+      // Recorded before the request: an answer lost in flight must not leave an unknown connection behind.
+      added = id;
       await call("secondInstance.register", "PUT", `/pdpp/connections/${id}`, "/pdpp/connections/{connection}", {
         source_id: source,
         method_id: connectorOf(source),
         label: "",
       });
-      added = id;
     }
-    // Observed independently of the registration answer: the owner's own list must show two eligible instances.
-    if ((await listed()).length < 2) {
+    // Observed independently of the registration answer: the owner's own list must show two distinct identities,
+    // and the one this control created must be among them.
+    const identities = new Set(await listed());
+    if (identities.size < 2 || (added !== undefined && !identities.has(added))) {
       throw stop.control(
         "controls.setSecondInstance",
-        "Two connections of the fixture source listed by the owner route after registering a second one"
+        "Two distinct connections of the fixture source, including the one just registered, listed by the owner route"
       );
     }
   };
@@ -94,14 +119,6 @@ export function vanaSecondInstance(config: SecondInstanceConfig) {
   return {
     controls: { setSecondInstance },
     /** Delete the connection this control added; nothing is called when it added none. */
-    restore: async () => {
-      if (added === undefined) return;
-      const id = added;
-      added = undefined;
-      const remaining = await listed();
-      if (remaining.includes(id)) {
-        await call("secondInstance.delete", "DELETE", `/pdpp/connections/${encodeURIComponent(id)}`, "/pdpp/connections/{connection}");
-      }
-    },
+    restore,
   } as const;
 }
