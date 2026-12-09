@@ -25,7 +25,7 @@ import type {
   RecoveryApproval,
   WireClaims,
 } from "@pdpp/conformance-suite";
-import { claimsDigest } from "@pdpp/conformance-suite";
+import { claimsDigest, stop } from "@pdpp/conformance-suite";
 import type { RecordedExchange, RecordingProxy } from "./vana-ps-recording-proxy.ts";
 
 const LIFECYCLE_PATH = "/pdpp/v1/grant-lifecycle";
@@ -40,6 +40,8 @@ export interface KnownCredential {
   readonly token: string;
   readonly kind: Extract<CredentialControl["kind"], "access" | "recovery">;
   readonly clientId: string;
+  /** Read from how the product accepted the token request that issued this credential (see issuanceOf). */
+  readonly clientType: CredentialControl["clientType"];
   readonly grantIds: readonly string[];
   /** Proxy time at which the token endpoint's answer carrying this token was complete. */
   readonly issuedAt: number;
@@ -51,6 +53,8 @@ export interface RecordingFacts {
   /** The origin the case addresses, which is the proxy's own. */
   readonly origin: string;
   readonly credentials: readonly KnownCredential[];
+  /** No proof-bound credential was issued, so the kit's recorded traffic carries no proof window to judge. */
+  readonly proofWindowMs: number;
   readonly approvals: readonly (Omit<RecoveryApproval, "recoveryCredentialId"> & { readonly recoveryToken: string })[];
 }
 
@@ -97,7 +101,9 @@ function formOf(exchange: RecordedExchange): { form: LifecycleForm; token: strin
 
 /**
  * A 200 counts as the product's assessment only when it answers the grant asked for with no per-grant error; an
- * `invalid_grant` entry is the product declining, and is not an accepted request.
+ * `invalid_grant` entry is the product declining, and is not an accepted request. A refusal counts as decoded only when
+ * it is one of the two answers the cases ask for (400 `invalid_request`, 401 `invalid_token`) as the body names it; any
+ * other refusal (a 500, an authentication error) is left undecoded.
  */
 function decodedAnswer(exchange: RecordedExchange, askedFor: readonly string[]): boolean {
   const body = jsonObject(exchange.responseBody);
@@ -106,7 +112,9 @@ function decodedAnswer(exchange: RecordedExchange, askedFor: readonly string[]):
     const entry = typeof only === "object" && only !== null ? (only as Record<string, unknown>) : undefined;
     return rest.length === 0 && entry !== undefined && entry.error === undefined && askedFor.includes(String(entry.grant_id));
   }
-  return typeof body.error === "string";
+  return (
+    (exchange.status === 400 && body.error === "invalid_request") || (exchange.status === 401 && body.error === "invalid_token")
+  );
 }
 
 /** Turn the proxy's record of lifecycle requests into the suite's trace shape. Pure: it reads, never sends. */
@@ -120,7 +128,7 @@ export function traceFromRecording(facts: RecordingFacts): LifecycleWireTrace {
   const controls: CredentialControl[] = facts.credentials.map((credential) => ({
     id: byToken.get(credential.token)?.id ?? "",
     clientId: credential.clientId,
-    clientType: "public",
+    clientType: credential.clientType,
     grantIds: [...credential.grantIds],
     issuedAt: credential.issuedAt,
     kind: credential.kind,
@@ -163,8 +171,7 @@ export function traceFromRecording(facts: RecordingFacts): LifecycleWireTrace {
   }
 
   return {
-    // The one client is public and sends no proof, so no proof window is configured.
-    proofWindowMs: 0,
+    proofWindowMs: facts.proofWindowMs,
     provenance: { captureId: "vana-clock-boot-recording-proxy", origin: "operator-ordinary-traffic", source: "live" },
     controls,
     decisions,
@@ -190,25 +197,47 @@ function answeredAt(proxy: RecordingProxy, from: number, path: string): number |
     ?.respondedAt;
 }
 
-/** When the token endpoint's answer that carried `token` was complete. */
-function issuedAtOf(proxy: RecordingProxy, token: string): number | undefined {
-  return proxy
+/**
+ * The token endpoint's 200 answer that carried `token`, read for what it shows: when it was complete, whether the
+ * client authenticated (a client secret, assertion or Authorization header makes it confidential) and whether the
+ * credential is proof-bound (a DPoP header or token type). Undefined when the recording holds no such answer.
+ */
+function issuanceOf(proxy: RecordingProxy, token: string) {
+  const exchange = proxy
     .exchanges()
     .find(
-      (exchange) =>
-        new URL(exchange.path, "http://proxy.invalid").pathname === TOKEN_PATH &&
-        exchange.status === 200 &&
-        text(exchange.responseBody).includes(token)
-    )?.respondedAt;
+      (candidate) =>
+        new URL(candidate.path, "http://proxy.invalid").pathname === TOKEN_PATH &&
+        candidate.status === 200 &&
+        text(candidate.responseBody).includes(token)
+    );
+  if (exchange?.respondedAt === undefined) return undefined;
+  const params = new URLSearchParams(text(exchange.requestBody));
+  const authenticated =
+    exchange.requestHeaders.authorization !== undefined || params.has("client_secret") || params.has("client_assertion");
+  const proofBound =
+    exchange.requestHeaders.dpop !== undefined || String(jsonObject(exchange.responseBody).token_type).toLowerCase() === "dpop";
+  return {
+    issuedAt: exchange.respondedAt,
+    clientType: authenticated ? ("confidential" as const) : ("public" as const),
+    proofBound,
+  };
 }
 
+const unusable = (detail: string) => stop.fixture("lifecycle-wire-trace-recording", detail);
+
+/** One lifecycle request through the proxy. A request that never got an answer makes the recording unusable. */
 async function present(origin: string, fields: readonly (readonly [string, string])[]): Promise<void> {
-  const reply = await fetch(new URL(LIFECYCLE_PATH, origin), {
-    method: "POST",
-    headers: { "content-type": FORM_TYPE },
-    body: new URLSearchParams(fields.map(([name, value]) => [name, value])).toString(),
-  });
-  await reply.arrayBuffer();
+  try {
+    const reply = await fetch(new URL(LIFECYCLE_PATH, origin), {
+      method: "POST",
+      headers: { "content-type": FORM_TYPE },
+      body: new URLSearchParams(fields.map(([name, value]) => [name, value])).toString(),
+    });
+    await reply.arrayBuffer();
+  } catch (error) {
+    throw unusable(`A lifecycle request did not reach the server (${error instanceof Error ? error.message : "transport error"}).`);
+  }
 }
 
 const OWNER_LABEL = "owner";
@@ -216,23 +245,57 @@ const OWNER_LABEL = "owner";
 /**
  * Drive the clock boot's own routes as the client and owner would, then read the recording. Two grants are issued: A is
  * disabled before its token is ever presented, then recovered; B stays live and carries the malformed requests.
- * Returns null when the server cannot issue them or has no disable route, so the case reports no records.
+ * A route that fails, or an answer the recording does not hold, makes the whole trace unusable (the cases are not run,
+ * with the reason). It never becomes an empty trace, which a case would read as the feature being absent.
  */
 async function driveAndRecord(
   process: { readonly baseUrl: string; readonly proxy: RecordingProxy },
   fixture: LifecycleFixture
-): Promise<LifecycleWireTrace | null> {
+): Promise<LifecycleWireTrace> {
   const { baseUrl: origin, proxy } = process;
-  const [lost, live] = [await fixture.issue({}), await fixture.issue({})];
-  if (!(lost && live && fixture.disableToken)) return null;
-  const at = (token: string) => issuedAtOf(proxy, token) ?? Number.NaN;
-  const credentials: KnownCredential[] = [
-    { token: live.accessToken, kind: "access", clientId: live.clientId, grantIds: [live.grantId], issuedAt: at(live.accessToken) },
-  ];
-  const grantB = live.grantId;
+  const { disableToken, introspect, recover, read } = fixture;
+  const inventory = fixture.recoveryProbe?.inventory;
+  if (!(disableToken && introspect && recover && read && inventory))
+    throw unusable("The fixture lacks the owner's disable, recovery, inventory or ordinary read route.");
+  const [lostGrant, liveGrant] = [await fixture.issue({}), await fixture.issue({})];
+  if (!(lostGrant && liveGrant)) throw unusable("The server issued no two grants for the scenario.");
+  const [lost, live] = [lostGrant, liveGrant];
+
+  /** The grant and client the product reports for a token it calls active; anything else is unusable. */
+  const reported = async (token: string) => {
+    const answer = jsonObject(Buffer.from(JSON.stringify((await introspect(token)) ?? null)));
+    if (answer.active !== true || typeof answer.grant_id !== "string" || typeof answer.client_id !== "string")
+      throw unusable("The server did not report an active token's grant and client.");
+    return { grantId: answer.grant_id, clientId: answer.client_id };
+  };
+  const credential = async (
+    token: string,
+    kind: KnownCredential["kind"],
+    disabledAt?: number
+  ): Promise<KnownCredential & { readonly proofBound: boolean }> => {
+    const issuance = issuanceOf(proxy, token);
+    if (!issuance) throw unusable("The recording holds no token answer that issued a credential.");
+    const { grantId, clientId } = await reported(token);
+    return {
+      token,
+      kind,
+      clientId,
+      clientType: issuance.clientType,
+      grantIds: [grantId],
+      issuedAt: issuance.issuedAt,
+      proofBound: issuance.proofBound,
+      ...(disabledAt !== undefined && { disabledAt }),
+    };
+  };
+  const liveCredential = await credential(live.accessToken, "access");
+  const lostBeforeDisable = await credential(lost.accessToken, "access");
   const tokenB = live.accessToken;
+  const grantB = liveCredential.grantIds[0] ?? live.grantId;
+  // Only what the scenario drove from here on is judged, never earlier traffic with a known token.
+  const start = proxy.exchanges().length;
 
   // The accepted request, and each isolated defect: a repeated grant_id, no grant_id, an unknown hint, and both writes.
+  // The both-writes request's time is the product's own issuance time, so the two writes are its only defect.
   await present(origin, [["token", tokenB], ["grant_id", grantB]]);
   await present(origin, [["token", tokenB], ["grant_id", grantB], ["grant_id", grantB]]);
   await present(origin, [["token", tokenB]]);
@@ -243,50 +306,57 @@ async function driveAndRecord(
     ["report", "received"],
     ["pdpp_disposition", "delete"],
     ["instruction_id", "wire-trace-instruction"],
-    ["reported_at", new Date(0).toISOString()],
+    ["reported_at", new Date(liveCredential.issuedAt).toISOString()],
   ]);
 
   // The owner disables A's tokens before A's token is ever presented; the client then presents it.
   const mark = proxy.exchanges().length;
-  await fixture.disableToken(lost.accessToken);
+  await disableToken(lost.accessToken);
   const disabledAt = answeredAt(proxy, mark, DISABLE_PATH);
-  if (disabledAt === undefined) return null;
-  credentials.push({
-    token: lost.accessToken,
-    kind: "access",
-    clientId: lost.clientId,
-    grantIds: [lost.grantId],
-    issuedAt: at(lost.accessToken),
-    disabledAt,
-  });
-  await present(origin, [["token", lost.accessToken], ["grant_id", lost.grantId]]);
+  if (disabledAt === undefined) throw unusable("The recording holds no 200 answer from the owner's disable route.");
+  const credentials: (KnownCredential & { readonly proofBound: boolean })[] = [
+    liveCredential,
+    { ...lostBeforeDisable, disabledAt },
+  ];
+  await present(origin, [["token", lost.accessToken], ["grant_id", lostBeforeDisable.grantIds[0] ?? lost.grantId]]);
 
-  // Recovery as the owner approves it, then the recovered credential's own lifecycle request.
-  const approvals: RecordingFacts["approvals"][number][] = [];
-  const before = (await fixture.recoveryProbe?.inventory?.(OWNER_LABEL, lost.clientId)) ?? [];
-  const recovered = await fixture.recover?.(lost.clientId, [lost.grantId]);
-  const body = recovered?.body;
-  const answer = typeof body === "object" && body !== null ? (body as Record<string, unknown>) : {};
-  if (recovered?.status === 200 && typeof answer.access_token === "string") {
-    const token = answer.access_token;
-    const after = (await fixture.recoveryProbe?.inventory?.(OWNER_LABEL, lost.clientId)) ?? [];
-    const readStatus = await fixture.read?.(token, lost.clientId);
-    credentials.push({ token, kind: "recovery", clientId: lost.clientId, grantIds: [lost.grantId], issuedAt: at(token) });
-    approvals.push({
+  // Recovery as the owner approves it: the owner asks for the lost grant, the product answers with a credential, and the
+  // grant that credential covers is what the product reports for it. A recovery that fails leaves the trace unusable.
+  const before = await inventory(OWNER_LABEL, lostBeforeDisable.clientId);
+  const recovered = await recover(lostBeforeDisable.clientId, [lostBeforeDisable.grantIds[0] ?? lost.grantId]);
+  const answer = jsonObject(Buffer.from(JSON.stringify(recovered?.body ?? null)));
+  if (recovered?.status !== 200 || typeof answer.access_token !== "string")
+    throw unusable(`The owner's recovery did not return a credential (status ${recovered?.status ?? "none"}).`);
+  const token = answer.access_token;
+  const after = await inventory(OWNER_LABEL, lostBeforeDisable.clientId);
+  const readStatus = await read(token, lostBeforeDisable.clientId);
+  const recovery = await credential(token, "recovery");
+  credentials.push(recovery);
+  const approvals: RecordingFacts["approvals"][number][] = [
+    {
       approvalId: `recovery-${sha256(token).slice(0, 12)}`,
-      approvedGrantIds: [lost.grantId],
-      clientId: lost.clientId,
+      // What the owner approved is the request the owner made; what the credential covers is the product's answer above.
+      approvedGrantIds: [...lostBeforeDisable.grantIds],
+      clientId: lostBeforeDisable.clientId,
       dataGrantIdsCreated: after.filter((id) => !before.includes(id)),
-      issuedAt: at(token),
+      issuedAt: recovery.issuedAt,
       readAuthority: readStatus === 200,
       recoveryToken: token,
       refreshTokenIssued: typeof answer.refresh_token === "string",
-    });
-    await present(origin, [["token", token], ["grant_id", lost.grantId]]);
-  }
+    },
+  ];
+  await present(origin, [["token", token], ["grant_id", recovery.grantIds[0] ?? ""]]);
 
-  if (credentials.some((credential) => !Number.isFinite(credential.issuedAt))) return null;
-  return traceFromRecording({ exchanges: proxy.exchanges(), origin, credentials, approvals });
+  // The kit sends no proof and no client assertion, so a proof-bound credential could not be judged here.
+  if (credentials.some((held) => held.proofBound)) throw unusable("A credential was issued bound to a proof key; the kit sends no proofs.");
+  const exchanges = proxy.exchanges().slice(start);
+  const sent = exchanges.filter(
+    (exchange) => exchange.method === "POST" && new URL(exchange.path, origin).pathname === LIFECYCLE_PATH
+  );
+  const trace = traceFromRecording({ exchanges, origin, credentials, approvals, proofWindowMs: 0 });
+  if (trace.decisions.length !== sent.length)
+    throw unusable("A lifecycle request in the recording has no recorded answer or names a credential the kit did not hold.");
+  return trace;
 }
 
 /** `wireTrace` for the lifecycle fixture: one run of the scenario per fixture, read from the proxy's recording. */
@@ -294,6 +364,6 @@ export function wireTraceFor(
   process: { readonly baseUrl: string; readonly proxy: RecordingProxy },
   fixture: LifecycleFixture
 ): () => Promise<LifecycleWireTrace | null> {
-  let trace: Promise<LifecycleWireTrace | null> | undefined;
+  let trace: Promise<LifecycleWireTrace> | undefined;
   return () => (trace ??= driveAndRecord(process, fixture));
 }
