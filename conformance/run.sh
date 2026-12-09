@@ -19,8 +19,8 @@
 # installed. The Personal Server is built from this clone's objects at PERSONAL_SERVER_COMMIT (`self`: this
 # checkout's HEAD) in a private worktree that scripts/vana-target.sh owns and removes.
 #
-# Needs: git, Node with pnpm (corepack), npm, docker (Account's disposable Postgres), doppler signed in with read
-# access to the vana-account dev config (Account's own development settings), flock, curl and python3.
+# Needs: git, Node with pnpm (corepack), npm, Node 24 for Account (on PATH or in mise), docker (Account's disposable
+# Postgres), openssl, flock, curl and python3. No Doppler and no secret: Account runs on its own with a disposable database.
 #
 # Exit codes: the suite's (0 complete pass, 1 a failure, 2 incomplete evidence), 64 a usage error, 70 a setup
 # failure.
@@ -81,8 +81,9 @@ else
     git -C "$account" fetch -q --depth 1 "$ACCOUNT_REPO" "$ACCOUNT_COMMIT"
     git -C "$account" -c advice.detachedHead=false checkout -q FETCH_HEAD
     [[ "$(git -C "$account" rev-parse HEAD)" == "$ACCOUNT_COMMIT" ]] || { printf 'Fetched the wrong commit.\n' >&2; exit 70; }
-    # Account and the workspace packages it builds on; not the other apps.
-    (cd "$account" && pnpm_cmd install --frozen-lockfile --prefer-offline --filter '@opendatalabs/account...')
+    # Account and the workspace packages it builds on; not the other apps. unity-surfaces wants Node 24.
+    account_node=$(bash "$conformance/scripts/vana-account.sh" node-dir) || exit 70
+    (cd "$account" && PATH="$account_node:$PATH" pnpm_cmd install --frozen-lockfile --prefer-offline --filter '@opendatalabs/account...')
     : > "$account.ready"
   fi
 fi

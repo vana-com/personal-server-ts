@@ -5,12 +5,16 @@ below). `scripts/vana-account.sh` boots Account locally and
 `src/vana-ps-families.ts` sends the owner steps through its consent
 routes; see `docs/vana-personal-server.md`. Account is not assessed
 alone. The "Boot needs" section below records the first reading; Account did
-boot from Doppler's `vana-account` dev config with a disposable database, and
-Privy sign-in is the one step replaced (by a session row).
+boot from Doppler's `vana-account` dev config with a disposable database. The launcher
+now runs the Account of unity-surfaces `main` with no Doppler (the environment names
+are listed in `scripts/vana-account.sh`), and Privy sign-in is the one step replaced
+(by user, wallet and session rows).
 
 ## Finding: Account is the owner consent surface of the AS, not the AS
 
-Read at `origin/pdpp-conformance` (`dd18fd5b7`) of vana-com/unity-surfaces.
+This finding was first read at the commit named below, before the pin followed `main`
+(`ACCOUNT_COMMIT` in `suite.env`; `main` has the consent routes, the `/pdpp/authorize` page
+and the pushed-authorization route). Read at `origin/pdpp-conformance` (`dd18fd5b7`) of vana-com/unity-surfaces.
 `origin/main` (`ae28306e6`) has no PDPP code in `apps/account/src` at all; the
 PDPP consent code exists only on that unmerged branch.
 

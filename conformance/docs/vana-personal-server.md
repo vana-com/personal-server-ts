@@ -42,14 +42,14 @@ worktree, installs, builds, boots on `127.0.0.1`, and seeds. The master-key
 signature and operator token are fixed throwaway values for that process; the
 owner token is minted per boot. Nothing is read from outside the checkout.
 
-Account is optional and is the one step that reads a secret store:
+Account is optional and needs no secret store:
 `scripts/vana-account.sh up` (with `PDPP_VANA_ACCOUNT_CHECKOUT` set to an
-installed unity-surfaces checkout that carries the consent routes) starts a
-disposable Postgres container, runs Account's own migrations, starts `next dev`
-under Doppler's `vana-account` dev config through the repo's
-`scripts/run-doppler-dev.mjs`, with the database and the Personal Server URL
-overridden locally, and opens one Account session row for a synthetic owner.
-No secret value is printed or written. `eval "$(scripts/vana-account.sh env)"`
+installed unity-surfaces checkout at `ACCOUNT_COMMIT`, a commit on that repository's
+`main`) starts a disposable Postgres container, runs Account's own migrations,
+starts `next dev` under Node 24 with only the environment names the script lists
+(no Doppler), starts the Gateway fake, and writes one user, one wallet and one
+session row for a synthetic owner. It fails if `/pdpp/authorize` sends that owner to
+`/login`. No secret value exists to print. `eval "$(scripts/vana-account.sh env)"`
 exports `PDPP_VANA_ACCOUNT_URL` and `PDPP_VANA_ACCOUNT_SESSION`;
 `scripts/vana-account.sh stop` removes the process and the container.
 

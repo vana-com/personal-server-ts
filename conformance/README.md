@@ -27,9 +27,8 @@ It writes `assessment.json` and `assessment.md` (the per-record assessment), `re
 per-case report), `provenance.json` (the suite, Personal Server and Account commits) and the suite's console output
 into the out directory. Exit codes: 0 complete pass, 1 a failure, 2 incomplete evidence, 64 usage, 70 setup.
 
-It needs git, Node with pnpm (corepack) and npm, docker, flock, curl, python3, and the Doppler CLI signed in with
-read access to the `vana-account` dev config: Account starts with its own development settings. No secret value is
-printed or written to the out directory.
+It needs git, Node with pnpm (corepack) and npm, Node 24 for Account (on PATH or installed by mise), docker, openssl,
+flock, curl and python3. It needs no Doppler and no secret: Account runs on its own with a disposable database.
 
 Run this directory's own tests, or typecheck it, against the same suite:
 
@@ -56,8 +55,10 @@ conformance/test.sh --tsc
   under its state directory (it never writes to this checkout), generates the boot file, boots the server on
   `127.0.0.1:8420`, seeds every stream and blob over HTTP, and on `stop` ends only the PID it recorded.
 - `scripts/vana-account.sh` starts a disposable Postgres container, runs Account's migrations, starts `next dev`
-  under Doppler's `vana-account` dev config, and opens one Account session row for a synthetic owner. Account's
-  sign-in (Privy) is the one step it replaces.
+  under Node 24 with only the environment names it lists, starts the Gateway fake (`scripts/vana-gateway-fake.mjs`,
+  the one answer Account asks a Gateway: which server the owner has), and writes the rows a sign-in leaves behind: a
+  user, a wallet and a session (Account keeps the SHA-256 digest of the session token). It fails if `/pdpp/authorize`
+  redirects the owner to `/login`. Account's sign-in (Privy) is the one step it replaces.
 - `vana-personal-server.target.json` is the target configuration. Per-boot credentials are `${NAME}` placeholders
   that the launchers export at run time.
 - `src/vana-personal-server.ts` is the target module. `src/vana-ps-adapter.ts` drives the server's routes for the

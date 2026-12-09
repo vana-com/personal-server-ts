@@ -113,6 +113,34 @@ test("a client's authorization request opens the owner session with exactly the 
   });
 });
 
+test("a client's inline client_display, sent as JSON text in the query, reaches the server as an object", async () => {
+  const { calls, http } = fakeDeployment((call) =>
+    call.method === "POST" && call.url === "http://ps.test/pdpp/v1/authorize"
+      ? Response.json({ session_id: "as_1" }, { status: 201 })
+      : undefined
+  );
+  const display = { name: "Fixture Reader", policy_uri: "https://example.test/policy" };
+  const url = new URL(authorizeUrl([{}]));
+  url.searchParams.set("client_display", JSON.stringify(display));
+  const reply = await vanaFamilies(config, http).authorization?.request(new Request(url));
+  assert.equal(reply?.status, 302);
+  const opened = calls.find(({ method, url: target }) => method === "POST" && target === "http://ps.test/pdpp/v1/authorize");
+  assert.deepEqual((JSON.parse(opened?.body ?? "") as { client_display?: unknown }).client_display, display);
+});
+
+test("a client_display that is not JSON is still the client's request, sent as text for the server to judge", async () => {
+  const { calls, http } = fakeDeployment((call) =>
+    call.method === "POST" && call.url === "http://ps.test/pdpp/v1/authorize"
+      ? Response.json({ error: "invalid_request" }, { status: 400 })
+      : undefined
+  );
+  const url = new URL(authorizeUrl([{}]));
+  url.searchParams.set("client_display", "not json");
+  await vanaFamilies(config, http).authorization?.request(new Request(url));
+  const opened = calls.find(({ method, url: target }) => method === "POST" && target === "http://ps.test/pdpp/v1/authorize");
+  assert.equal((JSON.parse(opened?.body ?? "") as { client_display?: unknown }).client_display, "not json");
+});
+
 test("a refused authorization request is the server's own reply, unchanged", async () => {
   const refusal = { error: "invalid_authorization_details", error_description: "no" };
   const { http } = fakeDeployment((call) =>

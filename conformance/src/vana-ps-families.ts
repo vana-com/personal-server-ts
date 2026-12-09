@@ -86,6 +86,9 @@ export const VANA_ACCOUNT_LIMITS: readonly string[] = [
   "Account's consent page is not rendered: in production it opens only from a Context Gateway flow, which is outside this deployment. The review is read from the route the page calls.",
 ];
 
+/** The authorization parameters a client puts in the query as JSON text. */
+const JSON_QUERY_PARAMETERS = ["authorization_details", "client_display"] as const;
+
 /**
  * The client-facing authorization entry. In Vana's deployment a client never reaches the server's
  * authorization endpoint itself: Context Gateway takes the client's request and the owner's own consent
@@ -102,10 +105,16 @@ async function openOwnerSession(
 ): Promise<Response> {
   const url = new URL(request.url);
   const parameters: Record<string, unknown> = Object.fromEntries(url.searchParams);
-  const details = url.searchParams.get("authorization_details");
-  if (details !== null) {
+  // A client sends these two as JSON text in the query; the server's session route takes them as JSON members of its
+  // request body. Left as text, the server refuses `client_display` ("client_display must be an object") before any
+  // owner review exists.
+  for (const name of JSON_QUERY_PARAMETERS) {
+    const value = url.searchParams.get(name);
+    if (value === null) {
+      continue;
+    }
     try {
-      parameters.authorization_details = JSON.parse(details) as unknown;
+      parameters[name] = JSON.parse(value) as unknown;
     } catch {
       // Unparseable JSON is still the client's request; the server judges it as sent.
     }
