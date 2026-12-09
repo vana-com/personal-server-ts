@@ -27,6 +27,7 @@ import { vanaPassiveOperatorEvidence } from "./vana-ps-passive.ts";
 import { vanaResourceReferenceFixture, vanaRetainedGrantFixture } from "./vana-ps-records-fixtures.ts";
 import { VANA_SEED_SOURCE_ID, vanaSeedFixtures, vanaSeedKit } from "./vana-ps-seed-fixtures.ts";
 import { vanaProjectionMeaningFixture, withMinimumRefusal } from "./vana-ps-selection-s4.ts";
+import { vanaDeclaredStreamHooks } from "./vana-ps-declared-streams.ts";
 import { vanaViewHooks } from "./vana-ps-views.ts";
 
 const CREATE_SERVER = /\bawait createServer\(/gu;
@@ -230,6 +231,7 @@ export function createVanaTarget(configPath: string, env: NodeJS.ProcessEnv = pr
     ...seed,
     ...hosted.members,
     ...views,
+    ...vanaDeclaredStreamHooks(declarationPath),
     projectionMeaningFixture: vanaProjectionMeaningFixture({ baseUrl: config.baseUrl, clientId: config.clientId, ownerBootstrapToken: config.ownerBootstrapToken, redirectUri: config.redirectUri, sourceId: VANA_SEED_SOURCE_ID }),
     resourceReferenceFixture: vanaResourceReferenceFixture(seedKit),
     ...envelope,
