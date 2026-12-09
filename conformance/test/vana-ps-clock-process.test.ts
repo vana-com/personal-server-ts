@@ -1,0 +1,102 @@
+// Copyright The PDP-Connect Contributors
+// SPDX-License-Identifier: Apache-2.0
+
+import assert from "node:assert/strict";
+import type { ChildProcess } from "node:child_process";
+import { EventEmitter } from "node:events";
+import { join } from "node:path";
+import test from "node:test";
+import { launchVanaClockProcess } from "../src/vana-ps-clock-process.ts";
+
+type ClockHost = NonNullable<Parameters<typeof launchVanaClockProcess>[2]>;
+
+function inertHost(origin = "http://127.0.0.1:45678") {
+  const files = new Map<string, string>();
+  const events: string[] = [];
+  let seq = 0;
+  const host: ClockHost = {
+    temp: async () => `/synthetic-clock-${++seq}`,
+    read: async (name) => files.get(name) ?? "",
+    write: async (name, value) => {
+      assert.equal(files.has(name), false);
+      files.set(name, value);
+    },
+    move: async (from, to) => {
+      assert.ok(files.has(from));
+      files.set(to, files.get(from)!);
+      files.delete(from);
+    },
+    remove: async (dir) => {
+      events.push(`remove:${dir}`);
+      for (const file of files.keys()) if (file.startsWith(`${dir}/`)) files.delete(file);
+    },
+    launch: (_boot, dir) => {
+      events.push(`launch:${dir}`);
+      const process = new EventEmitter();
+      queueMicrotask(() =>
+        process.emit("message", {
+          ready: true,
+          baseUrl: origin,
+          clientId: "synthetic-client",
+          ownerBootstrapToken: "inert",
+          redirectUri: "https://example.invalid/callback",
+          sourceId: "https://example.invalid/synthetic-source",
+        }),
+      );
+      return Object.assign(process, {
+        kill: (signal: string) => {
+          events.push(`kill:${signal}:${dir}`);
+          queueMicrotask(() => process.emit("close", 0, null));
+          return true;
+        },
+      }) as unknown as ChildProcess;
+    },
+  };
+  return { host, events, files };
+}
+
+test("each open owns an independent clock, and teardown waits for the owned process", async () => {
+  const { host, events, files } = inertHost();
+  const start = Date.UTC(2026, 6, 1);
+  const main = "/inert-main/clock.ms";
+  files.set(main, "111\n");
+  const first = await launchVanaClockProcess("/synthetic/boot.mts", start, host);
+  const second = await launchVanaClockProcess("/synthetic/boot.mts", start + 1, host);
+  const firstClock = join("/synthetic-clock-1", "clock.ms");
+  const secondClock = join("/synthetic-clock-2", "clock.ms");
+  assert.equal(files.get(firstClock), `${start}\n`);
+
+  // An inert responder samples the file as the launcher boot script does.
+  const syntheticExpiry = Number(files.get(firstClock)) + 3000;
+  assert.equal(syntheticExpiry, start + 3000);
+  await first.advanceTo(start + 3001);
+  assert.ok(Number(files.get(firstClock)) > syntheticExpiry);
+  assert.equal(first.now(), start + 3001);
+  assert.equal(files.get(secondClock), `${start + 1}\n`);
+  assert.equal(files.get(main), "111\n");
+  assert.equal(files.has(`${firstClock}.next`), false);
+
+  await Promise.all([first.close(), first.close()]);
+  assert.deepEqual(events.slice(-2), ["kill:SIGTERM:/synthetic-clock-1", "remove:/synthetic-clock-1"]);
+  assert.equal(files.has(firstClock), false);
+  await assert.rejects(first.advanceTo(start), /closed/u);
+  await second.close();
+  assert.deepEqual([...files.keys()], [main]);
+});
+
+test("untrusted IPC origin is not exposed, and startup failure cleans the child", async () => {
+  const { host, events, files } = inertHost("https://example.invalid");
+  await assert.rejects(
+    launchVanaClockProcess("/synthetic/boot.mts", 0, host),
+    /loopback readiness/u,
+  );
+  assert.deepEqual(events.slice(-2), ["kill:SIGTERM:/synthetic-clock-1", "remove:/synthetic-clock-1"]);
+  assert.equal(files.size, 0);
+});
+
+test("a non-finite time is rejected before creating state", async () => {
+  const { host, files, events } = inertHost();
+  await assert.rejects(launchVanaClockProcess("/synthetic/boot.mts", Number.NaN, host), /finite/u);
+  assert.equal(files.size, 0);
+  assert.deepEqual(events, []);
+});

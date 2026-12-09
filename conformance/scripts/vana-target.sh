@@ -214,6 +214,7 @@ TREE_IDENTITY="$STATE_DIR/.pdpp-tree-owner"
 LOG_FILE="$STATE_DIR/server.log"
 ENV_FILE="$STATE_DIR/target.env"
 BOOT_FILE_NAME="pdpp-conformance-boot.mts"
+CLOCK_BOOT_FILE_NAME="pdpp-conformance-clock-boot.mts"
 
 # The tree this script builds and boots: a private detached worktree of
 # $PDPP_VANA_PS at $VANA_REF, created by `compose` and removed by `stop`.
@@ -537,19 +538,53 @@ write_boot_file() {
 // own verified recipe: a declaration file, a pre-registered client whose
 // redirect_uri matches exactly, a data_files scope row per stream, and the
 // owner signature. Nothing about the server is modified.
-import { mkdir, writeFile } from "node:fs/promises";
-import { join } from "node:path";
-import type { AddressInfo } from "node:net";
-import { privateKeyToAccount } from "viem/accounts";
+import { readFileSync } from "node:fs";
+import { copyFile, mkdir, writeFile } from "node:fs/promises";
+import { join, resolve } from "node:path";
+import { createServer as reservePort, type AddressInfo } from "node:net";
+import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 
-const STATE = $STATE_JSON;
-const PORT = $PORT;
+const MAIN_STATE = $STATE_JSON;
+const clockState = process.argv[2] === "--disposable-clock" ? process.argv[3] : undefined;
+if (
+  process.argv[2] === "--disposable-clock" &&
+  (!clockState || !process.send || resolve(clockState) === resolve(MAIN_STATE))
+)
+  throw new Error("The clock boot requires a separate launcher-owned state directory and IPC");
+const STATE = clockState ?? MAIN_STATE;
+const managedClock = clockState
+  ? () => {
+      const stamp = readFileSync(join(STATE, "clock.ms"), "utf8").trim();
+      const date = new Date(Number(stamp));
+      if (!/^-?[0-9]+$/.test(stamp) || !Number.isFinite(date.getTime()))
+        throw new Error("Invalid disposable clock file");
+      return date;
+    }
+  : undefined;
+
+async function chooseLoopbackPort(): Promise<number> {
+  const socket = reservePort();
+  await new Promise<void>((ok, fail) => {
+    socket.once("error", fail);
+    socket.listen(0, "127.0.0.1", ok);
+  });
+  const port = (socket.address() as AddressInfo).port;
+  await new Promise<void>((ok, fail) => socket.close((err) => err ? fail(err) : ok()));
+  return port;
+}
+
+const PORT = clockState ? await chooseLoopbackPort() : $PORT;
+if (clockState) {
+  await mkdir(join(STATE, "declarations"));
+  for (const name of ["conformance-notes.json", "conformance-selection.json", "conformance-operator.json"])
+    await copyFile(join(MAIN_STATE, "declarations", name), join(STATE, "declarations", name));
+}
 
 // The owner is the run's own wallet. The launcher generated a key for this boot; it signs the master-key message
 // here and the server takes its owner from that signature. Vana Account's page signs for the same wallet in the
 // headless browser, so the server verifies a real owner signature. The key authorizes nothing beyond this process
 // and its temp state directory.
-const OWNER_KEY = process.env.PDPP_VANA_OWNER_KEY;
+const OWNER_KEY = clockState ? generatePrivateKey() : process.env.PDPP_VANA_OWNER_KEY;
 if (!OWNER_KEY) throw new Error("PDPP_VANA_OWNER_KEY is not set: boot through scripts/vana-target.sh up.");
 process.env.VANA_MASTER_KEY_SIGNATURE = await privateKeyToAccount(OWNER_KEY as \`0x\${string}\`).signMessage({
   message: "vana-master-key-v1",
@@ -559,7 +594,7 @@ process.env.VANA_MASTER_KEY_SIGNATURE = await privateKeyToAccount(OWNER_KEY as \
 // from the environment by bootstrap.ts, which mounts POST /pdpp/declarations
 // only when one is present -- a submission surface with no credential fails
 // open, so the server declines to offer it at all.
-process.env.PS_ACCESS_TOKEN = "$OPERATOR_TOKEN";
+if (!clockState) process.env.PS_ACCESS_TOKEN = "$OPERATOR_TOKEN";
 
 const SOURCE_ID = "$SOURCE_ID";
 const CLIENT_ID = "$CLIENT_ID";
@@ -883,10 +918,18 @@ const config = ServerConfigSchema.parse({
 const ctx = await createServer(config, {
   serverDir: STATE,
   dataDir: join(STATE, "data"),
+  ...(managedClock && {
+    now: managedClock,
+    outboundFetch: async () => { throw new Error("Outbound calls are not available in the clock fixture"); },
+  }),
 });
+if (clockState) {
+  if (!ctx.serverOwner) throw new Error("Missing the synthetic clock fixture owner");
+  await ctx.accountModeAuthority.submitEvidence({ owner: ctx.serverOwner, state: "off" });
+}
 
 let bound: AddressInfo | undefined;
-await listenHttpServer({
+const listener = await listenHttpServer({
   fetch: ctx.app.fetch,
   port: PORT,
   hostname: "127.0.0.1",
@@ -895,9 +938,30 @@ await listenHttpServer({
   },
 });
 
-// The owner credential is minted fresh at every boot, so it is printed for the
-// launcher to capture rather than persisted anywhere in the repository.
-console.log(
+if (clockState) {
+  let stopping = false;
+  const stop = () => {
+    if (stopping) return;
+    stopping = true;
+    void (async () => {
+      await new Promise<void>((ok) => listener.close(() => ok()));
+      await ctx.cleanup();
+    })().then(() => process.exit(0), () => process.exit(1));
+  };
+  process.once("SIGTERM", stop);
+  process.once("disconnect", stop);
+  if (!process.connected) stop();
+  else process.send?.({
+    ready: true,
+    baseUrl: \`http://127.0.0.1:\${bound?.port ?? PORT}\`,
+    ownerBootstrapToken: ctx.devToken,
+    clientId: CLIENT_ID,
+    redirectUri: REDIRECT,
+    sourceId: SOURCE_ID,
+  });
+} else {
+  // The main launcher's existing private readiness record.
+  console.log(
   JSON.stringify({
     ready: true,
     baseUrl: \`http://127.0.0.1:\${bound?.port ?? PORT}\`,
@@ -909,7 +973,17 @@ console.log(
     sourceId: SOURCE_ID,
   })
 );
+}
 BOOT
+
+  # Only offer the second boot when the exact built checkout exposes a code clock.
+  # Older pins keep their current launcher and named missing-fixture result.
+  if grep -Fq 'now?: () => Date;' "$RUN_DIR/packages/server/src/bootstrap.ts"; then
+    write_private "$RUN_DIR/$CLOCK_BOOT_FILE_NAME" <<'CLOCK_BOOT' || die "could not write the clock boot file."
+process.argv.splice(2, 0, "--disposable-clock");
+await import("./pdpp-conformance-boot.mts");
+CLOCK_BOOT
+  fi
 }
 
 # Poll for the readiness line the boot file prints, rather than sleeping a fixed
@@ -1015,6 +1089,9 @@ write_target_env() {
     # authorization server (/pdpp/v1) and the resource server (/v1). The suite hashes it
     # as the evidence that the deployment is co-located.
     printf 'export PDPP_VANA_ROLE_MANIFEST=%q\n' "$RUN_DIR/$BOOT_FILE_NAME"
+    if [ -f "$RUN_DIR/$CLOCK_BOOT_FILE_NAME" ]; then
+      printf 'export PDPP_VANA_CLOCK_BOOT=%q\n' "$RUN_DIR/$CLOCK_BOOT_FILE_NAME"
+    fi
   } | write_private "$ENV_FILE"
 }
 

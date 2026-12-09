@@ -8,14 +8,14 @@
 
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { resolve } from "node:path";
+import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { ApplicabilityDeclarations, TargetAdapter } from "@pdpp/conformance-suite";
 import type { VanaPsConfig } from "./vana-ps-adapter.ts";
 import { VanaPsAdapter } from "./vana-ps-adapter.ts";
 import { vanaFamiliesWithSetup } from "./vana-ps-families.ts";
 import { vanaOperatorHttpFixture } from "./vana-ps-http.ts";
-import { vanaLifecycleDeployment } from "./vana-ps-lifecycle.ts";
+import { vanaClockFixtures, vanaLifecycleDeployment } from "./vana-ps-lifecycle.ts";
 import { vanaRecordOperatorFixture } from "./vana-ps-operator.ts";
 import { OwnerPage } from "./vana-ps-page.ts";
 
@@ -126,14 +126,30 @@ export function createVanaTarget(configPath: string, env: NodeJS.ProcessEnv = pr
   // The resources family seeds its fixture through the server's routes once, before any case runs.
   const applicability = vanaTopology(env.PDPP_VANA_ROLE_MANIFEST);
   const teardown = adapter.teardown.bind(adapter);
+  const clockBoot = env.PDPP_VANA_CLOCK_BOOT;
+  const roleManifest = env.PDPP_VANA_ROLE_MANIFEST;
+  const clocks = clockBoot && roleManifest &&
+    resolve(clockBoot) === resolve(dirname(roleManifest), "pdpp-conformance-clock-boot.mts")
+      ? vanaClockFixtures(clockBoot, config)
+      : undefined;
+  const clockedFamilies = clocks && families.tokens
+    ? { ...families, tokens: { ...families.tokens, openOwnerLifecycle: clocks.openOwner } }
+    : families;
   return Object.assign(adapter, {
     ...(applicability ? { applicability } : {}),
     teardown: async () => {
-      await page?.close();
-      return await teardown();
+      try {
+        await clocks?.close();
+      } finally {
+        try {
+          await page?.close();
+        } finally {
+          await teardown();
+        }
+      }
     },
-    families,
-    lifecycleDeployment: vanaLifecycleDeployment(),
+    families: clockedFamilies,
+    lifecycleDeployment: vanaLifecycleDeployment(clocks?.open),
     operatorHttpFixture: vanaOperatorHttpFixture({ baseUrl: config.baseUrl, browserOrigin: accountOrigin }),
     recordOperatorFixture: vanaRecordOperatorFixture({
       baseUrl: config.baseUrl,

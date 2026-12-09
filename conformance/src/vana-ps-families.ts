@@ -73,7 +73,7 @@ export interface VanaFamilyConfig {
 export const VANA_SERVER_LIMITS: readonly string[] = [
   "One owner, one instance per source, single process. Introspection is the owner-authenticated co-located route.",
   "The authorization journey is a session (authorize, review, approve, PKCE exchange); the server publishes no RFC 9126 pushed-authorization endpoint.",
-  "No clock, crash or restart control is offered by the server; none is supplied.",
+  "The main server has no clock control. The launcher can provide a separate clocked lifecycle process; no crash or restart control is supplied.",
 ];
 
 /**
