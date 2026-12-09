@@ -560,7 +560,7 @@ write_boot_file() {
 // own verified recipe: a declaration file, a pre-registered client whose
 // redirect_uri matches exactly, a data_files scope row per stream, and the
 // owner signature. Nothing about the server is modified.
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { copyFile, mkdir, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { createServer as reservePort, type AddressInfo } from "node:net";
@@ -584,7 +584,16 @@ const managedClock = clockState
     }
   : undefined;
 
+// A disposable server that the kit stops and starts again on the same state directory (the lifecycle restart)
+// keeps its address: the first boot records the port it chose, and a later boot of that directory reuses it.
 async function chooseLoopbackPort(): Promise<number> {
+  const recorded = join(STATE, "loopback.port");
+  if (existsSync(recorded)) {
+    const previous = Number(readFileSync(recorded, "utf8").trim());
+    if (!Number.isInteger(previous) || previous < 1 || previous > 65535)
+      throw new Error("Invalid disposable loopback port");
+    return previous;
+  }
   const socket = reservePort();
   await new Promise<void>((ok, fail) => {
     socket.once("error", fail);
@@ -592,12 +601,13 @@ async function chooseLoopbackPort(): Promise<number> {
   });
   const port = (socket.address() as AddressInfo).port;
   await new Promise<void>((ok, fail) => socket.close((err) => err ? fail(err) : ok()));
+  writeFileSync(recorded, String(port) + "\n", { mode: 0o600 });
   return port;
 }
 
 const PORT = clockState ? await chooseLoopbackPort() : $PORT;
 if (clockState) {
-  await mkdir(join(STATE, "declarations"));
+  await mkdir(join(STATE, "declarations"), { recursive: true });
   for (const name of ["conformance-notes.json", "conformance-selection.json", "conformance-operator.json", "conformance-seed.json", "conformance-blobhttp.json"])
     await copyFile(join(MAIN_STATE, "declarations", name), join(STATE, "declarations", name));
 }
@@ -606,7 +616,18 @@ if (clockState) {
 // here and the server takes its owner from that signature. Vana Account's page signs for the same wallet in the
 // headless browser, so the server verifies a real owner signature. The key authorizes nothing beyond this process
 // and its temp state directory.
-const OWNER_KEY = clockState ? generatePrivateKey() : process.env.PDPP_VANA_OWNER_KEY;
+// The disposable server keeps one owner wallet for the life of its state directory, so a restart on that directory
+// is the same owner. The key file is mode 0600 in the launcher-owned temp directory and is removed with it.
+const clockOwnerKeyFile = clockState ? join(STATE, "owner.key") : undefined;
+const OWNER_KEY = clockOwnerKeyFile
+  ? existsSync(clockOwnerKeyFile)
+    ? readFileSync(clockOwnerKeyFile, "utf8").trim()
+    : (() => {
+        const key = generatePrivateKey();
+        writeFileSync(clockOwnerKeyFile, key + "\n", { mode: 0o600 });
+        return key;
+      })()
+  : process.env.PDPP_VANA_OWNER_KEY;
 if (!OWNER_KEY) throw new Error("PDPP_VANA_OWNER_KEY is not set: boot through scripts/vana-target.sh up.");
 process.env.VANA_MASTER_KEY_SIGNATURE = await privateKeyToAccount(OWNER_KEY as \`0x\${string}\`).signMessage({
   message: "vana-master-key-v1",
