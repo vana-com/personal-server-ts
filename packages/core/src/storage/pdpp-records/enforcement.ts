@@ -22,6 +22,13 @@ import type { StreamDeclaration } from "./stream-declaration.js";
 export interface ResolvedReadScope {
   instanceIds: string[];
   fields?: string[];
+  /**
+   * Owner reads only: the fields one instance's rows are served with, from the
+   * declaration that governs that instance. Set by the read after it resolves
+   * its projection (`resolveOwnerProjection`); `fields` stays the request-level
+   * list that binds cursors.
+   */
+  fieldsFor?: (instance: string) => string[] | undefined;
   streamGrant?: StreamGrant; // undefined for owner tokens (no grant)
   /** Core v0.1 sparse-read floor, capped by the frozen grant fields. */
   schemaRequiredFloor: boolean;

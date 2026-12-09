@@ -5,7 +5,7 @@ import {
   localRecord,
   localRecordJson,
   servedRecordJson,
-  ownerViewFields,
+  resolveOwnerProjection,
   createCursorSeal,
   type ServedRow,
   refuseLegacyWrite,
@@ -712,6 +712,10 @@ export function pdppRecordsRoutes(deps: PdppRecordsRouteDeps): Hono {
     const { stream, scope, instanceIds, query, sort } = plan;
     const { limit, clamped, order, cursor } = query;
     const fields = scope.fields;
+    // An owner's rows take the required fields of their own instance's
+    // declaration (resolveOwnerProjection); a client's come from its grant.
+    const fieldsOf = (instance: string) =>
+      scope.fieldsFor?.(instance) ?? fields;
     const tokenKind = context.tokenKind === "owner" ? "owner" : "client";
     const meta = clamped
       ? {
@@ -764,7 +768,7 @@ export function pdppRecordsRoutes(deps: PdppRecordsRouteDeps): Hono {
           servedRecordJson(
             stream,
             asClientRow(context, toServedRow(row)),
-            fields,
+            fieldsOf(row.instance),
             tokenKind,
             plan.blobBase,
           ),
@@ -795,7 +799,7 @@ export function pdppRecordsRoutes(deps: PdppRecordsRouteDeps): Hono {
         servedRecordJson(
           stream,
           asClientRow(context, toServedRow(row)),
-          fields,
+          fieldsOf(row.instance),
           tokenKind,
           plan.blobBase,
         ),
@@ -1465,12 +1469,7 @@ export function pdppRecordsRoutes(deps: PdppRecordsRouteDeps): Hono {
         stream,
         // Looked up after the client's field check (RS item 32).
         () => readDeclaration(context!, stream).declaration,
-        tokenKind === "owner"
-          ? (ownerViewFields(
-              readDeclaration(context!, stream).declaration,
-              query.view,
-            ) ?? query.fields)
-          : query.fields,
+        tokenKind === "owner" ? undefined : query.fields,
       );
       const { ownerInstanceIds } =
         tokenKind === "owner"
@@ -1485,6 +1484,21 @@ export function pdppRecordsRoutes(deps: PdppRecordsRouteDeps): Hono {
           ? undefined
           : storedInstanceFor(context!, query.instanceId),
       );
+      // An owner's projection comes from the declaration of the instance the
+      // record belongs to, not from the first candidate source.
+      const ownerProjection =
+        tokenKind === "owner"
+          ? resolveOwnerProjection({
+              instanceIds: effectiveInstanceIds,
+              declarationFor: (instance) =>
+                deps.declarations.forInstance(instance, stream),
+              fallback: readDeclaration(context!, stream).declaration,
+              fields: query.fields,
+              view: query.view,
+            })
+          : undefined;
+      const fieldsOf = (instance: string) =>
+        ownerProjection ? ownerProjection.fieldsFor(instance) : scope.fields;
       if (context!.tokenKind === "client") {
         requireRegisteredConnections(effectiveInstanceIds);
       }
@@ -1529,7 +1543,7 @@ export function pdppRecordsRoutes(deps: PdppRecordsRouteDeps): Hono {
           localRecordJson(
             stream,
             asClientRow(context!, found),
-            scope.fields,
+            fieldsOf(found.instance),
             tokenKind,
             blobBaseFor(c, deps.publicOrigin),
           ),
@@ -1560,7 +1574,7 @@ export function pdppRecordsRoutes(deps: PdppRecordsRouteDeps): Hono {
         servedRecordJson(
           stream,
           asClientRow(context!, toServedRow(found)),
-          scope.fields,
+          fieldsOf(found.instance),
           tokenKind,
           blobBaseFor(c, deps.publicOrigin),
         ),

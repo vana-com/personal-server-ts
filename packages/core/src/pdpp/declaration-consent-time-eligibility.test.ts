@@ -44,12 +44,21 @@ function normativeDocument(dateProperty?: Record<string, unknown>): string {
 
 describe("AS-27a: a declaration naming an ineligible consent_time_field is refused", () => {
   it.each([
-    ["an integer field carrying a date annotation", { type: "integer", format: "date" }],
+    [
+      "an integer field carrying a date annotation",
+      { type: "integer", format: "date" },
+    ],
     ["an epoch integer", { type: "integer" }],
     ["a string with no temporal format", { type: "string" }],
-    ["a string with a non-temporal format", { type: "string", format: "email" }],
+    [
+      "a string with a non-temporal format",
+      { type: "string", format: "email" },
+    ],
     ["a field with no type or format", {}],
-    ["a number that allows null", { type: ["number", "null"], format: "date-time" }],
+    [
+      "a number that allows null",
+      { type: ["number", "null"], format: "date-time" },
+    ],
   ])("refuses %s", (_name, property) => {
     const parsed = parseDeclaration(normativeDocument(property), SOURCE_ID);
     expect(parsed.ok).toBe(false);
@@ -60,7 +69,10 @@ describe("AS-27a: a declaration naming an ineligible consent_time_field is refus
   it.each([
     ["a date-time string", { type: "string", format: "date-time" }],
     ["a date string", { type: "string", format: "date" }],
-    ["a date-time string that allows null", { type: ["string", "null"], format: "date-time" }],
+    [
+      "a date-time string that allows null",
+      { type: ["string", "null"], format: "date-time" },
+    ],
   ])("accepts %s", (_name, property) => {
     const parsed = parseDeclaration(normativeDocument(property), SOURCE_ID);
     expect(parsed.ok).toBe(true);
