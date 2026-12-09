@@ -484,6 +484,19 @@ async function startPersonalServerLite(params: {
       dataReadPolicyPorts: {
         authSessionVerifier: policyGateway,
         grantVerifier: policyGateway,
+        // Dev script only: the gateway here is an in-process fake whose grant
+        // rows carry no real owner signature. Production runtimes wire
+        // createGrantAuthenticity (spec/grant-read/); never copy this stub.
+        grantAuthenticity: {
+          assertOwnerSigned: async (grant) => ({
+            grantorAddress: grant.grantorAddress as `0x${string}`,
+            granteeId: grant.granteeId as `0x${string}`,
+            scopes: grant.scopes,
+            grantVersion: BigInt(grant.grantVersion ?? "1"),
+            expiresAt: 0n,
+            signer: grant.grantorAddress as `0x${string}`,
+          }),
+        },
       },
     }),
   });

@@ -27,6 +27,20 @@ export type {
 
 export { gatewayGrantLiveness } from "./gateway-grant.js";
 
+// The PS checks the owner's signature on gateway grant rows itself, with a
+// local version floor (spec/grant-read/).
+export {
+  createGrantAuthenticity,
+  createInMemoryGrantFloorStore,
+  createKvGrantFloorStore,
+  type GrantAuthenticityOptions,
+  type GrantAuthenticityPort,
+  type GrantFloor,
+  type GrantFloorKv,
+  type GrantFloorStore,
+  type VerifiedGrantRegistration,
+} from "./owner-signed-grant.js";
+
 // §6 — the PDPP↔chain grant binding. Keyed by existing chain permission
 // identity; adds no field to any signed struct.
 export {

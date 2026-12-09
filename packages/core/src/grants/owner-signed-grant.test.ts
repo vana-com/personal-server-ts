@@ -1,0 +1,386 @@
+/**
+ * The PS checks the user's signature on a gateway grant row itself, and keeps
+ * a local version floor so a lying gateway cannot roll a grant back.
+ * Invariants and the TLA+ model: spec/grant-read/.
+ */
+import { describe, expect, it } from "vitest";
+import { privateKeyToAccount } from "viem/accounts";
+import type { GatewayGrantResponse } from "@opendatalabs/vana-sdk/browser";
+import {
+  GRANT_REGISTRATION_TYPES,
+  GRANT_REVOCATION_TYPES,
+  grantRegistrationDomain,
+  grantRevocationDomain,
+} from "@opendatalabs/vana-sdk/browser";
+import {
+  createGrantAuthenticity,
+  createInMemoryGrantFloorStore,
+} from "./owner-signed-grant.js";
+import {
+  GrantRevokedError,
+  GrantExpiredError,
+  InvalidSignatureError,
+  ProtocolError,
+} from "../errors/catalog.js";
+
+const OWNER = privateKeyToAccount(`0x${"11".repeat(32)}`);
+const SERVER = privateKeyToAccount(`0x${"22".repeat(32)}`); // this PS's key
+const OTHER_SERVER = privateKeyToAccount(`0x${"33".repeat(32)}`);
+const STRANGER = privateKeyToAccount(`0x${"44".repeat(32)}`);
+const GRANTEE = `0x${"ab".repeat(32)}` as const;
+const GRANT_ID = `0x${"cd".repeat(32)}` as const;
+
+const CONFIG = {
+  chainId: 14800,
+  contracts: {
+    dataRegistry: "0x8f1eFCdff3d0d5BB535e32620721c7EBed151867",
+    dataPortabilityPermissions: "0x4d3FA76064D88e0454cFc4CaD7e5FeC3e3124011",
+    dataPortabilityServer: "0xCae2CE0e9caa6643ed28186cF57bd40Bd9E17Eab",
+    dataPortabilityGrantees: "0x8325C0A0948483EdA023A1A2Fd895e62C5131234",
+  },
+} as const;
+
+type Signer = typeof OWNER;
+
+interface RegFields {
+  scopes: string[];
+  grantVersion: bigint;
+  expiresAt: bigint; // 0 = never
+}
+
+async function signReg(
+  signer: Signer,
+  f: RegFields,
+  config:
+    | typeof CONFIG
+    | { chainId: number; contracts: typeof CONFIG.contracts } = CONFIG,
+): Promise<`0x${string}`> {
+  return signer.signTypedData({
+    domain: grantRegistrationDomain(config as never),
+    types: GRANT_REGISTRATION_TYPES,
+    primaryType: "GrantRegistration",
+    message: {
+      grantorAddress: OWNER.address,
+      granteeId: GRANTEE,
+      scopes: f.scopes,
+      grantVersion: f.grantVersion,
+      expiresAt: f.expiresAt,
+    },
+  });
+}
+
+async function signRev(signer: Signer, grantVersion: bigint) {
+  return signer.signTypedData({
+    domain: grantRevocationDomain(CONFIG as never),
+    types: GRANT_REVOCATION_TYPES,
+    primaryType: "GrantRevocation",
+    message: { grantorAddress: OWNER.address, grantId: GRANT_ID, grantVersion },
+  });
+}
+
+function row(
+  f: RegFields,
+  signature: string | undefined,
+  extra: Partial<GatewayGrantResponse> & Record<string, unknown> = {},
+): GatewayGrantResponse {
+  return {
+    id: GRANT_ID,
+    grantorAddress: OWNER.address,
+    granteeId: GRANTEE,
+    scopes: f.scopes,
+    status: "confirmed",
+    addedAt: "2026-12-01T00:00:00.000Z",
+    expiresAt:
+      f.expiresAt === 0n
+        ? null
+        : new Date(Number(f.expiresAt) * 1000).toISOString(),
+    expired: false,
+    revokedAt: null,
+    revocationSignature: null,
+    paymentStatus: "paid",
+    paidAt: null,
+    paidBy: null,
+    grantVersion: f.grantVersion.toString(),
+    settleTxHash: null,
+    settleSubmittedAt: null,
+    revocationTxHash: null,
+    revocationSubmittedAt: null,
+    fee: {
+      asset: "0x0",
+      registrationFee: "0",
+      dataAccessFee: "0",
+      totalDue: "0",
+    },
+    ...(signature === undefined ? {} : { signature }),
+    ...extra,
+  } as GatewayGrantResponse;
+}
+
+const NOW_MS = Date.parse("2026-12-09T12:00:00Z");
+
+function make(opts: { delegates?: `0x${string}`[] } = {}) {
+  const floors = createInMemoryGrantFloorStore();
+  const auth = createGrantAuthenticity({
+    gatewayConfig: CONFIG as never,
+    delegates: opts.delegates ?? [SERVER.address],
+    floors,
+    nowMs: () => NOW_MS,
+  });
+  return { auth, floors };
+}
+
+const V1: RegFields = {
+  scopes: ["chatgpt.conversations"],
+  grantVersion: 1n,
+  expiresAt: 0n,
+};
+
+describe("createGrantAuthenticity — signature (NoForgedGrant)", () => {
+  it("accepts a row the owner signed and returns the signed fields", async () => {
+    const { auth } = make();
+    const verified = await auth.assertOwnerSigned(
+      row(V1, await signReg(OWNER, V1)),
+      OWNER.address,
+    );
+    expect(verified.scopes).toEqual(["chatgpt.conversations"]);
+    expect(verified.grantVersion).toBe(1n);
+    expect(verified.signer.toLowerCase()).toBe(OWNER.address.toLowerCase());
+  });
+
+  it("accepts a row signed by this server's own key (MCP-created grants)", async () => {
+    const { auth } = make();
+    await expect(
+      auth.assertOwnerSigned(row(V1, await signReg(SERVER, V1)), OWNER.address),
+    ).resolves.toBeTruthy();
+  });
+
+  it("refuses a row with no signature (today's gateway forgery)", async () => {
+    const { auth } = make();
+    await expect(
+      auth.assertOwnerSigned(row(V1, undefined), OWNER.address),
+    ).rejects.toBeInstanceOf(InvalidSignatureError);
+  });
+
+  it("refuses a malformed signature without throwing a non-protocol error", async () => {
+    const { auth } = make();
+    const err = await auth
+      .assertOwnerSigned(row(V1, "0xdeadbeef"), OWNER.address)
+      .catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(InvalidSignatureError);
+  });
+
+  it("refuses a row signed by a stranger", async () => {
+    const { auth } = make();
+    await expect(
+      auth.assertOwnerSigned(
+        row(V1, await signReg(STRANGER, V1)),
+        OWNER.address,
+      ),
+    ).rejects.toBeInstanceOf(InvalidSignatureError);
+  });
+
+  it("refuses a row signed by another of the owner's servers that this PS does not accept", async () => {
+    const { auth } = make();
+    await expect(
+      auth.assertOwnerSigned(
+        row(V1, await signReg(OTHER_SERVER, V1)),
+        OWNER.address,
+      ),
+    ).rejects.toBeInstanceOf(InvalidSignatureError);
+  });
+
+  it("refuses when the gateway widens the scopes under a valid signature", async () => {
+    const { auth } = make();
+    const sig = await signReg(OWNER, V1);
+    const widened = row(
+      { ...V1, scopes: ["chatgpt.conversations", "gmail.messages"] },
+      sig,
+    );
+    await expect(
+      auth.assertOwnerSigned(widened, OWNER.address),
+    ).rejects.toBeInstanceOf(InvalidSignatureError);
+  });
+
+  it("refuses when the gateway extends the expiry under a valid signature", async () => {
+    const { auth } = make();
+    const f = { ...V1, expiresAt: BigInt(NOW_MS / 1000 + 60) };
+    const sig = await signReg(OWNER, f);
+    const extended = row({ ...f, expiresAt: f.expiresAt + 86_400n }, sig);
+    await expect(
+      auth.assertOwnerSigned(extended, OWNER.address),
+    ).rejects.toBeInstanceOf(InvalidSignatureError);
+  });
+
+  it("refuses when the gateway swaps the grantee under a valid signature", async () => {
+    const { auth } = make();
+    const sig = await signReg(OWNER, V1);
+    const swapped = row(V1, sig, { granteeId: `0x${"ef".repeat(32)}` });
+    await expect(
+      auth.assertOwnerSigned(swapped, OWNER.address),
+    ).rejects.toBeInstanceOf(InvalidSignatureError);
+  });
+
+  it("refuses a signature made for another chain (replay across deployments)", async () => {
+    const { auth } = make();
+    const sig = await signReg(OWNER, V1, { ...CONFIG, chainId: 1480 });
+    await expect(
+      auth.assertOwnerSigned(row(V1, sig), OWNER.address),
+    ).rejects.toBeInstanceOf(InvalidSignatureError);
+  });
+
+  it("refuses a signature made for another permissions contract", async () => {
+    const { auth } = make();
+    const sig = await signReg(OWNER, V1, {
+      ...CONFIG,
+      contracts: {
+        ...CONFIG.contracts,
+        dataPortabilityPermissions:
+          "0x0000000000000000000000000000000000000001",
+      },
+    });
+    await expect(
+      auth.assertOwnerSigned(row(V1, sig), OWNER.address),
+    ).rejects.toBeInstanceOf(InvalidSignatureError);
+  });
+
+  it("refuses a row for a different owner even if that owner signed it", async () => {
+    const { auth } = make();
+    const sig = await signReg(OWNER, V1);
+    await expect(
+      auth.assertOwnerSigned(row(V1, sig), STRANGER.address),
+    ).rejects.toBeInstanceOf(ProtocolError);
+  });
+
+  it("refuses a sub-second expiry the gateway never writes (cannot stretch a deadline by <1s)", async () => {
+    const { auth } = make();
+    const exp = BigInt(Math.floor(NOW_MS / 1000)); // expired exactly now
+    const f = { ...V1, expiresAt: exp };
+    const sig = await signReg(OWNER, f);
+    // Same whole second as signed (so the signature checks), plus 900 ms.
+    const fractional = row(f, sig, {
+      expiresAt: new Date(Number(exp) * 1000 + 900).toISOString(),
+    });
+    await expect(
+      auth.assertOwnerSigned(fractional, OWNER.address),
+    ).rejects.toBeInstanceOf(InvalidSignatureError);
+  });
+
+  it("refuses a grant whose signed expiry has passed on this server's clock", async () => {
+    const { auth } = make();
+    const f = { ...V1, expiresAt: BigInt(Math.floor(NOW_MS / 1000)) };
+    await expect(
+      auth.assertOwnerSigned(row(f, await signReg(OWNER, f)), OWNER.address),
+    ).rejects.toBeInstanceOf(GrantExpiredError);
+  });
+});
+
+describe("createGrantAuthenticity — version floor (NoRollback)", () => {
+  it("refuses a revoked row, and a valid revocation raises the floor", async () => {
+    const { auth, floors } = make();
+    const revoked = row({ ...V1, grantVersion: 2n }, await signReg(OWNER, V1), {
+      revokedAt: "2026-12-05T00:00:00.000Z",
+      revocationSignature: await signRev(OWNER, 2n),
+    });
+    await expect(
+      auth.assertOwnerSigned(revoked, OWNER.address),
+    ).rejects.toBeInstanceOf(GrantRevokedError);
+    expect((await floors.get(OWNER.address, GRANTEE))?.revokedVersion).toBe(2n);
+  });
+
+  it("after seeing the revocation, refuses the gateway replaying the old signed grant", async () => {
+    const { auth } = make();
+    const v1 = row(V1, await signReg(OWNER, V1));
+    await auth.assertOwnerSigned(v1, OWNER.address);
+    const revoked = row({ ...V1, grantVersion: 2n }, await signReg(OWNER, V1), {
+      revokedAt: "2026-12-05T00:00:00.000Z",
+      revocationSignature: await signRev(OWNER, 2n),
+    });
+    await auth.assertOwnerSigned(revoked, OWNER.address).catch(() => undefined);
+    await expect(
+      auth.assertOwnerSigned(v1, OWNER.address),
+    ).rejects.toBeInstanceOf(GrantRevokedError);
+  });
+
+  it("refuses a losing-race registration signed AT the revocation's version", async () => {
+    // A second device signed v2 while the owner revoked at v2; the gateway
+    // refused the stale registration (409), but the signature exists. Found by
+    // the model (cfg/10-mutant-rev-ge) and the trace test, not by hand.
+    const { auth } = make();
+    const revoked = row({ ...V1, grantVersion: 2n }, await signReg(OWNER, V1), {
+      revokedAt: "2026-12-05T00:00:00.000Z",
+      revocationSignature: await signRev(OWNER, 2n),
+    });
+    await auth.assertOwnerSigned(revoked, OWNER.address).catch(() => undefined);
+    const raced = { ...V1, grantVersion: 2n };
+    await expect(
+      auth.assertOwnerSigned(
+        row(raced, await signReg(OWNER, raced)),
+        OWNER.address,
+      ),
+    ).rejects.toBeInstanceOf(GrantRevokedError);
+  });
+
+  it("accepts a re-approval signed above the revocation", async () => {
+    const { auth } = make();
+    const revoked = row({ ...V1, grantVersion: 2n }, await signReg(OWNER, V1), {
+      revokedAt: "2026-12-05T00:00:00.000Z",
+      revocationSignature: await signRev(OWNER, 2n),
+    });
+    await auth.assertOwnerSigned(revoked, OWNER.address).catch(() => undefined);
+    const v3 = { ...V1, grantVersion: 3n };
+    await expect(
+      auth.assertOwnerSigned(row(v3, await signReg(OWNER, v3)), OWNER.address),
+    ).resolves.toBeTruthy();
+  });
+
+  it("does not raise the floor for a revocation with a bad signature (gateway cannot inflate it)", async () => {
+    const { auth, floors } = make();
+    const revoked = row({ ...V1, grantVersion: 9n }, await signReg(OWNER, V1), {
+      revokedAt: "2026-12-05T00:00:00.000Z",
+      revocationSignature: await signRev(STRANGER, 9n),
+    });
+    await expect(
+      auth.assertOwnerSigned(revoked, OWNER.address),
+    ).rejects.toBeInstanceOf(GrantRevokedError);
+    expect(await floors.get(OWNER.address, GRANTEE)).toBeNull();
+  });
+
+  it("after seeing a narrower newer grant, refuses the older wider one (scope downgrade)", async () => {
+    const { auth } = make();
+    const wide: RegFields = {
+      scopes: ["a.x", "b.y"],
+      grantVersion: 1n,
+      expiresAt: 0n,
+    };
+    const narrow: RegFields = {
+      scopes: ["a.x"],
+      grantVersion: 2n,
+      expiresAt: 0n,
+    };
+    await auth.assertOwnerSigned(
+      row(narrow, await signReg(OWNER, narrow)),
+      OWNER.address,
+    );
+    await expect(
+      auth.assertOwnerSigned(
+        row(wide, await signReg(OWNER, wide)),
+        OWNER.address,
+      ),
+    ).rejects.toBeInstanceOf(GrantRevokedError);
+  });
+
+  it("keys the floor by (owner, grantee), so a different grant id cannot dodge it", async () => {
+    const { auth } = make();
+    const revoked = row({ ...V1, grantVersion: 2n }, await signReg(OWNER, V1), {
+      revokedAt: "2026-12-05T00:00:00.000Z",
+      revocationSignature: await signRev(OWNER, 2n),
+    });
+    await auth.assertOwnerSigned(revoked, OWNER.address).catch(() => undefined);
+    const otherId = row(V1, await signReg(OWNER, V1), {
+      id: `0x${"99".repeat(32)}`,
+    });
+    await expect(
+      auth.assertOwnerSigned(otherId, OWNER.address),
+    ).rejects.toBeInstanceOf(GrantRevokedError);
+  });
+});

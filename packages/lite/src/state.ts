@@ -29,7 +29,9 @@ export type PsLiteStateKey =
   | `additions-deletion-v1:${string}`
   | "derivative-questions-v1"
   | "replication-door-v1"
-  | `seed-v1:${string}`;
+  | `seed-v1:${string}`
+  /** Grant version floor per (owner, grantee); see core grants/owner-signed-grant. */
+  | `grant-version-floor-v1:${string}`;
 
 /** Implementations must settle on abort and prevent late mutations. */
 export interface PsLiteBoundedStateStore {
