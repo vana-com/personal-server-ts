@@ -14,6 +14,7 @@ import type { ApplicabilityDeclarations, TargetAdapter } from "@pdpp/conformance
 import { SELECTION_FIXTURE } from "@pdpp/conformance-suite";
 import type { VanaPsConfig } from "./vana-ps-adapter.ts";
 import { VanaPsAdapter } from "./vana-ps-adapter.ts";
+import { vanaProviderNativeResource } from "./vana-ps-a5-decl-trust.ts";
 import { vanaFamiliesWithSetup } from "./vana-ps-families.ts";
 import { vanaInapplicable } from "./vana-ps-inapplicable.ts";
 import { vanaFieldRefusalFixture, withExcludedBlobs, withProjectionCaptures, withTimeBoundGrant } from "./vana-ps-blobhttp.ts";
@@ -226,7 +227,8 @@ export function createVanaTarget(configPath: string, env: NodeJS.ProcessEnv = pr
     stream: { name: stream.name, fields: stream.fields },
     tunnelCommand: env.PDPP_VANA_CLIENT_DOCUMENT_TUNNEL,
   });
-  return Object.assign(adapter, {
+  const providerNative = vanaProviderNativeResource(config.baseUrl);
+  const target = Object.assign(adapter, {
     ...seed,
     ...hosted.members,
     ...views,
@@ -277,9 +279,11 @@ export function createVanaTarget(configPath: string, env: NodeJS.ProcessEnv = pr
       await prepare();
       const seeded = await setup();
       await passive.capture();
+      await providerNative.capture();
       return seeded;
     },
   });
+  return providerNative.attach(target);
 }
 
 /** The committed target configuration, beside this directory's src/. */
