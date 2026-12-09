@@ -27,6 +27,7 @@ import type {
 import { pdppRequest, ProductAnswer, requestCore, stop } from "@pdpp/conformance-suite";
 import { VanaPsAdapter, type VanaPsConfig } from "./vana-ps-adapter.ts";
 import { launchVanaClockProcess, type VanaClockProcess } from "./vana-ps-clock-process.ts";
+import { withRecipientRecords } from "./vana-ps-recipient-read.ts";
 import { vanaClientRoster, vanaLifecycleReads } from "./vana-ps-lifecycle-reads.ts";
 
 const CLOCK =
@@ -584,6 +585,15 @@ function fixtureFor(process: VanaClockProcess, config: VanaPsConfig & { readonly
       introspect: async (token) => (await adapter.coLocatedIntrospect(token))?.json,
       stream: stream.name,
     }),
+    // On this separate server the recipient's read needs a record to name: arrange one first (vana-ps-recipient-read.ts).
+    ...withRecipientRecords(
+      vanaLifecycleReads({ baseUrl: process.baseUrl, introspect: async (token) => (await adapter.coLocatedIntrospect(token))?.json, stream: stream.name }),
+      {
+        baseUrl: process.baseUrl, clientId: process.clientId, redirectUri: process.redirectUri, sourceId: process.sourceId,
+        stream, purposeCode: config.purposeCode ?? DEFAULT_PURPOSE, detailType: DATA_ACCESS_TYPE,
+        codeChallenge: PKCE_CHALLENGE, ownerToken: () => adapter.ownerToken(),
+      }
+    ),
     authorizeDetails: authorize,
     // Lifecycle recovery as the owner does it: the recovery detail, the owner's review and approval, the code exchange.
     recover: async (clientId, grants, options) => {
