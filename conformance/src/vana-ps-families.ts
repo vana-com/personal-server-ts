@@ -747,8 +747,11 @@ async function endGrant(
       body: new URLSearchParams({ grant_id: grantId, disposition }).toString(),
     });
     answered = response.status;
-    // The server answers a grant outside the token's source 403 or 404 (lifecycle.ts:1625-1626); the next source's token may serve it.
-    if (response.status === 403 || response.status === 404) {
+    // Only the server's 403 (a token scoped to another source) moves on to the next source. A 404 is passed through
+    // with its status and body: the server answers "grant not found" for a grant outside the token's scope and for one
+    // it does not hold alike (lifecycle.ts:1620-1621), so the body cannot prove a visibility race, and trying other
+    // sources after a 404 could let an acknowledgment under different authority hide the refusal under test.
+    if (response.status === 403) {
       continue;
     }
     const body = (await response.json().catch(() => undefined)) as { status?: unknown } | undefined;
