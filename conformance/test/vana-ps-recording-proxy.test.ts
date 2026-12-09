@@ -135,3 +135,37 @@ test("a request before the upstream is named fails alone", async () => {
     await proxy.close();
   }
 });
+
+test("an exchange the upstream never accepted has no forwardedAt; an accepted one has", async () => {
+  const up = await upstream();
+  const dead = await startRecordingProxy("http://127.0.0.1:1");
+  const live = await startRecordingProxy(up.url);
+  try {
+    await fetch(`${dead.url}/x`).catch(() => undefined);
+    assert.equal(dead.exchanges().length, 1);
+    assert.equal(dead.exchanges()[0]?.forwardedAt, undefined);
+    await (await fetch(`${live.url}/x`)).text();
+    assert.equal(typeof live.exchanges()[0]?.forwardedAt, "number");
+  } finally {
+    await dead.close();
+    await live.close();
+    up.close();
+  }
+});
+
+test("a held request is not forwarded until release", async () => {
+  const up = await upstream();
+  const proxy = await startRecordingProxy(up.url);
+  try {
+    const hold = proxy.hold((r) => r.path === "/h");
+    const pending = fetch(`${proxy.url}/h`, { method: "POST", body: "a=1" });
+    assert.equal(await hold.started, true);
+    assert.equal(proxy.exchanges()[0]?.forwardedAt, undefined);
+    await hold.release();
+    await (await pending).text();
+    assert.equal(typeof proxy.exchanges()[0]?.forwardedAt, "number");
+  } finally {
+    await proxy.close();
+    up.close();
+  }
+});

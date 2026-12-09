@@ -2,8 +2,9 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 // A forwarding proxy for a throwaway server. It touches no product code and none of the product's stored data.
-// It copies each request to the upstream server and each answer back to the caller, byte for byte, and keeps a
-// record of both. It never answers for the product: every status a case reads is the product's own.
+// It copies each request to the upstream server and each answer back to the caller (bodies whole; hop-by-hop fields
+// dropped; a length is added when the body was chunked), and keeps a record of both. `receivedAt` is ingress only;
+// `forwardedAt` is set once the upstream began to answer. It never answers for the product: every status a case reads is the product's own.
 //
 // `hold` pauses the next matching request after it arrives at the proxy and before it is forwarded, so a case can
 // act through an ordinary route while that request is still undecided. `release` forwards it unchanged.
@@ -17,7 +18,10 @@ export interface RecordedExchange {
   readonly path: string;
   readonly requestHeaders: IncomingHttpHeaders;
   readonly requestBody: Buffer;
+  /** When the request reached the proxy. This is ingress only: it says nothing about the server having seen it. */
   readonly receivedAt: number;
+  /** Absent until the upstream accepted the request (its answer began). A request that never reached it has none. */
+  readonly forwardedAt?: number;
   /** Absent until the upstream answered. */
   readonly status?: number;
   readonly responseHeaders?: IncomingHttpHeaders;
@@ -34,7 +38,7 @@ export interface RequestHold {
 export interface RecordingProxy {
   readonly url: string;
   readonly exchanges: () => readonly RecordedExchange[];
-  readonly hold: (match: (request: Pick<RecordedExchange, "method" | "path" | "requestBody">) => boolean, waitMs?: number) => RequestHold;
+  readonly hold: (match: (request: Pick<RecordedExchange, "method" | "path" | "requestHeaders" | "requestBody">) => boolean, waitMs?: number) => RequestHold;
   readonly close: () => Promise<void>;
 }
 
@@ -97,6 +101,7 @@ export async function startRecordingProxy(upstream: string | (() => string), por
         const out = httpRequest(
           { host: target.hostname, port: target.port, method, path, headers: forwardableRawHeaders(req.rawHeaders, body.length) },
           (answer) => {
+            entry.forwardedAt = Date.now();
             const parts: Buffer[] = [];
             answer.on("data", (chunk: Buffer) => parts.push(chunk));
             answer.on("end", () => {
@@ -113,7 +118,7 @@ export async function startRecordingProxy(upstream: string | (() => string), por
         out.on("error", () => { res.destroy(); });
         out.end(body);
       };
-      const index = pending.findIndex((hold) => hold.match({ method, path, requestBody: body }));
+      const index = pending.findIndex((hold) => hold.match({ method, path, requestHeaders: req.headers, requestBody: body }));
       if (index === -1) return forward();
       const [hold] = pending.splice(index, 1);
       hold?.arrived(forward);
