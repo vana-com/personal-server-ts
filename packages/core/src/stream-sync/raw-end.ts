@@ -31,6 +31,8 @@ export interface RawEndV1 {
   readonly lastBatch: number;
   readonly selectedStreams: readonly string[];
   readonly covered?: readonly string[];
+  /** Natural listing ends this run reached. Absent is unknown, not empty. */
+  readonly finished?: readonly string[];
   /** The connector's actual DONE, never a host-certified finish verdict.
    * Missing, cancelled and protocol-invalid DONE use the abort path.
    */
@@ -97,6 +99,7 @@ export function validateRawEnd(body: unknown): RawEndV1 {
   };
   const selected = names(body.selectedStreams);
   if (body.covered !== undefined) names(body.covered, selected);
+  if (body.finished !== undefined) names(body.finished, selected);
   names(body.preflightExcludedStreams, selected);
   names(body.invalidDetailCoverageStreams, selected);
   const map = (value: unknown): Record<string, unknown> => {

@@ -112,6 +112,25 @@ Run every R4 config separately and record parser status, actual invariant,
 trace and state counts. A syntax/type/runtime error is not a mutant success.
 Increase bounds only after this small set is validated.
 
+### Raw natural end evidence
+
+R4 now models the raw end evidence before applying the stream finish verdict.
+An absent `finished` uses the old verdict; a present list covers this stream
+only if it lists the stream and no skip, gap, preflight exclusion, invalid
+detail report, or failed stream blocks it. The list does not supply proof for
+omission replacement. An explicitly empty list is present but lists nothing.
+A covered stream may apply explicit deletes, and a failed DONE cannot save a
+cursor.
+
+Host TLC on 2026-12-09 (merged with `NoCursorPastDroppedDelete`): all four
+configs hold (R4-PROPOSED-checkpoint_window 126,836 distinct states,
+R4-PROPOSED-full_inventory 221,857, R4-TODAY-checkpoint_window 115,504,
+R4-TODAY-full_inventory 207,891), and every mutant m7-m13 still violates its
+invariant. Limit: `legacyCovered`, `blocked` and `finished` are free inputs to
+`EndFromRawEvidence`, not derived from model state, so these configs check the
+consequences of a covered verdict, not the covered rule itself. The rule is
+proved by the unit tests in `run-finish-plan.test.ts`.
+
 ### R4 host TLC results (2026-11-15)
 
 SANY: `BatchVisibilityR4.tla` parses (exit 0, no errors). Each config ran alone

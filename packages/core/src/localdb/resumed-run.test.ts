@@ -873,6 +873,64 @@ describe("a run resumed from a cursor read before it began", () => {
     }
   });
 
+  it.each([
+    {
+      label: "old covered claim",
+      evidence: { covered: ["items"] },
+      applies: true,
+    },
+    {
+      label: "finished despite covered being empty",
+      evidence: { covered: [], finished: ["items"] },
+      applies: true,
+    },
+    {
+      label: "none finished",
+      evidence: { covered: ["items"], finished: [] },
+      applies: false,
+    },
+  ])(
+    "resumes raw intake with $label and limits deletes to covered streams",
+    async ({ evidence, applies }) => {
+      const here = await open({ streams: ["items"] });
+      try {
+        await seeded(here);
+        await here.sync.intake.begin("run-2", {
+          ...connect,
+          selectedStreams: ["items"],
+          streams: [{ name: "items", resumed: true }],
+        });
+        await here.sync.intake.batch("run-2", {
+          batch: 0,
+          records: [{ stream: "items", op: "delete", data: { id: "one" } }],
+        });
+        const ended = await here.sync.intake.end("run-2", {
+          wireDialect: "connector-end-evidence/1",
+          lastBatch: 0,
+          selectedStreams: ["items"],
+          ...evidence,
+          done: { status: "succeeded" },
+          errors: [],
+          checkpoints: { items: { cursor: "c" } },
+          preflightExcludedStreams: [],
+          detailCoverage: {},
+          invalidDetailCoverageStreams: [],
+          wholeStreamEvidence: [],
+        });
+        expect(ended.coveredStreams).toEqual(applies ? ["items"] : []);
+        expect(ended.provenFullStreams).toEqual([]);
+        await here.sync.publish();
+        expect(await itemKeys(here)).toEqual(applies ? [] : ["one"]);
+        expect(
+          (await here.sync.intake.checkpoint?.("fixture"))?.streams.items
+            ?.state,
+        ).toEqual({ cursor: applies ? "c" : "a" });
+      } finally {
+        await here.sync.close();
+      }
+    },
+  );
+
   it("with the stream selected, as the host writes it, the same reconnect still saves no cursor and keeps the rows", async () => {
     const { here, elsewhere } = await deletedMeanwhile();
     try {

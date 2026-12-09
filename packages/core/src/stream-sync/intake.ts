@@ -287,6 +287,8 @@ export interface EndRequest {
   /** The connector's STATE per stream, as emitted. */
   readonly checkpoints: Readonly<Record<string, JsonValue>>;
   readonly lastBatch: number;
+  /** Raw V1 natural ends, independent of the caller’s whole-read evidence. */
+  readonly finished?: readonly string[];
   /** H: streams the producer proved it read whole. P05 applies the per-stream replacement proof. */
   readonly provenFullStreams?: readonly string[];
 }

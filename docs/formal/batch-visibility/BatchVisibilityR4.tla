@@ -76,9 +76,9 @@ Batch(r,k,isDelete) ==
 \* fence and compatibility checks. Only a covered stream can delete. `done` is
 \* the connector's DONE: a covered stream of a completed run makes the head
 \* complete (`full` in run-end.ts, which feeds `complete`), and only a complete
-\* head takes the run's cursor (checkpointDecision). A failed DONE covers the
-\* streams it sent records for, upserts and deletes only. Replace (`full`
-\* here) also needs whole-stream proof. Abort, unadmitted fallbacks, sibling
+\* head takes the run's cursor (checkpointDecision). A failed DONE cannot
+\* advance the cursor, even for a covered stream. Replace (`full` here) also
+\* needs whole-stream proof. Abort, unadmitted fallbacks, sibling
 \* streams and singleton snapshots are outside this model.
 End(r,finish,done,proof) ==
   /\ s.state[r]="collecting"
@@ -168,12 +168,24 @@ Purge(cause) ==
        !.deletedAt=IF cause="stream_deleted_after_start" THEN 1 ELSE @,
        !.rows=Empty, !.tomb=[k \in Keys |-> 0],
        !.high=[k \in Keys |-> 0], !.checkpoint={}, !.complete={}])
+\* One selected stream. legacyCovered abstracts the old raw-end rule,
+\* including the caller's optional covered claim and host observations.
+\* "absent" is unknown; "not_listed" includes an explicitly empty list.
+\* blocked abstracts any skip, gap, exclusion, invalid detail or DONE failure
+\* for this stream. Whole proof eligibility still comes from the old rule.
+EndFromRawEvidence(r,done,proof,legacyCovered,finished,blocked) ==
+  /\ (legacyCovered => ~blocked)
+  /\ LET covered == IF finished="absent" THEN legacyCovered
+                    ELSE finished="listed" /\ ~blocked
+     IN End(r,IF covered THEN "covered" ELSE "held",
+            done,proof /\ legacyCovered)
 Next ==
   \/ \E r \in Runs, k \in Keys, d \in BOOLEAN : Batch(r,k,d)
-  \/ \E r \in Runs, done \in {"completed","failed"}, proof \in BOOLEAN :
-       End(r,"covered",done,proof)
-  \/ \E r \in Runs, finish \in {"held","failed"},
-         done \in {"completed","failed"} : End(r,finish,done,FALSE)
+  \/ \E r \in Runs, done \in {"completed","failed"}, proof \in BOOLEAN,
+         legacyCovered \in BOOLEAN,
+         finished \in {"absent","listed","not_listed"}, blocked \in BOOLEAN :
+       EndFromRawEvidence(r,done,proof,legacyCovered,finished,blocked)
+  \/ \E r \in Runs, done \in {"completed","failed"} : End(r,"failed",done,FALSE)
   \/ \E r \in Runs : Publish(r)
   \/ \E c \in {"control_deleted","generation_moved_by_delete",
                "stream_deleted_after_start"} : Purge(c)
