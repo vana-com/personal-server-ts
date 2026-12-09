@@ -18,6 +18,7 @@
 // receive a token and a resolved grant, and never learn which journey produced
 // them.
 
+import { requestClientIdFrom } from "./vana-ps-a1-clientmeta.ts";
 import type {
   BlobFixture,
   CapturedRequest,
@@ -631,10 +632,11 @@ export class VanaPsAdapter implements TargetAdapter {
     }
     const ownerAuth = { authorization: `Bearer ${owner}` };
 
+    const sentBody = await this.authorizeBody(wanted, client);
     const authorized = await fetch(`${this.config.baseUrl}/pdpp/v1/authorize`, {
       method: "POST",
       headers: { ...ownerAuth, "content-type": "application/json" },
-      body: JSON.stringify(await this.authorizeBody(wanted, client)),
+      body: JSON.stringify(sentBody),
     });
     if (authorized.status !== 201) {
       return null;
@@ -843,6 +845,7 @@ export class VanaPsAdapter implements TargetAdapter {
     const digest = typeof reviewBody?.review_digest === "string" ? reviewBody.review_digest : undefined;
     return {
       handle: sessionId,
+      ...requestClientIdFrom(sentBody),
       ...(digest ? { reviewRevision: digest } : {}),
       // The server's review body verbatim, when it published one. A target that
       // returns no review body offers no artifact, and the cases report `skip`
