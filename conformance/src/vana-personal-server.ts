@@ -14,6 +14,7 @@ import type { ApplicabilityDeclarations, TargetAdapter } from "@pdpp/conformance
 import { SELECTION_FIXTURE } from "@pdpp/conformance-suite";
 import type { VanaPsConfig } from "./vana-ps-adapter.ts";
 import { VanaPsAdapter } from "./vana-ps-adapter.ts";
+import { vanaB3Adapter, vanaB3Authorization, withB3Authorization } from "./vana-ps-b3.ts";
 import { vanaFamiliesWithSetup } from "./vana-ps-families.ts";
 import { vanaOperatorHttpFixture } from "./vana-ps-http.ts";
 import { vanaClockFixtures, vanaLifecycleDeployment } from "./vana-ps-lifecycle.ts";
@@ -141,9 +142,18 @@ export function createVanaTarget(configPath: string, env: NodeJS.ProcessEnv = pr
     resolve(clockBoot) === resolve(dirname(roleManifest), "pdpp-conformance-clock-boot.mts")
       ? vanaClockFixtures(clockBoot, config)
       : undefined;
-  const clockedFamilies = clocks && families.tokens
-    ? { ...families, tokens: { ...families.tokens, openOwnerLifecycle: clocks.openOwner } }
-    : families;
+  const b3Families = withB3Authorization(
+    families,
+    vanaB3Authorization({
+      baseUrl: config.baseUrl,
+      ownerBootstrapToken: config.ownerBootstrapToken,
+      deployment: (raw.pics as { deployment?: unknown } | undefined)?.deployment,
+      ...(env.PDPP_VANA_DEPLOYMENT_SOURCE ? { deploymentSource: env.PDPP_VANA_DEPLOYMENT_SOURCE } : {}),
+    })
+  );
+  const clockedFamilies = clocks && b3Families.tokens
+    ? { ...b3Families, tokens: { ...b3Families.tokens, openOwnerLifecycle: clocks.openOwner } }
+    : b3Families;
   // Record fixtures the legacy cases ask for, written through the server's normal routes.
   const seed = vanaSeedFixtures({
     baseUrl: config.baseUrl,
@@ -177,6 +187,7 @@ export function createVanaTarget(configPath: string, env: NodeJS.ProcessEnv = pr
   };
   return Object.assign(adapter, {
     ...seed,
+    ...vanaB3Adapter(),
     ...envelope,
     selectionCapabilitiesArePrivate,
     ...(applicability ? { applicability } : {}),

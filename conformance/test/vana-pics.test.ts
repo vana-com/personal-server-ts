@@ -34,7 +34,9 @@ test("the Vana run worksheet loads on the pinned suite without copying fixture c
     assert.equal(worksheet.pics.answers["owner-narrowing"], true);
     assert.equal(worksheet.pics.answers["localized-review"], null);
     assert.equal(worksheet.pics.answers.views, true);
-    assert.equal(raw.capabilities.views, false, "the separate adapter fixture flag must not be promoted");
+    // The adapter flag is its own statement, not a copy of the worksheet: it is true because the launcher's boot
+    // declaration gives `saved_tracks` a view and the adapter records it (src/vana-ps-b3.ts).
+    assert.equal(raw.capabilities.views, true, "the adapter fixture flag follows the view the launcher declares");
     assert.equal(worksheet.pics.answers.par, true);
     for (const value of Object.values(env)) assert.ok(!(await readFile(pics, "utf8")).includes(value));
 

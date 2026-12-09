@@ -819,6 +819,11 @@ await writeFile(
         primary_key: ["id"],
         cursor_field: "source_updated_at",
         consent_time_field: "source_updated_at",
+        // Conformance lane b3: this stream declares one range filter (RS-9's declared-filter case) and one view
+        // (AS-12, AS-13c). Both are Core Section 5 members of a stream declaration; vana-personal-server.target.json
+        // (expectedOwnerMetadata.query) and src/vana-ps-b3.ts (declaredViews) restate them and must change with it.
+        query: { range_filters: { source_updated_at: ["gte", "lte"] } },
+        views: [{ id: "title-only", label: "Title only", fields: ["id", "title"] }],
         selection: { fields: true, resources: false },
       },
       {
