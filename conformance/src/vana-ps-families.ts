@@ -47,6 +47,7 @@ import { seedVanaSelectionFixture, vanaSelectionDeclaration, vanaSelectionTimeTy
 import { vanaDeclarationBindings } from "./vana-ps-declare.ts";
 import { vanaEligibility } from "./vana-ps-eligibility.ts";
 import { vanaSelectionDeclarationHooks } from "./vana-ps-selection-declarations.ts";
+import { vanaRenderHooks } from "./vana-ps-render.ts";
 
 export interface VanaFamilyConfig {
   /**
@@ -1030,7 +1031,7 @@ export function vanaSelectionFixture(
   instance: () => string | undefined,
   sessions: SessionSources = new Map(),
   declarationFacts?: ReturnType<typeof vanaDeclarationBindings>["selectionFacts"],
-  declarationHooks: Pick<SelectionFixture, "publishNextDeclaration" | "declaredSourceKind"> = {}
+  declarationHooks: Pick<SelectionFixture, "publishNextDeclaration" | "declaredSourceKind" | "logoRender" | "renderInert"> = {}
 ): () => Promise<SelectionFixture | null> {
   return async () => {
     const instanceId = instance();
@@ -1140,6 +1141,8 @@ export function vanaFamiliesWithSetup(
   readonly families: Partial<FamilyAdapters>;
   readonly prepare: () => Promise<void>;
   readonly selectionFixture: () => Promise<SelectionFixture | null>;
+  /** Adapter members read from the owner's page (src/vana-ps-render.ts); absent when the run drives no page. */
+  readonly renderMembers?: Pick<ReturnType<typeof vanaRenderHooks>, "consentDisplayEvidence" | "renderLocalizedConsent">;
 } {
   // The resources family has its own declared source; the config's source belongs to the other families.
   const { sourceId: _own, ...rest } = config;
@@ -1184,7 +1187,25 @@ export function vanaFamiliesWithSetup(
   });
   // A case that revised the selection source's declaration leaves it revised; undo that before the next case runs.
   if (publishing) Object.assign(authorization, { beforeCase: published.restore });
+  const render = config.page
+    ? vanaRenderHooks({
+        baseUrl: config.baseUrl,
+        clientId: config.clientId,
+        http,
+        open: (parameters) => openSession(config, http, sessions, parameters),
+        ...(config.operatorToken ? { operatorToken: config.operatorToken } : {}),
+        page: config.page,
+        purposeCode: config.purposeCode,
+        redirectUri: config.redirectUri,
+        review: ownerReview(config, http, sessions),
+        reviewLocation: (sessionId) => reviewLocation(config, sessionId),
+        sessions,
+      })
+    : undefined;
   return {
+    ...(render
+      ? { renderMembers: { consentDisplayEvidence: render.consentDisplayEvidence, renderLocalizedConsent: render.renderLocalizedConsent } }
+      : {}),
     families: {
       authorization,
       resources: resources.family,
@@ -1220,7 +1241,7 @@ export function vanaFamiliesWithSetup(
         await eligibility.restore();
       }
       return await vanaSelectionFixture(config, http, () => selection.instance, sessions, declarations.selectionFacts,
-        publishing ? published.hooks : {})();
+        { ...(publishing ? published.hooks : {}), ...render?.selection })();
     },
   };
 }

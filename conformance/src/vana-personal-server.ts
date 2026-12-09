@@ -123,7 +123,7 @@ export function createVanaTarget(configPath: string, env: NodeJS.ProcessEnv = pr
   const readSelectionDeclaration = declarationPath && basename(declarationPath) === "spotify.json"
     ? () => JSON.parse(readFileSync(join(dirname(declarationPath), "conformance-selection.json"), "utf8")) as unknown
     : undefined;
-  const { families, prepare, selectionFixture } = vanaFamiliesWithSetup({
+  const { families, prepare, renderMembers, selectionFixture } = vanaFamiliesWithSetup({
     baseUrl: config.baseUrl,
     clientId: config.clientId,
     redirectUri: config.redirectUri,
@@ -215,6 +215,7 @@ export function createVanaTarget(configPath: string, env: NodeJS.ProcessEnv = pr
     projectionMeaningFixture: vanaProjectionMeaningFixture({ baseUrl: config.baseUrl, clientId: config.clientId, ownerBootstrapToken: config.ownerBootstrapToken, redirectUri: config.redirectUri, sourceId: VANA_SEED_SOURCE_ID }),
     resourceReferenceFixture: vanaResourceReferenceFixture(seedKit),
     ...envelope,
+    ...renderMembers,
     selectionCapabilitiesArePrivate,
     ...(applicability ? { applicability } : {}),
     declarations: { inapplicable: vanaInapplicable },
