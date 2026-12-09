@@ -727,6 +727,7 @@ export function createApp(deps: AppDeps): Hono {
       "/.well-known",
       pdppWellKnownRoutes({
         resource: deps.pdpp.resource,
+        resourceName: deps.config?.server.resourceName,
         coreQueryBase: "/v1",
         authorizationServers: deps.pdpp.authorizationServers,
       }),
