@@ -15,6 +15,7 @@ import { SELECTION_FIXTURE } from "@pdpp/conformance-suite";
 import type { VanaPsConfig } from "./vana-ps-adapter.ts";
 import { VanaPsAdapter } from "./vana-ps-adapter.ts";
 import { vanaFamiliesWithSetup } from "./vana-ps-families.ts";
+import { shortLivedTokenFamily } from "./vana-ps-tokens-expiry.ts";
 import { vanaInapplicable } from "./vana-ps-inapplicable.ts";
 import { vanaFieldRefusalFixture, withExcludedBlobs, withProjectionCaptures, withTimeBoundGrant } from "./vana-ps-blobhttp.ts";
 import { vanaOperatorHttpFixture } from "./vana-ps-http.ts";
@@ -149,9 +150,32 @@ export function createVanaTarget(configPath: string, env: NodeJS.ProcessEnv = pr
     resolve(clockBoot) === resolve(dirname(roleManifest), "pdpp-conformance-clock-boot.mts")
       ? vanaClockFixtures(clockBoot, { ...config, ...(typeof otherClientId === "string" && otherClientId ? { otherClientId } : {}) })
       : undefined;
-  const clockedFamilies = clocks && families.tokens
-    ? { ...families, tokens: { ...families.tokens, openOwnerLifecycle: clocks.openOwner } }
+  // The operator's short-lived client lets the grant-expiry cases wait out a real expiry; the owner has no expiry choice.
+  const expiryClient = config.expiryFixture
+    ? { fixture: config.expiryFixture, stream: config.streams.find((s) => s.name === config.expiryFixture?.stream) }
+    : undefined;
+  const expiringFamilies = families.tokens && expiryClient?.stream
+    ? {
+        ...families,
+        tokens: {
+          ...families.tokens,
+          shortLived: shortLivedTokenFamily(
+            families.tokens,
+            {
+              baseUrl: config.baseUrl,
+              clientId: expiryClient.fixture.clientId,
+              grantLifetimeSeconds: expiryClient.fixture.grantLifetimeSeconds,
+              redirectUri: expiryClient.fixture.redirectUri,
+              stream: { name: expiryClient.stream.name, fields: expiryClient.stream.fields },
+            },
+            fetch
+          ),
+        },
+      }
     : families;
+  const clockedFamilies = clocks && expiringFamilies.tokens
+    ? { ...expiringFamilies, tokens: { ...expiringFamilies.tokens, openOwnerLifecycle: clocks.openOwner } }
+    : expiringFamilies;
   // Record fixtures the legacy cases ask for, written through the server's normal routes.
   const seedConfig = {
     baseUrl: config.baseUrl,
