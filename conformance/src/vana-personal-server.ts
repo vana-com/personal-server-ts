@@ -18,6 +18,7 @@ import { vanaOperatorHttpFixture } from "./vana-ps-http.ts";
 import { vanaClockFixtures, vanaLifecycleDeployment } from "./vana-ps-lifecycle.ts";
 import { vanaRecordOperatorFixture } from "./vana-ps-operator.ts";
 import { OwnerPage } from "./vana-ps-page.ts";
+import { vanaSeedFixtures } from "./vana-ps-seed-fixtures.ts";
 
 const CREATE_SERVER = /\bawait createServer\(/gu;
 const PDPP_ENABLED = /\bpdpp:\s*\{\s*enabled:\s*true/u;
@@ -142,7 +143,16 @@ export function createVanaTarget(configPath: string, env: NodeJS.ProcessEnv = pr
   const clockedFamilies = clocks && families.tokens
     ? { ...families, tokens: { ...families.tokens, openOwnerLifecycle: clocks.openOwner } }
     : families;
+  // Record fixtures the legacy cases ask for, written through the server's normal routes.
+  const seed = vanaSeedFixtures({
+    baseUrl: config.baseUrl,
+    clientId: config.clientId,
+    ownerBootstrapToken: config.ownerBootstrapToken,
+    purposeCode: config.purposeCode ?? "https://pdpp.dev/purpose/personalization",
+    redirectUri: config.redirectUri,
+  });
   return Object.assign(adapter, {
+    ...seed,
     ...(applicability ? { applicability } : {}),
     teardown: async () => {
       try {

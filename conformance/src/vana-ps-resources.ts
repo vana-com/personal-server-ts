@@ -35,6 +35,7 @@ import {
   stop,
 } from "@pdpp/conformance-suite";
 import { requireOwnerToken, writeQuery } from "./vana-ps-owner.ts";
+import { vanaOpenExtensionDeployment } from "./vana-ps-resource-probes.ts";
 
 type Fetch = typeof fetch;
 type Json = Record<string, unknown>;
@@ -802,5 +803,6 @@ export function vanaResources(config: VanaResourcesConfig, http: Fetch = fetch):
     requireCoreVersion: true,
     resource: base,
   };
+  family.openExtensionDeployment = vanaOpenExtensionDeployment(() => family);
   return { prepare, family };
 }
