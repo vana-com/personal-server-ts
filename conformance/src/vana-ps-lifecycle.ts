@@ -69,6 +69,19 @@ export function vanaLifecycleDeployment(open?: LifecycleDeployment["open"]): Lif
     // The one store the authorization server keeps its grants, tokens and lifecycle history in.
     storageSurfaces: ["authorization history store (pdpp-auth.db)"],
     capabilities: {
+      // The token endpoint serves the authorization-code and refresh grants only (grant_types_supported, and any other
+      // grant_type is refused unsupported_grant_type: packages/core/src/pdpp-http/pdpp-auth.ts:500, 1850). Device flow
+      // belongs to the control-plane path in server/src/routes/oauth-token.ts, not to the owner's grants.
+      "device-code": {
+        supported: false,
+        source: "packages/core/src/pdpp-http/pdpp-auth.ts:500,1850: the PDPP token endpoint advertises authorization_code and refresh_token only and refuses any other grant_type",
+      },
+      // Tokens are minted only when an authorization code is redeemed or a refresh token is exchanged; no route delivers
+      // a minted token a second time.
+      "token-redelivery": {
+        supported: false,
+        source: "packages/core/src/pdpp-http/pdpp-auth.ts:1761-1851: the token endpoint has no re-delivery branch; a token is minted only on code redemption or refresh",
+      },
       // The resource server resolves a token in the same process, and even a replica resolves it with no positive cache
       // (packages/server/src/pdpp/replica-authorization.ts:175), so there is no cached introspection result to age.
       "introspection-cache": {
@@ -386,8 +399,13 @@ function fixtureFor(process: VanaClockProcess, config: VanaPsConfig): OwnerLifec
 
       // Lifetimes are the server's own configuration, not a request parameter. A request is met only when
       // the server's configured lifetimes already produce it; otherwise the lifetimes stay a pending departure.
+      // A single-use request that asks only for a grant end, with no token deadline, is a case that reads the
+      // lifetimes the server actually set (AS-10: the first token's observed expiry is finite and no later than the
+      // grant's). The fixture then reports the server's own times; every case that needs a chosen deadline also
+      // names a token deadline or a continuous grant, and keeps the gate below.
+      const observesServerLifetimes = options.accessMode === "single_use" && options.tokenExpiresAt === undefined;
       if (
-        (options.expiresAt !== undefined && options.expiresAt !== Date.parse(expires)) ||
+        (options.expiresAt !== undefined && !observesServerLifetimes && options.expiresAt !== Date.parse(expires)) ||
         (options.tokenExpiresAt !== undefined && options.tokenExpiresAt !== inspection.exp * 1000)
       ) throw stop.control(
         "lifecycleDeployment.issue.lifetimes",
