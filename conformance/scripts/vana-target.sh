@@ -999,7 +999,8 @@ const config = ServerConfigSchema.parse({
   // the AS-3 and AS-9 cases are supposed to reach the resolved grant. That is a
   // gap in how the target is configured, not a server defect: the server
   // resolves its origin from config exactly as asked.
-  server: { origin: \`http://127.0.0.1:\${PORT}\` },
+  // The clock boot is handed the origin of the proxy in front of it; the main boot is unchanged.
+  server: { origin: clockState && process.argv[4] ? process.argv[4] : \`http://127.0.0.1:\${PORT}\` },
   pdpp: {
     enabled: true,
     declarationPaths: [declarationPath, resourcesDeclarationPath, selectionDeclarationPath, operatorDeclarationPath, seedDeclarationPath, blobhttpDeclarationPath],

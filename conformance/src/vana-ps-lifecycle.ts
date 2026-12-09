@@ -44,7 +44,6 @@ const CLOCK =
  *   securityRevoke                                         no owner route ends a grant for security
  *   restartFromDurableHistory, freezeLifecycleReplica,     neither the clock process nor the launcher has a way to
  *   compactLifecycleHistory                                restart the server on its store, hold a stale replica or compact
- *   holdLifecycleRequest                                   pauses a request after it arrives and before its authority decision
  *   crashAfterRetainingRevocation, failNextTerminalEvidenceWrite, failNextChildWrite
  *                                                          fault injection at a chosen write
  *   stageSingleUseCode, issuePackage                       need restore snapshots (captureMain) to be useful, and no
@@ -371,6 +370,16 @@ function fixtureFor(process: VanaClockProcess, config: VanaPsConfig & { readonly
     now: process.now,
     advanceTo: process.advanceTo,
     close: process.close,
+    // The case's own lifecycle request goes through the proxy the server's published origin names; the proxy
+    // pauses it after it arrives and before the server sees it, then forwards it unchanged.
+    holdLifecycleRequest: async (operation) => {
+      const hold = process.proxy.hold(({ method, path, requestBody }) => {
+        if (method !== "POST" || new URL(path, "http://proxy.invalid").pathname !== "/pdpp/v1/grant-lifecycle") return false;
+        const write = new URLSearchParams(requestBody.toString("utf8")).get("pdpp_disposition") === "delete";
+        return operation === "write" ? write : !write;
+      });
+      return { started: hold.started, release: hold.release };
+    },
     issue: async (options) => {
       if (options.clientAuthentication === "confidential")
         throw stop.control("lifecycleDeployment.issue.identity", "A separately provisioned confidential client in this fixture");

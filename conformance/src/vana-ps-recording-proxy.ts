@@ -43,8 +43,8 @@ interface Pending {
   readonly arrived: (forward: () => void) => void;
 }
 
-export async function startRecordingProxy(upstream: string, port = 0): Promise<RecordingProxy> {
-  const target = new URL(upstream);
+/** The upstream may be named after the proxy starts: the proxy is up before the server it fronts has a port. */
+export async function startRecordingProxy(upstream: string | (() => string), port = 0): Promise<RecordingProxy> {
   const log: RecordedExchange[] = [];
   const pending: Pending[] = [];
   let nextId = 0;
@@ -62,6 +62,7 @@ export async function startRecordingProxy(upstream: string, port = 0): Promise<R
       };
       log.push(entry);
       const forward = () => {
+        const target = new URL(typeof upstream === "string" ? upstream : upstream());
         const out = httpRequest(
           { host: target.hostname, port: target.port, method, path, headers: req.headers },
           (answer) => {

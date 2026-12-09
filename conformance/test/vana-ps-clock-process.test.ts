@@ -7,6 +7,7 @@ import { EventEmitter } from "node:events";
 import { join } from "node:path";
 import test from "node:test";
 import { launchVanaClockProcess } from "../src/vana-ps-clock-process.ts";
+import { startRecordingProxy } from "../src/vana-ps-recording-proxy.ts";
 
 type ClockHost = NonNullable<Parameters<typeof launchVanaClockProcess>[2]>;
 
@@ -15,6 +16,7 @@ function inertHost(origin = "http://127.0.0.1:45678") {
   const events: string[] = [];
   let seq = 0;
   const host: ClockHost = {
+    startProxy: (upstream) => startRecordingProxy(upstream),
     temp: (async () => `/synthetic-clock-${++seq}`) as unknown as ClockHost["temp"],
     read: async (name) => files.get(name) ?? "",
     write: async (name, value) => {
@@ -99,4 +101,29 @@ test("a non-finite time is rejected before creating state", async () => {
   await assert.rejects(launchVanaClockProcess("/synthetic/boot.mts", Number.NaN, host), /finite/u);
   assert.equal(files.size, 0);
   assert.deepEqual(events, []);
+});
+
+test("the server is booted with the proxy's origin, and callers reach it through the proxy", async () => {
+  const { createServer } = await import("node:http");
+  const upstream = createServer((_req, res) => { res.writeHead(200, { "content-type": "text/plain" }); res.end("product"); });
+  await new Promise<void>((ok) => upstream.listen(0, "127.0.0.1", ok));
+  const port = (upstream.address() as import("node:net").AddressInfo).port;
+  const inert = inertHost(`http://127.0.0.1:${port}`);
+  let bootedWith = "";
+  const host: ClockHost = {
+    ...inert.host,
+    launch: (boot, dir, origin) => { bootedWith = origin; return inert.host.launch(boot, dir, origin); },
+  };
+  const proc = await launchVanaClockProcess("/synthetic/boot.mts", Date.UTC(2026, 6, 1), host);
+  try {
+    assert.equal(proc.baseUrl, proc.proxy.url);
+    assert.equal(bootedWith, proc.proxy.url);
+    assert.notEqual(proc.baseUrl, `http://127.0.0.1:${port}`);
+    const answer = await fetch(`${proc.baseUrl}/x`);
+    assert.equal(await answer.text(), "product");
+    assert.equal(proc.proxy.exchanges().length, 1);
+  } finally {
+    await proc.close();
+    await new Promise<void>((ok) => { upstream.closeAllConnections(); upstream.close(() => ok()); });
+  }
 });
