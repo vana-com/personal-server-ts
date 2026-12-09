@@ -28,6 +28,7 @@ import { pdppRequest, ProductAnswer, requestCore, stop } from "@pdpp/conformance
 import { VanaPsAdapter, type VanaPsConfig } from "./vana-ps-adapter.ts";
 import { launchVanaClockProcess, type VanaClockProcess } from "./vana-ps-clock-process.ts";
 import { vanaClientRoster, vanaLifecycleReads } from "./vana-ps-lifecycle-reads.ts";
+import { statementOf } from "./vana-ps-tokens-revprose.ts";
 
 const CLOCK =
   "A separate, launcher-built Personal Server with a code-only clock. The current launch did not supply the disposable clock boot.";
@@ -514,8 +515,9 @@ function fixtureFor(process: VanaClockProcess, config: VanaPsConfig & { readonly
         });
         return {
           ...base,
-          // The review screen states its operations in prose only, so no structured operations are reported.
-          review: { grants: rows },
+          // The review screen states its operations in prose only, so no structured operations are reported;
+          // the prose goes to the suite as served.
+          review: { grants: rows, ...statementOf(reviewed.json) },
           approve: async () => {
             const approved = await pdppRequest(process.baseUrl, `/pdpp/v1/authorize/${session}/approve`, {
               method: "POST",
