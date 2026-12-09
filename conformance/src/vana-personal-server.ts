@@ -17,6 +17,7 @@ import { VanaPsAdapter } from "./vana-ps-adapter.ts";
 import { vanaB3Authorization, withB3Authorization } from "./vana-ps-b3.ts";
 import { vanaFamiliesWithSetup } from "./vana-ps-families.ts";
 import { vanaFanInGrant } from "./vana-fan-f25.ts";
+import { withPublishedDeclaration } from "./vana-fan-f17.ts";
 import { vanaInapplicable } from "./vana-ps-inapplicable.ts";
 import { vanaFieldRefusalFixture, withExcludedBlobs, withProjectionCaptures, withTimeBoundGrant } from "./vana-ps-blobhttp.ts";
 import { vanaOperatorHttpFixture } from "./vana-ps-http.ts";
@@ -268,7 +269,7 @@ export function createVanaTarget(configPath: string, env: NodeJS.ProcessEnv = pr
         }
       }
     },
-    families: clockedFamilies,
+    families: withPublishedDeclaration(clockedFamilies, env),
     lifecycleDeployment: vanaLifecycleDeployment(clocks?.open),
     operatorHttpFixture: withProjectionCaptures(
       vanaOperatorHttpFixture({
