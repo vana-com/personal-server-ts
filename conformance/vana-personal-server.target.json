@@ -195,7 +195,7 @@
       { "item": "multi-instance", "answer": true, "source": "explicit" },
       { "item": "views", "answer": true, "source": "explicit" },
       { "item": "localized-review", "answer": null, "source": "unanswered" },
-      { "item": "freshness", "answer": false, "source": "explicit" },
+      { "item": "freshness", "answer": null, "source": "unanswered" },
       { "item": "processing-permissions", "answer": false, "source": "explicit" },
       { "item": "representative-approval", "answer": false, "source": "explicit" },
       { "item": "confidential-clients", "answer": false, "source": "explicit" },
