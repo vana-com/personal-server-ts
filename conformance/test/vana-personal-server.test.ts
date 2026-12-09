@@ -12,14 +12,14 @@ import { fileURLToPath } from "node:url";
 import {
   assessFamilies,
   FAMILY_CASES,
-  MissingFamilyInput,
   runFamilyAssertions,
   runFamilyCase,
   TOKEN_LIFECYCLE_CASES,
 } from "@pdpp/conformance-suite";
 import { createVanaTarget, resolvePlaceholders, VANA_TARGET_CONFIG } from "../src/vana-personal-server.ts";
 import type { VanaFamilyConfig } from "../src/vana-ps-families.ts";
-import { VANA_DECLARATION_INPUT, vanaFamilies, vanaFamiliesWithSetup } from "../src/vana-ps-families.ts";
+import { vanaFamilies, vanaFamiliesWithSetup } from "../src/vana-ps-families.ts";
+import { answeredBy, stoppedWith } from "./stops.ts";
 
 const placeholder = (name: string) => `$\u007b${name}}`;
 const SET_NOT_SET = /Set NOT_SET/u;
@@ -70,10 +70,13 @@ test("introspection mints an owner bearer from the boot credential, then asks th
   assert.equal(new URLSearchParams(calls[1]?.body).get("token"), "client-token");
 });
 
-test("an owner credential the server refuses is a named missing input, not an inactive token", async () => {
+test("an owner credential the server refuses is the server's answer passed through, not an inactive token", async () => {
   const { http } = fakeServer(() => json({ error: "invalid_token" }, 401));
   const { tokens } = vanaFamilies(config, http);
-  await assert.rejects(tokens?.introspect("t") ?? Promise.reject(new Error("no tokens family")), MissingFamilyInput);
+  await assert.rejects(
+    tokens?.introspect("t") ?? Promise.reject(new Error("no tokens family")),
+    answeredBy("ownerToken", 401)
+  );
 });
 
 test("the token family reads with the token over the server's own stream route and names the ordinary selection", async () => {
@@ -183,21 +186,28 @@ test("only a structured refusal of the document is a declaration refusal; any ot
       const { http } = fakeServer(() => json(body ?? {}, status));
       const registry = vanaFamilies(config, http).authorization?.declarations;
       assert.ok(registry);
-      await assert.rejects(registry.admit({ declaration_version: "bad" }), MissingFamilyInput, `HTTP ${status}`);
+      await assert.rejects(registry.admit({ declaration_version: "bad" }), answeredBy("declarations.admit", status), `HTTP ${status}`);
     })
   );
   const { http } = fakeServer(() => json({ error: "declaration_equivocation" }, 409));
   const admit = vanaFamilies(config, http).authorization?.declarations?.admit;
   assert.ok(admit);
-  await assert.rejects(admit({}), MissingFamilyInput, "a conflict status alone does not establish document refusal");
+  await assert.rejects(
+    admit({}),
+    answeredBy("declarations.admit", 409),
+    "a conflict status alone does not establish document refusal"
+  );
 });
 
-test("controls the server lacks stay named missing inputs rather than guesses", async () => {
+test("controls the server lacks stay named unbound controls rather than guesses", async () => {
   const { http } = fakeServer(() => json({}));
   const { authorization } = vanaFamilies(config, http);
   assert.ok(authorization?.declarations);
-  await assert.rejects(authorization.declarations.read("s", "r"), MissingFamilyInput);
-  await assert.rejects(authorization.declarations.admit({}, "https://other.example"), MissingFamilyInput);
+  await assert.rejects(authorization.declarations.read("s", "r"), stoppedWith("control:declarations.read"));
+  await assert.rejects(
+    authorization.declarations.admit({}, "https://other.example"),
+    stoppedWith("control:declarations.protected-resource")
+  );
   // The owner review is supplied; no eligibility, identity or state control is, because the server has none.
   assert.equal(typeof authorization.review, "function");
   assert.equal(authorization.controls, undefined);
@@ -218,13 +228,14 @@ test("the families are offered, the source declaration only to name it missing",
   assert.deepEqual(Object.keys(offered.tokens?.controls ?? {}), ["endGrant"]);
 });
 
-test("every token case reads Not verified with a named input when the server lacks the control", async () => {
+test("no token case passes or fails, each with a reason in words, when the server lacks the control", async () => {
   const { http } = fakeServer(() => json({}));
   const families = vanaFamilies(config, http);
   const results = await Promise.all(TOKEN_LIFECYCLE_CASES.map((testCase) => runFamilyCase(testCase, { families })));
   for (const result of results) {
-    assert.equal(result.outcome, "not-verified", JSON.stringify(result));
-    assert.ok("missingInput" in result && result.missingInput.length > 0, JSON.stringify(result));
+    // No verdict on the product: an unbound control, the server's answer to a setup step, or a case the suite cannot run.
+    assert.ok(result.outcome !== "pass" && result.outcome !== "fail", JSON.stringify(result));
+    assert.ok("reason" in result && result.reason.text.length > 0, JSON.stringify(result));
   }
 });
 
@@ -285,8 +296,9 @@ test("a target that supplies its source declaration is assessed on the source-de
   );
   const scoped = (report: typeof without) =>
     report.records.filter(({ record }) => record.role === "source-declaration");
-  assert.equal(scoped(without).length, 0);
-  assert.ok(scoped(supplied).length > 0);
+  // Without the family no source-declaration record applies to the target; with it, records are selected and run.
+  assert.ok(scoped(without).every(({ state }) => state === "not-applicable"));
+  assert.ok(scoped(supplied).some(({ state }) => state === "selected"));
 });
 
 test("the committed target configuration loads as an adapter that supplies the families", () => {
@@ -333,7 +345,7 @@ test("the resources family uses its own source even when the target config names
     }
     return Promise.resolve(new Response("{}", { status: 400 }));
   });
-  await assert.rejects(prepare(), MissingFamilyInput);
+  await assert.rejects(prepare(), answeredBy("authorization.submit", 400));
   // The authorization cases' selection fixture is seeded first, under its own synthetic source.
   assert.deepEqual(sources, [
     "https://pdpp-conformance.invalid/source/selection",
@@ -341,7 +353,7 @@ test("the resources family uses its own source even when the target config names
   ]);
 });
 
-test("a declaration admission the server did not judge is a missing input, not a refusal", async () => {
+test("a declaration admission the server did not judge is the server's answer passed through, not a refusal", async () => {
   const answers = [
     [401, { error: "invalid_token" }],
     [403, { error: "forbidden" }],
@@ -356,7 +368,7 @@ test("a declaration admission the server did not judge is a missing input, not a
       );
       const registry = vanaFamilies(config, http).authorization?.declarations;
       assert.ok(registry);
-      await assert.rejects(registry.admit({ declaration_version: "bad" }), MissingFamilyInput, `status ${status}`);
+      await assert.rejects(registry.admit({ declaration_version: "bad" }), answeredBy("declarations.admit", status), `status ${status}`);
     })
   );
 });
@@ -365,10 +377,10 @@ test("a declaration refusal needs a structured 4xx document error body", async (
   const { http } = fakeServer(() => new Response("<html>nope</html>", { status: 400 }));
   const registry = vanaFamilies(config, http).authorization?.declarations;
   assert.ok(registry);
-  await assert.rejects(registry.admit({ declaration_version: "bad" }), MissingFamilyInput);
+  await assert.rejects(registry.admit({ declaration_version: "bad" }), answeredBy("declarations.admit", 400));
 });
 
-test("an introspection the server refused is a missing input, not an observed token state", async () => {
+test("an introspection the server refused is the server's answer passed through, not an observed token state", async () => {
   await Promise.all(
     [401, 404, 500].map(async (status) => {
       const { http } = fakeServer((call) =>
@@ -379,7 +391,7 @@ test("an introspection the server refused is a missing input, not an observed to
       const { tokens } = vanaFamilies(config, http);
       await assert.rejects(
         tokens?.introspect("t") ?? Promise.reject(new Error("no tokens family")),
-        MissingFamilyInput
+        answeredBy("introspect", status)
       );
     })
   );
@@ -404,11 +416,11 @@ test("the source-declaration records name the publisher's declaration as missing
     );
   }
   for (const result of results) {
-    assert.equal(result.outcome, "not-verified", JSON.stringify(result));
+    assert.equal(result.outcome, "not-run", JSON.stringify(result));
   }
   assert.ok(
     results
       .filter(({ caseId }) => judged.some((record) => caseId.startsWith(`${record}/`)))
-      .every((result) => result.outcome === "not-verified" && result.missingInput === VANA_DECLARATION_INPUT)
+      .every((result) => result.outcome === "not-run" && result.reason.code === "input:source-declaration")
   );
 });

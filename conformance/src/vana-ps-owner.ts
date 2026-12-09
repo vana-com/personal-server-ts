@@ -10,6 +10,8 @@
 // server registers the owner's one connection to each at boot, so generation 1 is the only one a fresh
 // run has.
 
+import { adapterStep, ProductAnswer } from "@pdpp/conformance-suite";
+
 type Fetch = typeof fetch;
 
 /** The connector of a source id (its last path segment), which is also its configured method id. */
@@ -34,6 +36,34 @@ export async function mintOwnerToken(
   }
   const body = (await response.json().catch(() => undefined)) as { access_token?: unknown } | undefined;
   return typeof body?.access_token === "string" ? body.access_token : null;
+}
+
+/**
+ * The owner's token for one source, or the server's own answer: a refusal goes to the suite as a product answer
+ * (member `ownerToken`), which decides what it means. This adapter never reads a refusal as a missing input.
+ */
+export async function requireOwnerToken(
+  baseUrl: string,
+  bootstrapToken: string,
+  sourceId: string,
+  http: Fetch = fetch
+): Promise<string> {
+  const url = `${baseUrl}/pdpp/v1/owner/token`;
+  const response = await adapterStep(
+    "ownerToken",
+    () =>
+      http(url, {
+        method: "POST",
+        headers: { authorization: `Bearer ${bootstrapToken}`, "content-type": "application/json" },
+        body: JSON.stringify({ source_id: sourceId }),
+      }),
+    { request: { method: "POST", url } }
+  );
+  const body = (await response.json().catch(() => undefined)) as { access_token?: unknown } | undefined;
+  if (typeof body?.access_token !== "string") {
+    throw new ProductAnswer("ownerToken", { status: response.status, request: { method: "POST", url } });
+  }
+  return body.access_token;
 }
 
 /** The query a record or blob write carries: the source's method and the first binding generation. */

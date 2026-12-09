@@ -13,8 +13,9 @@
 // shape answers the cases that rely on them as it really does.
 
 import {
+  adapterStep,
   SELECTION_FIXTURE as FIXTURE,
-  MissingFamilyInput,
+  ProductAnswer,
   DECLARATION_SELECTION_FIXTURE as SEEDS,
 } from "@pdpp/conformance-suite";
 import { writeQuery } from "./vana-ps-owner.ts";
@@ -176,7 +177,9 @@ export async function seedVanaSelectionFixture(input: {
   const http = input.http ?? fetch;
   const owner = await input.ownerBearer(FIXTURE.source);
   const headers = { authorization: `Bearer ${owner}`, "content-type": "application/json" };
-  const opened = await http(`${input.baseUrl}/pdpp/v1/authorize`, {
+  const authorizeUrl = `${input.baseUrl}/pdpp/v1/authorize`;
+  // Seeding calls are product calls: the server's refusal goes to the suite as it answered (adapterStep).
+  const opened = await adapterStep("selection-fixture.authorize", () => http(authorizeUrl, {
     method: "POST",
     headers,
     body: JSON.stringify({
@@ -194,48 +197,59 @@ export async function seedVanaSelectionFixture(input: {
         },
       ],
     }),
-  });
+  }), { request: { method: "POST", url: authorizeUrl } });
   const session = object(await opened.json().catch(() => undefined)).session_id;
   if (!(opened.status === 201 && typeof session === "string")) {
-    throw new MissingFamilyInput(
-      `The selection fixture source served by the server (authorize answered ${opened.status})`
-    );
+    throw new ProductAnswer("selection-fixture.authorize", {
+      status: opened.status,
+      request: { method: "POST", url: authorizeUrl },
+    });
   }
-  const reviewed = await http(`${input.baseUrl}/pdpp/v1/authorize/${encodeURIComponent(session)}/review`, { headers });
+  const reviewUrl = `${input.baseUrl}/pdpp/v1/authorize/${encodeURIComponent(session)}/review`;
+  const reviewed = await adapterStep("selection-fixture.review", () => http(reviewUrl, { headers }), {
+    request: { method: "GET", url: `${input.baseUrl}/pdpp/v1/authorize/{session}/review` },
+  });
   const [stream] = (object(object(object(await reviewed.json().catch(() => undefined)).review).data).streams ??
     []) as unknown[];
   const [handle] = (object(stream).instance_ids ?? []) as unknown[];
   if (typeof handle !== "string") {
-    throw new MissingFamilyInput(
-      `The server's instance handle for the selection fixture (review answered ${reviewed.status})`
-    );
+    throw new ProductAnswer("selection-fixture.review", {
+      status: reviewed.status,
+      request: { method: "GET", url: `${input.baseUrl}/pdpp/v1/authorize/{session}/review` },
+    });
   }
   // The probe session is left undecided; it expires on its own and grants nothing.
   for (const fixture of VANA_SELECTION_STREAMS) {
     const record = seedRecord(fixture);
     const key = (fixture.primaryKey ?? [FIXTURE.floor]).map((member) => String(record[member]));
     // biome-ignore lint/performance/noAwaitInLoops: one ingest at a time keeps the store's write order stable
-    const response = await http(
-      `${input.baseUrl}/v1/streams/${encodeURIComponent(fixture.name)}/records/ingest?${writeQuery(FIXTURE.source)}`,
-      {
-        method: "POST",
-        headers,
-        body: JSON.stringify([
-          {
-            instance: handle,
-            key: key.length === 1 ? key[0] : key,
-            emitted_at: new Date().toISOString(),
-            data: record,
-          },
-        ]),
-      }
+    const ingestUrl = `${input.baseUrl}/v1/streams/${encodeURIComponent(fixture.name)}/records/ingest?${writeQuery(FIXTURE.source)}`;
+    const response = await adapterStep(
+      "selection-fixture.ingest",
+      () =>
+        http(ingestUrl, {
+          method: "POST",
+          headers,
+          body: JSON.stringify([
+            {
+              instance: handle,
+              key: key.length === 1 ? key[0] : key,
+              emitted_at: new Date().toISOString(),
+              data: record,
+            },
+          ]),
+        }),
+      { request: { method: "POST", url: `${input.baseUrl}/v1/streams/${fixture.name}/records/ingest` } }
     );
     const body = object(await response.json().catch(() => undefined));
     const rejected = Array.isArray(body.rejected) ? body.rejected.length : -1;
-    if (!response.ok || rejected !== 0) {
-      throw new MissingFamilyInput(
-        `A selection fixture record the server stores (${fixture.name} ingest answered ${response.status})`
-      );
+    if (rejected !== 0) {
+      // A 2xx that rejects a record: the answer, for the suite to attribute.
+      throw new ProductAnswer("selection-fixture.ingest", {
+        status: response.status,
+        body,
+        request: { method: "POST", url: `${input.baseUrl}/v1/streams/${fixture.name}/records/ingest` },
+      });
     }
   }
   return handle;

@@ -8,11 +8,12 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { MissingFamilyInput, SELECTION_FIXTURE } from "@pdpp/conformance-suite";
+import { SELECTION_FIXTURE } from "@pdpp/conformance-suite";
 import { vanaTopology } from "../src/vana-personal-server.ts";
 import type { VanaFamilyConfig } from "../src/vana-ps-families.ts";
 import { vanaFamilies, vanaReviewTerms, vanaSelectionFixture } from "../src/vana-ps-families.ts";
 import { vanaSelectionDeclaration, vanaSelectionScopes } from "../src/vana-ps-selection.ts";
+import { answeredBy, stoppedWith } from "./stops.ts";
 
 const INSTANCE_CHOICES_ONLY = /instance choices only/u;
 const SHA256_HEX = /^[0-9a-f]{64}$/u;
@@ -223,14 +224,14 @@ test("an Account refusal reaches the case as Account answered it", async () => {
   assert.equal(reply?.status, 409);
 });
 
-test("owner choices Account cannot carry are named missing inputs", async () => {
+test("owner choices Account cannot carry are unbound controls, named as such", async () => {
   const { http } = fakeDeployment(() => Response.json({ review: REVIEW }));
   const review = vanaFamilies(config, http).authorization?.review;
   assert.ok(review);
   const location = "http://account.test/api/pdpp-consent/as_1/review";
   await assert.rejects(review(location, { streams: { fixture_items: null } }), INSTANCE_CHOICES_ONLY);
-  await assert.rejects(review(location, { expiresAt: "2027-01-01T00:00:00Z" }), MissingFamilyInput);
-  await assert.rejects(review(location, { language: "fr" }), MissingFamilyInput);
+  await assert.rejects(review(location, { expiresAt: "2027-01-01T00:00:00Z" }), stoppedWith("control:owner-review.expiry"));
+  await assert.rejects(review(location, { language: "fr" }), stoppedWith("control:owner-review.language"));
   assert.ok(await review(location, {}));
 });
 
@@ -261,7 +262,7 @@ test("an owner ending sends the owner's disposition to the revocation route", as
   const { http: refusing } = fakeDeployment(() => Response.json({ error: "not_found" }, { status: 404 }));
   const refused = vanaFamilies(config, refusing).tokens?.controls?.endGrant;
   assert.ok(refused);
-  await assert.rejects(refused("grt_1", "keep"), MissingFamilyInput);
+  await assert.rejects(refused("grt_1", "keep"), answeredBy("revokeGrant", 404));
 });
 
 test("the selection fixture approves only what the review shows, then redeems the code with its own verifier", async () => {

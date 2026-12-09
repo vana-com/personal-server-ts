@@ -10,7 +10,7 @@
 // signature is the real flow: the Personal Server verifies the signature at /pdpp/v1/owner/token and decides every
 // approval itself.
 //
-// A control the page does not offer is reported as not offered (MissingFamilyInput). Nothing here invents a control.
+// A control the page does not offer is reported as not offered (stop.control). Nothing here invents a control.
 
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
@@ -18,7 +18,7 @@ import { createRequire } from "node:module";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import type { AuthorizationOwnerChoice } from "@pdpp/conformance-suite";
-import { MissingFamilyInput } from "@pdpp/conformance-suite";
+import { CaseStop, stop } from "@pdpp/conformance-suite";
 import type { PageObservation } from "./vana-ps-page-read.ts";
 
 type Json = Record<string, unknown>;
@@ -34,8 +34,8 @@ type HTMLElement = any;
 // biome-ignore lint/suspicious/noExplicitAny: browser element types of code that runs in the page
 type Element = any;
 
-/** An input the owner's page does not offer. The target is the owner of the input: it is the page's to supply. */
-const notOffered = (message: string) => new MissingFamilyInput(message, { owner: "target" });
+/** A control the owner's page does not offer: an unbound operation, the product's to supply (Not run, `control:`). */
+const notOffered = (message: string) => stop.control("owner-page.control", message);
 
 /** Where the run reaches Account's page and what it signs with. */
 export interface PageOwnerConfig {
@@ -404,7 +404,7 @@ export class OwnerPage {
       this.#open.push(context);
       return await this.#read(context, account, pushed.body, requestUri, choice);
     } catch (error) {
-      if (error instanceof MissingFamilyInput) {
+      if (error instanceof CaseStop) {
         throw error;
       }
       return { kind: "unreachable", reason: `the headless browser could not open the page: ${String(error).slice(0, 300)}` };

@@ -5,7 +5,6 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   assessFamilies,
-  MissingFamilyInput,
   ObservedConformanceFailure,
   RESOURCE_CASES,
   runFamilyAssertions,
@@ -19,6 +18,7 @@ import {
   vanaResourcesDeclaration,
   vanaResourcesScopes,
 } from "../src/vana-ps-resources.ts";
+import { answeredBy, stoppedWith } from "./stops.ts";
 
 const TEST_ROUTE_INGEST = /^\/v1\/streams\/(?<stream>[^/]+)\/records\/ingest$/u;
 const TEST_ROUTE_RECORD = /^\/v1\/streams\/(?<stream>[^/]+)\/records\/(?<id>[^/]+)$/u;
@@ -239,7 +239,7 @@ test("a grant goes through the real journey and returns the bearer the token rou
   assert.equal(detail.source.id, VANA_RESOURCES_SOURCE_ID);
 });
 
-test("a grant the server refuses is a named missing input, not a pass or a fail", async () => {
+test("a grant that names the second instance is an unbound control, not a pass or a fail", async () => {
   const { family, server } = await seeded();
   const { cast } = family.fixture;
   server.refuseWhen((streams) => JSON.stringify(streams).includes(cast.instances.second));
@@ -247,7 +247,7 @@ test("a grant the server refuses is a named missing input, not a pass or a fail"
     family.grant([
       { name: cast.streams.primary, fields: ["id"], instanceIds: [cast.instances.first, cast.instances.second] },
     ]),
-    MissingFamilyInput
+    stoppedWith("control:resources.second-instance")
   );
 });
 
@@ -316,9 +316,9 @@ test("a grant keeps the records its case wrote before asking for it", async () =
   assert.equal(server.store.has(`notes/${HANDLE}/${cast.records.deletable}`), false);
 });
 
-test("a family used before it is prepared names the missing input rather than guessing identities", () => {
+test("a family used before it is prepared names the missing fixture rather than guessing identities", () => {
   const { family } = vanaResources(config, fakeServer().http);
-  assert.throws(() => family.fixture, MissingFamilyInput);
+  assert.throws(() => family.fixture, stoppedWith("fixture:"));
 });
 
 test("the server's families now include resources, and preparing them is part of setup", async () => {
@@ -362,19 +362,21 @@ test("an ordinary resource probe requires Core 0.1 before judging the record pro
 
   const [result] = await runFamilyAssertions(read, { families: { resources: family } });
 
-  assert.equal(result?.outcome, "not-verified");
-  assert.ok(result.blockedBy?.includes("RS-11/http-contract-confirmation-on-read"));
+  assert.equal(result?.outcome, "not-run");
+  // The version duty (8.17-12) owns the confirmation; a probe that cannot confirm Core 0.1 waits on it.
+  assert.ok(result && "reason" in result && result.reason.code === "blocked-by:8.17-12", JSON.stringify(result));
   assert.deepEqual(versions, ["0.1"]);
 });
 
-test("every resource case without a prepared family reads Not verified, none passes or fails", async () => {
+test("no resource case without a prepared family passes or fails", async () => {
   const unprepared = vanaResources(config, fakeServer().http).family;
   const report = await assessFamilies({ families: { resources: unprepared }, targetId: "t", targetVersion: "1" }, [
     "resource-server",
   ]);
   const resourceCases = report.required.filter(({ caseId }) => caseId.startsWith("RS-"));
   assert.ok(resourceCases.length > 0);
-  assert.ok(resourceCases.every(({ outcome }) => outcome === "not-verified"));
+  assert.ok(resourceCases.every(({ outcome }) => outcome !== "pass" && outcome !== "fail"));
+  assert.ok(resourceCases.some(({ outcome }) => outcome === "not-run"));
 });
 
 test("a reseed removes every record an earlier case wrote that the fixture does not hold", async () => {
@@ -438,21 +440,21 @@ test("a decoded review that names no streams is a conformance failure", async ()
   );
 });
 
-test("a review 503 is missing input and its body does not enter failure evidence", async () => {
+test("a review 503 is the server's answer passed through, and its body does not enter failure evidence", async () => {
   const { family, server } = await seeded();
   const { cast } = family.fixture;
   server.reviewStatus(503);
   await assert.rejects(
     family.grant([{ name: cast.streams.primary, fields: ["id"], instanceIds: [HANDLE] }]),
     (error: unknown) => {
-      assert.ok(error instanceof MissingFamilyInput);
-      assert.doesNotMatch(error.message, IRRELEVANT_REVIEW_FIELD);
+      assert.ok(answeredBy("authorization.review", 503)(error));
+      assert.doesNotMatch((error as Error).message, IRRELEVANT_REVIEW_FIELD);
       return true;
     }
   );
 });
 
-test("a patch whose current record could not be read is a missing input, not a patch over nothing", async () => {
+test("a patch whose current record could not be read is the server's answer passed through, not a patch over nothing", async () => {
   const { family, server } = await seeded();
   const { cast } = family.fixture;
   const write = family.controls?.write;
@@ -466,7 +468,7 @@ test("a patch whose current record could not be read is a missing input, not a p
       id: cast.records.shared,
       data: { title: "x" },
     }),
-    MissingFamilyInput
+    answeredBy("record.read", 404)
   );
 });
 
@@ -546,7 +548,8 @@ test("a selection that names the cast's second instance names the target's one-i
   const before = server.calls.length;
   await assert.rejects(
     family.grant([{ name: cast.streams.primary, fields: ["id"], instanceIds: [cast.instances.second] }]),
-    (error: unknown) => error instanceof MissingFamilyInput && error.message.includes("second stored instance")
+    (error: unknown) =>
+      stoppedWith("control:resources.second-instance")(error) && (error as Error).message.includes("second stored instance")
   );
   assert.equal(server.calls.length, before);
 });

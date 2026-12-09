@@ -23,13 +23,15 @@ import type {
   ResourceWrite,
 } from "@pdpp/conformance-suite";
 import {
+  adapterStep,
   capturedExchanges,
   DEFAULT_NAMES,
-  MissingFamilyInput,
   ObservedConformanceFailure,
+  ProductAnswer,
   resourceData,
+  stop,
 } from "@pdpp/conformance-suite";
-import { mintOwnerToken, writeQuery } from "./vana-ps-owner.ts";
+import { requireOwnerToken, writeQuery } from "./vana-ps-owner.ts";
 
 type Fetch = typeof fetch;
 type Json = Record<string, unknown>;
@@ -229,65 +231,75 @@ export function vanaResources(config: VanaResourcesConfig, http: Fetch = fetch):
   const strayWrites = new Map<string, { stream: string; instance: string; key: string }>();
   const blobs: { bytes: Uint8Array; id: string; instanceId: string; recordId: string; contentType: string }[] = [];
 
+  /** A value the family's `prepare` step sets; absent when that step did not complete. */
   const need = <T>(value: T | undefined, name: string): T => {
     if (value === undefined) {
-      throw new MissingFamilyInput(name);
+      throw stop.fixture(
+        name.toLowerCase().replace(/[^a-z0-9]+/gu, "-"),
+        `${name} (the resources family's prepare step did not complete)`
+      );
     }
     return value;
   };
 
-  const ownerBearer = async (): Promise<string> => {
-    const token = await mintOwnerToken(base, config.ownerBootstrapToken, sourceId, http);
-    if (token === null) {
-      throw new MissingFamilyInput("An owner credential the server accepts at /pdpp/v1/owner/token");
-    }
-    return token;
-  };
+  const ownerBearer = (): Promise<string> => requireOwnerToken(base, config.ownerBootstrapToken, sourceId, http);
 
   const authorize = async (
     streams: readonly Json[],
     bearer: string
-  ): Promise<{ readonly sessionId: string; readonly failed?: undefined } | { readonly failed: string }> => {
-    const response = await http(`${base}/pdpp/v1/authorize`, {
-      method: "POST",
-      headers: { authorization: `Bearer ${bearer}`, "content-type": "application/json" },
-      body: JSON.stringify({
-        client_id: config.clientId,
-        redirect_uri: config.redirectUri,
-        code_challenge: await s256(PKCE_VERIFIER),
-        code_challenge_method: "S256",
-        client_display: { name: "pdpp-conformance-suite" },
-        authorization_details: [
-          {
-            type: DATA_ACCESS_TYPE,
-            source: { id: sourceId },
-            purpose_code: config.purposeCode,
-            access_mode: "continuous",
-            streams,
-          },
-        ],
-      }),
-    });
+  ): Promise<{ readonly sessionId: string }> => {
+    const request = { method: "POST", url: `${base}/pdpp/v1/authorize` };
+    const code_challenge = await s256(PKCE_VERIFIER);
+    const response = await adapterStep(
+      "authorization.submit",
+      () =>
+        http(request.url, {
+          method: "POST",
+          headers: { authorization: `Bearer ${bearer}`, "content-type": "application/json" },
+          body: JSON.stringify({
+            client_id: config.clientId,
+            redirect_uri: config.redirectUri,
+            code_challenge,
+            code_challenge_method: "S256",
+            client_display: { name: "pdpp-conformance-suite" },
+            authorization_details: [
+              {
+                type: DATA_ACCESS_TYPE,
+                source: { id: sourceId },
+                purpose_code: config.purposeCode,
+                access_mode: "continuous",
+                streams,
+              },
+            ],
+          }),
+        }),
+      { request, accept: (status) => status === 201 }
+    );
     const body = object(await response.json().catch(() => undefined));
-    return typeof body.session_id === "string" && response.status === 201
-      ? { sessionId: body.session_id }
-      : { failed: `authorize ${response.status}` };
+    if (typeof body.session_id !== "string") {
+      throw new ProductAnswer("authorization.submit", { status: response.status, request });
+    }
+    return { sessionId: body.session_id };
   };
 
-  const review = async (sessionId: string, bearer: string): Promise<{ status: number; artifact?: Json }> => {
-    const response = await http(`${base}/pdpp/v1/authorize/${encodeURIComponent(sessionId)}/review`, {
-      headers: { authorization: `Bearer ${bearer}` },
-    });
-    // A refused review carries no handle or digest the run may use, whatever JSON it holds.
-    if (!response.ok) {
-      return { status: response.status };
-    }
+  /** The server's review of a session. A refusal is the server's answer (`authorization.review`), passed through. */
+  const review = async (sessionId: string, bearer: string): Promise<{ status: number; artifact: Json }> => {
+    const request = { method: "GET", url: `${base}/pdpp/v1/authorize/{session}/review` };
+    const response = await adapterStep(
+      "authorization.review",
+      () =>
+        http(`${base}/pdpp/v1/authorize/${encodeURIComponent(sessionId)}/review`, {
+          headers: { authorization: `Bearer ${bearer}` },
+        }),
+      { request }
+    );
     const payload = await response.json().catch(() => undefined);
     const artifact =
       typeof payload === "object" && payload !== null ? (payload as Record<string, unknown>).review : undefined;
-    return typeof artifact === "object" && artifact !== null && !Array.isArray(artifact)
-      ? { status: response.status, artifact: artifact as Json }
-      : { status: response.status };
+    if (typeof artifact !== "object" || artifact === null || Array.isArray(artifact)) {
+      throw new ProductAnswer("authorization.review", { status: response.status, request });
+    }
+    return { status: response.status, artifact: artifact as Json };
   };
 
   /**
@@ -315,31 +327,32 @@ export function vanaResources(config: VanaResourcesConfig, http: Fetch = fetch):
   const learnInstance = async (bearer: string): Promise<string> => {
     const { primary } = DEFAULT_NAMES.streams;
     const session = await authorize([{ name: primary, fields: ["id"] }], bearer);
-    if (session.failed !== undefined) {
-      throw new MissingFamilyInput(`The server's instance handle for ${sourceId} (${session.failed})`);
-    }
     const reviewed = await review(session.sessionId, bearer);
-    if (!reviewed.artifact) {
-      throw new MissingFamilyInput(`The server's instance handle for ${sourceId} (review answered ${reviewed.status})`);
-    }
     const [stream] = Array.isArray(object(reviewed.artifact.data).streams)
       ? (object(reviewed.artifact.data).streams as unknown[])
       : [];
     const [handle] = Array.isArray(object(stream).instance_ids) ? (object(stream).instance_ids as unknown[]) : [];
     if (typeof handle !== "string") {
-      throw new MissingFamilyInput(`The server's instance handle for ${sourceId} (the review named none)`);
+      // The review answered but named no instance handle: its answer, for the suite to attribute.
+      throw new ProductAnswer("authorization.review", {
+        status: reviewed.status,
+        request: { method: "GET", url: `${base}/pdpp/v1/authorize/{session}/review` },
+      });
     }
     return handle;
   };
 
   const ingest = async (stream: string, envelopes: readonly Json[]): Promise<void> => {
-    const response = await http(
-      `${base}/v1/streams/${encodeURIComponent(stream)}/records/ingest?${writeQuery(sourceId)}`,
-      {
-        method: "POST",
-        headers: { authorization: `Bearer ${need(owner, "An owner bearer")}`, "content-type": "application/json" },
-        body: JSON.stringify(envelopes),
-      }
+    const request = { method: "POST", url: `${base}/v1/streams/${stream}/records/ingest` };
+    const response = await adapterStep(
+      "store.ingest",
+      () =>
+        http(`${base}/v1/streams/${encodeURIComponent(stream)}/records/ingest?${writeQuery(sourceId)}`, {
+          method: "POST",
+          headers: { authorization: `Bearer ${need(owner, "An owner bearer")}`, "content-type": "application/json" },
+          body: JSON.stringify(envelopes),
+        }),
+      { request }
     );
     const body = object(await response.json().catch(() => undefined));
     // The seed counts only on a decoded reply that rejects none and covers exactly the records sent. A record the
@@ -348,13 +361,12 @@ export function vanaResources(config: VanaResourcesConfig, http: Fetch = fetch):
     const unchanged = body.unchanged === undefined ? 0 : body.unchanged;
     const covered =
       typeof body.accepted === "number" && typeof unchanged === "number" ? body.accepted + unchanged : undefined;
-    if (!response.ok || rejected !== 0 || covered !== envelopes.length) {
+    if (rejected !== 0 || covered !== envelopes.length) {
       if (process.env.VANA_TRACE) {
         process.stderr.write(`  ingest ${stream} -> ${response.status} ${JSON.stringify(body).slice(0, 600)}\n`);
       }
-      throw new MissingFamilyInput(
-        `A store write the server accepts: ${stream} ingest answered ${response.status} without accepting or already holding exactly the ${envelopes.length} records sent`
-      );
+      // A 2xx that did not accept or already hold exactly the records sent: the answer, for the suite to attribute.
+      throw new ProductAnswer("store.ingest", { status: response.status, body, request });
     }
   };
 
@@ -396,14 +408,20 @@ export function vanaResources(config: VanaResourcesConfig, http: Fetch = fetch):
 
   const uploadBlob = async (): Promise<void> => {
     const fixture = need(data, "The fixture seeded").blob;
-    const response = await http(`${base}/v1/blobs/ingest?${writeQuery(sourceId, { instance: fixture.instanceId })}`, {
-      method: "POST",
-      headers: { authorization: `Bearer ${need(owner, "An owner bearer")}`, "content-type": fixture.contentType },
-      body: Uint8Array.from(fixture.bytes),
-    });
+    const request = { method: "POST", url: `${base}/v1/blobs/ingest` };
+    const response = await adapterStep(
+      "blob.ingest",
+      () =>
+        http(`${base}/v1/blobs/ingest?${writeQuery(sourceId, { instance: fixture.instanceId })}`, {
+          method: "POST",
+          headers: { authorization: `Bearer ${need(owner, "An owner bearer")}`, "content-type": fixture.contentType },
+          body: Uint8Array.from(fixture.bytes),
+        }),
+      { request }
+    );
     const body = object(await response.json().catch(() => undefined));
-    if (!(response.ok && typeof body.blob_id === "string")) {
-      throw new MissingFamilyInput(`A blob upload the server accepts (/v1/blobs/ingest answered ${response.status})`);
+    if (typeof body.blob_id !== "string") {
+      throw new ProductAnswer("blob.ingest", { status: response.status, request });
     }
     blobId = body.blob_id;
     blobs.push({
@@ -436,7 +454,8 @@ export function vanaResources(config: VanaResourcesConfig, http: Fetch = fetch):
   const requestedStreams = (selections: readonly ResourceStreamSelection[]) => {
     const { second } = need(data, "The fixture seeded").cast.instances;
     if (selections.some(({ instanceIds }) => instanceIds.includes(second))) {
-      throw new MissingFamilyInput(
+      throw stop.control(
+        "resources.second-instance",
         "A second stored instance of the source (this server keeps one instance per source, and the selection names the case's second instance)"
       );
     }
@@ -451,20 +470,26 @@ export function vanaResources(config: VanaResourcesConfig, http: Fetch = fetch):
 
   /** Redeem an approved code as the pre-registered client, with the PKCE verifier. The whole token response. */
   const redeem = async (code: string): Promise<Issued> => {
-    const exchanged = await http(`${base}/pdpp/v1/token`, {
-      method: "POST",
-      headers: { "content-type": "application/x-www-form-urlencoded" },
-      body: new URLSearchParams({
-        grant_type: "authorization_code",
-        code,
-        client_id: config.clientId,
-        redirect_uri: config.redirectUri,
-        code_verifier: PKCE_VERIFIER,
-      }).toString(),
-    });
+    const request = { method: "POST", url: `${base}/pdpp/v1/token` };
+    const exchanged = await adapterStep(
+      "authorization.exchange",
+      () =>
+        http(request.url, {
+          method: "POST",
+          headers: { "content-type": "application/x-www-form-urlencoded" },
+          body: new URLSearchParams({
+            grant_type: "authorization_code",
+            code,
+            client_id: config.clientId,
+            redirect_uri: config.redirectUri,
+            code_verifier: PKCE_VERIFIER,
+          }).toString(),
+        }),
+      { request }
+    );
     const response = object(await exchanged.json().catch(() => undefined));
-    if (!(exchanged.ok && typeof response.access_token === "string")) {
-      throw new MissingFamilyInput(`A token for the approved grant (token ${exchanged.status})`);
+    if (typeof response.access_token !== "string") {
+      throw new ProductAnswer("authorization.exchange", { status: exchanged.status, request });
     }
     return { token: response.access_token, response, status: exchanged.status };
   };
@@ -473,13 +498,7 @@ export function vanaResources(config: VanaResourcesConfig, http: Fetch = fetch):
     const bearer = need(owner, "An owner bearer");
     const streams = requestedStreams(selections);
     const session = await authorize(streams, bearer);
-    if (session.failed !== undefined) {
-      throw new MissingFamilyInput(`A client grant the server issues for this selection (${session.failed})`);
-    }
     const reviewResult = await review(session.sessionId, bearer);
-    if (!reviewResult.artifact) {
-      throw new MissingFamilyInput(`An owner review for this selection (review answered ${reviewResult.status})`);
-    }
     const reviewed = reviewResult.artifact;
     const mismatch = reviewShowsSelection(reviewed, streams);
     if (mismatch !== undefined) {
@@ -502,18 +521,24 @@ export function vanaResources(config: VanaResourcesConfig, http: Fetch = fetch):
         })
       );
     }
-    const approved = await http(`${base}/pdpp/v1/authorize/${encodeURIComponent(session.sessionId)}/approve`, {
-      method: "POST",
-      headers: { authorization: `Bearer ${bearer}`, "content-type": "application/json" },
-      body: JSON.stringify(typeof reviewed.review_digest === "string" ? { review_digest: reviewed.review_digest } : {}),
-    });
+    const approveRequest = { method: "POST", url: `${base}/pdpp/v1/authorize/{session}/approve` };
+    const approved = await adapterStep(
+      "authorization.approve",
+      () =>
+        http(`${base}/pdpp/v1/authorize/${encodeURIComponent(session.sessionId)}/approve`, {
+          method: "POST",
+          headers: { authorization: `Bearer ${bearer}`, "content-type": "application/json" },
+          body: JSON.stringify(
+            typeof reviewed.review_digest === "string" ? { review_digest: reviewed.review_digest } : {}
+          ),
+        }),
+      { request: approveRequest }
+    );
     const approval = object(await approved.json().catch(() => undefined));
     const code =
       typeof approval.redirect_uri === "string" ? new URL(approval.redirect_uri).searchParams.get("code") : null;
-    if (!(approved.ok && code && typeof approval.grant_id === "string")) {
-      throw new MissingFamilyInput(
-        `A client grant the server approves for this selection (approve ${approved.status})`
-      );
+    if (!(code && typeof approval.grant_id === "string")) {
+      throw new ProductAnswer("authorization.approve", { status: approved.status, request: approveRequest });
     }
     const issued = await redeem(code);
     const { token } = issued;
@@ -621,15 +646,14 @@ export function vanaResources(config: VanaResourcesConfig, http: Fetch = fetch):
     if (change.kind === "patch") {
       // The server serves one instance, so the read needs no `instance_id` (Core 2336 makes it optional
       // then); this server's record read refuses the parameter, and a refused read would patch over nothing.
-      const read = await http(
-        `${base}/v1/streams/${encodeURIComponent(change.stream)}/records/${encodeURIComponent(change.id)}`,
-        { headers: { authorization: `Bearer ${need(owner, "An owner bearer")}` } }
+      const read = await adapterStep(
+        "record.read",
+        () =>
+          http(`${base}/v1/streams/${encodeURIComponent(change.stream)}/records/${encodeURIComponent(change.id)}`, {
+            headers: { authorization: `Bearer ${need(owner, "An owner bearer")}` },
+          }),
+        { request: { method: "GET", url: `${base}/v1/streams/${change.stream}/records/{id}` } }
       );
-      if (!read.ok) {
-        throw new MissingFamilyInput(
-          `The current record to patch (${change.stream}/${change.id} read answered ${read.status})`
-        );
-      }
       existing = object(object(await read.json().catch(() => undefined)).data);
     }
     await ingest(change.stream, [

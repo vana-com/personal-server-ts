@@ -5,7 +5,8 @@
 //
 // A family control is supplied only when the server has a real route that does
 // the thing. A control the server lacks is left off, and the case that needs
-// it reads Not verified naming it; nothing here invents a stand-in behaviour.
+// it reads Not run naming it; nothing here invents a stand-in behaviour. A call the server refuses is passed to the
+// suite as a product answer (adapterStep or ProductAnswer), never read as a missing input here.
 // docs/vana-personal-server.md lists, per family, what is and is not
 // supplied and why.
 
@@ -24,8 +25,16 @@ import type {
   TokenLifecycleFamily,
   TokenOwnerChoice,
 } from "@pdpp/conformance-suite";
-import { CORE_HTTP_VERSION, MissingFamilyInput, PDPP_VERSION_HEADER } from "@pdpp/conformance-suite";
-import { mintOwnerToken } from "./vana-ps-owner.ts";
+import {
+  adapterStep,
+  CORE_HTTP_VERSION,
+  CaseStop,
+  PDPP_VERSION_HEADER,
+  ProductAnswer,
+  type SentParameters,
+  stop,
+} from "@pdpp/conformance-suite";
+import { mintOwnerToken, requireOwnerToken } from "./vana-ps-owner.ts";
 import type { OwnerPage } from "./vana-ps-page.ts";
 import { accessModeOf, termsFromPage } from "./vana-ps-page-read.ts";
 import { vanaResources } from "./vana-ps-resources.ts";
@@ -115,6 +124,14 @@ function pageLimits(page: OwnerPage): readonly string[] {
   ];
 }
 
+/** The parameters the adapter sent for each response of the played step, decoded: what the suite compares with its own. */
+const sentFor = new WeakMap<Response, SentParameters>();
+
+const sentDetail = (response: Response): { readonly sent?: SentParameters } => {
+  const sent = sentFor.get(response);
+  return sent === undefined ? {} : { sent };
+};
+
 /** The authorization parameters a client puts in the query as JSON text. */
 const JSON_QUERY_PARAMETERS = ["authorization_details", "client_display"] as const;
 
@@ -153,10 +170,15 @@ async function openOwnerSession(
     .clone()
     .json()
     .catch(() => undefined)) as { session_id?: unknown } | undefined;
+  // What was sent is the decoded form of the client's query, member for member (`authorization_details` and
+  // `client_display` as objects): the suite compares it with the request it built.
   if (opened.status !== 201 || typeof session?.session_id !== "string" || !session.session_id) {
+    sentFor.set(opened, parameters);
     return opened;
   }
-  return new Response(null, { status: 302, headers: { location: reviewLocation(config, session.session_id) } });
+  const entered = new Response(null, { status: 302, headers: { location: reviewLocation(config, session.session_id) } });
+  sentFor.set(entered, parameters);
+  return entered;
 }
 
 /** The owner's surface opens the server session for a client's parameters, with the owner's token. */
@@ -291,21 +313,21 @@ async function asRedirect(response: Response): Promise<Response> {
 function jsonOwnerReview(config: VanaFamilyConfig, http: Fetch, sessions: SessionSources) {
   return async (location: string, choice?: AuthorizationOwnerChoice): Promise<AuthorizationReview | null> => {
     if (choice?.streams !== undefined) {
-      throw new MissingFamilyInput(
+      throw stop.control(
+        "owner-review.narrow",
         config.account
           ? "An owner narrowing control on Account's consent routes (they forward instance choices only)"
-          : "An owner narrowing control (not driven through the server's owner routes by this adapter)",
-        { owner: "target" }
+          : "An owner narrowing control (not driven through the server's owner routes by this adapter)"
       );
     }
     if (choice?.expiresAt !== undefined) {
-      throw new MissingFamilyInput("An owner review control that sets the grant expiry", { owner: "target" });
+      throw stop.control("owner-review.expiry", "An owner review control that sets the grant expiry");
     }
     if (choice?.language !== undefined) {
-      throw new MissingFamilyInput("An owner language choice on the consent surface", { owner: "target" });
+      throw stop.control("owner-review.language", "An owner language choice on the consent surface");
     }
     if (choice?.representativeSessions !== undefined) {
-      throw new MissingFamilyInput("Authorized and unauthorized representative sessions", { owner: "target" });
+      throw stop.control("owner-review.representatives", "Authorized and unauthorized representative sessions");
     }
     const reviewUrl = new URL(location);
     const owner = await ownerBearer(config, http, sessions.get(sessionOf(reviewUrl))?.source ?? config.sourceId);
@@ -313,15 +335,11 @@ function jsonOwnerReview(config: VanaFamilyConfig, http: Fetch, sessions: Sessio
     const headers: Record<string, string> = config.account
       ? { cookie: `vana_account_session=${config.account.sessionCookie}`, "x-pdpp-owner-token": owner }
       : { authorization: `Bearer ${owner}` };
-    const reviewed = await http(reviewUrl, { headers, redirect: "manual" });
-    if (!reviewed.ok) {
-      if (process.env.VANA_TRACE) {
-        process.stderr.write(
-          `  GET ${reviewUrl.pathname} -> ${reviewed.status} ${(await reviewed.clone().text()).slice(0, 400)}\n`
-        );
-      }
-      throw new MissingFamilyInput(`An owner review of the pending request (review answered ${reviewed.status})`, { owner: "target" });
-    }
+    // The review is a product call: a refusal goes to the suite as the answer of `authorization.review`, which
+    // attributes it by the duty Core places on the product at that step.
+    const reviewed = await adapterStep("authorization.review", () => http(reviewUrl, { headers, redirect: "manual" }), {
+      request: { method: "GET", url: `${reviewUrl.origin}${reviewUrl.pathname}` },
+    });
     const envelope = object(await reviewed.json().catch(() => undefined));
     const review = object(envelope.review);
     const digest = text(review.review_digest);
@@ -415,7 +433,7 @@ function ownerReview(config: VanaFamilyConfig, http: Fetch, sessions: SessionSou
         if (revision !== digest) {
           // The owner's page cannot send a digest it did not show; the exchange is made on the JSON route.
           if (!viaJson) {
-            throw new MissingFamilyInput("An owner review the JSON route shows, to decide with a digest the page did not show", { owner: "target" });
+            throw stop.control("owner-review.json-digest", "An owner review the JSON route shows, to decide with a digest the page did not show");
           }
           return viaJson.finish(decision, revision);
         }
@@ -433,7 +451,7 @@ function ownerReview(config: VanaFamilyConfig, http: Fetch, sessions: SessionSou
           page.note({ path: "json-fallback", entrySession, decision: decided.reason });
           return viaJson.finish(decision, viaJson.revision);
         }
-        throw new MissingFamilyInput(`An owner decision the page carried to the app (${decided.reason})`, { owner: "target" });
+        throw stop.control("owner-decision.page", `An owner decision the page carried to the app (${decided.reason})`);
       },
     };
   };
@@ -448,11 +466,7 @@ const DATA_ACCESS_TYPE = "https://pdpp.dev/data-access";
 /** 4xx answers that concern the caller, the route or the load, not the document submitted. */
 /** The owner bearer the server mints from its boot credential, scoped to one source (default: the deployment's). */
 async function ownerBearer(config: VanaFamilyConfig, http: Fetch, sourceId: string = config.sourceId): Promise<string> {
-  const token = await mintOwnerToken(config.baseUrl, config.ownerBootstrapToken, sourceId, http);
-  if (token === null) {
-    throw new MissingFamilyInput("An owner credential the server accepts at /pdpp/v1/owner/token");
-  }
-  return token;
+  return await requireOwnerToken(config.baseUrl, config.ownerBootstrapToken, sourceId, http);
 }
 
 /**
@@ -470,16 +484,17 @@ type SessionSources = Map<string, SessionRecord>;
 function introspector(config: VanaFamilyConfig, http: Fetch) {
   return async (token: string): Promise<unknown> => {
     const owner = await ownerBearer(config, http);
-    const response = await http(`${config.baseUrl}/pdpp/v1/introspect`, {
-      method: "POST",
-      headers: { authorization: `Bearer ${owner}`, "content-type": "application/x-www-form-urlencoded" },
-      body: new URLSearchParams({ token }).toString(),
-    });
-    if (!response.ok) {
-      throw new MissingFamilyInput(
-        `An introspection answer from the server (POST /pdpp/v1/introspect answered ${response.status})`
-      );
-    }
+    const url = `${config.baseUrl}/pdpp/v1/introspect`;
+    const response = await adapterStep(
+      "introspect",
+      () =>
+        http(url, {
+          method: "POST",
+          headers: { authorization: `Bearer ${owner}`, "content-type": "application/x-www-form-urlencoded" },
+          body: new URLSearchParams({ token }).toString(),
+        }),
+      { request: { method: "POST", url } }
+    );
     return await response.json();
   };
 }
@@ -507,24 +522,31 @@ async function approveTokenRequest(
   choice?: TokenOwnerChoice
 ) {
   if (choice?.expiresAt !== undefined) {
-    throw new MissingFamilyInput("An owner review control that sets the grant expiry");
+    throw stop.control("owner-review.expiry", "An owner review control that sets the grant expiry");
   }
   const endpoint = new URL(`${config.baseUrl}/pdpp/v1/authorize`);
   const authorization = new URL(url);
   if (authorization.origin !== endpoint.origin || authorization.pathname !== endpoint.pathname) {
-    throw new MissingFamilyInput("The Personal Server's owner-session authorization endpoint");
+    throw stop.input("authorization-endpoint", "The Personal Server's owner-session authorization endpoint");
   }
   if (!authorization.searchParams.has("authorization_details")) {
-    throw new MissingFamilyInput("Authorization details for the owner session");
+    throw stop.input("authorization-details", "Authorization details for the owner session");
   }
   const opened = await openOwnerSession(config, http, sessions, new Request(authorization));
   const location = opened.headers.get("location");
   if (opened.status !== 302 || !location) {
-    throw new MissingFamilyInput(`An owner authorization session for token setup (HTTP ${opened.status})`);
+    // The product's own answer to the request that opens the owner session, passed through unchanged.
+    throw new ProductAnswer("authorization.submit", {
+      status: opened.status,
+      body: await opened.clone().json().catch(() => undefined),
+      headers: opened.headers,
+      request: { method: "POST", url: `${config.baseUrl}/pdpp/v1/authorize` },
+      ...sentDetail(opened),
+    });
   }
   const review = await ownerReview(config, http, sessions)(location);
   if (!review) {
-    throw new MissingFamilyInput("An owner review with the approval digest for token setup");
+    throw stop.control("owner-review.digest", "An owner review with the approval digest for token setup");
   }
   const approved = await review.finish("approve", review.revision);
   return approved.status === 302 ? approved.headers.get("location") : null;
@@ -570,6 +592,7 @@ async function endGrant(
   disposition: "keep" | "delete"
 ) {
   let answered = 0;
+  let answeredBody: unknown;
   for (const sourceId of new Set([config.sourceId, ...[...sessions.values()].map(({ source }) => source)])) {
     // biome-ignore lint/performance/noAwaitInLoops: the next source is tried only when this one's token is refused
     const owner = await ownerBearer(config, http, sourceId);
@@ -586,16 +609,23 @@ async function endGrant(
     if (response.ok && body?.status === "revoked") {
       return;
     }
+    answeredBody = body;
     break;
   }
-  throw new MissingFamilyInput(`An owner revocation the server confirms (POST /pdpp/v1/revoke answered ${answered})`);
+  // The server's own answer to the owner's revocation, passed through unchanged (a refusal by every source's token
+  // is the last 403).
+  throw new ProductAnswer("revokeGrant", {
+    status: answered,
+    body: answeredBody,
+    request: { method: "POST", url: `${config.baseUrl}/pdpp/v1/revoke` },
+  });
 }
 
 function authorizationFamily(
   config: VanaFamilyConfig,
   http: Fetch,
   sessions: SessionSources,
-  selection: { readonly failure: string | undefined } = { failure: undefined }
+  selection: { readonly failure: Error | undefined } = { failure: undefined }
 ): AuthorizationFamily {
   const sourceMismatch = (snapshot: { source_id?: unknown }, document: unknown) =>
     typeof document === "object" &&
@@ -604,7 +634,8 @@ function authorizationFamily(
     snapshot.source_id !== document.source_id;
   const notRead = async (): Promise<never> => {
     await Promise.resolve();
-    throw new MissingFamilyInput(
+    throw stop.control(
+      "declarations.read",
       "Exact retained declaration read-back (the server retains a snapshot but publishes no route that returns the accepted document)"
     );
   };
@@ -644,7 +675,8 @@ function authorizationFamily(
     metadataUrl: `${config.baseUrl}${METADATA_PATH}`,
     request: (request) => {
       if (selection.failure !== undefined) {
-        throw new MissingFamilyInput(`The seeded selection fixture (${selection.failure})`);
+        // The seeding step's own stop or product answer, as it was: the cases that need the fixture name it.
+        throw selection.failure;
       }
       const url = new URL(request.url);
       return request.method === "GET" && `${url.origin}${url.pathname}` === authorizationEndpoint
@@ -653,6 +685,7 @@ function authorizationFamily(
     },
     playedEntry: {
       exchangeOf: (response) => played.get(response),
+      sentParameters: (response) => sentFor.get(response),
       missing:
         "A client-reachable authorization entry in the assessed deployment: the advertised authorization_endpoint serves no client GET, and Vana's production entry, Context Gateway, is outside this deployment",
     },
@@ -662,7 +695,7 @@ function authorizationFamily(
           declarations: {
             admit: async (document, protectedResource) => {
               if (protectedResource !== undefined) {
-                throw new MissingFamilyInput("A protected-resource binding input on declaration admission");
+                throw stop.control("declarations.protected-resource", "A protected-resource binding input on declaration admission");
               }
               const submitted = JSON.stringify(document);
               const response = await http(`${config.baseUrl}/pdpp/declarations`, {
@@ -688,7 +721,8 @@ function authorizationFamily(
                 ) {
                   return "accepted";
                 }
-                throw new MissingFamilyInput(
+                throw stop.control(
+                  "declarations.ack",
                   `A decoded declaration-admission acknowledgment (POST /pdpp/declarations answered ${response.status} without the retained snapshot)`
                 );
               }
@@ -719,9 +753,13 @@ function authorizationFamily(
               ) {
                 return "rejected";
               }
-              throw new MissingFamilyInput(
-                `A declaration decision from the server (POST /pdpp/declarations answered ${response.status} without a structured document refusal)`
-              );
+              // Neither accepted nor a structured document refusal: the product's answer, for the suite to attribute.
+              throw new ProductAnswer("declarations.admit", {
+                status: response.status,
+                body: refusal,
+                headers: response.headers,
+                request: { method: "POST", url: `${config.baseUrl}/pdpp/declarations` },
+              });
             },
             read: notRead,
             fetch: notRead,
@@ -747,7 +785,7 @@ function sourceArtifactsFamily(): SourceArtifactsFamily {
       "No source declaration Vana publishes was read: the server's declarations are suite fixtures written by the launcher.",
     ],
     get declaration(): unknown {
-      throw new MissingFamilyInput(VANA_DECLARATION_INPUT);
+      throw stop.input("source-declaration", VANA_DECLARATION_INPUT);
     },
   };
 }
@@ -900,7 +938,7 @@ export function vanaFamiliesWithSetup(
   // The resources family has its own declared source; the config's source belongs to the other families.
   const { sourceId: _own, ...rest } = config;
   const resources = vanaResources(rest, http);
-  const selection = { failure: undefined as string | undefined, instance: undefined as string | undefined };
+  const selection = { failure: undefined as Error | undefined, instance: undefined as string | undefined };
   const sessions: SessionSources = new Map();
   return {
     families: {
@@ -921,7 +959,10 @@ export function vanaFamiliesWithSetup(
           selection.instance = instance;
         },
         (error: unknown) => {
-          selection.failure = error instanceof Error ? error.message : String(error);
+          selection.failure =
+            error instanceof CaseStop || error instanceof ProductAnswer
+              ? error
+              : stop.adapterError("The selection fixture could not be seeded.", error);
         }
       );
       await resources.prepare();

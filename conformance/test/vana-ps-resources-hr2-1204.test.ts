@@ -6,8 +6,8 @@
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { MissingFamilyInput } from "@pdpp/conformance-suite";
 import { vanaResources } from "../src/vana-ps-resources.ts";
+import { answeredBy } from "./stops.ts";
 
 const OWNER = "owner-bearer";
 const HANDLE = "conformance-notes:0xowner";
@@ -77,20 +77,20 @@ test("a seed whose ingest answers 2xx with a body that does not decode is not an
     () => Response.json({ rejected: [] }),
     () => Response.json([]),
   ];
-  await Promise.all(replies.map((reply) => assert.rejects(() => prepare({ ingest: reply }), MissingFamilyInput)));
+  await Promise.all(replies.map((reply) => assert.rejects(() => prepare({ ingest: reply }), answeredBy("store.ingest", 200))));
 });
 
 test("a seed whose ingest accepts fewer records than were sent is not an accepted seed", async () => {
   await assert.rejects(
     () => prepare({ ingest: (count) => Response.json({ accepted: Math.max(0, count - 1), rejected: [] }) }),
-    MissingFamilyInput
+    answeredBy("store.ingest", 200)
   );
 });
 
 test("a seed whose ingest rejects a record is not an accepted seed", async () => {
   await assert.rejects(
     () => prepare({ ingest: (count) => Response.json({ accepted: count, rejected: [{ key: "k" }] }) }),
-    MissingFamilyInput
+    answeredBy("store.ingest", 200)
   );
 });
 
@@ -106,7 +106,7 @@ test("a seed whose accepted and unchanged records together fall short of those s
   await assert.rejects(
     () =>
       prepare({ ingest: (count) => Response.json({ accepted: 0, unchanged: Math.max(0, count - 1), rejected: [] }) }),
-    MissingFamilyInput
+    answeredBy("store.ingest", 200)
   );
 });
 
@@ -117,7 +117,7 @@ test("a seed that the server accepts record for record is prepared", async () =>
 
 test("a review the server refused is not read for an instance handle, whatever JSON it carries", async () => {
   const body = { review: { review_digest: "d", data: { streams: [{ instance_ids: [HANDLE] }] } } };
-  await assert.rejects(() => prepare({ review: () => Response.json(body, { status: 500 }) }), MissingFamilyInput);
+  await assert.rejects(() => prepare({ review: () => Response.json(body, { status: 500 }) }), answeredBy("authorization.review", 500));
 });
 
 test("a patch does not merge a record read that the server refused", async () => {
@@ -135,7 +135,7 @@ test("a patch does not merge a record read that the server refused", async () =>
         id: family.fixture.cast.records.shared,
         data: { title: "new" },
       }),
-    MissingFamilyInput
+    answeredBy("record.read", 404)
   );
   assert.equal(fake.writes.length, before, "no ingest followed the refused read");
 });
