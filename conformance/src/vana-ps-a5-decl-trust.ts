@@ -13,19 +13,36 @@
 
 type Fetch = typeof fetch;
 
+const METADATA_PATH = "/.well-known/oauth-protected-resource";
+
 export interface ProviderNativeResource {
-  /** Read the identifier from the product. Best effort: a refusal or an unreadable body leaves it absent. */
+  /**
+   * Read the identifier from the product for the CURRENT setup. Best effort: any failed or unbound observation
+   * leaves it absent, and clears what an earlier setup read.
+   */
   readonly capture: () => Promise<void>;
   /** Define the suite's `providerNativeResourceId` member on the adapter, resolved when the suite reads it. */
   readonly attach: <T extends object>(target: T) => T;
 }
 
+/**
+ * The member claims only "this is the resource identifier the assessed service advertises on its own canonical
+ * metadata route". It does not claim the AS accepts it: the suite's positive control submits a declaration under
+ * that identifier first and runs the negatives only when the product accepts it, so a refusal there leaves the case
+ * not run, and this member never earns a pass on its own.
+ *
+ * The answer is credited only when it came from the assessed origin's metadata route itself: redirects are not
+ * followed (a redirect can name another service's identity), the status must be a success, and the responding URL
+ * must be that route.
+ */
 export function vanaProviderNativeResource(baseUrl: string, http: Fetch = fetch): ProviderNativeResource {
   let resource: string | undefined;
+  const canonical = new URL(METADATA_PATH, baseUrl).href;
   return {
     capture: async () => {
-      const response = await http(`${baseUrl}/.well-known/oauth-protected-resource`).catch(() => undefined);
-      if (!response?.ok) {
+      resource = undefined;
+      const response = await http(canonical, { redirect: "manual" }).catch(() => undefined);
+      if (!response || response.status < 200 || response.status > 299 || response.url !== canonical) {
         return;
       }
       const body: unknown = await response.json().catch(() => undefined);
