@@ -202,7 +202,7 @@ test("only a structured refusal of the document is a declaration refusal; any ot
 test("controls the server lacks stay named unbound controls rather than guesses", async () => {
   const { http } = fakeServer(() => json({}));
   const { authorization } = vanaFamilies(config, http);
-  assert.ok(authorization?.declarations);
+  assert.ok(authorization?.declarations?.read);
   await assert.rejects(authorization.declarations.read("s", "r"), stoppedWith("control:declarations.read"));
   await assert.rejects(
     authorization.declarations.admit({}, "https://other.example"),
