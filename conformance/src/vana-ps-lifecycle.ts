@@ -26,6 +26,7 @@ import { pdppRequest, ProductAnswer, requestCore, stop } from "@pdpp/conformance
 import { VanaPsAdapter, type VanaPsConfig } from "./vana-ps-adapter.ts";
 import { vanaOwnerHistory } from "./vana-ps-owner-history-ending.ts";
 import { launchVanaClockProcess, type VanaClockProcess } from "./vana-ps-clock-process.ts";
+import { grantLifetimeBoot, REAL_GRANT_LIFETIME_LIMIT_SECONDS } from "./vana-ps-lifetime-boot.ts";
 import { classifyLifecycleRequest } from "./vana-ps-lifecycle-hold.ts";
 import { vanaClientRoster, vanaLifecycleReads } from "./vana-ps-lifecycle-reads.ts";
 import { stageSingleUseCode, storeSnapshotMembers } from "./vana-ps-store-restore-hook.ts";
@@ -191,6 +192,7 @@ function fixtureFor(process: VanaClockProcess, config: VanaPsConfig & { readonly
   const adapter = adapterFor(process.clientId);
   // The second ordinary client the launcher registers on this server, if the target names one.
   const roster = vanaClientRoster(process.clientId, config.otherClientId);
+  const lifetime = grantLifetimeBoot(process);
 
   const ownerPost = async (path: string, body: Readonly<Record<string, unknown>>) => {
     const owner = await adapter.ownerToken();
@@ -398,6 +400,26 @@ function fixtureFor(process: VanaClockProcess, config: VanaPsConfig & { readonly
       if (options.refresh === false && options.accessMode !== "single_use")
         throw stop.control("lifecycleDeployment.issue.refresh", "A continuous client configuration that does not issue refresh tokens");
 
+      const requestedExpiresAt = options.expiresAt;
+      // Single-use observations (AS-10) report the server's ordinary lifetimes. Requests with a token deadline
+      // retain the exact-match gate below: the kit cannot configure access-token lifetime independently.
+      const observesServerLifetimes = options.accessMode === "single_use" && options.tokenExpiresAt === undefined;
+      let configuredSeconds: number | undefined;
+      if (requestedExpiresAt !== undefined && options.tokenExpiresAt === undefined && !observesServerLifetimes) {
+        if (!(await lifetime.ensureEndsAt(requestedExpiresAt))) throw stop.control(
+          "lifecycleDeployment.issue.lifetimes",
+          `The disposable launcher configures grant lifetimes from 1 to ${REAL_GRANT_LIFETIME_LIMIT_SECONDS} real seconds from now; the requested ending is outside that window.`,
+        );
+        configuredSeconds = lifetime.grantLifetimeSeconds;
+        if (configuredSeconds === undefined) throw stop.control(
+          "lifecycleDeployment.issue.lifetimes",
+          "The disposable boot's configured grant lifetime was not retained for issuance.",
+        );
+      } else {
+        // Ordinary issuance uses launcher defaults instead of inheriting a previous short-lifetime boot.
+        await lifetime.ensureDefault();
+      }
+      const requestedAt = Date.now();
       const issued = await (issuingClient === process.clientId ? adapter : adapterFor(issuingClient)).issueGrant({
         streams: [{ name: stream.name, fields: options.fields ?? stream.fields }],
         ...(options.accessMode && { accessMode: options.accessMode }),
@@ -405,6 +427,7 @@ function fixtureFor(process: VanaClockProcess, config: VanaPsConfig & { readonly
           retention: { maxDuration: `P${options.retentionDays}D`, onExpiry: "delete" },
         }),
       });
+      const answeredAt = Date.now();
       if (!issued) return null;
 
       const token = object(issued.tokenResponseBody);
@@ -415,21 +438,24 @@ function fixtureFor(process: VanaClockProcess, config: VanaPsConfig & { readonly
       const streams: unknown[] = Array.isArray(grant.streams) ? grant.streams : [];
       const fields = object(streams.find((entry) => object(entry).name === stream.name)).fields;
       const inspection = object((await adapter.coLocatedIntrospect(issued.accessToken))?.json);
-      if (typeof expires !== "string" || !Number.isFinite(Date.parse(expires)) ||
+      const expiresAt = typeof expires === "string" ? Date.parse(expires) : NaN;
+      if (!Number.isFinite(expiresAt) ||
         inspection.active !== true || typeof inspection.exp !== "number" || !Number.isFinite(inspection.exp))
         throw stop.fixture("disposable-lifecycle-expiry", "Independently observed grant and token expiry on the disposable server");
       if (options.refresh === true && typeof token.refresh_token !== "string")
         throw stop.fixture("disposable-lifecycle-refresh", "The observed response did not issue a refresh token for this fixture");
 
-      // Lifetimes are the server's own configuration, not a request parameter. A request is met only when
-      // the server's configured lifetimes already produce it; otherwise the lifetimes stay a pending departure.
-      // A single-use request that asks only for a grant end, with no token deadline, is a case that reads the
-      // lifetimes the server actually set (AS-10: the first token's observed expiry is finite and no later than the
-      // grant's). The fixture then reports the server's own times; every case that needs a chosen deadline also
-      // names a token deadline or a continuous grant, and keeps the gate below.
-      const observesServerLifetimes = options.accessMode === "single_use" && options.tokenExpiresAt === undefined;
-      if (
-        (options.expiresAt !== undefined && !observesServerLifetimes && options.expiresAt !== Date.parse(expires)) ||
+      if (configuredSeconds !== undefined && requestedExpiresAt !== undefined) {
+        // Bound the observed reply using the actual configured seconds and the issue exchange's completion,
+        // not the later introspection. Never replace the grant's answer with the caller's requested deadline.
+        const latestEnding = answeredAt + configuredSeconds * 1000 + 1000;
+        if (lifetime.grantLifetimeSeconds !== configuredSeconds || expiresAt < requestedExpiresAt || expiresAt > latestEnding)
+          throw stop.control(
+            "lifecycleDeployment.issue.lifetimes",
+            `The grant answered ${new Date(expiresAt).toISOString()}; the requested ending was ${new Date(requestedExpiresAt).toISOString()} (issuance started ${new Date(requestedAt).toISOString()}, latest accepted ending ${new Date(latestEnding).toISOString()}).`,
+          );
+      } else if (
+        (requestedExpiresAt !== undefined && !observesServerLifetimes && requestedExpiresAt !== expiresAt) ||
         (options.tokenExpiresAt !== undefined && options.tokenExpiresAt !== inspection.exp * 1000)
       ) throw stop.control(
         "lifecycleDeployment.issue.lifetimes",
@@ -441,7 +467,7 @@ function fixtureFor(process: VanaClockProcess, config: VanaPsConfig & { readonly
       return {
         accessToken: issued.accessToken,
         clientId: issuingClient,
-        expiresAt: Date.parse(expires),
+        expiresAt,
         grantId: issued.grantId,
         issuedGrant: approval,
         tokenExpiresAt: inspection.exp * 1000,

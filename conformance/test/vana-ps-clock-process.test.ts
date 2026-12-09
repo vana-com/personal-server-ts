@@ -102,6 +102,28 @@ test("a restart stops the process and starts a new one on the same state directo
   assert.deepEqual(events.slice(-2), ["kill:SIGTERM:/synthetic-clock-1", "remove:/synthetic-clock-1"]);
 });
 
+test("a restart gives the launcher a one-boot lifetime override and a default restart drops it", async () => {
+  const inert = inertHost();
+  const overrides: Array<string | undefined> = [];
+  const host: ClockHost = {
+    ...inert.host,
+    launch: (boot, dir, origin, env) => {
+      overrides.push(env.PDPP_CLOCK_GRANT_LIFETIME_SECONDS);
+      return inert.host.launch(boot, dir, origin, env);
+    },
+  };
+  const proc = await launchVanaClockProcess("/synthetic/boot.mts", host);
+  try {
+    await proc.restart(undefined, { grantLifetimeSeconds: 20 });
+    assert.equal(proc.grantLifetimeSeconds, 20);
+    await proc.restart();
+    assert.equal(proc.grantLifetimeSeconds, undefined);
+    assert.deepEqual(overrides, [undefined, "20", undefined]);
+  } finally {
+    await proc.close();
+  }
+});
+
 test("a restart that comes back at another address closes the fixture", async () => {
   const { host } = inertHost((launch) => (launch === 1 ? "http://127.0.0.1:45678" : "http://127.0.0.1:45679"));
   const proc = await launchVanaClockProcess("/synthetic/boot.mts", host);
@@ -169,7 +191,7 @@ test("the server is booted with the proxy's origin, and callers reach it through
   let bootedWith = "";
   const host: ClockHost = {
     ...inert.host,
-    launch: (boot, dir, origin) => { bootedWith = origin; return inert.host.launch(boot, dir, origin); },
+    launch: (boot, dir, origin, env) => { bootedWith = origin; return inert.host.launch(boot, dir, origin, env); },
   };
   const proc = await launchVanaClockProcess("/synthetic/boot.mts", host);
   try {
@@ -196,7 +218,7 @@ test("a restart boots the new process with the same proxy origin, and the proxy 
   const bootedWith: string[] = [];
   const host: ClockHost = {
     ...inert.host,
-    launch: (boot, dir, origin) => { bootedWith.push(origin); return inert.host.launch(boot, dir, origin); },
+    launch: (boot, dir, origin, env) => { bootedWith.push(origin); return inert.host.launch(boot, dir, origin, env); },
   };
   const proc = await launchVanaClockProcess("/synthetic/boot.mts", host);
   try {

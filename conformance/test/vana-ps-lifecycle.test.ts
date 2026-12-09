@@ -4,7 +4,9 @@
 // Missing fixture controls are named. The disposable product uses its real clock.
 
 import assert from "node:assert/strict";
-import { test } from "node:test";
+import { test, type TestContext } from "node:test";
+import { VanaPsAdapter } from "../src/vana-ps-adapter.ts";
+import type { ClockBootConfig } from "../src/vana-ps-clock-process.ts";
 import { openVanaOwnerLifecycle, vanaClockFixtures, vanaLifecycleDeployment } from "../src/vana-ps-lifecycle.ts";
 import { stoppedWith } from "./stops.ts";
 
@@ -73,4 +75,91 @@ test("the disposable fixture refuses clock changes and uses the new boot credent
     globalThis.fetch = realFetch;
     await fixtures.close();
   }
+});
+
+async function fakeLifetimeFixture(t: TestContext) {
+  const now = 1_800_000_000_000;
+  t.mock.method(Date, "now", () => now);
+  let grantLifetimeSeconds: number | undefined;
+  let expiresAt = now + 20_400;
+  const boots: Array<ClockBootConfig | undefined> = [];
+  const fake = {
+    baseUrl: "http://127.0.0.1:1",
+    ownerBootstrapToken: "inert",
+    clientId: "c",
+    redirectUri: "https://example.invalid/cb",
+    sourceId: "https://example.invalid/source",
+    now: Date.now,
+    close: async () => {},
+    restart: async (_whileStopped?: (dir: string) => Promise<void>, config?: ClockBootConfig) => {
+      boots.push(config);
+      grantLifetimeSeconds = config?.grantLifetimeSeconds;
+    },
+    get grantLifetimeSeconds() { return grantLifetimeSeconds; },
+  };
+  const issue = t.mock.method(VanaPsAdapter.prototype, "issueGrant", async () => ({
+    accessToken: "disposable-access",
+    grantId: "disposable-grant",
+    tokenResponseBody: { authorization_details: [{ grant: { expires_at: new Date(expiresAt).toISOString() } }] },
+  }));
+  t.mock.method(VanaPsAdapter.prototype, "coLocatedIntrospect", async () => ({
+    json: { active: true, exp: Math.floor(expiresAt / 1000) },
+  }));
+  const clocks = vanaClockFixtures("/synthetic/boot.mts", {
+    baseUrl: "http://127.0.0.1:1", clientId: "c", redirectUri: "https://example.invalid/cb", sourceId: "s",
+    streams: [{ name: "s", fields: [], primaryKey: [] }],
+  } as never, async () => fake as never);
+  t.after(() => clocks.close());
+  return {
+    fixture: await clocks.open(),
+    now,
+    boots,
+    issueCount: () => issue.mock.callCount(),
+    setAnswer: (value: number) => { expiresAt = value; },
+  };
+}
+
+test("a short lifetime variant returns the server's actual ending and the next ordinary issue restores the default", async (t) => {
+  const { fixture, now, boots, setAnswer } = await fakeLifetimeFixture(t);
+  const grant = await fixture.issue({ expiresAt: now + 20_000 });
+  assert.equal(grant?.expiresAt, now + 20_400);
+  assert.equal(grant?.tokenExpiresAt, now + 20_000);
+  assert.deepEqual(boots, [{ grantLifetimeSeconds: 20 }]);
+
+  setAnswer(now + 365 * 24 * 60 * 60 * 1000);
+  assert.equal((await fixture.issue({}))?.expiresAt, now + 365 * 24 * 60 * 60 * 1000);
+  assert.deepEqual(boots, [{ grantLifetimeSeconds: 20 }, undefined]);
+});
+
+test("an ending too far away and an unsupported refresh configuration never start another boot", async (t) => {
+  const { fixture, now, boots, issueCount } = await fakeLifetimeFixture(t);
+  await assert.rejects(
+    fixture.issue({ expiresAt: now + 180 * 24 * 60 * 60 * 1000 }),
+    stoppedWith("control:lifecycleDeployment.issue.lifetimes"),
+  );
+  await assert.rejects(
+    fixture.issue({ expiresAt: now + 20_000, refresh: false }),
+    stoppedWith("control:lifecycleDeployment.issue.refresh"),
+  );
+  assert.deepEqual(boots, []);
+  assert.equal(issueCount(), 0);
+});
+
+test("a settled grant ending outside the configured window is not credited", async (t) => {
+  const { fixture, now, setAnswer } = await fakeLifetimeFixture(t);
+  setAnswer(now + 19_999);
+  await assert.rejects(fixture.issue({ expiresAt: now + 20_000 }), stoppedWith("control:lifecycleDeployment.issue.lifetimes"));
+  setAnswer(now + 21_001);
+  await assert.rejects(fixture.issue({ expiresAt: now + 20_000 }), stoppedWith("control:lifecycleDeployment.issue.lifetimes"));
+});
+
+test("single-use observations keep the ordinary ending and a separate token deadline stays an exact-match gate", async (t) => {
+  const { fixture, now, boots } = await fakeLifetimeFixture(t);
+  const observed = await fixture.issue({ accessMode: "single_use", expiresAt: now + 180 * 24 * 60 * 60 * 1000 });
+  assert.equal(observed?.expiresAt, now + 20_400);
+  await assert.rejects(
+    fixture.issue({ expiresAt: now + 20_400, tokenExpiresAt: now + 21_000 }),
+    stoppedWith("control:lifecycleDeployment.issue.lifetimes"),
+  );
+  assert.deepEqual(boots, []);
 });
