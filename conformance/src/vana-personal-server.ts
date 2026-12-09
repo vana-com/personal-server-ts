@@ -21,6 +21,7 @@ import { vanaOperatorHttpFixture } from "./vana-ps-http.ts";
 import { vanaHostedClientIdentity } from "./vana-ps-hosted-identity.ts";
 import { vanaAuthorizationPrivacyFixture, vanaRedirectValidation, vanaResultDelivery } from "./vana-ps-privacy.ts";
 import { vanaClockFixtures, vanaLifecycleDeployment } from "./vana-ps-lifecycle.ts";
+import { testHooksEnabled } from "./vana-ps-store-restore-hook.ts";
 import { vanaRecordOperatorFixture } from "./vana-ps-operator.ts";
 import { OwnerPage, vanaEnvelopeConsentFixture } from "./vana-ps-page.ts";
 import { vanaPassiveOperatorEvidence } from "./vana-ps-passive.ts";
@@ -147,10 +148,22 @@ export function createVanaTarget(configPath: string, env: NodeJS.ProcessEnv = pr
   const roleManifest = env.PDPP_VANA_ROLE_MANIFEST;
   const clocks = clockBoot && roleManifest &&
     resolve(clockBoot) === resolve(dirname(roleManifest), "pdpp-conformance-clock-boot.mts")
-      ? vanaClockFixtures(clockBoot, { ...config, ...(typeof otherClientId === "string" && otherClientId ? { otherClientId } : {}) })
+      ? vanaClockFixtures(clockBoot, {
+          ...config,
+          ...(typeof otherClientId === "string" && otherClientId ? { otherClientId } : {}),
+          // Test hooks (lane h2, conformance/test-hooks/h2.json): off unless the launch sets VANA_TEST_HOOKS=1.
+          ...(testHooksEnabled(env) ? { testHooks: true } : {}),
+        })
       : undefined;
   const clockedFamilies = clocks && families.tokens
-    ? { ...families, tokens: { ...families.tokens, openOwnerLifecycle: clocks.openOwner } }
+    ? {
+        ...families,
+        tokens: {
+          ...families.tokens,
+          openOwnerLifecycle: clocks.openOwner,
+          ...("capturedLifecycleDuties" in clocks ? { capturedLifecycleDuties: clocks.capturedLifecycleDuties } : {}),
+        },
+      }
     : families;
   // Record fixtures the legacy cases ask for, written through the server's normal routes.
   const seedConfig = {
