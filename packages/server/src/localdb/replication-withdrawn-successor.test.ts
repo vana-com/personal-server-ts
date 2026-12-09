@@ -341,3 +341,51 @@ it("owes a carry round again when it finalizes history only, and reads the succe
   expect(await resolved(live)).toEqual(["a", "b"]);
   expect(await finalKeys(live, lifetime)).toEqual(["a", "b"]);
 });
+
+it("keeps a stream complete on a device that switched while another carrier's partial rounds land, even if that carrier stops", async () => {
+  const fx = await cutoverFixture({}, { partTargetBytes: 3000 });
+  const ids = Array.from(
+    { length: 60 },
+    (_, i) => `r-${String(i).padStart(3, "0")}`,
+  );
+  const { live: carrier, lifetime } = await stage(fx, [], ids, 200);
+  revoke(fx, lifetime);
+  await carrier.sync.apply();
+  // A fresh install carries first, to the end, and switches.
+  const switched = await fx.peer({ dbFile: tempDbFile() });
+  await switched.sync.cycle();
+  await switched.sync.apply();
+  for (let rounds = 0; rounds < 40; rounds++) {
+    if ((await published(switched))[0]!.published === 1) break;
+    await publishLog(switched.deps, lifetime);
+    await switched.sync.apply();
+  }
+  expect(await published(switched)).toEqual([{ published: 1 }]);
+  const heads = async () =>
+    (
+      await switched.db.query<{ complete: number }>(
+        "SELECT complete FROM log_final_heads WHERE connection_id=?",
+        [lifetime],
+      )
+    ).map((row) => row.complete);
+  expect(await heads()).toEqual([1]);
+  expect(await resolved(switched)).toEqual(ids);
+
+  // The other carrier sends one round of the same stream, then stops: its
+  // later rounds finalize history only (it was revoked).
+  await carrier.sync.apply();
+  const next = fx.attempts.at(-1)!.position;
+  const genesis = fx.attempts.find((a) => a.control.scope === lifetime)!;
+  for (let position = next + 2; position < next + 40; position++)
+    fx.historyOnly.add(fx.slotKey(genesis.scope, position));
+  await publishLog(carrier.deps, lifetime);
+  await switched.sync.apply();
+  expect(fx.attempts.at(-1)!.position).toBeGreaterThan(next);
+
+  for (let rounds = 0; rounds < 3; rounds++) {
+    await publishLog(carrier.deps, lifetime);
+    await switched.sync.apply();
+  }
+  expect(await heads()).toEqual([1]);
+  expect(await resolved(switched)).toEqual(ids);
+});
