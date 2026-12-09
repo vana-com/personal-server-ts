@@ -67,6 +67,18 @@ export function vanaLifecycleDeployment(open?: LifecycleDeployment["open"]): Lif
     ],
     // The one store the authorization server keeps its grants, tokens and lifecycle history in.
     storageSurfaces: ["authorization history store (pdpp-auth.db)"],
+    capabilities: {
+      // The resource server resolves a token in the same process, and even a replica resolves it with no positive cache
+      // (packages/server/src/pdpp/replica-authorization.ts:175), so there is no cached introspection result to age.
+      "introspection-cache": {
+        supported: false,
+        source: "packages/server/src/pdpp/replica-authorization.ts:175: read authority has no positive cache; the co-located RS calls resolveToken directly",
+      },
+      "signed-blobs": {
+        supported: false,
+        source: "conformance/vana-personal-server.target.json: PICS item signed-blob-redirect answered false (explicit)",
+      },
+    },
     failureDomains: ["Personal Server process", "authorization history store (pdpp-auth.db)"],
     open: open ?? (() => {
       throw stop.control("lifecycleDeployment.open.advanceTo", CLOCK);
@@ -513,6 +525,20 @@ function fixtureFor(process: VanaClockProcess, config: VanaPsConfig): OwnerLifec
       }
     },
     revocationUrl: `${process.baseUrl}/pdpp/v1/token/revoke`,
+    // The ordinary records read. The server keeps no positive introspection cache, so there is no `cached` lifetime to
+    // observe, and `rsClock` does not exist (the RS and AS share one clock).
+    // departure pending: holdNextPositive needs a hold on the resource-to-authorization path, which the server does not have.
+    introspectionProbe: {
+      read: async (token, surface) => {
+        if (surface !== "records")
+          throw stop.control("lifecycleDeployment.introspectionProbe.read.signed-blob", "The server serves no signed-blob redirect");
+        const reply = await requestCore(process.baseUrl, `/v1/streams/${encodeURIComponent(stream.name)}/records`, {
+          token,
+          query: { limit: "1" },
+        });
+        return { status: reply.status, request: reply.evidence.request, authorized: reply.status === 200 };
+      },
+    },
     // The ordinary resource-server read, pinned to Core 0.1; a success must confirm that version.
     read: async (accessToken, clientId) => {
       if (clientId !== undefined) sameClient("lifecycleDeployment.read.client", clientId);
