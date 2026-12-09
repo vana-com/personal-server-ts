@@ -494,6 +494,8 @@ export class OwnerPage {
     // the server resolves for it, and that review is the one the owner decides on.
     let reviewFetches = 0;
     let reviewsRead = 0;
+    /** Status and error code of the page's last review fetch the server refused: a diagnostic read after the decision. */
+    let reviewRefusal: string | undefined;
     page.on("response", (response) => {
       const url = new URL(response.url());
       if (response.request().method() === "POST" && /^\/api\/pdpp-consent\/[^/]+\/(?:approve|deny)$/u.test(url.pathname)) {
@@ -516,6 +518,15 @@ export class OwnerPage {
       if (response.request().method() === "GET" && /^\/api\/pdpp-consent\/[^/]+\/review$/u.test(url.pathname)) {
         session = decodeURIComponent(url.pathname.split("/")[3] ?? "");
         reviewFetches += 1;
+        if (response.status() >= 400) {
+          void response
+            .json()
+            .then((body) => {
+              const code = (body as Json | null)?.error;
+              reviewRefusal = `the page's last review fetch was refused: HTTP ${response.status()}${typeof code === "string" ? ` ${code.slice(0, 60)}` : ""}`;
+            })
+            .catch(() => undefined);
+        }
         void response.json().then((body) => {
           envelope = (body ?? {}) as Json;
           reviewsRead += 1;
@@ -643,7 +654,7 @@ export class OwnerPage {
         if (ended === undefined) {
           const shownError = await page.evaluate(pageErrorInPage, undefined).catch(() => null);
           if (shownError && shownError.text !== errorBefore?.text) {
-            ended = await this.#endOnPageError(page, shownError, landedAt, decisionSeen);
+            ended = await this.#endOnPageError(page, shownError, landedAt, decisionSeen ?? reviewRefusal);
           }
         }
       }
