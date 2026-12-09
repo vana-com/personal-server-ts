@@ -517,6 +517,12 @@ write_boot_file() {
     write_private "$STATE_DIR/declarations/conformance-selection.json" ||
     die "could not write the selection fixture declaration"
 
+  # The record cases' disposable producer fixture: one stream per write semantics
+  # (src/vana-ps-operator.ts). Each case opens a fresh connection of this source.
+  write_declaration "$CONFORMANCE_DIR/src/vana-ps-operator.ts" vanaOperatorDeclaration |
+    write_private "$STATE_DIR/declarations/conformance-operator.json" ||
+    die "could not write the operator fixture declaration"
+
   # The state directory is caller-supplied, so it enters the TypeScript source as
   # a JSON string literal, never interpolated bare.
   local STATE_JSON
@@ -609,12 +615,26 @@ const selectionDeclarationPath = join(STATE, "declarations", "conformance-select
   }
 }
 
+// The operator fixture's declaration, the same way: one scope row per stream.
+const operatorDeclarationPath = join(STATE, "declarations", "conformance-operator.json");
+{
+  const { readFileSync } = await import("node:fs");
+  const operator = JSON.parse(readFileSync(operatorDeclarationPath, "utf-8"));
+  const connector = operator.source.id.split("/").filter(Boolean).pop();
+  for (const stream of operator.streams) {
+    SCOPES.push(\`\${connector}.\${stream.name}\`);
+  }
+}
+
 // The connector of each declared source: the method id the server is configured with.
 const CONNECTOR_NOTES = JSON.parse(
   (await import("node:fs")).readFileSync(resourcesDeclarationPath, "utf-8")
 ).source.id.split("/").filter(Boolean).pop();
 const CONNECTOR_SELECTION = JSON.parse(
   (await import("node:fs")).readFileSync(selectionDeclarationPath, "utf-8")
+).source.id.split("/").filter(Boolean).pop();
+const CONNECTOR_OPERATOR = JSON.parse(
+  (await import("node:fs")).readFileSync(operatorDeclarationPath, "utf-8")
 ).source.id.split("/").filter(Boolean).pop();
 
 const { ServerConfigSchema } = await import(
@@ -817,7 +837,7 @@ const config = ServerConfigSchema.parse({
   server: { origin: \`http://127.0.0.1:\${PORT}\` },
   pdpp: {
     enabled: true,
-    declarationPaths: [declarationPath, resourcesDeclarationPath, selectionDeclarationPath],
+    declarationPaths: [declarationPath, resourcesDeclarationPath, selectionDeclarationPath, operatorDeclarationPath],
     // A write names the method it goes through, and the server refuses one the
     // operator never configured for the source (method_inactive).
     // One method per declared source, id = the connector, as the server's own
@@ -828,6 +848,7 @@ const config = ServerConfigSchema.parse({
       { method_id: "spotify", declaration_path: declarationPath },
       { method_id: CONNECTOR_NOTES, declaration_path: resourcesDeclarationPath },
       { method_id: CONNECTOR_SELECTION, declaration_path: selectionDeclarationPath },
+      { method_id: CONNECTOR_OPERATOR, declaration_path: operatorDeclarationPath },
     ],
     // expiring_widget is registered alongside CLIENT_ID and given an
     // operator-configured grantLifetimeSeconds. CLIENT_ID has none, so its

@@ -15,6 +15,7 @@ import type { VanaPsConfig } from "./vana-ps-adapter.ts";
 import { VanaPsAdapter } from "./vana-ps-adapter.ts";
 import { vanaFamiliesWithSetup } from "./vana-ps-families.ts";
 import { vanaLifecycleDeployment } from "./vana-ps-lifecycle.ts";
+import { vanaRecordOperatorFixture } from "./vana-ps-operator.ts";
 import { OwnerPage } from "./vana-ps-page.ts";
 
 const CREATE_SERVER = /\bawait createServer\(/gu;
@@ -132,6 +133,10 @@ export function createVanaTarget(configPath: string, env: NodeJS.ProcessEnv = pr
     },
     families,
     lifecycleDeployment: vanaLifecycleDeployment(),
+    recordOperatorFixture: vanaRecordOperatorFixture({
+      baseUrl: config.baseUrl,
+      ownerBootstrapToken: config.ownerBootstrapToken,
+    }),
     selectionFixture,
     setup: async () => {
       await prepare();
