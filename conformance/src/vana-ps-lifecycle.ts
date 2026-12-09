@@ -29,6 +29,7 @@ import { VanaPsAdapter, type VanaPsConfig } from "./vana-ps-adapter.ts";
 import { launchVanaClockProcess, type VanaClockProcess } from "./vana-ps-clock-process.ts";
 import { classifyLifecycleRequest } from "./vana-ps-lifecycle-hold.ts";
 import { grantLifetimeBoot } from "./vana-ps-lifetime-boot.ts";
+import { withRecipientRecords } from "./vana-ps-recipient-read.ts";
 import { vanaClientRoster, vanaLifecycleReads } from "./vana-ps-lifecycle-reads.ts";
 import { stageSingleUseCode, storeSnapshotMembers } from "./vana-ps-store-restore-hook.ts";
 import { wireTraceFor } from "./vana-ps-wire-trace.ts";
@@ -652,6 +653,15 @@ function fixtureFor(process: VanaClockProcess, config: VanaPsConfig & { readonly
       introspect: async (token) => (await adapter.coLocatedIntrospect(token))?.json,
       stream: stream.name,
     }),
+    // On this separate server the recipient's read needs a record to name: arrange one first (vana-ps-recipient-read.ts).
+    ...withRecipientRecords(
+      vanaLifecycleReads({ baseUrl: process.baseUrl, introspect: async (token) => (await adapter.coLocatedIntrospect(token))?.json, stream: stream.name }),
+      {
+        baseUrl: process.baseUrl, clientId: process.clientId, redirectUri: process.redirectUri, sourceId: process.sourceId,
+        stream, purposeCode: config.purposeCode ?? DEFAULT_PURPOSE, detailType: DATA_ACCESS_TYPE,
+        codeChallenge: PKCE_CHALLENGE, ownerToken: () => adapter.ownerToken(),
+      }
+    ),
     authorizeDetails: authorize,
     // A second, stale process on a copy of the stopped server's state, and a reopen on the same state with the same
     // owner key (see vana-ps-clock-process.ts). Both are launcher steps: a process start, a state copy, a stop. No
