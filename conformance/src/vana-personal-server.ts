@@ -16,6 +16,7 @@ import type { VanaPsConfig } from "./vana-ps-adapter.ts";
 import { VanaPsAdapter } from "./vana-ps-adapter.ts";
 import { vanaFamiliesWithSetup } from "./vana-ps-families.ts";
 import { vanaOperatorHttpFixture } from "./vana-ps-http.ts";
+import { acceptedProtectedResourceId } from "./vana-ps-b1-members.ts";
 import { vanaClockFixtures, vanaLifecycleDeployment } from "./vana-ps-lifecycle.ts";
 import { vanaRecordOperatorFixture } from "./vana-ps-operator.ts";
 import { OwnerPage, vanaEnvelopeConsentFixture } from "./vana-ps-page.ts";
@@ -201,7 +202,12 @@ export function createVanaTarget(configPath: string, env: NodeJS.ProcessEnv = pr
     selectionFixture,
     setup: async () => {
       await prepare();
-      return await setup();
+      const seeded = await setup();
+      const resourceId = await acceptedProtectedResourceId(config.baseUrl);
+      if (resourceId !== undefined) {
+        Object.assign(adapter, { providerNativeResourceId: resourceId });
+      }
+      return seeded;
     },
   });
 }

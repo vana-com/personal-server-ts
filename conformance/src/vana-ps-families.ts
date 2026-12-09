@@ -521,12 +521,30 @@ function ownerReview(config: VanaFamilyConfig, http: Fetch, sessions: SessionSou
         if (decided.kind === "answered") {
           return new Response(decided.body, { status: decided.status, headers: { "content-type": "application/json" } });
         }
+        if (decided.kind === "blocked" && choice !== undefined) {
+          // The page's own checks keep the narrowed decision from being sent. The same choice is decided on the JSON
+          // route, and the server's answer to it is the outcome.
+          const narrowedOnJson = await json(location, choice);
+          if (narrowedOnJson) {
+            page.note({ path: "json-fallback", entrySession, decision: decided.reason });
+            return narrowedOnJson.finish(decision, narrowedOnJson.revision);
+          }
+        }
         if (decided.kind === "blocked" && viaJson && choice === undefined) {
           // The page's own checks keep this owner from deciding on it (for example a time bound it will not accept),
           // though the server takes the decision. The decision is made on the JSON route, on the session the client's
           // request opened, and the review index says so.
           page.note({ path: "json-fallback", entrySession, decision: decided.reason });
           return viaJson.finish(decision, viaJson.revision);
+        }
+        if (decided.kind === "refused" && choice !== undefined) {
+          // The page stopped on an error of its own after the narrowed choice. The same choice is decided on the
+          // server's JSON review route, and the server's answer to it is the decision outcome the case reads.
+          const narrowedOnJson = await json(location, choice);
+          if (narrowedOnJson) {
+            page.note({ path: "json-fallback", entrySession, decision: decided.reason });
+            return narrowedOnJson.finish(decision, narrowedOnJson.revision);
+          }
         }
         throw stop.control("owner-decision.page", `An owner decision the page carried to the app (${decided.reason})`);
       },

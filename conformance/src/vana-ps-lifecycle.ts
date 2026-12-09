@@ -381,7 +381,9 @@ function fixtureFor(process: VanaClockProcess, config: VanaPsConfig): OwnerLifec
       if (typeof expires !== "string" || !Number.isFinite(Date.parse(expires)) ||
         inspection.active !== true || typeof inspection.exp !== "number" || !Number.isFinite(inspection.exp))
         throw stop.fixture("disposable-lifecycle-expiry", "Independently observed grant and token expiry on the clocked server");
-      if (options.refresh === true && typeof token.refresh_token !== "string")
+      // A single-use grant's response carries no refresh token (AS-20): its absence is the product's answer, which the
+      // case reads from tokenResponseBody, so it is not a fixture failure there.
+      if (options.refresh === true && options.accessMode !== "single_use" && typeof token.refresh_token !== "string")
         throw stop.fixture("disposable-lifecycle-refresh", "The observed response did not issue a refresh token for this fixture");
 
       // Lifetimes are the server's own configuration, not a request parameter. A request is met only when
@@ -547,6 +549,19 @@ function fixtureFor(process: VanaClockProcess, config: VanaPsConfig): OwnerLifec
         token: accessToken,
         query: { limit: "1" },
       })).status;
+    },
+    // The same ordinary read, with what its answer decoded to: a list envelope is the server granting the read, and a
+    // structured error with a code is the server refusing it. Any other body decides nothing.
+    readObservation: async (accessToken) => {
+      const reply = await requestCore(process.baseUrl, `/v1/streams/${encodeURIComponent(stream.name)}/records`, {
+        token: accessToken,
+        query: { limit: "1" },
+      });
+      const body = object(reply.json);
+      const refusal = object(body.error);
+      const decodedDecision =
+        reply.status === 200 ? body.object === "list" && Array.isArray(body.data) : reply.status >= 400 && typeof refusal.code === "string";
+      return { decodedDecision, request: reply.evidence.request, status: reply.status };
     },
     authorizeDetails: authorize,
     // Lifecycle recovery as the owner does it: the recovery detail, the owner's review and approval, the code exchange.
