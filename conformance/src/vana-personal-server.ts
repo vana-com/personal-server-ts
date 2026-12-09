@@ -19,6 +19,7 @@ import { vanaOperatorHttpFixture } from "./vana-ps-http.ts";
 import { vanaClockFixtures, vanaLifecycleDeployment } from "./vana-ps-lifecycle.ts";
 import { vanaRecordOperatorFixture } from "./vana-ps-operator.ts";
 import { OwnerPage, vanaEnvelopeConsentFixture } from "./vana-ps-page.ts";
+import { vanaPassiveOperatorEvidence } from "./vana-ps-passive.ts";
 import { vanaSeedFixtures } from "./vana-ps-seed-fixtures.ts";
 import { vanaViewHooks } from "./vana-ps-views.ts";
 
@@ -154,6 +155,16 @@ export function createVanaTarget(configPath: string, env: NodeJS.ProcessEnv = pr
     redirectUri: config.redirectUri,
   });
   const purposeCode = config.purposeCode ?? "https://pdpp.dev/purpose/personalization";
+  // Records of ordinary requests made once in setup; the suite reads them and sends nothing.
+  const recordOperator = vanaRecordOperatorFixture({
+    baseUrl: config.baseUrl,
+    ownerBootstrapToken: config.ownerBootstrapToken,
+  });
+  const passive = vanaPassiveOperatorEvidence(
+    { baseUrl: config.baseUrl, ownerBootstrapToken: config.ownerBootstrapToken },
+    seed,
+    recordOperator
+  );
   // The envelope consent fixture is read from Account's page, so it exists only when the run drives that page.
   const envelope = page
     ? {
@@ -202,14 +213,14 @@ export function createVanaTarget(configPath: string, env: NodeJS.ProcessEnv = pr
     families: clockedFamilies,
     lifecycleDeployment: vanaLifecycleDeployment(clocks?.open),
     operatorHttpFixture: vanaOperatorHttpFixture({ baseUrl: config.baseUrl, browserOrigin: accountOrigin }),
-    recordOperatorFixture: vanaRecordOperatorFixture({
-      baseUrl: config.baseUrl,
-      ownerBootstrapToken: config.ownerBootstrapToken,
-    }),
+    passiveOperatorEvidence: passive.read,
+    recordOperatorFixture: recordOperator,
     selectionFixture,
     setup: async () => {
       await prepare();
-      return await setup();
+      const seeded = await setup();
+      await passive.capture();
+      return seeded;
     },
   });
 }
