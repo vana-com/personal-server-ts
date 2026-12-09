@@ -43,6 +43,7 @@ import { VANA_CLIENT_UNAVAILABLE } from "./vana-ps-clients.ts";
 import { openVanaOwnerLifecycle } from "./vana-ps-lifecycle.ts";
 import { vanaErasureConfirmation, vanaNarrowing, type OwnerEndingRoutes } from "./vana-ps-owner-ending.ts";
 import { vanaResources } from "./vana-ps-resources.ts";
+import { vanaTwoStreamFloorDeclaration, withClaimPresentation } from "./vana-ps-a5-selection-members.ts";
 import { seedVanaSelectionFixture, vanaSelectionDeclaration, vanaSelectionTimeType } from "./vana-ps-selection.ts";
 import { vanaDeclarationBindings } from "./vana-ps-declare.ts";
 import { vanaEligibility } from "./vana-ps-eligibility.ts";
@@ -1062,6 +1063,14 @@ export function vanaSelectionFixture(
       disclosureTemplate: VANA_DISCLOSURE_TEMPLATE,
       ...(declarationFacts === undefined ? {} : await declarationFacts()),
       ...declarationHooks,
+      readTwoStreamFloorDeclaration: vanaTwoStreamFloorDeclaration({
+        baseUrl: config.baseUrl,
+        clientId: config.clientId,
+        http,
+        ownerBearer: (sourceId) => ownerBearer(config, http, sourceId),
+        purposeCode: config.purposeCode,
+        redirectUri: config.redirectUri,
+      }),
       instanceId,
       submit: async (details, options) => {
         const verifier = randomBytes(32).toString("base64url");
@@ -1111,7 +1120,7 @@ export function vanaSelectionFixture(
             }
             return {
               review: {
-                shown,
+                shown: withClaimPresentation(shown, review.renderedHtml),
                 ...(review.artifact ? { artifact: review.artifact } : {}),
                 approve: async (): Promise<SelectionDecision | null> => {
                   const approved = await review.finish("approve", review.revision);
