@@ -371,6 +371,12 @@ function ownerChoicesOf(streams: NonNullable<AuthorizationOwnerChoice["streams"]
   return { declineStreams, fields, timeRange };
 }
 
+/** True when the owner's choice names streams and declines every one of them. */
+function declinesEveryStream(choice: AuthorizationOwnerChoice): boolean {
+  const named = Object.values(choice.streams ?? {});
+  return named.length > 0 && named.every((wanted) => wanted === null);
+}
+
 /**
  * The owner's review and decision on the JSON route: Account's consent routes when Account fronts the server, else the
  * server's own owner routes. This is the path where the page cannot be reached, and the one the page's review is
@@ -520,6 +526,18 @@ function ownerReview(config: VanaFamilyConfig, http: Fetch, sessions: SessionSou
         }
         if (decided.kind === "answered") {
           return new Response(decided.body, { status: decided.status, headers: { "content-type": "application/json" } });
+        }
+        if (decided.kind === "blocked" && choice !== undefined && declinesEveryStream(choice)) {
+          // The owner declined every stream. The page then disables Approve and tells the owner to deny the request,
+          // so the owner's decision is the page's own deny control, on a fresh page session for the same request.
+          const again = await page.open(opened.parameters, choice);
+          if (again.kind === "review") {
+            const denied = await again.review.decide("decline");
+            if (denied.kind === "redirect") {
+              page.note({ path: "page", entrySession, decision: "deny: the page offers no approval of zero streams" });
+              return new Response(null, { status: 302, headers: { location: denied.location } });
+            }
+          }
         }
         if (decided.kind === "blocked" && viaJson && choice === undefined) {
           // The page's own checks keep this owner from deciding on it (for example a time bound it will not accept),
