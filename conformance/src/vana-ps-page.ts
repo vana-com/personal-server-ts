@@ -91,6 +91,11 @@ export interface PageReview {
 
 export type PageOutcome =
   | { readonly kind: "review"; readonly review: PageReview }
+  /**
+   * The route behind the page answered the page's review fetch with a 4xx and the page showed an error, not a review.
+   * `status` and `body` are that answer as received (the product's answer to the request, not a JSON-route retry).
+   */
+  | { readonly kind: "refused"; readonly status: number; readonly body: string; readonly reason: string }
   /** The page could not be used for this request; the JSON route stays the way to reach the owner step. */
   | { readonly kind: "unreachable"; readonly reason: string };
 
@@ -481,6 +486,8 @@ export class OwnerPage {
     let decisionAnswer: { body: string; status: number } | undefined;
     /** What the Account route answered to the page's last approve or deny, whatever the status. */
     let decisionSeen: string | undefined;
+    /** The page's latest review fetch as the route answered it, whatever the status. */
+    let lastReview: { body: string; status: number } | undefined;
     // Reviews the page has fetched and the ones whose body is read: an owner's choice makes the page fetch the review
     // the server resolves for it, and that review is the one the owner decides on.
     let reviewFetches = 0;
@@ -507,6 +514,9 @@ export class OwnerPage {
       if (response.request().method() === "GET" && /^\/api\/pdpp-consent\/[^/]+\/review$/u.test(url.pathname)) {
         session = decodeURIComponent(url.pathname.split("/")[3] ?? "");
         reviewFetches += 1;
+        void response.text().then((body) => {
+          lastReview = { body, status: response.status() };
+        });
         void response.json().then((body) => {
           envelope = (body ?? {}) as Json;
           reviewsRead += 1;
@@ -538,8 +548,16 @@ export class OwnerPage {
       }
     } catch {
       const seen = await page.evaluate(() => document.body.innerText.replace(/\s+/gu, " ").trim().slice(0, 240), undefined);
+      // A review the route refused is the product's answer to the owner step, not a page that could not be used.
+      for (let wait = 0; wait < 10 && lastReview === undefined && reviewFetches > 0; wait += 1) {
+        // biome-ignore lint/performance/noAwaitInLoops: waiting for the refused review's body
+        await page.waitForTimeout(100);
+      }
       await context.close();
       this.#open.splice(this.#open.indexOf(context), 1);
+      if (lastReview !== undefined && lastReview.status >= 400) {
+        return { kind: "refused", status: lastReview.status, body: lastReview.body, reason: `the page showed no review (${seen})` };
+      }
       return {
         kind: "unreachable",
         reason: `the page showed no review (${authorizeRefusal ?? seen})`,
@@ -573,6 +591,14 @@ export class OwnerPage {
         await page.waitForTimeout(250);
       }
       await page.waitForTimeout(250);
+    }
+    if (lastReview !== undefined && lastReview.status >= 400) {
+      // The owner's choice made the page fetch a review the route refused: the refusal is the answer to that choice.
+      const { body, status } = lastReview;
+      const seen = await page.evaluate(() => document.body.innerText.replace(/\s+/gu, " ").trim().slice(0, 240), undefined);
+      await context.close();
+      this.#open.splice(this.#open.indexOf(context), 1);
+      return { kind: "refused", status, body, reason: `the page showed no review after the owner's choice (${seen})` };
     }
     const observed = await page.evaluate(observeInPage, undefined);
     const html = await page.evaluate(visibleHtmlInPage, undefined);
