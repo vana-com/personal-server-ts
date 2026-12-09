@@ -50,8 +50,8 @@ const CLOCK =
  *   stageIssuance                                          a second unredeemed exchange for an already-issued
  *                                                          grant: the one code of a grant is redeemed when it is issued
  *   securityRevoke                                         no owner route ends a grant for security
- *   freezeLifecycleReplica, compactLifecycleHistory        no way to hold a stale replica or compact the history
- *   holdLifecycleRequest                                   pauses a request after it arrives and before its authority decision
+ *   compactLifecycleHistory                                no way to compact the history (restartFromDurableHistory and
+ *                                                          freezeLifecycleReplica are supplied below, as launcher steps)
  *   crashAfterRetainingRevocation, failNextTerminalEvidenceWrite, failNextChildWrite
  *                                                          fault injection at a chosen write
  *   issuePackage                                           a multi-grant package credential (not offered)
@@ -67,7 +67,7 @@ const CLOCK =
  * was acknowledged (Core 1816, records 7.23-3 and 7.18-1): that ordering needs an interruption between the write and
  * the acknowledgement, or an unclean stop, and the kit supplies no crash or fault hook. Durable-before-acknowledgement
  * therefore stays unverified (not run), because the controls that would establish it stay unsupplied:
- * crashAfterRetainingRevocation, failNextTerminalEvidenceWrite, failNextChildWrite, holdLifecycleRequest and
+ * crashAfterRetainingRevocation, failNextTerminalEvidenceWrite, failNextChildWrite and
  * observeChildWriteInterruption. The suite's report rolls a record up from ALL the cases the matrix names for it
  * (report/requirements.ts rollUpClauseResult: a not-run case leaves the record not-run), and each of those cases is
  * not-run here, so the clean reopen alone cannot make 7.23-3 or 7.18-1 pass. The matrix names the reopen case among
@@ -411,8 +411,16 @@ function fixtureFor(process: VanaClockProcess, config: VanaPsConfig & { readonly
     now: process.now,
     advanceTo: process.advanceTo,
     close: process.close,
-    // The launcher's own stop and start of the disposable server on its state directory (vana-ps-clock-process.ts).
-    restartFromDurableHistory: process.restart,
+    // The case's own lifecycle request goes through the proxy the server's published origin names; the proxy
+    // pauses it after it arrives and before the server sees it, then forwards it unchanged.
+    holdLifecycleRequest: async (operation) => {
+      const hold = process.proxy.hold(({ method, path, requestBody }) => {
+        if (method !== "POST" || new URL(path, "http://proxy.invalid").pathname !== "/pdpp/v1/grant-lifecycle") return false;
+        const write = new URLSearchParams(requestBody.toString("utf8")).get("pdpp_disposition") === "delete";
+        return operation === "write" ? write : !write;
+      });
+      return { started: hold.started, release: hold.release };
+    },
     issue: async (options) => {
       if (options.clientAuthentication === "confidential")
         throw stop.control("lifecycleDeployment.issue.identity", "A separately provisioned confidential client in this fixture");
@@ -642,6 +650,14 @@ function fixtureFor(process: VanaClockProcess, config: VanaPsConfig & { readonly
       stream: stream.name,
     }),
     authorizeDetails: authorize,
+    // A second, stale process on a copy of the stopped server's state, and a reopen on the same state with the same
+    // owner key (see vana-ps-clock-process.ts). Both are launcher steps: a process start, a state copy, a stop. No
+    // product code runs differently and no stored data is edited, so neither carries a test-hook label.
+    freezeLifecycleReplica: async () => await process.freezeReplica(),
+    restartFromDurableHistory: async () => await process.restart(),
+    // The instance that answered a probe through the proxy, named by its own origin; "" (no decision) when no answer
+    // from the serving process can be attributed. The launcher's record of its own child is not an answer.
+    servingInstance: async () => await process.serving(),
     // Lifecycle recovery as the owner does it: the recovery detail, the owner's review and approval, the code exchange.
     recover: async (clientId, grants, options) => {
       sameClient("lifecycleDeployment.recover.client", clientId);

@@ -120,6 +120,7 @@ test("the disposable fixture supplies a clean reopen and none of the controls th
     const process: VanaClockProcess = {
       baseUrl, ownerBootstrapToken: "boot", clientId: "client", redirectUri: "http://127.0.0.1/cb", sourceId: "src",
       now: () => 0, advanceTo: async () => {}, close: async () => {}, restart: async () => {},
+      proxy: undefined as never, freezeReplica: async () => { throw new Error("not used"); }, serving: async () => "",
     };
     const clocks = vanaClockFixtures("/boot.mts", config, async () => process);
     const fixture = await clocks.open(Date.UTC(2026, 6, 1));
@@ -132,7 +133,6 @@ test("the disposable fixture supplies a clean reopen and none of the controls th
         "crashAfterRetainingRevocation",
         "failNextTerminalEvidenceWrite",
         "failNextChildWrite",
-        "holdLifecycleRequest",
         "observeChildWriteInterruption",
       ] as const) assert.equal(fixture[control], undefined, control);
       // The owner's acknowledgement is carried as a captured receipt, without the owner's credential.

@@ -537,6 +537,12 @@ write_boot_file() {
 
   # The record cases' seeded-fixture source (src/vana-ps-seed-fixtures.ts): one stream, a fresh connection
   # per fixture. Its scope row is derived from the same file inside the boot file.
+  # The "no-consent-time" boot's selection declaration (src/vana-ps-variant.ts): the selection fixture with the date-time
+  # stream's consent-time field removed. Only the variant clock boot reads it, in place of conformance-selection.json.
+  write_declaration "$CONFORMANCE_DIR/src/vana-ps-variant.ts" vanaSelectionNoConsentTimeDeclaration |
+    write_private "$STATE_DIR/declarations/conformance-selection-no-consent-time.json" ||
+    log "warning: could not write the no-consent-time declaration variant; a boot that asks for it will fail"
+
   write_declaration "$CONFORMANCE_DIR/src/vana-ps-seed-fixtures.ts" vanaSeedDeclaration |
     write_private "$STATE_DIR/declarations/conformance-seed.json" ||
     die "could not write the seed fixture declaration"
@@ -560,7 +566,7 @@ write_boot_file() {
 // own verified recipe: a declaration file, a pre-registered client whose
 // redirect_uri matches exactly, a data_files scope row per stream, and the
 // owner signature. Nothing about the server is modified.
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { constants, readFileSync } from "node:fs";
 import { copyFile, mkdir, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { createServer as reservePort, type AddressInfo } from "node:net";
@@ -584,16 +590,9 @@ const managedClock = clockState
     }
   : undefined;
 
-// A disposable server that the kit stops and starts again on the same state directory (the lifecycle restart)
-// keeps its address: the first boot records the port it chose, and a later boot of that directory reuses it.
+// The loopback port is chosen at each boot. Callers reach the server through the kit's recording proxy, whose origin
+// is the one the server publishes, so a restart or a copy of the state directory may listen on another port.
 async function chooseLoopbackPort(): Promise<number> {
-  const recorded = join(STATE, "loopback.port");
-  if (existsSync(recorded)) {
-    const previous = Number(readFileSync(recorded, "utf8").trim());
-    if (!Number.isInteger(previous) || previous < 1 || previous > 65535)
-      throw new Error("Invalid disposable loopback port");
-    return previous;
-  }
   const socket = reservePort();
   await new Promise<void>((ok, fail) => {
     socket.once("error", fail);
@@ -601,33 +600,40 @@ async function chooseLoopbackPort(): Promise<number> {
   });
   const port = (socket.address() as AddressInfo).port;
   await new Promise<void>((ok, fail) => socket.close((err) => err ? fail(err) : ok()));
-  writeFileSync(recorded, String(port) + "\n", { mode: 0o600 });
   return port;
 }
 
 const PORT = clockState ? await chooseLoopbackPort() : $PORT;
+// The clock boot may be started again on a state directory it already filled (a reopen, or a copy of a stopped
+// server's state), so the directory may exist and a declaration already in it is left exactly as it is.
+// The owner key arrives in the environment, not the argument list (which other local processes can read).
+const CLOCK_OWNER_KEY = clockState ? process.env.PDPP_CLOCK_OWNER_KEY || undefined : undefined;
+delete process.env.PDPP_CLOCK_OWNER_KEY;
+const CLOCK_VARIANT = clockState && process.argv[5] ? process.argv[5] : undefined;
+if (CLOCK_VARIANT && CLOCK_VARIANT !== "no-consent-time") throw new Error("Unknown clock boot variant");
 if (clockState) {
   await mkdir(join(STATE, "declarations"), { recursive: true });
-  for (const name of ["conformance-notes.json", "conformance-selection.json", "conformance-operator.json", "conformance-seed.json", "conformance-blobhttp.json"])
-    await copyFile(join(MAIN_STATE, "declarations", name), join(STATE, "declarations", name));
+  for (const name of ["conformance-notes.json", "conformance-selection.json", "conformance-operator.json", "conformance-seed.json", "conformance-blobhttp.json"]) {
+    const from = name === "conformance-selection.json" && CLOCK_VARIANT
+      ? "conformance-selection-no-consent-time.json"
+      : name;
+    try {
+      await copyFile(join(MAIN_STATE, "declarations", from), join(STATE, "declarations", name), constants.COPYFILE_EXCL);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+      // A declaration already there is reused only if it is byte for byte the one this launcher wrote for this fixture.
+      const written = readFileSync(join(MAIN_STATE, "declarations", from), "utf8");
+      if (readFileSync(join(STATE, "declarations", name), "utf8") !== written)
+        throw new Error(\`The declaration \${name} in this state directory is not the one this launcher wrote\`);
+    }
+  }
 }
 
 // The owner is the run's own wallet. The launcher generated a key for this boot; it signs the master-key message
 // here and the server takes its owner from that signature. Vana Account's page signs for the same wallet in the
 // headless browser, so the server verifies a real owner signature. The key authorizes nothing beyond this process
 // and its temp state directory.
-// The disposable server keeps one owner wallet for the life of its state directory, so a restart on that directory
-// is the same owner. The key file is mode 0600 in the launcher-owned temp directory and is removed with it.
-const clockOwnerKeyFile = clockState ? join(STATE, "owner.key") : undefined;
-const OWNER_KEY = clockOwnerKeyFile
-  ? existsSync(clockOwnerKeyFile)
-    ? readFileSync(clockOwnerKeyFile, "utf8").trim()
-    : (() => {
-        const key = generatePrivateKey();
-        writeFileSync(clockOwnerKeyFile, key + "\n", { mode: 0o600 });
-        return key;
-      })()
-  : process.env.PDPP_VANA_OWNER_KEY;
+const OWNER_KEY = clockState ? (CLOCK_OWNER_KEY ?? generatePrivateKey()) : process.env.PDPP_VANA_OWNER_KEY;
 if (!OWNER_KEY) throw new Error("PDPP_VANA_OWNER_KEY is not set: boot through scripts/vana-target.sh up.");
 process.env.VANA_MASTER_KEY_SIGNATURE = await privateKeyToAccount(OWNER_KEY as \`0x\${string}\`).signMessage({
   message: "vana-master-key-v1",
@@ -1020,7 +1026,8 @@ const config = ServerConfigSchema.parse({
   // the AS-3 and AS-9 cases are supposed to reach the resolved grant. That is a
   // gap in how the target is configured, not a server defect: the server
   // resolves its origin from config exactly as asked.
-  server: { origin: \`http://127.0.0.1:\${PORT}\` },
+  // The clock boot is handed the origin of the proxy in front of it; the main boot is unchanged.
+  server: { origin: clockState && process.argv[4] ? process.argv[4] : \`http://127.0.0.1:\${PORT}\` },
   pdpp: {
     enabled: true,
     declarationPaths: [declarationPath, resourcesDeclarationPath, selectionDeclarationPath, operatorDeclarationPath, seedDeclarationPath, blobhttpDeclarationPath],
