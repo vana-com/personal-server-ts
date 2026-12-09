@@ -36,7 +36,7 @@ export interface VanaClockProcess extends Ready {
    * directory of the process that was serving. The store controls use it to copy or put back whole files while nothing
    * has them open. If it throws, the server is still started again, the fixture is closed, and the error is raised.
    */
-  restart(whileStopped?: (stateDir: string) => Promise<void>): Promise<void>;
+  restart(whileStopped?: (stateDir: string) => Promise<void>, config?: ClockBootConfig): Promise<void>;
   /**
    * The instance serving now, as "pid:<n>@<its own origin>", or "" when no answer from it can be attributed: the child
    * is not running, or a probe through the proxy was not forwarded to its origin and answered.
@@ -56,7 +56,13 @@ export interface ClockLaunchOptions {
   readonly variant?: ClockVariant;
 }
 
-export interface BootExtra {
+/** Configuration an operator may change in a variant boot of the disposable server. */
+export interface ClockBootConfig {
+  /** The grant lifetime, in seconds, the server's own configuration gives its ordinary clients. */
+  readonly grantLifetimeSeconds?: number;
+}
+
+export interface BootExtra extends ClockBootConfig {
   readonly ownerKey: string;
   readonly variant?: ClockVariant;
 }
@@ -85,7 +91,14 @@ const io: ClockProcessIo = {
       cwd: dirname(bootPath),
       // A fixture cannot inherit the main run's owner, operator, service or log configuration. The owner key goes in
       // the child's environment, not its argument list, which other local processes can read; the boot file removes it.
-      env: { HOME: stateDir, PATH: process.env.PATH ?? "", ...(extra && { PDPP_CLOCK_OWNER_KEY: extra.ownerKey }) },
+      env: {
+        HOME: stateDir,
+        PATH: process.env.PATH ?? "",
+        ...(extra && { PDPP_CLOCK_OWNER_KEY: extra.ownerKey }),
+        ...(extra?.grantLifetimeSeconds !== undefined && {
+          PDPP_CLOCK_GRANT_LIFETIME_SECONDS: String(extra.grantLifetimeSeconds),
+        }),
+      },
       execArgv: ["--import", "tsx"],
       stdio: ["ignore", "ignore", "ignore", "ipc"],
     }),
@@ -159,6 +172,7 @@ export async function launchVanaClockProcess(
   const made: string[] = [state];
   let serving: Booted | undefined;
   let skewed = false;
+  let bootConfig: ClockBootConfig = {};
 
   /** A process leaves `live` only when its exit is confirmed, so a failed stop stays tracked for a retry. */
   const stopProcess = async (booted: Starting): Promise<void> => {
@@ -172,7 +186,7 @@ export async function launchVanaClockProcess(
   };
 
   const boot = async (dir: string, origin: string): Promise<Booted> => {
-    const child = host.launch(bootPath, dir, origin, extra);
+    const child = host.launch(bootPath, dir, origin, { ...extra, ...bootConfig });
     const starting: Starting = { child, closed: Promise.resolve(false), dir, alive: true };
     const closed = new Promise<boolean>((resolve) => child.once("close", () => {
       starting.alive = false;
@@ -296,8 +310,9 @@ export async function launchVanaClockProcess(
         const seen = proxied.exchanges().find((exchange) => exchange.path === path);
         return now.alive && seen?.status !== undefined && seen.servedBy === new URL(now.ready.baseUrl).origin ? identity(now) : "";
       },
-      restart: (whileStopped?: (stateDir: string) => Promise<void>) => queued(async () => {
+      restart: (whileStopped?: (stateDir: string) => Promise<void>, config?: ClockBootConfig) => queued(async () => {
         const { serving: old } = open();
+        if (config) bootConfig = { ...bootConfig, ...config };
         // A clean stop (SIGTERM; the boot runs the product's cleanup): nothing the process held in memory survives.
         // This is clean-reopen continuity, not evidence of write-before-acknowledgement.
         await stopProcess(old);

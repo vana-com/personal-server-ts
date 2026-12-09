@@ -651,7 +651,12 @@ const OTHER_CLIENT_ID = "$OTHER_CLIENT_ID";
 const REDIRECT = "$REDIRECT_URI";
 const EXPIRY_CLIENT_ID = "$EXPIRY_CLIENT_ID";
 const EXPIRY_GRANT_LIFETIME_SECONDS = $EXPIRY_GRANT_LIFETIME_SECONDS;
-const MAIN_GRANT_LIFETIME_SECONDS = $MAIN_GRANT_LIFETIME_SECONDS;
+// An operator's variant boot of the disposable clock server may set the grant lifetime of the two ordinary
+// clients in its own configuration (PDPP_CLOCK_GRANT_LIFETIME_SECONDS); the main server never reads it.
+const clockGrantLifetime = clockState ? Number(process.env.PDPP_CLOCK_GRANT_LIFETIME_SECONDS) : NaN;
+const MAIN_GRANT_LIFETIME_SECONDS = Number.isSafeInteger(clockGrantLifetime) && clockGrantLifetime > 0
+  ? clockGrantLifetime
+  : $MAIN_GRANT_LIFETIME_SECONDS;
 // One scope row per declared stream: declaration trust is derived from what the
 // server actually serves, so a declaration is refused without a matching row.
 // The third row is the AS-16 declaration cases' connector. This server derives
