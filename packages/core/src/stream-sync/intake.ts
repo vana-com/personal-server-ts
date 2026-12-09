@@ -302,6 +302,12 @@ export interface EndResponse {
   readonly outcome: EndOutcome;
   /** Streams that finished collecting. Other streams may have upserts to publish. */
   readonly coveredStreams: readonly string[];
+  /**
+   * Selected streams this run did not cover whose upserts were stored anyway,
+   * as upserts only: no deletes applied, not complete, cursor unchanged.
+   * Absent when there are none, and from servers older than this field.
+   */
+  readonly keptStreams?: readonly string[];
   /** The covered streams this run may replace whole. */
   readonly provenFullStreams: readonly string[];
   /**

@@ -3,7 +3,7 @@ EXTENDS Naturals, Integers, FiniteSets
 CONSTANTS Design, Coverage, Mutant, MaxSteps, NewVersion, NewKey, DeleteMode
 ASSUME /\ Design \in {"TODAY", "PROPOSED"}
        /\ Coverage \in {"full_inventory", "checkpoint_window"}
-       /\ Mutant \in {0,7,8,9,10,11}
+       /\ Mutant \in {0,7,8,9,10,11,12}
        /\ NewVersion \in {1,2} /\ NewKey \in {1,2}
        /\ DeleteMode \in {"both","explicit","omission"}
 Runs == {1,2}
@@ -39,7 +39,7 @@ Init ==
      state |-> [r \in Runs |-> "collecting"],
      batch |-> [r \in Runs |-> 0],
      staged |-> [r \in Runs |-> [k \in Keys |-> 0]],
-     accepted |-> {}, checkpoint |-> {}, full |-> {},
+     accepted |-> {}, checkpoint |-> {}, complete |-> {}, full |-> {},
      updateRequired |-> {}, rows |-> Empty,
      tomb |-> [k \in Keys |-> 0], high |-> [k \in Keys |-> 0],
      floorVersion |-> 1, committed |-> 0, headVersion |-> 1, headKey |-> 1,
@@ -72,10 +72,14 @@ Batch(r,k,isDelete) ==
      IN Step(q)
 \* Finite scalar r is the order embedding of two fixed (o,r) stamps.
 \* Run end accepts staged upserts for a held stream with rows, after the same
-\* fence and compatibility checks. Only a covered stream can delete or
-\* advance its checkpoint. Abort, unadmitted fallbacks and singleton
-\* snapshots are outside this model.
-End(r,finish,proof) ==
+\* fence and compatibility checks. Only a covered stream can delete. `done` is
+\* the connector's DONE: a covered stream of a completed run makes the head
+\* complete (`full` in run-end.ts, which feeds `complete`), and only a complete
+\* head takes the run's cursor (checkpointDecision). A failed DONE covers the
+\* streams it sent records for, upserts and deletes only. Replace (`full`
+\* here) also needs whole-stream proof. Abort, unadmitted fallbacks, sibling
+\* streams and singleton snapshots are outside this model.
+End(r,finish,done,proof) ==
   /\ s.state[r]="collecting"
   /\ LET hasUpsert == \E k \in Keys : s.staged[r][k]>0
          accept == (finish="covered" \/ (finish="held" /\ hasUpsert))
@@ -83,6 +87,7 @@ End(r,finish,proof) ==
                   /\ (finish="covered" \/ PK(r)=s.headKey)
                   /\ r>=s.committed /\ r \notin s.updateRequired
          covered == accept /\ finish="covered"
+         completes == covered /\ done="completed"
          ups == [k \in Keys |->
            IF accept /\ Design="TODAY" /\ s.staged[r][k]>0
               /\ r>=s.tomb[k] /\ r>s.rows[k].stamp
@@ -97,8 +102,10 @@ End(r,finish,proof) ==
          q == [s EXCEPT
            !.state[r]=IF accept THEN "accepted" ELSE "refused",
            !.accepted=IF accept THEN @ \cup {r} ELSE @,
-           !.checkpoint=IF covered THEN @ \cup {r} ELSE @,
-           !.full=IF covered /\ proof /\ Coverage="full_inventory"
+           !.complete=IF completes THEN @ \cup {r} ELSE @,
+           !.checkpoint=IF completes \/ (covered /\ Mutant=12)
+                        THEN @ \cup {r} ELSE @,
+           !.full=IF completes /\ proof /\ Coverage="full_inventory"
                     /\ DeleteMode#"explicit"
                   THEN @ \cup {r} ELSE @,
            !.rows=rows, !.tomb=t,
@@ -117,7 +124,8 @@ End(r,finish,proof) ==
      IN Step([q EXCEPT !.unfinishedOK=(@ /\
           (finish="held" =>
             /\ q.rows=ups /\ q.tomb=s.tomb
-            /\ q.checkpoint=s.checkpoint /\ q.full=s.full))])
+            /\ q.checkpoint=s.checkpoint /\ q.complete=s.complete
+            /\ q.full=s.full))])
 \* Publication may refuse a previously accepted end. TODAY unwrites that run;
 \* no preimages are invented. The following remote apply is outside this model.
 Publish(r) ==
@@ -154,11 +162,13 @@ Purge(cause) ==
        !.deleted=(cause="control_deleted"),
        !.deletedAt=IF cause="stream_deleted_after_start" THEN 1 ELSE @,
        !.rows=Empty, !.tomb=[k \in Keys |-> 0],
-       !.high=[k \in Keys |-> 0], !.checkpoint={}])
+       !.high=[k \in Keys |-> 0], !.checkpoint={}, !.complete={}])
 Next ==
   \/ \E r \in Runs, k \in Keys, d \in BOOLEAN : Batch(r,k,d)
-  \/ \E r \in Runs, proof \in BOOLEAN : End(r,"covered",proof)
-  \/ \E r \in Runs, finish \in {"held","failed"} : End(r,finish,FALSE)
+  \/ \E r \in Runs, done \in {"completed","failed"}, proof \in BOOLEAN :
+       End(r,"covered",done,proof)
+  \/ \E r \in Runs, finish \in {"held","failed"},
+         done \in {"completed","failed"} : End(r,finish,done,FALSE)
   \/ \E r \in Runs : Publish(r)
   \/ \E c \in {"control_deleted","generation_moved_by_delete",
                "stream_deleted_after_start"} : Purge(c)
@@ -168,9 +178,12 @@ TypeOK ==
   /\ s.batch \in [Runs -> 0..3]
   /\ s.tomb \in [Keys -> 0..2] /\ s.high \in [Keys -> 0..2]
   /\ s.accepted \subseteq Runs /\ s.checkpoint \subseteq s.accepted
+  /\ s.complete \subseteq s.accepted
   /\ s.n \in 0..MaxSteps
 AcceptedEndOnly == s.endOK /\ s.checkpoint \subseteq s.accepted
 UnfinishedUpsertsOnly == s.unfinishedOK
+\* A saved cursor always sits on a complete head: a purge clears both.
+CursorOnCompleteHead == s.checkpoint # {} => s.complete # {}
 NoPurgedRows == \A k \in Keys :
   s.rows[k].stamp>0 => (~s.deleted /\ s.rows[k].generation=s.generation
                                    /\ s.rows[k].deletedAt=s.deletedAt)

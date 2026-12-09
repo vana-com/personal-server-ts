@@ -153,6 +153,47 @@ covered caused `UnfinishedUpsertsOnly` to fail when the held end advanced the
 checkpoint. The model does not cover sibling streams or singleton snapshots.
 The SQLite and two-device publication regressions cover those boundaries.
 
+### Complete-head check (2026-12-08)
+
+`End` now takes the connector's DONE (`done` is `completed` or `failed`) as an
+input, and the model keeps the runs that made the head complete in their own
+set, `complete`, apart from `full` (replace by omission). This follows
+`localdb/run-end.ts`: a covered stream of a completed run gets `full`, which
+makes the head complete, even when the run is partial; only a complete head
+takes the run's cursor (`checkpointDecision`); a failed DONE still applies the
+covered stream's upserts and explicit deletes but completes nothing; replace
+also needs whole-stream proof. A purge clears `checkpoint` and `complete`
+together, as the fence path does (`complete = 0`, checkpoint cleared). The new
+invariant is `CursorOnCompleteHead`: a saved cursor implies a complete head.
+Mutant 12 lets a covered failed-DONE end advance the checkpoint.
+
+Each config ran alone: TLC 2.19, 4 workers, nice 19, own metadir removed
+after the run.
+
+| Config                        | Predicted                  | Actual                     | Distinct states  | Depth |
+| ----------------------------- | -------------------------- | -------------------------- | ---------------- | ----- |
+| R4-TODAY-full_inventory       | PASS                       | PASS                       | 187,979          | 9     |
+| R4-TODAY-checkpoint_window    | PASS                       | PASS                       | 100,532          | 9     |
+| R4-PROPOSED-full_inventory    | PASS                       | PASS                       | 200,143          | 9     |
+| R4-PROPOSED-checkpoint_window | PASS                       | PASS                       | 110,294          | 9     |
+| R4-new-connector              | PASS                       | PASS                       | 122,720          | 9     |
+| R4-m12                        | FAIL CursorOnCompleteHead  | FAIL CursorOnCompleteHead  | 44 at failure    | 4     |
+| R4-pk-known-gap               | FAIL CurrentPrimaryKeyOnly | FAIL CurrentPrimaryKeyOnly | 244 at failure   | 5     |
+| R4-m7                         | FAIL NoPurgedRows          | FAIL NoPurgedRows          | 503 at failure   | 5     |
+| R4-m8                         | FAIL CompatibleAdmission   | FAIL CompatibleAdmission   | 234 at failure   | 5     |
+| R4-m9-full_inventory          | FAIL NoOlderResurrection   | FAIL NoOlderResurrection   | 1,622 at failure | 6     |
+| R4-m9-checkpoint_window       | FAIL NoOlderResurrection   | FAIL NoOlderResurrection   | 1,809 at failure | 6     |
+| R4-m10-full_inventory         | FAIL NoOlderResurrection   | FAIL NoOlderResurrection   | 1,418 at failure | 5     |
+| R4-m10-checkpoint_window      | FAIL NoOlderResurrection   | FAIL NoOlderResurrection   | 7,758 at failure | 8     |
+| R4-m11                        | FAIL SameRunLaterBatch     | FAIL SameRunLaterBatch     | 24 at failure    | 3     |
+
+The m12 trace is in `traces/R4-m12.txt`: one batch, then a covered end with a
+failed DONE saves the cursor on an incomplete head. Not modeled: sibling
+streams and their state dependencies (run end's held-dependency guard on
+`complete` is covered by `partial-run-complete.test.ts`), and the legacy
+retry path, whose `retryCanSave` saves a checkpoint without
+`checkpointDecision`.
+
 ### Source matrix and remaining other causes
 
 Paths are relative to packages/core/src unless qualified otherwise.
