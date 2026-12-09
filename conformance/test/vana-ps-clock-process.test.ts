@@ -10,7 +10,8 @@ import { launchVanaClockProcess } from "../src/vana-ps-clock-process.ts";
 
 type ClockHost = NonNullable<Parameters<typeof launchVanaClockProcess>[2]>;
 
-function inertHost(origin = "http://127.0.0.1:45678") {
+function inertHost(origin: string | ((launch: number) => string) = "http://127.0.0.1:45678", token: (launch: number) => string = () => "inert") {
+  let launches = 0;
   const files = new Map<string, string>();
   const events: string[] = [];
   let seq = 0;
@@ -32,13 +33,15 @@ function inertHost(origin = "http://127.0.0.1:45678") {
     },
     launch: (_boot, dir) => {
       events.push(`launch:${dir}`);
+      launches += 1;
+      const baseUrl = typeof origin === "function" ? origin(launches) : origin;
       const process = new EventEmitter();
       queueMicrotask(() =>
         process.emit("message", {
           ready: true,
-          baseUrl: origin,
+          baseUrl,
           clientId: "synthetic-client",
-          ownerBootstrapToken: "inert",
+          ownerBootstrapToken: token(launches),
           redirectUri: "https://example.invalid/callback",
           sourceId: "https://example.invalid/synthetic-source",
         }),
@@ -99,4 +102,55 @@ test("a non-finite time is rejected before creating state", async () => {
   await assert.rejects(launchVanaClockProcess("/synthetic/boot.mts", Number.NaN, host), /finite/u);
   assert.equal(files.size, 0);
   assert.deepEqual(events, []);
+});
+
+test("a restart stops the process and starts a new one on the same state directory and clock", async () => {
+  const { host, events, files } = inertHost();
+  const start = Date.UTC(2026, 6, 1);
+  const proc = await launchVanaClockProcess("/synthetic/boot.mts", start, host);
+  await proc.advanceTo(start + 5000);
+  await proc.restart();
+  // The first process was stopped before the second launched, both on the one state directory.
+  assert.deepEqual(events, [
+    "launch:/synthetic-clock-1",
+    "kill:SIGTERM:/synthetic-clock-1",
+    "launch:/synthetic-clock-1",
+  ]);
+  assert.equal(files.get(join("/synthetic-clock-1", "clock.ms")), `${start + 5000}\n`);
+  // The fixture is still open: the clock moves and the process closes once.
+  await proc.advanceTo(start + 6000);
+  await proc.close();
+  assert.deepEqual(events.slice(-2), ["kill:SIGTERM:/synthetic-clock-1", "remove:/synthetic-clock-1"]);
+});
+
+test("a restart that comes back at another address closes the fixture", async () => {
+  const { host } = inertHost((launch) => (launch === 1 ? "http://127.0.0.1:45678" : "http://127.0.0.1:45679"));
+  const proc = await launchVanaClockProcess("/synthetic/boot.mts", 0, host);
+  await assert.rejects(proc.restart(), /did not keep its address/u);
+  await assert.rejects(proc.advanceTo(1), /closed/u);
+  await proc.close();
+});
+
+test("a restart callback runs with no flag set, and its failure closes the fixture", async () => {
+  const previous = process.env.VANA_TEST_HOOKS;
+  try {
+    delete process.env.VANA_TEST_HOOKS;
+    let ran = false;
+    const proc = await launchVanaClockProcess("/synthetic/boot.mts", 0, inertHost().host);
+    await proc.restart(async () => { ran = true; });
+    assert.equal(ran, true);
+    await assert.rejects(proc.restart(async () => { throw new Error("torn copy"); }), /torn copy/u);
+    await assert.rejects(proc.advanceTo(1), /closed/u);
+    await proc.close();
+  } finally {
+    if (previous !== undefined) process.env.VANA_TEST_HOOKS = previous;
+  }
+});
+
+test("after a restart the process reports the new boot credential", async () => {
+  const proc = await launchVanaClockProcess("/synthetic/boot.mts", 0, inertHost(undefined, (launch) => `boot-${launch}`).host);
+  assert.equal(proc.ownerBootstrapToken, "boot-1");
+  await proc.restart();
+  assert.equal(proc.ownerBootstrapToken, "boot-2");
+  await proc.close();
 });

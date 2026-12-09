@@ -18,6 +18,16 @@ export interface VanaClockProcess extends Ready {
   now(): number;
   advanceTo(time: number): Promise<void>;
   close(): Promise<void>;
+  /**
+   * Stop the server process and start it again on the same state directory, so it opens the store it wrote and
+   * keeps nothing in memory. The address and owner stay the same; the boot credential is new, and is read from
+   * `ownerBootstrapToken` afterwards.
+   *
+   * `whileStopped`, when given, runs once the process has ended and before the next one starts, with the state
+   * directory. The test-only store hooks use it to copy or put back whole files while nothing has them open.
+   * If it throws, the server is still started again, and the error is raised after that.
+   */
+  restart(whileStopped?: (stateDir: string) => Promise<void>): Promise<void>;
 }
 
 interface ClockProcessIo {
@@ -87,52 +97,67 @@ export async function launchVanaClockProcess(
   const state = await host.temp(join(tmpdir(), "pdpp-vana-clock-"));
   const clock = join(state, "clock.ms");
   let stopped = false;
+  let restarting = false;
   let child: ChildProcess | undefined;
   let childClosed: Promise<boolean> | undefined;
   let updates: Promise<void> = Promise.resolve();
   let cleanup: Promise<void> | undefined;
+  let ready: Ready | undefined;
+
+  const stopChild = async (message: string, grace: number): Promise<void> => {
+    if (!(child && childClosed)) return;
+    child.kill("SIGTERM");
+    if (!(await within(childClosed, grace))) {
+      child.kill("SIGKILL");
+      if (!(await within(childClosed, 2000))) throw new Error(message);
+    }
+  };
 
   const close = (): Promise<void> => {
     stopped = true;
     cleanup ??= (async () => {
       await updates;
-      if (child && childClosed) {
-        child.kill("SIGTERM");
-        if (!(await within(childClosed, 5000))) {
-          child.kill("SIGKILL");
-          if (!(await within(childClosed, 2000)))
-            throw new Error("The disposable clock server could not be stopped; its state was retained");
-        }
-      }
+      await stopChild("The disposable clock server could not be stopped; its state was retained", 5000);
       await host.remove(state);
     })();
     return cleanup;
   };
 
-  try {
-    await host.write(clock, `${current}\n`);
-    child = host.launch(bootPath, state);
-    const proc = child;
+  /** Start the server on the state directory and wait for its readiness receipt. */
+  const boot = async (): Promise<Ready> => {
+    const proc = host.launch(bootPath, state);
+    child = proc;
     childClosed = new Promise((resolve) => proc.once("close", () => {
-      stopped = true;
+      // A stop the restart asked for is not the end of the fixture.
+      if (!restarting) stopped = true;
       resolve(true);
     }));
-    const ready = await within(
+    const received = await within(
       new Promise<Ready>((resolve, reject) => {
         proc.once("error", reject);
         proc.once("close", () => reject(new Error("The disposable clock server exited before it was ready")));
         proc.once("message", (message) => {
-          const received = readyMessage(message);
-          if (!received) reject(new Error("The disposable clock server did not provide a loopback readiness receipt"));
-          else resolve(received);
+          const receipt = readyMessage(message);
+          if (!receipt) reject(new Error("The disposable clock server did not provide a loopback readiness receipt"));
+          else resolve(receipt);
         });
       }),
       30_000,
     );
-    if (!ready) throw new Error("The disposable clock server did not become ready");
+    if (!received) throw new Error("The disposable clock server did not become ready");
+    return received;
+  };
+
+  try {
+    await host.write(clock, `${current}\n`);
+    ready = await boot();
     if (await host.read(clock) !== `${current}\n`) throw new Error("The disposable clock changed during launch");
     return {
-      ...ready,
+      get baseUrl() { return ready!.baseUrl; },
+      get ownerBootstrapToken() { return ready!.ownerBootstrapToken; },
+      get clientId() { return ready!.clientId; },
+      get redirectUri() { return ready!.redirectUri; },
+      get sourceId() { return ready!.sourceId; },
       now: () => current,
       advanceTo: (next) => {
         const step = updates.then(async () => {
@@ -142,6 +167,43 @@ export async function launchVanaClockProcess(
           await host.write(pending, `${next}\n`);
           await host.move(pending, clock);
           current = next;
+        });
+        updates = step.catch(() => undefined);
+        return step;
+      },
+      restart: (whileStopped) => {
+        const step = updates.then(async () => {
+          if (stopped) throw new Error("The disposable clock server is closed");
+          const before = ready!;
+          restarting = true;
+          let failure: { readonly error: unknown } | undefined;
+          try {
+            // A real stop: the process ends, so nothing it held in memory survives. Its state directory and
+            // clock file stay, and the new process opens the same store.
+            await stopChild("The disposable clock server could not be stopped for a restart", 10_000);
+            if (whileStopped) {
+              try {
+                await whileStopped(state);
+              } catch (error) {
+                failure = { error };
+              }
+            }
+            ready = await boot();
+          } catch (error) {
+            stopped = true;
+            throw error;
+          } finally {
+            restarting = false;
+          }
+          if (ready.baseUrl !== before.baseUrl || ready.clientId !== before.clientId || ready.sourceId !== before.sourceId || ready.redirectUri !== before.redirectUri) {
+            stopped = true;
+            throw new Error("The restarted disposable clock server did not keep its address and identity");
+          }
+          if (failure) {
+            // The server came back on a store the hook may have left half copied: no verdict may rest on it.
+            stopped = true;
+            throw failure.error;
+          }
         });
         updates = step.catch(() => undefined);
         return step;
