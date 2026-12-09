@@ -864,6 +864,45 @@ export class VanaPsAdapter implements TargetAdapter {
   }
 
   /**
+   * Submit a Core declaration document as given and report the AS's decision on it (the
+   * `submitDeclarationDocument` hook). Every member is posted unchanged, so the server judges the
+   * document the case built.
+   *
+   * Two answers decide the document: 200 (accepted, with the snapshot the server retained) and 400
+   * (refused, with the server's error code). Anything else says nothing about the document: a 401
+   * means the operator credential was not accepted, and a 5xx or a non-JSON body means no decision
+   * was reached. Those return null, so the case reports the decision as not observed, not refused.
+   */
+  async submitDeclarationDocument(document: Readonly<Record<string, unknown>>): Promise<DeclarationOutcome | null> {
+    if (!this.config.operatorToken) {
+      return null;
+    }
+    const url = `${this.config.baseUrl}/pdpp/declarations`;
+    const response = await fetch(url, {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${this.config.operatorToken}`,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify(document),
+    }).catch(() => undefined);
+    if (!response) {
+      return null;
+    }
+    const body: unknown = await response.json().catch(() => undefined);
+    const isJsonObject = typeof body === "object" && body !== null;
+    const request = { method: "POST", url, headerNames: ["authorization", "content-type"] };
+    if (response.status === 200 && isJsonObject) {
+      return { accepted: true, status: 200, body, decisionSource: "decoded-admission", request };
+    }
+    const errorCode = (body as { error?: unknown } | undefined)?.error;
+    if (response.status === 400 && isJsonObject && typeof errorCode === "string") {
+      return { accepted: false, status: 400, body, errorCode, request };
+    }
+    return null;
+  }
+
+  /**
    * The streams and fields this AS still holds for a declaration key, read
    * back from the server after a submission (clause 5.8-4's retention half).
    *
@@ -1487,6 +1526,10 @@ export class VanaPsAdapter implements TargetAdapter {
       blobId: fixture.blobId,
       mimeType: fixture.mimeType,
       digest: { sha256: fixture.sha256, length: Number(fixture.sizeBytes) },
+      // The stored bytes themselves, for RS-1's range case. These are the literal that `seed_blobs` in
+      // scripts/vana-target.sh uploads as the in-grant blob; the seeder hashes the same literal into
+      // sha256 and sizeBytes, so change all three together.
+      rawBytes: new TextEncoder().encode("conformance-blob-in-grant"),
       grantRequest: {
         streams: [{ name: fixture.stream, fields: [...fixture.fields] }],
       },
