@@ -1149,12 +1149,15 @@ export function vanaFamiliesWithSetup(
   });
   // Without the operator credential no revision can be published; the members are then left unsupplied.
   const publishing = config.operatorToken !== undefined;
+  const authorization = authorizationFamily(config, http, sessions, selection, {
+    ...declarations.controls,
+    ...(publishing ? published.controls : {}),
+  });
+  // A case that revised the selection source's declaration leaves it revised; undo that before the next case runs.
+  if (publishing) Object.assign(authorization, { beforeCase: published.restore });
   return {
     families: {
-      authorization: authorizationFamily(config, http, sessions, selection, {
-        ...declarations.controls,
-        ...(publishing ? published.controls : {}),
-      }),
+      authorization,
       resources: resources.family,
       tokens: tokenFamily(config, http, sessions),
       sourceArtifacts: sourceArtifactsFamily(),

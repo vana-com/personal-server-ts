@@ -35,6 +35,8 @@ function object(value: unknown): Json | undefined {
 export function vanaSelectionDeclarationHooks(config: SelectionDeclarationConfig): {
   readonly hooks: Hooks;
   readonly controls: Controls;
+  /** Republish the boot content under a fresh version when a control changed it; a no-op otherwise. */
+  readonly restore: () => Promise<void>;
 } {
   let current: Json = vanaSelectionDeclaration();
   let counter = 0;
@@ -96,6 +98,22 @@ export function vanaSelectionDeclarationHooks(config: SelectionDeclarationConfig
 
   const nextVersion = (stem: string) => `${stem}-${++counter}`;
 
+  // The route cannot re-point a source to an earlier revision, so a control's change would otherwise stay for every
+  // later case (a floor that already holds the added field, a label already set). Each control marks the source
+  // changed; the family restores it before the next case by publishing the boot content under a fresh version.
+  let changed = false;
+  const restore = async (): Promise<void> => {
+    if (!changed) return;
+    const next = { ...vanaSelectionDeclaration(), declaration_version: nextVersion("selection-base") };
+    if (!(await publish(next))) {
+      throw stop.control(
+        "controls.publishNextDeclaration",
+        "An operator-token POST /pdpp/declarations that restores the boot content between cases"
+      );
+    }
+    changed = false;
+  };
+
   return {
     hooks: {
       publishNextDeclaration: async () => {
@@ -121,18 +139,23 @@ export function vanaSelectionDeclarationHooks(config: SelectionDeclarationConfig
             "An operator-token POST /pdpp/declarations that the product answers 200 with the new version and a digest"
           );
         }
+        changed = true;
         return { version, addedField: NEXT_FIELD };
       },
       setDeclarationLabel: async (text) => {
         const version = nextVersion("selection-label");
-        const display = { ...(object(current.display) ?? {}), name: text };
+        // A language-tagged name: the owner's page marks only a tagged declaration name with its language, and
+        // the label the case reads back is the one the page marks.
+        const display = { ...(object(current.display) ?? {}), name: { en: text }, default_language: "en" };
         if (!(await publish({ ...current, declaration_version: version, display }))) {
           throw stop.control(
             "controls.setDeclarationLabel",
             "An operator-token POST /pdpp/declarations that the product answers 200 for a revision with this label"
           );
         }
+        changed = true;
       },
     },
+    restore,
   };
 }
