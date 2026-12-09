@@ -27,6 +27,7 @@ import type {
 import { pdppRequest, ProductAnswer, requestCore, stop } from "@pdpp/conformance-suite";
 import { VanaPsAdapter, type VanaPsConfig } from "./vana-ps-adapter.ts";
 import { launchVanaClockProcess, type VanaClockProcess } from "./vana-ps-clock-process.ts";
+import { classifyLifecycleRequest } from "./vana-ps-lifecycle-hold.ts";
 import { vanaClientRoster, vanaLifecycleReads } from "./vana-ps-lifecycle-reads.ts";
 import { stageSingleUseCode, storeSnapshotMembers } from "./vana-ps-store-restore-hook.ts";
 
@@ -414,11 +415,7 @@ function fixtureFor(process: VanaClockProcess, config: VanaPsConfig & { readonly
     // The case's own lifecycle request goes through the proxy the server's published origin names; the proxy
     // pauses it after it arrives and before the server sees it, then forwards it unchanged.
     holdLifecycleRequest: async (operation) => {
-      const hold = process.proxy.hold(({ method, path, requestBody }) => {
-        if (method !== "POST" || new URL(path, "http://proxy.invalid").pathname !== "/pdpp/v1/grant-lifecycle") return false;
-        const write = new URLSearchParams(requestBody.toString("utf8")).get("pdpp_disposition") === "delete";
-        return operation === "write" ? write : !write;
-      });
+      const hold = process.proxy.hold((request) => classifyLifecycleRequest(request) === operation);
       return { started: hold.started, release: hold.release };
     },
     issue: async (options) => {
