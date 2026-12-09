@@ -67,6 +67,7 @@ async function approveAndExchange(
 ): Promise<Exchange> {
   const owner = await deps.ownerToken();
   if (!owner) throw stop.fixture("disposable-lifecycle-owner", "An owner token for the synthetic source of the separate server");
+  const state = randomBytes(24).toString("base64url");
   const opened = await pdppRequest(deps.baseUrl, "/pdpp/v1/authorize", {
     method: "POST",
     token: owner,
@@ -74,6 +75,7 @@ async function approveAndExchange(
     body: JSON.stringify({
       client_id: clientId,
       redirect_uri: deps.redirectUri,
+      state,
       code_challenge: deps.pkce.challenge,
       code_challenge_method: "S256",
       client_display: { name: "pdpp-conformance-suite" },
@@ -94,8 +96,20 @@ async function approveAndExchange(
     body: JSON.stringify(typeof digest === "string" ? { review_digest: digest } : {}),
   });
   const redirect = object(approved.json).redirect_uri;
-  const code = approved.status === 200 && typeof redirect === "string" ? URL.parse(redirect)?.searchParams.get("code") : null;
-  if (!code) return { step: "approve", reply: approved };
+  const registered = URL.parse(deps.redirectUri);
+  const callback = approved.status === 200 && typeof redirect === "string" ? URL.parse(redirect) : null;
+  if (
+    !callback ||
+    !registered ||
+    callback.origin !== registered.origin ||
+    callback.pathname !== registered.pathname ||
+    callback.searchParams.has("error") ||
+    callback.searchParams.getAll("state").length !== 1 ||
+    callback.searchParams.get("state") !== state
+  ) return { step: "approve", reply: approved };
+  const codes = callback.searchParams.getAll("code");
+  const [code] = codes;
+  if (codes.length !== 1 || !code) return { step: "approve", reply: approved };
   const reply = await pdppRequest(deps.baseUrl, "/pdpp/v1/token", {
     method: "POST",
     headers: FORM,
@@ -148,9 +162,17 @@ function lookalike(sample: string, issued: ReadonlySet<string>): string {
 export function withOwnerHistory(base: OwnerLifecycleFixture, deps: OwnerHistoryDeps): OwnerLifecycleFixture {
   let lastIssued: string | undefined;
   const issuedTokens = new Set<string>();
-  const remember = (token: string) => {
-    issuedTokens.add(token);
-    lastIssued = token;
+  const remember = (access: unknown, refresh: unknown) => {
+    if (typeof access === "string" && access.length > 0) {
+      issuedTokens.add(access);
+      lastIssued = access;
+    }
+    if (typeof refresh === "string" && refresh.length > 0) issuedTokens.add(refresh);
+  };
+  const decodedTokens = (replyBody: unknown) => {
+    const tokens = object(replyBody);
+    remember(tokens.access_token, tokens.refresh_token);
+    return tokens;
   };
 
   const issue: OwnerLifecycleFixture["issue"] = async (options) => {
@@ -168,33 +190,35 @@ export function withOwnerHistory(base: OwnerLifecycleFixture, deps: OwnerHistory
       : options.client === deps.otherClientId ? deps.otherClientId : undefined;
     if (!plain || client === undefined) {
       const ordinary = await base.issue(options);
-      if (ordinary) remember(ordinary.accessToken);
+      if (ordinary) {
+        decodedTokens(ordinary.tokenResponseBody);
+        remember(ordinary.accessToken, ordinary.refreshToken);
+      }
       return ordinary;
     }
 
     const exchange = await approveAndExchange(deps, client, [deps.detail]);
     if (exchange.step !== "token") stepStop(exchange);
     const reply = exchange.reply;
-    const token = object(reply.json);
+    const token = decodedTokens(reply.json);
     const details: unknown[] = Array.isArray(token.authorization_details) ? token.authorization_details : [];
     const grant = object(object(details[0]).grant);
     const accessToken = token.access_token;
     if (reply.status !== 200 || typeof accessToken !== "string" || typeof grant.grant_id !== "string") return null;
     const inspection = object((await deps.introspect(accessToken))?.json);
     const expires = typeof grant.expires_at === "string" ? Date.parse(grant.expires_at) : Number.NaN;
-    if (inspection.active !== true || typeof inspection.exp !== "number" || !Number.isFinite(expires))
+    const tokenExpiresAt = typeof inspection.exp === "number" ? inspection.exp * 1000 : Number.NaN;
+    if (inspection.active !== true || !Number.isFinite(tokenExpiresAt) || !Number.isFinite(expires))
       throw stop.fixture("disposable-lifecycle-expiry", "Independently observed grant and token expiry on the clocked server");
     deps.bindToken(accessToken, client);
     if (typeof token.refresh_token === "string") deps.bindToken(token.refresh_token, client);
-    remember(accessToken);
-    if (typeof token.refresh_token === "string") issuedTokens.add(token.refresh_token);
     const issued: OwnerLifecycleGrant = {
       accessToken,
       clientId: client,
       expiresAt: expires,
       grantId: grant.grant_id,
       issuedGrant: grant,
-      tokenExpiresAt: inspection.exp * 1000,
+      tokenExpiresAt,
       tokenResponseBody: reply.json,
       tokenRequest: reply.evidence.request,
       issuanceCapture: reply,
@@ -212,7 +236,7 @@ export function withOwnerHistory(base: OwnerLifecycleFixture, deps: OwnerHistory
         ...prior?.captures?.endpoints,
         issuance: `${deps.baseUrl}/pdpp/v1/token`,
         introspection: `${deps.baseUrl}/pdpp/v1/introspect`,
-        read: `${deps.baseUrl}/v1/streams/${encodeURIComponent(deps.stream)}/records`,
+        read: prior?.captures?.endpoints.read ?? `${deps.baseUrl}/v1/streams/${encodeURIComponent(deps.stream)}/records`,
       },
     },
     ...(deps.otherClientId !== undefined && { clients: [deps.clientId, deps.otherClientId] as const }),
@@ -259,7 +283,9 @@ export function withOwnerHistory(base: OwnerLifecycleFixture, deps: OwnerHistory
     ownerHistory,
     recoverWithCapture: async (clientId, grants) => {
       const exchange = await approveAndExchange(deps, clientId, [{ type: LIFECYCLE_RECOVERY_TYPE, grant_ids: [...grants] }]);
-      return exchange.step === "token" ? exchange.reply : stepStop(exchange);
+      if (exchange.step !== "token") stepStop(exchange);
+      decodedTokens(exchange.reply.json);
+      return exchange.reply;
     },
   };
 }
