@@ -13,8 +13,8 @@
 //   - Times are the proxy's own clock, one timeline for issuance, disabling, requests and approval. The client's send
 //     time is when the request reached the proxy; the product's receipt time is when the proxy forwarded it on. A
 //     request the proxy has no forward time for is left out, which makes the trace unusable rather than copied.
-//   - The trace names the request target as observed (path as sent, query values removed), never a canonical route.
-//   - The only product text that enters the trace is an OAuth error code from a fixed list.
+//   - The trace uses the observed lifecycle path, strips query values and redacts unknown parameter names.
+//   - Only allow-listed OAuth error codes enter the trace; an unrecognized error is a fixed marker.
 //   - Credentials enter the trace as SHA-256 digests only; the tokens stay in this module's memory.
 //
 // Not supplied, because no ordinary route returns it: the AS's retained revocation requests and instruction records
@@ -52,6 +52,12 @@ export interface KnownCredential {
   readonly disabledAt?: number;
 }
 
+/** Private recording correlation, never projected into the trace's CredentialControl. */
+type IssuedCredential = KnownCredential & {
+  readonly proofBound: boolean;
+  readonly issuanceTransactionId: string;
+};
+
 export interface RecordingFacts {
   readonly exchanges: readonly RecordedExchange[];
   /** The origin the case addresses, which is the proxy's own. */
@@ -76,6 +82,7 @@ function jsonObject(body: Buffer | undefined): Record<string, unknown> {
 /** The OAuth error codes (RFC 6749 5.2, RFC 9449, RFC 6750) the trace may carry. No other product text enters it. */
 const ERROR_CODES: ReadonlySet<string> = new Set([
   "access_denied",
+  "insufficient_scope",
   "invalid_client",
   "invalid_dpop_proof",
   "invalid_grant",
@@ -89,13 +96,36 @@ const ERROR_CODES: ReadonlySet<string> = new Set([
   "use_dpop_nonce",
 ]);
 
-/** The observed request target: the path as sent, each query value removed (a value can carry a credential). */
+const SAFE_QUERY_NAMES: ReadonlySet<string> = new Set([
+  "access_token",
+  "grant_id",
+  "instruction_id",
+  "pdpp_disposition",
+  "report",
+  "reported_at",
+  "retained_until",
+  "token",
+  "token_type_hint",
+]);
+
+/** Called only after the exact lifecycle path matched; arbitrary paths never enter the trace. */
 function observedUrl(exchange: RecordedExchange, origin: string): string {
   const at = exchange.path.indexOf("?");
-  const query = at === -1 ? "" : exchange.path.slice(at + 1);
-  const names = [...new URLSearchParams(query).keys()];
-  const redacted = names.length === 0 ? "" : `?${names.map((name) => `${encodeURIComponent(name)}=`).join("&")}`;
-  return `${new URL(origin).origin}${LIFECYCLE_PATH}${redacted}`;
+  const path = at === -1 ? exchange.path : exchange.path.slice(0, at);
+  const target = `${new URL(origin).origin}${path}`;
+  if (at === -1) return target;
+  const names = exchange.path.slice(at + 1).split("&").map((part) => {
+    const equals = part.indexOf("=");
+    const name = equals === -1 ? part : part.slice(0, equals);
+    // Decode for the allow-list check only; never reserialize a recognized name or keep an arbitrary one.
+    try {
+      if (SAFE_QUERY_NAMES.has(decodeURIComponent(name))) return `${name}=`;
+    } catch {
+      // Malformed escapes may contain arbitrary data too.
+    }
+    return "__redacted__=";
+  });
+  return `${target}?${names.join("&")}`;
 }
 
 /** A recorded POST whose path, exactly as sent and ignoring the query, is the lifecycle endpoint. */
@@ -186,6 +216,7 @@ export function traceFromRecording(facts: RecordingFacts): LifecycleWireTrace {
       form,
     };
     const body = jsonObject(exchange.responseBody);
+    const error = typeof body.error === "string" && ERROR_CODES.has(body.error) ? body.error : "unrecognized_error";
     const record = {
       transactionId: `exchange-${exchange.id}`,
       clientId: known.credential.clientId,
@@ -199,7 +230,7 @@ export function traceFromRecording(facts: RecordingFacts): LifecycleWireTrace {
       origin: "ordinary-request",
       receivedAt: exchange.forwardedAt,
       status: exchange.status,
-      ...(typeof body.error === "string" && ERROR_CODES.has(body.error) && { error: body.error }),
+      ...(Object.hasOwn(body, "error") && { error }),
       ...(decodedAnswer(exchange, form.grantIds ?? []) && { decoded: true }),
     });
   }
@@ -325,7 +356,7 @@ async function driveAndRecord(
     token: string,
     kind: KnownCredential["kind"],
     disabledAt?: number
-  ): Promise<KnownCredential & { readonly proofBound: boolean }> => {
+  ): Promise<IssuedCredential> => {
     const issuance = issuanceOf(proxy, token);
     if (!issuance) throw unusable("The recording holds no token answer that issued a credential.");
     const { grantId, clientId } = await reported(token);
@@ -337,6 +368,7 @@ async function driveAndRecord(
       grantIds: [grantId],
       issuedAt: issuance.issuedAt,
       proofBound: issuance.proofBound,
+      issuanceTransactionId: issuance.transactionId,
       ...(disabledAt !== undefined && { disabledAt }),
     };
   };
@@ -369,7 +401,7 @@ async function driveAndRecord(
   if (disable === undefined)
     throw unusable("The recording holds no single 200 answer from the owner's disable route for this client and grant.");
   const disabledAt = disable.respondedAt;
-  const credentials: (KnownCredential & { readonly proofBound: boolean })[] = [
+  const credentials: IssuedCredential[] = [
     liveCredential,
     { ...lostBeforeDisable, disabledAt },
   ];

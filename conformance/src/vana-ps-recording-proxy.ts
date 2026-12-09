@@ -64,7 +64,8 @@ export async function startRecordingProxy(upstream: string | (() => string), por
       };
       log.push(entry);
       const forward = () => {
-        entry.forwardedAt = Date.now();
+        if (entry.forwardedAt !== undefined) return;
+        entry.forwardedAt ??= Date.now();
         const target = new URL(typeof upstream === "string" ? upstream : upstream());
         const out = httpRequest(
           { host: target.hostname, port: target.port, method, path, headers: req.headers },
@@ -119,6 +120,7 @@ export async function startRecordingProxy(upstream: string | (() => string), por
       return {
         started,
         release: async () => {
+          if (released) return;
           released = true;
           const at = pending.indexOf(entry);
           if (at !== -1) pending.splice(at, 1);

@@ -39,15 +39,24 @@ test("the proxy forwards the product's answer unchanged and records both sides",
   }
 });
 
-test("a hold pauses a matching request until release and forwards it unchanged", async () => {
+test("a hold forwards a matching request unchanged only once, even if released twice", async () => {
   const up = await upstream();
-  const proxy = await startRecordingProxy(up.url);
+  let forwards = 0;
+  const proxy = await startRecordingProxy(() => {
+    forwards += 1;
+    return up.url;
+  });
   try {
     const hold = proxy.hold((r) => r.path === "/held");
     const pending = fetch(`${proxy.url}/held`, { method: "POST", body: "x=2" });
     assert.equal(await hold.started, true);
     assert.equal(proxy.exchanges().at(-1)?.status, undefined);
     await hold.release();
+    const receiptTime = proxy.exchanges().at(-1)?.forwardedAt;
+    assert.ok(receiptTime !== undefined);
+    await hold.release();
+    assert.equal(forwards, 1);
+    assert.equal(proxy.exchanges().at(-1)?.forwardedAt, receiptTime);
     const response = await pending;
     assert.deepEqual(await response.json(), { echoed: "x=2", path: "/held" });
   } finally {

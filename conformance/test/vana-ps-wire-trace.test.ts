@@ -264,6 +264,9 @@ test("a complete scenario yields a usable trace whose binding and client type co
     const trace = await run.trace();
     assert.ok(trace);
     assert.equal(trace.controls.every((control) => control.clientType === "public"), true);
+    const liveControl = trace.controls.find((control) => control.grantIds.includes("g-live"));
+    assert.equal(liveControl?.issuedAt, 5_011);
+    assert.equal(JSON.stringify(trace.controls).includes("exchange-"), false);
     assert.deepEqual(trace.controls.find((control) => control.kind === "recovery")?.grantIds, ["g-lost"]);
     assert.equal(trace.approvals.length, 1);
   } finally {
@@ -290,14 +293,19 @@ test("a request with no recorded forward time is left out, never given the ingre
   assert.deepEqual([trace.decisions.length, trace.egress.length], [0, 0]);
 });
 
-test("the trace names the observed target with query values removed, so a query makes the route unmatched", () => {
+test("the trace keeps the raw spelling of known query names but no arbitrary names or values", () => {
   const [first] = recorded();
   assert.ok(first);
-  const withQuery = { ...first, path: "/pdpp/v1/grant-lifecycle?access_token=secret-value&x=1" };
+  const withQuery = {
+    ...first,
+    path: "/pdpp/v1/grant-lifecycle?access%5ftoken=fixture-value&%67rant_id=fixture-grant&fixture-unknown-name&%zz=test",
+  };
   const trace = traceFromRecording({ exchanges: [withQuery], origin: ORIGIN, credentials: [live], approvals: [], proofWindowMs: 0 });
   const url = trace.decisions[0]?.claims.url;
-  assert.equal(url, `${ORIGIN}/pdpp/v1/grant-lifecycle?access_token=&x=`);
-  assert.equal(JSON.stringify(trace).includes("secret-value"), false);
+  assert.equal(url, `${ORIGIN}/pdpp/v1/grant-lifecycle?access%5ftoken=&%67rant_id=&__redacted__=&__redacted__=`);
+  for (const input of ["fixture-value", "fixture-grant", "fixture-unknown-name", "%zz"]) {
+    assert.equal(JSON.stringify(trace).includes(input), false);
+  }
   assert.ok(evaluateWire(trace, EXPECTED, "invalid-request").problems.length > 0);
 });
 
@@ -309,15 +317,24 @@ test("a path that only normalizes to the lifecycle route is not treated as that 
   assert.equal(trace.decisions.length, 0);
 });
 
-test("raw product error text never enters the trace; only a listed OAuth error code does", () => {
-  const exchanges = recorded();
-  exchanges[2] = lifecycle([["token", "tok-live"]], 400, { error: "leaked tok-live and an email", error_description: "secret detail" });
-  exchanges[3] = lifecycle([["token", "tok-live"], ["grant_id", "g-live"], ["token_type_hint", "x"]], 400, { error: "invalid_request", error_description: "secret detail" });
+test("the trace distinguishes absent, unrecognized and allow-listed product errors without retaining raw text", () => {
+  const token = [["token", "tok-live"]] as const;
+  const exchanges = [
+    lifecycle(token, 400, {}),
+    lifecycle(token, 400, { error: "fixture-private-text", error_description: "fixture-private-detail" }),
+    lifecycle(token, 400, { error: null }),
+    lifecycle(token, 400, { error: "invalid_request" }),
+    lifecycle(token, 403, { error: "insufficient_scope" }),
+  ];
   const trace = traceFromRecording({ exchanges, origin: ORIGIN, credentials: [live], approvals: [], proofWindowMs: 0 });
-  assert.equal(trace.decisions[2]?.error, undefined);
-  assert.equal(trace.decisions[3]?.error, "invalid_request");
-  assert.equal(JSON.stringify(trace).includes("secret detail"), false);
-  assert.equal(JSON.stringify(trace).includes("leaked"), false);
+  assert.deepEqual(trace.decisions.map(({ error }) => error), [
+    undefined,
+    "unrecognized_error",
+    "unrecognized_error",
+    "invalid_request",
+    "insufficient_scope",
+  ]);
+  assert.equal(JSON.stringify(trace).includes("fixture-private"), false);
 });
 
 // Issuance and the owner's action are read from single recorded transactions.
