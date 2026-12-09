@@ -15,6 +15,8 @@
 
 import type {
   ClientFixtureRecord,
+  FixtureRecordWrite,
+  PdppResponse,
   ResourceCast,
   ResourceGrant,
   ResourceStreamFixture,
@@ -27,6 +29,7 @@ import {
   capturedExchanges,
   DEFAULT_NAMES,
   ObservedConformanceFailure,
+  pdppRequest,
   ProductAnswer,
   resourceData,
   stop,
@@ -58,6 +61,8 @@ export const VANA_SECOND_CONNECTION_ID = "conn_5f0d3c1e-8a47-4b6e-9c2d-7e1a4b9f3
 export const VANA_RESOURCES_LIMITS: readonly string[] = [
   "The family's source holds two connections: the owner's own and a second one the family registers through the owner connection route (PUT /pdpp/connections/{id}). Each holds its own seeded records, so a grant can name either instance or both.",
   "The family seeds its own fixture through the owner ingest and blob routes and restores it before each case.",
+  "submitRecord sends the exact RECORD envelope to the owner ingest route (POST /v1/streams/{stream}/records/ingest) and returns that exchange. The route answers {accepted, unchanged, rejected[]}; the returned body carries those counts as records_accepted (accepted plus unchanged) and records_rejected (the length of rejected), which is the only change made to the product's reply.",
+  "openRecordReads returns this family itself, reseeded before it opens and again when it closes. The records are the server's one store, so the isolation is that the cases run one at a time and each restores the fixture; no second store or second credential set exists.",
   "Sampled: every blob's media type is one the run uploaded (text/plain for the family blob, image/jpeg for the configured blob), so a pass on 4.10-1 or 8.L2367a shows the server returns a well-formed type it was given, not that it refuses an invalid one.",
   "Sampled: the fixture's frozen field floor is its primary key id alone, so a pass on 4.3-1, 8.L2223b or RS-30c shows the floor kept for a key field only.",
 ];
@@ -725,6 +730,53 @@ export function vanaResources(config: VanaResourcesConfig, http: Fetch = fetch):
     ]);
   };
 
+  /**
+   * Submit one exact RECORD envelope through the owner ingest route, the producer path this server has. The reply is
+   * the product's own exchange; only the receipt counts the cases read are added to its body, from what the product
+   * answered. A key the product did not accept is recorded as a stray so the next reseed removes it.
+   */
+  const submitRecord = async (instanceId: string, record: FixtureRecordWrite): Promise<PdppResponse> => {
+    await freshOwner();
+    if (typeof record.key === "string" && record.op !== "delete") {
+      strayWrites.set(strayKey(record.stream, instanceId, record.key), {
+        stream: record.stream,
+        instance: instanceId,
+        key: record.key,
+      });
+    }
+    const reply = await pdppRequest(base, `/v1/streams/${encodeURIComponent(record.stream)}/records/ingest`, {
+      method: "POST",
+      token: need(owner, "An owner bearer"),
+      headers: { "content-type": "application/json" },
+      query: { method: connector, binding_generation: "1" },
+      body: JSON.stringify([
+        {
+          instance: instanceId,
+          key: record.key,
+          emitted_at: record.emitted_at,
+          ...(record.op === "delete" ? { op: "delete" } : {}),
+          data: record.data,
+        },
+      ]),
+      fetch: http,
+    });
+    const answered = object(reply.json);
+    if (reply.status < 200 || reply.status >= 300 || !Array.isArray(answered.rejected)) {
+      return reply;
+    }
+    const taken =
+      (typeof answered.accepted === "number" ? answered.accepted : 0) +
+      (typeof answered.unchanged === "number" ? answered.unchanged : 0);
+    return { ...reply, json: { ...answered, records_accepted: taken, records_rejected: answered.rejected.length } };
+  };
+
+  const openRecordReads = async () => {
+    await reseed();
+    return { family, close: reseed };
+  };
+
+  // departure pending: openSyncHistory needs a retention clock and a controlled history-loss operation (RS-7a, RS-20b)
+  // departure pending: openRecordReads needs a controlled clock for comparable cursor reads (RS-21c)
   const family: { -readonly [K in keyof ResourcesFamily]: ResourcesFamily[K] } = {
     kind: "resources",
     limits: VANA_RESOURCES_LIMITS,
@@ -732,6 +784,8 @@ export function vanaResources(config: VanaResourcesConfig, http: Fetch = fetch):
     // a case that writes and then asks for a grant reads its own writes.
     beforeCase: reseed,
     controls: { write },
+    openRecordReads,
+    submitRecord,
     get fixture() {
       const seeded = need(data, "The fixture seeded");
       return {
