@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { fork, type ChildProcess } from "node:child_process";
-import { mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { startRecordingProxy, type RecordingProxy } from "./vana-ps-recording-proxy.ts";
@@ -19,7 +19,6 @@ export interface VanaClockProcess extends Ready {
   /** The proxy in front of the server. `baseUrl` is its origin, which is also the origin the server publishes. */
   readonly proxy: RecordingProxy;
   now(): number;
-  advanceTo(time: number): Promise<void>;
   close(): Promise<void>;
   /**
    * Stop the server process and start it again on the same state directory, so it opens the store it wrote and
@@ -34,10 +33,7 @@ export interface VanaClockProcess extends Ready {
 }
 
 interface ClockProcessIo {
-  readonly temp: typeof mkdtemp;
-  readonly read: (path: string) => Promise<string>;
-  readonly write: (path: string, value: string) => Promise<void>;
-  readonly move: (from: string, to: string) => Promise<void>;
+  readonly temp: (prefix: string) => Promise<string>;
   readonly remove: (path: string) => Promise<void>;
   readonly launch: (bootPath: string, stateDir: string, origin: string) => ChildProcess;
   readonly startProxy: (upstream: () => string) => Promise<RecordingProxy>;
@@ -45,9 +41,6 @@ interface ClockProcessIo {
 
 const io: ClockProcessIo = {
   temp: mkdtemp,
-  read: (path) => readFile(path, "utf8"),
-  write: (path, value) => writeFile(path, value, { mode: 0o600, flag: "wx" }),
-  move: rename,
   remove: (path) => rm(path, { recursive: true, force: true }),
   startProxy: (upstream) => startRecordingProxy(upstream),
   launch: (bootPath, stateDir, origin) =>
@@ -59,12 +52,6 @@ const io: ClockProcessIo = {
       stdio: ["ignore", "ignore", "ignore", "ipc"],
     }),
 };
-
-function validInstant(time: number): number {
-  if (!Number.isSafeInteger(time) || !Number.isFinite(new Date(time).getTime()))
-    throw new Error("Expected a finite disposable clock instant in milliseconds");
-  return time;
-}
 
 function readyMessage(value: unknown): Ready | undefined {
   if (typeof value !== "object" || value === null || !("ready" in value) || value.ready !== true) return;
@@ -92,15 +79,12 @@ function within<T>(result: Promise<T>, ms: number): Promise<T | undefined> {
   });
 }
 
-/** Own a fresh fixture process and its clock file. The boot path comes only from the launcher, never the target URL. */
+/** Own a fresh real-clock fixture process. The boot path comes only from the launcher, never the target URL. */
 export async function launchVanaClockProcess(
   bootPath: string,
-  time: number,
   host: ClockProcessIo = io,
 ): Promise<VanaClockProcess> {
-  let current = validInstant(time);
   const state = await host.temp(join(tmpdir(), "pdpp-vana-clock-"));
-  const clock = join(state, "clock.ms");
   let stopped = false;
   let restarting = false;
   let child: ChildProcess | undefined;
@@ -159,12 +143,10 @@ export async function launchVanaClockProcess(
   };
 
   try {
-    await host.write(clock, `${current}\n`);
     // The proxy is up before the server boots, so the origin the server publishes is the proxy's.
     proxy = await host.startProxy(() => serverUrl);
     const front = proxy;
     ready = await boot();
-    if (await host.read(clock) !== `${current}\n`) throw new Error("The disposable clock changed during launch");
     return {
       baseUrl: front.url,
       proxy: front,
@@ -172,19 +154,7 @@ export async function launchVanaClockProcess(
       get clientId() { return ready!.clientId; },
       get redirectUri() { return ready!.redirectUri; },
       get sourceId() { return ready!.sourceId; },
-      now: () => current,
-      advanceTo: (next) => {
-        const step = updates.then(async () => {
-          if (stopped) throw new Error("The disposable clock server is closed");
-          validInstant(next);
-          const pending = `${clock}.next`;
-          await host.write(pending, `${next}\n`);
-          await host.move(pending, clock);
-          current = next;
-        });
-        updates = step.catch(() => undefined);
-        return step;
-      },
+      now: Date.now,
       restart: (whileStopped) => {
         const step = updates.then(async () => {
           if (stopped) throw new Error("The disposable clock server is closed");
@@ -192,8 +162,8 @@ export async function launchVanaClockProcess(
           restarting = true;
           let failure: { readonly error: unknown } | undefined;
           try {
-            // A real stop: the process ends, so nothing it held in memory survives. Its state directory and
-            // clock file stay, and the new process opens the same store.
+            // A real stop: the process ends, so nothing it held in memory survives, and the new process
+            // opens the same store from its existing state directory.
             await stopChild("The disposable clock server could not be stopped for a restart", 10_000);
             if (whileStopped) {
               try {

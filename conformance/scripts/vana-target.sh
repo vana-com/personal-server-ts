@@ -572,17 +572,8 @@ if (
   process.argv[2] === "--disposable-clock" &&
   (!clockState || !process.send || resolve(clockState) === resolve(MAIN_STATE))
 )
-  throw new Error("The clock boot requires a separate launcher-owned state directory and IPC");
+  throw new Error("The disposable boot requires a separate launcher-owned state directory and IPC");
 const STATE = clockState ?? MAIN_STATE;
-const managedClock = clockState
-  ? () => {
-      const stamp = readFileSync(join(STATE, "clock.ms"), "utf8").trim();
-      const date = new Date(Number(stamp));
-      if (!/^-?[0-9]+$/.test(stamp) || !Number.isFinite(date.getTime()))
-        throw new Error("Invalid disposable clock file");
-      return date;
-    }
-  : undefined;
 
 // A disposable server that the kit stops and starts again on the same state directory (the lifecycle restart)
 // keeps its address: the first boot records the port it chose, and a later boot of that directory reuses it.
@@ -1077,9 +1068,8 @@ const config = ServerConfigSchema.parse({
 const ctx = await createServer(config, {
   serverDir: STATE,
   dataDir: join(STATE, "data"),
-  ...(managedClock && {
-    now: managedClock,
-    outboundFetch: async () => { throw new Error("Outbound calls are not available in the clock fixture"); },
+  ...(clockState && {
+    outboundFetch: async () => { throw new Error("Outbound calls are not available in the disposable fixture"); },
   }),
 });
 if (clockState) {
@@ -1135,14 +1125,11 @@ if (clockState) {
 }
 BOOT
 
-  # Only offer the second boot when the exact built checkout exposes a code clock.
-  # Older pins keep their current launcher and named missing-fixture result.
-  if grep -Fq 'now?: () => Date;' "$RUN_DIR/packages/server/src/bootstrap.ts"; then
-    write_private "$RUN_DIR/$CLOCK_BOOT_FILE_NAME" <<'CLOCK_BOOT' || die "could not write the clock boot file."
+  # Keep the existing flag and boot filename for callers. The disposable server uses ordinary product time.
+  write_private "$RUN_DIR/$CLOCK_BOOT_FILE_NAME" <<'CLOCK_BOOT' || die "could not write the disposable boot file."
 process.argv.splice(2, 0, "--disposable-clock");
 await import("./pdpp-conformance-boot.mts");
 CLOCK_BOOT
-  fi
 }
 
 # Poll for the readiness line the boot file prints, rather than sleeping a fixed

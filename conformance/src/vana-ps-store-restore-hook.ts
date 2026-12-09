@@ -8,8 +8,8 @@
 // server again so the test goes on. Later it stops the server, puts the copy back and starts it again. Only the
 // store file `pdpp-auth.db` and its sidecars move. The history anchor and the pending-owner-action journal sit
 // beside it and are left as they are: that is the restore path the server's durability statement says it detects
-// (docs/pdpp-durability-statement.md, "Paths the mechanism detects"). The clock file, the owner key and the
-// port record are not touched, so the restarted server is the same owner at the same address.
+// (docs/pdpp-durability-statement.md, "Paths the mechanism detects"). The owner key and the port record are
+// not touched, so the restarted server is the same owner at the same address.
 //
 // The hook arranges state and observes files. It never answers for the product: every verdict rests on what the
 // restarted server says over its ordinary routes.

@@ -3,14 +3,12 @@
 //
 // Lifecycle fixtures use a launcher-owned test process, not the main target.
 //
-// Two suite members open a disposable deployment whose clock the suite drives:
+// Both lifecycleDeployment.open(time) and tokens.openOwnerLifecycle() open a separate ordinary server.
+// The product runs on its real clock: the start instant is ignored and advanceTo names a missing control.
+// Owner history is available only for the actual supported read and ending surfaces.
 //
-//   - `lifecycleDeployment.open(time)` opens it at 2026-07-01T00:00Z and then moves it forward by hours and days.
-//   - `tokens.openOwnerLifecycle()` opens one with a controllable test clock and the owner's history read back
-//     through the suite's own JSON projection.
-//
-// The launcher advertises a second boot file only when the assessed Personal Server has a code-only clock.
-// The routes the server does serve for these operations are bound where a case can reach them without a clock:
+// The launcher advertises a second boot file for the isolated process.
+// The routes the server does serve for these operations are bound where a case can reach them without moving time:
 // the revocation endpoints in the tokens family and the owner routes in the selection fixture. The owner routes
 // (`/pdpp/v1/grants`, `/owner/grants/affected`, `/owner/grants/end`, `/owner/grants/erasure`,
 // `/owner/decommission`, `/owner/lifecycle/*`) answer in the product's own wire shape; the suite's
@@ -32,13 +30,14 @@ import { classifyLifecycleRequest } from "./vana-ps-lifecycle-hold.ts";
 import { vanaClientRoster, vanaLifecycleReads } from "./vana-ps-lifecycle-reads.ts";
 import { stageSingleUseCode, storeSnapshotMembers } from "./vana-ps-store-restore-hook.ts";
 
-const CLOCK =
-  "A separate, launcher-built Personal Server with a code-only clock. The current launch did not supply the disposable clock boot.";
+const MISSING_BOOT = "A separate, launcher-built Personal Server with its own state and IPC. This launch did not supply the disposable boot.";
+const REAL_CLOCK = "The disposable Personal Server runs on the product's real clock; the kit does not move it.";
 
 /**
  * Departure pending: members of the suite's lifecycle fixture this launch leaves unsupplied, because each
  * needs a hook the product does not have (a fault or hold at a chosen moment, a white-box read of internal
  * state) or a step its ordinary routes cannot take. The kit adds no such hook; the tests that need one wait.
+ *   advanceTo                                              the disposable product runs on its real clock
  *   restoreAuthoritativeHistory                            puts back history the server itself discarded
  *   wireTrace                                              the server's internal decision and credential records
  *   loseHistory                                            destroying the authorization history on purpose
@@ -62,7 +61,7 @@ const CLOCK =
  * vana-ps-lifecycle-reads.ts take both from the server's own introspection of the token.
  */
 
-/** The fixed-clock fixture is never borrowed from the main server. */
+/** The disposable real-clock fixture is never borrowed from the main server. */
 export function vanaLifecycleDeployment(open?: LifecycleDeployment["open"]): LifecycleDeployment {
   return {
     adapterId: "vana-personal-server",
@@ -104,7 +103,7 @@ export function vanaLifecycleDeployment(open?: LifecycleDeployment["open"]): Lif
     },
     failureDomains: ["Personal Server process", "authorization history store (pdpp-auth.db)"],
     open: open ?? (() => {
-      throw stop.control("lifecycleDeployment.open.advanceTo", CLOCK);
+      throw stop.control("lifecycleDeployment.open", MISSING_BOOT);
     }),
   };
 }
@@ -113,7 +112,7 @@ export function vanaLifecycleDeployment(open?: LifecycleDeployment["open"]): Lif
 export function openVanaOwnerLifecycle(): never {
   throw stop.control(
     "tokens.openOwnerLifecycle.ownerHistory",
-    `${CLOCK} It also serves no owner-history readback in the suite's projection: its owner routes answer in the product's own wire shape, and it has no route for a security ending or for the stored instruction history.`
+    `${MISSING_BOOT} The main server does not expose owner-history readback in the suite's projection, a security ending, or the stored instruction history.`
   );
 }
 
@@ -376,8 +375,10 @@ function fixtureFor(process: VanaClockProcess, config: VanaPsConfig & { readonly
     metadataUrl: `${process.baseUrl}/.well-known/oauth-authorization-server/pdpp/v1`,
     registeredRedirectUri: process.redirectUri,
     ordinaryDetail: detail,
-    now: process.now,
-    advanceTo: process.advanceTo,
+    now: Date.now,
+    advanceTo: async () => {
+      throw stop.control("lifecycleDeployment.open.advanceTo", REAL_CLOCK);
+    },
     close: process.close,
     // The launcher's own stop and start of the disposable server on its state directory (vana-ps-clock-process.ts).
     restartFromDurableHistory: process.restart,
@@ -416,7 +417,7 @@ function fixtureFor(process: VanaClockProcess, config: VanaPsConfig & { readonly
       const inspection = object((await adapter.coLocatedIntrospect(issued.accessToken))?.json);
       if (typeof expires !== "string" || !Number.isFinite(Date.parse(expires)) ||
         inspection.active !== true || typeof inspection.exp !== "number" || !Number.isFinite(inspection.exp))
-        throw stop.fixture("disposable-lifecycle-expiry", "Independently observed grant and token expiry on the clocked server");
+        throw stop.fixture("disposable-lifecycle-expiry", "Independently observed grant and token expiry on the disposable server");
       if (options.refresh === true && typeof token.refresh_token !== "string")
         throw stop.fixture("disposable-lifecycle-refresh", "The observed response did not issue a refresh token for this fixture");
 
@@ -652,9 +653,9 @@ export function vanaClockFixtures(
 ) {
   const active = new Set<Promise<VanaClockProcess>>();
   let closed = false;
-  const open = async (time: number): Promise<OwnerLifecycleFixture> => {
+  const open = async (_time?: number): Promise<OwnerLifecycleFixture> => {
     if (closed) throw new Error("The Vana lifecycle fixture launcher is closed");
-    const starting = launch(bootPath, time);
+    const starting = launch(bootPath);
     active.add(starting);
     try {
       const process = await starting;
@@ -678,7 +679,7 @@ export function vanaClockFixtures(
   };
   return {
     open,
-    openOwner: () => open(Date.UTC(2026, 6, 1)),
+    openOwner: () => open(),
     close: async () => {
       closed = true;
       await Promise.all([...active].map(async (proc) => (await proc.catch(() => undefined))?.close()));

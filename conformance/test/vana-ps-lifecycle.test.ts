@@ -1,19 +1,18 @@
 // Copyright The PDP-Connect Contributors
 // SPDX-License-Identifier: Apache-2.0
 //
-// The lifecycle fixtures this server cannot open refuse with the missing member named; they never open a fixture
-// that would answer on another clock.
+// Missing fixture controls are named. The disposable product uses its real clock.
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { openVanaOwnerLifecycle, vanaClockFixtures, vanaLifecycleDeployment } from "../src/vana-ps-lifecycle.ts";
 import { stoppedWith } from "./stops.ts";
 
-test("the lifecycle deployment declares its surfaces and refuses to open without a test clock", () => {
+test("the lifecycle deployment declares its surfaces and refuses to open without a disposable boot", () => {
   const deployment = vanaLifecycleDeployment();
   assert.ok(deployment.operationSurfaces.length > 0);
   assert.ok(deployment.failureDomains.length > 0);
-  assert.throws(() => deployment.open(0), stoppedWith("control:lifecycleDeployment.open.advanceTo"));
+  assert.throws(() => deployment.open(0), stoppedWith("control:lifecycleDeployment.open"));
 });
 
 test("the owner lifecycle fixture names the owner history the server does not serve", () => {
@@ -28,7 +27,7 @@ test("the lifecycle deployment declares the issuance paths the token endpoint do
   }
 });
 
-test("the store controls are supplied on every clock fixture, and each use after a restart carries the new boot credential", async () => {
+test("the disposable fixture refuses clock changes and uses the new boot credential after restart", async () => {
   let boot = "boot-1";
   const restarts: string[] = [];
   const fake = {
@@ -37,8 +36,7 @@ test("the store controls are supplied on every clock fixture, and each use after
     clientId: "c",
     redirectUri: "https://example.invalid/cb",
     sourceId: "https://example.invalid/source",
-    now: () => 0,
-    advanceTo: async () => {},
+    now: Date.now,
     close: async () => {},
     restart: async (whileStopped?: (dir: string) => Promise<void>) => {
       boot = `boot-${restarts.length + 2}`;
@@ -58,6 +56,7 @@ test("the store controls are supplied on every clock fixture, and each use after
   } as never, async () => fake as never);
   try {
     const fixture = await fixtures.openOwner();
+    await assert.rejects(fixture.advanceTo(0), stoppedWith("control:lifecycleDeployment.open.advanceTo"));
     assert.equal(typeof fixture.captureMain, "function");
     assert.equal(typeof fixture.restoreMain, "function");
     assert.equal(typeof fixture.stageSingleUseCode, "function");

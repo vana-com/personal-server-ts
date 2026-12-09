@@ -15,8 +15,7 @@
 // refuses a revoked bearer. It does not show how a separated resource server handles an `active: false` answer from
 // a separate authorization server: that introspection is owner-token only, so the kit does not claim it.
 //
-// `advance` is a no-op because that co-located path keeps no cached lifetime to age (and the replica authorization
-// service keeps no positive introspection cache either, packages/server/src/pdpp/replica-authorization.ts:175).
+// The co-located path offers no time advance control. A case that needs one must stop, not run on an unmoved clock.
 // `calls` and `requests` are not supplied: the resource server's lookups of the introspection route are not
 // observable through its routes. Revoking ends the token's grant, so a case that calls `inactive` must treat it as
 // its last step with that bearer.
@@ -49,7 +48,12 @@ export function vanaResourceIntrospection(
     return typeof active === "boolean" ? active : undefined;
   };
   return {
-    advance: () => undefined,
+    advance: () => {
+      throw stop.control(
+        "resources.introspection.advance",
+        "The resource server runs on the product's real clock; the kit does not move it",
+      );
+    },
     answer: async (token, change) => {
       if (change !== "inactive") {
         throw stop.control(
