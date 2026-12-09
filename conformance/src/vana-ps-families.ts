@@ -41,6 +41,7 @@ import { accessModeOf, termsFromPage, VANA_DISCLOSURE_TEMPLATE } from "./vana-ps
 import { type OwnerChoices, ownerChoiceBody, ownerChoiceQuery } from "./vana-ps-adapter.ts";
 import { VANA_CLIENT_UNAVAILABLE } from "./vana-ps-clients.ts";
 import { openVanaOwnerLifecycle } from "./vana-ps-lifecycle.ts";
+import { vanaErasureConfirmation, vanaNarrowing, type OwnerEndingRoutes } from "./vana-ps-owner-ending.ts";
 import { vanaResources } from "./vana-ps-resources.ts";
 import { seedVanaSelectionFixture, vanaSelectionDeclaration, vanaSelectionTimeType } from "./vana-ps-selection.ts";
 import { vanaDeclarationBindings } from "./vana-ps-declare.ts";
@@ -657,7 +658,19 @@ function tokenFamily(config: VanaFamilyConfig, http: Fetch, sessions: SessionSou
       endGrant: (grantId, disposition) => endGrant(config, http, sessions, grantId, disposition),
       disableLifecycleToken: (token) => disableLifecycleToken(config, http, token),
     },
+    observeOwnerErasureConfirmation: vanaErasureConfirmation(ownerEndingRoutes(config, http, sessions)),
     openOwnerLifecycle: openVanaOwnerLifecycle,
+  };
+}
+
+/** The owner's ending routes as the families use them: the same sources and token scoping as the kit's owner ending. */
+function ownerEndingRoutes(config: VanaFamilyConfig, http: Fetch, sessions: SessionSources): OwnerEndingRoutes {
+  return {
+    baseUrl: config.baseUrl,
+    end: (grantId, disposition) => endGrant(config, http, sessions, grantId, disposition),
+    http,
+    ownerFor: (sourceId) => ownerBearer(config, http, sourceId),
+    sources: () => [...new Set([config.sourceId, ...[...sessions.values()].map(({ source }) => source)])],
   };
 }
 
@@ -800,6 +813,7 @@ function authorizationFamily(
     ...(config.otherClientId ? { otherClient: { id: config.otherClientId, redirectUri: config.redirectUri } } : {}),
     introspect: introspector(config, http),
     metadataUrl: `${config.baseUrl}${METADATA_PATH}`,
+    narrowing: vanaNarrowing(ownerEndingRoutes(config, http, sessions)),
     request: (request) => {
       if (selection.failure !== undefined) {
         // The seeding step's own stop or product answer, as it was: the cases that need the fixture name it.
