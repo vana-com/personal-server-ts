@@ -325,6 +325,25 @@ describe("createGrantAuthenticity — version floor (NoRollback)", () => {
     ).rejects.toBeInstanceOf(GrantRevokedError);
   });
 
+  it("refuses a registration at the revocation's version even after it was served first", async () => {
+    // Order matters: the gateway serves the losing-race v2 registration
+    // BEFORE the revocation at v2 is visible. After the revocation, the same
+    // v2 row matches the registration floor and its digest; only
+    // "version <= revokedVersion" refuses it.
+    const { auth } = make();
+    const raced = { ...V1, grantVersion: 2n };
+    const racedRow = row(raced, await signReg(OWNER, raced));
+    await auth.assertOwnerSigned(racedRow, OWNER.address);
+    const revoked = row({ ...V1, grantVersion: 2n }, await signReg(OWNER, V1), {
+      revokedAt: "2026-12-05T00:00:00.000Z",
+      revocationSignature: await signRev(OWNER, 2n),
+    });
+    await auth.assertOwnerSigned(revoked, OWNER.address).catch(() => undefined);
+    await expect(
+      auth.assertOwnerSigned(racedRow, OWNER.address),
+    ).rejects.toBeInstanceOf(GrantRevokedError);
+  });
+
   it("accepts a re-approval signed above the revocation", async () => {
     const { auth } = make();
     const revoked = row({ ...V1, grantVersion: 2n }, await signReg(OWNER, V1), {
@@ -591,5 +610,49 @@ describe("floor stores never lower a floor", () => {
         registeredVersion: 7n,
       });
     }
+  });
+});
+
+describe("re-review P2-1: concurrent reads cannot both win the same new version", () => {
+  it("serves only one of two different owner-signed messages at one version, even when both reads race", async () => {
+    // A durable store with real async I/O (like IndexedDB): get and raise
+    // each take a few ms, raise is atomic per key.
+    const m = new Map<string, string>();
+    const kv = createKvGrantFloorStore({
+      get: (k) => m.get(k) ?? null,
+      set: (k, v) => void m.set(k, v),
+    });
+    const delay = () => new Promise((r) => setTimeout(r, 2));
+    const floors = {
+      async get(o: string, g: string) {
+        await delay();
+        return kv.get(o, g);
+      },
+      async raise(o: string, g: string, f: Parameters<typeof kv.raise>[2]) {
+        await delay();
+        return kv.raise(o, g, f);
+      },
+    };
+    const auth = createGrantAuthenticity({
+      gatewayConfig: CONFIG as never,
+      delegates: [SERVER.address],
+      floors,
+      nowMs: () => NOW_MS,
+    });
+    const a: RegFields = {
+      scopes: ["scope.x"],
+      grantVersion: 2n,
+      expiresAt: 0n,
+    };
+    const b: RegFields = {
+      scopes: ["scope.y"],
+      grantVersion: 2n,
+      expiresAt: 0n,
+    };
+    const results = await Promise.allSettled([
+      auth.assertOwnerSigned(row(a, await signReg(OWNER, a)), OWNER.address),
+      auth.assertOwnerSigned(row(b, await signReg(OWNER, b)), OWNER.address),
+    ]);
+    expect(results.filter((r) => r.status === "fulfilled")).toHaveLength(1);
   });
 });

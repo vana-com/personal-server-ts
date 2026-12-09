@@ -100,6 +100,10 @@ Bounds unless stated: 2 scopes, versions 1..3, clock 0..2, expiries {never, 2}, 
 
 The TypeScript `ModelState` in the conformance test is a hand port of `Serve` and `Read`. Nothing generates it from the `.tla` file; a change to one must be made in the other. Replaying TLC-generated traces would remove that gap.
 
+## Concurrency: why the sequential model still applies
+
+TLC checks one read at a time. The code keeps that true per (owner, grantee): each read makes ONE atomic call, `floors.raise(...)`, which merges the offered version into the stored floor and returns the merged floor, and the read is decided on that returned value (`owner-signed-grant.ts`, "Freshness"). The SQLite store runs the merge in one `BEGIN IMMEDIATE` transaction; PS-Lite runs it under a per-key promise chain and, across tabs, a Web Lock. Two concurrent reads therefore behave as some sequential order of the model's `Read` action. The earlier design decided on a read taken before the raise; the re-review showed two messages at one new version both served under PS-Lite (`owner-signed-grant.test.ts`, "concurrent reads cannot both win"; mutant M16).
+
 ## Not covered (stated limits)
 
 1. **A refused owner signature above every version the PS has seen is served.** The gateway holds every signature it received, including ones it refused (409, in-flight guard, step cap, 5xx). If the owner then believes the grant is revoked, a lying gateway can still serve that signature once. With the digest pin, a gateway that shows a refused signature first also locks the honest row out until the owner signs a higher version (config 13).
@@ -110,3 +114,5 @@ The TypeScript `ModelState` in the conformance test is a hand port of `Serve` an
 6. **Write path and MCP session minting.** `verifyDataWritePolicy` and the MCP handshake still trust the gateway row. Reads under an MCP session are verified.
 7. **Account service.** On Web, the Account service signs with the user's Privy wallet on the server. A compromised Account service produces real signatures.
 8. **Grants signed before `expiresAt` entered the signed type** (data-gateway migration 0016, about 2026-07-01) do not verify. Not checked against production data.
+9. **PS-Lite without Web Locks.** Two runtimes on one state store with no `navigator.locks` can interleave the read-modify-write, and a later write can drop a floor the other just stored. One runtime per store is safe (per-key promise chain).
+10. **The live row's grant id is gateway-chosen.** Only a revocation's id is bound to `candidateGrantIds(owner, granteeId)`. The live id is returned to callers (access log, PDPP binding). Scopes, owner and grantee come from the signed message, so no data-access gain was found; binding it is cheap hardening.

@@ -23,9 +23,9 @@ fi
 echo "baseline green"
 
 mutants=(
-  "M1 revocation floor < instead of <=|$SRC|s/grantVersion <= floor.revokedVersion/grantVersion < floor.revokedVersion/"
+  "M1 revocation floor < instead of <=|$SRC|s/grantVersion <= merged.revokedVersion/grantVersion < merged.revokedVersion/"
   "M2 accept any recovered registration signer|$SRC|s/if (!signer || !acceptedSigner(signer, owner)) {/if (!signer) {/"
-  "M3 no registration floor|$SRC|s/grantVersion < floor.registeredVersion ||/false ||/"
+  "M3 registration floor can go down|$SRC|s/if (next.registeredVersion > cur.registeredVersion) {/if (true) {/"
   "M4 policy skips the grant signature check|$POL|s/^  await assertGrantAuthentic(grant, input, ports);$/  void assertGrantAuthentic;/"
   "M5 revocation teaches nothing|$SRC|s/revokedVersion: grantVersion,/revokedVersion: 0n,/"
   "M6 floor merge not monotonic|$SRC|s/next.revokedVersion > cur.revokedVersion/next.revokedVersion >= 0n/"
@@ -35,9 +35,10 @@ mutants=(
   "M10 policy skips the builder signature check|$POL|s/^  await assertBuilderAuthentic(builder, input.signer, ports);$/  void assertBuilderAuthentic;/"
   "M11 revocation not bound to the grant id|$SRC|s/\.some((id) => id.toLowerCase() === grant.id.toLowerCase())/.length > 0/"
   "M12 sub-second expiry accepted|$SRC|s/if (deadline.expiryMs !== Number(deadline.unixSeconds) \* 1000) return null;/void 0;/"
-  "M13 no same-version digest pin|$SRC|s/floor.registeredDigest !== digest/false/"
+  "M13 merge replaces the digest at the same version|$SRC|s/registeredDigest === undefined$/true/"
   "M14 builder not bound to the request signer|$SRC|s/!sameAddress(builder.granteeAddress, requestSigner) ||/false ||/"
   "M15 builder id not derived from signed fields|$SRC|s/derivedId.toLowerCase() !== builder.id.toLowerCase()/false/"
+  "M16 decision ignores the merged digest|$SRC|s/merged.registeredDigest !== digest/false/"
 )
 fail=0
 for m in "${mutants[@]}"; do

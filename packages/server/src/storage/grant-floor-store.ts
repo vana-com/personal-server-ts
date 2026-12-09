@@ -36,7 +36,12 @@ export function createSqliteGrantFloorStore(
   };
   const merge = db.transaction(
     (k: string, floor: Parameters<GrantFloorStore["raise"]>[2]) => {
-      upsert.run(k, encodeFloor(maxFloor(read(k), floor)));
+      const cur = read(k);
+      const merged = maxFloor(cur, floor);
+      const encoded = encodeFloor(merged);
+      // Skip the write (and the commit's fsync) when nothing changes.
+      if (!cur || encodeFloor(cur) !== encoded) upsert.run(k, encoded);
+      return merged;
     },
   );
   return {
@@ -44,7 +49,7 @@ export function createSqliteGrantFloorStore(
       return read(key(owner, granteeId));
     },
     async raise(owner, granteeId, floor) {
-      merge.immediate(key(owner, granteeId), floor);
+      return merge.immediate(key(owner, granteeId), floor);
     },
   };
 }

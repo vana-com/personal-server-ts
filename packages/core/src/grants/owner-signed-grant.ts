@@ -95,7 +95,9 @@ export interface GrantFloor {
 
 /**
  * Durable, monotonic per-(owner, grantee) version floors. `raise` must never
- * lower a stored value; implementations take the max.
+ * lower a stored value; implementations take the max. `raise` is atomic per
+ * key and returns the floor as stored after the merge: the read decision is
+ * made on that value, so two concurrent reads cannot both win one version.
  */
 export interface GrantFloorStore {
   get(owner: string, granteeId: string): Promise<GrantFloor | null>;
@@ -103,7 +105,7 @@ export interface GrantFloorStore {
     owner: string,
     granteeId: string,
     floor: Partial<GrantFloor>,
-  ): Promise<void>;
+  ): Promise<GrantFloor>;
 }
 
 export interface VerifiedGrantRegistration {
@@ -287,10 +289,6 @@ export function createGrantAuthenticity(
     }
   }
 
-  async function readFloor(owner: Address, granteeId: string) {
-    return options.floors.get(owner, granteeId);
-  }
-
   return {
     async assertBuilderSigned(builder, requestSigner) {
       const sig = builder?.signature;
@@ -450,28 +448,32 @@ export function createGrantAuthenticity(
       });
 
       // --- Freshness against what this server has already seen. ---
-      const floor = await readFloor(owner, granteeId);
-      const stale =
-        floor !== null &&
-        (grantVersion <= floor.revokedVersion ||
-          grantVersion < floor.registeredVersion ||
-          (grantVersion === floor.registeredVersion &&
-            floor.registeredDigest !== undefined &&
-            floor.registeredDigest !== digest));
-      if (stale) {
+      // One atomic step: offer this registration to the floor, then decide
+      // on the floor as stored after the merge. Deciding on an earlier read
+      // would let two concurrent reads both win one version (re-review
+      // P2-1). The merge raises the registration floor only above the
+      // revocation floor, and keeps the first digest at a version, so:
+      //   served  <=>  version > revocation floor (NoRollback, withdrawals)
+      //            and the floor now sits AT this version (NoRollback)
+      //            with THIS message's digest (NoEquivocation).
+      const merged = await options.floors.raise(owner, granteeId, {
+        registeredVersion: grantVersion,
+        registeredDigest: digest,
+      });
+      if (
+        grantVersion <= merged.revokedVersion ||
+        merged.registeredVersion !== grantVersion ||
+        merged.registeredDigest !== digest
+      ) {
         throw new GrantRevokedError({
           grantId: grant.id,
           reason:
             "The gateway returned a grant version other than the newest this server has seen",
           grantVersion: grantVersion.toString(),
-          revokedVersion: floor.revokedVersion.toString(),
-          registeredVersion: floor.registeredVersion.toString(),
+          revokedVersion: merged.revokedVersion.toString(),
+          registeredVersion: merged.registeredVersion.toString(),
         });
       }
-      await options.floors.raise(owner, granteeId, {
-        registeredVersion: grantVersion,
-        registeredDigest: digest,
-      });
 
       // Expiry by the SIGNED whole seconds on this server's clock.
       if (expiresAt !== 0n && Number(expiresAt) * 1000 <= nowMs()) {
@@ -512,7 +514,12 @@ export function maxFloor(
       : cur.revokedVersion;
   let registeredVersion = cur.registeredVersion;
   let registeredDigest = cur.registeredDigest;
-  if (next.registeredVersion !== undefined) {
+  // A registration at or below a verified revocation never moves the
+  // registration floor (GrantRead.tla Read: regFloor' needs row.v > revFloor).
+  if (
+    next.registeredVersion !== undefined &&
+    next.registeredVersion > revokedVersion
+  ) {
     if (next.registeredVersion > cur.registeredVersion) {
       registeredVersion = next.registeredVersion;
       registeredDigest = next.registeredDigest;
@@ -566,7 +573,9 @@ export function createInMemoryGrantFloorStore(): GrantFloorStore {
     },
     async raise(owner, granteeId, floor) {
       const key = floorKey(owner, granteeId);
-      map.set(key, maxFloor(map.get(key) ?? null, floor));
+      const merged = maxFloor(map.get(key) ?? null, floor);
+      map.set(key, merged);
+      return merged;
     },
   };
 }
@@ -595,7 +604,11 @@ export function createKvGrantFloorStore(kv: GrantFloorKv): GrantFloorStore {
     },
     async raise(owner, granteeId, floor) {
       const key = floorKey(owner, granteeId);
-      kv.set(key, encodeFloor(maxFloor(read(key), floor)));
+      const cur = read(key);
+      const merged = maxFloor(cur, floor);
+      const encoded = encodeFloor(merged);
+      if (!cur || encodeFloor(cur) !== encoded) kv.set(key, encoded);
+      return merged;
     },
   };
 }

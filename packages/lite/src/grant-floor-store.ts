@@ -44,7 +44,7 @@ export function createStateStoreGrantFloorStore(
   options: { locks?: LockManagerLike | null } = {},
 ): GrantFloorStore {
   const locks = options.locks === undefined ? webLocks() : options.locks;
-  const chains = new Map<string, Promise<void>>();
+  const chains = new Map<string, Promise<unknown>>();
   const keyOf = (owner: string, granteeId: string) =>
     `grant-version-floor-v2:${owner.toLowerCase()}:${granteeId.toLowerCase()}` as const;
 
@@ -56,12 +56,14 @@ export function createStateStoreGrantFloorStore(
     },
     async raise(owner, granteeId, floor) {
       const key = keyOf(owner, granteeId);
-      const rmw = async () => {
+      const rmw = async (): Promise<GrantFloor> => {
         const cur = parse(await state.get<string>(key));
         const merged = maxFloor(cur, floor);
         const encoded = encodeFloor(merged);
-        if (cur && encodeFloor(cur) === encoded) return;
-        await state.set<string>(key, encoded);
+        if (!cur || encodeFloor(cur) !== encoded) {
+          await state.set<string>(key, encoded);
+        }
+        return merged;
       };
       const prev = chains.get(key) ?? Promise.resolve();
       const next = prev
@@ -69,7 +71,7 @@ export function createStateStoreGrantFloorStore(
         .then(() => (locks ? locks.request(key, rmw) : rmw()));
       chains.set(key, next);
       try {
-        await next;
+        return await next;
       } finally {
         if (chains.get(key) === next) chains.delete(key);
       }
