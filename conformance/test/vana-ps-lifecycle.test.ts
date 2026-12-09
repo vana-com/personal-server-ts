@@ -6,7 +6,7 @@
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { openVanaOwnerLifecycle, vanaLifecycleDeployment } from "../src/vana-ps-lifecycle.ts";
+import { decodeRead, openVanaOwnerLifecycle, vanaLifecycleDeployment } from "../src/vana-ps-lifecycle.ts";
 import { stoppedWith } from "./stops.ts";
 
 test("the lifecycle deployment declares its surfaces and refuses to open without a test clock", () => {
@@ -18,4 +18,18 @@ test("the lifecycle deployment declares its surfaces and refuses to open without
 
 test("the owner lifecycle fixture names the owner history the server does not serve", () => {
   assert.throws(() => openVanaOwnerLifecycle(), stoppedWith("control:tokens.openOwnerLifecycle.ownerHistory"));
+});
+
+test("a read decodes to a decision only for a listed status and code, and returns the code", () => {
+  assert.deepEqual(decodeRead(200, { object: "list", data: [] }), { decodedDecision: true });
+  assert.deepEqual(decodeRead(200, { error: { code: "grant_revoked" } }), { decodedDecision: false });
+  assert.deepEqual(decodeRead(401, { error: { code: "grant_revoked" } }), { decodedDecision: true, errorCode: "grant_revoked" });
+  assert.deepEqual(decodeRead(401, { error: { code: "authentication_error" } }), { decodedDecision: true, errorCode: "authentication_error" });
+  assert.deepEqual(decodeRead(403, { error: { code: "grant_invalid" } }), { decodedDecision: true, errorCode: "grant_invalid" });
+  // A 500, a refusal with the wrong code for its status, an unlisted code, and a body with no code decide nothing.
+  assert.deepEqual(decodeRead(500, { error: { code: "api_error" } }), { decodedDecision: false, errorCode: "api_error" });
+  assert.deepEqual(decodeRead(500, { error: { code: "authentication_error" } }), { decodedDecision: false, errorCode: "authentication_error" });
+  assert.deepEqual(decodeRead(403, { error: { code: "grant_revoked" } }), { decodedDecision: false, errorCode: "grant_revoked" });
+  assert.deepEqual(decodeRead(401, { error: { code: "not_found" } }), { decodedDecision: false, errorCode: "not_found" });
+  assert.deepEqual(decodeRead(401, "gateway"), { decodedDecision: false });
 });

@@ -557,11 +557,8 @@ function fixtureFor(process: VanaClockProcess, config: VanaPsConfig): OwnerLifec
         token: accessToken,
         query: { limit: "1" },
       });
-      const body = object(reply.json);
-      const refusal = object(body.error);
-      const decodedDecision =
-        reply.status === 200 ? body.object === "list" && Array.isArray(body.data) : reply.status >= 400 && typeof refusal.code === "string";
-      return { decodedDecision, request: reply.evidence.request, status: reply.status };
+      const { decodedDecision, errorCode } = decodeRead(reply.status, reply.json);
+      return { decodedDecision, errorCode, request: reply.evidence.request, status: reply.status };
     },
     authorizeDetails: authorize,
     // Lifecycle recovery as the owner does it: the recovery detail, the owner's review and approval, the code exchange.
@@ -580,6 +577,31 @@ function fixtureFor(process: VanaClockProcess, config: VanaPsConfig): OwnerLifec
     },
     // No ownerHistory projection: the product history endpoint reports currency and pending
     // actions, not an independent per-grant instruction ledger or a security-ending view.
+  };
+}
+
+/**
+ * The refusals a read of an ended or unknown grant may carry: the server's own status for each code (Core section 8:
+ * inactive grants are 401, a grant that is not valid or lacks scope is 403). A refusal with another status, or a code
+ * outside this table, decides nothing, so a 500 or a wrong code never reads as a correct refusal.
+ */
+const READ_REFUSALS: Readonly<Record<string, number>> = {
+  authentication_error: 401,
+  grant_expired: 401,
+  grant_revoked: 401,
+  grant_invalid: 403,
+  insufficient_scope: 403,
+};
+
+/** What a records read decoded to: a list envelope on 200, or a listed refusal code on its listed status. */
+export function decodeRead(status: number, json: unknown): { decodedDecision: boolean; errorCode?: string } {
+  const body = object(json);
+  const code = object(body.error).code;
+  const errorCode = typeof code === "string" ? code : undefined;
+  if (status === 200) return { decodedDecision: body.object === "list" && Array.isArray(body.data) };
+  return {
+    decodedDecision: errorCode !== undefined && READ_REFUSALS[errorCode] === status,
+    ...(errorCode !== undefined ? { errorCode } : {}),
   };
 }
 

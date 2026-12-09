@@ -454,3 +454,55 @@ test("the client's own introspection call carries its client_id and no owner or 
     client_id: config.clientId,
   });
 });
+
+test("a narrowed decision the page blocks or refuses is not decided on the JSON route", async () => {
+  for (const kind of ["blocked", "refused"] as const) {
+    const { calls, http } = fakeDeployment((call) => {
+      if (call.method === "POST" && call.url === "http://ps.test/pdpp/v1/authorize") {
+        return Response.json({ session_id: "as_1" }, { status: 201 });
+      }
+      return call.url.includes("/review") ? Response.json({ session_id: "as_1", review: REVIEW }) : undefined;
+    });
+    const observed = {
+      accessMode: "Ongoing access until it ends on the date shown, unless you revoke it sooner",
+      accessEnds: "2027-01-01T00:00:00Z",
+      firstViewHeldDataLine: "",
+      heldDataStatements: [],
+      language: "en",
+      onwardDisclosure: "",
+      purpose: { code: REVIEW.policy.purpose_code, text: "" },
+      requesterName: "Music",
+      sourceName: null,
+      timeExplanations: {},
+      trust: { state: "unverified", text: "Unverified app" },
+    };
+    const page = {
+      note: () => undefined,
+      counts: () => ({ page: 0, fallback: 0 }),
+      open: () =>
+        Promise.resolve({
+          kind: "review",
+          review: {
+            envelope: { review: REVIEW },
+            html: "",
+            observed,
+            record: { alert: null, controls: [], path: "page", seq: 1, session: "as_1" },
+            session: "as_1",
+            decide: () => Promise.resolve({ kind, reason: "the page kept the decision" }),
+          },
+        }),
+    };
+    const { authorization } = vanaFamilies({ ...config, page: page as never }, http);
+    await authorization?.request(new Request(authorizeUrl([{}])));
+    const review = await authorization?.review?.("http://account.test/api/pdpp-consent/as_1/review", {
+      streams: { fixture_items: { fields: ["id"] } },
+    });
+    assert.ok(review);
+    await assert.rejects(review.finish("approve", review.revision), stoppedWith("control:owner-decision.page"));
+    assert.equal(
+      calls.some(({ method, url }) => method === "POST" && url.endsWith("/approve")),
+      false,
+      `${kind}: no decision was sent on the JSON route`
+    );
+  }
+});
