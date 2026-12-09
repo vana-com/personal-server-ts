@@ -747,7 +747,8 @@ async function endGrant(
       body: new URLSearchParams({ grant_id: grantId, disposition }).toString(),
     });
     answered = response.status;
-    if (response.status === 403) {
+    // The server answers a grant outside the token's source 403 or 404 (lifecycle.ts:1625-1626); the next source's token may serve it.
+    if (response.status === 403 || response.status === 404) {
       continue;
     }
     const body = (await response.json().catch(() => undefined)) as { status?: unknown } | undefined;
