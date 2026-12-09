@@ -57,6 +57,8 @@ export interface CreatePdppAuthDepsOptions {
   devToken?: string;
   accessToken?: string;
   tokenStore?: TokenStore;
+  /** Host clock for AS protocol time, not owner proof or transport time. */
+  now?: () => Date;
 }
 
 /**
@@ -106,6 +108,7 @@ export async function createPdppAuthDeps(
   options: CreatePdppAuthDepsOptions,
 ): Promise<PdppAuthBootResult | undefined> {
   const { config, logger } = options;
+  const now = options.now ?? (() => new Date());
   const hasConnectionRegistry =
     (config.pdpp.connectionMethods?.length ?? 0) > 0;
   if (!config.pdpp.enabled && !hasConnectionRegistry) return undefined;
@@ -177,6 +180,7 @@ export async function createPdppAuthDeps(
     path: join(options.storageRoot, "pdpp-declarations.db"),
     supportedConnectors,
     logger,
+    now,
     seed: declarations.map((d) => ({
       sourceId: d.sourceId,
       document: d.document,
@@ -221,7 +225,9 @@ export async function createPdppAuthDeps(
 
   let store;
   try {
-    store = openPdppAuthStore(join(options.storageRoot, "pdpp-auth.db"));
+    store = openPdppAuthStore(join(options.storageRoot, "pdpp-auth.db"), {
+      now,
+    });
   } catch (err) {
     if (err instanceof UnsupportedAuthStateError) {
       // §9 AS item 21: persisted authorization state whose contract this build
@@ -248,7 +254,7 @@ export async function createPdppAuthDeps(
     );
   }
 
-  const tokens = new PdppTokenService(store);
+  const tokens = new PdppTokenService(store, { clock: now });
   const sessions = new AuthorizationSessionStore();
   const subjectId = options.serverOwner.toLowerCase();
 
@@ -339,7 +345,7 @@ export async function createPdppAuthDeps(
       );
       const lifetimeSeconds = registered?.grantLifetimeSeconds;
       if (!lifetimeSeconds) return undefined;
-      return new Date(Date.now() + lifetimeSeconds * 1000).toISOString();
+      return new Date(now().getTime() + lifetimeSeconds * 1000).toISOString();
     },
     // §6 URL-hosted identity for a client NOT in `clients` above (AS item
     // 50, spec-core L1025-L1029): a valid client ID metadata document is

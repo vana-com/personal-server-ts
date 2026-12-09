@@ -6,6 +6,7 @@ import { defaultAnchorIo, defaultPendingJournalIo } from "./history-node.js";
 export * from "./auth-state.js";
 
 export interface OpenPdppAuthStoreOptions {
+  now?: () => Date;
   /**
    * The lifecycle-durability anchor file (history.ts). Defaults to
    * `<dbPath>.history-anchor.json`; null disables restore detection. An
@@ -42,6 +43,7 @@ export function openPdppAuthStore(
         ? null
         : `${dbPath}.pending-owner-actions.jsonl`;
   return initializePdppAuthStore(db, {
+    ...(options.now && { now: options.now }),
     ...(anchorPath && {
       anchor: { path: anchorPath, io: options.anchorIo ?? defaultAnchorIo },
     }),

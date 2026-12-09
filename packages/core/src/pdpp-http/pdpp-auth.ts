@@ -660,6 +660,7 @@ export function pdppAuthRoutes(deps: PdppAuthRouteDeps): Hono {
       ...(deps.tokens.clock && { clock: deps.tokens.clock }),
     });
   const now = () => lifecycle.clock();
+  const authorizationNow = deps.tokens.clock ?? (() => new Date());
 
   // No PDPP-Version negotiation here: "It does not negotiate OAuth
   // authorization, token, revocation, introspection, or grant lifecycle
@@ -1200,6 +1201,7 @@ export function pdppAuthRoutes(deps: PdppAuthRouteDeps): Hono {
             : undefined;
 
     const session = deps.sessions.create({
+      now: authorizationNow(),
       subjectId,
       request,
       snapshot,
@@ -1298,7 +1300,7 @@ export function pdppAuthRoutes(deps: PdppAuthRouteDeps): Hono {
 
     // spec-core L1228: an owner-dependent failure recorded at /authorize is
     // explained to the authenticated owner here, and nowhere else.
-    const ineligible = ineligibleResponse(c, session);
+    const ineligible = ineligibleResponse(c, session, authorizationNow);
     if (ineligible) return ineligible;
 
     // Refuse any handle outside the token's ceiling before a review is built, so
@@ -1335,6 +1337,7 @@ export function pdppAuthRoutes(deps: PdppAuthRouteDeps): Hono {
 
     const result = fetchReview({
       sessions: deps.sessions,
+      now: authorizationNow(),
       tokens: deps.tokens,
       sessionId,
       ownerToken: bearer(c),
@@ -1452,7 +1455,7 @@ export function pdppAuthRoutes(deps: PdppAuthRouteDeps): Hono {
       );
     }
 
-    const ineligible = ineligibleResponse(c, session);
+    const ineligible = ineligibleResponse(c, session, authorizationNow);
     if (ineligible) return ineligible;
 
     let body: {
@@ -1494,6 +1497,7 @@ export function pdppAuthRoutes(deps: PdppAuthRouteDeps): Hono {
 
     const result = approveAuthorization({
       sessions: deps.sessions,
+      now: authorizationNow(),
       tokens: deps.tokens,
       sessionId,
       ownerToken: bearer(c),
@@ -1603,7 +1607,9 @@ export function pdppAuthRoutes(deps: PdppAuthRouteDeps): Hono {
         // redeemer is the client that asked (RFC 7636 §4.4).
         codeChallenge: session!.code_challenge ?? null,
         codeChallengeMethod: session!.code_challenge_method ?? null,
-        expiresAt: new Date(now().getTime() + 60_000).toISOString(),
+        expiresAt: new Date(
+          authorizationNow().getTime() + 60_000,
+        ).toISOString(),
       },
     });
 
@@ -1702,6 +1708,7 @@ export function pdppAuthRoutes(deps: PdppAuthRouteDeps): Hono {
 
     const result = denyAuthorization({
       sessions: deps.sessions,
+      now: authorizationNow(),
       tokens: deps.tokens,
       sessionId,
       ownerToken: bearer(c),
@@ -1993,7 +2000,7 @@ export function pdppAuthRoutes(deps: PdppAuthRouteDeps): Hono {
         ) ||
         Number.isNaN(Date.parse(reportedAt)) ||
         // spec-core L1748: a reported time later than the request is invalid.
-        Date.parse(reportedAt) > Date.now()
+        Date.parse(reportedAt) > authorizationNow().getTime()
       ) {
         return errorResponse(
           c,
@@ -2906,11 +2913,12 @@ function ineligibleResponse(
     status: string;
     expires_at: string;
   } | null,
+  now: () => Date,
 ) {
   if (
     !session?.ineligible ||
     session.status !== "pending" ||
-    Date.parse(session.expires_at) <= Date.now()
+    Date.parse(session.expires_at) <= now().getTime()
   )
     return undefined;
   return errorResponse(c, 403, "access_denied", session.ineligible.message);
