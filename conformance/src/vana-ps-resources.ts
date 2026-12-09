@@ -9,9 +9,9 @@
 // server's database. docs/vana-personal-server.md lists what this family supplies and
 // what it cannot.
 //
-// This server derives one instance handle per source (`singleInstanceInventory` in
-// packages/server/src/pdpp/deployment.ts), so the cast's second instance cannot exist. The family
-// asks for no grant that names it, and the case reads Not verified.
+// The source holds two connections (the owner's own and a second one registered below), so the cast's second
+// instance exists. The server refuses a client grant that names both for one stream (approval.ts
+// `unsupported_instance_fan_in`), so the cases that grant both read Not verified with that refusal as the cause.
 
 import type {
   ClientFixtureRecord,
@@ -35,6 +35,8 @@ import {
   stop,
 } from "@pdpp/conformance-suite";
 import { requireOwnerToken, writeQuery } from "./vana-ps-owner.ts";
+import type { OwnerInventory } from "./vana-ps-owner-inventory.ts";
+import { ownerInventory } from "./vana-ps-owner-inventory.ts";
 import {
   VANA_PROFILE_TOKEN_KIND_PROBES,
   vanaAuthorizationServerInventory,
@@ -246,6 +248,8 @@ export function vanaResources(config: VanaResourcesConfig, http: Fetch = fetch):
   let owner: string | undefined;
   let data: ReturnType<typeof resourceData> | undefined;
   let blobId: string | undefined;
+  // Owner-side stream and instance inventory, confirmed against the owner's connection list in `prepare`.
+  let inventory: OwnerInventory | undefined;
   // The stored instance (`rs_instance`) each owner handle names, from the owner token's own bindings; undefined
   // when the server's owner introspection carries none.
   let ownerStored: Map<string, string> | undefined;
@@ -532,6 +536,14 @@ export function vanaResources(config: VanaResourcesConfig, http: Fetch = fetch):
       ...DEFAULT_NAMES,
       instances: { first, second: VANA_SECOND_CONNECTION_ID, absent: `${connector}-absent:${subject}` },
     });
+    inventory = await ownerInventory(
+      base,
+      bearer,
+      sourceId,
+      http,
+      data.streamFixtures,
+      [data.cast.instances.first, data.cast.instances.second]
+    );
     blobs.length = 0;
     await uploadBlob();
     await reseed();
@@ -811,6 +823,7 @@ export function vanaResources(config: VanaResourcesConfig, http: Fetch = fetch):
       return {
         blobs,
         cast: seeded.cast as ResourceCast,
+        ...inventory,
         sourceId,
         storedInstances: [seeded.cast.instances.first, seeded.cast.instances.second],
         streams: seeded.streamFixtures,
