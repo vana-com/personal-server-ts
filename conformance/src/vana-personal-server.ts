@@ -23,6 +23,7 @@ import { vanaFieldRefusalFixture, withExcludedBlobs, withProjectionCaptures, wit
 import { vanaOperatorHttpFixture } from "./vana-ps-http.ts";
 import { vanaFanF03Members, withBoundsSentenceWording } from "./vana-fan-f03.ts";
 import { vanaHostedClientIdentity } from "./vana-ps-hosted-identity.ts";
+import { vanaF35IssueGrant, vanaF35PrivacyFixture, vanaF35StageApproval } from "./vana-fan-f35.ts";
 import { vanaAuthorizationPrivacyFixture, vanaRedirectValidation, vanaResultDelivery } from "./vana-ps-privacy.ts";
 import { namedOwnerLifecycleLaunch } from "./vana-fan-f05.ts";
 import { vanaClockFixtures, vanaLifecycleDeployment } from "./vana-ps-lifecycle.ts";
@@ -242,17 +243,23 @@ export function createVanaTarget(configPath: string, env: NodeJS.ProcessEnv = pr
     stream: { name: stream.name, fields: stream.fields },
     tunnelCommand: env.PDPP_VANA_CLIENT_DOCUMENT_TUNNEL,
   });
+  // Slice f35: the consent review's format and client id, the grant from the token response, and the client's handle.
+  const f35 = {
+    stageApproval: vanaF35StageApproval(adapter, config.clientId),
+    issueGrant: vanaF35IssueGrant(adapter),
+  };
   return Object.assign(adapter, {
     ...seed,
     issueMultiInstanceGrant: vanaFanInGrant(seed.issueMultiInstanceGrant),
     ...hosted.members,
     ...vanaFanF03Members({ sourceId: config.sourceId }),
     ...views,
+    ...f35,
     projectionMeaningFixture: vanaProjectionMeaningFixture({ baseUrl: config.baseUrl, clientId: config.clientId, ownerBootstrapToken: config.ownerBootstrapToken, redirectUri: config.redirectUri, sourceId: VANA_SEED_SOURCE_ID }),
     resourceReferenceFixture: withClientReferenceLegs(seedKit, vanaResourceReferenceFixture(seedKit)),
     ...envelope,
     ...renderMembers,
-    authorizationPrivacyFixture: vanaAuthorizationPrivacyFixture(privacy),
+    authorizationPrivacyFixture: vanaF35PrivacyFixture(privacy, vanaAuthorizationPrivacyFixture(privacy)),
     blobFixture: withExcludedBlobs(configuredBlobFixture),
     fieldRefusalFixture: vanaFieldRefusalFixture(blobhttp),
     selectionCapabilitiesArePrivate,
