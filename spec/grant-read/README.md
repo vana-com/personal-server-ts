@@ -96,7 +96,7 @@ Bounds unless stated: 2 scopes, versions 1..3, clock 0..2, expiries {never, 2}, 
 - `packages/core/src/policy/data-read.model.test.ts`: random traces built from the model's actions run against the **real** `verifyDataReadPolicy` with **real** EIP-712 signatures (viem) and a real signed builder row. On every read, the implementation must serve exactly when the model's `Serve` serves (conformance), and S1, S2, S2b, S5 and A1 (until the first lie) must hold. 60 fixed seeds × 40 steps; the test fails if the traces do not exercise forgeries, rollbacks, same-version replays and stranger requests. `GRANT_MODEL_SEEDS=500` adds random seeds; `GRANT_MODEL_SEED=<s>` replays one.
 - `packages/core/src/grants/owner-signed-grant.test.ts`: negative cases per attack, one test per attacker-review finding, floor-store monotonicity and corrupt-value refusal.
 - `tests/e2e/lying-gateway.e2e.test.ts`: a real PS over HTTP against a mock gateway that lies, including a restart with the same data directory.
-- `spec/grant-read/mutate.sh`: 15 code mutants, each weakening one check. It refuses to run on a red baseline, restores the source on exit or interrupt, and names the test file that killed each mutant. Output: `out/mutate-code.txt`.
+- `spec/grant-read/mutate.sh`: 16 code mutants, each weakening one check. It refuses to run on a red baseline, restores the source on exit or interrupt, and names the test file that killed each mutant. Output: `out/mutate-code.txt`.
 
 The TypeScript `ModelState` in the conformance test is a hand port of `Serve` and `Read`. Nothing generates it from the `.tla` file; a change to one must be made in the other. Replaying TLC-generated traces would remove that gap.
 
