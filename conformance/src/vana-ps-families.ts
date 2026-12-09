@@ -649,9 +649,43 @@ function tokenFamily(config: VanaFamilyConfig, http: Fetch, sessions: SessionSou
       http(`${config.baseUrl}/v1/streams/${encodeURIComponent(config.stream.name)}/records?limit=1`, {
         headers: { authorization: `Bearer ${token}`, [PDPP_VERSION_HEADER]: CORE_HTTP_VERSION },
       }),
-    controls: { endGrant: (grantId, disposition) => endGrant(config, http, sessions, grantId, disposition) },
+    // departure pending: crashAfterNextRevocation needs a crash hook; advanceTo, crash and restart need a disposable clock
+    // and process, which this family (the main server) does not have.
+    controls: {
+      endGrant: (grantId, disposition) => endGrant(config, http, sessions, grantId, disposition),
+      disableLifecycleToken: (token) => disableLifecycleToken(config, http, token),
+    },
     openOwnerLifecycle: openVanaOwnerLifecycle,
   };
+}
+
+/**
+ * The owner's route for disabling a client's tokens for lifecycle use. It names a client and grants, so it
+ * disables every token of the grant the presented token belongs to, not that one token alone.
+ */
+async function disableLifecycleToken(config: VanaFamilyConfig, http: Fetch, token: string) {
+  const inspection = (await introspector(config, http)(token)) as { active?: unknown; grant_id?: unknown; client_id?: unknown };
+  if (inspection.active !== true || typeof inspection.grant_id !== "string" || typeof inspection.client_id !== "string") {
+    throw new ProductAnswer("introspect", {
+      status: 200,
+      body: inspection,
+      request: { method: "POST", url: `${config.baseUrl}/pdpp/v1/introspect` },
+    });
+  }
+  const owner = await ownerBearer(config, http);
+  const url = `${config.baseUrl}/pdpp/v1/owner/lifecycle/disable-tokens`;
+  const response = await http(url, {
+    method: "POST",
+    headers: { authorization: `Bearer ${owner}`, "content-type": "application/json" },
+    body: JSON.stringify({ client_id: inspection.client_id, grant_ids: [inspection.grant_id] }),
+  });
+  if (!response.ok) {
+    throw new ProductAnswer("disableLifecycleToken", {
+      status: response.status,
+      body: await response.json().catch(() => undefined),
+      request: { method: "POST", url },
+    });
+  }
 }
 
 /**
