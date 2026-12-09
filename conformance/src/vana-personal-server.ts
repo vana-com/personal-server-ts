@@ -24,7 +24,8 @@ import { vanaClockFixtures, vanaLifecycleDeployment } from "./vana-ps-lifecycle.
 import { vanaRecordOperatorFixture } from "./vana-ps-operator.ts";
 import { OwnerPage, vanaEnvelopeConsentFixture } from "./vana-ps-page.ts";
 import { vanaPassiveOperatorEvidence } from "./vana-ps-passive.ts";
-import { vanaResourceReferenceFixture, vanaRetainedGrantFixture } from "./vana-ps-records-fixtures.ts";
+import { vanaResourceReferenceChangeFixture } from "./vana-ps-a5-resource-ref.ts";
+import { vanaRetainedGrantFixture } from "./vana-ps-records-fixtures.ts";
 import { VANA_SEED_SOURCE_ID, vanaSeedFixtures, vanaSeedKit } from "./vana-ps-seed-fixtures.ts";
 import { vanaProjectionMeaningFixture, withMinimumRefusal } from "./vana-ps-selection-s4.ts";
 import { vanaViewHooks } from "./vana-ps-views.ts";
@@ -231,7 +232,7 @@ export function createVanaTarget(configPath: string, env: NodeJS.ProcessEnv = pr
     ...hosted.members,
     ...views,
     projectionMeaningFixture: vanaProjectionMeaningFixture({ baseUrl: config.baseUrl, clientId: config.clientId, ownerBootstrapToken: config.ownerBootstrapToken, redirectUri: config.redirectUri, sourceId: VANA_SEED_SOURCE_ID }),
-    resourceReferenceFixture: vanaResourceReferenceFixture(seedKit),
+    resourceReferenceFixture: vanaResourceReferenceChangeFixture(seedKit, seedConfig),
     ...envelope,
     ...renderMembers,
     authorizationPrivacyFixture: vanaAuthorizationPrivacyFixture(privacy),
