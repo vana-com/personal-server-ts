@@ -1,0 +1,138 @@
+// Copyright The PDP-Connect Contributors
+// SPDX-License-Identifier: Apache-2.0
+
+import type { AuthorizationControls, SelectionFixture } from "@pdpp/conformance-suite";
+import { SELECTION_FIXTURE as FIXTURE, stop } from "@pdpp/conformance-suite";
+import { vanaSelectionDeclaration } from "./vana-ps-selection.ts";
+
+type Json = Record<string, unknown>;
+
+export interface SelectionDeclarationConfig {
+  readonly baseUrl: string;
+  readonly http: typeof fetch;
+  /** The operator credential for POST /pdpp/declarations. Without it no revision can be published. */
+  readonly operatorToken?: string;
+}
+
+type Hooks = Pick<SelectionFixture, "publishNextDeclaration" | "declaredSourceKind">;
+type Controls = Required<Pick<AuthorizationControls, "publishNextDeclaration" | "setDeclarationLabel">>;
+
+const NEXT_FIELD = "next_revision_field";
+
+function object(value: unknown): Json | undefined {
+  return typeof value === "object" && value !== null && !Array.isArray(value) ? (value as Json) : undefined;
+}
+
+/**
+ * New declaration revisions for the selection fixture source, written through the product's own
+ * admission route (POST /pdpp/declarations). The route has no read counterpart, so what comes back is
+ * the product's 200 for the exact document sent: its version, digest and stream names.
+ *
+ * Each revision becomes the source's current one on the Authorization Server. The Resource Server's
+ * stream registry is built at boot and does not change. Later cases in the same run see the newest
+ * revision, so a case that publishes one must run after the cases that read the boot revision.
+ */
+export function vanaSelectionDeclarationHooks(config: SelectionDeclarationConfig): {
+  readonly hooks: Hooks;
+  readonly controls: Controls;
+} {
+  let current: Json = vanaSelectionDeclaration();
+  let counter = 0;
+
+  const post = async (document: Json): Promise<Json | undefined> => {
+    if (!config.operatorToken) return undefined;
+    try {
+      const response = await config.http(`${config.baseUrl}/pdpp/declarations`, {
+        method: "POST",
+        headers: { authorization: `Bearer ${config.operatorToken}`, "content-type": "application/json" },
+        body: JSON.stringify(document),
+        redirect: "error",
+      });
+      if (response.status !== 200) return undefined;
+      return object(await response.json());
+    } catch {
+      return undefined;
+    }
+  };
+
+  const mainStream = (document: Json, change: (stream: Json) => Json): Json => ({
+    ...document,
+    streams: (Array.isArray(document.streams) ? document.streams : []).map((row) => {
+      const stream = object(row);
+      return stream?.name === FIXTURE.stream ? change(stream) : row;
+    }),
+  });
+
+  const withRequired = (stream: Json, added: readonly string[], property?: Json): Json => {
+    const schema = object(stream.schema) ?? {};
+    const required = Array.isArray(schema.required) ? (schema.required as string[]) : [];
+    const properties = object(schema.properties) ?? {};
+    return {
+      ...stream,
+      schema: {
+        ...schema,
+        properties: property ? { ...properties, [NEXT_FIELD]: property } : properties,
+        required: [...required, ...added.filter((field) => !required.includes(field))],
+      },
+    };
+  };
+
+  /** Publish `next` as a new revision and keep it as the base of later ones only if the product accepted it. */
+  const publish = async (next: Json): Promise<Json | undefined> => {
+    const accepted = await post(next);
+    const streams = next.streams as unknown[];
+    const names = streams.map((row) => object(row)?.name);
+    const echoed = accepted?.streams;
+    if (
+      accepted !== undefined && accepted.version === next.declaration_version &&
+      typeof accepted.digest === "string" &&
+      Array.isArray(echoed) && names.every((name) => echoed.includes(name))
+    ) {
+      current = next;
+      return accepted;
+    }
+    return undefined;
+  };
+
+  const nextVersion = (stem: string) => `${stem}-${++counter}`;
+
+  return {
+    hooks: {
+      publishNextDeclaration: async () => {
+        const required = [FIXTURE.floor, FIXTURE.removable];
+        const next = mainStream({ ...current, declaration_version: "selection-v2" }, (stream) =>
+          withRequired(stream, required));
+        return (await publish(next)) ? { version: "selection-v2", required } : null;
+      },
+      declaredSourceKind: async () => {
+        // Same document, same version: the registry answers with the retained revision's class.
+        const answer = await post(vanaSelectionDeclaration());
+        return typeof answer?.source_kind === "string" ? answer.source_kind : null;
+      },
+    },
+    controls: {
+      publishNextDeclaration: async () => {
+        const version = nextVersion("selection-next");
+        const next = mainStream({ ...current, declaration_version: version }, (stream) =>
+          withRequired(stream, [NEXT_FIELD], { type: "string" }));
+        if (!(await publish(next))) {
+          throw stop.control(
+            "controls.publishNextDeclaration",
+            "An operator-token POST /pdpp/declarations that the product answers 200 with the new version and a digest"
+          );
+        }
+        return { version, addedField: NEXT_FIELD };
+      },
+      setDeclarationLabel: async (text) => {
+        const version = nextVersion("selection-label");
+        const display = { ...(object(current.display) ?? {}), name: text };
+        if (!(await publish({ ...current, declaration_version: version, display }))) {
+          throw stop.control(
+            "controls.setDeclarationLabel",
+            "An operator-token POST /pdpp/declarations that the product answers 200 for a revision with this label"
+          );
+        }
+      },
+    },
+  };
+}

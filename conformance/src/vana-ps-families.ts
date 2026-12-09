@@ -12,6 +12,7 @@
 
 import { createHash, randomBytes } from "node:crypto";
 import type {
+  AuthorizationControls,
   AuthorizationFamily,
   AuthorizationOwnerChoice,
   AuthorizationReview,
@@ -36,13 +37,14 @@ import {
 } from "@pdpp/conformance-suite";
 import { mintOwnerToken, requireOwnerToken } from "./vana-ps-owner.ts";
 import type { OwnerPage } from "./vana-ps-page.ts";
-import { accessModeOf, termsFromPage } from "./vana-ps-page-read.ts";
+import { accessModeOf, termsFromPage, VANA_DISCLOSURE_TEMPLATE } from "./vana-ps-page-read.ts";
 import { type OwnerChoices, ownerChoiceBody, ownerChoiceQuery } from "./vana-ps-adapter.ts";
 import { VANA_CLIENT_UNAVAILABLE } from "./vana-ps-clients.ts";
 import { openVanaOwnerLifecycle } from "./vana-ps-lifecycle.ts";
 import { vanaResources } from "./vana-ps-resources.ts";
-import { seedVanaSelectionFixture, vanaSelectionTimeType } from "./vana-ps-selection.ts";
+import { seedVanaSelectionFixture, vanaSelectionDeclaration, vanaSelectionTimeType } from "./vana-ps-selection.ts";
 import { vanaDeclarationBindings } from "./vana-ps-declare.ts";
+import { vanaSelectionDeclarationHooks } from "./vana-ps-selection-declarations.ts";
 
 export interface VanaFamilyConfig {
   /**
@@ -413,7 +415,7 @@ function jsonOwnerReview(config: VanaFamilyConfig, http: Fetch, sessions: Sessio
       { request: { method: "GET", url: `${reviewUrl.origin}${reviewUrl.pathname}` } }
     );
     const envelope = object(await reviewed.json().catch(() => undefined));
-    const review = object(envelope.review);
+    const review = object(envelope.review ?? envelope.recovery);
     const digest = text(review.review_digest);
     if (!digest) {
       // The server asks the owner to choose an instance before it shows a review.
@@ -475,7 +477,7 @@ function ownerReview(config: VanaFamilyConfig, http: Fetch, sessions: SessionSou
       return json(location, choice);
     }
     const { review: shownByPage } = outcome;
-    const pageReview = object(shownByPage.envelope.review);
+    const pageReview = object(shownByPage.envelope.review ?? shownByPage.envelope.recovery);
     const digest = text(pageReview.review_digest);
     if (!digest) {
       page.note({ path: "json-fallback", entrySession, reason: "the page's review carried no review digest" });
@@ -736,7 +738,8 @@ function authorizationFamily(
   http: Fetch,
   sessions: SessionSources,
   selection: { readonly failure: Error | undefined },
-  controls: ReturnType<typeof vanaDeclarationBindings>["controls"]
+  controls: ReturnType<typeof vanaDeclarationBindings>["controls"] &
+    Partial<Pick<AuthorizationControls, "publishNextDeclaration" | "setDeclarationLabel">>
 ): AuthorizationFamily {
   const sourceMismatch = (snapshot: { source_id?: unknown }, document: unknown) =>
     typeof document === "object" &&
@@ -749,6 +752,17 @@ function authorizationFamily(
       "declarations.read",
       "Exact retained declaration read-back (the server retains a snapshot but publishes no route that returns the accepted document)"
     );
+  };
+  // The declaration as a test input only: the launcher's own copy of the fixture source's document, which names its
+  // presets and views. It is not something the product served back and never stands in for `declarations.read`.
+  // Spread so the kit still typechecks against a suite that predates the `input` member.
+  const declarationInput: { readonly input: (source: string, revision: string) => Promise<unknown> } = {
+    input: async (source, revision) => {
+      await Promise.resolve();
+      const declaration = vanaSelectionDeclaration();
+      const own = declaration.source as { id?: unknown };
+      return source === own.id && revision === declaration.declaration_version ? declaration : null;
+    },
   };
   const authorizationEndpoint = `${config.baseUrl}/pdpp/v1/authorize`;
   const review = ownerReview(config, http, sessions);
@@ -820,17 +834,23 @@ function authorizationFamily(
                 // The Personal Server's route contract (personal-server-ts routes/pdpp-declarations.ts): acceptance
                 // is 200 with the snapshot now retained for the key, never a bare 2xx.
                 const snapshot = (await response.json().catch(() => undefined)) as
-                  | { source_id?: unknown; digest?: unknown }
+                  | { source_id?: unknown; digest?: unknown; version?: unknown }
                   | null
                   | undefined;
                 if (snapshot && sourceMismatch(snapshot, document)) {
                   return "violation";
                 }
+                // The retained snapshot names the submitted document's own source and version. Its digest is the
+                // retained snapshot's: a re-submission of content the registry already holds answers with the
+                // earlier digest, so the digest is required to be present, not to equal this submission's hash.
+                const declared = (document as { source?: { id?: unknown }; declaration_version?: unknown } | null) ?? {};
                 if (
                   typeof snapshot?.source_id === "string" &&
                   snapshot.source_id !== "" &&
+                  snapshot.source_id === declared.source?.id &&
+                  snapshot.version === declared.declaration_version &&
                   typeof snapshot.digest === "string" &&
-                  snapshot.digest === createHash("sha256").update(submitted, "utf8").digest("hex")
+                  /^[0-9a-f]{64}$/.test(snapshot.digest)
                 ) {
                   return "accepted";
                 }
@@ -876,6 +896,7 @@ function authorizationFamily(
             },
             read: notRead,
             fetch: notRead,
+            ...declarationInput,
           },
         }
       : {}),
@@ -906,6 +927,10 @@ function sourceArtifactsFamily(): SourceArtifactsFamily {
 const sameSet = (a: readonly string[], b: readonly string[]) =>
   a.length === b.length && a.every((item) => b.includes(item)) && b.every((item) => a.includes(item));
 
+/** A sole "*" asks for every field the stream's review lists (Core 6.11-4), so it equals the review's full list. */
+const sameFields = (wanted: readonly string[], shown: readonly string[]) =>
+  wanted.length === 1 && wanted[0] === "*" ? true : sameSet(wanted, shown);
+
 /** Whether an owner selection is exactly what the review shows: the only choice the consent surface can carry. */
 function choiceIsReview(choice: OwnerSelection, shown: AuthorizationReviewTerms): boolean {
   if (choice.proposedCondition !== undefined || choice.proposedRetention !== undefined) {
@@ -924,7 +949,7 @@ function choiceIsReview(choice: OwnerSelection, shown: AuthorizationReviewTerms)
     if (!row) {
       return false;
     }
-    const fieldsMatch = wanted.fields === undefined || sameSet(wanted.fields, row.fields);
+    const fieldsMatch = wanted.fields === undefined || sameFields(wanted.fields, row.fields);
     const window = row.time_constraint;
     const timeMatches =
       wanted.timeRange === undefined ||
@@ -955,7 +980,7 @@ function ownerChoiceFor(choice: OwnerSelection, shown: AuthorizationReviewTerms)
         return [
           row.name,
           {
-            ...(wanted.fields !== undefined && !sameSet(wanted.fields, row.fields) ? { fields: wanted.fields } : {}),
+            ...(wanted.fields !== undefined && !sameFields(wanted.fields, row.fields) ? { fields: wanted.fields } : {}),
             ...(wanted.timeRange === undefined ? {} : { timeRange: wanted.timeRange }),
           },
         ] as const;
@@ -989,7 +1014,8 @@ export function vanaSelectionFixture(
   http: Fetch,
   instance: () => string | undefined,
   sessions: SessionSources = new Map(),
-  declarationFacts?: ReturnType<typeof vanaDeclarationBindings>["selectionFacts"]
+  declarationFacts?: ReturnType<typeof vanaDeclarationBindings>["selectionFacts"],
+  declarationHooks: Pick<SelectionFixture, "publishNextDeclaration" | "declaredSourceKind"> = {}
 ): () => Promise<SelectionFixture | null> {
   return async () => {
     const instanceId = instance();
@@ -999,7 +1025,9 @@ export function vanaSelectionFixture(
     return {
       clientId: config.clientId,
       declarationAcceptance: VANA_DECLARATION_ACCEPTANCE,
+      disclosureTemplate: VANA_DISCLOSURE_TEMPLATE,
       ...(declarationFacts === undefined ? {} : await declarationFacts()),
+      ...declarationHooks,
       instanceId,
       submit: async (details, options) => {
         const verifier = randomBytes(32).toString("base64url");
@@ -1114,9 +1142,19 @@ export function vanaFamiliesWithSetup(
     observedRevision: () => selection.declarationRevision,
     ...(config.readSelectionDeclaration ? { readBootDeclaration: config.readSelectionDeclaration } : {}),
   });
+  const published = vanaSelectionDeclarationHooks({
+    baseUrl: config.baseUrl,
+    http,
+    ...(config.operatorToken ? { operatorToken: config.operatorToken } : {}),
+  });
+  // Without the operator credential no revision can be published; the members are then left unsupplied.
+  const publishing = config.operatorToken !== undefined;
   return {
     families: {
-      authorization: authorizationFamily(config, http, sessions, selection, declarations.controls),
+      authorization: authorizationFamily(config, http, sessions, selection, {
+        ...declarations.controls,
+        ...(publishing ? published.controls : {}),
+      }),
       resources: resources.family,
       tokens: tokenFamily(config, http, sessions),
       sourceArtifacts: sourceArtifactsFamily(),
@@ -1144,7 +1182,8 @@ export function vanaFamiliesWithSetup(
       );
       await resources.prepare();
     },
-    selectionFixture: vanaSelectionFixture(config, http, () => selection.instance, sessions, declarations.selectionFacts),
+    selectionFixture: vanaSelectionFixture(config, http, () => selection.instance, sessions, declarations.selectionFacts,
+      publishing ? published.hooks : {}),
   };
 }
 
