@@ -29,6 +29,9 @@
 #
 # Needs the Account checkout in the cache (a measure.sh run fetches it once): parts must not fetch it at the same time.
 #
+# Every part runs measure.sh, so each part runs its test-hook guard (control header name in the source: exit 66, shown
+# in that part's log and counted as a failed part here).
+#
 # Exit codes: 0 all parts measured, 64 usage, 65 a part is void, 70 a part failed or a port is taken. A part with
 # failures in the suite is still a measurement (see measure.sh).
 set -euo pipefail

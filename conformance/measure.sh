@@ -30,8 +30,13 @@
 # ${PDPP_MEASURE_PDPP_WORKTREES:-~/code/pdpp/.worktrees} and ${PDPP_MEASURE_KIT_WORKTREES:-
 # ~/code/personal-server-ts/.worktrees}, never in /tmp.
 #
-# Exit codes: 0 measured, 64 usage, 65 void (built another commit than expected), 70 setup failure or no results,
-# 75 another measurement holds the lock. The suite's own exit code (1 a failure, 2 incomplete) is recorded in
+# Test-hook guard: before anything runs, every tracked file of the scratch kit (conformance/ included) is searched,
+# case-insensitively, for the name of the header the suite uses to mark its own requests. A product that contains it
+# could read it, so a hit stops the run with exit 66 and lists the files. The name is assembled below from two parts,
+# so this script and its docs never contain it themselves.
+#
+# Exit codes: 0 measured, 64 usage, 65 void (built another commit than expected), 66 the suite's control header name
+# is in the source, 70 setup failure or no results, 75 another measurement holds the lock. The suite's own exit code (1 a failure, 2 incomplete) is recorded in
 # measure.json, not returned: a group with failures is still a measurement.
 set -euo pipefail
 # Runs under macOS's Bash 3.2 too: no empty arrays under set -u, no mapfile.
@@ -166,6 +171,19 @@ if [[ -n "$kit_patch" ]]; then
 fi
 kit_head=$(git -C "$kit_wt" rev-parse HEAD)
 [[ -z "$(git -C "$kit_wt" status --porcelain)" ]] || die_setup 'The scratch kit is not clean after the patch.'
+
+# Test-hook guard (exit 66): the suite's control header name must not appear in any tracked file at the measured commit.
+control_header='x-pdpp-conformance''-control'
+hook_rc=0
+hook_hits=$(git -C "$kit_wt" grep -n -i -I -F -e "$control_header" 2> /dev/null) || hook_rc=$?
+if [[ "$hook_rc" == 0 ]]; then
+  printf 'VOID: the source at %s contains the suite'"'"'s control header name (%s). A real product must not read it.\n' \
+    "$kit_head" "$control_header" >&2
+  printf '%s\n' "$hook_hits" | sed 's/^/  /' >&2
+  exit 66
+elif [[ "$hook_rc" != 1 ]]; then
+  die_setup "The test-hook guard could not search the kit at $kit_head (git grep exit $hook_rc)."
+fi
 
 # The suite: a detached worktree of the PDPP clone at --suite-ref (default suite.env's pin).
 # shellcheck source=/dev/null
