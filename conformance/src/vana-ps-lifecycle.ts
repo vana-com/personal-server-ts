@@ -27,6 +27,7 @@ import type {
 import { pdppRequest, ProductAnswer, requestCore, stop } from "@pdpp/conformance-suite";
 import { VanaPsAdapter, type VanaPsConfig } from "./vana-ps-adapter.ts";
 import { launchVanaClockProcess, type VanaClockProcess } from "./vana-ps-clock-process.ts";
+import { vanaClientRoster, vanaLifecycleReads } from "./vana-ps-lifecycle-reads.ts";
 
 const CLOCK =
   "A separate, launcher-built Personal Server with a code-only clock. The current launch did not supply the disposable clock boot.";
@@ -50,7 +51,8 @@ const CLOCK =
  *                                                          ordinary route stages an unredeemed single-use code
  * Vana action (a product route the server lacks): owner history readback (no route returns the stored instruction
  * or report ledger in the suite's projection), security ending, request-time grant and token lifetimes, a
- * confidential client, a second client and owner in one deployment, and a read reply that names the enforced grant.
+ * confidential client, and a second owner in one deployment. A read names no grant or client; the members in
+ * vana-ps-lifecycle-reads.ts take both from the server's own introspection of the token.
  */
 
 /** The fixed-clock fixture is never borrowed from the main server. */
@@ -150,12 +152,12 @@ const ERASURE_STAGES = {
 } as const;
 
 /** No caller-supplied origin, primary credentials or main-server state enters the fixture. */
-function fixtureFor(process: VanaClockProcess, config: VanaPsConfig): OwnerLifecycleFixture {
+function fixtureFor(process: VanaClockProcess, config: VanaPsConfig & { readonly otherClientId?: string }): OwnerLifecycleFixture {
   const stream = config.streams[0];
   if (!stream) throw stop.fixture("disposable-lifecycle-source", "A declared synthetic stream for the separate Personal Server");
-  const adapter = new VanaPsAdapter({
+  const adapterFor = (clientId: string) => new VanaPsAdapter({
     baseUrl: process.baseUrl,
-    clientId: process.clientId,
+    clientId,
     ownerBootstrapToken: process.ownerBootstrapToken,
     redirectUri: process.redirectUri,
     sourceId: process.sourceId,
@@ -166,6 +168,9 @@ function fixtureFor(process: VanaClockProcess, config: VanaPsConfig): OwnerLifec
     targetVersion: config.targetVersion,
     ...(config.purposeCode && { purposeCode: config.purposeCode }),
   });
+  const adapter = adapterFor(process.clientId);
+  // The second ordinary client the launcher registers on this server, if the target names one.
+  const roster = vanaClientRoster(process.clientId, config.otherClientId);
 
   const ownerPost = async (path: string, body: Readonly<Record<string, unknown>>) => {
     const owner = await adapter.ownerToken();
@@ -356,12 +361,14 @@ function fixtureFor(process: VanaClockProcess, config: VanaPsConfig): OwnerLifec
     issue: async (options) => {
       if (options.clientAuthentication === "confidential")
         throw stop.control("lifecycleDeployment.issue.identity", "A separately provisioned confidential client in this fixture");
-      bindLabel("client", options.client);
+      const issuingClient = roster.clientFor(options.client);
+      if (issuingClient === undefined)
+        throw stop.control("lifecycleDeployment.issue.identity", "A second separately provisioned client in this fixture");
       bindLabel("owner", options.ownerId);
       if (options.refresh === false && options.accessMode !== "single_use")
         throw stop.control("lifecycleDeployment.issue.refresh", "A continuous client configuration that does not issue refresh tokens");
 
-      const issued = await adapter.issueGrant({
+      const issued = await (issuingClient === process.clientId ? adapter : adapterFor(issuingClient)).issueGrant({
         streams: [{ name: stream.name, fields: options.fields ?? stream.fields }],
         ...(options.accessMode && { accessMode: options.accessMode }),
         ...(options.retentionDays !== undefined && {
@@ -394,9 +401,11 @@ function fixtureFor(process: VanaClockProcess, config: VanaPsConfig): OwnerLifec
         `Independent grant and token lifetime controls. The server sets one grant lifetime and one access-token lifetime in its own configuration (grant ends ${expires}, token ends ${new Date(inspection.exp * 1000).toISOString()}); the request asked for other times.`
       );
 
+      roster.bind(issued.accessToken, issuingClient);
+      roster.bind(typeof token.refresh_token === "string" ? token.refresh_token : undefined, issuingClient);
       return {
         accessToken: issued.accessToken,
-        clientId: process.clientId,
+        clientId: issuingClient,
         expiresAt: Date.parse(expires),
         grantId: issued.grantId,
         issuedGrant: approval,
@@ -413,9 +422,12 @@ function fixtureFor(process: VanaClockProcess, config: VanaPsConfig): OwnerLifec
       const reply = await pdppRequest(process.baseUrl, "/pdpp/v1/token", {
         method: "POST",
         headers: FORM,
-        body: new URLSearchParams({ grant_type: "refresh_token", refresh_token: token, client_id: process.clientId }).toString(),
+        body: new URLSearchParams({ grant_type: "refresh_token", refresh_token: token, client_id: roster.clientOf(token) }).toString(),
       });
       const body = object(reply.json);
+      // The rotated credentials belong to the same client as the refresh token that produced them.
+      roster.bind(typeof body.access_token === "string" ? body.access_token : undefined, roster.clientOf(token));
+      roster.bind(typeof body.refresh_token === "string" ? body.refresh_token : undefined, roster.clientOf(token));
       return {
         request: reply.evidence.request,
         status: reply.status,
@@ -514,7 +526,7 @@ function fixtureFor(process: VanaClockProcess, config: VanaPsConfig): OwnerLifec
     revokeToken: async (token, hint, options) => {
       if (options?.clientAuthentication === "confidential")
         throw stop.control("lifecycleDeployment.revokeToken.clientAuthentication", "A separately provisioned confidential client in this fixture");
-      const form = new URLSearchParams({ token, token_type_hint: hint, client_id: process.clientId });
+      const form = new URLSearchParams({ token, token_type_hint: hint, client_id: roster.clientOf(token) });
       if (options?.disposition !== undefined) form.set("pdpp_disposition", options.disposition);
       if (options?.reportedAt !== undefined) form.set("reported_at", new Date(options.reportedAt).toISOString());
       try {
@@ -548,6 +560,12 @@ function fixtureFor(process: VanaClockProcess, config: VanaPsConfig): OwnerLifec
         query: { limit: "1" },
       })).status;
     },
+    // The records read as a recipient and as an observation of the server's decision (see vana-ps-lifecycle-reads.ts).
+    ...vanaLifecycleReads({
+      baseUrl: process.baseUrl,
+      introspect: async (token) => (await adapter.coLocatedIntrospect(token))?.json,
+      stream: stream.name,
+    }),
     authorizeDetails: authorize,
     // Lifecycle recovery as the owner does it: the recovery detail, the owner's review and approval, the code exchange.
     recover: async (clientId, grants, options) => {
@@ -570,7 +588,7 @@ function fixtureFor(process: VanaClockProcess, config: VanaPsConfig): OwnerLifec
 
 export function vanaClockFixtures(
   bootPath: string,
-  config: VanaPsConfig,
+  config: VanaPsConfig & { readonly otherClientId?: string },
   launch: typeof launchVanaClockProcess = launchVanaClockProcess,
 ) {
   const active = new Set<Promise<VanaClockProcess>>();
