@@ -94,8 +94,20 @@ export interface PageReview {
 
 export type PageOutcome =
   | { readonly kind: "review"; readonly review: PageReview }
-  /** The page could not be used for this request; the JSON route stays the way to reach the owner step. */
-  | { readonly kind: "unreachable"; readonly reason: string };
+  /**
+   * The page could not be used for this request; the JSON route stays the way to reach the owner step. `refused` is the
+   * Personal Server's own refusal (a 4xx) of the review call the page itself made, when the page ended on it.
+   */
+  | { readonly kind: "unreachable"; readonly reason: string; readonly refused?: PageReviewRefusal };
+
+/** What the page's own review call was answered when the server refused it: the status, content type and a bounded body. */
+export interface PageReviewRefusal {
+  readonly body: string;
+  readonly contentType: string | null;
+  readonly status: number;
+}
+
+const REFUSAL_BODY_BYTES = 4096;
 
 const REVIEW_READY_MS = 60_000;
 /** The terminal or inline error the Account page shows, with its code, or null when it shows none. */
@@ -189,6 +201,7 @@ interface PwRequest {
   url(): string;
 }
 interface PwResponse {
+  headers(): Record<string, string>;
   json(): Promise<unknown>;
   request(): PwRequest;
   status(): number;
@@ -494,6 +507,8 @@ export class OwnerPage {
     // the server resolves for it, and that review is the one the owner decides on.
     let reviewFetches = 0;
     let reviewsRead = 0;
+    let refusedReview: PageReviewRefusal | undefined;
+    let refusedRead: Promise<void> | undefined;
     page.on("response", (response) => {
       const url = new URL(response.url());
       if (response.request().method() === "POST" && /^\/api\/pdpp-consent\/[^/]+\/(?:approve|deny)$/u.test(url.pathname)) {
@@ -516,6 +531,19 @@ export class OwnerPage {
       if (response.request().method() === "GET" && /^\/api\/pdpp-consent\/[^/]+\/review$/u.test(url.pathname)) {
         session = decodeURIComponent(url.pathname.split("/")[3] ?? "");
         reviewFetches += 1;
+        if (response.status() >= 400 && response.status() < 500 && refusedRead === undefined) {
+          // The page's own review call, refused: the first such answer is the product's, kept for the case that opened it.
+          refusedRead = response.text().then(
+            (body) => {
+              refusedReview = {
+                body: body.slice(0, REFUSAL_BODY_BYTES),
+                contentType: response.headers()["content-type"] ?? null,
+                status: response.status(),
+              };
+            },
+            () => undefined
+          );
+        }
         void response.json().then((body) => {
           envelope = (body ?? {}) as Json;
           reviewsRead += 1;
@@ -549,9 +577,11 @@ export class OwnerPage {
       const seen = await page.evaluate(() => document.body.innerText.replace(/\s+/gu, " ").trim().slice(0, 240), undefined);
       await context.close();
       this.#open.splice(this.#open.indexOf(context), 1);
+      await refusedRead;
       return {
         kind: "unreachable",
         reason: `the page showed no review (${authorizeRefusal ?? seen})`,
+        ...(refusedReview ? { refused: refusedReview } : {}),
       };
     }
     // The review the page fetched arrives with it; give the listener a beat to parse the body.
