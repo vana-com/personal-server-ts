@@ -5,7 +5,6 @@ import { fork, type ChildProcess } from "node:child_process";
 import { mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { testHooksEnabled } from "./vana-ps-store-restore-hook.ts";
 
 interface Ready {
   readonly baseUrl: string;
@@ -175,9 +174,6 @@ export async function launchVanaClockProcess(
       restart: (whileStopped) => {
         const step = updates.then(async () => {
           if (stopped) throw new Error("The disposable clock server is closed");
-          // The store hooks run only under VANA_TEST_HOOKS=1; the ordinary restart takes no callback.
-          if (whileStopped && !testHooksEnabled(globalThis.process.env))
-            throw new Error("A store hook ran without VANA_TEST_HOOKS=1");
           const before = ready!;
           restarting = true;
           let failure: { readonly error: unknown } | undefined;

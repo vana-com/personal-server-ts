@@ -1,8 +1,8 @@
 // Copyright The PDP-Connect Contributors
 // SPDX-License-Identifier: Apache-2.0
 //
-// TEST HOOK (lane h2): store snapshot restore. Active only when the launch sets VANA_TEST_HOOKS=1; the kit entry
-// reads that and passes `testHooks` to the lifecycle fixtures. Nothing here touches product code.
+// Operator control: stop the disposable server, put back an earlier copy of its own data files, start it. Any
+// operator of any product can do this, so it is an ordinary kit member. Nothing here touches product code.
 //
 // The launcher stops the throwaway Personal Server, copies the authorization store as it is, and starts the
 // server again so the test goes on. Later it stops the server, puts the copy back and starts it again. Only the
@@ -19,13 +19,13 @@ import { join } from "node:path";
 import type { CapturedRequest, LifecycleFixture } from "@pdpp/conformance-suite";
 import { pdppRequest, ProductAnswer } from "@pdpp/conformance-suite";
 
-/** The test hooks run only when the launch asks for them. */
+/**
+ * No longer gates anything here. Kept only because src/vana-personal-server.ts (a file this lane may not edit)
+ * still imports it; patches/K0a.patch removes that use, after which this export can go.
+ */
 export function testHooksEnabled(env: NodeJS.ProcessEnv): boolean {
   return env.VANA_TEST_HOOKS === "1";
 }
-
-/** Checked where each hook is exposed, so no hook runs without the flag whatever the caller wired. */
-const hooksOn = (): boolean => testHooksEnabled(globalThis.process.env);
 
 /** The authorization store and the sidecars SQLite keeps beside it while the database is in WAL mode. */
 const STORE_FILES = ["pdpp-auth.db", "pdpp-auth.db-wal", "pdpp-auth.db-shm"] as const;
@@ -56,8 +56,6 @@ interface StoreRestoreProcess {
  * and a start. A snapshot can be restored more than once.
  */
 export function storeSnapshotMembers(process: StoreRestoreProcess): Pick<LifecycleFixture, "captureMain" | "restoreMain"> {
-  // Without VANA_TEST_HOOKS=1 neither member is supplied.
-  if (!hooksOn()) return {};
   const taken = new Map<string, readonly string[]>();
   let counter = 0;
   return {
@@ -108,9 +106,7 @@ function object(value: unknown): Record<string, unknown> {
  * malformed answer at any step is thrown as the server's answer (status and body); null only when the kit has no
  * owner token.
  */
-export function stageSingleUseCode(deps: StagingDeps): LifecycleFixture["stageSingleUseCode"] {
-  // Without VANA_TEST_HOOKS=1 the member is not supplied.
-  if (!hooksOn()) return undefined;
+export function stageSingleUseCode(deps: StagingDeps): NonNullable<LifecycleFixture["stageSingleUseCode"]> {
   return async (): Promise<IssuanceAttempt | null> => {
     const owner = await deps.ownerToken();
     if (!owner) return null;

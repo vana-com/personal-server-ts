@@ -10,20 +10,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { ProductAnswer } from "@pdpp/conformance-suite";
-import { stageSingleUseCode, storeSnapshotMembers, testHooksEnabled } from "../src/vana-ps-store-restore-hook.ts";
-
-/** Run with the hook flag set or unset, and restore the environment after. */
-async function withFlag<T>(value: string | undefined, run: () => Promise<T>): Promise<T> {
-  const previous = process.env.VANA_TEST_HOOKS;
-  if (value === undefined) delete process.env.VANA_TEST_HOOKS;
-  else process.env.VANA_TEST_HOOKS = value;
-  try {
-    return await run();
-  } finally {
-    if (previous === undefined) delete process.env.VANA_TEST_HOOKS;
-    else process.env.VANA_TEST_HOOKS = previous;
-  }
-}
+import { stageSingleUseCode, storeSnapshotMembers } from "../src/vana-ps-store-restore-hook.ts";
 
 async function stoppedServer() {
   const dir = await mkdtemp(join(tmpdir(), "pdpp-hook-h2-test-"));
@@ -42,17 +29,9 @@ async function stoppedServer() {
   };
 }
 
-test("the hooks are off unless the launch asks for them", () => {
-  assert.equal(testHooksEnabled({}), false);
-  assert.equal(testHooksEnabled({ VANA_TEST_HOOKS: "0" }), false);
-  assert.equal(testHooksEnabled({ VANA_TEST_HOOKS: "true" }), false);
-  assert.equal(testHooksEnabled({ VANA_TEST_HOOKS: "1" }), true);
-});
-
 test("a snapshot copies the store while stopped, and a restore puts it back and drops later files", async () => {
   const server = await stoppedServer();
   try {
-    process.env.VANA_TEST_HOOKS = "1";
     const members = storeSnapshotMembers(server.process);
     await writeFile(join(server.dir, "pdpp-auth.db"), "old-db");
     await writeFile(join(server.dir, "pdpp-auth.db.history-anchor.json"), "anchor-1");
@@ -75,7 +54,6 @@ test("a snapshot copies the store while stopped, and a restore puts it back and 
     assert.equal(await readFile(join(server.dir, "pdpp-auth.db"), "utf8"), "old-db");
     assert.deepEqual(server.events, ["stop", "start", "stop", "start", "stop", "start"]);
   } finally {
-    delete process.env.VANA_TEST_HOOKS;
     await server.done();
   }
 });
@@ -83,26 +61,22 @@ test("a snapshot copies the store while stopped, and a restore puts it back and 
 test("a snapshot is refused when the server has no store, and an unknown snapshot is refused", async () => {
   const server = await stoppedServer();
   try {
-    process.env.VANA_TEST_HOOKS = "1";
     const members = storeSnapshotMembers(server.process);
     await assert.rejects(members.captureMain!(), /no authorization store/u);
     await assert.rejects(members.restoreMain!("../../etc"), /not taken from this disposable server/u);
   } finally {
-    delete process.env.VANA_TEST_HOOKS;
     await server.done();
   }
 });
 
-test("without VANA_TEST_HOOKS=1 neither the store members nor the staging member are supplied", async () => {
-  const server = await stoppedServer();
+test("the staging member is supplied whatever the environment says", () => {
+  const previous = process.env.VANA_TEST_HOOKS;
   try {
-    await withFlag(undefined, async () => {
-      assert.deepEqual(storeSnapshotMembers(server.process), {});
-      assert.equal(stageSingleUseCode(deps(() => Promise.reject(new Error("never")))), undefined);
-    });
-    assert.deepEqual(server.events, []);
+    delete process.env.VANA_TEST_HOOKS;
+    assert.equal(typeof stageSingleUseCode(deps(() => Promise.resolve(null))), "function");
+    assert.deepEqual(Object.keys(storeSnapshotMembers({ restart: async () => {} })).sort(), ["captureMain", "restoreMain"]);
   } finally {
-    await server.done();
+    if (previous !== undefined) process.env.VANA_TEST_HOOKS = previous;
   }
 });
 
@@ -125,19 +99,17 @@ async function scripted(answers: Record<string, { status: number; body: unknown 
     return new Response(JSON.stringify(answer.body), { status: answer.status, headers: { "content-type": "application/json" } });
   }) as typeof fetch;
   try {
-    await withFlag("1", run);
+    await run();
   } finally {
     globalThis.fetch = realFetch;
   }
 }
 
 test("staging passes the server's refusal or error through with its status; null is only a missing owner token", async () => {
-  await withFlag("1", async () => {
-    assert.equal(await stageSingleUseCode(deps(() => Promise.resolve(null)))!(), null);
-  });
+  assert.equal(await stageSingleUseCode(deps(() => Promise.resolve(null)))(), null);
   for (const status of [400, 403, 500]) {
     await scripted({ "/pdpp/v1/authorize": { status, body: { error: "invalid_request" } } }, async () => {
-      const staged = stageSingleUseCode(deps(() => Promise.resolve("owner")))!;
+      const staged = stageSingleUseCode(deps(() => Promise.resolve("owner")));
       await assert.rejects(staged(), (error) => error instanceof ProductAnswer && error.status === status);
     });
   }
@@ -147,7 +119,7 @@ test("staging passes the server's refusal or error through with its status; null
       "/pdpp/v1/authorize/{s}/review": { status: 503, body: { error: "unavailable" } },
     },
     async () => {
-      const staged = stageSingleUseCode(deps(() => Promise.resolve("owner")))!;
+      const staged = stageSingleUseCode(deps(() => Promise.resolve("owner")));
       await assert.rejects(staged(), (error) => error instanceof ProductAnswer && error.status === 503);
     }
   );
@@ -160,7 +132,7 @@ test("a review without its digest is not approved", async () => {
       "/pdpp/v1/authorize/{s}/review": { status: 200, body: { review: {} } },
     },
     async () => {
-      const staged = stageSingleUseCode(deps(() => Promise.resolve("owner")))!;
+      const staged = stageSingleUseCode(deps(() => Promise.resolve("owner")));
       await assert.rejects(staged(), (error) => error instanceof ProductAnswer && error.member === "authorization.review");
     }
   );

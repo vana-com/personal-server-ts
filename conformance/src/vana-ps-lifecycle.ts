@@ -50,8 +50,8 @@ const CLOCK =
  *   stageSingleUseCode, issuePackage                       need restore snapshots (captureMain) to be useful, and no
  *                                                          ordinary route stages an unredeemed single-use code
  * Supplied: restartFromDurableHistory, the launcher's stop and start of the disposable server on its state directory.
- * Supplied only under VANA_TEST_HOOKS=1 (test-hooks/h2.json): captureMain and restoreMain (the launcher copies and puts
- * back the store file while the server is stopped) and stageSingleUseCode. Without it they stay unsupplied. The credential
+ * Supplied (operator controls): captureMain and restoreMain (the launcher stops the server, copies or puts back its
+ * own store file, and starts it) and stageSingleUseCode (an ordinary authorize and owner approval). The credential
  * storage evidence (capturedLifecycleDuties) is not supplied: a separate throwaway server's store cannot be tied to the
  * assessed build and configuration, so 7-1718-0 stays not run.
  * Vana action (a product route the server lacks): owner history readback (no route returns the stored instruction
@@ -170,7 +170,7 @@ const ERASURE_STAGES = {
 } as const;
 
 /** No caller-supplied origin, primary credentials or main-server state enters the fixture. */
-function fixtureFor(process: VanaClockProcess, config: VanaPsConfig & { readonly otherClientId?: string; readonly testHooks?: boolean }): OwnerLifecycleFixture {
+function fixtureFor(process: VanaClockProcess, config: VanaPsConfig & { readonly otherClientId?: string }): OwnerLifecycleFixture {
   const stream = config.streams[0];
   if (!stream) throw stop.fixture("disposable-lifecycle-source", "A declared synthetic stream for the separate Personal Server");
   const adapterFor = (clientId: string) => new VanaPsAdapter({
@@ -621,26 +621,23 @@ function fixtureFor(process: VanaClockProcess, config: VanaPsConfig & { readonly
     },
     // No ownerHistory projection: the product history endpoint reports currency and pending
     // actions, not an independent per-grant instruction ledger or a security-ending view.
-    // TEST HOOK (VANA_TEST_HOOKS=1): snapshot and restore of the authorization store (vana-ps-store-restore-hook.ts).
-    ...(config.testHooks && {
-      ...storeSnapshotMembers(process),
-      ...stagingMember(stageSingleUseCode({
-        baseUrl: process.baseUrl,
-        clientId: process.clientId,
-        redirectUri: process.redirectUri,
-        ownerToken: () => adapter.ownerToken(),
-        detail,
-        pkce: { verifier: PKCE_VERIFIER, challenge: PKCE_CHALLENGE },
-      })),
+    // Operator controls: stop, put back an earlier copy of the server's own store file, start (vana-ps-store-restore-hook.ts).
+    ...storeSnapshotMembers(process),
+    stageSingleUseCode: stageSingleUseCode({
+      baseUrl: process.baseUrl,
+      clientId: process.clientId,
+      redirectUri: process.redirectUri,
+      // Read at each use: the adapter mints from the current boot credential, so a restart cannot leave a stale one.
+      ownerToken: () => adapter.ownerToken(),
+      detail,
+      pkce: { verifier: PKCE_VERIFIER, challenge: PKCE_CHALLENGE },
     }),
   };
 }
 
-const stagingMember = (staged: ReturnType<typeof stageSingleUseCode>) => (staged ? { stageSingleUseCode: staged } : {});
-
 export function vanaClockFixtures(
   bootPath: string,
-  config: VanaPsConfig & { readonly otherClientId?: string; readonly testHooks?: boolean },
+  config: VanaPsConfig & { readonly otherClientId?: string },
   launch: typeof launchVanaClockProcess = launchVanaClockProcess,
 ) {
   const active = new Set<Promise<VanaClockProcess>>();
