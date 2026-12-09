@@ -241,9 +241,38 @@ async function asRedirect(response: Response): Promise<Response> {
     : response;
 }
 
+type OwnerReviewObservation =
+  | { readonly review: AuthorizationReview }
+  | { readonly refusal: Response; readonly request: NonNullable<SelectionOutcome["request"]> }
+  | null;
+
+// The consent proxy maps the server's 403 to 400. Both also use access_denied for credential scope
+// and session state failures, so recognize only the shipped declaration-validation reasons.
+const DECLARATION_REFUSAL_REASONS = [
+  /^stream '[^'\r\n]+' minimum: \S/u,
+  /^stream '[^'\r\n]+' is not declared by the retained snapshot$/u,
+  /^stream '[^'\r\n]+' requests fields absent from the retained schema: \S/u,
+  /^stream '[^'\r\n]+' (?:declares no consent_time_field and cannot accept time_range|time_range must be an object|has an empty time_range)$/u,
+  /^stream '[^'\r\n]+' time_range\.(?:since must precede time_range\.until|(?:since|until) is not a valid ISO 8601 instant)$/u,
+  /^view '[^'\r\n]+' (?:is not defined for this source$|names fields absent from stream '[^'\r\n]+': \S)/u,
+  /^selection preset '[^'\r\n]+' is not defined by the retained snapshot$/u,
+];
+
+async function isDeclarationReviewRefusal(response: Response): Promise<boolean> {
+  if (response.status !== 400 && response.status !== 403) return false;
+  const body = object(await response.clone().json().catch(() => undefined));
+  const reason = text(body.error_description);
+  return body.error === "access_denied" && reason !== undefined &&
+    DECLARATION_REFUSAL_REASONS.some((pattern) => pattern.test(reason));
+}
+
+function missingOwnerReview(status: number): MissingFamilyInput {
+  return new MissingFamilyInput(`An owner review of the pending request (review answered ${status})`, { owner: "target" });
+}
+
 /** The owner's review and decision, through Account when it fronts the server, else the server's owner routes. */
 function ownerReview(config: VanaFamilyConfig, http: Fetch, sessions: SessionSources) {
-  return async (location: string): Promise<AuthorizationReview | null> => {
+  return async (location: string): Promise<OwnerReviewObservation> => {
     const reviewUrl = new URL(location);
     const owner = await ownerBearer(config, http, sessions.get(sessionOf(reviewUrl)) ?? config.sourceId);
     const sessionUrl = reviewUrl.href.replace(REVIEW_SUFFIX, "");
@@ -257,7 +286,13 @@ function ownerReview(config: VanaFamilyConfig, http: Fetch, sessions: SessionSou
           `  GET ${reviewUrl.pathname} -> ${reviewed.status} ${(await reviewed.clone().text()).slice(0, 400)}\n`
         );
       }
-      throw new MissingFamilyInput(`An owner review of the pending request (review answered ${reviewed.status})`);
+      if (await isDeclarationReviewRefusal(reviewed)) {
+        return {
+          refusal: reviewed,
+          request: { method: "GET", url: reviewUrl.href, headerNames: Object.keys(headers) },
+        };
+      }
+      throw missingOwnerReview(reviewed.status);
     }
     const envelope = object(await reviewed.json().catch(() => undefined));
     const review = object(envelope.review);
@@ -275,12 +310,14 @@ function ownerReview(config: VanaFamilyConfig, http: Fetch, sessions: SessionSou
         body: JSON.stringify(body),
       }).then(asRedirect);
     return {
-      artifact: shown,
-      shown,
-      revision: digest,
-      retained: () => Promise.resolve(null),
-      finish: (decision, revision) =>
-        decision === "approve" ? decide("approve", { review_digest: revision }) : decide("deny", {}),
+      review: {
+        artifact: shown,
+        shown,
+        revision: digest,
+        retained: () => Promise.resolve(null),
+        finish: (decision, revision) =>
+          decision === "approve" ? decide("approve", { review_digest: revision }) : decide("deny", {}),
+      },
     };
   };
 }
@@ -363,7 +400,9 @@ async function approveTokenRequest(
   if (opened.status !== 302 || !location) {
     throw new MissingFamilyInput(`An owner authorization session for token setup (HTTP ${opened.status})`);
   }
-  const review = await ownerReview(config, http, sessions)(location);
+  const observed = await ownerReview(config, http, sessions)(location);
+  if (observed && "refusal" in observed) throw missingOwnerReview(observed.refusal.status);
+  const review = observed?.review;
   if (!review) {
     throw new MissingFamilyInput("An owner review with the approval digest for token setup");
   }
@@ -513,7 +552,17 @@ function authorizationFamily(
       if (choice?.representativeSessions !== undefined) {
         throw new MissingFamilyInput("Authorized and unauthorized representative sessions");
       }
-      return await review(location);
+      const observed = await review(location);
+      if (!observed || "review" in observed) return observed?.review ?? null;
+      // The suite asks finish() what the owner decision answered. Review already ended it: hand back
+      // the observed answer and do not send another approve/deny request or invent terms or a revision.
+      return {
+        artifact: null,
+        shown: null,
+        revision: "",
+        retained: () => Promise.resolve(null),
+        finish: () => Promise.resolve(observed.refusal.clone()),
+      };
     },
     ...(config.operatorToken
       ? {
@@ -700,7 +749,11 @@ export function vanaSelectionFixture(
         return {
           outcome,
           choose: async (choice) => {
-            const review = await ownerReview(config, http, sessions)(reviewLocation(config, sessionId));
+            const observed = await ownerReview(config, http, sessions)(reviewLocation(config, sessionId));
+            if (observed && "refusal" in observed) {
+              return { refusal: { outcome: await outcomeOf(observed.refusal, observed.request) } };
+            }
+            const review = observed?.review;
             if (!(review?.shown && choiceIsReview(choice, review.shown))) {
               return null;
             }
