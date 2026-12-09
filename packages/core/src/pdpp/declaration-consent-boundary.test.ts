@@ -44,7 +44,7 @@ function normativeDocument(consentTimeField?: string): string {
           type: "object",
           properties: {
             id: { type: "string" },
-            created_at: { type: "string" },
+            created_at: { type: "string", format: "date-time" },
           },
           additionalProperties: false,
         },
