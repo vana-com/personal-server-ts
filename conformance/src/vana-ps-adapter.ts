@@ -1107,6 +1107,11 @@ export class VanaPsAdapter implements TargetAdapter {
     if (wanted.purposeDescription !== undefined) {
       detail.purpose_description = wanted.purposeDescription;
     }
+    // Core 6: `processing_permissions` rides on the detail as sent; the AS-14 case asks for the reserved permission and
+    // the product's answer is returned unchanged.
+    if (wanted.processingPermissions !== undefined) {
+      detail.processing_permissions = [...wanted.processingPermissions];
+    }
     if (retention !== undefined) {
       detail.retention = { ...retention };
     }
