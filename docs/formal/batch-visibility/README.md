@@ -112,6 +112,18 @@ Run every R4 config separately and record parser status, actual invariant,
 trace and state counts. A syntax/type/runtime error is not a mutant success.
 Increase bounds only after this small set is validated.
 
+### Raw natural end evidence
+
+R4 now models the raw end evidence before applying the stream finish verdict.
+An absent `finished` uses the old verdict; a present list covers this stream
+only if it lists the stream and no skip, gap, preflight exclusion, invalid
+detail report, or failed stream blocks it. The list does not supply proof for
+omission replacement. An explicitly empty list is present but lists nothing.
+A covered stream may apply explicit deletes, and a failed DONE cannot save a
+cursor. The existing configs were not rerun for this update: this executor did
+not have a trusted `tla2tools.jar`. The historical results below are not a
+validation of this version.
+
 ### R4 host TLC results (2026-11-15)
 
 SANY: `BatchVisibilityR4.tla` parses (exit 0, no errors). Each config ran alone
