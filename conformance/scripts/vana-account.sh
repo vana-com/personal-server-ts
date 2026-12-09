@@ -57,8 +57,8 @@
 #   PDPP_VANA_PORT                  the Personal Server port vana-target.sh uses (default 8420, as there)
 #   PDPP_VANA_ACCOUNT_STATE_DIR     private state directory (default ~/.cache/pdpp-vana-account)
 #   PDPP_VANA_ACCOUNT_SLOT          set by conformance/measure-par.sh when several Accounts run from one checkout: `next dev`
-#                                   then runs from apps/account-slot-<SLOT>, a directory of links to apps/account's
-#                                   entries with its own .next, so two servers do not share one `.next`
+#                                   then runs from apps/account-slot-<SLOT>, a copy of apps/account's files (node_modules
+#                                   linked) with its own .next, so two servers do not share one `.next`
 #
 # Subcommands: up, env, stop, node-dir (prints the directory of a Node 24 binary, for run.sh's install step).
 
@@ -133,7 +133,9 @@ authorize_probe() {
 }
 
 # The directory `next dev` runs from. With a slot: a sibling of apps/account (inside the workspace, so the package
-# resolution and the workspace root stay the same) whose entries link to apps/account's, except `.next`, which it owns.
+# resolution and the workspace root stay the same) holding a real copy of apps/account's entries, with `node_modules`
+# linked and `.next` its own. The source must be a copy: Turbopack finds app routes by walking real directories, and
+# through a linked `src` it finds none, so every route answers 404 (seen on Next.js 16.3.4).
 account_app_dir() {
   local app="$1/apps/account" slot_dir entry name
   if [ -z "$SLOT" ]; then
@@ -147,7 +149,8 @@ account_app_dir() {
     [ -e "$entry" ] || [ -L "$entry" ] || continue
     name="$(basename "$entry")"
     [ "$name" != .next ] || continue
-    [ -e "$slot_dir/$name" ] || [ -L "$slot_dir/$name" ] || ln -s "$entry" "$slot_dir/$name"
+    if [ -e "$slot_dir/$name" ] || [ -L "$slot_dir/$name" ]; then continue; fi
+    if [ "$name" = node_modules ]; then ln -s "$entry" "$slot_dir/$name"; else cp -R "$entry" "$slot_dir/$name"; fi
   done
   printf '%s\n' "$slot_dir"
 }
@@ -252,7 +255,7 @@ cmd_stop() {
       rm -f "$STATE_DIR/$name.pid"
     fi
   done
-  # The slot's directory holds only links and its own .next; removing it removes no target.
+  # The slot's directory holds copies, one link (node_modules) and its own .next; rm -rf removes a link, not its target.
   if [ -n "$SLOT" ] && [ -n "${PDPP_VANA_ACCOUNT_CHECKOUT:-}" ] && [ -d "$PDPP_VANA_ACCOUNT_CHECKOUT/apps/account-slot-$SLOT" ]; then
     rm -rf "$PDPP_VANA_ACCOUNT_CHECKOUT/apps/account-slot-$SLOT"
   fi
