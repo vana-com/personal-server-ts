@@ -1,0 +1,369 @@
+// Copyright The PDP-Connect Contributors
+// SPDX-License-Identifier: Apache-2.0
+//
+// The authorization privacy captures the suite reads, taken from the Vana Personal Server's own routes.
+//
+// Every observation here is something the server answered to an ordinary synthetic authorization: the client's
+// request opens a session (POST /pdpp/v1/authorize), the owner reviews it (GET .../review), approves or denies it
+// (POST .../approve, .../deny) and the client redeems the code (POST /pdpp/v1/token). The server answers an owner
+// denial with the callback it would send the client; that callback is the client-visible refusal. Nothing is
+// invented: a step the server refuses is passed to the suite as its answer (adapterStep), and a capture that cannot
+// be completed is left out, so the case that reads it says so.
+//
+// The private ineligibility is the server's own: a request naming a stream the source's retained declaration does
+// not declare opens a session exactly as an eligible request does, and is explained only in the owner's review
+// (packages/core/src/pdpp-http/pdpp-auth.ts, "Owner-dependent checks, deferred"). Nothing about the eligible
+// source's state is changed to make it.
+
+import { createHash, randomBytes } from "node:crypto";
+import type { SelectionFixture, SelectionOutcome, TargetAdapter } from "@pdpp/conformance-suite";
+import { adapterStep, SELECTION_FIXTURE } from "@pdpp/conformance-suite";
+import { requireOwnerToken } from "./vana-ps-owner.ts";
+
+type Fetch = typeof fetch;
+type Json = Record<string, unknown>;
+
+export type PrivacyFixture = NonNullable<Awaited<ReturnType<NonNullable<TargetAdapter["authorizationPrivacyFixture"]>>>>;
+type Transcript = NonNullable<PrivacyFixture["declined"]>;
+type ReviewEvent = NonNullable<PrivacyFixture["reviewBoundary"]>["declined"][number];
+type RedirectTraces = NonNullable<Awaited<ReturnType<NonNullable<SelectionFixture["redirectValidation"]>>>>;
+type RedirectResponse = RedirectTraces[number]["registered"]["responses"][number];
+type ResultDelivery = NonNullable<Awaited<ReturnType<NonNullable<SelectionFixture["resultDelivery"]>>>>;
+
+export interface VanaPrivacyConfig {
+  readonly baseUrl: string;
+  readonly clientId: string;
+  readonly ownerBootstrapToken: string;
+  readonly purposeCode: string;
+  readonly redirectUri: string;
+}
+
+const DATA_ACCESS_TYPE = "https://pdpp.dev/data-access";
+const SOURCE = SELECTION_FIXTURE.source;
+/** The same client state in every paired run, so the callback state is the one the client sent. */
+const PRIVACY_STATE = "synthetic-privacy-state";
+/** A stream the fixture source's retained declaration does not declare: the private reason a request is ineligible. */
+const UNDECLARED_STREAM = "fixture_undeclared_stream";
+/** A reserved host that no client registers: never a redirect destination. */
+const UNREGISTERED_CALLBACK = "https://unregistered.conformance.invalid/callback";
+
+const object = (value: unknown): Json =>
+  typeof value === "object" && value !== null && !Array.isArray(value) ? (value as Json) : {};
+const text = (value: unknown): string | undefined => (typeof value === "string" && value.length > 0 ? value : undefined);
+const headersOf = (response: Response): Record<string, string> =>
+  Object.fromEntries([...response.headers].map(([name, value]) => [name.toLowerCase(), value]));
+const json = async (response: Response): Promise<unknown> => await response.clone().json().catch(() => undefined);
+
+async function outcomeOf(response: Response, request: SelectionOutcome["request"]): Promise<SelectionOutcome> {
+  const body = await json(response);
+  const error = object(body).error;
+  return {
+    status: response.status,
+    ...(body === undefined ? {} : { body }),
+    ...(typeof error === "string" ? { errorCode: error } : {}),
+    ...(request ? { request } : {}),
+  };
+}
+
+/** One authorization session of the synthetic client, opened and then reviewed by the owner on the server's routes. */
+class Flow {
+  private readonly verifier = randomBytes(32).toString("base64url");
+  private ownerToken: string | undefined;
+  constructor(
+    private readonly config: VanaPrivacyConfig,
+    private readonly http: Fetch
+  ) {}
+
+  private async owner(): Promise<string> {
+    this.ownerToken ??= await requireOwnerToken(this.config.baseUrl, this.config.ownerBootstrapToken, SOURCE, this.http);
+    return this.ownerToken;
+  }
+
+  private async post(member: string, path: string, body: unknown, accept?: (status: number) => boolean) {
+    const url = `${this.config.baseUrl}${path}`;
+    const owner = await this.owner();
+    return await adapterStep(
+      member,
+      () =>
+        this.http(url, {
+          method: "POST",
+          headers: { authorization: `Bearer ${owner}`, "content-type": "application/json" },
+          redirect: "manual",
+          body: JSON.stringify(body),
+        }),
+      { request: { method: "POST", url }, ...(accept ? { accept } : {}) }
+    );
+  }
+
+  /** The client's request: a session for one stream of the fixture source. The answer is returned as the server gave it. */
+  async open(stream: string, redirectUri: string = this.config.redirectUri) {
+    const response = await this.post(
+      "authorization.privacy-open",
+      "/pdpp/v1/authorize",
+      {
+        client_id: this.config.clientId,
+        redirect_uri: redirectUri,
+        response_type: "code",
+        state: PRIVACY_STATE,
+        code_challenge: createHash("sha256").update(this.verifier).digest("base64url"),
+        code_challenge_method: "S256",
+        authorization_details: [
+          {
+            type: DATA_ACCESS_TYPE,
+            source: { id: SOURCE },
+            purpose_code: this.config.purposeCode,
+            access_mode: "continuous",
+            streams: [{ name: stream, fields: [SELECTION_FIXTURE.floor] }],
+          },
+        ],
+      },
+      () => true
+    );
+    const body = object(await json(response));
+    return { response, body, sessionId: text(body.session_id) };
+  }
+
+  /** The owner's review, answered as the server answers it: a refusal is data here, the private ineligibility. */
+  async review(sessionId: string) {
+    const owner = await this.owner();
+    const url = `${this.config.baseUrl}/pdpp/v1/authorize/${encodeURIComponent(sessionId)}/review`;
+    const response = await this.http(url, { headers: { authorization: `Bearer ${owner}` }, redirect: "manual" });
+    return { status: response.status, body: object(await json(response)) };
+  }
+
+  /** The owner's denial; the server answers with the callback it sends the client. */
+  async deny(sessionId: string): Promise<string | undefined> {
+    const response = await this.post(
+      "authorization.privacy-deny",
+      `/pdpp/v1/authorize/${encodeURIComponent(sessionId)}/deny`,
+      {}
+    );
+    return text(object(await json(response)).redirect_uri);
+  }
+
+  /** The owner's approval of exactly what the review showed; the server answers with the callback carrying the code. */
+  async approve(sessionId: string, digest: string): Promise<string | undefined> {
+    const response = await this.post(
+      "authorization.privacy-approve",
+      `/pdpp/v1/authorize/${encodeURIComponent(sessionId)}/approve`,
+      { review_digest: digest }
+    );
+    return text(object(await json(response)).redirect_uri);
+  }
+
+  /** The client's redemption of a code, with or without its PKCE proof. */
+  async redeem(code: string, withVerifier: boolean): Promise<SelectionOutcome> {
+    const url = `${this.config.baseUrl}/pdpp/v1/token`;
+    const response = await this.http(url, {
+      method: "POST",
+      headers: { "content-type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({
+        grant_type: "authorization_code",
+        code,
+        client_id: this.config.clientId,
+        redirect_uri: this.config.redirectUri,
+        ...(withVerifier ? { code_verifier: this.verifier } : {}),
+      }).toString(),
+    });
+    return await outcomeOf(response, { method: "POST", url, headerNames: ["content-type"] });
+  }
+}
+
+/** What the client sees when the owner session ends in refusal: the callback the server sent, with the client's state. */
+function denialTranscript(callback: string): Transcript {
+  const url = new URL(callback);
+  return {
+    status: 302,
+    headers: { location: callback },
+    body: null,
+    callback: Object.fromEntries(url.searchParams),
+    requestState: PRIVACY_STATE,
+    transactionStates: [],
+  };
+}
+
+/** What the client's request got back, with the values that differ per transaction named as correlation. */
+function openedTranscript(opened: { response: Response; body: Json }): Transcript {
+  const headers = headersOf(opened.response);
+  const values = (["session_id", "expires_at"] as const).flatMap((name) => {
+    const value = text(opened.body[name]);
+    return value === undefined ? [] : [{ path: ["body", name] as ["body", string], value }];
+  });
+  return {
+    status: opened.response.status,
+    headers,
+    body: opened.body,
+    requestState: PRIVACY_STATE,
+    transactionStates: [],
+    responseCorrelation: {
+      ...(headers.date === undefined ? {} : { date: headers.date }),
+      ...(headers["request-id"] === undefined ? {} : { requestId: headers["request-id"] }),
+      transactionValues: values,
+    },
+  };
+}
+
+interface Refusal {
+  readonly denial: Transcript;
+  readonly events: readonly ReviewEvent[];
+}
+
+/**
+ * One interactive authorization the owner ends: the client's request, the owner's review, then the owner's denial.
+ * The private ineligibility is explained to the owner when the review refuses; the same denial ends the session.
+ */
+async function refusedFlow(config: VanaPrivacyConfig, http: Fetch, stream: string): Promise<Refusal | undefined> {
+  const flow = new Flow(config, http);
+  const opened = await flow.open(stream);
+  if (opened.response.status !== 201 || !opened.sessionId) {
+    return;
+  }
+  const events: ReviewEvent[] = [{ kind: "client", transcript: openedTranscript(opened) }, { kind: "owner-authenticated" }];
+  const reviewed = await flow.review(opened.sessionId);
+  if (stream === UNDECLARED_STREAM) {
+    const explained = text(reviewed.body.error_description) ?? text(reviewed.body.message);
+    if (reviewed.status !== 403 || !explained) {
+      return;
+    }
+    events.push({ kind: "owner-eligibility-explained", text: explained });
+  } else if (reviewed.status !== 200) {
+    return;
+  }
+  const callback = await flow.deny(opened.sessionId);
+  if (!callback) {
+    return;
+  }
+  const denial = denialTranscript(callback);
+  events.push({ kind: "owner-interaction-completed" }, { kind: "client", transcript: denial });
+  return { denial, events };
+}
+
+/** One ordinary authorization the owner approved, with the instance the owner's review named; its code is not yet redeemed. */
+async function approvedFlow(config: VanaPrivacyConfig, http: Fetch) {
+  const flow = new Flow(config, http);
+  const opened = await flow.open(SELECTION_FIXTURE.stream);
+  if (opened.response.status !== 201 || !opened.sessionId) {
+    return;
+  }
+  const reviewed = await flow.review(opened.sessionId);
+  const review = object(reviewed.body.review);
+  const digest = text(review.review_digest);
+  const [shown] = Array.isArray(object(review.data).streams) ? (object(review.data).streams as unknown[]) : [];
+  const [instance] = Array.isArray(object(shown).instance_ids) ? (object(shown).instance_ids as unknown[]) : [];
+  if (reviewed.status !== 200 || !digest || typeof instance !== "string") {
+    return;
+  }
+  const callback = await flow.approve(opened.sessionId, digest);
+  const code = callback ? new URL(callback).searchParams.get("code") : null;
+  if (!(callback && code)) {
+    return;
+  }
+  return { flow, callback, code, instance };
+}
+
+/** The privacy fixture: paired refusals, their owner-surface order, and one approved result. */
+export function vanaAuthorizationPrivacyFixture(
+  config: VanaPrivacyConfig,
+  http: Fetch = fetch
+): () => Promise<PrivacyFixture | null> {
+  let captured: Promise<PrivacyFixture | null> | undefined;
+  const capture = async (): Promise<PrivacyFixture | null> => {
+    // Sequential: each flow is one owner's interaction, and the pair must not interleave.
+    const declined = await refusedFlow(config, http, SELECTION_FIXTURE.stream);
+    const ineligible = await refusedFlow(config, http, UNDECLARED_STREAM);
+    const approved = await approvedFlow(config, http);
+    const granted = approved && (await approved.flow.redeem(approved.code, true));
+    const result: PrivacyFixture = {
+      ...(declined && ineligible
+        ? {
+            declined: declined.denial,
+            ineligible: ineligible.denial,
+            reviewBoundary: { declined: declined.events, ineligible: ineligible.events },
+          }
+        : {}),
+      ...(approved && granted?.status === 200
+        ? {
+            successful: {
+              tokenResponse: granted.body,
+              approved: { sourceId: SOURCE, stream: SELECTION_FIXTURE.stream, instanceId: approved.instance },
+              // Streams of the same source and instance that the owner was never asked about and the grant omits.
+              unapproved: [SELECTION_FIXTURE.optional, SELECTION_FIXTURE.dateTime],
+            },
+          }
+        : {}),
+    };
+    return Object.keys(result).length > 0 ? result : null;
+  };
+  return () => {
+    captured ??= capture();
+    return captured;
+  };
+}
+
+function redirectResponse(response: Response, body: unknown): RedirectResponse {
+  const location = response.headers.get("location");
+  return {
+    status: response.status,
+    ...(location ? { location } : {}),
+    // A refusal the server decoded: an OAuth error code in a 4xx answer.
+    ...(typeof object(body).error === "string" ? { decodedDecision: true } : {}),
+  };
+}
+
+/**
+ * The authorization endpoint's answers to one request sent with the registered callback and with an unregistered
+ * one. The registered flow runs to the owner's approval, whose callback is the redirect the client receives; the
+ * unregistered request is answered by the server directly and never reaches an owner. The server publishes no
+ * pushed-request route, so this is the one entry point.
+ */
+export function vanaRedirectValidation(config: VanaPrivacyConfig, http: Fetch = fetch): () => Promise<RedirectTraces | null> {
+  return async () => {
+    const flow = new Flow(config, http);
+    const registered = await flow.open(SELECTION_FIXTURE.stream);
+    if (registered.response.status !== 201 || !registered.sessionId) {
+      return null;
+    }
+    const reviewed = await flow.review(registered.sessionId);
+    const digest = text(object(reviewed.body.review).review_digest);
+    const callback = reviewed.status === 200 && digest ? await flow.approve(registered.sessionId, digest) : undefined;
+    if (!callback) {
+      return null;
+    }
+    const unregistered = await flow.open(SELECTION_FIXTURE.stream, UNREGISTERED_CALLBACK);
+    return [
+      {
+        entry: "authorization-endpoint",
+        registered: {
+          redirectUri: config.redirectUri,
+          responses: [
+            redirectResponse(registered.response, registered.body),
+            { status: 302, location: callback, decodedDecision: true },
+          ],
+        },
+        unregistered: {
+          redirectUri: UNREGISTERED_CALLBACK,
+          responses: [redirectResponse(unregistered.response, unregistered.body)],
+        },
+      },
+    ];
+  };
+}
+
+/** The ordinary result delivery: the callback, the redemption with the client's proof, and a fresh code redeemed without it. */
+export function vanaResultDelivery(config: VanaPrivacyConfig, http: Fetch = fetch): () => Promise<ResultDelivery | null> {
+  return async () => {
+    const withProof = await approvedFlow(config, http);
+    const other = await approvedFlow(config, http);
+    if (!(withProof && other)) {
+      return null;
+    }
+    const withoutProof = await other.flow.redeem(other.code, false);
+    return {
+      callback: Object.fromEntries(new URL(withProof.callback).searchParams),
+      kind: "public",
+      proofsPresent: ["code_verifier"],
+      withProof: await withProof.flow.redeem(withProof.code, true),
+      withoutProof,
+    };
+  };
+}

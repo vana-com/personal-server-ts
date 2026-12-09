@@ -18,6 +18,7 @@ import { vanaFamiliesWithSetup } from "./vana-ps-families.ts";
 import { vanaInapplicable } from "./vana-ps-inapplicable.ts";
 import { vanaOperatorHttpFixture } from "./vana-ps-http.ts";
 import { vanaHostedClientIdentity } from "./vana-ps-hosted-identity.ts";
+import { vanaAuthorizationPrivacyFixture, vanaRedirectValidation, vanaResultDelivery } from "./vana-ps-privacy.ts";
 import { vanaClockFixtures, vanaLifecycleDeployment } from "./vana-ps-lifecycle.ts";
 import { vanaRecordOperatorFixture } from "./vana-ps-operator.ts";
 import { OwnerPage, vanaEnvelopeConsentFixture } from "./vana-ps-page.ts";
@@ -171,6 +172,20 @@ export function createVanaTarget(configPath: string, env: NodeJS.ProcessEnv = pr
     seed,
     recordOperator
   );
+  // Privacy captures and the callback and result-delivery traces: the server's own answers to ordinary authorizations.
+  const privacy = {
+    baseUrl: config.baseUrl,
+    clientId: config.clientId,
+    ownerBootstrapToken: config.ownerBootstrapToken,
+    purposeCode,
+    redirectUri: config.redirectUri,
+  };
+  const redirectValidation = vanaRedirectValidation(privacy);
+  const resultDelivery = vanaResultDelivery(privacy);
+  const selectionWithTraces: typeof selectionFixture = async () => {
+    const fixture = await selectionFixture();
+    return fixture && { redirectValidation, resultDelivery, ...fixture };
+  };
   // The envelope consent fixture is read from Account's page, so it exists only when the run drives that page.
   const envelope = page
     ? {
@@ -216,6 +231,7 @@ export function createVanaTarget(configPath: string, env: NodeJS.ProcessEnv = pr
     resourceReferenceFixture: vanaResourceReferenceFixture(seedKit),
     ...envelope,
     ...renderMembers,
+    authorizationPrivacyFixture: vanaAuthorizationPrivacyFixture(privacy),
     selectionCapabilitiesArePrivate,
     ...(applicability ? { applicability } : {}),
     declarations: { inapplicable: vanaInapplicable },
@@ -246,7 +262,7 @@ export function createVanaTarget(configPath: string, env: NodeJS.ProcessEnv = pr
     }),
     passiveOperatorEvidence: passive.read,
     recordOperatorFixture: recordOperator,
-    selectionFixture: withMinimumRefusal(selectionFixture, { sourceId: config.sourceId }),
+    selectionFixture: withMinimumRefusal(selectionWithTraces, { sourceId: config.sourceId }),
     // The preset the launcher declares on the deployment's source (scripts/vana-target.sh, spotify.json).
     selectionPresetForControl: "basic",
     setup: async () => {
