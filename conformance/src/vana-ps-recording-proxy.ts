@@ -18,6 +18,8 @@ export interface RecordedExchange {
   readonly requestHeaders: IncomingHttpHeaders;
   readonly requestBody: Buffer;
   readonly receivedAt: number;
+  /** When the proxy sent the request on to the upstream server. Absent until it did (a held request waits). */
+  readonly forwardedAt?: number;
   /** Absent until the upstream answered. */
   readonly status?: number;
   readonly responseHeaders?: IncomingHttpHeaders;
@@ -62,6 +64,7 @@ export async function startRecordingProxy(upstream: string | (() => string), por
       };
       log.push(entry);
       const forward = () => {
+        entry.forwardedAt = Date.now();
         const target = new URL(typeof upstream === "string" ? upstream : upstream());
         const out = httpRequest(
           { host: target.hostname, port: target.port, method, path, headers: req.headers },

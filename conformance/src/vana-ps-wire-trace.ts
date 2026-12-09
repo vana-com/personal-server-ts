@@ -10,7 +10,11 @@
 //     through the proxy, which keeps the request and the product's answer byte for byte.
 //   - Every claim in the trace is read back from that recording: method, URL, form, status and the error the product
 //     named. A request's client-side record and its AS-side record are the same exchange (the kit is the client).
-//   - Times are the proxy's own clock, one timeline for issuance, disabling, requests and approval.
+//   - Times are the proxy's own clock, one timeline for issuance, disabling, requests and approval. The client's send
+//     time is when the request reached the proxy; the product's receipt time is when the proxy forwarded it on. A
+//     request the proxy has no forward time for is left out, which makes the trace unusable rather than copied.
+//   - The trace names the request target as observed (path as sent, query values removed), never a canonical route.
+//   - The only product text that enters the trace is an OAuth error code from a fixed list.
 //   - Credentials enter the trace as SHA-256 digests only; the tokens stay in this module's memory.
 //
 // Not supplied, because no ordinary route returns it: the AS's retained revocation requests and instruction records
@@ -68,6 +72,35 @@ function jsonObject(body: Buffer | undefined): Record<string, unknown> {
     return {};
   }
 }
+
+/** The OAuth error codes (RFC 6749 5.2, RFC 9449, RFC 6750) the trace may carry. No other product text enters it. */
+const ERROR_CODES: ReadonlySet<string> = new Set([
+  "access_denied",
+  "invalid_client",
+  "invalid_dpop_proof",
+  "invalid_grant",
+  "invalid_request",
+  "invalid_scope",
+  "invalid_token",
+  "server_error",
+  "temporarily_unavailable",
+  "unauthorized_client",
+  "unsupported_grant_type",
+  "use_dpop_nonce",
+]);
+
+/** The observed request target: the path as sent, each query value removed (a value can carry a credential). */
+function observedUrl(exchange: RecordedExchange, origin: string): string {
+  const at = exchange.path.indexOf("?");
+  const query = at === -1 ? "" : exchange.path.slice(at + 1);
+  const names = [...new URLSearchParams(query).keys()];
+  const redacted = names.length === 0 ? "" : `?${names.map((name) => `${encodeURIComponent(name)}=`).join("&")}`;
+  return `${new URL(origin).origin}${LIFECYCLE_PATH}${redacted}`;
+}
+
+/** A recorded POST whose path, exactly as sent and ignoring the query, is the lifecycle endpoint. */
+export const isLifecycleRequest = (exchange: RecordedExchange): boolean =>
+  exchange.method === "POST" && exchange.path.split("?")[0] === LIFECYCLE_PATH;
 
 const headerText = (value: string | string[] | undefined) => (Array.isArray(value) ? value.join(", ") : (value ?? ""));
 
@@ -139,8 +172,9 @@ export function traceFromRecording(facts: RecordingFacts): LifecycleWireTrace {
   const decisions: LifecycleWireTrace["decisions"][number][] = [];
   const egress: LifecycleWireTrace["egress"][number][] = [];
   for (const exchange of facts.exchanges) {
-    if (exchange.method !== "POST" || new URL(exchange.path, facts.origin).pathname !== LIFECYCLE_PATH) continue;
-    if (exchange.status === undefined || exchange.respondedAt === undefined) continue;
+    if (!isLifecycleRequest(exchange)) continue;
+    // Without the proxy's own forward time the product's receipt time is unknown, and no other time stands in for it.
+    if (exchange.status === undefined || exchange.respondedAt === undefined || exchange.forwardedAt === undefined) continue;
     const { form, token } = formOf(exchange);
     const known = token === undefined ? undefined : byToken.get(token);
     // A request whose credential the kit never held has no independent credential record, so it cannot be judged.
@@ -148,7 +182,7 @@ export function traceFromRecording(facts: RecordingFacts): LifecycleWireTrace {
     const claims: WireClaims = {
       method: "POST",
       operation: form.report !== undefined || form.disposition !== undefined ? "write" : "query",
-      url: new URL(LIFECYCLE_PATH, facts.origin).href,
+      url: observedUrl(exchange, facts.origin),
       form,
     };
     const body = jsonObject(exchange.responseBody);
@@ -163,9 +197,9 @@ export function traceFromRecording(facts: RecordingFacts): LifecycleWireTrace {
     decisions.push({
       ...record,
       origin: "ordinary-request",
-      receivedAt: exchange.receivedAt,
+      receivedAt: exchange.forwardedAt,
       status: exchange.status,
-      ...(typeof body.error === "string" && { error: body.error }),
+      ...(typeof body.error === "string" && ERROR_CODES.has(body.error) && { error: body.error }),
       ...(decodedAnswer(exchange, form.grantIds ?? []) && { decoded: true }),
     });
   }
@@ -188,36 +222,55 @@ export function traceFromRecording(facts: RecordingFacts): LifecycleWireTrace {
   };
 }
 
-/** The proxy's time for the first exchange on `path` recorded at or after `from`, once the product had answered 200. */
-function answeredAt(proxy: RecordingProxy, from: number, path: string): number | undefined {
-  return proxy
+/**
+ * The one recorded owner transaction that disabled `grantId` for `clientId`: a POST to the disable route at or after
+ * `from` whose own request names that client and grant, and which the product answered 200. Several such records, or
+ * none, leave the action unproven (undefined). Returns the record's id and its answer time.
+ */
+function ownerDisable(
+  proxy: RecordingProxy,
+  from: number,
+  clientId: string,
+  grantId: string
+): { readonly id: number; readonly respondedAt: number } | undefined {
+  const matches = proxy
     .exchanges()
     .slice(from)
-    .find((exchange) => new URL(exchange.path, "http://proxy.invalid").pathname === path && exchange.status === 200)
-    ?.respondedAt;
+    .filter((exchange) => {
+      if (exchange.method !== "POST" || exchange.path.split("?")[0] !== DISABLE_PATH || exchange.status !== 200) return false;
+      const sent = jsonObject(exchange.requestBody);
+      return sent.client_id === clientId && Array.isArray(sent.grant_ids) && sent.grant_ids.includes(grantId);
+    });
+  const [only] = matches;
+  return matches.length === 1 && only?.respondedAt !== undefined ? { id: only.id, respondedAt: only.respondedAt } : undefined;
 }
 
 /**
- * The token endpoint's 200 answer that carried `token`, read for what it shows: when it was complete, whether the
- * client authenticated (a client secret, assertion or Authorization header makes it confidential) and whether the
- * credential is proof-bound (a DPoP header or token type). Undefined when the recording holds no such answer.
+ * The token endpoint's one 200 answer whose parsed JSON `access_token` is exactly `token`, read for what it shows: when
+ * it was complete, whether the client authenticated (a client secret, assertion or Authorization header makes it
+ * confidential) and whether the credential is proof-bound (a DPoP header or token type). Text that merely contains the
+ * token does not count. Undefined when the recording holds no such answer, or more than one, so the issuing
+ * transaction is unambiguous; `transactionId` names it.
  */
 function issuanceOf(proxy: RecordingProxy, token: string) {
-  const exchange = proxy
+  const matches = proxy
     .exchanges()
-    .find(
+    .filter(
       (candidate) =>
-        new URL(candidate.path, "http://proxy.invalid").pathname === TOKEN_PATH &&
+        candidate.method === "POST" &&
+        candidate.path.split("?")[0] === TOKEN_PATH &&
         candidate.status === 200 &&
-        text(candidate.responseBody).includes(token)
+        jsonObject(candidate.responseBody).access_token === token
     );
-  if (exchange?.respondedAt === undefined) return undefined;
+  const [exchange] = matches;
+  if (matches.length !== 1 || exchange?.respondedAt === undefined) return undefined;
   const params = new URLSearchParams(text(exchange.requestBody));
   const authenticated =
     exchange.requestHeaders.authorization !== undefined || params.has("client_secret") || params.has("client_assertion");
   const proofBound =
     exchange.requestHeaders.dpop !== undefined || String(jsonObject(exchange.responseBody).token_type).toLowerCase() === "dpop";
   return {
+    transactionId: `exchange-${exchange.id}`,
     issuedAt: exchange.respondedAt,
     clientType: authenticated ? ("confidential" as const) : ("public" as const),
     proofBound,
@@ -312,8 +365,10 @@ async function driveAndRecord(
   // The owner disables A's tokens before A's token is ever presented; the client then presents it.
   const mark = proxy.exchanges().length;
   await disableToken(lost.accessToken);
-  const disabledAt = answeredAt(proxy, mark, DISABLE_PATH);
-  if (disabledAt === undefined) throw unusable("The recording holds no 200 answer from the owner's disable route.");
+  const disable = ownerDisable(proxy, mark, lostBeforeDisable.clientId, lostBeforeDisable.grantIds[0] ?? lost.grantId);
+  if (disable === undefined)
+    throw unusable("The recording holds no single 200 answer from the owner's disable route for this client and grant.");
+  const disabledAt = disable.respondedAt;
   const credentials: (KnownCredential & { readonly proofBound: boolean })[] = [
     liveCredential,
     { ...lostBeforeDisable, disabledAt },
@@ -350,9 +405,7 @@ async function driveAndRecord(
   // The kit sends no proof and no client assertion, so a proof-bound credential could not be judged here.
   if (credentials.some((held) => held.proofBound)) throw unusable("A credential was issued bound to a proof key; the kit sends no proofs.");
   const exchanges = proxy.exchanges().slice(start);
-  const sent = exchanges.filter(
-    (exchange) => exchange.method === "POST" && new URL(exchange.path, origin).pathname === LIFECYCLE_PATH
-  );
+  const sent = exchanges.filter(isLifecycleRequest);
   const trace = traceFromRecording({ exchanges, origin, credentials, approvals, proofWindowMs: 0 });
   if (trace.decisions.length !== sent.length)
     throw unusable("A lifecycle request in the recording has no recorded answer or names a credential the kit did not hold.");

@@ -26,10 +26,11 @@ function lifecycle(fields: readonly (readonly [string, string])[], status: numbe
     requestHeaders: { "content-type": "application/x-www-form-urlencoded" },
     requestBody: Buffer.from(new URLSearchParams(fields.map(([k, v]) => [k, v])).toString()),
     receivedAt: clock,
+    forwardedAt: clock + 2,
     status,
     responseHeaders: {},
     responseBody: Buffer.from(JSON.stringify(answer)),
-    respondedAt: clock + 1,
+    respondedAt: clock + 3,
   };
 }
 const assessment = (grant: string) => ({ grants: [{ grant_id: grant, read_state: "active", held_data: "permitted" }] });
@@ -145,7 +146,7 @@ test("a 500 or an authentication refusal is not credited as the decoded answer t
 // The driver is exercised against a stand-in server that records what it receives, as the proxy does, and answers each
 // route as the scenario says. These tests check what the kit does with a route that fails, not what any product does.
 type Route = (fields: URLSearchParams) => { status: number; body: unknown };
-async function scenario(options: { disable?: Route; token?: (token: string) => boolean; recover?: { status: number; body: unknown }; transportFailure?: boolean }) {
+async function scenario(options: { disable?: Route; token?: (token: string) => boolean; recover?: { status: number; body: unknown }; transportFailure?: boolean; disabledGrant?: string; disableTwice?: boolean }) {
   const exchanges: RecordedExchange[] = [];
   let id = 0;
   let now = 5_000;
@@ -173,6 +174,7 @@ async function scenario(options: { disable?: Route; token?: (token: string) => b
         requestHeaders: request.headers,
         requestBody: body,
         receivedAt: received,
+        forwardedAt: received,
         status: reply.status,
         responseHeaders: {},
         responseBody: Buffer.from(JSON.stringify(reply.body)),
@@ -193,6 +195,7 @@ async function scenario(options: { disable?: Route; token?: (token: string) => b
       requestHeaders: {},
       requestBody: Buffer.from("grant_type=authorization_code"),
       receivedAt: now,
+      forwardedAt: now,
       status: 200,
       responseHeaders: {},
       responseBody: Buffer.from(JSON.stringify({ access_token: token, grant_id: grantId })),
@@ -212,7 +215,9 @@ async function scenario(options: { disable?: Route; token?: (token: string) => b
     disableToken: async () => {
       if (options.transportFailure) throw new Error("not used");
       // The disable request reaches the server (and the recording) unless the scenario says it did not.
-      if (options.disable) await fetch(new URL("/pdpp/v1/owner/lifecycle/disable-tokens", origin), { method: "POST", body: "x" });
+      const sendDisable = () => fetch(new URL("/pdpp/v1/owner/lifecycle/disable-tokens", origin), { method: "POST", body: JSON.stringify({ client_id: "c", grant_ids: [options.disabledGrant ?? "g-lost"] }) });
+      if (options.disable) await sendDisable();
+      if (options.disable && options.disableTwice) await sendDisable();
     },
     recoveryProbe: { inventory: async () => ["g-lost"] },
     recover: async () => {
@@ -261,6 +266,86 @@ test("a complete scenario yields a usable trace whose binding and client type co
     assert.equal(trace.controls.every((control) => control.clientType === "public"), true);
     assert.deepEqual(trace.controls.find((control) => control.kind === "recovery")?.grantIds, ["g-lost"]);
     assert.equal(trace.approvals.length, 1);
+  } finally {
+    await run.close();
+  }
+});
+
+// Round 2 review findings.
+const ownLeg = (trace: ReturnType<typeof traceFromRecording>) => ({ sent: trace.egress[0]?.sentAt, received: trace.decisions[0]?.receivedAt });
+
+test("the client's send time and the product's receipt time come from different recorded legs", () => {
+  const [first] = recorded();
+  assert.ok(first);
+  const held = { ...first, receivedAt: 2_000, forwardedAt: 2_500, respondedAt: 2_600 };
+  const trace = traceFromRecording({ exchanges: [held], origin: ORIGIN, credentials: [live], approvals: [], proofWindowMs: 0 });
+  assert.deepEqual(ownLeg(trace), { sent: 2_000, received: 2_500 });
+});
+
+test("a request with no recorded forward time is left out, never given the ingress time", () => {
+  const [first] = recorded();
+  assert.ok(first);
+  const { forwardedAt: _omitted, ...unforwarded } = first;
+  const trace = traceFromRecording({ exchanges: [unforwarded], origin: ORIGIN, credentials: [live], approvals: [], proofWindowMs: 0 });
+  assert.deepEqual([trace.decisions.length, trace.egress.length], [0, 0]);
+});
+
+test("the trace names the observed target with query values removed, so a query makes the route unmatched", () => {
+  const [first] = recorded();
+  assert.ok(first);
+  const withQuery = { ...first, path: "/pdpp/v1/grant-lifecycle?access_token=secret-value&x=1" };
+  const trace = traceFromRecording({ exchanges: [withQuery], origin: ORIGIN, credentials: [live], approvals: [], proofWindowMs: 0 });
+  const url = trace.decisions[0]?.claims.url;
+  assert.equal(url, `${ORIGIN}/pdpp/v1/grant-lifecycle?access_token=&x=`);
+  assert.equal(JSON.stringify(trace).includes("secret-value"), false);
+  assert.ok(evaluateWire(trace, EXPECTED, "invalid-request").problems.length > 0);
+});
+
+test("a path that only normalizes to the lifecycle route is not treated as that route", () => {
+  const [first] = recorded();
+  assert.ok(first);
+  const odd = { ...first, path: "/pdpp/v1/x/../grant-lifecycle" };
+  const trace = traceFromRecording({ exchanges: [odd], origin: ORIGIN, credentials: [live], approvals: [], proofWindowMs: 0 });
+  assert.equal(trace.decisions.length, 0);
+});
+
+test("raw product error text never enters the trace; only a listed OAuth error code does", () => {
+  const exchanges = recorded();
+  exchanges[2] = lifecycle([["token", "tok-live"]], 400, { error: "leaked tok-live and an email", error_description: "secret detail" });
+  exchanges[3] = lifecycle([["token", "tok-live"], ["grant_id", "g-live"], ["token_type_hint", "x"]], 400, { error: "invalid_request", error_description: "secret detail" });
+  const trace = traceFromRecording({ exchanges, origin: ORIGIN, credentials: [live], approvals: [], proofWindowMs: 0 });
+  assert.equal(trace.decisions[2]?.error, undefined);
+  assert.equal(trace.decisions[3]?.error, "invalid_request");
+  assert.equal(JSON.stringify(trace).includes("secret detail"), false);
+  assert.equal(JSON.stringify(trace).includes("leaked"), false);
+});
+
+// Issuance and the owner's action are read from single recorded transactions.
+test("text that merely contains a token in a token answer does not issue that credential", async () => {
+  const exchanges: RecordedExchange[] = [];
+  const proxy = { exchanges: () => exchanges } as never;
+  const answer = (body: string): RecordedExchange => ({
+    id: exchanges.length, method: "POST", path: "/pdpp/v1/token", requestHeaders: {}, requestBody: Buffer.from(""),
+    receivedAt: 1, forwardedAt: 1, status: 200, responseBody: Buffer.from(body), respondedAt: 2,
+  });
+  exchanges.push(answer(JSON.stringify({ access_token: "other", note: "tok-live" })), answer("tok-live as plain text"));
+  const run = wireTraceFor({ baseUrl: "http://127.0.0.1:1", proxy }, { issue: async () => ({ accessToken: "tok-live", clientId: "c", grantId: "g" }), introspect: async () => ({ active: true, grant_id: "g", client_id: "c" }), disableToken: async () => undefined, recoveryProbe: { inventory: async () => [] }, recover: async () => ({ status: 200, body: {} }), read: async () => 403 } as never);
+  await assert.rejects(run(), /no token answer that issued a credential/);
+});
+
+test("an owner disable answered for a different grant is not the action being judged", async () => {
+  const run = await scenario({ disable: () => ({ status: 200, body: {} }), disabledGrant: "g-other" });
+  try {
+    await assert.rejects(run.trace(), /no single 200 answer from the owner's disable route for this client and grant/);
+  } finally {
+    await run.close();
+  }
+});
+
+test("two recorded disable answers for the grant leave the action unproven", async () => {
+  const run = await scenario({ disable: () => ({ status: 200, body: {} }), disableTwice: true });
+  try {
+    await assert.rejects(run.trace(), /no single 200 answer from the owner's disable route/);
   } finally {
     await run.close();
   }
