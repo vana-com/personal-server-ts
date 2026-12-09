@@ -225,14 +225,15 @@ function observeInPage(): PageObservation {
   const purpose = find("pdpp-purpose");
   const code = find("pdpp-purpose-code");
   // The purpose sentence alone: the page adds the code chip and, for a purpose outside the registry, a status note.
-  const note = find("pdpp-purpose-unregistered");
-  const purposeText = purpose
-    ? (purpose.textContent ?? "")
-        .replace(code?.textContent ?? "\u0000", "")
-        .replace(note?.textContent ?? "\u0000", "")
-        .replace(/\s+/gu, " ")
-        .trim()
-    : null;
+  // The page puts the code chip inside a "Purpose ID:" label; the label goes with it.
+  let purposeText: string | null = null;
+  if (purpose) {
+    const sentence = purpose.cloneNode(true) as Element;
+    const chip = sentence.querySelector('[data-testid="pdpp-purpose-code"]');
+    (chip?.parentElement && chip.parentElement !== sentence ? chip.parentElement : chip)?.remove();
+    sentence.querySelector('[data-testid="pdpp-purpose-unregistered"]')?.remove();
+    purposeText = (sentence.textContent ?? "").replace(/\s+/gu, " ").trim();
+  }
   const trust = find("pdpp-trust-indicator");
   const review = find("pdpp-consent-review");
   const firstView = [...(review?.querySelectorAll("p") ?? [])]
@@ -505,7 +506,8 @@ export class OwnerPage {
     }
     const customize = page.locator('[data-testid="pdpp-customize"]');
     if ((await customize.count()) > 0 && !(await customize.evaluate((element) => element.open))) {
-      await page.locator('[data-testid="pdpp-customize"] summary').click();
+      // The disclosure's own summary: the direct child. Sections inside it carry summaries of their own.
+      await page.locator('[data-testid="pdpp-customize"] > summary').click();
     }
     if (this.#config.fault === "strip-held-data") {
       await page.evaluate(stripHeldDataInPage, undefined);
@@ -571,7 +573,16 @@ export class OwnerPage {
           ended = { kind: "answered", status: decisionAnswer.status, body: decisionAnswer.body };
         }
       }
-      ended ??= { kind: "refused", reason: "the page did not return the owner to the app" };
+      if (ended === undefined) {
+        // Say what the page showed instead, so the product team sees why the owner was not sent on.
+        const shown = await page
+          .evaluate(() => (document.body.innerText as string).replace(/\s+/gu, " ").trim().slice(0, 240), undefined)
+          .catch(() => "");
+        ended = {
+          kind: "refused",
+          reason: `the page did not return the owner to the app${shown ? ` (it showed: ${shown})` : ""}`,
+        };
+      }
       await context.close().catch(() => undefined);
       const at = this.#open.indexOf(context);
       if (at >= 0) {

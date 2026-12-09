@@ -12,6 +12,8 @@
 #   --suite DIR       use an existing PDPP checkout (dependencies installed) instead of fetching one
 #   --allow-unpinned  accept that --suite checkout at a commit other than suite.env's
 #   --account DIR     use an installed unity-surfaces checkout at ACCOUNT_COMMIT instead of fetching one
+#   --rerun-failed PACK  run again only what is still open in the evidence pack PACK (an earlier run's evidence/
+#                     directory) and write the merged run to this run's evidence/ (the suite's fix loop)
 #
 # suite.env pins the suite, the Personal Server commit and the Account commit. Without --suite, the suite is fetched
 # once at PDPP_SUITE_COMMIT into ${PDPP_SUITE_CACHE:-~/.cache/pdpp-conformance}/<commit> and its dependencies are
@@ -39,12 +41,14 @@ out=
 suite_root=
 allow_unpinned=false
 account=
+rerun=
 while (( $# )); do
   case "$1" in
     --out) out=${2:?}; shift 2 ;;
     --suite) suite_root=${2:?}; shift 2 ;;
     --allow-unpinned) allow_unpinned=true; shift ;;
     --account) account=${2:?}; shift 2 ;;
+    --rerun-failed) rerun=${2:?}; shift 2 ;;
     *) printf 'Unsupported option: %s\n' "$1" >&2; exit 64 ;;
   esac
 done
@@ -126,6 +130,7 @@ rc=0
     --target "$conformance/src/vana-personal-server.ts" \
     --json "$out/report.json" --markdown "$out/report.md" \
     --assessment-json "$out/assessment.json" --assessment-markdown "$out/assessment.md" \
+    --evidence-pack "$out/evidence" ${rerun:+--rerun-failed "$rerun"} \
     > "$out/suite.stdout" 2> "$out/suite.stderr"
 ) || rc=$?
 

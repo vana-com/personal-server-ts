@@ -76,15 +76,15 @@ export const VANA_SERVER_LIMITS: readonly string[] = [
 
 /**
  * Whose state the acceptance of a source's declaration is on this server: the owner's. The authorization endpoint
- * checks only owner-independent facts in public (packages/core/src/pdpp/public-validation.ts:23-28 says the
- * declaration registry is per-owner state, so every check that needs the declaration runs later), and defers the
- * declaration-dependent checks to authenticated review, where a failure ends for the client in the same `access_denied`
- * as an owner decline (packages/core/src/pdpp-http/pdpp-auth.ts:1165-1172, at the commit pinned as PERSONAL_SERVER_COMMIT).
+ * checks only owner-independent facts in public (the declaration registry is per-owner state, so every check that
+ * needs the declaration runs later), and defers the declaration-dependent checks to authenticated review, where a
+ * failure ends for the client in the same `access_denied` as an owner decline. The source is worded without a path or
+ * line of the Personal Server's code: a published report names no private source file.
  */
 export const VANA_DECLARATION_ACCEPTANCE: NonNullable<AuthorizationFamily["declarationAcceptance"]> = {
   scope: "owner",
   source:
-    "Personal Server code: packages/core/src/pdpp/public-validation.ts:23-28 (the declaration registry is per-owner state) and packages/core/src/pdpp-http/pdpp-auth.ts:1165-1172 (declaration acceptance is checked in authenticated review, not on the authorization endpoint)",
+    "The Personal Server's declaration registry is per-owner state, and the server checks declaration acceptance in authenticated review, not on the authorization endpoint",
 };
 
 /** The client entry the family plays, because the deployment's client-facing step is outside it. */
@@ -193,13 +193,34 @@ async function openSession(
   const requested = requestedSource(parameters);
   const named =
     requested === undefined ? null : await mintOwnerToken(config.baseUrl, config.ownerBootstrapToken, requested, http);
-  const owner = named ?? (await ownerBearer(config, http));
-  const opened = await http(`${config.baseUrl}/pdpp/v1/authorize`, {
-    method: "POST",
-    headers: { authorization: `Bearer ${owner}`, "content-type": "application/json" },
-    redirect: "manual",
-    body: JSON.stringify(parameters),
-  });
+  const send = async (owner: string) =>
+    await http(`${config.baseUrl}/pdpp/v1/authorize`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${owner}`, "content-type": "application/json" },
+      redirect: "manual",
+      body: JSON.stringify(parameters),
+    });
+  let opened = await send(named ?? (await ownerBearer(config, http)));
+  let recoverySource: string | undefined;
+  if (requested === undefined && isRecoveryRequest(parameters) && opened.status === 400) {
+    // A lifecycle recovery request names grants, not a source. The server verifies each grant against the owner's
+    // token, which is scoped to one source, so the owner's surface tries the source of each grant this run opened a
+    // session for, as the owner's own ending does (endGrant). The first source whose token the server accepts decides.
+    for (const sourceId of new Set([...[...sessions.values()].map(({ source }) => source)])) {
+      // biome-ignore lint/performance/noAwaitInLoops: the next source is tried only when this one's token is refused
+      const token = await mintOwnerToken(config.baseUrl, config.ownerBootstrapToken, sourceId, http);
+      if (token === null) {
+        continue;
+      }
+      // biome-ignore lint/performance/noAwaitInLoops: the next source is tried only when this one's token is refused
+      const retried = await send(token);
+      opened = retried;
+      if (retried.status === 201) {
+        recoverySource = sourceId;
+        break;
+      }
+    }
+  }
   if (opened.status !== 201 && process.env.VANA_TRACE) {
     // VANA_TRACE=1: show the server's refusal, to tell it from an arrangement fault.
     process.stderr.write(
@@ -213,10 +234,17 @@ async function openSession(
   if (opened.status === 201 && typeof session?.session_id === "string") {
     sessions.set(session.session_id, {
       parameters,
-      source: named === null || requested === undefined ? config.sourceId : requested,
+      source: recoverySource ?? (named === null || requested === undefined ? config.sourceId : requested),
     });
   }
   return opened;
+}
+
+const GRANT_LIFECYCLE_TYPE = "https://pdpp.dev/grant-lifecycle";
+
+/** A lifecycle recovery request: its one authorization detail is of the grant-lifecycle type (Core 1802). */
+function isRecoveryRequest(parameters: Readonly<Record<string, unknown>>): boolean {
+  return rows(parameters.authorization_details).some((detail) => object(detail).type === GRANT_LIFECYCLE_TYPE);
 }
 
 /** The source a client's authorization request names in its first authorization detail, if it names one. */
@@ -337,9 +365,20 @@ function jsonOwnerReview(config: VanaFamilyConfig, http: Fetch, sessions: Sessio
       : { authorization: `Bearer ${owner}` };
     // The review is a product call: a refusal goes to the suite as the answer of `authorization.review`, which
     // attributes it by the duty Core places on the product at that step.
-    const reviewed = await adapterStep("authorization.review", () => http(reviewUrl, { headers, redirect: "manual" }), {
-      request: { method: "GET", url: `${reviewUrl.origin}${reviewUrl.pathname}` },
-    });
+    const reviewed = await adapterStep(
+      "authorization.review",
+      async () => {
+        const answered = await http(reviewUrl, { headers, redirect: "manual" });
+        if (!answered.ok && process.env.VANA_TRACE) {
+          // VANA_TRACE=1: show the server's refusal, to tell a product answer from an arrangement fault.
+          process.stderr.write(
+            `  GET ${reviewUrl.pathname} -> ${answered.status} ${(await answered.clone().text()).slice(0, 400)}\n`
+          );
+        }
+        return answered;
+      },
+      { request: { method: "GET", url: `${reviewUrl.origin}${reviewUrl.pathname}` } }
+    );
     const envelope = object(await reviewed.json().catch(() => undefined));
     const review = object(envelope.review);
     const digest = text(review.review_digest);
