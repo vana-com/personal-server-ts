@@ -270,6 +270,10 @@ function checkStream(stream: unknown, locked: boolean): PublicDetailValidation {
       return invalid(
         `stream '${name}' fields must be a non-empty list of unique names; '*' must appear alone`,
       );
+    // A dotted selector is not a top-level name under locked Core. That is
+    // a public shape error, independent of the owner's retained declaration.
+    if (locked && fields.some((field) => field.includes(".")))
+      return invalid(`stream '${name}' fields must use top-level names`);
   }
   if (locked && stream.fields === undefined && stream.view === undefined)
     // L1205: "MUST carry either `fields` or `view`".
