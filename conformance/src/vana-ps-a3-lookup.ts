@@ -1,7 +1,9 @@
 // Copyright The PDP-Connect Contributors
 // SPDX-License-Identifier: Apache-2.0
 //
-// `resourceReferenceFixture.independentLookup`: one connection of the seed source holds a referring record and the
+// A complete `resourceReferenceFixture` built from one seeded world, so every case that reads it sees the same records
+// and grants (RS-2 independent lookup, RS-23 client resolution and the RS-23 owner-scope case; the sync cases stay
+// Not run because no `sync` control is supplied). One connection of the seed source holds a referring record and the
 // one record it points at, in two streams. Three client grants over that connection are issued through the ordinary
 // authorize, review, approve and token journey, one stream-limited and one time-limited besides the target-only one:
 //
@@ -10,7 +12,8 @@
 //   - time-limited: the referring stream, and the target stream with the same terms but a window ending at
 //     2026-04-04T00:00:00Z, which excludes the target's instant (the `time` leg).
 //
-// Every row goes in through the owner ingest route and every grant comes from the grant journey. Handles are read
+// A fourth, unrestricted `allowed` grant covers both streams, and a second connection holds only a copy of the
+// referring record for the owner-scope case. Every row goes in through the owner ingest route and every grant comes from the grant journey. Handles are read
 // from the server's own introspection bindings, never mapped by position. A step the product refuses leaves the
 // whole addition out and the case stays Not run. The suite's own checks decide whether the grants the product
 // issued have the shape the case needs.
@@ -167,11 +170,11 @@ async function issue(
   };
 }
 
-/** The members this fixture adds to the base reference fixture. `target` and `referring` name the isolated pair. */
-export type IndependentLookupAddition = Pick<ResourceReferenceFixture, "independentLookup" | "referring" | "restricted" | "target">;
+/** The whole reference fixture, over the isolated pair. */
+export type IndependentLookupAddition = ResourceReferenceFixture;
 
 /**
- * Build the isolated pair and the three grants. Null when any step is refused, so the case stays Not run. The result
+ * Build the isolated pair, the second connection and the four grants. Null when any step is refused, so the case stays Not run. The result
  * is made once per run and shared, as one connection and three grants are all the case needs.
  */
 export function vanaIndependentLookup(
@@ -183,10 +186,12 @@ export function vanaIndependentLookup(
   const make = async (): Promise<IndependentLookupAddition | null> => {
     const owner = await kit.sourceOwner();
     const instance = owner ? await kit.openInstance(owner, "Independent lookup fixture") : null;
-    if (!(owner && instance)) {
+    const without = owner ? await kit.openInstance(owner, "Independent lookup fixture: target out of scope") : null;
+    if (!(owner && instance && without)) {
       return null;
     }
     const ref = { source_id: VANA_SEED_SOURCE_ID, stream: VANA_SEED_TARGET_STREAM, record_id: TARGET_ID };
+    const referringRow = { id: REFERRING_ID, data: { id: REFERRING_ID, label: "Independent lookup referrer", ref } };
     const stored =
       (await kit.ingest(
         owner,
@@ -194,9 +199,8 @@ export function vanaIndependentLookup(
         [{ id: TARGET_ID, data: { id: TARGET_ID, event_at: TARGET_INSTANT } }],
         VANA_SEED_TARGET_STREAM
       )) &&
-      (await kit.ingest(owner, instance.id, [
-        { id: REFERRING_ID, data: { id: REFERRING_ID, label: "Independent lookup referrer", ref } },
-      ]));
+      (await kit.ingest(owner, instance.id, [referringRow])) &&
+      (await kit.ingest(owner, without.id, [referringRow]));
     if (!stored) {
       return null;
     }
@@ -205,17 +209,31 @@ export function vanaIndependentLookup(
     const targetOnly = await issue(config, http, owner, instance.id, [{ ...target, until: UNTIL_INCLUDING }]);
     const sourceOnly = await issue(config, http, owner, instance.id, [referring]);
     const excluded = await issue(config, http, owner, instance.id, [referring, { ...target, until: UNTIL_EXCLUDING }]);
-    const targetHandle = targetOnly?.handleOf.get(VANA_SEED_TARGET_STREAM);
-    const sourceHandle = sourceOnly?.handleOf.get(VANA_SEED_STREAM);
-    const excludedHandle = excluded?.handleOf.get(VANA_SEED_STREAM);
-    if (!(targetOnly && sourceOnly && excluded && targetHandle && sourceHandle && excludedHandle)) {
+    const allowed = await issue(config, http, owner, instance.id, [referring, target]);
+    const handle = (granted: Granted | null, stream: string) => granted?.handleOf.get(stream);
+    const targetHandle = handle(targetOnly, VANA_SEED_TARGET_STREAM);
+    const sourceHandle = handle(sourceOnly, VANA_SEED_STREAM);
+    const excludedHandle = handle(excluded, VANA_SEED_STREAM);
+    const allowedHandle = handle(allowed, VANA_SEED_STREAM);
+    if (!(targetOnly && sourceOnly && excluded && allowed && targetHandle && sourceHandle && excludedHandle && allowedHandle)) {
+      return null;
+    }
+    // One target, one handle: every grant must name the target by the handle the target-only grant does. A product
+    // that mints a handle per grant leaves the fixture out rather than one the cases would judge on mismatched inputs.
+    if (handle(excluded, VANA_SEED_TARGET_STREAM) !== targetHandle || handle(allowed, VANA_SEED_TARGET_STREAM) !== targetHandle) {
       return null;
     }
     return {
+      allowed: { grant: allowed.grant, referringInstanceId: allowedHandle },
       independentLookup: {
         // What the seed wrote, narrowed to the fields the owner approved for the target stream.
         expectedData: { id: TARGET_ID, event_at: TARGET_INSTANT },
         targetOnly: targetOnly.grant,
+      },
+      ownerLookup: {
+        allowed: { accessToken: instance.scoped, referringInstanceId: instance.id },
+        restricted: { accessToken: without.scoped, referringInstanceId: without.id },
+        targetInstanceId: instance.id,
       },
       referring: { stream: VANA_SEED_STREAM, id: REFERRING_ID, field: "ref" },
       restricted: [
@@ -237,19 +255,12 @@ export function vanaIndependentLookup(
 }
 
 /**
- * The base reference fixture with the isolated pair's `referring`, `target` and `restricted` members and its
- * `independentLookup`. The other members are the base's. When the pair cannot be made the base is returned as it was.
+ * The isolated world's reference fixture when it can be made whole, otherwise the base fixture untouched. The two are
+ * never mixed: a case reading the result sees records and grants from one world.
  */
 export function withIndependentLookup(
   base: () => Promise<ResourceReferenceFixture | null>,
   lookup: () => Promise<IndependentLookupAddition | null>
 ): () => Promise<ResourceReferenceFixture | null> {
-  return async () => {
-    const fixture = await base();
-    if (!fixture) {
-      return fixture;
-    }
-    const addition = await lookup();
-    return addition ? { ...fixture, ...addition } : fixture;
-  };
+  return async () => (await lookup()) ?? base();
 }
