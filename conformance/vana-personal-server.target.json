@@ -202,7 +202,7 @@
       { "item": "multiple-http-contracts", "answer": false, "source": "explicit" },
       { "item": "non-expiring-tokens", "answer": false, "source": "explicit" },
       { "item": "multi-grant-credentials", "answer": false, "source": "explicit" },
-      { "item": "par", "answer": true, "source": "explicit" },
+      { "item": "par", "answer": false, "source": "explicit" },
       { "item": "expansions", "answer": false, "source": "explicit" },
       { "item": "multi-resource", "answer": true, "source": "explicit" },
       { "item": "signed-blob-redirect", "answer": false, "source": "explicit" },
