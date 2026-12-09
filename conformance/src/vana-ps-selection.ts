@@ -29,8 +29,27 @@ const PKCE_CHALLENGE = "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM";
 const SEED_DAY = "2026-01-15";
 const SEED_INSTANT = "2026-01-15T00:00:00Z";
 
+/** The stream whose schema requires no field: the empty required floor the owner review must show explicitly. */
+export const VANA_SELECTION_EMPTY_FLOOR = "fixture_empty_floor";
+/** The stream that supports field selection only: `selection.resources` is false. */
+export const VANA_SELECTION_FIELDS_ONLY = "fixture_fields_only";
+/** The stream whose consent-time field admits null in its schema. */
+export const VANA_SELECTION_NULLABLE_TIME = { stream: "fixture_nullable_time", field: "reported_day" } as const;
+/** The declared meaning of the date-time consent field of `FIXTURE.dateTime`. */
+export const VANA_SELECTION_INSTANT_MEANING = "The instant the source recorded the event.";
+
 interface FixtureStream {
-  readonly consent?: { readonly field: string; readonly format: "date" | "date-time" };
+  /**
+   * The consent-time field. `meaning` is its declared display meaning, `nullable` admits null in its schema, and
+   * `contentMayExceed` declares `consent_time_content_may_exceed` on the stream.
+   */
+  readonly consent?: {
+    readonly contentMayExceed?: boolean;
+    readonly field: string;
+    readonly format: "date" | "date-time";
+    readonly meaning?: string;
+    readonly nullable?: boolean;
+  };
   readonly cursor?: string;
   readonly fields: readonly string[];
   readonly name: string;
@@ -56,7 +75,7 @@ export const VANA_SELECTION_STREAMS: readonly FixtureStream[] = [
     name: FIXTURE.dateTime,
     fields: [FIXTURE.floor, FIXTURE.instantField],
     required: [FIXTURE.floor],
-    consent: { field: FIXTURE.instantField, format: "date-time" },
+    consent: { field: FIXTURE.instantField, format: "date-time", meaning: VANA_SELECTION_INSTANT_MEANING },
     cursor: FIXTURE.instantField,
     resources: true,
   },
@@ -82,7 +101,26 @@ export const VANA_SELECTION_STREAMS: readonly FixtureStream[] = [
     name: SEEDS.period.stream,
     fields: [FIXTURE.floor, SEEDS.period.field],
     required: [FIXTURE.floor],
-    consent: { field: SEEDS.period.field, format: "date" },
+    consent: { field: SEEDS.period.field, format: "date", meaning: SEEDS.period.meaning, contentMayExceed: true },
+    resources: true,
+  },
+  {
+    name: VANA_SELECTION_EMPTY_FLOOR,
+    fields: [FIXTURE.floor, FIXTURE.minimum],
+    required: [],
+    resources: true,
+  },
+  {
+    name: VANA_SELECTION_FIELDS_ONLY,
+    fields: [FIXTURE.floor, FIXTURE.minimum],
+    required: [FIXTURE.floor],
+    resources: false,
+  },
+  {
+    name: VANA_SELECTION_NULLABLE_TIME.stream,
+    fields: [FIXTURE.floor, VANA_SELECTION_NULLABLE_TIME.field],
+    required: [FIXTURE.floor],
+    consent: { field: VANA_SELECTION_NULLABLE_TIME.field, format: "date", nullable: true },
     resources: true,
   },
 ];
@@ -92,7 +130,7 @@ export const VANA_SELECTION_CONNECTOR = FIXTURE.source.split("/").filter(Boolean
 
 function property(stream: FixtureStream, field: string): Json {
   if (stream.consent?.field === field) {
-    return { type: "string", format: stream.consent.format };
+    return { type: stream.consent.nullable === true ? ["string", "null"] : "string", format: stream.consent.format };
   }
   if (SEEDS.instants.cursor === field || FIXTURE.instantField === field) {
     return { type: "string", format: "date-time" };
@@ -112,7 +150,13 @@ export function vanaSelectionDeclaration(): Json {
     streams: VANA_SELECTION_STREAMS.map((stream) => ({
       name: stream.name,
       description: stream.name,
-      display: { label: stream.name },
+      display: {
+        label: stream.name,
+        // What the owner's review says a time bound on the field means, where the fixture declares one.
+        ...(stream.consent?.meaning === undefined
+          ? {}
+          : { fields: { [stream.consent.field]: { meaning: stream.consent.meaning } } }),
+      },
       semantics: "mutable_state",
       schema: {
         $schema: SCHEMA_DIALECT,
@@ -124,6 +168,7 @@ export function vanaSelectionDeclaration(): Json {
       primary_key: [...(stream.primaryKey ?? [FIXTURE.floor])],
       ...(stream.cursor ? { cursor_field: stream.cursor } : {}),
       ...(stream.consent ? { consent_time_field: stream.consent.field } : {}),
+      ...(stream.consent?.contentMayExceed === true ? { consent_time_content_may_exceed: true } : {}),
       selection: { fields: true, resources: stream.resources === true },
       ...(stream.views
         ? { views: Object.entries(stream.views).map(([id, fields]) => ({ id, label: id, fields: [...fields] })) }
