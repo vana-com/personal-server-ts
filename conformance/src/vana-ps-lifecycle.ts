@@ -28,6 +28,7 @@ import { pdppRequest, ProductAnswer, requestCore, stop } from "@pdpp/conformance
 import { VanaPsAdapter, type VanaPsConfig } from "./vana-ps-adapter.ts";
 import { launchVanaClockProcess, type VanaClockProcess } from "./vana-ps-clock-process.ts";
 import { vanaClientRoster, vanaLifecycleReads } from "./vana-ps-lifecycle-reads.ts";
+import { refreshTokenRequired } from "./vana-ps-tokens-lifeissue.ts";
 
 const CLOCK =
   "A separate, launcher-built Personal Server with a code-only clock. The current launch did not supply the disposable clock boot.";
@@ -401,7 +402,7 @@ function fixtureFor(process: VanaClockProcess, config: VanaPsConfig & { readonly
       if (typeof expires !== "string" || !Number.isFinite(Date.parse(expires)) ||
         inspection.active !== true || typeof inspection.exp !== "number" || !Number.isFinite(inspection.exp))
         throw stop.fixture("disposable-lifecycle-expiry", "Independently observed grant and token expiry on the clocked server");
-      if (options.refresh === true && typeof token.refresh_token !== "string")
+      if (refreshTokenRequired(options) && typeof token.refresh_token !== "string")
         throw stop.fixture("disposable-lifecycle-refresh", "The observed response did not issue a refresh token for this fixture");
 
       // Lifetimes are the server's own configuration, not a request parameter. A request is met only when
