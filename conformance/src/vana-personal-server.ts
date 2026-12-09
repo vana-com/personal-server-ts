@@ -20,6 +20,7 @@ import { vanaFieldRefusalFixture, withExcludedBlobs, withProjectionCaptures, wit
 import { vanaOperatorHttpFixture } from "./vana-ps-http.ts";
 import { vanaHostedClientIdentity } from "./vana-ps-hosted-identity.ts";
 import { vanaAuthorizationPrivacyFixture, vanaRedirectValidation, vanaResultDelivery } from "./vana-ps-privacy.ts";
+import { withNoConsentTimeVariant } from "./vana-ps-eligibility-variant.ts";
 import { vanaClockFixtures, vanaLifecycleDeployment } from "./vana-ps-lifecycle.ts";
 import { vanaRecordOperatorFixture } from "./vana-ps-operator.ts";
 import { OwnerPage, vanaEnvelopeConsentFixture } from "./vana-ps-page.ts";
@@ -149,9 +150,20 @@ export function createVanaTarget(configPath: string, env: NodeJS.ProcessEnv = pr
     resolve(clockBoot) === resolve(dirname(roleManifest), "pdpp-conformance-clock-boot.mts")
       ? vanaClockFixtures(clockBoot, { ...config, ...(typeof otherClientId === "string" && otherClientId ? { otherClientId } : {}) })
       : undefined;
+  // The owner's declaration lacking the date-time stream's consent-time field is a boot with other input: the family is
+  // switched to that second server only while a case holds that state (src/vana-ps-eligibility-variant.ts).
+  const temporalVariant = clocks && clockBoot && families.authorization
+    ? withNoConsentTimeVariant(families.authorization, {
+        bootPath: clockBoot,
+        baseUrl: config.baseUrl,
+        purposeCode: config.purposeCode ?? "https://pdpp.dev/purpose/personalization",
+        stream: { name: stream.name, fields: stream.fields },
+      })
+    : undefined;
   const clockedFamilies = clocks && families.tokens
     ? { ...families, tokens: { ...families.tokens, openOwnerLifecycle: clocks.openOwner } }
     : families;
+  const variantFamilies = temporalVariant ? { ...clockedFamilies, authorization: temporalVariant.family } : clockedFamilies;
   // Record fixtures the legacy cases ask for, written through the server's normal routes.
   const seedConfig = {
     baseUrl: config.baseUrl,
@@ -242,7 +254,11 @@ export function createVanaTarget(configPath: string, env: NodeJS.ProcessEnv = pr
     declarations: { inapplicable: vanaInapplicable },
     teardown: async () => {
       try {
-        await clocks?.close();
+        try {
+          await temporalVariant?.close();
+        } finally {
+          await clocks?.close();
+        }
       } finally {
         try {
           await hosted.close();
@@ -255,7 +271,7 @@ export function createVanaTarget(configPath: string, env: NodeJS.ProcessEnv = pr
         }
       }
     },
-    families: clockedFamilies,
+    families: variantFamilies,
     lifecycleDeployment: vanaLifecycleDeployment(clocks?.open),
     operatorHttpFixture: withProjectionCaptures(
       vanaOperatorHttpFixture({

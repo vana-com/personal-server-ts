@@ -1158,6 +1158,8 @@ export function vanaFamiliesWithSetup(
 ): {
   readonly families: Partial<FamilyAdapters>;
   readonly prepare: () => Promise<void>;
+  /** Only the selection fixture's seeding, for a second server that serves no other family. */
+  readonly prepareSelection: () => Promise<void>;
   readonly selectionFixture: () => Promise<SelectionFixture | null>;
   /** Adapter members read from the owner's page (src/vana-ps-render.ts); absent when the run drives no page. */
   readonly renderMembers?: Pick<ReturnType<typeof vanaRenderHooks>, "consentDisplayEvidence" | "renderLocalizedConsent">;
@@ -1220,6 +1222,29 @@ export function vanaFamiliesWithSetup(
         sessions,
       })
     : undefined;
+  // Seed the selection fixture alone; the resources family seeds its own in `prepare`.
+  const prepareSelection = async (): Promise<void> => {
+    // The selection fixture is the authorization cases' input. A seeding failure is kept and named by
+    // those cases; it does not stop the resources family from preparing.
+    await seedVanaSelectionFixture({
+      ...config,
+      ownerBearer: (sourceId) => ownerBearer(config, http, sourceId),
+      observedDeclarationRevision: (revision) => {
+        selection.declarationRevision = revision;
+      },
+      http,
+    }).then(
+      (instance) => {
+        selection.instance = instance;
+      },
+      (error: unknown) => {
+        selection.failure =
+          error instanceof CaseStop || error instanceof ProductAnswer
+            ? error
+            : stop.adapterError("The selection fixture could not be seeded.", error);
+      }
+    );
+  };
   return {
     ...(render
       ? { renderMembers: { consentDisplayEvidence: render.consentDisplayEvidence, renderLocalizedConsent: render.renderLocalizedConsent } }
@@ -1230,27 +1255,9 @@ export function vanaFamiliesWithSetup(
       tokens: tokenFamily(config, http, sessions),
       sourceArtifacts: sourceArtifactsFamily(),
     },
+    prepareSelection,
     prepare: async () => {
-      // The selection fixture is the authorization cases' input. A seeding failure is kept and named by
-      // those cases; it does not stop the resources family from preparing.
-      await seedVanaSelectionFixture({
-        ...config,
-        ownerBearer: (sourceId) => ownerBearer(config, http, sourceId),
-        observedDeclarationRevision: (revision) => {
-          selection.declarationRevision = revision;
-        },
-        http,
-      }).then(
-        (instance) => {
-          selection.instance = instance;
-        },
-        (error: unknown) => {
-          selection.failure =
-            error instanceof CaseStop || error instanceof ProductAnswer
-              ? error
-              : stop.adapterError("The selection fixture could not be seeded.", error);
-        }
-      );
+      await prepareSelection();
       await resources.prepare();
     },
     // A fresh fixture starts from an eligible owner: a case that ended on another state does not carry it forward.
