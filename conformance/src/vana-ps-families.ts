@@ -578,22 +578,49 @@ interface SessionRecord {
 }
 type SessionSources = Map<string, SessionRecord>;
 
-/** RFC 7662 observation through the server's co-located introspection route. */
-function introspector(config: VanaFamilyConfig, http: Fetch) {
+/**
+ * RFC 7662 observation through the server's co-located introspection route.
+ *
+ * The server answers an owner's introspection only for grants of the source that owner token is scoped to, and
+ * answers `{active:false}` (HTTP 200) for any other source's grant (packages/core/src/pdpp-http/pdpp-auth.ts:1911-1926).
+ * That answer cannot be told from a grant that is inactive in scope, so the deployment's source is asked first and its
+ * answer is the answer, unchanged. Only when it is inactive is the owner's token for each source this run opened a
+ * session for asked as well, and only an `active:true` answer from such a scope replaces it: a token belongs to one
+ * grant of one source, so no scope that does not hold the grant can answer active, and an inactive answer from the
+ * scope that holds it is never overturned.
+ */
+function introspector(config: VanaFamilyConfig, http: Fetch, sessions: SessionSources) {
+  const url = `${config.baseUrl}/pdpp/v1/introspect`;
+  const ask = (owner: string, token: string) =>
+    http(url, {
+      method: "POST",
+      headers: { authorization: `Bearer ${owner}`, "content-type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({ token }).toString(),
+    });
   return async (token: string): Promise<unknown> => {
     const owner = await ownerBearer(config, http);
-    const url = `${config.baseUrl}/pdpp/v1/introspect`;
-    const response = await adapterStep(
-      "introspect",
-      () =>
-        http(url, {
-          method: "POST",
-          headers: { authorization: `Bearer ${owner}`, "content-type": "application/x-www-form-urlencoded" },
-          body: new URLSearchParams({ token }).toString(),
-        }),
-      { request: { method: "POST", url } }
-    );
-    return await response.json();
+    const response = await adapterStep("introspect", () => ask(owner, token), { request: { method: "POST", url } });
+    const first = await response.json();
+    if ((first as { active?: unknown } | null)?.active === true) {
+      return first;
+    }
+    for (const sourceId of new Set([...sessions.values()].map(({ source }) => source))) {
+      if (sourceId === config.sourceId) {
+        continue;
+      }
+      try {
+        // biome-ignore lint/performance/noAwaitInLoops: the next source is asked only while no scope has answered active
+        const scoped = await mintOwnerToken(config.baseUrl, config.ownerBootstrapToken, sourceId, http);
+        // biome-ignore lint/performance/noAwaitInLoops: the next source is asked only while no scope has answered active
+        const answer = scoped === null ? undefined : await (await ask(scoped, token)).json();
+        if ((answer as { active?: unknown } | undefined)?.active === true) {
+          return answer;
+        }
+      } catch {
+        // Another scope that cannot be asked leaves the deployment's own answer standing.
+      }
+    }
+    return first;
   };
 }
 
@@ -657,7 +684,7 @@ function tokenFamily(config: VanaFamilyConfig, http: Fetch, sessions: SessionSou
     authorizationEntry: "direct",
     approve: (url, choice) => approveTokenRequest(config, http, sessions, url, choice),
     client: { id: config.clientId, redirectUri: config.redirectUri, authentication: "public" },
-    introspect: introspector(config, http),
+    introspect: introspector(config, http, sessions),
     introspectAsClient: clientIntrospector(config, http),
     legacyGrantIdForSetup: ({ grant_id }) => (typeof grant_id === "string" && grant_id ? grant_id : undefined),
     metadataUrl: `${config.baseUrl}${METADATA_PATH}`,
@@ -699,7 +726,7 @@ function ownerEndingRoutes(config: VanaFamilyConfig, http: Fetch, sessions: Sess
  * disables every token of the grant the presented token belongs to, not that one token alone.
  */
 async function disableLifecycleToken(config: VanaFamilyConfig, http: Fetch, token: string) {
-  const inspection = (await introspector(config, http)(token)) as { active?: unknown; grant_id?: unknown; client_id?: unknown };
+  const inspection = (await introspector(config, http, new Map())(token)) as { active?: unknown; grant_id?: unknown; client_id?: unknown };
   if (inspection.active !== true || typeof inspection.grant_id !== "string" || typeof inspection.client_id !== "string") {
     throw new ProductAnswer("introspect", {
       status: 200,
@@ -831,7 +858,7 @@ function authorizationFamily(
     unavailable: VANA_CLIENT_UNAVAILABLE,
     controls,
     ...(config.otherClientId ? { otherClient: { id: config.otherClientId, redirectUri: config.redirectUri } } : {}),
-    introspect: introspector(config, http),
+    introspect: introspector(config, http, sessions),
     metadataUrl: `${config.baseUrl}${METADATA_PATH}`,
     narrowing: vanaNarrowing(ownerEndingRoutes(config, http, sessions)),
     request: (request) => {
