@@ -19,7 +19,7 @@ const strings = (value: unknown): string[] =>
 /** What the owner's ending routes need from the kit's wiring: the server, an owner token per source, and the ending itself. */
 export interface OwnerEndingRoutes {
   readonly baseUrl: string;
-  readonly end: (grantId: string, disposition: "keep" | "delete") => Promise<void>;
+  readonly end: (grantId: string, disposition: "keep" | "delete", servedBy?: string) => Promise<void>;
   readonly http: typeof fetch;
   /** The owner's bearer for one source; the server scopes an owner token to one source. */
   readonly ownerFor: (sourceId: string) => Promise<string>;
@@ -36,7 +36,7 @@ async function ownerRead(routes: OwnerEndingRoutes, path: string, name: string) 
     const response = await routes.http(`${routes.baseUrl}${path}`, { headers: { authorization: `Bearer ${owner}` } });
     const body = (await response.json().catch(() => undefined)) as unknown;
     if (response.ok) {
-      return { status: response.status, body };
+      return { status: response.status, body, source: sourceId };
     }
     last = { status: response.status, body };
     if (response.status !== 403 && response.status !== 404) {
@@ -78,7 +78,8 @@ export function vanaNarrowing(routes: OwnerEndingRoutes) {
         | "keep"
         | "delete"
         | null,
-      finish: (disposition: "keep" | "delete") => routes.end(grantId, disposition),
+      // The ending uses the token of the source whose owner route served this grant's review (a 200 on this read).
+      finish: (disposition: "keep" | "delete") => routes.end(grantId, disposition, answer.source),
     };
   };
 }
