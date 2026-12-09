@@ -35,7 +35,11 @@ import {
   stop,
 } from "@pdpp/conformance-suite";
 import { requireOwnerToken, writeQuery } from "./vana-ps-owner.ts";
-import { vanaOpenExtensionDeployment } from "./vana-ps-resource-probes.ts";
+import {
+  VANA_PROFILE_TOKEN_KIND_PROBES,
+  vanaAuthorizationServerInventory,
+  vanaOpenExtensionDeployment,
+} from "./vana-ps-resource-probes.ts";
 
 type Fetch = typeof fetch;
 type Json = Record<string, unknown>;
@@ -800,7 +804,9 @@ export function vanaResources(config: VanaResourcesConfig, http: Fetch = fetch):
         streams: seeded.streamFixtures,
       };
     },
+    authorizationServerInventory: vanaAuthorizationServerInventory(base),
     grant,
+    profileTokenKindProbes: VANA_PROFILE_TOKEN_KIND_PROBES,
     protectedUrl: `${base}/v1/streams`,
     queryBase: `${base}/v1`,
     requireCoreVersion: true,

@@ -11,13 +11,14 @@ import { readFileSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { ApplicabilityDeclarations, TargetAdapter } from "@pdpp/conformance-suite";
+import { SELECTION_FIXTURE } from "@pdpp/conformance-suite";
 import type { VanaPsConfig } from "./vana-ps-adapter.ts";
 import { VanaPsAdapter } from "./vana-ps-adapter.ts";
 import { vanaFamiliesWithSetup } from "./vana-ps-families.ts";
 import { vanaOperatorHttpFixture } from "./vana-ps-http.ts";
 import { vanaClockFixtures, vanaLifecycleDeployment } from "./vana-ps-lifecycle.ts";
 import { vanaRecordOperatorFixture } from "./vana-ps-operator.ts";
-import { OwnerPage } from "./vana-ps-page.ts";
+import { OwnerPage, vanaEnvelopeConsentFixture } from "./vana-ps-page.ts";
 import { vanaSeedFixtures } from "./vana-ps-seed-fixtures.ts";
 
 const CREATE_SERVER = /\bawait createServer\(/gu;
@@ -151,8 +152,33 @@ export function createVanaTarget(configPath: string, env: NodeJS.ProcessEnv = pr
     purposeCode: config.purposeCode ?? "https://pdpp.dev/purpose/personalization",
     redirectUri: config.redirectUri,
   });
+  const purposeCode = config.purposeCode ?? "https://pdpp.dev/purpose/personalization";
+  // The envelope consent fixture is read from Account's page, so it exists only when the run drives that page.
+  const envelope = page
+    ? {
+        envelopeConsentFixture: vanaEnvelopeConsentFixture({
+          baseUrl: config.baseUrl,
+          clientId: config.clientId,
+          controlStream: SELECTION_FIXTURE.optional,
+          http: fetch,
+          page,
+          purposeCode,
+          redirectUri: config.redirectUri,
+          restrictedField: "id",
+          restrictedStream: SELECTION_FIXTURE.stream,
+          sourceId: SELECTION_FIXTURE.source,
+        }),
+      }
+    : {};
+  // Vana checks undeclared streams, fields and presets only inside the owner's authenticated review.
+  const selectionCapabilitiesArePrivate = {
+    source:
+      "personal-server-ts packages/core/src/pdpp/public-validation.ts:1-28; packages/core/src/pdpp-http/pdpp-auth.ts:1197-1206",
+  };
   return Object.assign(adapter, {
     ...seed,
+    ...envelope,
+    selectionCapabilitiesArePrivate,
     ...(applicability ? { applicability } : {}),
     teardown: async () => {
       try {
