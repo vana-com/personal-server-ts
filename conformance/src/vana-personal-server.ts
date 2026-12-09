@@ -199,6 +199,8 @@ export function createVanaTarget(configPath: string, env: NodeJS.ProcessEnv = pr
       ownerBootstrapToken: config.ownerBootstrapToken,
     }),
     selectionFixture,
+    // The preset the launcher declares on the deployment's source (scripts/vana-target.sh, spotify.json).
+    selectionPresetForControl: "basic",
     setup: async () => {
       await prepare();
       return await setup();

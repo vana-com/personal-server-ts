@@ -44,6 +44,7 @@ import { openVanaOwnerLifecycle } from "./vana-ps-lifecycle.ts";
 import { vanaResources } from "./vana-ps-resources.ts";
 import { seedVanaSelectionFixture, vanaSelectionDeclaration, vanaSelectionTimeType } from "./vana-ps-selection.ts";
 import { vanaDeclarationBindings } from "./vana-ps-declare.ts";
+import { vanaEligibility } from "./vana-ps-eligibility.ts";
 import { vanaSelectionDeclarationHooks } from "./vana-ps-selection-declarations.ts";
 
 export interface VanaFamilyConfig {
@@ -739,7 +740,7 @@ function authorizationFamily(
   sessions: SessionSources,
   selection: { readonly failure: Error | undefined },
   controls: ReturnType<typeof vanaDeclarationBindings>["controls"] &
-    Partial<Pick<AuthorizationControls, "publishNextDeclaration" | "setDeclarationLabel">>
+    Partial<Pick<AuthorizationControls, "publishNextDeclaration" | "setDeclarationLabel" | "setEligibility">>
 ): AuthorizationFamily {
   const sourceMismatch = (snapshot: { source_id?: unknown }, document: unknown) =>
     typeof document === "object" &&
@@ -1147,12 +1148,26 @@ export function vanaFamiliesWithSetup(
     http,
     ...(config.operatorToken ? { operatorToken: config.operatorToken } : {}),
   });
+  // Owner eligibility is the owner's real connections; a restored one is seeded again and its handle replaces the old.
+  const eligibility = vanaEligibility({
+    baseUrl: config.baseUrl,
+    http,
+    ownerBearer: (sourceId) => ownerBearer(config, http, sourceId),
+    reseed: async () => {
+      selection.instance = await seedVanaSelectionFixture({
+        ...config,
+        ownerBearer: (sourceId) => ownerBearer(config, http, sourceId),
+        http,
+      });
+    },
+  });
   // Without the operator credential no revision can be published; the members are then left unsupplied.
   const publishing = config.operatorToken !== undefined;
   return {
     families: {
       authorization: authorizationFamily(config, http, sessions, selection, {
         ...declarations.controls,
+        ...eligibility.controls,
         ...(publishing ? published.controls : {}),
       }),
       resources: resources.family,
@@ -1182,8 +1197,14 @@ export function vanaFamiliesWithSetup(
       );
       await resources.prepare();
     },
-    selectionFixture: vanaSelectionFixture(config, http, () => selection.instance, sessions, declarations.selectionFacts,
-      publishing ? published.hooks : {}),
+    // A fresh fixture starts from an eligible owner: a case that ended on another state does not carry it forward.
+    selectionFixture: async () => {
+      if (selection.failure === undefined) {
+        await eligibility.restore();
+      }
+      return await vanaSelectionFixture(config, http, () => selection.instance, sessions, declarations.selectionFacts,
+        publishing ? published.hooks : {})();
+    },
   };
 }
 

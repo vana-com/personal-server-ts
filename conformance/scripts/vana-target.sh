@@ -731,6 +731,7 @@ await writeFile(
     declaration_version: "2026-08-11",
     publisher: { id: "https://pdpp.dev/conformance-suite" },
     display: { name: "Spotify" },
+    selection_presets: [{ id: "basic", label: "basic", streams: [{ name: "$GRANTED_STREAM", fields: ["*"] }] }],
     streams: [
       {
         name: "$GRANTED_STREAM",

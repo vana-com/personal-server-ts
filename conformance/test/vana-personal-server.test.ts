@@ -208,10 +208,10 @@ test("controls the server lacks stay named unbound controls rather than guesses"
     authorization.declarations.admit({}, "https://other.example"),
     stoppedWith("control:declarations.protected-resource")
   );
-  // The declared shape controls read the owner metadata of the synthetic boot fixture. No eligibility, identity or state control is supplied.
+  // The declared shape controls read the owner metadata of the synthetic boot fixture. Owner eligibility is the owner's real connections (vana-ps-eligibility.ts); no identity or state control is supplied.
   assert.equal(typeof authorization.review, "function");
   assert.deepEqual(Object.keys(authorization.controls ?? {}).sort(), [
-    "declareEmptyRequiredFloor", "declareFieldsOnlySelection", "declareNullableConsentTime",
+    "declareEmptyRequiredFloor", "declareFieldsOnlySelection", "declareNullableConsentTime", "publishNextDeclaration", "setDeclarationLabel", "setEligibility",
   ]);
 });
 
