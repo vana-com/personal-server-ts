@@ -546,6 +546,11 @@ write_boot_file() {
     write_private "$STATE_DIR/declarations/conformance-blobhttp.json" ||
     die "could not write the field-refusal fixture declaration"
 
+  # The owner-list sort fixture's source (src/vana-ps-a3-http.ts): one stream whose cursor field the case changes.
+  write_declaration "$CONFORMANCE_DIR/src/vana-ps-a3-http.ts" vanaSortDeclaration |
+    write_private "$STATE_DIR/declarations/conformance-a3sort.json" ||
+    die "could not write the owner-list sort fixture declaration"
+
   # The state directory is caller-supplied, so it enters the TypeScript source as
   # a JSON string literal, never interpolated bare.
   local STATE_JSON
@@ -598,7 +603,7 @@ async function chooseLoopbackPort(): Promise<number> {
 const PORT = clockState ? await chooseLoopbackPort() : $PORT;
 if (clockState) {
   await mkdir(join(STATE, "declarations"));
-  for (const name of ["conformance-notes.json", "conformance-selection.json", "conformance-operator.json", "conformance-seed.json", "conformance-blobhttp.json"])
+  for (const name of ["conformance-notes.json", "conformance-selection.json", "conformance-operator.json", "conformance-seed.json", "conformance-blobhttp.json", "conformance-a3sort.json"])
     await copyFile(join(MAIN_STATE, "declarations", name), join(STATE, "declarations", name));
 }
 
@@ -716,6 +721,17 @@ const blobhttpDeclarationPath = join(STATE, "declarations", "conformance-blobhtt
   }
 }
 
+// The owner-list sort fixture's declaration, the same way: one scope row per stream.
+const a3sortDeclarationPath = join(STATE, "declarations", "conformance-a3sort.json");
+{
+  const { readFileSync } = await import("node:fs");
+  const a3sort = JSON.parse(readFileSync(a3sortDeclarationPath, "utf-8"));
+  const connector = a3sort.source.id.split("/").filter(Boolean).pop();
+  for (const stream of a3sort.streams) {
+    SCOPES.push(\`\${connector}.\${stream.name}\`);
+  }
+}
+
 // The connector of each declared source: the method id the server is configured with.
 const CONNECTOR_NOTES = JSON.parse(
   (await import("node:fs")).readFileSync(resourcesDeclarationPath, "utf-8")
@@ -732,6 +748,10 @@ const CONNECTOR_SEED = JSON.parse(
 
 const CONNECTOR_BLOBHTTP = JSON.parse(
   (await import("node:fs")).readFileSync(blobhttpDeclarationPath, "utf-8")
+).source.id.split("/").filter(Boolean).pop();
+
+const CONNECTOR_A3SORT = JSON.parse(
+  (await import("node:fs")).readFileSync(a3sortDeclarationPath, "utf-8")
 ).source.id.split("/").filter(Boolean).pop();
 
 const { ServerConfigSchema } = await import(
@@ -1002,7 +1022,7 @@ const config = ServerConfigSchema.parse({
   server: { origin: \`http://127.0.0.1:\${PORT}\` },
   pdpp: {
     enabled: true,
-    declarationPaths: [declarationPath, resourcesDeclarationPath, selectionDeclarationPath, operatorDeclarationPath, seedDeclarationPath, blobhttpDeclarationPath],
+    declarationPaths: [declarationPath, resourcesDeclarationPath, selectionDeclarationPath, operatorDeclarationPath, seedDeclarationPath, blobhttpDeclarationPath, a3sortDeclarationPath],
     // A write names the method it goes through, and the server refuses one the
     // operator never configured for the source (method_inactive).
     // One method per declared source, id = the connector, as the server's own
@@ -1016,6 +1036,7 @@ const config = ServerConfigSchema.parse({
       { method_id: CONNECTOR_OPERATOR, declaration_path: operatorDeclarationPath },
       { method_id: CONNECTOR_SEED, declaration_path: seedDeclarationPath },
       { method_id: CONNECTOR_BLOBHTTP, declaration_path: blobhttpDeclarationPath },
+      { method_id: CONNECTOR_A3SORT, declaration_path: a3sortDeclarationPath },
     ],
     // expiring_widget is registered alongside CLIENT_ID and given an
     // operator-configured grantLifetimeSeconds. CLIENT_ID has none, so its
@@ -1038,6 +1059,9 @@ const config = ServerConfigSchema.parse({
       // client below, for the reason recorded there.
       { clientId: CLIENT_ID, redirectUris: [REDIRECT], grantLifetimeSeconds: MAIN_GRANT_LIFETIME_SECONDS },
       { clientId: OTHER_CLIENT_ID, redirectUris: [REDIRECT], grantLifetimeSeconds: MAIN_GRANT_LIFETIME_SECONDS },
+      // The record-list window case compares two grants' frozen terms, so its client has no grant lifetime and its
+      // grants carry no per-grant expires_at (src/vana-ps-blobhttp.ts VANA_WINDOW_CLIENT_ID).
+      { clientId: "pdpp_conformance_window", redirectUris: [REDIRECT] },
       {
         clientId: EXPIRY_CLIENT_ID,
         redirectUris: [REDIRECT],
