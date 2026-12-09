@@ -124,8 +124,11 @@ export async function launchVanaClockProcess(
     stopped = true;
     cleanup ??= (async () => {
       await updates;
-      await stopChild("The disposable clock server could not be stopped; its state was retained", 5000);
-      await proxy?.close();
+      try {
+        await stopChild("The disposable clock server could not be stopped; its state was retained", 5000);
+      } finally {
+        await proxy?.close();
+      }
       await host.remove(state);
     })();
     return cleanup;
@@ -194,6 +197,10 @@ export async function launchVanaClockProcess(
           try {
             // A real stop: the process ends, so nothing it held in memory survives. Its state directory and
             // clock file stay, and the new process opens the same store.
+            // Nothing the stopping process answers, and no request it was sent, may be credited to the new one:
+            // the proxy names no upstream until the new boot is ready and drops what arrived before the cut.
+            serverUrl = "";
+            proxy!.cutOver();
             await stopChild("The disposable clock server could not be stopped for a restart", 10_000);
             if (whileStopped) {
               try {

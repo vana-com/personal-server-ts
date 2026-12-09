@@ -20,7 +20,8 @@ export function classifyLifecycleRequest(request: {
   readonly requestBody: Buffer;
 }): LifecycleOperation | undefined {
   if (request.method !== "POST") return undefined;
-  const url = new URL(request.path, "http://proxy.invalid");
+  const url = URL.parse(request.path, "http://proxy.invalid");
+  if (!url) return undefined;
   // A query string could carry a second field the route never reads, so a request that has one is ambiguous.
   if (url.pathname !== "/pdpp/v1/grant-lifecycle" || url.search !== "") return undefined;
   // The route reads the form only when the content type contains the lowercase form type, compared case-sensitively
