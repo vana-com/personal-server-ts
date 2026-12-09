@@ -1,6 +1,7 @@
 // Copyright The PDP-Connect Contributors
 // SPDX-License-Identifier: Apache-2.0
 
+import { randomUUID } from "node:crypto";
 import type { ResourcesFamily } from "@pdpp/conformance-suite";
 import { stop } from "@pdpp/conformance-suite";
 
@@ -22,7 +23,8 @@ interface OwnerQueryCast {
   readonly records: readonly { stream: string; instance_id: string; id: string; data: Json }[];
   readonly primary: string;
   readonly keyOnly: string;
-  readonly cursorField: string;
+  readonly cursorField: unknown;
+  readonly declaredCursorField: unknown;
 }
 
 const object = (value: unknown): Json | undefined =>
@@ -30,27 +32,48 @@ const object = (value: unknown): Json | undefined =>
 
 const compareCodePoints = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
 
-// A full RFC 3339 date-time; the server orders only values that denote an exact instant. Anything else sorts after them.
-const RFC3339 = /^\d{4}-\d{2}-\d{2}[Tt]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:[Zz]|[+-]\d{2}:\d{2})$/u;
-const instant = (value: unknown): number | undefined => {
-  if (typeof value !== "string" || !RFC3339.test(value)) return undefined;
-  const parsed = Date.parse(value);
-  return Number.isNaN(parsed) ? undefined : parsed;
-};
+const RFC3339 = /^(\d{4})-(\d{2})-(\d{2})[Tt](\d{2}):(\d{2}):(\d{2})(?:\.(\d+))?([Zz]|([+-])(\d{2}):(\d{2}))$/u;
+type Instant = { readonly second: number; readonly fraction: string };
 
-/**
- * The ids a case should read an owner list in, derived from the values the kit wrote (Core §8 "Stable sort"):
- * ascending is the instants in order, then `instance_id`, then key, with a value that is absent, null or not an RFC 3339
- * instant after every valid one; descending reverses each of those two groups in place and keeps the invalid group last.
- * The list is the stream's whole cast across the stored instances.
- */
-export function vanaOwnerOrder(cast: OwnerQueryCast): NonNullable<OwnerQueryFixture["order"]> {
+function instant(value: unknown): Instant | "leap-second" | undefined {
+  const parts = typeof value === "string" ? RFC3339.exec(value) : null;
+  if (!parts || parts[0] !== value) return undefined;
+  const year = Number(parts[1]);
+  const month = Number(parts[2]);
+  const day = Number(parts[3]);
+  const hour = Number(parts[4]);
+  const minute = Number(parts[5]);
+  const second = Number(parts[6]);
+  const offsetHour = Number(parts[10] ?? "0");
+  const offsetMinute = Number(parts[11] ?? "0");
+  const leapYear = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
+  const days = [31, leapYear ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+  if (
+    day < 1 || day > (days[month - 1] ?? 0) || hour > 23 || minute > 59 ||
+    second > 60 || offsetHour > 23 || offsetMinute > 59
+  ) return undefined;
+  // The synthetic witness does not model the UTC leap-second table. Omit the entire order witness
+  // rather than silently rounding or reclassifying a possibly valid leap second as an invalid timestamp.
+  if (second === 60) return "leap-second";
+  const utc = new Date(0);
+  utc.setUTCFullYear(year, month - 1, day);
+  utc.setUTCHours(hour, minute, second, 0);
+  const offset = (parts[9] === "-" ? -1 : 1) * (offsetHour * 60 + offsetMinute);
+  return { second: utc.getTime() / 1000 - offset * 60, fraction: (parts[7] ?? "").replace(/0+$/u, "") };
+}
+
+/** Owner list order from the written cast, only when the published cursor can support an exact witness (Core §8). */
+export function vanaOwnerOrder(cast: OwnerQueryCast): NonNullable<OwnerQueryFixture["order"]> | undefined {
+  const { cursorField } = cast;
+  if (typeof cursorField !== "string" || !cursorField || cursorField !== cast.declaredCursorField) return undefined;
   const rows = cast.records
     .filter(({ stream }) => stream === cast.primary)
-    .map((row) => ({ key: `${row.instance_id}/${row.id}`, instance: row.instance_id, id: row.id, at: instant(row.data[cast.cursorField]) }));
+    .map((row) => ({ key: `${row.instance_id}/${row.id}`, instance: row.instance_id, id: row.id, at: instant(row.data[cursorField]) }));
+  if (rows.some(({ at }) => at === "leap-second")) return undefined;
   const byTie = (a: (typeof rows)[number], b: (typeof rows)[number]) =>
     compareCodePoints(a.instance, b.instance) || compareCodePoints(a.id, b.id);
-  const valid = rows.filter(({ at }) => at !== undefined).sort((a, b) => (a.at as number) - (b.at as number) || byTie(a, b));
+  const valid = rows.flatMap((row) => row.at && row.at !== "leap-second" ? [{ ...row, at: row.at }] : [])
+    .sort((a, b) => a.at.second - b.at.second || compareCodePoints(a.at.fraction, b.at.fraction) || byTie(a, b));
   const invalid = rows.filter(({ at }) => at === undefined).sort(byTie);
   const keys = (list: typeof rows) => list.map(({ key }) => key);
   const keyOnly = cast.records
@@ -60,7 +83,7 @@ export function vanaOwnerOrder(cast: OwnerQueryCast): NonNullable<OwnerQueryFixt
     .map(({ instance, id }) => `${instance}/${id}`);
   return {
     stream: cast.primary,
-    field: cast.cursorField,
+    field: cursorField,
     ascending: [...keys(valid), ...keys(invalid)],
     descending: [...keys([...valid].reverse()), ...keys([...invalid].reverse())],
     keyOnly: { stream: cast.keyOnly, descending: keyOnly },
@@ -79,15 +102,14 @@ export interface ViewChangeConfig {
 /**
  * Republish the same view under another field set as a new revision of the source, through the operator's own
  * admission route (POST /pdpp/declarations). Undefined without the operator credential: the product then has no
- * ordinary route to change a view, and the case that needs it stays not run.
+ * ordinary route configured by this kit to change a view, and the case that needs it stays not run.
  */
 export function vanaViewChange(config: ViewChangeConfig): ((fields: readonly string[]) => Promise<void>) | undefined {
   const { operatorToken } = config;
   if (!operatorToken) return undefined;
-  let revisions = 0;
   return async (fields) => {
     const boot = config.boot();
-    const version = `${String(boot.declaration_version)}-view-${++revisions}`;
+    const version = `${String(boot.declaration_version)}-view-${randomUUID()}`;
     const document: Json = {
       ...boot,
       declaration_version: version,

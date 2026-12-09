@@ -834,16 +834,21 @@ export function vanaResources(config: VanaResourcesConfig, http: Fetch = fetch):
       operatorToken: config.operatorToken,
       boot: () => vanaResourcesDeclaration(sourceId),
     });
+    const declaredStreams = vanaResourcesDeclaration(sourceId).streams;
+    const declaredCursorField = Array.isArray(declaredStreams)
+      ? object(declaredStreams.find((stream) => object(stream).name === primary)).cursor_field
+      : undefined;
+    const order = vanaOwnerOrder({
+      records: seeded.initialRecords().filter(({ instance_id }) => stored.has(instance_id)),
+      primary,
+      keyOnly: related,
+      cursorField: seeded.sources[0]?.streams.find(({ name }) => name === primary)?.cursorField,
+      declaredCursorField,
+    });
     return {
       view: VANA_OWNER_QUERY_VIEW,
       ...(changeView ? { changeView } : {}),
-      order: vanaOwnerOrder({
-        records: seeded.initialRecords().filter(({ instance_id }) => stored.has(instance_id)),
-        primary,
-        keyOnly: related,
-        // The cursor field the declaration publishes for the primary stream (the same source `vanaResourcesDeclaration` reads).
-        cursorField: String(seeded.sources[0]?.streams.find(({ name }) => name === primary)?.cursorField),
-      }),
+      ...(order ? { order } : {}),
     } as unknown as NonNullable<ResourcesFamily["fixture"]["ownerQuery"]>;
   };
 
