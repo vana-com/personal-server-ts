@@ -26,8 +26,9 @@ export const seededKey = ({ stream, instance_id, id }: SeededRecord): string => 
  * Bare ids of the primary stream's two named records (blobbed, secondOnly) that the seed places in exactly one stored
  * instance and whose ingest the product acknowledged (accepted or already held, none rejected). The suite matches
  * listed rows by bare id, so an id placed in two or more stored instances would let one missing placement look
- * complete; such ids are left out. Evidence that is incomplete is unavailable, not empty: when no wanted id survives
- * the result is `undefined` and the caller omits the member, so the case stays Not run.
+ * complete. The member is supplied only when every wanted id passes both checks; a subset would let the case credit a
+ * partial export as complete. Evidence that is incomplete is unavailable, not empty: when any wanted id fails, the
+ * result is `undefined` and the caller omits the member, so the case stays Not run.
  */
 export function vanaOwnerExportRecords(
   cast: ResourceCast,
@@ -41,5 +42,5 @@ export function vanaOwnerExportRecords(
     const own = placements.filter((record) => record.id === id);
     return own.length === 1 && acknowledged.has(seededKey(own[0]!));
   });
-  return ids.length > 0 ? { [cast.streams.primary]: ids } : undefined;
+  return ids.length === wanted.length ? { [cast.streams.primary]: ids } : undefined;
 }
