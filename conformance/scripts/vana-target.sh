@@ -1367,8 +1367,9 @@ cmd_up() {
     die "could not read the owner address from $LOG_FILE"
   # The address derived from the launcher's key must be the owner this boot reported; otherwise the run is not the
   # identity the key made, and the kit must not assess it.
-  if [ -n "$derived_address" ] && [ "$derived_address" != "$(printf '%s' "$owner_address" | tr 'A-F' 'a-f')" ]; then
+  if [ -n "$derived_address" ] && [ "$derived_address" != "$(printf '%s' "$owner_address" | tr '[:upper:]' '[:lower:]')" ]; then
     teardown_recorded_server || true
+    : > "$ENV_FILE" # an earlier launch's env must not be eval-ed for this run
     die "the owner address derived from this launch's key does not match the owner the server booted with."
   fi
   write_target_env "$dev_token" "$target_version" "$owner_address" "$derived_address"
