@@ -37,6 +37,23 @@ export function vanaOpenExtensionDeployment(family: () => ResourcesFamily): Open
   };
 }
 
+/**
+ * `authorizationServerInventory`: the one issuer this deployment is configured with. The Personal Server is its own
+ * authorization server; its issuer is the configured origin plus `/pdpp/v1` (`pdppIssuerIdentifier` in the server's
+ * `pdpp-auth.ts`). Taken from the launcher's origin, never from the metadata document under test, so the case can
+ * compare the document's `authorization_servers` with it.
+ */
+export function vanaAuthorizationServerInventory(baseUrl: string): readonly string[] {
+  return [`${baseUrl.replace(/\/+$/u, "")}/pdpp/v1`];
+}
+
+/**
+ * `profileTokenKindProbes`: none. The server writes `pdpp_token_kind` as `owner` or `client` only
+ * (`PdppTokenService.issueAccessToken`) and implements no profile token kind, so the inventory of profile kinds is empty.
+ * This is the deployment's statement; the case still reads the metadata's token kinds and fails if one is not Core's.
+ */
+export const VANA_PROFILE_TOKEN_KIND_PROBES: NonNullable<ResourcesFamily["profileTokenKindProbes"]> = [];
+
 // departure pending: resources.openFailureProbe needs a per-request trace keyed by Request-Id (rate-limit decision,
 // schema and record-store lookup counts, storage fault, retired checkpoint, withheld projection context, invalid
 // stored time) and operator controls to arrange each failure. The server has neither; the kit adds none.

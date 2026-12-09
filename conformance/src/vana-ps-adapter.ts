@@ -652,7 +652,12 @@ export class VanaPsAdapter implements TargetAdapter {
     // code directly — `replayLastCode` is the sole way to act on it again.
     let lastRedeemedCode: string | null = null;
 
-    const approve = async (revision?: string, explicitAiTrainingConsent?: boolean): Promise<IssuedGrant | null> => {
+    type ApprovalRefusal = { code: string; request: CapturedRequest; status: number };
+    const approve = async (
+      revision?: string,
+      explicitAiTrainingConsent?: boolean,
+      seen?: { refusal?: ApprovalRefusal }
+    ): Promise<IssuedGrant | null> => {
       const body: Record<string, unknown> = revision ? { review_digest: revision } : {};
       if (explicitAiTrainingConsent !== undefined) {
         body.explicit_ai_training_consent = explicitAiTrainingConsent;
@@ -669,6 +674,20 @@ export class VanaPsAdapter implements TargetAdapter {
         }
       );
       if (!response.ok) {
+        // The approval endpoint's own decoded refusal (`{ error }`), kept for approveWithTokenResponse.
+        const refused: unknown = await response.json().catch(() => undefined);
+        const code = (refused as { error?: unknown } | undefined)?.error;
+        if (seen && typeof code === "string") {
+          seen.refusal = {
+            code,
+            status: response.status,
+            request: {
+              method: "POST",
+              url: `${this.config.baseUrl}/pdpp/v1/authorize/${sessionId}/approve`,
+              headerNames: ["authorization", "content-type"],
+            },
+          };
+        }
         return null;
       }
       const approval = (await response.json()) as {
@@ -803,7 +822,18 @@ export class VanaPsAdapter implements TargetAdapter {
       // returns no review body offers no artifact, and the cases report `skip`
       // rather than the suite reconstructing one from its own request.
       ...(reviewBody === undefined ? {} : { approvalArtifact: async () => reviewBody }),
-      approve,
+      approve: (revision) => approve(revision),
+      // The same approval, plus the approval endpoint's decoded refusal. A revision the server never issued is
+      // answered 409 `stale_review` by the product itself; nothing here decides that.
+      approveWithTokenResponse: async (revision) => {
+        const seen: { refusal?: ApprovalRefusal } = {};
+        const grant = await approve(revision, undefined, seen);
+        return {
+          grant,
+          ...(seen.refusal ? { approvalRefusal: seen.refusal } : {}),
+          ...(grant ? { tokenResponseBody: this.lastTokenResponseBody } : {}),
+        };
+      },
       replayLastCode,
     };
   }
@@ -849,6 +879,9 @@ export class VanaPsAdapter implements TargetAdapter {
     // server cannot be made to show what it holds for THIS key, which reports
     // clause 5.8-4's retention half `skip` rather than assuming it.
     const retainedContent = await this.retainedDeclarationStreams(declaration);
+    // The route's 200 is its decoded admission decision: a JSON object naming source_id, version, digest and streams.
+    // The kit reads that body; it does not infer acceptance from the status alone.
+    const decoded = response.status === 200 && typeof body === "object" && body !== null && "source_id" in body;
     return {
       accepted: response.ok,
       status: response.status,
@@ -857,6 +890,7 @@ export class VanaPsAdapter implements TargetAdapter {
         url: `${this.config.baseUrl}/pdpp/declarations`,
         headerNames: ["authorization", "content-type"],
       },
+      ...(decoded ? { decisionSource: "decoded-admission" as const } : {}),
       ...(typeof errorCode === "string" ? { errorCode } : {}),
       ...(retainedContent === undefined ? {} : { retainedContent }),
       body,
