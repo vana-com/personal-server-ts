@@ -20,7 +20,8 @@ import { vanaClockFixtures, vanaLifecycleDeployment } from "./vana-ps-lifecycle.
 import { vanaRecordOperatorFixture } from "./vana-ps-operator.ts";
 import { OwnerPage, vanaEnvelopeConsentFixture } from "./vana-ps-page.ts";
 import { vanaPassiveOperatorEvidence } from "./vana-ps-passive.ts";
-import { VANA_SEED_SOURCE_ID, vanaSeedFixtures } from "./vana-ps-seed-fixtures.ts";
+import { vanaResourceReferenceFixture, vanaRetainedGrantFixture } from "./vana-ps-records-fixtures.ts";
+import { VANA_SEED_SOURCE_ID, vanaSeedFixtures, vanaSeedKit } from "./vana-ps-seed-fixtures.ts";
 import { vanaProjectionMeaningFixture, withMinimumRefusal } from "./vana-ps-selection-s4.ts";
 import { vanaViewHooks } from "./vana-ps-views.ts";
 
@@ -148,13 +149,15 @@ export function createVanaTarget(configPath: string, env: NodeJS.ProcessEnv = pr
     ? { ...families, tokens: { ...families.tokens, openOwnerLifecycle: clocks.openOwner } }
     : families;
   // Record fixtures the legacy cases ask for, written through the server's normal routes.
-  const seed = vanaSeedFixtures({
+  const seedConfig = {
     baseUrl: config.baseUrl,
     clientId: config.clientId,
     ownerBootstrapToken: config.ownerBootstrapToken,
     purposeCode: config.purposeCode ?? "https://pdpp.dev/purpose/personalization",
     redirectUri: config.redirectUri,
-  });
+  };
+  const seed = vanaSeedFixtures(seedConfig);
+  const seedKit = vanaSeedKit(seedConfig);
   const purposeCode = config.purposeCode ?? "https://pdpp.dev/purpose/personalization";
   // Records of ordinary requests made once in setup; the suite reads them and sends nothing.
   const recordOperator = vanaRecordOperatorFixture({
@@ -198,6 +201,7 @@ export function createVanaTarget(configPath: string, env: NodeJS.ProcessEnv = pr
     ...seed,
     ...views,
     projectionMeaningFixture: vanaProjectionMeaningFixture({ baseUrl: config.baseUrl, clientId: config.clientId, ownerBootstrapToken: config.ownerBootstrapToken, redirectUri: config.redirectUri, sourceId: VANA_SEED_SOURCE_ID }),
+    resourceReferenceFixture: vanaResourceReferenceFixture(seedKit),
     ...envelope,
     selectionCapabilitiesArePrivate,
     ...(applicability ? { applicability } : {}),
@@ -214,7 +218,14 @@ export function createVanaTarget(configPath: string, env: NodeJS.ProcessEnv = pr
     },
     families: clockedFamilies,
     lifecycleDeployment: vanaLifecycleDeployment(clocks?.open),
-    operatorHttpFixture: vanaOperatorHttpFixture({ baseUrl: config.baseUrl, browserOrigin: accountOrigin }),
+    operatorHttpFixture: vanaOperatorHttpFixture({
+      baseUrl: config.baseUrl,
+      browserOrigin: accountOrigin,
+      retainedGrant: vanaRetainedGrantFixture(seedKit, {
+        baseUrl: config.baseUrl,
+        operatorToken: config.operatorToken,
+      }),
+    }),
     passiveOperatorEvidence: passive.read,
     recordOperatorFixture: recordOperator,
     selectionFixture: withMinimumRefusal(selectionFixture, { sourceId: config.sourceId }),
