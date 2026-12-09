@@ -125,11 +125,17 @@ export interface BeginRequest {
   readonly connector: string;
   readonly artifactDigest: string;
   readonly owner: { readonly address: string; readonly leaseId: string | null };
-  /** True when the run asks for a full collection (a profile mode, not an action). */
+  /**
+   * True when the run asks for a full collection (a profile mode, not an
+   * action). Left out on a `connect`, it counts as true (see `connect`).
+   */
   readonly wantFull?: boolean;
   /**
    * True only for an explicit connect action by the owner. The only thing that
-   * starts a connection the device saw deleted (§2.4 `stopped`).
+   * starts a connection the device saw deleted (§2.4 `stopped`); that new
+   * lifetime is read in full. A connect of a live connection with
+   * `wantFull: false` resumes from its saved cursors like any run; one that
+   * leaves `wantFull` out is read in full, as every connect once was.
    */
   readonly connect?: boolean;
   /**
