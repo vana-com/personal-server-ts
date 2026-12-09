@@ -9,6 +9,7 @@
 
 import { describe, expect, it } from "vitest";
 import {
+  authorizationRefusalRedirect,
   validateRedirectUri,
   type RegisteredRedirectPolicy,
 } from "./redirect.js";
@@ -175,5 +176,37 @@ describe("multiple registered URIs", () => {
     expect(
       validateRedirectUri("https://app.example.com/other", multi)?.code,
     ).toBe("unregistered_redirect_uri");
+  });
+});
+
+describe("authorization refusal callback", () => {
+  const callback = "https://app.example.com/callback?keep=value";
+
+  it("preserves the admitted callback and echoes the request state", () => {
+    const uri = authorizationRefusalRedirect(callback, "state + kept");
+    expect(uri).not.toBeNull();
+    const url = new URL(uri!);
+    expect(`${url.origin}${url.pathname}`).toBe("https://app.example.com/callback");
+    expect([...url.searchParams]).toEqual([
+      ["keep", "value"],
+      ["error", "access_denied"],
+      ["state", "state + kept"],
+    ]);
+  });
+
+  it("distinguishes an absent state from a supplied empty one", () => {
+    const absent = new URL(authorizationRefusalRedirect(callback, undefined)!);
+    const empty = new URL(authorizationRefusalRedirect(callback, "")!);
+    expect(absent.searchParams.has("state")).toBe(false);
+    expect(empty.searchParams.get("state")).toBe("");
+  });
+
+  it.each([
+    "not a callback",
+    "https://app.example.com/callback#fragment",
+    "https://app.example.com/callback?code=fixture",
+    "https://app.example.com/callback?error_description=fixture",
+  ])("does not return an unusable refusal target (%s)", (raw) => {
+    expect(authorizationRefusalRedirect(raw, "state")).toBeNull();
   });
 });
