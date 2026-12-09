@@ -130,3 +130,26 @@ test("a restart that comes back at another address closes the fixture", async ()
   await assert.rejects(proc.advanceTo(1), /closed/u);
   await proc.close();
 });
+
+test("a restart callback runs only under VANA_TEST_HOOKS=1, and its failure closes the fixture", async () => {
+  const previous = process.env.VANA_TEST_HOOKS;
+  try {
+    delete process.env.VANA_TEST_HOOKS;
+    const off = await launchVanaClockProcess("/synthetic/boot.mts", 0, inertHost().host);
+    let ran = false;
+    await assert.rejects(off.restart(async () => { ran = true; }), /without VANA_TEST_HOOKS=1/u);
+    assert.equal(ran, false);
+    await off.close();
+
+    process.env.VANA_TEST_HOOKS = "1";
+    const on = await launchVanaClockProcess("/synthetic/boot.mts", 0, inertHost().host);
+    await on.restart(async () => { ran = true; });
+    assert.equal(ran, true);
+    await assert.rejects(on.restart(async () => { throw new Error("torn copy"); }), /torn copy/u);
+    await assert.rejects(on.advanceTo(1), /closed/u);
+    await on.close();
+  } finally {
+    if (previous === undefined) delete process.env.VANA_TEST_HOOKS;
+    else process.env.VANA_TEST_HOOKS = previous;
+  }
+});

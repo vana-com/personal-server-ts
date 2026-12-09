@@ -28,7 +28,7 @@ import { pdppRequest, ProductAnswer, requestCore, stop } from "@pdpp/conformance
 import { VanaPsAdapter, type VanaPsConfig } from "./vana-ps-adapter.ts";
 import { launchVanaClockProcess, type VanaClockProcess } from "./vana-ps-clock-process.ts";
 import { vanaClientRoster, vanaLifecycleReads } from "./vana-ps-lifecycle-reads.ts";
-import { inspectCredentialStorage, stageSingleUseCode, storeSnapshotMembers } from "./vana-ps-store-restore-hook.ts";
+import { stageSingleUseCode, storeSnapshotMembers } from "./vana-ps-store-restore-hook.ts";
 
 const CLOCK =
   "A separate, launcher-built Personal Server with a code-only clock. The current launch did not supply the disposable clock boot.";
@@ -51,7 +51,9 @@ const CLOCK =
  *                                                          ordinary route stages an unredeemed single-use code
  * Supplied: restartFromDurableHistory, the launcher's stop and start of the disposable server on its state directory.
  * Supplied only under VANA_TEST_HOOKS=1 (test-hooks/h2.json): captureMain and restoreMain (the launcher copies and puts
- * back the store file while the server is stopped) and stageSingleUseCode. Without it they stay unsupplied.
+ * back the store file while the server is stopped) and stageSingleUseCode. Without it they stay unsupplied. The credential
+ * storage evidence (capturedLifecycleDuties) is not supplied: a separate throwaway server's store cannot be tied to the
+ * assessed build and configuration, so 7-1718-0 stays not run.
  * Vana action (a product route the server lacks): owner history readback (no route returns the stored instruction
  * or report ledger in the suite's projection), security ending, request-time grant and token lifetimes, a
  * confidential client, and a second owner in one deployment. A read names no grant or client; the members in
@@ -92,13 +94,6 @@ export function vanaLifecycleDeployment(open?: LifecycleDeployment["open"]): Lif
       "introspection-cache": {
         supported: false,
         source: "packages/server/src/pdpp/replica-authorization.ts:175: read authority has no positive cache; the co-located RS calls resolveToken directly",
-      },
-      // The authorization endpoint takes exactly one authorization detail (an array of any other length is refused
-      // invalid_authorization_details), and an access or refresh token binds one grant, so the server issues no
-      // multi-grant package. The worksheet answers `multi-grant-credentials` No (target.json:207).
-      packages: {
-        supported: false,
-        source: "packages/core/src/pdpp-http/pdpp-auth.ts:959-968: authorize refuses any authorization_details array that is not exactly one entry; packages/core/src/pdpp/tokens.ts:339-345,385-387: an access token binds one grant and the token result carries that one grant; conformance/vana-personal-server.target.json:207: multi-grant-credentials answered false (explicit)",
       },
       "signed-blobs": {
         supported: false,
@@ -556,9 +551,11 @@ function fixtureFor(process: VanaClockProcess, config: VanaPsConfig & { readonly
       // instruction id and its acceptance time). It is reported only as the reply stated it.
       const erasure = object(object(result.json).erasure);
       const acceptedAt = ms(erasure.requested_at);
+      // Quoted only with a nonempty instruction id and a valid acceptance time. It is the owner's reply to this one
+      // request, not independent proof of durable history.
       return {
         acknowledged,
-        ...(acknowledged && typeof erasure.instruction_id === "string" && acceptedAt !== undefined && {
+        ...(acknowledged && typeof erasure.instruction_id === "string" && erasure.instruction_id.trim() !== "" && acceptedAt !== undefined && {
           instruction: { id: erasure.instruction_id, acceptedAt },
         }),
       };
@@ -627,17 +624,19 @@ function fixtureFor(process: VanaClockProcess, config: VanaPsConfig & { readonly
     // TEST HOOK (VANA_TEST_HOOKS=1): snapshot and restore of the authorization store (vana-ps-store-restore-hook.ts).
     ...(config.testHooks && {
       ...storeSnapshotMembers(process),
-      stageSingleUseCode: stageSingleUseCode({
+      ...stagingMember(stageSingleUseCode({
         baseUrl: process.baseUrl,
         clientId: process.clientId,
         redirectUri: process.redirectUri,
         ownerToken: () => adapter.ownerToken(),
         detail,
         pkce: { verifier: PKCE_VERIFIER, challenge: PKCE_CHALLENGE },
-      }),
+      })),
     }),
   };
 }
+
+const stagingMember = (staged: ReturnType<typeof stageSingleUseCode>) => (staged ? { stageSingleUseCode: staged } : {});
 
 export function vanaClockFixtures(
   bootPath: string,
@@ -670,28 +669,9 @@ export function vanaClockFixtures(
       throw error;
     }
   };
-  // TEST HOOK (VANA_TEST_HOOKS=1): how the authorization store holds the credentials a server really issued.
-  // A separate disposable server issues a grant, is stopped, and its store file is read as bytes. Taken once.
-  let storage: Promise<{ readonly storage: NonNullable<Awaited<ReturnType<typeof inspectCredentialStorage>>> } | null> | undefined;
-  const capturedLifecycleDuties = () => storage ??= (async () => {
-    if (closed) throw new Error("The Vana lifecycle fixture launcher is closed");
-    const starting = launch(bootPath, Date.UTC(2026, 6, 1));
-    active.add(starting);
-    try {
-      const process = await starting;
-      const issued = await fixtureFor(process, config).issue({});
-      const credentials = [issued?.accessToken, issued?.refreshToken].filter((token): token is string => typeof token === "string");
-      const found = credentials.length ? await inspectCredentialStorage(process, credentials) : null;
-      return found && { storage: found };
-    } finally {
-      await (await starting.catch(() => undefined))?.close();
-      active.delete(starting);
-    }
-  })();
   return {
     open,
     openOwner: () => open(Date.UTC(2026, 6, 1)),
-    ...(config.testHooks && { capturedLifecycleDuties }),
     close: async () => {
       closed = true;
       await Promise.all([...active].map(async (proc) => (await proc.catch(() => undefined))?.close()));

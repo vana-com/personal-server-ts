@@ -161,7 +161,6 @@ export function createVanaTarget(configPath: string, env: NodeJS.ProcessEnv = pr
         tokens: {
           ...families.tokens,
           openOwnerLifecycle: clocks.openOwner,
-          ...("capturedLifecycleDuties" in clocks ? { capturedLifecycleDuties: clocks.capturedLifecycleDuties } : {}),
         },
       }
     : families;

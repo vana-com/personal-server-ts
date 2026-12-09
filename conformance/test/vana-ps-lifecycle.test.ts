@@ -20,9 +20,9 @@ test("the owner lifecycle fixture names the owner history the server does not se
   assert.throws(() => openVanaOwnerLifecycle(), stoppedWith("control:tokens.openOwnerLifecycle.ownerHistory"));
 });
 
-test("the lifecycle deployment declares the issuance paths and the multi-grant package the token endpoint does not offer", () => {
+test("the lifecycle deployment declares the issuance paths the token endpoint does not offer", () => {
   const { capabilities } = vanaLifecycleDeployment();
-  for (const path of ["device-code", "token-redelivery", "packages"] as const) {
+  for (const path of ["device-code", "token-redelivery"] as const) {
     assert.equal(capabilities?.[path]?.supported, false);
     assert.ok(capabilities?.[path]?.source.trim());
   }

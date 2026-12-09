@@ -1,13 +1,12 @@
 [
   {
     "hook": "store snapshot restore",
-    "what": "The launcher stops the throwaway server, copies its authorization store file as it is, restarts it, and later stops it again, puts the copy back and restarts it, so a case can watch what the server does after a restore from backup. Also: it stages one approved single-use authorization whose code is not yet exchanged, and it reads the stopped store's bytes to see whether issued credentials are kept as digests.",
+    "what": "The launcher stops the throwaway server, copies its authorization store file as it is, restarts it, and later stops it again, puts the copy back and restarts it, so a case can watch what the server does after a restore from backup. Also: it stages one approved single-use authorization whose code is not yet exchanged.",
     "tests": [
       "legacy:AS-44/D1-restored-history-cannot-compute-a-positive-introspection",
       "legacy:AS-44/D1a-refresh-cannot-revive-revoked-grant",
       "legacy:AS-44/D1a-restored-token-cannot-authenticate-lifecycle-write",
-      "legacy:AS-44/D1a-no-second-code-redemption-or-single-use-window",
-      "family:7-1718-0/token-digests-at-rest"
+      "legacy:AS-44/D1a-no-second-code-redemption-or-single-use-window"
     ],
     "files": [
       "conformance/src/vana-ps-store-restore-hook.ts",

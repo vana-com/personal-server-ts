@@ -58,24 +58,6 @@ const SINGLE_HTTP_CONTRACT: Evidence = [
   },
 ];
 
-/** Core 1122 and AS item 14: an AS shows a processing stop time only for a processing permission it implements. */
-const NO_PROCESSING_PERMISSION: Evidence = [
-  {
-    source: "PDPP Core spec-core.md:1812-1822",
-    observation:
-      "The duty concerns the time by which processing stops that the AS shows the owner, so it arises only for an AS that supports a processing permission.",
-  },
-  {
-    source: `${PS} packages/core/src/pdpp-http/pdpp-auth.ts:495-499 and packages/core/src/pdpp/public-validation.ts:58-68`,
-    observation:
-      "The AS publishes pdpp_processing_permissions_supported from SUPPORTED_PROCESSING_PERMISSIONS, which is the empty list, so it supports no processing permission and shows the owner no processing stop time.",
-  },
-  {
-    source: "conformance/vana-personal-server.target.json:196",
-    observation: "The worksheet answers `processing-permissions` No (source: explicit).",
-  },
-];
-
 const ROW = (recordId: string, coreLine: number, condition: string, evidence: Evidence): DeclaredInapplicability => ({
   recordId,
   condition: { coreLine, condition },
@@ -107,7 +89,6 @@ export const vanaInapplicable: readonly DeclaredInapplicability[] = [
   ROW("AS-23a", 2539, "Issues a grant with `grantors`", REPRESENTATIVE_APPROVAL),
   ROW("AS-23b", 2539, "each representative", REPRESENTATIVE_APPROVAL),
   ROW("AS-23c", 2539, "each identity and capacity", REPRESENTATIVE_APPROVAL),
-  ROW("7-1822-0", 1822, "Once the AS shows the owner a time by which processing stops", NO_PROCESSING_PERMISSION),
   ROW(
     "8.17-8",
     2482,
