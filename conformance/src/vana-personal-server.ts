@@ -246,6 +246,8 @@ export function createVanaTarget(configPath: string, env: NodeJS.ProcessEnv = pr
     passiveOperatorEvidence: passive.read,
     recordOperatorFixture: recordOperator,
     selectionFixture: withMinimumRefusal(selectionFixture, { sourceId: config.sourceId }),
+    // The preset the launcher declares on the deployment's source (scripts/vana-target.sh, spotify.json).
+    selectionPresetForControl: "basic",
     setup: async () => {
       await prepare();
       const seeded = await setup();

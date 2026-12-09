@@ -735,6 +735,7 @@ await writeFile(
     // a view applies to a stream only by being requested on it. The suite's view cases read it through the
     // launcher's declaration file and the product's own routes.
     views: [{ name: "artist_basics", fields: ["id", "name"] }],
+    selection_presets: [{ id: "basic", label: "basic", streams: [{ name: "$GRANTED_STREAM", fields: ["*"] }] }],
     streams: [
       {
         name: "$GRANTED_STREAM",
