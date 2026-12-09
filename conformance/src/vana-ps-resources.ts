@@ -38,7 +38,7 @@ import { vanaTimeRevision } from "./vana-ps-decl-ops.ts";
 import { requireOwnerToken, writeQuery } from "./vana-ps-owner.ts";
 import type { OwnerInventory } from "./vana-ps-owner-inventory.ts";
 import { ownerInventory } from "./vana-ps-owner-inventory.ts";
-import { vanaInternalSubjectId, vanaOwnerExportRecords } from "./vana-ps-subject-fixtures.ts";
+import { seededKey, vanaOwnerExportRecords } from "./vana-ps-subject-fixtures.ts";
 import {
   VANA_PROFILE_TOKEN_KIND_PROBES,
   vanaAuthorizationServerInventory,
@@ -482,7 +482,10 @@ export function vanaResources(config: VanaResourcesConfig, http: Fetch = fetch):
       )
     : undefined;
 
+  // Records the product acknowledged (accepted, or already held; none rejected) in the latest reseed.
+  const acknowledgedSeed = new Set<string>();
   const reseed = async (): Promise<void> => {
+    acknowledgedSeed.clear();
     // A time revision the previous case published is undone first, so this case reads the boot declaration.
     await timeRevision?.restore();
     await freshOwner();
@@ -496,6 +499,8 @@ export function vanaResources(config: VanaResourcesConfig, http: Fetch = fetch):
       for (const [, ofInstance] of Map.groupBy(records, ({ instance_id }) => instance_id)) {
         // biome-ignore lint/performance/noAwaitInLoops: one ingest at a time keeps the store's write order stable
         await ingest(stream, ofInstance.map(upsertEnvelope));
+        // `ingest` throws unless the product covered exactly the records sent, so reaching here is the acknowledgement.
+        for (const record of ofInstance) acknowledgedSeed.add(seededKey(record));
       }
     }
     const heldByFixture = new Set(fixture.map(({ stream, instance_id, id }) => strayKey(stream, instance_id, id)));
@@ -841,11 +846,11 @@ export function vanaResources(config: VanaResourcesConfig, http: Fetch = fetch):
         sourceId,
         storedInstances: [seeded.cast.instances.first, seeded.cast.instances.second],
         streams: seeded.streamFixtures,
-        ...(vanaInternalSubjectId() ? { internalSubjectId: vanaInternalSubjectId() as string } : {}),
         ownerExportRecords: vanaOwnerExportRecords(
           seeded.cast as ResourceCast,
           [seeded.cast.instances.first, seeded.cast.instances.second],
-          seeded.initialRecords()
+          seeded.initialRecords(),
+          acknowledgedSeed
         ),
       };
     },
