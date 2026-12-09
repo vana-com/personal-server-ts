@@ -246,6 +246,22 @@ export function vanaResources(config: VanaResourcesConfig, http: Fetch = fetch):
 
   const ownerBearer = (): Promise<string> => requireOwnerToken(base, config.ownerBootstrapToken, sourceId, http);
 
+  // The server's owner token lives 15 minutes (OWNER_TOKEN_TTL_SECONDS, packages/core/src/pdpp-http/pdpp-auth.ts),
+  // and a run can reach this family's cases after that. Mint a new one before it can lapse.
+  const OWNER_TOKEN_REFRESH_MS = 5 * 60 * 1000;
+  let ownerMintedAt = 0;
+  const mintOwner = async (): Promise<string> => {
+    owner = await ownerBearer();
+    ownerMintedAt = Date.now();
+    family.ownerToken = owner;
+    return owner;
+  };
+  const freshOwner = async (): Promise<void> => {
+    if (owner === undefined || Date.now() - ownerMintedAt >= OWNER_TOKEN_REFRESH_MS) {
+      await mintOwner();
+    }
+  };
+
   const authorize = async (
     streams: readonly Json[],
     bearer: string
@@ -432,6 +448,7 @@ export function vanaResources(config: VanaResourcesConfig, http: Fetch = fetch):
 
   /** Put the fixture back as the cases expect to find it. */
   const reseed = async (): Promise<void> => {
+    await freshOwner();
     const seeded = need(data, "The fixture seeded");
     // The two instances the server stores: the owner's and the registered second one.
     const stored = [seeded.cast.instances.first, seeded.cast.instances.second];
@@ -483,12 +500,11 @@ export function vanaResources(config: VanaResourcesConfig, http: Fetch = fetch):
   };
 
   const prepare = async (): Promise<void> => {
-    owner = await ownerBearer();
-    family.ownerToken = owner;
-    const first = (await listedFirst(owner)) ?? (await learnInstance(owner));
-    await registerSecond(owner);
+    const bearer = await mintOwner();
+    const first = (await listedFirst(bearer)) ?? (await learnInstance(bearer));
+    await registerSecond(bearer);
     // After the second connection exists, so the owner's bindings name both stored instances.
-    ownerStored = await ownerBindings(owner);
+    ownerStored = await ownerBindings(bearer);
     // The second is the connection registered above, in the id the owner gave it; the absent handle is one the server
     // does not serve, in its own form.
     const [, subject = ""] = first.split(":");

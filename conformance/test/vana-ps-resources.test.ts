@@ -321,6 +321,23 @@ test("each case starts from the seeded store: a removed record returns and an ad
   assert.equal(server.store.has(`notes/${HANDLE}/${cast.records.added}`), false);
 });
 
+test("a case that starts after the owner token's lifetime reseeds with a newly minted token", async () => {
+  // The server's owner token lives 15 minutes; a run reaches this family's cases later than that.
+  const { family, server } = await seeded();
+  const mints = () => server.calls.filter(({ path }) => path === "/pdpp/v1/owner/token").length;
+  const before = mints();
+  await family.beforeCase?.();
+  assert.equal(mints(), before, "a token minted minutes ago is kept");
+  const realNow = Date.now;
+  Date.now = () => realNow() + 10 * 60 * 1000;
+  try {
+    await family.beforeCase?.();
+  } finally {
+    Date.now = realNow;
+  }
+  assert.equal(mints(), before + 1, "a token older than the refresh interval is replaced before the reseed");
+});
+
 test("a grant keeps the records its case wrote before asking for it", async () => {
   // A case that seeds its own records and then asks for a grant (4.6-5b) reads those records under the grant.
   const { family, server } = await seeded();
