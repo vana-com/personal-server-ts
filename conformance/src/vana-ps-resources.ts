@@ -34,6 +34,7 @@ import {
   resourceData,
   stop,
 } from "@pdpp/conformance-suite";
+import { vanaTimeRevision } from "./vana-ps-decl-ops.ts";
 import { requireOwnerToken, writeQuery } from "./vana-ps-owner.ts";
 import {
   VANA_PROFILE_TOKEN_KIND_PROBES,
@@ -54,6 +55,8 @@ export interface VanaResourcesConfig {
   readonly purposeCode: string;
   readonly redirectUri: string;
   readonly sourceId?: string;
+  /** The operator credential for POST /pdpp/declarations; the family can publish a time revision only with it. */
+  readonly operatorToken?: string;
 }
 
 const TRAILING_SLASH = /\/$/u;
@@ -457,7 +460,16 @@ export function vanaResources(config: VanaResourcesConfig, http: Fetch = fetch):
   }
 
   /** Put the fixture back as the cases expect to find it. */
+  const timeRevision = config.operatorToken
+    ? vanaTimeRevision(
+        { baseUrl: base, http, operatorToken: config.operatorToken },
+        () => vanaResourcesDeclaration(sourceId)
+      )
+    : undefined;
+
   const reseed = async (): Promise<void> => {
+    // A time revision the previous case published is undone first, so this case reads the boot declaration.
+    await timeRevision?.restore();
     await freshOwner();
     const seeded = need(data, "The fixture seeded");
     // The two instances the server stores: the owner's and the registered second one.
@@ -794,6 +806,7 @@ export function vanaResources(config: VanaResourcesConfig, http: Fetch = fetch):
     controls: { write },
     openRecordReads,
     submitRecord,
+    ...(timeRevision ? { publishTimeRevision: timeRevision.publish } : {}),
     get fixture() {
       const seeded = need(data, "The fixture seeded");
       return {

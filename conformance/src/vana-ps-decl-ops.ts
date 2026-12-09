@@ -1,0 +1,84 @@
+// Copyright The PDP-Connect Contributors
+// SPDX-License-Identifier: Apache-2.0
+
+import type { ResourceTimeRevision } from "@pdpp/conformance-suite";
+import { DEFAULT_NAMES, stop } from "@pdpp/conformance-suite";
+
+type Json = Record<string, unknown>;
+
+export interface TimeRevisionConfig {
+  readonly baseUrl: string;
+  readonly http: typeof fetch;
+  /** The operator credential for POST /pdpp/declarations. Without it no revision can be published. */
+  readonly operatorToken: string;
+}
+
+const object = (value: unknown): Json | undefined =>
+  typeof value === "object" && value !== null && !Array.isArray(value) ? (value as Json) : undefined;
+
+/**
+ * Republish the resources family's source with a different consent time field on its primary stream, through the
+ * operator's own admission route (POST /pdpp/declarations). The source id and its stored records are untouched; only
+ * the declaration the Authorization Server stamps new grants with changes.
+ *
+ * The route cannot re-point to an earlier revision (only boot configuration does), so `restore` publishes the boot
+ * declaration again under a fresh version. The family calls it before each later case so a case that follows the
+ * revision case reads the same time field as one that precedes it.
+ */
+export function vanaTimeRevision(config: TimeRevisionConfig, boot: () => Json) {
+  let revised = false;
+  let counter = 0;
+
+  const post = async (document: Json, expectVersion: string): Promise<boolean> => {
+    const response = await config.http(`${config.baseUrl}/pdpp/declarations`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${config.operatorToken}`, "content-type": "application/json" },
+      body: JSON.stringify(document),
+      redirect: "error",
+    });
+    if (response.status !== 200) return false;
+    const body = object(await response.json().catch(() => undefined));
+    return body?.version === expectVersion && typeof body.digest === "string";
+  };
+
+  const withPrimary = (document: Json, change: (stream: Json) => Json): Json => ({
+    ...document,
+    streams: (Array.isArray(document.streams) ? document.streams : []).map((row) => {
+      const stream = object(row);
+      return stream?.name === DEFAULT_NAMES.streams.primary ? change(stream) : row;
+    }),
+  });
+
+  return {
+    publish: async (revision: ResourceTimeRevision): Promise<void> => {
+      const declaration = withPrimary({ ...boot(), declaration_version: revision.version }, (stream) => {
+        const schema = object(stream.schema) ?? {};
+        const properties = object(schema.properties) ?? {};
+        const format = object(properties[String(stream.consent_time_field)])?.format ?? "date-time";
+        return {
+          ...stream,
+          consent_time_field: revision.field,
+          schema: { ...schema, properties: { ...properties, [revision.field]: { type: ["string", "null"], format } } },
+        };
+      });
+      if (!(await post(declaration, revision.version))) {
+        throw stop.control(
+          "resources.publishTimeRevision",
+          "An operator-token POST /pdpp/declarations that the product answers 200 with the new version and a digest"
+        );
+      }
+      revised = true;
+    },
+    restore: async (): Promise<void> => {
+      if (!revised) return;
+      const version = `${String(boot().declaration_version)}-restored-${++counter}`;
+      if (!(await post({ ...boot(), declaration_version: version }, version))) {
+        throw stop.control(
+          "resources.publishTimeRevision",
+          "An operator-token POST /pdpp/declarations that restores the boot declaration after the revision case"
+        );
+      }
+      revised = false;
+    },
+  };
+}
