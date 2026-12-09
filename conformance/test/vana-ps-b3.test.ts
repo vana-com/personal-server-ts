@@ -50,7 +50,7 @@ test("metadata that shows another cursor or consent field reaches the case as sh
   assert.equal(await temporalSortDeclarations(() => Promise.resolve(undefined)), undefined);
 });
 
-test("no deployment claim is supplied, so S10-grant-integrity-2 is judged on the product's PAR answer", () => {
+test("no deployment claim is supplied (S10-grant-integrity-2 stays Not verified at the pinned suite, which asks for one)", () => {
   const base = { baseUrl: "http://127.0.0.1:1", ownerBootstrapToken: "x" };
   assert.equal(Object.hasOwn(vanaB3Authorization(base), "deployment"), false);
   assert.equal(Object.hasOwn(vanaB3Authorization({ ...base, deployment: "test" } as never), "deployment"), false);

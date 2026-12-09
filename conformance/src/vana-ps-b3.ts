@@ -30,8 +30,14 @@ const formatOf = (metadata: Json, field: string) =>
  * The two fixture streams that carry a cursor field distinct from the consent-time field, as the owner's stream
  * metadata shows them (Core 8, owner token: the full current document). Read from the Resource Server after the
  * boot declaration was loaded, never from the review or the grant a case judges. Each row is what the product
- * answered, a missing or different value included, so the case judges it; the member is undefined only when a read
- * gave no metadata document at all (a failed setup read), which the case reads as Not run.
+ * answered, a missing or different value included; the member is undefined only when a read gave no metadata
+ * document at all (a failed setup read).
+ *
+ * This does not by itself make AS-13 judge a product whose metadata differs. The pinned suite (6e3ea3b6) exact-matches
+ * these rows against its seeded declarations and returns Not run on any difference
+ * (packages/conformance-suite/src/tests/selection-resolution.ts:569-579). That is a suite defect: it should fail
+ * when stable owner metadata differs from the seeded temporal declaration. Until then a mangled cursor, consent
+ * field or format stays Not run, which is the honest result here.
  */
 export async function temporalSortDeclarations(
   read: (stream: string) => Promise<Json | undefined>
@@ -71,7 +77,13 @@ export function vanaB3Adapter(): Pick<TargetAdapter, "declaredViews"> {
   };
 }
 
-/** Authorization-family member for AS-13c. No deployment claim is supplied: S10-2 judges the product's PAR answer. */
+/**
+ * Authorization-family member for AS-13c. No deployment claim is supplied: the kit makes no claim about whether this
+ * deployment is production or a test one. At the pinned suite (6e3ea3b6) S10-grant-integrity-2 therefore stays Not
+ * verified, because a missing `family.deployment` stops the case before it reads the product's PAR answer
+ * (packages/conformance-suite/src/tests/authorization-family-pushed-requests.ts:46-51). That is a suite defect;
+ * the product's PAR answer is not observed by this case.
+ */
 export function vanaB3Authorization(config: B3Config): Partial<AuthorizationFamily> {
   const http = config.http ?? fetch;
   return {
