@@ -39,6 +39,12 @@ function fakeServer(served: Served) {
     if (path === "/pdpp/v1/owner/token") {
       return Response.json({ access_token: OWNER });
     }
+    if (path === "/pdpp/connections") {
+      return Response.json({ connections: [{ connection_id: OWNER_HANDLE }] });
+    }
+    if (path.startsWith("/pdpp/connections/") && request.method === "PUT") {
+      return Response.json({ connection_id: path.split("/").at(-1) });
+    }
     if (path === "/pdpp/v1/authorize") {
       sessions += 1;
       return Response.json({ session_id: `s${sessions}` }, { status: 201 });

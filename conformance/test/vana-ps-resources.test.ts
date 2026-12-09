@@ -14,6 +14,7 @@ import type { VanaFamilyConfig } from "../src/vana-ps-families.ts";
 import { vanaFamilies, vanaFamiliesWithSetup } from "../src/vana-ps-families.ts";
 import {
   VANA_RESOURCES_SOURCE_ID,
+  VANA_SECOND_CONNECTION_ID,
   vanaResources,
   vanaResourcesDeclaration,
   vanaResourcesScopes,
@@ -49,9 +50,10 @@ interface Call {
   readonly path: string;
 }
 
-/** A fake Personal Server: one instance handle, an owner ingest route, an authorization journey. */
+/** A fake Personal Server: the owner's connection, an owner connection route, an owner ingest route, an authorization journey. */
 function fakeServer() {
   const calls: Call[] = [];
+  const connections = new Set<string>([HANDLE]);
   const store = new Map<string, Record<string, unknown>>();
   const sessions: { streams: Record<string, unknown>[] }[] = [];
   let refuse = (_streams: readonly Record<string, unknown>[]): boolean => false;
@@ -66,6 +68,13 @@ function fakeServer() {
       const path = url.pathname;
       if (path === "/pdpp/v1/owner/token") {
         return Response.json({ access_token: OWNER });
+      }
+      if (path === "/pdpp/connections") {
+        return Response.json({ connections: [...connections].map((connection_id) => ({ connection_id })) });
+      }
+      if (path.startsWith("/pdpp/connections/") && request.method === "PUT") {
+        connections.add(path.split("/").at(-1) as string);
+        return Response.json({ connection_id: path.split("/").at(-1) });
       }
       if (path === "/pdpp/v1/authorize") {
         const [detail] = JSON.parse(body).authorization_details;
@@ -112,11 +121,12 @@ function fakeServer() {
       }
       const record = TEST_ROUTE_RECORD.exec(path);
       if (record?.groups) {
-        // The pinned server's single-record read takes no `instance_id` (KNOWN_QUERY_PARAMS.getRecord is ["fields"]).
-        if (url.searchParams.has("instance_id")) {
+        // A read over more than one connection names the instance it reads (Core 2336).
+        const instance = url.searchParams.get("instance_id") ?? (connections.size === 1 ? HANDLE : undefined);
+        if (instance === undefined || !connections.has(instance)) {
           return Response.json({ error: { code: "invalid_request" } }, { status: 400 });
         }
-        const data = store.get(`${record.groups.stream}/${HANDLE}/${record.groups.id}`);
+        const data = store.get(`${record.groups.stream}/${instance}/${record.groups.id}`);
         return data ? Response.json({ data }) : Response.json({ error: { code: "not_found" } }, { status: 404 });
       }
       return Response.json({}, { status: 404 });
@@ -124,6 +134,7 @@ function fakeServer() {
   }) as typeof fetch;
   return {
     calls,
+    connections,
     http,
     store,
     refuseWhen: (rule: typeof refuse) => {
@@ -181,13 +192,18 @@ test("preparing learns the server's instance handle and seeds the cast under it"
   const { family, server } = await seeded();
   const { cast } = family.fixture;
   assert.equal(cast.instances.first, HANDLE);
-  assert.notEqual(cast.instances.second, HANDLE);
+  assert.equal(cast.instances.second, VANA_SECOND_CONNECTION_ID);
+  assert.ok(server.connections.has(VANA_SECOND_CONNECTION_ID), "the second connection is registered through the owner route");
   assert.ok(server.store.has(`notes/${HANDLE}/${cast.records.shared}`));
   assert.ok(server.store.has(`days/${HANDLE}/d1`));
+  assert.ok(
+    server.store.has(`notes/${VANA_SECOND_CONNECTION_ID}/${cast.records.shared}`),
+    "the second connection holds its own seeded records"
+  );
   assert.equal(
-    [...server.store.keys()].some((key) => key.includes(cast.instances.second)),
+    [...server.store.keys()].some((key) => key.includes(cast.instances.absent)),
     false,
-    "no record is written under an instance the server cannot serve"
+    "no record is written under an instance the server does not hold"
   );
   assert.equal(family.ownerToken, OWNER);
 });
@@ -239,15 +255,23 @@ test("a grant goes through the real journey and returns the bearer the token rou
   assert.equal(detail.source.id, VANA_RESOURCES_SOURCE_ID);
 });
 
-test("a grant that names the second instance is an unbound control, not a pass or a fail", async () => {
+test("a grant that names the second instance asks the server for it, and the server's answer stands", async () => {
   const { family, server } = await seeded();
   const { cast } = family.fixture;
+  const granted = await family.grant([
+    { name: cast.streams.primary, fields: ["id"], instanceIds: [cast.instances.second] },
+  ]);
+  assert.ok(granted.token);
+  const asked = server.calls.filter(({ path }) => path === "/pdpp/v1/authorize").at(-1);
+  assert.deepEqual(JSON.parse(asked?.body ?? "{}").authorization_details[0].streams[0].instance_ids, [
+    cast.instances.second,
+  ]);
   server.refuseWhen((streams) => JSON.stringify(streams).includes(cast.instances.second));
   await assert.rejects(
     family.grant([
       { name: cast.streams.primary, fields: ["id"], instanceIds: [cast.instances.first, cast.instances.second] },
     ]),
-    stoppedWith("control:resources.second-instance")
+    answeredBy("authorization.submit", 400)
   );
 });
 
@@ -268,8 +292,8 @@ test("writes go through the owner ingest route, and a patch keeps the fields it 
   assert.equal(patched?.body, "body of Alpha", "an untouched field survives the patch");
   assert.deepEqual(
     family.fixture.storedInstances,
-    [HANDLE],
-    "the family declares the one instance the server stores, so cases omit the optional instance_id"
+    [HANDLE, VANA_SECOND_CONNECTION_ID],
+    "the family declares both instances the server stores, so cases name the instance on a detail read"
   );
   assert.equal(patched?.id, cast.records.shared);
   await write({ kind: "remove", stream: cast.streams.primary, instanceId: HANDLE, id: cast.records.deletable });
@@ -542,14 +566,3 @@ test("a grant names no client handle when the binding is not the cast's instance
   }
 });
 
-test("a selection that names the cast's second instance names the target's one-instance store, and asks nothing", async () => {
-  const { family, server } = await seeded();
-  const { cast } = family.fixture;
-  const before = server.calls.length;
-  await assert.rejects(
-    family.grant([{ name: cast.streams.primary, fields: ["id"], instanceIds: [cast.instances.second] }]),
-    (error: unknown) =>
-      stoppedWith("control:resources.second-instance")(error) && (error as Error).message.includes("second stored instance")
-  );
-  assert.equal(server.calls.length, before);
-});

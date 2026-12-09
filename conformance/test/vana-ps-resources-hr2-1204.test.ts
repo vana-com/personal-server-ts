@@ -22,6 +22,7 @@ const INGEST = /\/records\/ingest$/u;
 const RECORD = /\/v1\/streams\/[^/]+\/records\/[^/]+$/u;
 
 interface Behavior {
+  connections?: () => Response;
   ingest?: (count: number) => Response;
   read?: () => Response;
   review?: () => Response;
@@ -35,6 +36,12 @@ function server(behavior: Behavior = {}) {
       const path = new URL(request.url).pathname;
       if (path === "/pdpp/v1/owner/token") {
         return Response.json({ access_token: OWNER });
+      }
+      if (path === "/pdpp/connections") {
+        return behavior.connections?.() ?? Response.json({ connections: [{ connection_id: HANDLE }] });
+      }
+      if (path.startsWith("/pdpp/connections/") && request.method === "PUT") {
+        return Response.json({ connection_id: path.split("/").at(-1) });
       }
       if (path === "/pdpp/v1/authorize") {
         return Response.json({ session_id: "s1" }, { status: 201 });
@@ -117,7 +124,11 @@ test("a seed that the server accepts record for record is prepared", async () =>
 
 test("a review the server refused is not read for an instance handle, whatever JSON it carries", async () => {
   const body = { review: { review_digest: "d", data: { streams: [{ instance_ids: [HANDLE] }] } } };
-  await assert.rejects(() => prepare({ review: () => Response.json(body, { status: 500 }) }), answeredBy("authorization.review", 500));
+  // A server that lists no connections leaves the handle to its review.
+  await assert.rejects(
+    () => prepare({ connections: () => Response.json({}, { status: 404 }), review: () => Response.json(body, { status: 500 }) }),
+    answeredBy("authorization.review", 500)
+  );
 });
 
 test("a patch does not merge a record read that the server refused", async () => {

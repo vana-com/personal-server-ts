@@ -52,9 +52,11 @@ const TRAILING_SLASH = /\/$/u;
 const DATA_ACCESS_TYPE = "https://pdpp.dev/data-access";
 const SCHEMA_DIALECT = "https://json-schema.org/draft/2020-12/schema";
 const PKCE_VERIFIER = "pdpp-conformance-verifier-0000000000000000000000000000";
+/** The second connection's id. The server takes a connection id of this shape (a version 4 UUID after `conn_`) from the owner. */
+export const VANA_SECOND_CONNECTION_ID = "conn_5f0d3c1e-8a47-4b6e-9c2d-7e1a4b9f3d60";
 
 export const VANA_RESOURCES_LIMITS: readonly string[] = [
-  "This server derives one instance handle per source, so the family asks for no grant that names a second instance and the cases that need one read Not verified.",
+  "The family's source holds two connections: the owner's own and a second one the family registers through the owner connection route (PUT /pdpp/connections/{id}). Each holds its own seeded records, so a grant can name either instance or both.",
   "The family seeds its own fixture through the owner ingest and blob routes and restores it before each case.",
   "Sampled: every blob's media type is one the run uploaded (text/plain for the family blob, image/jpeg for the configured blob), so a pass on 4.10-1 or 8.L2367a shows the server returns a well-formed type it was given, not that it refuses an invalid one.",
   "Sampled: the fixture's frozen field floor is its primary key id alone, so a pass on 4.3-1, 8.L2223b or RS-30c shows the floor kept for a key field only.",
@@ -323,6 +325,43 @@ export function vanaResources(config: VanaResourcesConfig, http: Fetch = fetch):
     );
   };
 
+  /**
+   * The owner's own connection to the source: the one the server registered at boot, which is not the second connection
+   * this family registers. Read from the owner's connection list; null when the server lists none.
+   */
+  const listedFirst = async (bearer: string): Promise<string | null> => {
+    // A plain read: a server that lists no connections leaves the handle to be learned from its review.
+    const response = await http(`${base}/pdpp/connections?${new URLSearchParams({ source_id: sourceId })}`, {
+      headers: { authorization: `Bearer ${bearer}` },
+    });
+    if (!response.ok) {
+      return null;
+    }
+    const listed = object(await response.json().catch(() => undefined)).connections;
+    const own = (Array.isArray(listed) ? listed.map(object) : []).filter(
+      ({ connection_id: id }) => typeof id === "string" && id !== VANA_SECOND_CONNECTION_ID
+    );
+    return own.length === 1 && typeof own[0]?.connection_id === "string" ? own[0].connection_id : null;
+  };
+
+  /** Register the second connection (idempotent: the same id, source, method and label answer 200 again). */
+  const registerSecond = async (bearer: string): Promise<void> => {
+    const request = { method: "PUT", url: `${base}/pdpp/connections/${VANA_SECOND_CONNECTION_ID}` };
+    const response = await adapterStep(
+      "connection.register",
+      () =>
+        http(request.url, {
+          method: "PUT",
+          headers: { authorization: `Bearer ${bearer}`, "content-type": "application/json" },
+          body: JSON.stringify({ source_id: sourceId, method_id: connector, label: "Second connection" }),
+        }),
+      { request }
+    );
+    if (!response.ok) {
+      throw new ProductAnswer("connection.register", { status: response.status, request });
+    }
+  };
+
   /** The one instance handle the server's review publishes for the source. */
   const learnInstance = async (bearer: string): Promise<string> => {
     const { primary } = DEFAULT_NAMES.streams;
@@ -346,12 +385,17 @@ export function vanaResources(config: VanaResourcesConfig, http: Fetch = fetch):
     const request = { method: "POST", url: `${base}/v1/streams/${stream}/records/ingest` };
     const response = await adapterStep(
       "store.ingest",
-      () =>
-        http(`${base}/v1/streams/${encodeURIComponent(stream)}/records/ingest?${writeQuery(sourceId)}`, {
+      async () => {
+        const answered = await http(`${base}/v1/streams/${encodeURIComponent(stream)}/records/ingest?${writeQuery(sourceId)}`, {
           method: "POST",
           headers: { authorization: `Bearer ${need(owner, "An owner bearer")}`, "content-type": "application/json" },
           body: JSON.stringify(envelopes),
-        }),
+        });
+        if (!answered.ok && process.env.VANA_TRACE) {
+          process.stderr.write(`  INGEST ${stream} -> ${answered.status} ${(await answered.clone().text()).slice(0, 500)} sent=${JSON.stringify(envelopes).slice(0, 300)}\n`);
+        }
+        return answered;
+      },
       { request }
     );
     const body = object(await response.json().catch(() => undefined));
@@ -389,12 +433,16 @@ export function vanaResources(config: VanaResourcesConfig, http: Fetch = fetch):
   /** Put the fixture back as the cases expect to find it. */
   const reseed = async (): Promise<void> => {
     const seeded = need(data, "The fixture seeded");
-    // Only the instance the server serves. The cast's second instance has no store here.
-    const fixture = seeded.initialRecords().filter(({ instance_id }) => instance_id === seeded.cast.instances.first);
+    // The two instances the server stores: the owner's and the registered second one.
+    const stored = [seeded.cast.instances.first, seeded.cast.instances.second];
+    const fixture = seeded.initialRecords().filter(({ instance_id }) => stored.includes(instance_id));
     const byStream = Map.groupBy(fixture, ({ stream }) => stream);
     for (const [stream, records] of byStream) {
-      // biome-ignore lint/performance/noAwaitInLoops: one ingest at a time keeps the store's write order stable
-      await ingest(stream, records.map(upsertEnvelope));
+      // One request per instance: the server takes a write for one connection at a time.
+      for (const [, ofInstance] of Map.groupBy(records, ({ instance_id }) => instance_id)) {
+        // biome-ignore lint/performance/noAwaitInLoops: one ingest at a time keeps the store's write order stable
+        await ingest(stream, ofInstance.map(upsertEnvelope));
+      }
     }
     const heldByFixture = new Set(fixture.map(({ stream, instance_id, id }) => strayKey(stream, instance_id, id)));
     for (const [key, stray] of [...strayWrites]) {
@@ -437,28 +485,24 @@ export function vanaResources(config: VanaResourcesConfig, http: Fetch = fetch):
   const prepare = async (): Promise<void> => {
     owner = await ownerBearer();
     family.ownerToken = owner;
+    const first = (await listedFirst(owner)) ?? (await learnInstance(owner));
+    await registerSecond(owner);
+    // After the second connection exists, so the owner's bindings name both stored instances.
     ownerStored = await ownerBindings(owner);
-    const first = await learnInstance(owner);
-    // A second and an absent handle in the server's own form. The server serves neither.
+    // The second is the connection registered above, in the id the owner gave it; the absent handle is one the server
+    // does not serve, in its own form.
     const [, subject = ""] = first.split(":");
     data = resourceData({
       ...DEFAULT_NAMES,
-      instances: { first, second: `${connector}-second:${subject}`, absent: `${connector}-absent:${subject}` },
+      instances: { first, second: VANA_SECOND_CONNECTION_ID, absent: `${connector}-absent:${subject}` },
     });
     blobs.length = 0;
     await uploadBlob();
     await reseed();
   };
 
-  /** The selection as the authorize request carries it. The cast's second instance has no store to grant. */
+  /** The selection as the authorize request carries it. */
   const requestedStreams = (selections: readonly ResourceStreamSelection[]) => {
-    const { second } = need(data, "The fixture seeded").cast.instances;
-    if (selections.some(({ instanceIds }) => instanceIds.includes(second))) {
-      throw stop.control(
-        "resources.second-instance",
-        "A second stored instance of the source (this server keeps one instance per source, and the selection names the case's second instance)"
-      );
-    }
     return selections.map((selection) => ({
       name: selection.name,
       fields: [...selection.fields],
@@ -644,12 +688,11 @@ export function vanaResources(config: VanaResourcesConfig, http: Fetch = fetch):
     }
     let existing: Json = {};
     if (change.kind === "patch") {
-      // The server serves one instance, so the read needs no `instance_id` (Core 2336 makes it optional
-      // then); this server's record read refuses the parameter, and a refused read would patch over nothing.
+      // The owner's scope covers two instances, so the read names the one it patches (Core 2336).
       const read = await adapterStep(
         "record.read",
         () =>
-          http(`${base}/v1/streams/${encodeURIComponent(change.stream)}/records/${encodeURIComponent(change.id)}`, {
+          http(`${base}/v1/streams/${encodeURIComponent(change.stream)}/records/${encodeURIComponent(change.id)}?${new URLSearchParams({ instance_id: change.instanceId })}`, {
             headers: { authorization: `Bearer ${need(owner, "An owner bearer")}` },
           }),
         { request: { method: "GET", url: `${base}/v1/streams/${change.stream}/records/{id}` } }
@@ -679,7 +722,7 @@ export function vanaResources(config: VanaResourcesConfig, http: Fetch = fetch):
         blobs,
         cast: seeded.cast as ResourceCast,
         sourceId,
-        storedInstances: [seeded.cast.instances.first],
+        storedInstances: [seeded.cast.instances.first, seeded.cast.instances.second],
         streams: seeded.streamFixtures,
       };
     },
