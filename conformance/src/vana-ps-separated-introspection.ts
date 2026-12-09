@@ -114,7 +114,11 @@ export function vanaSeparatedIntrospection(
     body?: string
   ): Promise<IntrospectionExchange & { readonly headers: Headers }> => {
     const url = `${base}${path}`;
-    const response = await http(url, { method, headers, ...(body === undefined ? {} : { body }) });
+    // A redirect is never followed: the answer recorded is the product's answer from this route, or none.
+    const response = await http(url, { method, headers, redirect: "manual", ...(body === undefined ? {} : { body }) });
+    if (response.url && response.url !== url) {
+      throw new Error(`response came from ${response.url}, not the requested route`);
+    }
     const text = await response.text();
     let parsed: unknown;
     try {
@@ -243,17 +247,30 @@ export function vanaSeparatedIntrospection(
     if (token.status !== 200 || typeof tokenBody.access_token !== "string") {
       return null;
     }
-    const detail = (Array.isArray(tokenBody.authorization_details) ? tokenBody.authorization_details : [])
+    const introspection = await introspect(instance.owner, tokenBody.access_token);
+    // The expected handle is not read from the token result it will be compared with. Handles are assigned by the
+    // product at approval (random, so unknowable before issuance); the introspection's own binding of a handle to the
+    // stored connection this kit registered (`rs_instance` equals `instance.id`) and to the grant the owner approved
+    // (`grant_id` from the approve answer) is the observation that ties one handle to that known connection. Without
+    // that binding there is no independent reference and the issuance is left out (the cases stay Not run).
+    const context = object(introspection.body);
+    const bound = (Array.isArray(context.pdpp_instance_bindings) ? context.pdpp_instance_bindings : [])
       .map(object)
-      .find(({ type }) => type === DATA_ACCESS_TYPE);
-    const stream = (Array.isArray(object(detail?.grant).streams) ? (object(detail?.grant).streams as unknown[]) : [])
-      .map(object)
-      .find(({ name }) => name === source.stream);
-    const [handle, ...rest] = strings(stream?.instance_ids);
-    if (!handle || rest.length > 0) {
+      .filter(
+        (binding) =>
+          binding.source_id === source.id && binding.stream === source.stream && binding.rs_instance === instance.id
+      )
+      .map(({ instance_id }) => instance_id);
+    const handle = typeof bound[0] === "string" && bound.every((id) => id === bound[0]) ? bound[0] : undefined;
+    if (
+      !handle ||
+      introspection.status !== 200 ||
+      context.active !== true ||
+      context.grant_id !== approval.grant_id ||
+      context.client_id !== clientId
+    ) {
       return null;
     }
-    const introspection = await introspect(instance.owner, tokenBody.access_token);
     const { headers: _tokenHeaders, ...tokenResult } = token;
     const { headers: _introspectionHeaders, ...introspected } = introspection;
     // The expiry is the whole second the exchange fell in (local clock before and after, and the response's Date

@@ -40,14 +40,14 @@ const COLOCATED_ONLY = (coreLine: number, condition: string): Evidence => [
       "The published worksheet answers topology `co-located` and `separated-topology` No (source: topology); the adapter flag `capabilities.separatedDeployment` is false. Vana offers a co-located deployment only.",
   },
   {
-    source: `${PS} packages/server/src/pdpp/records-bootstrap.ts:611, packages/server/src/app.ts:570,1172`,
+    source: `${PS} packages/server/src/bootstrap.ts:1814-1820, packages/server/src/pdpp/records-bootstrap.ts:611`,
     observation:
-      "The resource server's authorization is coLocatedAuthorizationService(pdppAuth), and one app mounts both the resource-server routes (app.ts:570) and the authorization-server routes (app.ts:1172). No configuration reaches a resource server that resolves tokens at a separate authorization server.",
+      "The real boot mounts the resource server only alongside a mounted authorization server, \"so a real boot yields both halves over ONE token authority\" (bootstrap.ts:1814-1820), and the resource server's authorization is coLocatedAuthorizationService(pdppAuth) (records-bootstrap.ts:611). No configuration reaches a resource server that resolves tokens at a separate authorization server.",
   },
   {
-    source: `${PS} packages/server/src/pdpp/replica-authorization.ts:187`,
+    source: `${PS} packages/server/src/pdpp/replica-authorization.ts:187, scripts/pdpp-replica-consent-live-journey.ts:196`,
     observation:
-      "createReplicaAuthorizationService, the separated-resource-server path, has no caller outside replica-authorization.test.ts: code that is present and unwired is not an offered feature.",
+      "createReplicaAuthorizationService, the separated-resource-server path, is called only by replica-authorization.test.ts and by scripts/pdpp-replica-consent-live-journey.ts:196, a script whose first line says it is dev-only (\"Dev-only single-issuer consent\"). The server boot (bootstrap.ts) does not call it, so no served deployment offers it: code that is present and unwired from the boot is not an offered feature.",
   },
 ];
 
