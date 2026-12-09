@@ -15,7 +15,7 @@ function inertHost(origin = "http://127.0.0.1:45678") {
   const events: string[] = [];
   let seq = 0;
   const host: ClockHost = {
-    temp: async () => `/synthetic-clock-${++seq}`,
+    temp: (async () => `/synthetic-clock-${++seq}`) as unknown as ClockHost["temp"],
     read: async (name) => files.get(name) ?? "",
     write: async (name, value) => {
       assert.equal(files.has(name), false);

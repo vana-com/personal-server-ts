@@ -98,12 +98,13 @@ it("does not count a 415 media-type rejection as a declaration judgment", async 
   );
 });
 
-it("says declaration acceptance is per owner on the authorization family and the selection fixture, citing the server code", async () => {
+it("says declaration acceptance is per owner on the authorization family and the selection fixture, naming where the server checks it", async () => {
   const families = vanaFamilies(config, (() => Promise.resolve(new Response(null, { status: 204 }))) as typeof fetch);
   const fixture = await vanaSelectionFixture(config, fetch, () => "instance")();
   for (const acceptance of [families.authorization?.declarationAcceptance, fixture?.declarationAcceptance]) {
     assert.equal(acceptance?.scope, "owner");
-    assert.match(acceptance?.source ?? "", /public-validation\.ts:23-28/);
-    assert.match(acceptance?.source ?? "", /pdpp-auth\.ts:1165-1172/);
+    // Commit 12c146348 replaced the server's file and line citations with the behavior they showed.
+    assert.match(acceptance?.source ?? "", /declaration registry is per-owner state/);
+    assert.match(acceptance?.source ?? "", /declaration acceptance in authenticated review, not on the authorization endpoint/);
   }
 });

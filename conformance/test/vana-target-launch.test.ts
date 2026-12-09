@@ -14,7 +14,8 @@ const ALREADY = /already running/u;
 const LIVE_SERVER = /live server|stop/u;
 const NOT_OWNED = /does not own|not empty/u;
 const TRAILING_SEMICOLON = /;$/u;
-const PORT_8421 = /^const PORT = 8421;$/mu;
+// The main boot listens on the configured port; only a disposable-clock boot picks a free loopback port.
+const PORT_8421 = /^const PORT = clockState \? await chooseLoopbackPort\(\) : 8421;$/mu;
 const PORT_ENV_NAME = /PDPP_VANA_PORT/u;
 const UNEXPECTED_READY = /unexpectedly-ready/u;
 const CORRECTLY_NOT_READY = /correctly-not-ready/u;
@@ -250,9 +251,10 @@ test("the boot file carries a state directory with quotes and shell syntax as da
       PDPP_VANA_PORT: "8421",
     });
     assert.equal(r.status, 0, r.stderr);
-    const line = r.stdout.split("\n").find((l) => l.startsWith("const STATE = "));
-    assert.ok(line, "boot file declares STATE");
-    assert.equal(JSON.parse(line.slice("const STATE = ".length).replace(TRAILING_SEMICOLON, "")), hostile);
+    // The launcher's own state is the main state; a disposable-clock boot picks another one at run time.
+    const line = r.stdout.split("\n").find((l) => l.startsWith("const MAIN_STATE = "));
+    assert.ok(line, "boot file declares MAIN_STATE");
+    assert.equal(JSON.parse(line.slice("const MAIN_STATE = ".length).replace(TRAILING_SEMICOLON, "")), hostile);
     assert.match(r.stdout, PORT_8421);
   } finally {
     rmSync(state, { force: true, recursive: true });
