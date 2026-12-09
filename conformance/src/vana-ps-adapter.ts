@@ -51,7 +51,7 @@ interface AuthorizationMinimum {
   readonly fields?: readonly string[];
   readonly timeRange?: { readonly since: string; readonly until: string };
 }
-interface OwnerChoices {
+export interface OwnerChoices {
   readonly declineStreams?: readonly string[];
   readonly fields?: Readonly<Record<string, readonly string[]>>;
   readonly timeRange?: Readonly<Record<string, { readonly since?: string; readonly until?: string }>>;
@@ -379,7 +379,7 @@ function minimumBody(minimum: AuthorizationMinimum): Record<string, unknown> {
   };
 }
 
-function ownerChoiceQuery(choices: OwnerChoices | undefined): string {
+export function ownerChoiceQuery(choices: OwnerChoices | undefined): string {
   if (!choices) {
     return "";
   }
@@ -420,7 +420,7 @@ function ownerChoiceQuery(choices: OwnerChoices | undefined): string {
  * narrowing on one leg that it does not express on the other, which is the
  * precise condition the digest check exists to reject.
  */
-function ownerChoiceBody(choices: OwnerChoices | undefined): Record<string, unknown> | undefined {
+export function ownerChoiceBody(choices: OwnerChoices | undefined): Record<string, unknown> | undefined {
   if (!choices) {
     return undefined;
   }

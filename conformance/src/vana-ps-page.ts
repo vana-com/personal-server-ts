@@ -453,6 +453,10 @@ export class OwnerPage {
     let session: string | undefined;
     let authorizeRefusal: string | undefined;
     let decisionAnswer: { body: string; status: number } | undefined;
+    // Reviews the page has fetched and the ones whose body is read: an owner's choice makes the page fetch the review
+    // the server resolves for it, and that review is the one the owner decides on.
+    let reviewFetches = 0;
+    let reviewsRead = 0;
     page.on("response", (response) => {
       const url = new URL(response.url());
       if (response.request().method() === "POST" && /^\/api\/pdpp-consent\/[^/]+\/(?:approve|deny)$/u.test(url.pathname)) {
@@ -462,8 +466,10 @@ export class OwnerPage {
       }
       if (response.request().method() === "GET" && /^\/api\/pdpp-consent\/[^/]+\/review$/u.test(url.pathname)) {
         session = decodeURIComponent(url.pathname.split("/")[3] ?? "");
+        reviewFetches += 1;
         void response.json().then((body) => {
           envelope = (body ?? {}) as Json;
+          reviewsRead += 1;
         });
       }
       if (response.request().method() === "POST" && url.origin === psOrigin && url.pathname === "/pdpp/v1/authorize") {
@@ -512,11 +518,21 @@ export class OwnerPage {
     if (this.#config.fault === "strip-held-data") {
       await page.evaluate(stripHeldDataInPage, undefined);
     }
+    const fetchedBefore = reviewFetches;
     const unchosen = choice ? await this.#applyChoice(page, choice) : undefined;
     if (unchosen) {
       await context.close();
       this.#open.splice(this.#open.indexOf(context), 1);
       throw notOffered(unchosen);
+    }
+    if (choice?.streams !== undefined && Object.keys(choice.streams).length > 0) {
+      // Wait for the review the page fetched for the owner's choice, up to a bound; none may come when the choice
+      // changed nothing the page sends (the review read below is then the one the page already held).
+      for (let wait = 0; wait < 40 && !(reviewFetches > fetchedBefore && reviewsRead === reviewFetches); wait += 1) {
+        // biome-ignore lint/performance/noAwaitInLoops: polling the page for the review its choice produced
+        await page.waitForTimeout(250);
+      }
+      await page.waitForTimeout(250);
     }
     const observed = await page.evaluate(observeInPage, undefined);
     const html = await page.evaluate(visibleHtmlInPage, undefined);

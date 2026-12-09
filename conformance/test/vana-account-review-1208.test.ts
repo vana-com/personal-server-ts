@@ -15,7 +15,6 @@ import { vanaFamilies, vanaReviewTerms, vanaSelectionFixture } from "../src/vana
 import { vanaSelectionDeclaration, vanaSelectionScopes } from "../src/vana-ps-selection.ts";
 import { answeredBy, stoppedWith } from "./stops.ts";
 
-const INSTANCE_CHOICES_ONLY = /instance choices only/u;
 const SHA256_HEX = /^[0-9a-f]{64}$/u;
 const PLAYED_LABEL = /^Owner-session authorize route/u;
 const HTTP_404 = /HTTP 404/u;
@@ -224,12 +223,39 @@ test("an Account refusal reaches the case as Account answered it", async () => {
   assert.equal(reply?.status, 409);
 });
 
-test("owner choices Account cannot carry are unbound controls, named as such", async () => {
-  const { http } = fakeDeployment(() => Response.json({ review: REVIEW }));
+test("the owner's streams, fields and time bounds go to the review route and the approval; other choices are unbound controls", async () => {
+  const { calls, http } = fakeDeployment(() => Response.json({ review: REVIEW }));
   const review = vanaFamilies(config, http).authorization?.review;
   assert.ok(review);
   const location = "http://account.test/api/pdpp-consent/as_1/review";
-  await assert.rejects(review(location, { streams: { fixture_items: null } }), INSTANCE_CHOICES_ONLY);
+  const narrowed = await review(location, {
+    streams: {
+      fixture_items: { fields: ["id"], timeRange: { since: "2026-02-01", until: "2026-03-01" } },
+      fixture_other: null,
+    },
+  });
+  assert.ok(narrowed);
+  const reviewed = calls.find(({ method, url }) => method === "GET" && url.includes("/review?"));
+  assert.ok(reviewed);
+  const query = new URL(reviewed.url).searchParams;
+  assert.deepEqual(query.getAll("field[fixture_items]"), ["id"]);
+  assert.equal(query.get("since[fixture_items]"), "2026-02-01");
+  assert.equal(query.get("until[fixture_items]"), "2026-03-01");
+  assert.equal(query.get("decline[fixture_other]"), "1");
+  await narrowed.finish("approve", "digest-1");
+  const approved = calls.find(({ method, url }) => method === "POST" && url.endsWith("/approve"));
+  assert.deepEqual(JSON.parse(approved?.body ?? "{}"), {
+    review_digest: "digest-1",
+    owner_choices: {
+      fields: { fixture_items: ["id"] },
+      time_ranges: { fixture_items: { since: "2026-02-01", until: "2026-03-01" } },
+      declined_streams: ["fixture_other"],
+    },
+  });
+  await assert.rejects(
+    review(location, { streams: { fixture_items: { instanceIds: ["selection:0xother"] } } }),
+    stoppedWith("control:owner-review.instance-pick")
+  );
   await assert.rejects(review(location, { expiresAt: "2027-01-01T00:00:00Z" }), stoppedWith("control:owner-review.expiry"));
   await assert.rejects(review(location, { language: "fr" }), stoppedWith("control:owner-review.language"));
   assert.ok(await review(location, {}));
@@ -290,8 +316,8 @@ test("the selection fixture approves only what the review shows, then redeems th
   const staged = await fixture.submit([{ type: "https://pdpp.dev/data-access" }]);
   assert.equal(staged?.outcome.status, 201);
   assert.ok(staged?.choose);
-  // A narrowing the surface cannot carry is not exercised.
-  assert.equal(await staged.choose({ streams: [{ name: "fixture_items", fields: ["id"] }] }), null);
+  // A selection the review does not show, or new terms, is not offered.
+  assert.equal(await staged.choose({ streams: [{ name: "fixture_unshown", fields: ["id"] }] }), null);
   const chosen = await staged.choose({ streams: [{ name: "fixture_items", fields: ["title", "id"] }] });
   assert.ok(chosen && "review" in chosen);
   const decision = await chosen.review.approve();

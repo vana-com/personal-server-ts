@@ -37,6 +37,8 @@ import {
 import { mintOwnerToken, requireOwnerToken } from "./vana-ps-owner.ts";
 import type { OwnerPage } from "./vana-ps-page.ts";
 import { accessModeOf, termsFromPage } from "./vana-ps-page-read.ts";
+import { type OwnerChoices, ownerChoiceBody, ownerChoiceQuery } from "./vana-ps-adapter.ts";
+import { openVanaOwnerLifecycle } from "./vana-ps-lifecycle.ts";
 import { vanaResources } from "./vana-ps-resources.ts";
 import { seedVanaSelectionFixture, vanaSelectionTimeType } from "./vana-ps-selection.ts";
 
@@ -333,21 +335,44 @@ async function asRedirect(response: Response): Promise<Response> {
 }
 
 /**
+ * The owner's streams, fields and time bounds as the server's review and approve routes carry them (and Account's, which
+ * forward them): `decline[s]`, `field[s]` and `since[s]`/`until[s]` on the review, `owner_choices` on the approval. An
+ * instance or resource pick has no such member: it is not offered.
+ */
+function ownerChoicesOf(streams: NonNullable<AuthorizationOwnerChoice["streams"]>): OwnerChoices {
+  const declineStreams: string[] = [];
+  const fields: Record<string, readonly string[]> = {};
+  const timeRange: Record<string, { since?: string; until?: string }> = {};
+  for (const [name, wanted] of Object.entries(streams)) {
+    if (wanted === null) {
+      declineStreams.push(name);
+      continue;
+    }
+    if (wanted.instanceIds !== undefined || wanted.resources !== undefined) {
+      throw stop.control(
+        "owner-review.instance-pick",
+        `An owner choice of instances or resources for ${name}, which the review and approval routes do not carry`
+      );
+    }
+    if (wanted.fields !== undefined) {
+      fields[name] = wanted.fields;
+    }
+    if (wanted.timeRange !== undefined) {
+      const { since, until } = wanted.timeRange;
+      timeRange[name] = { ...(since === undefined ? {} : { since }), ...(until === undefined ? {} : { until }) };
+    }
+  }
+  return { declineStreams, fields, timeRange };
+}
+
+/**
  * The owner's review and decision on the JSON route: Account's consent routes when Account fronts the server, else the
  * server's own owner routes. This is the path where the page cannot be reached, and the one the page's review is
- * compared with. It carries no owner choice: Account's review and approve routes forward the owner's instance picks and
- * nothing else, so a choice here is not offered.
+ * compared with. It carries the owner's streams, fields and time bounds, not an expiry, a language or a representative.
  */
 function jsonOwnerReview(config: VanaFamilyConfig, http: Fetch, sessions: SessionSources) {
   return async (location: string, choice?: AuthorizationOwnerChoice): Promise<AuthorizationReview | null> => {
-    if (choice?.streams !== undefined) {
-      throw stop.control(
-        "owner-review.narrow",
-        config.account
-          ? "An owner narrowing control on Account's consent routes (they forward instance choices only)"
-          : "An owner narrowing control (not driven through the server's owner routes by this adapter)"
-      );
-    }
+    const narrowing = choice?.streams === undefined ? undefined : ownerChoicesOf(choice.streams);
     if (choice?.expiresAt !== undefined) {
       throw stop.control("owner-review.expiry", "An owner review control that sets the grant expiry");
     }
@@ -368,7 +393,11 @@ function jsonOwnerReview(config: VanaFamilyConfig, http: Fetch, sessions: Sessio
     const reviewed = await adapterStep(
       "authorization.review",
       async () => {
-        const answered = await http(reviewUrl, { headers, redirect: "manual" });
+        const choiceUrl = new URL(reviewUrl);
+        for (const [key, value] of new URLSearchParams(ownerChoiceQuery(narrowing).slice(1))) {
+          choiceUrl.searchParams.append(key, value);
+        }
+        const answered = await http(choiceUrl, { headers, redirect: "manual" });
         if (!answered.ok && process.env.VANA_TRACE) {
           // VANA_TRACE=1: show the server's refusal, to tell a product answer from an arrangement fault.
           process.stderr.write(
@@ -387,6 +416,7 @@ function jsonOwnerReview(config: VanaFamilyConfig, http: Fetch, sessions: Sessio
       return null;
     }
     const shown = vanaReviewTerms(review);
+    const choicesBody = ownerChoiceBody(narrowing);
     const decide = (path: "approve" | "deny", body: Json) =>
       http(`${sessionUrl}/${path}`, {
         method: "POST",
@@ -400,7 +430,9 @@ function jsonOwnerReview(config: VanaFamilyConfig, http: Fetch, sessions: Sessio
       revision: digest,
       retained: () => Promise.resolve(null),
       finish: (decision, revision) =>
-        decision === "approve" ? decide("approve", { review_digest: revision }) : decide("deny", {}),
+        decision === "approve"
+          ? decide("approve", { review_digest: revision, ...(choicesBody ? { owner_choices: choicesBody } : {}) })
+          : decide("deny", {}),
     };
   };
 }
@@ -614,6 +646,7 @@ function tokenFamily(config: VanaFamilyConfig, http: Fetch, sessions: SessionSou
         headers: { authorization: `Bearer ${token}`, [PDPP_VERSION_HEADER]: CORE_HTTP_VERSION },
       }),
     controls: { endGrant: (grantId, disposition) => endGrant(config, http, sessions, grantId, disposition) },
+    openOwnerLifecycle: openVanaOwnerLifecycle,
   };
 }
 
@@ -859,6 +892,37 @@ function choiceIsReview(choice: OwnerSelection, shown: AuthorizationReviewTerms)
   });
 }
 
+/**
+ * The owner's narrowing the selection fixture asks for, as the owner's page carries it: each stream the review shows
+ * that the selection leaves out is declined, and each stream it keeps names the fields and time bounds it wants. A
+ * selection the page has no control for (new terms, a stream the review does not show) is null: it is not offered.
+ */
+function ownerChoiceFor(choice: OwnerSelection, shown: AuthorizationReviewTerms): AuthorizationOwnerChoice | null {
+  if (choice.proposedCondition !== undefined || choice.proposedRetention !== undefined) {
+    return null;
+  }
+  if (!choice.streams.every(({ name }) => shown.streams.some((row) => row.name === name))) {
+    return null;
+  }
+  return {
+    streams: Object.fromEntries(
+      shown.streams.map((row) => {
+        const wanted = choice.streams.find(({ name }) => name === row.name);
+        if (!wanted) {
+          return [row.name, null] as const;
+        }
+        return [
+          row.name,
+          {
+            ...(wanted.fields !== undefined && !sameSet(wanted.fields, row.fields) ? { fields: wanted.fields } : {}),
+            ...(wanted.timeRange === undefined ? {} : { timeRange: wanted.timeRange }),
+          },
+        ] as const;
+      })
+    ),
+  };
+}
+
 async function outcomeOf(response: Response, request: SelectionOutcome["request"]): Promise<SelectionOutcome> {
   const body = (await response
     .clone()
@@ -919,13 +983,31 @@ export function vanaSelectionFixture(
         return {
           outcome,
           choose: async (choice) => {
-            const review = await ownerReview(config, http, sessions)(reviewLocation(config, sessionId));
-            if (!(review?.shown && choiceIsReview(choice, review.shown))) {
+            const location = reviewLocation(config, sessionId);
+            const decide = ownerReview(config, http, sessions);
+            const initial = await decide(location);
+            if (!initial?.shown) {
               return null;
+            }
+            let review = initial;
+            let shown = initial.shown;
+            if (!choiceIsReview(choice, initial.shown)) {
+              // Account's consent page offers narrowing (optional streams, fields, time bounds): the owner's choice
+              // is made on it, and the review that comes back is the one the server resolved for that choice.
+              const ownerChoice = ownerChoiceFor(choice, initial.shown);
+              if (ownerChoice === null) {
+                return null;
+              }
+              const narrowed = await decide(location, ownerChoice);
+              if (!narrowed?.shown) {
+                return null;
+              }
+              review = narrowed;
+              shown = narrowed.shown;
             }
             return {
               review: {
-                shown: review.shown,
+                shown,
                 ...(review.artifact ? { artifact: review.artifact } : {}),
                 approve: async (): Promise<SelectionDecision | null> => {
                   const approved = await review.finish("approve", review.revision);

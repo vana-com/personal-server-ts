@@ -14,6 +14,7 @@ import type { ApplicabilityDeclarations, TargetAdapter } from "@pdpp/conformance
 import type { VanaPsConfig } from "./vana-ps-adapter.ts";
 import { VanaPsAdapter } from "./vana-ps-adapter.ts";
 import { vanaFamiliesWithSetup } from "./vana-ps-families.ts";
+import { vanaLifecycleDeployment } from "./vana-ps-lifecycle.ts";
 import { OwnerPage } from "./vana-ps-page.ts";
 
 const CREATE_SERVER = /\bawait createServer\(/gu;
@@ -130,6 +131,7 @@ export function createVanaTarget(configPath: string, env: NodeJS.ProcessEnv = pr
       return await teardown();
     },
     families,
+    lifecycleDeployment: vanaLifecycleDeployment(),
     selectionFixture,
     setup: async () => {
       await prepare();
