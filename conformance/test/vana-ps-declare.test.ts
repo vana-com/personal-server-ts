@@ -188,7 +188,8 @@ test("statement, instant and compound facts are derived from the owner readback 
   assert.deepEqual(facts.compoundResource, SEEDS.compound);
   assert.equal(Object.hasOwn(facts, "budgetDateMeaning"), false, "an omitted display field map proves no absence");
   await reader.selectionFacts();
-  assert.equal(reader.calls.length, 4, "the same boot snapshot is not fetched for every case");
+  // The four streams above and the two temporal streams the sort-field case reads back.
+  assert.equal(reader.calls.length, 6, "the same boot snapshot is not fetched for every case");
 });
 
 test("the exact boot version supplies absent date wording and the flat label; the owner reply can contradict it", async () => {

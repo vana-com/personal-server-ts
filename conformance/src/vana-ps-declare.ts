@@ -3,6 +3,7 @@
 
 import type { AuthorizationControls, SelectionFixture } from "@pdpp/conformance-suite";
 import { DECLARATION_SELECTION_FIXTURE as SEEDS, SELECTION_FIXTURE as FIXTURE, stop } from "@pdpp/conformance-suite";
+import { temporalSortDeclarations } from "./vana-ps-b3.ts";
 import {
   VANA_SELECTION_EMPTY_FLOOR,
   VANA_SELECTION_FIELDS_ONLY,
@@ -15,7 +16,12 @@ type DeclarationControls = Required<
 >;
 type DeclarationFacts = Pick<
   SelectionFixture,
-  "statementDeclaration" | "instantTimeMeaning" | "budgetDateMeaning" | "compoundResource" | "untaggedLabel"
+  | "statementDeclaration"
+  | "instantTimeMeaning"
+  | "budgetDateMeaning"
+  | "compoundResource"
+  | "untaggedLabel"
+  | "temporalSortDeclarations"
 >;
 interface DeclarationReadConfig {
   readonly baseUrl: string;
@@ -156,7 +162,8 @@ export function vanaDeclarationBindings(config: DeclarationReadConfig): {
   let facts: Promise<DeclarationFacts> | undefined;
   const selectionFacts = () => (facts ??= Promise.all([
     read(SEEDS.period.stream), read(FIXTURE.dateTime), read(FIXTURE.stream), read(SEEDS.compound.stream),
-  ]).then(([statement, instant, main, compound]) => {
+    temporalSortDeclarations(read),
+  ]).then(([statement, instant, main, compound, temporal]) => {
     const boot = readBootDeclaration(config);
     const bootStatement = bootStream(boot, SEEDS.period.stream);
     const bootInstant = bootStream(boot, FIXTURE.dateTime);
@@ -203,6 +210,7 @@ export function vanaDeclarationBindings(config: DeclarationReadConfig): {
       ...(budgetDateMeaning === undefined ? {} : { budgetDateMeaning }),
       ...(compoundResource === undefined ? {} : { compoundResource }),
       ...(untaggedLabel === undefined ? {} : { untaggedLabel }),
+      ...(temporal === undefined ? {} : { temporalSortDeclarations: temporal }),
     };
   }));
 
