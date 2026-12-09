@@ -42,6 +42,7 @@ import { VANA_CLIENT_UNAVAILABLE } from "./vana-ps-clients.ts";
 import { openVanaOwnerLifecycle } from "./vana-ps-lifecycle.ts";
 import { vanaResources } from "./vana-ps-resources.ts";
 import { seedVanaSelectionFixture, vanaSelectionTimeType } from "./vana-ps-selection.ts";
+import { vanaDeclarationBindings } from "./vana-ps-declare.ts";
 
 export interface VanaFamilyConfig {
   /**
@@ -54,6 +55,8 @@ export interface VanaFamilyConfig {
   readonly baseUrl: string;
   /** Pre-registered client and its exactly matching redirect URI. */
   readonly clientId: string;
+  /** Read the synthetic declaration file this launcher provisioned, never an arbitrary product declaration. */
+  readonly readSelectionDeclaration?: () => unknown;
   /** Operator credential for POST /pdpp/declarations. */
   readonly operatorToken?: string;
   /** A second pre-registered client for the same owner and instance, with the same redirect URI. */
@@ -698,7 +701,8 @@ function authorizationFamily(
   config: VanaFamilyConfig,
   http: Fetch,
   sessions: SessionSources,
-  selection: { readonly failure: Error | undefined } = { failure: undefined }
+  selection: { readonly failure: Error | undefined },
+  controls: ReturnType<typeof vanaDeclarationBindings>["controls"]
 ): AuthorizationFamily {
   const sourceMismatch = (snapshot: { source_id?: unknown }, document: unknown) =>
     typeof document === "object" &&
@@ -744,6 +748,7 @@ function authorizationFamily(
     client: { id: config.clientId, redirectUri: config.redirectUri },
     declarationAcceptance: VANA_DECLARATION_ACCEPTANCE,
     unavailable: VANA_CLIENT_UNAVAILABLE,
+    controls,
     ...(config.otherClientId ? { otherClient: { id: config.otherClientId, redirectUri: config.redirectUri } } : {}),
     introspect: introspector(config, http),
     metadataUrl: `${config.baseUrl}${METADATA_PATH}`,
@@ -949,17 +954,18 @@ export function vanaSelectionFixture(
   config: VanaFamilyConfig,
   http: Fetch,
   instance: () => string | undefined,
-  sessions: SessionSources = new Map()
+  sessions: SessionSources = new Map(),
+  declarationFacts?: ReturnType<typeof vanaDeclarationBindings>["selectionFacts"]
 ): () => Promise<SelectionFixture | null> {
   return async () => {
     const instanceId = instance();
     if (!instanceId) {
       return null;
     }
-    await Promise.resolve();
     return {
       clientId: config.clientId,
       declarationAcceptance: VANA_DECLARATION_ACCEPTANCE,
+      ...(declarationFacts === undefined ? {} : await declarationFacts()),
       instanceId,
       submit: async (details, options) => {
         const verifier = randomBytes(32).toString("base64url");
@@ -1061,11 +1067,22 @@ export function vanaFamiliesWithSetup(
   // The resources family has its own declared source; the config's source belongs to the other families.
   const { sourceId: _own, ...rest } = config;
   const resources = vanaResources(rest, http);
-  const selection = { failure: undefined as Error | undefined, instance: undefined as string | undefined };
+  const selection = {
+    failure: undefined as Error | undefined,
+    instance: undefined as string | undefined,
+    declarationRevision: undefined as string | undefined,
+  };
   const sessions: SessionSources = new Map();
+  const declarations = vanaDeclarationBindings({
+    baseUrl: config.baseUrl,
+    http,
+    ownerBearer: (sourceId) => ownerBearer(config, http, sourceId),
+    observedRevision: () => selection.declarationRevision,
+    ...(config.readSelectionDeclaration ? { readBootDeclaration: config.readSelectionDeclaration } : {}),
+  });
   return {
     families: {
-      authorization: authorizationFamily(config, http, sessions, selection),
+      authorization: authorizationFamily(config, http, sessions, selection, declarations.controls),
       resources: resources.family,
       tokens: tokenFamily(config, http, sessions),
       sourceArtifacts: sourceArtifactsFamily(),
@@ -1076,6 +1093,9 @@ export function vanaFamiliesWithSetup(
       await seedVanaSelectionFixture({
         ...config,
         ownerBearer: (sourceId) => ownerBearer(config, http, sourceId),
+        observedDeclarationRevision: (revision) => {
+          selection.declarationRevision = revision;
+        },
         http,
       }).then(
         (instance) => {
@@ -1090,7 +1110,7 @@ export function vanaFamiliesWithSetup(
       );
       await resources.prepare();
     },
-    selectionFixture: vanaSelectionFixture(config, http, () => selection.instance, sessions),
+    selectionFixture: vanaSelectionFixture(config, http, () => selection.instance, sessions, declarations.selectionFacts),
   };
 }
 

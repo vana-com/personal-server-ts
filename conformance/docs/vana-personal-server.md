@@ -164,6 +164,13 @@ it. The declaration is written in Core's shape (`selection_presets[].id`,
 per-stream `views[].id`); where the server reads another shape, the cases read
 its real answer.
 
+The three declaration-shape controls read `GET /v1/streams/{stream}` under
+the synthetic source's owner scope. They do not submit or replace a declaration.
+If stream metadata omits a display term, the selection fixture can read it from
+the launcher's selection declaration only after the owner review identifies its
+version. This supplies the setup fact, not evidence of what the owner actually
+saw. Missing setup and rendering observations remain named Not run.
+
 ### `resources`
 
 Supplied (`src/vana-ps-resources.ts`). The cases read every stream,

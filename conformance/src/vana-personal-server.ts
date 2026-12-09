@@ -8,7 +8,7 @@
 
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { dirname, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { ApplicabilityDeclarations, TargetAdapter } from "@pdpp/conformance-suite";
 import type { VanaPsConfig } from "./vana-ps-adapter.ts";
@@ -109,6 +109,12 @@ export function createVanaTarget(configPath: string, env: NodeJS.ProcessEnv = pr
           ...(fault === "strip-held-data" ? { fault } : {}),
         })
       : undefined;
+  // The existing launcher environment names a declaration in its synthetic boot directory.
+  // The selection file is a fixed sibling the same launcher wrote, never the product-source file.
+  const declarationPath = env.PDPP_VANA_DECLARATION_PATH;
+  const readSelectionDeclaration = declarationPath && basename(declarationPath) === "spotify.json"
+    ? () => JSON.parse(readFileSync(join(dirname(declarationPath), "conformance-selection.json"), "utf8")) as unknown
+    : undefined;
   const { families, prepare, selectionFixture } = vanaFamiliesWithSetup({
     baseUrl: config.baseUrl,
     clientId: config.clientId,
@@ -118,6 +124,7 @@ export function createVanaTarget(configPath: string, env: NodeJS.ProcessEnv = pr
     sourceId: config.sourceId,
     stream: { name: stream.name, fields: stream.fields },
     ...(config.operatorToken ? { operatorToken: config.operatorToken } : {}),
+    ...(readSelectionDeclaration ? { readSelectionDeclaration } : {}),
     ...(typeof otherClientId === "string" && otherClientId ? { otherClientId } : {}),
     ...(accountOrigin && accountSession ? { account: { origin: accountOrigin, sessionCookie: accountSession } } : {}),
     ...(page ? { page } : {}),

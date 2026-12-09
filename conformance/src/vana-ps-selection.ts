@@ -217,6 +217,8 @@ export async function seedVanaSelectionFixture(input: {
   readonly purposeCode: string;
   /** The owner's bearer, scoped to the source it is asked for. */
   readonly ownerBearer: (sourceId: string) => Promise<string>;
+  /** The version the owner's review actually identified while opening this fixture. */
+  readonly observedDeclarationRevision?: (revision: string) => void;
   readonly http?: Fetch;
 }): Promise<string> {
   const http = input.http ?? fetch;
@@ -254,14 +256,17 @@ export async function seedVanaSelectionFixture(input: {
   const reviewed = await adapterStep("selection-fixture.review", () => http(reviewUrl, { headers }), {
     request: { method: "GET", url: `${input.baseUrl}/pdpp/v1/authorize/{session}/review` },
   });
-  const [stream] = (object(object(object(await reviewed.json().catch(() => undefined)).review).data).streams ??
-    []) as unknown[];
+  const data = object(object(object(await reviewed.json().catch(() => undefined)).review).data);
+  const [stream] = (data.streams ?? []) as unknown[];
   const [handle] = (object(stream).instance_ids ?? []) as unknown[];
   if (typeof handle !== "string") {
     throw new ProductAnswer("selection-fixture.review", {
       status: reviewed.status,
       request: { method: "GET", url: `${input.baseUrl}/pdpp/v1/authorize/{session}/review` },
     });
+  }
+  if (typeof data.source_declaration_version === "string") {
+    input.observedDeclarationRevision?.(data.source_declaration_version);
   }
   // The probe session is left undecided; it expires on its own and grants nothing.
   for (const fixture of VANA_SELECTION_STREAMS) {

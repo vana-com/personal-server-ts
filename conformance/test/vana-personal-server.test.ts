@@ -208,9 +208,11 @@ test("controls the server lacks stay named unbound controls rather than guesses"
     authorization.declarations.admit({}, "https://other.example"),
     stoppedWith("control:declarations.protected-resource")
   );
-  // The owner review is supplied; no eligibility, identity or state control is, because the server has none.
+  // The declared shape controls read the owner metadata of the synthetic boot fixture. No eligibility, identity or state control is supplied.
   assert.equal(typeof authorization.review, "function");
-  assert.equal(authorization.controls, undefined);
+  assert.deepEqual(Object.keys(authorization.controls ?? {}).sort(), [
+    "declareEmptyRequiredFloor", "declareFieldsOnlySelection", "declareNullableConsentTime",
+  ]);
 });
 
 test("no operator credential means no declaration admission control", () => {
