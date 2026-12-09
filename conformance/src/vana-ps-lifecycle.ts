@@ -408,7 +408,8 @@ function fixtureFor(process: VanaClockProcess, config: VanaPsConfig & { readonly
       if (typeof expires !== "string" || !Number.isFinite(Date.parse(expires)) ||
         inspection.active !== true || typeof inspection.exp !== "number" || !Number.isFinite(inspection.exp))
         throw stop.fixture("disposable-lifecycle-expiry", "Independently observed grant and token expiry on the clocked server");
-      if (options.refresh === true && typeof token.refresh_token !== "string")
+      // A single-use response carries no refresh token (Core AS item 20); the case reads the observed body itself.
+      if (options.refresh === true && options.accessMode !== "single_use" && typeof token.refresh_token !== "string")
         throw stop.fixture("disposable-lifecycle-refresh", "The observed response did not issue a refresh token for this fixture");
 
       // Lifetimes are the server's own configuration, not a request parameter. A request is met only when
