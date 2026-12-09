@@ -148,13 +148,13 @@ export function termsFromPage(
       ...(observed.trust.state === null
         ? {}
         : { positiveTrustIndicator: observed.trust.state === "unverified" ? null : observed.trust.text }),
-      // The declaration's name as the page shows it, with the language the page marks it with. Without a `lang` the page
-      // did not say which version it shows, so no label is claimed.
-      ...(observed.sourceName?.language
+      // The declaration's name as the page shows it. The language is the `lang` the page marks it with; a name the page
+      // shows without one is reported with language null, never guessed.
+      ...(observed.sourceName
         ? {
             declarationLabel: {
               member: "display.name",
-              language: observed.sourceName.language,
+              language: observed.sourceName.language || null,
               text: observed.sourceName.text,
             },
           }
