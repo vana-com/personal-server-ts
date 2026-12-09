@@ -26,6 +26,7 @@ import type {
 } from "@pdpp/conformance-suite";
 import { pdppRequest, ProductAnswer, requestCore, stop } from "@pdpp/conformance-suite";
 import { VanaPsAdapter, type VanaPsConfig } from "./vana-ps-adapter.ts";
+import { vanaOwnerHistory } from "./vana-ps-owner-history-ending.ts";
 import { launchVanaClockProcess, type VanaClockProcess } from "./vana-ps-clock-process.ts";
 import { vanaClientRoster, vanaLifecycleReads } from "./vana-ps-lifecycle-reads.ts";
 import { stageSingleUseCode, storeSnapshotMembers } from "./vana-ps-store-restore-hook.ts";
@@ -618,8 +619,10 @@ function fixtureFor(process: VanaClockProcess, config: VanaPsConfig & { readonly
         throw stop.control("lifecycleDeployment.open.securityRevoke", "The server serves no owner route that ends a grant for security, so there is no security review to read.");
       return { grants: action === "decommission" ? await decommissionRows(grantIds) : await ownerRows(action, grantIds) };
     },
-    // No ownerHistory projection: the product history endpoint reports currency and pending
+    // ownerHistory: the ordinary read and the owner's programmatic ending route only; the rest is a Vana action
+    // (see vana-ps-owner-history-ending.ts). The product history endpoint reports currency and pending
     // actions, not an independent per-grant instruction ledger or a security-ending view.
+    ownerHistory: vanaOwnerHistory({ baseUrl: process.baseUrl, ownerToken: () => adapter.ownerToken(), stream: stream.name }),
     // Operator controls: stop, put back an earlier copy of the server's own store file, start (vana-ps-store-restore-hook.ts).
     ...storeSnapshotMembers(process),
     stageSingleUseCode: stageSingleUseCode({
