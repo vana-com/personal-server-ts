@@ -1,0 +1,16 @@
+[
+  {
+    "hook": "history anchor fault",
+    "what": "The launcher either removes the throwaway server's history anchor file while the server is stopped and starts it again (a lost history), or puts a directory where the anchor file belongs so that the server's next acknowledgement of an owner ending or erasure cannot record its evidence, and puts the file back after that one owner action; the server's own answers decide what happens.",
+    "tests": [
+      "legacy:AS-44/terminal-currency-evidence-failure-prevents-acknowledgement",
+      "legacy:AS-44/D4-history-loss-pends-owner-action-and-fails-closed"
+    ],
+    "files": [
+      "conformance/src/vana-ps-store-fault-hook.ts",
+      "conformance/src/vana-ps-lifecycle.ts",
+      "conformance/src/vana-ps-clock-process.ts",
+      "conformance/test/vana-ps-store-fault-hook.test.ts"
+    ]
+  }
+]

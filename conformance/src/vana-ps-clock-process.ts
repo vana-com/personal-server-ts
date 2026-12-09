@@ -15,6 +15,8 @@ interface Ready {
 }
 
 export interface VanaClockProcess extends Ready {
+  /** The launcher-owned directory the server keeps its stores in. Only the test-only fault hooks read it. */
+  readonly stateDir: string;
   now(): number;
   advanceTo(time: number): Promise<void>;
   close(): Promise<void>;
@@ -158,6 +160,7 @@ export async function launchVanaClockProcess(
       get clientId() { return ready!.clientId; },
       get redirectUri() { return ready!.redirectUri; },
       get sourceId() { return ready!.sourceId; },
+      stateDir: state,
       now: () => current,
       advanceTo: (next) => {
         const step = updates.then(async () => {

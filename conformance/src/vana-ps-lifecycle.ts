@@ -29,6 +29,7 @@ import { VanaPsAdapter, type VanaPsConfig } from "./vana-ps-adapter.ts";
 import { launchVanaClockProcess, type VanaClockProcess } from "./vana-ps-clock-process.ts";
 import { vanaClientRoster, vanaLifecycleReads } from "./vana-ps-lifecycle-reads.ts";
 import { inspectCredentialStorage, stageSingleUseCode, storeSnapshotMembers } from "./vana-ps-store-restore-hook.ts";
+import { acceptedAsPending, historyLossMembers, terminalEvidenceFault } from "./vana-ps-store-fault-hook.ts";
 
 const CLOCK =
   "A separate, launcher-built Personal Server with a code-only clock. The current launch did not supply the disposable clock boot.";
@@ -52,6 +53,9 @@ const CLOCK =
  * Supplied: restartFromDurableHistory, the launcher's stop and start of the disposable server on its state directory.
  * Supplied only under VANA_TEST_HOOKS=1 (test-hooks/h2.json): captureMain and restoreMain (the launcher copies and puts
  * back the store file while the server is stopped) and stageSingleUseCode. Without it they stay unsupplied.
+ * Supplied only under VANA_TEST_HOOKS=1 (test-hooks/h3.json): loseHistory (the launcher removes the history anchor file
+ * while the server is stopped), restoreAuthoritativeHistory (the owner's reestablish route) and
+ * failNextTerminalEvidenceWrite (a directory stands where the anchor file belongs for one owner write).
  * Vana action (a product route the server lacks): owner history readback (no route returns the stored instruction
  * or report ledger in the suite's projection), security ending, request-time grant and token lifetimes, a
  * confidential client, and a second owner in one deployment. A read names no grant or client; the members in
@@ -545,7 +549,13 @@ function fixtureFor(process: VanaClockProcess, config: VanaPsConfig & { readonly
       const result = await ownerPost("/pdpp/v1/owner/grants/end", {
         action: "revoke", grant_ids: grants, dispositions,
       });
-      return { acknowledged: result.status === 200 && object(object(result.json).result).complete === true, status: result.status };
+      // TEST HOOK (VANA_TEST_HOOKS=1): while the history is not current the server takes an owner action into its
+      // pending journal and answers 202 with the grants pending; that is the server's acceptance, not a completion.
+      const pending = config.testHooks === true && acceptedAsPending(result.status, result.json, grants);
+      return {
+        acknowledged: (result.status === 200 && object(object(result.json).result).complete === true) || pending,
+        status: result.status,
+      };
     },
     ownerErase: async (grantId, timing) => {
       const result = await ownerPost("/pdpp/v1/owner/grants/erasure", {
@@ -639,6 +649,23 @@ function fixtureFor(process: VanaClockProcess, config: VanaPsConfig & { readonly
   };
 }
 
+/**
+ * TEST HOOK (VANA_TEST_HOOKS=1): the fixture with `loseHistory`, `restoreAuthoritativeHistory` and
+ * `failNextTerminalEvidenceWrite`. The fault armed by the last ends after the next owner write that carries it.
+ */
+function withStoreFaultHooks(fixture: OwnerLifecycleFixture, process: VanaClockProcess): OwnerLifecycleFixture {
+  const fault = terminalEvidenceFault(process);
+  return {
+    ...fixture,
+    ...historyLossMembers(process),
+    failNextTerminalEvidenceWrite: fault.failNextTerminalEvidenceWrite,
+    ownerEnd: fault.guard(fixture.ownerEnd),
+    ownerErase: fault.guard(fixture.ownerErase),
+    ...(fixture.revokeToken && { revokeToken: fault.guard(fixture.revokeToken) }),
+    ...(fixture.disableToken && { disableToken: fault.guard(fixture.disableToken) }),
+  };
+}
+
 export function vanaClockFixtures(
   bootPath: string,
   config: VanaPsConfig & { readonly otherClientId?: string; readonly testHooks?: boolean },
@@ -654,7 +681,8 @@ export function vanaClockFixtures(
       const process = await starting;
       const fixture = fixtureFor(process, config);
       return {
-        ...fixture,
+        // TEST HOOK (VANA_TEST_HOOKS=1, test-hooks/h3.json): faults in the files beside the authorization store.
+        ...(config.testHooks ? withStoreFaultHooks(fixture, process) : fixture),
         close: async () => {
           await process.close();
           active.delete(starting);
