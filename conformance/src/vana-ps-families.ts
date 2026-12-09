@@ -46,6 +46,7 @@ import { vanaResources } from "./vana-ps-resources.ts";
 import { seedVanaSelectionFixture, vanaSelectionDeclaration, vanaSelectionTimeType } from "./vana-ps-selection.ts";
 import { vanaDeclarationBindings } from "./vana-ps-declare.ts";
 import { vanaEligibility } from "./vana-ps-eligibility.ts";
+import { ownerSourceServing } from "./vana-fan-f34.ts";
 import { vanaSelectionDeclarationHooks } from "./vana-ps-selection-declarations.ts";
 import { vanaRenderHooks } from "./vana-ps-render.ts";
 
@@ -738,7 +739,10 @@ async function endGrant(
 ) {
   let answered = 0;
   let answeredBody: unknown;
-  for (const sourceId of new Set([config.sourceId, ...[...sessions.values()].map(({ source }) => source)])) {
+  const known = [...new Set([config.sourceId, ...[...sessions.values()].map(({ source }) => source)])];
+  // The product answers a grant outside a token's source 404, so the source is found with a read first (vana-fan-f34.ts).
+  const serving = await ownerSourceServing(config.baseUrl, http, grantId, known, (id) => ownerBearer(config, http, id));
+  for (const sourceId of serving === undefined ? known : [serving]) {
     // biome-ignore lint/performance/noAwaitInLoops: the next source is tried only when this one's token is refused
     const owner = await ownerBearer(config, http, sourceId);
     const response = await http(`${config.baseUrl}/pdpp/v1/revoke`, {
