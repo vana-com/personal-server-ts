@@ -37,7 +37,7 @@ const CLOCK =
  * Departure pending: members of the suite's lifecycle fixture this launch leaves unsupplied, because each
  * needs a hook the product does not have (a fault or hold at a chosen moment, a white-box read of internal
  * state) or a step its ordinary routes cannot take. The kit adds no such hook; the tests that need one wait.
- *   captureMain, restoreMain, restoreAuthoritativeHistory  snapshot and restore of the authorization store
+ *   restoreAuthoritativeHistory                            puts back history the server itself discarded
  *   wireTrace                                              the server's internal decision and credential records
  *   loseHistory                                            destroying the authorization history on purpose
  *   stageIssuance                                          a second unredeemed exchange for an already-issued
@@ -47,8 +47,7 @@ const CLOCK =
  *   holdLifecycleRequest                                   pauses a request after it arrives and before its authority decision
  *   crashAfterRetainingRevocation, failNextTerminalEvidenceWrite, failNextChildWrite
  *                                                          fault injection at a chosen write
- *   stageSingleUseCode, issuePackage                       need restore snapshots (captureMain) to be useful, and no
- *                                                          ordinary route stages an unredeemed single-use code
+ *   issuePackage                                           a multi-grant package credential (not offered)
  * Supplied: restartFromDurableHistory, the launcher's stop and start of the disposable server on its state directory.
  * Supplied (operator controls): captureMain and restoreMain (the launcher stops the server, copies or puts back its
  * own store file, and starts it) and stageSingleUseCode (an ordinary authorize and owner approval). The credential
