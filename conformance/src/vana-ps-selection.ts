@@ -117,6 +117,14 @@ export const VANA_SELECTION_STREAMS: readonly FixtureStream[] = [
     resources: false,
   },
   {
+    // The stream whose key and schema-required floor differ from the main stream's (AS-51): a second retained stream.
+    name: SEEDS.fieldFloor.stream,
+    fields: [...SEEDS.fieldFloor.required, SEEDS.fieldFloor.removable],
+    required: SEEDS.fieldFloor.required,
+    primaryKey: SEEDS.fieldFloor.primaryKey,
+    resources: true,
+  },
+  {
     name: VANA_SELECTION_NULLABLE_TIME.stream,
     fields: [FIXTURE.floor, VANA_SELECTION_NULLABLE_TIME.field],
     required: [FIXTURE.floor],
