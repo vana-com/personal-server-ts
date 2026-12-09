@@ -43,3 +43,16 @@ test("only the forwarded representation decides (finding 1)", () => {
   assert.equal(send(body, { method: "GET" }), undefined);
   assert.equal(send(body, { path: "/pdpp/v1/token/revoke" }), undefined);
 });
+
+test("a content type the route's case-sensitive check rejects is not an operation (round 3)", () => {
+  const body = "grant_id=g&token=t";
+  assert.equal(send(body, { forwardedHeaders: ["Content-Type", "Application/X-Www-Form-Urlencoded"] }), undefined);
+  assert.equal(send(body, { forwardedHeaders: ["content-type", "application/x-www-form-urlencoded"] }), "query");
+});
+
+test("a token_type_hint the route rejects is not an operation (round 3)", () => {
+  assert.equal(send("grant_id=g&token=t&token_type_hint="), undefined);
+  assert.equal(send("grant_id=g&token=t&token_type_hint=id_token"), undefined);
+  assert.equal(send("grant_id=g&token=t&token_type_hint=access_token&pdpp_disposition=delete"), "write");
+  assert.equal(send("grant_id=g&token=t&token_type_hint=refresh_token"), "query");
+});

@@ -23,12 +23,12 @@ export function classifyLifecycleRequest(request: {
   const url = new URL(request.path, "http://proxy.invalid");
   // A query string could carry a second field the route never reads, so a request that has one is ambiguous.
   if (url.pathname !== "/pdpp/v1/grant-lifecycle" || url.search !== "") return undefined;
-  // The route reads the form only when the content type contains the form type; a body coding or a repeated
-  // content type leaves what it reads unestablished.
+  // The route reads the form only when the content type contains the lowercase form type, compared case-sensitively
+  // (pdpp-auth.ts grantLifecycle); a body coding or a repeated content type leaves what it reads unestablished.
   const named = (name: string) => request.forwardedHeaders.flatMap((value, i) =>
     i % 2 === 0 && value.toLowerCase() === name ? [request.forwardedHeaders[i + 1]!] : []);
   const types = named("content-type");
-  if (types.length !== 1 || !types[0]!.toLowerCase().includes(FORM) || named("content-encoding").length > 0) return undefined;
+  if (types.length !== 1 || !types[0]!.includes(FORM) || named("content-encoding").length > 0) return undefined;
   const fields = new URLSearchParams(request.requestBody.toString("utf8"));
   // The route rejects a repeated single field, so a repeat is not an operation it decides.
   for (const name of new Set(fields.keys())) if (name !== "grant_id" && fields.getAll(name).length > 1) return undefined;
@@ -36,6 +36,9 @@ export function classifyLifecycleRequest(request: {
   const token = fields.getAll("token");
   if (grantIds.length !== 1 || grantIds[0] === "" || token.length !== 1 || token[0] === "") return undefined;
   if (REPORT_FIELDS.some((name) => fields.has(name))) return undefined;
+  // The route rejects any hint other than these two, including an empty one, before it decides the operation.
+  const hint = fields.get("token_type_hint");
+  if (hint !== null && hint !== "access_token" && hint !== "refresh_token") return undefined;
   const disposition = fields.getAll("pdpp_disposition");
   // The lifecycle route takes only delete; keep belongs to the owner's route and is a 400 here.
   if (disposition.length === 1) return disposition[0] === "delete" ? "write" : undefined;
