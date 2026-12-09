@@ -38,7 +38,10 @@ export interface RequestHold {
 export interface RecordingProxy {
   readonly url: string;
   readonly exchanges: () => readonly RecordedExchange[];
-  readonly hold: (match: (request: Pick<RecordedExchange, "method" | "path" | "requestHeaders" | "requestBody">) => boolean, waitMs?: number) => RequestHold;
+  readonly hold: (match: (request: Pick<RecordedExchange, "method" | "path" | "requestBody"> & {
+    /** The raw `[name, value, ...]` the proxy would send on: hop-by-hop fields dropped, length added. */
+    readonly forwardedHeaders: readonly string[];
+  }) => boolean, waitMs?: number) => RequestHold;
   readonly close: () => Promise<void>;
 }
 
@@ -118,7 +121,7 @@ export async function startRecordingProxy(upstream: string | (() => string), por
         out.on("error", () => { res.destroy(); });
         out.end(body);
       };
-      const index = pending.findIndex((hold) => hold.match({ method, path, requestHeaders: req.headers, requestBody: body }));
+      const index = pending.findIndex((hold) => hold.match({ method, path, forwardedHeaders: forwardableRawHeaders(req.rawHeaders, body.length), requestBody: body }));
       if (index === -1) return forward();
       const [hold] = pending.splice(index, 1);
       hold?.arrived(forward);

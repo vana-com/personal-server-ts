@@ -169,3 +169,20 @@ test("a held request is not forwarded until release", async () => {
     up.close();
   }
 });
+
+test("a hold's matcher sees the forwarded headers, without hop-by-hop fields", async () => {
+  const up = await upstream();
+  const proxy = await startRecordingProxy(up.url);
+  try {
+    let seen: readonly string[] = [];
+    const hold = proxy.hold((r) => { seen = r.forwardedHeaders; return false; }, 50);
+    await (await fetch(`${proxy.url}/m`, { method: "POST", body: "a=1", headers: { connection: "close", "x-keep": "1" } })).text();
+    await hold.started;
+    const names = seen.filter((_, i) => i % 2 === 0).map((n) => n.toLowerCase());
+    assert.ok(names.includes("x-keep"));
+    assert.ok(!names.includes("connection"));
+  } finally {
+    await proxy.close();
+    up.close();
+  }
+});
