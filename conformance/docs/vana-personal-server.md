@@ -1,9 +1,9 @@
 # Vana Personal Server: what the case families can observe
 
-Product: the Vana Personal Server, `vana-com/personal-server-ts`, pinned at
-`31958b7054fc6f023ce714453452943aa7e005d7` (its `main`, which carries both
-PDPP halves; the pin is `PERSONAL_SERVER_COMMIT` in `conformance/suite.env`). Its hooks come from the first
-Vana adapter, folded in unchanged except for a compile repair.
+Product: the Vana Personal Server, `vana-com/personal-server-ts`. The default
+product pin is `PERSONAL_SERVER_COMMIT` in `conformance/suite.env`; the run
+records the exact assessed revision. The capability table is a source read at
+`57dbc12b21c29990d907625ce4a9a16ff1a72f6c`, not a new assessment.
 
 ## Roles claimed
 
@@ -33,6 +33,46 @@ fixtures, not declarations Vana publishes, so the `source-declaration` records
 read Not verified and name "a source declaration the deployment's publisher
 ships". The fixtures name the suite (`https://pdpp.dev/conformance-suite`) as
 their publisher.
+
+## PICS capability answers
+
+The pinned suite takes these answers from its PICS worksheet. `run.sh` writes
+`pics.yaml` from the target's `pics` settings and supplies it with `--pics`.
+The JSON `capabilities` flags still describe adapter controls, so a named view
+can be implemented by the product without a working Core view fixture. A Yes
+does not prove a case passed. A No can leave a conditional record Not run; it
+does not prove Not applicable. An Unanswered value stays unverified. These
+answers describe the roles and fixtures scoped here, not every Vana deployment.
+
+| Worksheet item | Answer | Code evidence and limits |
+| --- | --- | --- |
+| `separated-topology` | No | AS and RS share one process/origin. `packages/server/src/app.ts:563–592,1172–1173`; `packages/server/src/pdpp/records-bootstrap.ts:605–611`. |
+| `multi-instance` | Yes | Scope is not limited to the initial connection. The fixture registers another; the RS requires `instance_id` for an ambiguous read. `conformance/src/vana-ps-resources.ts:347–359`; `packages/core/src/pdpp-http/pdpp-records.ts:1084–1095`. |
+| `views` | Yes | The AS resolves a named view through top-level `views[].name`; the Core fixture's per-stream `views[].id` is not matched there. Leave its transport/fixture flag off. `packages/core/src/pdpp/selection.ts:463–464`; `packages/core/src/pdpp/resolve.ts:166–167`; `packages/core/src/pdpp/declaration.ts:1116–1117`. |
+| `localized-review` | Unanswered | Approval-page localization is unverified. The AS resolves declaration text using request `ui_locales`, RFC 4647 Lookup, and the declaration default; it has no saved owner preference. The Account page driver also finds no language picker. Neither fact proves which languages the approval page renders. `packages/core/src/pdpp-http/pdpp-auth.ts:1218–1219`; `packages/core/src/pdpp/language.ts:157–188`; `conformance/src/vana-ps-page.ts:627–635`. |
+| `freshness` | No | No PDPP freshness member is emitted on the reviewed RS response paths; `latestCollectedAt` is legacy listing metadata, not PDPP. `packages/core/src/pdpp-http/pdpp-records.ts:1195–1196,1326–1366,1382–1417`; `packages/core/src/api/index.ts:2010–2024`. |
+| `processing-permissions` | No | The AS advertises an empty supported-permissions inventory. `packages/core/src/pdpp-http/pdpp-auth.ts:491–496`; `packages/core/src/pdpp/public-validation.ts:62–68`. |
+| `representative-approval` | No | The AS approves with the session subject's scoped owner; a representative decision or `grantors` is not offered by this binding. `packages/core/src/pdpp-http/pdpp-auth.ts:1431–1457,1496–1519`; `packages/server/src/pdpp/records-bootstrap.ts:612–634`. |
+| `confidential-clients` | No | PDPP clients are public. The separate control-plane OAuth endpoint is not this authorization server. `packages/core/src/pdpp/lifecycle.ts:18–20`; `packages/server/src/routes/oauth-token.ts:1–14`. |
+| `refresh-tokens` | Yes | The AS advertises refresh; the storage path rotates a grant's refresh-token family. `packages/core/src/pdpp-http/pdpp-auth.ts:496,1808–1826`; `packages/core/src/pdpp/auth-state.ts:1770–1835`. |
+| `token-revocation` | Yes | Advertised RFC 7009 client revocation is separate from the owner ending route. `packages/core/src/pdpp-http/pdpp-auth.ts:475–479,1934–1954,2058`. |
+| `extension-profiles` | No | This target claims no companion search, aggregation, or extension profile. The advertised types are data access and lifecycle recovery in the supported authorization shapes, not a separate profile claim. `packages/core/src/pdpp-http/pdpp-auth.ts:468–502`. |
+| `evidence-profiles` | No | The RS offers no record-evidence profile on its canonical read routes. History and access logs do not attach record evidence. `packages/core/src/pdpp-http/pdpp-records.ts:1382–1417,1439–1588`. |
+| `provider-actions` | No | The PDPP data routes offer local record ingest, replacement, and deletion, not provider posting or action receipts. `packages/core/src/pdpp-http/pdpp-records.ts:1590,1710,1870,2056,2270`. |
+| `live-passthrough` | No | Reads use the canonical store or a replicated reader, not a live source-provider read. `packages/server/src/pdpp/records-bootstrap.ts:605–608`; `packages/core/src/pdpp-http/pdpp-records.ts:672`. |
+| `multiple-http-contracts` | No | The RS supports one HTTP contract, 0.1. A v0.2 authorization detail is not another RS HTTP contract. `packages/core/src/pdpp-version.ts:23–26`; `packages/core/src/pdpp-http/pdpp-auth.ts:482–489`. |
+| `non-expiring-tokens` | No | PDPP client tokens have a capped expiry and owner tokens have a finite TTL; this answer excludes control-plane credentials. `packages/core/src/pdpp/tokens.ts:330–346,565–580`; `packages/core/src/pdpp-http/pdpp-auth.ts:119,862–869`. |
+| `multi-grant-credentials` | No | Ordinary PDPP access tokens and refresh families bind to one grant. Lifecycle-only recovery credentials do not grant RS access and are not a companion multi-grant access binding. `packages/core/src/pdpp/auth-state.ts:128–159`; `packages/core/src/pdpp/tokens.ts:339–346`; `packages/core/src/pdpp-http/pdpp-auth.ts:1764–1778`. |
+| `par` | Yes with Account page; No for the direct PS | Yes for the composed Account-page intake, which the adapter calls at `/api/pdpp/par`. No on standalone PS or JSON-only runs; the PS AS does not advertise RFC 9126. This does not assert wire conformance. `conformance/src/vana-ps-page.ts:358–389`; `packages/core/src/pdpp-http/pdpp-auth.ts:468–502`. |
+| `expansions` | No | No advertised relationship expansion; the query parser refuses expansion for owner and client reads. `packages/core/src/api/pdpp-record-query.ts:3–21,33–65`; `packages/core/src/pdpp-http/pdpp-records.ts:1319–1340`. |
+| `multi-resource` | Yes | The RS can inventory and filter reads across multiple connected sources. Individual test records may still need multiple seeded sources or resource identifiers. `packages/server/src/bootstrap.ts:1847–1856`; `packages/server/src/pdpp/records-bootstrap.ts:617–636`; `packages/core/src/api/pdpp-record-query.ts:3–13`. |
+| `signed-blob-redirect` | No | The route serves bytes; a signed redirect is not wired. `packages/core/src/pdpp-http/pdpp-blobs.ts:400–427,471–486`. |
+| `owner-narrowing` | Yes | Yes for v0.2 stream, field, and time choices; v0.1 resolution ignores owner narrowing. Evidence is code, not a newly verified rendered page. `conformance/src/vana-ps-families.ts:994–1006`; `packages/core/src/pdpp/resolve.ts:40–60,415–418`; `packages/core/src/pdpp-http/pdpp-auth.ts:1464–1467,1508–1514`. |
+
+The Account observations above come from the Personal Server's target-side code,
+not an independent Account source or browser rerun. Use the same worksheet
+when rerunning an evidence pack; packs created before this worksheet need a
+new baseline run.
 
 ## Boot needs no secret and no hosted service
 

@@ -125,9 +125,16 @@ rc=0
   # review's rendered HTML and screenshot, and pages/index.json (which path each review used), in this directory.
   # PDPP_VANA_PAGE=off keeps the owner steps on the JSON route.
   export PDPP_VANA_PAGE_DIR=$out/pages
+  # The suite reads capability answers from PICS, not the adapter's fixture flags.
+  node --input-type=module -e '
+    import { pathToFileURL } from "node:url";
+    const { writeVanaPics } = await import(pathToFileURL(process.argv[1]).href);
+    writeVanaPics(process.argv[2], process.argv[3]);
+  ' "$conformance/scripts/vana-pics.mjs" "$conformance/vana-personal-server.target.json" "$out/pics.yaml"
   cd "$suite"
   PDPP_VANA_CONFIG=$conformance/vana-personal-server.target.json exec node --import tsx src/cli.ts \
     --target "$conformance/src/vana-personal-server.ts" \
+    --pics "$out/pics.yaml" \
     --json "$out/report.json" --markdown "$out/report.md" \
     --assessment-json "$out/assessment.json" --assessment-markdown "$out/assessment.md" \
     --evidence-pack "$out/evidence" ${rerun:+--rerun-failed "$rerun"} \

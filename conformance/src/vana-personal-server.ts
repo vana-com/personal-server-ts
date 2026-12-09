@@ -82,7 +82,7 @@ export function vanaTopology(manifestPath: string | undefined): ApplicabilityDec
 
 export function createVanaTarget(configPath: string, env: NodeJS.ProcessEnv = process.env): TargetAdapter {
   const raw = JSON.parse(readFileSync(configPath, "utf8")) as Record<string, unknown>;
-  const { _comment: _ignored, ...rest } = raw;
+  const { _comment: _ignored, pics: _worksheet, ...rest } = raw;
   const config = resolvePlaceholders(rest, env) as unknown as VanaPsConfig;
   const [stream] = config.streams;
   if (!stream) {
