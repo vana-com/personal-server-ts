@@ -1386,6 +1386,8 @@ export class VanaPsAdapter implements TargetAdapter {
     return {
       accessToken: body.access_token,
       refreshToken: body.refresh_token,
+      // The token endpoint's own body, as received: AS-32 compares the grant it carries across a refresh.
+      tokenResponseBody: body,
       refresh: (token: string) =>
         this.redeem(
           new URLSearchParams({

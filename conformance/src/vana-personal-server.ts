@@ -16,6 +16,7 @@ import type { VanaPsConfig } from "./vana-ps-adapter.ts";
 import { VanaPsAdapter } from "./vana-ps-adapter.ts";
 import { vanaFamiliesWithSetup } from "./vana-ps-families.ts";
 import { vanaOperatorHttpFixture } from "./vana-ps-http.ts";
+import { vanaAuthorizationPrivacyFixture, vanaRedirectValidation, vanaResultDelivery } from "./vana-ps-privacy.ts";
 import { vanaClockFixtures, vanaLifecycleDeployment } from "./vana-ps-lifecycle.ts";
 import { vanaRecordOperatorFixture } from "./vana-ps-operator.ts";
 import { OwnerPage, vanaEnvelopeConsentFixture } from "./vana-ps-page.ts";
@@ -153,6 +154,20 @@ export function createVanaTarget(configPath: string, env: NodeJS.ProcessEnv = pr
     redirectUri: config.redirectUri,
   });
   const purposeCode = config.purposeCode ?? "https://pdpp.dev/purpose/personalization";
+  // Privacy captures and the callback and result-delivery traces: the server's own answers to ordinary authorizations.
+  const privacy = {
+    baseUrl: config.baseUrl,
+    clientId: config.clientId,
+    ownerBootstrapToken: config.ownerBootstrapToken,
+    purposeCode,
+    redirectUri: config.redirectUri,
+  };
+  const redirectValidation = vanaRedirectValidation(privacy);
+  const resultDelivery = vanaResultDelivery(privacy);
+  const selectionWithTraces: typeof selectionFixture = async () => {
+    const fixture = await selectionFixture();
+    return fixture && { redirectValidation, resultDelivery, ...fixture };
+  };
   // The envelope consent fixture is read from Account's page, so it exists only when the run drives that page.
   const envelope = page
     ? {
@@ -178,6 +193,7 @@ export function createVanaTarget(configPath: string, env: NodeJS.ProcessEnv = pr
   return Object.assign(adapter, {
     ...seed,
     ...envelope,
+    authorizationPrivacyFixture: vanaAuthorizationPrivacyFixture(privacy),
     selectionCapabilitiesArePrivate,
     ...(applicability ? { applicability } : {}),
     teardown: async () => {
@@ -198,7 +214,7 @@ export function createVanaTarget(configPath: string, env: NodeJS.ProcessEnv = pr
       baseUrl: config.baseUrl,
       ownerBootstrapToken: config.ownerBootstrapToken,
     }),
-    selectionFixture,
+    selectionFixture: selectionWithTraces,
     setup: async () => {
       await prepare();
       return await setup();
