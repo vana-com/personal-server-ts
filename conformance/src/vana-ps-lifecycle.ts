@@ -16,13 +16,32 @@
 // `/owner/decommission`, `/owner/lifecycle/*`) answer in the product's own wire shape; the suite's
 // `ownerHistory` is a different JSON projection and the contract forbids rebuilding it from another reply.
 
-import type { LifecycleDeployment, OwnerLifecycleFixture } from "@pdpp/conformance-suite";
-import { pdppRequest, stop } from "@pdpp/conformance-suite";
+import { createHash } from "node:crypto";
+import type {
+  CapturedRequest,
+  LifecycleDeployment,
+  LifecycleOwnerView,
+  OwnerLifecycleFixture,
+  PdppResponse,
+} from "@pdpp/conformance-suite";
+import { pdppRequest, ProductAnswer, requestCore, stop } from "@pdpp/conformance-suite";
 import { VanaPsAdapter, type VanaPsConfig } from "./vana-ps-adapter.ts";
 import { launchVanaClockProcess, type VanaClockProcess } from "./vana-ps-clock-process.ts";
 
 const CLOCK =
   "A separate, launcher-built Personal Server with a code-only clock. The current launch did not supply the disposable clock boot.";
+
+/**
+ * Departure pending: members of the suite's lifecycle fixture this launch leaves unsupplied, because each
+ * needs a hook the product does not have (a fault or hold at a chosen moment, a white-box read of internal
+ * state) or a step its ordinary routes cannot take. The kit adds no such hook; the tests that need one wait.
+ *   captureMain, restoreMain, restoreAuthoritativeHistory  snapshot and restore of the authorization store
+ *   wireTrace                                              the server's internal decision and credential records
+ *   loseHistory                                            destroying the authorization history on purpose
+ *   stageIssuance                                          a second unredeemed exchange for an already-issued
+ *                                                          grant: the one code of a grant is redeemed when it is issued
+ *   securityRevoke                                         no owner route ends a grant for security
+ */
 
 /** The fixed-clock fixture is never borrowed from the main server. */
 export function vanaLifecycleDeployment(open?: LifecycleDeployment["open"]): LifecycleDeployment {
@@ -57,6 +76,56 @@ function object(value: unknown): Record<string, unknown> {
   return typeof value === "object" && value !== null ? value as Record<string, unknown> : {};
 }
 
+function list(value: unknown): readonly Record<string, unknown>[] {
+  return Array.isArray(value) ? value.map(object) : [];
+}
+
+const FORM = { "content-type": "application/x-www-form-urlencoded" } as const;
+const JSON_BODY = { "content-type": "application/json" } as const;
+
+/** The same fixed PKCE pair the adapter uses, so a failed run replays exactly. It authorizes nothing beyond the throwaway server. */
+const PKCE_VERIFIER = "pdpp-conformance-verifier-0000000000000000000000000000";
+const PKCE_CHALLENGE = createHash("sha256").update(PKCE_VERIFIER).digest("base64url");
+
+const DATA_ACCESS_TYPE = "https://pdpp.dev/data-access";
+/** The recovery detail's type (Core, grant lifecycle recovery; packages/core/src/pdpp/lifecycle.ts). */
+const LIFECYCLE_RECOVERY_TYPE = "https://pdpp.dev/grant-lifecycle";
+const DEFAULT_PURPOSE = "https://pdpp.dev/purpose/personal_analytics";
+
+/** The owner's own reply when the server does not serve a review route; the suite decides what that means. */
+function answered(member: string, response: PdppResponse): PdppResponse {
+  if (response.status === 200) return response;
+  throw new ProductAnswer(member, {
+    status: response.status,
+    body: response.json,
+    headers: response.headers,
+    request: { method: response.evidence.request.method, url: response.evidence.request.url },
+  });
+}
+
+const ms = (value: unknown): number | undefined => {
+  const time = typeof value === "string" ? Date.parse(value) : Number.NaN;
+  return Number.isFinite(time) ? time : undefined;
+};
+
+type RetainedUntil = { readonly kind?: unknown; readonly value?: unknown };
+
+/** The `retained_until` string the owner reported: a date, `event:<text>` or `unknown`. */
+function retainedUntilText(value: unknown): string | undefined {
+  const { kind, value: text } = object(value) as RetainedUntil;
+  if (kind === "unknown") return "unknown";
+  if (kind === "event" && typeof text === "string") return `event:${text}`;
+  return kind === "date" && typeof text === "string" ? text : undefined;
+}
+
+const ERASURE_STAGES = {
+  requested: "recorded",
+  sent: "sent",
+  receipt_reported: "receipt-reported",
+  exception_reported: "retained",
+  completion_reported: "completed",
+} as const;
+
 /** No caller-supplied origin, primary credentials or main-server state enters the fixture. */
 function fixtureFor(process: VanaClockProcess, config: VanaPsConfig): OwnerLifecycleFixture {
   const stream = config.streams[0];
@@ -86,9 +155,168 @@ function fixtureFor(process: VanaClockProcess, config: VanaPsConfig): OwnerLifec
     });
   };
 
+  const ownerGet = async (path: string) => {
+    const owner = await adapter.ownerToken();
+    if (!owner) throw stop.fixture("disposable-lifecycle-owner", "An owner token for the synthetic source of the separate server");
+    return await pdppRequest(process.baseUrl, path, { token: owner });
+  };
+
+  const detail = {
+    type: DATA_ACCESS_TYPE,
+    source: { id: process.sourceId },
+    purpose_code: config.purposeCode ?? DEFAULT_PURPOSE,
+    access_mode: "continuous",
+    streams: [{ name: stream.name, fields: [...stream.fields] }],
+  } as const;
+
+  const sameClient = (member: string, clientId: string) => {
+    if (clientId !== process.clientId)
+      throw stop.control(member, "A separately provisioned client in this fixture");
+  };
+
+  /**
+   * The owner's ordinary authorization request, carried as far as the server takes it: authorize, review,
+   * approve, exchange the code. A refusal at any step is the answer returned, unchanged.
+   */
+  const authorize = async (details: readonly Readonly<Record<string, unknown>>[]) => {
+    const owner = await adapter.ownerToken();
+    if (!owner) throw stop.fixture("disposable-lifecycle-owner", "An owner token for the synthetic source of the separate server");
+    const answer = (response: PdppResponse): {
+      readonly status: number;
+      readonly body: unknown;
+      readonly request?: CapturedRequest;
+    } => ({ status: response.status, body: response.json, request: response.evidence.request });
+
+    const opened = await pdppRequest(process.baseUrl, "/pdpp/v1/authorize", {
+      method: "POST",
+      token: owner,
+      headers: JSON_BODY,
+      body: JSON.stringify({
+        client_id: process.clientId,
+        redirect_uri: process.redirectUri,
+        code_challenge: PKCE_CHALLENGE,
+        code_challenge_method: "S256",
+        client_display: { name: "pdpp-conformance-suite" },
+        authorization_details: details,
+      }),
+    });
+    const sessionId = object(opened.json).session_id;
+    if (opened.status !== 201 || typeof sessionId !== "string") return answer(opened);
+    const session = encodeURIComponent(sessionId);
+
+    const reviewed = await pdppRequest(process.baseUrl, `/pdpp/v1/authorize/${session}/review`, { token: owner });
+    if (reviewed.status !== 200) return answer(reviewed);
+    const review = object(reviewed.json);
+    const digest = object(review.review ?? review.recovery).review_digest;
+
+    const approved = await pdppRequest(process.baseUrl, `/pdpp/v1/authorize/${session}/approve`, {
+      method: "POST",
+      token: owner,
+      headers: JSON_BODY,
+      body: JSON.stringify(typeof digest === "string" ? { review_digest: digest } : {}),
+    });
+    const redirect = object(approved.json).redirect_uri;
+    const code = typeof redirect === "string" ? new URL(redirect).searchParams.get("code") : null;
+    if (approved.status !== 200 || !code) return answer(approved);
+
+    return answer(
+      await pdppRequest(process.baseUrl, "/pdpp/v1/token", {
+        method: "POST",
+        headers: FORM,
+        body: new URLSearchParams({
+          grant_type: "authorization_code",
+          code,
+          client_id: process.clientId,
+          redirect_uri: process.redirectUri,
+          code_verifier: PKCE_VERIFIER,
+        }).toString(),
+      })
+    );
+  };
+
+  /** One grant's row of the owner's review, read from the routes the owner's own app reads. */
+  const ownerRows = async (
+    action: "disconnect" | "narrow" | "erasure",
+    grantIds: readonly string[]
+  ): Promise<LifecycleOwnerView["grants"]> => {
+    const query = new URLSearchParams({ action: action === "narrow" ? "narrowing" : "revoke" });
+    for (const id of grantIds) query.append("grant_id", id);
+    const [listing, affected] = [
+      answered("ownerReview", await ownerGet("/pdpp/v1/grants")),
+      answered("ownerReview", await ownerGet(`/pdpp/v1/owner/grants/affected?${query.toString()}`)),
+    ];
+    const history = object(object(listing.json).history);
+    const pending = new Set(
+      list(history.pending_actions).flatMap((entry) => list(entry.grants).map((grant) => grant.grant_id))
+    );
+    const options = new Map(list(object(affected.json).grants).map((grant) => [grant.grant_id, grant]));
+    return grantIds.flatMap((grantId) => {
+      const grant = list(object(listing.json).grants).find((row) => row.grant_id === grantId);
+      if (!grant) return [];
+      const lifecycle = object(grant.lifecycle);
+      const erasure = object(lifecycle.erasure);
+      const stages = object(erasure.stages);
+      const exceptions = list(stages.exceptions);
+      const latest = typeof erasure.latest_stage === "string"
+        ? ERASURE_STAGES[erasure.latest_stage as keyof typeof ERASURE_STAGES]
+        : undefined;
+      const disposition = lifecycle.disposition;
+      const stage = pending.has(grantId) || lifecycle.evidence === "pending"
+        ? "pending"
+        : latest ?? (disposition === "keep" ? "recorded" : disposition === "offered" ? "offered" : undefined);
+      const entry = options.get(grantId);
+      const locked = entry?.disposition_locked;
+      const choices = typeof locked === "string"
+        ? [locked]
+        : Object.keys(object(entry?.options)).filter((choice) => choice === "keep" || choice === "delete");
+      const receipt = ms(object(stages.receipt_reported).reported_at);
+      const deletionDate = ms(erasure.deletion_due_by);
+      const retained = exceptions.flatMap((exception) => {
+        const retainedUntil = retainedUntilText(exception.retained_until);
+        const reportedAt = ms(exception.reported_at);
+        return retainedUntil === undefined || reportedAt === undefined
+          ? []
+          : [{
+              retainedUntil,
+              reportedAt,
+              ...(typeof exception.retention_basis === "string" && { basis: exception.retention_basis }),
+              ...(typeof exception.retention_scope === "string" && { scope: exception.retention_scope }),
+            }];
+      });
+      const latestRetained = retained.at(-1);
+      return [{
+        grantId,
+        choices,
+        ...((disposition === "keep" || disposition === "delete") && { selected: disposition }),
+        ...(stage && { stage }),
+        ...(receipt !== undefined && { receipt }),
+        ...(deletionDate !== undefined && { deletionDate }),
+        ...(latestRetained && { retainedUntil: latestRetained.retainedUntil, retainedHistory: retained }),
+      }];
+    });
+  };
+
+  /** The decommission review: each grant's disposition stage and the warning for an undelivered deletion. */
+  const decommissionRows = async (grantIds: readonly string[]): Promise<LifecycleOwnerView["grants"]> => {
+    const view = answered("ownerReview", await ownerGet("/pdpp/v1/owner/decommission"));
+    return list(object(view.json).grants).flatMap((row) => {
+      const grantId = row.grant_id;
+      if (typeof grantId !== "string" || !grantIds.includes(grantId)) return [];
+      const stage = typeof row.stage === "string" ? row.stage.replaceAll("_", "-") : undefined;
+      return [{
+        grantId,
+        choices: Object.keys(object(row.options)).filter((choice) => choice === "keep" || choice === "delete"),
+        ...((row.disposition === "keep" || row.disposition === "delete") && { selected: row.disposition }),
+        ...(stage && { stage: stage as NonNullable<LifecycleOwnerView["grants"][number]["stage"]> }),
+        ...(typeof row.warning === "string" && { deliveryWarning: row.warning }),
+      }];
+    });
+  };
+
   return {
     metadataUrl: `${process.baseUrl}/.well-known/oauth-authorization-server/pdpp/v1`,
     registeredRedirectUri: process.redirectUri,
+    ordinaryDetail: detail,
     now: process.now,
     advanceTo: process.advanceTo,
     close: process.close,
@@ -98,8 +326,6 @@ function fixtureFor(process: VanaClockProcess, config: VanaPsConfig): OwnerLifec
         options.clientAuthentication === "confidential" ||
         options.ownerId !== undefined
       ) throw stop.control("lifecycleDeployment.issue.identity", "A separately provisioned owner or client in this fixture");
-      if (options.expiresAt !== undefined || options.tokenExpiresAt !== undefined)
-        throw stop.control("lifecycleDeployment.issue.lifetimes", "Independent grant and token lifetime controls; the disposable clock does not change issuance policy");
       if (options.refresh === false && options.accessMode !== "single_use")
         throw stop.control("lifecycleDeployment.issue.refresh", "A continuous client configuration that does not issue refresh tokens");
 
@@ -126,6 +352,16 @@ function fixtureFor(process: VanaClockProcess, config: VanaPsConfig): OwnerLifec
       if (options.refresh === true && typeof token.refresh_token !== "string")
         throw stop.fixture("disposable-lifecycle-refresh", "The observed response did not issue a refresh token for this fixture");
 
+      // Lifetimes are the server's own configuration, not a request parameter. A request is met only when
+      // the server's configured lifetimes already produce it; otherwise the lifetimes stay a pending departure.
+      if (
+        (options.expiresAt !== undefined && options.expiresAt !== Date.parse(expires)) ||
+        (options.tokenExpiresAt !== undefined && options.tokenExpiresAt !== inspection.exp * 1000)
+      ) throw stop.control(
+        "lifecycleDeployment.issue.lifetimes",
+        `Independent grant and token lifetime controls. The server sets one grant lifetime and one access-token lifetime in its own configuration (grant ends ${expires}, token ends ${new Date(inspection.exp * 1000).toISOString()}); the request asked for other times.`
+      );
+
       return {
         accessToken: issued.accessToken,
         clientId: process.clientId,
@@ -151,6 +387,45 @@ function fixtureFor(process: VanaClockProcess, config: VanaPsConfig): OwnerLifec
         grant_id: grantId, advance: timing === "at-end",
       });
       return { acknowledged: result.status === 200 && object(object(result.json).result).complete === true };
+    },
+    // RFC 7009 on the server's ordinary client route. The throwaway server's one client is public.
+    revokeToken: async (token, hint, options) => {
+      if (options?.clientAuthentication === "confidential")
+        throw stop.control("lifecycleDeployment.revokeToken.clientAuthentication", "A separately provisioned confidential client in this fixture");
+      const form = new URLSearchParams({ token, token_type_hint: hint, client_id: process.clientId });
+      if (options?.disposition !== undefined) form.set("pdpp_disposition", options.disposition);
+      if (options?.reportedAt !== undefined) form.set("reported_at", new Date(options.reportedAt).toISOString());
+      try {
+        return (await pdppRequest(process.baseUrl, "/pdpp/v1/token/revoke", {
+          method: "POST", headers: FORM, body: form.toString(),
+        })).status;
+      } catch {
+        return null; // no response arrived
+      }
+    },
+    revocationUrl: `${process.baseUrl}/pdpp/v1/token/revoke`,
+    // The ordinary resource-server read, pinned to Core 0.1; a success must confirm that version.
+    read: async (accessToken, clientId) => {
+      if (clientId !== undefined) sameClient("lifecycleDeployment.read.client", clientId);
+      return (await requestCore(process.baseUrl, `/v1/streams/${encodeURIComponent(stream.name)}/records`, {
+        token: accessToken,
+        query: { limit: "1" },
+      })).status;
+    },
+    authorizeDetails: authorize,
+    // Lifecycle recovery as the owner does it: the recovery detail, the owner's review and approval, the code exchange.
+    recover: async (clientId, grants, options) => {
+      sameClient("lifecycleDeployment.recover.client", clientId);
+      return await authorize([
+        { type: LIFECYCLE_RECOVERY_TYPE, grant_ids: [...grants] },
+        ...(options?.mixed ? [detail] : []),
+      ]);
+    },
+    // The owner's own review screens: the affected set and the grant list, or the decommission list.
+    ownerReview: async (action, grantIds) => {
+      if (action === "security")
+        throw stop.control("lifecycleDeployment.open.securityRevoke", "The server serves no owner route that ends a grant for security, so there is no security review to read.");
+      return { grants: action === "decommission" ? await decommissionRows(grantIds) : await ownerRows(action, grantIds) };
     },
     // No ownerHistory projection: the product history endpoint reports currency and pending
     // actions, not an independent per-grant instruction ledger or a security-ending view.
