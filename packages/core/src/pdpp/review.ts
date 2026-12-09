@@ -28,11 +28,13 @@ import { sha256Hex } from "./crypto.js";
 import { resolveCommitments, type ResolvedCommitments } from "./commitments.js";
 import { chooseLanguageVersion, type LocalizableValue } from "./language.js";
 import { APPENDIX_A_PURPOSE_CODES } from "./public-validation.js";
+import { declaredTimeType } from "./time.js";
 import {
   AI_TRAINING_PURPOSE,
   usesLockedRules,
   type ClientClaims,
   type ClientDisplay,
+  type DeclaredStream,
   type DeclarationSnapshot,
   type OwnerConditions,
   type RecipientTerms,
@@ -40,6 +42,7 @@ import {
   type Retention,
   type SelectionRequest,
   type StreamGrant,
+  type TimeConstraint,
 } from "./types.js";
 
 /** How the AS resolved requester identity, and how much it actually knows. */
@@ -82,7 +85,10 @@ export interface ReviewStream {
   fields: string[];
   time_constraint?: {
     field: string;
-    /** AS item 27/28: the frozen schema format of `field`. Locked rules only. */
+    /**
+     * AS item 27/28: the frozen schema format of `field`, sent on every
+     * time-bounded stream so the surface can say whose day a date value is.
+     */
     type?: "date" | "date-time";
     since?: string;
     until?: string;
@@ -90,15 +96,21 @@ export interface ReviewStream {
      * AS item 28: the field's declared meaning
      * (`streams[].display.fields.<field>.meaning`) in the language the review
      * chose. Absent when the declaration states none; the surface then uses
-     * its own words. Also listed in `display_values` (AS item 34).
+     * its own words. A locked review also lists it in `display_values`
+     * (AS item 34).
      */
     meaning?: string;
+    /**
+     * The language tag of `meaning`, on a v0.2 review. A locked review omits
+     * it: its language is the `display_values` entry for this meaning, which
+     * the digest binds.
+     */
+    meaning_language?: string;
   };
   /**
    * AS item 28 / §5: the declaration's `consent_time_content_may_exceed`
-   * (default false), sent on every time-bounded stream of a locked-rule
-   * review so the surface can disclose that matched records can contain data
-   * from outside the bounds.
+   * (default false), sent on every time-bounded stream so the surface can
+   * disclose that matched records can contain data from outside the bounds.
    */
   consent_time_content_may_exceed?: boolean;
   resources?: string[];
@@ -471,6 +483,46 @@ function chooseDisplayValues(
 }
 
 /**
+ * The time-bounded stream's constraint as the review shows it (spec-core
+ * L877 and L879; AS items 27 and 28). Each member added here is read from the
+ * retained snapshot: the frozen format of the consent time field, and the
+ * declared meaning of that field in the language the AS chose. A declaration
+ * that states no meaning adds none, so the surface says the field in its own
+ * words. Nothing is invented.
+ *
+ * A locked review's language is its `display_values` entry, which the digest
+ * binds, and its pinned `time_constraint` shape carries no language member. A
+ * v0.2 review has no `display_values`, so its language is carried here.
+ */
+function reviewTimeConstraint(
+  constraint: TimeConstraint,
+  snapshot: DeclarationSnapshot,
+  declared: DeclaredStream | undefined,
+  languagePriority: string[],
+  locked: boolean,
+): NonNullable<ReviewStream["time_constraint"]> {
+  const type = constraint.type ?? (declared && declaredTimeType(declared));
+  const entry = declared?.display?.fields?.[constraint.field];
+  const meaning = entry?.meaning_map ?? entry?.meaning;
+  const chosen =
+    meaning === undefined
+      ? undefined
+      : chooseLanguageVersion(
+          meaning,
+          languagePriority,
+          snapshot.display?.default_language,
+        );
+  const shown = chosen && chosen.value.length > 0 ? chosen : undefined;
+  return {
+    ...constraint,
+    ...(type !== undefined && { type }),
+    ...(shown && { meaning: shown.value }),
+    ...(!locked &&
+      shown?.language !== undefined && { meaning_language: shown.language }),
+  };
+}
+
+/**
  * Build the review model and its binding digest.
  *
  * The digest is computed from the same resolved streams that will be issued.
@@ -572,23 +624,18 @@ export function buildConsentReview(
           instance_ids: s.instance_ids,
           fields: s.fields,
           ...(s.time_constraint && {
-            time_constraint: {
-              ...s.time_constraint,
-              ...(locked &&
-                shownValue(
-                  `streams[${s.name}].display.fields.${s.time_constraint.field}.meaning`,
-                ) !== undefined && {
-                  meaning: shownValue(
-                    `streams[${s.name}].display.fields.${s.time_constraint.field}.meaning`,
-                  ),
-                }),
-            },
+            time_constraint: reviewTimeConstraint(
+              s.time_constraint,
+              snapshot,
+              declared,
+              input.languagePriority ?? [],
+              locked,
+            ),
           }),
-          ...(locked &&
-            s.time_constraint && {
-              consent_time_content_may_exceed:
-                declared?.consent_time_content_may_exceed === true,
-            }),
+          ...(s.time_constraint && {
+            consent_time_content_may_exceed:
+              declared?.consent_time_content_may_exceed === true,
+          }),
           ...(s.resources && { resources: s.resources }),
           ...(asked && {
             necessity: asked.necessity,
