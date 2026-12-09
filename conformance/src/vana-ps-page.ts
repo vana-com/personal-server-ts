@@ -258,6 +258,12 @@ function observeInPage(): PageObservation {
     onwardDisclosure: text(find("pdpp-onward-disclosure")),
     purpose: { code: text(code), text: purposeText },
     requesterName: text(find("pdpp-requester-name")),
+    sourceName: (() => {
+      const name = find("pdpp-source-name");
+      return name
+        ? { direction: name.getAttribute("dir"), language: name.getAttribute("lang"), text: text(name) as string }
+        : null;
+    })(),
     timeExplanations,
     trust: { state: trust?.getAttribute("data-trust") ?? null, text: text(trust) },
   };
@@ -625,12 +631,15 @@ export class OwnerPage {
    */
   async #applyChoice(page: Page, choice: AuthorizationOwnerChoice): Promise<string | undefined> {
     if (choice.expiresAt !== undefined) {
-      // Core 1280 makes an owner expiry choice a MAY. The page shows when access ends; it has no control that sets it.
-      return "An owner review control that sets the grant expiry (not offered by Account's consent page)";
+      // Core 1280: "The AS MAY choose grant expiry under its existing policy." Vana's AS chooses it by operator policy per
+      // client (a registered client's grantLifetimeSeconds) and no owner or client request carries one; a PDPP wire field
+      // for it cannot be added. The page shows when access ends and, by design, has no control that sets it.
+      return "An owner review control that sets the grant expiry (not offered: Core 1280 leaves grant expiry to the AS's own policy, and Vana's Personal Server sets it by operator policy per client, never from the owner's review)";
     }
     if (choice.language !== undefined) {
-      // The page has no language picker; the app's ui_locales is the language request it carries.
-      return "An owner language choice on the consent surface (not offered by Account's consent page)";
+      // Core 1079 puts an owner's language preference first only "when one exists". Vana's AS keeps none, so the
+      // language priority list is the request's ui_locales alone, and the page has no picker.
+      return "An owner language preference at the AS (none exists: the language priority list is the request's ui_locales alone, Core 1079)";
     }
     if (choice.representativeSessions !== undefined) {
       return "Authorized and unauthorized representative sessions";
