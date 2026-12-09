@@ -3,10 +3,10 @@
 //
 // The owner's recovery review (`GET /pdpp/v1/authorize/{session}/review`) carries the statement of what recovery
 // permits as one string in `recovery.statement`. The suite judges it (Core AS item 47); the kit only relays the
-// text the product served on that route, unchanged, up to a bound.
+// text the product served on that route, unchanged, unless it exceeds a bound.
 
-/** Longest statement relayed; the product's own text is far shorter. */
-export const MAX_REVIEW_STATEMENT_CHARS = 4000;
+/** Longest statement relayed. Above it nothing is relayed: a clipped prefix is not the complete statement. */
+export const MAX_REVIEW_STATEMENT_CHARS = 8192;
 
 /** The statement exactly as served, or undefined when the review carries none. Never rewritten or synthesized. */
 export function recoveryReviewStatement(reviewBody: unknown): string | undefined {
@@ -14,7 +14,7 @@ export function recoveryReviewStatement(reviewBody: unknown): string | undefined
   const recovery = (reviewBody as { recovery?: unknown }).recovery;
   if (typeof recovery !== "object" || recovery === null) return undefined;
   const statement = (recovery as { statement?: unknown }).statement;
-  return typeof statement === "string" ? statement.slice(0, MAX_REVIEW_STATEMENT_CHARS) : undefined;
+  return typeof statement === "string" && statement.length <= MAX_REVIEW_STATEMENT_CHARS ? statement : undefined;
 }
 
 /** The `statement` member of a review, present only when the product served one. */

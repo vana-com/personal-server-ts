@@ -3,7 +3,7 @@
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { MAX_REVIEW_STATEMENT_CHARS, recoveryReviewStatement } from "../src/vana-ps-tokens-revprose.ts";
+import { MAX_REVIEW_STATEMENT_CHARS, recoveryReviewStatement, statementOf } from "../src/vana-ps-tokens-revprose.ts";
 
 test("the served statement is relayed unchanged", () => {
   const statement = "Approving lets this app check X. It gives the app no access to read your data.";
@@ -16,7 +16,13 @@ test("a review without a string statement relays nothing", () => {
   }
 });
 
-test("a long statement is bounded", () => {
-  const out = recoveryReviewStatement({ recovery: { statement: "a".repeat(MAX_REVIEW_STATEMENT_CHARS + 10) } });
-  assert.equal(out?.length, MAX_REVIEW_STATEMENT_CHARS);
+test("a statement at the bound is relayed whole", () => {
+  const statement = "a".repeat(MAX_REVIEW_STATEMENT_CHARS);
+  assert.equal(recoveryReviewStatement({ recovery: { statement } }), statement);
+});
+
+test("a statement over the bound is omitted, never clipped", () => {
+  const body = { recovery: { statement: "a".repeat(MAX_REVIEW_STATEMENT_CHARS + 1) } };
+  assert.equal(recoveryReviewStatement(body), undefined);
+  assert.deepEqual(statementOf(body), {});
 });
