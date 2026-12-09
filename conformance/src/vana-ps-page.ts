@@ -19,7 +19,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { createHash, randomBytes } from "node:crypto";
 import type { AuthorizationOwnerChoice, EnvelopeConsentFixture } from "@pdpp/conformance-suite";
-import { CaseStop, stop } from "@pdpp/conformance-suite";
+import { bindExchangeRecorder, CaseStop, stop } from "@pdpp/conformance-suite";
 import type { PageObservation } from "./vana-ps-page-read.ts";
 import { type PageRender, renderInPage } from "./vana-ps-render.ts";
 
@@ -185,10 +185,12 @@ interface Page {
   waitForTimeout(ms: number): Promise<void>;
 }
 interface PwRequest {
+  headers(): Record<string, string>;
   method(): string;
   url(): string;
 }
 interface PwResponse {
+  headers(): Record<string, string>;
   json(): Promise<unknown>;
   request(): PwRequest;
   status(): number;
@@ -494,8 +496,26 @@ export class OwnerPage {
     // the server resolves for it, and that review is the one the owner decides on.
     let reviewFetches = 0;
     let reviewsRead = 0;
+    // The owner-review page's own requests are exchanges with the product too: keep them on the case that opened it.
+    const keepExchange = bindExchangeRecorder();
     page.on("response", (response) => {
       const url = new URL(response.url());
+      // Only the routes the owner's decision goes through, not the page's scripts and styles.
+      if ((url.origin === psOrigin || url.origin === accountOrigin) && /^\/(?:api|pdpp)\//u.test(url.pathname)) {
+        const sent = response.request();
+        const exchange = {
+          method: sent.method(),
+          url: response.url(),
+          requestHeaderNames: Object.keys(sent.headers()),
+          status: response.status(),
+          headers: response.headers(),
+        };
+        // A redirect has no body to read; the exchange is still kept.
+        void response.text().then(
+          (body) => keepExchange({ ...exchange, body }),
+          () => keepExchange(exchange)
+        );
+      }
       if (response.request().method() === "POST" && /^\/api\/pdpp-consent\/[^/]+\/(?:approve|deny)$/u.test(url.pathname)) {
         void response.text().then((body) => {
           decisionSeen = `HTTP ${response.status()} ${body.replace(/\s+/gu, " ").slice(0, 200)}`;
