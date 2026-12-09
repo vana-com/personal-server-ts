@@ -104,6 +104,7 @@ import {
   type OwnerConditions,
   type PdppAuthStore,
   type RecipientTerms,
+  type RegisteredClientMetadata,
   type RegisteredRedirectPolicy,
   type SelectionRequest,
   type StoredGrant,
@@ -179,7 +180,10 @@ export interface PdppAuthRouteDeps {
    * unregistered, and an unregistered client cannot receive an authorization
    * code — the AS fails closed rather than trusting the requested target.
    */
-  registeredClient?(clientId: string): RegisteredRedirectPolicy | null;
+  registeredClient?(
+    clientId: string,
+  ):
+    (RegisteredRedirectPolicy & { identity?: RegisteredClientMetadata }) | null;
   /**
    * Resolve a URL-hosted client identity (§6) when a client is not locally
    * registered. Optional: leaving it unset preserves registration-only
@@ -1118,7 +1122,8 @@ export function pdppAuthRoutes(deps: PdppAuthRouteDeps): Hono {
     // Only when a client is NOT registered does §6 require us to try its
     // URL-hosted identity: rejecting solely for absence of preregistration is
     // the one reason the spec names as insufficient.
-    let redirectPolicy = deps.registeredClient?.(body.client_id) ?? null;
+    const registration = deps.registeredClient?.(body.client_id) ?? null;
+    let redirectPolicy: RegisteredRedirectPolicy | null = registration;
     // The document that earned redirect admission, carried forward so the
     // consent surface shows the identity the verified domain asserted rather
     // than whatever the client put in `client_display`. §6 ranks validated
@@ -1343,6 +1348,9 @@ export function pdppAuthRoutes(deps: PdppAuthRouteDeps): Hono {
       snapshot,
       requester: resolveRequesterIdentity({
         client_id: body.client_id,
+        ...(registration?.identity?.client_id === body.client_id && {
+          registered: registration.identity,
+        }),
         document: validatedClientDocument,
         inline: body.client_display,
       }),
