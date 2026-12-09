@@ -829,7 +829,10 @@ export function vanaResources(config: VanaResourcesConfig, http: Fetch = fetch):
     // a case that writes and then asks for a grant reads its own writes.
     beforeCase: reseed,
     controls: { write },
-    introspection: vanaResourceIntrospection(base, config.clientId, http),
+    introspection: vanaResourceIntrospection(base, config.clientId, http, async () => {
+      await freshOwner();
+      return owner;
+    }),
     openRecordReads,
     submitRecord,
     ...(timeRevision ? { publishTimeRevision: timeRevision.publish } : {}),

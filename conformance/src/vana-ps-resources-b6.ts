@@ -3,14 +3,23 @@
 //
 // The introspection facet for the resources family (lane b6). A cooperating authorization server would change what its
 // introspection answers for one bearer. This server has no such control, but it does have the ordinary way a bearer
-// becomes inactive: the client's own RFC 7009 revocation (POST /pdpp/v1/token/revoke). After it, the server's
-// introspection answers `active: false` for the same grant, and the resource server refuses the next read with 401.
-// So `answer(token, "inactive")` is that revocation and nothing else. Every other change names an answer the server
-// cannot be made to give through its routes, so it is Not verified (`stop.control`), never answered in its place.
+// becomes inactive: the client's own RFC 7009 revocation (POST /pdpp/v1/token/revoke). That route also answers 200
+// for a token it did not revoke (unknown, or another client's), so its status proves nothing. `answer(token,
+// "inactive")` therefore revokes and then reads the server's own introspection route (POST /pdpp/v1/introspect, owner
+// bearer) and reports inactivity only when that answer is 200 with `active: false`. With no owner bearer, or an
+// introspection answer that is not a decodable active/inactive result, nothing is revoked or the case is Not verified
+// (`stop.control`); the kit never reports inactivity it did not observe.
 //
-// `advance` is a no-op by the server's own design: it keeps no positive introspection cache
-// (packages/server/src/pdpp/replica-authorization.ts:175), so there is no cached lifetime to age. `calls` and `requests`
-// are not supplied: the resource server's lookups of the introspection route are not observable through its routes.
+// What a pass then shows: the co-located resource server, which reads live token state on every call (the
+// `resolveToken` path in packages/core/src/ports/pdpp-auth.ts:171, used by packages/server/src/api-auth.ts:169),
+// refuses a revoked bearer. It does not show how a separated resource server handles an `active: false` answer from
+// a separate authorization server: that introspection is owner-token only, so the kit does not claim it.
+//
+// `advance` is a no-op because that co-located path keeps no cached lifetime to age (and the replica authorization
+// service keeps no positive introspection cache either, packages/server/src/pdpp/replica-authorization.ts:175).
+// `calls` and `requests` are not supplied: the resource server's lookups of the introspection route are not
+// observable through its routes. Revoking ends the token's grant, so a case that calls `inactive` must treat it as
+// its last step with that bearer.
 
 import type { PdppResponse, ResourceIntrospectionFacet } from "@pdpp/conformance-suite";
 import { pdppRequest, stop } from "@pdpp/conformance-suite";
@@ -20,8 +29,25 @@ const FORM = { "content-type": "application/x-www-form-urlencoded" } as const;
 export function vanaResourceIntrospection(
   base: string,
   clientId: string,
-  http: typeof fetch
+  http: typeof fetch,
+  /** An owner bearer for the introspection route, or undefined when the server gave none. */
+  ownerBearer: () => Promise<string | undefined>
 ): ResourceIntrospectionFacet {
+  const introspect = (token: string, owner: string): Promise<PdppResponse> =>
+    pdppRequest(base, "/pdpp/v1/introspect", {
+      method: "POST",
+      token: owner,
+      headers: FORM,
+      body: new URLSearchParams({ token }).toString(),
+      fetch: http,
+    });
+  const activeOf = (reply: PdppResponse): boolean | undefined => {
+    const body = reply.json;
+    const active = reply.status === 200 && typeof body === "object" && body !== null
+      ? (body as Record<string, unknown>).active
+      : undefined;
+    return typeof active === "boolean" ? active : undefined;
+  };
   return {
     advance: () => undefined,
     answer: async (token, change) => {
@@ -29,6 +55,14 @@ export function vanaResourceIntrospection(
         throw stop.control(
           `resources.introspection.answer.${change}`,
           "A cooperating authorization server control for an introspection answer this server gives only for a token it holds"
+        );
+      }
+      // Before anything irreversible: the product's introspection must be reachable and must decode.
+      const owner = await ownerBearer();
+      if (owner === undefined || activeOf(await introspect(token, owner)) === undefined) {
+        throw stop.control(
+          "resources.introspection.answer.inactive",
+          "An owner bearer the server's introspection route accepts, to observe the answer after revocation"
         );
       }
       const reply: PdppResponse = await pdppRequest(base, "/pdpp/v1/token/revoke", {
@@ -41,6 +75,13 @@ export function vanaResourceIntrospection(
         throw stop.control(
           "resources.introspection.answer.inactive",
           `The server's token revocation answered HTTP ${reply.status}, so the grant was not made inactive`
+        );
+      }
+      // A 200 from revocation is not proof (it answers 200 for a token it did not revoke): observe the server.
+      if (activeOf(await introspect(token, owner)) !== false) {
+        throw stop.control(
+          "resources.introspection.answer.inactive",
+          "Revocation that makes the server's own introspection answer active:false for this token"
         );
       }
     },
