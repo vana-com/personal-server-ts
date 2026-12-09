@@ -687,7 +687,7 @@ function tokenFamily(config: VanaFamilyConfig, http: Fetch, sessions: SessionSou
 function ownerEndingRoutes(config: VanaFamilyConfig, http: Fetch, sessions: SessionSources): OwnerEndingRoutes {
   return {
     baseUrl: config.baseUrl,
-    end: (grantId, disposition) => endGrant(config, http, sessions, grantId, disposition),
+    end: (grantId, disposition, servedBy) => endGrant(config, http, sessions, grantId, disposition, servedBy),
     http,
     ownerFor: (sourceId) => ownerBearer(config, http, sourceId),
     sources: () => [...new Set([config.sourceId, ...[...sessions.values()].map(({ source }) => source)])],
@@ -734,11 +734,15 @@ async function endGrant(
   http: Fetch,
   sessions: SessionSources,
   grantId: string,
-  disposition: "keep" | "delete"
+  disposition: "keep" | "delete",
+  servedBy?: string
 ) {
   let answered = 0;
   let answeredBody: unknown;
-  for (const sourceId of new Set([config.sourceId, ...[...sessions.values()].map(({ source }) => source)])) {
+  // A review the owner route already served for this grant names the source; only that source's token is used.
+  for (const sourceId of servedBy === undefined
+    ? new Set([config.sourceId, ...[...sessions.values()].map(({ source }) => source)])
+    : [servedBy]) {
     // biome-ignore lint/performance/noAwaitInLoops: the next source is tried only when this one's token is refused
     const owner = await ownerBearer(config, http, sourceId);
     const response = await http(`${config.baseUrl}/pdpp/v1/revoke`, {
