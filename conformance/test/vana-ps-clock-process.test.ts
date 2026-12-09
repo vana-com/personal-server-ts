@@ -17,6 +17,7 @@ function inertHost(origin = "http://127.0.0.1:45678") {
   let seq = 0;
   const host: ClockHost = {
     startProxy: (upstream) => startRecordingProxy(upstream),
+    copy: async () => undefined,
     temp: (async () => `/synthetic-clock-${++seq}`) as unknown as ClockHost["temp"],
     read: async (name) => files.get(name) ?? "",
     write: async (name, value) => {

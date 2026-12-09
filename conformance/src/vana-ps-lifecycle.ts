@@ -599,8 +599,9 @@ function fixtureFor(process: VanaClockProcess, config: VanaPsConfig & { readonly
     // product code runs differently and no stored data is edited, so neither carries a test-hook label.
     freezeLifecycleReplica: async () => await process.freezeReplica(),
     restartFromDurableHistory: async () => await process.restart(),
-    // The launcher's own record of which child the proxy forwards to; the case compares it before and after.
-    servingInstance: async () => process.serving(),
+    // The instance that answered a probe through the proxy, named by its own origin; "" (no decision) when no answer
+    // from the serving process can be attributed. The launcher's record of its own child is not an answer.
+    servingInstance: async () => await process.serving(),
     // Lifecycle recovery as the owner does it: the recovery detail, the owner's review and approval, the code exchange.
     recover: async (clientId, grants, options) => {
       sameClient("lifecycleDeployment.recover.client", clientId);

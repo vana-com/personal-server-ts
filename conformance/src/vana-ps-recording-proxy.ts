@@ -18,6 +18,8 @@ export interface RecordedExchange {
   readonly requestHeaders: IncomingHttpHeaders;
   readonly requestBody: Buffer;
   readonly receivedAt: number;
+  /** The origin the request was forwarded to; absent until it was forwarded. */
+  readonly servedBy?: string;
   /** Absent until the upstream answered. */
   readonly status?: number;
   readonly responseHeaders?: IncomingHttpHeaders;
@@ -63,6 +65,7 @@ export async function startRecordingProxy(upstream: string | (() => string), por
       log.push(entry);
       const forward = () => {
         const target = new URL(typeof upstream === "string" ? upstream : upstream());
+        entry.servedBy = target.origin;
         const out = httpRequest(
           { host: target.hostname, port: target.port, method, path, headers: req.headers },
           (answer) => {

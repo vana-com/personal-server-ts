@@ -541,7 +541,7 @@ write_boot_file() {
   # stream's consent-time field removed. Only the variant clock boot reads it, in place of conformance-selection.json.
   write_declaration "$CONFORMANCE_DIR/src/vana-ps-variant.ts" vanaSelectionNoConsentTimeDeclaration |
     write_private "$STATE_DIR/declarations/conformance-selection-no-consent-time.json" ||
-    die "could not write the no-consent-time declaration variant"
+    log "warning: could not write the no-consent-time declaration variant; a boot that asks for it will fail"
 
   write_declaration "$CONFORMANCE_DIR/src/vana-ps-seed-fixtures.ts" vanaSeedDeclaration |
     write_private "$STATE_DIR/declarations/conformance-seed.json" ||
@@ -604,8 +604,10 @@ async function chooseLoopbackPort(): Promise<number> {
 const PORT = clockState ? await chooseLoopbackPort() : $PORT;
 // The clock boot may be started again on a state directory it already filled (a reopen, or a copy of a stopped
 // server's state), so the directory may exist and a declaration already in it is left exactly as it is.
-const CLOCK_OWNER_KEY = clockState && process.argv[5] ? process.argv[5] : undefined;
-const CLOCK_VARIANT = clockState && process.argv[6] ? process.argv[6] : undefined;
+// The owner key arrives in the environment, not the argument list (which other local processes can read).
+const CLOCK_OWNER_KEY = clockState ? process.env.PDPP_CLOCK_OWNER_KEY || undefined : undefined;
+delete process.env.PDPP_CLOCK_OWNER_KEY;
+const CLOCK_VARIANT = clockState && process.argv[5] ? process.argv[5] : undefined;
 if (CLOCK_VARIANT && CLOCK_VARIANT !== "no-consent-time") throw new Error("Unknown clock boot variant");
 if (clockState) {
   await mkdir(join(STATE, "declarations"), { recursive: true });
@@ -617,6 +619,10 @@ if (clockState) {
       await copyFile(join(MAIN_STATE, "declarations", from), join(STATE, "declarations", name), constants.COPYFILE_EXCL);
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+      // A declaration already there is reused only if it is byte for byte the one this launcher wrote for this fixture.
+      const written = readFileSync(join(MAIN_STATE, "declarations", from), "utf8");
+      if (readFileSync(join(STATE, "declarations", name), "utf8") !== written)
+        throw new Error(\`The declaration \${name} in this state directory is not the one this launcher wrote\`);
     }
   }
 }
