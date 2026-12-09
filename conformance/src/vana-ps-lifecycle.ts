@@ -110,7 +110,7 @@ export function vanaLifecycleDeployment(open?: LifecycleDeployment["open"]): Lif
 export function openVanaOwnerLifecycle(): never {
   throw stop.control(
     "tokens.openOwnerLifecycle.ownerHistory",
-    `${CLOCK} It also serves no owner-history readback in the suite's projection: its owner routes answer in the product's own wire shape, and it has no route for a security ending or for the stored instruction history.`
+    `${CLOCK} It also serves no owner-history readback in the suite's projection. The one history route, GET /pdpp/v1/owner/lifecycle/history (packages/core/src/pdpp-http/pdpp-auth.ts:2591), answers only {current, pending_actions, unapplied_actions}; the owner views (/pdpp/v1/grants, /owner/grants/affected) answer in the product's own wire shape (packages/core/src/pdpp/lifecycle.ts:179, ErasureOwnerView). The suite binds each readback to the exact wire reply of a route in its own projection, which the kit may not rebuild from another reply. It has no route for a security ending (see ownerReview).`
   );
 }
 
