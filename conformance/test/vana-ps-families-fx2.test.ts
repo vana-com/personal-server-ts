@@ -48,7 +48,7 @@ it("does not treat an empty 2xx or a non-decision status mentioning validation a
       ),
     answeredBy("declarations.admit", 400)
   );
-  const submitted = { version: "1" };
+  const submitted = { source: { id: "https://source.example" }, declaration_version: "r1" };
   assert.equal(
     await admit(
       Response.json({
