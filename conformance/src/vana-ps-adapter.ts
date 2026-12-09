@@ -40,6 +40,7 @@ import type {
 } from "@pdpp/conformance-suite";
 import { isNonDecision, pdppRequest as request } from "@pdpp/conformance-suite";
 import { mintOwnerToken, writeQuery } from "./vana-ps-owner.ts";
+import { vanaBeginningSyncInventory } from "./vana-ps-seed-fixtures.ts";
 
 /**
  * Request shapes the legacy case hooks of the first Vana adapter were
@@ -443,6 +444,31 @@ export function ownerChoiceBody(choices: OwnerChoices | undefined): Record<strin
   return Object.keys(body).length > 0 ? body : undefined;
 }
 
+/**
+ * Why the product refused a selection, for AS item 6, from the product's own error text and nothing else.
+ *
+ * The server states its purpose rule in `error_description` (`public-validation.ts`: "purpose_code is outside Appendix A
+ * and requires a non-empty purpose_description"). That text is the product's decision record for this refusal, so:
+ *   - it names the Appendix A rule and the request carried a description: the registry alone caused the refusal
+ *     (`registry-membership`);
+ *   - it names the Appendix A rule and the request carried none: the missing description caused it (`other`);
+ *   - any other refusal: left unset, because the cause is not known.
+ */
+export function purposeRefusalReason(
+  status: number,
+  body: unknown,
+  carriedDescription: boolean
+): "registry-membership" | "other" | undefined {
+  if (status < 400 || status >= 500) {
+    return undefined;
+  }
+  const text = (body as { error_description?: unknown } | undefined)?.error_description;
+  if (typeof text !== "string" || !text.includes("outside Appendix A")) {
+    return undefined;
+  }
+  return carriedDescription ? "registry-membership" : "other";
+}
+
 export class VanaPsAdapter implements TargetAdapter {
   readonly targetId: string;
   readonly targetVersion: string;
@@ -652,7 +678,12 @@ export class VanaPsAdapter implements TargetAdapter {
     // code directly — `replayLastCode` is the sole way to act on it again.
     let lastRedeemedCode: string | null = null;
 
-    const approve = async (revision?: string, explicitAiTrainingConsent?: boolean): Promise<IssuedGrant | null> => {
+    type ApprovalRefusal = { code: string; request: CapturedRequest; status: number };
+    const approve = async (
+      revision?: string,
+      explicitAiTrainingConsent?: boolean,
+      seen?: { refusal?: ApprovalRefusal }
+    ): Promise<IssuedGrant | null> => {
       const body: Record<string, unknown> = revision ? { review_digest: revision } : {};
       if (explicitAiTrainingConsent !== undefined) {
         body.explicit_ai_training_consent = explicitAiTrainingConsent;
@@ -669,6 +700,20 @@ export class VanaPsAdapter implements TargetAdapter {
         }
       );
       if (!response.ok) {
+        // The approval endpoint's own decoded refusal (`{ error }`), kept for approveWithTokenResponse.
+        const refused: unknown = await response.json().catch(() => undefined);
+        const code = (refused as { error?: unknown } | undefined)?.error;
+        if (seen && typeof code === "string") {
+          seen.refusal = {
+            code,
+            status: response.status,
+            request: {
+              method: "POST",
+              url: `${this.config.baseUrl}/pdpp/v1/authorize/${sessionId}/approve`,
+              headerNames: ["authorization", "content-type"],
+            },
+          };
+        }
         return null;
       }
       const approval = (await response.json()) as {
@@ -803,7 +848,18 @@ export class VanaPsAdapter implements TargetAdapter {
       // returns no review body offers no artifact, and the cases report `skip`
       // rather than the suite reconstructing one from its own request.
       ...(reviewBody === undefined ? {} : { approvalArtifact: async () => reviewBody }),
-      approve,
+      approve: (revision) => approve(revision),
+      // The same approval, plus the approval endpoint's decoded refusal. A revision the server never issued is
+      // answered 409 `stale_review` by the product itself; nothing here decides that.
+      approveWithTokenResponse: async (revision) => {
+        const seen: { refusal?: ApprovalRefusal } = {};
+        const grant = await approve(revision, undefined, seen);
+        return {
+          grant,
+          ...(seen.refusal ? { approvalRefusal: seen.refusal } : {}),
+          ...(grant ? { tokenResponseBody: this.lastTokenResponseBody } : {}),
+        };
+      },
       replayLastCode,
     };
   }
@@ -849,6 +905,9 @@ export class VanaPsAdapter implements TargetAdapter {
     // server cannot be made to show what it holds for THIS key, which reports
     // clause 5.8-4's retention half `skip` rather than assuming it.
     const retainedContent = await this.retainedDeclarationStreams(declaration);
+    // The route's 200 is its decoded admission decision: a JSON object naming source_id, version, digest and streams.
+    // The kit reads that body; it does not infer acceptance from the status alone.
+    const decoded = response.status === 200 && typeof body === "object" && body !== null && "source_id" in body;
     return {
       accepted: response.ok,
       status: response.status,
@@ -857,6 +916,7 @@ export class VanaPsAdapter implements TargetAdapter {
         url: `${this.config.baseUrl}/pdpp/declarations`,
         headerNames: ["authorization", "content-type"],
       },
+      ...(decoded ? { decisionSource: "decoded-admission" as const } : {}),
       ...(typeof errorCode === "string" ? { errorCode } : {}),
       ...(retainedContent === undefined ? {} : { retainedContent }),
       body,
@@ -1044,6 +1104,9 @@ export class VanaPsAdapter implements TargetAdapter {
         };
       });
     }
+    if (wanted.purposeDescription !== undefined) {
+      detail.purpose_description = wanted.purposeDescription;
+    }
     if (wanted.selectionPreset !== undefined) {
       detail.selection_preset = wanted.selectionPreset;
     }
@@ -1072,9 +1135,11 @@ export class VanaPsAdapter implements TargetAdapter {
     });
     const body: unknown = await response.json().catch(() => undefined);
     const errorCode = (body as { error?: unknown } | undefined)?.error;
+    const refusalReason = purposeRefusalReason(response.status, body, wanted.purposeDescription !== undefined);
     return {
       status: response.status,
       ...(typeof errorCode === "string" ? { errorCode } : {}),
+      ...(refusalReason ? { refusalReason } : {}),
       body,
       request: sent,
     };
@@ -1342,7 +1407,45 @@ export class VanaPsAdapter implements TargetAdapter {
     if (!staged) {
       return null;
     }
-    return await staged.approve(staged.reviewRevision);
+    const issued = await staged.approve(staged.reviewRevision);
+    return issued ? await this.withBeginningSyncInventory(issued, wanted) : issued;
+  }
+
+  private beginningSyncInventory?: ReturnType<typeof vanaBeginningSyncInventory>;
+
+  /**
+   * Attach `beginningSyncInventory` for the first granted stream the launcher seeded, and only when the request put no
+   * resources list or time window on that stream (such a grant sees every seeded record). The inventory comes from the
+   * seed fixtures' own list of launcher-written ids and the grant's introspection bindings, never from a record read.
+   */
+  private async withBeginningSyncInventory(issued: IssuedGrant, wanted: GrantRequest): Promise<IssuedGrant> {
+    this.beginningSyncInventory ??= vanaBeginningSyncInventory(
+      {
+        baseUrl: this.config.baseUrl,
+        clientId: this.config.clientId,
+        ownerBootstrapToken: this.config.ownerBootstrapToken,
+        purposeCode: this.config.purposeCode ?? "https://pdpp.dev/purpose/personal_analytics",
+        redirectUri: this.config.redirectUri,
+      },
+      this.config.sourceId
+    );
+    if (wanted.timeConstraint) {
+      return issued;
+    }
+    for (const stream of issued.streams) {
+      const asked = wanted.streams.find((entry) => entry.name === stream.name) as
+        | { readonly resources?: readonly unknown[] }
+        | undefined;
+      if (!asked || (asked.resources?.length ?? 0) > 0) {
+        continue;
+      }
+      // biome-ignore lint/performance/noAwaitInLoops: the first stream with a defined inventory ends the search.
+      const inventory = await this.beginningSyncInventory(issued.accessToken, stream.name).catch(() => undefined);
+      if (inventory) {
+        return { ...issued, beginningSyncInventory: inventory };
+      }
+    }
+    return issued;
   }
 
   /**
