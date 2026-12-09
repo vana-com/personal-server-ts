@@ -4,7 +4,10 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { CORE_RECORDS, declarationFor, inapplicabilityProblem } from "@pdpp/conformance-suite";
-import { vanaInapplicable } from "../src/vana-ps-inapplicable.ts";
+import { EVIDENCE_COMMIT, vanaInapplicableFor } from "../src/vana-ps-inapplicable.ts";
+
+const PINNED = `personal-server-ts@${EVIDENCE_COMMIT} ${EVIDENCE_COMMIT.slice(0, 9)}`;
+const vanaInapplicable = vanaInapplicableFor(PINNED);
 
 const records = new Map(CORE_RECORDS.map((record) => [record.id, record]));
 
@@ -40,4 +43,27 @@ test("the suite applies every declared inapplicability to its record as Not appl
     unapplied.map(({ recordId }) => recordId),
     []
   );
+});
+
+test("the declarations attach only to a launch of the commit the evidence was read at", () => {
+  const OTHER = "0".repeat(40);
+  assert.ok(vanaInapplicable.length > 0, "the evidence commit gets the declarations");
+  const refused: Array<[string, string | undefined]> = [
+    ["another commit", `personal-server-ts@${OTHER} ${OTHER.slice(0, 9)}`],
+    ["the evidence commit's ref but another built tree", `personal-server-ts@${EVIDENCE_COMMIT} ${OTHER.slice(0, 9)}`],
+    ["a local merge", `${PINNED} +merged feat@${OTHER} (local merge)`],
+    ["a branch name", `personal-server-ts@main ${EVIDENCE_COMMIT.slice(0, 9)}`],
+    ["a short ref", `personal-server-ts@${EVIDENCE_COMMIT.slice(0, 9)} ${EVIDENCE_COMMIT.slice(0, 9)}`],
+    ["no report", undefined],
+    ["an empty report", ""],
+  ];
+  for (const [label, version] of refused) {
+    assert.deepEqual(vanaInapplicableFor(version), [], label);
+  }
+});
+
+test("the noninteractive-request duties are not declared (an unauthenticated POST /authorize answers 401)", () => {
+  const ids = new Set(vanaInapplicable.map(({ recordId }) => recordId));
+  assert.equal(ids.has("6.12-26"), false);
+  assert.equal(ids.has("6.12-27"), false);
 });

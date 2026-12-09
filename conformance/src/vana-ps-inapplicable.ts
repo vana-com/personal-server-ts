@@ -7,11 +7,22 @@
 // the kit's own worksheet answer) that shows Vana does not offer it. A declaration fills only a record no case
 // observed; an observed Pass, Fail or Not applicable stands (suite declared-outcomes.ts).
 //
+// Every source below was read at one product commit, EVIDENCE_COMMIT. vanaInapplicableFor attaches the
+// declarations only when the launcher reports that exact commit; for any other build it returns none, so the
+// records stay unverified rather than excused on evidence about different code.
+//
 // What is NOT declared here, and why:
 //   AS-46a (security revocation)   The suite plans it as an unconditional duty, so it cannot be excused
 //                                  (declared-outcomes.ts inapplicabilityProblem). Reported as a suite defect.
 //   6.R1032-1 (positive trust)     Vana does hold a positive trust signal, verified domain control
 //                                  (packages/core/src/pdpp/client-metadata.ts:148), so the condition is true.
+//   6.12-26, 6.12-27 (Core 1234)   The condition is "a noninteractive request cannot proceed without owner
+//                                  authentication or review". Core does not limit that to a prompt=none style
+//                                  entry point. Vana's POST /authorize is a JSON call with no front-channel
+//                                  interaction, and without an owner session it answers 401 (pdpp-auth.ts:890-1126):
+//                                  a request that cannot proceed without owner authentication. A reader can
+//                                  fairly take that as the condition being true, so the error duty is judged on
+//                                  the 401, not excused.
 //   RS-11b (continuation binding)  Unconditional in the suite, and Vana does bind cursors to the contract.
 //   Legacy AS-23/*, AS-7/positive-registry-trust-is-visible and RS-11/incompatible-list, RS-11/optional-response
 //   cases decide no record, so no declaration reaches them.
@@ -20,7 +31,10 @@ import type { DeclaredInapplicability } from "@pdpp/conformance-suite";
 
 type Evidence = DeclaredInapplicability["evidence"];
 
-const PS = "personal-server-ts (fe4271e1a)";
+/** The product commit every source below was read at; the only build these declarations speak for. */
+export const EVIDENCE_COMMIT = "fe4271e1a44edadb50b884a32acab82abb21f056";
+
+const PS = `personal-server-ts (${EVIDENCE_COMMIT.slice(0, 9)})`;
 
 /** Core 1453: "An AS that does not support representative approval never issues a grant with `grantors`." */
 const REPRESENTATIVE_APPROVAL: Evidence = [
@@ -107,9 +121,24 @@ const NO_RECORD_EVIDENCE: Evidence = [
       "A served record MAY carry an `evidence` member; the disclosure duties of 4.7 attach to the items of that member.",
   },
   {
+    source: `${PS} packages/core/src/api/pdpp-records-list.ts:550-674`,
+    observation:
+      "The active list route (pdpp-records.ts:1382-1417 returns the body listPdppRecords builds) answers with object, has_more, next_cursor, next_changes_since, data (each row through localRecordJson, :66-77) and a meta of count and warnings only; sealBody (:550) only seals the two cursors. No member of the list is `evidence`.",
+  },
+  {
     source: `${PS} packages/core/src/pdpp-http/pdpp-records.ts:750-800`,
     observation:
-      "The list response is built from object, has_more, next_cursor, next_changes_since, data and meta; the record serializer adds no `evidence` member, and no source under packages/core/src, packages/server/src or packages/lite/src emits one.",
+      "The legacy list fallback (legacyRecordList, :708-800, used only when no canonical reader serves the stream) builds object, has_more, next_cursor, next_changes_since, data and meta through servedRecordJson; it adds no `evidence` member.",
+  },
+  {
+    source: `${PS} packages/core/src/pdpp-http/pdpp-records.ts:1326-1377`,
+    observation:
+      "GET /v1/streams/:stream and /metadata answer stream_metadata with name, schema, primary_key, cursor_field, consent_time_field, selection, query, views and relationships (owner) or name, schema, sort_field, query, views and relationships (client); neither carries `evidence`.",
+  },
+  {
+    source: `${PS} packages/core/src/pdpp-http/pdpp-records.ts:1439-1570`,
+    observation:
+      "The single-record read answers with localRecordJson (:1529) or servedRecordJson (:1560), the same serializers as the list; it adds no member.",
   },
   {
     source: "conformance/vana-personal-server.target.json:202",
@@ -201,31 +230,6 @@ const NO_PROCESSING_PERMISSIONS: Evidence = [
   },
 ];
 
-/** Core 1234: Vana's authorization entry points are all owner-authenticated or interactive; none is a noninteractive request. */
-const NO_NONINTERACTIVE_REQUEST: Evidence = [
-  {
-    source: "PDPP Core spec-core.md:1232-1234",
-    observation:
-      "The error duty applies to a noninteractive authorization request that cannot proceed without owner authentication or review, an entry point only an AS that supports one has.",
-  },
-  {
-    source: `${PS} packages/core/src/pdpp-http/pdpp-auth.ts:890-1126`,
-    observation:
-      "The only route that starts an authorization is POST /authorize, a JSON call that needs an authenticated owner session (`currentSubjectId`, 401 otherwise) and opens a review session that only the owner's later approve or deny (pdpp-auth.ts:1398, :1659) can finish. It reads no `prompt` or other no-interaction parameter, and no route in packages/core/src/pdpp-http/pdpp-auth.ts or packages/server/src registers a front-channel GET /authorize, a device flow or a prompt=none path.",
-  },
-  {
-    source: `${PS} packages/server/src/routes/pdpp-auth-privacy.md:20`,
-    observation:
-      "The privacy record Core AS item 55 requires lists pushed authorization requests, noninteractive requests and front-channel GET /authorize as \"not offered by this AS\" (the pushed request is the Account's, below).",
-  },
-  {
-    source:
-      "unity-surfaces 0e717e0465 apps/account/src/app/pdpp/authorize/page.tsx:1-12 and apps/account/src/lib/pdpp-consent/par-request.ts",
-    observation:
-      "The Account's PDPP consent page is reached only with a pushed `request_uri` and always signs the owner in and walks them through consent; nothing under apps/account/src/app/api/pdpp or apps/account/src/lib/pdpp-consent reads `prompt`, `login_required` or `interaction_required`. The Account's /oauth/authorize is Vana sign-in (Hydra), not PDPP authorization.",
-  },
-];
-
 /** Core 2604: freshness duties apply "when it attaches `freshness`"; Vana attaches none. */
 const NO_FRESHNESS: Evidence = [
   {
@@ -234,9 +238,23 @@ const NO_FRESHNESS: Evidence = [
       "Resource-server item 25 begins \"When it attaches `freshness`\": its duties arise only for a server that does.",
   },
   {
+    source: `${PS} packages/core/src/api/pdpp-records-list.ts:550-674`,
+    observation:
+      "Core 2175 lets `freshness` ride on stream listings, stream metadata and record lists. The active list route builds only object, has_more, next_cursor, next_changes_since, data and a meta of count and warnings (:633-660); sealBody (:550) only seals cursors. No `freshness`, `last_success_at` or granularity is added.",
+  },
+  {
     source: `${PS} packages/core/src/pdpp-http/pdpp-records.ts:750-800`,
     observation:
-      "The record list response has no `freshness` member, no `last_success_at` and no declared granularity, and no source under packages/core/src/pdpp-http, packages/server/src or packages/lite/src emits any of them. The one served `freshness` hit, packages/core/src/api/index.ts:2010-2024, is the legacy scope listing's `latestCollectedAt`, not the PDPP member.",
+      "The legacy list fallback builds object, has_more, next_cursor, next_changes_since, data and meta (clamp warning); it adds no `freshness`.",
+  },
+  {
+    source: `${PS} packages/core/src/pdpp-http/pdpp-records.ts:1105-1288 and :1326-1377`,
+    observation:
+      "GET /v1/streams items carry object, name, record_count, last_updated and the owner's preview labels; stream metadata carries the members named for the evidence above. Neither has a `freshness` array. `last_updated` is a single timestamp over the visible records, not the PDPP array with `last_success_at` per instance. The one other hit, packages/core/src/api/index.ts:2010-2024, is the legacy scope listing's `latestCollectedAt`.",
+  },
+  {
+    source: `${PS} packages/core/src/pdpp-http/pdpp-records.ts:1439-1570`,
+    observation: "The single-record read returns the record from the serializers above and no `freshness`.",
   },
   {
     source: "conformance/vana-personal-server.target.json:195",
@@ -252,14 +270,13 @@ const ROW = (recordId: string, coreLine: number, condition: string, evidence: Ev
 
 const GRANTORS = "An authorization server that issues a grant with `grantors`";
 const REPRESENTATIVES = "when representatives approved on the subject's behalf";
-const NONINTERACTIVE = "When a noninteractive request cannot proceed without owner authentication or review";
 const OWN_DETAIL = "a processing permission in its own detail";
 const PERMISSION_DETAIL = "For a detail that carries a processing permission";
 const AI_TRAINING_DETAIL = "A detail that carries the AI training permission";
 const TRAINING_GRANT = "every grant carrying the AI training permission";
 
 /** The conditions below are the record's own, word for word; the suite refuses a declaration that differs. */
-export const vanaInapplicable: readonly DeclaredInapplicability[] = [
+const vanaInapplicable: readonly DeclaredInapplicability[] = [
   ROW("6.12-2", 1216, "For representative approval", REPRESENTATIVE_APPROVAL),
   ROW("7.5-1a", 1443, GRANTORS, REPRESENTATIVE_APPROVAL),
   ROW(
@@ -330,8 +347,6 @@ export const vanaInapplicable: readonly DeclaredInapplicability[] = [
   ROW("4.7-24", 416, "MAY carry an `evidence` member", NO_EVIDENCE_ITEMS),
   ROW("4.7-27", 457, "only when that decision is independent of hidden data", NO_EVIDENCE_ITEMS),
   ROW("RS-28b", 457, "decide per record whether to deliver an item", NO_EVIDENCE_ITEMS),
-  ROW("6.12-26", 1234, NONINTERACTIVE, NO_NONINTERACTIVE_REQUEST),
-  ROW("6.12-27", 1234, NONINTERACTIVE, NO_NONINTERACTIVE_REQUEST),
   ROW("6.8-20", 1154, OWN_DETAIL, NO_PROCESSING_PERMISSIONS),
   ROW("6.8-21", 1154, OWN_DETAIL, NO_PROCESSING_PERMISSIONS),
   ROW("6.8-22", 1154, OWN_DETAIL, NO_PROCESSING_PERMISSIONS),
@@ -354,3 +369,15 @@ export const vanaInapplicable: readonly DeclaredInapplicability[] = [
   ROW("AS-36f", 2552, "every training grant", NO_PROCESSING_PERMISSIONS),
   ROW("AS-36g", 2552, "On the approval surface for an AI training detail", NO_PROCESSING_PERMISSIONS),
 ];
+
+const REPORTED_VERSION = /^personal-server-ts@(?<ref>[0-9a-f]{40}) (?<built>[0-9a-f]{7,40})$/u;
+
+/**
+ * The declarations, for the build the launcher reports. scripts/vana-target.sh writes PDPP_VANA_TARGET_VERSION as
+ * `personal-server-ts@<resolved ref> <built tree's short sha>`, with a ` +merged ...` suffix when a second ref was
+ * merged in. Only a launch of exactly EVIDENCE_COMMIT, unmerged, gets the declarations; anything else gets none.
+ */
+export function vanaInapplicableFor(reportedVersion: string | undefined): readonly DeclaredInapplicability[] {
+  const { ref, built } = REPORTED_VERSION.exec(reportedVersion ?? "")?.groups ?? {};
+  return ref === EVIDENCE_COMMIT && built !== undefined && EVIDENCE_COMMIT.startsWith(built) ? vanaInapplicable : [];
+}

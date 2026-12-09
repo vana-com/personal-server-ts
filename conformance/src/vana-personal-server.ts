@@ -15,7 +15,7 @@ import { SELECTION_FIXTURE } from "@pdpp/conformance-suite";
 import type { VanaPsConfig } from "./vana-ps-adapter.ts";
 import { VanaPsAdapter } from "./vana-ps-adapter.ts";
 import { vanaFamiliesWithSetup } from "./vana-ps-families.ts";
-import { vanaInapplicable } from "./vana-ps-inapplicable.ts";
+import { vanaInapplicableFor } from "./vana-ps-inapplicable.ts";
 import { vanaFieldRefusalFixture, withExcludedBlobs, withProjectionCaptures, withTimeBoundGrant } from "./vana-ps-blobhttp.ts";
 import { vanaOperatorHttpFixture } from "./vana-ps-http.ts";
 import { vanaHostedClientIdentity } from "./vana-ps-hosted-identity.ts";
@@ -239,7 +239,7 @@ export function createVanaTarget(configPath: string, env: NodeJS.ProcessEnv = pr
     fieldRefusalFixture: vanaFieldRefusalFixture(blobhttp),
     selectionCapabilitiesArePrivate,
     ...(applicability ? { applicability } : {}),
-    declarations: { inapplicable: vanaInapplicable },
+    declarations: { inapplicable: vanaInapplicableFor(env.PDPP_VANA_TARGET_VERSION) },
     teardown: async () => {
       try {
         await clocks?.close();
