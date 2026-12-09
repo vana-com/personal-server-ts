@@ -21,6 +21,7 @@ import { withPublishedDeclaration } from "./vana-fan-f17.ts";
 import { vanaInapplicable } from "./vana-ps-inapplicable.ts";
 import { vanaFieldRefusalFixture, withExcludedBlobs, withProjectionCaptures, withTimeBoundGrant } from "./vana-ps-blobhttp.ts";
 import { vanaOperatorHttpFixture } from "./vana-ps-http.ts";
+import { vanaFanF03Members, withBoundsSentenceWording } from "./vana-fan-f03.ts";
 import { vanaHostedClientIdentity } from "./vana-ps-hosted-identity.ts";
 import { vanaAuthorizationPrivacyFixture, vanaRedirectValidation, vanaResultDelivery } from "./vana-ps-privacy.ts";
 import { namedOwnerLifecycleLaunch } from "./vana-fan-f05.ts";
@@ -244,6 +245,7 @@ export function createVanaTarget(configPath: string, env: NodeJS.ProcessEnv = pr
     ...seed,
     issueMultiInstanceGrant: vanaFanInGrant(seed.issueMultiInstanceGrant),
     ...hosted.members,
+    ...vanaFanF03Members({ sourceId: config.sourceId }),
     ...views,
     projectionMeaningFixture: vanaProjectionMeaningFixture({ baseUrl: config.baseUrl, clientId: config.clientId, ownerBootstrapToken: config.ownerBootstrapToken, redirectUri: config.redirectUri, sourceId: VANA_SEED_SOURCE_ID }),
     resourceReferenceFixture: vanaResourceReferenceFixture(seedKit),
@@ -285,7 +287,7 @@ export function createVanaTarget(configPath: string, env: NodeJS.ProcessEnv = pr
     ),
     passiveOperatorEvidence: passive.read,
     recordOperatorFixture: withTimeBoundGrant(recordOperator, blobhttp),
-    selectionFixture: withMinimumRefusal(selectionWithTraces, { sourceId: config.sourceId }),
+    selectionFixture: withBoundsSentenceWording(withMinimumRefusal(selectionWithTraces, { sourceId: config.sourceId })),
     // The preset the launcher declares on the deployment's source (scripts/vana-target.sh, spotify.json).
     selectionPresetForControl: "basic",
     setup: async () => {
