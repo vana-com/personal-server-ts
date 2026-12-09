@@ -19,6 +19,7 @@ import { vanaFamiliesWithSetup } from "./vana-ps-families.ts";
 import { vanaInapplicable } from "./vana-ps-inapplicable.ts";
 import { vanaFieldRefusalFixture, withExcludedBlobs, withProjectionCaptures, withTimeBoundGrant } from "./vana-ps-blobhttp.ts";
 import { vanaOperatorHttpFixture } from "./vana-ps-http.ts";
+import { vanaFanF04 } from "./vana-fan-f04.ts";
 import { vanaHostedClientIdentity } from "./vana-ps-hosted-identity.ts";
 import { vanaAuthorizationPrivacyFixture, vanaRedirectValidation, vanaResultDelivery } from "./vana-ps-privacy.ts";
 import { vanaClockFixtures, vanaLifecycleDeployment } from "./vana-ps-lifecycle.ts";
@@ -241,6 +242,7 @@ export function createVanaTarget(configPath: string, env: NodeJS.ProcessEnv = pr
     ...seed,
     ...hosted.members,
     ...views,
+    ...vanaFanF04(declarationPath),
     projectionMeaningFixture: vanaProjectionMeaningFixture({ baseUrl: config.baseUrl, clientId: config.clientId, ownerBootstrapToken: config.ownerBootstrapToken, redirectUri: config.redirectUri, sourceId: VANA_SEED_SOURCE_ID }),
     resourceReferenceFixture: vanaResourceReferenceFixture(seedKit),
     ...envelope,
