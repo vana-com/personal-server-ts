@@ -80,6 +80,13 @@
     "RS-14 then checks schema completeness/content only, which is what this",
     "deployment actually declares.",
     "",
+    "streams[].expectedUnnarrowedWildcardFields and streams[].consentTimeFieldFormat",
+    "restate what the boot declaration in scripts/vana-target.sh says for each stream:",
+    "the complete field list a wildcard request expands to, and the date-time format of",
+    "the consent time field. The wildcard review case judges every stream a wildcard",
+    "grant names, so each stream carries its list. These are independent expectations:",
+    "they change with the declaration, never with what the server answers.",
+    "",
     "saved_tracks declares `title` schema-required alongside its primary key,",
     "and its expectedOwnerMetadata.schemaRequired records that. It is the only",
     "seeded stream whose `required` array reaches outside its primary key,",
@@ -216,9 +223,11 @@
     {
       "name": "top_artists",
       "fields": ["id", "name", "genres", "source_updated_at"],
+      "expectedUnnarrowedWildcardFields": ["id", "name", "genres", "source_updated_at"],
       "primaryKey": ["id"],
       "cursorField": "source_updated_at",
       "consentTimeField": "source_updated_at",
+      "consentTimeFieldFormat": "date-time",
       "semantics": "mutable_state",
       "recordCount": 5,
       "expectedOwnerMetadata": {
@@ -235,9 +244,11 @@
     {
       "name": "saved_tracks",
       "fields": ["id", "title", "artist", "source_updated_at"],
+      "expectedUnnarrowedWildcardFields": ["id", "title", "artist", "source_updated_at"],
       "primaryKey": ["id"],
       "cursorField": "source_updated_at",
       "consentTimeField": "source_updated_at",
+      "consentTimeFieldFormat": "date-time",
       "semantics": "mutable_state",
       "recordCount": 3,
       "expectedOwnerMetadata": {
@@ -253,9 +264,11 @@
     {
       "name": "media",
       "fields": ["id", "caption", "blob_ref", "source_updated_at"],
+      "expectedUnnarrowedWildcardFields": ["id", "caption", "blob_ref", "source_updated_at"],
       "primaryKey": ["id"],
       "cursorField": "source_updated_at",
       "consentTimeField": "source_updated_at",
+      "consentTimeFieldFormat": "date-time",
       "semantics": "mutable_state",
       "recordCount": 1,
       "expectedOwnerMetadata": {
@@ -271,6 +284,7 @@
     {
       "name": "playlists",
       "fields": ["owner_id", "playlist_id", "title"],
+      "expectedUnnarrowedWildcardFields": ["owner_id", "playlist_id", "title"],
       "primaryKey": ["owner_id", "playlist_id"],
       "semantics": "mutable_state",
       "recordCount": 3,
