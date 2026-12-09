@@ -95,6 +95,19 @@ export type PageOutcome =
   | { readonly kind: "unreachable"; readonly reason: string };
 
 const REVIEW_READY_MS = 60_000;
+/** The terminal or inline error the Account page shows, with its code, or null when it shows none. */
+function pageErrorInPage(): { code: string; testid: string; text: string } | null {
+  const element = document.querySelector('[data-testid="pdpp-consent-fatal"], [data-testid="pdpp-consent-error"]');
+  if (!element) {
+    return null;
+  }
+  return {
+    code: element.getAttribute("data-error-code") ?? "",
+    testid: element.getAttribute("data-testid") ?? "",
+    text: ((element as HTMLElement).innerText ?? "").replace(/\s+/gu, " ").trim().slice(0, 400),
+  };
+}
+
 const DECISION_MS = 30_000;
 const CONTEXTS_OPEN_AT_MOST = 24;
 
@@ -466,6 +479,8 @@ export class OwnerPage {
     let session: string | undefined;
     let authorizeRefusal: string | undefined;
     let decisionAnswer: { body: string; status: number } | undefined;
+    /** What the Account route answered to the page's last approve or deny, whatever the status. */
+    let decisionSeen: string | undefined;
     // Reviews the page has fetched and the ones whose body is read: an owner's choice makes the page fetch the review
     // the server resolves for it, and that review is the one the owner decides on.
     let reviewFetches = 0;
@@ -474,6 +489,7 @@ export class OwnerPage {
       const url = new URL(response.url());
       if (response.request().method() === "POST" && /^\/api\/pdpp-consent\/[^/]+\/(?:approve|deny)$/u.test(url.pathname)) {
         void response.text().then((body) => {
+          decisionSeen = `HTTP ${response.status()} ${body.replace(/\s+/gu, " ").slice(0, 200)}`;
           decisionAnswer = { body, status: response.status() };
         });
       }
@@ -601,9 +617,11 @@ export class OwnerPage {
           reason: `the page's ${decision} button was ${absent ? "absent" : "disabled"}${blocked ? `: ${blocked}` : ""}`,
         };
       }
+      // An error the page already showed does not end this decision; only one that appears after the click does.
+      const errorBefore = await page.evaluate(pageErrorInPage, undefined).catch(() => null);
       await button.click();
-      // The decision ends one of three ways: the page sends the owner on, the server answers it with an error, or
-      // the page shows an error of its own.
+      // The decision ends one of four ways: the page sends the owner on, the server answers it with an error, the page
+      // shows a terminal error of its own, or nothing happens within DECISION_MS.
       let ended: PageDecision | undefined;
       const landedAt = callback.then((location): PageDecision => ({ kind: "redirect", location }));
       for (let wait = 0; wait < DECISION_MS / 250 && ended === undefined; wait += 1) {
@@ -611,6 +629,12 @@ export class OwnerPage {
         ended = await Promise.race([landedAt, page.waitForTimeout(250).then(() => undefined)]);
         if (ended === undefined && decisionAnswer !== undefined && decisionAnswer.status >= 400) {
           ended = { kind: "answered", status: decisionAnswer.status, body: decisionAnswer.body };
+        }
+        if (ended === undefined) {
+          const shownError = await page.evaluate(pageErrorInPage, undefined).catch(() => null);
+          if (shownError && shownError.text !== errorBefore?.text) {
+            ended = await this.#endOnPageError(page, shownError, landedAt, decisionSeen);
+          }
         }
       }
       if (ended === undefined) {
@@ -641,6 +665,28 @@ export class OwnerPage {
         session,
       },
     };
+  }
+
+  /**
+   * End a decision on the page's own terminal error. When the Personal Server refused the request, the page offers the
+   * owner one action, "Return to the app", which concludes the session with a deny: the app is sent back with
+   * `error=access_denied`, and that redirect is what the test judges. Any other terminal error has no action: the page
+   * stops and the app is never told, so the decision is not run.
+   */
+  async #endOnPageError(
+    page: Page,
+    shown: { code: string; testid: string; text: string },
+    landedAt: Promise<PageDecision>,
+    seen: string | undefined
+  ): Promise<PageDecision> {
+    const detail = `${shown.text}${seen ? ` [the Account route answered ${seen}]` : ""}`;
+    const back = page.locator('[data-testid="pdpp-consent-refusal-return"]');
+    if (shown.code === "access_denied" && (await back.count()) > 0) {
+      await back.click().catch(() => undefined);
+      const sent = await Promise.race([landedAt, page.waitForTimeout(5000).then(() => undefined)]);
+      return sent ?? { kind: "refused", reason: `the page showed the Personal Server's refusal (${detail}) and "Return to the app" did not send the owner on` };
+    }
+    return { kind: "refused", reason: `the page stopped on its own error (${shown.code}) with no way back to the app: ${detail}` };
   }
 
   /**
