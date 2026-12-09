@@ -42,8 +42,8 @@ const CLOCK =
  *   stageIssuance                                          a second unredeemed exchange for an already-issued
  *                                                          grant: the one code of a grant is redeemed when it is issued
  *   securityRevoke                                         no owner route ends a grant for security
- *   restartFromDurableHistory, freezeLifecycleReplica,     neither the clock process nor the launcher has a way to
- *   compactLifecycleHistory                                restart the server on its store, hold a stale replica or compact
+ *   compactLifecycleHistory                                no way to compact the history (restartFromDurableHistory and
+ *                                                          freezeLifecycleReplica are supplied below, as launcher steps)
  *   crashAfterRetainingRevocation, failNextTerminalEvidenceWrite, failNextChildWrite
  *                                                          fault injection at a chosen write
  *   stageSingleUseCode, issuePackage                       need restore snapshots (captureMain) to be useful, and no
@@ -594,6 +594,13 @@ function fixtureFor(process: VanaClockProcess, config: VanaPsConfig & { readonly
       stream: stream.name,
     }),
     authorizeDetails: authorize,
+    // A second, stale process on a copy of the stopped server's state, and a reopen on the same state with the same
+    // owner key (see vana-ps-clock-process.ts). Both are launcher steps: a process start, a state copy, a stop. No
+    // product code runs differently and no stored data is edited, so neither carries a test-hook label.
+    freezeLifecycleReplica: async () => await process.freezeReplica(),
+    restartFromDurableHistory: async () => await process.restart(),
+    // The launcher's own record of which child the proxy forwards to; the case compares it before and after.
+    servingInstance: async () => process.serving(),
     // Lifecycle recovery as the owner does it: the recovery detail, the owner's review and approval, the code exchange.
     recover: async (clientId, grants, options) => {
       sameClient("lifecycleDeployment.recover.client", clientId);

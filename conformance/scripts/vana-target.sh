@@ -537,6 +537,12 @@ write_boot_file() {
 
   # The record cases' seeded-fixture source (src/vana-ps-seed-fixtures.ts): one stream, a fresh connection
   # per fixture. Its scope row is derived from the same file inside the boot file.
+  # The "no-consent-time" boot's selection declaration (src/vana-ps-variant.ts): the selection fixture with the date-time
+  # stream's consent-time field removed. Only the variant clock boot reads it, in place of conformance-selection.json.
+  write_declaration "$CONFORMANCE_DIR/src/vana-ps-variant.ts" vanaSelectionNoConsentTimeDeclaration |
+    write_private "$STATE_DIR/declarations/conformance-selection-no-consent-time.json" ||
+    die "could not write the no-consent-time declaration variant"
+
   write_declaration "$CONFORMANCE_DIR/src/vana-ps-seed-fixtures.ts" vanaSeedDeclaration |
     write_private "$STATE_DIR/declarations/conformance-seed.json" ||
     die "could not write the seed fixture declaration"
@@ -560,7 +566,7 @@ write_boot_file() {
 // own verified recipe: a declaration file, a pre-registered client whose
 // redirect_uri matches exactly, a data_files scope row per stream, and the
 // owner signature. Nothing about the server is modified.
-import { readFileSync } from "node:fs";
+import { constants, readFileSync } from "node:fs";
 import { copyFile, mkdir, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { createServer as reservePort, type AddressInfo } from "node:net";
@@ -596,17 +602,30 @@ async function chooseLoopbackPort(): Promise<number> {
 }
 
 const PORT = clockState ? await chooseLoopbackPort() : $PORT;
+// The clock boot may be started again on a state directory it already filled (a reopen, or a copy of a stopped
+// server's state), so the directory may exist and a declaration already in it is left exactly as it is.
+const CLOCK_OWNER_KEY = clockState && process.argv[5] ? process.argv[5] : undefined;
+const CLOCK_VARIANT = clockState && process.argv[6] ? process.argv[6] : undefined;
+if (CLOCK_VARIANT && CLOCK_VARIANT !== "no-consent-time") throw new Error("Unknown clock boot variant");
 if (clockState) {
-  await mkdir(join(STATE, "declarations"));
-  for (const name of ["conformance-notes.json", "conformance-selection.json", "conformance-operator.json", "conformance-seed.json", "conformance-blobhttp.json"])
-    await copyFile(join(MAIN_STATE, "declarations", name), join(STATE, "declarations", name));
+  await mkdir(join(STATE, "declarations"), { recursive: true });
+  for (const name of ["conformance-notes.json", "conformance-selection.json", "conformance-operator.json", "conformance-seed.json", "conformance-blobhttp.json"]) {
+    const from = name === "conformance-selection.json" && CLOCK_VARIANT
+      ? "conformance-selection-no-consent-time.json"
+      : name;
+    try {
+      await copyFile(join(MAIN_STATE, "declarations", from), join(STATE, "declarations", name), constants.COPYFILE_EXCL);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+    }
+  }
 }
 
 // The owner is the run's own wallet. The launcher generated a key for this boot; it signs the master-key message
 // here and the server takes its owner from that signature. Vana Account's page signs for the same wallet in the
 // headless browser, so the server verifies a real owner signature. The key authorizes nothing beyond this process
 // and its temp state directory.
-const OWNER_KEY = clockState ? generatePrivateKey() : process.env.PDPP_VANA_OWNER_KEY;
+const OWNER_KEY = clockState ? (CLOCK_OWNER_KEY ?? generatePrivateKey()) : process.env.PDPP_VANA_OWNER_KEY;
 if (!OWNER_KEY) throw new Error("PDPP_VANA_OWNER_KEY is not set: boot through scripts/vana-target.sh up.");
 process.env.VANA_MASTER_KEY_SIGNATURE = await privateKeyToAccount(OWNER_KEY as \`0x\${string}\`).signMessage({
   message: "vana-master-key-v1",

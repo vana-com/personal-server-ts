@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { fork, type ChildProcess } from "node:child_process";
-import { mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { randomBytes } from "node:crypto";
+import { cp, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { startRecordingProxy, type RecordingProxy } from "./vana-ps-recording-proxy.ts";
@@ -21,6 +22,28 @@ export interface VanaClockProcess extends Ready {
   now(): number;
   advanceTo(time: number): Promise<void>;
   close(): Promise<void>;
+  /**
+   * Stop the server, copy its stopped state directory, start the server again on the original and start a second,
+   * stale process on the copy. Neither the original nor the copy is edited. The copy's clock follows `advanceTo`.
+   */
+  freezeReplica(): Promise<{ readonly endpoint: string; readonly instanceId: string; readonly takeOver: () => Promise<void> }>;
+  /** Stop the serving process and start it again on the same state directory with the same owner key. */
+  restart(): Promise<void>;
+  /** Which process the proxy forwards to now: "pid:<n>" of the launcher's own child. */
+  serving(): string;
+}
+
+/** The boot variants the launcher knows how to write a declaration set for. */
+export type ClockVariant = "no-consent-time";
+
+export interface ClockLaunchOptions {
+  /** Boot with another declaration set. Needs the launcher's variant file. */
+  readonly variant?: ClockVariant;
+}
+
+export interface BootExtra {
+  readonly ownerKey: string;
+  readonly variant?: ClockVariant;
 }
 
 interface ClockProcessIo {
@@ -29,7 +52,7 @@ interface ClockProcessIo {
   readonly write: (path: string, value: string) => Promise<void>;
   readonly move: (from: string, to: string) => Promise<void>;
   readonly remove: (path: string) => Promise<void>;
-  readonly launch: (bootPath: string, stateDir: string, origin: string) => ChildProcess;
+  readonly launch: (bootPath: string, stateDir: string, origin: string, extra?: BootExtra) => ChildProcess;
   readonly startProxy: (upstream: () => string) => Promise<RecordingProxy>;
 }
 
@@ -40,8 +63,8 @@ const io: ClockProcessIo = {
   move: rename,
   remove: (path) => rm(path, { recursive: true, force: true }),
   startProxy: (upstream) => startRecordingProxy(upstream),
-  launch: (bootPath, stateDir, origin) =>
-    fork(bootPath, [stateDir, origin], {
+  launch: (bootPath, stateDir, origin, extra) =>
+    fork(bootPath, [stateDir, origin, ...(extra ? [extra.ownerKey, extra.variant ?? ""] : [])], {
       cwd: dirname(bootPath),
       // A fixture cannot inherit the main run's owner, operator, service or log configuration.
       env: { HOME: stateDir, PATH: process.env.PATH ?? "" },
@@ -82,56 +105,59 @@ function within<T>(result: Promise<T>, ms: number): Promise<T | undefined> {
   });
 }
 
+interface Booted {
+  readonly child: ChildProcess;
+  readonly closed: Promise<boolean>;
+  readonly ready: Ready;
+  readonly dir: string;
+}
+
 /** Own a fresh fixture process and its clock file. The boot path comes only from the launcher, never the target URL. */
 export async function launchVanaClockProcess(
   bootPath: string,
   time: number,
   host: ClockProcessIo = io,
+  options: ClockLaunchOptions = {},
 ): Promise<VanaClockProcess> {
   let current = validInstant(time);
   const state = await host.temp(join(tmpdir(), "pdpp-vana-clock-"));
-  const clock = join(state, "clock.ms");
+  // One owner key for every process of this fixture, so a reopened or copied state directory has the same owner.
+  const extra: BootExtra = {
+    ownerKey: `0x${randomBytes(32).toString("hex")}`,
+    ...(options.variant && { variant: options.variant }),
+  };
   let stopped = false;
-  let child: ChildProcess | undefined;
   let proxy: RecordingProxy | undefined;
   let serverUrl = "";
-  let childClosed: Promise<boolean> | undefined;
   let updates: Promise<void> = Promise.resolve();
   let cleanup: Promise<void> | undefined;
+  /** Every process this fixture started that has not been stopped, and every directory it made. */
+  const live = new Set<Booted>();
+  const made: string[] = [state];
+  let serving: Booted | undefined;
 
-  const close = (): Promise<void> => {
-    stopped = true;
-    cleanup ??= (async () => {
-      await updates;
-      if (child && childClosed) {
-        child.kill("SIGTERM");
-        if (!(await within(childClosed, 5000))) {
-          child.kill("SIGKILL");
-          if (!(await within(childClosed, 2000)))
-            throw new Error("The disposable clock server could not be stopped; its state was retained");
-        }
-      }
-      await proxy?.close();
-      await host.remove(state);
-    })();
-    return cleanup;
+  const stopProcess = async (booted: Booted): Promise<void> => {
+    live.delete(booted);
+    booted.child.kill("SIGTERM");
+    if (!(await within(booted.closed, 5000))) {
+      booted.child.kill("SIGKILL");
+      if (!(await within(booted.closed, 2000)))
+        throw new Error("The disposable clock server could not be stopped; its state was retained");
+    }
   };
 
-  try {
-    await host.write(clock, `${current}\n`);
-    // The proxy is up before the server boots, so the origin the server publishes is the proxy's.
-    proxy = await host.startProxy(() => serverUrl);
-    child = host.launch(bootPath, state, proxy.url);
-    const proc = child;
-    childClosed = new Promise((resolve) => proc.once("close", () => {
-      stopped = true;
+  const boot = async (dir: string, origin: string): Promise<Booted> => {
+    const child = host.launch(bootPath, dir, origin, extra);
+    const closed = new Promise<boolean>((resolve) => child.once("close", () => {
       resolve(true);
     }));
+    const booted = { child, closed, dir } as { child: ChildProcess; closed: Promise<boolean>; dir: string; ready?: Ready };
+    live.add(booted as Booted);
     const ready = await within(
       new Promise<Ready>((resolve, reject) => {
-        proc.once("error", reject);
-        proc.once("close", () => reject(new Error("The disposable clock server exited before it was ready")));
-        proc.once("message", (message) => {
+        child.once("error", reject);
+        child.once("close", () => reject(new Error("The disposable clock server exited before it was ready")));
+        child.once("message", (message) => {
           const received = readyMessage(message);
           if (!received) reject(new Error("The disposable clock server did not provide a loopback readiness receipt"));
           else resolve(received);
@@ -140,8 +166,37 @@ export async function launchVanaClockProcess(
       30_000,
     );
     if (!ready) throw new Error("The disposable clock server did not become ready");
+    booted.ready = ready;
+    return booted as Booted;
+  };
+
+  const close = (): Promise<void> => {
+    stopped = true;
+    cleanup ??= (async () => {
+      await updates;
+      for (const booted of [...live]) await stopProcess(booted);
+      await proxy?.close();
+      for (const dir of made) await host.remove(dir);
+    })();
+    return cleanup;
+  };
+
+  const writeClock = async (dir: string, instant: number): Promise<void> => {
+    const pending = join(dir, "clock.ms.next");
+    await host.write(pending, `${instant}\n`);
+    await host.move(pending, join(dir, "clock.ms"));
+  };
+
+  try {
+    await host.write(join(state, "clock.ms"), `${current}\n`);
+    // The proxy is up before the server boots, so the origin the server publishes is the proxy's.
+    proxy = await host.startProxy(() => serverUrl);
+    serving = await boot(state, proxy.url);
+    const ready = serving.ready;
     serverUrl = ready.baseUrl;
-    if (await host.read(clock) !== `${current}\n`) throw new Error("The disposable clock changed during launch");
+    if (await host.read(join(state, "clock.ms")) !== `${current}\n`) throw new Error("The disposable clock changed during launch");
+    let replica: Booted | undefined;
+    const pid = (booted: Booted) => `pid:${booted.child.pid ?? "unknown"}`;
     return {
       ...ready,
       baseUrl: proxy.url,
@@ -151,15 +206,53 @@ export async function launchVanaClockProcess(
         const step = updates.then(async () => {
           if (stopped) throw new Error("The disposable clock server is closed");
           validInstant(next);
-          const pending = `${clock}.next`;
-          await host.write(pending, `${next}\n`);
-          await host.move(pending, clock);
+          // Every live process reads its own state directory's clock, the replica's included.
+          for (const booted of live) await writeClock(booted.dir, next);
           current = next;
         });
         updates = step.catch(() => undefined);
         return step;
       },
       close,
+      serving: () => (serving ? pid(serving) : ""),
+      restart: () => {
+        const step = updates.then(async () => {
+          if (stopped || !serving || !proxy) throw new Error("The disposable clock server is closed");
+          const old = serving;
+          await stopProcess(old);
+          serving = await boot(old.dir, proxy.url);
+          serverUrl = serving.ready.baseUrl;
+          if (old === replica) replica = serving;
+        });
+        updates = step.catch(() => undefined);
+        return step;
+      },
+      freezeReplica: () => {
+        const result = updates.then(async () => {
+          if (stopped || !serving || !proxy) throw new Error("The disposable clock server is closed");
+          if (replica) throw new Error("A replica was already frozen for this fixture");
+          // Stop the original so its files are quiet, copy them whole, then start it again on the original.
+          await stopProcess(serving);
+          const copy = await host.temp(join(tmpdir(), "pdpp-vana-clock-replica-"));
+          made.push(copy);
+          await cp(state, copy, { recursive: true, force: true });
+          serving = await boot(state, proxy.url);
+          serverUrl = serving.ready.baseUrl;
+          // The replica publishes the same origin; it is reached on its own loopback address, not through the proxy.
+          const stale = await boot(copy, proxy.url);
+          replica = stale;
+          return {
+            endpoint: `${stale.ready.baseUrl}/pdpp/v1/grant-lifecycle`,
+            instanceId: pid(stale),
+            takeOver: async () => {
+              serverUrl = stale.ready.baseUrl;
+              serving = stale;
+            },
+          };
+        });
+        updates = result.then(() => undefined, () => undefined);
+        return result;
+      },
     };
   } catch (error) {
     await close();
