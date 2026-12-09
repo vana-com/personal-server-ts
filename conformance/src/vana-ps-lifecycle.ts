@@ -375,8 +375,11 @@ function fixtureFor(process: VanaClockProcess, config: VanaPsConfig & { readonly
     holdLifecycleRequest: async (operation) => {
       const hold = process.proxy.hold(({ method, path, requestBody }) => {
         if (method !== "POST" || new URL(path, "http://proxy.invalid").pathname !== "/pdpp/v1/grant-lifecycle") return false;
-        const write = new URLSearchParams(requestBody.toString("utf8")).get("pdpp_disposition") === "delete";
-        return operation === "write" ? write : !write;
+        // Explicit disposition values: delete and keep are writes, no disposition is the documented query form, and
+        // any other value is neither, so it is never held.
+        const disposition = new URLSearchParams(requestBody.toString("utf8")).get("pdpp_disposition");
+        if (disposition === "delete" || disposition === "keep") return operation === "write";
+        return operation === "query" && disposition === null;
       });
       return { started: hold.started, release: hold.release };
     },

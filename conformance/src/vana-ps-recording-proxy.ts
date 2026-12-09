@@ -43,6 +43,35 @@ interface Pending {
   readonly arrived: (forward: () => void) => void;
 }
 
+// Hop-by-hop fields (RFC 9110 section 7.6.1) belong to one connection, so a transparent proxy does not pass them on.
+// The fields a Connection header names are hop-by-hop too. Content-Length is set again from the buffered body.
+const HOP_BY_HOP = new Set([
+  "connection", "keep-alive", "proxy-authenticate", "proxy-authorization", "proxy-connection", "te", "trailer",
+  "transfer-encoding", "upgrade",
+]);
+
+/**
+ * Raw `[name, value, name, value, ...]` as received: duplicate fields stay separate and each name keeps its case.
+ * Hop-by-hop fields are dropped. The body was buffered whole, so a chunked message goes on with its length instead.
+ */
+export function forwardableRawHeaders(raw: readonly string[], bodyLength: number): string[] {
+  const named = new Set<string>();
+  for (let i = 0; i + 1 < raw.length; i += 2)
+    if (raw[i]!.toLowerCase() === "connection")
+      for (const token of raw[i + 1]!.split(",")) named.add(token.trim().toLowerCase());
+  const out: string[] = [];
+  let hasLength = false;
+  for (let i = 0; i + 1 < raw.length; i += 2) {
+    const name = raw[i]!;
+    const key = name.toLowerCase();
+    if (HOP_BY_HOP.has(key) || named.has(key)) continue;
+    if (key === "content-length") hasLength = true;
+    out.push(name, raw[i + 1]!);
+  }
+  if (!hasLength && bodyLength > 0) out.push("Content-Length", String(bodyLength));
+  return out;
+}
+
 /** The upstream may be named after the proxy starts: the proxy is up before the server it fronts has a port. */
 export async function startRecordingProxy(upstream: string | (() => string), port = 0): Promise<RecordingProxy> {
   const log: RecordedExchange[] = [];
@@ -62,9 +91,11 @@ export async function startRecordingProxy(upstream: string | (() => string), por
       };
       log.push(entry);
       const forward = () => {
-        const target = new URL(typeof upstream === "string" ? upstream : upstream());
+        // A request that reaches the proxy before the server it fronts is named fails alone; the proxy stays up.
+        let target: URL;
+        try { target = new URL(typeof upstream === "string" ? upstream : upstream()); } catch { res.destroy(); return; }
         const out = httpRequest(
-          { host: target.hostname, port: target.port, method, path, headers: req.headers },
+          { host: target.hostname, port: target.port, method, path, headers: forwardableRawHeaders(req.rawHeaders, body.length) },
           (answer) => {
             const parts: Buffer[] = [];
             answer.on("data", (chunk: Buffer) => parts.push(chunk));
@@ -74,7 +105,7 @@ export async function startRecordingProxy(upstream: string | (() => string), por
               entry.responseHeaders = answer.headers;
               entry.responseBody = payload;
               entry.respondedAt = Date.now();
-              res.writeHead(answer.statusCode ?? 502, answer.rawHeaders as unknown as string[]);
+              res.writeHead(answer.statusCode ?? 502, forwardableRawHeaders(answer.rawHeaders, payload.length));
               res.end(payload);
             });
           },
@@ -99,27 +130,35 @@ export async function startRecordingProxy(upstream: string | (() => string), por
     exchanges: () => log,
     hold: (match, waitMs = 10_000) => {
       let forward: (() => void) | undefined;
+      let settled = false;
       let released = false;
       let arrive!: (arrived: boolean) => void;
       const started = new Promise<boolean>((resolve) => { arrive = resolve; });
-      const entry: Pending = {
-        match,
-        arrived: (go) => { forward = go; if (released) go(); arrive(true); },
-      };
-      pending.push(entry);
-      const timer = setTimeout(() => {
+      const disarm = () => {
         const at = pending.indexOf(entry);
         if (at !== -1) pending.splice(at, 1);
-        arrive(false);
-      }, waitMs);
-      void started.then(() => clearTimeout(timer));
+      };
+      const settle = (arrived: boolean) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        arrive(arrived);
+      };
+      const entry: Pending = { match, arrived: (go) => { forward = go; settle(true); } };
+      pending.push(entry);
+      const timer = setTimeout(() => { disarm(); settle(false); }, waitMs);
       return {
         started,
+        // One-shot: the held request is forwarded at most once, however often this is called. A release before any
+        // request arrived disarms the hold, so that request passes unheld and `started` is false at once.
         release: async () => {
+          if (released) return;
           released = true;
-          const at = pending.indexOf(entry);
-          if (at !== -1) pending.splice(at, 1);
-          forward?.();
+          disarm();
+          settle(false);
+          const go = forward;
+          forward = undefined;
+          go?.();
         },
       };
     },
