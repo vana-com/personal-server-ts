@@ -48,6 +48,7 @@ import { vanaDeclarationBindings } from "./vana-ps-declare.ts";
 import { vanaEligibility } from "./vana-ps-eligibility.ts";
 import { vanaSelectionDeclarationHooks } from "./vana-ps-selection-declarations.ts";
 import { vanaRenderHooks } from "./vana-ps-render.ts";
+import { PAGE_REVIEW_REQUEST, pageRefusalResponse } from "./vana-ps-a5-page-review-refusal.ts";
 
 export interface VanaFamilyConfig {
   /**
@@ -471,7 +472,7 @@ function modelFacts(terms: AuthorizationReviewTerms): Json {
  * The page's review is the one the suite reads and decides; the JSON route's review of the session the client's request
  * opened is read beside it, and any difference between the two is kept in pages/index.json.
  */
-function ownerReview(config: VanaFamilyConfig, http: Fetch, sessions: SessionSources) {
+function ownerReview(config: VanaFamilyConfig, http: Fetch, sessions: SessionSources, onPageRefused?: (refusal: Response) => void) {
   const json = jsonOwnerReview(config, http, sessions);
   return async (location: string, choice?: AuthorizationOwnerChoice): Promise<AuthorizationReview | null> => {
     const entrySession = sessionOf(new URL(location));
@@ -481,6 +482,12 @@ function ownerReview(config: VanaFamilyConfig, http: Fetch, sessions: SessionSou
       return json(location, choice);
     }
     const outcome = await page.open(opened.parameters, choice);
+    if (outcome.kind === "unreachable" && outcome.refused && onPageRefused) {
+      // The page's own review call was refused: that answer is the product's, and the JSON route is not asked.
+      page.note({ path: "page", entrySession, decision: `the page's review was refused (HTTP ${outcome.refused.status})` });
+      onPageRefused(pageRefusalResponse(outcome.refused));
+      return null;
+    }
     if (outcome.kind === "unreachable") {
       page.note({ path: "json-fallback", entrySession, reason: outcome.reason });
       return json(location, choice);
@@ -1088,8 +1095,14 @@ export function vanaSelectionFixture(
           outcome,
           choose: async (choice) => {
             const location = reviewLocation(config, sessionId);
-            const decide = ownerReview(config, http, sessions);
+            const page: { refusal?: Response } = {};
+            const decide = ownerReview(config, http, sessions, (refusal) => {
+              page.refusal = refusal;
+            });
             const initial = await decide(location);
+            if (page.refusal) {
+              return { refusal: { outcome: await outcomeOf(page.refusal, PAGE_REVIEW_REQUEST) } };
+            }
             if (!initial?.shown) {
               return null;
             }
@@ -1103,6 +1116,9 @@ export function vanaSelectionFixture(
                 return null;
               }
               const narrowed = await decide(location, ownerChoice);
+              if (page.refusal) {
+                return { refusal: { outcome: await outcomeOf(page.refusal, PAGE_REVIEW_REQUEST) } };
+              }
               if (!narrowed?.shown) {
                 return null;
               }
