@@ -199,6 +199,16 @@ function tokenResponseHandles(response: Json): HandlesByStream {
   return handles;
 }
 
+/**
+ * The frozen grant the token response itself carries (`authorization_details[].grant`, Core 1415) for the grant the owner
+ * approved. Read as the client receives it, never rebuilt from the request: the cases compare it with what the server
+ * serves. Absent when the response carries no grant with that id.
+ */
+function issuedGrantOf(response: Json, grantId: string): Json | undefined {
+  const details = Array.isArray(response.authorization_details) ? response.authorization_details.map(object) : [];
+  return details.map(({ grant }) => object(grant)).find((frozen) => frozen.grant_id === grantId);
+}
+
 /** The handles each stream's RS-side bindings name (Core 2002). */
 function boundHandles(bindings: readonly Json[]): HandlesByStream {
   const handles: HandlesByStream = new Map();
@@ -613,9 +623,11 @@ export function vanaResources(config: VanaResourcesConfig, http: Fetch = fetch):
     const issued = await redeem(code);
     const { token } = issued;
     const handles = await servedHandles(token, issued);
+    const frozen = issuedGrantOf(issued.response, approval.grant_id);
     return {
       grantId: approval.grant_id,
       token,
+      ...(frozen === undefined ? {} : { issuedGrant: frozen }),
       ...(Object.keys(handles).length > 0 ? { handles } : {}),
     };
   };
