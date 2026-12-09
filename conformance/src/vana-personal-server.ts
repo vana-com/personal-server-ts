@@ -16,6 +16,7 @@ import type { VanaPsConfig } from "./vana-ps-adapter.ts";
 import { VanaPsAdapter } from "./vana-ps-adapter.ts";
 import { vanaFamiliesWithSetup } from "./vana-ps-families.ts";
 import { vanaInapplicable } from "./vana-ps-inapplicable.ts";
+import { vanaFieldRefusalFixture, withExcludedBlobs, withProjectionCaptures, withTimeBoundGrant } from "./vana-ps-blobhttp.ts";
 import { vanaOperatorHttpFixture } from "./vana-ps-http.ts";
 import { vanaHostedClientIdentity } from "./vana-ps-hosted-identity.ts";
 import { vanaAuthorizationPrivacyFixture, vanaRedirectValidation, vanaResultDelivery } from "./vana-ps-privacy.ts";
@@ -186,6 +187,8 @@ export function createVanaTarget(configPath: string, env: NodeJS.ProcessEnv = pr
     const fixture = await selectionFixture();
     return fixture && { redirectValidation, resultDelivery, ...fixture };
   };
+  const blobhttp = { ...privacy, ...(config.operatorToken ? { operatorToken: config.operatorToken } : {}) };
+  const configuredBlobFixture = adapter.blobFixture.bind(adapter);
   // The envelope consent fixture is read from Account's page, so it exists only when the run drives that page.
   const envelope = page
     ? {
@@ -232,6 +235,8 @@ export function createVanaTarget(configPath: string, env: NodeJS.ProcessEnv = pr
     ...envelope,
     ...renderMembers,
     authorizationPrivacyFixture: vanaAuthorizationPrivacyFixture(privacy),
+    blobFixture: withExcludedBlobs(configuredBlobFixture),
+    fieldRefusalFixture: vanaFieldRefusalFixture(blobhttp),
     selectionCapabilitiesArePrivate,
     ...(applicability ? { applicability } : {}),
     declarations: { inapplicable: vanaInapplicable },
@@ -252,16 +257,19 @@ export function createVanaTarget(configPath: string, env: NodeJS.ProcessEnv = pr
     },
     families: clockedFamilies,
     lifecycleDeployment: vanaLifecycleDeployment(clocks?.open),
-    operatorHttpFixture: vanaOperatorHttpFixture({
-      baseUrl: config.baseUrl,
-      browserOrigin: accountOrigin,
-      retainedGrant: vanaRetainedGrantFixture(seedKit, {
+    operatorHttpFixture: withProjectionCaptures(
+      vanaOperatorHttpFixture({
         baseUrl: config.baseUrl,
-        operatorToken: config.operatorToken,
+        browserOrigin: accountOrigin,
+        retainedGrant: vanaRetainedGrantFixture(seedKit, {
+          baseUrl: config.baseUrl,
+          operatorToken: config.operatorToken,
+        }),
       }),
-    }),
+      blobhttp
+    ),
     passiveOperatorEvidence: passive.read,
-    recordOperatorFixture: recordOperator,
+    recordOperatorFixture: withTimeBoundGrant(recordOperator, blobhttp),
     selectionFixture: withMinimumRefusal(selectionWithTraces, { sourceId: config.sourceId }),
     // The preset the launcher declares on the deployment's source (scripts/vana-target.sh, spotify.json).
     selectionPresetForControl: "basic",
