@@ -43,7 +43,7 @@ test("the owner order is derived from the cast's cursor values: valid instants, 
 
 test("the declaration carries the one view, on a field only the primary stream declares", () => {
   const declaration = vanaResourcesDeclaration() as { views: unknown; streams: { name: string; schema: { properties: object } }[] };
-  assert.deepEqual(declaration.views, vanaOwnerQueryViews());
+  assert.deepEqual(declaration.views, [{ name: "title", fields: ["title"] }]);
   const carrying = declaration.streams.filter(({ schema }) => "title" in schema.properties).map(({ name }) => name);
   assert.deepEqual(carrying, ["notes"]);
 });
@@ -71,11 +71,18 @@ test("order rejects calendar rollovers and compares all fractional digits", () =
   assert.equal(vanaOwnerOrder({ ...cast, records: [row("leap", "2016-12-31T23:59:60Z")] }), undefined);
 });
 
-test("independent fixtures publish different exact owner-view revisions", async () => {
-  const published: string[] = [];
-  const http: typeof fetch = async (_url, init) => {
-    const body = JSON.parse(String(init?.body)) as { declaration_version: string };
-    published.push(body.declaration_version);
+test("every view change, on one fixture or several, posts a distinct revision with exactly the asked fields", async () => {
+  const published: { url: string; method: string; auth: string; version: string; views: unknown }[] = [];
+  const http: typeof fetch = async (url, init) => {
+    const body = JSON.parse(String(init?.body)) as { declaration_version: string; views: unknown };
+    const headers = new Headers(init?.headers);
+    published.push({
+      url: String(url),
+      method: String(init?.method),
+      auth: headers.get("authorization") ?? "",
+      version: body.declaration_version,
+      views: body.views,
+    });
     return Response.json({ version: body.declaration_version, digest: "mock-digest" });
   };
   const config = {
@@ -87,9 +94,27 @@ test("independent fixtures publish different exact owner-view revisions", async 
   const first = vanaViewChange(config);
   const second = vanaViewChange(config);
   assert.ok(first && second);
-  await first(["title"]);
-  await second(["body"]);
-  assert.equal(published.length, 2);
-  assert.equal(new Set(published).size, 2);
+  await first(["id"]);
+  await first(["id", "body"]);
+  await second(["title"]);
+  assert.deepEqual(
+    published.map(({ url, method, auth }) => [url, method, auth]),
+    Array(3).fill(["https://fixture.example/pdpp/declarations", "POST", "Bearer synthetic"])
+  );
+  assert.deepEqual(
+    published.map(({ views }) => views),
+    [[{ name: "title", fields: ["id"] }], [{ name: "title", fields: ["id", "body"] }], [{ name: "title", fields: ["title"] }]]
+  );
+  assert.equal(new Set(published.map(({ version }) => version)).size, 3);
   assert.equal(vanaViewChange({ ...config, operatorToken: undefined }), undefined);
+  assert.equal(vanaViewChange({ ...config, operatorToken: "" }), undefined);
+});
+
+test("order compares code points, not UTF-16 units, and omits the witness for an unknown local offset", () => {
+  const cast = { primary: "notes", keyOnly: "folders", cursorField: "at", declaredCursorField: "at" };
+  const row = (id: string, at: string) => ({ id, stream: "notes", instance_id: "conn-a", data: { at } });
+  // U+FF61 is one UTF-16 unit above the surrogate range; U+1F600 is a surrogate pair that string < puts first.
+  const order = vanaOwnerOrder({ ...cast, records: [row("\u{1F600}", "2026-01-01T00:00:00Z"), row("\uFF61", "2026-01-01T00:00:00Z")] });
+  assert.deepEqual(order?.ascending, ["conn-a/\uFF61", "conn-a/\u{1F600}"]);
+  assert.equal(vanaOwnerOrder({ ...cast, records: [row("x", "2026-01-01T00:00:00-00:00")] }), undefined);
 });

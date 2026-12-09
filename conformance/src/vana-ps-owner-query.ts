@@ -30,12 +30,21 @@ interface OwnerQueryCast {
 const object = (value: unknown): Json | undefined =>
   typeof value === "object" && value !== null && !Array.isArray(value) ? (value as Json) : undefined;
 
-const compareCodePoints = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
+/** Order by Unicode code point (Core "by code point"), not by UTF-16 code unit as string < does. */
+function compareCodePoints(a: string, b: string): number {
+  const left = [...a];
+  const right = [...b];
+  for (let i = 0; i < Math.min(left.length, right.length); i++) {
+    const diff = (left[i]?.codePointAt(0) ?? 0) - (right[i]?.codePointAt(0) ?? 0);
+    if (diff !== 0) return diff < 0 ? -1 : 1;
+  }
+  return left.length === right.length ? 0 : left.length < right.length ? -1 : 1;
+}
 
 const RFC3339 = /^(\d{4})-(\d{2})-(\d{2})[Tt](\d{2}):(\d{2}):(\d{2})(?:\.(\d+))?([Zz]|([+-])(\d{2}):(\d{2}))$/u;
 type Instant = { readonly second: number; readonly fraction: string };
 
-function instant(value: unknown): Instant | "leap-second" | undefined {
+function instant(value: unknown): Instant | "inexact" | undefined {
   const parts = typeof value === "string" ? RFC3339.exec(value) : null;
   if (!parts || parts[0] !== value) return undefined;
   const year = Number(parts[1]);
@@ -54,7 +63,9 @@ function instant(value: unknown): Instant | "leap-second" | undefined {
   ) return undefined;
   // The synthetic witness does not model the UTC leap-second table. Omit the entire order witness
   // rather than silently rounding or reclassifying a possibly valid leap second as an invalid timestamp.
-  if (second === 60) return "leap-second";
+  if (second === 60) return "inexact";
+  // RFC 3339 4.3: -00:00 says the local offset is unknown, so the value names no exact instant the kit can order.
+  if (parts[9] === "-" && offsetHour === 0 && offsetMinute === 0) return "inexact";
   const utc = new Date(0);
   utc.setUTCFullYear(year, month - 1, day);
   utc.setUTCHours(hour, minute, second, 0);
@@ -69,10 +80,10 @@ export function vanaOwnerOrder(cast: OwnerQueryCast): NonNullable<OwnerQueryFixt
   const rows = cast.records
     .filter(({ stream }) => stream === cast.primary)
     .map((row) => ({ key: `${row.instance_id}/${row.id}`, instance: row.instance_id, id: row.id, at: instant(row.data[cursorField]) }));
-  if (rows.some(({ at }) => at === "leap-second")) return undefined;
+  if (rows.some(({ at }) => at === "inexact")) return undefined;
   const byTie = (a: (typeof rows)[number], b: (typeof rows)[number]) =>
     compareCodePoints(a.instance, b.instance) || compareCodePoints(a.id, b.id);
-  const valid = rows.flatMap((row) => row.at && row.at !== "leap-second" ? [{ ...row, at: row.at }] : [])
+  const valid = rows.flatMap((row) => row.at && row.at !== "inexact" ? [{ ...row, at: row.at }] : [])
     .sort((a, b) => a.at.second - b.at.second || compareCodePoints(a.at.fraction, b.at.fraction) || byTie(a, b));
   const invalid = rows.filter(({ at }) => at === undefined).sort(byTie);
   const keys = (list: typeof rows) => list.map(({ key }) => key);
