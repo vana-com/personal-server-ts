@@ -303,6 +303,11 @@ BLOB_PAIR_STREAM="media_pairs"
 # required fields and four optional ones so a field selection can narrow it.
 DISPOSABLE_STREAM="conformance_disposable"
 DISPOSABLE_COUNT=6
+# A SIXTH stream of the same shape under the same source and owner scope, so a walk can change only the stream
+# while every row either stream returns is one the target config names. Four records: above one for a page cursor,
+# far below 100 for a sync walk.
+DISPOSABLE_B_STREAM="conformance_disposable_b"
+DISPOSABLE_B_COUNT=4
 
 # The connector the AS-16 declaration cases submit candidate declarations for,
 # and a fixed operator credential for the route that accepts them.
@@ -658,6 +663,7 @@ const SCOPES = [
   "spotify.$BLOB_STREAM",
   "spotify.$BLOB_PAIR_STREAM",
   "spotify.$DISPOSABLE_STREAM",
+  "spotify.$DISPOSABLE_B_STREAM",
   "$DECLARATION_CONNECTOR.declarations",
 ];
 
@@ -758,7 +764,13 @@ await writeFile(
     // One source-level view, a strict subset of $GRANTED_STREAM's schema. It names only fields that stream carries;
     // a view applies to a stream only by being requested on it. The suite's view cases read it through the
     // launcher's declaration file and the product's own routes.
-    views: [{ name: "artist_basics", fields: ["id", "name"] }],
+    // The second view names one optional field only the disposable streams carry, so no other stream's metadata
+    // changes (a view applies to a stream through the fields the stream declares). The owner reads it as
+    // view=disposable_note; its effective projection is note plus the stream's schema-required fields (Core line 410).
+    views: [
+      { name: "artist_basics", fields: ["id", "name"] },
+      { name: "disposable_note", fields: ["note"] },
+    ],
     selection_presets: [{ id: "basic", label: "basic", streams: [{ name: "$GRANTED_STREAM", fields: ["*"] }] }],
     streams: [
       {
@@ -949,6 +961,30 @@ await writeFile(
         name: "$DISPOSABLE_STREAM",
         description: "Disposable records for the owner-side context cases.",
         display: { label: "Disposable records" },
+        semantics: "mutable_state",
+        schema: {
+          \$schema: "https://json-schema.org/draft/2020-12/schema",
+          type: "object",
+          properties: {
+            id: { type: "string" },
+            label: { type: "string" },
+            event_at: { type: "string", format: "date-time" },
+            note: { type: "string" },
+            extra: { type: "string" },
+          },
+          required: ["id", "label"],
+          additionalProperties: false,
+        },
+        primary_key: ["id"],
+        cursor_field: "event_at",
+        consent_time_field: "event_at",
+        selection: { fields: true, resources: false },
+      },
+      {
+        // The second disposable stream of the same source. See DISPOSABLE_B_STREAM above.
+        name: "$DISPOSABLE_B_STREAM",
+        description: "A second set of disposable records, under the same owner scope.",
+        display: { label: "Disposable records B" },
         semantics: "mutable_state",
         schema: {
           \$schema: "https://json-schema.org/draft/2020-12/schema",
@@ -1461,6 +1497,7 @@ print(review["data"]["streams"][0]["instance_ids"][0])') ||
   ingest_stream "$owner_token" "$instance" "$UNGRANTED_STREAM" "$SAVED_TRACKS_COUNT" tracks
   ingest_stream "$owner_token" "$instance" "$NO_TIME_STREAM" "$PLAYLISTS_COUNT" playlists
   ingest_stream "$owner_token" "$instance" "$DISPOSABLE_STREAM" "$DISPOSABLE_COUNT" disposable
+  ingest_stream "$owner_token" "$instance" "$DISPOSABLE_B_STREAM" "$DISPOSABLE_B_COUNT" disposable_b
   # The disposable stream's records are named in the target config by this instance handle.
   {
     printf 'export PDPP_VANA_DISPOSABLE_INSTANCE=%q\n' "$instance"
@@ -1600,7 +1637,7 @@ ingest_stream() {
 import json, sys
 instance, count, shape = sys.argv[1], int(sys.argv[2]), sys.argv[3]
 records = []
-month = {"artists": "01", "tracks": "02", "playlists": "03", "disposable": "04"}[shape]
+month = {"artists": "01", "tracks": "02", "playlists": "03", "disposable": "04", "disposable_b": "05"}[shape]
 for i in range(1, count + 1):
     ts = f"2026-{month}-{i:02d}T00:00:00Z"
     if shape == "artists":
@@ -1611,6 +1648,10 @@ for i in range(1, count + 1):
         data = {"id": f"trk_{i}", "title": f"Track {i}",
                 "artist": f"Artist {i}", "source_updated_at": ts}
         key = f"trk_{i}"
+    elif shape == "disposable_b":
+        data = {"id": f"dispb_{i}", "label": f"Disposable B {i}", "event_at": ts,
+                "note": f"Note B {i}", "extra": f"Extra B {i}"}
+        key = f"dispb_{i}"
     elif shape == "disposable":
         data = {"id": f"disp_{i}", "label": f"Disposable {i}", "event_at": ts,
                 "note": f"Note {i}", "extra": f"Extra {i}"}
