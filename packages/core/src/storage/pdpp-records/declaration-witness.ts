@@ -72,6 +72,61 @@ export class DeclarationWitnessReadError extends Error {
   }
 }
 
+export type DeclarationWitnessFailure = NonNullable<
+  DeclarationWitnessResult["failure"]
+>;
+
+/**
+ * The one check every declaration-upgrade walk applies to a stored record,
+ * whichever store holds it: the 2020-12 validator writes use
+ * (`compileRecordSchema`), with a failure that names no record data.
+ */
+export interface DeclarationWitnessCheck {
+  /** Undefined when `data` fits the next schema. */
+  check(
+    recordKey: string,
+    data: unknown,
+  ): DeclarationWitnessFailure | undefined;
+  /** SHA-256 of the JSON-serialized schema the check compiled. */
+  readonly schemaDigest: string;
+}
+
+/** Throws DeclarationWitnessSchemaError for a schema that cannot be compiled synchronously. */
+export function compileDeclarationWitness(
+  nextSchema: Record<string, unknown>,
+): DeclarationWitnessCheck {
+  let schema: Record<string, unknown>;
+  let validate: ReturnType<typeof compileRecordSchema>;
+  let schemaDigest: string;
+  try {
+    // Keep schema compilation, fingerprinting and path redaction on the same
+    // object even if the caller mutates its schema while a read awaits.
+    schema = structuredClone(nextSchema);
+    validate = compileRecordSchema(schema);
+    if ("$async" in validate && validate.$async)
+      throw new DeclarationWitnessSchemaError();
+    schemaDigest = createHash("sha256")
+      .update(JSON.stringify(schema))
+      .digest("hex");
+  } catch {
+    throw new DeclarationWitnessSchemaError();
+  }
+  return {
+    schemaDigest,
+    check(recordKey, data) {
+      if (validate(data)) return undefined;
+      const [error] = validate.errors ?? [];
+      return {
+        recordKeyDigest: createHash("sha256").update(recordKey).digest("hex"),
+        instancePath: error?.instancePath
+          ? redactedPath(schema, error.instancePath, data)
+          : "",
+        keyword: error?.keyword ?? "schema",
+      };
+    },
+  };
+}
+
 // The ordinary list cursor is unsigned and not instance/schema-bound.
 // Encrypt/authenticate it without changing its bytes or retaining one entry
 // per page. Weak keys allow ports and their secrets to be garbage-collected.
@@ -189,23 +244,7 @@ export async function witnessDeclarationUpgrade({
     throw new DeclarationWitnessInputError();
   }
 
-  let schema: Record<string, unknown>;
-  let validate: ReturnType<typeof compileRecordSchema>;
-  let schemaDigest: string;
-  try {
-    // Keep schema compilation, fingerprinting and path redaction on the same
-    // object even if the caller mutates its schema while listRecords awaits.
-    schema = structuredClone(nextSchema);
-    validate = compileRecordSchema(schema);
-    if ("$async" in validate && validate.$async)
-      throw new DeclarationWitnessSchemaError();
-    schemaDigest = createHash("sha256")
-      .update(JSON.stringify(schema))
-      .digest("hex");
-  } catch {
-    throw new DeclarationWitnessSchemaError();
-  }
-
+  const { check, schemaDigest } = compileDeclarationWitness(nextSchema);
   const context = JSON.stringify([prefix, sourceKey, stream, schemaDigest]);
   let storeCursor: string | undefined;
   if (cursor !== undefined) {
@@ -284,23 +323,8 @@ export async function witnessDeclarationUpgrade({
     // that return them anyway without validating their absent data.
     if (row.deleted) continue;
     checked += 1;
-    if (!validate(row.data)) {
-      const [error] = validate.errors ?? [];
-      return {
-        verdict: "fail",
-        checked,
-        nextCursor: null,
-        failure: {
-          recordKeyDigest: createHash("sha256")
-            .update(row.recordKey)
-            .digest("hex"),
-          instancePath: error?.instancePath
-            ? redactedPath(schema, error.instancePath, row.data)
-            : "",
-          keyword: error?.keyword ?? "schema",
-        },
-      };
-    }
+    const failure = check(row.recordKey, row.data);
+    if (failure) return { verdict: "fail", checked, nextCursor: null, failure };
   }
 
   return page.hasMore
