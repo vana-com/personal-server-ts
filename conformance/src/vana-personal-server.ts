@@ -148,7 +148,10 @@ export function createVanaTarget(configPath: string, env: NodeJS.ProcessEnv = pr
   const roleManifest = env.PDPP_VANA_ROLE_MANIFEST;
   const clocks = clockBoot && roleManifest &&
     resolve(clockBoot) === resolve(dirname(roleManifest), "pdpp-conformance-clock-boot.mts")
-      ? vanaClockFixtures(clockBoot, { ...config, ...(typeof otherClientId === "string" && otherClientId ? { otherClientId } : {}) })
+      ? vanaClockFixtures(clockBoot, {
+          ...config,
+          ...(typeof otherClientId === "string" && otherClientId ? { otherClientId } : {}),
+        })
       : undefined;
   const b3Families = withB3Authorization(
     families,

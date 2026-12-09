@@ -28,6 +28,7 @@ import { pdppRequest, ProductAnswer, requestCore, stop } from "@pdpp/conformance
 import { VanaPsAdapter, type VanaPsConfig } from "./vana-ps-adapter.ts";
 import { launchVanaClockProcess, type VanaClockProcess } from "./vana-ps-clock-process.ts";
 import { vanaClientRoster, vanaLifecycleReads } from "./vana-ps-lifecycle-reads.ts";
+import { stageSingleUseCode, storeSnapshotMembers } from "./vana-ps-store-restore-hook.ts";
 
 const CLOCK =
   "A separate, launcher-built Personal Server with a code-only clock. The current launch did not supply the disposable clock boot.";
@@ -36,19 +37,22 @@ const CLOCK =
  * Departure pending: members of the suite's lifecycle fixture this launch leaves unsupplied, because each
  * needs a hook the product does not have (a fault or hold at a chosen moment, a white-box read of internal
  * state) or a step its ordinary routes cannot take. The kit adds no such hook; the tests that need one wait.
- *   captureMain, restoreMain, restoreAuthoritativeHistory  snapshot and restore of the authorization store
+ *   restoreAuthoritativeHistory                            puts back history the server itself discarded
  *   wireTrace                                              the server's internal decision and credential records
  *   loseHistory                                            destroying the authorization history on purpose
  *   stageIssuance                                          a second unredeemed exchange for an already-issued
  *                                                          grant: the one code of a grant is redeemed when it is issued
  *   securityRevoke                                         no owner route ends a grant for security
- *   restartFromDurableHistory, freezeLifecycleReplica,     neither the clock process nor the launcher has a way to
- *   compactLifecycleHistory                                restart the server on its store, hold a stale replica or compact
+ *   freezeLifecycleReplica, compactLifecycleHistory        no way to hold a stale replica or compact the history
  *   holdLifecycleRequest                                   pauses a request after it arrives and before its authority decision
  *   crashAfterRetainingRevocation, failNextTerminalEvidenceWrite, failNextChildWrite
  *                                                          fault injection at a chosen write
- *   stageSingleUseCode, issuePackage                       need restore snapshots (captureMain) to be useful, and no
- *                                                          ordinary route stages an unredeemed single-use code
+ *   issuePackage                                           a multi-grant package credential (not offered)
+ * Supplied: restartFromDurableHistory, the launcher's stop and start of the disposable server on its state directory.
+ * Supplied (operator controls): captureMain and restoreMain (the launcher stops the server, copies or puts back its
+ * own store file, and starts it) and stageSingleUseCode (an ordinary authorize and owner approval). The credential
+ * storage evidence (capturedLifecycleDuties) is not supplied: a separate throwaway server's store cannot be tied to the
+ * assessed build and configuration, so 7-1718-0 stays not run.
  * Vana action (a product route the server lacks): owner history readback (no route returns the stored instruction
  * or report ledger in the suite's projection), security ending, request-time grant and token lifetimes, a
  * confidential client, and a second owner in one deployment. A read names no grant or client; the members in
@@ -171,7 +175,8 @@ function fixtureFor(process: VanaClockProcess, config: VanaPsConfig & { readonly
   const adapterFor = (clientId: string) => new VanaPsAdapter({
     baseUrl: process.baseUrl,
     clientId,
-    ownerBootstrapToken: process.ownerBootstrapToken,
+    // Read at each use: a restart gives the server a new boot credential.
+    get ownerBootstrapToken() { return process.ownerBootstrapToken; },
     redirectUri: process.redirectUri,
     sourceId: process.sourceId,
     capabilities: config.capabilities,
@@ -371,6 +376,8 @@ function fixtureFor(process: VanaClockProcess, config: VanaPsConfig & { readonly
     now: process.now,
     advanceTo: process.advanceTo,
     close: process.close,
+    // The launcher's own stop and start of the disposable server on its state directory (vana-ps-clock-process.ts).
+    restartFromDurableHistory: process.restart,
     issue: async (options) => {
       if (options.clientAuthentication === "confidential")
         throw stop.control("lifecycleDeployment.issue.identity", "A separately provisioned confidential client in this fixture");
@@ -538,7 +545,19 @@ function fixtureFor(process: VanaClockProcess, config: VanaPsConfig & { readonly
       const result = await ownerPost("/pdpp/v1/owner/grants/erasure", {
         grant_id: grantId, advance: timing === "at-end",
       });
-      return { acknowledged: result.status === 200 && object(object(result.json).result).complete === true };
+      const acknowledged = result.status === 200 && object(object(result.json).result).complete === true;
+      // The owner's own reply names the instruction it recorded (packages/core/src/pdpp/lifecycle.ts:1385, the stored
+      // instruction id and its acceptance time). It is reported only as the reply stated it.
+      const erasure = object(object(result.json).erasure);
+      const acceptedAt = ms(erasure.requested_at);
+      // Quoted only with a nonempty instruction id and a valid acceptance time. It is the owner's reply to this one
+      // request, not independent proof of durable history.
+      return {
+        acknowledged,
+        ...(acknowledged && typeof erasure.instruction_id === "string" && erasure.instruction_id.trim() !== "" && acceptedAt !== undefined && {
+          instruction: { id: erasure.instruction_id, acceptedAt },
+        }),
+      };
     },
     // RFC 7009 on the server's ordinary client route. The throwaway server's one client is public.
     revokeToken: async (token, hint, options) => {
@@ -601,6 +620,17 @@ function fixtureFor(process: VanaClockProcess, config: VanaPsConfig & { readonly
     },
     // No ownerHistory projection: the product history endpoint reports currency and pending
     // actions, not an independent per-grant instruction ledger or a security-ending view.
+    // Operator controls: stop, put back an earlier copy of the server's own store file, start (vana-ps-store-restore-hook.ts).
+    ...storeSnapshotMembers(process),
+    stageSingleUseCode: stageSingleUseCode({
+      baseUrl: process.baseUrl,
+      clientId: process.clientId,
+      redirectUri: process.redirectUri,
+      // Read at each use: the adapter mints from the current boot credential, so a restart cannot leave a stale one.
+      ownerToken: () => adapter.ownerToken(),
+      detail,
+      pkce: { verifier: PKCE_VERIFIER, challenge: PKCE_CHALLENGE },
+    }),
   };
 }
 
