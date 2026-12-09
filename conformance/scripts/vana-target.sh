@@ -1093,6 +1093,10 @@ const listener = await listenHttpServer({
 
 if (clockState) {
   let stopping = false;
+  // A clean stop: the listener closes, then the product's own cleanup runs. A restart through this path
+  // shows clean close-and-reopen continuity only. It is not a crash and does not show that a terminal event
+  // was written durably before it was acknowledged (Core 1816, records 7.23-3 and 7.18-1); the kit has no crash
+  // or fault hook, so that ordering stays unverified.
   const stop = () => {
     if (stopping) return;
     stopping = true;
@@ -1231,6 +1235,11 @@ write_target_env() {
       printf 'export PDPP_VANA_OWNER_KEY=%q\n' "$PDPP_VANA_OWNER_KEY"
     fi
     printf 'export PDPP_VANA_TARGET_VERSION=%q\n' "$target_version"
+    # The product commit this launch built, only when the run tree is exactly the requested ref (no second ref
+    # merged in). Declarations that cite product lines at a pinned commit apply only when this equals that pin.
+    if [ -z "$EXTRA_REF" ] && [ -n "${RESOLVED_REF_SHA:-}" ] && [ "$RESOLVED_REF_SHA" = "${RUN_HEAD:-}" ]; then
+      printf 'export PDPP_VANA_PRODUCT_COMMIT=%q\n' "$RESOLVED_REF_SHA"
+    fi
     # The operator credential, exported rather than committed for the same
     # reason as the owner token: a target config carries the NAME of the
     # variable, never the value.

@@ -58,6 +58,26 @@ const SINGLE_HTTP_CONTRACT: Evidence = [
   },
 ];
 
+/** Core 1122 and AS item 14: an AS shows a processing stop time only for a processing permission it implements. */
+const NO_PROCESSING_PERMISSION: Evidence = [
+  {
+    source: "PDPP Core spec-core.md:1812-1822",
+    observation:
+      "The duty concerns the time by which processing stops that the AS shows the owner, so it arises only for an AS that supports a processing permission.",
+  },
+  {
+    source:
+      `${PS}, the assessed product pin (conformance/suite.env:10), packages/core/src/pdpp-http/pdpp-auth.ts:491-495 (discovery) ` +
+      "and packages/core/src/pdpp/public-validation.ts:62-68 (the list) and 430-447 (validation)",
+    observation:
+      "At that pin, discovery publishes pdpp_processing_permissions_supported from SUPPORTED_PROCESSING_PERMISSIONS (pdpp-auth.ts:491-495), which is the empty list (public-validation.ts:62-68), and validation refuses any processing permission not in that list as unsupported (public-validation.ts:430-447). So the AS supports no processing permission and shows the owner no processing stop time. These lines are those of the pin, not of the kit's branch head.",
+  },
+  {
+    source: "conformance/vana-personal-server.target.json:196",
+    observation: "The worksheet answers `processing-permissions` No (source: explicit).",
+  },
+];
+
 const ROW = (recordId: string, coreLine: number, condition: string, evidence: Evidence): DeclaredInapplicability => ({
   recordId,
   condition: { coreLine, condition },

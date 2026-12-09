@@ -178,8 +178,9 @@ export async function launchVanaClockProcess(
           restarting = true;
           let failure: { readonly error: unknown } | undefined;
           try {
-            // A real stop: the process ends, so nothing it held in memory survives. Its state directory and
-            // clock file stay, and the new process opens the same store.
+            // A real but CLEAN stop (SIGTERM; the boot runs the product's cleanup): the process ends, so nothing
+            // it held in memory survives. Its state directory and clock file stay, and the new process opens the
+            // same store. This is clean-reopen continuity, not evidence of write-before-acknowledgement.
             await stopChild("The disposable clock server could not be stopped for a restart", 10_000);
             if (whileStopped) {
               try {
