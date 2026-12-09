@@ -40,6 +40,7 @@ import type {
 } from "@pdpp/conformance-suite";
 import { isNonDecision, pdppRequest as request } from "@pdpp/conformance-suite";
 import { mintOwnerToken, writeQuery } from "./vana-ps-owner.ts";
+import { vanaBeginningSyncInventory } from "./vana-ps-seed-fixtures.ts";
 
 /**
  * Request shapes the legacy case hooks of the first Vana adapter were
@@ -441,6 +442,31 @@ export function ownerChoiceBody(choices: OwnerChoices | undefined): Record<strin
       : {}),
   };
   return Object.keys(body).length > 0 ? body : undefined;
+}
+
+/**
+ * Why the product refused a selection, for AS item 6, from the product's own error text and nothing else.
+ *
+ * The server states its purpose rule in `error_description` (`public-validation.ts`: "purpose_code is outside Appendix A
+ * and requires a non-empty purpose_description"). That text is the product's decision record for this refusal, so:
+ *   - it names the Appendix A rule and the request carried a description: the registry alone caused the refusal
+ *     (`registry-membership`);
+ *   - it names the Appendix A rule and the request carried none: the missing description caused it (`other`);
+ *   - any other refusal: left unset, because the cause is not known.
+ */
+export function purposeRefusalReason(
+  status: number,
+  body: unknown,
+  carriedDescription: boolean
+): "registry-membership" | "other" | undefined {
+  if (status < 400 || status >= 500) {
+    return undefined;
+  }
+  const text = (body as { error_description?: unknown } | undefined)?.error_description;
+  if (typeof text !== "string" || !text.includes("outside Appendix A")) {
+    return undefined;
+  }
+  return carriedDescription ? "registry-membership" : "other";
 }
 
 export class VanaPsAdapter implements TargetAdapter {
@@ -1078,6 +1104,9 @@ export class VanaPsAdapter implements TargetAdapter {
         };
       });
     }
+    if (wanted.purposeDescription !== undefined) {
+      detail.purpose_description = wanted.purposeDescription;
+    }
     if (wanted.selectionPreset !== undefined) {
       detail.selection_preset = wanted.selectionPreset;
     }
@@ -1106,9 +1135,11 @@ export class VanaPsAdapter implements TargetAdapter {
     });
     const body: unknown = await response.json().catch(() => undefined);
     const errorCode = (body as { error?: unknown } | undefined)?.error;
+    const refusalReason = purposeRefusalReason(response.status, body, wanted.purposeDescription !== undefined);
     return {
       status: response.status,
       ...(typeof errorCode === "string" ? { errorCode } : {}),
+      ...(refusalReason ? { refusalReason } : {}),
       body,
       request: sent,
     };
@@ -1376,7 +1407,45 @@ export class VanaPsAdapter implements TargetAdapter {
     if (!staged) {
       return null;
     }
-    return await staged.approve(staged.reviewRevision);
+    const issued = await staged.approve(staged.reviewRevision);
+    return issued ? await this.withBeginningSyncInventory(issued, wanted) : issued;
+  }
+
+  private beginningSyncInventory?: ReturnType<typeof vanaBeginningSyncInventory>;
+
+  /**
+   * Attach `beginningSyncInventory` for the first granted stream the launcher seeded, and only when the request put no
+   * resources list or time window on that stream (such a grant sees every seeded record). The inventory comes from the
+   * seed fixtures' own list of launcher-written ids and the grant's introspection bindings, never from a record read.
+   */
+  private async withBeginningSyncInventory(issued: IssuedGrant, wanted: GrantRequest): Promise<IssuedGrant> {
+    this.beginningSyncInventory ??= vanaBeginningSyncInventory(
+      {
+        baseUrl: this.config.baseUrl,
+        clientId: this.config.clientId,
+        ownerBootstrapToken: this.config.ownerBootstrapToken,
+        purposeCode: this.config.purposeCode ?? "https://pdpp.dev/purpose/personal_analytics",
+        redirectUri: this.config.redirectUri,
+      },
+      this.config.sourceId
+    );
+    if (wanted.timeConstraint) {
+      return issued;
+    }
+    for (const stream of issued.streams) {
+      const asked = wanted.streams.find((entry) => entry.name === stream.name) as
+        | { readonly resources?: readonly unknown[] }
+        | undefined;
+      if (!asked || (asked.resources?.length ?? 0) > 0) {
+        continue;
+      }
+      // biome-ignore lint/performance/noAwaitInLoops: the first stream with a defined inventory ends the search.
+      const inventory = await this.beginningSyncInventory(issued.accessToken, stream.name).catch(() => undefined);
+      if (inventory) {
+        return { ...issued, beginningSyncInventory: inventory };
+      }
+    }
+    return issued;
   }
 
   /**
