@@ -245,7 +245,11 @@ MAIN_GRANT_LIFETIME_SECONDS=31536000
 # cases that compare two clients' grants (otherClient) need one the server has
 # registered exactly as it registered CLIENT_ID; it gets the same lifetime.
 OTHER_CLIENT_ID="music_recommendations_other"
-EXPIRY_GRANT_LIFETIME_SECONDS=3
+# Long enough that the owner's review and approval (a headless browser when Account fronts the server) and the
+# code exchange finish before the grant ends, short enough that the two grant-expiry token cases wait it out in real
+# time (at most 60 s, see src/vana-ps-tokens-expiry.ts). The grant's expiry is fixed when the authorization request
+# opens its session, so a lifetime of a few seconds expired the grant before the single-use exchange.
+EXPIRY_GRANT_LIFETIME_SECONDS=20
 
 # Both streams are declared and seeded on purpose. The stream-membership
 # oracles (RS-2 enforcement, RS-6 error classification) work by holding one
