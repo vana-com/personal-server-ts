@@ -16,6 +16,7 @@ import type { VanaPsConfig } from "./vana-ps-adapter.ts";
 import { VanaPsAdapter } from "./vana-ps-adapter.ts";
 import { vanaFamiliesWithSetup } from "./vana-ps-families.ts";
 import { vanaInapplicable } from "./vana-ps-inapplicable.ts";
+import { vanaTopologyInapplicable } from "./vana-ps-inapplicable-topology.ts";
 import { vanaFieldRefusalFixture, withExcludedBlobs, withProjectionCaptures, withTimeBoundGrant } from "./vana-ps-blobhttp.ts";
 import { vanaOperatorHttpFixture } from "./vana-ps-http.ts";
 import { vanaHostedClientIdentity } from "./vana-ps-hosted-identity.ts";
@@ -24,6 +25,7 @@ import { vanaClockFixtures, vanaLifecycleDeployment } from "./vana-ps-lifecycle.
 import { vanaRecordOperatorFixture } from "./vana-ps-operator.ts";
 import { OwnerPage, vanaEnvelopeConsentFixture } from "./vana-ps-page.ts";
 import { vanaPassiveOperatorEvidence } from "./vana-ps-passive.ts";
+import { vanaSeparatedIntrospection } from "./vana-ps-separated-introspection.ts";
 import { vanaResourceReferenceFixture, vanaRetainedGrantFixture } from "./vana-ps-records-fixtures.ts";
 import { VANA_SEED_SOURCE_ID, vanaSeedFixtures, vanaSeedKit } from "./vana-ps-seed-fixtures.ts";
 import { vanaProjectionMeaningFixture, withMinimumRefusal } from "./vana-ps-selection-s4.ts";
@@ -238,8 +240,9 @@ export function createVanaTarget(configPath: string, env: NodeJS.ProcessEnv = pr
     blobFixture: withExcludedBlobs(configuredBlobFixture),
     fieldRefusalFixture: vanaFieldRefusalFixture(blobhttp),
     selectionCapabilitiesArePrivate,
+    separatedIntrospectionFixture: vanaSeparatedIntrospection({ ...privacy, ownerBootstrapToken: config.ownerBootstrapToken, ...(typeof otherClientId === "string" && otherClientId ? { otherClientId } : {}) }),
     ...(applicability ? { applicability } : {}),
-    declarations: { inapplicable: vanaInapplicable },
+    declarations: { inapplicable: [...vanaInapplicable, ...vanaTopologyInapplicable] },
     teardown: async () => {
       try {
         await clocks?.close();
