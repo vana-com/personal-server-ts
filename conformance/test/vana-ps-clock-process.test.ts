@@ -161,7 +161,9 @@ test("the server is booted with the proxy's origin, and callers reach it through
 
 test("a restart boots the new process with the same proxy origin, and the proxy keeps forwarding to it", async () => {
   const { createServer } = await import("node:http");
-  const upstream = createServer((_req, res) => { res.writeHead(200, { "content-type": "text/plain" }); res.end("product"); });
+  // One address, a per-boot answer: the test can tell which process answered.
+  let boot = 1;
+  const upstream = createServer((_req, res) => { res.writeHead(200, { "content-type": "text/plain" }); res.end(`product-${boot}`); });
   await new Promise<void>((ok) => upstream.listen(0, "127.0.0.1", ok));
   const port = (upstream.address() as import("node:net").AddressInfo).port;
   const inert = inertHost(`http://127.0.0.1:${port}`);
@@ -173,11 +175,21 @@ test("a restart boots the new process with the same proxy origin, and the proxy 
   const proc = await launchVanaClockProcess("/synthetic/boot.mts", host);
   try {
     const front = proc.baseUrl;
-    await proc.restart();
+    assert.equal(await (await fetch(`${proc.baseUrl}/x`)).text(), "product-1");
+    // A request held before the restart is not answered by the restarted process.
+    const hold = proc.proxy.hold((r) => r.path === "/across");
+    const across = fetch(`${proc.baseUrl}/across`);
+    assert.equal(await hold.started, true);
+    await proc.restart(async () => { boot = 2; });
+    await hold.release();
+    await assert.rejects(across);
     assert.deepEqual(bootedWith, [proc.proxy.url, proc.proxy.url]);
     assert.equal(proc.baseUrl, front);
     const answer = await fetch(`${proc.baseUrl}/x`);
-    assert.equal(await answer.text(), "product");
+    assert.equal(await answer.text(), "product-2");
+    const exchanges = proc.proxy.exchanges();
+    assert.equal(exchanges.find((e) => e.path === "/across")?.status, undefined);
+    assert.equal(exchanges.at(-1)?.generation, 1);
   } finally {
     await proc.close();
     await new Promise<void>((ok) => { upstream.closeAllConnections(); upstream.close(() => ok()); });

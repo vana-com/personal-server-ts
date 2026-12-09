@@ -186,3 +186,114 @@ test("a hold's matcher sees the forwarded headers, without hop-by-hop fields", a
     up.close();
   }
 });
+
+async function marked(marker: string) {
+  const hits: string[] = [];
+  const server = createServer((req, res) => { hits.push(req.url ?? ""); req.resume(); req.on("end", () => res.end(marker)); });
+  await new Promise<void>((ok) => server.listen(0, "127.0.0.1", ok));
+  return {
+    hits,
+    url: `http://127.0.0.1:${(server.address() as AddressInfo).port}`,
+    close: () => { server.closeAllConnections(); server.close(); },
+  };
+}
+
+test("after a cut-over, the same proxy reaches only the new upstream, and a request held across it is never answered", async () => {
+  const first = await marked("first");
+  const second = await marked("second");
+  let current = first.url;
+  const proxy = await startRecordingProxy(() => current);
+  try {
+    assert.equal(await (await fetch(`${proxy.url}/a`)).text(), "first");
+    const hold = proxy.hold((r) => r.path === "/across");
+    const pending = fetch(`${proxy.url}/across`, { method: "POST", body: "x" });
+    assert.equal(await hold.started, true);
+    proxy.cutOver();
+    current = second.url;
+    await hold.release();
+    await assert.rejects(pending);
+    assert.equal(await (await fetch(`${proxy.url}/b`)).text(), "second");
+    assert.deepEqual(first.hits, ["/a"]);
+    assert.deepEqual(second.hits, ["/b"]);
+    const across = proxy.exchanges().find((e) => e.path === "/across");
+    assert.equal(across?.generation, 0);
+    assert.equal(across?.status, undefined);
+    assert.equal(across?.responseBody, undefined);
+    assert.equal(proxy.exchanges().find((e) => e.path === "/b")?.generation, 1);
+  } finally {
+    await proxy.close();
+    first.close();
+    second.close();
+  }
+});
+
+test("a cut-over cancels a request already sent to the old upstream, so its late answer is not recorded", async () => {
+  let answerLate!: () => void;
+  const slow = createServer((req, res) => { req.resume(); answerLate = () => res.end("late"); });
+  await new Promise<void>((ok) => slow.listen(0, "127.0.0.1", ok));
+  const proxy = await startRecordingProxy(`http://127.0.0.1:${(slow.address() as AddressInfo).port}`);
+  try {
+    const pending = fetch(`${proxy.url}/slow`);
+    while (!answerLate) await new Promise((ok) => setTimeout(ok, 5));
+    proxy.cutOver();
+    await assert.rejects(pending);
+    answerLate();
+    await new Promise((ok) => setTimeout(ok, 20));
+    assert.equal(proxy.exchanges()[0]?.status, undefined);
+  } finally {
+    await proxy.close();
+    slow.closeAllConnections();
+    slow.close();
+  }
+});
+
+test("an exchange with a dead upstream records no status and no body", async () => {
+  const dead = await startRecordingProxy("http://127.0.0.1:1");
+  try {
+    await assert.rejects(fetch(`${dead.url}/x`));
+    const [seen] = dead.exchanges();
+    assert.equal(seen?.status, undefined);
+    assert.equal(seen?.responseBody, undefined);
+    assert.equal(seen?.respondedAt, undefined);
+  } finally {
+    await dead.close();
+  }
+});
+
+test("after a hold times out, a matching request is forwarded unheld; a second match while one is held is not held", async () => {
+  const up = await marked("ok");
+  const proxy = await startRecordingProxy(up.url);
+  try {
+    const expired = proxy.hold((r) => r.path === "/m", 30);
+    assert.equal(await expired.started, false);
+    assert.equal(await (await fetch(`${proxy.url}/m`)).text(), "ok");
+    const held = proxy.hold((r) => r.path === "/m");
+    const firstMatch = fetch(`${proxy.url}/m`);
+    assert.equal(await held.started, true);
+    assert.equal(await (await fetch(`${proxy.url}/m`)).text(), "ok");
+    assert.deepEqual(up.hits, ["/m", "/m"]);
+    await held.release();
+    assert.equal(await (await firstMatch).text(), "ok");
+  } finally {
+    await proxy.close();
+    up.close();
+  }
+});
+
+test("close while a request is held returns promptly, never forwards it, and settles an armed hold", async () => {
+  const up = await marked("ok");
+  const proxy = await startRecordingProxy(up.url);
+  const held = proxy.hold((r) => r.path === "/held");
+  const pending = fetch(`${proxy.url}/held`);
+  assert.equal(await held.started, true);
+  const armed = proxy.hold(() => false, 60_000);
+  const began = Date.now();
+  await Promise.all([proxy.close(), proxy.close()]);
+  assert.ok(Date.now() - began < 1000);
+  assert.equal(await armed.started, false);
+  await assert.rejects(pending);
+  await held.release();
+  await new Promise((ok) => setTimeout(ok, 20));
+  assert.deepEqual(up.hits, []);
+  up.close();
+});
