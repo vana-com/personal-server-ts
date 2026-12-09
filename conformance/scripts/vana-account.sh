@@ -56,6 +56,9 @@
 #                                   wallet the Personal Server booted with, else a fixed placeholder)
 #   PDPP_VANA_PORT                  the Personal Server port vana-target.sh uses (default 8420, as there)
 #   PDPP_VANA_ACCOUNT_STATE_DIR     private state directory (default ~/.cache/pdpp-vana-account)
+#   PDPP_VANA_ACCOUNT_SLOT          set by conformance/measure-par.sh when several Accounts run from one checkout: `next dev`
+#                                   then runs from apps/account-slot-<SLOT>, a directory of links to apps/account's
+#                                   entries with its own .next, so two servers do not share one `.next`
 #
 # Subcommands: up, env, stop, node-dir (prints the directory of a Node 24 binary, for run.sh's install step).
 
@@ -69,6 +72,7 @@ GATEWAY_PORT="${PDPP_VANA_ACCOUNT_GATEWAY_PORT:-3185}"
 PS_PORT="${PDPP_VANA_PORT:-8420}"
 OWNER_ADDRESS="${PDPP_VANA_ACCOUNT_OWNER_ADDRESS:-${PDPP_VANA_OWNER_ADDRESS:-0x1111111111111111111111111111111111111111}}"
 STATE_DIR="${PDPP_VANA_ACCOUNT_STATE_DIR:-$HOME/.cache/pdpp-vana-account}"
+SLOT="${PDPP_VANA_ACCOUNT_SLOT:-}"
 CONTAINER="pdpp-vana-account-db-$DB_PORT"
 OWNER_ID="conformance-owner"
 CLIENT_ID="http://127.0.0.1:9999/client"
@@ -128,8 +132,28 @@ authorize_probe() {
     --data-urlencode "client_id=$CLIENT_ID" --data-urlencode "request_uri=$request_uri"
 }
 
+# The directory `next dev` runs from. With a slot: a sibling of apps/account (inside the workspace, so the package
+# resolution and the workspace root stay the same) whose entries link to apps/account's, except `.next`, which it owns.
+account_app_dir() {
+  local app="$1/apps/account" slot_dir entry name
+  if [ -z "$SLOT" ]; then
+    printf '%s\n' "$app"
+    return 0
+  fi
+  case "$SLOT" in *[!0-9A-Za-z_-]*) die "PDPP_VANA_ACCOUNT_SLOT must be letters, digits, _ or -." ;; esac
+  slot_dir="$1/apps/account-slot-$SLOT"
+  mkdir -p "$slot_dir"
+  for entry in "$app"/* "$app"/.[!.]*; do
+    [ -e "$entry" ] || [ -L "$entry" ] || continue
+    name="$(basename "$entry")"
+    [ "$name" != .next ] || continue
+    [ -e "$slot_dir/$name" ] || [ -L "$slot_dir/$name" ] || ln -s "$entry" "$slot_dir/$name"
+  done
+  printf '%s\n' "$slot_dir"
+}
+
 cmd_up() {
-  local checkout="${PDPP_VANA_ACCOUNT_CHECKOUT:-}" node_dir
+  local checkout="${PDPP_VANA_ACCOUNT_CHECKOUT:-}" node_dir app_dir
   [ -n "$checkout" ] && [ -f "$checkout/apps/account/package.json" ] ||
     die "PDPP_VANA_ACCOUNT_CHECKOUT must point at an installed unity-surfaces checkout."
   [ -d "$checkout/apps/account/src/app/api/pdpp-consent" ] && [ -d "$checkout/apps/account/src/app/pdpp/authorize" ] ||
@@ -167,9 +191,10 @@ cmd_up() {
   if [ -s "$STATE_DIR/next.pid" ] && kill -0 "$(cat "$STATE_DIR/next.pid")" 2>/dev/null; then
     log "Account already running (pid $(cat "$STATE_DIR/next.pid"))"
   else
+    app_dir="$(account_app_dir "$checkout")"
     log "starting Account on 127.0.0.1:$ACCOUNT_PORT (next dev, Node $("$node_dir/node" --version), no Doppler)"
     (
-      cd "$checkout/apps/account"
+      cd "$app_dir"
       PATH="$node_dir:$PATH" DATABASE_URL="$(db_url)" ACCOUNT_DB_DRIVER=postgres \
         ACCOUNT_PDPP_OWNER_AUTH_HEADER_SOURCE=owner-session NEXT_PUBLIC_ACCOUNT_E2E_OWNER_SIGNER=true \
         ACCOUNT_PDPP_PERSONAL_SERVER_URL="http://127.0.0.1:$PS_PORT" \
@@ -227,6 +252,10 @@ cmd_stop() {
       rm -f "$STATE_DIR/$name.pid"
     fi
   done
+  # The slot's directory holds only links and its own .next; removing it removes no target.
+  if [ -n "$SLOT" ] && [ -n "${PDPP_VANA_ACCOUNT_CHECKOUT:-}" ] && [ -d "$PDPP_VANA_ACCOUNT_CHECKOUT/apps/account-slot-$SLOT" ]; then
+    rm -rf "$PDPP_VANA_ACCOUNT_CHECKOUT/apps/account-slot-$SLOT"
+  fi
   docker rm -f "$CONTAINER" >/dev/null 2>&1 || true
   rm -f "$STATE_DIR/session-token"
   log "stopped"
