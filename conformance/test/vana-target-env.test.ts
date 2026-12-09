@@ -115,3 +115,50 @@ test("the generated boot file takes its owner from a signature the launcher's wa
     rmSync(state, { force: true, recursive: true });
   }
 });
+
+test("target.env carries the key-derived owner address only when one exists, and clears a stale one otherwise", () => {
+  const state = scratch("vsh derived ");
+  try {
+    const script = `
+      source "${SCRIPT}"
+      PDPP_VANA_OWNER_KEY=0x${"ab".repeat(32)}
+      export PDPP_VANA_OWNER_ADDRESS_DERIVED=0x${"11".repeat(20)}
+      write_target_env tok ver 0x1D4c4B2F2aDdC08a58e69C0c08b73BD0da96513b
+      eval "$(cat "$ENV_FILE")"
+      printf '[%s]\\n' "\${PDPP_VANA_OWNER_ADDRESS_DERIVED-}"
+      write_target_env tok ver 0x1D4c4B2F2aDdC08a58e69C0c08b73BD0da96513b 0x1d4c4b2f2addc08a58e69c0c08b73bd0da96513b
+      eval "$(cat "$ENV_FILE")"
+      printf '[%s]\\n' "$PDPP_VANA_OWNER_ADDRESS_DERIVED"
+    `;
+    const r = spawnSync("bash", ["-c", script], { env: { ...process.env, PDPP_VANA_STATE_DIR: state }, encoding: "utf8", cwd: state });
+    assert.equal(r.status, 0, r.stderr);
+    assert.deepEqual(r.stdout.split("\n").slice(0, 2), ["[]", "[0x1d4c4b2f2addc08a58e69c0c08b73bd0da96513b]"]);
+  } finally {
+    rmSync(state, { force: true, recursive: true });
+  }
+});
+
+test("the address derivation uses node's own crypto, outside the product tree, and prints only a strict address", () => {
+  const state = scratch("vsh derive ");
+  try {
+    // RUN_DIR points at an empty tree: nothing from a product install can be loaded.
+    const script = `
+      source "${SCRIPT}"
+      RUN_DIR="${state}"
+      unset PDPP_VANA_OWNER_KEY
+      printf '[%s]\\n' "$(derive_owner_address)"
+      PDPP_VANA_OWNER_KEY=0x${"00".repeat(31)}01
+      printf '[%s]\\n' "$(derive_owner_address)"
+      PDPP_VANA_OWNER_KEY=0x${"ab".repeat(31)}
+      printf '[%s]\\n' "$(derive_owner_address)"
+      PDPP_VANA_OWNER_KEY=not-a-key
+      printf '[%s]\\n' "$(derive_owner_address)"
+    `;
+    const r = spawnSync("bash", ["-c", script], { env: { ...process.env, PDPP_VANA_STATE_DIR: state }, encoding: "utf8", cwd: state });
+    assert.equal(r.status, 0, r.stderr);
+    // Private key 1 is the secp256k1 generator; its Ethereum address is the published 0x7E5F4552091A69125d5DfCb7b8C2659029395Bdf.
+    assert.equal(r.stdout, "[]\n[0x7e5f4552091a69125d5dfcb7b8c2659029395bdf]\n[]\n[]\n");
+  } finally {
+    rmSync(state, { force: true, recursive: true });
+  }
+});
