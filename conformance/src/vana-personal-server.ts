@@ -15,6 +15,7 @@ import { SELECTION_FIXTURE } from "@pdpp/conformance-suite";
 import type { VanaPsConfig } from "./vana-ps-adapter.ts";
 import { VanaPsAdapter } from "./vana-ps-adapter.ts";
 import { vanaFamiliesWithSetup } from "./vana-ps-families.ts";
+import { vanaInapplicable } from "./vana-ps-inapplicable.ts";
 import { vanaOperatorHttpFixture } from "./vana-ps-http.ts";
 import { vanaClockFixtures, vanaLifecycleDeployment } from "./vana-ps-lifecycle.ts";
 import { vanaRecordOperatorFixture } from "./vana-ps-operator.ts";
@@ -205,6 +206,7 @@ export function createVanaTarget(configPath: string, env: NodeJS.ProcessEnv = pr
     ...envelope,
     selectionCapabilitiesArePrivate,
     ...(applicability ? { applicability } : {}),
+    declarations: { inapplicable: vanaInapplicable },
     teardown: async () => {
       try {
         await clocks?.close();
