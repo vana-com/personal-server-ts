@@ -293,6 +293,14 @@ PLAYLISTS_COUNT=3
 BLOB_STREAM="media"
 BLOB_MIME="image/jpeg"
 
+# A FIFTH stream, declared and seeded so the owner-side context cases have a stream whose every record is the
+# run's own. Each case that pages, syncs or deletes as the owner reads only the records the target config lists
+# for it (`disposableOwnerRecords`), so no owner read can return a record of the owner's real data. The count is
+# above one (a page cursor needs two records) and far below 100 (a sync walk reads one page). Its schema has two
+# required fields and four optional ones so a field selection can narrow it.
+DISPOSABLE_STREAM="conformance_disposable"
+DISPOSABLE_COUNT=6
+
 # The connector the AS-16 declaration cases submit candidate declarations for,
 # and a fixed operator credential for the route that accepts them.
 #
@@ -524,6 +532,12 @@ write_boot_file() {
     write_private "$STATE_DIR/declarations/conformance-operator.json" ||
     die "could not write the operator fixture declaration"
 
+  # The record cases' seeded-fixture source (src/vana-ps-seed-fixtures.ts): one stream, a fresh connection
+  # per fixture. Its scope row is derived from the same file inside the boot file.
+  write_declaration "$CONFORMANCE_DIR/src/vana-ps-seed-fixtures.ts" vanaSeedDeclaration |
+    write_private "$STATE_DIR/declarations/conformance-seed.json" ||
+    die "could not write the seed fixture declaration"
+
   # The state directory is caller-supplied, so it enters the TypeScript source as
   # a JSON string literal, never interpolated bare.
   local STATE_JSON
@@ -576,7 +590,7 @@ async function chooseLoopbackPort(): Promise<number> {
 const PORT = clockState ? await chooseLoopbackPort() : $PORT;
 if (clockState) {
   await mkdir(join(STATE, "declarations"));
-  for (const name of ["conformance-notes.json", "conformance-selection.json", "conformance-operator.json"])
+  for (const name of ["conformance-notes.json", "conformance-selection.json", "conformance-operator.json", "conformance-seed.json"])
     await copyFile(join(MAIN_STATE, "declarations", name), join(STATE, "declarations", name));
 }
 
@@ -625,6 +639,7 @@ const SCOPES = [
   "spotify.$UNGRANTED_STREAM",
   "spotify.$NO_TIME_STREAM",
   "spotify.$BLOB_STREAM",
+  "spotify.$DISPOSABLE_STREAM",
   "$DECLARATION_CONNECTOR.declarations",
 ];
 
@@ -661,6 +676,17 @@ const operatorDeclarationPath = join(STATE, "declarations", "conformance-operato
   }
 }
 
+// The seed fixture's declaration, the same way: one scope row per stream.
+const seedDeclarationPath = join(STATE, "declarations", "conformance-seed.json");
+{
+  const { readFileSync } = await import("node:fs");
+  const seed = JSON.parse(readFileSync(seedDeclarationPath, "utf-8"));
+  const connector = seed.source.id.split("/").filter(Boolean).pop();
+  for (const stream of seed.streams) {
+    SCOPES.push(\`\${connector}.\${stream.name}\`);
+  }
+}
+
 // The connector of each declared source: the method id the server is configured with.
 const CONNECTOR_NOTES = JSON.parse(
   (await import("node:fs")).readFileSync(resourcesDeclarationPath, "utf-8")
@@ -670,6 +696,9 @@ const CONNECTOR_SELECTION = JSON.parse(
 ).source.id.split("/").filter(Boolean).pop();
 const CONNECTOR_OPERATOR = JSON.parse(
   (await import("node:fs")).readFileSync(operatorDeclarationPath, "utf-8")
+).source.id.split("/").filter(Boolean).pop();
+const CONNECTOR_SEED = JSON.parse(
+  (await import("node:fs")).readFileSync(seedDeclarationPath, "utf-8")
 ).source.id.split("/").filter(Boolean).pop();
 
 const { ServerConfigSchema } = await import(
@@ -838,6 +867,30 @@ await writeFile(
         consent_time_field: "source_updated_at",
         selection: { fields: true, resources: false },
       },
+      {
+        // The owner-side context cases' disposable stream. See DISPOSABLE_STREAM above.
+        name: "$DISPOSABLE_STREAM",
+        description: "Disposable records for the owner-side context cases.",
+        display: { label: "Disposable records" },
+        semantics: "mutable_state",
+        schema: {
+          \$schema: "https://json-schema.org/draft/2020-12/schema",
+          type: "object",
+          properties: {
+            id: { type: "string" },
+            label: { type: "string" },
+            event_at: { type: "string", format: "date-time" },
+            note: { type: "string" },
+            extra: { type: "string" },
+          },
+          required: ["id", "label"],
+          additionalProperties: false,
+        },
+        primary_key: ["id"],
+        cursor_field: "event_at",
+        consent_time_field: "event_at",
+        selection: { fields: true, resources: false },
+      },
     ],
     extensions: {},
   }),
@@ -872,7 +925,7 @@ const config = ServerConfigSchema.parse({
   server: { origin: \`http://127.0.0.1:\${PORT}\` },
   pdpp: {
     enabled: true,
-    declarationPaths: [declarationPath, resourcesDeclarationPath, selectionDeclarationPath, operatorDeclarationPath],
+    declarationPaths: [declarationPath, resourcesDeclarationPath, selectionDeclarationPath, operatorDeclarationPath, seedDeclarationPath],
     // A write names the method it goes through, and the server refuses one the
     // operator never configured for the source (method_inactive).
     // One method per declared source, id = the connector, as the server's own
@@ -884,6 +937,7 @@ const config = ServerConfigSchema.parse({
       { method_id: CONNECTOR_NOTES, declaration_path: resourcesDeclarationPath },
       { method_id: CONNECTOR_SELECTION, declaration_path: selectionDeclarationPath },
       { method_id: CONNECTOR_OPERATOR, declaration_path: operatorDeclarationPath },
+      { method_id: CONNECTOR_SEED, declaration_path: seedDeclarationPath },
     ],
     // expiring_widget is registered alongside CLIENT_ID and given an
     // operator-configured grantLifetimeSeconds. CLIENT_ID has none, so its
@@ -1328,6 +1382,15 @@ print(review["data"]["streams"][0]["instance_ids"][0])') ||
   ingest_stream "$owner_token" "$instance" "$GRANTED_STREAM" "$TOP_ARTISTS_COUNT" artists
   ingest_stream "$owner_token" "$instance" "$UNGRANTED_STREAM" "$SAVED_TRACKS_COUNT" tracks
   ingest_stream "$owner_token" "$instance" "$NO_TIME_STREAM" "$PLAYLISTS_COUNT" playlists
+  ingest_stream "$owner_token" "$instance" "$DISPOSABLE_STREAM" "$DISPOSABLE_COUNT" disposable
+  # The disposable stream's records are named in the target config by this instance handle.
+  {
+    printf 'export PDPP_VANA_DISPOSABLE_INSTANCE=%q\n' "$instance"
+    printf 'export PDPP_VANA_DISPOSABLE_COUNT=%q\n' "$DISPOSABLE_COUNT"
+  } | {
+    cat -- "$ENV_FILE"
+    cat
+  } | write_private "$ENV_FILE" || die "could not update $ENV_FILE with the disposable stream's instance"
   log "seeded $GRANTED_STREAM=$TOP_ARTISTS_COUNT $UNGRANTED_STREAM=$SAVED_TRACKS_COUNT $NO_TIME_STREAM=$PLAYLISTS_COUNT"
 
   seed_blobs "$owner_token" "$instance"
@@ -1425,7 +1488,7 @@ ingest_stream() {
 import json, sys
 instance, count, shape = sys.argv[1], int(sys.argv[2]), sys.argv[3]
 records = []
-month = {"artists": "01", "tracks": "02", "playlists": "03"}[shape]
+month = {"artists": "01", "tracks": "02", "playlists": "03", "disposable": "04"}[shape]
 for i in range(1, count + 1):
     ts = f"2026-{month}-{i:02d}T00:00:00Z"
     if shape == "artists":
@@ -1436,6 +1499,10 @@ for i in range(1, count + 1):
         data = {"id": f"trk_{i}", "title": f"Track {i}",
                 "artist": f"Artist {i}", "source_updated_at": ts}
         key = f"trk_{i}"
+    elif shape == "disposable":
+        data = {"id": f"disp_{i}", "label": f"Disposable {i}", "event_at": ts,
+                "note": f"Note {i}", "extra": f"Extra {i}"}
+        key = f"disp_{i}"
     else:
         # A COMPOUND key, sent as the component ARRAY rather than a
         # pre-encoded string. RS-1's clause is about how the server encodes a
