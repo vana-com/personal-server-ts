@@ -17,7 +17,8 @@ import { existsSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import type { AuthorizationOwnerChoice } from "@pdpp/conformance-suite";
+import { createHash, randomBytes } from "node:crypto";
+import type { AuthorizationOwnerChoice, EnvelopeConsentFixture } from "@pdpp/conformance-suite";
 import { CaseStop, stop } from "@pdpp/conformance-suite";
 import type { PageObservation } from "./vana-ps-page-read.ts";
 
@@ -247,7 +248,13 @@ function observeInPage(): PageObservation {
       timeExplanations[name] = text(element) as string;
     }
   }
+  const envelopeByStream: Record<string, string> = {};
+  for (const element of document.querySelectorAll('[data-testid^="pdpp-stream-envelope-"]')) {
+    const id = element.getAttribute("data-testid") ?? "";
+    envelopeByStream[id.slice("pdpp-stream-envelope-".length)] = text(element) as string;
+  }
   return {
+    envelope: { byStream: envelopeByStream, statement: text(find("pdpp-envelope-disclosure")) },
     accessMode: text(find("pdpp-access-mode")),
     accessEnds: text(find("pdpp-expires-at")),
     firstViewHeldDataLine: firstView ?? null,
@@ -767,4 +774,125 @@ export class OwnerPage {
       await browser?.close().catch(() => undefined);
     }
   }
+}
+
+/** What the envelope fixture needs from the run: the client, the source and the streams it asks for. */
+export interface EnvelopeConsentConfig {
+  readonly baseUrl: string;
+  readonly clientId: string;
+  /** A stream the review always grants; the owner's choice about the envelope never touches it. */
+  readonly controlStream: string;
+  readonly http: typeof fetch;
+  readonly page: OwnerPage;
+  readonly purposeCode: string;
+  readonly redirectUri: string;
+  /** The stream asked for with only its required field, so every other field is withheld. */
+  readonly restrictedField: string;
+  readonly restrictedStream: string;
+  readonly sourceId: string;
+}
+
+/**
+ * The envelope consent fixture, driven on Account's page. The review is opened with the control stream and the
+ * field-restricted stream; what the page says about the envelope is read from the page before approval; the owner's
+ * decision is the page's own: for an optional stream the owner's "Share this" choice, for a required stream approval
+ * or denial of the whole request. The client's outcome is read from the token it receives. Wiring (vana-personal-server.ts):
+ * `envelopeConsentFixture: vanaEnvelopeConsentFixture({ ...EnvelopeConsentConfig })`.
+ */
+export function vanaEnvelopeConsentFixture(config: EnvelopeConsentConfig): () => Promise<EnvelopeConsentFixture | null> {
+  const open = async (necessity: "optional" | "required", choice?: AuthorizationOwnerChoice) => {
+    const verifier = randomBytes(32).toString("base64url");
+    const outcome = await config.page.open(
+      {
+        client_id: config.clientId,
+        redirect_uri: config.redirectUri,
+        response_type: "code",
+        state: "synthetic-envelope-state",
+        code_challenge: createHash("sha256").update(verifier).digest("base64url"),
+        code_challenge_method: "S256",
+        authorization_details: [
+          {
+            type: "https://pdpp.dev/data-access",
+            source: { id: config.sourceId },
+            purpose_code: config.purposeCode,
+            access_mode: "continuous",
+            streams: [
+              { name: config.controlStream, fields: ["id"], necessity: "required" },
+              { name: config.restrictedStream, fields: [config.restrictedField], necessity },
+            ],
+          },
+        ],
+      },
+      choice
+    );
+    return outcome.kind === "review" ? { review: outcome.review, verifier } : null;
+  };
+  const redeem = async (location: string, verifier: string) => {
+    const code = new URL(location).searchParams.get("code");
+    if (!code) {
+      return { outcome: "denied", issuedToken: false } as const;
+    }
+    const response = await config.http(`${config.baseUrl}/pdpp/v1/token`, {
+      method: "POST",
+      headers: { "content-type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({
+        grant_type: "authorization_code",
+        code,
+        client_id: config.clientId,
+        redirect_uri: config.redirectUri,
+        code_verifier: verifier,
+      }).toString(),
+    });
+    const body = (await response.json().catch(() => undefined)) as Json | undefined;
+    const details = body?.authorization_details;
+    const entry = (Array.isArray(details) ? details[0] : undefined) as
+      | { grant?: { streams?: unknown }; streams?: unknown }
+      | undefined;
+    const streams = entry?.grant?.streams ?? entry?.streams;
+    if (response.status !== 200 || !Array.isArray(streams)) {
+      return { outcome: "denied", issuedToken: typeof body?.access_token === "string" } as const;
+    }
+    return {
+      outcome: "issued",
+      grantedStreams: (streams as { name?: unknown }[]).flatMap((stream) =>
+        typeof stream?.name === "string" ? [stream.name] : []
+      ),
+    } as const;
+  };
+  return async () => ({
+    controlStream: config.controlStream,
+    restrictedStream: config.restrictedStream,
+    openReview: async (necessity) => {
+      const opened = await open(necessity);
+      if (!opened) {
+        return null;
+      }
+      const envelope = opened.review.observed.envelope ?? { byStream: {}, statement: null };
+      const listed = envelope.byStream[config.restrictedStream] ?? "";
+      return {
+        // Read from the page the owner saw: the statement and the identifiers listed for the restricted stream.
+        disclosure: {
+          identifiesRecord: /record key/iu.test(listed) && /stream name/iu.test(listed),
+          explainsIdentifierRemainsWhenFieldWithheld:
+            /does not hide its value/iu.test(envelope.statement ?? "") &&
+            /outside the shared fields/iu.test(envelope.statement ?? ""),
+        },
+        decide: async (envelopeAccepted) => {
+          let review = opened;
+          if (!envelopeAccepted && necessity === "optional") {
+            // The owner's choice about an optional stream is its "Share this" control, set before approving.
+            const declined = await open(necessity, { streams: { [config.restrictedStream]: null } });
+            if (!declined) {
+              return { outcome: "denied", issuedToken: false };
+            }
+            review = declined;
+          }
+          const decision = await review.review.decide(envelopeAccepted || necessity === "optional" ? "approve" : "decline");
+          return decision.kind === "redirect"
+            ? await redeem(decision.location, review.verifier)
+            : { outcome: "denied", issuedToken: false };
+        },
+      };
+    },
+  });
 }

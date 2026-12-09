@@ -4,7 +4,9 @@
 // What the owner's consent page says, read from the page. Pure functions over text the page rendered: no browser,
 // no network. src/vana-ps-page.ts drives the browser and hands these functions the page's text.
 
-import type { AuthorizationReviewTerms, DisclosureStatement } from "@pdpp/conformance-suite";
+import type { AuthorizationReviewTerms, DisclosureStatement, SelectionFixture } from "@pdpp/conformance-suite";
+
+type DisclosureTemplate = NonNullable<SelectionFixture["disclosureTemplate"]>;
 
 type DisclosureFacet = NonNullable<DisclosureStatement["facet"]>;
 
@@ -14,6 +16,8 @@ export interface PageObservation {
   readonly accessMode: string | null;
   /** The text the page shows for when access ends (an instant), or null when the page shows none. */
   readonly accessEnds: string | null;
+  /** The envelope disclosure: the review's general statement and, per stream, the identifiers it lists as always sent. */
+  readonly envelope?: { readonly byStream: Readonly<Record<string, string>>; readonly statement: string | null };
   /** The first line under the stream summary, visible before any disclosure is opened. */
   readonly firstViewHeldDataLine: string | null;
   /** Each statement in the "After access ends" list, in page order. */
@@ -170,3 +174,66 @@ export function termsFromPage(
     },
   };
 }
+
+/** The retention sentence the product writes for a limit (`retentionLimit` in the held-data catalog). */
+function retentionSentence(days: number, onExpiry: "anonymize" | "delete"): string {
+  return `The app may keep each record for at most ${days} days after it first received it, then must ${
+    onExpiry === "anonymize" ? "make it non-identifiable or delete it" : "delete it"
+  }.`;
+}
+
+/**
+ * The wording Vana's final review uses, copied from the Personal Server's held-data message catalog
+ * (packages/core/src/pdpp/held-data-statements.ts, `finalReviewHeldDataStatements`, English). The sentences are the
+ * ones the page renders: the page shows the catalog's text and nothing else on these facets (see `FACET_PATTERNS`).
+ * Vana ships one language, so this is the only template. Wording that equates the duty with technical prevention does
+ * not exist in the catalog, so `preventionClaims` and `contradicting` are empty; the catalog's own sentence says the
+ * server cannot technically prevent onward disclosure and is listed as a non-prevention claim.
+ */
+export const VANA_DISCLOSURE_TEMPLATE: DisclosureTemplate = {
+  language: "en",
+  accepted: {
+    "keep-use-for-purpose": [
+      "After this access ends, the app may keep using the data it received for the approved purpose, unless you ask for deletion.",
+    ],
+    "no-retention-limit": [
+      "The app states no retention limit, so it may keep the data until it receives a deletion request.",
+    ],
+    "owner-can-decline-unlimited": ["You can decline a grant that states no retention limit."],
+    "deletion-any-time": ["You can ask for deletion at any time while the app may hold the data."],
+    "learns-on-answer": [
+      "The app learns of a deletion request you make here only when it next gets an answer from your server. It tries at least once a day while it runs, retries hourly after a failed try, and at least daily during a long outage.",
+    ],
+    "attempt-not-answer": ["A try is not an answer, and there is no maximum delivery delay."],
+    "not-running-does-not-check": [
+      "An app that is not running does not check, and learns of a deletion request only when it next runs and checks.",
+    ],
+    "outage-keeps-indefinitely": [
+      "If your server stops answering for good, the app may keep using the data for the approved purpose until its retention limit.",
+      "If your server stops answering for good, the app may keep using the data for the approved purpose with no time limit, because it states no retention limit.",
+    ],
+    "erasure-scope": [
+      "A deletion covers all data the app received under this grant, everything derived from it, and copies held by parties acting for the app and in backups, except learned model parameters, data made non-identifiable before the request, copies the app acquired independently under another grant, and copies the law requires it to keep.",
+    ],
+    "offered-deletion-instruction": [
+      "If the app offers deletion, choosing it inside the app binds the app at once as an instruction, but it is not instant physical deletion.",
+    ],
+    "independent-recipient-restriction": [
+      "This access does not allow the app to give your data to an independent recipient, such as a lender, adviser or another company that would use it for itself.",
+    ],
+    "processor-acting-for-client": [
+      "Parties that only process the data for the app, bound by the same duties, are not independent recipients.",
+    ],
+  },
+  contradicting: {},
+  preventionClaims: [],
+  nonPreventionClaims: [
+    "This is a duty of the app; your server cannot technically prevent onward disclosure of a copy the app already holds.",
+  ],
+  retention: [7, 30, 90, 365].flatMap((days) =>
+    (["delete", "anonymize"] as const).map((onExpiry) => ({
+      terms: { max_duration: `P${days}D`, on_expiry: onExpiry },
+      wording: [retentionSentence(days, onExpiry)],
+    }))
+  ),
+};
