@@ -37,6 +37,24 @@ conformance/test.sh            # all of test/*.test.ts
 conformance/test.sh --tsc
 ```
 
+## Measure one group
+
+`conformance/measure.sh` runs one group of cases (or `--full`) against a scratch copy of this checkout and says which
+outcomes moved. It builds the server from the scratch copy's HEAD (`PDPP_VANA_REF=self`), not from the pin in
+`suite.env`, so the lifecycle tests that need this branch's test clock can run.
+
+```sh
+conformance/measure.sh --out DIR (--group FILE | --full) [--suite-ref REF] [--suite-patch FILE] \
+  [--kit-ref REF] [--kit-patch FILE] [--before DIR]
+```
+
+`FILE` lists case ids (`legacy:<caseId>`, `family:<caseId>`), comma or line separated. The suite and the kit run in
+scratch worktrees (`~/code/pdpp/.worktrees/measure-<pid>`, `.worktrees/measure-<pid>` here) that the script removes;
+a patch is applied to the scratch copy only. It prints `id  before -> after  reason-code` per test and the counts
+that moved between unfinished (not-run, inconclusive, error) and finished (pass, fail, warning, not-applicable), and
+writes `DIR/measure.json`. If the commit the run built (`provenance.json`) is not the scratch HEAD it prints
+`VOID: built <x>, expected <y>` and exits 65. One measurement runs at a time (a lock names the holder; exit 75).
+
 ## How it fits together
 
 - `suite.env` pins three commits: the suite (`PDPP_SUITE_COMMIT`), the Personal Server under test

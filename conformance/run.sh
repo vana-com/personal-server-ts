@@ -12,6 +12,8 @@
 #   --suite DIR       use an existing PDPP checkout (dependencies installed) instead of fetching one
 #   --allow-unpinned  accept that --suite checkout at a commit other than suite.env's
 #   --account DIR     use an installed unity-surfaces checkout at ACCOUNT_COMMIT instead of fetching one
+#   --cases FILE      run only the cases listed in FILE (`legacy:<caseId>` / `family:<caseId>`, comma or line separated), the
+#                     suite's `--cases @FILE`
 #   --rerun-failed PACK  run again only what is still open in the evidence pack PACK (an earlier run's evidence/
 #                     directory) and write the merged run to this run's evidence/ (the suite's fix loop)
 #
@@ -42,6 +44,7 @@ suite_root=
 allow_unpinned=false
 account=
 rerun=
+cases=
 while (( $# )); do
   case "$1" in
     --out) out=${2:?}; shift 2 ;;
@@ -49,10 +52,12 @@ while (( $# )); do
     --allow-unpinned) allow_unpinned=true; shift ;;
     --account) account=${2:?}; shift 2 ;;
     --rerun-failed) rerun=${2:?}; shift 2 ;;
+    --cases) cases=${2:?}; shift 2 ;;
     *) printf 'Unsupported option: %s\n' "$1" >&2; exit 64 ;;
   esac
 done
 [[ -n "$out" ]] || { printf 'Usage: %s --out DIR [--suite DIR [--allow-unpinned]] [--account DIR]\n' "$0" >&2; exit 64; }
+[[ -z "$cases" ]] || { [[ -f "$cases" ]] || { printf 'No cases file at %s.\n' "$cases" >&2; exit 64; }; cases=$(cd "$(dirname "$cases")" && pwd)/$(basename "$cases"); }
 mkdir -p "$out"
 out=$(cd "$out" && pwd)
 [[ -z "$(ls -A "$out")" ]] || { printf 'The out directory %s is not empty.\n' "$out" >&2; exit 64; }
@@ -137,7 +142,7 @@ rc=0
     --pics "$out/pics.yaml" \
     --json "$out/report.json" --markdown "$out/report.md" \
     --assessment-json "$out/assessment.json" --assessment-markdown "$out/assessment.md" \
-    --evidence-pack "$out/evidence" ${rerun:+--rerun-failed "$rerun"} \
+    --evidence-pack "$out/evidence" ${rerun:+--rerun-failed "$rerun"} ${cases:+--cases "@$cases"} \
     > "$out/suite.stdout" 2> "$out/suite.stderr"
 ) || rc=$?
 
