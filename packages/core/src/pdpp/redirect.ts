@@ -158,3 +158,51 @@ export function validateRedirectUri(
  * caller and never as a redirect.
  */
 export const REDIRECT_FAILURES_ARE_NEVER_REDIRECTED = true as const;
+
+/**
+ * Construct only an OAuth denial, using the callback admitted when this
+ * authorization session opened. An unusable stored callback yields no target.
+ */
+export function authorizationRefusalRedirect(
+  admittedRedirectUri: string,
+  state: string | undefined,
+): string | null {
+  const redirect = normalize(admittedRedirectUri);
+  if (
+    !redirect ||
+    admittedRedirectUri.includes("#") ||
+    redirect.username ||
+    redirect.password ||
+    !(
+      redirect.protocol === "https:" ||
+      (redirect.protocol === "http:" && LOOPBACK_HOSTS.has(redirect.hostname))
+    )
+  ) {
+    return null;
+  }
+  // Never echo fields that could be mistaken for issued authority or private
+  // diagnostics. Do not rewrite the admitted callback into a different one.
+  if (
+    [
+      "code",
+      "access_token",
+      "id_token",
+      "refresh_token",
+      "token_type",
+      "expires_in",
+      "grant_id",
+      "handoff",
+      "results",
+      "iss",
+      "resource",
+      "error_description",
+      "error_uri",
+    ].some((key) => redirect.searchParams.has(key))
+  ) {
+    return null;
+  }
+  redirect.searchParams.set("error", "access_denied");
+  redirect.searchParams.delete("state");
+  if (state !== undefined) redirect.searchParams.set("state", state);
+  return redirect.toString();
+}
