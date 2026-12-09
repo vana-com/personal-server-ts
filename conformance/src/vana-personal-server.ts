@@ -15,6 +15,7 @@ import { SELECTION_FIXTURE } from "@pdpp/conformance-suite";
 import type { VanaPsConfig } from "./vana-ps-adapter.ts";
 import { VanaPsAdapter } from "./vana-ps-adapter.ts";
 import { vanaFamiliesWithSetup } from "./vana-ps-families.ts";
+import { vanaFieldRefusalFixture, withExcludedBlobs, withProjectionCaptures, withTimeBoundGrant } from "./vana-ps-blobhttp.ts";
 import { vanaOperatorHttpFixture } from "./vana-ps-http.ts";
 import { vanaClockFixtures, vanaLifecycleDeployment } from "./vana-ps-lifecycle.ts";
 import { vanaRecordOperatorFixture } from "./vana-ps-operator.ts";
@@ -153,6 +154,15 @@ export function createVanaTarget(configPath: string, env: NodeJS.ProcessEnv = pr
     redirectUri: config.redirectUri,
   });
   const purposeCode = config.purposeCode ?? "https://pdpp.dev/purpose/personalization";
+  const blobhttp = {
+    baseUrl: config.baseUrl,
+    clientId: config.clientId,
+    ...(config.operatorToken ? { operatorToken: config.operatorToken } : {}),
+    ownerBootstrapToken: config.ownerBootstrapToken,
+    purposeCode,
+    redirectUri: config.redirectUri,
+  };
+  const configuredBlobFixture = adapter.blobFixture.bind(adapter);
   // The envelope consent fixture is read from Account's page, so it exists only when the run drives that page.
   const envelope = page
     ? {
@@ -178,6 +188,8 @@ export function createVanaTarget(configPath: string, env: NodeJS.ProcessEnv = pr
   return Object.assign(adapter, {
     ...seed,
     ...envelope,
+    blobFixture: withExcludedBlobs(configuredBlobFixture),
+    fieldRefusalFixture: vanaFieldRefusalFixture(blobhttp),
     selectionCapabilitiesArePrivate,
     ...(applicability ? { applicability } : {}),
     teardown: async () => {
@@ -193,11 +205,17 @@ export function createVanaTarget(configPath: string, env: NodeJS.ProcessEnv = pr
     },
     families: clockedFamilies,
     lifecycleDeployment: vanaLifecycleDeployment(clocks?.open),
-    operatorHttpFixture: vanaOperatorHttpFixture({ baseUrl: config.baseUrl, browserOrigin: accountOrigin }),
-    recordOperatorFixture: vanaRecordOperatorFixture({
-      baseUrl: config.baseUrl,
-      ownerBootstrapToken: config.ownerBootstrapToken,
-    }),
+    operatorHttpFixture: withProjectionCaptures(
+      vanaOperatorHttpFixture({ baseUrl: config.baseUrl, browserOrigin: accountOrigin }),
+      blobhttp
+    ),
+    recordOperatorFixture: withTimeBoundGrant(
+      vanaRecordOperatorFixture({
+        baseUrl: config.baseUrl,
+        ownerBootstrapToken: config.ownerBootstrapToken,
+      }),
+      blobhttp
+    ),
     selectionFixture,
     setup: async () => {
       await prepare();

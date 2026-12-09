@@ -292,6 +292,9 @@ PLAYLISTS_COUNT=3
 # NO record in the granted stream.
 BLOB_STREAM="media"
 BLOB_MIME="image/jpeg"
+# A SIXTH stream of the same source for the two excluded-reference blob cases (RS-1): its records carry two blob
+# references, one granted and one the grant omits, and one record sits outside the window the window case freezes.
+BLOB_PAIR_STREAM="media_pairs"
 
 # A FIFTH stream, declared and seeded so the owner-side context cases have a stream whose every record is the
 # run's own. Each case that pages, syncs or deletes as the owner reads only the records the target config lists
@@ -538,6 +541,11 @@ write_boot_file() {
     write_private "$STATE_DIR/declarations/conformance-seed.json" ||
     die "could not write the seed fixture declaration"
 
+  # The field-refusal fixture's source (src/vana-ps-blobhttp.ts): one stream with three generated pdpp_fixture_ fields.
+  write_declaration "$CONFORMANCE_DIR/src/vana-ps-blobhttp.ts" vanaBlobHttpDeclaration |
+    write_private "$STATE_DIR/declarations/conformance-blobhttp.json" ||
+    die "could not write the field-refusal fixture declaration"
+
   # The state directory is caller-supplied, so it enters the TypeScript source as
   # a JSON string literal, never interpolated bare.
   local STATE_JSON
@@ -590,7 +598,7 @@ async function chooseLoopbackPort(): Promise<number> {
 const PORT = clockState ? await chooseLoopbackPort() : $PORT;
 if (clockState) {
   await mkdir(join(STATE, "declarations"));
-  for (const name of ["conformance-notes.json", "conformance-selection.json", "conformance-operator.json", "conformance-seed.json"])
+  for (const name of ["conformance-notes.json", "conformance-selection.json", "conformance-operator.json", "conformance-seed.json", "conformance-blobhttp.json"])
     await copyFile(join(MAIN_STATE, "declarations", name), join(STATE, "declarations", name));
 }
 
@@ -648,6 +656,7 @@ const SCOPES = [
   "spotify.$UNGRANTED_STREAM",
   "spotify.$NO_TIME_STREAM",
   "spotify.$BLOB_STREAM",
+  "spotify.$BLOB_PAIR_STREAM",
   "spotify.$DISPOSABLE_STREAM",
   "$DECLARATION_CONNECTOR.declarations",
 ];
@@ -696,6 +705,17 @@ const seedDeclarationPath = join(STATE, "declarations", "conformance-seed.json")
   }
 }
 
+// The field-refusal fixture's declaration, the same way: one scope row per stream.
+const blobhttpDeclarationPath = join(STATE, "declarations", "conformance-blobhttp.json");
+{
+  const { readFileSync } = await import("node:fs");
+  const blobhttp = JSON.parse(readFileSync(blobhttpDeclarationPath, "utf-8"));
+  const connector = blobhttp.source.id.split("/").filter(Boolean).pop();
+  for (const stream of blobhttp.streams) {
+    SCOPES.push(\`\${connector}.\${stream.name}\`);
+  }
+}
+
 // The connector of each declared source: the method id the server is configured with.
 const CONNECTOR_NOTES = JSON.parse(
   (await import("node:fs")).readFileSync(resourcesDeclarationPath, "utf-8")
@@ -708,6 +728,10 @@ const CONNECTOR_OPERATOR = JSON.parse(
 ).source.id.split("/").filter(Boolean).pop();
 const CONNECTOR_SEED = JSON.parse(
   (await import("node:fs")).readFileSync(seedDeclarationPath, "utf-8")
+).source.id.split("/").filter(Boolean).pop();
+
+const CONNECTOR_BLOBHTTP = JSON.parse(
+  (await import("node:fs")).readFileSync(blobhttpDeclarationPath, "utf-8")
 ).source.id.split("/").filter(Boolean).pop();
 
 const { ServerConfigSchema } = await import(
@@ -877,6 +901,45 @@ await writeFile(
         selection: { fields: true, resources: false },
       },
       {
+        // Two blob references per record, for the excluded-reference blob cases. See BLOB_PAIR_STREAM above.
+        name: "$BLOB_PAIR_STREAM",
+        description: "Seeded records with a granted and an ungranted blob reference, for conformance tests.",
+        display: { label: "Media pairs" },
+        semantics: "mutable_state",
+        schema: {
+          \$schema: "https://json-schema.org/draft/2020-12/schema",
+          type: "object",
+          properties: {
+            id: { type: "string" },
+            blob_ref: {
+              type: "object",
+              properties: {
+                blob_id: { type: "string" },
+                mime_type: { type: "string", const: "$BLOB_MIME" },
+              },
+              required: ["blob_id", "mime_type"],
+              additionalProperties: false,
+            },
+            blob_ref_alt: {
+              type: "object",
+              properties: {
+                blob_id: { type: "string" },
+                mime_type: { type: "string", const: "$BLOB_MIME" },
+              },
+              required: ["blob_id", "mime_type"],
+              additionalProperties: false,
+            },
+            source_updated_at: { type: "string", format: "date-time" },
+          },
+          required: ["id"],
+          additionalProperties: false,
+        },
+        primary_key: ["id"],
+        cursor_field: "source_updated_at",
+        consent_time_field: "source_updated_at",
+        selection: { fields: true, resources: false },
+      },
+      {
         // The owner-side context cases' disposable stream. See DISPOSABLE_STREAM above.
         name: "$DISPOSABLE_STREAM",
         description: "Disposable records for the owner-side context cases.",
@@ -934,7 +997,7 @@ const config = ServerConfigSchema.parse({
   server: { origin: \`http://127.0.0.1:\${PORT}\` },
   pdpp: {
     enabled: true,
-    declarationPaths: [declarationPath, resourcesDeclarationPath, selectionDeclarationPath, operatorDeclarationPath, seedDeclarationPath],
+    declarationPaths: [declarationPath, resourcesDeclarationPath, selectionDeclarationPath, operatorDeclarationPath, seedDeclarationPath, blobhttpDeclarationPath],
     // A write names the method it goes through, and the server refuses one the
     // operator never configured for the source (method_inactive).
     // One method per declared source, id = the connector, as the server's own
@@ -947,6 +1010,7 @@ const config = ServerConfigSchema.parse({
       { method_id: CONNECTOR_SELECTION, declaration_path: selectionDeclarationPath },
       { method_id: CONNECTOR_OPERATOR, declaration_path: operatorDeclarationPath },
       { method_id: CONNECTOR_SEED, declaration_path: seedDeclarationPath },
+      { method_id: CONNECTOR_BLOBHTTP, declaration_path: blobhttpDeclarationPath },
     ],
     // expiring_widget is registered alongside CLIENT_ID and given an
     // operator-configured grantLifetimeSeconds. CLIENT_ID has none, so its
@@ -1466,11 +1530,45 @@ PY
     die "ingest into $BLOB_STREAM failed"
   [ "$accepted" = "1" ] || die "ingest into $BLOB_STREAM accepted $accepted of 1 records"
 
+  # The two excluded-reference blobs (RS-1). Both are uploaded for real. The first is referenced only by
+  # pair_1.blob_ref_alt, a field the cases' grants omit; the second only by pair_old, whose consent time lies
+  # before the window the window case freezes. pair_1 also references the in-grant blob through blob_ref, so the
+  # grant still reads that blob (the positive control). Ids come from the upload answers, never from the server later.
+  local pair_alt window_outside pair_line pair_accepted
+  pair_alt=$(upload_blob "$owner_token" "$instance" "conformance-blob-pair-alt") ||
+    die "could not upload the projection-excluded blob"
+  window_outside=$(upload_blob "$owner_token" "$instance" "conformance-blob-window-outside") ||
+    die "could not upload the window-excluded blob"
+  # One ingest per record, one JSON array per line.
+  while IFS= read -r pair_line; do
+    pair_accepted=$(curl -fsS --connect-timeout 5 --max-time 60 -X POST "$BASE_URL/v1/streams/$BLOB_PAIR_STREAM/records/ingest?method=$INGEST_METHOD&binding_generation=1" \
+      -H "authorization: Bearer $owner_token" -H 'content-type: application/json' \
+      -d "$pair_line" | python3 -c 'import json,sys;print(json.load(sys.stdin)["accepted"])') ||
+      die "ingest into $BLOB_PAIR_STREAM failed"
+    [ "$pair_accepted" = "1" ] || die "ingest into $BLOB_PAIR_STREAM accepted $pair_accepted of 1 records"
+  done < <(python3 - "$instance" "$in_grant" "$pair_alt" "$window_outside" "$BLOB_MIME" <<'PY'
+import json, sys
+instance, in_grant, alt, outside, mime = sys.argv[1:6]
+def ref(blob_id):
+    return {"blob_id": blob_id, "mime_type": mime}
+for row in (
+    {"instance": instance, "key": "pair_1", "emitted_at": "2026-04-01T00:00:00Z",
+     "data": {"id": "pair_1", "blob_ref": ref(in_grant), "blob_ref_alt": ref(alt),
+              "source_updated_at": "2026-04-01T00:00:00Z"}},
+    {"instance": instance, "key": "pair_old", "emitted_at": "2025-06-01T00:00:00Z",
+     "data": {"id": "pair_old", "blob_ref": ref(outside), "source_updated_at": "2025-06-01T00:00:00Z"}},
+):
+    print(json.dumps([row]))
+PY
+  )
+
   {
     printf 'export PDPP_VANA_BLOB_ID=%q\n' "$in_grant"
     printf 'export PDPP_VANA_OUT_OF_GRANT_BLOB_ID=%q\n' "$out_of_grant"
     printf 'export PDPP_VANA_BLOB_SHA256=%q\n' "$digest"
     printf 'export PDPP_VANA_BLOB_SIZE=%q\n' "$size"
+    printf 'export PDPP_VANA_PAIR_ALT_BLOB_ID=%q\n' "$pair_alt"
+    printf 'export PDPP_VANA_WINDOW_OUTSIDE_BLOB_ID=%q\n' "$window_outside"
   } | {
     cat -- "$ENV_FILE"
     cat
