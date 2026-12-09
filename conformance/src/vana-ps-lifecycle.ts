@@ -29,6 +29,13 @@ import { VanaPsAdapter, type VanaPsConfig } from "./vana-ps-adapter.ts";
 import { launchVanaClockProcess, type VanaClockProcess } from "./vana-ps-clock-process.ts";
 import { vanaClientRoster, vanaLifecycleReads } from "./vana-ps-lifecycle-reads.ts";
 
+/**
+ * The product commit whose lines the declarations below cite (conformance/suite.env:10, PERSONAL_SERVER_COMMIT). The
+ * launcher exports PDPP_VANA_PRODUCT_COMMIT (scripts/vana-target.sh) only when the tree it built is exactly the
+ * requested ref; a declaration that cites lines at this commit applies to no other build.
+ */
+export const ASSESSED_PRODUCT_COMMIT = "fe4271e1a44edadb50b884a32acab82abb21f056";
+
 const CLOCK =
   "A separate, launcher-built Personal Server with a code-only clock. The current launch did not supply the disposable clock boot.";
 
@@ -51,13 +58,17 @@ const CLOCK =
  * Supplied: restartFromDurableHistory, the launcher's stop and start of the disposable server on its state directory.
  * What that restart is evidence of: a CLEAN stop. The boot's SIGTERM handler closes the listener and then runs the
  * product's own cleanup (conformance/scripts/vana-target.sh, the clock boot's `stop`), so the store is closed in an
- * orderly way before the new process opens it. A pass that rests on it shows only that acknowledged state survives a
- * clean close and reopen (continuity). It does NOT show that a terminal event was recorded durably BEFORE it was
- * acknowledged (Core 1816, 7.23-3; 7.18-1): that needs an interruption between the write and the acknowledgement, or
- * an unclean stop, and the kit adds no crash or fault hook. That persistence ordering stays an evidence gap
- * (crashAfterRetainingRevocation and failNextTerminalEvidenceWrite stay unsupplied, so those tests are not-run).
- * The suite maps the reopen case to 7.23-3 and 7.18-1 (src/requirements/matrix.ts:7542,9094); a reader must not
- * take that pass as the durability-before-acknowledgement finding.
+ * orderly way before the new process opens it. The observation is clean-reopen continuity: acknowledged state is
+ * still there after a clean close and reopen. It is NOT evidence that a terminal event was recorded durably BEFORE it
+ * was acknowledged (Core 1816, records 7.23-3 and 7.18-1): that ordering needs an interruption between the write and
+ * the acknowledgement, or an unclean stop, and the kit supplies no crash or fault hook. Durable-before-acknowledgement
+ * therefore stays unverified (not run), because the controls that would establish it stay unsupplied:
+ * crashAfterRetainingRevocation, failNextTerminalEvidenceWrite, failNextChildWrite, holdLifecycleRequest and
+ * observeChildWriteInterruption. The suite's report rolls a record up from ALL the cases the matrix names for it
+ * (report/requirements.ts rollUpClauseResult: a not-run case leaves the record not-run), and each of those cases is
+ * not-run here, so the clean reopen alone cannot make 7.23-3 or 7.18-1 pass. The matrix names the reopen case among
+ * the cases of both records (requirements/matrix.ts, 7.18-1 and 7.23-3); that mapping is the suite's, and a later run
+ * that supplies a fault control must not read the reopen case as the ordering finding.
  * Vana action (a product route the server lacks): owner history readback (no route returns the stored instruction
  * or report ledger in the suite's projection), security ending, request-time grant and token lifetimes, a
  * confidential client, and a second owner in one deployment. A read names no grant or client; the members in
@@ -65,7 +76,10 @@ const CLOCK =
  */
 
 /** The fixed-clock fixture is never borrowed from the main server. */
-export function vanaLifecycleDeployment(open?: LifecycleDeployment["open"]): LifecycleDeployment {
+export function vanaLifecycleDeployment(
+  open?: LifecycleDeployment["open"],
+  productCommit: string | undefined = process.env.PDPP_VANA_PRODUCT_COMMIT,
+): LifecycleDeployment {
   return {
     adapterId: "vana-personal-server",
     operationSurfaces: [
@@ -99,14 +113,18 @@ export function vanaLifecycleDeployment(open?: LifecycleDeployment["open"]): Lif
         supported: false,
         source: "packages/server/src/pdpp/replica-authorization.ts:175: read authority has no positive cache; the co-located RS calls resolveToken directly",
       },
-      // The authorization endpoint takes exactly one authorization detail (an array of any other length is refused
-      // invalid_authorization_details), and an access or refresh token binds one grant, so the server issues no
-      // multi-grant package. The worksheet answers `multi-grant-credentials` No (target.json:207).
-      // Lines are those of the assessed product pin fe4271e1a (conformance/suite.env:10), not of this branch.
-      packages: {
-        supported: false,
-        source: "personal-server-ts at the assessed pin fe4271e1a (conformance/suite.env:10): packages/core/src/pdpp-http/pdpp-auth.ts:954-963: the conditional `!Array.isArray(details) || details.length !== 1` refuses any authorization_details array that is not exactly one entry (400 invalid_authorization_details); packages/core/src/pdpp/tokens.ts:339-345: issueAccessToken binds the token to the single grant.grant_id, and tokens.ts:383-387: the token result carries that one grant in authorization_details; conformance/vana-personal-server.target.json:207: multi-grant-credentials answered false (explicit)",
-      },
+      // Declared only for the assessed build. The claim is narrow: at the assessed product commit, the authorization
+      // endpoint takes exactly one authorization detail and a token binds one grant, so the authorization-code and
+      // refresh issuance paths the kit exercises build no multi-grant package. It is not a claim about every
+      // possible package acquisition path. The suite reads it only as "do not run the package cases" (not run, never
+      // not applicable). Lines are those of the assessed product pin (conformance/suite.env:10), not of this branch,
+      // and the declaration is absent unless the launcher reports that exact commit for this run.
+      ...(productCommit === ASSESSED_PRODUCT_COMMIT && {
+        packages: {
+          supported: false,
+          source: `personal-server-ts at ${ASSESSED_PRODUCT_COMMIT.slice(0, 9)} (the launcher-reported commit of this run; conformance/suite.env:10), scope: the authorization-code and refresh issuance paths only: packages/core/src/pdpp-http/pdpp-auth.ts:954-963: the conditional \`!Array.isArray(details) || details.length !== 1\` refuses any authorization_details array that is not exactly one entry (400 invalid_authorization_details); packages/core/src/pdpp/tokens.ts:339-345: issueAccessToken binds the token to the single grant.grant_id, and tokens.ts:383-387: the token result carries that one grant in authorization_details; conformance/vana-personal-server.target.json:207: multi-grant-credentials answered false (explicit). Other package acquisition paths are not covered by this declaration.`,
+        },
+      }),
       "signed-blobs": {
         supported: false,
         source: "conformance/vana-personal-server.target.json: PICS item signed-blob-redirect answered false (explicit)",
@@ -561,14 +579,13 @@ function fixtureFor(process: VanaClockProcess, config: VanaPsConfig & { readonly
       const acknowledged = result.status === 200 && object(object(result.json).result).complete === true;
       // The owner's own reply names the instruction it recorded (packages/core/src/pdpp/lifecycle.ts:1385, the stored
       // instruction id and its acceptance time). It is reported only as the reply stated it.
-      // The reply's own request, status and body (the owner receipt) cannot be returned: the suite's ownerErase
-      // result has only `acknowledged` and `instruction` (harness/lifecycle-deployment.ts:353-360), and the reopen
-      // case cites no exchange of its own (tests/lifecycle-ordering.ts:217-240), so its pass carries only the last
-      // unaffected-grant read (tests/lifecycle-case.ts:116-136). Suite change needed to attach them.
+      // The owner's reply as the suite captured it (request shape, status, redacted body) is returned as `evidence`,
+      // so a case that decides on the owner's acknowledgement can cite it (suite patch Flead-suite.patch).
       const erasure = object(object(result.json).erasure);
       const acceptedAt = ms(erasure.requested_at);
       return {
         acknowledged,
+        evidence: [result.evidence],
         ...(acknowledged && typeof erasure.instruction_id === "string" && acceptedAt !== undefined && {
           instruction: { id: erasure.instruction_id, acceptedAt },
         }),
