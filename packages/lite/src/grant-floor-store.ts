@@ -14,6 +14,8 @@
  * never reads as "no floor", which would let the next raise lower it.
  */
 import {
+  createGrantAuthenticity,
+  type GrantAuthenticityPort,
   decodeFloor,
   encodeFloor,
   maxFloor,
@@ -77,4 +79,23 @@ export function createStateStoreGrantFloorStore(
       }
     },
   };
+}
+
+/**
+ * The grant authenticity port for a PS-Lite host that builds its own
+ * `dataReadPolicyPorts` (Web, Mobile): durable floors in the host's state
+ * store, and this server's identity key as the one accepted delegate.
+ * Hosts must not use an in-memory floor store (config 05: rollback after a
+ * reload) or the test double.
+ */
+export function createPsLiteGrantAuthenticity(options: {
+  stateStore: Pick<PsLiteStateStore, "get" | "set">;
+  gatewayConfig: Parameters<typeof createGrantAuthenticity>[0]["gatewayConfig"];
+  serverAddress?: string;
+}): GrantAuthenticityPort {
+  return createGrantAuthenticity({
+    gatewayConfig: options.gatewayConfig,
+    delegates: options.serverAddress ? [options.serverAddress] : [],
+    floors: createStateStoreGrantFloorStore(options.stateStore),
+  });
 }

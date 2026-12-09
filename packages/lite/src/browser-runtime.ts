@@ -1,6 +1,5 @@
 import { createIndexedDbLitePdppPersistence } from "./pdpp-persistence.js";
-import { createGrantAuthenticity } from "@opendatalabs/personal-server-ts-core/grants";
-import { createStateStoreGrantFloorStore } from "./grant-floor-store.js";
+import { createPsLiteGrantAuthenticity } from "./grant-floor-store.js";
 import { withStrictMcpGrantRegistration } from "@opendatalabs/personal-server-ts-core/mcp";
 import { accountStorageModeFor } from "@opendatalabs/personal-server-ts-core/api";
 import { accountStorageModeOf } from "@opendatalabs/personal-server-ts-core/sync/account-mode";
@@ -568,13 +567,13 @@ export async function createIndexedDbPsLiteRuntime(
         // The owner's signature on the gateway row decides, not the row
         // (spec/grant-read/). This server's identity key also signs grants
         // it creates (MCP approvals), so it is the one accepted delegate.
-        grantAuthenticity: createGrantAuthenticity({
+        grantAuthenticity: createPsLiteGrantAuthenticity({
+          stateStore,
           gatewayConfig: {
             chainId: config.gateway.chainId,
             contracts: config.gateway.contracts,
           },
-          delegates: serverSigner.address ? [serverSigner.address] : [],
-          floors: createStateStoreGrantFloorStore(stateStore),
+          serverAddress: serverSigner.address,
         }),
         runtimeAvailability,
       },

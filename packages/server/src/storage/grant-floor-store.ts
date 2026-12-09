@@ -49,7 +49,16 @@ export function createSqliteGrantFloorStore(
       return read(key(owner, granteeId));
     },
     async raise(owner, granteeId, floor) {
-      return merge.immediate(key(owner, granteeId), floor);
+      const k = key(owner, granteeId);
+      // Fast path, no write lock: the stored floor already contains this
+      // offer, so the merge would change nothing. Deciding on this read is
+      // still linearizable: floors only grow, so the read is the merge's
+      // result at the moment it was taken.
+      const cur = read(k);
+      if (cur && encodeFloor(maxFloor(cur, floor)) === encodeFloor(cur)) {
+        return cur;
+      }
+      return merge.immediate(k, floor);
     },
   };
 }

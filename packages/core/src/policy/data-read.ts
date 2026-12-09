@@ -212,12 +212,6 @@ export async function verifyDataReadPolicy(
 }
 
 /**
- * The gateway row is untrusted. Before any field of it is believed, the
- * owner's signature over it must check, and its version must not be older
- * than what this server has already seen. Runs before the liveness check so
- * that a revoked row still teaches the server its revocation version.
- */
-/**
  * The gateway's builder row is untrusted too: without this check the gateway
  * alone would decide that the request signer IS the grantee, and could pair
  * any key with a genuine owner-signed grant.
@@ -236,6 +230,12 @@ async function assertBuilderAuthentic(
   await ports.grantAuthenticity.assertBuilderSigned(builder, signer);
 }
 
+/**
+ * The gateway row is untrusted. Before any field of it is believed, the
+ * owner's signature over it must check, and its version must not be older
+ * than what this server has already seen. Runs before the liveness check so
+ * that a revoked row still teaches the server its revocation version.
+ */
 async function assertGrantAuthentic(
   grant: GatewayGrantResponse,
   input: { grantId?: string; serverOwner: `0x${string}` },
@@ -423,6 +423,14 @@ export async function resolveDataListGrantScopes(
   }
   const scopes = new Set<string>();
   for (const grant of grants) {
+    // Rows for other grantees can never authorize this builder; skip them
+    // before the signature check (one ecrecover and one floor update each).
+    if (
+      typeof (grant as { granteeId?: unknown })?.granteeId === "string" &&
+      grant.granteeId.toLowerCase() !== builder.id.toLowerCase()
+    ) {
+      continue;
+    }
     // Gateway rows are untrusted runtime data. One that lacks the fields the
     // checks below read can't authorize anything, so it is skipped like any
     // other non-matching grant instead of aborting the whole listing.
