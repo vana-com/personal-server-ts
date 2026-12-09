@@ -236,7 +236,8 @@ function createSeed(config: VanaSeedConfig, http: Fetch) {
   const issueClient = async (
     owner: string,
     instances: readonly Instance[],
-    fields: readonly string[]
+    fields: readonly string[],
+    also: readonly { readonly name: string; readonly fields: readonly string[] }[] = []
   ): Promise<Client | null> => {
     const authorizeRequest = { method: "POST", url: `${base}/pdpp/v1/authorize` };
     const submitted = await adapterStep(
@@ -257,7 +258,10 @@ function createSeed(config: VanaSeedConfig, http: Fetch) {
                 source: { id: VANA_SEED_SOURCE_ID },
                 purpose_code: config.purposeCode,
                 access_mode: "continuous",
-                streams: [{ name: VANA_SEED_STREAM, fields: [...fields], instance_ids: instances.map(({ id }) => id) }],
+                streams: [
+                  { name: VANA_SEED_STREAM, fields: [...fields], instance_ids: instances.map(({ id }) => id) },
+                  ...also.map((extra) => ({ name: extra.name, fields: [...extra.fields], instance_ids: instances.map(({ id }) => id) })),
+                ],
               },
             ],
           }),
