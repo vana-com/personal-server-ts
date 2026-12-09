@@ -66,9 +66,11 @@ const NO_PROCESSING_PERMISSION: Evidence = [
       "The duty concerns the time by which processing stops that the AS shows the owner, so it arises only for an AS that supports a processing permission.",
   },
   {
-    source: `${PS} packages/core/src/pdpp-http/pdpp-auth.ts:495-499 and packages/core/src/pdpp/public-validation.ts:58-68`,
+    source:
+      `${PS}, the assessed product pin (conformance/suite.env:10), packages/core/src/pdpp-http/pdpp-auth.ts:491-495 (discovery) ` +
+      "and packages/core/src/pdpp/public-validation.ts:62-68 (the list) and 430-447 (validation)",
     observation:
-      "The AS publishes pdpp_processing_permissions_supported from SUPPORTED_PROCESSING_PERMISSIONS, which is the empty list, so it supports no processing permission and shows the owner no processing stop time.",
+      "At that pin, discovery publishes pdpp_processing_permissions_supported from SUPPORTED_PROCESSING_PERMISSIONS (pdpp-auth.ts:491-495), which is the empty list (public-validation.ts:62-68), and validation refuses any processing permission not in that list as unsupported (public-validation.ts:430-447). So the AS supports no processing permission and shows the owner no processing stop time. These lines are those of the pin, not of the kit's branch head.",
   },
   {
     source: "conformance/vana-personal-server.target.json:196",

@@ -49,6 +49,15 @@ const CLOCK =
  *   stageSingleUseCode, issuePackage                       need restore snapshots (captureMain) to be useful, and no
  *                                                          ordinary route stages an unredeemed single-use code
  * Supplied: restartFromDurableHistory, the launcher's stop and start of the disposable server on its state directory.
+ * What that restart is evidence of: a CLEAN stop. The boot's SIGTERM handler closes the listener and then runs the
+ * product's own cleanup (conformance/scripts/vana-target.sh, the clock boot's `stop`), so the store is closed in an
+ * orderly way before the new process opens it. A pass that rests on it shows only that acknowledged state survives a
+ * clean close and reopen (continuity). It does NOT show that a terminal event was recorded durably BEFORE it was
+ * acknowledged (Core 1816, 7.23-3; 7.18-1): that needs an interruption between the write and the acknowledgement, or
+ * an unclean stop, and the kit adds no crash or fault hook. That persistence ordering stays an evidence gap
+ * (crashAfterRetainingRevocation and failNextTerminalEvidenceWrite stay unsupplied, so those tests are not-run).
+ * The suite maps the reopen case to 7.23-3 and 7.18-1 (src/requirements/matrix.ts:7542,9094); a reader must not
+ * take that pass as the durability-before-acknowledgement finding.
  * Vana action (a product route the server lacks): owner history readback (no route returns the stored instruction
  * or report ledger in the suite's projection), security ending, request-time grant and token lifetimes, a
  * confidential client, and a second owner in one deployment. A read names no grant or client; the members in
@@ -93,9 +102,10 @@ export function vanaLifecycleDeployment(open?: LifecycleDeployment["open"]): Lif
       // The authorization endpoint takes exactly one authorization detail (an array of any other length is refused
       // invalid_authorization_details), and an access or refresh token binds one grant, so the server issues no
       // multi-grant package. The worksheet answers `multi-grant-credentials` No (target.json:207).
+      // Lines are those of the assessed product pin fe4271e1a (conformance/suite.env:10), not of this branch.
       packages: {
         supported: false,
-        source: "packages/core/src/pdpp-http/pdpp-auth.ts:959-968: authorize refuses any authorization_details array that is not exactly one entry; packages/core/src/pdpp/tokens.ts:339-345,385-387: an access token binds one grant and the token result carries that one grant; conformance/vana-personal-server.target.json:207: multi-grant-credentials answered false (explicit)",
+        source: "personal-server-ts at the assessed pin fe4271e1a (conformance/suite.env:10): packages/core/src/pdpp-http/pdpp-auth.ts:954-963: the conditional `!Array.isArray(details) || details.length !== 1` refuses any authorization_details array that is not exactly one entry (400 invalid_authorization_details); packages/core/src/pdpp/tokens.ts:339-345: issueAccessToken binds the token to the single grant.grant_id, and tokens.ts:383-387: the token result carries that one grant in authorization_details; conformance/vana-personal-server.target.json:207: multi-grant-credentials answered false (explicit)",
       },
       "signed-blobs": {
         supported: false,
@@ -551,6 +561,10 @@ function fixtureFor(process: VanaClockProcess, config: VanaPsConfig & { readonly
       const acknowledged = result.status === 200 && object(object(result.json).result).complete === true;
       // The owner's own reply names the instruction it recorded (packages/core/src/pdpp/lifecycle.ts:1385, the stored
       // instruction id and its acceptance time). It is reported only as the reply stated it.
+      // The reply's own request, status and body (the owner receipt) cannot be returned: the suite's ownerErase
+      // result has only `acknowledged` and `instruction` (harness/lifecycle-deployment.ts:353-360), and the reopen
+      // case cites no exchange of its own (tests/lifecycle-ordering.ts:217-240), so its pass carries only the last
+      // unaffected-grant read (tests/lifecycle-case.ts:116-136). Suite change needed to attach them.
       const erasure = object(object(result.json).erasure);
       const acceptedAt = ms(erasure.requested_at);
       return {

@@ -1093,6 +1093,9 @@ const listener = await listenHttpServer({
 
 if (clockState) {
   let stopping = false;
+  // A clean stop: the listener closes, then the product's own cleanup runs. A restart through this path
+  // shows clean close-and-reopen continuity only. It is not a crash and does not show that a terminal event
+  // was written durably before it was acknowledged (Core 1816); the kit has no crash or fault hook.
   const stop = () => {
     if (stopping) return;
     stopping = true;
