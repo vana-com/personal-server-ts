@@ -17,6 +17,7 @@ import { VanaPsAdapter } from "./vana-ps-adapter.ts";
 import { vanaFamiliesWithSetup } from "./vana-ps-families.ts";
 import { vanaInapplicable } from "./vana-ps-inapplicable.ts";
 import { vanaOperatorHttpFixture } from "./vana-ps-http.ts";
+import { vanaHostedClientIdentity } from "./vana-ps-hosted-identity.ts";
 import { vanaClockFixtures, vanaLifecycleDeployment } from "./vana-ps-lifecycle.ts";
 import { vanaRecordOperatorFixture } from "./vana-ps-operator.ts";
 import { OwnerPage, vanaEnvelopeConsentFixture } from "./vana-ps-page.ts";
@@ -144,7 +145,7 @@ export function createVanaTarget(configPath: string, env: NodeJS.ProcessEnv = pr
   const roleManifest = env.PDPP_VANA_ROLE_MANIFEST;
   const clocks = clockBoot && roleManifest &&
     resolve(clockBoot) === resolve(dirname(roleManifest), "pdpp-conformance-clock-boot.mts")
-      ? vanaClockFixtures(clockBoot, config)
+      ? vanaClockFixtures(clockBoot, { ...config, ...(typeof otherClientId === "string" && otherClientId ? { otherClientId } : {}) })
       : undefined;
   const clockedFamilies = clocks && families.tokens
     ? { ...families, tokens: { ...families.tokens, openOwnerLifecycle: clocks.openOwner } }
@@ -198,8 +199,18 @@ export function createVanaTarget(configPath: string, env: NodeJS.ProcessEnv = pr
     http: fetch,
     ...(config.operatorToken ? { operatorToken: config.operatorToken } : {}),
   });
+  // Documents for URL-hosted client identities are served through a public HTTPS tunnel when the launch names one.
+  const hosted = vanaHostedClientIdentity({
+    baseUrl: config.baseUrl,
+    ownerToken: () => adapter.ownerToken(),
+    purposeCode,
+    sourceId: config.sourceId,
+    stream: { name: stream.name, fields: stream.fields },
+    tunnelCommand: env.PDPP_VANA_CLIENT_DOCUMENT_TUNNEL,
+  });
   return Object.assign(adapter, {
     ...seed,
+    ...hosted.members,
     ...views,
     projectionMeaningFixture: vanaProjectionMeaningFixture({ baseUrl: config.baseUrl, clientId: config.clientId, ownerBootstrapToken: config.ownerBootstrapToken, redirectUri: config.redirectUri, sourceId: VANA_SEED_SOURCE_ID }),
     resourceReferenceFixture: vanaResourceReferenceFixture(seedKit),
@@ -212,9 +223,13 @@ export function createVanaTarget(configPath: string, env: NodeJS.ProcessEnv = pr
         await clocks?.close();
       } finally {
         try {
-          await page?.close();
+          await hosted.close();
         } finally {
-          await teardown();
+          try {
+            await page?.close();
+          } finally {
+            await teardown();
+          }
         }
       }
     },
