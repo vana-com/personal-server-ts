@@ -522,7 +522,14 @@ export function parseEndRequest(
   const invalid = (why: string) =>
     new RunIntakeError("invalid_request", `end: ${why}`);
   if (!isPlainObject(body)) throw invalid("body must be an object");
-  const { finish, streams, checkpoints, lastBatch, provenFullStreams } = body;
+  const {
+    finish,
+    streams,
+    checkpoints,
+    lastBatch,
+    finished,
+    provenFullStreams,
+  } = body;
   if (
     finish !== "completed" &&
     finish !== "certified_failed_done" &&
@@ -554,5 +561,16 @@ export function parseEndRequest(
       provenFullStreams.some((s) => typeof s !== "string"))
   )
     throw invalid("provenFullStreams must be strings");
+  if (
+    finished !== undefined &&
+    (!Array.isArray(finished) ||
+      finished.some(
+        (s, i) =>
+          typeof s !== "string" ||
+          !declaredStreams.includes(s) ||
+          finished.indexOf(s) !== i,
+      ))
+  )
+    throw invalid("finished must be unique declared stream names");
   return body as unknown as EndRequest;
 }

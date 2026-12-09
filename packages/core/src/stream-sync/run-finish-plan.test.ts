@@ -127,6 +127,13 @@ describe("parseEndRequest", () => {
     expect(parseEndRequest(body, ["items"])).toBe(body);
   });
 
+  it("accepts an empty or declared finished list", () => {
+    for (const finished of [[], ["items"]]) {
+      const withFinished = { ...body, finished };
+      expect(parseEndRequest(withFinished, ["items"])).toBe(withFinished);
+    }
+  });
+
   it.each([
     [
       "the old outcome body",
@@ -148,6 +155,9 @@ describe("parseEndRequest", () => {
     ["checkpoints as a list", { ...body, checkpoints: [] }],
     ["no lastBatch", { ...body, lastBatch: undefined }],
     ["proven streams not strings", { ...body, provenFullStreams: [1] }],
+    ["finished not a list", { ...body, finished: "items" }],
+    ["finished with an undeclared stream", { ...body, finished: ["other"] }],
+    ["finished with a duplicate", { ...body, finished: ["items", "items"] }],
   ])("refuses %s", (_, bad) => {
     expect(() => parseEndRequest(bad, ["items"])).toThrow(
       expect.objectContaining({ code: "invalid_request" }),
