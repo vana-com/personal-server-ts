@@ -1197,16 +1197,26 @@ launch_manifest_matches() {
   [ "$(git -C "$RUN_DIR" rev-parse HEAD 2>/dev/null)" = "$recorded_head" ] || return 1
 }
 
-# The owner address of this launch's wallet key, computed in a separate node process from the key the launcher
-# generated, using the viem the product's own install put in $RUN_DIR (the boot file imports the same "viem/accounts"
-# from the same tree). It is evidence the server did not supply. Prints the lowercased address, or nothing when viem does not
-# resolve or the key is not a key: then the kit supplies no private subject.
+# The owner address of this launch's wallet key, computed from the key the launcher generated with node's own
+# secp256k1 and keccak-256 (node:crypto), in a separate process run outside the product tree: no module from the
+# assessed product's install is loaded. It is evidence the server did not supply. Prints the lowercased address, or
+# nothing when the key is not a 32-byte hex key, node lacks keccak-256 or secp256k1, or the result is not a strict
+# lowercase 20-byte address: then the kit supplies no private subject and those cases stay Not run.
 derive_owner_address() {
   [ -n "${PDPP_VANA_OWNER_KEY:-}" ] || return 0
-  (cd "$RUN_DIR" && node --input-type=module -e '
-    import { privateKeyToAccount } from "viem/accounts";
-    process.stdout.write(privateKeyToAccount(process.env.PDPP_VANA_OWNER_KEY).address.toLowerCase());
-  ' 2>/dev/null) || true
+  local derived
+  derived=$(cd / && PDPP_VANA_OWNER_KEY="$PDPP_VANA_OWNER_KEY" node --input-type=module -e '
+    import { createECDH, createHash } from "node:crypto";
+    const key = process.env.PDPP_VANA_OWNER_KEY ?? "";
+    if (!/^0x[0-9a-fA-F]{64}$/.test(key)) process.exit(0);
+    const ecdh = createECDH("secp256k1");
+    ecdh.setPrivateKey(Buffer.from(key.slice(2), "hex"));
+    const publicKey = ecdh.getPublicKey(null, "uncompressed").subarray(1);
+    process.stdout.write("0x" + createHash("keccak-256").update(publicKey).digest("hex").slice(-40));
+  ' 2>/dev/null) || return 0
+  if [[ "$derived" =~ ^0x[0-9a-f]{40}$ ]]; then
+    printf '%s' "$derived"
+  fi
 }
 
 # target.env is meant for `eval`, so every value goes through printf %q: a token
@@ -1221,9 +1231,12 @@ write_target_env() {
       printf 'export PDPP_VANA_OWNER_ADDRESS=%q\n' "$owner_address"
       printf 'export PDPP_VANA_OWNER_KEY=%q\n' "$PDPP_VANA_OWNER_KEY"
     fi
-    # The address computed from the key outside the server (derive_owner_address). Written only when it exists.
+    # The address computed from the key outside the server (derive_owner_address). When there is none, the line
+    # unsets it, so eval in a shell that kept an earlier launch's value cannot carry that stale subject into this run.
     if [ -n "$derived_address" ]; then
       printf 'export PDPP_VANA_OWNER_ADDRESS_DERIVED=%q\n' "$derived_address"
+    else
+      printf 'unset PDPP_VANA_OWNER_ADDRESS_DERIVED\n'
     fi
     printf 'export PDPP_VANA_TARGET_VERSION=%q\n' "$target_version"
     # The operator credential, exported rather than committed for the same
