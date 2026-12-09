@@ -62,7 +62,7 @@ export const VANA_SECOND_CONNECTION_ID = "conn_5f0d3c1e-8a47-4b6e-9c2d-7e1a4b9f3
 export const VANA_RESOURCES_LIMITS: readonly string[] = [
   "The family's source holds two connections: the owner's own and a second one the family registers through the owner connection route (PUT /pdpp/connections/{id}). Each holds its own seeded records, so a grant can name either instance or both.",
   "The family seeds its own fixture through the owner ingest and blob routes and restores it before each case.",
-  "submitRecord sends the exact RECORD envelope to the owner ingest route (POST /v1/streams/{stream}/records/ingest) and returns that exchange. The route answers {accepted, unchanged, rejected[]}; the returned body carries those counts as records_accepted (accepted plus unchanged) and records_rejected (the length of rejected), which is the only change made to the product's reply.",
+  "submitRecord sends the exact RECORD envelope to the owner ingest route (POST /v1/streams/{stream}/records/ingest) and returns that exchange. The route answers {accepted, unchanged, rejected[]}; the returned body adds records_accepted (the product's accepted) and records_rejected (the length of its rejected list); unchanged is not counted, so a re-delivery that stored nothing reads as neither.",
   "openRecordReads returns this family itself, reseeded before it opens and again when it closes. The records are the server's one store, so the isolation is that the cases run one at a time and each restores the fixture; no second store or second credential set exists.",
   "Sampled: every blob's media type is one the run uploaded (text/plain for the family blob, image/jpeg for the configured blob), so a pass on 4.10-1 or 8.L2367a shows the server returns a well-formed type it was given, not that it refuses an invalid one.",
   "Sampled: the fixture's frozen field floor is its primary key id alone, so a pass on 4.3-1, 8.L2223b or RS-30c shows the floor kept for a key field only.",
@@ -765,10 +765,13 @@ export function vanaResources(config: VanaResourcesConfig, http: Fetch = fetch):
     if (reply.status < 200 || reply.status >= 300 || !Array.isArray(answered.rejected)) {
       return reply;
     }
-    const taken =
-      (typeof answered.accepted === "number" ? answered.accepted : 0) +
-      (typeof answered.unchanged === "number" ? answered.unchanged : 0);
-    return { ...reply, json: { ...answered, records_accepted: taken, records_rejected: answered.rejected.length } };
+    // The suite reads `records_accepted` and `records_rejected` (tests/resource-family-producer.ts, `counts`). The
+    // product's `accepted` and `rejected[]` mean the same, so they are reported under those names. `unchanged` (a
+    // re-delivery that stored nothing) is neither, so it is left in the body as the product gave it and not counted.
+    return {
+      ...reply,
+      json: { ...answered, records_accepted: answered.accepted, records_rejected: answered.rejected.length },
+    };
   };
 
   const openRecordReads = async () => {

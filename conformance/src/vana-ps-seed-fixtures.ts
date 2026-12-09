@@ -526,3 +526,44 @@ export function vanaSeedFixtures(config: VanaSeedConfig, http: Fetch = fetch) {
     sparseProjectionFixture,
   };
 }
+
+/** Record ids the launcher seeds into each spotify stream (scripts/vana-target.sh `ingest_stream`), keyed by stream. */
+const LAUNCHER_SEEDED_IDS: Readonly<Record<string, readonly string[]>> = {
+  top_artists: ["art_1", "art_2", "art_3", "art_4", "art_5"],
+  saved_tracks: ["trk_1", "trk_2", "trk_3"],
+  media: ["med_1"],
+  conformance_disposable: ["disp_1", "disp_2", "disp_3", "disp_4", "disp_5", "disp_6"],
+};
+
+/**
+ * The records a client grant sees in a launcher-seeded stream, for `IssuedGrant.beginningSyncInventory`. The ids are
+ * the ones the launcher wrote, never read from the server; the client's handle for the owner's one instance comes
+ * from the server's introspection bindings of the grant's own token. Only for a grant with no resources list or time
+ * window on the stream, which then sees every seeded record. Undefined when the stream is not launcher-seeded or the
+ * token binds anything but one handle for it.
+ */
+export function vanaBeginningSyncInventory(config: VanaSeedConfig, sourceId: string, http: Fetch = fetch) {
+  const base = config.baseUrl.replace(/\/$/u, "");
+  return async (accessToken: string, stream: string) => {
+    const ids = LAUNCHER_SEEDED_IDS[stream];
+    const owner = await mintOwnerToken(base, config.ownerBootstrapToken, sourceId, http);
+    if (!(ids && owner)) {
+      return undefined;
+    }
+    const response = await http(`${base}/pdpp/v1/introspect`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${owner}`, "content-type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({ token: accessToken }).toString(),
+    });
+    const bindings = object(await response.json().catch(() => undefined)).pdpp_instance_bindings;
+    const handles = new Set(
+      (Array.isArray(bindings) ? bindings : [])
+        .map(object)
+        .filter((binding) => binding.stream === stream && binding.source_id === sourceId)
+        .map((binding) => binding.instance_id)
+        .filter((handle): handle is string => typeof handle === "string")
+    );
+    const [handle] = [...handles];
+    return handles.size === 1 && handle ? { stream, records: ids.map((id) => ({ id, instanceId: handle })) } : undefined;
+  };
+}
