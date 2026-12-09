@@ -46,6 +46,7 @@ import { vanaResources } from "./vana-ps-resources.ts";
 import { seedVanaSelectionFixture, vanaSelectionDeclaration, vanaSelectionTimeType } from "./vana-ps-selection.ts";
 import { vanaDeclarationBindings } from "./vana-ps-declare.ts";
 import { vanaEligibility } from "./vana-ps-eligibility.ts";
+import { vanaSecondInstance } from "./vana-ps-a1-kitdisp.ts";
 import { vanaSelectionDeclarationHooks } from "./vana-ps-selection-declarations.ts";
 import { vanaRenderHooks } from "./vana-ps-render.ts";
 
@@ -1196,11 +1197,18 @@ export function vanaFamiliesWithSetup(
       });
     },
   });
+  const secondInstance = vanaSecondInstance({
+    baseUrl: config.baseUrl,
+    http,
+    ownerBearer: (sourceId) => ownerBearer(config, http, sourceId),
+    makeEligible: () => eligibility.controls.setEligibility("eligible"),
+  });
   // Without the operator credential no revision can be published; the members are then left unsupplied.
   const publishing = config.operatorToken !== undefined;
   const authorization = authorizationFamily(config, http, sessions, selection, {
     ...declarations.controls,
     ...eligibility.controls,
+    ...secondInstance.controls,
     ...(publishing ? published.controls : {}),
   });
   // A case that revised the selection source's declaration leaves it revised; undo that before the next case runs.
@@ -1257,6 +1265,7 @@ export function vanaFamiliesWithSetup(
     selectionFixture: async () => {
       if (selection.failure === undefined) {
         await eligibility.restore();
+        await secondInstance.restore();
       }
       return await vanaSelectionFixture(config, http, () => selection.instance, sessions, declarations.selectionFacts,
         { ...(publishing ? published.hooks : {}), ...render?.selection })();
