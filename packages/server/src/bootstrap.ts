@@ -321,6 +321,8 @@ export interface ServerContext {
 }
 
 export interface CreateServerOptions {
+  /** Host-supplied PDPP protocol clock. Defaults to system time. */
+  now?: () => Date;
   /**
    * Where the account-mode module keeps its per-owner records. Default: files
    * under the storage root, outside the data database. Tests inject a store.
@@ -1727,6 +1729,7 @@ async function bootstrapServer(
     devToken,
     accessToken,
     tokenStore,
+    ...(options?.now && { now: options.now }),
   });
 
   // The replication door, once per boot and before any record store opens.
@@ -1897,6 +1900,7 @@ async function bootstrapServer(
     const chain = createDesign2ChainGrants({
       store: pdppAuth.store,
       logger,
+      ...(options?.now && { now: options.now }),
       ready:
         pdppRecords && serverOwner && serverAccount && serverSigner
           ? {

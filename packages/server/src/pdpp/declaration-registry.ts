@@ -104,6 +104,7 @@ export interface OpenDeclarationRegistryOptions {
    * recent one.
    */
   seed?: { sourceId: string; document: string }[];
+  now?: () => Date;
 }
 
 export function openDeclarationRegistry(
@@ -114,6 +115,7 @@ export function openDeclarationRegistry(
   migrateSchema(db);
 
   const supported = new Set(options.supportedConnectors);
+  const now = options.now ?? (() => new Date());
 
   function accept(
     document: string,
@@ -212,7 +214,7 @@ export function openDeclarationRegistry(
         parsed.snapshot.digest,
         JSON.stringify(parsed.snapshot),
         document,
-        new Date().toISOString(),
+        now().toISOString(),
         admission,
       );
     })();

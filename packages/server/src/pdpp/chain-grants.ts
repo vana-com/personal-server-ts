@@ -1621,6 +1621,7 @@ export function streamSyncScopeBindings(input: {
 export function createDesign2ChainGrants(input: {
   store: PdppAuthStore;
   logger: Logger;
+  now?: () => Date;
   /** Why chain grants are unavailable, for the fail-closed pair (`ready: null`). */
   unavailableReason?: string;
   ready: {
@@ -1738,6 +1739,7 @@ export function createDesign2ChainGrants(input: {
     },
     signGrantRegistration: ready.signGrantRegistration,
     logger: input.logger,
+    ...(input.now && { now: input.now }),
     ...(ready.retryBackoffMs !== undefined && {
       retryBackoffMs: ready.retryBackoffMs,
     }),
