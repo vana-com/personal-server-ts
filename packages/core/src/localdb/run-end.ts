@@ -430,11 +430,15 @@ export function createRunEndStore(deps: LocalSyncDeps): RunEndStore {
         let updateRequired = false;
         const outcome = plan.outcome;
         const retry = outcome === "retry_pending";
-        // A retryable skip makes the whole run a retry, even when its outcome
-        // is partial because other streams were covered.
-        const retryableSkip = Object.values(req.streams).some(
+        const observations = Object.values(req.streams);
+        const retryableSkip = observations.some(
           (stream) => stream.retryableSkip,
         );
+        // A detail retry also prevents whole-stream certification, without
+        // changing the narrower skip-based checkpoint policy below.
+        const hasRetryableWork =
+          retryableSkip ||
+          observations.some((stream) => stream.detailGap === "retryable");
         for (const stream of streams) {
           if (stream.local_primary_key === null) {
             throw new Error("Missing local stream state");
@@ -454,7 +458,7 @@ export function createRunEndStore(deps: LocalSyncDeps): RunEndStore {
             (isCovered ? stream.deletes : 0);
           const full =
             !retry &&
-            !retryableSkip &&
+            !hasRetryableWork &&
             isCovered &&
             stream.full_read === 1 &&
             (outcome === "succeeded" ||

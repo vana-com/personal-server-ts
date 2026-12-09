@@ -206,6 +206,17 @@ streams and their state dependencies (run end's held-dependency guard on
 retry path, whose `retryCanSave` saves a checkpoint without
 `checkpointDecision`.
 
+### Checkpoint after a dropped staged delete
+
+`NoCursorPastDroppedDelete` checks that no run whose explicit staged delete
+was dropped at `End` also saved its cursor. All four TODAY/PROPOSED inventory
+and checkpoint-window configurations check it. `R4-m13.cfg` isolates this
+invariant: it lets an accepted completed end save its cursor even when the
+end is held. An admitted delete on one key and upsert on another can then be
+followed by a held end that accepts the upsert, drops the delete, and saves
+the cursor. This mutant is expected to fail `NoCursorPastDroppedDelete`; the
+complete-head results above do not include this check.
+
 ### Source matrix and remaining other causes
 
 Paths are relative to packages/core/src unless qualified otherwise.
