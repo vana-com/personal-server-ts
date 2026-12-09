@@ -117,6 +117,16 @@ const NO_RECORD_EVIDENCE: Evidence = [
   },
 ];
 
+/** The record-evidence evidence plus the serializers behind every record the resource server returns. */
+const NO_EVIDENCE_ITEMS: Evidence = [
+  ...NO_RECORD_EVIDENCE,
+  {
+    source: `${PS} packages/core/src/api/pdpp-records-list.ts:121-163`,
+    observation:
+      "servedRecordJson builds every record and tombstone the resource server returns (list, change feed and single-record reads: pdpp-records.ts:764, :795, :1560, pdpp-records-list.ts:73) from object, id, instance_id, stream, data, emitted_at and owner-only preview labels; it adds no `evidence` member, and no other `object: \"record\"` serializer exists in packages/core/src, packages/server/src or packages/lite/src. A resource server that serves no evidence item has none to carry an id, refs, a delivery rule or a disclosure decision for.",
+  },
+];
+
 /** Core 1433: a globally resolvable `subject.id` is offered only on owner choice; Vana never offers that choice. */
 const NO_OWNER_CHOSEN_IDENTIFIER: Evidence = [
   {
@@ -133,6 +143,86 @@ const NO_OWNER_CHOSEN_IDENTIFIER: Evidence = [
     source: `${PS} packages/core/src/pdpp/issuance.ts:362-376`,
     observation:
       "Issuance sets the grant's `subject.id` to the pairwise id and records `subject_identifier.kind` as `pairwise`; no code path reads an owner-chosen identifier.",
+  },
+];
+
+/** Core 231: only live passthrough is bounded by the upstream grant; Vana answers every downstream read from its own copy. */
+const NO_LIVE_PASSTHROUGH: Evidence = [
+  {
+    source: "PDPP Core spec-core.md:231",
+    observation:
+      "The upstream-grant bound applies \"when the personal server does not hold a copy and reads from the platform to fulfill a downstream request\"; a server that always answers from a copy it holds never meets the condition.",
+  },
+  {
+    source: `${PS} packages/core/src/pdpp-http/pdpp-records.ts:1382-1437 and :1439-1589`,
+    observation:
+      "The stream list and single-record handlers read through listPdppRecords / reads(context).getRecord / the linked record query, all over the server's own database; neither handler, nor pdpp-records-list.ts:575-620, contains a network call to a platform or a connector invocation.",
+  },
+  {
+    source: `${PS} packages/core/src/localdb/source-record-reader.ts:69-91`,
+    observation:
+      "A grant read of a stream the server holds no copy of returns nothing (`if (!selected) return undefined`) or fails with CursorExpiredError (`if (!before) throw`); it never falls through to a read from the source platform. Records enter only through the ingest routes (pdpp-records.ts:1710, :1870), not on a downstream read.",
+  },
+  {
+    source: "conformance/vana-personal-server.target.json:204",
+    observation: "The worksheet answers `live-passthrough` No (source: explicit).",
+  },
+];
+
+/** Core 1126, 1144 and the worksheet: no processing permission is advertised or issued, so no detail or grant carries one. */
+const NO_PROCESSING_PERMISSIONS: Evidence = [
+  {
+    source: "PDPP Core spec-core.md:1126, 1144",
+    observation:
+      "Closed issuance: the AS rejects a detail with an unsupported `processing_permissions` value and never advertises or grants a permission whose defining contract it does not implement; the duties of consent, binding and AI-training review arise only for a detail or grant that carries one.",
+  },
+  {
+    source: `${PS} packages/core/src/pdpp/public-validation.ts:62-68`,
+    observation:
+      "SUPPORTED_PROCESSING_PERMISSIONS is the empty list: Core's only identifier, `https://pdpp.dev/processing/ai_training`, is \"Reserved and unsupported until that profile is published\".",
+  },
+  {
+    source: `${PS} packages/core/src/pdpp/public-validation.ts:430-447 and packages/core/src/pdpp-http/pdpp-auth.ts:1117-1126`,
+    observation:
+      "POST /authorize (the only authorization entry point, pdpp-auth.ts:890) runs validatePublicDetail before any review session is opened; any non-empty `processing_permissions` is not in the supported list and is refused with `invalid_authorization_details`, so no review, approval artifact, grant, token result or introspection result ever holds a permission.",
+  },
+  {
+    source: `${PS} packages/core/src/pdpp-http/pdpp-auth.ts:497-499`,
+    observation: "Discovery publishes `pdpp_processing_permissions_supported` as the empty list.",
+  },
+  {
+    source: "unity-surfaces 0e717e0465 apps/account/src/lib/pdpp-consent/par-request.ts:160, 201, 239",
+    observation:
+      "The Account's pushed-request route, in front of the server, also refuses a request or detail that carries `processing_permissions`.",
+  },
+  {
+    source: "conformance/vana-personal-server.target.json:196",
+    observation: "The worksheet answers `processing-permissions` No (source: explicit).",
+  },
+];
+
+/** Core 1234: Vana's authorization entry points are all owner-authenticated or interactive; none is a noninteractive request. */
+const NO_NONINTERACTIVE_REQUEST: Evidence = [
+  {
+    source: "PDPP Core spec-core.md:1232-1234",
+    observation:
+      "The error duty applies to a noninteractive authorization request that cannot proceed without owner authentication or review, an entry point only an AS that supports one has.",
+  },
+  {
+    source: `${PS} packages/core/src/pdpp-http/pdpp-auth.ts:890-1126`,
+    observation:
+      "The only route that starts an authorization is POST /authorize, a JSON call that needs an authenticated owner session (`currentSubjectId`, 401 otherwise) and opens a review session that only the owner's later approve or deny (pdpp-auth.ts:1398, :1659) can finish. It reads no `prompt` or other no-interaction parameter, and no route in packages/core/src/pdpp-http/pdpp-auth.ts or packages/server/src registers a front-channel GET /authorize, a device flow or a prompt=none path.",
+  },
+  {
+    source: `${PS} packages/server/src/routes/pdpp-auth-privacy.md:20`,
+    observation:
+      "The privacy record Core AS item 55 requires lists pushed authorization requests, noninteractive requests and front-channel GET /authorize as \"not offered by this AS\" (the pushed request is the Account's, below).",
+  },
+  {
+    source:
+      "unity-surfaces 0e717e0465 apps/account/src/app/pdpp/authorize/page.tsx:1-12 and apps/account/src/lib/pdpp-consent/par-request.ts",
+    observation:
+      "The Account's PDPP consent page is reached only with a pushed `request_uri` and always signs the owner in and walks them through consent; nothing under apps/account/src/app/api/pdpp or apps/account/src/lib/pdpp-consent reads `prompt`, `login_required` or `interaction_required`. The Account's /oauth/authorize is Vana sign-in (Hydra), not PDPP authorization.",
   },
 ];
 
@@ -162,6 +252,11 @@ const ROW = (recordId: string, coreLine: number, condition: string, evidence: Ev
 
 const GRANTORS = "An authorization server that issues a grant with `grantors`";
 const REPRESENTATIVES = "when representatives approved on the subject's behalf";
+const NONINTERACTIVE = "When a noninteractive request cannot proceed without owner authentication or review";
+const OWN_DETAIL = "a processing permission in its own detail";
+const PERMISSION_DETAIL = "For a detail that carries a processing permission";
+const AI_TRAINING_DETAIL = "A detail that carries the AI training permission";
+const TRAINING_GRANT = "every grant carrying the AI training permission";
 
 /** The conditions below are the record's own, word for word; the suite refuses a declaration that differs. */
 export const vanaInapplicable: readonly DeclaredInapplicability[] = [
@@ -223,4 +318,39 @@ export const vanaInapplicable: readonly DeclaredInapplicability[] = [
   ROW("RS-25c", 2604, "When it attaches `freshness`", NO_FRESHNESS),
   ROW("RS-25d", 2604, "When it attaches `freshness`", NO_FRESHNESS),
   ROW("RS-25e", 2604, "When it attaches `freshness`", NO_FRESHNESS),
+  ROW(
+    "3.0-1",
+    231,
+    "when the personal server does not hold a copy and reads from the platform to fulfill a downstream request",
+    NO_LIVE_PASSTHROUGH
+  ),
+  ROW("4.7-2", 416, "MAY carry an `evidence` member", NO_EVIDENCE_ITEMS),
+  ROW("4.7-4", 416, "MAY carry an `evidence` member", NO_EVIDENCE_ITEMS),
+  ROW("4.7-11", 416, "MAY carry an `evidence` member", NO_EVIDENCE_ITEMS),
+  ROW("4.7-24", 416, "MAY carry an `evidence` member", NO_EVIDENCE_ITEMS),
+  ROW("4.7-27", 457, "only when that decision is independent of hidden data", NO_EVIDENCE_ITEMS),
+  ROW("RS-28b", 457, "decide per record whether to deliver an item", NO_EVIDENCE_ITEMS),
+  ROW("6.12-26", 1234, NONINTERACTIVE, NO_NONINTERACTIVE_REQUEST),
+  ROW("6.12-27", 1234, NONINTERACTIVE, NO_NONINTERACTIVE_REQUEST),
+  ROW("6.8-20", 1154, OWN_DETAIL, NO_PROCESSING_PERMISSIONS),
+  ROW("6.8-21", 1154, OWN_DETAIL, NO_PROCESSING_PERMISSIONS),
+  ROW("6.8-22", 1154, OWN_DETAIL, NO_PROCESSING_PERMISSIONS),
+  ROW("6.8-22-mn", 1154, OWN_DETAIL, NO_PROCESSING_PERMISSIONS),
+  ROW("6.8-23", 1154, "each permission as a distinct, labeled term", NO_PROCESSING_PERMISSIONS),
+  ROW("6.8-25", 1156, "the exact permission set", NO_PROCESSING_PERMISSIONS),
+  ROW("6.L1156-1", 1156, "If the set changes after review, including by removal", NO_PROCESSING_PERMISSIONS),
+  ROW("6.9-2", 1164, "a grant carrying `https://pdpp.dev/processing/ai_training`", NO_PROCESSING_PERMISSIONS),
+  ROW("6.10-2", 1172, AI_TRAINING_DETAIL, NO_PROCESSING_PERMISSIONS),
+  ROW("6.10-3", 1172, AI_TRAINING_DETAIL, NO_PROCESSING_PERMISSIONS),
+  ROW("6.10-4", 1172, TRAINING_GRANT, NO_PROCESSING_PERMISSIONS),
+  ROW("6.10-5", 1172, TRAINING_GRANT, NO_PROCESSING_PERMISSIONS),
+  ROW("6.10-6", 1172, TRAINING_GRANT, NO_PROCESSING_PERMISSIONS),
+  ROW("6.16-14", 1282, "any processing permissions", NO_PROCESSING_PERMISSIONS),
+  ROW("AS-36a", 2552, PERMISSION_DETAIL, NO_PROCESSING_PERMISSIONS),
+  ROW("AS-36b", 2552, PERMISSION_DETAIL, NO_PROCESSING_PERMISSIONS),
+  ROW("AS-36c", 2552, "on an AI training detail", NO_PROCESSING_PERMISSIONS),
+  ROW("AS-36d", 2552, PERMISSION_DETAIL, NO_PROCESSING_PERMISSIONS),
+  ROW("AS-36e", 2552, PERMISSION_DETAIL, NO_PROCESSING_PERMISSIONS),
+  ROW("AS-36f", 2552, "every training grant", NO_PROCESSING_PERMISSIONS),
+  ROW("AS-36g", 2552, "On the approval surface for an AI training detail", NO_PROCESSING_PERMISSIONS),
 ];
