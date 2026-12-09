@@ -28,6 +28,7 @@ import { pdppRequest, ProductAnswer, requestCore, stop } from "@pdpp/conformance
 import { VanaPsAdapter, type VanaPsConfig } from "./vana-ps-adapter.ts";
 import { launchVanaClockProcess, type VanaClockProcess } from "./vana-ps-clock-process.ts";
 import { vanaClientRoster, vanaLifecycleReads } from "./vana-ps-lifecycle-reads.ts";
+import { reestablishAfterRestore } from "./vana-ps-reestablish.ts";
 import { stageSingleUseCode, storeSnapshotMembers } from "./vana-ps-store-restore-hook.ts";
 
 const CLOCK =
@@ -49,7 +50,8 @@ const CLOCK =
  *                                                          fault injection at a chosen write
  *   issuePackage                                           a multi-grant package credential (not offered)
  * Supplied: restartFromDurableHistory, the launcher's stop and start of the disposable server on its state directory.
- * Supplied (operator controls): captureMain and restoreMain (the launcher stops the server, copies or puts back its
+ * Supplied (operator controls): reestablishAfterRestore (the owner's POST /pdpp/v1/owner/lifecycle/reestablish after a
+ * restore), captureMain and restoreMain (the launcher stops the server, copies or puts back its
  * own store file, and starts it) and stageSingleUseCode (an ordinary authorize and owner approval). The credential
  * storage evidence (capturedLifecycleDuties) is not supplied: a separate throwaway server's store cannot be tied to the
  * assessed build and configuration, so 7-1718-0 stays not run.
@@ -622,6 +624,8 @@ function fixtureFor(process: VanaClockProcess, config: VanaPsConfig & { readonly
     // actions, not an independent per-grant instruction ledger or a security-ending view.
     // Operator controls: stop, put back an earlier copy of the server's own store file, start (vana-ps-store-restore-hook.ts).
     ...storeSnapshotMembers(process),
+    // The owner's re-establishment of the restored history over its ordinary route (vana-ps-reestablish.ts).
+    ...reestablishAfterRestore({ baseUrl: process.baseUrl, ownerToken: () => adapter.ownerToken() }),
     stageSingleUseCode: stageSingleUseCode({
       baseUrl: process.baseUrl,
       clientId: process.clientId,
