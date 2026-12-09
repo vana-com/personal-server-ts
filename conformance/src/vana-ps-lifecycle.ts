@@ -42,13 +42,13 @@ const CLOCK =
  *   stageIssuance                                          a second unredeemed exchange for an already-issued
  *                                                          grant: the one code of a grant is redeemed when it is issued
  *   securityRevoke                                         no owner route ends a grant for security
- *   restartFromDurableHistory, freezeLifecycleReplica,     neither the clock process nor the launcher has a way to
- *   compactLifecycleHistory                                restart the server on its store, hold a stale replica or compact
+ *   freezeLifecycleReplica, compactLifecycleHistory        no way to hold a stale replica or compact the history
  *   holdLifecycleRequest                                   pauses a request after it arrives and before its authority decision
  *   crashAfterRetainingRevocation, failNextTerminalEvidenceWrite, failNextChildWrite
  *                                                          fault injection at a chosen write
  *   stageSingleUseCode, issuePackage                       need restore snapshots (captureMain) to be useful, and no
  *                                                          ordinary route stages an unredeemed single-use code
+ * Supplied: restartFromDurableHistory, the launcher's stop and start of the disposable server on its state directory.
  * Vana action (a product route the server lacks): owner history readback (no route returns the stored instruction
  * or report ledger in the suite's projection), security ending, request-time grant and token lifetimes, a
  * confidential client, and a second owner in one deployment. A read names no grant or client; the members in
@@ -89,6 +89,13 @@ export function vanaLifecycleDeployment(open?: LifecycleDeployment["open"]): Lif
       "introspection-cache": {
         supported: false,
         source: "packages/server/src/pdpp/replica-authorization.ts:175: read authority has no positive cache; the co-located RS calls resolveToken directly",
+      },
+      // The authorization endpoint takes exactly one authorization detail (an array of any other length is refused
+      // invalid_authorization_details), and an access or refresh token binds one grant, so the server issues no
+      // multi-grant package. The worksheet answers `multi-grant-credentials` No (target.json:207).
+      packages: {
+        supported: false,
+        source: "packages/core/src/pdpp-http/pdpp-auth.ts:959-968: authorize refuses any authorization_details array that is not exactly one entry; packages/core/src/pdpp/tokens.ts:339-345,385-387: an access token binds one grant and the token result carries that one grant; conformance/vana-personal-server.target.json:207: multi-grant-credentials answered false (explicit)",
       },
       "signed-blobs": {
         supported: false,
@@ -171,7 +178,8 @@ function fixtureFor(process: VanaClockProcess, config: VanaPsConfig & { readonly
   const adapterFor = (clientId: string) => new VanaPsAdapter({
     baseUrl: process.baseUrl,
     clientId,
-    ownerBootstrapToken: process.ownerBootstrapToken,
+    // Read at each use: a restart gives the server a new boot credential.
+    get ownerBootstrapToken() { return process.ownerBootstrapToken; },
     redirectUri: process.redirectUri,
     sourceId: process.sourceId,
     capabilities: config.capabilities,
@@ -371,6 +379,8 @@ function fixtureFor(process: VanaClockProcess, config: VanaPsConfig & { readonly
     now: process.now,
     advanceTo: process.advanceTo,
     close: process.close,
+    // The launcher's own stop and start of the disposable server on its state directory (vana-ps-clock-process.ts).
+    restartFromDurableHistory: process.restart,
     issue: async (options) => {
       if (options.clientAuthentication === "confidential")
         throw stop.control("lifecycleDeployment.issue.identity", "A separately provisioned confidential client in this fixture");
@@ -538,7 +548,17 @@ function fixtureFor(process: VanaClockProcess, config: VanaPsConfig & { readonly
       const result = await ownerPost("/pdpp/v1/owner/grants/erasure", {
         grant_id: grantId, advance: timing === "at-end",
       });
-      return { acknowledged: result.status === 200 && object(object(result.json).result).complete === true };
+      const acknowledged = result.status === 200 && object(object(result.json).result).complete === true;
+      // The owner's own reply names the instruction it recorded (packages/core/src/pdpp/lifecycle.ts:1385, the stored
+      // instruction id and its acceptance time). It is reported only as the reply stated it.
+      const erasure = object(object(result.json).erasure);
+      const acceptedAt = ms(erasure.requested_at);
+      return {
+        acknowledged,
+        ...(acknowledged && typeof erasure.instruction_id === "string" && acceptedAt !== undefined && {
+          instruction: { id: erasure.instruction_id, acceptedAt },
+        }),
+      };
     },
     // RFC 7009 on the server's ordinary client route. The throwaway server's one client is public.
     revokeToken: async (token, hint, options) => {
