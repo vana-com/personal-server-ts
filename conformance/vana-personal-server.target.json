@@ -163,7 +163,7 @@
   "expiryFixture": {
     "clientId": "expiring_widget",
     "redirectUri": "https://app.example.com/callback",
-    "grantLifetimeSeconds": 3,
+    "grantLifetimeSeconds": 20,
     "stream": "media",
     "expectedRecord": { "id": "med_1", "caption": "Seeded media record" }
   },
