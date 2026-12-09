@@ -52,4 +52,3 @@ test("the seeded default cast places each named record once, so the member is su
   const result = vanaOwnerExportRecords(cast, stored, records, new Set(records.map(seededKey)));
   assert.deepEqual(result, { [primary]: [cast.records.blobbed, cast.records.secondOnly] });
 });
-});
