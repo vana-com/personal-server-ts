@@ -487,10 +487,10 @@ function ownerReview(config: VanaFamilyConfig, http: Fetch, sessions: SessionSou
           try {
             return JSON.parse(outcome.body) as unknown;
           } catch {
-            return undefined;
+            return outcome.body;
           }
         })(),
-        request: { method: "GET", url: `${new URL(location).origin}${new URL(location).pathname}` },
+        request: { method: outcome.method, url: outcome.url },
       });
     }
     const { review: shownByPage } = outcome;
