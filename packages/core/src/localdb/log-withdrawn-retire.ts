@@ -1,5 +1,8 @@
 import type { LocalSyncDeps } from "./deps.js";
-import type { StreamLogAcceptance } from "./log-replication-evidence.js";
+import {
+  sameHash,
+  type StreamLogAcceptance,
+} from "./log-replication-evidence.js";
 
 /**
  * The owner deleted the control of a cutover successor whose genesis the
@@ -34,13 +37,16 @@ export async function retireWithdrawnSuccessor(
   if (
     result.kind !== "receipt" ||
     result.receipt.disposition?.kind !== "history_only" ||
+    !sameHash(result.receipt.attemptId, genesis.attemptId) ||
     !(await replication.verifyReceipt(result.receipt)) ||
     !(await replication.verifyFinality(result.receipt))
   )
     return;
   await deps.db.batch([
     {
-      sql: "UPDATE log_cutovers SET erased_at_version=? WHERE lifetime=? AND erased_at_version IS NULL",
+      // Published too: until it is, the legacy view of a deleted connection
+      // would stay readable on a device that never published the successor.
+      sql: "UPDATE log_cutovers SET erased_at_version=?, published=1 WHERE lifetime=? AND erased_at_version IS NULL",
       params: [version, lifetime],
     },
   ]);

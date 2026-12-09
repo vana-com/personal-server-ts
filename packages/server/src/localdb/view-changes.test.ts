@@ -137,6 +137,7 @@ const dropReplicationSchema = [
   ...[
     "log_custody_closed",
     "log_custody_inventory",
+    "log_carry_streams",
     "log_cutovers",
     "log_attachment_refs",
     "log_owner_suppression",

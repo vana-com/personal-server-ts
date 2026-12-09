@@ -47,7 +47,7 @@ export function custodyInventoryIn(db: SqlDriver) {
     async confirmErased(lifetime: string, version: number): Promise<void> {
       await db.batch([
         {
-          sql: "UPDATE log_cutovers SET erased_at_version=? WHERE lifetime=? AND erased_at_version IS NULL",
+          sql: "UPDATE log_cutovers SET erased_at_version=?, published=1 WHERE lifetime=? AND erased_at_version IS NULL",
           params: [version, lifetime],
         },
       ]);

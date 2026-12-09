@@ -1,6 +1,7 @@
 import type { SqlReader, SqlStatement } from "./driver.js";
 import { pinGenesisCursorHorizon } from "./log-cutover-cursors.js";
 import type { StreamLogAcceptance } from "./log-replication-evidence.js";
+import { ELIGIBLE_CHANGE } from "./publication-work.js";
 
 /**
  * Publish a staged successor in the transaction that installs its verified
@@ -39,11 +40,36 @@ export async function publishSuccessor(
 export function withdrawSuccessor(successor: string): SqlStatement {
   return {
     sql: `UPDATE log_cutovers SET published=0
-      WHERE lifetime=? AND published=1 AND json_extract(acceptance,'$.cutover') IS NOT NULL
+      WHERE lifetime=? AND published=1 AND carry_mark IS NULL
+        AND json_extract(acceptance,'$.cutover') IS NOT NULL
         AND NOT EXISTS (SELECT 1 FROM log_final_slots s
           WHERE s.connection_id=log_cutovers.lifetime AND s.position=1)
         AND NOT EXISTS (SELECT 1 FROM log_preview_segments p
           WHERE p.connection_id=log_cutovers.lifetime AND p.position=1)`,
+    params: [successor],
+  };
+}
+
+/**
+ * A cutover successor whose genesis was finalized as history only stands for
+ * nothing: the legacy view stays the one complete view until this device's
+ * carry of the legacy fold is in the log. That is when the last change it owes
+ * (`carry_mark`) is acknowledged, which the apply does as the carrying round
+ * is final. Every device carries, so every device has its own signal. Run it
+ * after the commit's acknowledgements, in the same batch.
+ */
+export function completeCarry(successor: string): SqlStatement {
+  return {
+    sql: `UPDATE log_cutovers SET published=1
+      WHERE lifetime=? AND published=0 AND carry_mark IS NOT NULL
+        AND NOT EXISTS (
+          SELECT 1 FROM record_changes
+          JOIN stream_state s ON s.connection_id=record_changes.connection_id
+            AND s.stream=record_changes.stream
+          WHERE record_changes.connection_id=log_cutovers.lifetime
+            AND record_changes.seq<=log_cutovers.carry_mark
+            AND record_changes.seq>s.publish_watermark
+            AND ${ELIGIBLE_CHANGE})`,
     params: [successor],
   };
 }

@@ -918,6 +918,17 @@ END`,
     `UPDATE log_cutovers SET published=1 WHERE lifetime IS NOT NULL
        AND EXISTS (SELECT 1 FROM log_final_slots s WHERE s.connection_id=log_cutovers.lifetime)`,
   ],
+  // A successor whose genesis was finalized as history only is read once this
+  // device's carry of the legacy fold is final (`carry_mark`: the last change
+  // the carry owes). A carried stream says it is complete only on the round
+  // that closes it (`log_carry_streams`: whether the fold it carries is).
+  [
+    "ALTER TABLE log_cutovers ADD COLUMN carry_mark INTEGER",
+    `CREATE TABLE log_carry_streams (
+      connection_id TEXT NOT NULL, stream TEXT NOT NULL,
+      complete INTEGER NOT NULL CHECK(complete IN (0,1)),
+      PRIMARY KEY (connection_id, stream)) WITHOUT ROWID`,
+  ],
 ];
 
 export const LOG_APPLY_JOURNAL_VERSION =

@@ -275,6 +275,8 @@ const MAX_ATTEMPTS = 5;
 const KEYS_PER_QUERY = rowsPerStatement(1, 4);
 
 type StreamRow = LocalStream & {
+  /** A carried fold's completeness (`rebaseCutoverPending`); `null` for any other stream. */
+  carry_complete: number | null;
   stream: string;
   key_types: string | null;
   /**
@@ -1562,6 +1564,8 @@ async function snapshotRound(
     throw new Error(`publish: unknown connection ${connectionId}`);
   const streams = await held.db.query<StreamRow>(
     `SELECT s.stream, s.primary_key, s.key_types, s.profile_key, s.profile_version, s.complete,
+            (SELECT k.complete FROM log_carry_streams k
+              WHERE k.connection_id = s.connection_id AND k.stream = s.stream) AS carry_complete,
             s.floor_version, s.floor_o, s.floor_r, s.last_delete_version,
             s.head_version, s.head_generation, s.head_data_hash, s.publish_watermark,
             v.complete AS published_complete, v.primary_key AS published_primary_key,
@@ -1858,13 +1862,14 @@ async function snapshotRound(
                 version: row.profile_version ?? row.floor_version ?? "0",
               },
               // A seeded stream is what this device holds, head and all: its
-              // completeness is its own. So is a withdrawn successor's carried
-              // fold: it has no head and says it is complete (`rebaseCutoverPending`).
-              // Other changes with no run to describe them belong to a first
-              // collection that is still filling.
+              // completeness is its own. A carried fold has no head either:
+              // it is complete as the fold it carries is, on the round that
+              // closes it (below). Other changes with no run to describe them
+              // belong to a first collection that is still filling.
               complete:
-                (seeded.has(stream) || row.head_version === 0) &&
-                row.complete === 1,
+                row.carry_complete !== null
+                  ? row.carry_complete === 1
+                  : seeded.has(stream) && row.complete === 1,
             }
           : null);
       const metaChanged =
@@ -2108,7 +2113,15 @@ async function snapshotRound(
           stream,
           primaryKey: head.primaryKey,
           profile: head.profile as LogStreamMeta["profile"],
-          complete: replace !== null && !completes ? false : head.complete,
+          complete:
+            // A carried stream goes out over as many rounds as its fold
+            // needs, whatever its earlier rounds said: only the one that
+            // closes it says it is complete, and only if the fold is.
+            row.carry_complete !== null && plan.steps.length === 0
+              ? row.carry_complete === 1 && !rest
+              : replace !== null && !completes
+                ? false
+                : head.complete,
         },
         replace: completes ? replace : null,
         replacing: replace !== null && !completes ? replace : null,

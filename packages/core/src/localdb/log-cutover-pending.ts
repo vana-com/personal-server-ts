@@ -77,12 +77,15 @@ export function rebaseCutoverPending(
     ...(all
       ? [
           {
-            // The carried fold is as complete as the legacy fold it copies.
-            sql: `UPDATE stream_state SET publish_watermark=0,
-              complete=COALESCE((SELECT l.complete FROM stream_state l
-                WHERE l.connection_id=? AND l.stream=stream_state.stream), complete)
-              WHERE connection_id=?`,
-            params: [legacy, successor],
+            sql: "UPDATE stream_state SET publish_watermark=0 WHERE connection_id=?",
+            params: [successor],
+          },
+          {
+            // The carried fold is as complete as the legacy fold it copies; it
+            // says so only on the round that closes the stream.
+            sql: `INSERT OR REPLACE INTO log_carry_streams (connection_id,stream,complete)
+              SELECT ?,stream,complete FROM stream_state WHERE connection_id=?`,
+            params: [successor, legacy],
           },
         ]
       : []),

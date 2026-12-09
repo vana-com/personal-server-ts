@@ -55,11 +55,18 @@ async function tail(db: SqlReader, id: string, publishedOnly: boolean) {
  * SQL for a connection's control state as a reader sees it. A legacy
  * connection is write-fenced (`foreign`) from the moment its successor is
  * staged, yet it stays the readable view until the successor is published.
+ * A successor whose genesis was finalized as history only holds a fold that is
+ * not whole until the carry is final, so it is not readable until published.
  */
 export const readState = (connection: string): string =>
   `CASE WHEN ${connection}.control_state='foreign' AND EXISTS (
     SELECT 1 FROM log_cutovers s WHERE s.legacy_id=${connection}.connection_id AND s.published=0
-  ) THEN 'active' ELSE ${connection}.control_state END`;
+  ) THEN 'active'
+  WHEN EXISTS (
+    SELECT 1 FROM log_cutovers s WHERE s.lifetime=${connection}.connection_id
+      AND s.published=0 AND s.carry_mark IS NOT NULL
+  ) THEN 'foreign'
+  ELSE ${connection}.control_state END`;
 
 /** The staged tail of the chain: where writes, sync and verification go. */
 export function successorId(db: SqlReader, id: string): Promise<string> {

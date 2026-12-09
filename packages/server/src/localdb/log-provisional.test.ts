@@ -919,6 +919,8 @@ it("migrates a finalized record whose version has no stored acceptance time", as
     { sql: "ALTER TABLE log_attempts DROP COLUMN refused_status" },
     { sql: "ALTER TABLE log_cutovers DROP COLUMN legacy_cursor_mark" },
     { sql: "ALTER TABLE log_cutovers DROP COLUMN published" },
+    { sql: "ALTER TABLE log_cutovers DROP COLUMN carry_mark" },
+    { sql: "DROP TABLE log_carry_streams" },
     { sql: "ALTER TABLE log_final_records DROP COLUMN accepted_at" },
     { sql: "ALTER TABLE log_preview_records DROP COLUMN accepted_at" },
     {

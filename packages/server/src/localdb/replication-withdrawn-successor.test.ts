@@ -204,31 +204,30 @@ it("reads the legacy view until a carry of several rounds is final, with applies
   await live.sync.apply();
   expect(await resolved(live)).toEqual(ids);
 
+  const heads = async () =>
+    (
+      await live.db.query<{ complete: number }>(
+        "SELECT complete FROM log_final_heads WHERE connection_id=?",
+        [lifetime],
+      )
+    ).map((row) => row.complete);
   // Round one lands; the carry then stops (a lost send), and an apply runs.
   fx.drops.add(3);
   await publishLog(live.deps, lifetime);
   await live.sync.apply();
-  expect(
-    await finalKeys(live, lifetime).then((keys) => keys.length),
-  ).toBeGreaterThan(0);
-  expect(await published(live)).toEqual([{ published: 0 }]);
+  let rounds = 1;
+  while ((await published(live))[0]!.published === 0) {
+    if (rounds++ > 40) throw new Error("the carry did not finish");
+    // Between rounds the legacy view is the one complete view, and a carried
+    // stream is not yet said to be complete.
+    expect(await resolved(live)).toEqual(ids);
+    expect((await heads()).every((complete) => complete === 0)).toBe(true);
+    await publishLog(live.deps, lifetime);
+    await live.sync.apply();
+  }
+  expect(rounds).toBeGreaterThan(2);
   expect(await resolved(live)).toEqual(ids);
-  // A stream is complete only on the round that closes it.
-  const mid = await live.db.query<{ complete: number }>(
-    "SELECT complete FROM log_final_heads WHERE connection_id=?",
-    [lifetime],
-  );
-  expect(mid.map((row) => row.complete)).toEqual([0]);
-
-  await publishLog(live.deps, lifetime);
-  await live.sync.apply();
-  expect(await published(live)).toEqual([{ published: 1 }]);
-  expect(await resolved(live)).toEqual(ids);
-  const done = await live.db.query<{ complete: number }>(
-    "SELECT complete FROM log_final_heads WHERE connection_id=?",
-    [lifetime],
-  );
-  expect(done.map((row) => row.complete)).toEqual([1]);
+  expect(await heads()).toEqual([1]);
 });
 
 it("carries the genesis fold on a device that never held the legacy connection", async () => {
@@ -295,4 +294,50 @@ it("reads a deleted successor as gone on a device that installs it after the tom
 
   expect(await isRetired(late.db, seed.lifetime)).toBe(true);
   expect(await isReadRetired(late.db, CONTROL)).toBe(true);
+});
+
+it("resumes a carry after a restart in the middle of it, and reads the successor only when it is final", async () => {
+  const fx = await cutoverFixture({}, { partTargetBytes: 3000 });
+  const ids = Array.from(
+    { length: 60 },
+    (_, i) => `r-${String(i).padStart(3, "0")}`,
+  );
+  const { live, lifetime } = await stage(fx, [], ids, 200);
+  revoke(fx, lifetime);
+  await live.sync.apply();
+  fx.drops.add(3);
+  await publishLog(live.deps, lifetime);
+  await live.sync.apply();
+  expect(await published(live)).toEqual([{ published: 0 }]);
+
+  const again = await live.restart();
+  expect(await published(again)).toEqual([{ published: 0 }]);
+  expect(await resolved(again)).toEqual(ids);
+  for (let rounds = 0; rounds < 40; rounds++) {
+    if ((await published(again))[0]!.published === 1) break;
+    await publishLog(again.deps, lifetime);
+    await again.sync.apply();
+  }
+  expect(await published(again)).toEqual([{ published: 1 }]);
+  expect(await resolved(again)).toEqual(ids);
+});
+
+it("owes a carry round again when it finalizes history only, and reads the successor once a later one is final", async () => {
+  const fx = await cutoverFixture();
+  const { live, lifetime } = await stage(fx);
+  revoke(fx, lifetime);
+  // This device's first carry round (position 2) finalizes history only.
+  const genesis = fx.attempts.find((a) => a.control.scope === lifetime)!;
+  fx.historyOnly.add(fx.slotKey(genesis.scope, 2));
+  await live.sync.apply();
+  await publishLog(live.deps, lifetime);
+  await live.sync.apply();
+
+  expect(await published(live)).toEqual([{ published: 0 }]);
+  expect(await resolved(live)).toEqual(["a", "b"]);
+  await publishLog(live.deps, lifetime);
+  await live.sync.apply();
+  expect(await published(live)).toEqual([{ published: 1 }]);
+  expect(await resolved(live)).toEqual(["a", "b"]);
+  expect(await finalKeys(live, lifetime)).toEqual(["a", "b"]);
 });

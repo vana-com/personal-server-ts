@@ -1,6 +1,10 @@
 import { installLogAttachments } from "./log-attachments.js";
 import { oweEveryRecord, rebaseCutoverPending } from "./log-cutover-pending.js";
-import { publishSuccessor, withdrawSuccessor } from "./log-cutover-publish.js";
+import {
+  completeCarry,
+  publishSuccessor,
+  withdrawSuccessor,
+} from "./log-cutover-publish.js";
 import { hasDeleteIntent } from "./publish.js";
 import { assertCertifiedBase } from "./log-finalized-view.js";
 import { previewTouches, suppressedKeys } from "./log-owner-suppression.js";
@@ -28,6 +32,7 @@ import type { LogApplyContext } from "./log-apply.js";
 import {
   appendAll,
   operationStatements,
+  streamStateStatement,
   type PreparedOperation,
   prepareOperations,
   releasePrepared,
@@ -131,50 +136,92 @@ export async function applyReplicatedLog(
 /**
  * A cutover genesis finalized as history only: its writer was no longer live
  * (revoked), so the Gateway does not stand behind its fold, yet it fenced the
- * legacy connection when it accepted it. A live device keeps the connection
- * whole. The successor stops reading as published; the whole legacy fold, and
- * the records the writer held when it planned the genesis (accepted while it
- * still had authority), are owed to the successor lifetime as ordinary
- * records. The successor is read again once the first of those appends is
- * accepted (`publishSuccessor` at a later position).
+ * legacy connection when it accepted it. Every live device keeps the
+ * connection whole, so the one that holds only the verified genesis (a fresh
+ * install) carries it as well as the one that also holds the legacy rows.
+ *
+ * The successor stops reading as published. What this device owes the
+ * successor lifetime as ordinary changes: the legacy fold it holds, the
+ * genesis's own operations (the records, deletes and omissions the revoked
+ * writer held when it planned the genesis, accepted while it still had
+ * authority), and every record the successor holds. `carry_mark` is the last
+ * of them. The successor is read once they are all final (`completeCarry`),
+ * so until then the legacy view is the one complete view.
  */
 async function carryWithdrawnGenesis(
   deps: LocalSyncDeps,
   connectionId: string,
+  connector: string,
   receipt: { readonly cutover?: { readonly control: StreamLogCommitment } },
-  operations: readonly PreparedOperation[],
+  carried: {
+    readonly operations: readonly PreparedOperation[];
+    readonly streams: readonly LogStreamMeta[];
+  },
   suppressed: ReadonlySet<string>,
 ): Promise<SqlStatement[]> {
   const legacy = receipt.cutover?.control;
   if (!legacy) return [];
-  const [row] = await deps.db.query<{ generation: number; connector: string }>(
-    "SELECT generation, connector FROM connections WHERE connection_id=? AND deleted_at IS NULL",
-    [legacy.scope],
-  );
-  const owed =
-    row &&
-    row.generation === legacy.position &&
-    !(await hasDeleteIntent(deps, row.connector));
-  const held = operations.filter(
-    (op) =>
-      op.kind === "upsert" &&
-      !suppressed.has(JSON.stringify([op.stream, op.pkHash])),
-  );
   const unpublish: SqlStatement = {
     sql: "UPDATE log_cutovers SET published=0 WHERE lifetime=?",
     params: [connectionId],
   };
-  if (!owed) return [unpublish];
+  // An owner delete of the connector is pending: nothing is carried.
+  if (await hasDeleteIntent(deps, connector)) return [unpublish];
+  const [row] = await deps.db.query<{ generation: number }>(
+    "SELECT generation FROM connections WHERE connection_id=? AND deleted_at IS NULL",
+    [legacy.scope],
+  );
+  const held = carried.operations.filter(
+    (op) =>
+      op.kind !== "upsert" ||
+      !suppressed.has(JSON.stringify([op.stream, op.pkHash])),
+  );
   return [
     unpublish,
-    ...rebaseCutoverPending(legacy.scope, connectionId, undefined, {
-      all: true,
-    }),
-    // What the revoked writer held and no live device does: the genesis's own
-    // records go in as remote rows, then every row is owed.
+    ...(row?.generation === legacy.position
+      ? rebaseCutoverPending(legacy.scope, connectionId, undefined, {
+          all: true,
+        })
+      : []),
+    // The genesis's streams, as the genesis says they are: a device with no
+    // legacy rows has no stream state of its own.
+    ...carried.streams.flatMap((meta) => [
+      streamStateStatement(connectionId, meta),
+      {
+        sql: `UPDATE stream_state SET profile_key=COALESCE(profile_key,?),
+          profile_version=COALESCE(profile_version,?), publish_watermark=0
+          WHERE connection_id=? AND stream=?`,
+        params: [
+          meta.profile.key,
+          meta.profile.version,
+          connectionId,
+          meta.stream,
+        ],
+      },
+      {
+        sql: "INSERT OR REPLACE INTO log_carry_streams (connection_id,stream,complete) VALUES (?,?,?)",
+        params: [connectionId, meta.stream, meta.complete ? 1 : 0],
+      },
+    ]),
+    {
+      sql: "CREATE TEMP TABLE carry_from AS SELECT COALESCE(MAX(seq),0) AS seq FROM record_changes",
+    },
     ...operationStatements(connectionId, deps.newOp(), held, new Map()),
+    // What the genesis changed here is owed, not applied from elsewhere.
+    {
+      sql: `UPDATE record_changes SET origin='local'
+        WHERE connection_id=? AND origin='remote' AND seq>(SELECT seq FROM carry_from)`,
+      params: [connectionId],
+    },
+    { sql: "DROP TABLE carry_from" },
     oweEveryRecord(connectionId),
     { sql: "UPDATE write_ctx SET origin='remote' WHERE id=1" },
+    {
+      sql: `UPDATE log_cutovers SET carry_mark=(SELECT COALESCE(MAX(seq),0) FROM record_changes)
+        WHERE lifetime=?`,
+      params: [connectionId],
+    },
+    completeCarry(connectionId),
   ];
 }
 
@@ -390,11 +437,10 @@ async function applySlots(
     // verified above) and owed again; nothing of it is served as final.
     const withdrawn =
       historyOnly && position === 1 && receipt.cutover
-        ? (await prepareReplicatedBatch(segment, fetchSeedPart, stage))
-            .operations
-        : [];
+        ? await prepareReplicatedBatch(segment, fetchSeedPart, stage)
+        : { operations: [], streams: [] };
     appendAll(pending, operations);
-    appendAll(pending, withdrawn);
+    appendAll(pending, withdrawn.operations);
     if (!finalized) {
       const preview = { receipt, operations, streams };
       if (previewTouches(preview, suppressed)) {
@@ -513,20 +559,17 @@ async function applySlots(
             !historyOnly,
           )
         : []),
+      completeCarry(connectionId),
       ...rebuildPreview(deps, connectionId, previews),
       ...(historyOnly && position === 1 && receipt.cutover
         ? await carryWithdrawnGenesis(
             deps,
             connectionId,
+            context.connector,
             receipt,
             withdrawn,
             suppressed,
           )
-        : []),
-      // A cutover successor whose genesis stands for nothing is read once an
-      // append after it is final.
-      ...(position > 1
-        ? await publishSuccessor(deps.db, connectionId, receipt, "accepted")
         : []),
     ]);
     boundary = {
@@ -551,16 +594,7 @@ async function applySlots(
             genesis.receipt,
             "accepted",
           )
-        : previews.length
-          ? // The genesis stands for nothing (finalized as history only): the
-            // first accepted append after it is the carried fold.
-            await publishSuccessor(
-              deps.db,
-              connectionId,
-              previews[0]!.receipt,
-              "accepted",
-            )
-          : [withdrawSuccessor(connectionId)]),
+        : [withdrawSuccessor(connectionId)]),
     ]);
   }
   return { applied };
