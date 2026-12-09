@@ -839,6 +839,12 @@ export function vanaResources(config: VanaResourcesConfig, http: Fetch = fetch):
     ...(timeRevision ? { publishTimeRevision: timeRevision.publish } : {}),
     get fixture() {
       const seeded = need(data, "The fixture seeded");
+      const ownerExportRecords = vanaOwnerExportRecords(
+        seeded.cast as ResourceCast,
+        [seeded.cast.instances.first, seeded.cast.instances.second],
+        seeded.initialRecords(),
+        acknowledgedSeed
+      );
       return {
         blobs,
         cast: seeded.cast as ResourceCast,
@@ -846,12 +852,7 @@ export function vanaResources(config: VanaResourcesConfig, http: Fetch = fetch):
         sourceId,
         storedInstances: [seeded.cast.instances.first, seeded.cast.instances.second],
         streams: seeded.streamFixtures,
-        ownerExportRecords: vanaOwnerExportRecords(
-          seeded.cast as ResourceCast,
-          [seeded.cast.instances.first, seeded.cast.instances.second],
-          seeded.initialRecords(),
-          acknowledgedSeed
-        ),
+        ...(ownerExportRecords ? { ownerExportRecords } : {}),
       };
     },
     authorizationServerInventory: vanaAuthorizationServerInventory(base),

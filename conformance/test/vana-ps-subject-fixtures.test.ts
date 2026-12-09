@@ -6,18 +6,50 @@ import { test } from "node:test";
 import { DEFAULT_NAMES, resourceData } from "@pdpp/conformance-suite";
 import { seededKey, vanaOwnerExportRecords } from "../src/vana-ps-subject-fixtures.ts";
 
-test("owner export records are supplied only when the product acknowledged every wanted record", () => {
+const primary = DEFAULT_NAMES.streams.primary;
+
+test("single-placement acknowledged ids are supplied; incomplete evidence is undefined, never empty", () => {
+  const { cast } = resourceData();
+  const stored = [cast.instances.first, cast.instances.second];
+  const place = (id: string, instance_id: string) => ({ stream: primary, instance_id, id });
+  const records = [place(cast.records.blobbed, stored[0]!), place(cast.records.secondOnly, stored[1]!)];
+  const all = new Set(records.map(seededKey));
+  assert.deepEqual(vanaOwnerExportRecords(cast, stored, records, all), {
+    [primary]: [cast.records.blobbed, cast.records.secondOnly],
+  });
+  // An id whose placement was not acknowledged is left out; the other still stands.
+  const onlyBlobbed = new Set([seededKey(records[0]!)]);
+  assert.deepEqual(vanaOwnerExportRecords(cast, stored, records, onlyBlobbed), { [primary]: [cast.records.blobbed] });
+  // Nothing acknowledged, or nothing placed in a stored instance: unavailable, not an empty map.
+  assert.equal(vanaOwnerExportRecords(cast, stored, records, new Set()), undefined);
+  assert.equal(vanaOwnerExportRecords(cast, [], records, all), undefined);
+});
+
+test("an id placed in two stored instances is excluded because bare-id matching cannot tell the placements apart", () => {
+  const { cast } = resourceData();
+  const stored = [cast.instances.first, cast.instances.second];
+  const place = (id: string, instance_id: string) => ({ stream: primary, instance_id, id });
+  const records = [
+    place(cast.records.blobbed, stored[0]!),
+    place(cast.records.blobbed, stored[1]!),
+    place(cast.records.secondOnly, stored[1]!),
+  ];
+  const all = new Set(records.map(seededKey));
+  assert.deepEqual(vanaOwnerExportRecords(cast, stored, records, all), { [primary]: [cast.records.secondOnly] });
+  const bothRepeated = [...records, place(cast.records.secondOnly, stored[0]!)];
+  assert.equal(vanaOwnerExportRecords(cast, stored, bothRepeated, new Set(bothRepeated.map(seededKey))), undefined);
+  // A placement outside the stored instances does not count as a second placement.
+  const outside = [place(cast.records.blobbed, stored[0]!), place(cast.records.blobbed, cast.instances.absent)];
+  assert.deepEqual(vanaOwnerExportRecords(cast, stored, outside, new Set(outside.map(seededKey))), {
+    [primary]: [cast.records.blobbed],
+  });
+});
+
+test("the seeded default cast places each named record once, so the member is supplied", () => {
   const { cast, initialRecords } = resourceData();
   const stored = [cast.instances.first, cast.instances.second];
   const records = initialRecords();
-  const all = new Set(records.map(seededKey));
-  assert.deepEqual(vanaOwnerExportRecords(cast, stored, records, all), {
-    [DEFAULT_NAMES.streams.primary]: [cast.records.blobbed, cast.records.secondOnly],
-  });
-  // Nothing acknowledged, or one wanted record missing: no member, so the case stays Not run.
-  assert.deepEqual(vanaOwnerExportRecords(cast, stored, records, new Set()), {});
-  const wantedKey = records.find(({ id }) => id === cast.records.secondOnly)!;
-  const missingOne = new Set([...all].filter((key) => key !== seededKey(wantedKey)));
-  assert.deepEqual(vanaOwnerExportRecords(cast, stored, records, missingOne), {});
-  assert.deepEqual(vanaOwnerExportRecords(cast, [], records, all), {});
+  const result = vanaOwnerExportRecords(cast, stored, records, new Set(records.map(seededKey)));
+  assert.deepEqual(result, { [primary]: [cast.records.blobbed, cast.records.secondOnly] });
+});
 });

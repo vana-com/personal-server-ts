@@ -208,6 +208,13 @@ test("preparing learns the server's instance handle and seeds the cast under it"
   assert.equal(family.ownerToken, OWNER);
 });
 
+test("the fixture carries no ownerExportRecords key unless the product acknowledged a single placement", async () => {
+  const { family } = await seeded();
+  const fixture = family.fixture as { ownerExportRecords?: unknown };
+  assert.notDeepEqual(fixture.ownerExportRecords, {}, "an empty map would be read as supplied evidence");
+  if (fixture.ownerExportRecords === undefined) assert.equal("ownerExportRecords" in fixture, false);
+});
+
 test("the fixture blob is uploaded and the record that references it carries the server's blob id", async () => {
   const { family, server } = await seeded();
   const { cast } = family.fixture;

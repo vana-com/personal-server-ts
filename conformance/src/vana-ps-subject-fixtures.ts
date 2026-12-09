@@ -23,21 +23,23 @@ export interface SeededRecord {
 export const seededKey = ({ stream, instance_id, id }: SeededRecord): string => JSON.stringify([stream, instance_id, id]);
 
 /**
- * Keys of the primary stream's two named records (blobbed, secondOnly) in every stored instance the seed cast places
- * them. `acknowledged` holds only records whose ingest the product answered as accepted or already held, with none
- * rejected; the member is supplied only when every wanted record is in it, otherwise nothing (the case stays Not run).
+ * Bare ids of the primary stream's two named records (blobbed, secondOnly) that the seed places in exactly one stored
+ * instance and whose ingest the product acknowledged (accepted or already held, none rejected). The suite matches
+ * listed rows by bare id, so an id placed in two or more stored instances would let one missing placement look
+ * complete; such ids are left out. Evidence that is incomplete is unavailable, not empty: when no wanted id survives
+ * the result is `undefined` and the caller omits the member, so the case stays Not run.
  */
 export function vanaOwnerExportRecords(
   cast: ResourceCast,
   stored: readonly string[],
   seeded: readonly SeededRecord[],
   acknowledged: ReadonlySet<string>
-): Readonly<Record<string, readonly string[]>> {
-  const wanted = new Set([cast.records.blobbed, cast.records.secondOnly]);
-  const expected = seeded.filter(
-    (record) => record.stream === cast.streams.primary && stored.includes(record.instance_id) && wanted.has(record.id)
-  );
-  const present = new Set(expected.map(({ id }) => id));
-  const complete = present.size === wanted.size && expected.every((record) => acknowledged.has(seededKey(record)));
-  return complete ? { [cast.streams.primary]: [...present] } : {};
+): Readonly<Record<string, readonly string[]>> | undefined {
+  const wanted = [...new Set([cast.records.blobbed, cast.records.secondOnly])];
+  const placements = seeded.filter((record) => record.stream === cast.streams.primary && stored.includes(record.instance_id));
+  const ids = wanted.filter((id) => {
+    const own = placements.filter((record) => record.id === id);
+    return own.length === 1 && acknowledged.has(seededKey(own[0]!));
+  });
+  return ids.length > 0 ? { [cast.streams.primary]: ids } : undefined;
 }
