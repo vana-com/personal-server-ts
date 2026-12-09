@@ -35,6 +35,7 @@ import {
   stop,
 } from "@pdpp/conformance-suite";
 import { vanaTimeRevision } from "./vana-ps-decl-ops.ts";
+import { vanaResourceIntrospection } from "./vana-ps-resources-b6.ts";
 import { requireOwnerToken, writeQuery } from "./vana-ps-owner.ts";
 import type { OwnerInventory } from "./vana-ps-owner-inventory.ts";
 import { ownerInventory } from "./vana-ps-owner-inventory.ts";
@@ -829,6 +830,10 @@ export function vanaResources(config: VanaResourcesConfig, http: Fetch = fetch):
     // a case that writes and then asks for a grant reads its own writes.
     beforeCase: reseed,
     controls: { write },
+    introspection: vanaResourceIntrospection(base, config.clientId, http, async () => {
+      await freshOwner();
+      return owner;
+    }),
     openRecordReads,
     submitRecord,
     ...(timeRevision ? { publishTimeRevision: timeRevision.publish } : {}),
