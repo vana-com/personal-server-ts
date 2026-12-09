@@ -731,6 +731,10 @@ await writeFile(
     declaration_version: "2026-08-11",
     publisher: { id: "https://pdpp.dev/conformance-suite" },
     display: { name: "Spotify" },
+    // One source-level view, a strict subset of $GRANTED_STREAM's schema. It names only fields that stream carries;
+    // a view applies to a stream only by being requested on it. The suite's view cases read it through the
+    // launcher's declaration file and the product's own routes.
+    views: [{ name: "artist_basics", fields: ["id", "name"] }],
     streams: [
       {
         name: "$GRANTED_STREAM",

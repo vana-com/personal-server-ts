@@ -20,6 +20,7 @@ import { vanaClockFixtures, vanaLifecycleDeployment } from "./vana-ps-lifecycle.
 import { vanaRecordOperatorFixture } from "./vana-ps-operator.ts";
 import { OwnerPage, vanaEnvelopeConsentFixture } from "./vana-ps-page.ts";
 import { vanaSeedFixtures } from "./vana-ps-seed-fixtures.ts";
+import { vanaViewHooks } from "./vana-ps-views.ts";
 
 const CREATE_SERVER = /\bawait createServer\(/gu;
 const PDPP_ENABLED = /\bpdpp:\s*\{\s*enabled:\s*true/u;
@@ -175,8 +176,15 @@ export function createVanaTarget(configPath: string, env: NodeJS.ProcessEnv = pr
     source:
       "personal-server-ts packages/core/src/pdpp/public-validation.ts:1-28; packages/core/src/pdpp-http/pdpp-auth.ts:1197-1206",
   };
+  const views = vanaViewHooks({
+    baseUrl: config.baseUrl,
+    declarationPath,
+    http: fetch,
+    ...(config.operatorToken ? { operatorToken: config.operatorToken } : {}),
+  });
   return Object.assign(adapter, {
     ...seed,
+    ...views,
     ...envelope,
     selectionCapabilitiesArePrivate,
     ...(applicability ? { applicability } : {}),

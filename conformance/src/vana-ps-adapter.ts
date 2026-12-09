@@ -1239,7 +1239,9 @@ export class VanaPsAdapter implements TargetAdapter {
             const s = stream as typeof stream & LegacyStreamExtras;
             return {
               name: s.name,
-              ...(s.fields.length > 0 ? { fields: [...s.fields] } : {}),
+              // A grant requested by view name carries `view` and no `fields`: the two are mutually exclusive, and
+              // the AS resolves the view at issuance (the case still records the fields it expects in `fields`).
+              ...(s.view ? { view: s.view } : s.fields.length > 0 ? { fields: [...s.fields] } : {}),
               // `necessity` and `minimum` are emitted whenever the case set them,
               // WITHOUT checking `specVersion`. A case that puts a `minimum` on a
               // v0.1 request is exercising `v0.2/1-1` — the AS must reject it
