@@ -1,4 +1,5 @@
 import { testStampClock } from "../../core/src/test-utils/stamp-clock.js";
+import { acceptAnyGrantAuthenticityForTests } from "../../core/src/test-utils/grant-authenticity.js";
 import {
   createModeAuthority,
   createMemoryModeRecordStore,
@@ -249,6 +250,7 @@ describe("Lite MCP and HTTP reads serve the same stream-sync view", () => {
       },
     };
     const gatewayPorts = {
+      grantAuthenticity: acceptAnyGrantAuthenticityForTests,
       authSessionVerifier: gateway,
       grantVerifier: gateway,
     };
@@ -401,6 +403,7 @@ describe("Lite MCP notShared lists from the stream view for a switched account",
       },
     };
     const gatewayPorts = {
+      grantAuthenticity: acceptAnyGrantAuthenticityForTests,
       authSessionVerifier: gateway,
       grantVerifier: gateway,
     };

@@ -13,8 +13,10 @@ import {
   grantRevocationDomain,
 } from "@opendatalabs/vana-sdk/browser";
 import {
+  candidateGrantIds,
   createGrantAuthenticity,
   createInMemoryGrantFloorStore,
+  createKvGrantFloorStore,
 } from "./owner-signed-grant.js";
 import {
   GrantRevokedError,
@@ -28,7 +30,6 @@ const SERVER = privateKeyToAccount(`0x${"22".repeat(32)}`); // this PS's key
 const OTHER_SERVER = privateKeyToAccount(`0x${"33".repeat(32)}`);
 const STRANGER = privateKeyToAccount(`0x${"44".repeat(32)}`);
 const GRANTEE = `0x${"ab".repeat(32)}` as const;
-const GRANT_ID = `0x${"cd".repeat(32)}` as const;
 
 const CONFIG = {
   chainId: 14800,
@@ -39,6 +40,10 @@ const CONFIG = {
     dataPortabilityGrantees: "0x8325C0A0948483EdA023A1A2Fd895e62C5131234",
   },
 } as const;
+
+// The id the permissions contract derives for (OWNER, GRANTEE): standard
+// EIP-712 domain separator (DataPortabilityPermissionsV2 domainSeparator()).
+const GRANT_ID = candidateGrantIds(CONFIG as never, OWNER.address, GRANTEE)[1]!;
 
 type Signer = typeof OWNER;
 
@@ -382,5 +387,209 @@ describe("createGrantAuthenticity — version floor (NoRollback)", () => {
     await expect(
       auth.assertOwnerSigned(otherId, OWNER.address),
     ).rejects.toBeInstanceOf(GrantRevokedError);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Attacker-review findings (Fable, 09-12-2026). Each test is one sequence
+// that ran SERVED against the first version of this module.
+// ---------------------------------------------------------------------------
+
+describe("attacker review — finding 2: same-version replay of a refused registration", () => {
+  it("after serving the winner at v6, refuses a different owner-signed message at v6", async () => {
+    const { auth } = make();
+    const narrow: RegFields = {
+      scopes: ["instagram.profile"],
+      grantVersion: 6n,
+      expiresAt: 0n,
+    };
+    const wide: RegFields = {
+      scopes: ["instagram.profile", "chatgpt.conversations"],
+      grantVersion: 6n,
+      expiresAt: 0n,
+    };
+    await auth.assertOwnerSigned(
+      row(narrow, await signReg(OWNER, narrow)),
+      OWNER.address,
+    );
+    await expect(
+      auth.assertOwnerSigned(
+        row(wide, await signReg(OWNER, wide)),
+        OWNER.address,
+      ),
+    ).rejects.toBeInstanceOf(GrantRevokedError);
+  });
+
+  it("still serves the same v6 message again (no false refusal)", async () => {
+    const { auth } = make();
+    const f: RegFields = {
+      scopes: ["instagram.profile"],
+      grantVersion: 6n,
+      expiresAt: 0n,
+    };
+    const sig = await signReg(OWNER, f);
+    await auth.assertOwnerSigned(row(f, sig), OWNER.address);
+    await expect(
+      auth.assertOwnerSigned(row(f, sig), OWNER.address),
+    ).resolves.toBeDefined();
+  });
+});
+
+describe("attacker review — finding 4: revocation learned for the wrong grantee", () => {
+  it("does not raise G2's floor from G1's revocation re-labelled with granteeId G2", async () => {
+    const { auth, floors } = make();
+    const G2 = `0x${"ef".repeat(32)}` as const;
+    // GRANT_ID is G1's (= GRANTEE's) id; the revocation signature is genuine.
+    const relabelled = row({ ...V1, grantVersion: 50n }, undefined, {
+      granteeId: G2,
+      revokedAt: "2026-12-05T00:00:00.000Z",
+      revocationSignature: await signRev(OWNER, 50n),
+    });
+    await expect(
+      auth.assertOwnerSigned(relabelled, OWNER.address),
+    ).rejects.toBeInstanceOf(GrantRevokedError);
+    expect(await floors.get(OWNER.address, G2)).toBeNull();
+  });
+
+  it("does not raise the floor when the row's id is not the one derived for (owner, grantee)", async () => {
+    const { auth, floors } = make();
+    const revoked = row({ ...V1, grantVersion: 3n }, undefined, {
+      id: `0x${"cd".repeat(32)}`,
+      revokedAt: "2026-12-05T00:00:00.000Z",
+      revocationSignature: await OWNER.signTypedData({
+        domain: grantRevocationDomain(CONFIG as never),
+        types: GRANT_REVOCATION_TYPES,
+        primaryType: "GrantRevocation",
+        message: {
+          grantorAddress: OWNER.address,
+          grantId: `0x${"cd".repeat(32)}`,
+          grantVersion: 3n,
+        },
+      }),
+    });
+    await auth.assertOwnerSigned(revoked, OWNER.address).catch(() => undefined);
+    expect(await floors.get(OWNER.address, GRANTEE)).toBeNull();
+  });
+});
+
+describe("attacker review — finding 5: a corrupt stored floor refuses, never resets", () => {
+  it("throws on an unreadable stored value instead of treating it as no floor", async () => {
+    const store = new Map<string, string>();
+    const floors = createKvGrantFloorStore({
+      get: (k) => store.get(k) ?? null,
+      set: (k, v) => void store.set(k, v),
+    });
+    await floors.raise(OWNER.address, GRANTEE, { revokedVersion: 6n });
+    for (const k of store.keys()) store.set(k, "garbage");
+    await expect(floors.get(OWNER.address, GRANTEE)).rejects.toBeInstanceOf(
+      ProtocolError,
+    );
+    await expect(
+      floors.raise(OWNER.address, GRANTEE, { registeredVersion: 1n }),
+    ).rejects.toBeInstanceOf(ProtocolError);
+    expect([...store.values()]).toEqual(["garbage"]);
+  });
+});
+
+// --- Finding 1: the requester-to-grantee binding ---------------------------
+import {
+  builderRegistrationDomain,
+  BUILDER_REGISTRATION_TYPES,
+} from "@opendatalabs/vana-sdk/browser";
+import { deriveBuilderId } from "../policy/signed-artifacts.js";
+import { UnregisteredBuilderError } from "../errors/catalog.js";
+
+const BUILDER_OWNER = privateKeyToAccount(`0x${"55".repeat(32)}`);
+const APP_KEY = privateKeyToAccount(`0x${"66".repeat(32)}`);
+
+async function signedBuilder(appKey = APP_KEY) {
+  const fields = {
+    ownerAddress: BUILDER_OWNER.address,
+    granteeAddress: appKey.address,
+    publicKey: appKey.publicKey,
+    appUrl: "https://app.example",
+  };
+  const signature = await BUILDER_OWNER.signTypedData({
+    domain: builderRegistrationDomain(CONFIG as never),
+    types: BUILDER_REGISTRATION_TYPES,
+    primaryType: "BuilderRegistration",
+    message: fields,
+  });
+  return {
+    id: deriveBuilderId(fields, CONFIG as never),
+    ...fields,
+    addedAt: "2026-12-01T00:00:00.000Z",
+    signature,
+  };
+}
+
+describe("attacker review — finding 1: gateway decides who the grantee is", () => {
+  it("accepts a builder row its owner signed, for the key that signed the request", async () => {
+    const { auth } = make();
+    await expect(
+      auth.assertBuilderSigned(await signedBuilder(), APP_KEY.address),
+    ).resolves.toBeUndefined();
+  });
+
+  it("refuses a genuine builder row presented for a different request signer (PoC1)", async () => {
+    const { auth } = make();
+    await expect(
+      auth.assertBuilderSigned(await signedBuilder(), STRANGER.address),
+    ).rejects.toBeInstanceOf(UnregisteredBuilderError);
+  });
+
+  it("refuses a builder row with no signature", async () => {
+    const { auth } = make();
+    const { signature: _s, ...unsigned } = await signedBuilder();
+    await expect(
+      auth.assertBuilderSigned(unsigned as never, APP_KEY.address),
+    ).rejects.toBeInstanceOf(UnregisteredBuilderError);
+  });
+
+  it("refuses a row whose id is not derived from the signed fields (pairs a builder with another grantee id)", async () => {
+    const { auth } = make();
+    const b = await signedBuilder();
+    await expect(
+      auth.assertBuilderSigned({ ...b, id: GRANTEE }, APP_KEY.address),
+    ).rejects.toBeInstanceOf(UnregisteredBuilderError);
+  });
+
+  it("refuses a row the gateway re-pointed at the attacker's key (signature no longer verifies)", async () => {
+    const { auth } = make();
+    const b = await signedBuilder();
+    await expect(
+      auth.assertBuilderSigned(
+        {
+          ...b,
+          granteeAddress: STRANGER.address,
+          publicKey: STRANGER.publicKey,
+        },
+        STRANGER.address,
+      ),
+    ).rejects.toBeInstanceOf(UnregisteredBuilderError);
+  });
+});
+
+describe("floor stores never lower a floor", () => {
+  it("keeps the higher revocation and registration versions on a lower raise", async () => {
+    for (const floors of [
+      createInMemoryGrantFloorStore(),
+      (() => {
+        const m = new Map<string, string>();
+        return createKvGrantFloorStore({
+          get: (k) => m.get(k) ?? null,
+          set: (k, v) => void m.set(k, v),
+        });
+      })(),
+    ]) {
+      await floors.raise(OWNER.address, GRANTEE, { revokedVersion: 5n });
+      await floors.raise(OWNER.address, GRANTEE, { revokedVersion: 3n });
+      await floors.raise(OWNER.address, GRANTEE, { registeredVersion: 7n });
+      await floors.raise(OWNER.address, GRANTEE, { registeredVersion: 6n });
+      expect(await floors.get(OWNER.address, GRANTEE)).toMatchObject({
+        revokedVersion: 5n,
+        registeredVersion: 7n,
+      });
+    }
   });
 });

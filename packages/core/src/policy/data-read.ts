@@ -128,6 +128,7 @@ export async function verifyDataReadPolicy(
   if (!builder) {
     throw new UnregisteredBuilderError();
   }
+  await assertBuilderAuthentic(builder, input.signer, ports);
 
   if (!input.grantId) {
     throw new GrantRequiredError({
@@ -216,6 +217,25 @@ export async function verifyDataReadPolicy(
  * than what this server has already seen. Runs before the liveness check so
  * that a revoked row still teaches the server its revocation version.
  */
+/**
+ * The gateway's builder row is untrusted too: without this check the gateway
+ * alone would decide that the request signer IS the grantee, and could pair
+ * any key with a genuine owner-signed grant.
+ */
+async function assertBuilderAuthentic(
+  builder: Builder,
+  signer: string,
+  ports: Pick<DataReadPolicyPorts, "grantAuthenticity">,
+): Promise<void> {
+  if (!ports.grantAuthenticity) {
+    throw new ServerNotConfiguredError({
+      reason:
+        "grantAuthenticity is required to verify the builder registration",
+    });
+  }
+  await ports.grantAuthenticity.assertBuilderSigned(builder, signer);
+}
+
 async function assertGrantAuthentic(
   grant: GatewayGrantResponse,
   input: { grantId?: string; serverOwner: `0x${string}` },
@@ -369,6 +389,7 @@ export async function resolveDataListGrantScopes(
   if (!builder) {
     throw new UnregisteredBuilderError();
   }
+  await assertBuilderAuthentic(builder, input.signer, ports);
 
   if (input.grantId) {
     if (SENTINEL_GRANT_IDS.has(input.grantId)) {

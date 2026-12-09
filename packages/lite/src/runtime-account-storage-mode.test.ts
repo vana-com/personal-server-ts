@@ -7,6 +7,7 @@
  * through the real runtime.
  */
 import { describe, it, expect, vi } from "vitest";
+import { acceptAnyGrantAuthenticityForTests } from "../../core/src/test-utils/grant-authenticity.js";
 import { createPsLiteRuntime, createWeb3SignedPsLiteAuth } from "./runtime.js";
 import {
   createMemoryPsLiteStorage,
@@ -133,6 +134,7 @@ async function harness(bound: string, latched: boolean) {
       origin: SERVER_ORIGIN,
       ownerAddress: owner.address,
       dataReadPolicyPorts: {
+        grantAuthenticity: acceptAnyGrantAuthenticityForTests,
         authSessionVerifier: gateway,
         grantVerifier: gateway,
       },

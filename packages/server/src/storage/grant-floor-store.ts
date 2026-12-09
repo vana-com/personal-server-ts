@@ -4,11 +4,15 @@
  * One row per (owner, grantee): the highest revocation and registration
  * versions this server has verified. Kept in the server's index database so
  * a restart cannot reset them (model config 05 is the rollback a
- * process-memory floor allows). Rows are only ever raised.
+ * process-memory floor allows). Rows are only ever raised: the merge runs
+ * inside an IMMEDIATE transaction, so a second process on the same file
+ * cannot interleave its read-modify-write.
  */
 import type Database from "better-sqlite3";
 import {
-  createKvGrantFloorStore,
+  decodeFloor,
+  encodeFloor,
+  maxFloor,
   type GrantFloorStore,
 } from "@opendatalabs/personal-server-ts-core/grants";
 
@@ -24,10 +28,23 @@ export function createSqliteGrantFloorStore(
   const upsert = db.prepare(
     "INSERT INTO ps_grant_version_floors (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
   );
-  return createKvGrantFloorStore({
-    get: (key) => select.get(key)?.value ?? null,
-    set: (key, value) => {
-      upsert.run(key, value);
+  const key = (owner: string, granteeId: string) =>
+    `${owner.toLowerCase()}:${granteeId.toLowerCase()}`;
+  const read = (k: string) => {
+    const row = select.get(k);
+    return row ? decodeFloor(row.value) : null;
+  };
+  const merge = db.transaction(
+    (k: string, floor: Parameters<GrantFloorStore["raise"]>[2]) => {
+      upsert.run(k, encodeFloor(maxFloor(read(k), floor)));
     },
-  });
+  );
+  return {
+    async get(owner, granteeId) {
+      return read(key(owner, granteeId));
+    },
+    async raise(owner, granteeId, floor) {
+      merge.immediate(key(owner, granteeId), floor);
+    },
+  };
 }

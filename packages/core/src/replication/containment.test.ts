@@ -1,4 +1,5 @@
 import { fixedOwnedAccountStorageMode } from "../test-utils/account-mode.js";
+import { acceptAnyGrantAuthenticityForTests } from "../test-utils/grant-authenticity.js";
 import { expect, it, vi } from "vitest";
 import {
   ScopeSchema,
@@ -27,6 +28,7 @@ it("keeps replica scope grammar separate from legacy scopes and private to owner
         grantId: "old-wildcard",
       },
       {
+        grantAuthenticity: acceptAnyGrantAuthenticityForTests,
         authSessionVerifier: { getBuilder },
         grantVerifier: { getGrant: vi.fn() },
       } as never,

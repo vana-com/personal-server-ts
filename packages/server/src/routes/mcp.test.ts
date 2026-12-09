@@ -17,6 +17,7 @@
  */
 
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { acceptAnyGrantAuthenticityForTests } from "../../../core/src/test-utils/grant-authenticity.js";
 import { mkdtemp, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { homedir, tmpdir } from "node:os";
@@ -219,6 +220,7 @@ async function ingestScope(opts: {
     hierarchyOptions: opts.hierarchyOptions,
     logger,
     serverOrigin: SERVER_ORIGIN,
+    grantAuthenticity: acceptAnyGrantAuthenticityForTests,
     serverOwner: ownerWallet.address,
     gateway: opts.gateway,
     accessLogWriter: opts.accessLogWriter,
@@ -256,6 +258,7 @@ describe("MCP owner connection routes", () => {
       mcpConnectionsRoutes({
         logger,
         serverOrigin: SERVER_ORIGIN,
+        grantAuthenticity: acceptAnyGrantAuthenticityForTests,
         serverOwner: ownerWallet.address,
         gateway,
         gatewayConfig,
@@ -397,6 +400,7 @@ describe("MCP owner scope-request answers", () => {
     const deps = {
       logger,
       serverOrigin: SERVER_ORIGIN,
+      grantAuthenticity: acceptAnyGrantAuthenticityForTests,
       serverOwner: ownerWallet.address,
       gateway,
       gatewayConfig,
@@ -886,6 +890,7 @@ describe("MCP /mcp/:token route", () => {
         accountStorageMode: fixedOwnedAccountStorageMode("unswitched"),
         logger,
         serverOrigin: SERVER_ORIGIN,
+        grantAuthenticity: acceptAnyGrantAuthenticityForTests,
         serverOwner: ownerWallet.address,
         gateway,
         gatewayConfig,
@@ -908,6 +913,7 @@ describe("MCP /mcp/:token route", () => {
       mcpConnectionsRoutes({
         logger,
         serverOrigin: SERVER_ORIGIN,
+        grantAuthenticity: acceptAnyGrantAuthenticityForTests,
         serverOwner: ownerWallet.address,
         gateway,
         gatewayConfig,
@@ -1051,6 +1057,7 @@ describe("MCP /mcp/:token route", () => {
       {
         logger,
         serverOrigin: SERVER_ORIGIN,
+        grantAuthenticity: acceptAnyGrantAuthenticityForTests,
         serverOwner: ownerWallet.address,
         gateway,
         accessLogWriter: createMockAccessLogWriter(),
@@ -1102,6 +1109,7 @@ describe("MCP /mcp/:token route", () => {
       {
         logger,
         serverOrigin: SERVER_ORIGIN,
+        grantAuthenticity: acceptAnyGrantAuthenticityForTests,
         serverOwner: ownerWallet.address,
         gateway: revoked,
         accessLogWriter: createMockAccessLogWriter(),
@@ -1137,6 +1145,7 @@ describe("MCP /mcp/:token route", () => {
         accountStorageMode: fixedOwnedAccountStorageMode("unswitched"),
         logger,
         serverOrigin: SERVER_ORIGIN,
+        grantAuthenticity: acceptAnyGrantAuthenticityForTests,
         serverOwner: ownerWallet.address,
         gateway,
         accessLogWriter: createMockAccessLogWriter(),
@@ -1260,6 +1269,7 @@ describe("MCP OAuth routes", () => {
         ...extra,
         logger,
         serverOrigin: SERVER_ORIGIN,
+        grantAuthenticity: acceptAnyGrantAuthenticityForTests,
         serverOwner: ownerWallet.address,
         gateway,
         gatewayConfig,
@@ -1439,6 +1449,7 @@ describe("MCP OAuth routes", () => {
       mcpOAuthRoutes({
         logger,
         serverOrigin: SERVER_ORIGIN,
+        grantAuthenticity: acceptAnyGrantAuthenticityForTests,
         serverOwner: ownerWallet.address,
         gateway: makeGatewayForGrantee({
           granteeAddress: "0x0000000000000000000000000000000000000003",
@@ -1767,6 +1778,7 @@ describe("MCP read_scope tool (grant-gated + access-logged)", () => {
       accountStorageMode: fixedOwnedAccountStorageMode("unswitched"),
       auth: createServerApiAuth({
         serverOrigin: SERVER_ORIGIN,
+        grantAuthenticity: acceptAnyGrantAuthenticityForTests,
         serverOwner: ownerWallet.address,
         gateway,
         dataStorage,
@@ -1885,6 +1897,7 @@ describe("MCP read_scope tool (grant-gated + access-logged)", () => {
       hierarchyOptions,
       logger,
       serverOrigin: SERVER_ORIGIN,
+      grantAuthenticity: acceptAnyGrantAuthenticityForTests,
       serverOwner: ownerWallet.address,
       gateway,
       accessLogWriter,
@@ -1916,6 +1929,7 @@ describe("MCP read_scope tool (grant-gated + access-logged)", () => {
         accountStorageMode: fixedOwnedAccountStorageMode("unswitched"),
         logger,
         serverOrigin: SERVER_ORIGIN,
+        grantAuthenticity: acceptAnyGrantAuthenticityForTests,
         serverOwner: ownerWallet.address,
         gateway,
         gatewayConfig,
@@ -2980,6 +2994,7 @@ describe("MCP /mcp/session (self-signing handshake)", () => {
         accountStorageMode: fixedOwnedAccountStorageMode("unswitched"),
         logger,
         serverOrigin: SERVER_ORIGIN,
+        grantAuthenticity: acceptAnyGrantAuthenticityForTests,
         serverOwner: ownerWallet.address,
         gateway,
         ...extra,
@@ -3117,6 +3132,7 @@ describe("MCP /mcp/session (self-signing handshake)", () => {
         accountStorageMode: fixedOwnedAccountStorageMode("unswitched"),
         logger,
         serverOrigin: SERVER_ORIGIN,
+        grantAuthenticity: acceptAnyGrantAuthenticityForTests,
         serverOwner: ownerWallet.address,
         gateway,
         gatewayConfig,
@@ -3143,6 +3159,7 @@ describe("MCP /mcp/session (self-signing handshake)", () => {
       mcpStreamableHttpRoutes({
         logger,
         serverOrigin: SERVER_ORIGIN,
+        grantAuthenticity: acceptAnyGrantAuthenticityForTests,
         serverOwner: ownerWallet.address,
         gateway,
         gatewayConfig,
@@ -3199,6 +3216,7 @@ describe("MCP /mcp/session (self-signing handshake)", () => {
         accountStorageMode: fixedOwnedAccountStorageMode("unswitched"),
         logger,
         serverOrigin: SERVER_ORIGIN,
+        grantAuthenticity: acceptAnyGrantAuthenticityForTests,
         serverOwner: ownerWallet.address,
         gateway,
         gatewayConfig,
@@ -3326,6 +3344,7 @@ describe("MCP notShared owner listing deps (route level)", () => {
       mcpStreamableHttpRoutes({
         logger,
         serverOrigin: SERVER_ORIGIN,
+        grantAuthenticity: acceptAnyGrantAuthenticityForTests,
         serverOwner: ownerWallet.address,
         gateway,
         gatewayConfig,
@@ -3374,6 +3393,7 @@ describe("MCP notShared owner listing deps (route level)", () => {
     const { call } = await setup({
       legacyScopes: ["instagram.profile"],
       listingDeps: {
+        grantAuthenticity: acceptAnyGrantAuthenticityForTests,
         serverOwner: ownerWallet.address,
         legacyScopeView: canonicalView(["youtube.history"]),
       },
@@ -3423,6 +3443,7 @@ describe("MCP notShared owner listing deps (route level)", () => {
     const { call } = await setup({
       legacyScopes: ["instagram.profile", "spotify.library", "youtube.history"],
       listingDeps: {
+        grantAuthenticity: acceptAnyGrantAuthenticityForTests,
         serverOwner: ownerWallet.address,
         scopeDeletions,
       },
@@ -3443,6 +3464,7 @@ describe("MCP notShared owner listing deps (route level)", () => {
     };
     const without = await read(undefined);
     const withView = await read({
+      grantAuthenticity: acceptAnyGrantAuthenticityForTests,
       serverOwner: ownerWallet.address,
       scopeDeletions: { resolve: async () => ({ deleted: false }) },
     });
@@ -3473,6 +3495,7 @@ describe("MCP scope-request opener route", () => {
       mcpStreamableHttpRoutes({
         logger,
         serverOrigin: SERVER_ORIGIN,
+        grantAuthenticity: acceptAnyGrantAuthenticityForTests,
         serverOwner: ownerWallet.address,
         gateway: makeGatewayForGrantee({
           granteeAddress: "0x0000000000000000000000000000000000000002",

@@ -31,7 +31,7 @@ export type PsLiteStateKey =
   | "replication-door-v1"
   | `seed-v1:${string}`
   /** Grant version floor per (owner, grantee); see core grants/owner-signed-grant. */
-  | `grant-version-floor-v1:${string}`;
+  | `grant-version-floor-v2:${string}`;
 
 /** Implementations must settle on abort and prevent late mutations. */
 export interface PsLiteBoundedStateStore {

@@ -36,3 +36,9 @@ export {
   openLegacyWriteSealForTests,
 } from "./legacy-write-seal.js";
 export { SILENT_STREAM, endRequest } from "./run-end.js";
+export { acceptAnyGrantAuthenticityForTests } from "./grant-authenticity.js";
+export {
+  DEFAULT_TEST_GATEWAY_CONFIG,
+  signTestBuilderRow,
+  signTestGrantRow,
+} from "./signed-grant-fixtures.js";

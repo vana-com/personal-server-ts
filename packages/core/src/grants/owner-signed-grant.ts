@@ -14,6 +14,12 @@
  *       seen for (owner, grantee), and
  *       grantVersion  >= every verified registration version it has seen
  *                                                               (NoRollback)
+ *     - at that registration version, the same message it served first
+ *                                                           (NoEquivocation)
+ *
+ *   and, before any of that, the builder row the gateway returned for the
+ *   request signer is a BuilderRegistration its owner signed for that key,
+ *   with the builder id derived from the signed fields (assertBuilderSigned).
  *
  * The floors are kept in a durable store so a restart does not reset them
  * (model config 05 shows the rollback an in-memory floor allows).
@@ -29,18 +35,29 @@
  * the way it skips any other non-matching grant.
  */
 import {
+  encodeAbiParameters,
   getAddress,
+  hashDomain,
+  hashTypedData,
   isAddress,
+  isAddressEqual,
+  keccak256,
   recoverTypedDataAddress,
+  toHex,
   type Address,
+  type Hex,
 } from "viem";
+import { publicKeyToAddress } from "viem/accounts";
 import type {
+  Builder,
   DataPortabilityGatewayConfig,
   GatewayGrantResponse,
 } from "@opendatalabs/vana-sdk/browser";
 import {
+  BUILDER_REGISTRATION_TYPES,
   GRANT_REGISTRATION_TYPES,
   GRANT_REVOCATION_TYPES,
+  builderRegistrationDomain,
   grantRegistrationDomain,
   grantRevocationDomain,
 } from "@opendatalabs/vana-sdk/browser";
@@ -49,8 +66,11 @@ import {
   GrantOwnerMismatchError,
   GrantRevokedError,
   InvalidSignatureError,
+  ProtocolError,
+  UnregisteredBuilderError,
 } from "../errors/catalog.js";
 import { parseGatewayGrantDeadline } from "./gateway-grant.js";
+import { deriveBuilderId } from "../policy/signed-artifacts.js";
 
 const BYTES32 = /^0x[0-9a-fA-F]{64}$/;
 const SIGNATURE_65 = /^0x[0-9a-fA-F]{130}$/;
@@ -62,6 +82,15 @@ export interface GrantFloor {
   revokedVersion: bigint;
   /** Highest grantVersion of a registration this server verified. */
   registeredVersion: bigint;
+  /**
+   * EIP-712 digest of the first registration this server verified AT
+   * `registeredVersion`. A different owner-signed message at that same
+   * version is refused (NoEquivocation, model config 12). First seen wins:
+   * the PS cannot tell the gateway's accepted message from a refused
+   * second-device signature, so a gateway that shows the refused one first
+   * locks the pair until the owner signs a higher version (config 13).
+   */
+  registeredDigest?: string;
 }
 
 /**
@@ -88,7 +117,20 @@ export interface VerifiedGrantRegistration {
   signer: Address;
 }
 
+/** The gateway's builder row plus its owner's registration signature. */
+export type SignedBuilderRow = Builder & { signature?: unknown };
+
 export interface GrantAuthenticityPort {
+  /**
+   * Throws a ProtocolError unless `builder` is a BuilderRegistration its
+   * owner signed, whose public key is `requestSigner`, and whose id is the one
+   * derived from those signed fields. Without this the gateway alone would
+   * decide which request signer IS the grantee.
+   */
+  assertBuilderSigned(
+    builder: SignedBuilderRow,
+    requestSigner: string,
+  ): Promise<void>;
   /**
    * Throws a ProtocolError unless `grant` is a live registration signed by
    * `serverOwner` (or an accepted delegate) and not older than this server's
@@ -112,6 +154,71 @@ export interface GrantAuthenticityOptions {
   delegates: readonly string[];
   floors: GrantFloorStore;
   nowMs?: () => number;
+}
+
+const DATA_PORTABILITY_DOMAIN_TYPEHASH = keccak256(
+  toHex("DataPortabilityDomain(uint256 chainId,address verifyingContract)"),
+);
+
+/**
+ * The grant ids the gateway can have computed for (owner, granteeId):
+ * keccak256(abi.encode(domainSeparator, owner, granteeId)), where the
+ * gateway reads `domainSeparator()` from the permissions contract. That is
+ * either the legacy custom DataPortabilityDomain hash or the standard EIP-712
+ * domain hash (which must equal the grant-signing domain for the contract to
+ * verify those signatures). Data-gateway lib/grants.ts computeGrantId.
+ */
+export function candidateGrantIds(
+  config: DataPortabilityGatewayConfig,
+  owner: Address,
+  granteeId: Hex,
+): Hex[] {
+  const contract = getAddress(
+    config.contracts.dataPortabilityPermissions as string,
+  );
+  const custom = keccak256(
+    encodeAbiParameters(
+      [{ type: "bytes32" }, { type: "uint256" }, { type: "address" }],
+      [DATA_PORTABILITY_DOMAIN_TYPEHASH, BigInt(config.chainId), contract],
+    ),
+  );
+  const d = grantRegistrationDomain(config);
+  const standard = hashDomain({
+    domain: {
+      name: d.name as string,
+      version: d.version as string,
+      chainId: BigInt(d.chainId as number | bigint),
+      verifyingContract: d.verifyingContract as Address,
+    },
+    types: {
+      EIP712Domain: [
+        { name: "name", type: "string" },
+        { name: "version", type: "string" },
+        { name: "chainId", type: "uint256" },
+        { name: "verifyingContract", type: "address" },
+      ],
+    },
+  });
+  return [custom, standard].map((sep) =>
+    keccak256(
+      encodeAbiParameters(
+        [{ type: "bytes32" }, { type: "address" }, { type: "bytes32" }],
+        [sep, owner, granteeId],
+      ),
+    ),
+  );
+}
+
+function sameAddress(a: unknown, b: unknown): boolean {
+  try {
+    return (
+      typeof a === "string" &&
+      typeof b === "string" &&
+      isAddressEqual(a as Address, b as Address)
+    );
+  } catch {
+    return false;
+  }
 }
 
 function invalid(reason: string, details: Record<string, unknown> = {}) {
@@ -180,7 +287,63 @@ export function createGrantAuthenticity(
     }
   }
 
+  async function readFloor(owner: Address, granteeId: string) {
+    return options.floors.get(owner, granteeId);
+  }
+
   return {
+    async assertBuilderSigned(builder, requestSigner) {
+      const sig = builder?.signature;
+      if (
+        !builder ||
+        typeof sig !== "string" ||
+        !SIGNATURE_65.test(sig) ||
+        typeof builder.id !== "string" ||
+        typeof builder.ownerAddress !== "string" ||
+        typeof builder.granteeAddress !== "string" ||
+        typeof builder.publicKey !== "string" ||
+        typeof builder.appUrl !== "string"
+      ) {
+        throw new UnregisteredBuilderError({
+          reason: "Builder row carries no owner signature",
+        });
+      }
+      let registrar: Address;
+      let keyAddress: Address;
+      let derivedId: Hex;
+      try {
+        registrar = await recoverTypedDataAddress({
+          domain: builderRegistrationDomain(options.gatewayConfig),
+          types: BUILDER_REGISTRATION_TYPES,
+          primaryType: "BuilderRegistration",
+          message: {
+            ownerAddress: builder.ownerAddress as Address,
+            granteeAddress: builder.granteeAddress as Address,
+            publicKey: builder.publicKey,
+            appUrl: builder.appUrl,
+          },
+          signature: sig as `0x${string}`,
+        });
+        keyAddress = publicKeyToAddress(builder.publicKey as `0x${string}`);
+        derivedId = deriveBuilderId(builder, options.gatewayConfig);
+      } catch {
+        throw new UnregisteredBuilderError({
+          reason: "Builder registration does not verify",
+        });
+      }
+      if (
+        !sameAddress(registrar, builder.ownerAddress) ||
+        !sameAddress(keyAddress, builder.granteeAddress) ||
+        !sameAddress(builder.granteeAddress, requestSigner) ||
+        derivedId.toLowerCase() !== builder.id.toLowerCase()
+      ) {
+        throw new UnregisteredBuilderError({
+          reason:
+            "Builder registration does not bind this request signer to this builder id",
+        });
+      }
+    },
+
     async assertOwnerSigned(grant, serverOwner) {
       if (!serverOwner || !isAddress(serverOwner)) {
         throw new GrantOwnerMismatchError({
@@ -211,15 +374,22 @@ export function createGrantAuthenticity(
 
       // --- Revoked row: learn from it if we can verify it, then refuse. ---
       // A gateway can always make a grant look revoked (that only denies
-      // service, which it can do anyway). It cannot raise the floor without
-      // a revocation the owner or a delegate really signed.
+      // service, which it can do anyway). It cannot raise the floor of a
+      // (owner, grantee) pair without a revocation really signed for THAT
+      // pair: the signature binds the grant id, and the grant id must be the
+      // one derived from (owner, granteeId).
       if (grant.revokedAt !== null) {
         const revSig = grant.revocationSignature;
         if (
           typeof revSig === "string" &&
           SIGNATURE_65.test(revSig) &&
           typeof grant.id === "string" &&
-          BYTES32.test(grant.id)
+          BYTES32.test(grant.id) &&
+          candidateGrantIds(
+            options.gatewayConfig,
+            owner,
+            granteeId as Hex,
+          ).some((id) => id.toLowerCase() === grant.id.toLowerCase())
         ) {
           const revSigner = await recover(
             "revocation",
@@ -272,18 +442,27 @@ export function createGrantAuthenticity(
           },
         );
       }
+      const digest = hashTypedData({
+        domain: regDomain,
+        types: GRANT_REGISTRATION_TYPES,
+        primaryType: "GrantRegistration",
+        message,
+      });
 
       // --- Freshness against what this server has already seen. ---
-      const floor = await options.floors.get(owner, granteeId);
-      if (
-        floor &&
+      const floor = await readFloor(owner, granteeId);
+      const stale =
+        floor !== null &&
         (grantVersion <= floor.revokedVersion ||
-          grantVersion < floor.registeredVersion)
-      ) {
+          grantVersion < floor.registeredVersion ||
+          (grantVersion === floor.registeredVersion &&
+            floor.registeredDigest !== undefined &&
+            floor.registeredDigest !== digest));
+      if (stale) {
         throw new GrantRevokedError({
           grantId: grant.id,
           reason:
-            "The gateway returned an older grant version than this server has already seen",
+            "The gateway returned a grant version other than the newest this server has seen",
           grantVersion: grantVersion.toString(),
           revokedVersion: floor.revokedVersion.toString(),
           registeredVersion: floor.registeredVersion.toString(),
@@ -291,6 +470,7 @@ export function createGrantAuthenticity(
       }
       await options.floors.raise(owner, granteeId, {
         registeredVersion: grantVersion,
+        registeredDigest: digest,
       });
 
       // Expiry by the SIGNED whole seconds on this server's clock.
@@ -303,27 +483,75 @@ export function createGrantAuthenticity(
   };
 }
 
+/** A stored floor that cannot be read refuses; it never resets to zero. */
+export class GrantFloorCorruptError extends ProtocolError {
+  constructor(details?: Record<string, unknown>) {
+    super(
+      500,
+      "GRANT_FLOOR_CORRUPT",
+      "This server's grant version record is unreadable",
+      details,
+    );
+  }
+}
+
 function floorKey(owner: string, granteeId: string): string {
   return `${owner.toLowerCase()}:${granteeId.toLowerCase()}`;
 }
 
-function maxFloor(
+/** Monotonic merge. Exported for the durable stores. */
+export function maxFloor(
   prev: GrantFloor | null,
   next: Partial<GrantFloor>,
 ): GrantFloor {
   const cur = prev ?? { revokedVersion: 0n, registeredVersion: 0n };
-  return {
-    revokedVersion:
-      next.revokedVersion !== undefined &&
-      next.revokedVersion > cur.revokedVersion
-        ? next.revokedVersion
-        : cur.revokedVersion,
-    registeredVersion:
-      next.registeredVersion !== undefined &&
-      next.registeredVersion > cur.registeredVersion
-        ? next.registeredVersion
-        : cur.registeredVersion,
-  };
+  const revokedVersion =
+    next.revokedVersion !== undefined &&
+    next.revokedVersion > cur.revokedVersion
+      ? next.revokedVersion
+      : cur.revokedVersion;
+  let registeredVersion = cur.registeredVersion;
+  let registeredDigest = cur.registeredDigest;
+  if (next.registeredVersion !== undefined) {
+    if (next.registeredVersion > cur.registeredVersion) {
+      registeredVersion = next.registeredVersion;
+      registeredDigest = next.registeredDigest;
+    } else if (
+      next.registeredVersion === cur.registeredVersion &&
+      registeredDigest === undefined
+    ) {
+      registeredDigest = next.registeredDigest;
+    }
+  }
+  return registeredDigest === undefined
+    ? { revokedVersion, registeredVersion }
+    : { revokedVersion, registeredVersion, registeredDigest };
+}
+
+const DIGEST = /^0x[0-9a-f]{64}$/;
+
+/** "rev:reg" or "rev:reg:digest". Anything else is corrupt (throws). */
+export function decodeFloor(raw: string): GrantFloor {
+  const [rev, reg, digest, ...rest] = raw.split(":");
+  const r = parseUint(rev);
+  const g = parseUint(reg);
+  if (
+    r === null ||
+    g === null ||
+    rest.length > 0 ||
+    (digest !== undefined && !DIGEST.test(digest))
+  ) {
+    throw new GrantFloorCorruptError();
+  }
+  return digest === undefined
+    ? { revokedVersion: r, registeredVersion: g }
+    : { revokedVersion: r, registeredVersion: g, registeredDigest: digest };
+}
+
+export function encodeFloor(f: GrantFloor): string {
+  return f.registeredDigest === undefined
+    ? `${f.revokedVersion}:${f.registeredVersion}`
+    : `${f.revokedVersion}:${f.registeredVersion}:${f.registeredDigest.toLowerCase()}`;
 }
 
 /**
@@ -350,18 +578,16 @@ export interface GrantFloorKv {
 }
 
 /**
- * Floors over any durable string KV (SQLite table, IndexedDB-backed map).
- * Values are stored as "revoked:registered" decimal strings.
+ * Floors over a synchronous durable string KV (a SQLite table). The
+ * read-merge-write runs without an await, so it is atomic within one
+ * process. Values are encodeFloor() strings.
  */
 export function createKvGrantFloorStore(kv: GrantFloorKv): GrantFloorStore {
   function read(key: string): GrantFloor | null {
     const raw = kv.get(key);
-    if (typeof raw !== "string") return null;
-    const [rev, reg] = raw.split(":");
-    const r = parseUint(rev);
-    const g = parseUint(reg);
-    if (r === null || g === null) return null;
-    return { revokedVersion: r, registeredVersion: g };
+    if (raw === null || raw === undefined) return null;
+    if (typeof raw !== "string") throw new GrantFloorCorruptError();
+    return decodeFloor(raw);
   }
   return {
     async get(owner, granteeId) {
@@ -369,8 +595,7 @@ export function createKvGrantFloorStore(kv: GrantFloorKv): GrantFloorStore {
     },
     async raise(owner, granteeId, floor) {
       const key = floorKey(owner, granteeId);
-      const next = maxFloor(read(key), floor);
-      kv.set(key, `${next.revokedVersion}:${next.registeredVersion}`);
+      kv.set(key, encodeFloor(maxFloor(read(key), floor)));
     },
   };
 }

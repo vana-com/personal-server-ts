@@ -17,13 +17,17 @@
 (*   "current"  - origin/main fe4271e1: trusts row fields (revoked,        *)
 (*                scopes, expiry). No signature check.                     *)
 (*   "sigOnly"  - verifies the registration signature, no local state.     *)
-(*   "sigFloor" - verifies the signature AND keeps a local version floor   *)
+(*   "sigFloorV1" - verifies the signature AND keeps a local version floor *)
 (*                raised by every verified registration / revocation.      *)
+(*   "sigFloor" - sigFloorV1, plus the floor remembers WHICH message it    *)
+(*                served at its registration version, and refuses a        *)
+(*                different message at that same version (attacker review  *)
+(*                finding 2a: a refused second-device signature).          *)
 (***************************************************************************)
 EXTENDS Naturals, FiniteSets
 
 CONSTANTS
-    Design,        \* "current" | "sigOnly" | "sigFloor"
+    Design,        \* "current" | "sigOnly" | "sigFloorV1" | "sigFloor" | mutants
     Scopes,        \* e.g. {"a", "b"}
     MaxV,          \* bound on grantVersion
     MaxT,          \* bound on the PS clock
@@ -31,7 +35,9 @@ CONSTANTS
     StolenKey,     \* TRUE: an attacker holds a delegate (server) key
     PersistFloor,  \* TRUE: the floor survives a PS restart
     HonestGateway, \* TRUE: the gateway always returns the true row
-    MaxRaces       \* bound on losing-race signatures per behavior
+    MaxRaces,      \* bound on losing-race signatures per behavior
+    CheckProps     \* the properties this run checks (others are not tracked,
+                   \* which keeps the ghost state, and the state space, small)
 
 MyDomain    == "mine"     \* (chainId, PermissionsV2) of this deployment
 OtherDomain == "other"    \* e.g. the same wallet on a dev deployment
@@ -43,8 +49,8 @@ NoRow       == [kind |-> "none"]
 \* values mix strings and records).
 NoWitness   == [scope |-> "-", row |-> NoRow, served |-> FALSE, at |-> 0,
                 ownerLatest |-> [kind |-> "none"]]
-PropNames   == {"NoForgedGrant", "NoRollback", "OwnerIntent", "Fresh",
-                "HonestCompleteness"}
+PropNames   == {"NoForgedGrant", "NoRollback", "NoEquivocation", "OwnerIntent",
+                "Fresh", "HonestCompleteness"}
 
 \* A registration message as the signer signs it (plus who signed it).
 RegMsg(d, v, sc, e) == [d |-> d, v |-> v, sc |-> sc, exp |-> e]
@@ -63,14 +69,17 @@ VARIABLES
     now,          \* PS clock
     revFloor,     \* PS local: highest verified revocation version
     regFloor,     \* PS local: highest verified registration version
+    regMsg,       \* PS local: the message verified at regFloor (sigFloor only)
     ghostRev,     \* ghost: highest validly-signed revocation the PS was shown
     ghostReg,     \* ghost: highest validly-signed registration the PS was shown
+    ghostRegMsg,  \* ghost: the first such message shown at version ghostReg
     races,        \* losing-race signatures made so far (bounded by MaxRaces)
     bad,          \* ghost: names of properties some read has broken (sticky)
     witness       \* ghost: per property, the read that first broke it
 
 vars == <<regSigned, revSigned, ownerVer, truth, now, revFloor, regFloor,
-          ghostRev, ghostReg, bad, witness, races>>
+          regMsg, ghostRev, ghostReg, ghostRegMsg, bad, witness, races>>
+NoMsg == [d |-> "-", v |-> 0, sc |-> {}, exp |-> 0]
 
 Signers == IF StolenKey THEN {"owner", "thief"} ELSE {"owner"}
 
@@ -112,14 +121,18 @@ Serve(row, s) ==
     /\ ~row.revoked
     /\ s \in row.sc
     /\ Unexpired(row.exp)
-    /\ Design \in {"sigOnly", "sigFloor", "mutRevGe", "mutNoRegFloor"} => RegSigValid(row)
-    /\ Design = "sigFloor"      => (row.v > revFloor /\ row.v >= regFloor)
+    /\ Design \in {"sigOnly", "sigFloorV1", "sigFloor", "mutRevGe", "mutNoRegFloor", "mutRevNoMax"} => RegSigValid(row)
+    /\ Design = "sigFloorV1"    => (row.v > revFloor /\ row.v >= regFloor)
+    /\ Design = "sigFloor"      => (row.v > revFloor /\ row.v >= regFloor
+                                    /\ (row.v = regFloor => RegOf(row) = regMsg))
     \* Mutants: each weakens ONE comparison. The checker must catch both.
     /\ Design = "mutRevGe"      => (row.v >= revFloor /\ row.v >= regFloor)
     /\ Design = "mutNoRegFloor" => (row.v > revFloor)
+    /\ Design = "mutRevNoMax"   => (row.v > revFloor /\ row.v >= regFloor
+                                    /\ (row.v = regFloor => RegOf(row) = regMsg))
 
 Max(a, b) == IF a > b THEN a ELSE b
-FloorDesigns == {"sigFloor", "mutRevGe", "mutNoRegFloor"}
+FloorDesigns == {"sigFloorV1", "sigFloor", "mutRevGe", "mutNoRegFloor", "mutRevNoMax"}
 
 -----------------------------------------------------------------------------
 \* Worst case for the PS, fixed up front instead of branching on it: the same
@@ -138,8 +151,10 @@ Init ==
     /\ now       = 0
     /\ revFloor  = 0
     /\ regFloor  = 0
+    /\ regMsg    = NoMsg
     /\ ghostRev  = 0
     /\ ghostReg  = 0
+    /\ ghostRegMsg = NoMsg
     /\ bad       = {}
     /\ races     = 0
     /\ witness   = [p \in PropNames |-> NoWitness]
@@ -151,7 +166,7 @@ OwnerRegister(sc, e) ==
        /\ ownerVer'  = v
        /\ regSigned' = regSigned \cup {[msg |-> RegMsg(MyDomain, v, sc, e), by |-> "owner"]}
        /\ truth'     = [kind |-> "reg", v |-> v, sc |-> sc, exp |-> e]
-    /\ UNCHANGED <<revSigned, now, revFloor, regFloor, ghostRev, ghostReg, bad, witness, races>>
+    /\ UNCHANGED <<revSigned, now, revFloor, regFloor, regMsg, ghostRev, ghostReg, ghostRegMsg, bad, witness, races>>
 
 \* Owner withdraws the grant at the next version.
 OwnerRevoke ==
@@ -161,29 +176,42 @@ OwnerRevoke ==
        /\ ownerVer'  = v
        /\ revSigned' = revSigned \cup {[d |-> MyDomain, v |-> v, by |-> "owner"]}
        /\ truth'     = [kind |-> "rev", v |-> v, sc |-> truth.sc, exp |-> truth.exp]
-    /\ UNCHANGED <<regSigned, now, revFloor, regFloor, ghostRev, ghostReg, bad, witness, races>>
+    /\ UNCHANGED <<regSigned, now, revFloor, regFloor, regMsg, ghostRev, ghostReg, ghostRegMsg, bad, witness, races>>
 
-\* A second device (or a retry) signs a registration at a version the gateway
-\* then refuses as stale (409). The signature still exists, and a lying
-\* gateway can replay it later. Bounded: versions already used.
+\* A second device, or a request the gateway refuses after it has received
+\* the signature (409 stale, in-flight guard, step cap, validation, 5xx),
+\* leaves an owner signature that never became the gateway's row. A lying
+\* gateway can replay it later. Versions 1..ownerVer+1 cover a stale device,
+\* a same-version race, and a "next version" the gateway never accepted.
 OwnerSignsLosingRace(v, sc, e) ==
     /\ races < MaxRaces
-    /\ v \in 1..ownerVer
+    /\ v \in 1..ownerVer + 1
+    /\ v <= MaxV
     /\ races' = races + 1
     /\ regSigned' = regSigned \cup {[msg |-> RegMsg(MyDomain, v, sc, e), by |-> "owner"]}
-    /\ UNCHANGED <<revSigned, ownerVer, truth, now, revFloor, regFloor, ghostRev, ghostReg, bad, witness>>
+    /\ UNCHANGED <<revSigned, ownerVer, truth, now, revFloor, regFloor, regMsg, ghostRev, ghostReg, ghostRegMsg, bad, witness>>
+
+\* The same for a revocation the gateway refused (409 after receiving it).
+OwnerSignsLosingRevocation(v) ==
+    /\ races < MaxRaces
+    /\ v \in 1..ownerVer + 1
+    /\ v <= MaxV
+    /\ races' = races + 1
+    /\ revSigned' = revSigned \cup {[d |-> MyDomain, v |-> v, by |-> "owner"]}
+    /\ UNCHANGED <<regSigned, ownerVer, truth, now, revFloor, regFloor, regMsg, ghostRev, ghostReg, ghostRegMsg, bad, witness>>
 
 Tick ==
     /\ now < MaxT
     /\ now' = now + 1
-    /\ UNCHANGED <<regSigned, revSigned, ownerVer, truth, revFloor, regFloor, ghostRev, ghostReg, bad, witness, races>>
+    /\ UNCHANGED <<regSigned, revSigned, ownerVer, truth, revFloor, regFloor, regMsg, ghostRev, ghostReg, ghostRegMsg, bad, witness, races>>
 
 \* PS process restarts. A floor kept only in memory is lost.
 Restart ==
     /\ ~PersistFloor
     /\ revFloor' = 0
     /\ regFloor' = 0
-    /\ UNCHANGED <<regSigned, revSigned, ownerVer, truth, now, ghostRev, ghostReg, bad, witness, races>>
+    /\ regMsg' = NoMsg
+    /\ UNCHANGED <<regSigned, revSigned, ownerVer, truth, now, ghostRev, ghostReg, ghostRegMsg, bad, witness, races>>
 
 -----------------------------------------------------------------------------
 (* PROPERTIES, judged on each read against the state BEFORE the read.      *)
@@ -205,6 +233,12 @@ ReadOK(p, s, row, served) ==
     \* signature (the brief's invariant, plus the scope-downgrade half).
     [] p = "NoRollback" ->
         served => (row.v > ghostRev /\ row.v >= ghostReg)
+    \* S2b - never two different messages at one version: at the newest
+    \* registration version the PS has been shown, it serves only the message
+    \* it was shown first (a refused second-device signature cannot replace
+    \* it). Attacker review finding 2a.
+    [] p = "NoEquivocation" ->
+        served => (row.v = ghostReg => RegOf(row) = ghostRegMsg)
     \* S3 - signed by the owner, not by a stolen delegate key. Expected to
     \* break when StolenKey: a delegate key is owner power until deregistered.
     [] p = "OwnerIntent" ->
@@ -221,6 +255,7 @@ ReadOK(p, s, row, served) ==
 
 NoForgedGrant      == "NoForgedGrant" \notin bad
 NoRollback         == "NoRollback" \notin bad
+NoEquivocation     == "NoEquivocation" \notin bad
 OwnerIntent        == "OwnerIntent" \notin bad
 Fresh              == "Fresh" \notin bad
 HonestCompleteness == "HonestCompleteness" \notin bad
@@ -231,7 +266,7 @@ Read(s, row) ==
     LET served == Serve(row, s)
         seesRev == row.kind = "grant" /\ RevSigValid(row)
         seesReg == row.kind = "grant" /\ ~row.revoked /\ RegSigValid(row)
-        broken == {p \in PropNames : ~ReadOK(p, s, row, served)}
+        broken == {p \in CheckProps : ~ReadOK(p, s, row, served)}
     IN
     /\ bad' = bad \cup broken
     \* For each property, keep the read that first broke it.
@@ -244,10 +279,15 @@ Read(s, row) ==
     \* the design does with it. The invariant is stated against these.
     /\ ghostRev' = IF seesRev THEN Max(ghostRev, row.v) ELSE ghostRev
     /\ ghostReg' = IF seesReg THEN Max(ghostReg, row.v) ELSE ghostReg
+    /\ ghostRegMsg' = IF seesReg /\ row.v > ghostReg THEN RegOf(row) ELSE ghostRegMsg
     \* The PS's own floor (only the sigFloor design keeps one).
-    /\ revFloor' = IF Design \in FloorDesigns /\ seesRev THEN Max(revFloor, row.v) ELSE revFloor
+    /\ revFloor' = IF Design \in FloorDesigns /\ seesRev
+                   THEN (IF Design = "mutRevNoMax" THEN row.v ELSE Max(revFloor, row.v))
+                   ELSE revFloor
     /\ regFloor' = IF Design \in FloorDesigns /\ seesReg /\ row.v > revFloor
                    THEN Max(regFloor, row.v) ELSE regFloor
+    /\ regMsg'   = IF Design \in FloorDesigns /\ seesReg /\ row.v > revFloor /\ row.v > regFloor
+                   THEN RegOf(row) ELSE regMsg
     /\ UNCHANGED <<regSigned, revSigned, ownerVer, truth, now, races>>
 
 GatewayRows ==
@@ -257,6 +297,7 @@ Next ==
     \/ \E sc \in ScopeSets, e \in Exps : OwnerRegister(sc, e)
     \/ OwnerRevoke
     \/ \E v \in Versions, sc \in ScopeSets, e \in Exps : OwnerSignsLosingRace(v, sc, e)
+    \/ \E v \in Versions : OwnerSignsLosingRevocation(v)
     \/ Tick
     \/ Restart
     \/ \E s \in Scopes, row \in GatewayRows : Read(s, row)
@@ -267,4 +308,11 @@ TypeOK ==
     /\ ownerVer \in 0..MaxV
     /\ now \in 0..MaxT
     /\ revFloor \in 0..MaxV /\ regFloor \in 0..MaxV
+
+\* Inductive strengthening for the floor design with a persistent floor:
+\* the PS floor equals what it was shown, so NoRollback holds for every
+\* bound, not only the ones TLC enumerates (checked as an invariant).
+IndInv ==
+    /\ revFloor = ghostRev
+    /\ ghostReg <= Max(regFloor, revFloor)
 =============================================================================

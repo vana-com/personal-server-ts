@@ -23,6 +23,7 @@
  */
 
 import { describe, it, expect, vi, beforeEach } from "vitest";
+import { acceptAnyGrantAuthenticityForTests } from "../../core/src/test-utils/grant-authenticity.js";
 import { createPsLiteRuntime } from "./runtime.js";
 import {
   createMemoryPsLiteStorage,
@@ -220,6 +221,7 @@ function buildRuntime(
       origin: SERVER_ORIGIN,
       ownerAddress: owner.address,
       dataReadPolicyPorts: {
+        grantAuthenticity: acceptAnyGrantAuthenticityForTests,
         authSessionVerifier: gateway,
         grantVerifier: gateway,
       },
@@ -919,6 +921,7 @@ describe("MCP read_scope tool through Lite runtime", () => {
           origin: SERVER_ORIGIN,
           ownerAddress: owner.address,
           dataReadPolicyPorts: {
+            grantAuthenticity: acceptAnyGrantAuthenticityForTests,
             authSessionVerifier: bundle.gateway,
             grantVerifier: bundle.gateway,
           },
@@ -967,6 +970,7 @@ describe("MCP read_scope tool through Lite runtime", () => {
         origin: SERVER_ORIGIN,
         ownerAddress: owner.address,
         dataReadPolicyPorts: {
+          grantAuthenticity: acceptAnyGrantAuthenticityForTests,
           authSessionVerifier: bundle.gateway,
           grantVerifier: bundle.gateway,
         },

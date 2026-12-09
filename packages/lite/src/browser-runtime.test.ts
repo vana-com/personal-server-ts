@@ -50,6 +50,8 @@ import { createMockPsLiteGateway } from "./test-support/gateway.js";
 import {
   buildWeb3SignedHeader,
   createTestWallet,
+  signTestBuilderRow,
+  signTestGrantRow,
   endRequest,
 } from "@opendatalabs/personal-server-ts-core/test-utils";
 import type { GatewayGrantResponse } from "@opendatalabs/vana-sdk/browser";
@@ -670,11 +672,17 @@ describe("createIndexedDbPsLiteRuntime write sessions", () => {
 describe("createIndexedDbPsLiteRuntime data listings", () => {
   it("scopes a builder's listing via the default adapter's grantLister when no grantId is presented", async () => {
     const builder = createTestWallet(1);
+    // The PS checks the builder row and the grant against real signatures.
+    const builderRow = await signTestBuilderRow({
+      builderOwner: privateKeyToAccount(`0x${"77".repeat(32)}`),
+      appKey: privateKeyToAccount(builder.privateKey),
+    });
+    const owner = privateKeyToAccount(`0x${"11".repeat(32)}`);
     const grant = (overrides: Partial<GatewayGrantResponse>) =>
       ({
         id: "grant-1",
         grantorAddress: ownerAddress,
-        granteeId: "builder-1",
+        granteeId: builderRow.id,
         scopes: ["instagram.*"],
         status: "confirmed",
         addedAt: "2026-05-08T00:00:00.000Z",
@@ -698,10 +706,16 @@ describe("createIndexedDbPsLiteRuntime data listings", () => {
         },
         ...overrides,
       }) as GatewayGrantResponse;
-    const listGrantsByUser = vi.fn(async () => [
-      grant({}),
-      grant({ id: "grant-other", granteeId: "builder-2", scopes: ["*"] }),
-    ]);
+    const ownGrant = await signTestGrantRow(grant({}), owner);
+    const otherGrant = await signTestGrantRow(
+      grant({
+        id: "grant-other",
+        granteeId: `0x${"b2".repeat(32)}`,
+        scopes: ["*"],
+      }),
+      owner,
+    );
+    const listGrantsByUser = vi.fn(async () => [ownGrant, otherGrant]);
     const getGrant = vi.fn(async () => null);
     const { runtime } = await createUnswitchedIndexedDbPsLiteRuntime({
       ownerAddress,
@@ -713,14 +727,7 @@ describe("createIndexedDbPsLiteRuntime data listings", () => {
         getGrant,
         async getBuilder(address: string) {
           return address.toLowerCase() === builder.address.toLowerCase()
-            ? {
-                id: "builder-1",
-                ownerAddress: builder.address,
-                granteeAddress: builder.address,
-                publicKey: "0x04",
-                appUrl: "https://builder.local",
-                addedAt: "2026-05-08T00:00:00.000Z",
-              }
+            ? builderRow
             : null;
         },
       },

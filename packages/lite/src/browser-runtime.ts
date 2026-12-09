@@ -573,7 +573,7 @@ export async function createIndexedDbPsLiteRuntime(
             chainId: config.gateway.chainId,
             contracts: config.gateway.contracts,
           },
-          delegates: [serverSigner.address],
+          delegates: serverSigner.address ? [serverSigner.address] : [],
           floors: createStateStoreGrantFloorStore(stateStore),
         }),
         runtimeAvailability,

@@ -239,6 +239,7 @@ async function main() {
         // rows carry no real owner signature. Production runtimes wire
         // createGrantAuthenticity (spec/grant-read/); never copy this stub.
         grantAuthenticity: {
+          assertBuilderSigned: async () => {},
           assertOwnerSigned: async (grant) => ({
             grantorAddress: grant.grantorAddress as `0x${string}`,
             granteeId: grant.granteeId as `0x${string}`,
