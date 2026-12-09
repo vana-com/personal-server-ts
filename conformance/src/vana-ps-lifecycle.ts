@@ -30,6 +30,7 @@ import { launchVanaClockProcess, type VanaClockProcess } from "./vana-ps-clock-p
 import { classifyLifecycleRequest } from "./vana-ps-lifecycle-hold.ts";
 import { vanaClientRoster, vanaLifecycleReads } from "./vana-ps-lifecycle-reads.ts";
 import { stageSingleUseCode, storeSnapshotMembers } from "./vana-ps-store-restore-hook.ts";
+import { wireTraceFor } from "./vana-ps-wire-trace.ts";
 
 /**
  * The product commit whose lines the declarations below cite (conformance/suite.env:10, PERSONAL_SERVER_COMMIT). The
@@ -46,7 +47,6 @@ const CLOCK =
  * needs a hook the product does not have (a fault or hold at a chosen moment, a white-box read of internal
  * state) or a step its ordinary routes cannot take. The kit adds no such hook; the tests that need one wait.
  *   restoreAuthoritativeHistory                            puts back history the server itself discarded
- *   wireTrace                                              the server's internal decision and credential records
  *   loseHistory                                            destroying the authorization history on purpose
  *   stageIssuance                                          a second unredeemed exchange for an already-issued
  *                                                          grant: the one code of a grant is redeemed when it is issued
@@ -701,6 +701,8 @@ export function vanaClockFixtures(
       const fixture = fixtureFor(process, config);
       return {
         ...fixture,
+        // Read from the recording proxy in front of this server (vana-ps-wire-trace.ts), never from product internals.
+        wireTrace: wireTraceFor(process, fixture),
         close: async () => {
           await process.close();
           active.delete(starting);
