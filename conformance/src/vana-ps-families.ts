@@ -48,6 +48,7 @@ import { vanaDeclarationBindings } from "./vana-ps-declare.ts";
 import { vanaEligibility } from "./vana-ps-eligibility.ts";
 import { vanaSelectionDeclarationHooks } from "./vana-ps-selection-declarations.ts";
 import { vanaRenderHooks } from "./vana-ps-render.ts";
+import { pageEndedWithoutReturn } from "./vana-ps-a5-page-refusal.ts";
 
 export interface VanaFamilyConfig {
   /**
@@ -548,6 +549,12 @@ function ownerReview(config: VanaFamilyConfig, http: Fetch, sessions: SessionSou
           // request opened, and the review index says so.
           page.note({ path: "json-fallback", entrySession, decision: decided.reason });
           return viaJson.finish(decision, viaJson.revision);
+        }
+        // The page ended on its own terminal error and sent the owner nowhere: that is the product's answer to the decision.
+        const endedOnPage = pageEndedWithoutReturn(decided);
+        if (endedOnPage) {
+          page.note({ path: "page", entrySession, decision: `no return to the app: ${decided.reason}`.slice(0, 400) });
+          return endedOnPage;
         }
         throw stop.control("owner-decision.page", `An owner decision the page carried to the app (${decided.reason})`);
       },
