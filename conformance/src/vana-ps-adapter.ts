@@ -1066,7 +1066,7 @@ export class VanaPsAdapter implements TargetAdapter {
    * approving it. Used by the selection-time validation cases, which are about
    * refusals a successful grant can never demonstrate.
    */
-  async submitSelection(wanted: LegacySelectionRequest): Promise<SelectionOutcome | null> {
+  async submitSelection(wanted: LegacySelectionRequest, retention?: Readonly<Record<string, unknown>>): Promise<SelectionOutcome | null> {
     const owner = await this.ownerToken();
     if (!owner) {
       return null;
@@ -1107,6 +1107,9 @@ export class VanaPsAdapter implements TargetAdapter {
     if (wanted.purposeDescription !== undefined) {
       detail.purpose_description = wanted.purposeDescription;
     }
+    if (retention !== undefined) {
+      detail.retention = { ...retention };
+    }
     if (wanted.selectionPreset !== undefined) {
       detail.selection_preset = wanted.selectionPreset;
     }
@@ -1143,6 +1146,14 @@ export class VanaPsAdapter implements TargetAdapter {
       body,
       request: sent,
     };
+  }
+
+  /**
+   * Submit a selection whose retention carries the given raw `max_duration`, through the same normal authorization
+   * request as any selection (AS item 31). The value reaches the server unchanged: a non-day duration is the case.
+   */
+  submitRetentionSelection(wanted: LegacySelectionRequest, maxDuration: unknown): Promise<SelectionOutcome | null> {
+    return this.submitSelection(wanted, { max_duration: maxDuration, on_expiry: "delete" });
   }
 
   /** The review request last sent for a staged request, and the status that answered it. */
