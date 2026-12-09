@@ -49,6 +49,14 @@ interface Journey {
   readonly tokenResponse: Json;
 }
 
+/** The scope a journey must end up with, judged from the issued grant and not from the request that asked for it. */
+const sameScope = (effective: ReadonlyMap<string, ReadonlySet<string>>, legs: readonly Leg[]): boolean =>
+  effective.size === legs.length &&
+  legs.every((leg) => {
+    const held = effective.get(leg.stream);
+    return held !== undefined && held.size === leg.connections.length && leg.connections.every((id) => held.has(id));
+  });
+
 const s256 = async (verifier: string): Promise<string> =>
   Buffer.from(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(verifier))).toString("base64url");
 
@@ -105,7 +113,7 @@ export function vanaResourceReferenceChangeFixture(
     const approval = object(await approved.json().catch(() => undefined));
     const code =
       typeof approval.redirect_uri === "string" ? new URL(approval.redirect_uri).searchParams.get("code") : null;
-    if (!(code && typeof approval.grant_id === "string")) {
+    if (!(approved.ok && code && typeof approval.grant_id === "string")) {
       return null;
     }
     const exchanged = await http(`${base}/pdpp/v1/token`, {
@@ -120,7 +128,7 @@ export function vanaResourceReferenceChangeFixture(
       }).toString(),
     });
     const tokenResponse = object(await exchanged.json().catch(() => undefined));
-    if (typeof tokenResponse.access_token !== "string") {
+    if (!(exchanged.ok && typeof tokenResponse.access_token === "string")) {
       return null;
     }
     const detail = (Array.isArray(tokenResponse.authorization_details) ? tokenResponse.authorization_details : [])
@@ -135,16 +143,36 @@ export function vanaResourceReferenceChangeFixture(
       headers: { authorization: `Bearer ${owner}`, "content-type": "application/x-www-form-urlencoded" },
       body: new URLSearchParams({ token: tokenResponse.access_token }).toString(),
     });
-    const bindings = object(await introspected.json().catch(() => undefined)).pdpp_instance_bindings;
+    const introspection = object(await introspected.json().catch(() => undefined));
+    // The handle evidence must be this exact grant's, active, for this client.
+    if (
+      !introspected.ok ||
+      introspection.active !== true ||
+      introspection.grant_id !== approval.grant_id ||
+      introspection.client_id !== config.clientId
+    ) {
+      return null;
+    }
+    const bindings = introspection.pdpp_instance_bindings;
     const handles = new Map<string, string>();
+    // What the issued grant lets this token reach, per stream: the stored connections its bindings name.
+    const effective = new Map<string, Set<string>>();
     for (const binding of (Array.isArray(bindings) ? bindings : []).map(object)) {
       if (
+        binding.source_id === VANA_SEED_SOURCE_ID &&
         typeof binding.stream === "string" &&
         typeof binding.instance_id === "string" &&
         typeof binding.rs_instance === "string"
       ) {
         handles.set(`${binding.stream}\u0000${binding.rs_instance}`, binding.instance_id);
+        effective.set(binding.stream, (effective.get(binding.stream) ?? new Set()).add(binding.rs_instance));
       }
+    }
+    // The grant the token response shows must name the same streams as the bindings; a label the issued grant does
+    // not bear out leaves the leg out.
+    const named = new Set((Array.isArray(grant.streams) ? grant.streams : []).map((entry) => object(entry).name));
+    if (!sameScope(effective, legs) || named.size !== effective.size || [...effective.keys()].some((name) => !named.has(name))) {
+      return null;
     }
     return {
       accessToken: tokenResponse.access_token,
@@ -199,6 +227,31 @@ export function vanaResourceReferenceChangeFixture(
       fields: ["id", "label"],
       stream: VANA_SEED_TARGET_STREAM,
     });
+
+    const recordUrl = (stream: string, key: string) =>
+      `${base}/v1/streams/${stream}/records/${encodeURIComponent(key)}?${new URLSearchParams({ instance_id: reaching.id })}`;
+    // One owner read of the target's own identity: present only when the body names that record, absent only on 404.
+    const readTarget = async (): Promise<"present" | "absent" | "undecided"> => {
+      const response = await http(recordUrl(VANA_SEED_TARGET_STREAM, TARGET_ID), {
+        headers: { authorization: `Bearer ${reaching.scoped}` },
+      });
+      if (response.status === 404) {
+        return "absent";
+      }
+      const body = object(await response.json().catch(() => undefined));
+      const sameInstance = body.instance_id === undefined || body.instance_id === reaching.id;
+      return response.status === 200 && body.id === TARGET_ID && sameInstance ? "present" : "undecided";
+    };
+
+    // The owner-only observation needs no client grant, so it is built before any client journey and survives their
+    // failure.
+    const ownerLookup = {
+      allowed: { accessToken: reaching.scoped, referringInstanceId: reaching.id },
+      restricted: { accessToken: missing.scoped, referringInstanceId: missing.id },
+      targetInstanceId: reaching.id,
+    };
+    const referringRef = { stream: VANA_SEED_STREAM, id: REFERRING_ID, field: "ref" };
+
     const allowed = await journey(owner, [referringLeg([reaching.id]), targetLeg([reaching.id])]);
     // The referring stream alone: the existing target is in a stream this grant does not name.
     const streamOnly = await journey(owner, [referringLeg([reaching.id])]);
@@ -206,42 +259,55 @@ export function vanaResourceReferenceChangeFixture(
     const instanceOnly = await journey(owner, [referringLeg([missing.id]), targetLeg([missing.id])]);
     const allowedReferring = allowed?.handle(VANA_SEED_STREAM, reaching.id);
     const allowedTarget = allowed?.handle(VANA_SEED_TARGET_STREAM, reaching.id);
+    if (!(allowed && allowedReferring && allowedTarget)) {
+      // No client leg: the owner cases still run; every client-grant case finds no restricted leg or sync control
+      // and stays Not run. The grant below is an empty placeholder those cases never reach.
+      return {
+        allowed: {
+          grant: { accessToken: "", grantId: "", rawGrant: {}, streams: [], tokenResponseBody: {} },
+          referringInstanceId: "",
+        },
+        ownerLookup,
+        referring: referringRef,
+        restricted: [],
+        target: { sourceId: VANA_SEED_SOURCE_ID, stream: VANA_SEED_TARGET_STREAM, recordId: TARGET_ID, instanceId: "" },
+      };
+    }
+    // A leg whose issued grant did not bear out its label is left out (the journey returned null for it).
     const streamHandle = streamOnly?.handle(VANA_SEED_STREAM, reaching.id);
     const instanceHandle = instanceOnly?.handle(VANA_SEED_STREAM, missing.id);
-    if (!(allowed && streamOnly && instanceOnly && allowedReferring && allowedTarget && streamHandle && instanceHandle)) {
-      return null;
+    const restricted: ResourceReferenceFixture["restricted"][number][] = [];
+    if (streamOnly && streamHandle) {
+      restricted.push({ constraint: "stream", grant: issued(streamOnly), referringInstanceId: streamHandle });
     }
-
-    const recordUrl = (stream: string, key: string) =>
-      `${base}/v1/streams/${stream}/records/${encodeURIComponent(key)}?${new URLSearchParams({ instance_id: reaching.id })}`;
-    const targetIsReadable = async (): Promise<boolean> =>
-      (await http(recordUrl(VANA_SEED_TARGET_STREAM, TARGET_ID), { headers: { authorization: `Bearer ${reaching.scoped}` } }))
-        .status === 200;
+    if (instanceOnly && instanceHandle) {
+      restricted.push({ constraint: "instance", grant: issued(instanceOnly), referringInstanceId: instanceHandle });
+    }
 
     return {
       allowed: { grant: issued(allowed), referringInstanceId: allowedReferring },
-      ownerLookup: {
-        allowed: { accessToken: reaching.scoped, referringInstanceId: reaching.id },
-        restricted: { accessToken: missing.scoped, referringInstanceId: missing.id },
-        targetInstanceId: reaching.id,
-      },
-      referring: { stream: VANA_SEED_STREAM, id: REFERRING_ID, field: "ref" },
-      restricted: [
-        { constraint: "stream", grant: issued(streamOnly), referringInstanceId: streamHandle },
-        { constraint: "instance", grant: issued(instanceOnly), referringInstanceId: instanceHandle },
-      ],
+      ownerLookup,
+      referring: referringRef,
+      restricted,
       sync: {
-        // The owner's DELETE of the record on its ordinary route; true only when the product answers 204.
-        deleteTarget: async () =>
-          (
-            await http(recordUrl(VANA_SEED_TARGET_STREAM, TARGET_ID), {
-              method: "DELETE",
-              headers: { authorization: `Bearer ${reaching.scoped}` },
-            })
-          ).status === 204,
-        // The same key ingested again; true only when the product then serves the target.
+        // The owner's DELETE of the record on its ordinary route. True only when the same target was read present
+        // before, the product answers 204, and the same target then reads absent.
+        deleteTarget: async () => {
+          if ((await readTarget()) !== "present") {
+            return false;
+          }
+          const removed = await http(recordUrl(VANA_SEED_TARGET_STREAM, TARGET_ID), {
+            method: "DELETE",
+            headers: { authorization: `Bearer ${reaching.scoped}` },
+          });
+          return removed.status === 204 && (await readTarget()) === "absent";
+        },
+        // The same key ingested again. True only when the target read absent before and the same target reads
+        // present after.
         restoreTarget: async () =>
-          (await kit.ingest(owner, reaching.id, [target], VANA_SEED_TARGET_STREAM)) && (await targetIsReadable()),
+          (await readTarget()) === "absent" &&
+          (await kit.ingest(owner, reaching.id, [target], VANA_SEED_TARGET_STREAM)) &&
+          (await readTarget()) === "present",
       },
       // The client's handle for the target's connection; the owner's own id is `ownerLookup.targetInstanceId`.
       target: {
