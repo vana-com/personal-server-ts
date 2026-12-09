@@ -311,6 +311,7 @@ export function vanaPassiveOperatorEvidence(
     const fixture = await recordOperatorFixture("mutable_state");
     const sourceOwner = await mintOwnerToken(base, config.ownerBootstrapToken, VANA_OPERATOR_SOURCE_ID, http);
     if (!(fixture && sourceOwner)) {
+      failures.push(`withheldRecord.${variant}: no disposable instance or owner token`);
       return;
     }
     const { stream, ownerToken } = fixture;
@@ -323,10 +324,12 @@ export function vanaPassiveOperatorEvidence(
     const first = await fixture.write({ stream, key: stableId, emitted_at: await emit(), data: stableData });
     const second = await fixture.write({ stream, key: victimId, emitted_at: await emit(), data: victimData });
     if (first !== "accepted" || second !== "accepted") {
+      failures.push(`withheldRecord.${variant}: seed writes were ${first} and ${second}`);
       return;
     }
     const token = await introspect(sourceOwner, ownerToken);
     if (token.active !== true) {
+      failures.push(`withheldRecord.${variant}: owner token not active on introspection`);
       return;
     }
     const scope = {
@@ -398,8 +401,11 @@ export function vanaPassiveOperatorEvidence(
       return { pages, token };
     };
 
+    /** Page statuses of a session, for the stop reason only (no bodies). */
+    const statuses = (pages: readonly Page[]) => pages.map((page) => page.status).join(",");
     const baseline = await session("beginning");
     if (!baseline.token) {
+      failures.push(`withheldRecord.${variant}: baseline session gave no next_changes_since (page statuses ${statuses(baseline.pages)})`);
       return;
     }
     const unchanged = await session(baseline.token);
@@ -442,6 +448,9 @@ export function vanaPassiveOperatorEvidence(
       }
     });
     if (!(unchangedPage && original.token)) {
+      failures.push(
+        `withheldRecord.${variant}: the session read across the delete gave no next_changes_since (page statuses ${statuses(original.pages)}; delete answered ${entries.length > 0 ? "204" : "other than 204"})`
+      );
       return;
     }
     const next = await session(original.token);
