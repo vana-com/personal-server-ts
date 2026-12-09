@@ -32,39 +32,80 @@ export interface ShortLivedClient {
   readonly stream: { readonly name: string; readonly fields: readonly string[] };
 }
 
-/** Lets real time pass until `unixMillis`; refuses a wait longer than the bound rather than moving any clock. */
-export function waitUntil(
+/** The service's own time: the Date header of its answer to `probe`, in epoch milliseconds, or NaN when it gives none. */
+export type ServiceClock = () => Promise<number>;
+
+/**
+ * Lets real time pass until `unixMillis`, then until the service's own answer is dated at or after it. The Date header
+ * names whole seconds, so it never reads ahead of the service's time; waiting for it to reach the instant therefore
+ * shows the service's clock passed the instant, not only this host's. Refuses a wait longer than the bound, and a
+ * service that gives no time or does not reach the instant within the bound: the case then reads Not run.
+ */
+export async function waitUntil(
   unixMillis: number,
+  serviceClock: ServiceClock,
   now: () => number = Date.now,
   sleep: (ms: number) => Promise<void> = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 ): Promise<void> {
-  const wait = unixMillis - now();
+  const start = now();
+  const wait = unixMillis - start;
   if (!Number.isFinite(wait) || wait > MAX_REAL_WAIT_MS) {
     throw stop.control(
       "tokens.controls.advanceTo",
       `A wait of at most ${MAX_REAL_WAIT_MS / 1000} s for the grant to expire on the product's clock`
     );
   }
-  return wait > 0 ? sleep(wait) : Promise.resolve();
+  if (wait > 0) {
+    await sleep(wait);
+  }
+  for (;;) {
+    const served = await serviceClock();
+    if (served >= unixMillis) {
+      return;
+    }
+    if (!Number.isFinite(served) || now() - start > MAX_REAL_WAIT_MS) {
+      throw stop.control(
+        "tokens.controls.advanceTo",
+        "A service answer dated at or after the expiry, to show its clock passed it"
+      );
+    }
+    await sleep(SERVICE_CLOCK_POLL_MS);
+  }
 }
 
+const SERVICE_CLOCK_POLL_MS = 250;
+
 /**
- * The family the grant-expiry cases act on: the ordinary family's owner approval, introspection and lifecycle routes,
- * with the short-lived client, its stream, and a control that waits in real time.
+ * The family the grant-expiry cases act on. Built from named members only: the ordinary family's owner approval,
+ * introspection, grant-id and metadata members, which take the client from what they are given (the authorization
+ * URL carries `client_id`; introspection takes a token), and the short-lived client's own descriptor, detail, reads,
+ * client introspection and wait. Nothing else of the ordinary family (its owner-ending, lifecycle or confirmation
+ * members, which are bound to the ordinary client) is carried over.
  */
 export function shortLivedTokenFamily(
   base: TokenLifecycleFamily,
   client: ShortLivedClient,
   http: Fetch
 ): TokenLifecycleFamily {
-  const { shortLived: _own, ...rest } = base;
+  // First answer only: a redirect is reported as the product's answer, never followed to another one.
+  const first = (url: string, init: RequestInit) => http(url, { ...init, redirect: "manual" });
+  const serviceClock: ServiceClock = async () => {
+    const response = await first(base.metadataUrl, {}).catch(() => undefined);
+    return Date.parse(response?.headers.get("Date") ?? "");
+  };
   return {
-    ...rest,
+    kind: base.kind,
+    limits: base.limits,
+    ...(base.authorizationEntry === undefined ? {} : { authorizationEntry: base.authorizationEntry }),
+    approve: base.approve,
+    introspect: base.introspect,
+    ...(base.legacyGrantIdForSetup === undefined ? {} : { legacyGrantIdForSetup: base.legacyGrantIdForSetup }),
+    metadataUrl: base.metadataUrl,
     client: { id: client.clientId, redirectUri: client.redirectUri, authentication: "public" },
-    controls: { advanceTo: (unixMillis: number) => waitUntil(unixMillis) },
+    controls: { advanceTo: (unixMillis: number) => waitUntil(unixMillis, serviceClock) },
     // The client asks for this introspection itself, with its own client_id.
     introspectAsClient: async (token) => {
-      const response = await http(`${client.baseUrl}/pdpp/v1/introspect`, {
+      const response = await first(`${client.baseUrl}/pdpp/v1/introspect`, {
         method: "POST",
         headers: { "content-type": "application/x-www-form-urlencoded" },
         body: new URLSearchParams({ token, client_id: client.clientId }).toString(),
@@ -76,7 +117,7 @@ export function shortLivedTokenFamily(
       streams: [{ name: client.stream.name, fields: [...client.stream.fields] }],
     },
     read: (token) =>
-      http(`${client.baseUrl}/v1/streams/${encodeURIComponent(client.stream.name)}/records?limit=1`, {
+      first(`${client.baseUrl}/v1/streams/${encodeURIComponent(client.stream.name)}/records?limit=1`, {
         headers: { authorization: `Bearer ${token}`, [PDPP_VERSION_HEADER]: CORE_HTTP_VERSION },
       }),
   };
