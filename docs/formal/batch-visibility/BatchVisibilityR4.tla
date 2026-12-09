@@ -3,7 +3,7 @@ EXTENDS Naturals, Integers, FiniteSets
 CONSTANTS Design, Coverage, Mutant, MaxSteps, NewVersion, NewKey, DeleteMode
 ASSUME /\ Design \in {"TODAY", "PROPOSED"}
        /\ Coverage \in {"full_inventory", "checkpoint_window"}
-       /\ Mutant \in {0,7,8,9,10,11,12}
+       /\ Mutant \in {0,7,8,9,10,11,12,13}
        /\ NewVersion \in {1,2} /\ NewKey \in {1,2}
        /\ DeleteMode \in {"both","explicit","omission"}
 Runs == {1,2}
@@ -40,6 +40,7 @@ Init ==
      batch |-> [r \in Runs |-> 0],
      staged |-> [r \in Runs |-> [k \in Keys |-> 0]],
      accepted |-> {}, checkpoint |-> {}, complete |-> {}, full |-> {},
+     dropped |-> {},
      updateRequired |-> {}, rows |-> Empty,
      tomb |-> [k \in Keys |-> 0], high |-> [k \in Keys |-> 0],
      floorVersion |-> 1, committed |-> 0, headVersion |-> 1, headKey |-> 1,
@@ -94,6 +95,8 @@ End(r,finish,done,proof) ==
            THEN Observation(r,k,s.staged[r][k]) ELSE s.rows[k]]
          deletes == IF covered
                     THEN {k \in Keys : s.staged[r][k]=-1} ELSE {}
+         \* An explicit delete this run staged that End does not apply.
+         drops == (\E k \in Keys : s.staged[r][k]=-1) /\ deletes={}
          rows == [k \in Keys |->
            IF k \in deletes /\ ups[k].stamp<=r THEN Zero ELSE ups[k]]
          t == [k \in Keys |->
@@ -104,7 +107,9 @@ End(r,finish,done,proof) ==
            !.accepted=IF accept THEN @ \cup {r} ELSE @,
            !.complete=IF completes THEN @ \cup {r} ELSE @,
            !.checkpoint=IF completes \/ (covered /\ Mutant=12)
+                           \/ (accept /\ done="completed" /\ Mutant=13)
                         THEN @ \cup {r} ELSE @,
+           !.dropped=IF drops THEN @ \cup {r} ELSE @,
            !.full=IF completes /\ proof /\ Coverage="full_inventory"
                     /\ DeleteMode#"explicit"
                   THEN @ \cup {r} ELSE @,
@@ -179,11 +184,14 @@ TypeOK ==
   /\ s.tomb \in [Keys -> 0..2] /\ s.high \in [Keys -> 0..2]
   /\ s.accepted \subseteq Runs /\ s.checkpoint \subseteq s.accepted
   /\ s.complete \subseteq s.accepted
+  /\ s.dropped \subseteq Runs
   /\ s.n \in 0..MaxSteps
 AcceptedEndOnly == s.endOK /\ s.checkpoint \subseteq s.accepted
 UnfinishedUpsertsOnly == s.unfinishedOK
 \* A saved cursor always sits on a complete head: a purge clears both.
 CursorOnCompleteHead == s.checkpoint # {} => s.complete # {}
+\* No run saves a cursor if End dropped any of its staged deletes.
+NoCursorPastDroppedDelete == s.checkpoint \cap s.dropped = {}
 NoPurgedRows == \A k \in Keys :
   s.rows[k].stamp>0 => (~s.deleted /\ s.rows[k].generation=s.generation
                                    /\ s.rows[k].deletedAt=s.deletedAt)

@@ -910,6 +910,53 @@ describe("a run resumed from a cursor read before it began", () => {
     }
   });
 
+  it.each(["detail_gap", "skip_result"] as const)(
+    "does not mark an independent covered stream full with a retryable %s",
+    async (kind) => {
+      const here = await open();
+      const runId = `retry-${kind}`;
+      const notesFullRead = () =>
+        here.db.query<{ full_read: number }>(
+          "SELECT full_read FROM run_streams WHERE run_id = ? AND stream = ?",
+          [runId, "notes"],
+        );
+      try {
+        await here.sync.intake.begin(runId, {
+          ...connect,
+          selectedStreams: ["items", "notes"],
+        });
+        expect(await notesFullRead()).toEqual([{ full_read: 1 }]);
+        await here.sync.intake.batch(runId, {
+          batch: 0,
+          records: [{ stream: "notes", data: { id: "n1" } }],
+        });
+        const ended = await here.sync.intake.end(runId, {
+          wireDialect: "connector-end-evidence/1",
+          lastBatch: 0,
+          selectedStreams: ["items", "notes"],
+          covered: ["notes"],
+          done: { status: "succeeded" },
+          errors: [
+            {
+              kind,
+              scope: { kind: "stream", stream: "items" },
+              retryable: true,
+            },
+          ],
+          checkpoints: {},
+          preflightExcludedStreams: [],
+          detailCoverage: {},
+          invalidDetailCoverageStreams: [],
+          wholeStreamEvidence: [],
+        });
+        expect(ended.outcome).toBe("partial");
+        expect(await notesFullRead()).toEqual([{ full_read: 0 }]);
+      } finally {
+        await here.sync.close();
+      }
+    },
+  );
+
   it("does not merge or save a checkpoint when a delete intent lands just before the END transaction", async () => {
     const here = await open({ streams: ["items"] });
     try {
