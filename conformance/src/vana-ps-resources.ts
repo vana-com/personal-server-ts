@@ -38,6 +38,7 @@ import { vanaTimeRevision } from "./vana-ps-decl-ops.ts";
 import { requireOwnerToken, writeQuery } from "./vana-ps-owner.ts";
 import type { OwnerInventory } from "./vana-ps-owner-inventory.ts";
 import { ownerInventory } from "./vana-ps-owner-inventory.ts";
+import { vanaInternalSubjectId, vanaOwnerExportRecords } from "./vana-ps-subject-fixtures.ts";
 import {
   VANA_PROFILE_TOKEN_KIND_PROBES,
   vanaAuthorizationServerInventory,
@@ -840,6 +841,12 @@ export function vanaResources(config: VanaResourcesConfig, http: Fetch = fetch):
         sourceId,
         storedInstances: [seeded.cast.instances.first, seeded.cast.instances.second],
         streams: seeded.streamFixtures,
+        ...(vanaInternalSubjectId() ? { internalSubjectId: vanaInternalSubjectId() as string } : {}),
+        ownerExportRecords: vanaOwnerExportRecords(
+          seeded.cast as ResourceCast,
+          [seeded.cast.instances.first, seeded.cast.instances.second],
+          seeded.initialRecords()
+        ),
       };
     },
     authorizationServerInventory: vanaAuthorizationServerInventory(base),
