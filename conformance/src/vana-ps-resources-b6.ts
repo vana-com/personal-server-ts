@@ -59,10 +59,11 @@ export function vanaResourceIntrospection(
       }
       // Before anything irreversible: the product's introspection must be reachable and must decode.
       const owner = await ownerBearer();
-      if (owner === undefined || activeOf(await introspect(token, owner)) === undefined) {
+      // The bearer must be active before revocation, or a no-op revoke would look like a revocation.
+      if (owner === undefined || activeOf(await introspect(token, owner)) !== true) {
         throw stop.control(
           "resources.introspection.answer.inactive",
-          "An owner bearer the server's introspection route accepts, to observe the answer after revocation"
+          "An owner bearer the server's introspection route accepts, and a token it reports active, to observe the answer after revocation"
         );
       }
       const reply: PdppResponse = await pdppRequest(base, "/pdpp/v1/token/revoke", {
