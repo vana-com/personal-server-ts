@@ -73,7 +73,7 @@ export const VANA_SELECTION_STREAMS: readonly FixtureStream[] = [
   { name: FIXTURE.optional, fields: [FIXTURE.floor, FIXTURE.minimum], required: [FIXTURE.floor], resources: true },
   {
     name: FIXTURE.dateTime,
-    fields: [FIXTURE.floor, FIXTURE.instantField],
+    fields: [FIXTURE.floor, FIXTURE.minimum, FIXTURE.instantField],
     required: [FIXTURE.floor],
     consent: { field: FIXTURE.instantField, format: "date-time", meaning: VANA_SELECTION_INSTANT_MEANING },
     cursor: FIXTURE.instantField,

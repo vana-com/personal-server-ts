@@ -470,6 +470,17 @@ export class OwnerPage {
           decisionAnswer = { body, status: response.status() };
         });
       }
+      if (
+        response.request().method() === "POST" &&
+        url.origin === psOrigin &&
+        /^\/pdpp\/v1\/authorize\/[^/]+\/(?:approve|deny)$/u.test(url.pathname) &&
+        response.status() >= 400
+      ) {
+        // The page calls the Personal Server directly: keep what it answered, so a refusal is the product's own.
+        void response.text().then((body) => {
+          decisionAnswer = { body, status: response.status() };
+        });
+      }
       if (response.request().method() === "GET" && /^\/api\/pdpp-consent\/[^/]+\/review$/u.test(url.pathname)) {
         session = decodeURIComponent(url.pathname.split("/")[3] ?? "");
         reviewFetches += 1;
