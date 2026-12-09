@@ -16,6 +16,7 @@ import type { VanaPsConfig } from "./vana-ps-adapter.ts";
 import { VanaPsAdapter } from "./vana-ps-adapter.ts";
 import { vanaFamiliesWithSetup } from "./vana-ps-families.ts";
 import { vanaInapplicable } from "./vana-ps-inapplicable.ts";
+import { withOwnerListSort } from "./vana-ps-a3-http.ts";
 import { vanaFieldRefusalFixture, withExcludedBlobs, withProjectionCaptures, withTimeBoundGrant } from "./vana-ps-blobhttp.ts";
 import { vanaOperatorHttpFixture } from "./vana-ps-http.ts";
 import { vanaHostedClientIdentity } from "./vana-ps-hosted-identity.ts";
@@ -257,15 +258,18 @@ export function createVanaTarget(configPath: string, env: NodeJS.ProcessEnv = pr
     },
     families: clockedFamilies,
     lifecycleDeployment: vanaLifecycleDeployment(clocks?.open),
-    operatorHttpFixture: withProjectionCaptures(
-      vanaOperatorHttpFixture({
-        baseUrl: config.baseUrl,
-        browserOrigin: accountOrigin,
-        retainedGrant: vanaRetainedGrantFixture(seedKit, {
+    operatorHttpFixture: withOwnerListSort(
+      withProjectionCaptures(
+        vanaOperatorHttpFixture({
           baseUrl: config.baseUrl,
-          operatorToken: config.operatorToken,
+          browserOrigin: accountOrigin,
+          retainedGrant: vanaRetainedGrantFixture(seedKit, {
+            baseUrl: config.baseUrl,
+            operatorToken: config.operatorToken,
+          }),
         }),
-      }),
+        blobhttp
+      ),
       blobhttp
     ),
     passiveOperatorEvidence: passive.read,

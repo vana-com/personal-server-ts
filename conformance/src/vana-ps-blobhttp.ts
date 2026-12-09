@@ -45,6 +45,15 @@ export const VANA_BLOB_PAIR_STREAM = "media_pairs";
 /** Launcher-exported ids (scripts/vana-target.sh seed_blobs): the blobs only `media_pairs` records outside the grant reach. */
 export const VANA_PAIR_ALT_BLOB_ENV = "PDPP_VANA_PAIR_ALT_BLOB_ID";
 export const VANA_WINDOW_OUTSIDE_BLOB_ENV = "PDPP_VANA_WINDOW_OUTSIDE_BLOB_ID";
+/**
+ * The client the record-list window grants are issued to. The launcher registers it with no grant lifetime
+ * (scripts/vana-target.sh), because the main clients' grants carry an `expires_at` of issuance time plus a year
+ * (packages/server/src/pdpp/bootstrap.ts `grantExpiryFor`), which would differ between the two grants and break the
+ * case's "identical frozen terms apart from the window, grant ID and issuance time" check
+ * (packages/conformance-suite src/tests/operator-http.ts `pairedTimeScope`, which strips only `grant_id` and
+ * `issued_at`). Without the registration the product refuses the authorization and the member is left out.
+ */
+export const VANA_WINDOW_CLIENT_ID = "pdpp_conformance_window";
 /** The consent-time floor of the window case: `pair_1` (2026-04-01) is inside it, `pair_old` (2025-06-01) is not. */
 const BLOB_WINDOW_FROM = "2026-01-01T00:00:00Z";
 
@@ -64,10 +73,15 @@ export const VANA_BLOBHTTP_SOURCE_ID = "https://pdpp-conformance.invalid/source/
 export const VANA_BLOBHTTP_CONNECTOR = connectorOf(VANA_BLOBHTTP_SOURCE_ID);
 export const VANA_FIELD_REFUSAL_STREAM = "field_refusal";
 const GRANTED_FIELD = "pdpp_fixture_granted_field";
-const DENIED_FIELDS = ["pdpp_fixture_denied_alpha", "pdpp_fixture_denied_beta"] as const;
+export const DENIED_FIELDS = ["pdpp_fixture_denied_alpha", "pdpp_fixture_denied_beta"] as const;
 
-function refusalDeclaration(version: string, withFirstDenied: boolean): Json {
-  const fields = [GRANTED_FIELD, ...(withFirstDenied ? [DENIED_FIELDS[0]] : []), DENIED_FIELDS[1]];
+/**
+ * The field-refusal source's declaration. `denied` names which of the two denied fixture fields it declares. The boot
+ * declaration declares both so the seeded record is accepted; the staged ones declare none or only the first, so the
+ * RS-32 case sees both fields absent and then only the first added.
+ */
+export function refusalDeclaration(version: string, denied: readonly string[]): Json {
+  const fields = [GRANTED_FIELD, ...denied];
   return {
     protocol_version: "0.1.0",
     source: { kind: "connector", id: VANA_BLOBHTTP_SOURCE_ID },
@@ -97,7 +111,7 @@ function refusalDeclaration(version: string, withFirstDenied: boolean): Json {
 
 /** The Core SourceDeclaration of the field-refusal source. The boot script writes it beside the others. */
 export function vanaBlobHttpDeclaration(): Json {
-  return refusalDeclaration("blobhttp-boot", true);
+  return refusalDeclaration("blobhttp-boot", DENIED_FIELDS);
 }
 
 /** The scope rows the server needs to serve the source: one per stream, `<connector>.<stream>`. */
@@ -120,13 +134,13 @@ const object = (value: unknown): Json =>
   typeof value === "object" && value !== null && !Array.isArray(value) ? (value as Json) : {};
 const strings = (value: unknown): string[] => (Array.isArray(value) ? value.filter((v) => typeof v === "string") : []);
 
-async function s256(verifier: string): Promise<string> {
+export async function s256(verifier: string): Promise<string> {
   const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(verifier));
   return Buffer.from(digest).toString("base64url");
 }
 
 /** A grant the real journey issued, with the client's handle for each owner connection it covers. */
-interface Granted {
+export interface Granted {
   readonly accessToken: string;
   readonly grantId: string;
   readonly handleOf: ReadonlyMap<string, string>;
@@ -147,7 +161,7 @@ interface JourneyRequest {
  * read the client's handle for each connection from the server's introspection bindings (`rs_instance` names the
  * stored connection). Null when a step is refused or a handle cannot be tied to a connection of the request.
  */
-async function issueGrant(
+export async function issueGrant(
   config: VanaBlobHttpConfig,
   owner: string,
   request: JourneyRequest,
@@ -258,7 +272,7 @@ async function issueGrant(
   return { accessToken: tokenResponse.access_token, grantId: approval.grant_id, handleOf, rawGrant, tokenResponse };
 }
 
-const issued = (granted: Granted): IssuedGrant => ({
+export const issued = (granted: Granted): IssuedGrant => ({
   accessToken: granted.accessToken,
   grantId: granted.grantId,
   rawGrant: granted.rawGrant,
@@ -270,7 +284,7 @@ const issued = (granted: Granted): IssuedGrant => ({
 });
 
 /** A fresh connection of a source and the owner token scoped to it. Null when the product refuses either. */
-async function openConnection(config: VanaBlobHttpConfig, source: string, label: string, http: Fetch) {
+export async function openConnection(config: VanaBlobHttpConfig, source: string, label: string, http: Fetch) {
   const base = config.baseUrl.replace(/\/$/u, "");
   const sourceOwner = await mintOwnerToken(base, config.ownerBootstrapToken, source, http);
   if (!sourceOwner) {
@@ -286,7 +300,7 @@ async function openConnection(config: VanaBlobHttpConfig, source: string, label:
 }
 
 /** Ingest rows through the ordinary producer route. True only when the product took every row. */
-async function ingestRows(
+export async function ingestRows(
   config: VanaBlobHttpConfig,
   connection: { readonly id: string; readonly sourceOwner: string },
   source: string,
@@ -351,7 +365,7 @@ export function vanaFieldRefusalFixture(config: VanaBlobHttpConfig, http: Fetch 
       const published = await http(`${base}/pdpp/declarations`, {
         method: "POST",
         headers: { authorization: `Bearer ${config.operatorToken}`, "content-type": "application/json" },
-        body: JSON.stringify(refusalDeclaration(label, present)),
+        body: JSON.stringify(refusalDeclaration(label, present ? [DENIED_FIELDS[0]] : [])),
       });
       if (published.status !== 200) {
         return null;
@@ -442,7 +456,7 @@ export function withExcludedBlobs(
 // --- operatorHttpFixture additions ---------------------------------------------------------------------------------
 
 /** An ordinary client list read, with the response's headers and trailer section as the wire delivered them. */
-function captureList(
+export function captureList(
   base: string,
   stream: string,
   token: string,
@@ -534,9 +548,11 @@ async function timeWindowFixture(config: VanaBlobHttpConfig, http: Fetch): Promi
     return undefined;
   }
   const terms = { fields: ["id", "event_at"], instanceIds: [connection.id], source: VANA_SEED_SOURCE_ID, stream: VANA_SEED_STREAM };
-  const unboundedGrant = await issueGrant(config, connection.sourceOwner, terms, http);
+  // Both grants go to the client that has no grant lifetime, so neither carries a per-grant `expires_at`.
+  const windowConfig = { ...config, clientId: VANA_WINDOW_CLIENT_ID };
+  const unboundedGrant = await issueGrant(windowConfig, connection.sourceOwner, terms, http);
   const boundedGrant = await issueGrant(
-    config,
+    windowConfig,
     connection.sourceOwner,
     { ...terms, timeRange: { since: WINDOW.since, until: WINDOW.until } },
     http
