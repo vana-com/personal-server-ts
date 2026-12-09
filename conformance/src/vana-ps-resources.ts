@@ -331,6 +331,12 @@ export function vanaResources(config: VanaResourcesConfig, http: Fetch = fetch):
         }),
       { request }
     );
+    if (!response.ok && process.env.VANA_TRACE) {
+      // VANA_TRACE=1: show the server's refusal, to tell a product answer from an arrangement fault.
+      process.stderr.write(
+        `  GET /pdpp/v1/authorize/{session}/review -> ${response.status} ${(await response.clone().text()).slice(0, 400)}\n`
+      );
+    }
     const payload = await response.json().catch(() => undefined);
     const artifact =
       typeof payload === "object" && payload !== null ? (payload as Record<string, unknown>).review : undefined;
