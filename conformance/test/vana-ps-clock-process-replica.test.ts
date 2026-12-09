@@ -43,7 +43,8 @@ async function world(options: { stubborn?: (launch: number) => boolean } = {}) {
         child.emit("message", {
           ready: true,
           baseUrl: `http://127.0.0.1:${(server.address() as AddressInfo).port}`,
-          clientId: `client-${index}`,
+          // A restart on the same state keeps the client the declaration registered; the kit refuses a restart that does not.
+          clientId: "client",
           ownerBootstrapToken: token,
           redirectUri: "https://example.invalid/callback",
           sourceId: "https://example.invalid/source",
@@ -145,7 +146,7 @@ test("Ready fields follow the serving process after a restart and a takeover", a
   assert.equal(proc.ownerBootstrapToken, "token-0");
   await proc.restart();
   assert.equal(proc.ownerBootstrapToken, "token-1");
-  assert.equal(proc.clientId, "client-1");
+  assert.equal(proc.clientId, "client");
   const replica = await proc.freezeReplica();
   assert.equal(proc.ownerBootstrapToken, "token-2"); // the original, started again; the replica is launch 3
   await replica.takeOver();
