@@ -21,6 +21,7 @@ import { createHash, randomBytes } from "node:crypto";
 import type { AuthorizationOwnerChoice, EnvelopeConsentFixture } from "@pdpp/conformance-suite";
 import { CaseStop, stop } from "@pdpp/conformance-suite";
 import type { PageObservation } from "./vana-ps-page-read.ts";
+import { type PageRender, renderInPage } from "./vana-ps-render.ts";
 
 type Json = Record<string, unknown>;
 
@@ -85,6 +86,8 @@ export interface PageReview {
   /** The rendered page the owner sees, as HTML (scripts and styles removed). */
   readonly html: string;
   readonly observed: PageObservation;
+  /** Every place the page shows authored text, read in the page (src/vana-ps-render.ts). */
+  readonly render: PageRender;
   readonly record: PageReviewRecord;
   readonly session: string;
 }
@@ -342,6 +345,8 @@ export class OwnerPage {
   #seq = 0;
   #parQueue: Promise<unknown> = Promise.resolve();
   readonly #ledger: Json[] = [];
+  /** The review the page showed for each request's parameters (the object the caller opened it with). */
+  readonly #reviews = new WeakMap<Json, PageReview>();
 
   constructor(config: PageOwnerConfig) {
     this.#config = config;
@@ -429,7 +434,11 @@ export class OwnerPage {
       }
       const context = await browser.newContext({ viewport: { width: 1000, height: 1800 } });
       this.#open.push(context);
-      return await this.#read(context, account, pushed.body, requestUri, choice);
+      const outcome = await this.#read(context, account, pushed.body, requestUri, choice);
+      if (outcome.kind === "review") {
+        this.#reviews.set(parameters, outcome.review);
+      }
+      return outcome;
     } catch (error) {
       if (error instanceof CaseStop) {
         throw error;
@@ -575,6 +584,7 @@ export class OwnerPage {
       await page.waitForTimeout(250);
     }
     const observed = await page.evaluate(observeInPage, undefined);
+    const render = await page.evaluate(renderInPage, undefined);
     const html = await page.evaluate(visibleHtmlInPage, undefined);
     const alert = await page.evaluate(
       () => document.querySelector('[role="alert"]')?.textContent?.replace(/\s+/gu, " ").trim() ?? null,
@@ -661,6 +671,7 @@ export class OwnerPage {
         envelope,
         html,
         observed,
+        render,
         record: { alert, controls, path: "page", seq, session },
         session,
       },
@@ -795,6 +806,11 @@ export class OwnerPage {
   }
 
   /** Record which path one owner review used and how the page compared with the server's review. */
+  /** The review the page showed when it was opened with these parameters, or undefined. */
+  reviewFor(parameters: Json): PageReview | undefined {
+    return this.#reviews.get(parameters);
+  }
+
   note(entry: Json): void {
     this.#ledger.push({ n: this.#ledger.length + 1, ...entry });
   }

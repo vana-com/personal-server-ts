@@ -117,7 +117,7 @@ export function createVanaTarget(configPath: string, env: NodeJS.ProcessEnv = pr
   const readSelectionDeclaration = declarationPath && basename(declarationPath) === "spotify.json"
     ? () => JSON.parse(readFileSync(join(dirname(declarationPath), "conformance-selection.json"), "utf8")) as unknown
     : undefined;
-  const { families, prepare, selectionFixture } = vanaFamiliesWithSetup({
+  const { families, prepare, renderMembers, selectionFixture } = vanaFamiliesWithSetup({
     baseUrl: config.baseUrl,
     clientId: config.clientId,
     redirectUri: config.redirectUri,
@@ -178,6 +178,7 @@ export function createVanaTarget(configPath: string, env: NodeJS.ProcessEnv = pr
   return Object.assign(adapter, {
     ...seed,
     ...envelope,
+    ...renderMembers,
     selectionCapabilitiesArePrivate,
     ...(applicability ? { applicability } : {}),
     teardown: async () => {
