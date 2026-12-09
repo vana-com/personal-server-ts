@@ -119,7 +119,7 @@ it("a verified trust badge is a positive indicator and an unverified one is not"
   assert.equal(termsFromPage(model(), observed()).terms.positiveTrustIndicator, null);
 });
 
-it("claims a declaration label only when the page marks the source name with the language it shows", () => {
+it("reports the declaration label the page shows, with language null when the name has no lang", () => {
   const marked = termsFromPage(
     model(),
     observed({ sourceName: { direction: "auto", language: "fr", text: "Bibliothèque de test" } })
@@ -129,11 +129,11 @@ it("claims a declaration label only when the page marks the source name with the
     language: "fr",
     text: "Bibliothèque de test",
   });
-  // A name the page shows without a `lang` says nothing about which version it is, and no label is claimed.
-  assert.equal(
+  // A name the page shows without a `lang` is still the label shown; the language is not claimed.
+  assert.deepEqual(
     termsFromPage(model(), observed({ sourceName: { direction: "auto", language: null, text: "Library" } })).terms
       .declarationLabel,
-    undefined
+    { member: "display.name", language: null, text: "Library" }
   );
   assert.equal(termsFromPage(model(), observed()).terms.declarationLabel, undefined);
 });
