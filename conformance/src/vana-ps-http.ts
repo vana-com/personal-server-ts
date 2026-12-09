@@ -24,6 +24,8 @@ export interface VanaHttpFacts {
   readonly baseUrl: string;
   /** Vana Account's origin, when the launcher runs it. */
   readonly browserOrigin?: string | undefined;
+  /** A grant retained across a declaration revision, made through the server's own routes. Absent when it cannot be. */
+  readonly retainedGrant?: () => Promise<OperatorHttpFixture["retainedGrant"] | undefined>;
 }
 
 /** `origin` when it is a loopback http(s) origin other than the server's own, else undefined. */
@@ -42,5 +44,8 @@ export function vanaOperatorHttpFixture(facts: VanaHttpFacts): () => Promise<Ope
     resourceId,
     ...(origin ? { browser: { credentialed: false, origin, policyAllowsAnyOrigin: true } } : {}),
   };
-  return () => Promise.resolve(fixture);
+  return async () => {
+    const retainedGrant = await facts.retainedGrant?.();
+    return retainedGrant ? { ...fixture, retainedGrant } : fixture;
+  };
 }

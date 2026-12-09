@@ -33,6 +33,8 @@ export const VANA_SEED_SOURCE_ID = "https://pdpp-conformance.invalid/source/seed
 export const VANA_SEED_CONNECTOR = connectorOf(VANA_SEED_SOURCE_ID);
 /** The one stream of the seed source. Only `id` is required, so a grant's frozen floor is the key alone. */
 export const VANA_SEED_STREAM = "seed_records";
+/** The second stream of the seed source: what a `seed_records` `ref` field points at. */
+export const VANA_SEED_TARGET_STREAM = "seed_ref_targets";
 
 /** The Core SourceDeclaration of the seed source. The boot script writes it beside the others. */
 export function vanaSeedDeclaration(): Json {
@@ -58,7 +60,30 @@ export function vanaSeedDeclaration(): Json {
             note: { type: "string" },
             extra: { type: "string" },
             private: { type: "string" },
+            ref: {
+              type: "object",
+              properties: { source_id: { type: "string" }, stream: { type: "string" }, record_id: { type: "string" } },
+              required: ["source_id", "stream", "record_id"],
+              additionalProperties: false,
+            },
           },
+          required: ["id"],
+          additionalProperties: false,
+        },
+        primary_key: ["id"],
+        cursor_field: "event_at",
+        consent_time_field: "event_at",
+        selection: { fields: true, resources: false },
+      },
+      {
+        name: VANA_SEED_TARGET_STREAM,
+        description: "Records the seed stream's `ref` field points at, in another stream of the same source.",
+        display: { label: VANA_SEED_TARGET_STREAM },
+        semantics: "mutable_state",
+        schema: {
+          $schema: SCHEMA_DIALECT,
+          type: "object",
+          properties: { id: { type: "string" }, label: { type: "string" }, event_at: { type: "string", format: "date-time" } },
           required: ["id"],
           additionalProperties: false,
         },
@@ -74,7 +99,7 @@ export function vanaSeedDeclaration(): Json {
 
 /** The scope rows the server needs to serve the seed source: one per stream, `<connector>.<stream>`. */
 export function vanaSeedScopes(): string[] {
-  return [`${VANA_SEED_CONNECTOR}.${VANA_SEED_STREAM}`];
+  return [`${VANA_SEED_CONNECTOR}.${VANA_SEED_STREAM}`, `${VANA_SEED_CONNECTOR}.${VANA_SEED_TARGET_STREAM}`];
 }
 
 export interface VanaSeedConfig {
@@ -129,7 +154,11 @@ interface Client {
   readonly tokenResponse: Json;
 }
 
-export function vanaSeedFixtures(config: VanaSeedConfig, http: Fetch = fetch) {
+/**
+ * The seed source's building blocks (instances, ingest, owner reads, the grant journey) and the record fixtures built
+ * on them. Other fixture files reuse the blocks through {@link vanaSeedKit}.
+ */
+function createSeed(config: VanaSeedConfig, http: Fetch) {
   const base = config.baseUrl.replace(/\/$/u, "");
 
   const sourceOwner = async (): Promise<string | null> =>
@@ -156,12 +185,17 @@ export function vanaSeedFixtures(config: VanaSeedConfig, http: Fetch = fetch) {
   };
 
   /** Ingest rows into one connection, through the ordinary producer route. True only when the product took every row. */
-  const ingest = async (owner: string, instance: string, rows: readonly Row[]): Promise<boolean> => {
+  const ingest = async (
+    owner: string,
+    instance: string,
+    rows: readonly Row[],
+    stream: string = VANA_SEED_STREAM
+  ): Promise<boolean> => {
     for (let at = 0; at < rows.length; at += BATCH) {
       const chunk = rows.slice(at, at + BATCH);
       // biome-ignore lint/performance/noAwaitInLoops: one ingest at a time keeps the store's write order stable
       const response = await http(
-        `${base}/v1/streams/${VANA_SEED_STREAM}/records/ingest?${writeQuery(VANA_SEED_SOURCE_ID)}`,
+        `${base}/v1/streams/${stream}/records/ingest?${writeQuery(VANA_SEED_SOURCE_ID)}`,
         {
           method: "POST",
           headers: { authorization: `Bearer ${owner}`, "content-type": "application/json" },
@@ -519,12 +553,26 @@ export function vanaSeedFixtures(config: VanaSeedConfig, http: Fetch = fetch) {
   };
 
   return {
-    exactInstantListFixture,
-    issueMultiInstanceGrant,
-    singleInstanceClientReadFixture,
-    singleInstanceOwnerReadFixture,
-    sparseProjectionFixture,
+    fixtures: {
+      exactInstantListFixture,
+      issueMultiInstanceGrant,
+      singleInstanceClientReadFixture,
+      singleInstanceOwnerReadFixture,
+      sparseProjectionFixture,
+    },
+    kit: { frozen, ingest, issueClient, issued, openInstance, sourceOwner },
   };
+}
+
+export type VanaSeedKit = ReturnType<typeof createSeed>["kit"];
+
+export function vanaSeedFixtures(config: VanaSeedConfig, http: Fetch = fetch) {
+  return createSeed(config, http).fixtures;
+}
+
+/** The seed source's building blocks, for fixtures that need a connection, an ingest or a grant of their own. */
+export function vanaSeedKit(config: VanaSeedConfig, http: Fetch = fetch): VanaSeedKit {
+  return createSeed(config, http).kit;
 }
 
 /** Record ids the launcher seeds into each spotify stream (scripts/vana-target.sh `ingest_stream`), keyed by stream. */

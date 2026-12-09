@@ -19,7 +19,8 @@ import { vanaOperatorHttpFixture } from "./vana-ps-http.ts";
 import { vanaClockFixtures, vanaLifecycleDeployment } from "./vana-ps-lifecycle.ts";
 import { vanaRecordOperatorFixture } from "./vana-ps-operator.ts";
 import { OwnerPage, vanaEnvelopeConsentFixture } from "./vana-ps-page.ts";
-import { vanaSeedFixtures } from "./vana-ps-seed-fixtures.ts";
+import { vanaResourceReferenceFixture, vanaRetainedGrantFixture } from "./vana-ps-records-fixtures.ts";
+import { vanaSeedFixtures, vanaSeedKit } from "./vana-ps-seed-fixtures.ts";
 
 const CREATE_SERVER = /\bawait createServer\(/gu;
 const PDPP_ENABLED = /\bpdpp:\s*\{\s*enabled:\s*true/u;
@@ -145,13 +146,15 @@ export function createVanaTarget(configPath: string, env: NodeJS.ProcessEnv = pr
     ? { ...families, tokens: { ...families.tokens, openOwnerLifecycle: clocks.openOwner } }
     : families;
   // Record fixtures the legacy cases ask for, written through the server's normal routes.
-  const seed = vanaSeedFixtures({
+  const seedConfig = {
     baseUrl: config.baseUrl,
     clientId: config.clientId,
     ownerBootstrapToken: config.ownerBootstrapToken,
     purposeCode: config.purposeCode ?? "https://pdpp.dev/purpose/personalization",
     redirectUri: config.redirectUri,
-  });
+  };
+  const seed = vanaSeedFixtures(seedConfig);
+  const seedKit = vanaSeedKit(seedConfig);
   const purposeCode = config.purposeCode ?? "https://pdpp.dev/purpose/personalization";
   // The envelope consent fixture is read from Account's page, so it exists only when the run drives that page.
   const envelope = page
@@ -177,6 +180,7 @@ export function createVanaTarget(configPath: string, env: NodeJS.ProcessEnv = pr
   };
   return Object.assign(adapter, {
     ...seed,
+    resourceReferenceFixture: vanaResourceReferenceFixture(seedKit),
     ...envelope,
     selectionCapabilitiesArePrivate,
     ...(applicability ? { applicability } : {}),
@@ -193,7 +197,14 @@ export function createVanaTarget(configPath: string, env: NodeJS.ProcessEnv = pr
     },
     families: clockedFamilies,
     lifecycleDeployment: vanaLifecycleDeployment(clocks?.open),
-    operatorHttpFixture: vanaOperatorHttpFixture({ baseUrl: config.baseUrl, browserOrigin: accountOrigin }),
+    operatorHttpFixture: vanaOperatorHttpFixture({
+      baseUrl: config.baseUrl,
+      browserOrigin: accountOrigin,
+      retainedGrant: vanaRetainedGrantFixture(seedKit, {
+        baseUrl: config.baseUrl,
+        operatorToken: config.operatorToken,
+      }),
+    }),
     recordOperatorFixture: vanaRecordOperatorFixture({
       baseUrl: config.baseUrl,
       ownerBootstrapToken: config.ownerBootstrapToken,
