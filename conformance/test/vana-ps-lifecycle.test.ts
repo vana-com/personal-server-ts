@@ -45,6 +45,7 @@ test("the disposable fixture refuses clock changes and uses the new boot credent
     },
   };
   const seen: string[] = [];
+  const previous = process.env.VANA_TEST_HOOKS;
   const realFetch = globalThis.fetch;
   globalThis.fetch = (async (_url: string | URL | Request, init?: RequestInit) => {
     seen.push(String((init?.headers as Record<string, string>).authorization));
@@ -55,17 +56,20 @@ test("the disposable fixture refuses clock changes and uses the new boot credent
     streams: [{ name: "s", fields: [], primaryKey: [] }],
   } as never, async () => fake as never);
   try {
+    delete process.env.VANA_TEST_HOOKS;
     const fixture = await fixtures.openOwner();
     await assert.rejects(fixture.advanceTo(0), stoppedWith("control:lifecycleDeployment.open.advanceTo"));
     assert.equal(typeof fixture.captureMain, "function");
     assert.equal(typeof fixture.restoreMain, "function");
     assert.equal(typeof fixture.stageSingleUseCode, "function");
-    // No VANA_TEST_HOOKS is needed.
+    // VANA_TEST_HOOKS is unset for both boots; this fake checks only which credential is sent.
     await fixture.stageSingleUseCode!().catch(() => undefined);
     await fixture.restartFromDurableHistory!();
     await fixture.stageSingleUseCode!().catch(() => undefined);
     assert.deepEqual(seen.filter((header) => header.startsWith("Bearer boot-")), ["Bearer boot-1", "Bearer boot-2"]);
   } finally {
+    if (previous === undefined) delete process.env.VANA_TEST_HOOKS;
+    else process.env.VANA_TEST_HOOKS = previous;
     globalThis.fetch = realFetch;
     await fixtures.close();
   }

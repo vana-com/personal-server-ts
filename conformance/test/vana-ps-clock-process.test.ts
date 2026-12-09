@@ -112,17 +112,43 @@ test("a restart that comes back at another address closes the fixture", async ()
 
 test("a restart callback runs with no flag set, and its failure closes the fixture", async () => {
   const previous = process.env.VANA_TEST_HOOKS;
+  const { createServer } = await import("node:http");
+  const upstream = createServer((_req, res) => { res.end("product"); });
+  await new Promise<void>((ok) => upstream.listen(0, "127.0.0.1", ok));
   try {
     delete process.env.VANA_TEST_HOOKS;
-    let ran = false;
-    const proc = await launchVanaClockProcess("/synthetic/boot.mts", inertHost().host);
-    await proc.restart(async () => { ran = true; });
-    assert.equal(ran, true);
-    await assert.rejects(proc.restart(async () => { throw new Error("torn copy"); }), /torn copy/u);
-    await assert.rejects(proc.restart(), /closed/u);
-    await proc.close();
+    const port = (upstream.address() as import("node:net").AddressInfo).port;
+    const { host, events } = inertHost(`http://127.0.0.1:${port}`);
+    const proc = await launchVanaClockProcess("/synthetic/boot.mts", host);
+    try {
+      let ran = false;
+      await proc.restart(async () => { ran = true; });
+      assert.equal(ran, true);
+      assert.equal(await (await fetch(`${proc.baseUrl}/before`)).text(), "product");
+
+      const copyError = new Error("torn copy");
+      await assert.rejects(proc.restart(async () => { throw copyError; }), (error) => error === copyError);
+      await assert.rejects(proc.restart(), /closed/u);
+      assert.equal(events.filter((event) => event.startsWith("launch:")).length, 2);
+      await assert.rejects(fetch(`${proc.baseUrl}/after`, { signal: AbortSignal.timeout(1000) }));
+      const unanswered = proc.proxy.exchanges().find((exchange) => exchange.path === "/after");
+      assert.ok(unanswered);
+      assert.equal(unanswered.forwardedAt, undefined);
+      assert.equal(unanswered.status, undefined);
+    } finally {
+      await proc.close();
+    }
+    assert.deepEqual(events, [
+      "launch:/synthetic-clock-1",
+      "kill:SIGTERM:/synthetic-clock-1",
+      "launch:/synthetic-clock-1",
+      "kill:SIGTERM:/synthetic-clock-1",
+      "remove:/synthetic-clock-1",
+    ]);
   } finally {
-    if (previous !== undefined) process.env.VANA_TEST_HOOKS = previous;
+    if (previous === undefined) delete process.env.VANA_TEST_HOOKS;
+    else process.env.VANA_TEST_HOOKS = previous;
+    await new Promise<void>((ok) => { upstream.closeAllConnections(); upstream.close(() => ok()); });
   }
 });
 

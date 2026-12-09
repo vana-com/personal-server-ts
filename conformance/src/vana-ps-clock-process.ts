@@ -27,7 +27,7 @@ export interface VanaClockProcess extends Ready {
    *
    * `whileStopped`, when given, runs once the process has ended and before the next one starts, with the state
    * directory. The test-only store hooks use it to copy or put back whole files while nothing has them open.
-   * If it throws, the server is still started again, and the error is raised after that.
+   * If it throws, the server stays stopped, the fixture closes to further use, and the error is rethrown.
    */
   restart(whileStopped?: (stateDir: string) => Promise<void>): Promise<void>;
 }
@@ -163,7 +163,6 @@ export async function launchVanaClockProcess(
           if (stopped) throw new Error("The disposable clock server is closed");
           const before = ready!;
           restarting = true;
-          let failure: { readonly error: unknown } | undefined;
           try {
             // A real stop: the process ends, so nothing it held in memory survives, and the new process
             // opens the same store from its existing state directory.
@@ -172,13 +171,10 @@ export async function launchVanaClockProcess(
             serverUrl = "";
             proxy!.cutOver();
             await stopChild("The disposable clock server could not be stopped for a restart", 10_000);
-            if (whileStopped) {
-              try {
-                await whileStopped(state);
-              } catch (error) {
-                failure = { error };
-              }
-            }
+            child = undefined;
+            childClosed = undefined;
+            // A failed copy leaves no upstream and reaches the same closed-state guard as a failed boot.
+            if (whileStopped) await whileStopped(state);
             ready = await boot();
           } catch (error) {
             stopped = true;
@@ -189,11 +185,6 @@ export async function launchVanaClockProcess(
           if (ready.baseUrl !== before.baseUrl || ready.clientId !== before.clientId || ready.sourceId !== before.sourceId || ready.redirectUri !== before.redirectUri) {
             stopped = true;
             throw new Error("The restarted disposable clock server did not keep its address and identity");
-          }
-          if (failure) {
-            // The server came back on a store the hook may have left half copied: no verdict may rest on it.
-            stopped = true;
-            throw failure.error;
           }
         });
         updates = step.catch(() => undefined);
