@@ -76,6 +76,7 @@ import {
   type StreamDeclaration,
   type StreamDeclarationRegistry,
 } from "../storage/pdpp-records/portable.js";
+import { keyMatchesData, RecordKeyError } from "../storage/pdpp-records/record-key.js";
 import { createRecordDataValidator } from "../storage/pdpp-records/schema.js";
 import {
   StreamCompletionError,
@@ -84,6 +85,29 @@ import {
   type StreamDeclarationResolver,
   type NativeStreamCompletionReceipt,
 } from "../storage/pdpp-records/completion.js";
+
+function invalidIngestIdentity(
+  envelope: Record<string, unknown>,
+  primaryKey: string[],
+): string | null {
+  if (envelope.key === "") return "record key must be a non-empty string";
+  if (envelope.op !== "delete") return null;
+  const data = envelope.data;
+  if (data === null || typeof data !== "object" || Array.isArray(data)) {
+    return "data must be a JSON object for delete";
+  }
+  try {
+    const matches = keyMatchesData(
+      envelope.key as PdppRecordEnvelopeInput["key"],
+      data as Record<string, unknown>,
+      primaryKey,
+    );
+    return matches ? null : "envelope key does not match data's declared primary_key fields";
+  } catch (err) {
+    if (err instanceof RecordKeyError) return err.message;
+    throw err;
+  }
+}
 
 export const MAX_BLOB_UPLOAD_BYTES = REPLICA_SOURCE_MAX_BLOB_BYTES;
 
@@ -1803,12 +1827,19 @@ export function pdppRecordsRoutes(deps: PdppRecordsRouteDeps): Hono {
             throw new PdppBindingError("method_inactive");
           }
         }
-        if (!deps.declarations.forInstance(e.instance, stream)) {
+        const declaration = deps.declarations.forInstance(e.instance, stream);
+        if (!declaration) {
           results[index] = {
             index,
             outcome: "rejected",
             reason: `the source of instance '${e.instance}' does not declare stream '${stream}'`,
           };
+          return;
+        }
+        // Wire tombstones carry the key fields; internal storage tombstones remain unchanged.
+        const invalidIdentity = invalidIngestIdentity(e, declaration.primaryKey);
+        if (invalidIdentity !== null) {
+          results[index] = { index, outcome: "rejected", reason: invalidIdentity };
           return;
         }
         admitted.push({
