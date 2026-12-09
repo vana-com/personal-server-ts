@@ -6,6 +6,7 @@
  * (grant lookup only) and the access log, as in the existing route tests.
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
+import { acceptAnyGrantAuthenticityForTests } from "../../../core/src/test-utils/grant-authenticity.js";
 import { mkdtemp, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
@@ -222,6 +223,7 @@ describe("MCP and HTTP reads serve the same stream-sync view", () => {
       hierarchyOptions,
       logger,
       serverOrigin: SERVER_ORIGIN,
+      grantAuthenticity: acceptAnyGrantAuthenticityForTests,
       serverOwner: ownerWallet.address,
       gateway,
       accessLogWriter,
@@ -234,6 +236,7 @@ describe("MCP and HTTP reads serve the same stream-sync view", () => {
       mcpStreamableHttpRoutes({
         logger,
         serverOrigin: SERVER_ORIGIN,
+        grantAuthenticity: acceptAnyGrantAuthenticityForTests,
         serverOwner: ownerWallet.address,
         gateway,
         gatewayConfig,
@@ -451,6 +454,7 @@ describe("MCP notShared lists from the stream listing for a switched account", (
       mcpStreamableHttpRoutes({
         logger,
         serverOrigin: SERVER_ORIGIN,
+        grantAuthenticity: acceptAnyGrantAuthenticityForTests,
         serverOwner: ownerWallet.address,
         gateway,
         gatewayConfig,

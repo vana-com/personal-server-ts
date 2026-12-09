@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { acceptAnyGrantAuthenticityForTests } from "../test-utils/grant-authenticity.js";
 import { scopeCoveredByGrant } from "@opendatalabs/vana-sdk/browser";
 import type {
   Builder,
@@ -60,6 +61,7 @@ function makeGrant(
 
 function makePorts(grant: GatewayGrantResponse | null) {
   return {
+    grantAuthenticity: acceptAnyGrantAuthenticityForTests,
     authSessionVerifier: { getBuilder: vi.fn().mockResolvedValue(builder) },
     grantVerifier: { getGrant: vi.fn().mockResolvedValue(grant) },
   };

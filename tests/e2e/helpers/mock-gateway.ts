@@ -7,12 +7,19 @@ export interface MockGateway {
   url: string;
   /** Register (or replace) a grant served by GET /v1/grants/:grantId. */
   setGrant: (grantId: string, grant: Record<string, unknown>) => void;
+  /**
+   * Answer GET /v1/builders/:address with `row` (a lying gateway can map any
+   * address to any builder row).
+   */
+  setBuilder: (address: string, row: Record<string, unknown>) => void;
   cleanup: () => Promise<void>;
 }
 
 export interface MockGatewayOptions {
   /** Server addresses that should be treated as registered. */
   registeredServers?: Set<string>;
+  /** Signed builder rows (as GET /v1/builders returns them), by granteeAddress. */
+  builders?: Array<Record<string, unknown>>;
 }
 
 function wrapEnvelope<T>(data: T) {
@@ -51,7 +58,14 @@ export async function startMockGateway(
     );
   });
 
+  const builders = new Map<string, Record<string, unknown>>();
+  for (const row of options?.builders ?? []) {
+    builders.set(String(row.granteeAddress).toLowerCase(), row);
+  }
   app.get("/v1/builders/:address", (c) => {
+    const known = builders.get(c.req.param("address").toLowerCase());
+    if (known) return c.json(wrapEnvelope(known));
+    // An unsigned row: the Personal Server refuses builder reads under it.
     return c.json(
       wrapEnvelope({
         id: "0xbuilder1",
@@ -163,6 +177,9 @@ export async function startMockGateway(
     url,
     setGrant: (grantId, grant) => {
       grants.set(grantId, grant);
+    },
+    setBuilder: (address, row) => {
+      builders.set(address.toLowerCase(), row);
     },
     cleanup: async () => {
       await new Promise<void>((resolve, reject) => {

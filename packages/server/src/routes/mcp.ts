@@ -18,6 +18,7 @@ import type { LocalHistory } from "@opendatalabs/personal-server-ts-core/localdb
  * "encrypt grantee private keys at rest" applies there).
  */
 
+import type { GrantAuthenticityPort } from "@opendatalabs/personal-server-ts-core/grants";
 import { randomBytes } from "node:crypto";
 import { Hono } from "hono";
 import type { Context } from "hono";
@@ -97,7 +98,10 @@ import type {
   PersonalServerReadFulfillmentReporter,
   StreamSyncReadPort,
 } from "@opendatalabs/personal-server-ts-core/api";
-import { ProtocolError } from "@opendatalabs/personal-server-ts-core/errors";
+import {
+  ProtocolError,
+  ServerNotConfiguredError,
+} from "@opendatalabs/personal-server-ts-core/errors";
 import { createServerApiAuth } from "../api-auth.js";
 import { createBodyLimit, DEFAULT_MAX_SIZE } from "../middleware/body-limit.js";
 import { arrivedOnLoopbackListener } from "../middleware/local-listener.js";
@@ -124,6 +128,8 @@ import { unwiredLegacyWriteSeal } from "../storage/unwired-legacy-write-seal.js"
 import type { LegacyWriteSeal } from "@opendatalabs/personal-server-ts-core/storage/legacy-write-seal";
 
 export interface McpRouteDeps {
+  /** Owner-signature check on gateway grant rows (spec/grant-read/). */
+  grantAuthenticity?: GrantAuthenticityPort;
   logger: Logger;
   /** The seal for the fallback storage built when no `dataStorage` is given. */
   legacyWriteSeal?: LegacyWriteSeal;
@@ -476,6 +482,7 @@ function buildDataApiDeps(deps: McpRouteDeps): PersonalServerDataApiDeps {
     serverOrigin: deps.serverOrigin,
     serverOwner: deps.serverOwner,
     gateway: deps.gateway,
+    grantAuthenticity: deps.grantAuthenticity,
     devToken: deps.devToken,
     accessToken: deps.accessToken,
     tokenStore: deps.tokenStore,
@@ -605,6 +612,19 @@ function scopeRequestErrorResponse(c: Context, err: unknown): Response | null {
  * Hono sub-app for the owner-only `/v1/mcp/connections` endpoints.
  * Mount under `/v1/mcp/connections` in `app.ts`.
  */
+/** Fail closed: an MCP session without the signature check reads nothing. */
+function requireGrantAuthenticity(
+  port: GrantAuthenticityPort | undefined,
+): GrantAuthenticityPort {
+  if (!port) {
+    throw new ServerNotConfiguredError({
+      reason:
+        "grantAuthenticity is required to verify the owner's grant signature",
+    });
+  }
+  return port;
+}
+
 export function mcpConnectionsRoutes(deps: McpRouteDeps): Hono {
   const app = new Hono();
   app.use("*", createBodyLimit(DEFAULT_MAX_SIZE));
@@ -614,6 +634,7 @@ export function mcpConnectionsRoutes(deps: McpRouteDeps): Hono {
     serverOrigin: deps.serverOrigin,
     serverOwner: deps.serverOwner,
     gateway: deps.gateway,
+    grantAuthenticity: deps.grantAuthenticity,
     devToken: deps.devToken,
     accessToken: deps.accessToken,
     tokenStore: deps.tokenStore,
@@ -1391,6 +1412,7 @@ export function mcpStreamableHttpRoutes(deps: McpRouteDeps): Hono {
       grantId: session.grantId,
       authSessionVerifier: deps.gateway,
       grantVerifier: deps.gateway,
+      grantAuthenticity: requireGrantAuthenticity(deps.grantAuthenticity),
       serverOwner: deps.serverOwner,
       runtimeAvailability: deps.runtimeAvailability,
       payment,
@@ -1616,6 +1638,7 @@ export function mcpActivityRoutes(deps: McpRouteDeps): Hono {
     serverOrigin: deps.serverOrigin,
     serverOwner: deps.serverOwner,
     gateway: deps.gateway,
+    grantAuthenticity: deps.grantAuthenticity,
     devToken: deps.devToken,
     accessToken: deps.accessToken,
     tokenStore: deps.tokenStore,

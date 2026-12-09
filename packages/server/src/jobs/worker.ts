@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
+import type { GrantAuthenticityPort } from "@opendatalabs/personal-server-ts-core/grants";
 import { createReadStream, createWriteStream } from "node:fs";
 import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -79,6 +80,8 @@ export interface JobWorkerDeps {
   serverPublicKey: Hex;
   authAudience: string;
   gateway: ProtocolGatewayPort;
+  /** Owner-signature check on the gateway grant row (spec/grant-read/). */
+  grantAuthenticity: GrantAuthenticityPort;
   gatewayConfig: DataPortabilityGatewayConfig;
   storage: DataStoragePort;
   ecies: ECIESProvider;
@@ -169,7 +172,11 @@ async function executeJobUnsafe(
         requestedScope: request.scope,
         serverOwner: deps.serverOwner,
       },
-      { authSessionVerifier: deps.gateway, grantVerifier: deps.gateway },
+      {
+        authSessionVerifier: deps.gateway,
+        grantVerifier: deps.gateway,
+        grantAuthenticity: deps.grantAuthenticity,
+      },
     );
   } catch (error) {
     throw mapPolicyFailure(error);

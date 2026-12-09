@@ -6,6 +6,7 @@
  */
 
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
+import { acceptAnyGrantAuthenticityForTests } from "../../../core/src/test-utils/grant-authenticity.js";
 import { mkdtemp, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
@@ -210,6 +211,7 @@ describe("POST /v1/data/:scope with a write session", () => {
       hierarchyOptions,
       logger,
       serverOrigin: SERVER_ORIGIN,
+      grantAuthenticity: acceptAnyGrantAuthenticityForTests,
       serverOwner: ownerWallet.address,
       gateway,
       accessLogWriter,
@@ -432,6 +434,7 @@ describe("POST /v1/data/:scope with a write session", () => {
       hierarchyOptions,
       logger,
       serverOrigin: SERVER_ORIGIN,
+      grantAuthenticity: acceptAnyGrantAuthenticityForTests,
       serverOwner: ownerWallet.address,
       gateway,
       accessLogWriter,
@@ -499,6 +502,7 @@ describe("POST /v1/data/:scope with a write session", () => {
       hierarchyOptions,
       logger,
       serverOrigin: SERVER_ORIGIN,
+      grantAuthenticity: acceptAnyGrantAuthenticityForTests,
       serverOwner: ownerWallet.address,
       gateway,
       accessLogWriter,
@@ -758,6 +762,7 @@ describe("POST /v1/data/:scope with a write session after the stream-sync switch
       hierarchyOptions: { dataDir },
       logger,
       serverOrigin: SERVER_ORIGIN,
+      grantAuthenticity: acceptAnyGrantAuthenticityForTests,
       serverOwner: ownerWallet.address,
       gateway: createMockGateway({
         getGrant: vi.fn().mockResolvedValue(makeGrant()),

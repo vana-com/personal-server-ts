@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { acceptAnyGrantAuthenticityForTests } from "../../../core/src/test-utils/grant-authenticity.js";
 import { execFile } from "node:child_process";
 import { stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -256,6 +257,7 @@ async function createFixture(): Promise<Fixture> {
   };
   const envelope = { request, auth: await signRequest(request) };
   const deps = {
+    grantAuthenticity: acceptAnyGrantAuthenticityForTests,
     serverOwner: owner.address,
     serverAddress: server.address,
     serverPublicKey: server.publicKey,

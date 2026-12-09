@@ -1,3 +1,8 @@
+import { privateKeyToAccount } from "viem/accounts";
+import {
+  signTestBuilderRow,
+  signTestGrantRow,
+} from "../../../core/src/test-utils/signed-grant-fixtures.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createUnswitchedServer } from "../account-mode/unswitched-server.test-utils.js";
 import Database from "better-sqlite3";
@@ -51,11 +56,20 @@ const scenarios = JSON.parse(
 ) as Scenario[];
 const scopes = ["oura.sleep", "oura.readiness", "oura.activity"];
 const source = "https://registry.pdpp.dev/sources/oura";
-const signature =
-  "0xedbb7743cce459345238442dcfb291f234a321d253485eaa58251aa0f28ea8f1410ab988bae2657b689cd24417b41e315efc22ba333024f4a6269c424ded8d361b";
+// The owner is a key this test holds, so it can sign the grant row the PS
+// verifies (spec/grant-read/).
+const OWNER_ACCOUNT = privateKeyToAccount(`0x${"a3".repeat(32)}`);
+const signature = await OWNER_ACCOUNT.signMessage({
+  message: "vana-master-key-v1",
+});
 const ownerToken = "desktop-upgrade-owner";
 const grantId = `0x${"11".repeat(32)}`;
 const builder = createTestWallet(0);
+const BUILDER_ROW = await signTestBuilderRow({
+  builderOwner: privateKeyToAccount(`0x${"77".repeat(32)}`),
+  appKey: privateKeyToAccount(builder.privateKey),
+  appUrl: "https://app.example.com",
+});
 
 function rows(db: Database.Database) {
   const tables = db
@@ -167,40 +181,38 @@ async function boot(scenario: Scenario) {
     }),
   );
   const gateway = {
-    getBuilder: vi.fn().mockResolvedValue({
-      id: "upgrade-builder",
-      ownerAddress: owner,
-      granteeAddress: builder.address,
-      publicKey: "0x04key",
-      appUrl: "https://app.example.com",
-      addedAt: "2026-01-21T10:00:00.000Z",
-    }),
-    getGrant: vi.fn().mockResolvedValue({
-      id: grantId,
-      grantorAddress: owner,
-      granteeId: "upgrade-builder",
-      scopes: ["oura.*"],
-      status: "confirmed",
-      addedAt: "2026-01-21T10:00:00.000Z",
-      expiresAt: null,
-      expired: false,
-      revokedAt: null,
-      revocationSignature: null,
-      paymentStatus: "paid",
-      paidAt: null,
-      paidBy: null,
-      grantVersion: "1",
-      settleTxHash: null,
-      settleSubmittedAt: null,
-      revocationTxHash: null,
-      revocationSubmittedAt: null,
-      fee: {
-        asset: "0x0000000000000000000000000000000000000000",
-        registrationFee: "0",
-        dataAccessFee: "0",
-        totalDue: "0",
-      },
-    }),
+    getBuilder: vi.fn().mockResolvedValue(BUILDER_ROW),
+    getGrant: vi.fn().mockResolvedValue(
+      await signTestGrantRow(
+        {
+          id: grantId,
+          grantorAddress: owner,
+          granteeId: BUILDER_ROW.id,
+          scopes: ["oura.*"],
+          status: "confirmed",
+          addedAt: "2026-01-21T10:00:00.000Z",
+          expiresAt: null,
+          expired: false,
+          revokedAt: null,
+          revocationSignature: null,
+          paymentStatus: "paid",
+          paidAt: null,
+          paidBy: null,
+          grantVersion: "1",
+          settleTxHash: null,
+          settleSubmittedAt: null,
+          revocationTxHash: null,
+          revocationSubmittedAt: null,
+          fee: {
+            asset: "0x0000000000000000000000000000000000000000",
+            registrationFee: "0",
+            dataAccessFee: "0",
+            totalDue: "0",
+          },
+        } as never,
+        OWNER_ACCOUNT,
+      ),
+    ),
   } as unknown as GatewayClient;
   return createUnswitchedServer(
     ServerConfigSchema.parse({

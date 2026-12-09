@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { acceptAnyGrantAuthenticityForTests } from "../../core/src/test-utils/grant-authenticity.js";
 import {
   createBearerTokenPsLiteAuth,
   createPsLiteRuntime,
@@ -176,6 +177,7 @@ async function setupX402Fixture() {
       origin: () => ORIGIN,
       ownerAddress: owner.address,
       dataReadPolicyPorts: {
+        grantAuthenticity: acceptAnyGrantAuthenticityForTests,
         authSessionVerifier: gateway,
         grantVerifier: gateway,
       },
@@ -1395,6 +1397,7 @@ describe("createPsLiteRuntime", () => {
         origin: "https://ps.local",
         ownerAddress: owner.address,
         dataReadPolicyPorts: {
+          grantAuthenticity: acceptAnyGrantAuthenticityForTests,
           authSessionVerifier: {
             async getBuilder(address) {
               return address.toLowerCase() === builder.address.toLowerCase()

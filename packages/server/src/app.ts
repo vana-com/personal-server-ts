@@ -1,4 +1,5 @@
 import { withStrictMcpGrantRegistration } from "@opendatalabs/personal-server-ts-core/mcp";
+import type { GrantAuthenticityPort } from "@opendatalabs/personal-server-ts-core/grants";
 import { grantBlobStore } from "./localdb/grant-blobs.js";
 import type {
   LocalSync,
@@ -155,6 +156,8 @@ export interface IdentityInfo {
 }
 
 export interface AppDeps {
+  /** Owner-signature check on gateway grant rows (spec/grant-read/). */
+  grantAuthenticity?: GrantAuthenticityPort;
   additions?: DurableAdditionsService;
   logger: Logger;
   version: string;
@@ -885,6 +888,7 @@ export function createApp(deps: AppDeps): Hono {
       serverOrigin: deps.serverOrigin,
       serverOwner: deps.serverOwner,
       gateway: deps.gateway,
+      grantAuthenticity: deps.grantAuthenticity,
       accessLogWriter: deps.accessLogWriter,
       readFulfillmentReporter: deps.readFulfillmentReporter,
       devToken: deps.devToken,
@@ -953,6 +957,7 @@ export function createApp(deps: AppDeps): Hono {
       serverOrigin: deps.serverOrigin,
       serverOwner: deps.serverOwner,
       gateway: deps.gateway,
+      grantAuthenticity: deps.grantAuthenticity,
       devToken: deps.devToken,
       accessToken: deps.accessToken,
       tokenStore: deps.tokenStore,
@@ -1045,6 +1050,7 @@ export function createApp(deps: AppDeps): Hono {
   const mcpActivityRecorder =
     deps.mcpActivityRecorder ?? new McpActivityRecorder();
   const mcpRouteDeps = {
+    grantAuthenticity: deps.grantAuthenticity,
     logger: deps.logger,
     serverOrigin: deps.serverOrigin,
     serverOwner: deps.serverOwner,

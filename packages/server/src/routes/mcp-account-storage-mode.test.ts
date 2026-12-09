@@ -6,6 +6,7 @@
  * mode before anything else. The mode is a counting stand-in.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { acceptAnyGrantAuthenticityForTests } from "../../../core/src/test-utils/grant-authenticity.js";
 import { mkdtemp, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
@@ -176,6 +177,7 @@ describe.each([
         logger,
         serverOrigin: SERVER_ORIGIN,
         serverOwner: ownerWallet.address,
+        grantAuthenticity: acceptAnyGrantAuthenticityForTests,
         gateway,
         gatewayConfig,
         accessLogWriter: { write: vi.fn(async () => undefined) },
