@@ -848,6 +848,11 @@ await writeFile(
         primary_key: ["id"],
         cursor_field: "source_updated_at",
         consent_time_field: "source_updated_at",
+        // Conformance lane b3: this stream declares one range filter (RS-9's declared-filter case), a Core Section 5
+        // member of a stream declaration; vana-personal-server.target.json (expectedOwnerMetadata.query) restates it
+        // and must change with it. It declares no stream-level view: the product reads views from the source-level
+        // \`views\` list only (packages/core/src/pdpp-http/stream-declarations.ts:41 at fe4271e1a).
+        query: { range_filters: { source_updated_at: ["gte", "lte"] } },
         selection: { fields: true, resources: false },
       },
       {
