@@ -633,8 +633,17 @@ const MAIN_GRANT_LIFETIME_SECONDS = $MAIN_GRANT_LIFETIME_SECONDS;
 // rather than the AS's validation. A urn's connector name is its whole path
 // ("conformance:source:admission"); the row below is the operator choosing to
 // serve it, the same standing the third connector above has.
+//
+// The legacy declaration-admission cases offer their baseline for the source
+// urn:pdpp:conformance:library. This server's connector gate reads a urn's whole
+// path ("pdpp:conformance:library") and is built once, at boot, from the scope rows
+// the index holds, so the row below is how the deployment comes to hold that
+// connector. It is a scope only, like the two above: no record is ingested and no
+// stream is declared. With it the server judges each submitted document on its
+// merits instead of refusing the suite's valid baseline as an untrusted source.
 const SCOPES = [
   "conformance:source:admission.declarations",
+  "pdpp:conformance:library.declarations",
   "spotify.$GRANTED_STREAM",
   "spotify.$UNGRANTED_STREAM",
   "spotify.$NO_TIME_STREAM",
