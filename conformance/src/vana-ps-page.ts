@@ -325,16 +325,35 @@ function two(value: number): string {
   return String(value).padStart(2, "0");
 }
 
-/** The value a date or date-time input takes for an instant, in UTC (the page reads the input as UTC). */
+/** An instant as whole milliseconds plus any finer digits, so two spellings of one instant compare equal. */
+function exactInstant(text: string): { ms: number; finer: string } | null {
+  const match = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.(\d+))?(Z|[+-]\d{2}:\d{2})$/u.exec(text);
+  if (!match) {
+    return null;
+  }
+  const fraction = match[2] ?? "";
+  const ms = Date.parse(`${match[1]}.${fraction.slice(0, 3).padEnd(3, "0")}${match[3]}`);
+  return Number.isNaN(ms) ? null : { ms, finer: fraction.slice(3).replace(/0+$/u, "") };
+}
+
+/**
+ * The value a date or date-time input takes for an instant, in UTC (the page reads the input as UTC). Null when the
+ * control cannot hold exactly that instant (finer than a millisecond, or a time of day a date control drops): the value
+ * is read back as the instant it stands for and must equal the one asked for.
+ */
 export function inputValue(instant: string, type: string): string | null {
   const parsed = new Date(instant);
   if (Number.isNaN(parsed.getTime())) {
     return null;
   }
   const date = `${parsed.getUTCFullYear()}-${two(parsed.getUTCMonth() + 1)}-${two(parsed.getUTCDate())}`;
-  return type === "date"
-    ? date
-    : `${date}T${two(parsed.getUTCHours())}:${two(parsed.getUTCMinutes())}:${two(parsed.getUTCSeconds())}.${String(parsed.getUTCMilliseconds()).padStart(3, "0")}`;
+  const value =
+    type === "date"
+      ? date
+      : `${date}T${two(parsed.getUTCHours())}:${two(parsed.getUTCMinutes())}:${two(parsed.getUTCSeconds())}.${String(parsed.getUTCMilliseconds()).padStart(3, "0")}`;
+  const wanted = exactInstant(instant);
+  const held = exactInstant(type === "date" ? `${value}T00:00:00.000Z` : `${value}Z`);
+  return wanted && held && wanted.ms === held.ms && wanted.finer === held.finer ? value : null;
 }
 
 export class OwnerPage {

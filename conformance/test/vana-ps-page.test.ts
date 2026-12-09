@@ -189,3 +189,11 @@ it("sets the page's date and date-time inputs in UTC", () => {
   assert.equal(inputValue("2024-01-01T10:20:30.456Z", "datetime-local"), "2024-01-01T10:20:30.456");
   assert.equal(inputValue("not a date", "date"), null);
 });
+
+it("gives no input value for an instant the control cannot hold exactly", () => {
+  assert.equal(inputValue("2024-01-01T10:20:30.123456789+01:00", "datetime-local"), null);
+  assert.equal(inputValue("2024-01-01T10:20:30.1234Z", "datetime-local"), null);
+  assert.equal(inputValue("2024-01-01T10:20:30Z", "date"), null);
+  assert.equal(inputValue("2024-01-01T10:20:30.123000000Z", "datetime-local"), "2024-01-01T10:20:30.123");
+  assert.equal(inputValue("2024-01-01T11:20:30.123+01:00", "datetime-local"), "2024-01-01T10:20:30.123");
+});
