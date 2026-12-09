@@ -18,7 +18,7 @@ const config = {
 };
 
 /** A product that echoes each grant request back as the issued grant, with a handle per stream. */
-function product(refuse?: string, freshHandles = false) {
+function product(refuse?: string, freshHandles = false, alter?: (stream: Record<string, unknown>) => Record<string, unknown>, tokenStatus = 200) {
   const sessions = new Map<string, Record<string, unknown>[]>();
   const tokens = new Map<string, string[]>();
   const handleSuffix = new Map<string, string>();
@@ -43,7 +43,7 @@ function product(refuse?: string, freshHandles = false) {
     }
     if (url.pathname === "/pdpp/v1/token") {
       const id = new URLSearchParams(body).get("code") as string;
-      const streams = (sessions.get(id) ?? []).map((s) => ({
+      const streams = (sessions.get(id) ?? []).map((s) => (alter ?? ((x) => x))({
         name: s.name,
         fields: s.fields,
         instance_ids: [freshHandles ? `h-${s.name}-${id}` : `h-${s.name}`],
@@ -54,7 +54,7 @@ function product(refuse?: string, freshHandles = false) {
       return json({
         access_token: `t-${id}`,
         authorization_details: [{ type: "https://pdpp.dev/data-access", grant: { grant_id: `g-${id}`, streams } }],
-      });
+      }, tokenStatus);
     }
     if (url.pathname === "/pdpp/v1/introspect") {
       const token = new URLSearchParams(body).get("token") as string;
@@ -116,4 +116,31 @@ test("a refused grant or a refused row leaves the fixture out and the base uncha
   assert.equal(await wrapped(), base);
   const whole = { whole: true } as never;
   assert.equal(await withIndependentLookup(async () => base, async () => whole)(), whole);
+});
+
+test("a grant whose returned terms differ from the request is not labelled and the base is used", async () => {
+  const base = { marker: true } as never;
+  const moved = (until: string) => (s: Record<string, unknown>) =>
+    s.name === "seed_ref_targets" && s.time_constraint ? { ...s, time_constraint: { ...(s.time_constraint as object), until } } : s;
+  // The time window comes back moved: the time-limited leg would be credited to a different restriction.
+  assert.equal(await vanaIndependentLookup(kit(), config, product(undefined, false, moved("2026-04-05T00:00:00Z")).http)(), null);
+  // A since bound, a different field, dropped fields and a dropped window are each refused.
+  const withSince = (s: Record<string, unknown>) => (s.time_constraint ? { ...s, time_constraint: { ...(s.time_constraint as object), since: "2026-01-01T00:00:00Z" } } : s);
+  const otherField = (s: Record<string, unknown>) => (s.time_constraint ? { ...s, time_constraint: { ...(s.time_constraint as object), field: "other" } } : s);
+  const fewer = (s: Record<string, unknown>) => ({ ...s, fields: (s.fields as string[]).slice(0, 1) });
+  const unwindowed = (s: Record<string, unknown>) => ({ ...s, time_constraint: undefined });
+  for (const alter of [withSince, otherField, fewer, unwindowed]) {
+    assert.equal(await vanaIndependentLookup(kit(), config, product(undefined, false, alter).http)(), null);
+  }
+  assert.equal(await withIndependentLookup(async () => base, vanaIndependentLookup(kit(), config, product(undefined, false, moved("2026-04-05T00:00:00Z")).http))(), base);
+});
+
+test("a token exchange that is not a 200 is not accepted", async () => {
+  assert.equal(await vanaIndependentLookup(kit(), config, product(undefined, false, undefined, 201).http)(), null);
+});
+
+test("when the client legs cannot be made the base fixture comes back whole, owner lookup included", async () => {
+  const base = { ownerLookup: { targetInstanceId: "base-instance" } } as never;
+  const answer = await withIndependentLookup(async () => base, vanaIndependentLookup(kit(), config, product("/pdpp/v1/token").http))();
+  assert.equal(answer, base);
 });

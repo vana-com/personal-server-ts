@@ -34,6 +34,8 @@ const TARGET_ID = "lookup-target-1";
 const TARGET_INSTANT = "2026-04-03T19:00:00-05:00";
 const TARGET_FIELDS = ["id", "event_at"] as const;
 const REFERRING_FIELDS = ["id", "ref"] as const;
+/** The target stream's consent time field (`consent_time_field` in the seed declaration). */
+const TIME_FIELD = "event_at";
 const UNTIL_INCLUDING = "2026-04-04T00:00:01Z";
 const UNTIL_EXCLUDING = "2026-04-04T00:00:00Z";
 
@@ -56,6 +58,34 @@ interface Granted {
   readonly grant: IssuedGrant;
   /** The client's handle for the connection, per stream of the grant, from the introspection bindings. */
   readonly handleOf: ReadonlyMap<string, string>;
+}
+
+/**
+ * The terms the product itself returned for the grant, against what was asked: exactly the requested streams, each with
+ * exactly the requested fields and one instance handle, no resource list, and a time constraint that is the requested
+ * `until` on the stream's consent time field with no `since` or nothing at all when no window was asked. A grant whose
+ * returned terms differ is never labelled as a stream-limited or time-limited leg.
+ */
+function returnedTermsMatch(granted: readonly Json[], requested: readonly StreamRequest[]): boolean {
+  if (granted.length !== requested.length || new Set(granted.map(({ name }) => name)).size !== granted.length) {
+    return false;
+  }
+  return requested.every((ask) => {
+    const got = granted.find(({ name }) => name === ask.name);
+    const fields = strings(got?.fields);
+    if (!got || fields.length !== ask.fields.length || !ask.fields.every((field) => fields.includes(field))) {
+      return false;
+    }
+    if (strings(got.instance_ids).length !== 1 || got.resources !== undefined) {
+      return false;
+    }
+    const window = got.time_constraint;
+    if (ask.until === undefined) {
+      return window === undefined;
+    }
+    const bound = object(window);
+    return bound.type === "date-time" && bound.field === TIME_FIELD && bound.until === ask.until && bound.since === undefined;
+  });
 }
 
 /** Issue one client grant over the given streams of the seed source, scoped to one connection. Null when refused. */
@@ -126,7 +156,7 @@ async function issue(
     }).toString(),
   });
   const tokenResponse = object(await exchanged.json().catch(() => undefined));
-  if (typeof tokenResponse.access_token !== "string") {
+  if (exchanged.status !== 200 || typeof tokenResponse.access_token !== "string") {
     return null;
   }
   const detail = (Array.isArray(tokenResponse.authorization_details) ? tokenResponse.authorization_details : [])
@@ -134,7 +164,7 @@ async function issue(
     .find(({ type }) => type === DATA_ACCESS_TYPE);
   const rawGrant = object(detail?.grant);
   const granted = (Array.isArray(rawGrant.streams) ? rawGrant.streams : []).map(object);
-  if (rawGrant.grant_id !== approval.grant_id || granted.length !== streams.length) {
+  if (rawGrant.grant_id !== approval.grant_id || !returnedTermsMatch(granted, streams)) {
     return null;
   }
   const introspected = await http(`${base}/pdpp/v1/introspect`, {
@@ -174,8 +204,7 @@ async function issue(
 export type IndependentLookupAddition = ResourceReferenceFixture;
 
 /**
- * Build the isolated pair, the second connection and the four grants. Null when any step is refused, so the case stays Not run. The result
- * is made once per run and shared, as one connection and three grants are all the case needs.
+ * Build the isolated pair, the second connection and the four grants. Null when any step is refused or a grant's returned terms differ from the request. The result is made once per run and shared.
  */
 export function vanaIndependentLookup(
   kit: VanaSeedKit,
