@@ -28,6 +28,7 @@ import { pdppRequest, ProductAnswer, requestCore, stop } from "@pdpp/conformance
 import { VanaPsAdapter, type VanaPsConfig } from "./vana-ps-adapter.ts";
 import { launchVanaClockProcess, type VanaClockProcess } from "./vana-ps-clock-process.ts";
 import { vanaClientRoster, vanaLifecycleReads } from "./vana-ps-lifecycle-reads.ts";
+import { inspectCredentialStorage, stageSingleUseCode, storeSnapshotMembers } from "./vana-ps-store-restore-hook.ts";
 
 const CLOCK =
   "A separate, launcher-built Personal Server with a code-only clock. The current launch did not supply the disposable clock boot.";
@@ -49,6 +50,8 @@ const CLOCK =
  *   stageSingleUseCode, issuePackage                       need restore snapshots (captureMain) to be useful, and no
  *                                                          ordinary route stages an unredeemed single-use code
  * Supplied: restartFromDurableHistory, the launcher's stop and start of the disposable server on its state directory.
+ * Supplied only under VANA_TEST_HOOKS=1 (test-hooks/h2.json): captureMain and restoreMain (the launcher copies and puts
+ * back the store file while the server is stopped) and stageSingleUseCode. Without it they stay unsupplied.
  * Vana action (a product route the server lacks): owner history readback (no route returns the stored instruction
  * or report ledger in the suite's projection), security ending, request-time grant and token lifetimes, a
  * confidential client, and a second owner in one deployment. A read names no grant or client; the members in
@@ -172,7 +175,7 @@ const ERASURE_STAGES = {
 } as const;
 
 /** No caller-supplied origin, primary credentials or main-server state enters the fixture. */
-function fixtureFor(process: VanaClockProcess, config: VanaPsConfig & { readonly otherClientId?: string }): OwnerLifecycleFixture {
+function fixtureFor(process: VanaClockProcess, config: VanaPsConfig & { readonly otherClientId?: string; readonly testHooks?: boolean }): OwnerLifecycleFixture {
   const stream = config.streams[0];
   if (!stream) throw stop.fixture("disposable-lifecycle-source", "A declared synthetic stream for the separate Personal Server");
   const adapterFor = (clientId: string) => new VanaPsAdapter({
@@ -621,12 +624,24 @@ function fixtureFor(process: VanaClockProcess, config: VanaPsConfig & { readonly
     },
     // No ownerHistory projection: the product history endpoint reports currency and pending
     // actions, not an independent per-grant instruction ledger or a security-ending view.
+    // TEST HOOK (VANA_TEST_HOOKS=1): snapshot and restore of the authorization store (vana-ps-store-restore-hook.ts).
+    ...(config.testHooks && {
+      ...storeSnapshotMembers(process),
+      stageSingleUseCode: stageSingleUseCode({
+        baseUrl: process.baseUrl,
+        clientId: process.clientId,
+        redirectUri: process.redirectUri,
+        ownerToken: () => adapter.ownerToken(),
+        detail,
+        pkce: { verifier: PKCE_VERIFIER, challenge: PKCE_CHALLENGE },
+      }),
+    }),
   };
 }
 
 export function vanaClockFixtures(
   bootPath: string,
-  config: VanaPsConfig & { readonly otherClientId?: string },
+  config: VanaPsConfig & { readonly otherClientId?: string; readonly testHooks?: boolean },
   launch: typeof launchVanaClockProcess = launchVanaClockProcess,
 ) {
   const active = new Set<Promise<VanaClockProcess>>();
@@ -655,9 +670,28 @@ export function vanaClockFixtures(
       throw error;
     }
   };
+  // TEST HOOK (VANA_TEST_HOOKS=1): how the authorization store holds the credentials a server really issued.
+  // A separate disposable server issues a grant, is stopped, and its store file is read as bytes. Taken once.
+  let storage: Promise<{ readonly storage: NonNullable<Awaited<ReturnType<typeof inspectCredentialStorage>>> } | null> | undefined;
+  const capturedLifecycleDuties = () => storage ??= (async () => {
+    if (closed) throw new Error("The Vana lifecycle fixture launcher is closed");
+    const starting = launch(bootPath, Date.UTC(2026, 6, 1));
+    active.add(starting);
+    try {
+      const process = await starting;
+      const issued = await fixtureFor(process, config).issue({});
+      const credentials = [issued?.accessToken, issued?.refreshToken].filter((token): token is string => typeof token === "string");
+      const found = credentials.length ? await inspectCredentialStorage(process, credentials) : null;
+      return found && { storage: found };
+    } finally {
+      await (await starting.catch(() => undefined))?.close();
+      active.delete(starting);
+    }
+  })();
   return {
     open,
     openOwner: () => open(Date.UTC(2026, 6, 1)),
+    ...(config.testHooks && { capturedLifecycleDuties }),
     close: async () => {
       closed = true;
       await Promise.all([...active].map(async (proc) => (await proc.catch(() => undefined))?.close()));

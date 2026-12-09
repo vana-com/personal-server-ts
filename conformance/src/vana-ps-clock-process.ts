@@ -22,8 +22,12 @@ export interface VanaClockProcess extends Ready {
    * Stop the server process and start it again on the same state directory, so it opens the store it wrote and
    * keeps nothing in memory. The address and owner stay the same; the boot credential is new, and is read from
    * `ownerBootstrapToken` afterwards.
+   *
+   * `whileStopped`, when given, runs once the process has ended and before the next one starts, with the state
+   * directory. The test-only store hooks use it to copy or put back whole files while nothing has them open.
+   * If it throws, the server is still started again, and the error is raised after that.
    */
-  restart(): Promise<void>;
+  restart(whileStopped?: (stateDir: string) => Promise<void>): Promise<void>;
 }
 
 interface ClockProcessIo {
@@ -167,15 +171,23 @@ export async function launchVanaClockProcess(
         updates = step.catch(() => undefined);
         return step;
       },
-      restart: () => {
+      restart: (whileStopped) => {
         const step = updates.then(async () => {
           if (stopped) throw new Error("The disposable clock server is closed");
           const before = ready!;
           restarting = true;
+          let failure: { readonly error: unknown } | undefined;
           try {
             // A real stop: the process ends, so nothing it held in memory survives. Its state directory and
             // clock file stay, and the new process opens the same store.
             await stopChild("The disposable clock server could not be stopped for a restart", 10_000);
+            if (whileStopped) {
+              try {
+                await whileStopped(state);
+              } catch (error) {
+                failure = { error };
+              }
+            }
             ready = await boot();
           } catch (error) {
             stopped = true;
@@ -187,6 +199,7 @@ export async function launchVanaClockProcess(
             stopped = true;
             throw new Error("The restarted disposable clock server did not keep its address and identity");
           }
+          if (failure) throw failure.error;
         });
         updates = step.catch(() => undefined);
         return step;
