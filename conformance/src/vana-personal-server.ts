@@ -14,6 +14,7 @@ import type { ApplicabilityDeclarations, TargetAdapter } from "@pdpp/conformance
 import type { VanaPsConfig } from "./vana-ps-adapter.ts";
 import { VanaPsAdapter } from "./vana-ps-adapter.ts";
 import { vanaFamiliesWithSetup } from "./vana-ps-families.ts";
+import { OwnerPage } from "./vana-ps-page.ts";
 
 const CREATE_SERVER = /\bawait createServer\(/gu;
 const PDPP_ENABLED = /\bpdpp:\s*\{\s*enabled:\s*true/u;
@@ -89,6 +90,22 @@ export function createVanaTarget(configPath: string, env: NodeJS.ProcessEnv = pr
   // Vana Account as the owner consent surface. Optional: without it the owner steps use the server's own routes.
   const accountOrigin = env.PDPP_VANA_ACCOUNT_URL;
   const accountSession = env.PDPP_VANA_ACCOUNT_SESSION;
+  // The owner's page, driven in a headless browser, when the launchers gave the run the owner wallet and Account's checkout.
+  const ownerKey = env.PDPP_VANA_OWNER_KEY;
+  const checkout = env.PDPP_VANA_ACCOUNT_CHECKOUT;
+  const fault = env.PDPP_VANA_PAGE_FAULT;
+  const page =
+    accountOrigin && accountSession && ownerKey && checkout && env.PDPP_VANA_PAGE !== "off"
+      ? new OwnerPage({
+          accountOrigin,
+          checkout,
+          ownerKey,
+          personalServerOrigin: config.baseUrl,
+          sessionCookie: accountSession,
+          ...(env.PDPP_VANA_PAGE_DIR ? { artifactDir: env.PDPP_VANA_PAGE_DIR } : {}),
+          ...(fault === "strip-held-data" ? { fault } : {}),
+        })
+      : undefined;
   const { families, prepare, selectionFixture } = vanaFamiliesWithSetup({
     baseUrl: config.baseUrl,
     clientId: config.clientId,
@@ -100,12 +117,18 @@ export function createVanaTarget(configPath: string, env: NodeJS.ProcessEnv = pr
     ...(config.operatorToken ? { operatorToken: config.operatorToken } : {}),
     ...(typeof otherClientId === "string" && otherClientId ? { otherClientId } : {}),
     ...(accountOrigin && accountSession ? { account: { origin: accountOrigin, sessionCookie: accountSession } } : {}),
+    ...(page ? { page } : {}),
   });
   const setup = adapter.setup.bind(adapter);
   // The resources family seeds its fixture through the server's routes once, before any case runs.
   const applicability = vanaTopology(env.PDPP_VANA_ROLE_MANIFEST);
+  const teardown = adapter.teardown.bind(adapter);
   return Object.assign(adapter, {
     ...(applicability ? { applicability } : {}),
+    teardown: async () => {
+      await page?.close();
+      return await teardown();
+    },
     families,
     selectionFixture,
     setup: async () => {

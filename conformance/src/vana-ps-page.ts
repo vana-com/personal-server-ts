@@ -1,0 +1,723 @@
+// Copyright The PDP-Connect Contributors
+// SPDX-License-Identifier: Apache-2.0
+//
+// The owner's side of a consent, driven through the real Vana Account page in a headless browser.
+//
+// Account's /pdpp/authorize page is what the owner sees and clicks. This module pushes the client's request to Account
+// (POST /api/pdpp/par, as an app does), opens the page in headless Chromium (never a visible window) with a wallet
+// signer for the harness's own owner wallet, reads what the page renders, drives its controls (approve, deny, the
+// stream, field and time choices it offers) and returns where the page sent the owner. Everything after the wallet
+// signature is the real flow: the Personal Server verifies the signature at /pdpp/v1/owner/token and decides every
+// approval itself.
+//
+// A control the page does not offer is reported as not offered (MissingFamilyInput). Nothing here invents a control.
+
+import { execFileSync } from "node:child_process";
+import { existsSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
+import { createRequire } from "node:module";
+import { homedir } from "node:os";
+import { join } from "node:path";
+import type { AuthorizationOwnerChoice } from "@pdpp/conformance-suite";
+import { MissingFamilyInput } from "@pdpp/conformance-suite";
+import type { PageObservation } from "./vana-ps-page-read.ts";
+
+type Json = Record<string, unknown>;
+
+// The functions evaluated in the page run in the browser. This build has no DOM library, so the browser's globals are
+// declared here, for this module only.
+// biome-ignore lint/suspicious/noExplicitAny: browser globals of code that runs in the page
+declare const document: any;
+// biome-ignore lint/suspicious/noExplicitAny: browser globals of code that runs in the page
+declare const window: any;
+// biome-ignore lint/suspicious/noExplicitAny: browser element types of code that runs in the page
+type HTMLElement = any;
+// biome-ignore lint/suspicious/noExplicitAny: browser element types of code that runs in the page
+type Element = any;
+
+/** An input the owner's page does not offer. The target is the owner of the input: it is the page's to supply. */
+const notOffered = (message: string) => new MissingFamilyInput(message, { owner: "target" });
+
+/** Where the run reaches Account's page and what it signs with. */
+export interface PageOwnerConfig {
+  /** Where the run writes each review's rendered HTML, text and screenshot; omitted: nothing is written. */
+  readonly artifactDir?: string;
+  /** Account's origin as the run reaches it (PDPP_VANA_ACCOUNT_URL). */
+  readonly accountOrigin: string;
+  /** The unity-surfaces checkout Account runs from; Playwright and viem are loaded from its install. */
+  readonly checkout: string;
+  /**
+   * A seeded wrong page, for calibrating the reader: the page is altered after it renders, before it is read.
+   * `strip-held-data` removes the "After access ends" section, its first-view line and the onward-disclosure paragraph.
+   */
+  readonly fault?: "strip-held-data";
+  /** The owner wallet's private key: the key the server's owner address was made from. */
+  readonly ownerKey: string;
+  /** The Personal Server the page calls, as the run reaches it. */
+  readonly personalServerOrigin: string;
+  /** The Account session cookie value written by scripts/vana-account.sh. */
+  readonly sessionCookie: string;
+}
+
+/** What the page offered the owner and did, for the review's artifact record. */
+export interface PageReviewRecord {
+  readonly alert: string | null;
+  readonly controls: readonly string[];
+  readonly path: "page";
+  readonly seq: number;
+  readonly session: string | null;
+}
+
+export type PageDecision =
+  /** The page sent the owner on to the app. */
+  | { readonly kind: "redirect"; readonly location: string }
+  /** The server, through Account's consent route, answered the decision with an error; the page showed it. */
+  | { readonly kind: "answered"; readonly status: number; readonly body: string }
+  /** The page showed an error of its own and sent the owner nowhere. */
+  | { readonly kind: "refused"; readonly reason: string }
+  /** The page's own checks kept its decision button from being used, so no decision reached the server. */
+  | { readonly kind: "blocked"; readonly reason: string };
+
+export interface PageReview {
+  readonly decide: (decision: "approve" | "decline") => Promise<PageDecision>;
+  /** The review the page fetched from the server for its own session, as the page received it. */
+  readonly envelope: Json;
+  /** The rendered page the owner sees, as HTML (scripts and styles removed). */
+  readonly html: string;
+  readonly observed: PageObservation;
+  readonly record: PageReviewRecord;
+  readonly session: string;
+}
+
+export type PageOutcome =
+  | { readonly kind: "review"; readonly review: PageReview }
+  /** The page could not be used for this request; the JSON route stays the way to reach the owner step. */
+  | { readonly kind: "unreachable"; readonly reason: string };
+
+const REVIEW_READY_MS = 60_000;
+const DECISION_MS = 30_000;
+const CONTEXTS_OPEN_AT_MOST = 24;
+
+/** Where an app's `redirect_uri` is, without its query, for matching the page's final navigation. */
+function bare(url: string): string {
+  const parsed = new URL(url);
+  return `${parsed.origin}${parsed.pathname}`;
+}
+
+/**
+ * The pushed authorization request Account accepts, built from the parameters the client sent. An app cannot push a
+ * parameter Account's PAR does not carry, so a request shaped differently (several details, no PKCE challenge, no
+ * redirect target) is not one the page can show: the caller reads its reason and takes the JSON route.
+ */
+export function pushedRequestFrom(parameters: Json): { ok: true; body: Json } | { ok: false; reason: string } {
+  const { client_id: clientId, redirect_uri: redirectUri, code_challenge: challenge } = parameters;
+  if (typeof clientId !== "string" || typeof redirectUri !== "string" || typeof challenge !== "string") {
+    return { ok: false, reason: "the request carries no client_id, redirect_uri and PKCE challenge Account's PAR needs" };
+  }
+  const details = parameters.authorization_details;
+  if (!Array.isArray(details) || details.length !== 1) {
+    return { ok: false, reason: "Account's PAR takes exactly one authorization detail per source" };
+  }
+  const [detail] = details as unknown[];
+  const source = (detail as Json | undefined)?.source as Json | undefined;
+  if (typeof source?.id !== "string") {
+    return { ok: false, reason: "the authorization detail names no source" };
+  }
+  const display = parameters.client_display;
+  return {
+    ok: true,
+    body: {
+      client_id: clientId,
+      redirect_uri: redirectUri,
+      state: typeof parameters.state === "string" && parameters.state ? parameters.state : "vana-page-state",
+      ...(typeof display === "object" && display !== null && !Array.isArray(display) ? { client_display: display } : {}),
+      ...(typeof parameters.ui_locales === "string" && parameters.ui_locales
+        ? { ui_locales: parameters.ui_locales }
+        : {}),
+      requests: [
+        {
+          source_id: source.id,
+          code_challenge: challenge,
+          code_challenge_method: "S256",
+          authorization_details: [detail],
+        },
+      ],
+    },
+  };
+}
+
+// The slice of Playwright this module uses, so the module needs no type dependency.
+interface Locator {
+  click(options?: { timeout?: number }): Promise<void>;
+  count(): Promise<number>;
+  evaluate<T>(fn: (element: HTMLElement) => T): Promise<T>;
+  fill(value: string, options?: { timeout?: number }): Promise<void>;
+  first(): Locator;
+  isChecked(): Promise<boolean>;
+  isDisabled(): Promise<boolean>;
+  setChecked(checked: boolean, options?: { timeout?: number }): Promise<void>;
+}
+interface Page {
+  close(): Promise<void>;
+  content(): Promise<string>;
+  evaluate<T, A>(fn: (arg: A) => T, arg: A): Promise<T>;
+  goto(url: string, options?: { timeout?: number; waitUntil?: string }): Promise<unknown>;
+  locator(selector: string): Locator;
+  on(event: "response", handler: (response: PwResponse) => void): void;
+  screenshot(options: { fullPage: boolean; path: string }): Promise<unknown>;
+  waitForSelector(selector: string, options?: { state?: string; timeout?: number }): Promise<unknown>;
+  waitForTimeout(ms: number): Promise<void>;
+}
+interface PwRequest {
+  method(): string;
+  url(): string;
+}
+interface PwResponse {
+  json(): Promise<unknown>;
+  request(): PwRequest;
+  status(): number;
+  text(): Promise<string>;
+  url(): string;
+}
+interface PwRoute {
+  abort(): Promise<void>;
+  continue(): Promise<void>;
+  fulfill(options: { body: string; status: number }): Promise<void>;
+  request(): PwRequest;
+}
+interface Context {
+  addCookies(cookies: { name: string; url: string; value: string }[]): Promise<void>;
+  addInitScript<A>(script: string | ((arg: A) => void), arg?: A): Promise<void>;
+  close(): Promise<void>;
+  exposeFunction(name: string, fn: (...args: string[]) => unknown): Promise<void>;
+  newPage(): Promise<Page>;
+  route(pattern: string, handler: (route: PwRoute) => void | Promise<void>): Promise<void>;
+}
+interface Browser {
+  close(): Promise<void>;
+  newContext(options: { viewport: { height: number; width: number } }): Promise<Context>;
+}
+interface Playwright {
+  chromium: { launch(options: { executablePath?: string; headless: true }): Promise<Browser> };
+}
+
+/** An installed headless Chromium Playwright can drive, newest first, when its own revision is not installed. */
+function installedHeadlessShell(): string | undefined {
+  const root = process.env.PLAYWRIGHT_BROWSERS_PATH ?? join(homedir(), ".cache", "ms-playwright");
+  if (!existsSync(root)) {
+    return;
+  }
+  const revisions = readdirSync(root)
+    .filter((name) => name.startsWith("chromium_headless_shell-"))
+    .sort((a, b) => Number(b.split("-")[1]) - Number(a.split("-")[1]));
+  for (const revision of revisions) {
+    const executable = join(root, revision, "chrome-headless-shell-linux64", "chrome-headless-shell");
+    if (existsSync(executable)) {
+      return executable;
+    }
+  }
+  return;
+}
+
+/** What the page reads, evaluated in the page. Plain text only. */
+function observeInPage(): PageObservation {
+  const find = (id: string) => document.querySelector(`[data-testid="${id}"]`);
+  const text = (element: Element | null) => (element ? (element.textContent ?? "").replace(/\s+/gu, " ").trim() : null);
+  const purpose = find("pdpp-purpose");
+  const code = find("pdpp-purpose-code");
+  // The purpose sentence alone: the page adds the code chip and, for a purpose outside the registry, a status note.
+  const note = find("pdpp-purpose-unregistered");
+  const purposeText = purpose
+    ? (purpose.textContent ?? "")
+        .replace(code?.textContent ?? "\u0000", "")
+        .replace(note?.textContent ?? "\u0000", "")
+        .replace(/\s+/gu, " ")
+        .trim()
+    : null;
+  const trust = find("pdpp-trust-indicator");
+  const review = find("pdpp-consent-review");
+  const firstView = [...(review?.querySelectorAll("p") ?? [])]
+    .map((paragraph) => text(paragraph))
+    .find((line) => line?.startsWith("The app may keep copies"));
+  const timeExplanations: Record<string, string> = {};
+  for (const element of document.querySelectorAll('[data-testid^="pdpp-stream-time-"]')) {
+    const id = element.getAttribute("data-testid") ?? "";
+    const name = id.slice("pdpp-stream-time-".length);
+    if (!name.includes("notice-") && text(element)) {
+      timeExplanations[name] = text(element) as string;
+    }
+  }
+  return {
+    accessMode: text(find("pdpp-access-mode")),
+    accessEnds: text(find("pdpp-expires-at")),
+    firstViewHeldDataLine: firstView ?? null,
+    heldDataStatements: [...(find("pdpp-held-data-statements")?.querySelectorAll("li") ?? [])].map(
+      (item) => text(item) as string
+    ),
+    language: document.documentElement.getAttribute("lang"),
+    onwardDisclosure: text(find("pdpp-onward-disclosure")),
+    purpose: { code: text(code), text: purposeText },
+    requesterName: text(find("pdpp-requester-name")),
+    timeExplanations,
+    trust: { state: trust?.getAttribute("data-trust") ?? null, text: text(trust) },
+  };
+}
+
+/** Whether the page has stopped waiting and says it cannot show a review. */
+function pageRefusedInPage(): boolean {
+  const text = (document.body.innerText as string).replace(/\s+/gu, " ");
+  return /cannot be approved|refused it|Sign in to Vana|unavailable|Try again/iu.test(text);
+}
+
+/** The page as the owner sees it, as HTML: the document without scripts, styles and the framework's payload. */
+function visibleHtmlInPage(): string {
+  const clone = document.documentElement.cloneNode(true) as HTMLElement;
+  for (const element of clone.querySelectorAll("script, style, noscript, link, meta, template")) {
+    element.remove();
+  }
+  return `<!doctype html>${clone.outerHTML}`;
+}
+
+/** The seeded wrong page: what the page said about held data and onward disclosure is removed after it rendered. */
+function stripHeldDataInPage(): void {
+  for (const element of document.querySelectorAll(
+    '[data-category="held-data"], [data-testid="pdpp-held-data-statements"], [data-testid="pdpp-onward-disclosure"]'
+  )) {
+    element.remove();
+  }
+  for (const paragraph of document.querySelectorAll("p")) {
+    if ((paragraph.textContent ?? "").startsWith("The app may keep copies")) {
+      paragraph.remove();
+    }
+  }
+}
+
+function two(value: number): string {
+  return String(value).padStart(2, "0");
+}
+
+/** The value a date or date-time input takes for an instant, in UTC (the page reads the input as UTC). */
+export function inputValue(instant: string, type: string): string | null {
+  const parsed = new Date(instant);
+  if (Number.isNaN(parsed.getTime())) {
+    return null;
+  }
+  const date = `${parsed.getUTCFullYear()}-${two(parsed.getUTCMonth() + 1)}-${two(parsed.getUTCDate())}`;
+  return type === "date"
+    ? date
+    : `${date}T${two(parsed.getUTCHours())}:${two(parsed.getUTCMinutes())}:${two(parsed.getUTCSeconds())}.${String(parsed.getUTCMilliseconds()).padStart(3, "0")}`;
+}
+
+export class OwnerPage {
+  readonly #config: PageOwnerConfig;
+  readonly #pageOrigin: string;
+  readonly #open: Context[] = [];
+  #browser: Promise<{ browser: Browser; account: { address: string; signMessage: (m: { message: string }) => Promise<string> } }> | undefined;
+  #seq = 0;
+  #parQueue: Promise<unknown> = Promise.resolve();
+  readonly #ledger: Json[] = [];
+
+  constructor(config: PageOwnerConfig) {
+    this.#config = config;
+    // Account's completion route compares the request's Origin header with its own origin, and a dev server started
+    // with `-H 127.0.0.1` names itself `localhost`. The page is therefore opened by that name: a request from the
+    // other name is refused with "completion must come from Account".
+    const origin = new URL(config.accountOrigin);
+    this.#pageOrigin = `${origin.protocol}//localhost:${origin.port}`;
+  }
+
+  async #start() {
+    const require = createRequire(join(this.#config.checkout, "apps", "account", "package.json"));
+    const { chromium } = require("playwright-core") as Playwright;
+    const { privateKeyToAccount } = require("viem/accounts") as {
+      privateKeyToAccount: (key: string) => { address: string; signMessage: (m: { message: string }) => Promise<string> };
+    };
+    const account = privateKeyToAccount(this.#config.ownerKey);
+    let browser: Browser;
+    try {
+      browser = await chromium.launch({ headless: true });
+    } catch (error) {
+      if (!String(error).includes("Executable doesn't exist")) {
+        throw error;
+      }
+      // Playwright's own browser revision is not installed. Another installed headless Chromium drives the same
+      // protocol; with none, install Playwright's.
+      const found = installedHeadlessShell();
+      if (found) {
+        browser = await chromium.launch({ headless: true, executablePath: found });
+      } else {
+        execFileSync(process.execPath, [require.resolve("playwright-core/cli.js"), "install", "chromium-headless-shell"], {
+          stdio: "ignore",
+        });
+        browser = await chromium.launch({ headless: true });
+      }
+    }
+    return { browser, account };
+  }
+
+  /** Push the client's request to Account the way an app does. Account limits pushes per minute; wait out a limit. */
+  #push(body: Json): Promise<{ status: number; body: Json }> {
+    const push = async () => {
+      for (let attempt = 0; attempt < 4; attempt += 1) {
+        // biome-ignore lint/performance/noAwaitInLoops: a pushed request waits out the limit before the next
+        const response = await fetch(`${this.#config.accountOrigin}/api/pdpp/par`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify(body),
+        });
+        const parsed = ((await response.json().catch(() => ({}))) ?? {}) as Json;
+        if (response.status !== 429) {
+          return { status: response.status, body: parsed };
+        }
+        const wait = Number(response.headers.get("retry-after") ?? "5");
+        await new Promise((resolve) => setTimeout(resolve, Math.min(Math.max(wait, 1), 65) * 1000));
+      }
+      return { status: 429, body: { error: "rate_limited" } };
+    };
+    // One push at a time keeps the run inside Account's own limit.
+    const queued = this.#parQueue.then(push, push);
+    this.#parQueue = queued.catch(() => undefined);
+    return queued;
+  }
+
+  /** Open the owner's page for a client's request and read it. */
+  async open(parameters: Json, choice?: AuthorizationOwnerChoice): Promise<PageOutcome> {
+    const pushed = pushedRequestFrom(parameters);
+    if (!pushed.ok) {
+      return { kind: "unreachable", reason: pushed.reason };
+    }
+    const par = await this.#push(pushed.body);
+    const requestUri = par.body.request_uri;
+    if (par.status !== 201 || typeof requestUri !== "string") {
+      return {
+        kind: "unreachable",
+        reason: `Account's pushed authorization request route answered ${par.status}: ${JSON.stringify(par.body).slice(0, 200)}`,
+      };
+    }
+    try {
+      this.#browser ??= this.#start();
+      const { browser, account } = await this.#browser;
+      while (this.#open.length >= CONTEXTS_OPEN_AT_MOST) {
+        // biome-ignore lint/performance/noAwaitInLoops: the oldest abandoned review is closed first
+        await this.#open.shift()?.close();
+      }
+      const context = await browser.newContext({ viewport: { width: 1000, height: 1800 } });
+      this.#open.push(context);
+      return await this.#read(context, account, pushed.body, requestUri, choice);
+    } catch (error) {
+      if (error instanceof MissingFamilyInput) {
+        throw error;
+      }
+      return { kind: "unreachable", reason: `the headless browser could not open the page: ${String(error).slice(0, 300)}` };
+    }
+  }
+
+  async #read(
+    context: Context,
+    account: { address: string; signMessage: (m: { message: string }) => Promise<string> },
+    request: Json,
+    requestUri: string,
+    choice: AuthorizationOwnerChoice | undefined
+  ): Promise<PageOutcome> {
+    const redirectUri = request.redirect_uri as string;
+    const accountOrigin = new URL(this.#config.accountOrigin).origin;
+    const psOrigin = new URL(this.#config.personalServerOrigin).origin;
+    let landed: ((location: string) => void) | undefined;
+    const callback = new Promise<string>((resolve) => {
+      landed = resolve;
+    });
+    await context.addCookies([{ name: "vana_account_session", value: this.#config.sessionCookie, url: this.#pageOrigin }]);
+    // The page's functions are compiled by tsx, which wraps named functions in a `__name` helper the page lacks.
+    await context.addInitScript("window.__name = window.__name || ((target) => target);");
+    await context.exposeFunction("__vanaSignOwner", (message: string) => account.signMessage({ message }));
+    await context.addInitScript((address: string) => {
+      const w = window as unknown as { __accountE2eOwnerSigner: unknown; __vanaSignOwner: (m: string) => Promise<string> };
+      w.__accountE2eOwnerSigner = { address, signMessage: (message: string) => w.__vanaSignOwner(message) };
+    }, account.address);
+    // The page may reach Account, the Personal Server and the app's redirect target, which is answered here and never
+    // leaves the machine. Anything else is refused: a run needs no outside network.
+    await context.route("**/*", (route) => {
+      const url = route.request().url();
+      const origin = new URL(url).origin;
+      if (origin === new URL(this.#pageOrigin).origin || origin === accountOrigin || origin === psOrigin) {
+        return route.continue();
+      }
+      if (bare(url) === bare(redirectUri)) {
+        landed?.(url);
+        return route.fulfill({ status: 200, body: "The app's redirect target" });
+      }
+      return route.abort();
+    });
+    const page = await context.newPage();
+    let envelope: Json | undefined;
+    let session: string | undefined;
+    let authorizeRefusal: string | undefined;
+    let decisionAnswer: { body: string; status: number } | undefined;
+    page.on("response", (response) => {
+      const url = new URL(response.url());
+      if (response.request().method() === "POST" && /^\/api\/pdpp-consent\/[^/]+\/(?:approve|deny)$/u.test(url.pathname)) {
+        void response.text().then((body) => {
+          decisionAnswer = { body, status: response.status() };
+        });
+      }
+      if (response.request().method() === "GET" && /^\/api\/pdpp-consent\/[^/]+\/review$/u.test(url.pathname)) {
+        session = decodeURIComponent(url.pathname.split("/")[3] ?? "");
+        void response.json().then((body) => {
+          envelope = (body ?? {}) as Json;
+        });
+      }
+      if (response.request().method() === "POST" && url.origin === psOrigin && url.pathname === "/pdpp/v1/authorize") {
+        if (response.status() >= 400) {
+          void response.json().then((body) => {
+            authorizeRefusal = `Personal Server answered ${response.status()}: ${JSON.stringify(body).slice(0, 200)}`;
+          });
+        }
+      }
+    });
+    const url = `${this.#pageOrigin}/pdpp/authorize?client_id=${encodeURIComponent(String(request.client_id))}&request_uri=${encodeURIComponent(requestUri)}`;
+    await page.goto(url, { waitUntil: "domcontentloaded", timeout: REVIEW_READY_MS });
+    try {
+      // The review, or the page saying it cannot show one (the server refusing the request): either ends the wait.
+      let shown = false;
+      for (let wait = 0; wait < REVIEW_READY_MS / 250 && !shown; wait += 1) {
+        // biome-ignore lint/performance/noAwaitInLoops: polling the page for its review or its refusal
+        await page.waitForTimeout(250);
+        shown = (await page.locator('[data-testid="pdpp-consent-review"]').count()) > 0;
+        if (!shown && wait >= 4 && (await page.evaluate(pageRefusedInPage, undefined))) {
+          break;
+        }
+      }
+      if (!shown) {
+        throw new Error("the page shows no review");
+      }
+    } catch {
+      const seen = await page.evaluate(() => document.body.innerText.replace(/\s+/gu, " ").trim().slice(0, 240), undefined);
+      await context.close();
+      this.#open.splice(this.#open.indexOf(context), 1);
+      return {
+        kind: "unreachable",
+        reason: `the page showed no review (${authorizeRefusal ?? seen})`,
+      };
+    }
+    // The review the page fetched arrives with it; give the listener a beat to parse the body.
+    for (let wait = 0; wait < 20 && envelope === undefined; wait += 1) {
+      // biome-ignore lint/performance/noAwaitInLoops: waiting for the page's own review fetch
+      await page.waitForTimeout(100);
+    }
+    const customize = page.locator('[data-testid="pdpp-customize"]');
+    if ((await customize.count()) > 0 && !(await customize.evaluate((element) => element.open))) {
+      await page.locator('[data-testid="pdpp-customize"] summary').click();
+    }
+    if (this.#config.fault === "strip-held-data") {
+      await page.evaluate(stripHeldDataInPage, undefined);
+    }
+    const unchosen = choice ? await this.#applyChoice(page, choice) : undefined;
+    if (unchosen) {
+      await context.close();
+      this.#open.splice(this.#open.indexOf(context), 1);
+      throw notOffered(unchosen);
+    }
+    const observed = await page.evaluate(observeInPage, undefined);
+    const html = await page.evaluate(visibleHtmlInPage, undefined);
+    const alert = await page.evaluate(
+      () => document.querySelector('[role="alert"]')?.textContent?.replace(/\s+/gu, " ").trim() ?? null,
+      undefined
+    );
+    const controls = await page.evaluate(
+      () =>
+        [...document.querySelectorAll('[data-testid^="pdpp-"] input, [data-testid^="pdpp-"] button, button[data-testid^="pdpp-"], input[data-testid^="pdpp-"]')].map(
+          (element) => element.getAttribute("data-testid") ?? ""
+        ),
+      undefined
+    );
+    const seq = (this.#seq += 1);
+    const label = String(seq).padStart(4, "0");
+    if (this.#config.artifactDir) {
+      mkdirSync(this.#config.artifactDir, { recursive: true });
+      writeFileSync(join(this.#config.artifactDir, `${label}.html`), html);
+      await page.screenshot({ fullPage: true, path: join(this.#config.artifactDir, `${label}.png`) });
+    }
+    if (!(session && envelope)) {
+      await context.close();
+      this.#open.splice(this.#open.indexOf(context), 1);
+      return { kind: "unreachable", reason: "the page rendered a review but its own review fetch was not seen" };
+    }
+    const decide = async (decision: "approve" | "decline"): Promise<PageDecision> => {
+      const button = page.locator(`[data-testid="${decision === "approve" ? "pdpp-approve" : "pdpp-deny"}"]`);
+      if ((await button.count()) === 0 || (await button.isDisabled())) {
+        const blocked = await page.evaluate(
+          () => document.querySelector('[data-testid="pdpp-selection-invalid"]')?.textContent?.trim() ?? "",
+          undefined
+        );
+        const absent = (await button.count()) === 0;
+        await context.close().catch(() => undefined);
+        const open = this.#open.indexOf(context);
+        if (open >= 0) {
+          this.#open.splice(open, 1);
+        }
+        return {
+          kind: "blocked",
+          reason: `the page's ${decision} button was ${absent ? "absent" : "disabled"}${blocked ? `: ${blocked}` : ""}`,
+        };
+      }
+      await button.click();
+      // The decision ends one of three ways: the page sends the owner on, the server answers it with an error, or
+      // the page shows an error of its own.
+      let ended: PageDecision | undefined;
+      const landedAt = callback.then((location): PageDecision => ({ kind: "redirect", location }));
+      for (let wait = 0; wait < DECISION_MS / 250 && ended === undefined; wait += 1) {
+        // biome-ignore lint/performance/noAwaitInLoops: polling the page for the end of the decision
+        ended = await Promise.race([landedAt, page.waitForTimeout(250).then(() => undefined)]);
+        if (ended === undefined && decisionAnswer !== undefined && decisionAnswer.status >= 400) {
+          ended = { kind: "answered", status: decisionAnswer.status, body: decisionAnswer.body };
+        }
+      }
+      ended ??= { kind: "refused", reason: "the page did not return the owner to the app" };
+      await context.close().catch(() => undefined);
+      const at = this.#open.indexOf(context);
+      if (at >= 0) {
+        this.#open.splice(at, 1);
+      }
+      return ended;
+    };
+    return {
+      kind: "review",
+      review: {
+        decide,
+        envelope,
+        html,
+        observed,
+        record: { alert, controls, path: "page", seq, session },
+        session,
+      },
+    };
+  }
+
+  /**
+   * Make the owner's choice on the page, with the controls it offers. Returns what the page does not offer, naming the
+   * missing control, or undefined when every part of the choice was made.
+   */
+  async #applyChoice(page: Page, choice: AuthorizationOwnerChoice): Promise<string | undefined> {
+    if (choice.expiresAt !== undefined) {
+      // Core 1280 makes an owner expiry choice a MAY. The page shows when access ends; it has no control that sets it.
+      return "An owner review control that sets the grant expiry (not offered by Account's consent page)";
+    }
+    if (choice.language !== undefined) {
+      // The page has no language picker; the app's ui_locales is the language request it carries.
+      return "An owner language choice on the consent surface (not offered by Account's consent page)";
+    }
+    if (choice.representativeSessions !== undefined) {
+      return "Authorized and unauthorized representative sessions";
+    }
+    for (const [stream, wanted] of Object.entries(choice.streams ?? {})) {
+      // biome-ignore lint/performance/noAwaitInLoops: each stream's controls are read in turn
+      const missing = await this.#chooseStream(page, stream, wanted);
+      if (missing) {
+        return missing;
+      }
+    }
+    return;
+  }
+
+  async #chooseStream(
+    page: Page,
+    stream: string,
+    wanted: NonNullable<AuthorizationOwnerChoice["streams"]>[string]
+  ): Promise<string | undefined> {
+    const keep = page.locator(`[data-testid="pdpp-stream-keep-${stream}"]`);
+    if (wanted === null) {
+      if ((await keep.count()) === 0) {
+        return `An owner narrowing control that declines the stream ${stream} (the page offers a "Share this" choice only for an optional stream)`;
+      }
+      await keep.setChecked(false);
+      return;
+    }
+    if (wanted === undefined) {
+      return;
+    }
+    if (wanted.fields !== undefined) {
+      const container = page.locator(`[data-testid="pdpp-fields-${stream}"]`);
+      if ((await container.count()) === 0) {
+        return `An owner narrowing control for the fields of ${stream} (the page offers none)`;
+      }
+      const offered = await page.evaluate(
+        (name: string) =>
+          [...document.querySelectorAll(`[data-testid^="pdpp-field-${name}-"]`)]
+            .filter((element: Element) => element.tagName === "INPUT")
+            .map((element) => ({
+              field: (element.getAttribute("data-testid") ?? "").slice(`pdpp-field-${name}-`.length),
+              disabled: element.disabled,
+              checked: element.checked,
+            })),
+        stream
+      );
+      for (const row of offered) {
+        const want = wanted.fields.includes(row.field);
+        if (want === row.checked) {
+          continue;
+        }
+        if (row.disabled) {
+          return `An owner narrowing control for the field ${row.field} of ${stream} (the page shows it as required)`;
+        }
+        // biome-ignore lint/performance/noAwaitInLoops: one control at a time
+        await page.locator(`[data-testid="pdpp-field-${stream}-${row.field}"]`).setChecked(want);
+      }
+      const unknown = wanted.fields.filter((field) => !offered.some((row) => row.field === field));
+      if (unknown.length > 0) {
+        return `An owner narrowing control that offers the field ${unknown[0]} of ${stream}`;
+      }
+    }
+    if (wanted.timeRange !== undefined) {
+      for (const [bound, value] of [
+        ["since", wanted.timeRange.since],
+        ["until", wanted.timeRange.until],
+      ] as const) {
+        if (value === undefined) {
+          continue;
+        }
+        const input = page.locator(`[data-testid="pdpp-time-${bound}-${stream}"]`);
+        if ((await input.count()) === 0) {
+          return `An owner time-range control for ${stream} (the page offers none)`;
+        }
+        // biome-ignore lint/performance/noAwaitInLoops: one control at a time
+        const type = await input.evaluate((element) => element.type);
+        const formatted = inputValue(value, type);
+        if (formatted === null) {
+          return `An owner time-range value the page's ${type} control takes (${value})`;
+        }
+        await input.fill(formatted);
+      }
+    }
+    if (wanted.instanceIds !== undefined || wanted.resources !== undefined) {
+      // The page shows the account and resource handles as text; it has no control that picks among them.
+      return `An owner control that picks instances or resources of ${stream} (the page lists them and offers no choice)`;
+    }
+    return;
+  }
+
+  /** Record which path one owner review used and how the page compared with the server's review. */
+  note(entry: Json): void {
+    this.#ledger.push({ n: this.#ledger.length + 1, ...entry });
+  }
+
+  /** How many reviews used each path. */
+  counts(): { readonly fallback: number; readonly page: number } {
+    const used = (path: string) => this.#ledger.filter((entry) => entry.path === path).length;
+    return { page: used("page"), fallback: used("json-fallback") };
+  }
+
+  /** Close every open page and the browser; write the run's record of which path each review used. */
+  async close(): Promise<void> {
+    if (this.#config.artifactDir) {
+      mkdirSync(this.#config.artifactDir, { recursive: true });
+      writeFileSync(join(this.#config.artifactDir, "index.json"), `${JSON.stringify(this.#ledger, null, 2)}\n`);
+    }
+    for (const context of this.#open.splice(0)) {
+      // biome-ignore lint/performance/noAwaitInLoops: closed in turn so none outlives the run
+      await context.close().catch(() => undefined);
+    }
+    if (this.#browser) {
+      const { browser } = await this.#browser.catch(() => ({ browser: undefined }));
+      await browser?.close().catch(() => undefined);
+    }
+  }
+}

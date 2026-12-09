@@ -21,6 +21,8 @@
 #
 # Needs: git, Node with pnpm (corepack), npm, Node 24 for Account (on PATH or in mise), docker (Account's disposable
 # Postgres), openssl, flock, curl and python3. No Doppler and no secret: Account runs on its own with a disposable database.
+# The owner steps run in headless Chromium, driven by the Playwright in Account's install: an installed headless Chromium
+# is used, else the target installs Playwright's (chromium-headless-shell) on first use. No window is ever shown.
 #
 # Exit codes: the suite's (0 complete pass, 1 a failure, 2 incomplete evidence), 64 a usage error, 70 a setup
 # failure.
@@ -106,6 +108,8 @@ trap 'exit 130' INT
 trap 'exit 143' TERM HUP
 
 bash "$target" up
+# Account writes the owner's wallet row for the wallet the server booted with.
+eval "$(bash "$target" env)"
 bash "$account_launcher" up
 
 rc=0
@@ -113,6 +117,10 @@ rc=0
   set +x
   eval "$(bash "$target" env)"
   eval "$(bash "$account_launcher" env)"
+  # The owner's reviews are read from and decided on Account's consent page in headless Chromium. The target keeps each
+  # review's rendered HTML and screenshot, and pages/index.json (which path each review used), in this directory.
+  # PDPP_VANA_PAGE=off keeps the owner steps on the JSON route.
+  export PDPP_VANA_PAGE_DIR=$out/pages
   cd "$suite"
   PDPP_VANA_CONFIG=$conformance/vana-personal-server.target.json exec node --import tsx src/cli.ts \
     --target "$conformance/src/vana-personal-server.ts" \

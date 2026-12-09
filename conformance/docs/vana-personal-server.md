@@ -53,11 +53,30 @@ session row for a synthetic owner. It fails if `/pdpp/authorize` sends that owne
 exports `PDPP_VANA_ACCOUNT_URL` and `PDPP_VANA_ACCOUNT_SESSION`;
 `scripts/vana-account.sh stop` removes the process and the container.
 
+The owner's review and decision run on Account's own page. The target pushes the
+client's request to Account (`POST /api/pdpp/par`), opens `/pdpp/authorize` in headless
+Chromium (never a visible window; Playwright from Account's install) with a wallet
+signer for the run's own owner wallet, reads what the page renders and clicks its
+controls (`src/vana-ps-page.ts`; what the page says is read in `src/vana-ps-page-read.ts`).
+The server boots with that wallet as its owner (`scripts/vana-target.sh` signs the
+master-key message with a key made for the boot), so the server verifies a real owner
+signature at `/pdpp/v1/owner/token`. Each review's rendered HTML and screenshot, and
+`pages/index.json` (which path each review used and any difference between the page and the
+server's review), are written to the run's output directory.
+
+The page supplies: `renderedHtml` and `displayedAccessMode`; the review terms the page
+shows (requester, purpose, trust badge, expiry, the "After access ends" and "Sharing with
+others" statements, the time-window sentence); approve and deny; and the stream, field and
+time-bound choices it offers. It offers no control for the grant's expiry, the owner's
+language or choosing among instances, so a record that needs one reads Not verified naming
+it (Core 1250 makes narrowing and Core 1280 expiry choice a MAY). A review the page cannot
+show (a request Account's pushed-request route does not take) takes the JSON route and is
+marked `json-fallback` in `pages/index.json`.
+
 What the Account composition does not exercise, stated in the report's limits:
-Account's sign-in (Privy) is replaced by the session row; the owner's PS token
-is minted from the boot credential, not a wallet signature; and the consent
-page itself is not rendered, because in production it opens only from a
-Context Gateway flow, which is outside this deployment.
+Account's sign-in (Privy) is replaced by the session row. The client's request still
+opens a session on the JSON route first, so the server's own answer to it is what the
+entry records read; the page then opens a second session for the same parameters.
 
 ## Per family: what the server supplies
 

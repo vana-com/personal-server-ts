@@ -36,9 +36,13 @@
 #     stores its digest and exports the token as the session cookie value.
 #   - a Gateway fake (scripts/vana-gateway-fake.mjs) answers the one question
 #     Account asks the Gateway: which server this owner has.
-#   - the owner's Personal Server token reaches Account's JSON consent routes
-#     in x-pdpp-owner-token, as the owner's browser sends it. The suite mints
-#     it from the server's boot credential rather than from a wallet signature.
+#   - the owner's wallet row holds the address of the wallet the Personal
+#     Server booted with (PDPP_VANA_OWNER_ADDRESS, from vana-target.sh). The
+#     suite's headless browser signs for that wallet through Account's test
+#     signer, so the page's own calls to the server carry a real owner
+#     signature. The suite's JSON consent-route calls (the entry session, the
+#     comparison, the fallback) carry a token minted from the server's boot
+#     credential in x-pdpp-owner-token.
 #   - `up` fails if /pdpp/authorize sends the signed-in owner to /login: a
 #     session row Account does not recognise looks exactly like that, and
 #     every later step would then read a login page as consent.
@@ -48,7 +52,8 @@
 #   PDPP_VANA_ACCOUNT_PORT          Account port (default 3184)
 #   PDPP_VANA_ACCOUNT_DB_PORT       loopback port for the disposable Postgres (default 55439)
 #   PDPP_VANA_ACCOUNT_GATEWAY_PORT  loopback port for the Gateway fake (default 3185)
-#   PDPP_VANA_ACCOUNT_OWNER_ADDRESS the wallet address written for the owner (default a fixed placeholder)
+#   PDPP_VANA_ACCOUNT_OWNER_ADDRESS the wallet address written for the owner (default PDPP_VANA_OWNER_ADDRESS, the
+#                                   wallet the Personal Server booted with, else a fixed placeholder)
 #   PDPP_VANA_PORT                  the Personal Server port vana-target.sh uses (default 8420, as there)
 #   PDPP_VANA_ACCOUNT_STATE_DIR     private state directory (default ~/.cache/pdpp-vana-account)
 #
@@ -62,7 +67,7 @@ ACCOUNT_PORT="${PDPP_VANA_ACCOUNT_PORT:-3184}"
 DB_PORT="${PDPP_VANA_ACCOUNT_DB_PORT:-55439}"
 GATEWAY_PORT="${PDPP_VANA_ACCOUNT_GATEWAY_PORT:-3185}"
 PS_PORT="${PDPP_VANA_PORT:-8420}"
-OWNER_ADDRESS="${PDPP_VANA_ACCOUNT_OWNER_ADDRESS:-0x1111111111111111111111111111111111111111}"
+OWNER_ADDRESS="${PDPP_VANA_ACCOUNT_OWNER_ADDRESS:-${PDPP_VANA_OWNER_ADDRESS:-0x1111111111111111111111111111111111111111}}"
 STATE_DIR="${PDPP_VANA_ACCOUNT_STATE_DIR:-$HOME/.cache/pdpp-vana-account}"
 CONTAINER="pdpp-vana-account-db-$DB_PORT"
 OWNER_ID="conformance-owner"

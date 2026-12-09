@@ -68,3 +68,50 @@ test("the generated boot file keeps its comments and runs no command from them",
     rmSync(state, { force: true, recursive: true });
   }
 });
+
+test("target.env hands the suite the owner wallet the server booted with", () => {
+  const state = scratch("vsh owner ");
+  try {
+    const script = `
+      source "${SCRIPT}"
+      PDPP_VANA_OWNER_KEY=0x${"ab".repeat(32)}
+      write_target_env tok ver 0x1D4c4B2F2aDdC08a58e69C0c08b73BD0da96513b
+      eval "$(cat "$ENV_FILE")"
+      printf '%s\\n' "$PDPP_VANA_OWNER_ADDRESS" "$PDPP_VANA_OWNER_KEY"
+    `;
+    const r = spawnSync("bash", ["-c", script], {
+      env: { ...process.env, PDPP_VANA_STATE_DIR: state },
+      encoding: "utf8",
+      cwd: state,
+    });
+    assert.equal(r.status, 0, r.stderr);
+    assert.deepEqual(r.stdout.split("\n").slice(0, 2), [
+      "0x1D4c4B2F2aDdC08a58e69C0c08b73BD0da96513b",
+      `0x${"ab".repeat(32)}`,
+    ]);
+  } finally {
+    rmSync(state, { force: true, recursive: true });
+  }
+});
+
+test("the generated boot file takes its owner from a signature the launcher's wallet makes, not a fixed one", () => {
+  const state = scratch("vsh wallet ");
+  try {
+    const script = `
+      source "${SCRIPT}"
+      RUN_DIR="${state}"
+      write_boot_file
+      cat "$RUN_DIR/$BOOT_FILE_NAME"
+    `;
+    const r = spawnSync("bash", ["-c", script], {
+      env: { ...process.env, PDPP_VANA_STATE_DIR: state },
+      encoding: "utf8",
+      cwd: state,
+    });
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(r.stdout, /privateKeyToAccount\(OWNER_KEY as `0x\$\{string\}`\)\.signMessage\(\{\s*message: "vana-master-key-v1"/u);
+    assert.doesNotMatch(r.stdout, /0xedbb7743cce459/u);
+  } finally {
+    rmSync(state, { force: true, recursive: true });
+  }
+});

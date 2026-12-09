@@ -61,6 +61,10 @@ conformance/test.sh --tsc
   redirects the owner to `/login`. Account's sign-in (Privy) is the one step it replaces.
 - `vana-personal-server.target.json` is the target configuration. Per-boot credentials are `${NAME}` placeholders
   that the launchers export at run time.
+- `src/vana-ps-page.ts` drives Account's `/pdpp/authorize` page in headless Chromium for the owner's reviews and
+  decisions, and `src/vana-ps-page-read.ts` reads what the page says (statements, trust badge, expiry, access mode).
+  The server boots with a wallet the launcher makes for the run as its owner, and the page signs for that wallet.
+  `pages/index.json` in the output says which path each review used.
 - `src/vana-personal-server.ts` is the target module. `src/vana-ps-adapter.ts` drives the server's routes for the
   legacy cases; `src/vana-ps-families.ts`, `src/vana-ps-resources.ts`, `src/vana-ps-selection.ts` and
   `src/vana-ps-owner.ts` supply the case families.

@@ -12,6 +12,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import type {
   AuthorizationFamily,
+  AuthorizationOwnerChoice,
   AuthorizationReview,
   AuthorizationReviewTerms,
   FamilyAdapters,
@@ -25,6 +26,8 @@ import type {
 } from "@pdpp/conformance-suite";
 import { CORE_HTTP_VERSION, MissingFamilyInput, PDPP_VERSION_HEADER } from "@pdpp/conformance-suite";
 import { mintOwnerToken } from "./vana-ps-owner.ts";
+import type { OwnerPage } from "./vana-ps-page.ts";
+import { accessModeOf, termsFromPage } from "./vana-ps-page-read.ts";
 import { vanaResources } from "./vana-ps-resources.ts";
 import { seedVanaSelectionFixture, vanaSelectionTimeType } from "./vana-ps-selection.ts";
 
@@ -44,6 +47,11 @@ export interface VanaFamilyConfig {
   /** A second pre-registered client for the same owner and instance, with the same redirect URI. */
   readonly otherClientId?: string;
   readonly ownerBootstrapToken: string;
+  /**
+   * The owner's page, driven in a headless browser. When set, an owner review of a request the page can show is read
+   * from and decided on Account's /pdpp/authorize page; any other review takes the JSON route below.
+   */
+  readonly page?: OwnerPage;
   readonly purposeCode: string;
   readonly redirectUri: string;
   readonly sourceId: string;
@@ -85,6 +93,27 @@ export const VANA_ACCOUNT_LIMITS: readonly string[] = [
   "The owner's PS token reaches Account in x-pdpp-owner-token, as the owner's browser sends it; the run mints it from the server's boot credential instead of a wallet signature.",
   "Account's consent page is not rendered: in production it opens only from a Context Gateway flow, which is outside this deployment. The review is read from the route the page calls.",
 ];
+
+/**
+ * What the owner step reads and does when the page is driven. Which path each review used is in the run's pages/index.json;
+ * the counts are appended where the report is written.
+ */
+export const VANA_PAGE_LIMITS: readonly string[] = [
+  "The owner's review, approval and denial run in Account's /pdpp/authorize page, in headless Chromium: the client's request is pushed to Account (POST /api/pdpp/par), the page opens its own Personal Server session for it and the run reads what the page renders and clicks its approve and deny controls. The Personal Server verifies a real wallet signature for the owner, made by the run's own owner wallet through Account's test signer; Account's sign-in (Privy) is not exercised.",
+  "The client's request first opens a server session on the JSON route (POST /pdpp/v1/authorize with the owner's token), so the server's own answer to the client's request is what the entry records read. The page then opens a second session for the same parameters; the first is left undecided. A review the page cannot show (a request Account's pushed-request route does not take, or a page that does not render a review) takes the JSON route and is marked 'json-fallback' in pages/index.json.",
+  "A disclosure statement is read from the page's rendered text after the 'Customize fields & details' section is open: the page shows one line about copies after access ends before that, and the statements are inside the section. The facet of each statement is the run's reading of what the sentence says.",
+  "The page has no control for the grant's expiry or the owner's language, and none that picks among instances; a record that needs one reads Not verified naming it. Core 1250 makes narrowing and Core 1280 expiry choice a MAY.",
+];
+
+/** The owner-step limits when the page is driven, with how many reviews each path served. */
+function pageLimits(page: OwnerPage): readonly string[] {
+  const { page: onPage, fallback } = page.counts();
+  return [
+    ...VANA_PAGE_LIMITS,
+    "The server's own review of the entry session, the comparison with the page, and any review the page could not show use the owner's token minted from the server's boot credential and Account's JSON consent routes.",
+    `Owner reviews so far: ${onPage} on the page, ${fallback} on the JSON route because the page could not be used (reasons per review: pages/index.json in the run's output).`,
+  ];
+}
 
 /** The authorization parameters a client puts in the query as JSON text. */
 const JSON_QUERY_PARAMETERS = ["authorization_details", "client_display"] as const;
@@ -160,7 +189,10 @@ async function openSession(
     .json()
     .catch(() => undefined)) as { session_id?: unknown } | undefined;
   if (opened.status === 201 && typeof session?.session_id === "string") {
-    sessions.set(session.session_id, named === null || requested === undefined ? config.sourceId : requested);
+    sessions.set(session.session_id, {
+      parameters,
+      source: named === null || requested === undefined ? config.sourceId : requested,
+    });
   }
   return opened;
 }
@@ -250,11 +282,33 @@ async function asRedirect(response: Response): Promise<Response> {
     : response;
 }
 
-/** The owner's review and decision, through Account when it fronts the server, else the server's owner routes. */
-function ownerReview(config: VanaFamilyConfig, http: Fetch, sessions: SessionSources) {
-  return async (location: string): Promise<AuthorizationReview | null> => {
+/**
+ * The owner's review and decision on the JSON route: Account's consent routes when Account fronts the server, else the
+ * server's own owner routes. This is the path where the page cannot be reached, and the one the page's review is
+ * compared with. It carries no owner choice: Account's review and approve routes forward the owner's instance picks and
+ * nothing else, so a choice here is not offered.
+ */
+function jsonOwnerReview(config: VanaFamilyConfig, http: Fetch, sessions: SessionSources) {
+  return async (location: string, choice?: AuthorizationOwnerChoice): Promise<AuthorizationReview | null> => {
+    if (choice?.streams !== undefined) {
+      throw new MissingFamilyInput(
+        config.account
+          ? "An owner narrowing control on Account's consent routes (they forward instance choices only)"
+          : "An owner narrowing control (not driven through the server's owner routes by this adapter)",
+        { owner: "target" }
+      );
+    }
+    if (choice?.expiresAt !== undefined) {
+      throw new MissingFamilyInput("An owner review control that sets the grant expiry", { owner: "target" });
+    }
+    if (choice?.language !== undefined) {
+      throw new MissingFamilyInput("An owner language choice on the consent surface", { owner: "target" });
+    }
+    if (choice?.representativeSessions !== undefined) {
+      throw new MissingFamilyInput("Authorized and unauthorized representative sessions", { owner: "target" });
+    }
     const reviewUrl = new URL(location);
-    const owner = await ownerBearer(config, http, sessions.get(sessionOf(reviewUrl)) ?? config.sourceId);
+    const owner = await ownerBearer(config, http, sessions.get(sessionOf(reviewUrl))?.source ?? config.sourceId);
     const sessionUrl = reviewUrl.href.replace(REVIEW_SUFFIX, "");
     const headers: Record<string, string> = config.account
       ? { cookie: `vana_account_session=${config.account.sessionCookie}`, "x-pdpp-owner-token": owner }
@@ -266,7 +320,7 @@ function ownerReview(config: VanaFamilyConfig, http: Fetch, sessions: SessionSou
           `  GET ${reviewUrl.pathname} -> ${reviewed.status} ${(await reviewed.clone().text()).slice(0, 400)}\n`
         );
       }
-      throw new MissingFamilyInput(`An owner review of the pending request (review answered ${reviewed.status})`);
+      throw new MissingFamilyInput(`An owner review of the pending request (review answered ${reviewed.status})`, { owner: "target" });
     }
     const envelope = object(await reviewed.json().catch(() => undefined));
     const review = object(envelope.review);
@@ -294,6 +348,97 @@ function ownerReview(config: VanaFamilyConfig, http: Fetch, sessions: SessionSou
   };
 }
 
+/** The members of the server's review model that the page must show the same way; the model is what the page is read against. */
+function modelFacts(terms: AuthorizationReviewTerms): Json {
+  return {
+    accessMode: terms.accessMode,
+    purposeCode: terms.purposeCode,
+    streams: terms.streams.map(({ name, fields, instance_ids, required_fields }) => ({
+      name,
+      fields: [...fields].sort(),
+      instance_ids: [...instance_ids].sort(),
+      required_fields: [...required_fields].sort(),
+    })),
+  };
+}
+
+/**
+ * The owner's review and decision. On the owner's page when the page can show the request, else on the JSON route.
+ * The page's review is the one the suite reads and decides; the JSON route's review of the session the client's request
+ * opened is read beside it, and any difference between the two is kept in pages/index.json.
+ */
+function ownerReview(config: VanaFamilyConfig, http: Fetch, sessions: SessionSources) {
+  const json = jsonOwnerReview(config, http, sessions);
+  return async (location: string, choice?: AuthorizationOwnerChoice): Promise<AuthorizationReview | null> => {
+    const entrySession = sessionOf(new URL(location));
+    const opened = sessions.get(entrySession);
+    const page = config.page;
+    if (!(page && opened)) {
+      return json(location, choice);
+    }
+    const outcome = await page.open(opened.parameters, choice);
+    if (outcome.kind === "unreachable") {
+      page.note({ path: "json-fallback", entrySession, reason: outcome.reason });
+      return json(location, choice);
+    }
+    const { review: shownByPage } = outcome;
+    const pageReview = object(shownByPage.envelope.review);
+    const digest = text(pageReview.review_digest);
+    if (!digest) {
+      page.note({ path: "json-fallback", entrySession, reason: "the page's review carried no review digest" });
+      return json(location, choice);
+    }
+    const model = vanaReviewTerms(pageReview);
+    const { terms, differences } = termsFromPage(model, shownByPage.observed);
+    // The same session's review on the JSON route, for the comparison: what the page showed against what the route carries.
+    const viaJson = await json(location).catch(() => null);
+    const routeDifferences =
+      viaJson?.shown && JSON.stringify(modelFacts(viaJson.shown)) !== JSON.stringify(modelFacts(model))
+        ? [`the entry session's JSON review differs from the page session's: ${JSON.stringify(modelFacts(viaJson.shown))} against ${JSON.stringify(modelFacts(model))}`]
+        : [];
+    page.note({
+      path: "page",
+      entrySession,
+      pageSession: shownByPage.session,
+      pageNumber: shownByPage.record.seq,
+      differences: [...differences, ...routeDifferences],
+    });
+    return {
+      artifact: terms,
+      shown: terms,
+      revision: digest,
+      renderedHtml: shownByPage.html,
+      // The mode is the page's own words; the page's prose is not tagged with a language beyond the document's.
+      displayedAccessMode: { language: null, mode: accessModeOf(shownByPage.observed.accessMode) },
+      retained: () => Promise.resolve(null),
+      finish: async (decision, revision) => {
+        if (revision !== digest) {
+          // The owner's page cannot send a digest it did not show; the exchange is made on the JSON route.
+          if (!viaJson) {
+            throw new MissingFamilyInput("An owner review the JSON route shows, to decide with a digest the page did not show", { owner: "target" });
+          }
+          return viaJson.finish(decision, revision);
+        }
+        const decided = await shownByPage.decide(decision);
+        if (decided.kind === "redirect") {
+          return new Response(null, { status: 302, headers: { location: decided.location } });
+        }
+        if (decided.kind === "answered") {
+          return new Response(decided.body, { status: decided.status, headers: { "content-type": "application/json" } });
+        }
+        if (decided.kind === "blocked" && viaJson && choice === undefined) {
+          // The page's own checks keep this owner from deciding on it (for example a time bound it will not accept),
+          // though the server takes the decision. The decision is made on the JSON route, on the session the client's
+          // request opened, and the review index says so.
+          page.note({ path: "json-fallback", entrySession, decision: decided.reason });
+          return viaJson.finish(decision, viaJson.revision);
+        }
+        throw new MissingFamilyInput(`An owner decision the page carried to the app (${decided.reason})`, { owner: "target" });
+      },
+    };
+  };
+}
+
 type Fetch = typeof fetch;
 
 const REVIEW_SUFFIX = /\/review$/u;
@@ -314,7 +459,12 @@ async function ownerBearer(config: VanaFamilyConfig, http: Fetch, sourceId: stri
  * The source each owner session of one run was asked for: the owner's review needs a token for that source.
  * One map per set of families, so a run never reads another run's sessions.
  */
-type SessionSources = Map<string, string>;
+interface SessionRecord {
+  /** What the client's request sent when the session was opened. */
+  readonly parameters: Readonly<Record<string, unknown>>;
+  readonly source: string;
+}
+type SessionSources = Map<string, SessionRecord>;
 
 /** RFC 7662 observation through the server's co-located introspection route. */
 function introspector(config: VanaFamilyConfig, http: Fetch) {
@@ -420,7 +570,7 @@ async function endGrant(
   disposition: "keep" | "delete"
 ) {
   let answered = 0;
-  for (const sourceId of new Set([config.sourceId, ...sessions.values()])) {
+  for (const sourceId of new Set([config.sourceId, ...[...sessions.values()].map(({ source }) => source)])) {
     // biome-ignore lint/performance/noAwaitInLoops: the next source is tried only when this one's token is refused
     const owner = await ownerBearer(config, http, sourceId);
     const response = await http(`${config.baseUrl}/pdpp/v1/revoke`, {
@@ -477,12 +627,15 @@ function authorizationFamily(
   };
   return {
     kind: "authorization",
-    limits: [
-      ...VANA_SERVER_LIMITS,
-      VANA_ENTRY_LIMIT,
-      VANA_GRANT_SAMPLE_LIMIT,
-      ...(config.account ? VANA_ACCOUNT_LIMITS : []),
-    ],
+    // Read when the report is written: the counts are known only after the cases have run.
+    get limits(): readonly string[] {
+      return [
+        ...VANA_SERVER_LIMITS,
+        VANA_ENTRY_LIMIT,
+        VANA_GRANT_SAMPLE_LIMIT,
+        ...(config.page ? pageLimits(config.page) : config.account ? VANA_ACCOUNT_LIMITS : []),
+      ];
+    },
     authorizationEntry: "direct",
     client: { id: config.clientId, redirectUri: config.redirectUri },
     declarationAcceptance: VANA_DECLARATION_ACCEPTANCE,
@@ -503,27 +656,7 @@ function authorizationFamily(
       missing:
         "A client-reachable authorization entry in the assessed deployment: the advertised authorization_endpoint serves no client GET, and Vana's production entry, Context Gateway, is outside this deployment",
     },
-    review: async (location, choice) => {
-      if (choice?.streams !== undefined) {
-        // Account's review and approve routes forward the owner's instance picks and nothing else, so an owner
-        // who narrows or declines a stream on Account's surface is not heard by the server.
-        throw new MissingFamilyInput(
-          config.account
-            ? "An owner narrowing control on Account's consent routes (they forward instance choices only)"
-            : "An owner narrowing control (not driven through the server's owner routes by this adapter)"
-        );
-      }
-      if (choice?.expiresAt !== undefined) {
-        throw new MissingFamilyInput("An owner review control that sets the grant expiry");
-      }
-      if (choice?.language !== undefined) {
-        throw new MissingFamilyInput("An owner language choice on the consent surface");
-      }
-      if (choice?.representativeSessions !== undefined) {
-        throw new MissingFamilyInput("Authorized and unauthorized representative sessions");
-      }
-      return await review(location);
-    },
+    review: (location, choice) => review(location, choice),
     ...(config.operatorToken
       ? {
           declarations: {

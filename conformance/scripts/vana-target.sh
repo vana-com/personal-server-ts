@@ -534,14 +534,20 @@ write_boot_file() {
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { AddressInfo } from "node:net";
+import { privateKeyToAccount } from "viem/accounts";
 
 const STATE = $STATE_JSON;
 const PORT = $PORT;
 
-// A fixed dev-only signature for a throwaway local server. It authorizes
-// nothing beyond this process and its temp state directory.
-process.env.VANA_MASTER_KEY_SIGNATURE =
-  "0xedbb7743cce459345238442dcfb291f234a321d253485eaa58251aa0f28ea8f1410ab988bae2657b689cd24417b41e315efc22ba333024f4a6269c424ded8d361b";
+// The owner is the run's own wallet. The launcher generated a key for this boot; it signs the master-key message
+// here and the server takes its owner from that signature. Vana Account's page signs for the same wallet in the
+// headless browser, so the server verifies a real owner signature. The key authorizes nothing beyond this process
+// and its temp state directory.
+const OWNER_KEY = process.env.PDPP_VANA_OWNER_KEY;
+if (!OWNER_KEY) throw new Error("PDPP_VANA_OWNER_KEY is not set: boot through scripts/vana-target.sh up.");
+process.env.VANA_MASTER_KEY_SIGNATURE = await privateKeyToAccount(OWNER_KEY as \`0x\${string}\`).signMessage({
+  message: "vana-master-key-v1",
+});
 
 // The operator credential the declaration-submission route is gated on. Read
 // from the environment by bootstrap.ts, which mounts POST /pdpp/declarations
@@ -968,9 +974,14 @@ launch_manifest_matches() {
 # or path containing a space, quote or `$(...)` must come back out unchanged and
 # never be executed.
 write_target_env() {
-  local dev_token="$1" target_version="$2"
+  local dev_token="$1" target_version="$2" owner_address="${3:-}"
   {
     printf 'export PDPP_VANA_OWNER_TOKEN=%q\n' "$dev_token"
+    # The owner wallet: its address is the server's owner, and the headless owner step signs with its key.
+    if [ -n "$owner_address" ] && [ -n "${PDPP_VANA_OWNER_KEY:-}" ]; then
+      printf 'export PDPP_VANA_OWNER_ADDRESS=%q\n' "$owner_address"
+      printf 'export PDPP_VANA_OWNER_KEY=%q\n' "$PDPP_VANA_OWNER_KEY"
+    fi
     printf 'export PDPP_VANA_TARGET_VERSION=%q\n' "$target_version"
     # The operator credential, exported rather than committed for the same
     # reason as the owner token: a target config carries the NAME of the
@@ -1060,6 +1071,10 @@ cmd_up() {
   write_boot_file
   write_launch_manifest || die "could not record the launch manifest."
 
+  # The owner wallet of this boot: a fresh key the server signs the master-key message with (see the boot file).
+  PDPP_VANA_OWNER_KEY="0x$(openssl rand -hex 32)" || die "could not generate the owner wallet key."
+  export PDPP_VANA_OWNER_KEY
+
   log "starting server (state $STATE_DIR)"
   prepare_server_log || die "could not create the server log."
   launch_server node --import tsx "$BOOT_FILE_NAME" || die "could not record the server identity."
@@ -1084,7 +1099,11 @@ cmd_up() {
   local target_version
   target_version="$(compose_target_version)"
 
-  write_target_env "$dev_token" "$target_version"
+  local owner_address
+  owner_address=$(grep -o '{"ready":true.*}' "$LOG_FILE" | tail -1 |
+    python3 -c 'import json,sys;print(json.load(sys.stdin)["owner"])') ||
+    die "could not read the owner address from $LOG_FILE"
+  write_target_env "$dev_token" "$target_version" "$owner_address"
 
   cmd_seed_unlocked
   log "run:  eval \"\$($0 env)\" && PDPP_VANA_CONFIG=$CONFORMANCE_DIR/vana-personal-server.target.json node --import tsx <suite>/src/cli.ts --target $CONFORMANCE_DIR/src/vana-personal-server.ts --assessment-json <out>.json --assessment-markdown <out>.md"
