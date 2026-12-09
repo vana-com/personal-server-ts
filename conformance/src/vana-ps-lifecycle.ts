@@ -30,6 +30,7 @@ import { vanaOwnerHistory } from "./vana-ps-owner-history-ending.ts";
 import { launchVanaClockProcess, type VanaClockProcess } from "./vana-ps-clock-process.ts";
 import { classifyLifecycleRequest } from "./vana-ps-lifecycle-hold.ts";
 import { vanaClientRoster, vanaLifecycleReads } from "./vana-ps-lifecycle-reads.ts";
+import { withOwnerHistory as attachOwnerHistory } from "./vana-ps-owner-history-reports.ts";
 import { stageSingleUseCode, storeSnapshotMembers } from "./vana-ps-store-restore-hook.ts";
 
 const CLOCK =
@@ -172,7 +173,7 @@ const ERASURE_STAGES = {
 } as const;
 
 /** No caller-supplied origin, primary credentials or main-server state enters the fixture. */
-function fixtureFor(process: VanaClockProcess, config: VanaPsConfig & { readonly otherClientId?: string }): OwnerLifecycleFixture {
+function fixtureFor(process: VanaClockProcess, config: VanaPsConfig & { readonly otherClientId?: string }, withOwnerHistory = false): OwnerLifecycleFixture {
   const stream = config.streams[0];
   if (!stream) throw stop.fixture("disposable-lifecycle-source", "A declared synthetic stream for the separate Personal Server");
   const adapterFor = (clientId: string) => new VanaPsAdapter({
@@ -372,7 +373,7 @@ function fixtureFor(process: VanaClockProcess, config: VanaPsConfig & { readonly
     });
   };
 
-  return {
+  const base: OwnerLifecycleFixture = {
     metadataUrl: `${process.baseUrl}/.well-known/oauth-authorization-server/pdpp/v1`,
     registeredRedirectUri: process.redirectUri,
     ordinaryDetail: detail,
@@ -629,7 +630,8 @@ function fixtureFor(process: VanaClockProcess, config: VanaPsConfig & { readonly
     },
     // ownerHistory: the ordinary read and the owner's programmatic ending route only; the rest is a Vana action
     // (see vana-ps-owner-history-ending.ts). The product history endpoint reports currency and pending
-    // actions, not an independent per-grant instruction ledger or a security-ending view.
+    // actions, not an independent per-grant instruction ledger or a security-ending view. `tokens.openOwnerLifecycle`
+    // adds the members ordinary routes supply for the authority cases (vana-ps-owner-history-reports.ts).
     ownerHistory: vanaOwnerHistory({ baseUrl: process.baseUrl, ownerToken: () => adapter.ownerToken(), stream: stream.name }),
     // Operator controls: stop, put back an earlier copy of the server's own store file, start (vana-ps-store-restore-hook.ts).
     ...storeSnapshotMembers(process),
@@ -643,6 +645,20 @@ function fixtureFor(process: VanaClockProcess, config: VanaPsConfig & { readonly
       pkce: { verifier: PKCE_VERIFIER, challenge: PKCE_CHALLENGE },
     }),
   };
+  // `tokens.openOwnerLifecycle` only: the owner-history members the ordinary routes supply (vana-ps-owner-history-reports.ts).
+  return !withOwnerHistory ? base : attachOwnerHistory(base, {
+    baseUrl: process.baseUrl,
+    clientId: process.clientId,
+    ...(config.otherClientId !== undefined && { otherClientId: config.otherClientId }),
+    redirectUri: process.redirectUri,
+    stream: stream.name,
+    detail,
+    pkce: { verifier: PKCE_VERIFIER, challenge: PKCE_CHALLENGE },
+    ownerToken: () => adapter.ownerToken(),
+    introspect: (token) => adapter.coLocatedIntrospect(token),
+    disableToken: (token) => base.disableToken!(token),
+    bindToken: (token, client) => roster.bind(token, client),
+  });
 }
 
 export function vanaClockFixtures(
@@ -652,13 +668,13 @@ export function vanaClockFixtures(
 ) {
   const active = new Set<Promise<VanaClockProcess>>();
   let closed = false;
-  const open = async (time: number): Promise<OwnerLifecycleFixture> => {
+  const open = async (time: number, withOwnerHistory = false): Promise<OwnerLifecycleFixture> => {
     if (closed) throw new Error("The Vana lifecycle fixture launcher is closed");
     const starting = launch(bootPath, time);
     active.add(starting);
     try {
       const process = await starting;
-      const fixture = fixtureFor(process, config);
+      const fixture = fixtureFor(process, config, withOwnerHistory);
       return {
         ...fixture,
         close: async () => {
@@ -678,7 +694,7 @@ export function vanaClockFixtures(
   };
   return {
     open,
-    openOwner: () => open(Date.UTC(2026, 6, 1)),
+    openOwner: () => open(Date.UTC(2026, 6, 1), true),
     close: async () => {
       closed = true;
       await Promise.all([...active].map(async (proc) => (await proc.catch(() => undefined))?.close()));
