@@ -27,6 +27,7 @@ import type {
 import { pdppRequest, ProductAnswer, requestCore, stop } from "@pdpp/conformance-suite";
 import { VanaPsAdapter, type VanaPsConfig } from "./vana-ps-adapter.ts";
 import { launchVanaClockProcess, type VanaClockProcess } from "./vana-ps-clock-process.ts";
+import { grantLifetimeBoot } from "./vana-ps-lifetime-boot.ts";
 import { vanaClientRoster, vanaLifecycleReads } from "./vana-ps-lifecycle-reads.ts";
 import { stageSingleUseCode, storeSnapshotMembers } from "./vana-ps-store-restore-hook.ts";
 
@@ -189,6 +190,7 @@ function fixtureFor(process: VanaClockProcess, config: VanaPsConfig & { readonly
   const adapter = adapterFor(process.clientId);
   // The second ordinary client the launcher registers on this server, if the target names one.
   const roster = vanaClientRoster(process.clientId, config.otherClientId);
+  const lifetimes = grantLifetimeBoot(process);
 
   const ownerPost = async (path: string, body: Readonly<Record<string, unknown>>) => {
     const owner = await adapter.ownerToken();
@@ -385,6 +387,9 @@ function fixtureFor(process: VanaClockProcess, config: VanaPsConfig & { readonly
       if (issuingClient === undefined)
         throw stop.control("lifecycleDeployment.issue.identity", "A second separately provisioned client in this fixture");
       bindLabel("owner", options.ownerId);
+      // A requested grant ending is the server's own configuration: boot it with that lifetime (vana-ps-lifetime-boot.ts).
+      if (options.expiresAt !== undefined && !(options.accessMode === "single_use" && options.tokenExpiresAt === undefined))
+        await lifetimes.ensureEndsAt(options.expiresAt);
       if (options.refresh === false && options.accessMode !== "single_use")
         throw stop.control("lifecycleDeployment.issue.refresh", "A continuous client configuration that does not issue refresh tokens");
 
@@ -411,8 +416,9 @@ function fixtureFor(process: VanaClockProcess, config: VanaPsConfig & { readonly
       if (options.refresh === true && typeof token.refresh_token !== "string")
         throw stop.fixture("disposable-lifecycle-refresh", "The observed response did not issue a refresh token for this fixture");
 
-      // Lifetimes are the server's own configuration, not a request parameter. A request is met only when
-      // the server's configured lifetimes already produce it; otherwise the lifetimes stay a pending departure.
+      // Lifetimes are the server's own configuration, not a request parameter. The grant lifetime is set by a variant
+      // boot above; the access-token lifetime is fixed by the server. A request is met only when the times the server
+      // answered equal it; otherwise the lifetimes stay a pending departure.
       // A single-use request that asks only for a grant end, with no token deadline, is a case that reads the
       // lifetimes the server actually set (AS-10: the first token's observed expiry is finite and no later than the
       // grant's). The fixture then reports the server's own times; every case that needs a chosen deadline also
@@ -423,7 +429,7 @@ function fixtureFor(process: VanaClockProcess, config: VanaPsConfig & { readonly
         (options.tokenExpiresAt !== undefined && options.tokenExpiresAt !== inspection.exp * 1000)
       ) throw stop.control(
         "lifecycleDeployment.issue.lifetimes",
-        `Independent grant and token lifetime controls. The server sets one grant lifetime and one access-token lifetime in its own configuration (grant ends ${expires}, token ends ${new Date(inspection.exp * 1000).toISOString()}); the request asked for other times.`
+        `Independent grant and token lifetime controls. The server sets the grant lifetime in its own configuration (booted with the requested one) and fixes the access-token lifetime (grant ends ${expires}, token ends ${new Date(inspection.exp * 1000).toISOString()}); the request asked for other times.`
       );
 
       roster.bind(issued.accessToken, issuingClient);

@@ -27,7 +27,13 @@ export interface VanaClockProcess extends Ready {
    * directory. The test-only store hooks use it to copy or put back whole files while nothing has them open.
    * If it throws, the server is still started again, and the error is raised after that.
    */
-  restart(whileStopped?: (stateDir: string) => Promise<void>): Promise<void>;
+  restart(whileStopped?: (stateDir: string) => Promise<void>, config?: ClockBootConfig): Promise<void>;
+}
+
+/** Configuration an operator may change in a variant boot of the disposable server. */
+export interface ClockBootConfig {
+  /** The grant lifetime, in seconds, the server's own configuration gives its ordinary clients. */
+  readonly grantLifetimeSeconds?: number;
 }
 
 interface ClockProcessIo {
@@ -36,7 +42,7 @@ interface ClockProcessIo {
   readonly write: (path: string, value: string) => Promise<void>;
   readonly move: (from: string, to: string) => Promise<void>;
   readonly remove: (path: string) => Promise<void>;
-  readonly launch: (bootPath: string, stateDir: string) => ChildProcess;
+  readonly launch: (bootPath: string, stateDir: string, config?: ClockBootConfig) => ChildProcess;
 }
 
 const io: ClockProcessIo = {
@@ -45,11 +51,17 @@ const io: ClockProcessIo = {
   write: (path, value) => writeFile(path, value, { mode: 0o600, flag: "wx" }),
   move: rename,
   remove: (path) => rm(path, { recursive: true, force: true }),
-  launch: (bootPath, stateDir) =>
+  launch: (bootPath, stateDir, config) =>
     fork(bootPath, [stateDir], {
       cwd: dirname(bootPath),
       // A fixture cannot inherit the main run's owner, operator, service or log configuration.
-      env: { HOME: stateDir, PATH: process.env.PATH ?? "" },
+      env: {
+        HOME: stateDir,
+        PATH: process.env.PATH ?? "",
+        ...(config?.grantLifetimeSeconds !== undefined && {
+          PDPP_CLOCK_GRANT_LIFETIME_SECONDS: String(config.grantLifetimeSeconds),
+        }),
+      },
       execArgv: ["--import", "tsx"],
       stdio: ["ignore", "ignore", "ignore", "ipc"],
     }),
@@ -103,6 +115,7 @@ export async function launchVanaClockProcess(
   let updates: Promise<void> = Promise.resolve();
   let cleanup: Promise<void> | undefined;
   let ready: Ready | undefined;
+  let bootConfig: ClockBootConfig = {};
 
   const stopChild = async (message: string, grace: number): Promise<void> => {
     if (!(child && childClosed)) return;
@@ -125,7 +138,7 @@ export async function launchVanaClockProcess(
 
   /** Start the server on the state directory and wait for its readiness receipt. */
   const boot = async (): Promise<Ready> => {
-    const proc = host.launch(bootPath, state);
+    const proc = host.launch(bootPath, state, bootConfig);
     child = proc;
     childClosed = new Promise((resolve) => proc.once("close", () => {
       // A stop the restart asked for is not the end of the fixture.
@@ -171,9 +184,10 @@ export async function launchVanaClockProcess(
         updates = step.catch(() => undefined);
         return step;
       },
-      restart: (whileStopped) => {
+      restart: (whileStopped, config) => {
         const step = updates.then(async () => {
           if (stopped) throw new Error("The disposable clock server is closed");
+          if (config) bootConfig = { ...bootConfig, ...config };
           const before = ready!;
           restarting = true;
           let failure: { readonly error: unknown } | undefined;
