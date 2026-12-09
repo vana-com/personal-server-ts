@@ -19,3 +19,11 @@ test("the lifecycle deployment declares its surfaces and refuses to open without
 test("the owner lifecycle fixture names the owner history the server does not serve", () => {
   assert.throws(() => openVanaOwnerLifecycle(), stoppedWith("control:tokens.openOwnerLifecycle.ownerHistory"));
 });
+
+test("the lifecycle deployment declares the issuance paths the token endpoint does not offer", () => {
+  const { capabilities } = vanaLifecycleDeployment();
+  for (const path of ["device-code", "token-redelivery"] as const) {
+    assert.equal(capabilities?.[path]?.supported, false);
+    assert.ok(capabilities?.[path]?.source.trim());
+  }
+});
