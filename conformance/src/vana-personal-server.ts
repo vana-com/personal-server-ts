@@ -19,7 +19,8 @@ import { vanaOperatorHttpFixture } from "./vana-ps-http.ts";
 import { vanaClockFixtures, vanaLifecycleDeployment } from "./vana-ps-lifecycle.ts";
 import { vanaRecordOperatorFixture } from "./vana-ps-operator.ts";
 import { OwnerPage, vanaEnvelopeConsentFixture } from "./vana-ps-page.ts";
-import { vanaSeedFixtures } from "./vana-ps-seed-fixtures.ts";
+import { VANA_SEED_SOURCE_ID, vanaSeedFixtures } from "./vana-ps-seed-fixtures.ts";
+import { vanaProjectionMeaningFixture, withMinimumRefusal } from "./vana-ps-selection-s4.ts";
 
 const CREATE_SERVER = /\bawait createServer\(/gu;
 const PDPP_ENABLED = /\bpdpp:\s*\{\s*enabled:\s*true/u;
@@ -177,6 +178,7 @@ export function createVanaTarget(configPath: string, env: NodeJS.ProcessEnv = pr
   };
   return Object.assign(adapter, {
     ...seed,
+    projectionMeaningFixture: vanaProjectionMeaningFixture({ baseUrl: config.baseUrl, clientId: config.clientId, ownerBootstrapToken: config.ownerBootstrapToken, redirectUri: config.redirectUri, sourceId: VANA_SEED_SOURCE_ID }),
     ...envelope,
     selectionCapabilitiesArePrivate,
     ...(applicability ? { applicability } : {}),
@@ -198,7 +200,7 @@ export function createVanaTarget(configPath: string, env: NodeJS.ProcessEnv = pr
       baseUrl: config.baseUrl,
       ownerBootstrapToken: config.ownerBootstrapToken,
     }),
-    selectionFixture,
+    selectionFixture: withMinimumRefusal(selectionFixture, { sourceId: config.sourceId }),
     setup: async () => {
       await prepare();
       return await setup();

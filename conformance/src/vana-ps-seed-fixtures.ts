@@ -20,6 +20,7 @@ import type {
 } from "@pdpp/conformance-suite";
 import { adapterStep, ProductAnswer } from "@pdpp/conformance-suite";
 import { connectorOf, mintOwnerToken, writeQuery } from "./vana-ps-owner.ts";
+import { vanaProjectionMeaningStream } from "./vana-ps-selection-s4.ts";
 
 type Fetch = typeof fetch;
 type Json = Record<string, unknown>;
@@ -67,6 +68,7 @@ export function vanaSeedDeclaration(): Json {
         consent_time_field: "event_at",
         selection: { fields: true, resources: false },
       },
+      vanaProjectionMeaningStream(),
     ],
     extensions: {},
   };
