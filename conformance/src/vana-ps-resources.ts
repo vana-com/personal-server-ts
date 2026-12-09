@@ -341,6 +341,7 @@ export function vanaResources(config: VanaResourcesConfig, http: Fetch = fetch):
     const payload = await response.json().catch(() => undefined);
     const artifact =
       typeof payload === "object" && payload !== null ? (payload as Record<string, unknown>).review : undefined;
+    traceRefusal(response, payload);
     if (typeof artifact !== "object" || artifact === null || Array.isArray(artifact)) {
       throw new ProductAnswer("authorization.review", { status: response.status, request });
     }
@@ -852,4 +853,26 @@ export function vanaResources(config: VanaResourcesConfig, http: Fetch = fetch):
   };
   family.openExtensionDeployment = vanaOpenExtensionDeployment(() => family);
   return { prepare, family };
+}
+
+/**
+ * VANA_TRACE=1 exactly: after the normal decision is captured, write the status, the error code and the request id
+ * of a refused owner review to stderr, each bounded and reduced to plain characters. Never the body. Best effort: it
+ * can never throw, so it cannot change a verdict.
+ */
+export function traceRefusal(response: Response, payload: unknown): void {
+  try {
+    if (process.env.VANA_TRACE !== "1" || response.ok) {
+      return;
+    }
+    const field = (value: unknown) =>
+      typeof value === "string" || typeof value === "number" ? String(value).replace(/[^\w.:-]/g, "?").slice(0, 64) : "-";
+    const error = typeof payload === "object" && payload !== null ? (payload as Record<string, unknown>).error : undefined;
+    const code = typeof error === "object" && error !== null ? (error as Record<string, unknown>).code : error;
+    process.stderr.write(
+      `  GET /pdpp/v1/authorize/{session}/review -> ${response.status} code=${field(code)} request_id=${field(response.headers.get("x-request-id"))}\n`
+    );
+  } catch {
+    // Diagnostics only.
+  }
 }
