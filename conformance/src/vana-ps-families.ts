@@ -45,6 +45,7 @@ import { vanaErasureConfirmation, vanaNarrowing, type OwnerEndingRoutes } from "
 import { vanaResources } from "./vana-ps-resources.ts";
 import { seedVanaSelectionFixture, vanaSelectionDeclaration, vanaSelectionTimeType } from "./vana-ps-selection.ts";
 import { vanaDeclarationBindings } from "./vana-ps-declare.ts";
+import { callbackErrorOutcome } from "./vana-ps-a5-callback-error.ts";
 import { vanaEligibility } from "./vana-ps-eligibility.ts";
 import { vanaSelectionDeclarationHooks } from "./vana-ps-selection-declarations.ts";
 import { vanaRenderHooks } from "./vana-ps-render.ts";
@@ -1118,7 +1119,8 @@ export function vanaSelectionFixture(
                   const location = approved.headers.get("location");
                   const code = approved.status === 302 && location ? new URL(location).searchParams.get("code") : null;
                   if (!code) {
-                    return { outcome: await outcomeOf(approved, undefined) };
+                    const callback = approved.status === 302 ? callbackErrorOutcome(location, config.redirectUri) : null;
+                    return { outcome: callback ?? (await outcomeOf(approved, undefined)) };
                   }
                   const token = await http(`${config.baseUrl}/pdpp/v1/token`, {
                     method: "POST",
