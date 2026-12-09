@@ -4,18 +4,16 @@
 // `separatedIntrospectionFixture` (lane conf-s6-build-b4, trimmed by conf-s7-topology): captures of the Personal
 // Server's own introspection answers, taken through the co-located route POST /pdpp/v1/introspect.
 //
-// Vana is co-located only, so it has no separated resource server and the program ruled that duties of a separated
-// resource server are Not applicable to it (src/vana-ps-inapplicable-topology.ts). This file serves the duties that
-// Core imposes whatever the deployment shape is: what the authorization server's introspection answer carries
-// (instance bindings, required_fields, exp, pairwise scope) and what a client read discloses. Each capture is one real
-// exchange: the issuance journey (authorize, review, approve, PKCE exchange), the introspection of the token it
-// returned, and an ordinary client records read under that token. Nothing is rewritten, stood in for or answered by
-// this file.
+// NOT WIRED (lane conf-a2-topofix): this member is not in the target's Object.assign block. Its presence is the
+// suite's signal that separation is observable (requirements/applicability.ts topologyDecision), and Vana has
+// published no statement that it is co-located only (the worksheet is the kit's own answer, and the product's own
+// notes call separated authorization an open item), so the kit declares no separated-deployment duty Not applicable
+// and does not supply this fixture. Wire it only together with a public Vana capability statement and a check that
+// each capture is the live answer of POST /pdpp/v1/introspect bound to the tested token and client.
 //
-// Known cost, a suite-side matter: the suite reads the mere presence of this member as proof that separation is
-// observable (requirements/applicability.ts topologyDecision), so a separated-only case that cites a Core condition
-// runs instead of reading Not applicable. None of those cases can decide here, because the fixture supplies no fault
-// or later capture they need; the records whose own condition is the separation are declared Not applicable instead.
+// The captures are real exchanges taken through the co-located route POST /pdpp/v1/introspect: the issuance
+// journey (authorize, review, approve, PKCE exchange), the introspection of the token it returned, and an ordinary
+// client records read under that token. Nothing is rewritten, stood in for or answered by this file.
 //
 // What is supplied: `client`, `repeatedClient`, `otherClient` and `otherSource` (the four issuances), `tokenExpiry`,
 // and `frozenRead` with its control read, an internal subject and two already-observed client results.
