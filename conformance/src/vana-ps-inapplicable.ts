@@ -58,6 +58,29 @@ const SINGLE_HTTP_CONTRACT: Evidence = [
   },
 ];
 
+/** Core 2372 and 2597: signed-URL blob delivery is the optional redirect variant; Vana serves blob bytes directly. */
+const NO_SIGNED_BLOB_REDIRECT: Evidence = [
+  {
+    source: "PDPP Core spec-core.md:2372-2374,2597",
+    observation:
+      "A signed URL exists only when the resource server answers a blob read with a redirect (HTTP 302); the expiry duties of a redirect's signed URL arise only for a resource server that does so.",
+  },
+  {
+    source: `${PS} packages/core/src/pdpp-http/pdpp-blobs.ts:400-471`,
+    observation:
+      "The only blob read route (app.get(\"/:blobId\")) answers 200 with the bytes streamed in the response; the file has no redirect response, so no serving path issues a signed URL.",
+  },
+  {
+    source: `${PS} packages/core/src/pdpp-http/pdpp-blobs.ts:477-484`,
+    observation:
+      "placeholderSignedBlobRedirectTarget is documented as not a real signed-URL service and \"not wired into any route\".",
+  },
+  {
+    source: "conformance/vana-personal-server.target.json",
+    observation: "The worksheet answers `signed-blob-redirect` No (source: explicit); this corroborates, it is not the evidence.",
+  },
+];
+
 const ROW = (recordId: string, coreLine: number, condition: string, evidence: Evidence): DeclaredInapplicability => ({
   recordId,
   condition: { coreLine, condition },
@@ -96,4 +119,6 @@ export const vanaInapplicable: readonly DeclaredInapplicability[] = [
     SINGLE_HTTP_CONTRACT
   ),
   ROW("8.17-18", 2492, "use under another contract", SINGLE_HTTP_CONTRACT),
+  ROW("RS-18c", 2597, "a redirect's signed URL", NO_SIGNED_BLOB_REDIRECT),
+  ROW("RS-18d", 2597, "a redirect's signed URL", NO_SIGNED_BLOB_REDIRECT),
 ];
