@@ -14,6 +14,7 @@ import type { ApplicabilityDeclarations, TargetAdapter } from "@pdpp/conformance
 import type { VanaPsConfig } from "./vana-ps-adapter.ts";
 import { VanaPsAdapter } from "./vana-ps-adapter.ts";
 import { vanaFamiliesWithSetup } from "./vana-ps-families.ts";
+import { vanaOperatorHttpFixture } from "./vana-ps-http.ts";
 import { vanaLifecycleDeployment } from "./vana-ps-lifecycle.ts";
 import { vanaRecordOperatorFixture } from "./vana-ps-operator.ts";
 import { OwnerPage } from "./vana-ps-page.ts";
@@ -133,6 +134,7 @@ export function createVanaTarget(configPath: string, env: NodeJS.ProcessEnv = pr
     },
     families,
     lifecycleDeployment: vanaLifecycleDeployment(),
+    operatorHttpFixture: vanaOperatorHttpFixture({ baseUrl: config.baseUrl, browserOrigin: accountOrigin }),
     recordOperatorFixture: vanaRecordOperatorFixture({
       baseUrl: config.baseUrl,
       ownerBootstrapToken: config.ownerBootstrapToken,

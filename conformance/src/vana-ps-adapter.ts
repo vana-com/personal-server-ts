@@ -528,6 +528,11 @@ export class VanaPsAdapter implements TargetAdapter {
     return `${this.config.baseUrl}/pdpp/v1`;
   }
 
+  /** The issuers the resource server is configured to name: the one authorization server mounted beside it. */
+  get expectedAuthorizationServers(): readonly string[] {
+    return [this.authorizationServerUrl];
+  }
+
   get introspectionCredentials(): { readonly clientId: string; readonly clientSecret: string } | undefined {
     return this.config.introspectionCredentials;
   }
