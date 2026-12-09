@@ -196,4 +196,19 @@ it("gives no input value for an instant the control cannot hold exactly", () => 
   assert.equal(inputValue("2024-01-01T10:20:30Z", "date"), null);
   assert.equal(inputValue("2024-01-01T10:20:30.123000000Z", "datetime-local"), "2024-01-01T10:20:30.123");
   assert.equal(inputValue("2024-01-01T11:20:30.123+01:00", "datetime-local"), "2024-01-01T10:20:30.123");
+  // A plain full date is exact in a date control and is the start of that day in a date-time control.
+  assert.equal(inputValue("2026-01-10", "date"), "2026-01-10");
+  assert.equal(inputValue("2026-01-10", "datetime-local"), "2026-01-10T00:00:00.000");
+  // Whole-second and zero-fraction instants at midnight round-trip into a date control.
+  assert.equal(inputValue("2026-01-10T00:00:00Z", "date"), "2026-01-10");
+  assert.equal(inputValue("2026-01-10T00:00:00.000Z", "date"), "2026-01-10");
+  assert.equal(inputValue("2026-01-10T01:00:00+01:00", "date"), "2026-01-10");
+  assert.equal(inputValue("2026-01-10T10:20:30Z", "datetime-local"), "2026-01-10T10:20:30.000");
+  assert.equal(inputValue("2026-01-10T10:20:30.5Z", "datetime-local"), "2026-01-10T10:20:30.500");
+  // A time of day or finer digits a control cannot hold is still refused.
+  assert.equal(inputValue("2026-01-10T10:20:30.5Z", "date"), null);
+  assert.equal(inputValue("2026-01-10T00:00:00.000000001Z", "date"), null);
+  assert.equal(inputValue("2026-01-10T00:00:00.123456789+01:00", "datetime-local"), null);
+  assert.equal(inputValue("2026-01-10T00:00:00", "datetime-local"), null);
+  assert.equal(inputValue("2026-13-45", "date"), null);
 });

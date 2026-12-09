@@ -327,6 +327,10 @@ function two(value: number): string {
 
 /** An instant as whole milliseconds plus any finer digits, so two spellings of one instant compare equal. */
 function exactInstant(text: string): { ms: number; finer: string } | null {
+  // A full date stands for the start of that day in UTC, which is what a date control holds.
+  if (/^\d{4}-\d{2}-\d{2}$/u.test(text)) {
+    return exactInstant(`${text}T00:00:00.000Z`);
+  }
   const match = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.(\d+))?(Z|[+-]\d{2}:\d{2})$/u.exec(text);
   if (!match) {
     return null;
