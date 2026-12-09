@@ -1197,17 +1197,33 @@ launch_manifest_matches() {
   [ "$(git -C "$RUN_DIR" rev-parse HEAD 2>/dev/null)" = "$recorded_head" ] || return 1
 }
 
+# The owner address of this launch's wallet key, computed in a separate node process from the key the launcher
+# generated, using the viem the product's own install put in $RUN_DIR (the boot file imports the same "viem/accounts"
+# from the same tree). It is evidence the server did not supply. Prints the lowercased address, or nothing when viem does not
+# resolve or the key is not a key: then the kit supplies no private subject.
+derive_owner_address() {
+  [ -n "${PDPP_VANA_OWNER_KEY:-}" ] || return 0
+  (cd "$RUN_DIR" && node --input-type=module -e '
+    import { privateKeyToAccount } from "viem/accounts";
+    process.stdout.write(privateKeyToAccount(process.env.PDPP_VANA_OWNER_KEY).address.toLowerCase());
+  ' 2>/dev/null) || true
+}
+
 # target.env is meant for `eval`, so every value goes through printf %q: a token
 # or path containing a space, quote or `$(...)` must come back out unchanged and
 # never be executed.
 write_target_env() {
-  local dev_token="$1" target_version="$2" owner_address="${3:-}"
+  local dev_token="$1" target_version="$2" owner_address="${3:-}" derived_address="${4:-}"
   {
     printf 'export PDPP_VANA_OWNER_TOKEN=%q\n' "$dev_token"
     # The owner wallet: its address is the server's owner, and the headless owner step signs with its key.
     if [ -n "$owner_address" ] && [ -n "${PDPP_VANA_OWNER_KEY:-}" ]; then
       printf 'export PDPP_VANA_OWNER_ADDRESS=%q\n' "$owner_address"
       printf 'export PDPP_VANA_OWNER_KEY=%q\n' "$PDPP_VANA_OWNER_KEY"
+    fi
+    # The address computed from the key outside the server (derive_owner_address). Written only when it exists.
+    if [ -n "$derived_address" ]; then
+      printf 'export PDPP_VANA_OWNER_ADDRESS_DERIVED=%q\n' "$derived_address"
     fi
     printf 'export PDPP_VANA_TARGET_VERSION=%q\n' "$target_version"
     # The operator credential, exported rather than committed for the same
@@ -1304,6 +1320,9 @@ cmd_up() {
   # The owner wallet of this boot: a fresh key the server signs the master-key message with (see the boot file).
   PDPP_VANA_OWNER_KEY="0x$(openssl rand -hex 32)" || die "could not generate the owner wallet key."
   export PDPP_VANA_OWNER_KEY
+  # Before the server exists, so the address cannot have come from it.
+  local derived_address
+  derived_address=$(derive_owner_address)
 
   log "starting server (state $STATE_DIR)"
   prepare_server_log || die "could not create the server log."
@@ -1333,7 +1352,13 @@ cmd_up() {
   owner_address=$(grep -o '{"ready":true.*}' "$LOG_FILE" | tail -1 |
     python3 -c 'import json,sys;print(json.load(sys.stdin)["owner"])') ||
     die "could not read the owner address from $LOG_FILE"
-  write_target_env "$dev_token" "$target_version" "$owner_address"
+  # The address derived from the launcher's key must be the owner this boot reported; otherwise the run is not the
+  # identity the key made, and the kit must not assess it.
+  if [ -n "$derived_address" ] && [ "$derived_address" != "$(printf '%s' "$owner_address" | tr 'A-F' 'a-f')" ]; then
+    teardown_recorded_server || true
+    die "the owner address derived from this launch's key does not match the owner the server booted with."
+  fi
+  write_target_env "$dev_token" "$target_version" "$owner_address" "$derived_address"
 
   cmd_seed_unlocked
   log "run:  eval \"\$($0 env)\" && PDPP_VANA_CONFIG=$CONFORMANCE_DIR/vana-personal-server.target.json node --import tsx <suite>/src/cli.ts --target $CONFORMANCE_DIR/src/vana-personal-server.ts --assessment-json <out>.json --assessment-markdown <out>.md"

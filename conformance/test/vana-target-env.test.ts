@@ -115,3 +115,42 @@ test("the generated boot file takes its owner from a signature the launcher's wa
     rmSync(state, { force: true, recursive: true });
   }
 });
+
+test("target.env carries the key-derived owner address only when one exists", () => {
+  const state = scratch("vsh derived ");
+  try {
+    const script = `
+      source "${SCRIPT}"
+      PDPP_VANA_OWNER_KEY=0x${"ab".repeat(32)}
+      write_target_env tok ver 0x1D4c4B2F2aDdC08a58e69C0c08b73BD0da96513b
+      grep -c OWNER_ADDRESS_DERIVED "$ENV_FILE" || true
+      write_target_env tok ver 0x1D4c4B2F2aDdC08a58e69C0c08b73BD0da96513b 0x1d4c4b2f2addc08a58e69c0c08b73bd0da96513b
+      eval "$(cat "$ENV_FILE")"
+      printf '%s\\n' "$PDPP_VANA_OWNER_ADDRESS_DERIVED"
+    `;
+    const r = spawnSync("bash", ["-c", script], { env: { ...process.env, PDPP_VANA_STATE_DIR: state }, encoding: "utf8", cwd: state });
+    assert.equal(r.status, 0, r.stderr);
+    assert.deepEqual(r.stdout.split("\n").slice(0, 2), ["0", "0x1d4c4b2f2addc08a58e69c0c08b73bd0da96513b"]);
+  } finally {
+    rmSync(state, { force: true, recursive: true });
+  }
+});
+
+test("the address derivation prints nothing when the key or viem is missing", () => {
+  const state = scratch("vsh derive ");
+  try {
+    const script = `
+      source "${SCRIPT}"
+      RUN_DIR="${state}"
+      unset PDPP_VANA_OWNER_KEY
+      printf '[%s]\\n' "$(derive_owner_address)"
+      PDPP_VANA_OWNER_KEY=0x${"ab".repeat(32)}
+      printf '[%s]\\n' "$(derive_owner_address)"
+    `;
+    const r = spawnSync("bash", ["-c", script], { env: { ...process.env, PDPP_VANA_STATE_DIR: state }, encoding: "utf8", cwd: state });
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(r.stdout, "[]\n[]\n");
+  } finally {
+    rmSync(state, { force: true, recursive: true });
+  }
+});

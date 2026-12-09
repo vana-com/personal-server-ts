@@ -38,7 +38,7 @@ import { vanaTimeRevision } from "./vana-ps-decl-ops.ts";
 import { requireOwnerToken, writeQuery } from "./vana-ps-owner.ts";
 import type { OwnerInventory } from "./vana-ps-owner-inventory.ts";
 import { ownerInventory } from "./vana-ps-owner-inventory.ts";
-import { seededKey, vanaOwnerExportRecords } from "./vana-ps-subject-fixtures.ts";
+import { seededKey, vanaInternalSubjectId, vanaOwnerExportRecords } from "./vana-ps-subject-fixtures.ts";
 import {
   VANA_PROFILE_TOKEN_KIND_PROBES,
   vanaAuthorizationServerInventory,
@@ -839,6 +839,8 @@ export function vanaResources(config: VanaResourcesConfig, http: Fetch = fetch):
     ...(timeRevision ? { publishTimeRevision: timeRevision.publish } : {}),
     get fixture() {
       const seeded = need(data, "The fixture seeded");
+      const internalSubjectId = vanaInternalSubjectId(process.env.PDPP_VANA_OWNER_ADDRESS_DERIVED);
+      const subjectMember = internalSubjectId === undefined ? {} : { internalSubjectId };
       return {
         blobs,
         cast: seeded.cast as ResourceCast,
@@ -852,6 +854,7 @@ export function vanaResources(config: VanaResourcesConfig, http: Fetch = fetch):
           seeded.initialRecords(),
           acknowledgedSeed
         ),
+        ...subjectMember,
       };
     },
     authorizationServerInventory: vanaAuthorizationServerInventory(base),

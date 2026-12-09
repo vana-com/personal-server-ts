@@ -1,15 +1,14 @@
 // Copyright The PDP-Connect Contributors
 // SPDX-License-Identifier: Apache-2.0
 //
-// Resources-family fixture member the kit owns the facts for:
+// Resources-family fixture members the kit owns the facts for:
 //
 //  - `ownerExportRecords`: the record keys the product acknowledged when the kit wrote them through owner ingest, for
 //    the owner bearer to list.
-//
-// `internalSubjectId` is deliberately NOT supplied. The only address the kit holds comes from the server's own boot
-// line, so using it as the expected private identity would let the product supply the very value its privacy verdict
-// tests. Deriving the address from the launcher's key needs a keccak/secp256k1 library outside the server; none is
-// resolvable under conformance/ without installing, so the two subject cases stay Not run.
+//  - `internalSubjectId`: the product's internal subject, the owner wallet address lowercased. It comes only from
+//    PDPP_VANA_OWNER_ADDRESS_DERIVED, which the launcher computes from the key it generated for this launch, in a
+//    separate process, before the server boots, and checks against the address the boot reported. The server's own boot
+//    line is never the source. Absent when the launcher could not derive it, and the two subject cases stay Not run.
 
 import type { ResourceCast } from "@pdpp/conformance-suite";
 
@@ -40,4 +39,9 @@ export function vanaOwnerExportRecords(
   const present = new Set(expected.map(({ id }) => id));
   const complete = present.size === wanted.size && expected.every((record) => acknowledged.has(seededKey(record)));
   return complete ? { [cast.streams.primary]: [...present] } : {};
+}
+
+/** The launcher-derived owner address as the internal subject, or nothing when it is absent or malformed. */
+export function vanaInternalSubjectId(derived: string | undefined): string | undefined {
+  return derived !== undefined && /^0x[0-9a-f]{40}$/u.test(derived) ? derived : undefined;
 }
