@@ -43,6 +43,7 @@ const CLOCK =
  *   securityRevoke                                         no owner route ends a grant for security
  *   restartFromDurableHistory, freezeLifecycleReplica,     neither the clock process nor the launcher has a way to
  *   compactLifecycleHistory                                restart the server on its store, hold a stale replica or compact
+ *   holdLifecycleRequest                                   pauses a request after it arrives and before its authority decision
  *   crashAfterRetainingRevocation, failNextTerminalEvidenceWrite, failNextChildWrite
  *                                                          fault injection at a chosen write
  *   stageSingleUseCode, issuePackage                       need restore snapshots (captureMain) to be useful, and no
