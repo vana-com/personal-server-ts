@@ -25,6 +25,15 @@ export interface PageObservation {
   /** The purpose line, without the purpose code chip, and the chip. */
   readonly purpose: { readonly code: string | null; readonly text: string | null };
   readonly requesterName: string | null;
+  /**
+   * The source's name as the page shows it: its text, the `lang` the page gives it (the language the server chose for
+   * the declaration's name) and whether its direction is isolated (`dir`). Null when the page shows no source name.
+   */
+  readonly sourceName: {
+    readonly direction: string | null;
+    readonly language: string | null;
+    readonly text: string;
+  } | null;
   /** The explanation the page gives for each stream's time bound, by stream. */
   readonly timeExplanations: Readonly<Record<string, string>>;
   /** The trust badge: its state and its text. */
@@ -135,6 +144,17 @@ export function termsFromPage(
       ...(observed.trust.state === null
         ? {}
         : { positiveTrustIndicator: observed.trust.state === "unverified" ? null : observed.trust.text }),
+      // The declaration's name as the page shows it, with the language the page marks it with. Without a `lang` the page
+      // did not say which version it shows, so no label is claimed.
+      ...(observed.sourceName?.language
+        ? {
+            declarationLabel: {
+              member: "display.name",
+              language: observed.sourceName.language,
+              text: observed.sourceName.text,
+            },
+          }
+        : {}),
       ...(observed.purpose.code === null ? {} : { purposeCode: observed.purpose.code }),
       ...(purposeText === null ? {} : { purposeDescription: purposeText }),
       ...(accessEnds === null ? {} : { expiresAt: accessEnds }),

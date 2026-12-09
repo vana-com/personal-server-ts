@@ -41,6 +41,7 @@ const observed = (overrides: Partial<PageObservation> = {}): PageObservation => 
   onwardDisclosure: ONWARD,
   purpose: { code: "https://pdpp.dev/purpose/personalization", text: "Tailoring the application experience to the user." },
   requesterName: "Music Recommendations",
+  sourceName: null,
   timeExplanations: {},
   trust: { state: "unverified", text: "Unverified app" },
   ...overrides,
@@ -116,6 +117,25 @@ it("a verified trust badge is a positive indicator and an unverified one is not"
     "Verified domain example.com"
   );
   assert.equal(termsFromPage(model(), observed()).terms.positiveTrustIndicator, null);
+});
+
+it("claims a declaration label only when the page marks the source name with the language it shows", () => {
+  const marked = termsFromPage(
+    model(),
+    observed({ sourceName: { direction: "auto", language: "fr", text: "Bibliothèque de test" } })
+  );
+  assert.deepEqual(marked.terms.declarationLabel, {
+    member: "display.name",
+    language: "fr",
+    text: "Bibliothèque de test",
+  });
+  // A name the page shows without a `lang` says nothing about which version it is, and no label is claimed.
+  assert.equal(
+    termsFromPage(model(), observed({ sourceName: { direction: "auto", language: null, text: "Library" } })).terms
+      .declarationLabel,
+    undefined
+  );
+  assert.equal(termsFromPage(model(), observed()).terms.declarationLabel, undefined);
 });
 
 const request = {
