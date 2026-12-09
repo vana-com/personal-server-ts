@@ -11,12 +11,7 @@ import type { AddressInfo } from "node:net";
 import { test } from "node:test";
 import type { VanaPsConfig } from "../src/vana-ps-adapter.ts";
 import type { VanaClockProcess } from "../src/vana-ps-clock-process.ts";
-import {
-  ASSESSED_PRODUCT_COMMIT,
-  openVanaOwnerLifecycle,
-  vanaClockFixtures,
-  vanaLifecycleDeployment,
-} from "../src/vana-ps-lifecycle.ts";
+import { openVanaOwnerLifecycle, vanaClockFixtures, vanaLifecycleDeployment } from "../src/vana-ps-lifecycle.ts";
 import { stoppedWith } from "./stops.ts";
 
 test("the lifecycle deployment declares its surfaces and refuses to open without a test clock", () => {
@@ -31,26 +26,32 @@ test("the owner lifecycle fixture names the owner history the server does not se
 });
 
 test("the lifecycle deployment declares the issuance paths the token endpoint does not offer", () => {
-  const { capabilities } = vanaLifecycleDeployment(undefined, undefined);
+  const { capabilities } = vanaLifecycleDeployment();
   for (const path of ["device-code", "token-redelivery"] as const) {
     assert.equal(capabilities?.[path]?.supported, false);
     assert.ok(capabilities?.[path]?.source.trim());
   }
 });
 
-test("package absence is declared only for the launcher-reported assessed commit, and only in its stated scope", () => {
-  const assessed = vanaLifecycleDeployment(undefined, ASSESSED_PRODUCT_COMMIT).capabilities?.packages;
-  assert.equal(assessed?.supported, false);
-  assert.match(assessed?.source ?? "", /authorization-code and refresh issuance paths only/);
-  assert.match(assessed?.source ?? "", /Other package acquisition paths are not covered/);
-  // No commit reported (a launcher that did not build exactly the requested ref), or another commit: no claim.
-  assert.equal(vanaLifecycleDeployment(undefined, undefined).capabilities?.packages, undefined);
-  assert.equal(vanaLifecycleDeployment(undefined, "0".repeat(40)).capabilities?.packages, undefined);
+test("the kit declares no multi-grant package absence, whatever commit the environment names", () => {
+  const before = process.env.PDPP_VANA_PRODUCT_COMMIT;
+  try {
+    for (const value of [undefined, "fe4271e1a44edadb50b884a32acab82abb21f056", "0".repeat(40)]) {
+      if (value === undefined) delete process.env.PDPP_VANA_PRODUCT_COMMIT;
+      else process.env.PDPP_VANA_PRODUCT_COMMIT = value;
+      assert.equal(vanaLifecycleDeployment().capabilities?.packages, undefined, String(value));
+    }
+  } finally {
+    if (before === undefined) delete process.env.PDPP_VANA_PRODUCT_COMMIT;
+    else process.env.PDPP_VANA_PRODUCT_COMMIT = before;
+  }
 });
 
 /** A throwaway server that answers the owner token and erasure routes, and a fake process pointing at it. */
-async function withOwnerServer(run: (baseUrl: string) => Promise<void>) {
+async function withOwnerServer(run: (baseUrl: string, served: string[]) => Promise<void>) {
+  const served: string[] = [];
   const server = createServer((request, response) => {
+    served.push(`${request.method} ${request.url}`);
     const headers = { "content-type": "application/json", "pdpp-version": "0.1" };
     if (request.url === "/pdpp/v1/owner/token") response.writeHead(200, headers).end(JSON.stringify({ access_token: "owner-secret" }));
     else if (request.url === "/pdpp/v1/owner/grants/erasure")
@@ -62,7 +63,7 @@ async function withOwnerServer(run: (baseUrl: string) => Promise<void>) {
   });
   await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
   try {
-    await run(`http://127.0.0.1:${(server.address() as AddressInfo).port}`);
+    await run(`http://127.0.0.1:${(server.address() as AddressInfo).port}`, served);
   } finally {
     await new Promise<void>((done) => server.close(() => done()));
   }
@@ -72,7 +73,7 @@ test("the disposable fixture supplies a clean reopen and none of the controls th
   const config = JSON.parse(
     readFileSync(new URL("../vana-personal-server.target.json", import.meta.url), "utf8"),
   ) as VanaPsConfig;
-  await withOwnerServer(async (baseUrl) => {
+  await withOwnerServer(async (baseUrl, served) => {
     const process: VanaClockProcess = {
       baseUrl, ownerBootstrapToken: "boot", clientId: "client", redirectUri: "http://127.0.0.1/cb", sourceId: "src",
       now: () => 0, advanceTo: async () => {}, close: async () => {}, restart: async () => {},
@@ -98,6 +99,17 @@ test("the disposable fixture supplies a clean reopen and none of the controls th
       assert.equal(erased.acknowledged, true);
       assert.equal(erased.evidence?.length, 1);
       assert.doesNotMatch(JSON.stringify(erased.evidence), /owner-secret/);
+      // The attached evidence is the captured exchange of the owner's erasure request (not a later read), redacted:
+      // the reply's identifiers appear as shapes, and the owner credential is in neither side.
+      const [exchange] = (erased.evidence ?? []) as readonly { request: { method: string; url: string; headers: Record<string, string> }; response: { status: number; body?: unknown } }[];
+      assert.equal(exchange?.request.method, "POST");
+      // The suite's capture redacts the path to shape only; the erasure request is the one the throwaway server saw last.
+      assert.match(exchange?.request.url ?? "", /^<target-origin>\//);
+      assert.doesNotMatch(exchange?.request.url ?? "", /owner|erasure|grant/);
+      assert.equal(served.at(-1), "POST /pdpp/v1/owner/grants/erasure");
+      assert.equal(exchange?.response.status, 200);
+      assert.doesNotMatch(JSON.stringify(exchange), /inst-1|2026-07-01T01/);
+      assert.equal(exchange?.request.headers.authorization, "<redacted>");
     } finally {
       await clocks.close();
     }

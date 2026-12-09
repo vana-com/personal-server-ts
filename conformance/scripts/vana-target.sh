@@ -1235,11 +1235,6 @@ write_target_env() {
       printf 'export PDPP_VANA_OWNER_KEY=%q\n' "$PDPP_VANA_OWNER_KEY"
     fi
     printf 'export PDPP_VANA_TARGET_VERSION=%q\n' "$target_version"
-    # The product commit this launch built, only when the run tree is exactly the requested ref (no second ref
-    # merged in). Declarations that cite product lines at a pinned commit apply only when this equals that pin.
-    if [ -z "$EXTRA_REF" ] && [ -n "${RESOLVED_REF_SHA:-}" ] && [ "$RESOLVED_REF_SHA" = "${RUN_HEAD:-}" ]; then
-      printf 'export PDPP_VANA_PRODUCT_COMMIT=%q\n' "$RESOLVED_REF_SHA"
-    fi
     # The operator credential, exported rather than committed for the same
     # reason as the owner token: a target config carries the NAME of the
     # variable, never the value.

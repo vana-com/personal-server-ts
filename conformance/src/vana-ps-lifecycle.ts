@@ -29,13 +29,6 @@ import { VanaPsAdapter, type VanaPsConfig } from "./vana-ps-adapter.ts";
 import { launchVanaClockProcess, type VanaClockProcess } from "./vana-ps-clock-process.ts";
 import { vanaClientRoster, vanaLifecycleReads } from "./vana-ps-lifecycle-reads.ts";
 
-/**
- * The product commit whose lines the declarations below cite (conformance/suite.env:10, PERSONAL_SERVER_COMMIT). The
- * launcher exports PDPP_VANA_PRODUCT_COMMIT (scripts/vana-target.sh) only when the tree it built is exactly the
- * requested ref; a declaration that cites lines at this commit applies to no other build.
- */
-export const ASSESSED_PRODUCT_COMMIT = "fe4271e1a44edadb50b884a32acab82abb21f056";
-
 const CLOCK =
   "A separate, launcher-built Personal Server with a code-only clock. The current launch did not supply the disposable clock boot.";
 
@@ -76,10 +69,7 @@ const CLOCK =
  */
 
 /** The fixed-clock fixture is never borrowed from the main server. */
-export function vanaLifecycleDeployment(
-  open?: LifecycleDeployment["open"],
-  productCommit: string | undefined = process.env.PDPP_VANA_PRODUCT_COMMIT,
-): LifecycleDeployment {
+export function vanaLifecycleDeployment(open?: LifecycleDeployment["open"]): LifecycleDeployment {
   return {
     adapterId: "vana-personal-server",
     operationSurfaces: [
@@ -113,18 +103,8 @@ export function vanaLifecycleDeployment(
         supported: false,
         source: "packages/server/src/pdpp/replica-authorization.ts:175: read authority has no positive cache; the co-located RS calls resolveToken directly",
       },
-      // Declared only for the assessed build. The claim is narrow: at the assessed product commit, the authorization
-      // endpoint takes exactly one authorization detail and a token binds one grant, so the authorization-code and
-      // refresh issuance paths the kit exercises build no multi-grant package. It is not a claim about every
-      // possible package acquisition path. The suite reads it only as "do not run the package cases" (not run, never
-      // not applicable). Lines are those of the assessed product pin (conformance/suite.env:10), not of this branch,
-      // and the declaration is absent unless the launcher reports that exact commit for this run.
-      ...(productCommit === ASSESSED_PRODUCT_COMMIT && {
-        packages: {
-          supported: false,
-          source: `personal-server-ts at ${ASSESSED_PRODUCT_COMMIT.slice(0, 9)} (the launcher-reported commit of this run; conformance/suite.env:10), scope: the authorization-code and refresh issuance paths only: packages/core/src/pdpp-http/pdpp-auth.ts:954-963: the conditional \`!Array.isArray(details) || details.length !== 1\` refuses any authorization_details array that is not exactly one entry (400 invalid_authorization_details); packages/core/src/pdpp/tokens.ts:339-345: issueAccessToken binds the token to the single grant.grant_id, and tokens.ts:383-387: the token result carries that one grant in authorization_details; conformance/vana-personal-server.target.json:207: multi-grant-credentials answered false (explicit). Other package acquisition paths are not covered by this declaration.`,
-        },
-      }),
+      // No `packages` declaration: the kit makes no claim about multi-grant package absence. Package acquisition has
+      // more than one path, and absence evidence for all of them is an assessor decision, not a kit claim.
       "signed-blobs": {
         supported: false,
         source: "conformance/vana-personal-server.target.json: PICS item signed-blob-redirect answered false (explicit)",
