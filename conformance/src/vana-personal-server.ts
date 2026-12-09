@@ -147,8 +147,6 @@ export function createVanaTarget(configPath: string, env: NodeJS.ProcessEnv = pr
     vanaB3Authorization({
       baseUrl: config.baseUrl,
       ownerBootstrapToken: config.ownerBootstrapToken,
-      deployment: (raw.pics as { deployment?: unknown } | undefined)?.deployment,
-      ...(env.PDPP_VANA_DEPLOYMENT_SOURCE ? { deploymentSource: env.PDPP_VANA_DEPLOYMENT_SOURCE } : {}),
     })
   );
   const clockedFamilies = clocks && b3Families.tokens

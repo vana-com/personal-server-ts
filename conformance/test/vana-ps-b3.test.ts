@@ -37,23 +37,23 @@ test("temporal sort declarations are read back from the two streams' owner metad
   assert.ok(isDeepStrictEqual(rows?.[0], SEEDS.dates) && isDeepStrictEqual(rows?.[1], SEEDS.instants));
 });
 
-test("a stream whose metadata shows another cursor, another consent field or no metadata supplies nothing", async () => {
-  assert.equal(await temporalSortDeclarations(reader({ [SEEDS.dates.stream]: { cursor_field: "other" } })), undefined);
-  assert.equal(
-    await temporalSortDeclarations(reader({ [SEEDS.instants.stream]: { consent_time_field: SEEDS.instants.cursor } })),
-    undefined
+test("metadata that shows another cursor or consent field reaches the case as shown; no document supplies nothing", async () => {
+  const other = await temporalSortDeclarations(reader({ [SEEDS.dates.stream]: { cursor_field: "other" } }));
+  assert.equal(other?.[0]?.cursor, "other");
+  assert.equal(isDeepStrictEqual(other?.[0], SEEDS.dates), false);
+  const swapped = await temporalSortDeclarations(
+    reader({ [SEEDS.instants.stream]: { consent_time_field: SEEDS.instants.cursor } })
   );
+  assert.equal(swapped?.[1]?.consent, SEEDS.instants.cursor);
+  const missing = await temporalSortDeclarations(reader({ [SEEDS.dates.stream]: { cursor_field: undefined } }));
+  assert.equal(missing?.[0]?.cursor, "");
   assert.equal(await temporalSortDeclarations(() => Promise.resolve(undefined)), undefined);
 });
 
-test("the deployment claim is the target configuration's own answer, and absent when it gives none", () => {
+test("no deployment claim is supplied, so S10-grant-integrity-2 is judged on the product's PAR answer", () => {
   const base = { baseUrl: "http://127.0.0.1:1", ownerBootstrapToken: "x" };
-  assert.equal(vanaB3Authorization({ ...base, deployment: "test" }).deployment?.purpose, "test");
-  assert.equal(vanaB3Authorization({ ...base, deployment: "production" }).deployment?.purpose, "production");
-  assert.equal(vanaB3Authorization({ ...base, deployment: "staging" }).deployment, undefined);
-  assert.equal(vanaB3Authorization(base).deployment, undefined);
-  const source = vanaB3Authorization({ ...base, deployment: "test" }).deployment?.source ?? "";
-  assert.ok(URL.canParse(source) && new URL(source).protocol === "https:");
+  assert.equal(Object.hasOwn(vanaB3Authorization(base), "deployment"), false);
+  assert.equal(Object.hasOwn(vanaB3Authorization({ ...base, deployment: "test" } as never), "deployment"), false);
 });
 
 test("the view the adapter records is the one the launcher declares and the target restates", async () => {
