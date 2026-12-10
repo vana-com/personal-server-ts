@@ -108,7 +108,9 @@ export type PdppInactiveReason =
    * local instance (separated-instance binding fault). Refused as
    * grant_invalid, not as an inactive token.
    */
-  | "grant_invalid";
+  | "grant_invalid"
+  /** Grant major this build does not support; RS answers 400. */
+  | "unsupported_version";
 
 export interface PdppTokenContext {
   active: boolean;

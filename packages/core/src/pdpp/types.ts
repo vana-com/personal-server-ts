@@ -535,7 +535,8 @@ export type InactiveReason =
   | "revoked"
   | "grant_revoked"
   | "grant_expired"
-  | "unsupported_legacy_shape";
+  | "unsupported_legacy_shape"
+  | "unsupported_version";
 
 /**
  * The co-located equivalent of an introspection call. The RS resolves a token
@@ -634,6 +635,17 @@ export function grantUsesLockedRules(
  * version or shape it cannot validate against a supported contract").
  * An allowlist: locked v0.1.0 shape, the candidate alias, or v0.2.
  */
+/**
+ * Whether a grant version carries a major this build does not support.
+ * Supported grants are 0.x; a 1.x-or-later grant is answered
+ * 400 unsupported_version rather than as an inactive/legacy grant.
+ */
+export function hasUnsupportedGrantMajor(version: unknown): boolean {
+  if (typeof version !== "string") return false;
+  const match = /^(\d+)\./.exec(version);
+  return match !== null && Number(match[1]) >= 1;
+}
+
 export function isSupportedPersistedGrant(
   grant:
     | {

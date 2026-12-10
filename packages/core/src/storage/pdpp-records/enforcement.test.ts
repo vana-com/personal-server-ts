@@ -3,6 +3,7 @@ import {
   resolveReadScope,
   recordWithinGrantTimeConstraint,
   recordKeyWithinGrantResources,
+  mapInactiveToError,
 } from "./enforcement.js";
 import { PdppError } from "../../errors/pdpp-catalog.js";
 import type { PdppTokenContext, Grant } from "../../ports/pdpp-auth.js";
@@ -375,4 +376,13 @@ describe("recordWithinGrantTimeConstraint operator report", () => {
     );
     expect(seen).toEqual([]);
   });
+});
+
+it("maps an unsupported grant version to 400 unsupported_version", () => {
+  const error = mapInactiveToError({
+    active: false,
+    inactiveReason: "unsupported_version",
+  });
+  expect(error.status).toBe(400);
+  expect(error.code).toBe("unsupported_version");
 });

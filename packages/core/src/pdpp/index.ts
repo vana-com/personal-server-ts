@@ -15,6 +15,7 @@ export {
   usesLockedRules,
   isPreLockGrant,
   isSupportedPersistedGrant,
+  hasUnsupportedGrantMajor,
   PDPP_GRANT_VERSION_CANDIDATE,
   PDPP_GRANT_VERSION,
   PDPP_GRANT_VERSION_V02,

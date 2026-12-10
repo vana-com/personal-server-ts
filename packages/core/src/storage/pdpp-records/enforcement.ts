@@ -294,6 +294,11 @@ export function mapInactiveToError(context: PdppTokenContext): PdppError {
         "grant_invalid",
         "Grant cannot be bound to an instance on this server",
       );
+    case "unsupported_version":
+      return new PdppError(
+        "unsupported_version",
+        "Grant version is not supported",
+      );
     case "unsupported_legacy_shape":
       return new PdppError(
         "authorization_state.unsupported_legacy_shape",

@@ -6,6 +6,7 @@ import {
   PDPP_DATA_ACCESS_TYPE,
   PDPP_DATA_ACCESS_TYPE_V02,
   PDPP_GRANT_VERSION,
+  hasUnsupportedGrantMajor,
 } from "@opendatalabs/personal-server-ts-core/pdpp";
 import { z } from "zod";
 
@@ -29,7 +30,8 @@ export type ReplicaAuthorizationReason =
   | "mapping_collapsed"
   | "credential_unavailable"
   | "issuer_unavailable"
-  | "grant_invalid";
+  | "grant_invalid"
+  | "unsupported_version";
 
 const nonempty = z.string().min(1);
 const date = nonempty.refine((value) => Number.isFinite(Date.parse(value)));
@@ -276,6 +278,37 @@ export function createReplicaAuthorizationService(options: {
           .safeParse(wire).success
       )
         return denied("token_kind");
+      // Detect an unsupported grant major before parsing: the frozen grant
+      // shapes cannot validate it, but the answer is 400 unsupported_version,
+      // not an unavailable/invalid issuer response.
+      const wireRecord =
+        wire && typeof wire === "object"
+          ? (wire as Record<string, unknown>)
+          : undefined;
+      const wireDetails = wireRecord?.authorization_details;
+      const wireGrant =
+        Array.isArray(wireDetails) &&
+        wireDetails[0] &&
+        typeof wireDetails[0] === "object"
+          ? (wireDetails[0] as Record<string, unknown>).grant
+          : undefined;
+      const wireGrantVersion =
+        wireGrant && typeof wireGrant === "object"
+          ? (wireGrant as Record<string, unknown>).version
+          : undefined;
+      if (
+        wireRecord?.active === true &&
+        hasUnsupportedGrantMajor(wireGrantVersion)
+      ) {
+        options.onDecision?.({
+          outcome: "denied",
+          reason: "unsupported_version",
+        });
+        return {
+          active: false as const,
+          inactiveReason: "unsupported_version" as const,
+        };
+      }
       const parsed = introspection.safeParse(wire);
       if (!parsed.success) {
         // A malformed grant fails closed as grant_invalid (403), matching
