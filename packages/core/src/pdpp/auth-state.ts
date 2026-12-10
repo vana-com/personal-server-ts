@@ -22,7 +22,7 @@
  * not yield usable credentials (§10 "Token security").
  */
 
-import { sha256Hex, randomHex } from "./crypto.js";
+import { hmacSha256, sha256Hex, randomHex } from "./crypto.js";
 import type { PdppSqlDatabase } from "./sql-database.js";
 import { encodeBase64Url } from "../encoding/base64url.js";
 import { computeDeclarationDigest } from "./declaration.js";
@@ -65,6 +65,24 @@ export class UnsupportedAuthStateError extends Error {
         `authorization facts must not be reconstructed from current configuration.`,
     );
     this.name = "UnsupportedAuthStateError";
+  }
+}
+
+/**
+ * A new pairwise assignment was requested but no derivation key held outside
+ * the restorable authorization database is available. Refusing is the only
+ * safe answer: a random value stored only in that database would change
+ * when the database is restored to a snapshot taken before the assignment.
+ * Existing assignments remain readable without the key.
+ */
+export class PairwiseKeyUnavailableError extends Error {
+  constructor() {
+    super(
+      "No pairwise derivation key held outside the authorization database " +
+        "is available; refusing to assign a new pairwise identifier that " +
+        "a database restore could change.",
+    );
+    this.name = "PairwiseKeyUnavailableError";
   }
 }
 
@@ -112,6 +130,15 @@ CREATE TABLE IF NOT EXISTS pdpp_grants (
   consent_evidence_json TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_pdpp_grants_subject ON pdpp_grants (subject_id);
+
+-- Integrity value for each stored grant, kept apart from the grant row:
+-- SHA-256 of the exact grant_json bytes written at issuance. A grant whose
+-- stored document no longer matches (corrupted, or edited wider than the
+-- owner approved) is refused on read, never acted on.
+CREATE TABLE IF NOT EXISTS pdpp_grant_integrity (
+  grant_id TEXT PRIMARY KEY,
+  integrity TEXT NOT NULL
+);
 
 CREATE TABLE IF NOT EXISTS pdpp_auth_codes (
   code_hash TEXT PRIMARY KEY,
@@ -225,6 +252,8 @@ CREATE TABLE IF NOT EXISTS pdpp_chain_registrations (
 -- names one instance across all sources for that client. Recorded before any
 -- grant or record discloses it (L1824). The stored grant keeps the internal
 -- instance ids the RS enforces with; clients see these handles.
+-- The value is derived from a key held outside this database (see
+-- pairwiseSubjectId), so a restore re-derives it instead of replacing it.
 CREATE TABLE IF NOT EXISTS pdpp_pairwise_instances (
   subject_id TEXT NOT NULL,
   client_id TEXT NOT NULL,
@@ -238,6 +267,8 @@ CREATE TABLE IF NOT EXISTS pdpp_pairwise_instances (
 -- to the internal subject or to another client's value), assigned once per
 -- (subject, client) and never changed or reassigned. Recorded in the history
 -- log before any grant discloses it (L1824).
+-- The value is derived from a key held outside this database (see
+-- pairwiseSubjectId), so a restore re-derives it instead of replacing it.
 CREATE TABLE IF NOT EXISTS pdpp_pairwise_subjects (
   subject_id TEXT NOT NULL,
   client_id TEXT NOT NULL,
@@ -247,6 +278,38 @@ CREATE TABLE IF NOT EXISTS pdpp_pairwise_subjects (
 );
 CREATE INDEX IF NOT EXISTS idx_pdpp_access_family ON pdpp_access_tokens (family_id);
 `;
+
+/**
+ * The grant document of a stored row. A document that is not a JSON object is
+ * kept visible as an unreadable placeholder (version "unreadable", no
+ * streams): the owner still sees the grant and can end it (spec-core L1566:
+ * every grant in scope gets a disposition), while
+ * `isSupportedPersistedGrant` refuses to serve anything from it.
+ */
+function grantFromRow(row: GrantRow): { grant: Grant; unreadable: boolean } {
+  try {
+    const parsed: unknown = JSON.parse(row.grant_json);
+    if (typeof parsed === "object" && parsed !== null && !Array.isArray(parsed))
+      return { grant: parsed as Grant, unreadable: false };
+  } catch {
+    // fall through to the placeholder
+  }
+  return {
+    unreadable: true,
+    grant: {
+      version: "unreadable",
+      grant_id: row.grant_id,
+      issued_at: row.issued_at,
+      subject: { id: row.subject_id },
+      client: { client_id: row.client_id },
+      source: { kind: "connector", id: row.source_id },
+      source_declaration: { version: row.declaration_version },
+      purpose_code: "",
+      access_mode: row.access_mode as Grant["access_mode"],
+      streams: [],
+    },
+  };
+}
 
 /** A grant with each stream's instance ids replaced through `handles`. */
 export function translateGrantInstances(
@@ -278,6 +341,8 @@ export function newOpaqueToken(prefix: string): string {
 
 export interface StoredGrant {
   grant: Grant;
+  /** The stored grant document could not be read; `grant` is a placeholder. */
+  unreadable?: true;
   subjectId: string;
   clientId: string;
   reviewDigest: string;
@@ -405,11 +470,15 @@ interface GrantRow {
   subject_id: string;
   client_id: string;
   grant_json: string;
+  source_id: string;
+  declaration_version: string;
+  access_mode: string;
   issued_at: string;
   expires_at: string | null;
   revoked_at: string | null;
   consumed_at: string | null;
   review_digest: string;
+  grant_integrity: string | null;
 }
 
 /**
@@ -425,9 +494,37 @@ export function initializePdppAuthStore(
     anchor?: { path: string; io: AnchorIo };
     pendingJournal?: { path: string; io: PendingJournalIo };
     now?: () => Date;
+    /**
+     * 32-byte key deriving pairwise identifiers, held by the caller outside
+     * the restorable authorization database. Without it, existing pairwise
+     * assignments are still readable but assigning a new one is refused.
+     */
+    pairwiseKey?: Uint8Array;
   } = {},
 ): PdppAuthStore {
+  // Whether the integrity table predates this open decides the legacy
+  // migration below: grants written before it existed have no value to
+  // check against, so they are sealed once, here, rather than refused
+  // (which would revoke every existing grant on upgrade). Once the table
+  // exists, a missing value is corruption and the grant is refused.
+  const integrityTableExisted =
+    db
+      .prepare(
+        "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'pdpp_grant_integrity'",
+      )
+      .get() !== undefined;
   db.exec(SCHEMA_SQL);
+  if (!integrityTableExisted) {
+    const legacy = db
+      .prepare("SELECT grant_id, grant_json FROM pdpp_grants")
+      .all() as { grant_id: string; grant_json: string }[];
+    const seal = db.prepare(
+      "INSERT OR IGNORE INTO pdpp_grant_integrity (grant_id, integrity) VALUES (?, ?)",
+    );
+    for (const row of legacy) {
+      seal.run(row.grant_id, sha256Hex(row.grant_json));
+    }
+  }
 
   // Additive column migration. `CREATE TABLE IF NOT EXISTS` above does not
   // alter an existing table, so a database created before `document` existed
@@ -496,7 +593,13 @@ export function initializePdppAuthStore(
     options.pendingJournal?.io,
   );
   const now = options.now ?? (() => new Date());
-  const store = new PdppAuthStore(db, history, journal, now);
+  const store = new PdppAuthStore(
+    db,
+    history,
+    journal,
+    now,
+    options.pairwiseKey,
+  );
   // F1/F3: a current history whose anchor lags the database owes an advance,
   // written now (or before the next acknowledgement).
   history.catchUp(now().toISOString());
@@ -527,7 +630,11 @@ export class PdppAuthStore {
       null,
     ),
     private readonly now: () => Date = () => new Date(),
+    private readonly pairwiseKey?: Uint8Array,
   ) {
+    if (pairwiseKey !== undefined && pairwiseKey.byteLength !== 32) {
+      throw new Error("pairwiseKey must be 32 bytes");
+    }
     this.lifecycle = new LifecycleRecords(db, history);
     history.setEvidenceProvider((now) => this.anchorEvidence(new Date(now)));
   }
@@ -700,10 +807,34 @@ export class PdppAuthStore {
   // -- pairwise identifiers (AS item 29) -----------------------------------
 
   /**
+   * Derive a pairwise value from the key held outside this database.
+   * Domain-separated and length-prefixed, so no two distinct tuples can
+   * encode to the same message. Without the key this refuses rather than
+   * minting a random value a database restore could silently replace.
+   */
+  private derivePairwiseId(
+    prefix: string,
+    domain: string,
+    parts: readonly string[],
+  ): string {
+    if (!this.pairwiseKey) throw new PairwiseKeyUnavailableError();
+    const encoder = new TextEncoder();
+    const message = [
+      domain,
+      ...parts.map((part) => `${encoder.encode(part).byteLength}:${part}`),
+    ].join("\0");
+    const digest = hmacSha256(this.pairwiseKey, encoder.encode(message));
+    return `${prefix}_${encodeBase64Url(digest)}`;
+  }
+
+  /**
    * The pairwise `subject.id` for this subject and client, assigning one on
    * first use. Idempotent: the same pair always yields the same value, and a
-   * value is never given to another pair (UNIQUE). The value is 32 random
-   * bytes, so it carries nothing a client could reverse.
+   * value is never given to another pair (UNIQUE). A row already stored
+   * wins, so identifiers assigned before derivation existed never change;
+   * a new value is derived from the key held outside this database, so a
+   * restore that loses the row re-derives the identical value instead of
+   * minting a different one. It carries nothing a client could reverse.
    */
   pairwiseSubjectId(
     subjectId: string,
@@ -712,10 +843,14 @@ export class PdppAuthStore {
   ): string {
     const existing = this.findPairwiseSubjectId(subjectId, clientId);
     if (existing) return existing;
+    const pairwiseId = this.derivePairwiseId(
+      "pws",
+      "pdpp-pairwise-subject-v1",
+      [subjectId, clientId],
+    );
     return this.commit(() => {
       const raced = this.findPairwiseSubjectId(subjectId, clientId);
       if (raced) return raced;
-      const pairwiseId = `pws_${encodeBase64Url(globalThis.crypto.getRandomValues(new Uint8Array(32)))}`;
       const at = now.toISOString();
       this.db
         .prepare(
@@ -748,6 +883,18 @@ export class PdppAuthStore {
     const missing = [...new Set(instances)].filter(
       (i) => this.findInstanceHandle(subjectId, clientId, i) === null,
     );
+    // Derive every new handle before writing any: without the key this
+    // refuses up front, and a restore re-derives the same handles.
+    const derived = new Map(
+      missing.map((instance) => [
+        instance,
+        this.derivePairwiseId("pwi", "pdpp-pairwise-instance-v1", [
+          subjectId,
+          clientId,
+          instance,
+        ]),
+      ]),
+    );
     if (missing.length > 0) {
       this.commit(() => {
         const at = now.toISOString();
@@ -764,7 +911,7 @@ export class PdppAuthStore {
               subjectId,
               clientId,
               instance,
-              `pwi_${encodeBase64Url(globalThis.crypto.getRandomValues(new Uint8Array(32)))}`,
+              derived.get(instance)!,
               at,
             );
           assigned++;
@@ -845,6 +992,96 @@ export class PdppAuthStore {
     return out;
   }
 
+  /**
+   * Whether the persisted consent evidence and pairwise bindings of a grant
+   * can be interpreted (spec-core §7 Version layering: unreadable state is
+   * rejected, not rebuilt). Evidence that exists but is not a JSON object, or
+   * a pairwise grant with a missing or empty handle for one of its instances,
+   * is unreadable.
+   */
+  persistedBindingsReadable(stored: StoredGrant): boolean {
+    const row = this.db
+      .prepare(
+        "SELECT consent_evidence_json FROM pdpp_grants WHERE grant_id = ?",
+      )
+      .get(stored.grant.grant_id) as
+      { consent_evidence_json: string | null } | undefined;
+    if (!row) return false;
+    if (row.consent_evidence_json === null) return true;
+    let evidence: unknown;
+    try {
+      evidence = JSON.parse(row.consent_evidence_json);
+    } catch {
+      return false;
+    }
+    if (typeof evidence !== "object" || evidence === null) return false;
+    if (Array.isArray(evidence)) return false;
+    if ((evidence as Record<string, unknown>).instance_handles !== "pairwise")
+      return true;
+    for (const stream of stored.grant.streams)
+      for (const instance of stream.instance_ids) {
+        const handle = this.findInstanceHandle(
+          stored.subjectId,
+          stored.clientId,
+          instance,
+        );
+        if (!handle) return false;
+      }
+    return true;
+  }
+
+  /**
+   * Whether an access token's family link is consistent with its grant:
+   * a continuous grant's client token carries a family, and any family it
+   * carries exists and belongs to the same grant. Minted together, never
+   * rechecked before this (spec-core §7: an unlinked family needs fresh
+   * consent).
+   */
+  accessTokenFamilyLinked(
+    record: { grantId: string | null; familyId: string | null },
+    grant: Grant,
+  ): boolean {
+    if (record.familyId === null) return grant.access_mode !== "continuous";
+    const family = this.db
+      .prepare("SELECT grant_id FROM pdpp_refresh_families WHERE family_id = ?")
+      .get(record.familyId) as { grant_id: string } | undefined;
+    return family !== undefined && family.grant_id === grant.grant_id;
+  }
+
+  /**
+   * The family a refresh token is filed under, read without rotating it.
+   * `linked` is false when the family record is missing, or when an access
+   * token of the family names a different grant than the family does: the
+   * refresh must then be refused so the link is not rebuilt without consent.
+   */
+  peekRefreshToken(
+    presented: string,
+  ): { familyId: string; grantId: string | null; linked: boolean } | null {
+    const row = this.db
+      .prepare(
+        `SELECT t.family_id, f.grant_id
+         FROM pdpp_refresh_tokens t
+         LEFT JOIN pdpp_refresh_families f ON f.family_id = t.family_id
+         WHERE t.token_hash = ?`,
+      )
+      .get(hashToken(presented)) as
+      { family_id: string; grant_id: string | null } | undefined;
+    if (!row) return null;
+    if (row.grant_id === null)
+      return { familyId: row.family_id, grantId: null, linked: false };
+    const foreign = this.db
+      .prepare(
+        `SELECT 1 FROM pdpp_access_tokens
+         WHERE family_id = ? AND (grant_id IS NULL OR grant_id <> ?) LIMIT 1`,
+      )
+      .get(row.family_id, row.grant_id);
+    return {
+      familyId: row.family_id,
+      grantId: row.grant_id,
+      linked: foreign === undefined,
+    };
+  }
+
   /** The grant document as the client receives it (pairwise handles). */
   clientGrantView(stored: StoredGrant): Grant {
     const handles = this.clientInstanceHandles(stored);
@@ -875,6 +1112,7 @@ export class PdppAuthStore {
   }): void {
     const { grant } = input;
     this.commit(() => {
+      const grantJson = JSON.stringify(grant);
       this.db
         .prepare(
           `INSERT INTO pdpp_grants
@@ -890,12 +1128,19 @@ export class PdppAuthStore {
           grant.source.id,
           grant.source_declaration.version,
           grant.access_mode,
-          JSON.stringify(grant),
+          grantJson,
           grant.issued_at,
           grant.expires_at ?? null,
           input.reviewDigest,
           input.consentEvidence ? JSON.stringify(input.consentEvidence) : null,
         );
+      // Seal the exact stored document in the same transaction, so a grant
+      // never exists without the value its readers verify against.
+      this.db
+        .prepare(
+          "INSERT INTO pdpp_grant_integrity (grant_id, integrity) VALUES (?, ?)",
+        )
+        .run(grant.grant_id, sha256Hex(grantJson));
       // L1824: grant issuance and grant_id assignment are recorded events.
       this.history.append(
         "grant_issued",
@@ -1287,13 +1532,23 @@ export class PdppAuthStore {
       .run(error.slice(0, 500), now.toISOString(), grantId);
   }
 
-  getGrant(grantId: string): StoredGrant | null {
-    const row = this.db
-      .prepare("SELECT * FROM pdpp_grants WHERE grant_id = ?")
-      .get(grantId) as GrantRow | undefined;
-    if (!row) return null;
+  /**
+   * A stored grant row, verified. Returns null when the document fails its
+   * integrity check (altered or corrupted on disk, or missing seal): such a
+   * grant is invalid and must be refused exactly as a revoked or unknown
+   * grant is, never accepted wider than approved. A sealed document that is
+   * not a JSON object stays visible as an unreadable placeholder so the owner
+   * can still end it.
+   */
+  private storedGrantFromRow(row: GrantRow): StoredGrant | null {
+    if (!row.grant_integrity || sha256Hex(row.grant_json) !== row.grant_integrity) {
+      return null;
+    }
+    const { grant, unreadable } = grantFromRow(row);
+    if (grant.grant_id !== row.grant_id) return null;
     return {
-      grant: JSON.parse(row.grant_json) as Grant,
+      grant,
+      ...(unreadable && { unreadable: true as const }),
       subjectId: row.subject_id,
       clientId: row.client_id,
       reviewDigest: row.review_digest,
@@ -1304,12 +1559,26 @@ export class PdppAuthStore {
     };
   }
 
+  getGrant(grantId: string): StoredGrant | null {
+    const row = this.db
+      .prepare(
+        `SELECT g.*, i.integrity AS grant_integrity FROM pdpp_grants g
+         LEFT JOIN pdpp_grant_integrity i ON i.grant_id = g.grant_id
+         WHERE g.grant_id = ?`,
+      )
+      .get(grantId) as GrantRow | undefined;
+    if (!row) return null;
+    return this.storedGrantFromRow(row);
+  }
+
   /** Every grant, for history re-establishment only. */
   listAllGrants(): StoredGrant[] {
     const rows = this.db
       .prepare("SELECT grant_id FROM pdpp_grants ORDER BY issued_at")
       .all() as { grant_id: string }[];
-    return rows.map((r) => this.getGrant(r.grant_id)!);
+    return rows
+      .map((r) => this.getGrant(r.grant_id))
+      .filter((g): g is StoredGrant => g !== null);
   }
 
   /**
@@ -1362,19 +1631,14 @@ export class PdppAuthStore {
   listGrantsForSubject(subjectId: string): StoredGrant[] {
     const rows = this.db
       .prepare(
-        "SELECT * FROM pdpp_grants WHERE subject_id = ? ORDER BY issued_at DESC",
+        `SELECT g.*, i.integrity AS grant_integrity FROM pdpp_grants g
+         LEFT JOIN pdpp_grant_integrity i ON i.grant_id = g.grant_id
+         WHERE g.subject_id = ? ORDER BY g.issued_at DESC`,
       )
       .all(subjectId) as GrantRow[];
-    return rows.map((row) => ({
-      grant: JSON.parse(row.grant_json) as Grant,
-      subjectId: row.subject_id,
-      clientId: row.client_id,
-      reviewDigest: row.review_digest,
-      issuedAt: row.issued_at,
-      expiresAt: row.expires_at,
-      revokedAt: row.revoked_at,
-      consumedAt: row.consumed_at,
-    }));
+    return rows
+      .map((row) => this.storedGrantFromRow(row))
+      .filter((g): g is StoredGrant => g !== null);
   }
 
   /**

@@ -38,6 +38,8 @@ export function toStreamDeclarations(
     // §8 owner metadata reports current views. The retained snapshot's
     // views are source-level field lists; each applies to a stream through
     // the fields the stream declares, as at issuance (selection.ts).
+    ...(stream.query && { query: stream.query }),
+    ...(stream.relationships && { relationships: stream.relationships }),
     views: (snapshot.views ?? [])
       .map((view) => ({
         id: view.name,

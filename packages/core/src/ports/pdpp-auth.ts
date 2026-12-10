@@ -102,7 +102,15 @@ export type PdppInactiveReason =
    * the locked v0.1.0 shape. AS item 21: rejected before use; fresh consent
    * is required.
    */
-  | "unsupported_legacy_shape";
+  | "unsupported_legacy_shape"
+  /**
+   * The issuer confirmed the grant, but this server cannot bind it to a
+   * local instance (separated-instance binding fault). Refused as
+   * grant_invalid, not as an inactive token.
+   */
+  | "grant_invalid"
+  /** Grant major this build does not support; RS answers 400. */
+  | "unsupported_version";
 
 export interface PdppTokenContext {
   active: boolean;

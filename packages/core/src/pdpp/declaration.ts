@@ -15,10 +15,13 @@
  * authority over this source" are different questions.
  */
 
+// The npm alias keeps this dialect separate from legacy validators using Ajv 6.
+import { Ajv2020 } from "ajv2020/dist/2020.js";
 import { sha256Hex } from "./crypto.js";
 import type {
   DeclarationSnapshot,
   DeclaredDisplay,
+  DeclaredView,
   DeclaredFieldDisplay,
   SourceKind,
 } from "./types.js";
@@ -28,6 +31,7 @@ import {
   validateLanguageMap,
   type LanguageMap,
 } from "./language.js";
+import { declaredTimeType } from "./time.js";
 
 export { MAX_DECLARATION_BYTES };
 export const MAX_REDIRECTS = 3;
@@ -288,7 +292,38 @@ function metaValidateSchema(schema: unknown): string | null {
     return `schema declares $schema '${String(dialect)}', but §5 fixes the dialect at ${SCHEMA_DIALECT}`;
   }
 
-  return findRemoteReference(schema);
+  const remote = findRemoteReference(schema);
+  if (remote) return remote;
+
+  // The dialect and reference checks alone accept a schema whose own
+  // keywords are ill-typed — `maxProperties: "2"`, a numeric `title` — a
+  // shape no consumer can interpret the same way twice. Meta-validate
+  // against the draft 2020-12 metaschema itself, which fixes the type of
+  // every known keyword, recursively through subschemas. `strict: false`
+  // keeps unknown keywords and formats as annotations, matching record
+  // validation, so an extension keyword is not a refusal. A fresh instance
+  // lets separate declarations reuse the same `$id`.
+  const ajv = new Ajv2020({
+    allErrors: false,
+    strict: false,
+    validateFormats: false,
+  });
+  let valid: boolean;
+  try {
+    valid = ajv.validateSchema(schema) === true;
+  } catch (err) {
+    return `schema is not a valid draft 2020-12 schema: ${
+      err instanceof Error ? err.message : String(err)
+    }`;
+  }
+  if (!valid) {
+    const [error] = ajv.errors ?? [];
+    const where = error?.instancePath ? ` at ${error.instancePath}` : "";
+    return `schema is not a valid draft 2020-12 schema${where}: ${
+      error?.message ?? "does not match the metaschema"
+    }`;
+  }
+  return null;
 }
 
 /**
@@ -526,6 +561,39 @@ function readDeclaredFieldDisplay(
     if (Object.keys(entry).length > 0) out[field] = entry;
   }
   return Object.keys(out).length > 0 ? out : undefined;
+}
+
+/**
+ * §5 `streams[].views`, projected onto `DeclaredView`: the declaration keys
+ * each view by `id`, which becomes the view's `name` (a legacy `name` is
+ * accepted too). Entries without a usable identifier or field list are
+ * dropped rather than kept as views no request could resolve — keeping one
+ * would turn a malformed declaration entry into a crash at lookup time.
+ * Absence stays absence, like `display`.
+ */
+function readDeclaredViews(
+  value: unknown,
+): { views: DeclaredView[] } | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const views: DeclaredView[] = [];
+  for (const raw of value) {
+    if (typeof raw !== "object" || raw === null) continue;
+    const { id, name, fields } = raw as {
+      id?: unknown;
+      name?: unknown;
+      fields?: unknown;
+    };
+    const viewName =
+      typeof id === "string" && id.length > 0
+        ? id
+        : typeof name === "string" && name.length > 0
+          ? name
+          : undefined;
+    if (viewName === undefined || !Array.isArray(fields)) continue;
+    if (!fields.every((f) => typeof f === "string")) continue;
+    views.push({ name: viewName, fields: fields as string[] });
+  }
+  return views.length > 0 ? { views } : undefined;
 }
 
 /** A value that passed `validateDisplayLanguages` as a language map. */
@@ -894,6 +962,18 @@ export function parseDeclaration(
     // Absence stays legal — §5: "Streams that cannot define a stable
     // `consent_time_field` simply omit it."
     if (
+      s.consent_time_field !== undefined &&
+      typeof s.consent_time_field !== "string"
+    ) {
+      return {
+        ok: false,
+        failure: {
+          code: "invalid_document",
+          message: `stream '${s.name}' declares a non-string consent_time_field`,
+        },
+      };
+    }
+    if (
       typeof s.consent_time_field === "string" &&
       !fields.includes(s.consent_time_field)
     ) {
@@ -902,6 +982,29 @@ export function parseDeclaration(
         failure: {
           code: "invalid_document",
           message: `stream '${s.name}' names consent_time_field '${s.consent_time_field}', which its schema does not declare`,
+        },
+      };
+    }
+
+    // Naming a declared field is not enough: the field must actually hold
+    // dates or date-times, or a `time_range` bound is evaluated against
+    // values that cannot be ordered against it. Only checked when a schema
+    // is present — the internal flat shape carries a field list and no
+    // property definitions to check a format against (cf. the schema
+    // meta-validation below).
+    if (
+      typeof s.consent_time_field === "string" &&
+      s.schema !== undefined &&
+      declaredTimeType({
+        consent_time_field: s.consent_time_field,
+        schema: s.schema as Record<string, unknown>,
+      }) === undefined
+    ) {
+      return {
+        ok: false,
+        failure: {
+          code: "invalid_document",
+          message: `stream '${s.name}' names consent_time_field '${s.consent_time_field}', which is not declared as a string with format date or date-time`,
         },
       };
     }
@@ -1053,12 +1156,24 @@ export function parseDeclaration(
       }),
       primary_key: s.primary_key as string[],
       // Carried verbatim from the normative declaration so §8 metadata can
-      // report record shape and selection capability without a second lookup.
+      // report record shape, selection and query capability, and declared
+      // relationships without a second lookup.
       ...(typeof s.schema === "object" && s.schema !== null
         ? { schema: s.schema as Record<string, unknown> }
         : {}),
       ...(typeof s.selection === "object" && s.selection !== null
         ? { selection: s.selection as Record<string, unknown> }
+        : {}),
+      // §5 `streams[].views`: kept on the stream that declares them.
+      // Dropping them left a preset expansion naming such a view refused
+      // at review as an undefined view, even though the declaration the
+      // owner consented to defines it.
+      ...(readDeclaredViews(s.views) ?? {}),
+      ...(typeof s.query === "object" && s.query !== null && !Array.isArray(s.query)
+        ? { query: s.query as Record<string, unknown> }
+        : {}),
+      ...(Array.isArray(s.relationships)
+        ? { relationships: s.relationships as unknown[] }
         : {}),
     });
   }
@@ -1067,7 +1182,8 @@ export function parseDeclaration(
   // That is a declaration-acceptance failure, not deferred to issuance.
   const presets = Array.isArray(doc.selection_presets)
     ? (doc.selection_presets as Array<{
-        name: string;
+        id?: string;
+        name?: string;
         streams: Array<{ name: string }>;
       }>)
     : undefined;
@@ -1080,7 +1196,7 @@ export function parseDeclaration(
             ok: false,
             failure: {
               code: "invalid_document",
-              message: `selection preset '${preset.name}' names stream '${stream.name}' more than once`,
+              message: `selection preset '${preset.id ?? preset.name}' names stream '${stream.name}' more than once`,
             },
           };
         }

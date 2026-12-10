@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import Database from "better-sqlite3";
@@ -32,14 +32,24 @@ vi.mock("better-sqlite3", async (importOriginal) => {
 });
 
 const sourceId = "https://example.invalid/witness";
+const owner = "0x" + "cd".repeat(20);
 async function fixture(
-  run: (paths: { dbPath: string; declarationsDbPath: string }) => Promise<void>,
+  run: (paths: {
+    dbPath: string;
+    declarationsDbPath: string;
+    owner: string;
+  }) => Promise<void>,
 ) {
   const root = mkdtempSync(join(tmpdir(), "witness-close-precedence-"));
   const dbPath = join(root, "records.sqlite");
   const declarationsDbPath = join(root, "declarations.sqlite");
   faults.attempted.length = 0;
   try {
+    mkdirSync(join(root, "account-mode"));
+    writeFileSync(
+      join(root, "account-mode", `${owner}.json`),
+      JSON.stringify({ answer: "off", generation: 0, receivedAt: 0 }),
+    );
     const records = new Database(dbPath);
     try {
       createSqliteRecordStore(records);
@@ -64,7 +74,7 @@ async function fixture(
       declarations.close();
     }
     faults.closePath = declarationsDbPath;
-    await run({ dbPath, declarationsDbPath });
+    await run({ dbPath, declarationsDbPath, owner });
     expect(faults.attempted).toEqual([declarationsDbPath, dbPath]);
   } finally {
     faults.closePath = "";

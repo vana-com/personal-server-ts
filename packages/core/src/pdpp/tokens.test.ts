@@ -587,6 +587,18 @@ describe("§9 AS item 21 — persisted pre-lock state is rejected on every path"
     );
   });
 
+  it("reports an unsupported grant major as unsupported_version", () => {
+    const { grant, code } = seedGrant("continuous");
+    const issued = redeem(code);
+    if (!issued.ok) throw new Error("setup");
+    rewriteGrant(grant.grant_id, (g) => {
+      g.version = "1.0.0";
+    });
+    expect(tokens.resolveToken(issued.issued.access_token).inactiveReason).toBe(
+      "unsupported_version",
+    );
+  });
+
   it("treats mixed-shape streams as pre-lock and empty floors as locked", () => {
     const mixed = seedGrant("continuous", {
       streams: [

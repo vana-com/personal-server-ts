@@ -256,7 +256,10 @@ export async function createPdppAuthDeps(
     );
   }
 
-  const tokens = new PdppTokenService(store, { clock: now });
+  const tokens = new PdppTokenService(store, {
+    clock: now,
+    accessTokenTtlSeconds: config.pdpp.accessTokenTtlSeconds,
+  });
   const sessions = new AuthorizationSessionStore();
   const subjectId = options.serverOwner.toLowerCase();
 
@@ -289,6 +292,7 @@ export async function createPdppAuthDeps(
     // resolves its origin late still advertises the live one.
     issuer: options.serverOrigin,
     protocolProfile: config.pdpp.protocolProfile,
+    accountUrl: config.accountUrl,
     // The records bootstrap replaces this with a live registry lookup once
     // the shared SQLite store is available. Until then, no connection is
     // eligible for consent.
@@ -334,6 +338,9 @@ export async function createPdppAuthDeps(
             client_id: registered.clientId,
             redirect_uris: registered.redirectUris,
             ...(identity && { identity }),
+            ...(registered.clientSecret !== undefined && {
+              client_secret: registered.clientSecret,
+            }),
           }
         : null;
     },
