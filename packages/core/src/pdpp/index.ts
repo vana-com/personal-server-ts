@@ -236,6 +236,7 @@ export type {
 
 export {
   deleteStatements,
+  DURABILITY_STATEMENT,
   finalReviewHeldDataStatements,
   keepStatement,
   narrowingStatements,
