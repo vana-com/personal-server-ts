@@ -400,6 +400,8 @@ export function vanaFieldRefusalFixture(config: VanaBlobHttpConfig, http: Fetch 
       frozenFields: strings(grantedStream.fields),
       grant: issued(granted),
       grantedField: GRANTED_FIELD,
+      // The fixture stream lives in the blobhttp source; the default owner token covers another source.
+      ownerToken: () => mintOwnerToken(base, config.ownerBootstrapToken, VANA_BLOBHTTP_SOURCE_ID, http),
       recordId,
       stageSchema,
       stream: VANA_FIELD_REFUSAL_STREAM,
