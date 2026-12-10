@@ -418,6 +418,8 @@ export function vanaPassiveOperatorEvidence(
       const nextCursor = typeof body.next_cursor === "string" ? body.next_cursor : undefined;
       const nextToken = typeof body.next_changes_since === "string" ? body.next_changes_since : undefined;
       const rows = answer.status === 200 && Array.isArray(body.data) ? body.data.map((row) => rowOf(row, stream)) : undefined;
+      const failure = answer.status !== 200 && typeof body.error === "object" && body.error !== null ? object(body.error) : undefined;
+      const errorCode = typeof failure?.code === "string" ? failure.code : undefined;
       if (nextToken) {
         checkpoints.push(nextToken);
       }
@@ -429,6 +431,7 @@ export function vanaPassiveOperatorEvidence(
           checkpointSha256: sha256(checkpoint),
           ...(cursor ? { cursorSha256: sha256(cursor) } : {}),
           status: answer.status,
+          ...(failure ? { error: errorCode !== undefined ? { code: errorCode } : {} } : {}),
           ...(hasMore !== undefined ? { hasMore } : {}),
           ...(nextToken ? { nextCheckpointSha256: sha256(nextToken) } : {}),
           ...(nextCursor ? { nextCursorSha256: sha256(nextCursor) } : {}),
@@ -513,13 +516,17 @@ export function vanaPassiveOperatorEvidence(
         }
       }
     });
-    if (!(unchangedPage && original.token)) {
+    // A session that ends in 410 after the delete is an answer, not a failure: keep its pages, leave `next` empty, and
+    // let the fresh session from beginning below show the state after it.
+    const [, refused] = original.pages;
+    const expired = original.pages.length === 2 && refused?.status === 410 && entries.length > 0;
+    if (!(unchangedPage && (original.token || expired))) {
       failures.push(
         `withheldRecord.${variant}: the session read across the delete gave no next_changes_since (page statuses ${statuses(original.pages)}; delete answered ${entries.length > 0 ? "204" : "other than 204"})`
       );
       return;
     }
-    const next = await session(original.token, undefined, true);
+    const next = original.token ? await session(original.token, undefined, true) : { pages: [] as Page[] };
     const current = await session("beginning");
     const through = await stamp();
     return {
