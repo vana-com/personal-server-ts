@@ -16,10 +16,13 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { UnsupportedAuthStateError } from "./auth-state.js";
 import { sha256Hex } from "./crypto.js";
-import { hasUnsupportedGrantMajor } from "./types.js";
 import { AUTHORIZATION_CODE_TTL_SECONDS, PdppTokenService } from "./tokens.js";
 import { openPdppAuthStore, type PdppAuthStore } from "./store.js";
-import { PDPP_GRANT_VERSION, type Grant } from "./types.js";
+import {
+  hasUnsupportedGrantMajor,
+  PDPP_GRANT_VERSION,
+  type Grant,
+} from "./types.js";
 
 const REDIRECT = "https://app.example.com/callback";
 const UNKNOWN_VERSIONS = ["9.9.9", "0.0.1", "0.1.0-unknown", ""];
