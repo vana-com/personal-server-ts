@@ -83,6 +83,7 @@ test("introspection asks with the owner token of the source the token under test
   });
   const { tokens } = vanaFamilies(config, http);
   assert.ok(tokens);
+  assert.ok(tokens.request);
   const authorization = new URL("http://ps.test/pdpp/v1/authorize");
   authorization.searchParams.set(
     "authorization_details",
