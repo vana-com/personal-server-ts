@@ -31,6 +31,7 @@ export const DISPOSABLE_DECLARATION_CASES: ReadonlySet<string> = new Set([
   "8.12-29/owner-list-uses-current-cursor-field",
   "RS-7/owner-sync-eligibility-follows-session-fields-and-view",
   "7-1387-5/read-follows-issued-fields-after-preset-change",
+  "AS-16a/authorization-family-retained-declaration-through-issuance",
 ]);
 
 const urlOf = (input: Parameters<Fetch>[0]): string =>
