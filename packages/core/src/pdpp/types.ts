@@ -402,15 +402,27 @@ export interface DeclaredStream {
   schema?: Record<string, unknown>;
   /** Declared selection capabilities, e.g. `{ fields: true, resources: false }`. */
   selection?: Record<string, unknown>;
+  /**
+   * §5 `streams[].views`: named field subsets declared on this stream,
+   * keyed by `id` in the declaration (kept as the view's `name` here).
+   * A request naming one of these views resolves against this stream
+   * first, before any top-level `views` entry of the same name.
+   */
+  views?: DeclaredView[];
 }
 
 export interface DeclaredView {
   name: string;
+  /** Declaration-authored identifier (`streams[].views[].id`), when kept. */
+  id?: string;
   fields: string[];
 }
 
 export interface DeclaredPreset {
-  name: string;
+  /** Core L782: a preset is identified by `id`; requests name that id. */
+  id?: string;
+  /** Legacy identifier, matched only when no preset carries the id. */
+  name?: string;
   streams: StreamRequest[];
 }
 
