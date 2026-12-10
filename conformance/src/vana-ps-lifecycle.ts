@@ -748,6 +748,7 @@ function fixtureFor(process: VanaClockProcess, config: VanaPsConfig & { readonly
   const ownerHistory = {
     ...history,
     databaseOnlyRestore: vanaDatabaseOnlyRestore({ ownerGet, process }),
+    ...(programmatic.historyCurrency && { historyCurrency: programmatic.historyCurrency }),
     captures: { ...history.captures, endpoints: { ...programmatic.captures?.endpoints, ...history.captures?.endpoints } },
     endingSurfaces: [...programmatic.endingSurfaces, ...history.endingSurfaces],
   };
