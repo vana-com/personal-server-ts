@@ -1199,7 +1199,8 @@ export function vanaSelectionFixture(
             }
             let review = initial;
             let shown = initial.shown;
-            if (!choiceIsReview(choice, initial.shown)) {
+            // No choice: the owner approves the review as presented, the ordinary path with no optional narrowing.
+            if (choice !== undefined && !choiceIsReview(choice, initial.shown)) {
               // Account's consent page offers narrowing (optional streams, fields, time bounds): the owner's choice
               // is made on it, and the review that comes back is the one the server resolved for that choice.
               const ownerChoice = ownerChoiceFor(choice, initial.shown);
