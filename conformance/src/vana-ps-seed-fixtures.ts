@@ -15,7 +15,7 @@
 
 import type {
   IssuedGrant,
-  MultiInstanceFixture,
+  MultiInstanceFixtureWithOwnerScope,
   SparseProjectionFixture,
 } from "@pdpp/conformance-suite";
 import { adapterStep, ProductAnswer } from "@pdpp/conformance-suite";
@@ -215,6 +215,15 @@ function createSeed(config: VanaSeedConfig, http: Fetch) {
       }
     }
     return true;
+  };
+
+  /** One owner DELETE of one record, through the ordinary owner route. True when the product answers success. */
+  const remove = async (token: string, stream: string, instance: string, id: string): Promise<boolean> => {
+    const response = await http(
+      `${base}/v1/streams/${stream}/records/${encodeURIComponent(id)}?${new URLSearchParams({ instance_id: instance })}`,
+      { method: "DELETE", headers: { authorization: `Bearer ${token}` } }
+    );
+    return response.ok;
   };
 
   /** The stored data of one record as the owner reads it, or undefined when the read does not return one. */
@@ -581,7 +590,7 @@ function createSeed(config: VanaSeedConfig, http: Fetch) {
    * equal values across the two, and a few records with no cursor. The `records` list is what this fixture wrote,
    * never read back.
    */
-  const issueMultiInstanceGrant = async (): Promise<MultiInstanceFixture | null> => {
+  const issueMultiInstanceGrant = async (): Promise<MultiInstanceFixtureWithOwnerScope | null> => {
     const owner = await sourceOwner();
     const first = owner ? await openInstance(owner, "Multi-instance fixture 1") : null;
     const second = owner ? await openInstance(owner, "Multi-instance fixture 2") : null;
@@ -616,6 +625,14 @@ function createSeed(config: VanaSeedConfig, http: Fetch) {
         return null;
       }
     }
+    // The seed source's owner token covers both connections whether or not a client grant can list them together; the
+    // connections are ones this fixture registered, and the source holds only fixture connections.
+    const ownerScope = {
+      disposable: true as const,
+      instanceIds: [first.id, second.id] as [string, string],
+      records: written.map(({ id, connection }) => ({ id, instanceId: connection })),
+      token: owner,
+    };
     const arranged = await issueClientOrEach(owner, [first, second], ["id", "label", "event_at"]);
     if (arranged.each) {
       // The server does not issue fan-in: the first connection's own grant, on its own records, stands for the
@@ -631,6 +648,7 @@ function createSeed(config: VanaSeedConfig, http: Fetch) {
         fanInRefused: true as const,
         grant: issued(only),
         instanceIds: only.handles,
+        ownerScope,
         records: own.map(({ id, cursor }) => ({ id, instanceId: only.handles[0] as string, cursor })),
         sortField: typeof own_sort === "string" ? own_sort : null,
         stream: VANA_SEED_STREAM,
@@ -645,6 +663,7 @@ function createSeed(config: VanaSeedConfig, http: Fetch) {
       cursorField: "event_at",
       grant: issued(client),
       instanceIds: client.handles,
+      ownerScope,
       records: written.map(({ id, connection, cursor }) => ({ id, instanceId: client.handleOf.get(connection) as string, cursor })),
       sortField: typeof sortField === "string" ? sortField : null,
       stream: VANA_SEED_STREAM,
@@ -659,7 +678,7 @@ function createSeed(config: VanaSeedConfig, http: Fetch) {
       singleInstanceOwnerReadFixture,
       sparseProjectionFixture,
     },
-    kit: { frozen, ingest, issueClient, issued, openInstance, sourceOwner },
+    kit: { frozen, ingest, issueClient, issued, openInstance, remove, sourceOwner },
   };
 }
 

@@ -30,8 +30,9 @@ test("the lifecycle deployment declares the issuance paths the token endpoint do
 });
 
 test("the lifecycle deployment declares only the restore paths the product's durability statement says it detects", () => {
-  // docs/pdpp-durability-statement.md: a whole-storage-root restore is undetected; losing the log suffix or the anchor is detected.
-  assert.deepEqual(vanaLifecycleDeployment().detectedRestorePaths, ["history-loss"]);
+  // docs/pdpp-durability-statement.md: a whole-storage-root restore is undetected; putting back pdpp-auth.db alone from an older
+  // copy, losing the log suffix or losing the anchor is detected. The kit performs the database-only restore.
+  assert.deepEqual(vanaLifecycleDeployment().detectedRestorePaths, ["history-loss", "database-only"]);
 });
 
 test("the disposable fixture refuses clock changes and uses the new boot credential after restart", async () => {

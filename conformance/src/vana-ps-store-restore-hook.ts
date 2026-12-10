@@ -1,26 +1,25 @@
 // Copyright The PDP-Connect Contributors
 // SPDX-License-Identifier: Apache-2.0
 //
-// Operator control: stop the disposable server, put back an earlier whole copy of its data directory, start it.
+// Operator control: stop the disposable server, put back an earlier copy of its authorization database, start it.
 // Any operator of any product can do this, so it is an ordinary kit member. Nothing here touches product code.
 //
-// The declared procedure is: "stop, replace the whole data directory with a whole backup taken while stopped,
-// start". Nothing else counts as a restore. A snapshot stops the throwaway Personal Server, copies the entire
-// data directory (every file and subdirectory) to a place outside it, and starts the server again so the test
-// goes on. A restore stops the server, empties the data directory completely, copies the whole backup back, and
-// starts it again. No file is chosen, no content is edited, and no file from the newer point survives, so the
-// restored directory is one point in time. The same holds for a stale replica: it is only ever a whole-store copy.
-//
-// The data directory also holds the clock file, the owner key and the port record. They come back with the
-// backup, which is a backup of the same server: the same owner at the same address.
+// This is the declared database-only restore: "Restoring pdpp-auth.db alone from an older file copy or backup, while
+// the anchor file stays current" (docs/pdpp-durability-statement.md, "Paths the mechanism detects"). A snapshot stops
+// the throwaway Personal Server, copies pdpp-auth.db and whichever of its -wal and -shm files exist to a place outside
+// the data directory, and starts the server again so the case goes on. A restore stops the server, puts those files
+// back (a sidecar the copy did not have is removed, so no newer sidecar stays beside the older file), and starts it.
+// The anchor file, the owner key and every other file are neither read nor touched. No clock moves and nothing is edited.
+// A whole data directory restore is not performed here: the product lists that path as one its mechanism does not detect.
 //
 // The hook arranges state and observes files. It never answers for the product: every verdict rests on what the
 // restarted server says over its ordinary routes.
 
-import { access, cp, mkdir, readdir, rm } from "node:fs/promises";
+import { access, mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import type { CapturedRequest, LifecycleFixture } from "@pdpp/conformance-suite";
 import { pdppRequest, ProductAnswer } from "@pdpp/conformance-suite";
+import { copyOrClear, DATABASE_FILES } from "./vana-ltr20.ts";
 
 /**
  * No longer gates anything here. Kept only because src/vana-personal-server.ts (a file this lane may not edit)
@@ -32,22 +31,17 @@ export function testHooksEnabled(env: NodeJS.ProcessEnv): boolean {
 
 const STORE_FILE = "pdpp-auth.db";
 
-/** The backup sits next to the data directory, never inside it, so a backup never holds an earlier backup. */
-const backupDir = (stateDir: string, id: string): string => join(`${stateDir}.backups`, id);
-
-/** Remove everything in the directory and keep the directory itself, which the server was started on. */
-async function empty(dir: string): Promise<void> {
-  for (const name of await readdir(dir)) await rm(join(dir, name), { recursive: true, force: true });
-}
+/** The copy sits next to the data directory, never inside it. */
+const backupDir = (stateDir: string, id: string): string => join(`${stateDir}.db-only-backup`, id);
 
 interface StoreRestoreProcess {
   restart(whileStopped?: (stateDir: string) => Promise<void>): Promise<void>;
 }
 
 /**
- * `captureMain` and `restoreMain` for one disposable server. A snapshot is a stop, a copy of the whole data
- * directory while the server is not running, and a start. A restore is a stop, the data directory emptied, the
- * whole backup put back, and a start. A snapshot can be restored more than once.
+ * `captureMain` and `restoreMain` for one disposable server. A snapshot is a stop, a copy of the database file and its
+ * sidecars while the server is not running, and a start. A restore is a stop, those files put back, and a start. A
+ * snapshot can be restored more than once.
  */
 export function storeSnapshotMembers(process: StoreRestoreProcess): Pick<LifecycleFixture, "captureMain" | "restoreMain"> {
   const taken = new Set<string>();
@@ -62,9 +56,8 @@ export function storeSnapshotMembers(process: StoreRestoreProcess): Pick<Lifecyc
           throw new Error("The disposable server had no authorization store to copy");
         }
         const dir = backupDir(stateDir, id);
-        await rm(dir, { recursive: true, force: true });
         await mkdir(dir, { recursive: true });
-        await cp(stateDir, dir, { recursive: true });
+        for (const name of DATABASE_FILES) await copyOrClear(join(stateDir, name), join(dir, name));
         taken.add(id);
       });
       return id;
@@ -72,8 +65,7 @@ export function storeSnapshotMembers(process: StoreRestoreProcess): Pick<Lifecyc
     restoreMain: async (snapshot) => {
       if (!taken.has(snapshot)) throw new Error("That snapshot was not taken from this disposable server");
       await process.restart(async (stateDir) => {
-        await empty(stateDir);
-        await cp(backupDir(stateDir, snapshot), stateDir, { recursive: true });
+        for (const name of DATABASE_FILES) await copyOrClear(join(backupDir(stateDir, snapshot), name), join(stateDir, name));
       });
     },
   };
