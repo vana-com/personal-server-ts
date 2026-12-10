@@ -151,6 +151,16 @@ export class AccountFlow {
     return { response, body: object(await readJson(response)) };
   }
 
+  /**
+   * Account's page and completion route are reached at the origin the owner's browser uses (`localhost`, as the owner
+   * page does): completion accepts only a request whose Origin is Account's own, and Account names itself that way.
+   */
+  private get pageOrigin(): string {
+    const origin = new URL(this.account.origin);
+    origin.hostname = "localhost";
+    return origin.origin;
+  }
+
   private ownerHeaders(url: string, owner: string): Record<string, string> {
     return ownerHeadersFor(new URL(url), this.account, owner);
   }
@@ -166,7 +176,7 @@ export class AccountFlow {
       return pushed;
     }
     await this.http(
-      `${this.account.origin}/pdpp/authorize?client_id=${encodeURIComponent(this.config.clientId)}&request_uri=${encodeURIComponent(requestUri)}`,
+      `${this.pageOrigin}/pdpp/authorize?client_id=${encodeURIComponent(this.config.clientId)}&request_uri=${encodeURIComponent(requestUri)}`,
       { headers: { cookie: `vana_account_session=${this.account.sessionCookie}` }, redirect: "manual" }
     );
     const session = await this.ps.open(stream, redirectUri);
@@ -203,11 +213,11 @@ export class AccountFlow {
     if (!pushed) {
       return;
     }
-    const response = await this.http(`${this.account.origin}/api/pdpp/par/complete`, {
+    const response = await this.http(`${this.pageOrigin}/api/pdpp/par/complete`, {
       method: "POST",
       headers: {
         "content-type": "application/json",
-        origin: this.account.origin,
+        origin: this.pageOrigin,
         cookie: `vana_account_session=${this.account.sessionCookie}`,
       },
       body: JSON.stringify({

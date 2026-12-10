@@ -80,7 +80,7 @@ test("account flow: push, claim, server session, Account review, approval and co
     if (url.endsWith("/pdpp/v1/authorize")) return Response.json({ session_id: "sess" }, { status: 201 });
     if (url.endsWith("/approve")) return Response.json({ redirect_uri: "https://client.test/callback?code=abc&state=s", grant_id: "g" });
     if (url.endsWith("/par/complete")) {
-      assert.equal(new Headers(init?.headers).get("origin"), "http://acct.test");
+      assert.equal(new Headers(init?.headers).get("origin"), "http://localhost");
       const sent = JSON.parse(String(init?.body)) as { results: unknown[]; resource: string };
       assert.equal(sent.resource, "http://ps.test");
       assert.equal(JSON.stringify(sent.results).includes('"code":"abc"'), true);
