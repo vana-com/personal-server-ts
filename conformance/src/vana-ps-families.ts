@@ -10,6 +10,7 @@
 // docs/vana-personal-server.md lists, per family, what is and is not
 // supplied and why.
 
+import { vanaW4Deployment } from "./vana-w4-build-a.ts";
 import { createHash, randomBytes } from "node:crypto";
 import type {
   AuthorizationControls,
@@ -848,6 +849,7 @@ function authorizationFamily(
       ];
     },
     authorizationEntry: "direct",
+    ...vanaW4Deployment(config.baseUrl),
     client: { id: config.clientId, redirectUri: config.redirectUri },
     declarationAcceptance: VANA_DECLARATION_ACCEPTANCE,
     unavailable: VANA_CLIENT_UNAVAILABLE,

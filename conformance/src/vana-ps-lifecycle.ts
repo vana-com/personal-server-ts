@@ -28,6 +28,7 @@ import { pdppRequest, ProductAnswer, requestCore, stop } from "@pdpp/conformance
 import { VanaPsAdapter, type VanaPsConfig } from "./vana-ps-adapter.ts";
 import { launchVanaClockProcess, type VanaClockProcess } from "./vana-ps-clock-process.ts";
 import { vanaClientRoster, vanaLifecycleReads } from "./vana-ps-lifecycle-reads.ts";
+import { vanaLifecycleSeed, vanaOwnerNarrowing } from "./vana-w4-build-a.ts";
 import { stageSingleUseCode, storeSnapshotMembers } from "./vana-ps-store-restore-hook.ts";
 import { vanaErasureEvidence } from "./vana-w3-tail2.ts";
 
@@ -370,7 +371,8 @@ function fixtureFor(process: VanaClockProcess, config: VanaPsConfig & { readonly
     });
   };
 
-  return {
+  const seedOnce = vanaLifecycleSeed({ baseUrl: () => process.baseUrl, ownerBootstrapToken: () => process.ownerBootstrapToken, http: fetch, sourceId: process.sourceId, stream: stream.name });
+  const fixture: OwnerLifecycleFixture = {
     metadataUrl: `${process.baseUrl}/.well-known/oauth-authorization-server/pdpp/v1`,
     registeredRedirectUri: process.redirectUri,
     ordinaryDetail: detail,
@@ -389,6 +391,7 @@ function fixtureFor(process: VanaClockProcess, config: VanaPsConfig & { readonly
       if (options.refresh === false && options.accessMode !== "single_use")
         throw stop.control("lifecycleDeployment.issue.refresh", "A continuous client configuration that does not issue refresh tokens");
 
+      await seedOnce();
       const issued = await (issuingClient === process.clientId ? adapter : adapterFor(issuingClient)).issueGrant({
         streams: [{ name: stream.name, fields: options.fields ?? stream.fields }],
         ...(options.accessMode && { accessMode: options.accessMode }),
@@ -635,6 +638,7 @@ function fixtureFor(process: VanaClockProcess, config: VanaPsConfig & { readonly
       pkce: { verifier: PKCE_VERIFIER, challenge: PKCE_CHALLENGE },
     }),
   };
+  return { ...fixture, ...vanaOwnerNarrowing({ fields: stream.fields, ownerPost, issue: (o) => fixture.issue(o) }) };
 }
 
 export function vanaClockFixtures(
