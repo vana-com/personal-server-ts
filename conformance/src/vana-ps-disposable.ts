@@ -19,11 +19,13 @@ import { readFileSync } from "node:fs";
 import { appendFile, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { DECLARATION_SELECTION_FIXTURE as SEEDS, SELECTION_FIXTURE as FIXTURE } from "@pdpp/conformance-suite";
 import type { DisposableTarget, SeededStream, TargetAdapter } from "@pdpp/conformance-suite";
 import { launchVanaClockProcess, type VanaClockProcess } from "./vana-ps-clock-process.ts";
 import { VANA_RESOURCES_SOURCE_ID } from "./vana-ps-resources.ts";
 import { requireOwnerToken } from "./vana-ps-owner.ts";
 import { WRVA_EQUIVALENT_VIEW } from "./vana-wrva.ts";
+import { chronologicalViewName } from "./vana-ps-selection.ts";
 
 type Fetch = typeof fetch;
 
@@ -71,7 +73,7 @@ export const DISPOSABLE_DECLARATION_CASES: ReadonlySet<string> = new Set([
   "RS-21/owner-sync-checkpoint-binds-subject-stream-fields-view-and-order",
   "8.L2247a/page-cursor-binds-full-first-page-context",
   "AS-13c/authorization-family-client-read-refuses-current-view",
-  // The views AS-13a requests (the date and date-time sort streams' `chronological`) are published at source level here.
+  // The views AS-13a requests (one per date and date-time sort stream) are published at source level here.
   "AS-13a/authorization-family-resolved-views-and-frozen-sort",
   "8.L2014c/owner-list-follows-remaining-bindings",
   "RS-23b/client-and-owner-reference-visibility-at-sync-horizons",
@@ -204,11 +206,14 @@ const ARRANGEMENTS: ReadonlyMap<string, Arrangement> = new Map([
 ]);
 
 /**
- * The view AS-13a names on both sort streams. The product reads source-level views only, and applies one to a stream
- * through the fields that stream declares (packages/core/src/pdpp-http/stream-declarations.ts), so one list serves the
- * date stream (cursor edited_day) and the date-time stream (cursor edited_at): each resolves to the floor and its cursor.
+ * The views AS-13a names, one per sort stream (floor and that stream's cursor). Vana keeps views at source level and
+ * refuses a view naming a field its stream lacks (packages/core/src/pdpp/selection.ts:477), so one shared list fails
+ * review on both streams; each stream gets its own name (vana-ps-selection.ts chronologicalViewName).
  */
-export const DISPOSABLE_CHRONOLOGICAL_VIEW = { name: "chronological", fields: ["id", "edited_day", "edited_at"] } as const;
+export const DISPOSABLE_CHRONOLOGICAL_VIEWS = [SEEDS.dates, SEEDS.instants].map(({ stream, cursor }) => ({
+  stream,
+  view: { name: chronologicalViewName(stream), fields: [FIXTURE.floor, cursor] },
+}));
 
 /**
  * A sibling of the spotify boot declaration the launcher wrote (conformance-notes.json, conformance-selection.json),
@@ -219,29 +224,31 @@ async function publishSourceView(
   proc: Pick<VanaClockProcess, "baseUrl" | "ownerBootstrapToken">,
   operatorToken: string,
   declarationFile: string,
-  view: { readonly name: string; readonly fields: readonly string[] },
-  stream: string,
+  published: readonly { readonly view: { readonly name: string; readonly fields: readonly string[] }; readonly stream: string }[],
   sourceId: string
 ): Promise<void> {
   const spotify = env.PDPP_VANA_DECLARATION_PATH;
   if (!spotify) throw new Error("The launcher named no boot declaration to revise");
   const boot = JSON.parse(readFileSync(join(dirname(spotify), declarationFile), "utf8")) as Record<string, unknown>;
   const views = Array.isArray(boot.views) ? boot.views : [];
-  const published = await fetch(`${proc.baseUrl}/pdpp/declarations`, {
+  const answer = await fetch(`${proc.baseUrl}/pdpp/declarations`, {
     method: "POST",
     headers: { authorization: `Bearer ${operatorToken}`, "content-type": "application/json" },
     body: JSON.stringify({
       ...boot,
-      declaration_version: `${String(boot.declaration_version)}-${view.name}`,
-      views: [...views, { name: view.name, fields: [...view.fields] }],
+      declaration_version: `${String(boot.declaration_version)}-${published.map(({ view }) => view.name).join("-")}`,
+      views: [...views, ...published.map(({ view }) => ({ name: view.name, fields: [...view.fields] }))],
     }),
   });
-  if (published.status !== 200) throw new Error(`The product answered ${published.status} to the revised declaration`);
+  if (answer.status !== 200) throw new Error(`The product answered ${answer.status} to the revised declaration`);
   const owner = await requireOwnerToken(proc.baseUrl, proc.ownerBootstrapToken, sourceId, fetch);
-  const metadata = await fetch(`${proc.baseUrl}/v1/streams/${stream}`, { headers: { authorization: `Bearer ${owner}` } });
-  const document = (await metadata.json()) as { views?: { id?: string }[] };
-  if (!document.views?.some(({ id }) => id === view.name)) {
-    throw new Error(`The owner stream metadata after the restart does not publish the ${view.name} view`);
+  for (const { view, stream } of published) {
+    // biome-ignore lint/performance/noAwaitInLoops: one owner metadata read per stream, in order.
+    const metadata = await fetch(`${proc.baseUrl}/v1/streams/${stream}`, { headers: { authorization: `Bearer ${owner}` } });
+    const document = (await metadata.json()) as { views?: { id?: string }[] };
+    if (!document.views?.some(({ id }) => id === view.name)) {
+      throw new Error(`The owner stream metadata after the restart does not publish the ${view.name} view on ${stream}`);
+    }
   }
 }
 
@@ -392,17 +399,17 @@ export function vanaDisposableTarget(options: DisposableTargetOptions): Disposab
             : arrangement === "publish-title-alias"
               ? async () => {
                   // Same fields as the titles view under another name, so the cursor's view dimension changes alone.
-                  await publishSourceView(options.env, proc, options.operatorToken, "conformance-notes.json", { name: WRVA_EQUIVALENT_VIEW, fields: ["id", "title"] }, "notes", VANA_RESOURCES_SOURCE_ID);
+                  await publishSourceView(options.env, proc, options.operatorToken, "conformance-notes.json", [{ view: { name: WRVA_EQUIVALENT_VIEW, fields: ["id", "title"] }, stream: "notes" }], VANA_RESOURCES_SOURCE_ID);
                   return streams;
                 }
               : arrangement === "publish-summary-view"
                 ? async () => {
-                    await publishSourceView(options.env, proc, options.operatorToken, "conformance-selection.json", { name: "summary", fields: ["id", "title"] }, "fixture_items", "https://pdpp-conformance.invalid/source/selection");
+                    await publishSourceView(options.env, proc, options.operatorToken, "conformance-selection.json", [{ view: { name: "summary", fields: ["id", "title"] }, stream: "fixture_items" }], "https://pdpp-conformance.invalid/source/selection");
                     return streams;
                   }
                 : arrangement === "publish-chronological-view"
                   ? async () => {
-                      await publishSourceView(options.env, proc, options.operatorToken, "conformance-selection.json", DISPOSABLE_CHRONOLOGICAL_VIEW, "fixture_sort_dates", "https://pdpp-conformance.invalid/source/selection");
+                      await publishSourceView(options.env, proc, options.operatorToken, "conformance-selection.json", DISPOSABLE_CHRONOLOGICAL_VIEWS, "https://pdpp-conformance.invalid/source/selection");
                       return streams;
                     }
                   : undefined;
