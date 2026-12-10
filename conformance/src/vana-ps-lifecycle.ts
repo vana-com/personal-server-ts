@@ -657,6 +657,8 @@ function fixtureFor(process: VanaClockProcess, config: VanaPsConfig & { readonly
     ...(config.otherClientId !== undefined && { otherClientId: config.otherClientId }),
     ...(fixture.disableToken && { disableToken: fixture.disableToken }),
     introspect: async (token) => await adapter.coLocatedIntrospect(token),
+    ownerGet,
+    ownerPost,
   });
   return { ...fixture, ownerHistory, ...vanaOwnerNarrowing({ fields: stream.fields, ownerPost, issue: (o) => fixture.issue(o) }) };
 }

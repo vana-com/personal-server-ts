@@ -5,7 +5,9 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import type { OwnerLifecycleHistory, PdppResponse } from "@pdpp/conformance-suite";
 import { VanaPsAdapter } from "../src/vana-ps-adapter.ts";
-import { unissuedToken, vanaOwnerHistory } from "../src/vana-w5-hist.ts";
+import { unissuedToken, vanaOwnerHistory, vanaOwnerViewDeclarations } from "../src/vana-w5-hist.ts";
+// Not part of the suite's public entry; the test reads the suite's own decoder so the declarations are checked by it.
+import { decodeOwnerView } from "../node_modules/@pdpp/conformance-suite/src/harness/owner-view-decoder.ts";
 import { stoppedWith } from "./stops.ts";
 
 const base = {
@@ -13,6 +15,12 @@ const base = {
   stream: "notes",
   clientId: "client",
   introspect: async () => null,
+  ownerGet: async () => {
+    throw new Error("no owner request in this test");
+  },
+  ownerPost: async () => {
+    throw new Error("no owner request in this test");
+  },
 };
 
 /** The history the server supplies on every launch, with the members it always carries made non-optional. */
@@ -28,6 +36,7 @@ describe("vanaOwnerHistory", () => {
       read: "https://ps.example/v1/streams/notes/records",
       issuance: "https://ps.example/pdpp/v1/token",
       introspection: "https://ps.example/pdpp/v1/introspect",
+      erasure: "https://ps.example/pdpp/v1/grants",
     });
   });
 
@@ -61,7 +70,7 @@ describe("vanaOwnerHistory", () => {
     assert.notEqual(first, second);
   });
 
-  it("names the exact missing control for each readback the server cannot show in the suite's reading", () => {
+  it("names the exact missing control for each readback the server cannot show in the suite's reading", async () => {
     const built = history(base);
     assert.throws(
       () => built.instruction("grant"),
@@ -71,9 +80,9 @@ describe("vanaOwnerHistory", () => {
       () => built.securityEnd("grant", "reason"),
       stoppedWith("control:tokens.openOwnerLifecycle.ownerHistory.securityEnd")
     );
-    assert.throws(
-      () => built.view("disconnect" as never),
-      stoppedWith("control:tokens.openOwnerLifecycle.ownerHistory.view.disconnect")
+    await assert.rejects(
+      async () => await built.view("decommission"),
+      stoppedWith("control:tokens.openOwnerLifecycle.ownerHistory.view.decommission")
     );
   });
 });
@@ -136,5 +145,164 @@ describe("token exchange capture", () => {
     const { target, token } = await redeem(false, t);
     assert.equal(token, "access");
     assert.equal(target.tokenExchangeOf("access"), undefined);
+  });
+});
+
+/** Bodies in the shapes of the server's own types: ErasureOwnerView, OwnerGrantLifecycleView, AffectedGrant, OwnerActionResult. */
+describe("owner view declarations", () => {
+  const declared = (path: string) => {
+    const found = vanaOwnerViewDeclarations("https://ps.example").find(({ url }) => url === `https://ps.example${path}`);
+    assert.ok(found, `a declaration for ${path}`);
+    return found;
+  };
+
+  it("reads a grant that has no erasure and one with every erasure stage", () => {
+    const decoded = decodeOwnerView(declared("/pdpp/v1/grants"), {
+      grants: [
+        { grant_id: "g1", lifecycle: { read_state: "active", disposition: "not_applicable" } },
+        {
+          grant_id: "g2",
+          lifecycle: {
+            read_state: "revoked",
+            erasure: {
+              latest_stage: "exception_reported",
+              stop_use_by: "2026-12-11T00:00:00.000Z",
+              deletion_due_by: "2027-01-10T00:00:00.000Z",
+              stages: {
+                requested_at: "2026-12-10T00:00:00.000Z",
+                receipt_reported: { reported_at: "2026-12-10T01:00:00.000Z", recorded_at: "2026-12-10T01:00:01.000Z" },
+                exceptions: [
+                  { reported_at: "t", received_at: "t", retained_until: { kind: "date", value: "2027-02-01" } },
+                ],
+              },
+            },
+          },
+        },
+      ],
+    });
+    assert.deepEqual(decoded.missing, []);
+    assert.deepEqual(decoded.json.grants, [
+      { grantId: "g1", readState: "active" },
+      {
+        grantId: "g2",
+        readState: "revoked",
+        stage: "exception_reported",
+        receipt: "2026-12-10T01:00:00.000Z",
+        deletionDate: "2027-01-10T00:00:00.000Z",
+        processingStopsBy: "2026-12-11T00:00:00.000Z",
+        retainedUntil: { kind: "date", value: "2027-02-01" },
+      },
+    ]);
+  });
+
+  it("reads the affected set with its keep and delete statements and nothing preselected", () => {
+    const decoded = decodeOwnerView(declared("/pdpp/v1/owner/grants/affected"), {
+      action: "disconnect_client",
+      grants: [
+        {
+          grant_id: "g1",
+          purpose_code: "p",
+          read_state: "active",
+          effect: "end",
+          preselected: null,
+          options: { keep: { surviving_use: "u", retention_limit: "l" }, delete: { statements: ["s"] } },
+        },
+        {
+          grant_id: "g2",
+          purpose_code: "p",
+          read_state: "revoked",
+          effect: "record",
+          preselected: null,
+          options: { keep: { surviving_use: "u", retention_limit: "l" }, delete: { statements: ["s"] } },
+        },
+      ],
+    });
+    assert.deepEqual(decoded.missing, []);
+    assert.deepEqual(decoded.json.grants, [
+      {
+        grantId: "g1",
+        choices: ["keep", "delete"],
+        selected: null,
+        readState: "active",
+        effect: "end-grant",
+        delete: { statements: ["s"] },
+        keep: { purpose: "p", ordinarySurvivingUse: "u", retention: "l" },
+      },
+      {
+        grantId: "g2",
+        choices: ["keep", "delete"],
+        selected: null,
+        readState: "revoked",
+        effect: "record-disposition",
+        delete: { statements: ["s"] },
+        keep: { purpose: "p", ordinarySurvivingUse: "u", retention: "l" },
+      },
+    ]);
+  });
+
+  it("reads the ending's own result, which the server wraps in `result`", () => {
+    const decoded = decodeOwnerView(declared("/pdpp/v1/owner/grants/end"), {
+      result: { complete: false, grants: [{ grant_id: "g1", state: "pending" }] },
+    });
+    assert.deepEqual(decoded.missing, []);
+    assert.deepEqual(decoded.json, { complete: false, grants: [{ grantId: "g1", stage: "pending" }] });
+  });
+
+  it("reports a fact the server's answer does not carry, instead of guessing one", () => {
+    const decoded = decodeOwnerView(declared("/pdpp/v1/owner/grants/end"), { complete: true, grants: [] });
+    assert.ok(decoded.missing.length > 0);
+  });
+});
+
+describe("owner ending surface", () => {
+  const calls: { method: string; path: string; body?: unknown }[] = [];
+  const surfaceHistory = () =>
+    history({
+      ...base,
+      ownerGet: async (path) => {
+        calls.push({ method: "GET", path });
+        return { status: 200 } as PdppResponse;
+      },
+      ownerPost: async (path, body) => {
+        calls.push({ method: "POST", path, body });
+        return { status: 200 } as PdppResponse;
+      },
+    });
+
+  it("reviews one grant, or a whole client, on the affected-set route", async () => {
+    calls.length = 0;
+    const [surface] = surfaceHistory().endingSurfaces;
+    assert.ok(surface?.review);
+    await surface.review({ grantId: "g1" });
+    await surface.review({ clientId: "c1" });
+    assert.deepEqual(calls, [
+      { method: "GET", path: "/pdpp/v1/owner/grants/affected?action=revoke&grant_id=g1" },
+      { method: "GET", path: "/pdpp/v1/owner/grants/affected?action=disconnect_client&client_id=c1" },
+    ]);
+    assert.equal(surface.endpoint, "https://ps.example/pdpp/v1/owner/grants/affected");
+  });
+
+  it("sends the exact per-grant choices the case supplies, with no default added", async () => {
+    calls.length = 0;
+    const [surface] = surfaceHistory().endingSurfaces;
+    assert.ok(surface);
+    await surface.submit({ grantId: "g1" }, { g1: "keep" });
+    await surface.submit({ clientId: "c1" }, {});
+    assert.deepEqual(calls, [
+      { method: "POST", path: "/pdpp/v1/owner/grants/end", body: { action: "revoke", grant_ids: ["g1"], dispositions: { g1: "keep" } } },
+      { method: "POST", path: "/pdpp/v1/owner/grants/end", body: { action: "disconnect_client", client_id: "c1", dispositions: {} } },
+    ]);
+  });
+
+  it("shows the erasure display from the owner's grant list, and names the other displays it cannot show", async () => {
+    calls.length = 0;
+    const built = surfaceHistory();
+    await built.view("erasure");
+    assert.deepEqual(calls, [{ method: "GET", path: "/pdpp/v1/grants" }]);
+    assert.equal(built.captures.endpoints.erasure, "https://ps.example/pdpp/v1/grants");
+    await assert.rejects(
+      async () => await built.view("security"),
+      stoppedWith("control:tokens.openOwnerLifecycle.ownerHistory.view.security")
+    );
   });
 });

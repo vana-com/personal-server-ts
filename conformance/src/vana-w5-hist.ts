@@ -21,7 +21,12 @@
 // reported and recorded times).
 
 import { randomBytes } from "node:crypto";
-import type { OwnerLifecycleHistory, PdppResponse } from "@pdpp/conformance-suite";
+import type {
+  LifecycleDisposition,
+  OwnerEndingScope,
+  OwnerLifecycleHistory,
+  PdppResponse,
+} from "@pdpp/conformance-suite";
 import { requestCore, stop } from "@pdpp/conformance-suite";
 
 const ROUTES =
@@ -41,6 +46,93 @@ export interface VanaOwnerHistoryConfig {
   readonly disableToken?: (token: string) => Promise<void>;
   /** The server's co-located introspection route (POST /pdpp/v1/introspect), as the suite recorded it. */
   readonly introspect: (token: string) => Promise<PdppResponse | null>;
+  /** The owner's own requests to the server, sent through the suite's recording request with the owner bearer. */
+  readonly ownerGet: (path: string) => Promise<PdppResponse>;
+  readonly ownerPost: (path: string, body: Readonly<Record<string, unknown>>) => Promise<PdppResponse>;
+}
+
+type OwnerViewDeclaration = NonNullable<
+  NonNullable<NonNullable<OwnerLifecycleHistory["captures"]>["ownerLifecycleView"]>
+>[number];
+
+const GRANTS_PATH = "/pdpp/v1/grants";
+const AFFECTED_PATH = "/pdpp/v1/owner/grants/affected";
+const END_PATH = "/pdpp/v1/owner/grants/end";
+
+/**
+ * Where each fact the cases judge sits in the answers the server gives the owner (the suite's `ownerLifecycleView`
+ * declarations). The paths come from the server's own types: ErasureOwnerView and OwnerGrantLifecycleView
+ * (packages/core/src/pdpp/lifecycle.ts:179-229), AffectedGrant (:144) and OwnerActionResult (:166); the handlers are
+ * GET /grants (pdpp-auth.ts:2089), GET /owner/grants/affected (:2242) and POST /owner/grants/end (:2307, replying
+ * `{ result: OwnerActionResult }` through ownerActionResponse, :2776).
+ */
+export function vanaOwnerViewDeclarations(baseUrl: string): readonly OwnerViewDeclaration[] {
+  return [
+    {
+      url: `${baseUrl}${GRANTS_PATH}`,
+      grants: {
+        path: "grants",
+        facts: {
+          grantId: "grant_id",
+          readState: "lifecycle.read_state",
+          stage: { path: "lifecycle.erasure.latest_stage", optional: true },
+          receipt: { path: "lifecycle.erasure.stages.receipt_reported.reported_at", optional: true },
+          // Core 1661: from a reported receipt time only, so absent until one is reported.
+          deletionDate: { path: "lifecycle.erasure.deletion_due_by", optional: true },
+          processingStopsBy: { path: "lifecycle.erasure.stop_use_by", optional: true },
+          // Present only on a grant with a reported exception; its value is { kind, value }, not a string.
+          retainedUntil: { path: "lifecycle.erasure.stages.exceptions.0.retained_until", optional: true },
+        },
+      },
+    },
+    {
+      url: `${baseUrl}${AFFECTED_PATH}`,
+      grants: {
+        path: "grants",
+        facts: {
+          grantId: "grant_id",
+          choices: "options",
+          selected: "preselected",
+          readState: "read_state",
+          effect: { path: "effect", map: { end: "end-grant", record: "record-disposition" } },
+          delete: "options.delete",
+          "keep.purpose": "purpose_code",
+          "keep.ordinarySurvivingUse": "options.keep.surviving_use",
+          "keep.retention": "options.keep.retention_limit",
+        },
+      },
+    },
+    {
+      url: `${baseUrl}${END_PATH}`,
+      top: { complete: "result.complete" },
+      grants: { path: "result.grants", facts: { grantId: "grant_id", stage: "state" } },
+    },
+  ];
+}
+
+/** The owner's review and ending as the server's own owner routes serve them. */
+function ownerEndingSurface(config: VanaOwnerHistoryConfig) {
+  const review = (scope: OwnerEndingScope) => {
+    const query = new URLSearchParams(
+      "clientId" in scope
+        ? { action: "disconnect_client", client_id: scope.clientId }
+        : { action: "revoke", grant_id: scope.grantId }
+    );
+    return config.ownerGet(`${AFFECTED_PATH}?${query.toString()}`);
+  };
+  const submit = (scope: OwnerEndingScope, choices: Readonly<Record<string, LifecycleDisposition>>) =>
+    config.ownerPost(
+      END_PATH,
+      "clientId" in scope
+        ? { action: "disconnect_client", client_id: scope.clientId, dispositions: choices }
+        : { action: "revoke", grant_ids: [scope.grantId], dispositions: choices }
+    );
+  return {
+    endpoint: `${config.baseUrl}${AFFECTED_PATH}`,
+    kind: "interactive",
+    review,
+    submit,
+  } as const;
 }
 
 /**
@@ -63,7 +155,10 @@ export function vanaOwnerHistory(config: VanaOwnerHistoryConfig): OwnerLifecycle
         // The token endpoint's reply to a code exchange (ordinary issue and lifecycle recovery).
         issuance: `${config.baseUrl}/pdpp/v1/token`,
         introspection: `${config.baseUrl}/pdpp/v1/introspect`,
+        // The owner's grant list, which carries each grant's erasure stages (the erasure display).
+        erasure: `${config.baseUrl}${GRANTS_PATH}`,
       },
+      ownerLifecycleView: vanaOwnerViewDeclarations(config.baseUrl),
     },
     // Two registered clients, only when the launcher registered a second one on this server.
     ...(config.otherClientId !== undefined && config.otherClientId !== config.clientId && {
@@ -76,9 +171,8 @@ export function vanaOwnerHistory(config: VanaOwnerHistoryConfig): OwnerLifecycle
       return reply;
     },
     unknownToken: async () => unissuedToken(),
-    // The owner's endings are POST /pdpp/v1/owner/grants/end and /erasure; their replies are `{ result: { complete,
-    // grants: [{ grant_id, state }] } }`, not the suite's `{ complete, grants: [{ grantId, stage }] }`.
-    endingSurfaces: [],
+    // The owner's review and ending (GET .../affected, POST .../end), read through the declarations above.
+    endingSurfaces: [ownerEndingSurface(config)],
     instruction: () => {
       throw stop.control(
         "tokens.openOwnerLifecycle.ownerHistory.instruction",
@@ -93,10 +187,12 @@ export function vanaOwnerHistory(config: VanaOwnerHistoryConfig): OwnerLifecycle
         "An owner route that ends a grant for a security reason. The server serves none (owner routes: grants/end revoke|narrowing|disconnect_client, grants/erasure, lifecycle/disable-tokens)."
       );
     },
-    view: (view) => {
+    view: async (view) => {
+      // The erasure display is the owner's grant list, whose rows carry each grant's erasure stages and times.
+      if (view === "erasure") return await config.ownerGet(GRANTS_PATH);
       throw stop.control(
         `tokens.openOwnerLifecycle.ownerHistory.view.${view}`,
-        `The owner's ${view} display as { grants: [{ grantId, stage, ... }] } from one configured route. ${ROUTES}`
+        `The owner's ${view} display from one configured route with a declared decoder. ${ROUTES}`
       );
     },
   };
