@@ -18,6 +18,7 @@
 // receive a token and a resolved grant, and never learn which journey produced
 // them.
 
+import { submitDeclarationDocumentTo } from "./vana-s-held6.ts";
 import type {
   BlobFixture,
   CapturedRequest,
@@ -989,32 +990,7 @@ export class VanaPsAdapter implements TargetAdapter {
    * was reached. Those return null, so the case reports the decision as not observed, not refused.
    */
   async submitDeclarationDocument(document: Readonly<Record<string, unknown>>): Promise<DeclarationOutcome | null> {
-    if (!this.config.operatorToken) {
-      return null;
-    }
-    const url = `${this.config.baseUrl}/pdpp/declarations`;
-    const response = await fetch(url, {
-      method: "POST",
-      headers: {
-        authorization: `Bearer ${this.config.operatorToken}`,
-        "content-type": "application/json",
-      },
-      body: JSON.stringify(document),
-    }).catch(() => undefined);
-    if (!response) {
-      return null;
-    }
-    const body: unknown = await response.json().catch(() => undefined);
-    const isJsonObject = typeof body === "object" && body !== null;
-    const request = { method: "POST", url, headerNames: ["authorization", "content-type"] };
-    if (response.status === 200 && isJsonObject) {
-      return { accepted: true, status: 200, body, decisionSource: "decoded-admission", request };
-    }
-    const errorCode = (body as { error?: unknown } | undefined)?.error;
-    if (response.status === 400 && isJsonObject && typeof errorCode === "string") {
-      return { accepted: false, status: 400, body, errorCode, request };
-    }
-    return null;
+    return submitDeclarationDocumentTo(this.config, document);
   }
 
   /**

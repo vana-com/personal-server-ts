@@ -19,7 +19,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { createHash, randomBytes } from "node:crypto";
 import type { AuthorizationOwnerChoice, EnvelopeConsentFixture } from "@pdpp/conformance-suite";
-import { bindExchangeRecorder, CaseStop, type KeptExchange, stop } from "@pdpp/conformance-suite";
+import { bindExchangeRecorder, CaseStop, type KeptExchange, recordProductExchange, stop } from "@pdpp/conformance-suite";
 import { isProductRoute, KeptByRequest } from "./vana-ps-page-exchanges.ts";
 import type { PageObservation } from "./vana-ps-page-read.ts";
 import { type PageRender, renderInPage } from "./vana-ps-render.ts";
@@ -141,7 +141,13 @@ export type PageOutcome =
    * The page could not be used for this request; the JSON route stays the way to reach the owner step. `returned` is the
    * app's callback the owner reached by the page's own "Return to the app" control, set only when the caller asked to follow it.
    */
-  | { readonly kind: "unreachable"; readonly reason: string; readonly returned?: string };
+  | {
+      readonly kind: "unreachable";
+      readonly reason: string;
+      readonly returned?: string;
+      /** Account's pushed-request route refused the client's request: its status and error code. */
+      readonly pushRefusal?: { readonly status: number; readonly errorCode?: string };
+    };
 
 const REVIEW_READY_MS = 60_000;
 /** The terminal or inline error the Account page shows, with its code, or null when it shows none. */
@@ -453,6 +459,17 @@ export class OwnerPage {
         });
         const parsed = ((await response.json().catch(() => ({}))) ?? {}) as Json;
         if (response.status !== 429) {
+          if (response.status >= 400) {
+            // Account's refusal of the client's pushed request is an answer of the product: keep it on the running case.
+            recordProductExchange({
+              method: "POST",
+              url: `${this.#config.accountOrigin}/api/pdpp/par`,
+              requestHeaderNames: ["content-type"],
+              requestBody: JSON.stringify(body),
+              status: response.status,
+              body: parsed,
+            });
+          }
           return { status: response.status, body: parsed };
         }
         const wait = Number(response.headers.get("retry-after") ?? "5");
@@ -478,6 +495,14 @@ export class OwnerPage {
       return {
         kind: "unreachable",
         reason: `Account's pushed authorization request route answered ${par.status}: ${JSON.stringify(par.body).slice(0, 200)}`,
+        ...(par.status >= 400 && par.status < 500
+          ? {
+              pushRefusal: {
+                status: par.status,
+                ...(typeof par.body.error === "string" ? { errorCode: par.body.error } : {}),
+              },
+            }
+          : {}),
       };
     }
     try {

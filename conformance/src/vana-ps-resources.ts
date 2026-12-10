@@ -34,6 +34,7 @@ import {
   resourceData,
   stop,
 } from "@pdpp/conformance-suite";
+import { submitDeclarationDocumentTo } from "./vana-s-held6.ts";
 import { vanaTimeRevision } from "./vana-ps-decl-ops.ts";
 import { type DisposableResources, mintNarrowOwner, WRVA_EQUIVALENT_VIEW } from "./vana-wrva.ts";
 import { W4_OWNER_VIEW, vanaViewRevision, w4OwnerViews } from "./vana-w4-build-a.ts";
@@ -956,6 +957,9 @@ export function vanaResources(config: VanaResourcesConfig, http: Fetch = fetch):
         }
       : reseed,
     controls: { write },
+    ...(config.operatorToken
+      ? { submitDeclarationDocument: (document) => submitDeclarationDocumentTo({ baseUrl: base, operatorToken: config.operatorToken }, document) }
+      : {}),
     ...(config.disposable ? { disconnectOwnerInstance } : {}),
     introspection: vanaResourceIntrospection(base, config.clientId, http, async () => {
       await freshOwner();

@@ -528,6 +528,9 @@ function modelFacts(terms: AuthorizationReviewTerms): Json {
   };
 }
 
+/** The entry through which the owner's page takes a client's request. */
+const ACCOUNT_PUSH_ENTRY = "Account pushed authorization request route (POST /api/pdpp/par)";
+
 /** What the owner's page showed when it would not let the owner approve, keyed by the stop the decision threw. */
 const ownerPageRefusals = new WeakMap<object, { reason: string; url: string }>();
 
@@ -569,7 +572,11 @@ function ownerReviewOrReturn(config: VanaFamilyConfig, http: Fetch, sessions: Se
         return new Response(null, { status: 302, headers: { location: outcome.returned } });
       }
       page.note({ path: "json-fallback", entrySession, reason: outcome.reason });
-      return json(location, choice);
+      const viaRoute = await json(location, choice);
+      // Account's refusal of the pushed request is kept beside the JSON route's review, so each entry is judged apart.
+      return viaRoute && outcome.pushRefusal
+        ? { ...viaRoute, entryRefusals: [{ entry: ACCOUNT_PUSH_ENTRY, ...outcome.pushRefusal }] }
+        : viaRoute;
     }
     const { review: shownByPage } = outcome;
     const pageReview = object(shownByPage.envelope.review ?? shownByPage.envelope.recovery);
