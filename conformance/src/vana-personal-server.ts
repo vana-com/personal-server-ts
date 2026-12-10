@@ -113,7 +113,11 @@ export function createVanaTarget(configPath: string, env: NodeJS.ProcessEnv = pr
     throw new Error("The target configuration declares no stream.");
   }
   const adapter = new VanaPsAdapter(config);
-  const { otherClientId, identityClients } = raw as { otherClientId?: unknown; identityClients?: VanaIdentityClients };
+  const { otherClientId, otherRedirectUri, identityClients } = raw as {
+    otherClientId?: unknown;
+    otherRedirectUri?: unknown;
+    identityClients?: VanaIdentityClients;
+  };
   // Vana Account as the owner consent surface. Optional: without it the owner steps use the server's own routes.
   const accountOrigin = env.PDPP_VANA_ACCOUNT_URL;
   const accountSession = env.PDPP_VANA_ACCOUNT_SESSION;
@@ -175,6 +179,7 @@ export function createVanaTarget(configPath: string, env: NodeJS.ProcessEnv = pr
       : {}),
     ...(readSelectionDeclaration ? { readSelectionDeclaration } : {}),
     ...(typeof otherClientId === "string" && otherClientId ? { otherClientId } : {}),
+    ...(typeof otherRedirectUri === "string" && otherRedirectUri ? { otherRedirectUri } : {}),
     ...(identityClients ? { identityClients } : {}),
     ...(account ? { account } : {}),
     ...(account && env.PDPP_VANA_DISPOSABLE_INSTANCE ? { disposableOwnerPage: true } : {}),

@@ -87,6 +87,8 @@ export interface VanaFamilyConfig {
   readonly disposable?: DisposableResources;
   /** A second pre-registered client for the same owner and instance, with the same redirect URI. */
   readonly otherClientId?: string;
+  /** A callback of the second client on another host than `redirectUri`, so the two clients sit in different pairwise sectors. */
+  readonly otherRedirectUri?: string;
   /** Clients the server was booted with in each requester identity state (see vana-registry-identity.ts). */
   readonly identityClients?: VanaIdentityClients;
   readonly ownerBootstrapToken: string;
@@ -655,8 +657,15 @@ function ownerReviewOrReturn(config: VanaFamilyConfig, http: Fetch, sessions: Se
           return answer;
         }
         if ((decided.kind === "blocked" || decided.kind === "owner-page-refused-approval") && choice !== undefined && declinesEveryStream(choice)) {
-          // The owner declined every stream. The page then disables Approve and tells the owner to deny the request,
-          // so the owner's decision is the page's own deny control, on a fresh page session for the same request.
+          // The owner declined every stream. The page disables Approve, so the server is asked on its own approve route
+          // first, with the zero-stream selection; whatever it answers (a refusal, or a grant) is the product's answer.
+          const asked = await json(location, choice).catch(() => null);
+          if (asked) {
+            page.note({ path: "json-approve", entrySession, decision: "approve of zero streams, asked of the server's approve route" });
+            return asked.finish("approve", asked.revision);
+          }
+          // Only when that route cannot be reached is the owner's decision the page's own deny control, on a fresh page
+          // session for the same request.
           const again = await page.open(opened.parameters, choice);
           if (again.kind === "review") {
             const denied = await again.review.decide("decline");
@@ -1043,7 +1052,7 @@ function authorizationFamily(
     // (vana-ps-page.ts language choice note; Core "Display language").
     ownerLanguagePreference: "unsupported",
     controls,
-    ...(config.otherClientId ? { otherClient: { id: config.otherClientId, redirectUri: config.redirectUri } } : {}),
+    ...(config.otherClientId ? { otherClient: { id: config.otherClientId, redirectUri: config.otherRedirectUri ?? config.redirectUri } } : {}),
     introspect: introspector(config, http, sessions),
     // The route an owner reads a stream's declaration from, sent with no credential, as an outside client would. A 200
     // that carries the declaration's primary_key shows the declaration is publicly obtainable; a 401, 403 or 404 shows
