@@ -1203,7 +1203,17 @@ const sameFields = (wanted: readonly string[], shown: readonly string[]) =>
   wanted.length === 1 && wanted[0] === "*" ? true : sameSet(wanted, shown);
 
 /** Whether an owner selection is exactly what the review shows: the only choice the consent surface can carry. */
-function choiceIsReview(choice: OwnerSelection, shown: AuthorizationReviewTerms): boolean {
+/**
+ * The fields the owner's wish leaves on the page. When the page locks a field as Required (the review's `required_fields`,
+ * which the product adds to a request for the floor it keeps), a wish that names only the other fields is met by leaving
+ * the locked ones ticked: the owner cannot remove them and the case did not ask for them. `keepsRequired` is false for a
+ * case that decides what a locked control means (`chooseOrLocked`), which must still be told about the lock.
+ */
+function wantedWithFloor(wanted: readonly string[], required: readonly string[], keepsRequired: boolean): readonly string[] {
+  return keepsRequired ? [...new Set([...wanted, ...required])] : wanted;
+}
+
+function choiceIsReview(choice: OwnerSelection, shown: AuthorizationReviewTerms, keepsRequired = false): boolean {
   if (choice.proposedCondition !== undefined || choice.proposedRetention !== undefined) {
     return false;
   }
@@ -1220,7 +1230,9 @@ function choiceIsReview(choice: OwnerSelection, shown: AuthorizationReviewTerms)
     if (!row) {
       return false;
     }
-    const fieldsMatch = wanted.fields === undefined || sameFields(wanted.fields, row.fields);
+    const fieldsMatch =
+      wanted.fields === undefined ||
+      sameFields(wantedWithFloor(wanted.fields, row.required_fields, keepsRequired), row.fields);
     const window = row.time_constraint;
     const timeMatches =
       wanted.timeRange === undefined ||
@@ -1234,7 +1246,11 @@ function choiceIsReview(choice: OwnerSelection, shown: AuthorizationReviewTerms)
  * that the selection leaves out is declined, and each stream it keeps names the fields and time bounds it wants. A
  * selection the page has no control for (new terms, a stream the review does not show) is null: it is not offered.
  */
-function ownerChoiceFor(choice: OwnerSelection, shown: AuthorizationReviewTerms): AuthorizationOwnerChoice | null {
+export function ownerChoiceFor(
+  choice: OwnerSelection,
+  shown: AuthorizationReviewTerms,
+  keepsRequired = false
+): AuthorizationOwnerChoice | null {
   if (choice.proposedCondition !== undefined || choice.proposedRetention !== undefined) {
     return null;
   }
@@ -1251,7 +1267,10 @@ function ownerChoiceFor(choice: OwnerSelection, shown: AuthorizationReviewTerms)
         return [
           row.name,
           {
-            ...(wanted.fields !== undefined && !sameFields(wanted.fields, row.fields) ? { fields: wanted.fields } : {}),
+            ...(wanted.fields !== undefined &&
+            !sameFields(wantedWithFloor(wanted.fields, row.required_fields, keepsRequired), row.fields)
+              ? { fields: wantedWithFloor(wanted.fields, row.required_fields, keepsRequired) }
+              : {}),
             ...(wanted.timeRange === undefined ? {} : { timeRange: wanted.timeRange }),
           },
         ] as const;
@@ -1398,10 +1417,10 @@ export function vanaSelectionFixture(
             let review = initial;
             let shown = initial.shown;
             // No choice: the owner approves the review as presented, the ordinary path with no optional narrowing.
-            if (choice !== undefined && !choiceIsReview(choice, initial.shown)) {
+            if (choice !== undefined && !choiceIsReview(choice, initial.shown, !lockedIsOutcome)) {
               // Account's consent page offers narrowing (optional streams, fields, time bounds): the owner's choice
               // is made on it, and the review that comes back is the one the server resolved for that choice.
-              const ownerChoice = ownerChoiceFor(choice, initial.shown);
+              const ownerChoice = ownerChoiceFor(choice, initial.shown, !lockedIsOutcome);
               if (ownerChoice === null) {
                 return null;
               }
