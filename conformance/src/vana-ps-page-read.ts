@@ -377,6 +377,21 @@ function containerOf(html: string, testid: string, exact = true): string | null 
 }
 
 /**
+ * The logo image the page shows for the requester, in the tile that carries the requester's mark. A page that shows a
+ * monogram there (a letter, no image) presents no logo: the monogram is the page's own, drawn from the name.
+ */
+function requesterLogo(html: string): string | undefined {
+  const tile = html.indexOf('data-slot="request-pairing-tile"');
+  if (tile < 0) {
+    return undefined;
+  }
+  const named = html.indexOf('data-testid="pdpp-requester-name"', tile);
+  const region = html.slice(tile, named > tile ? named : tile + 1500);
+  const src = /<img\b[^>]*\bsrc="(?<src>[^"]*)"/u.exec(region)?.groups?.src;
+  return src ? pageText(src) : undefined;
+}
+
+/**
  * The client's claims and the requester's metadata as the final review page shows them: the claims and who the page
  * attributes them to, and the four containers the page keeps apart (the claims' own unverified section, the declaration's
  * name, the selected fields, the purpose). A treatment is the page's own labelled container for that content, so two
@@ -385,7 +400,8 @@ function containerOf(html: string, testid: string, exact = true): string | null 
 export function presentationFromPage(html: string): Pick<AuthorizationReviewTerms, "claimPresentation" | "clientClaims" | "clientDisplay"> {
   const section = /<section\b[^>]*\bdata-category="client-claims"[^>]*>(?<body>[\s\S]*?)<\/section>/u.exec(html);
   const name = /data-testid="pdpp-requester-name"[^>]*>(?<name>[^<]*)</u.exec(html)?.groups?.name;
-  const clientDisplay = name ? { clientDisplay: { name: pageText(name) } } : {};
+  const logo = requesterLogo(html);
+  const clientDisplay = name ? { clientDisplay: { name: pageText(name), ...(logo ? { logo_uri: logo } : {}) } } : {};
   if (!section?.groups?.body) {
     // A page that was read and shows no claims section shows no claims.
     return { ...clientDisplay, clientClaims: [] };

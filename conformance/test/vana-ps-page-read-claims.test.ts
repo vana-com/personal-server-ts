@@ -28,3 +28,22 @@ test("a page with no claims section shows no claims, and reads no presentation",
   assert.deepEqual(read.clientClaims, []);
   assert.equal(read.claimPresentation, undefined);
 });
+
+// The requester tile as Vana's final review renders it (read from a recorded review page): a monogram, no image.
+const TILE_MONOGRAM = `<div data-slot="request-pairing-tile"><div aria-hidden="true" data-testid="pdpp-requester-monogram">F</div></div><div><strong data-testid="pdpp-requester-name">Fixture Reader</strong></div>`;
+
+test("a page that shows a monogram for the requester presents no logo", () => {
+  const read = presentationFromPage(TILE_MONOGRAM + PAGE.slice(PAGE.indexOf("<section data-category=\"client-claims\"")));
+  assert.deepEqual(read.clientDisplay, { name: "Fixture Reader" });
+});
+
+test("a page that shows a logo image for the requester presents that logo, and the name is still read", () => {
+  const logo = TILE_MONOGRAM.replace(
+    /<div aria-hidden="true" data-testid="pdpp-requester-monogram">F<\/div>/u,
+    '<img src="https://logo.conformance.invalid/uncached.png?a=1&amp;b=2" alt="">'
+  );
+  assert.deepEqual(presentationFromPage(logo).clientDisplay, {
+    name: "Fixture Reader",
+    logo_uri: "https://logo.conformance.invalid/uncached.png?a=1&b=2",
+  });
+});
