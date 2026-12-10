@@ -85,6 +85,10 @@ test("the paired refusals carry the callback the server sent, and the owner step
     "client",
   ]);
   assert.equal(fixture.successful?.approved.instanceId, "inst");
+  // The opening request carries no kit label; two identical requests are recorded for the suite to compare.
+  const [opening] = fixture.reviewBoundary.declined;
+  assert.equal(opening?.kind === "client" ? opening.transcript.responseCorrelation : "not a client event", undefined);
+  assert.equal(fixture.reviewBoundary.control?.length, 2);
 });
 
 test("a request the server refuses at the first step is its answer, and a capture that cannot be taken is left out", async () => {
