@@ -16,6 +16,7 @@ const config = {
 
 const recording = () => {
   const calls: string[] = [];
+  const keys: string[] = [];
   const http = (async (url: string, init?: RequestInit) => {
     const { pathname, search } = new URL(url);
     calls.push(`${init?.method ?? "GET"} ${pathname}${pathname.endsWith("/ingest") ? "" : search}`);
@@ -23,12 +24,13 @@ const recording = () => {
       return Response.json({ error: "stop" }, { status: 400 });
     }
     if (pathname.endsWith("/ingest")) {
-      const rows = JSON.parse(String(init?.body)) as unknown[];
+      const rows = JSON.parse(String(init?.body)) as { key: string }[];
+      keys.push(...rows.map((row) => row.key));
       return Response.json({ accepted: rows.length, rejected: [] });
     }
     return Response.json({ access_token: "tok" });
   }) as unknown as typeof fetch;
-  return { calls, http };
+  return { calls, http, keys };
 };
 
 test("the owner removes one record through the ordinary owner DELETE route", async () => {
@@ -37,8 +39,8 @@ test("the owner removes one record through the ordinary owner DELETE route", asy
   assert.deepEqual(calls, [`DELETE /v1/streams/${VANA_SEED_TARGET_STREAM}/records/target-1?instance_id=conn_1`]);
 });
 
-test("the reference fixture stores the target, a filler row, then the referring row", async () => {
-  const { calls, http } = recording();
+test("the reference fixture stores the target, the referring row, then the larger-keyed filler row", async () => {
+  const { calls, http, keys } = recording();
   await vanaResourceReferenceFixture(vanaSeedKit(config, http))().catch(() => null);
   const ingests = calls.filter((call) => call.endsWith("/ingest"));
   assert.deepEqual(ingests.slice(0, 3), [
@@ -46,4 +48,6 @@ test("the reference fixture stores the target, a filler row, then the referring 
     `POST /v1/streams/${VANA_SEED_STREAM}/records/ingest`,
     `POST /v1/streams/${VANA_SEED_STREAM}/records/ingest`,
   ]);
+  // The product lists the later-stored, larger-keyed row first, so the filler leads the first one-row sync page.
+  assert.deepEqual(keys.slice(0, 3), ["target-1", "referrer-0", "referrer-1"]);
 });
