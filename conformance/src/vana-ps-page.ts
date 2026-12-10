@@ -554,10 +554,6 @@ export class OwnerPage {
       if (sent.method() === "POST" && /\/(?:api\/pdpp-consent|pdpp\/v1\/authorize)\/[^/]+\/(?:approve|deny)$/u.test(new URL(sent.url()).pathname)) {
         const body = redactedBody(sent.postData?.());
         decisionRequest = { method: sent.method(), url: sent.url(), headerNames: Object.keys(sent.headers()), ...(body ? { body } : {}) };
-        if (process.env.VANA_TRACE === "1") {
-          // Diagnostic after the fact: the owner page's approve or deny request, secrets redacted, for the run's log.
-          console.error(`[vana-trace] page decision request ${sent.method()} ${new URL(sent.url()).pathname} ${body ?? "(no body)"}`);
-        }
       }
     });
     let refusedAfterClick: { body: string; request: AnsweredRequest; status: number } | undefined;
@@ -588,9 +584,6 @@ export class OwnerPage {
       if (response.request().method() === "POST" && /^\/api\/pdpp-consent\/[^/]+\/(?:approve|deny)$/u.test(url.pathname)) {
         void response.text().then((body) => {
           decisionSeen = `HTTP ${response.status()} ${body.replace(/\s+/gu, " ").slice(0, 200)}`;
-          if (process.env.VANA_TRACE === "1") {
-            console.error(`[vana-trace] page decision answer ${response.status()} ${body.replace(/\s+/gu, " ").slice(0, 600)}`);
-          }
           decisionAnswer = { body, request: requestOf(response), status: response.status() };
         });
       }
@@ -774,6 +767,18 @@ export class OwnerPage {
           kind: "refused",
           reason: `the page did not return the owner to the app${shown ? ` (it showed: ${shown})` : ""}`,
         };
+      }
+      if (this.#config.artifactDir) {
+        // Beside the review's HTML: the approve or deny request the page sent (body redacted) and the answer it got.
+        const answered = decisionAnswer as { body: string; status: number } | undefined;
+        const record = {
+          decision,
+          ended: ended.kind,
+          request: decisionRequest ?? null,
+          answer: answered ? { status: answered.status, body: answered.body.slice(0, 2000) } : null,
+          refusedReviewFetch: refusedAfterClick ? { status: refusedAfterClick.status, body: refusedAfterClick.body.slice(0, 2000) } : null,
+        };
+        writeFileSync(join(this.#config.artifactDir, `${label}.decision-${decision}.json`), `${JSON.stringify(record, null, 2)}\n`);
       }
       await context.close().catch(() => undefined);
       const at = this.#open.indexOf(context);
