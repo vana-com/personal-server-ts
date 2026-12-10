@@ -28,6 +28,7 @@ import {
   validateLanguageMap,
   type LanguageMap,
 } from "./language.js";
+import { declaredTimeType } from "./time.js";
 
 export { MAX_DECLARATION_BYTES };
 export const MAX_REDIRECTS = 3;
@@ -894,6 +895,18 @@ export function parseDeclaration(
     // Absence stays legal — §5: "Streams that cannot define a stable
     // `consent_time_field` simply omit it."
     if (
+      s.consent_time_field !== undefined &&
+      typeof s.consent_time_field !== "string"
+    ) {
+      return {
+        ok: false,
+        failure: {
+          code: "invalid_document",
+          message: `stream '${s.name}' declares a non-string consent_time_field`,
+        },
+      };
+    }
+    if (
       typeof s.consent_time_field === "string" &&
       !fields.includes(s.consent_time_field)
     ) {
@@ -902,6 +915,29 @@ export function parseDeclaration(
         failure: {
           code: "invalid_document",
           message: `stream '${s.name}' names consent_time_field '${s.consent_time_field}', which its schema does not declare`,
+        },
+      };
+    }
+
+    // Naming a declared field is not enough: the field must actually hold
+    // dates or date-times, or a `time_range` bound is evaluated against
+    // values that cannot be ordered against it. Only checked when a schema
+    // is present — the internal flat shape carries a field list and no
+    // property definitions to check a format against (cf. the schema
+    // meta-validation below).
+    if (
+      typeof s.consent_time_field === "string" &&
+      s.schema !== undefined &&
+      declaredTimeType({
+        consent_time_field: s.consent_time_field,
+        schema: s.schema as Record<string, unknown>,
+      }) === undefined
+    ) {
+      return {
+        ok: false,
+        failure: {
+          code: "invalid_document",
+          message: `stream '${s.name}' names consent_time_field '${s.consent_time_field}', which is not declared as a string with format date or date-time`,
         },
       };
     }
