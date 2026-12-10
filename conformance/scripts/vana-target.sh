@@ -691,7 +691,6 @@ const MAIN_GRANT_LIFETIME_SECONDS = $MAIN_GRANT_LIFETIME_SECONDS;
 // merits instead of refusing the suite's valid baseline as an untrusted source.
 const SCOPES = [
   "conformance:source:admission.declarations",
-  "conformance:source:admission.books",
   "pdpp:conformance:library.declarations",
   "spotify.$GRANTED_STREAM",
   "spotify.$UNGRANTED_STREAM",
