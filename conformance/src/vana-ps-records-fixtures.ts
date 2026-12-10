@@ -30,9 +30,15 @@ const DATA_ACCESS_TYPE = "https://pdpp.dev/data-access";
 const object = (value: unknown): Json =>
   typeof value === "object" && value !== null && !Array.isArray(value) ? (value as Json) : {};
 
-const REFERRING_ID = "referrer-1";
-/** A second visible row of the referring stream, stored first so the referring row falls on the second sync page. */
-const FILLER_ID = "referrer-0";
+/**
+ * The product serves the referring stream newest first and, for equal times, by key descending (the baseline read
+ * of a two-row stream lists the later-stored, larger-keyed row first). The referring row is therefore stored first with
+ * the smaller key, and the filler after it with the larger key, so a one-row first sync page holds the filler and the
+ * referring row falls on the second page under either order.
+ */
+const REFERRING_ID = "referrer-0";
+/** A second visible row of the referring stream, stored after the referring row so the referring row falls on the second sync page. */
+const FILLER_ID = "referrer-1";
 const TARGET_ID = "target-1";
 /** The target's stored consent-time value: 2026-04-03 in the -05:00 offset, the same instant as 2026-04-04T00:00:00Z. */
 export const TARGET_EVENT_AT = "2026-04-03T19:00:00-05:00";
@@ -61,8 +67,8 @@ export function vanaResourceReferenceFixture(kit: VanaSeedKit): () => Promise<Re
     };
     const stored =
       (await kit.ingest(owner, reaching.id, [targetRow], VANA_SEED_TARGET_STREAM)) &&
-      (await kit.ingest(owner, reaching.id, [{ id: FILLER_ID, data: { id: FILLER_ID, label: "Filler record" } }])) &&
       (await kit.ingest(owner, reaching.id, [referring])) &&
+      (await kit.ingest(owner, reaching.id, [{ id: FILLER_ID, data: { id: FILLER_ID, label: "Filler record" } }])) &&
       (await kit.ingest(owner, missing.id, [referring]));
     if (!stored) {
       return null;
