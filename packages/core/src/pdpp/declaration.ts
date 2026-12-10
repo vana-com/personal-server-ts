@@ -19,6 +19,7 @@ import { sha256Hex } from "./crypto.js";
 import type {
   DeclarationSnapshot,
   DeclaredDisplay,
+  DeclaredView,
   DeclaredFieldDisplay,
   SourceKind,
 } from "./types.js";
@@ -526,6 +527,39 @@ function readDeclaredFieldDisplay(
     if (Object.keys(entry).length > 0) out[field] = entry;
   }
   return Object.keys(out).length > 0 ? out : undefined;
+}
+
+/**
+ * §5 `streams[].views`, projected onto `DeclaredView`: the declaration keys
+ * each view by `id`, which becomes the view's `name` (a legacy `name` is
+ * accepted too). Entries without a usable identifier or field list are
+ * dropped rather than kept as views no request could resolve — keeping one
+ * would turn a malformed declaration entry into a crash at lookup time.
+ * Absence stays absence, like `display`.
+ */
+function readDeclaredViews(
+  value: unknown,
+): { views: DeclaredView[] } | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const views: DeclaredView[] = [];
+  for (const raw of value) {
+    if (typeof raw !== "object" || raw === null) continue;
+    const { id, name, fields } = raw as {
+      id?: unknown;
+      name?: unknown;
+      fields?: unknown;
+    };
+    const viewName =
+      typeof id === "string" && id.length > 0
+        ? id
+        : typeof name === "string" && name.length > 0
+          ? name
+          : undefined;
+    if (viewName === undefined || !Array.isArray(fields)) continue;
+    if (!fields.every((f) => typeof f === "string")) continue;
+    views.push({ name: viewName, fields: fields as string[] });
+  }
+  return views.length > 0 ? { views } : undefined;
 }
 
 /** A value that passed `validateDisplayLanguages` as a language map. */
@@ -1060,6 +1094,11 @@ export function parseDeclaration(
       ...(typeof s.selection === "object" && s.selection !== null
         ? { selection: s.selection as Record<string, unknown> }
         : {}),
+      // §5 `streams[].views`: kept on the stream that declares them.
+      // Dropping them left a preset expansion naming such a view refused
+      // at review as an undefined view, even though the declaration the
+      // owner consented to defines it.
+      ...(readDeclaredViews(s.views) ?? {}),
     });
   }
 

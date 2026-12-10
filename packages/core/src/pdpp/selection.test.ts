@@ -267,6 +267,41 @@ describe("§6 / §9 AS item 12 — views and fields", () => {
     expect(result.failure.code).toBe("unknown_field");
   });
 
+  it("accepts a view declared on the stream itself", () => {
+    const withStreamView: DeclarationSnapshot = {
+      ...snapshot,
+      streams: snapshot.streams.map((s) =>
+        s.name === "top_artists"
+          ? { ...s, views: [{ name: "summary", fields: ["id", "name"] }] }
+          : s,
+      ),
+    };
+    const result = validateSelectionRequest(
+      request({ streams: [{ name: "top_artists", view: "summary" }] }),
+      withStreamView,
+    );
+    expect(result.ok).toBe(true);
+  });
+
+  it("prefers the stream's own view over a top-level view of the same name", () => {
+    // The top-level "summary" names a field the stream does not declare;
+    // the stream's own definition is the one that must resolve.
+    const colliding: DeclarationSnapshot = {
+      ...snapshot,
+      views: [{ name: "summary", fields: ["id", "not_in_schema"] }],
+      streams: snapshot.streams.map((s) =>
+        s.name === "top_artists"
+          ? { ...s, views: [{ name: "summary", fields: ["id", "name"] }] }
+          : s,
+      ),
+    };
+    const result = validateSelectionRequest(
+      request({ streams: [{ name: "top_artists", view: "summary" }] }),
+      colliding,
+    );
+    expect(result.ok).toBe(true);
+  });
+
   it("rejects an unknown view name", () => {
     const result = validateSelectionRequest(
       request({ streams: [{ name: "top_artists", view: "ghost" }] }),

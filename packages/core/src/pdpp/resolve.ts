@@ -1,4 +1,8 @@
-import { expandedRequestFields, validateTimeRangeBounds } from "./selection.js";
+import {
+  expandedRequestFields,
+  findDeclaredView,
+  validateTimeRangeBounds,
+} from "./selection.js";
 import {
   declaredTimeType,
   compareTime,
@@ -164,7 +168,7 @@ function requestedFields(
 ): { ok: true; fields: string[] } | { ok: false; failure: ResolutionFailure } {
   if (
     request.view !== undefined &&
-    !snapshot.views?.some((v) => v.name === request.view)
+    !findDeclaredView(declared, snapshot, request.view)
   ) {
     return {
       ok: false,

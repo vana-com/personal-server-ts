@@ -198,6 +198,29 @@ describe("§10 — retrieval is fenced", () => {
 });
 
 describe("§5 — declaration acceptance", () => {
+  it("keeps per-stream views, accepting id as the view name", () => {
+    const result = parseDeclaration(
+      validDocument({
+        streams: [
+          {
+            name: "top_artists",
+            fields: ["id", "name", "source_updated_at"],
+            required_fields: ["id"],
+            consent_time_field: "source_updated_at",
+            primary_key: ["id"],
+            views: [{ id: "summary", fields: ["id", "name"] }],
+          },
+        ],
+      }),
+      SOURCE_ID,
+    );
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.snapshot.streams[0]?.views).toEqual([
+      { name: "summary", fields: ["id", "name"] },
+    ]);
+  });
+
   it("rejects a declaration claiming a different source_id", () => {
     // Otherwise a trusted host could serve authority for a source it does not own.
     const result = parseDeclaration(
