@@ -43,6 +43,7 @@ import { accessModeOf, otherDisclosureWording, presentationFromPage, termsFromPa
 import { type OwnerChoices, ownerChoiceBody, ownerChoiceQuery } from "./vana-ps-adapter.ts";
 import { type VanaIdentityClients, vanaIdentityClientFor } from "./vana-registry-identity.ts";
 import { openVanaOwnerLifecycle } from "./vana-ps-lifecycle.ts";
+import { LIFECYCLE_EXPIRY_CLIENT_ID } from "./vana-ps-lifecycle-reads.ts";
 import { vanaErasureConfirmation, vanaNarrowing, vanaOwnerReceiptView, type OwnerEndingRoutes } from "./vana-ps-owner-ending.ts";
 import { vanaResources } from "./vana-ps-resources.ts";
 import { seedVanaSelectionFixture, vanaSelectionDeclaration, vanaSelectionTimeType } from "./vana-ps-selection.ts";
@@ -727,6 +728,8 @@ function tokenFamily(config: VanaFamilyConfig, http: Fetch, sessions: SessionSou
     request: (request) => openOwnerSession(config, http, sessions, request),
     approve: (url, choice) => approveTokenRequest(config, http, sessions, url, choice),
     client: { id: config.clientId, redirectUri: config.redirectUri, authentication: "public" },
+    // The launcher registers this client with a 20 s grant lifetime (scripts/vana-target.sh), on the same server.
+    expiryClient: { id: LIFECYCLE_EXPIRY_CLIENT_ID, redirectUri: config.redirectUri, authentication: "public" },
     introspect: introspector(config, http),
     introspectAsClient: clientIntrospector(config, http),
     legacyGrantIdForSetup: ({ grant_id }) => (typeof grant_id === "string" && grant_id ? grant_id : undefined),
