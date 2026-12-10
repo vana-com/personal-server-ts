@@ -49,6 +49,70 @@ describe("resolveReadScope", () => {
     expect(scope.fields).toBeUndefined();
   });
 
+  it("keeps schema-required fields in a sparse owner read", () => {
+    const context: PdppTokenContext = {
+      active: true,
+      tokenKind: "owner",
+      subjectId: "sub_1",
+    };
+    const declaration: StreamDeclaration = {
+      ...messagesDecl,
+      declaredFields: ["id", "content", "extra"],
+    };
+    const scope = resolveReadScope(context, "messages", declaration, [
+      "content",
+    ]);
+    expect(scope.fields).toEqual(["content", "id"]);
+    expect(scope.schemaRequiredFloor).toBe(true);
+  });
+
+  it("floors a sparse owner read even without a declared field list", () => {
+    const context: PdppTokenContext = {
+      active: true,
+      tokenKind: "owner",
+      subjectId: "sub_1",
+    };
+    const scope = resolveReadScope(context, "messages", messagesDecl, [
+      "content",
+    ]);
+    expect(scope.fields).toEqual(["content", "id"]);
+    expect(scope.schemaRequiredFloor).toBe(true);
+  });
+
+  it("gives an owner read with no requested fields every declared field", () => {
+    const context: PdppTokenContext = {
+      active: true,
+      tokenKind: "owner",
+      subjectId: "sub_1",
+    };
+    const declaration: StreamDeclaration = {
+      ...messagesDecl,
+      declaredFields: ["id", "content", "extra"],
+    };
+    const scope = resolveReadScope(context, "messages", declaration);
+    expect(scope.fields).toEqual(["id", "content", "extra"]);
+    expect(scope.schemaRequiredFloor).toBe(true);
+  });
+
+  it("rejects an owner read naming a field the declaration does not declare", () => {
+    const context: PdppTokenContext = {
+      active: true,
+      tokenKind: "owner",
+      subjectId: "sub_1",
+    };
+    const declaration: StreamDeclaration = {
+      ...messagesDecl,
+      declaredFields: ["id", "content"],
+    };
+    try {
+      resolveReadScope(context, "messages", declaration, ["nope"]);
+      expect.unreachable();
+    } catch (err) {
+      expect((err as PdppError).code).toBe("unknown_field");
+      expect((err as PdppError).status).toBe(400);
+    }
+  });
+
   it("scopes a client token to the matching StreamGrant's fields and instance_ids", () => {
     const context: PdppTokenContext = {
       active: true,

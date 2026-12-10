@@ -49,7 +49,8 @@ export function resolveReadScope(
       : declarationOrLookup;
 
   if (context.tokenKind === "owner") {
-    if (!lookup()) {
+    const declaration = lookup();
+    if (!declaration) {
       throw new PdppError("not_found", `Stream '${stream}' not found`);
     }
     // Owner tokens carry no grant: full current-capability read, but still
@@ -57,14 +58,46 @@ export function resolveReadScope(
     // only that subject's instance_ids into the store query, which for the
     // owner-token case is "every instance belonging to subjectId". This
     // module doesn't own instance-to-subject resolution (that's the RS
-    // route layer's data-store lookup); it returns `undefined` fields (no
-    // projection restriction) since an owner token has no grant field list.
-    // An owner token has no grant and so no projection to floor: the owner
-    // reads their own records whole.
+    // route layer's data-store lookup).
+    //
+    // The owner projection is still floored at the schema-required fields:
+    // a sparse owner read keeps them, exactly as an owner view does. When
+    // the declaration names its fields, a requested name outside that set
+    // is unknown. A declaration with no field list and no requested fields
+    // keeps the unrestricted (whole-record) projection.
+    const declaredFields = declaration.declaredFields;
+    if (declaredFields && requestedFields && requestedFields.length > 0) {
+      const declared = new Set([
+        ...declaredFields,
+        ...declaration.requiredFields,
+      ]);
+      const unknown = [
+        ...new Set(requestedFields.filter((f) => !declared.has(f))),
+      ];
+      if (unknown.length > 0) {
+        throw new PdppError(
+          "unknown_field",
+          `Unknown fields for stream '${stream}': ${unknown.join(", ")}`,
+          { param: "fields" },
+        );
+      }
+    }
     return {
       instanceIds: [],
-      fields: requestedFields,
-      schemaRequiredFloor: false,
+      fields:
+        !declaredFields && (!requestedFields || requestedFields.length === 0)
+          ? undefined
+          : resolveReadFields(
+              requestedFields,
+              [
+                ...new Set([
+                  ...(declaredFields ?? []),
+                  ...declaration.requiredFields,
+                ]),
+              ],
+              declaration.requiredFields,
+            ),
+      schemaRequiredFloor: true,
     };
   }
 
