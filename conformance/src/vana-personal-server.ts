@@ -37,6 +37,7 @@ import { withClientReferenceLegs } from "./vana-fan-f07.ts";
 import { VANA_SEED_SOURCE_ID, vanaSeedFixtures, vanaSeedKit } from "./vana-ps-seed-fixtures.ts";
 import { vanaProjectionMeaningFixture, withMinimumRefusal } from "./vana-ps-selection-s4.ts";
 import { vanaViewHooks } from "./vana-ps-views.ts";
+import { vanaW5IntroFixture } from "./vana-w5-intro.ts";
 
 const CREATE_SERVER = /\bawait createServer\(/gu;
 const PDPP_ENABLED = /\bpdpp:\s*\{\s*enabled:\s*true/u;
@@ -266,6 +267,18 @@ export function createVanaTarget(configPath: string, env: NodeJS.ProcessEnv = pr
     blobFixture: withExcludedBlobs(configuredBlobFixture),
     fieldRefusalFixture: vanaFieldRefusalFixture(blobhttp),
     selectionCapabilitiesArePrivate,
+    separatedIntrospectionFixture: vanaW5IntroFixture(
+      {
+        baseUrl: config.baseUrl,
+        clientId: config.clientId,
+        ...(typeof otherClientId === "string" && otherClientId ? { otherClientId } : {}),
+        ownerBootstrapToken: config.ownerBootstrapToken,
+        purposeCode,
+        redirectUri: config.redirectUri,
+        sourceId: config.sourceId,
+      },
+      seedKit
+    ),
     ...(applicability ? { applicability } : {}),
     declarations: { inapplicable: [...vanaInapplicable, ...vanaF32Inapplicable] },
     teardown: async () => {
