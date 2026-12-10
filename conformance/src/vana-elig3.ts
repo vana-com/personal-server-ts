@@ -88,8 +88,15 @@ export async function vanaOtherSourceInstance(input: OtherSourceInstanceInput): 
   const reviewed = await adapterStep("other-source.review", () => http(reviewUrl, { headers }), {
     request: { method: "GET", url: `${base}/pdpp/v1/authorize/{session}/review` },
   });
-  const data = object(object(object(await reviewed.json().catch(() => undefined)).review).data);
+  const body = object(await reviewed.json().catch(() => undefined));
+  // With one eligible instance the review names it (review.data.streams[].instance_ids). With several and none named in
+  // the request, the server answers with the owner's choice step instead (`instance_choice_required[].candidates`, the
+  // same handles the review would name), because omission is not fan-in (spec-core 6).
+  const data = object(object(body.review).data);
   const [stream] = Array.isArray(data.streams) ? data.streams : [];
-  const [handle] = Array.isArray(object(stream).instance_ids) ? (object(stream).instance_ids as unknown[]) : [];
+  const [reviewHandle] = Array.isArray(object(stream).instance_ids) ? (object(stream).instance_ids as unknown[]) : [];
+  const [choice] = Array.isArray(body.instance_choice_required) ? body.instance_choice_required : [];
+  const [candidate] = Array.isArray(object(choice).candidates) ? (object(choice).candidates as unknown[]) : [];
+  const handle = reviewHandle ?? candidate;
   return typeof handle === "string" ? handle : null;
 }

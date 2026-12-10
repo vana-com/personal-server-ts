@@ -182,25 +182,29 @@ function denialTranscript(callback: string): Transcript {
   };
 }
 
-/** What the client's request got back, with the values that differ per transaction named as correlation. */
+/** What the client's request got back, exactly as the server answered it: no value is labelled by the kit. */
 function openedTranscript(opened: { response: Response; body: Json }): Transcript {
-  const headers = headersOf(opened.response);
-  const values = (["session_id", "expires_at"] as const).flatMap((name) => {
-    const value = text(opened.body[name]);
-    return value === undefined ? [] : [{ path: ["body", name] as ["body", string], value }];
-  });
   return {
     status: opened.response.status,
-    headers,
+    headers: headersOf(opened.response),
     body: opened.body,
     requestState: PRIVACY_STATE,
     transactionStates: [],
-    responseCorrelation: {
-      ...(headers.date === undefined ? {} : { date: headers.date }),
-      ...(headers["request-id"] === undefined ? {} : { requestId: headers["request-id"] }),
-      transactionValues: values,
-    },
   };
+}
+
+/**
+ * Two identical requests of the same owner (one session's request opened twice, a second apart so that a time header can
+ * differ). The suite reads from them which members the server varies per transaction.
+ */
+async function controlPair(config: VanaPrivacyConfig, http: Fetch): Promise<readonly [Transcript, Transcript] | undefined> {
+  const flow = new Flow(config, http);
+  const first = await flow.open(SELECTION_FIXTURE.stream);
+  await new Promise((resolve) => setTimeout(resolve, 1100));
+  const second = await flow.open(SELECTION_FIXTURE.stream);
+  return first.response.status === 201 && second.response.status === 201
+    ? [openedTranscript(first), openedTranscript(second)]
+    : undefined;
 }
 
 interface Refusal {
@@ -271,6 +275,7 @@ export function vanaAuthorizationPrivacyFixture(
     // Sequential: each flow is one owner's interaction, and the pair must not interleave.
     const declined = await refusedFlow(config, http, SELECTION_FIXTURE.stream);
     const ineligible = await refusedFlow(config, http, UNDECLARED_STREAM);
+    const control = declined && ineligible ? await controlPair(config, http) : undefined;
     const approved = await approvedFlow(config, http);
     const granted = approved && (await approved.flow.redeem(approved.code, true));
     const result: PrivacyFixture = {
@@ -278,7 +283,11 @@ export function vanaAuthorizationPrivacyFixture(
         ? {
             declined: declined.denial,
             ineligible: ineligible.denial,
-            reviewBoundary: { declined: declined.events, ineligible: ineligible.events },
+            reviewBoundary: {
+              declined: declined.events,
+              ineligible: ineligible.events,
+              ...(control ? { control } : {}),
+            },
           }
         : {}),
       ...(approved && granted?.status === 200

@@ -138,6 +138,16 @@ export function createVanaTarget(configPath: string, env: NodeJS.ProcessEnv = pr
   const readSelectionDeclaration = declarationPath && basename(declarationPath) === "spotify.json"
     ? () => JSON.parse(readFileSync(join(dirname(declarationPath), "conformance-selection.json"), "utf8")) as unknown
     : undefined;
+  // A disposable server is not the one Account is configured for, so the JSON consent routes are told which server
+  // the owner means (the header the owner's browser sends); the measured server sends no such header.
+  const account =
+    accountOrigin && accountSession
+      ? {
+          origin: accountOrigin,
+          sessionCookie: accountSession,
+          ...(env.PDPP_VANA_DISPOSABLE_INSTANCE ? { personalServerOrigin: config.baseUrl } : {}),
+        }
+      : undefined;
   const { families, prepare, renderMembers, selectionFixture } = vanaFamiliesWithSetup({
     baseUrl: config.baseUrl,
     clientId: config.clientId,
@@ -150,7 +160,8 @@ export function createVanaTarget(configPath: string, env: NodeJS.ProcessEnv = pr
     ...(readSelectionDeclaration ? { readSelectionDeclaration } : {}),
     ...(typeof otherClientId === "string" && otherClientId ? { otherClientId } : {}),
     ...(identityClients ? { identityClients } : {}),
-    ...(accountOrigin && accountSession ? { account: { origin: accountOrigin, sessionCookie: accountSession } } : {}),
+    ...(account ? { account } : {}),
+    ...(account && env.PDPP_VANA_DISPOSABLE_INSTANCE ? { disposableOwnerPage: true } : {}),
     ...(page ? { page } : {}),
   });
   const setup = adapter.setup.bind(adapter);

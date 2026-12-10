@@ -51,10 +51,10 @@ const sha256 = async (path: string): Promise<string> => {
 
 /** Copies sit next to the data directory, never inside it. */
 const backupRoot = (stateDir: string): string => `${stateDir}.db-only-backup`;
-export const DATABASE_FILES = [STORE_FILE, ...SIDECARS] as const;
+const DATABASE_FILES = [STORE_FILE, ...SIDECARS] as const;
 
 /** Copy a file if it exists, otherwise make sure no copy of it stays at the destination. */
-export async function copyOrClear(from: string, to: string): Promise<void> {
+async function copyOrClear(from: string, to: string): Promise<void> {
   if ((await sha256(from)) === "absent") await rm(to, { force: true });
   else await copyFile(from, to);
 }

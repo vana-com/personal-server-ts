@@ -29,8 +29,6 @@ const PKCE_CHALLENGE = "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM";
 const SEED_DAY = "2026-01-15";
 const SEED_INSTANT = "2026-01-15T00:00:00Z";
 
-/** The declared stream the owner holds no record in: the case that needs an empty stream reads it, never seeds it. */
-export const VANA_SELECTION_EMPTY_STREAM: string = FIXTURE.dateTime;
 /** The stream whose schema requires no field: the empty required floor the owner review must show explicitly. */
 export const VANA_SELECTION_EMPTY_FLOOR = "fixture_empty_floor";
 /** The stream that supports field selection only: `selection.resources` is false. */
@@ -216,7 +214,7 @@ const object = (value: unknown): Json =>
   typeof value === "object" && value !== null && !Array.isArray(value) ? (value as Json) : {};
 
 /**
- * Seed one record per fixture stream, except the empty one, in the server's single instance for the fixture source. The handle
+ * Seed one record per fixture stream in the server's single instance for the fixture source. The handle
  * is learned the way an owner learns it: the server's own review of a selection names it.
  */
 export async function seedVanaSelectionFixture(input: {
@@ -279,9 +277,6 @@ export async function seedVanaSelectionFixture(input: {
   }
   // The probe session is left undecided; it expires on its own and grants nothing.
   for (const fixture of VANA_SELECTION_STREAMS) {
-    if (fixture.name === VANA_SELECTION_EMPTY_STREAM) {
-      continue;
-    }
     const record = seedRecord(fixture);
     const key = (fixture.primaryKey ?? [FIXTURE.floor]).map((member) => String(record[member]));
     // biome-ignore lint/performance/noAwaitInLoops: one ingest at a time keeps the store's write order stable

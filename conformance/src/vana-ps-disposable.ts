@@ -16,7 +16,7 @@
 
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { appendFile, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { DisposableTarget, SeededStream, TargetAdapter } from "@pdpp/conformance-suite";
@@ -36,7 +36,19 @@ const AS22_CASE = "AS-22a/authorization-family-closed-declaration-enums-and-lang
  */
 export const DISPOSABLE_NO_RESTART_CASES: ReadonlySet<string> = new Set([
   "AS-16a/authorization-family-retained-declaration-through-issuance",
+  "AS-57/matched-refusal-for-each-private-selection-variant",
+  "AS-57a/authorization-family-matched-private-selection-variants",
   AS22_CASE,
+]);
+
+/**
+ * Cases that need Vana Account in front of the disposable server, because the owner step is the page: they carry the
+ * run's owner key and Account address into the disposable adapter, and the Gateway fake lists the server for the case.
+ * Every other disposable case keeps its owner step on the server's own routes.
+ */
+export const ACCOUNT_FRONTED_CASES: ReadonlySet<string> = new Set([
+  "AS-57/matched-refusal-for-each-private-selection-variant",
+  "AS-57a/authorization-family-matched-private-selection-variants",
 ]);
 
 /** The cases that publish a declaration and read the change in effect (legacy case ids and family case ids). */
@@ -48,6 +60,7 @@ export const DISPOSABLE_DECLARATION_CASES: ReadonlySet<string> = new Set([
   "7-1387-5/read-follows-issued-fields-after-preset-change",
   "AS-16a/authorization-family-retained-declaration-through-issuance",
   AS22_CASE,
+  ...ACCOUNT_FRONTED_CASES,
 ]);
 
 const urlOf = (input: Parameters<Fetch>[0]): string =>
@@ -199,6 +212,12 @@ async function publishNoteView(
   }
 }
 
+/** Take `origin` out of the Gateway fake's origins file; the other lines stay. */
+async function unlistOrigin(file: string, origin: string): Promise<void> {
+  const lines = (await readFile(file, "utf8").catch(() => "")).split("\n").filter((line) => line && line !== origin);
+  await writeFile(file, lines.length ? `${lines.join("\n")}\n` : "");
+}
+
 export interface DisposableTargetOptions {
   readonly bootPath: string;
   /** The measured target's configuration file; the disposable server's adapter is built from the same one. */
@@ -213,16 +232,17 @@ export interface DisposableTargetOptions {
   readonly noRestart?: ReadonlySet<string>;
 }
 
-/** The nested adapter's environment: no further disposable servers, no owner page, no run-wide tunnels. */
-function nestedEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+/**
+ * The nested adapter's environment: no further disposable servers, no run-wide tunnels. For a case Account fronts, the
+ * Account address, session, checkout and owner key stay, so the disposable server has the same owner page in front of
+ * it as the measured one; for any other case there is no owner page.
+ */
+function nestedEnv(env: NodeJS.ProcessEnv, accountFronted: boolean): NodeJS.ProcessEnv {
   const next: NodeJS.ProcessEnv = { ...env };
   for (const name of [
     "PDPP_VANA_CLOCK_BOOT",
-    "PDPP_VANA_ACCOUNT_URL",
-    "PDPP_VANA_ACCOUNT_SESSION",
-    "PDPP_VANA_ACCOUNT_CHECKOUT",
-    "PDPP_VANA_OWNER_KEY",
     "PDPP_VANA_CLIENT_DOCUMENT_TUNNEL",
+    ...(accountFronted ? [] : ["PDPP_VANA_ACCOUNT_URL", "PDPP_VANA_ACCOUNT_SESSION", "PDPP_VANA_ACCOUNT_CHECKOUT", "PDPP_VANA_OWNER_KEY"]),
   ]) delete next[name];
   return next;
 }
@@ -233,7 +253,13 @@ export function vanaDisposableTarget(options: DisposableTargetOptions): Disposab
   return {
     matches: (caseId) => cases.has(caseId),
     open: async (caseId) => {
-      const proc = await launch(options.bootPath, undefined, { operatorToken: options.operatorToken });
+      const fronted = ACCOUNT_FRONTED_CASES.has(caseId);
+      const ownerKey = fronted ? options.env.PDPP_VANA_OWNER_KEY : undefined;
+      const proc = await launch(options.bootPath, undefined, {
+        operatorToken: options.operatorToken,
+        ...(ownerKey ? { ownerKey } : {}),
+      });
+      const origins = fronted ? options.env.PDPP_VANA_GATEWAY_ORIGINS_FILE : undefined;
       const dir = await mkdtemp(join(tmpdir(), "pdpp-vana-disposable-"));
       const outerFetch = globalThis.fetch;
       let closed = false;
@@ -242,6 +268,7 @@ export function vanaDisposableTarget(options: DisposableTargetOptions): Disposab
         closed = true;
         globalThis.fetch = outerFetch;
         try {
+          if (origins) await unlistOrigin(origins, proc.baseUrl);
           await adapter?.teardown?.();
         } finally {
           try {
@@ -257,6 +284,8 @@ export function vanaDisposableTarget(options: DisposableTargetOptions): Disposab
         if (!(options.noRestart ?? DISPOSABLE_NO_RESTART_CASES).has(caseId)) {
           globalThis.fetch = restartAfterPublish(outerFetch, proc);
         }
+        // Account takes a server origin only if the Gateway lists it for the owner: list this one while the case runs.
+        if (origins) await appendFile(origins, `${proc.baseUrl}\n`);
         const instance = await seedSpotifyRecords(globalThis.fetch, proc);
         const raw = JSON.parse(readFileSync(options.configPath, "utf8")) as Record<
           string,
@@ -286,7 +315,7 @@ export function vanaDisposableTarget(options: DisposableTargetOptions): Disposab
           }),
           { mode: 0o600 }
         );
-        adapter = options.create(configPath, { ...nestedEnv(options.env), PDPP_VANA_DISPOSABLE_INSTANCE: instance });
+        adapter = options.create(configPath, { ...nestedEnv(options.env, fronted), PDPP_VANA_DISPOSABLE_INSTANCE: instance });
         const { streams } = (await adapter.setup()) as { streams: readonly SeededStream[] };
         const arrange =
           arrangement === "publish-note-view"

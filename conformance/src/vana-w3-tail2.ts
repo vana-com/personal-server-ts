@@ -64,6 +64,25 @@ export function vanaErasureEvidence(ownerGet: (path: string) => Promise<PdppResp
         ? null
         : { absent: true, ownerSurfacesRead: surfaces };
     },
+    // The owner's delete review for one grant (GET /pdpp/v1/owner/grants/affected, built by `affectedEntry` in
+    // packages/core/src/pdpp/lifecycle.ts). Its `options.delete.statements` are prose; they are returned as served.
+    ownerDeleteProse: async (grantId) => {
+      const query = new URLSearchParams({ action: "revoke", grant_id: grantId });
+      const reply = await ownerGet(`/pdpp/v1/owner/grants/affected?${query.toString()}`);
+      if (reply.status !== 200) {
+        throw new ProductAnswer("erasureEvidence.ownerDeleteProse", {
+          status: reply.status,
+          body: reply.json,
+          headers: reply.headers,
+          request: { method: reply.evidence.request.method, url: reply.evidence.request.url },
+        });
+      }
+      const row = list(object(reply.json).grants).find((entry) => entry.grant_id === grantId);
+      const statements = object(object(row?.options).delete).statements;
+      return Array.isArray(statements) && statements.every((line) => typeof line === "string")
+        ? { grantId, statements: statements as string[] }
+        : null;
+    },
     instruction: async (grantId): Promise<Instruction | null> => {
       const listing = await ownerGet("/pdpp/v1/grants");
       if (listing.status !== 200) {
