@@ -62,6 +62,80 @@ describe("createPdppRecordsDeps: instancesForSubject", () => {
     ).toBeUndefined();
   });
 
+  it("follows a republished declaration in owner-metadata and records reads", () => {
+    // A republish replaces the live registry's current snapshot for the
+    // source; `resolveDeclaration` is that registry's lookup. Owner stream
+    // metadata resolves through `forInstance` and a records read through
+    // `get(stream, sourceId)`, so both must drop the removed field.
+    let current: DeclarationSnapshot = {
+      ...DECLARATION,
+      streams: [
+        {
+          ...DECLARATION.streams[0]!,
+          schema: {
+            type: "object",
+            properties: { id: {}, name: {} },
+          },
+        },
+      ],
+    };
+    const auth = {
+      tokens: { resolveToken: () => ({ active: false }) },
+      resolveDeclaration: () => current,
+    } as unknown as PdppAuthRouteDeps;
+    const deps = createPdppRecordsDeps({
+      pdppAuth: auth,
+      declarations: [current],
+      db,
+      serverOwner: SERVER_OWNER,
+      resource: "https://ps.example.com",
+      replication: false,
+      logger: pino({ level: "silent" }),
+      configuredMethods: [
+        { sourceId: DECLARATION.source_id, methodId: "spotify" },
+      ],
+    })!;
+    const ownerInstance = `spotify:${SERVER_OWNER}`;
+    expect(
+      deps.declarations.forInstance(ownerInstance, "top_artists")
+        ?.declaredFields,
+    ).toEqual(["id", "name"]);
+    expect(
+      deps.declarations.get("top_artists", DECLARATION.source_id)
+        ?.declaredFields,
+    ).toEqual(["id", "name"]);
+
+    current = {
+      ...current,
+      version: "2026-08-12",
+      digest: "sha256:test-republished",
+      streams: [
+        {
+          name: "top_artists",
+          fields: ["id"],
+          primary_key: ["id"],
+          required_fields: ["id"],
+          schema: { type: "object", properties: { id: {} } },
+        },
+      ],
+    };
+
+    const ownerMetadata = deps.declarations.forInstance(
+      ownerInstance,
+      "top_artists",
+    );
+    expect(ownerMetadata?.declaredFields).toEqual(["id"]);
+    expect(ownerMetadata?.schema).toEqual({
+      type: "object",
+      properties: { id: {} },
+    });
+    expect(
+      deps.declarations.get("top_artists", DECLARATION.source_id)
+        ?.declaredFields,
+    ).toEqual(["id"]);
+    expect(deps.declarations.list()[0]?.declaredFields).toEqual(["id"]);
+  });
+
   it("publishes protected-resource metadata that follows a late origin change and agrees with the AS issuer", async () => {
     // Desktop boots on its local origin, then the tunnel replaces it. The
     // RFC 9728 document must name the origin a client fetched it from, and
