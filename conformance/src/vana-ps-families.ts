@@ -47,6 +47,7 @@ import { openVanaOwnerLifecycle } from "./vana-ps-lifecycle.ts";
 import { LIFECYCLE_EXPIRY_CLIENT_ID } from "./vana-ps-lifecycle-reads.ts";
 import { vanaErasureConfirmation, vanaNarrowing, vanaOwnerReceiptView, type OwnerEndingRoutes } from "./vana-ps-owner-ending.ts";
 import { vanaResources } from "./vana-ps-resources.ts";
+import { vanaOtherSourceInstance } from "./vana-elig3.ts";
 import { seedVanaSelectionFixture, vanaSelectionDeclaration, vanaSelectionTimeType } from "./vana-ps-selection.ts";
 import { vanaDeclarationBindings } from "./vana-ps-declare.ts";
 import { vanaEligibility } from "./vana-ps-eligibility.ts";
@@ -911,7 +912,7 @@ function authorizationFamily(
   sessions: SessionSources,
   selection: { readonly failure: Error | undefined },
   controls: ReturnType<typeof vanaDeclarationBindings>["controls"] &
-    Partial<Pick<AuthorizationControls, "identityClient" | "publishNextDeclaration" | "setDeclarationLabel" | "setEligibility">>
+    Partial<Pick<AuthorizationControls, "identityClient" | "otherSourceInstance" | "publishNextDeclaration" | "setDeclarationLabel" | "setEligibility">>
 ): AuthorizationFamily {
   const sourceMismatch = (snapshot: { source_id?: unknown }, document: unknown) =>
     typeof document === "object" &&
@@ -1243,6 +1244,15 @@ export function vanaSelectionFixture(
       ...declarationHooks,
       readTwoStreamFloorDeclaration: vanaTwoStreamFloorReader({ ...config, http }),
       instanceId,
+      otherSourceInstanceId: () =>
+        vanaOtherSourceInstance({
+          baseUrl: config.baseUrl,
+          clientId: config.clientId,
+          redirectUri: config.redirectUri,
+          purposeCode: config.purposeCode,
+          ownerBearer: (sourceId) => ownerBearer(config, http, sourceId),
+          http,
+        }),
       submit: async (details, options) => {
         const verifier = randomBytes(32).toString("base64url");
         // A case may ask as another registered client (identityClient); every step below is that client's.
@@ -1395,6 +1405,15 @@ export function vanaFamiliesWithSetup(
   const authorization = authorizationFamily(config, http, sessions, selection, {
     ...declarations.controls,
     ...eligibility.controls,
+    otherSourceInstance: (clientId: string) =>
+      vanaOtherSourceInstance({
+        baseUrl: config.baseUrl,
+        clientId,
+        redirectUri: config.redirectUri,
+        purposeCode: config.purposeCode,
+        ownerBearer: (sourceId) => ownerBearer(config, http, sourceId),
+        http,
+      }),
     ...(publishing ? published.controls : {}),
     identityClient: async (state) => vanaIdentityClientFor(config, state),
   });
