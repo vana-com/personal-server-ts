@@ -155,6 +155,11 @@ export const DEFAULTS = {
       // today's behavior. This is deployment policy, not something a client
       // can request — there is deliberately no client-supplied expiry field.
       grantLifetimeSeconds?: number;
+      // Optional confidential-client secret. When set, the token endpoint
+      // requires this secret (HTTP Basic or `client_secret`) before issuing
+      // or refreshing tokens for this client; unset keeps the public-client
+      // PKCE-only behavior.
+      clientSecret?: string;
       // Design 2: the app's grantee wallet (its Context Gateway builder
       // address). Required for this client when `chainGrants.enabled`.
       granteeAddress?: string;
@@ -412,6 +417,7 @@ export const ServerConfigSchema = z.object({
               .positive()
               .max(100 * 365 * 24 * 60 * 60)
               .optional(),
+            clientSecret: z.string().min(1).optional(),
             granteeAddress: z
               .string()
               .regex(/^0x[0-9a-fA-F]{40}$/)
