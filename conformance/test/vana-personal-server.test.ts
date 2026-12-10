@@ -249,11 +249,11 @@ test("no operator credential means no declaration admission control", () => {
   assert.equal(vanaFamilies(withoutOperator).authorization?.declarations, undefined);
 });
 
-test("the families are offered, the source declaration only to name it missing", () => {
+test("the families are offered; the source declaration is the publisher's, so none is offered", () => {
   const offered = vanaFamilies(config);
   assert.deepEqual(
     Object.keys(offered).sort((a, b) => a.localeCompare(b)),
-    ["authorization", "resources", "sourceArtifacts", "tokens"]
+    ["authorization", "resources", "tokens"]
   );
   // Owner revocation and the owner's lifecycle disable route are the token controls the server has (2aabda311).
   assert.deepEqual(Object.keys(offered.tokens?.controls ?? {}), ["endGrant", "disableLifecycleToken"]);
@@ -356,7 +356,7 @@ test("the committed target configuration loads as an adapter that supplies the f
       assert.deepEqual(adapter?.roles, ["resource-server", "authorization-server"]);
       assert.deepEqual(
         Object.keys(adapter?.families ?? {}).sort((a, b) => a.localeCompare(b)),
-        ["authorization", "resources", "sourceArtifacts", "tokens"]
+        ["authorization", "resources", "tokens"]
       );
     } finally {
       process.env = previous;
@@ -431,30 +431,13 @@ test("an introspection the server refused is the server's answer passed through,
   );
 });
 
-test("the source-declaration records name the publisher's declaration as missing, never the launcher's fixture", async () => {
-  const { sourceArtifacts } = vanaFamilies(config);
-  assert.ok(sourceArtifacts);
-  const results = (
-    await Promise.all(
-      (FAMILY_CASES.sourceArtifacts ?? []).map((testCase) =>
-        runFamilyAssertions(testCase, { families: { sourceArtifacts } })
-      )
-    )
-  ).flat();
-  // The 8 records the run once passed on the launcher's own file name the publisher's declaration instead.
-  const judged = ["4.6-3", "4.6-4", "5.3-3", "5.3-5", "5.R798-1", "5.R798-4", "5.R875-1", "5.4-1"];
-  for (const record of judged) {
-    assert.ok(
-      results.some(({ caseId }) => caseId.startsWith(`${record}/`)),
-      record
-    );
+test("without a publisher's declaration the suite reports the source-declaration records not applicable", async () => {
+  const offered = vanaFamilies(config);
+  assert.equal(offered.sourceArtifacts, undefined);
+  const report = await assessFamilies({ targetId: "t", targetVersion: "v", families: offered }, ["resource-server", "authorization-server"]);
+  const scoped = report.records.filter(({ record }) => record.role === "source-declaration");
+  assert.ok(scoped.length > 0);
+  for (const row of scoped) {
+    assert.equal(row.state, "not-applicable", row.record.id);
   }
-  for (const result of results) {
-    assert.equal(result.outcome, "not-run", JSON.stringify(result));
-  }
-  assert.ok(
-    results
-      .filter(({ caseId }) => judged.some((record) => caseId.startsWith(`${record}/`)))
-      .every((result) => result.outcome === "not-run" && result.reason.code === "input:source-declaration")
-  );
 });

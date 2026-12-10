@@ -27,7 +27,6 @@ import type {
   SelectionFixture,
   SelectionOutcome,
   SelectionSubmission,
-  SourceArtifactsFamily,
   TokenLifecycleFamily,
   TokenOwnerChoice,
 } from "@pdpp/conformance-suite";
@@ -1174,26 +1173,13 @@ function authorizationFamily(
   };
 }
 
-/** The source-declaration input this deployment cannot supply: no declaration its publisher ships was read. */
-export const VANA_DECLARATION_INPUT =
-  "A source declaration the deployment's publisher ships (the declarations this run's server boots with are suite fixtures the launcher wrote, so they show nothing about Vana's own declarations)";
-
-/**
- * The server boots only with declarations the suite's launcher writes, and publishes no route that returns a
- * declaration it accepted. A suite fixture is not the deployment's declaration, so every source-declaration record
- * names the missing input instead of judging the suite's own file.
+/*
+ * No source-declaration family is offered. Source declarations are published by the sources (connectors), not by the
+ * deployment: the Personal Server only accepts one (POST /pdpp/declarations, packages/server/src/routes/pdpp-declarations.ts,
+ * no GET), and the declarations its server boots with are suite fixtures. Without the family the suite itself puts the
+ * source-declaration records outside the claimed roles and reports them not applicable. An operator who names a
+ * publisher's file (withPublishedDeclaration, vana-fan-f17.ts) brings them back in scope, judged against that file.
  */
-function sourceArtifactsFamily(): SourceArtifactsFamily {
-  return {
-    kind: "sourceArtifacts",
-    limits: [
-      "No source declaration Vana publishes was read: the server's declarations are suite fixtures written by the launcher.",
-    ],
-    get declaration(): unknown {
-      throw stop.input("source-declaration", VANA_DECLARATION_INPUT);
-    },
-  };
-}
 
 const sameSet = (a: readonly string[], b: readonly string[]) =>
   a.length === b.length && a.every((item) => b.includes(item)) && b.every((item) => a.includes(item));
@@ -1586,7 +1572,6 @@ export function vanaFamiliesWithSetup(
       authorization,
       resources: resources.family,
       tokens: tokenFamily(config, http, sessions),
-      sourceArtifacts: sourceArtifactsFamily(),
     },
     prepare: async () => {
       // The selection fixture is the authorization cases' input. A seeding failure is kept and named by
