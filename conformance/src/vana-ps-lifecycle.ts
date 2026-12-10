@@ -587,6 +587,17 @@ function fixtureFor(process: VanaClockProcess, config: VanaPsConfig & { readonly
         };
       },
     },
+    // The owner's own read of the history route (packages/core/src/pdpp-http/pdpp-auth.ts:2591): after a restore it
+    // names why the history is not current, which ties a fail-closed 503 to the restore (durability statement, "What the AS does on a detected path").
+    readRestoreHistory: async () => {
+      const reply = await ownerGet("/pdpp/v1/owner/lifecycle/history");
+      return { status: reply.status, body: reply.json, request: reply.evidence.request };
+    },
+    // The owner's ordinary request for a new grant, carried as far as the server takes it; the answer it ended on.
+    issueAttempt: async () => {
+      const reply = await authorizeResponse([detail]);
+      return { status: reply.status, body: reply.json, request: reply.evidence.request };
+    },
     ownerEnd: async (grants, dispositions) => {
       const result = await ownerPost("/pdpp/v1/owner/grants/end", {
         action: "revoke", grant_ids: grants, dispositions,
