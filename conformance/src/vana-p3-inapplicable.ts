@@ -186,6 +186,57 @@ const NO_HISTORY_COMPACTION: Evidence = [
   },
 ];
 
+/** Core 1572, 2777: a security ending is the AS's own optional act; no Vana route performs it. */
+const NO_SECURITY_ENDING: Evidence = [
+  {
+    source: "PDPP Core spec-core.md:2777",
+    observation:
+      "\"The AS MAY also end a grant for a security reason\": the owner-surface duties of 1572 (show that the grant ended and why, offer the disposition) arise once the AS does so.",
+  },
+  {
+    source: `${PS} packages/core/src/pdpp/lifecycle.ts:1297-1317`,
+    observation:
+      "securityRevoke is the only code that ends a grant with reason \"security\". Its only caller under packages/ is a unit test (pdpp/wp6-held-data-lifecycle.test.ts:980); no route, job or timer calls it.",
+  },
+  {
+    source: `${PS} packages/core/src/pdpp-http/pdpp-auth.ts:2461-2483`,
+    observation:
+      "The owner ending route accepts the actions revoke, narrowing and disconnect_client only; each is the owner's own request. Refresh-token reuse burns the family and its tokens but is recorded as \"a credential event, not a grant ending\" (pdpp/auth-state.ts:2078). Client revocation, owner erasure and expiry are separate endings with their own Core rows.",
+  },
+  {
+    source: "observable",
+    observation:
+      "There is no served observable of the absence: no owner route lists an ending action or reason that could be absent, and the discovery document names none. The declaration rests on the code citations above; the driver rules whether that suffices.",
+  },
+];
+
+/** Core 2534: the introspection-endpoint duties bind a separated AS and RS; Vana's are one co-located server. */
+const CO_LOCATED_AS_RS: Evidence = [
+  {
+    source: "PDPP Core spec-core.md:2534",
+    observation: "The duty to authenticate the RS at the RFC 7662 introspection endpoint binds a separated AS and RS.",
+  },
+  {
+    source: `${PS} packages/server/src/pdpp/records-bootstrap.ts:809 and packages/server/src/pdpp/bootstrap.ts:321`,
+    observation:
+      "The resource server resolves a presented token in process (pdppAuth.tokens.resolveToken(accessToken)); it makes no introspection request to an authorization server. The AS and RS are one server on one store.",
+  },
+  { source: TARGET, observation: "The worksheet answers `separated-topology` No (source: topology); this corroborates, it is not the evidence." },
+];
+
+/** Core 2494: the Vary duty binds a response a cache may reuse; every Vana RS response is private, no-store. */
+const NO_REUSABLE_RESPONSES: Evidence = [
+  {
+    source: "PDPP Core spec-core.md:2494",
+    observation: "The `Vary: PDPP-Version` duty binds a response that an HTTP cache can reuse and whose representation depends on `PDPP-Version`.",
+  },
+  {
+    source: `${PS} packages/core/src/pdpp-http/pdpp-records.ts:967-973`,
+    observation:
+      "app.use(\"*\") sets `Cache-Control: private, no-store` on every records-router response (\"no shared or stored copies\"); blob reads set the same value (pdpp-http/pdpp-blobs.ts:413) and so do version refusals (pdpp-version-negotiation.ts:57). The header is served on each response, so a cache may not reuse any of them.",
+  },
+];
+
 const ROW = (recordId: string, coreLine: number, condition: string, evidence: Evidence): DeclaredInapplicability => ({
   recordId,
   condition: { coreLine, condition },
@@ -211,6 +262,9 @@ export const vanaP3Inapplicable: readonly DeclaredInapplicability[] = [
   ROW("8.2-7", 1983, "A server MAY return a minimal action receipt under the action permission alone", NO_PROVIDER_ACTIONS),
   ROW("8.2-8", 1983, "return a minimal action receipt", NO_PROVIDER_ACTIONS),
   ROW("8.2-9", 1985, "If the action response would disclose unauthorized data", NO_PROVIDER_ACTIONS),
+  ROW("8.2-6", 1981, "An action response containing existing PDPP-governed records or facts derived from them", NO_PROVIDER_ACTIONS),
+  ROW("8.2-10", 1985, "predictable disclosure failure before performing the side effect", NO_PROVIDER_ACTIONS),
+  ROW("8.2-11", 1985, "An unexpected post-action failure", NO_PROVIDER_ACTIONS),
   // multi-grant-credentials (row 34)
   ROW("7.3-9", 1421, SEVERAL_GRANTS, ONE_GRANT_PER_CREDENTIAL),
   ROW("7.3-10", 1421, SEVERAL_GRANTS, ONE_GRANT_PER_CREDENTIAL),
@@ -236,4 +290,15 @@ export const vanaP3Inapplicable: readonly DeclaredInapplicability[] = [
   ),
   // history compaction (row 119)
   ROW("7.23-36b", 1829, "It MAY compact resolved history to minimal terminal records", NO_HISTORY_COMPACTION),
+  // security ending by the AS (7.15-4, 7.15-4b; P7-1..3 are unconditional, so the suite refuses a declaration for them)
+  ROW("7.15-4", 1572, "The AS ends a grant that the owner did not ask to end", NO_SECURITY_ENDING),
+  ROW("7.15-4b", 1572, "The AS ends a grant that the owner did not ask to end", NO_SECURITY_ENDING),
+  // separated topology (P6 list) and cache reuse (P6 list)
+  ROW("AS-18a", 2534, "For a separated AS and RS", CO_LOCATED_AS_RS),
+  ROW(
+    "8.17-20",
+    2494,
+    "If a response is reusable by an HTTP cache and its representation depends on `PDPP-Version`",
+    NO_REUSABLE_RESPONSES
+  ),
 ];
