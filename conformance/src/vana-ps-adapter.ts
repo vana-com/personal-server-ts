@@ -853,7 +853,11 @@ export class VanaPsAdapter implements TargetAdapter {
       // answered 409 `stale_review` by the product itself; nothing here decides that.
       approveWithTokenResponse: async (revision) => {
         const seen: { refusal?: ApprovalRefusal } = {};
-        const grant = await approve(revision, undefined, seen);
+        const approved = await approve(revision, undefined, seen);
+        // The stored grant, read back from the owner listing, is the approval artifact AS-4's freeze case judges.
+        // Only this entry point takes it: issueGrant shares approve() and AS-3 would read it as a Section 7 artifact.
+        const stored = approved && approved.rawGrant === undefined ? await this.storedGrantRow(approved.grantId) : null;
+        const grant = approved && stored ? { ...approved, ...stored } : approved;
         return {
           grant,
           ...(seen.refusal ? { approvalRefusal: seen.refusal } : {}),
@@ -862,6 +866,40 @@ export class VanaPsAdapter implements TargetAdapter {
       },
       replayLastCode,
     };
+  }
+
+  /**
+   * The owner's listing row for one grant, as the Personal Server stored it at approval (GET /pdpp/v1/grants,
+   * packages/core/src/pdpp-http/pdpp-auth.ts). Its `streams` carry the fields frozen into the stored grant, and the
+   * read is independent of the token response. A read only: nothing is written. Null when the listing does not show the grant.
+   */
+  private async storedGrantRow(
+    grantId: string
+  ): Promise<{ rawGrant: unknown; rawGrantExchange: { request: CapturedRequest; status: number } } | null> {
+    const owner = await this.ownerToken();
+    if (!owner) {
+      return null;
+    }
+    const url = `${this.config.baseUrl}/pdpp/v1/grants`;
+    const response = await fetch(url, { headers: { authorization: `Bearer ${owner}` } }).catch(() => null);
+    if (!response?.ok) {
+      return null;
+    }
+    const body = (await response.json().catch(() => undefined)) as { grants?: unknown } | undefined;
+    const rows = Array.isArray(body?.grants) ? body.grants : [];
+    const row = rows.find(
+      (entry): entry is { grant_id: string } =>
+        typeof entry === "object" && entry !== null && (entry as { grant_id?: unknown }).grant_id === grantId
+    );
+    return row
+      ? {
+          rawGrant: row,
+          rawGrantExchange: {
+            request: { method: "GET", url, headerNames: ["authorization"] },
+            status: response.status,
+          },
+        }
+      : null;
   }
 
   /**
