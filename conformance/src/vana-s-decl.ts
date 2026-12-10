@@ -49,20 +49,22 @@ async function ownerRead(config: DeclarationReaderConfig, source: string) {
         redirect_uri: config.redirectUri,
         code_challenge: await challenge(),
         code_challenge_method: "S256",
-        client_display: { name: "pdpp-conformance-suite" },
         authorization_details: [
           {
             type: "https://pdpp.dev/data-access",
             source: { id: source },
             purpose_code: config.purposeCode,
             access_mode: "continuous",
-            streams: [{ name: FIXTURE.stream }],
+            streams: [{ name: FIXTURE.stream, fields: [FIXTURE.floor] }],
           },
         ],
       }),
     });
-    const session = object(await opened.json().catch(() => undefined))?.session_id;
-    if (opened.status !== 201 || typeof session !== "string") return { answered: `authorize ${opened.status}` };
+    const openedBody = object(await opened.json().catch(() => undefined));
+    const session = openedBody?.session_id;
+    if (opened.status !== 201 || typeof session !== "string") {
+      return { answered: `authorize ${opened.status} ${JSON.stringify(object(openedBody?.error)?.code ?? openedBody?.error)}` };
+    }
     const reviewed = await config.http(`${config.baseUrl}/pdpp/v1/authorize/${encodeURIComponent(session)}/review`, { headers });
     const data = object(object(object(await reviewed.json().catch(() => undefined))?.review)?.data);
     const kind = object(data?.source)?.kind;
