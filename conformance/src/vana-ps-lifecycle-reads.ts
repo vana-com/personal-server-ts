@@ -56,15 +56,19 @@ export function vanaLifecycleReads(options: {
   readonly introspect: (token: string) => Promise<unknown>;
   readonly stream: string;
 }): LifecycleReadMembers {
+  const recordsPath = `/v1/streams/${encodeURIComponent(options.stream)}/records`;
   const read = (token: string, limit: string) =>
-    requestCore(options.baseUrl, `/v1/streams/${encodeURIComponent(options.stream)}/records`, {
-      token,
-      query: { limit },
-    });
+    requestCore(options.baseUrl, recordsPath, { token, query: { limit } });
+  // The request as sent. The response's own evidence names a redacted address, which the suite cannot cite as an exchange.
+  const sent = (limit: string): CapturedRequest => ({
+    method: "GET",
+    url: `${options.baseUrl}${recordsPath}?limit=${limit}`,
+    headerNames: ["authorization"],
+  });
   return {
     readObservation: async (accessToken) => {
       const reply = await read(accessToken, "1");
-      return { status: reply.status, request: reply.evidence.request, decodedDecision: bodyDecided(reply) };
+      return { status: reply.status, request: sent("1"), decodedDecision: bodyDecided(reply) };
     },
     readAsRecipient: async (accessToken) => {
       const reply = await read(accessToken, "5");
@@ -79,7 +83,7 @@ export function vanaLifecycleReads(options: {
       const active = resolved.active === true;
       return {
         status: reply.status,
-        request: reply.evidence.request,
+        request: sent("5"),
         ...(active && typeof resolved.grant_id === "string" && { grantId: resolved.grant_id }),
         ...(active && typeof resolved.client_id === "string" && { clientId: resolved.client_id }),
         ...(recordIds.length > 0 && { recordIds }),

@@ -77,6 +77,9 @@ export const DISPOSABLE_DECLARATION_CASES: ReadonlySet<string> = new Set([
   "AS-13a/authorization-family-resolved-views-and-frozen-sort",
   "8.L2014c/owner-list-follows-remaining-bindings",
   "RS-23b/client-and-owner-reference-visibility-at-sync-horizons",
+  // RS-21c compares first-page cursors across an owner scope that leaves one instance out; that narrower owner token is
+  // minted only on this server (vana-ps-resources.ts mintDisposableTokens).
+  "RS-21c/opaque-cursors-dont-signal-hidden-changes",
 ]);
 
 const urlOf = (input: Parameters<Fetch>[0]): string =>

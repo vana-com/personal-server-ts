@@ -553,8 +553,14 @@ const lockedReviews = new WeakMap<object, readonly LockedField[]>();
  * The page's review is the one the suite reads and decides; the JSON route's review of the session the client's request
  * opened is read beside it, and any difference between the two is kept in pages/index.json.
  */
-function ownerReview(config: VanaFamilyConfig, http: Fetch, sessions: SessionSources, lockedIsOutcome = false) {
-  const followed = ownerReviewOrReturn(config, http, sessions, lockedIsOutcome);
+function ownerReview(
+  config: VanaFamilyConfig,
+  http: Fetch,
+  sessions: SessionSources,
+  lockedIsOutcome = false,
+  routeWhenNotOffered = false
+) {
+  const followed = ownerReviewOrReturn(config, http, sessions, lockedIsOutcome, routeWhenNotOffered);
   return async (location: string, choice?: AuthorizationOwnerChoice): Promise<AuthorizationReview | null> => {
     const reached = await followed(location, choice, false);
     // Only a caller that asked to follow the page's "Return to the app" is given the callback answer.
@@ -566,7 +572,13 @@ function ownerReview(config: VanaFamilyConfig, http: Fetch, sessions: SessionSou
  * The same review, and, when the owner's page shows no review but offers "Return to the app", the callback the client's
  * browser lands on if it takes it (a Response: the client's terminal answer). `followRefusal` asks for that.
  */
-function ownerReviewOrReturn(config: VanaFamilyConfig, http: Fetch, sessions: SessionSources, lockedIsOutcome = false) {
+function ownerReviewOrReturn(
+  config: VanaFamilyConfig,
+  http: Fetch,
+  sessions: SessionSources,
+  lockedIsOutcome = false,
+  routeWhenNotOffered = false
+) {
   const json = jsonOwnerReview(config, http, sessions);
   return async (
     location: string,
@@ -579,7 +591,7 @@ function ownerReviewOrReturn(config: VanaFamilyConfig, http: Fetch, sessions: Se
     if (!(page && opened)) {
       return json(location, choice);
     }
-    const outcome = await page.open(opened.parameters, choice, followRefusal, lockedIsOutcome);
+    const outcome = await page.open(opened.parameters, choice, followRefusal, lockedIsOutcome, routeWhenNotOffered);
     if (outcome.kind === "unreachable") {
       if (outcome.returned !== undefined) {
         page.note({ path: "page", entrySession, decision: `the page showed no review and "Return to the app" sent the browser to the app (${outcome.reason})` });
@@ -1021,7 +1033,7 @@ function authorizationFamily(
     },
   };
   const authorizationEndpoint = `${config.baseUrl}/pdpp/v1/authorize`;
-  const review = ownerReview(config, http, sessions);
+  const review = ownerReview(config, http, sessions, false, true);
   const followedReview = ownerReviewOrReturn(config, http, sessions);
   // The responses of the step this family plays, with the exchange really sent for each.
   const played = new WeakMap<Response, string>();

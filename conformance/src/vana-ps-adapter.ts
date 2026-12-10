@@ -1618,6 +1618,19 @@ export class VanaPsAdapter implements TargetAdapter {
       return false;
     }
 
+    // The ingest route validates against the schema the server publishes. The
+    // suite's declaration may name a different shape for the field (it asks for
+    // a one-element list where the server declares a string), so follow the
+    // published type instead of sending a value the server must refuse.
+    const metadata = await request(this.config.baseUrl, `/v1/streams/${encodeURIComponent(stream)}`, { token: owner });
+    const published = (
+      metadata.json as { schema?: { properties?: Record<string, { type?: unknown }> } } | undefined
+    )?.schema?.properties?.[field]?.type;
+    const written =
+      published === "string" && Array.isArray(value) && value.length === 1 && typeof value[0] === "string"
+        ? value[0]
+        : value;
+
     const emittedAt = new Date().toISOString();
     const response = await fetch(
       `${this.config.baseUrl}/v1/streams/${encodeURIComponent(stream)}/records/ingest?${writeQuery(this.config.sourceId)}`,
@@ -1625,7 +1638,7 @@ export class VanaPsAdapter implements TargetAdapter {
         method: "POST",
         headers: { authorization: `Bearer ${owner}`, "content-type": "application/json" },
         body: JSON.stringify([
-          { instance, key: recordId, emitted_at: emittedAt, data: { ...current, [field]: value } },
+          { instance, key: recordId, emitted_at: emittedAt, data: { ...current, [field]: written } },
         ]),
       }
     );
