@@ -37,6 +37,7 @@ import { vanaResourceReferenceFixture, vanaRetainedGrantFixture } from "./vana-p
 import { withClientReferenceLegs } from "./vana-fan-f07.ts";
 import { VANA_SEED_SOURCE_ID, vanaSeedFixtures, vanaSeedKit } from "./vana-ps-seed-fixtures.ts";
 import { vanaProjectionMeaningFixture, withMinimumRefusal } from "./vana-ps-selection-s4.ts";
+import { vanaDisposableTarget } from "./vana-ps-disposable.ts";
 import { vanaViewHooks } from "./vana-ps-views.ts";
 import { vanaW5IntroFixture } from "./vana-w5-intro.ts";
 import type { VanaIdentityClients } from "./vana-registry-identity.ts";
@@ -308,6 +309,18 @@ export function createVanaTarget(configPath: string, env: NodeJS.ProcessEnv = pr
     },
     families: withPublishedDeclaration(clockedFamilies, env),
     lifecycleDeployment: vanaLifecycleDeployment(clocks?.open),
+    // Cases that publish a declaration run on a separate disposable server, restarted after the publish.
+    ...(clocks && clockBoot && config.operatorToken
+      ? {
+          disposableTarget: vanaDisposableTarget({
+            bootPath: clockBoot,
+            configPath,
+            env,
+            operatorToken: config.operatorToken,
+            create: createVanaTarget,
+          }),
+        }
+      : {}),
     operatorHttpFixture: withProjectionCaptures(
       vanaOperatorHttpFixture({
         baseUrl: config.baseUrl,

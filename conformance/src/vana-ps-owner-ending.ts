@@ -74,6 +74,8 @@ export function vanaNarrowing(routes: OwnerEndingRoutes) {
     return {
       keep,
       delete: remove,
+      // The read state this view states for the grant (the server's `read_state`), so the case need not observe it twice.
+      readState: typeof entry.read_state === "string" ? entry.read_state : null,
       preselected: (entry.preselected === "keep" || entry.preselected === "delete" ? entry.preselected : null) as
         | "keep"
         | "delete"
