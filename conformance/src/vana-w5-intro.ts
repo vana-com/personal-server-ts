@@ -69,7 +69,11 @@ interface Issued {
   readonly capture: Issuance;
   readonly handle: string;
   readonly token: string;
-  /** The Unix expiry the token response states: the server's `Date` plus `expires_in`. Undefined when either is absent. */
+  /**
+   * The Unix expiry the token response states. The product stamps an expiry at the instant it issues, which no route
+   * states back to a client; the client can only bound that instant by the server's own `Date` before and after the
+   * exchange. The expiry is known only when both bounds name the same second; otherwise undefined, never a guess.
+   */
   readonly expiry: number | undefined;
 }
 
@@ -185,6 +189,10 @@ export function vanaW5IntroFixture(config: VanaW5IntroConfig, seed: VanaSeedKit,
       throw new ProductAnswer("authorization.approve", { status: approved.status, request: approveRequest });
     }
     const tokenUrl = `${base}/pdpp/v1/token`;
+    // The server's clock, read just before the exchange: the product issues the token no earlier than this second.
+    const before = Date.parse(
+      (await optional(() => http(`${base}/.well-known/oauth-authorization-server/pdpp/v1`)))?.headers.get("date") ?? ""
+    );
     const exchanged = await exchange("POST", tokenUrl, {
       body: new URLSearchParams({
         grant_type: "authorization_code",
@@ -239,7 +247,10 @@ export function vanaW5IntroFixture(config: VanaW5IntroConfig, seed: VanaSeedKit,
         tokenResult,
       },
       expiry:
-        Number.isFinite(issuedAt) && typeof response.expires_in === "number"
+        Number.isFinite(issuedAt) &&
+        Number.isFinite(before) &&
+        Math.floor(before / 1000) === Math.floor(issuedAt / 1000) &&
+        typeof response.expires_in === "number"
           ? Math.floor(issuedAt / 1000) + response.expires_in
           : undefined,
       handle,
