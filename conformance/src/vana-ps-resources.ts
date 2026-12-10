@@ -576,10 +576,15 @@ export function vanaResources(config: VanaResourcesConfig, http: Fetch = fetch):
     // The second is the connection registered above, in the id the owner gave it; the absent handle is one the server
     // does not serve, in its own form.
     const [, subject = ""] = first.split(":");
-    data = resourceData({
-      ...DEFAULT_NAMES,
-      instances: { first, second: VANA_SECOND_CONNECTION_ID, absent: `${connector}-absent:${subject}` },
-    });
+    data = resourceData(
+      {
+        ...DEFAULT_NAMES,
+        instances: { first, second: VANA_SECOND_CONNECTION_ID, absent: `${connector}-absent:${subject}` },
+      },
+      // On the disposable server the seeded references name this server's own source, so a same-source reference is one
+      // the product could resolve; the measured server keeps the cast's own fixture source.
+      ...(config.disposable ? [sourceId] : [])
+    );
     inventory = await ownerInventory(
       base,
       bearer,
