@@ -246,6 +246,12 @@ MAIN_GRANT_LIFETIME_SECONDS=31536000
 # registered exactly as it registered CLIENT_ID; it gets the same lifetime.
 OTHER_CLIENT_ID="music_recommendations_other"
 EXPIRY_GRANT_LIFETIME_SECONDS=3
+# A FOURTH client for the real-time lifecycle cases (conformance lifecycle_expiry). A grant it issues ends
+# LIFECYCLE_EXPIRY_GRANT_LIFETIME_SECONDS real seconds after issuance, so an expiry case waits that long on the
+# product's real clock. Kept separate from expiring_widget (3 s), which AS-8 reads before expiry. Its lifetime is
+# fixed here at boot, and the case's observed ending is its deadline.
+LIFECYCLE_EXPIRY_CLIENT_ID="lifecycle_expiry"
+LIFECYCLE_EXPIRY_GRANT_LIFETIME_SECONDS=20
 
 # Both streams are declared and seeded on purpose. The stream-membership
 # oracles (RS-2 enforcement, RS-6 error classification) work by holding one
@@ -636,6 +642,8 @@ const OTHER_CLIENT_ID = "$OTHER_CLIENT_ID";
 const REDIRECT = "$REDIRECT_URI";
 const EXPIRY_CLIENT_ID = "$EXPIRY_CLIENT_ID";
 const EXPIRY_GRANT_LIFETIME_SECONDS = $EXPIRY_GRANT_LIFETIME_SECONDS;
+const LIFECYCLE_EXPIRY_CLIENT_ID = "$LIFECYCLE_EXPIRY_CLIENT_ID";
+const LIFECYCLE_EXPIRY_GRANT_LIFETIME_SECONDS = $LIFECYCLE_EXPIRY_GRANT_LIFETIME_SECONDS;
 const MAIN_GRANT_LIFETIME_SECONDS = $MAIN_GRANT_LIFETIME_SECONDS;
 // One scope row per declared stream: declaration trust is derived from what the
 // server actually serves, so a declaration is refused without a matching row.
@@ -1060,6 +1068,11 @@ const config = ServerConfigSchema.parse({
         clientId: EXPIRY_CLIENT_ID,
         redirectUris: [REDIRECT],
         grantLifetimeSeconds: EXPIRY_GRANT_LIFETIME_SECONDS,
+      },
+      {
+        clientId: LIFECYCLE_EXPIRY_CLIENT_ID,
+        redirectUris: [REDIRECT],
+        grantLifetimeSeconds: LIFECYCLE_EXPIRY_GRANT_LIFETIME_SECONDS,
       },
     ],
   },

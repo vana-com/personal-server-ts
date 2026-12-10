@@ -124,22 +124,22 @@ async function fakeLifetimeFixture(t: TestContext) {
   };
 }
 
-test("a short lifetime variant returns the server's actual ending and the next ordinary issue restores the default", async (t) => {
+test("an expiry-client issue is observed at its own ending and never restarts the boot", async (t) => {
   const { fixture, now, boots, setAnswer } = await fakeLifetimeFixture(t);
-  const grant = await fixture.issue({ expiresAt: now + 20_000 });
+  const grant = await fixture.issue({ client: "lifecycle_expiry", expiresAt: now + 20_000 });
   assert.equal(grant?.expiresAt, now + 20_400);
   assert.equal(grant?.tokenExpiresAt, now + 20_000);
-  assert.deepEqual(boots, [{ grantLifetimeSeconds: 20 }]);
+  assert.deepEqual(boots, []);
 
   setAnswer(now + 365 * 24 * 60 * 60 * 1000);
   assert.equal((await fixture.issue({}))?.expiresAt, now + 365 * 24 * 60 * 60 * 1000);
-  assert.deepEqual(boots, [{ grantLifetimeSeconds: 20 }, undefined]);
+  assert.deepEqual(boots, []);
 });
 
-test("an ending too far away and an unsupported refresh configuration never start another boot", async (t) => {
-  const { fixture, now, boots, issueCount } = await fakeLifetimeFixture(t);
+test("an ending the server does not honour is a control gap and never restarts the boot", async (t) => {
+  const { fixture, now, boots } = await fakeLifetimeFixture(t);
   await assert.rejects(
-    fixture.issue({ expiresAt: now + 180 * 24 * 60 * 60 * 1000 }),
+    fixture.issue({ expiresAt: now + 20_000 }),
     stoppedWith("control:lifecycleDeployment.issue.lifetimes"),
   );
   await assert.rejects(
@@ -147,7 +147,6 @@ test("an ending too far away and an unsupported refresh configuration never star
     stoppedWith("control:lifecycleDeployment.issue.refresh"),
   );
   assert.deepEqual(boots, []);
-  assert.equal(issueCount(), 0);
 });
 
 test("a settled grant ending outside the configured window is not credited", async (t) => {

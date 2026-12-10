@@ -89,12 +89,18 @@ export function vanaLifecycleReads(options: {
 }
 
 /**
+ * The client registered with a short operator-configured grantLifetimeSeconds (vana-target.sh). A grant it issues ends
+ * that many real seconds after issuance, and that ending is the deadline the real-time lifecycle cases observe.
+ */
+export const LIFECYCLE_EXPIRY_CLIENT_ID = "lifecycle_expiry";
+
+/**
  * The clients one disposable server holds. The launcher registers two ordinary clients on it: the one it reports as
  * ready and a second, named by the target configuration. A fixture names its clients by label; a label that is
  * itself a client id means that client, and each other label takes the first client no label has taken. A third
  * distinct label has no client to take, and a missing second client is reported by the caller as the control it lacks.
  */
-export function vanaClientRoster(primary: string, other: string | undefined) {
+export function vanaClientRoster(primary: string, other: string | undefined, expiry?: string) {
   const taken = new Map<string, string>();
   const byToken = new Map<string, string>();
   return {
@@ -102,6 +108,7 @@ export function vanaClientRoster(primary: string, other: string | undefined) {
     clientFor(label: string | undefined): string | undefined {
       if (label === undefined || label === primary) return primary;
       if (other !== undefined && label === other) return other;
+      if (expiry !== undefined && label === expiry) return expiry;
       const known = taken.get(label);
       if (known !== undefined) return known;
       const next = [primary, other].find(

@@ -65,6 +65,10 @@ test("the client roster gives each fixture label its own registered client, and 
   assert.equal(roster.clientFor("fixture-a"), "primary");
   assert.equal(roster.clientFor("fixture-c"), undefined);
   assert.equal(vanaClientRoster("primary", undefined).clientFor("x"), "primary");
+  const withExpiry = vanaClientRoster("primary", "other", "lifecycle_expiry");
+  assert.equal(withExpiry.clientFor("lifecycle_expiry"), "lifecycle_expiry");
+  assert.equal(withExpiry.clientFor("fixture-a"), "primary");
+  assert.equal(withExpiry.clientFor("fixture-b"), "other");
   roster.bind("tok", "other");
   assert.equal(roster.clientOf("tok"), "other");
   assert.equal(roster.clientOf("unknown"), "primary");
