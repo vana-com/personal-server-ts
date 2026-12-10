@@ -160,7 +160,7 @@ export function vanaRetainedGrantFixture(kit: VanaSeedKit, config: RetainedGrant
     if (!(await publish(version))) {
       return undefined;
     }
-    const url = `${base}/v1/streams/${VANA_SEED_STREAM}/records?${new URLSearchParams({ instance_id: handle })}`;
+    const url = `${base}/v1/streams/${VANA_SEED_STREAM}/records`;
     const response = await http(url, {
       headers: { authorization: `Bearer ${client.accessToken}`, "pdpp-version": CORE_HTTP_VERSION },
     });
@@ -178,7 +178,7 @@ export function vanaRetainedGrantFixture(kit: VanaSeedKit, config: RetainedGrant
       currentDeclarationRevision: version,
       issuedGrant: client.grant,
       read: {
-        query: { instance_id: handle },
+        query: {},
         request: { method: "GET", url: `${base}/v1/streams/${VANA_SEED_STREAM}/records`, headerNames: ["authorization", "pdpp-version"] },
         requestedVersion: CORE_HTTP_VERSION,
         response: {
