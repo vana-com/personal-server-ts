@@ -459,6 +459,10 @@ export function createConnectionDeleter(
       hydration = null;
       throw error;
     }));
+  const isFinal = (status: ConnectionDeleteStatus) =>
+    [status.fence, status.legacy, status.storage].every(
+      (part) => part.state === "done",
+    );
   /**
    * The delete's three parts are all done: its verdict is final. It is kept
    * with the delete's identity (`done_at` on the tombstone rows, at the
@@ -473,9 +477,7 @@ export function createConnectionDeleter(
       stop.signal.aborted ||
       erasing.has(connector) ||
       flights.has(connector) ||
-      ![status.fence, status.legacy, status.storage].every(
-        (part) => part.state === "done",
-      )
+      !isFinal(status)
     )
       return;
     const held = tombstonesOf(connector);
@@ -1351,7 +1353,8 @@ export function createConnectionDeleter(
       } while (again);
       // Settled for good: the delete's tombstones are not needed any more.
       try {
-        await recordVerdict(connector, await deleteStatus(connector));
+        await refreshTombstones([connector]);
+        await recordVerdict(connector, await judgedStatus(connector));
       } catch (error) {
         deps.logger.warn(
           {
@@ -1389,6 +1392,16 @@ export function createConnectionDeleter(
     return deleteStatusSnapshot(connector);
   }
   async function deleteStatusSnapshot(
+    connector: string,
+  ): Promise<ConnectionDeleteStatus> {
+    const status = await judgedStatus(connector);
+    // `done` in every part is final only once the run that judged it has
+    // recorded it (`recordVerdict`), which it does before it ends.
+    return isFinal(status) && erasures.has(connector)
+      ? { fence: PART_DONE, legacy: PART_PENDING, storage: PART_PENDING }
+      : status;
+  }
+  async function judgedStatus(
     connector: string,
   ): Promise<ConnectionDeleteStatus> {
     const [open] = await deps.db.query(
