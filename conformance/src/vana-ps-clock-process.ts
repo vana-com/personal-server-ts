@@ -19,6 +19,15 @@ export interface ClockBootConfig {
   readonly grantLifetimeSeconds?: number;
 }
 
+/** Settings of the whole launch: they apply to every boot of the fixture, including each restart. */
+export interface ClockLaunchConfig {
+  /**
+   * The operator credential the server is configured with, so its declaration route (POST /pdpp/declarations) is
+   * mounted. Without it the route is not offered, as on any server booted without an operator credential.
+   */
+  readonly operatorToken?: string;
+}
+
 export interface VanaClockProcess extends Ready {
   /** The proxy in front of the server. `baseUrl` is its origin, which is also the origin the server publishes. */
   readonly proxy: RecordingProxy;
@@ -89,6 +98,7 @@ function within<T>(result: Promise<T>, ms: number): Promise<T | undefined> {
 export async function launchVanaClockProcess(
   bootPath: string,
   host: ClockProcessIo = io,
+  launchConfig: ClockLaunchConfig = {},
 ): Promise<VanaClockProcess> {
   const state = await host.temp(join(tmpdir(), "pdpp-vana-clock-"));
   let stopped = false;
@@ -129,6 +139,7 @@ export async function launchVanaClockProcess(
   const boot = async (config?: ClockBootConfig): Promise<Ready> => {
     // A fixture cannot inherit the main run's owner, operator, service or log configuration.
     const env: NodeJS.ProcessEnv = { HOME: state, PATH: process.env.PATH ?? "" };
+    if (launchConfig.operatorToken) env.PDPP_CLOCK_OPERATOR_TOKEN = launchConfig.operatorToken;
     if (config?.grantLifetimeSeconds !== undefined)
       env.PDPP_CLOCK_GRANT_LIFETIME_SECONDS = String(config.grantLifetimeSeconds);
     const proc = host.launch(bootPath, state, proxy!.url, env);
