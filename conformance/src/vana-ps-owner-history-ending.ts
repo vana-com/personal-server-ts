@@ -4,6 +4,8 @@
 // The owner-ending members of the suite's `ownerHistory`, for the ones Vana's ordinary routes supply as served:
 //
 //   - `read`           the ordinary records read with the issued credential (GET /v1/streams/<stream>/records).
+//   - `historyCurrency` the owner's history route (GET /pdpp/v1/owner/lifecycle/history, pdpp-auth.ts:2745), which
+//                      answers `{ current: boolean, ... }`: the reply the suite reads is the server's own.
 //   - `endingSurfaces` one programmatic surface: the owner's ending route (POST /pdpp/v1/owner/grants/end,
 //                      packages/core/src/pdpp-http/pdpp-auth.ts:2307). It sends the choices exactly as given, so a
 //                      missing, incomplete or invalid choice reaches the product, and the product's own status decides.
@@ -22,6 +24,7 @@ import type { OwnerLifecycleHistory, PdppResponse } from "@pdpp/conformance-suit
 import { pdppRequest, requestCore, stop } from "@pdpp/conformance-suite";
 
 const ENDING_PATH = "/pdpp/v1/owner/grants/end";
+const HISTORY_PATH = "/pdpp/v1/owner/lifecycle/history";
 
 export interface OwnerHistoryEndingOptions {
   readonly baseUrl: string;
@@ -36,7 +39,15 @@ export function vanaOwnerHistory(options: OwnerHistoryEndingOptions): OwnerLifec
   const missing = (member: string, text: string) => (): Promise<never> =>
     Promise.reject(stop.control(`tokens.openOwnerLifecycle.ownerHistory.${member}`, text));
   return {
-    captures: { endpoints: { read: `${baseUrl}${recordsPath}` } },
+    captures: { endpoints: { read: `${baseUrl}${recordsPath}`, historyCurrency: `${baseUrl}${HISTORY_PATH}` } },
+    // The owner's own read of whether the history is current. Sent as the owner; the answer is returned as served.
+    historyCurrency: async (): Promise<PdppResponse> => {
+      const owner = await options.ownerToken();
+      if (!owner) {
+        throw stop.fixture("disposable-lifecycle-owner", "An owner token for the synthetic source of the separate server");
+      }
+      return await pdppRequest(baseUrl, HISTORY_PATH, { token: owner });
+    },
     endingSurfaces: [
       {
         kind: "programmatic",

@@ -748,6 +748,8 @@ function fixtureFor(process: VanaClockProcess, config: VanaPsConfig & { readonly
   const ownerHistory = {
     ...history,
     databaseOnlyRestore: vanaDatabaseOnlyRestore({ ownerGet, process }),
+    // The owner's own read of whether history is current (GET /pdpp/v1/owner/lifecycle/history).
+    ...(programmatic.historyCurrency && { historyCurrency: programmatic.historyCurrency }),
     captures: { ...history.captures, endpoints: { ...programmatic.captures?.endpoints, ...history.captures?.endpoints } },
     endingSurfaces: [...programmatic.endingSurfaces, ...history.endingSurfaces],
   };
