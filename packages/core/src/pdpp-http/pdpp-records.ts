@@ -1345,11 +1345,8 @@ export function pdppRecordsRoutes(deps: PdppRecordsRouteDeps): Hono {
         // metadata (RS item 14). `cursor_field` is the declared field, not
         // the store's internal emitted-time order. `views` are the retained
         // declaration's views for this stream, which owner reads accept as
-        // `view=<id>`. `query` and `relationships` are empty: the §5
-        // declaration format this server retains (DeclarationSnapshot in
-        // core/src/pdpp/types.ts) carries neither relationships nor query
-        // capabilities, and this RS implements no owner range filter or
-        // expansion.
+        // `view=<id>`. `query` and `relationships` are the retained
+        // declaration's, as declared; absent means none declared.
         return c.json(
           {
             object: "stream_metadata",
@@ -1361,9 +1358,9 @@ export function pdppRecordsRoutes(deps: PdppRecordsRouteDeps): Hono {
             }),
             consent_time_field: declaration!.consentTimeField ?? null,
             selection: declaration!.selection ?? null,
-            query: {},
+            query: declaration!.query ?? {},
             views: declaration!.views ?? [],
-            relationships: [],
+            relationships: declaration!.relationships ?? [],
           },
           200,
           { "Request-Id": reqId, "PDPP-Version": PDPP_VERSION },

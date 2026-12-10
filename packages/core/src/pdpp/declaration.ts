@@ -1156,7 +1156,8 @@ export function parseDeclaration(
       }),
       primary_key: s.primary_key as string[],
       // Carried verbatim from the normative declaration so §8 metadata can
-      // report record shape and selection capability without a second lookup.
+      // report record shape, selection and query capability, and declared
+      // relationships without a second lookup.
       ...(typeof s.schema === "object" && s.schema !== null
         ? { schema: s.schema as Record<string, unknown> }
         : {}),
@@ -1168,6 +1169,12 @@ export function parseDeclaration(
       // at review as an undefined view, even though the declaration the
       // owner consented to defines it.
       ...(readDeclaredViews(s.views) ?? {}),
+      ...(typeof s.query === "object" && s.query !== null && !Array.isArray(s.query)
+        ? { query: s.query as Record<string, unknown> }
+        : {}),
+      ...(Array.isArray(s.relationships)
+        ? { relationships: s.relationships as unknown[] }
+        : {}),
     });
   }
 

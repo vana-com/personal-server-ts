@@ -409,6 +409,10 @@ export interface DeclaredStream {
    * first, before any top-level `views` entry of the same name.
    */
   views?: DeclaredView[];
+  /** Declared query capabilities (§5), e.g. range filters per field. */
+  query?: Record<string, unknown>;
+  /** Declared relationships to other streams (§5), carried verbatim. */
+  relationships?: unknown[];
 }
 
 export interface DeclaredView {
