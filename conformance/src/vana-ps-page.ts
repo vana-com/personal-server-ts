@@ -53,6 +53,8 @@ export interface PageOwnerConfig {
    * `strip-held-data` removes the "After access ends" section, its first-view line and the onward-disclosure paragraph.
    */
   readonly fault?: "strip-held-data";
+  /** Origins besides Account and the Personal Server the page may reach: the run's own logo-host listener, read at each page. */
+  readonly passThroughOrigins?: () => Promise<readonly string[]>;
   /** The owner wallet's private key: the key the server's owner address was made from. */
   readonly ownerKey: string;
   /** The Personal Server the page calls, as the run reaches it. */
@@ -508,6 +510,7 @@ export class OwnerPage {
     const accountOrigin = new URL(this.#config.accountOrigin).origin;
     const pageOrigin = new URL(this.#pageOrigin).origin;
     const psOrigin = new URL(this.#config.personalServerOrigin).origin;
+    const passThrough = new Set((await this.#config.passThroughOrigins?.()) ?? []);
     let landed: ((location: string) => void) | undefined;
     const callback = new Promise<string>((resolve) => {
       landed = resolve;
@@ -529,7 +532,7 @@ export class OwnerPage {
     await context.route("**/*", (route) => {
       const url = route.request().url();
       const origin = new URL(url).origin;
-      if (origin === new URL(this.#pageOrigin).origin || origin === accountOrigin || origin === psOrigin) {
+      if (origin === new URL(this.#pageOrigin).origin || origin === accountOrigin || origin === psOrigin || passThrough.has(origin)) {
         return route.continue();
       }
       if (bare(url) === bare(redirectUri)) {

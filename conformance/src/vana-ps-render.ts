@@ -14,6 +14,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import type { SelectionFixture, TargetAdapter } from "@pdpp/conformance-suite";
 import { SELECTION_FIXTURE } from "@pdpp/conformance-suite";
+import type { LogoHostRecorder } from "./vana-creg3-logo.ts";
 import type { PageReview } from "./vana-ps-page.ts";
 import { vanaSelectionDeclaration } from "./vana-ps-selection.ts";
 
@@ -208,6 +209,8 @@ export function renderedDisplayValues(review: { readonly envelope: Json; readonl
 
 /** What the run needs from the families to open a session and read the page for it. */
 export interface RenderDeps {
+  /** The run's listener on the logo host a client's logo_uri names; absent: no request to it is recorded. */
+  readonly logoHost?: LogoHostRecorder;
   readonly baseUrl: string;
   readonly clientId: string;
   readonly http: typeof fetch;
@@ -340,7 +343,10 @@ export function vanaRenderHooks(deps: RenderDeps): {
     if (variant !== "unverified-unapproved") {
       return null;
     }
-    const declaredLogo = `${LOGO_ORIGIN}/client-logo.png`;
+    // The client names a host the run listens on, so a request for the logo is counted rather than assumed away.
+    const logoOrigin = deps.logoHost ? await deps.logoHost.origin() : LOGO_ORIGIN;
+    const declaredLogo = `${logoOrigin}/client-logo.png`;
+    const hitsBefore = deps.logoHost?.hits();
     const review = await rendered(deps, request(deps, {}, { client_display: { name: "Synthetic logo client", logo_uri: declaredLogo } }));
     if (!review) {
       return null;
@@ -351,14 +357,15 @@ export function vanaRenderHooks(deps: RenderDeps): {
       return null;
     }
     const snapshot: LogoRender = {
-      declaredLogoOrigin: LOGO_ORIGIN,
+      declaredLogoOrigin: logoOrigin,
       displayName: name,
+      ...(deps.logoHost && hitsBefore !== undefined ? { logoHostRequests: deps.logoHost.hits() - hitsBefore } : {}),
       monogram: render.monogram,
       renderedImages: render.images.map(({ src }) => {
         const origin = new URL(src, "http://account.invalid").origin;
         // An image whose address is the logo's origin is the client's own; one through Account's logo route is the
         // proxied copy of the client's logo.
-        return { fromClientLogo: origin === LOGO_ORIGIN || src.includes("client-logo"), origin };
+        return { fromClientLogo: origin === logoOrigin || src.includes("client-logo"), origin };
       }),
     };
     return snapshot;
