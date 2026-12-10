@@ -128,12 +128,17 @@ export function vanaPassiveOperatorEvidence(
 
   // The exchanges of the captures a case judges, kept as they were made. The capture runs before any case, outside
   // every recorder, so `read(section)` hands them to the case that reads that section.
-  type KeptSection = "ownerDelete" | "syncExpansion";
+  type KeptSection = "ownerDelete" | "syncExpansion" | "withheldRecord:deleted" | "withheldRecord:reinserted";
   interface KeptCall {
     readonly decides: boolean;
     readonly exchange: Parameters<typeof recordProductExchange>[0];
   }
-  const keptCalls: Record<KeptSection, KeptCall[]> = { ownerDelete: [], syncExpansion: [] };
+  const keptCalls: Record<KeptSection, KeptCall[]> = {
+    ownerDelete: [],
+    syncExpansion: [],
+    "withheldRecord:deleted": [],
+    "withheldRecord:reinserted": [],
+  };
   interface Keep {
     /** The verdict rests on this exchange (the refusal or the DELETE), not on the setup reads beside it. */
     readonly decides?: boolean;
@@ -360,14 +365,16 @@ export function vanaPassiveOperatorEvidence(
       return;
     }
     const { stream, ownerToken } = fixture;
-    const stableId = `withheld-stable-${variant}`;
-    const victimId = `withheld-victim-${variant}`;
-    // The stable record sorts first by its time field, so a one-record page starts with it.
-    const stableData = datum(stableId, 0);
-    const victimData = datum(victimId, 1);
+    // Two records. Which one the server lists first is read from the baseline session below: the first-listed one is
+    // the stable record and the one on the second page is the victim, so the delete lands on a record not yet served.
+    const idA = `withheld-a-${variant}`;
+    const idB = `withheld-b-${variant}`;
+    const dataA = datum(idA, 0);
+    const dataB = datum(idB, 1);
+    const dataById: Record<string, Json> = { [idA]: dataA, [idB]: dataB };
     const emit = async () => new Date(await stamp()).toISOString();
-    const first = await fixture.write({ stream, key: stableId, emitted_at: await emit(), data: stableData });
-    const second = await fixture.write({ stream, key: victimId, emitted_at: await emit(), data: victimData });
+    const first = await fixture.write({ stream, key: idA, emitted_at: await emit(), data: dataA });
+    const second = await fixture.write({ stream, key: idB, emitted_at: await emit(), data: dataB });
     if (first !== "accepted" || second !== "accepted") {
       failures.push(`withheldRecord.${variant}: seed writes were ${first} and ${second}`);
       return;
@@ -396,9 +403,16 @@ export function vanaPassiveOperatorEvidence(
 
     /** The changes_since tokens as sent, so a later session can resume from the exact string. */
     const checkpoints: string[] = [];
-    const readPage = async (checkpoint: string, cursor: string | undefined): Promise<{ page: Page; cursor?: string; token?: string }> => {
+    const readPage = async (
+      checkpoint: string,
+      cursor: string | undefined,
+      decides: boolean
+    ): Promise<{ page: Page; cursor?: string; token?: string }> => {
       const query = new URLSearchParams({ limit: "1", changes_since: checkpoint, ...(cursor ? { cursor } : {}) });
-      const answer = await call("GET", streamUrl(stream, "/records", query), ownerToken);
+      const answer = await call("GET", streamUrl(stream, "/records", query), ownerToken, {}, {
+        decides,
+        section: `withheldRecord:${variant}`,
+      });
       const body = parse(answer.body);
       const hasMore = typeof body.has_more === "boolean" ? body.has_more : undefined;
       const nextCursor = typeof body.next_cursor === "string" ? body.next_cursor : undefined;
@@ -425,13 +439,13 @@ export function vanaPassiveOperatorEvidence(
       };
     };
     /** Pages of one session, at most four, between which `between` runs after the first page. */
-    const session = async (checkpoint: string, between?: () => Promise<void>) => {
+    const session = async (checkpoint: string, between?: () => Promise<void>, decides = false) => {
       const pages: Page[] = [];
       let cursor: string | undefined;
       let token: string | undefined;
       for (let index = 0; index < 4; index += 1) {
         // biome-ignore lint/performance/noAwaitInLoops: each page's cursor comes from the previous page
-        const next = await readPage(checkpoint, cursor);
+        const next = await readPage(checkpoint, cursor, decides);
         pages.push(next.page);
         token = next.token;
         if (next.page.hasMore !== true || !next.cursor) {
@@ -453,12 +467,19 @@ export function vanaPassiveOperatorEvidence(
       failures.push(`withheldRecord.${variant}: baseline session gave no next_changes_since (page statuses ${statuses(baseline.pages)})`);
       return;
     }
+    const listed = baseline.pages.map((page) => page.rows?.[0]?.id);
+    const [stableId, victimId] = listed;
+    if (baseline.pages.length !== 2 || !stableId || !victimId || !(stableId in dataById) || !(victimId in dataById)) {
+      failures.push(`withheldRecord.${variant}: the baseline session did not list the two records one per page`);
+      return;
+    }
+    const victimData = dataById[victimId] as Json;
     const unchanged = await session(baseline.token);
     const [unchangedPage] = unchanged.pages;
     const entries: WithheldRecordCapture["mutations"]["entries"][number][] = [];
     const recordUrl = streamUrl(stream, `/records/${encodeURIComponent(victimId)}`, new URLSearchParams({ instance_id: fixture.instanceId }));
     const original = await session("beginning", async () => {
-      const deleted = await call("DELETE", recordUrl, ownerToken);
+      const deleted = await call("DELETE", recordUrl, ownerToken, {}, { section: `withheldRecord:${variant}` });
       if (deleted.status !== 204) {
         return;
       }
@@ -498,7 +519,7 @@ export function vanaPassiveOperatorEvidence(
       );
       return;
     }
-    const next = await session(original.token);
+    const next = await session(original.token, undefined, true);
     const current = await session("beginning");
     const through = await stamp();
     return {
@@ -559,9 +580,15 @@ export function vanaPassiveOperatorEvidence(
      * The records `capture()` made. Sends nothing. A case that names the section it judges also gets that capture's
      * exchanges on its own record, the refusal or DELETE it rests on unmarked and the setup reads beside it as context.
      */
-    read: (section?: keyof PassiveOperatorEvidence): Promise<PassiveOperatorEvidence | null> => {
-      if (section === "ownerDelete" || section === "syncExpansion") {
-        for (const { decides, exchange } of keptCalls[section]) {
+    read: (section?: keyof PassiveOperatorEvidence, variant?: string): Promise<PassiveOperatorEvidence | null> => {
+      const key = section === "withheldRecord" && variant ? `withheldRecord:${variant}` : section;
+      if (
+        key === "ownerDelete" ||
+        key === "syncExpansion" ||
+        key === "withheldRecord:deleted" ||
+        key === "withheldRecord:reinserted"
+      ) {
+        for (const { decides, exchange } of keptCalls[key]) {
           const kept = recordProductExchange(exchange);
           if (decides) {
             kept?.decides();
