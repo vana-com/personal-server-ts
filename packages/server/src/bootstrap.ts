@@ -7,7 +7,6 @@ import {
   createViewChanges,
   inventoryVersionLister,
   legacyHeadFrom,
-  localDatabaseName,
   modeFrom,
   openLocalDb,
   pendingBlobsFrom,
@@ -27,6 +26,7 @@ import {
 import { sourceDeleteJournal } from "./storage/source-delete-journal.js";
 import { accountStorageModeOf } from "@opendatalabs/personal-server-ts-core/sync/account-mode";
 import { createServerLocalSync } from "./localdb/sync.js";
+import { localDatabaseFile as localDatabaseFileAt } from "./localdb/database-file.js";
 import { createSwitchedSourceDeleteHold } from "./localdb/switched-source-delete.js";
 import { createKeepAliveFetch } from "./outbound-fetch.js";
 import {
@@ -1066,12 +1066,10 @@ async function bootstrapServer(
   let legacyRetirePorts: LegacyRetirePipelinePorts | undefined;
   /** The stream-sync database of this owner; it exists once a sync opened it. */
   const localDatabaseFile = () =>
-    join(
+    localDatabaseFileAt(
       storageRoot,
-      "localdb",
-      encodeURIComponent(
-        localDatabaseName(serverOwner!, streamSyncNetwork(config.gateway)),
-      ) + ".sqlite",
+      serverOwner!,
+      streamSyncNetwork(config.gateway),
     );
   async function getLocalSync(): Promise<LocalSync> {
     requireStreamMode();
