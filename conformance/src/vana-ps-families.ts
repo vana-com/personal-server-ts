@@ -778,6 +778,7 @@ function tokenFamily(config: VanaFamilyConfig, http: Fetch, sessions: SessionSou
     // neither the main server nor a disposable fixture supplies a clock advance.
     controls: {
       endGrant: (grantId, disposition) => endGrant(config, http, sessions, grantId, disposition),
+      endGrants: (grantIds, disposition) => endGrants(config, http, sessions, grantIds, disposition),
       disableLifecycleToken: (token) => disableLifecycleToken(config, http, sessions, token),
     },
     observeOwnerErasureConfirmation: vanaErasureConfirmation(ownerEndingRoutes(config, http, sessions)),
@@ -832,6 +833,32 @@ async function disableLifecycleToken(config: VanaFamilyConfig, http: Fetch, sess
  * the grant's source and the server refuses another with 403, so the deployment's source is tried first,
  * then each source this run opened a session for.
  */
+/**
+ * One owner action that ends several grants (POST /pdpp/v1/owner/grants/end), answered as the product answers it. The
+ * source is the one that serves the first grant; every grant of the action belongs to the same client and source.
+ */
+async function endGrants(
+  config: VanaFamilyConfig,
+  http: Fetch,
+  sessions: SessionSources,
+  grantIds: readonly string[],
+  disposition: "keep" | "delete"
+): Promise<{ readonly status: number; readonly body: unknown }> {
+  const known = [...new Set([config.sourceId, ...[...sessions.values()].map(({ source }) => source)])];
+  const first = grantIds[0];
+  const serving =
+    first === undefined
+      ? undefined
+      : await ownerSourceServing(config.baseUrl, http, first, known, (id) => ownerBearer(config, http, id));
+  const owner = await ownerBearer(config, http, serving);
+  const response = await http(`${config.baseUrl}/pdpp/v1/owner/grants/end`, {
+    method: "POST",
+    headers: { authorization: `Bearer ${owner}`, "content-type": "application/json" },
+    body: JSON.stringify({ action: "revoke", grant_ids: grantIds, disposition }),
+  });
+  return { status: response.status, body: await response.json().catch(() => undefined) };
+}
+
 async function endGrant(
   config: VanaFamilyConfig,
   http: Fetch,
