@@ -14,6 +14,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import type { SelectionFixture, TargetAdapter } from "@pdpp/conformance-suite";
 import { SELECTION_FIXTURE } from "@pdpp/conformance-suite";
+import type { LogoHostRecorder } from "./vana-creg3-logo.ts";
 import type { PageReview } from "./vana-ps-page.ts";
 import { vanaSelectionDeclaration } from "./vana-ps-selection.ts";
 
@@ -208,6 +209,10 @@ export function renderedDisplayValues(review: { readonly envelope: Json; readonl
 
 /** What the run needs from the families to open a session and read the page for it. */
 export interface RenderDeps {
+  /** The run's listener on the logo host a client's logo_uri names; absent: no request to it is recorded. */
+  readonly logoHost?: LogoHostRecorder;
+  /** Where the run keeps its artifacts (the page directory); the listener's log is written there. Absent: not written. */
+  readonly artifactDir?: string;
   readonly baseUrl: string;
   readonly clientId: string;
   readonly http: typeof fetch;
@@ -340,8 +345,18 @@ export function vanaRenderHooks(deps: RenderDeps): {
     if (variant !== "unverified-unapproved") {
       return null;
     }
-    const declaredLogo = `${LOGO_ORIGIN}/client-logo.png`;
+    // The client names a host the run listens on, so a request for the logo is counted rather than assumed away.
+    const logoOrigin = deps.logoHost ? await deps.logoHost.origin() : LOGO_ORIGIN;
+    const declaredLogo = `${logoOrigin}/client-logo.png`;
+    const hitsBefore = deps.logoHost?.hits();
+    const windowStart = new Date().toISOString();
+    const pageStart = new Date().toISOString();
     const review = await rendered(deps, request(deps, {}, { client_display: { name: "Synthetic logo client", logo_uri: declaredLogo } }));
+    const pageStop = new Date().toISOString();
+    // The window closes when the page has been read; the control comes after it and is counted apart.
+    const windowStop = new Date().toISOString();
+    const hitsInWindow = deps.logoHost && hitsBefore !== undefined ? deps.logoHost.hits() - hitsBefore : undefined;
+    const control = deps.logoHost ? await deps.logoHost.control() : undefined;
     if (!review) {
       return null;
     }
@@ -350,15 +365,43 @@ export function vanaRenderHooks(deps: RenderDeps): {
     if (name === undefined) {
       return null;
     }
+    const logoHostLog =
+      deps.logoHost && hitsInWindow !== undefined && control
+        ? {
+            artifact: "",
+            controlAt: control.at,
+            controlHits: control.hits,
+            hitsInWindow,
+            listenerUrl: logoOrigin,
+            logoUri: declaredLogo,
+            pageStart,
+            pageStop,
+            windowStart,
+            windowStop,
+          }
+        : undefined;
+    const artifact = logoHostLog
+      ? deps.logoHost?.writeArtifact(deps.artifactDir, {
+          note: "Connections to the run's listener on the client's logo host. It answers nothing. Zero connections inside the page window, with the control connection registered outside it, is the record that nobody asked for the logo. The verified or approved client arm is not exercised: the deployment has no such client this run can name.",
+          pageWindow: { start: pageStart, stop: pageStop },
+          logWindow: { start: windowStart, stop: windowStop },
+          logoUri: declaredLogo,
+          listenerUrl: logoOrigin,
+          hitsInPageWindow: hitsInWindow,
+          control,
+          verifiedArm: "not exercised",
+        })
+      : undefined;
     const snapshot: LogoRender = {
-      declaredLogoOrigin: LOGO_ORIGIN,
+      declaredLogoOrigin: logoOrigin,
       displayName: name,
+      ...(logoHostLog && hitsInWindow !== undefined ? { logoHostLog: { ...logoHostLog, artifact: artifact ?? "not written (no artifact directory)" }, logoHostRequests: hitsInWindow } : {}),
       monogram: render.monogram,
       renderedImages: render.images.map(({ src }) => {
         const origin = new URL(src, "http://account.invalid").origin;
         // An image whose address is the logo's origin is the client's own; one through Account's logo route is the
         // proxied copy of the client's logo.
-        return { fromClientLogo: origin === LOGO_ORIGIN || src.includes("client-logo"), origin };
+        return { fromClientLogo: origin === logoOrigin || src.includes("client-logo"), origin };
       }),
     };
     return snapshot;
