@@ -64,9 +64,9 @@ export const VANA_BLOBHTTP_SOURCE_ID = "https://pdpp-conformance.invalid/source/
 export const VANA_BLOBHTTP_CONNECTOR = connectorOf(VANA_BLOBHTTP_SOURCE_ID);
 export const VANA_FIELD_REFUSAL_STREAM = "field_refusal";
 const GRANTED_FIELD = "pdpp_fixture_granted_field";
-const DENIED_FIELDS = ["pdpp_fixture_denied_alpha", "pdpp_fixture_denied_beta"] as const;
+export const DENIED_FIELDS = ["pdpp_fixture_denied_alpha", "pdpp_fixture_denied_beta"] as const;
 
-function refusalDeclaration(version: string, withFirstDenied: boolean): Json {
+export function refusalDeclaration(version: string, withFirstDenied: boolean): Json {
   const fields = [GRANTED_FIELD, ...(withFirstDenied ? [DENIED_FIELDS[0]] : []), DENIED_FIELDS[1]];
   return {
     protocol_version: "0.1.0",

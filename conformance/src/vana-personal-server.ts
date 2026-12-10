@@ -17,6 +17,7 @@ import { VanaPsAdapter } from "./vana-ps-adapter.ts";
 import { vanaB3Authorization, withB3Authorization } from "./vana-ps-b3.ts";
 import { vanaFamiliesWithSetup } from "./vana-ps-families.ts";
 import { vanaFanInGrant } from "./vana-fan-f25.ts";
+import { vanaDeclareControl } from "./vana-ctlchan-declare.ts";
 import { withPublishedDeclaration } from "./vana-fan-f17.ts";
 import { vanaF32Inapplicable } from "./vana-fan-f32.ts";
 import { vanaInapplicable } from "./vana-ps-inapplicable.ts";
@@ -265,6 +266,13 @@ export function createVanaTarget(configPath: string, env: NodeJS.ProcessEnv = pr
     authorizationPrivacyFixture: vanaF35PrivacyFixture(privacy, vanaAuthorizationPrivacyFixture(privacy)),
     blobFixture: withExcludedBlobs(configuredBlobFixture),
     fieldRefusalFixture: vanaFieldRefusalFixture(blobhttp),
+    controls: vanaDeclareControl({
+      baseUrl: config.baseUrl,
+      http: fetch,
+      operatorToken: config.operatorToken,
+      // Object.assign below puts `families` on this same object; the family's eligibility is read at call time.
+      setEligibility: () => (adapter as TargetAdapter).families?.authorization?.controls?.setEligibility,
+    }),
     selectionCapabilitiesArePrivate,
     ...(applicability ? { applicability } : {}),
     declarations: { inapplicable: [...vanaInapplicable, ...vanaF32Inapplicable] },
