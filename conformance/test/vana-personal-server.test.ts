@@ -162,11 +162,13 @@ test("declaration admission posts the operator credential and maps the server's 
   );
   const registry = vanaFamilies(config, http).authorization?.declarations;
   assert.ok(registry);
-  assert.equal(await registry.admit({ declaration_version: "r1" }), "accepted");
+  // Acceptance requires the retained snapshot to name the submitted document's own source and version (470039449).
+  const good = { declaration_version: "r1", source: { id: "https://source.example" } };
+  assert.equal(await registry.admit(good), "accepted");
   assert.equal(await registry.admit({ declaration_version: "bad" }), "rejected");
   assert.equal(calls[0]?.url, "http://ps.test/pdpp/declarations");
   assert.equal(calls[0]?.headers.get("authorization"), "Bearer operator-secret");
-  assert.equal(calls[0]?.body, JSON.stringify({ declaration_version: "r1" }));
+  assert.equal(calls[0]?.body, JSON.stringify(good));
 });
 
 test("only a structured refusal of the document is a declaration refusal; any other answer is missing input", async () => {
@@ -226,8 +228,8 @@ test("the families are offered, the source declaration only to name it missing",
     Object.keys(offered).sort((a, b) => a.localeCompare(b)),
     ["authorization", "resources", "sourceArtifacts", "tokens"]
   );
-  // Owner revocation is the only token control the server has a route for.
-  assert.deepEqual(Object.keys(offered.tokens?.controls ?? {}), ["endGrant"]);
+  // Owner revocation and the owner's lifecycle disable route are the token controls the server has (2aabda311).
+  assert.deepEqual(Object.keys(offered.tokens?.controls ?? {}), ["endGrant", "disableLifecycleToken"]);
 });
 
 test("no token case passes or fails, each with a reason in words, when the server lacks the control", async () => {
@@ -277,6 +279,8 @@ test("the standard command loads the committed target configuration and reads it
           PDPP_VANA_OUT_OF_GRANT_BLOB_ID: "other",
           PDPP_VANA_BLOB_SHA256: "0".repeat(64),
           PDPP_VANA_BLOB_SIZE: "1",
+          // The launcher exports the disposable stream's instance since 2365c2723; the config names it six times.
+          PDPP_VANA_DISPOSABLE_INSTANCE: "disposable-instance",
         },
       }
     );
@@ -316,6 +320,7 @@ test("the committed target configuration loads as an adapter that supplies the f
       PDPP_VANA_OUT_OF_GRANT_BLOB_ID: "other",
       PDPP_VANA_BLOB_SHA256: "0".repeat(64),
       PDPP_VANA_BLOB_SIZE: "1",
+      PDPP_VANA_DISPOSABLE_INSTANCE: "disposable-instance",
     };
     const previous = { ...process.env };
     Object.assign(process.env, env);

@@ -436,7 +436,10 @@ test("owner sessions one run opens are not visible to another run's grant ending
   for (const call of second.calls.filter(({ url }) => url.endsWith("/pdpp/v1/owner/token"))) {
     minted.push(JSON.parse(call.body).source_id);
   }
-  assert.deepEqual(minted, [config.sourceId]);
+  // The read that finds the serving source and the revocation each ask for a token (ownerSourceServing, then endGrant);
+  // what this run must never do is ask for the source the other run's session named.
+  assert.ok(minted.length > 0);
+  assert.deepEqual([...new Set(minted)], [config.sourceId]);
 });
 
 test("the client's own introspection call carries its client_id and no owner or RS credential", async () => {
