@@ -11,6 +11,7 @@
 // supplied and why.
 
 import { submitDeclarationDocumentTo } from "./vana-s-held6.ts";
+import { VANA_PRIVACY_STATUS_CHANNELS } from "./vana-ctlchan-status.ts";
 import { vanaW4Deployment } from "./vana-w4-build-a.ts";
 import { createHash, randomBytes } from "node:crypto";
 import type {
@@ -1120,6 +1121,7 @@ function authorizationFamily(
     // Vana's AS keeps no owner language preference and the page has no picker: the priority list is ui_locales alone
     // (vana-ps-page.ts language choice note; Core "Display language").
     ownerLanguagePreference: "unsupported",
+    privacyStatusChannels: VANA_PRIVACY_STATUS_CHANNELS,
     controls,
     ...(config.otherClientId ? { otherClient: { id: config.otherClientId, redirectUri: config.otherRedirectUri ?? config.redirectUri } } : {}),
     introspect: introspector(config, http, sessions),
