@@ -483,6 +483,15 @@ export function vanaResources(config: VanaResourcesConfig, http: Fetch = fetch):
   const now = () => new Date().toISOString();
   const strayKey = (stream: string, instance: string, id: string) => JSON.stringify([stream, instance, id]);
 
+  /** A delete names the record by its primary key (`id`) in `data`; the server refuses one without it. */
+  const deleteEnvelope = (instance: string, key: string): Json => ({
+    instance,
+    key,
+    emitted_at: now(),
+    op: "delete",
+    data: { id: key },
+  });
+
   const upsertEnvelope = (record: ClientFixtureRecord): Json => ({
     instance: record.instance_id,
     key: record.id,
@@ -554,7 +563,7 @@ export function vanaResources(config: VanaResourcesConfig, http: Fetch = fetch):
     for (const [key, stray] of [...strayWrites]) {
       if (!heldByFixture.has(key)) {
         // biome-ignore lint/performance/noAwaitInLoops: one delete at a time keeps the store's write order stable
-        await ingest(stray.stream, [{ instance: stray.instance, key: stray.key, emitted_at: now(), op: "delete" }]);
+        await ingest(stray.stream, [deleteEnvelope(stray.instance, stray.key)]);
       }
       strayWrites.delete(key);
     }
@@ -803,7 +812,7 @@ export function vanaResources(config: VanaResourcesConfig, http: Fetch = fetch):
       });
     }
     if (change.kind === "remove") {
-      await ingest(change.stream, [{ instance: change.instanceId, key: change.id, emitted_at: now(), op: "delete" }]);
+      await ingest(change.stream, [deleteEnvelope(change.instanceId, change.id)]);
       return;
     }
     let existing: Json = {};
