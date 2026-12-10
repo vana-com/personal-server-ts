@@ -1,0 +1,35 @@
+{
+  "_slot": {
+    "recordId": "5.3-1-mn",
+    "status": "ready",
+    "reason": "No reviewed or second-read draft is worded for record 5.3-1-mn; drafts exist only for suite cases under other ids.",
+    "evidenceMethod": "signed-statement",
+    "role": "authorization-server",
+    "level": null,
+    "coreLine": 779,
+    "coreText": "The authorization server MUST treat `publisher.id` as authenticated only where an accepted channel or configured mapping binds that publisher to the declaration; absent that binding it MUST NOT support source acceptance, redirect policy, attribution, or any other trust decision.",
+    "sourceDraft": "dalan conf-stmt-draft-1210a (dot) at kit 0cb1c44de",
+    "reviewState": "second read conf-stmt-second-read-1210a (muse): AGREE; Same as 5.10-3; unbound publisher.id is nowhere consulted on these admission paths. packages/server/src/routes/pdpp-declarations.ts:64-76; packages/server/src/pdpp/declaration-registry.ts:117-153",
+    "candidateDrafts": [],
+    "note": "Set status to ready and fill statement only from a reviewed draft. sign.mts signs nothing else.",
+    "filledBy": {
+      "signer": "sign.mts --signer (Tim's chosen signer name; never preset)",
+      "issuedAt": "sign.mts at signing time",
+      "expiresAt": "sign.mts --days after issuedAt",
+      "subjectSha256": "sign.mts: subjectSha256({party,artifactSha256,configSha256}) from --party-id, --artifact, --config-sha256",
+      "signature": "sign.mts --key: Ed25519 over statementPayload, base64"
+    },
+    "verdict": "DRAFT",
+    "filledAt": "21:17Z"
+  },
+  "kind": "self-signed",
+  "requirementIds": [
+    "5.3-1-mn"
+  ],
+  "signer": "<FILLED_BY sign.mts --signer>",
+  "statement": "We admit Source Declarations through operator configuration or an authenticated operator submission. The submission must also name a connector served by this deployment. An unbound publisher.id is not accepted as authentication on these paths.",
+  "issuedAt": "<FILLED_BY sign.mts>",
+  "expiresAt": "<FILLED_BY sign.mts>",
+  "subjectSha256": "<FILLED_BY sign.mts>",
+  "signature": "<FILLED_BY sign.mts>"
+}

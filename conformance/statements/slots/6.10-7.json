@@ -1,0 +1,35 @@
+{
+  "_slot": {
+    "recordId": "6.10-7",
+    "status": "ready",
+    "reason": "No reviewed or second-read draft is worded for record 6.10-7; drafts exist only for suite cases under other ids.",
+    "evidenceMethod": "signed-statement",
+    "role": "authorization-server",
+    "level": null,
+    "coreLine": 1174,
+    "coreText": "The approval surface for an AI training detail MUST state that learned parameters produced under valid processing authority may be kept and used for the reviewed purpose after the grant ends or the owner requests erasure.",
+    "sourceDraft": "dalan conf-stmt-draft-1210a (dot) at kit 0cb1c44de",
+    "reviewState": "second read conf-stmt-second-read-1210a (muse): CHANGE; Corrected statement as 6.10-10. packages/core/src/pdpp/public-validation.ts:62-69; packages/core/src/pdpp/issuance.ts:228-236",
+    "candidateDrafts": [],
+    "note": "Set status to ready and fill statement only from a reviewed draft. sign.mts signs nothing else.",
+    "filledBy": {
+      "signer": "sign.mts --signer (Tim's chosen signer name; never preset)",
+      "issuedAt": "sign.mts at signing time",
+      "expiresAt": "sign.mts --days after issuedAt",
+      "subjectSha256": "sign.mts: subjectSha256({party,artifactSha256,configSha256}) from --party-id, --artifact, --config-sha256",
+      "signature": "sign.mts --key: Ed25519 over statementPayload, base64"
+    },
+    "verdict": "NOT-APPLICABLE",
+    "filledAt": "21:17Z"
+  },
+  "kind": "self-signed",
+  "requirementIds": [
+    "6.10-7"
+  ],
+  "signer": "<FILLED_BY sign.mts --signer>",
+  "statement": "We do not support the https://pdpp.dev/processing/ai_training processing permission; our supported processing-permissions list is empty. We do gate the ai_training purpose on an explicit consent flag, so we do not claim we have no training-related consent surface.",
+  "issuedAt": "<FILLED_BY sign.mts>",
+  "expiresAt": "<FILLED_BY sign.mts>",
+  "subjectSha256": "<FILLED_BY sign.mts>",
+  "signature": "<FILLED_BY sign.mts>"
+}

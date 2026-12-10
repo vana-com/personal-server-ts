@@ -1,0 +1,41 @@
+{
+  "_slot": {
+    "recordId": "RS-29b",
+    "status": "needs operator answer",
+    "reason": "No reviewed or second-read draft is worded for record RS-29b; drafts exist only for suite cases under other ids.",
+    "evidenceMethod": "signed-statement",
+    "role": "resource-server",
+    "level": null,
+    "coreLine": 2608,
+    "coreText": "Its operator does not use owner data it holds in the RS role for AI training, except under a training grant issued to it as a client.",
+    "sourceDraft": "dalan conf-stmt-draft-1210a (dot) at kit 0cb1c44de",
+    "reviewState": "second read conf-stmt-second-read-1210a (muse): AGREE; Same policy gap as AS-38. packages/core/src/pdpp-http/pdpp-auth.ts:609-617; conformance/src/vana-ps-resource-probes.ts:14-35",
+    "candidateDrafts": [],
+    "note": "Set status to ready and fill statement only from a reviewed draft. sign.mts signs nothing else.",
+    "filledBy": {
+      "signer": "sign.mts --signer (Tim's chosen signer name; never preset)",
+      "issuedAt": "sign.mts at signing time",
+      "expiresAt": "sign.mts --days after issuedAt",
+      "subjectSha256": "sign.mts: subjectSha256({party,artifactSha256,configSha256}) from --party-id, --artifact, --config-sha256",
+      "signature": "sign.mts --key: Ed25519 over statementPayload, base64"
+    },
+    "filledAt": "21:17Z",
+    "statementGroup": [
+      "6.9-6",
+      "6.9-6-rs",
+      "AS-38",
+      "RS-29b"
+    ],
+    "answerNeeded": "Who states the operator's data-use policy (the deploying organisation, per the signing decision), and is the sentence true as written? The repository shows no use of held owner data for AI training (packages/core/src/pdpp-http/pdpp-auth.ts:609-617) but cannot establish operational policy. DRAFT, not reviewed, not signed. Set status to ready only after the operator confirms."
+  },
+  "kind": "self-signed",
+  "requirementIds": [
+    "RS-29b"
+  ],
+  "signer": "<FILLED_BY sign.mts --signer>",
+  "statement": "The operator of this Personal Server deployment does not use owner data it holds, in the authorization-server role or the resource-server role, for AI training, except under a training grant issued to it as a client. This covers the operator's own use of data held on behalf of owners; it does not cover use by a client that holds a grant (Core 1164, 2554, 2608).",
+  "issuedAt": "<FILLED_BY sign.mts>",
+  "expiresAt": "<FILLED_BY sign.mts>",
+  "subjectSha256": "<FILLED_BY sign.mts>",
+  "signature": "<FILLED_BY sign.mts>"
+}

@@ -92,6 +92,17 @@ writes `DIR/measure.json`. If the commit the run built (`provenance.json`) is no
   `report.md`, `provenance.json`, and `notes.md`, which explains the outcomes. Regenerate them with
   `conformance/run.sh --out DIR` and copy those files from `DIR`.
 
+## Sign the operator's statements
+
+Some requirements only the operator can state. After a run, `conformance/sign-statements.sh --run RUNDIR` lets a named
+responsible person review each ready statement (accept, skip or quit), signs the accepted ones with an Ed25519 key kept under
+`~/.config/pdpp-conformance` (mode 0600, created on first use, never in a repository), and checks them with the suite's own
+screening against the run's report. The run records the SHA-256 of the Personal Server build, the Account build and the
+configuration in `RUNDIR/subject-pins.json`; a statement is signed for exactly those pins, so a different build voids it and
+the command offers the same review again. Pass the output directory to `run.sh --statements-dir DIR`: a verified statement is
+listed as attested, never as a pass, and changes no measured result. `--dry-run` signs with a throwaway key it deletes. The
+statement texts are in `statements/slots/`.
+
 ## Moving the Personal Server pin to this checkout
 
 `PERSONAL_SERVER_COMMIT` pins `31958b7054` (v1.52.1), the commit the suite's earlier in-repository target assessed,

@@ -1,0 +1,35 @@
+{
+  "_slot": {
+    "recordId": "S10-grant-integrity-1",
+    "status": "ready",
+    "reason": "No reviewed or second-read draft is worded for record S10-grant-integrity-1; drafts exist only for suite cases under other ids.",
+    "evidenceMethod": "signed-statement",
+    "role": "authorization-server",
+    "level": null,
+    "coreLine": 2749,
+    "coreText": "Implementations MUST treat grants as tamper-sensitive.",
+    "sourceDraft": "dalan conf-stmt-draft-1210a (dot) at kit 0cb1c44de",
+    "reviewState": "second read conf-stmt-second-read-1210a (muse): AGREE; Issuance re-resolves against snapshot/commitments and re-derives review; persisted version/shape allowlist and unreadable-state refusal before use. packages/core/src/pdpp/issuance.ts:170-252; packages/core/src/pdpp/types.ts:650-676; packages/core/src/pdpp/auth-state.ts:282-306,995-1017; packages/core/src/pdpp/tokens.ts:458-482",
+    "candidateDrafts": [],
+    "note": "Set status to ready and fill statement only from a reviewed draft. sign.mts signs nothing else.",
+    "filledBy": {
+      "signer": "sign.mts --signer (Tim's chosen signer name; never preset)",
+      "issuedAt": "sign.mts at signing time",
+      "expiresAt": "sign.mts --days after issuedAt",
+      "subjectSha256": "sign.mts: subjectSha256({party,artifactSha256,configSha256}) from --party-id, --artifact, --config-sha256",
+      "signature": "sign.mts --key: Ed25519 over statementPayload, base64"
+    },
+    "verdict": "DRAFT",
+    "filledAt": "21:17Z"
+  },
+  "kind": "self-signed",
+  "requirementIds": [
+    "S10-grant-integrity-1"
+  ],
+  "signer": "<FILLED_BY sign.mts --signer>",
+  "statement": "We bind issuance to the reviewed declaration and consent terms and check stored grant version and shape before granting access. Grant state that the reader cannot interpret is not treated as an ordinary usable grant.",
+  "issuedAt": "<FILLED_BY sign.mts>",
+  "expiresAt": "<FILLED_BY sign.mts>",
+  "subjectSha256": "<FILLED_BY sign.mts>",
+  "signature": "<FILLED_BY sign.mts>"
+}
