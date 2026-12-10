@@ -303,6 +303,20 @@ it.each(["grant_id", "client_id", "subject_id"])(
   },
 );
 
+it("answers 400 unsupported_version for an unsupported grant major", async () => {
+  const f = fixture();
+  const wire = JSON.parse(JSON.stringify(f.wire()));
+  wire.authorization_details[0].grant.version = "1.0.0";
+  f.setResponse(() => Response.json(wire));
+  const response = await f.read();
+  expect(response.status).toBe(400);
+  expect((await response.json()).error.code).toBe("unsupported_version");
+  expect(f.decisions.at(-1)).toEqual({
+    outcome: "denied",
+    reason: "unsupported_version",
+  });
+});
+
 it.each([
   "v01",
   "unknown-stream-restriction",

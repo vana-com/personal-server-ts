@@ -102,7 +102,9 @@ export type PdppInactiveReason =
    * the locked v0.1.0 shape. AS item 21: rejected before use; fresh consent
    * is required.
    */
-  | "unsupported_legacy_shape";
+  | "unsupported_legacy_shape"
+  /** Grant major this build does not support; RS answers 400. */
+  | "unsupported_version";
 
 export interface PdppTokenContext {
   active: boolean;

@@ -3,6 +3,7 @@ import {
   resolveReadScope,
   recordWithinGrantTimeConstraint,
   recordKeyWithinGrantResources,
+  mapInactiveToError,
 } from "./enforcement.js";
 import { PdppError } from "../../errors/pdpp-catalog.js";
 import type { PdppTokenContext, Grant } from "../../ports/pdpp-auth.js";
@@ -231,4 +232,13 @@ it("fails closed when candidate temporal authority has no frozen type", () => {
   expect(() => resolveReadScope(context, "messages", messagesDecl)).toThrow(
     PdppError,
   );
+});
+
+it("maps an unsupported grant version to 400 unsupported_version", () => {
+  const error = mapInactiveToError({
+    active: false,
+    inactiveReason: "unsupported_version",
+  });
+  expect(error.status).toBe(400);
+  expect(error.code).toBe("unsupported_version");
 });
