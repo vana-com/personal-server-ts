@@ -57,7 +57,7 @@ const REAL_CLOCK = "The disposable Personal Server runs on the product's real cl
  * Supplied: holdLifecycleRequest, the recording proxy in front of the disposable server pauses the named request after
  *   it arrives and before the server sees it (vana-ps-lifecycle-hold.ts).
  * Supplied (operator controls): captureMain and restoreMain (the launcher stops the server, copies or puts back its
- * whole data directory, and starts it) and stageSingleUseCode (an ordinary authorize and owner approval). The credential
+ * authorization database and sidecars, and starts it) and stageSingleUseCode (an ordinary authorize and owner approval). The credential
  * storage evidence (capturedLifecycleDuties) is not supplied: a separate throwaway server's store cannot be tied to the
  * assessed build and configuration, so 7-1718-0 stays not run.
  * Vana action (a product route the server lacks): owner history readback (no route returns the stored instruction
@@ -82,11 +82,12 @@ export function vanaLifecycleDeployment(open?: LifecycleDeployment["open"]): Lif
     // The one store the authorization server keeps its grants, tokens and lifecycle history in.
     storageSurfaces: ["authorization history store (pdpp-auth.db)"],
     // The restore paths the product itself states its mechanism detects (Core 1814): docs/pdpp-durability-statement.md,
-    // "Paths the mechanism detects" (a log suffix lost with the anchor intact, a lost or unreadable anchor) and
-    // packages/core/src/pdpp/history.ts:379-421 (check(): history_behind_anchor, anchor_missing, anchor_unreadable). A whole
-    // `<storageRoot>` restore (database and anchor together, which is what captureMain/restoreMain do below) is listed under
-    // "NOT detect", and check() has nothing to compare it against, so `backup` and `stale-replica` are left out.
-    detectedRestorePaths: ["history-loss"],
+    // "Paths the mechanism detects" (restoring pdpp-auth.db alone from an older copy while the anchor stays current, a log
+    // suffix lost with the anchor intact, a lost or unreadable anchor) and packages/core/src/pdpp/history.ts:379-421
+    // (check(): history_behind_anchor, anchor_missing, anchor_unreadable). `database-only` is what captureMain/restoreMain
+    // do below. A whole `<storageRoot>` restore (database and anchor together) is listed under "NOT detect" and the kit
+    // never performs it, so `backup` and `stale-replica` stay out.
+    detectedRestorePaths: ["history-loss", "database-only"],
     capabilities: {
       // The token endpoint serves the authorization-code and refresh grants only (grant_types_supported, and any other
       // grant_type is refused unsupported_grant_type: packages/core/src/pdpp-http/pdpp-auth.ts:500, 1850). Device flow
@@ -245,6 +246,12 @@ function fixtureFor(process: VanaClockProcess, config: VanaPsConfig & { readonly
     labels[kind].add(label);
   };
 
+  // Recovery is the owner's request made as the client that holds the grant: the primary client or the expiry client.
+  const recoveryClient = (member: string, clientId: string) => {
+    if (clientId !== LIFECYCLE_EXPIRY_CLIENT_ID) sameClient(member, clientId);
+    return clientId;
+  };
+
   const sameClient = (member: string, clientId: string) => {
     if (clientId !== process.clientId)
       throw stop.control(member, "A separately provisioned client in this fixture");
@@ -254,7 +261,10 @@ function fixtureFor(process: VanaClockProcess, config: VanaPsConfig & { readonly
    * The owner's ordinary authorization request, carried as far as the server takes it: authorize, review,
    * approve, exchange the code. A refusal at any step is the answer returned, unchanged.
    */
-  const authorizeResponse = async (details: readonly Readonly<Record<string, unknown>>[]): Promise<PdppResponse> => {
+  const authorizeResponse = async (
+    details: readonly Readonly<Record<string, unknown>>[],
+    clientId: string = process.clientId
+  ): Promise<PdppResponse> => {
     const owner = await adapter.ownerToken();
     if (!owner) throw stop.fixture("disposable-lifecycle-owner", "An owner token for the synthetic source of the separate server");
     const opened = await pdppRequest(process.baseUrl, "/pdpp/v1/authorize", {
@@ -262,7 +272,7 @@ function fixtureFor(process: VanaClockProcess, config: VanaPsConfig & { readonly
       token: owner,
       headers: JSON_BODY,
       body: JSON.stringify({
-        client_id: process.clientId,
+        client_id: clientId,
         redirect_uri: process.redirectUri,
         code_challenge: PKCE_CHALLENGE,
         code_challenge_method: "S256",
@@ -295,19 +305,19 @@ function fixtureFor(process: VanaClockProcess, config: VanaPsConfig & { readonly
       body: new URLSearchParams({
         grant_type: "authorization_code",
         code,
-        client_id: process.clientId,
+        client_id: clientId,
         redirect_uri: process.redirectUri,
         code_verifier: PKCE_VERIFIER,
       }).toString(),
     });
   };
 
-  const authorize = async (details: readonly Readonly<Record<string, unknown>>[]): Promise<{
+  const authorize = async (details: readonly Readonly<Record<string, unknown>>[], clientId?: string): Promise<{
     readonly status: number;
     readonly body: unknown;
     readonly request?: CapturedRequest;
   }> => {
-    const response = await authorizeResponse(details);
+    const response = await authorizeResponse(details, clientId);
     return { status: response.status, body: response.json, request: response.evidence.request };
   };
 
@@ -678,16 +688,16 @@ function fixtureFor(process: VanaClockProcess, config: VanaPsConfig & { readonly
     authorizeDetails: authorize,
     // Lifecycle recovery as the owner does it: the recovery detail, the owner's review and approval, the code exchange.
     recover: async (clientId, grants, options) => {
-      sameClient("lifecycleDeployment.recover.client", clientId);
+      const holder = recoveryClient("lifecycleDeployment.recover.client", clientId);
       return await authorize([
         { type: LIFECYCLE_RECOVERY_TYPE, grant_ids: [...grants] },
         ...(options?.mixed ? [detail] : []),
-      ]);
+      ], holder);
     },
     // The same recovery, with the token endpoint's own reply to the exchange as the suite recorded it.
     recoverWithCapture: async (clientId, grants) => {
-      sameClient("lifecycleDeployment.recover.client", clientId);
-      return await authorizeResponse([{ type: LIFECYCLE_RECOVERY_TYPE, grant_ids: [...grants] }]);
+      const holder = recoveryClient("lifecycleDeployment.recover.client", clientId);
+      return await authorizeResponse([{ type: LIFECYCLE_RECOVERY_TYPE, grant_ids: [...grants] }], holder);
     },
     // The owner's own review screens: the affected set and the grant list, or the decommission list.
     ownerReview: async (action, grantIds) => {
@@ -695,7 +705,7 @@ function fixtureFor(process: VanaClockProcess, config: VanaPsConfig & { readonly
         throw stop.control("lifecycleDeployment.open.securityRevoke", "The server serves no owner route that ends a grant for security, so there is no security review to read.");
       return { grants: action === "decommission" ? await decommissionRows(grantIds) : await ownerRows(action, grantIds) };
     },
-    // Operator controls: stop, replace the whole data directory with a whole backup taken while stopped, start (vana-ps-store-restore-hook.ts).
+    // Operator controls: stop, put back the database copy taken while stopped, start (vana-ps-store-restore-hook.ts).
     ...storeSnapshotMembers(process),
     stageSingleUseCode: stageSingleUseCode({
       baseUrl: process.baseUrl,
