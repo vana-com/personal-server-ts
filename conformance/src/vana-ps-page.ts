@@ -20,7 +20,7 @@ import { join } from "node:path";
 import { createHash, randomBytes } from "node:crypto";
 import type { AuthorizationOwnerChoice, EnvelopeConsentFixture } from "@pdpp/conformance-suite";
 import { bindExchangeRecorder, CaseStop, type KeptExchange, recordProductExchange, stop } from "@pdpp/conformance-suite";
-import { isProductRoute, KeptByRequest } from "./vana-ps-page-exchanges.ts";
+import { isProductRoute, KeptByRequest, observedApprovalOrNotRun } from "./vana-ps-page-exchanges.ts";
 import type { PageObservation } from "./vana-ps-page-read.ts";
 import { type PageRender, renderInPage } from "./vana-ps-render.ts";
 
@@ -109,7 +109,12 @@ export function redactedBody(raw: string | null | undefined): string | undefined
 
 export type PageDecision =
   /** The page sent the owner on to the app. */
-  | { readonly kind: "redirect"; readonly location: string }
+  | {
+      readonly kind: "redirect";
+      readonly location: string;
+      readonly approvedRefreshedReview?: true;
+      readonly finalReview?: { readonly envelope: Json; readonly html: string; readonly observed: PageObservation };
+    }
   /** The server, through Account's consent route, answered the decision with an error; the page showed it. */
   | { readonly kind: "answered"; readonly status: number; readonly body: string; readonly request?: AnsweredRequest }
   /** The page showed an error of its own and sent the owner nowhere. */
@@ -121,6 +126,11 @@ export type PageDecision =
    * answer to the request: no grant and no denial happened, and the owner could not approve.
    */
   | { readonly kind: "owner-page-refused-approval"; readonly reason: string; readonly url: string };
+
+/** No refresh means the original review still applies; a missing refreshed capture is not that original review. */
+export function finalApprovalReview(decision: Extract<PageDecision, { kind: "redirect" }>) {
+  return decision.approvedRefreshedReview ? decision.finalReview ?? null : undefined;
+}
 
 export interface PageReview {
   readonly decide: (decision: "approve" | "decline") => Promise<PageDecision>;
@@ -316,6 +326,7 @@ interface PwRequest {
 interface PwResponse {
   headers(): Record<string, string>;
   json(): Promise<unknown>;
+  ok(): boolean;
   request(): PwRequest;
   status(): number;
   text(): Promise<string>;
@@ -706,6 +717,7 @@ export class OwnerPage {
     const keptFor = new KeptByRequest();
     /** The review fetch whose body is the review the case reads, and the requests that answered the owner's decision. */
     let readReview: unknown;
+    let refreshedAfterClick: { readonly request: unknown; readonly envelope: Json } | undefined;
     let decisionPage: unknown;
     let refusedPage: unknown;
     // Bodies still being read; a decision that ends on the page's own refusal waits for them, so the refusal rests on them.
@@ -782,11 +794,15 @@ export class OwnerPage {
             })
             .catch(() => undefined);
         }
-        void response.json().then((body) => {
+        const afterDecision = sentAfterClick.has(response.request());
+        keeping.push(response.json().then((body) => {
           readReview = response.request();
           envelope = (body ?? {}) as Json;
           reviewsRead += 1;
-        });
+          if (afterDecision && response.ok()) {
+            refreshedAfterClick = { request: response.request(), envelope };
+          }
+        }).catch(() => undefined));
       }
       if (response.request().method() === "POST" && url.origin === psOrigin && url.pathname === "/pdpp/v1/authorize") {
         if (response.status() >= 400) {
@@ -898,6 +914,18 @@ export class OwnerPage {
       return { kind: "unreachable", reason: "the page rendered a review but its own review fetch was not seen" };
     }
     const decide = async (decision: "approve" | "decline"): Promise<PageDecision> => {
+    const saveUnmeasuredApprovalPage = async (): Promise<string | undefined> => {
+      if (decision !== "approve" || !this.#config.artifactDir) {
+        return undefined;
+      }
+      const name = `${label}.decision-approve.txt`;
+      const shown = await page.evaluate(() => (document.body.innerText as string).trim(), undefined).catch(() => "");
+      if (!shown) {
+        return undefined;
+      }
+      writeFileSync(join(this.#config.artifactDir, name), `${shown}\n`);
+      return name;
+    };
       const button = page.locator(`[data-testid="${decision === "approve" ? "pdpp-approve" : "pdpp-deny"}"]`);
       if (decision === "approve") {
         // A request under the legacy ai_training purpose code shows a consent box the owner must tick before Approve is
@@ -914,6 +942,7 @@ export class OwnerPage {
           undefined
         );
         const absent = (await button.count()) === 0;
+        const saved = decision === "approve" && absent ? await saveUnmeasuredApprovalPage() : undefined;
         const pageUrl = page.url();
         await Promise.allSettled(keeping.splice(0));
         await context.close().catch(() => undefined);
@@ -923,6 +952,9 @@ export class OwnerPage {
         }
         if (decision === "approve" && !absent && blocked) {
           return { kind: "owner-page-refused-approval", reason: blocked, url: pageUrl };
+        }
+        if (decision === "approve" && absent) {
+          return observedApprovalOrNotRun(undefined, saved);
         }
         return {
           kind: "blocked",
@@ -937,6 +969,9 @@ export class OwnerPage {
       // The decision ends one of four ways: the page sends the owner on, the server answers it with an error, the page
       // shows a terminal error of its own, or nothing happens within DECISION_MS.
       let ended: PageDecision | undefined;
+      let approvedRefreshedReview = false;
+      let finalReview: Extract<PageDecision, { kind: "redirect" }>["finalReview"];
+      let finalReviewRequest: unknown;
       const landedAt = callback.then((location): PageDecision => ({ kind: "redirect", location }));
       for (let wait = 0; wait < DECISION_MS / 250 && ended === undefined; wait += 1) {
         // biome-ignore lint/performance/noAwaitInLoops: polling the page for the end of the decision
@@ -961,9 +996,16 @@ export class OwnerPage {
             await page.waitForTimeout(500);
             const again = page.locator('[data-testid="pdpp-approve"]');
             if ((await again.count()) > 0 && !(await again.isDisabled())) {
+              approvedRefreshedReview = true;
+              await Promise.race([Promise.allSettled([...keeping]), page.waitForTimeout(2000)]);
+              const refresh = refreshedAfterClick;
+              const finalHtml = await page.evaluate(visibleHtmlInPage, undefined);
+              if (refresh) {
+                finalReview = { envelope: refresh.envelope, html: finalHtml, observed: await page.evaluate(observeInPage, undefined) };
+                finalReviewRequest = refresh.request;
+              }
               if (this.#config.artifactDir) {
-                // The review the owner reads before approving again is the final review: kept beside the first page.
-                writeFileSync(join(this.#config.artifactDir, `${label}.final-review.html`), await page.evaluate(visibleHtmlInPage, undefined));
+                writeFileSync(join(this.#config.artifactDir, `${label}.final-review.html`), finalHtml);
                 await page.screenshot({ fullPage: true, path: join(this.#config.artifactDir, `${label}.final-review.png`) });
               }
               await again.click();
@@ -978,7 +1020,7 @@ export class OwnerPage {
             }
           }
           if (shownError && shownError.text !== errorBefore?.text) {
-            ended = await this.#endOnPageError(page, shownError, landedAt, decisionSeen ?? reviewRefusal, () => decisionAnswer);
+            ended = await this.#endOnPageError(page, shownError, landedAt, decisionSeen ?? reviewRefusal, () => decisionAnswer, saveUnmeasuredApprovalPage);
           }
         }
       }
@@ -997,6 +1039,7 @@ export class OwnerPage {
       keptFor.decides(decisionPage);
       landedExchange?.decides();
       keptFor.decides(refusedPage);
+      keptFor.decides(finalReviewRequest);
       if (this.#config.artifactDir) {
         // Beside the review's HTML: the approve or deny request the page sent (body redacted) and the answer it got.
         const answered = decisionAnswer as { body: string; status: number } | undefined;
@@ -1015,7 +1058,9 @@ export class OwnerPage {
       if (at >= 0) {
         this.#open.splice(at, 1);
       }
-      return ended;
+      return ended.kind === "redirect" && approvedRefreshedReview
+        ? { ...ended, approvedRefreshedReview: true, ...(finalReview && { finalReview }) }
+        : ended;
     };
     return {
       kind: "review",
@@ -1043,7 +1088,8 @@ export class OwnerPage {
     shown: { code: string; testid: string; text: string },
     landedAt: Promise<PageDecision>,
     seen: string | undefined,
-    answer: () => { body: string; request: AnsweredRequest; status: number } | undefined
+    answer: () => { body: string; request: AnsweredRequest; status: number } | undefined,
+    savePage: () => Promise<string | undefined>
   ): Promise<PageDecision> {
     const detail = `${shown.text}${seen ? ` [the Account route answered ${seen}]` : ""}`;
     const back = page.locator('[data-testid="pdpp-consent-refusal-return"]');
@@ -1053,21 +1099,13 @@ export class OwnerPage {
       return sent ?? { kind: "refused", reason: `the page showed the Personal Server's refusal (${detail}) and "Return to the app" did not send the owner on` };
     }
     if (shown.code === "stale_review") {
-      // The server answered the approval 409 stale_review and the page showed it: that is the product's answer, with the
-      // approval request it came on.
+      // A stale notice may appear even when the page never received an approval response.
       for (let wait = 0; wait < 8 && answer() === undefined; wait += 1) {
-        // biome-ignore lint/performance/noAwaitInLoops: the page's answer body is still being read
+        // biome-ignore lint/performance/noAwaitInLoops: the page’s exact answer body may still be read
         await page.waitForTimeout(250);
       }
       const answered = answer();
-      if (!answered) {
-        // No approve answer was recorded: the banner is the page's own, and no status is filled in for it.
-        return {
-          kind: "refused",
-          reason: `the page showed the stale_review banner (${detail}) and no approve request was answered, even after Approve was clicked again on the re-rendered review`,
-        };
-      }
-      return { kind: "answered", status: answered.status, body: answered.body, request: answered.request };
+      return observedApprovalOrNotRun(answered, answered ? undefined : await savePage());
     }
     return { kind: "refused", reason: `the page stopped on its own error (${shown.code}) with no way back to the app: ${detail}` };
   }
