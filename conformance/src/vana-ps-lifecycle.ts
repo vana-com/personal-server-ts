@@ -30,6 +30,7 @@ import { classifyLifecycleRequest } from "./vana-ps-lifecycle-hold.ts";
 import { LIFECYCLE_EXPIRY_CLIENT_ID, vanaClientRoster, vanaLifecycleReads } from "./vana-ps-lifecycle-reads.ts";
 import { vanaLifecycleSeed, vanaOwnerNarrowing } from "./vana-w4-build-a.ts";
 import { stageSingleUseCode, storeSnapshotMembers } from "./vana-ps-store-restore-hook.ts";
+import { vanaDatabaseOnlyRestore } from "./vana-ltr20.ts";
 import { vanaDeclaredControls } from "./vana-ctlchan.ts";
 import { vanaErasureEvidence } from "./vana-w3-tail2.ts";
 import { vanaOwnerHistory } from "./vana-w5-hist.ts";
@@ -707,6 +708,7 @@ function fixtureFor(process: VanaClockProcess, config: VanaPsConfig & { readonly
   });
   const ownerHistory = {
     ...history,
+    databaseOnlyRestore: vanaDatabaseOnlyRestore({ ownerGet, process }),
     captures: { ...history.captures, endpoints: { ...programmatic.captures?.endpoints, ...history.captures?.endpoints } },
     endingSurfaces: [...programmatic.endingSurfaces, ...history.endingSurfaces],
   };
