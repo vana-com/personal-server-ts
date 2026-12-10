@@ -20,7 +20,8 @@
 // None of them answers in the suite's projection, and none returns the stored report ledger (reports with their
 // reported and recorded times).
 
-import type { OwnerLifecycleHistory } from "@pdpp/conformance-suite";
+import { randomBytes } from "node:crypto";
+import type { OwnerLifecycleHistory, PdppResponse } from "@pdpp/conformance-suite";
 import { requestCore, stop } from "@pdpp/conformance-suite";
 
 const ROUTES =
@@ -29,6 +30,25 @@ const ROUTES =
 export interface VanaOwnerHistoryConfig {
   readonly baseUrl: string;
   readonly stream: string;
+  /** The server's one ordinary client, and a second registered one when the launcher names it. */
+  readonly clientId: string;
+  readonly otherClientId?: string;
+  /**
+   * The owner's route for disabling a grant's tokens for lifecycle use (POST /pdpp/v1/owner/lifecycle/disable-tokens,
+   * packages/core/src/pdpp-http/pdpp-auth.ts:2540). The route names a client and grants, so it disables every token of
+   * the grant the presented token belongs to.
+   */
+  readonly disableToken?: (token: string) => Promise<void>;
+  /** The server's co-located introspection route (POST /pdpp/v1/introspect), as the suite recorded it. */
+  readonly introspect: (token: string) => Promise<PdppResponse | null>;
+}
+
+/**
+ * A token the server never issued, in the syntax of its own access tokens: the `pdpp_at` prefix and 32 random bytes
+ * in hex (packages/core/src/pdpp/auth-state.ts:275 newOpaqueToken).
+ */
+export function unissuedToken(): string {
+  return `pdpp_at_${randomBytes(32).toString("hex")}`;
 }
 
 /** The owner-history readback the launcher's server can serve in the suite's own reading. */
@@ -38,8 +58,24 @@ export function vanaOwnerHistory(config: VanaOwnerHistoryConfig): OwnerLifecycle
     captures: {
       // Timestamps are ISO strings to the millisecond, and the server and the suite read one launcher-driven clock.
       clockUncertaintyMs: 1,
-      endpoints: { read: `${config.baseUrl}${recordsPath}` },
+      endpoints: {
+        read: `${config.baseUrl}${recordsPath}`,
+        // The token endpoint's reply to a code exchange (ordinary issue and lifecycle recovery).
+        issuance: `${config.baseUrl}/pdpp/v1/token`,
+        introspection: `${config.baseUrl}/pdpp/v1/introspect`,
+      },
     },
+    // Two registered clients, only when the launcher registered a second one on this server.
+    ...(config.otherClientId !== undefined && config.otherClientId !== config.clientId && {
+      clients: [config.clientId, config.otherClientId] as const,
+    }),
+    ...(config.disableToken && { disableLifecycle: config.disableToken }),
+    introspect: async (token) => {
+      const reply = await config.introspect(token);
+      if (!reply) throw stop.fixture("disposable-lifecycle-owner", "An owner token for the synthetic source of the separate server");
+      return reply;
+    },
+    unknownToken: async () => unissuedToken(),
     // The owner's endings are POST /pdpp/v1/owner/grants/end and /erasure; their replies are `{ result: { complete,
     // grants: [{ grant_id, state }] } }`, not the suite's `{ complete, grants: [{ grantId, stage }] }`.
     endingSurfaces: [],
