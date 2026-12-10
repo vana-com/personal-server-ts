@@ -884,6 +884,11 @@ export class OwnerPage {
             await page.waitForTimeout(500);
             const again = page.locator('[data-testid="pdpp-approve"]');
             if ((await again.count()) > 0 && !(await again.isDisabled())) {
+              if (this.#config.artifactDir) {
+                // The review the owner reads before approving again is the final review: kept beside the first page.
+                writeFileSync(join(this.#config.artifactDir, `${label}.final-review.html`), await page.evaluate(visibleHtmlInPage, undefined));
+                await page.screenshot({ fullPage: true, path: join(this.#config.artifactDir, `${label}.final-review.png`) });
+              }
               await again.click();
               for (let gone = 0; gone < 12 && (await page.evaluate(pageErrorInPage, undefined).catch(() => null))?.code === "stale_review" && decisionRequest === undefined; gone += 1) {
                 // biome-ignore lint/performance/noAwaitInLoops: waiting for the banner to clear or the approve to go out
