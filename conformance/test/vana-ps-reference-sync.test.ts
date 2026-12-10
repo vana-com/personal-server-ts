@@ -48,6 +48,6 @@ test("the reference fixture stores the target, the referring row, then the large
     `POST /v1/streams/${VANA_SEED_STREAM}/records/ingest`,
     `POST /v1/streams/${VANA_SEED_STREAM}/records/ingest`,
   ]);
-  // The product lists the later-stored, larger-keyed row first, so the filler leads the first one-row sync page.
-  assert.deepEqual(keys.slice(0, 3), ["target-1", "referrer-0", "referrer-1"]);
+  // The product lists a sync read by key, descending by default, so the larger-keyed filler leads the first one-row page.
+  assert.deepEqual(keys.slice(0, 3), ["target-1", "referrer-1", "referrer-2"]);
 });

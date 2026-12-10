@@ -31,14 +31,13 @@ const object = (value: unknown): Json =>
   typeof value === "object" && value !== null && !Array.isArray(value) ? (value as Json) : {};
 
 /**
- * The product serves the referring stream newest first and, for equal times, by key descending (the baseline read
- * of a two-row stream lists the later-stored, larger-keyed row first). The referring row is therefore stored first with
- * the smaller key, and the filler after it with the larger key, so a one-row first sync page holds the filler and the
- * referring row falls on the second page under either order.
+ * The referring row is stored first and the filler after it, and the filler's key is the larger one. The product lists a
+ * sync read's changes by (instance_id, key) and defaults to descending order (pdpp-record-query.ts:102, memory-store.ts:577),
+ * so the filler sorts above the referring row and takes a one-row first page, leaving the referring row on the second.
  */
-const REFERRING_ID = "referrer-0";
-/** A second visible row of the referring stream, stored after the referring row so the referring row falls on the second sync page. */
-const FILLER_ID = "referrer-1";
+const REFERRING_ID = "referrer-1";
+/** A second visible row of the referring stream, stored after the referring row with the larger key so it takes the first sync page. */
+const FILLER_ID = "referrer-2";
 const TARGET_ID = "target-1";
 /** The target's stored consent-time value: 2026-04-03 in the -05:00 offset, the same instant as 2026-04-04T00:00:00Z. */
 export const TARGET_EVENT_AT = "2026-04-03T19:00:00-05:00";
