@@ -549,6 +549,24 @@ export function createPdppRecordsDeps(
     sources.some((source) => source.sourceId === sourceId)
       ? connectionInventory(sourceId)
       : { eligibleFor: () => [] };
+  // An owner token's introspection lists each connection in its scope.
+  // Mirrors the RS owner read scope: only this server's owner, and a token
+  // with neither source nor instance scope reads nothing.
+  pdppAuth.tokens.ownerInstanceScope = (scope) => {
+    const { sourceId, instanceIds } = scope;
+    if (scope.subjectId.toLowerCase() !== subjectId) return [];
+    if (!sourceId && !instanceIds) return [];
+    const inScope = sourceId
+      ? [sourceId]
+      : sources.map((source) => source.sourceId);
+    return inScope.flatMap((source) =>
+      store
+        .listConnections(source)
+        .map((connection) => connection.instance)
+        .filter((instance) => !instanceIds || instanceIds.includes(instance))
+        .map((instance) => ({ source_id: source, instance })),
+    );
+  };
   pdppAuth.connectionState = (instance) => {
     const binding = store.getInstanceBinding(instance);
     return {

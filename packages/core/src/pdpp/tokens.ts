@@ -126,6 +126,17 @@ function inactiveGrantMessage(reason: InactiveReason): string {
   return "grant is expired";
 }
 
+/**
+ * The owner's current connections within an owner token's scope: each stored
+ * instance with the source it belongs to. Supplied by the host that holds the
+ * connection inventory; the token service has none of its own.
+ */
+export type OwnerInstanceScopeResolver = (scope: {
+  subjectId: string;
+  sourceId?: string;
+  instanceIds?: string[];
+}) => Array<{ source_id: string; instance: string }>;
+
 export interface PdppTokenServiceOptions {
   accessTokenTtlSeconds?: number;
   /** The AS clock. Tests control it (spec-core §9 held-data cases). */
@@ -135,6 +146,11 @@ export interface PdppTokenServiceOptions {
 export class PdppTokenService {
   private readonly accessTtl: number;
   readonly clock: () => Date;
+  /**
+   * Set by the host once its connection inventory exists. Without it an owner
+   * introspection carries no `pdpp_instance_bindings`.
+   */
+  ownerInstanceScope?: OwnerInstanceScopeResolver;
 
   constructor(
     private readonly store: PdppAuthStore,
@@ -513,7 +529,27 @@ export class PdppTokenService {
       }),
     };
 
-    if (context.tokenKind === "owner" || !context.grant) {
+    if (context.tokenKind === "owner") {
+      // spec-core §8 (L2014): an owner context carries bindings too. An owner
+      // holds the stored instance ids themselves as its handles, so each
+      // binding maps an instance to itself under its source.
+      const scope = this.ownerInstanceScope?.({
+        subjectId: context.subjectId!,
+        sourceId: context.sourceId,
+        instanceIds: context.instanceIds,
+      });
+      return scope
+        ? {
+            ...base,
+            pdpp_instance_bindings: scope.map((entry) => ({
+              source_id: entry.source_id,
+              instance_id: entry.instance,
+              rs_instance: entry.instance,
+            })),
+          }
+        : base;
+    }
+    if (!context.grant) {
       return base;
     }
 
