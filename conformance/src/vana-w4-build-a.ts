@@ -1,0 +1,175 @@
+// Copyright The PDP-Connect Contributors
+// SPDX-License-Identifier: Apache-2.0
+
+import { stop } from "@pdpp/conformance-suite";
+import { connectorOf, mintOwnerToken, writeQuery } from "./vana-ps-owner.ts";
+
+type Json = Record<string, unknown>;
+
+/**
+ * The owner view the resources source publishes: `{ id, title }`, declared once at the source level of the operator's
+ * declaration (the product's accepted `views` list, packages/core/src/pdpp/declaration.ts `parseDeclaration`). The
+ * server's owner stream metadata reports it on every stream that declares those fields
+ * (packages/core/src/pdpp-http/stream-declarations.ts), and an owner `view=` read resolves it
+ * (packages/core/src/api/pdpp-records-list.ts `ownerViewFields`).
+ */
+export const W4_OWNER_VIEW = { name: "titles", fields: ["id", "title"] } as const;
+
+export function w4OwnerViews(): Json[] {
+  return [{ name: W4_OWNER_VIEW.name, fields: [...W4_OWNER_VIEW.fields] }];
+}
+
+export interface ViewRevisionConfig {
+  readonly baseUrl: string;
+  readonly http: typeof fetch;
+  /** The operator credential for POST /pdpp/declarations. */
+  readonly operatorToken: string;
+}
+
+const object = (value: unknown): Json | undefined =>
+  typeof value === "object" && value !== null && !Array.isArray(value) ? (value as Json) : undefined;
+
+/**
+ * Republish the resources source with a different field list for the published owner view, through the operator's own
+ * admission route (POST /pdpp/declarations): the same route that admitted the boot declaration. `change` is the
+ * control the owner-sync binding case uses; `restore` publishes the boot declaration again so later cases read the
+ * boot view. The product answers every question; nothing here decides an outcome.
+ */
+export function vanaViewRevision(config: ViewRevisionConfig, boot: () => Json) {
+  let revised = false;
+  let counter = 0;
+
+  const post = async (document: Json, version: string): Promise<boolean> => {
+    const response = await config.http(`${config.baseUrl}/pdpp/declarations`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${config.operatorToken}`, "content-type": "application/json" },
+      body: JSON.stringify(document),
+      redirect: "error",
+    });
+    if (response.status !== 200) return false;
+    const body = object(await response.json().catch(() => undefined));
+    return body?.version === version && typeof body.digest === "string";
+  };
+
+  return {
+    change: async (fields: readonly string[]): Promise<void> => {
+      const version = `${String(boot().declaration_version)}-view-${++counter}`;
+      const document: Json = {
+        ...boot(),
+        declaration_version: version,
+        views: [{ name: W4_OWNER_VIEW.name, fields: [...fields] }],
+      };
+      revised = true;
+      if (!(await post(document, version))) {
+        throw stop.control(
+          "resources.ownerQuery.changeView",
+          "An operator-token POST /pdpp/declarations that the product answers 200 with the new version and a digest"
+        );
+      }
+    },
+    restore: async (): Promise<void> => {
+      if (!revised) return;
+      const version = `${String(boot().declaration_version)}-view-restored-${++counter}`;
+      if (!(await post({ ...boot(), declaration_version: version }, version))) {
+        throw stop.control(
+          "resources.ownerQuery.changeView",
+          "An operator-token POST /pdpp/declarations that restores the boot declaration after the view case"
+        );
+      }
+      revised = false;
+    },
+  };
+}
+
+/** The assessed deployment, as the lead's ruling states it: Vana is assessed as the production product, never as a test deployment. */
+export function vanaW4Deployment(baseUrl: string) {
+  return { deployment: { purpose: "production" as const, source: new URL(baseUrl).origin } };
+}
+
+interface NarrowDeps<Grant> {
+  /** The fixture stream's declared field names, in the server's order. */
+  readonly fields: readonly string[];
+  /** The owner-authenticated JSON POST of the lifecycle fixture (vana-ps-lifecycle.ts `ownerPost`). */
+  readonly ownerPost: (path: string, body: Readonly<Record<string, unknown>>) => Promise<{ readonly status: number; readonly json?: unknown }>;
+  /** The fixture's ordinary issuance: authorize, owner review and approval, token exchange. */
+  readonly issue: (options: { readonly fields: readonly string[] }) => Promise<Grant | null>;
+}
+
+/**
+ * The owner's narrowing as the owner's app does it: end the wider grant with action "narrowing"
+ * (POST /pdpp/v1/owner/grants/end, packages/core/src/pdpp-http/pdpp-auth.ts:2307, action values at :2325), then
+ * approve a new request for the narrower fields through the same ordinary issuance every other grant uses. The
+ * product's answers decide whether the old grant reads as erased and the new one as bound to the narrower fields.
+ * An ending the server does not acknowledge returns null (the case reports it as the product's refusal).
+ */
+export function vanaOwnerNarrowing<Grant>(deps: NarrowDeps<Grant>) {
+  const wider = [...deps.fields];
+  const narrower = wider.slice(0, -1);
+  return {
+    ...(wider.length >= 2 && narrower.length >= 1 ? { narrowingFixture: { wider, narrower } } : {}),
+    ownerNarrow: async (
+      grantId: string,
+      fields: readonly string[],
+      disposition: "keep" | "delete"
+    ): Promise<Grant | null> => {
+      const ended = await deps.ownerPost("/pdpp/v1/owner/grants/end", {
+        action: "narrowing",
+        grant_ids: [grantId],
+        dispositions: { [grantId]: disposition },
+      });
+      if (ended.status !== 200 || object(object(ended.json)?.result)?.complete !== true) return null;
+      return await deps.issue({ fields });
+    },
+  };
+}
+
+export interface LifecycleSeedConfig {
+  /** The disposable server (the clocked one the lifecycle fixture owns). Read at each use: a restart gives a new credential. */
+  readonly baseUrl: () => string;
+  readonly ownerBootstrapToken: () => string;
+  readonly http: typeof fetch;
+  readonly sourceId: string;
+  readonly stream: string;
+}
+
+/**
+ * Give the disposable lifecycle server one record to read, through the owner's ordinary routes: register a
+ * connection (PUT /pdpp/connections/{id}) and ingest through the owner ingest route
+ * (POST /v1/streams/{stream}/records/ingest), as the launcher does for the main server (scripts/vana-target.sh
+ * `ingest_stream`, shape "artists"). The disposable server boots with no records, so a recipient read there has
+ * nothing to disclose and the first-recipient read case cannot observe a grant's own read.
+ *
+ * Idempotent: it runs once per fixture. A refusal by the product leaves the server unseeded (the case then stops
+ * where it did before); nothing here decides an outcome and nothing is written behind the product.
+ */
+export function vanaLifecycleSeed(config: LifecycleSeedConfig): () => Promise<void> {
+  let done: Promise<void> | undefined;
+  const run = async (): Promise<void> => {
+    const base = config.baseUrl().replace(/\/$/u, "");
+    const owner = await mintOwnerToken(base, config.ownerBootstrapToken(), config.sourceId, config.http);
+    if (!owner) return;
+    const instance = `conn_${crypto.randomUUID()}`;
+    const registered = await config.http(`${base}/pdpp/connections/${instance}`, {
+      method: "PUT",
+      headers: { authorization: `Bearer ${owner}`, "content-type": "application/json" },
+      body: JSON.stringify({ source_id: config.sourceId, method_id: connectorOf(config.sourceId), label: "Lifecycle fixture" }),
+    });
+    if (!registered.ok) return;
+    await config.http(`${base}/v1/streams/${encodeURIComponent(config.stream)}/records/ingest?${writeQuery(config.sourceId)}`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${owner}`, "content-type": "application/json" },
+      body: JSON.stringify([
+        {
+          instance,
+          key: "art_1",
+          emitted_at: new Date().toISOString(),
+          data: { id: "art_1", name: "Artist 1", genres: ["indie", "rock"], source_updated_at: "2026-01-01T00:00:00Z" },
+        },
+      ]),
+    });
+  };
+  return () => {
+    done ??= run().catch(() => undefined);
+    return done;
+  };
+}
