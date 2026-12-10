@@ -1,18 +1,23 @@
-# Reading the Vana report
+# Notes on this report (2026-12-10, with fixes)
 
-Report: `assessment.json` and `assessment.md` (per record), `report.json` and `report.md` (per case), from one run of
-`conformance/run.sh` on 2026-12-09 at the pins in `provenance.json`: the Vana Personal Server (`scripts/vana-target.sh`,
-personal-server-ts `fe4271e1a44edadb50b884a32acab82abb21f056`, v1.53.1) as authorization server and resource server, with
-Vana Account (`scripts/vana-account.sh`, unity-surfaces `main` at `0e717e0465`) as the owner's consent surface in front of it,
-assessed with suite `d8681679ed4256398b2bf2665d38b09a034efb35` (PDP-Connect/pdpp, result model, report v3).
-`assessment.json`, `report.json` and `report.md` come from the run's public evidence pack; the private exchanges stay with the operator.
+This is not a release. It assesses Personal Server commit 0cb1c44d (branch lane/conf-withfixes-kit-1210): the v1.53.1
+release line plus all 25 open conformance fix pull requests (fix/pdpp-conf-integrated-1210 at f74a98cc, not merged or
+released) and this repository's conformance kit. Account: unity-surfaces 4846d522 (fix/pdpp-conf-withfixes-measured-1210),
+which contains the 6 open Account fixes (a6bad329), also not merged. Suite: PDP-Connect/pdpp 1b8442c0 (clean checkout).
 
-PDPP has no reference implementation. A Fail is a result about this product at this commit, not about PDPP.
+How it was made: one full run in 24 disjoint groups of cases (run withfixes-12102017, all groups valid).
+scripts/join-group-packs.mts joins the 24 evidence packs with the suite's own code only: readPackResults,
+createVanaTarget (no target started), assessFamiliesObserved (rerun.previous carries each family case's recorded
+results, no case is started; legacy results go in as legacyResults) and publicAssessmentReport. No verdict is written by
+hand. Each group joined alone reproduces its own assessment's records and counts (24 of 24);
+this public file withholds code-level citations whose reviewer is not recorded (the suite's publish rule); family assertions with no evidence
+carry `evidence: []` where the run omitted the key; the "Owner reviews so far" line is the sum of the groups' lines.
 
-Counts, selected records (1175): pass 223; warning 1; fail 2; inconclusive 48; not run 835; error 66. Not applicable 383
-(capability 32, role 351). Uncovered 71. Exit code 1.
+172 registered family cases were in no group. They are carried with no results, so the suite's own rule applies
+(Error, "Result for <case>"); records in the assessed roles that read Error for that reason: 7.21-15, 7.21-16, 7.21-5.
 
-What to do about each is in `../WORKLIST.md`, grouped by who acts: the product, this adapter, or the suite.
-The two Fails are 5.R879-1 (Account's consent page omits the declared meaning of the time field) and 8.0-1 (owner sparse
-projection drops schema-required fields, 8.L2223e; an unknown field on an owner-current read answers 200, 8.L2416a).
-The Warning is 8.L2052a (no `resource_name` in resource metadata).
+Counts: records 1629; pass 506, warning 5, fail 9, inconclusive 18,
+not run 579, error 49; not applicable 40 (capability) and
+351 (role); uncovered 72.
+
+Records that fail (9): 4.3-7, 4.3-8, 6.R1051-1, 6.13-1, 7-1379-5, AS-4, AS-7b, AS-7b-mn, RS-26b.
