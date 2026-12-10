@@ -15,6 +15,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { UnsupportedAuthStateError } from "./auth-state.js";
+import { sha256Hex } from "./crypto.js";
 import { AUTHORIZATION_CODE_TTL_SECONDS, PdppTokenService } from "./tokens.js";
 import { openPdppAuthStore, type PdppAuthStore } from "./store.js";
 import { PDPP_GRANT_VERSION, type Grant } from "./types.js";
@@ -105,6 +106,11 @@ function writeGrantVersion(grantId: string, version: string) {
     JSON.stringify(doc),
     grantId,
   );
+  // Re-seal: these tests model a reader meeting a document that is
+  // well-formed under its seal but unsupported, not a tampered one.
+  db.prepare(
+    "INSERT OR REPLACE INTO pdpp_grant_integrity (grant_id, integrity) SELECT grant_id, ? FROM pdpp_grants WHERE grant_id = ?",
+  ).run(sha256Hex((db.prepare("SELECT grant_json FROM pdpp_grants WHERE grant_id = ?").get(grantId) as { grant_json: string }).grant_json), grantId);
   db.close();
 }
 
