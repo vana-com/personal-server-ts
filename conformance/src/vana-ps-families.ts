@@ -685,6 +685,9 @@ function tokenFamily(config: VanaFamilyConfig, http: Fetch, sessions: SessionSou
     kind: "tokens",
     limits: VANA_SERVER_LIMITS,
     authorizationEntry: "direct",
+    // Vana's client entry is the owner-session route (POST /pdpp/v1/authorize, JSON); it publishes no PAR endpoint, and its
+    // answer to the client's request, a refusal included, goes back as the product gave it.
+    request: (request) => openOwnerSession(config, http, sessions, request),
     approve: (url, choice) => approveTokenRequest(config, http, sessions, url, choice),
     client: { id: config.clientId, redirectUri: config.redirectUri, authentication: "public" },
     introspect: introspector(config, http),
