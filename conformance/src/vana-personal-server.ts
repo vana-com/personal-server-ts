@@ -21,6 +21,7 @@ import { vanaDeclareControl } from "./vana-ctlchan-declare.ts";
 import { withPublishedDeclaration } from "./vana-fan-f17.ts";
 import { vanaF32Inapplicable } from "./vana-fan-f32.ts";
 import { vanaInapplicable } from "./vana-ps-inapplicable.ts";
+import { withOwnerListSort } from "./vana-s-crvf2.ts";
 import { vanaFieldRefusalFixture, withExcludedBlobs, withProjectionCaptures, withTimeBoundGrant } from "./vana-ps-blobhttp.ts";
 import { vanaOperatorHttpFixture } from "./vana-ps-http.ts";
 import { vanaFanF03Members, withBoundsSentenceWording } from "./vana-fan-f03.ts";
@@ -211,6 +212,7 @@ export function createVanaTarget(configPath: string, env: NodeJS.ProcessEnv = pr
     const fixture = await selectionFixture();
     return fixture && { redirectValidation, resultDelivery, ...fixture };
   };
+  const onDisposable = <T>(value: T, wrap: (value: T) => T): T => (env.PDPP_VANA_DISPOSABLE_INSTANCE ? wrap(value) : value);
   const blobhttp = { ...privacy, ...(config.operatorToken ? { operatorToken: config.operatorToken } : {}) };
   const configuredBlobFixture = adapter.blobFixture.bind(adapter);
   // The envelope consent fixture is read from Account's page, so it exists only when the run drives that page.
@@ -321,16 +323,20 @@ export function createVanaTarget(configPath: string, env: NodeJS.ProcessEnv = pr
           }),
         }
       : {}),
-    operatorHttpFixture: withProjectionCaptures(
-      vanaOperatorHttpFixture({
-        baseUrl: config.baseUrl,
-        browserOrigin: accountOrigin,
-        retainedGrant: vanaRetainedGrantFixture(seedKit, {
+    operatorHttpFixture: onDisposable(
+      withProjectionCaptures(
+        vanaOperatorHttpFixture({
           baseUrl: config.baseUrl,
-          operatorToken: config.operatorToken,
+          browserOrigin: accountOrigin,
+          retainedGrant: vanaRetainedGrantFixture(seedKit, {
+            baseUrl: config.baseUrl,
+            operatorToken: config.operatorToken,
+          }),
         }),
-      }),
-      blobhttp
+        blobhttp
+      ),
+      // The sort history publishes two declarations; only the disposable server (never the measured one) takes them.
+      (fixture) => withOwnerListSort(fixture, blobhttp)
     ),
     passiveOperatorEvidence: passive.read,
     recordOperatorFixture: withTimeBoundGrant(recordOperator, blobhttp),

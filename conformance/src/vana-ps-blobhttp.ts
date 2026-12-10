@@ -126,7 +126,7 @@ async function s256(verifier: string): Promise<string> {
 }
 
 /** A grant the real journey issued, with the client's handle for each owner connection it covers. */
-interface Granted {
+export interface Granted {
   readonly accessToken: string;
   readonly grantId: string;
   readonly handleOf: ReadonlyMap<string, string>;
@@ -134,7 +134,7 @@ interface Granted {
   readonly tokenResponse: Json;
 }
 
-interface JourneyRequest {
+export interface JourneyRequest {
   readonly fields: readonly string[];
   readonly instanceIds: readonly string[];
   readonly source: string;
@@ -147,7 +147,7 @@ interface JourneyRequest {
  * read the client's handle for each connection from the server's introspection bindings (`rs_instance` names the
  * stored connection). Null when a step is refused or a handle cannot be tied to a connection of the request.
  */
-async function issueGrant(
+export async function issueGrant(
   config: VanaBlobHttpConfig,
   owner: string,
   request: JourneyRequest,
@@ -270,7 +270,7 @@ const issued = (granted: Granted): IssuedGrant => ({
 });
 
 /** A fresh connection of a source and the owner token scoped to it. Null when the product refuses either. */
-async function openConnection(config: VanaBlobHttpConfig, source: string, label: string, http: Fetch) {
+export async function openConnection(config: VanaBlobHttpConfig, source: string, label: string, http: Fetch) {
   const base = config.baseUrl.replace(/\/$/u, "");
   const sourceOwner = await mintOwnerToken(base, config.ownerBootstrapToken, source, http);
   if (!sourceOwner) {
@@ -286,7 +286,7 @@ async function openConnection(config: VanaBlobHttpConfig, source: string, label:
 }
 
 /** Ingest rows through the ordinary producer route. True only when the product took every row. */
-async function ingestRows(
+export async function ingestRows(
   config: VanaBlobHttpConfig,
   connection: { readonly id: string; readonly sourceOwner: string },
   source: string,
@@ -455,7 +455,7 @@ export function withExcludedBlobs(
 // --- operatorHttpFixture additions ---------------------------------------------------------------------------------
 
 /** An ordinary client list read, with the response's headers and trailer section as the wire delivered them. */
-function captureList(
+export function captureList(
   base: string,
   stream: string,
   token: string,
