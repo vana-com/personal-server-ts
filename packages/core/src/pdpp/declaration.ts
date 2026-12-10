@@ -32,6 +32,11 @@ import {
   type LanguageMap,
 } from "./language.js";
 import { declaredTimeType } from "./time.js";
+import {
+  createPinnedDeclarationFetcher,
+  isPrivateAddressError,
+  type DeclarationResolver,
+} from "./declaration-pinned-fetch.js";
 
 export { MAX_DECLARATION_BYTES };
 export const MAX_REDIRECTS = 3;
@@ -82,9 +87,9 @@ export interface DeclarationTrustPolicy {
 /**
  * Private, loopback, link-local, and unique-local ranges. Checked against
  * address *literals* in the URL. A hostname that resolves into these ranges is
- * a DNS-rebinding concern the fetch layer must also handle; we reject the
- * literal form here and keep the redirect chain bounded so a rebind has a much
- * smaller window to work in.
+ * a DNS-rebinding concern; the literal form is rejected here, and the
+ * resolved address is checked and pinned per connection attempt in
+ * declaration-pinned-fetch.ts.
  */
 function isPrivateAddressLiteral(host: string): boolean {
   // WHATWG URL supplies canonical dotted IPv4 and bracketed IPv6.
@@ -1304,9 +1309,25 @@ export async function retrieveDeclaration(
   url: string,
   expectedSourceId: string,
   policy: DeclarationTrustPolicy,
-  options: { fetcher?: DeclarationFetcher; expectedDigest?: string } = {},
+  options: {
+    fetcher?: DeclarationFetcher;
+    expectedDigest?: string;
+    /**
+     * Resolver for the default pinned fetcher. Ignored when `fetcher` is
+     * supplied. Tests inject one; production uses the system resolver.
+     */
+    resolver?: DeclarationResolver;
+  } = {},
 ): Promise<DeclarationResult> {
-  const fetcher = options.fetcher ?? ((u, init) => fetch(u, init));
+  // The default fetcher resolves each connection attempt freshly, rejects
+  // non-public addresses, and connects to the address it checked (S10). The
+  // insecure-for-testing policy keeps plain `fetch` so loopback fixtures work.
+  const fetcher =
+    options.fetcher ??
+    (policy.allowInsecureForTesting
+      ? (u: string, init: { redirect: "manual"; signal: AbortSignal }) =>
+          fetch(u, init)
+      : createPinnedDeclarationFetcher({ resolver: options.resolver }));
 
   let current = url;
   for (let hop = 0; hop <= MAX_REDIRECTS; hop += 1) {
@@ -1381,6 +1402,15 @@ export async function retrieveDeclaration(
 
       return parseDeclaration(body, expectedSourceId, options.expectedDigest);
     } catch (err) {
+      if (isPrivateAddressError(err)) {
+        return {
+          ok: false,
+          failure: {
+            code: "private_address",
+            message: err instanceof Error ? err.message : String(err),
+          },
+        };
+      }
       return {
         ok: false,
         failure: {
