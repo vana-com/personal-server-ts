@@ -237,6 +237,24 @@ const NO_REUSABLE_RESPONSES: Evidence = [
   },
 ];
 
+/** Core 2604: the freshness duties bind a response that attaches `freshness`; no Vana records response does. */
+const NO_FRESHNESS_ATTACHED: Evidence = [
+  {
+    source: "PDPP Core spec-core.md:2604",
+    observation: "\"When it attaches `freshness`\": the duties on its entries bind an RS that attaches the member.",
+  },
+  {
+    source: `${PS} packages/core/src/pdpp-http/pdpp-records.ts:849-867`,
+    observation:
+      "The records list response is built as { object, has_more, next_cursor?, next_changes_since?, data } and no `freshness` member is added; no non-test file under packages/core/src/pdpp-http or packages/server/src/routes sets one. This is the route a client token reads.",
+  },
+  {
+    source: "observable",
+    observation:
+      "A records list response from Vana has no `freshness` member. This holds for Vana's own build only: it is not evidence about any other build, and a build that attaches `freshness` would make these records applicable.",
+  },
+];
+
 const ROW = (recordId: string, coreLine: number, condition: string, evidence: Evidence): DeclaredInapplicability => ({
   recordId,
   condition: { coreLine, condition },
@@ -290,6 +308,9 @@ export const vanaP3Inapplicable: readonly DeclaredInapplicability[] = [
   ),
   // history compaction (row 119)
   ROW("7.23-36b", 1829, "It MAY compact resolved history to minimal terminal records", NO_HISTORY_COMPACTION),
+  ROW("7.23-37", 1829, "It MAY compact resolved history to minimal terminal records", NO_HISTORY_COMPACTION),
+  ROW("RS-25b", 2604, "When it attaches `freshness`", NO_FRESHNESS_ATTACHED),
+  ROW("RS-25c", 2604, "When it attaches `freshness`", NO_FRESHNESS_ATTACHED),
   // security ending by the AS (7.15-4, 7.15-4b; P7-1..3 are unconditional, so the suite refuses a declaration for them)
   ROW("7.15-4", 1572, "The AS ends a grant that the owner did not ask to end", NO_SECURITY_ENDING),
   ROW("7.15-4b", 1572, "The AS ends a grant that the owner did not ask to end", NO_SECURITY_ENDING),
