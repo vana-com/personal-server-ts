@@ -15,6 +15,8 @@
  * authority over this source" are different questions.
  */
 
+// The npm alias keeps this dialect separate from legacy validators using Ajv 6.
+import { Ajv2020 } from "ajv2020/dist/2020.js";
 import { sha256Hex } from "./crypto.js";
 import type {
   DeclarationSnapshot,
@@ -288,7 +290,38 @@ function metaValidateSchema(schema: unknown): string | null {
     return `schema declares $schema '${String(dialect)}', but §5 fixes the dialect at ${SCHEMA_DIALECT}`;
   }
 
-  return findRemoteReference(schema);
+  const remote = findRemoteReference(schema);
+  if (remote) return remote;
+
+  // The dialect and reference checks alone accept a schema whose own
+  // keywords are ill-typed — `maxProperties: "2"`, a numeric `title` — a
+  // shape no consumer can interpret the same way twice. Meta-validate
+  // against the draft 2020-12 metaschema itself, which fixes the type of
+  // every known keyword, recursively through subschemas. `strict: false`
+  // keeps unknown keywords and formats as annotations, matching record
+  // validation, so an extension keyword is not a refusal. A fresh instance
+  // lets separate declarations reuse the same `$id`.
+  const ajv = new Ajv2020({
+    allErrors: false,
+    strict: false,
+    validateFormats: false,
+  });
+  let valid: boolean;
+  try {
+    valid = ajv.validateSchema(schema) === true;
+  } catch (err) {
+    return `schema is not a valid draft 2020-12 schema: ${
+      err instanceof Error ? err.message : String(err)
+    }`;
+  }
+  if (!valid) {
+    const [error] = ajv.errors ?? [];
+    const where = error?.instancePath ? ` at ${error.instancePath}` : "";
+    return `schema is not a valid draft 2020-12 schema${where}: ${
+      error?.message ?? "does not match the metaschema"
+    }`;
+  }
+  return null;
 }
 
 /**
