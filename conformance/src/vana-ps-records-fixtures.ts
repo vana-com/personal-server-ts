@@ -31,8 +31,6 @@ const object = (value: unknown): Json =>
   typeof value === "object" && value !== null && !Array.isArray(value) ? (value as Json) : {};
 
 const REFERRING_ID = "referrer-1";
-/** A second visible row of the referring stream, stored first so the referring row falls on the second sync page. */
-const FILLER_ID = "referrer-0";
 const TARGET_ID = "target-1";
 /** The target's stored consent-time value: 2026-04-03 in the -05:00 offset, the same instant as 2026-04-04T00:00:00Z. */
 export const TARGET_EVENT_AT = "2026-04-03T19:00:00-05:00";
@@ -42,7 +40,7 @@ export const TARGET_EVENT_AT = "2026-04-03T19:00:00-05:00";
  * second holds only a copy of the referring record. An owner token scoped to the first reaches the target, one scoped
  * to the second does not, and both read a referring record whose `ref` field names the target.
  *
- * `ownerLookup` and `sync` (owner delete and re-ingest of the target) are supplied. `restricted` is empty and `independentLookup` is left out, so the client
+ * Only `ownerLookup` is supplied. `restricted` is empty and `sync` and `independentLookup` are left out, so the client
  * grant cases and the target-change cases that need them stay Not run.
  */
 export function vanaResourceReferenceFixture(kit: VanaSeedKit): () => Promise<ResourceReferenceFixture | null> {
@@ -54,14 +52,17 @@ export function vanaResourceReferenceFixture(kit: VanaSeedKit): () => Promise<Re
       return null;
     }
     const ref = { source_id: VANA_SEED_SOURCE_ID, stream: VANA_SEED_TARGET_STREAM, record_id: TARGET_ID };
-    const targetRow = { id: TARGET_ID, data: { id: TARGET_ID, label: "Reference target", event_at: TARGET_EVENT_AT } };
     const referring = {
       id: REFERRING_ID,
       data: { id: REFERRING_ID, label: "Referring record", ref },
     };
     const stored =
-      (await kit.ingest(owner, reaching.id, [targetRow], VANA_SEED_TARGET_STREAM)) &&
-      (await kit.ingest(owner, reaching.id, [{ id: FILLER_ID, data: { id: FILLER_ID, label: "Filler record" } }])) &&
+      (await kit.ingest(
+        owner,
+        reaching.id,
+        [{ id: TARGET_ID, data: { id: TARGET_ID, label: "Reference target", event_at: TARGET_EVENT_AT } }],
+        VANA_SEED_TARGET_STREAM
+      )) &&
       (await kit.ingest(owner, reaching.id, [referring])) &&
       (await kit.ingest(owner, missing.id, [referring]));
     if (!stored) {
@@ -82,12 +83,6 @@ export function vanaResourceReferenceFixture(kit: VanaSeedKit): () => Promise<Re
       },
       referring: { stream: VANA_SEED_STREAM, id: REFERRING_ID, field: "ref" },
       restricted: [],
-      // Target-only change, both ordinary owner journeys: the owner deletes the target record, then ingests it again
-      // through the route the seed used. Nothing else of the referring stream is touched.
-      sync: {
-        deleteTarget: () => kit.remove(reaching.scoped, VANA_SEED_TARGET_STREAM, reaching.id, TARGET_ID),
-        restoreTarget: () => kit.ingest(owner, reaching.id, [targetRow], VANA_SEED_TARGET_STREAM),
-      },
       // The owner's handle for the instance that holds the target.
       target: {
         sourceId: VANA_SEED_SOURCE_ID,

@@ -38,26 +38,22 @@ test("a plain restart restarts the disposable server on its own state", async ()
   assert.deepEqual(observed, { state: "ready", persistedState: true });
 });
 
-test("a database-only restore puts back the named backup, or the latest one the case took", async () => {
+test("a restore from backup puts back the named backup, or the latest one the case took", async () => {
   const { calls, declared } = standIn();
   const first = await declared.captureMain?.();
   assert.ok(first);
   await declared.captureMain?.();
   const run = restartRun(declared);
-  await run({ action: "restart", deployment: "vana", restoreFrom: "database-only", terminalEvent: "g", backup: first });
-  await run({ action: "restart", deployment: "vana", restoreFrom: "database-only", terminalEvent: "g" });
+  await run({ action: "restart", deployment: "vana", restoreFrom: "backup", terminalEvent: "g", backup: first });
+  await run({ action: "restart", deployment: "vana", restoreFrom: "backup", terminalEvent: "g" });
   assert.deepEqual(calls, ["restore snapshot-1", "restore snapshot-2"]);
 });
 
 test("a restore with no backup taken throws; stop alone and other restore sources are not supported", async () => {
   const { declared } = standIn();
   const run = restartRun(declared);
-  await assert.rejects(run({ action: "restart", deployment: "vana", restoreFrom: "database-only", terminalEvent: "g" }), /No backup/u);
+  await assert.rejects(run({ action: "restart", deployment: "vana", restoreFrom: "backup", terminalEvent: "g" }), /No backup/u);
   await assert.rejects(run({ action: "stop", deployment: "vana" }), { name: "NotSupportedError" });
-  await assert.rejects(
-    run({ action: "restart", deployment: "vana", restoreFrom: "backup", terminalEvent: "g", backup: "snapshot-1" }),
-    { name: "NotSupportedError" },
-  );
   await assert.rejects(
     run({ action: "restart", deployment: "vana", restoreFrom: "stale-replica", terminalEvent: "g" }),
     { name: "NotSupportedError" },
