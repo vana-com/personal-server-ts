@@ -21,6 +21,13 @@ export interface LitePdppStoredState {
   records: MemoryRecordSnapshot;
   blobClaims: [string, string[]][];
   cursorKey: Uint8Array;
+  /**
+   * Key deriving pairwise identifiers, stored outside the restorable
+   * `authorization` blob so restoring that blob alone re-derives the same
+   * identifiers. Optional only for states saved before it existed; the
+   * next save records the generated key alongside any assignment it made.
+   */
+  pairwiseKey?: Uint8Array;
 }
 
 type LitePdppRead =

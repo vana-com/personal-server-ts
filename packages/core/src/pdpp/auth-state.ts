@@ -22,7 +22,7 @@
  * not yield usable credentials (§10 "Token security").
  */
 
-import { sha256Hex, randomHex } from "./crypto.js";
+import { hmacSha256, sha256Hex, randomHex } from "./crypto.js";
 import type { PdppSqlDatabase } from "./sql-database.js";
 import { encodeBase64Url } from "../encoding/base64url.js";
 import { computeDeclarationDigest } from "./declaration.js";
@@ -65,6 +65,24 @@ export class UnsupportedAuthStateError extends Error {
         `authorization facts must not be reconstructed from current configuration.`,
     );
     this.name = "UnsupportedAuthStateError";
+  }
+}
+
+/**
+ * A new pairwise assignment was requested but no derivation key held outside
+ * the restorable authorization database is available. Refusing is the only
+ * safe answer: a random value stored only in that database would change
+ * when the database is restored to a snapshot taken before the assignment.
+ * Existing assignments remain readable without the key.
+ */
+export class PairwiseKeyUnavailableError extends Error {
+  constructor() {
+    super(
+      "No pairwise derivation key held outside the authorization database " +
+        "is available; refusing to assign a new pairwise identifier that " +
+        "a database restore could change.",
+    );
+    this.name = "PairwiseKeyUnavailableError";
   }
 }
 
@@ -225,6 +243,8 @@ CREATE TABLE IF NOT EXISTS pdpp_chain_registrations (
 -- names one instance across all sources for that client. Recorded before any
 -- grant or record discloses it (L1824). The stored grant keeps the internal
 -- instance ids the RS enforces with; clients see these handles.
+-- The value is derived from a key held outside this database (see
+-- pairwiseSubjectId), so a restore re-derives it instead of replacing it.
 CREATE TABLE IF NOT EXISTS pdpp_pairwise_instances (
   subject_id TEXT NOT NULL,
   client_id TEXT NOT NULL,
@@ -238,6 +258,8 @@ CREATE TABLE IF NOT EXISTS pdpp_pairwise_instances (
 -- to the internal subject or to another client's value), assigned once per
 -- (subject, client) and never changed or reassigned. Recorded in the history
 -- log before any grant discloses it (L1824).
+-- The value is derived from a key held outside this database (see
+-- pairwiseSubjectId), so a restore re-derives it instead of replacing it.
 CREATE TABLE IF NOT EXISTS pdpp_pairwise_subjects (
   subject_id TEXT NOT NULL,
   client_id TEXT NOT NULL,
@@ -424,6 +446,12 @@ export function initializePdppAuthStore(
   options: {
     anchor?: { path: string; io: AnchorIo };
     pendingJournal?: { path: string; io: PendingJournalIo };
+    /**
+     * 32-byte key deriving pairwise identifiers, held by the caller outside
+     * the restorable authorization database. Without it, existing pairwise
+     * assignments are still readable but assigning a new one is refused.
+     */
+    pairwiseKey?: Uint8Array;
   } = {},
 ): PdppAuthStore {
   db.exec(SCHEMA_SQL);
@@ -494,7 +522,7 @@ export function initializePdppAuthStore(
     options.pendingJournal?.path ?? null,
     options.pendingJournal?.io,
   );
-  const store = new PdppAuthStore(db, history, journal);
+  const store = new PdppAuthStore(db, history, journal, options.pairwiseKey);
   // F1/F3: a current history whose anchor lags the database owes an advance,
   // written now (or before the next acknowledgement).
   history.catchUp(new Date().toISOString());
@@ -524,7 +552,11 @@ export class PdppAuthStore {
     readonly pendingActions: PendingActionJournal = new PendingActionJournal(
       null,
     ),
+    private readonly pairwiseKey?: Uint8Array,
   ) {
+    if (pairwiseKey !== undefined && pairwiseKey.byteLength !== 32) {
+      throw new Error("pairwiseKey must be 32 bytes");
+    }
     this.lifecycle = new LifecycleRecords(db, history);
     history.setEvidenceProvider((now) => this.anchorEvidence(new Date(now)));
   }
@@ -697,10 +729,34 @@ export class PdppAuthStore {
   // -- pairwise identifiers (AS item 29) -----------------------------------
 
   /**
+   * Derive a pairwise value from the key held outside this database.
+   * Domain-separated and length-prefixed, so no two distinct tuples can
+   * encode to the same message. Without the key this refuses rather than
+   * minting a random value a database restore could silently replace.
+   */
+  private derivePairwiseId(
+    prefix: string,
+    domain: string,
+    parts: readonly string[],
+  ): string {
+    if (!this.pairwiseKey) throw new PairwiseKeyUnavailableError();
+    const encoder = new TextEncoder();
+    const message = [
+      domain,
+      ...parts.map((part) => `${encoder.encode(part).byteLength}:${part}`),
+    ].join("\0");
+    const digest = hmacSha256(this.pairwiseKey, encoder.encode(message));
+    return `${prefix}_${encodeBase64Url(digest)}`;
+  }
+
+  /**
    * The pairwise `subject.id` for this subject and client, assigning one on
    * first use. Idempotent: the same pair always yields the same value, and a
-   * value is never given to another pair (UNIQUE). The value is 32 random
-   * bytes, so it carries nothing a client could reverse.
+   * value is never given to another pair (UNIQUE). A row already stored
+   * wins, so identifiers assigned before derivation existed never change;
+   * a new value is derived from the key held outside this database, so a
+   * restore that loses the row re-derives the identical value instead of
+   * minting a different one. It carries nothing a client could reverse.
    */
   pairwiseSubjectId(
     subjectId: string,
@@ -709,10 +765,14 @@ export class PdppAuthStore {
   ): string {
     const existing = this.findPairwiseSubjectId(subjectId, clientId);
     if (existing) return existing;
+    const pairwiseId = this.derivePairwiseId(
+      "pws",
+      "pdpp-pairwise-subject-v1",
+      [subjectId, clientId],
+    );
     return this.commit(() => {
       const raced = this.findPairwiseSubjectId(subjectId, clientId);
       if (raced) return raced;
-      const pairwiseId = `pws_${encodeBase64Url(globalThis.crypto.getRandomValues(new Uint8Array(32)))}`;
       const at = now.toISOString();
       this.db
         .prepare(
@@ -745,6 +805,18 @@ export class PdppAuthStore {
     const missing = [...new Set(instances)].filter(
       (i) => this.findInstanceHandle(subjectId, clientId, i) === null,
     );
+    // Derive every new handle before writing any: without the key this
+    // refuses up front, and a restore re-derives the same handles.
+    const derived = new Map(
+      missing.map((instance) => [
+        instance,
+        this.derivePairwiseId("pwi", "pdpp-pairwise-instance-v1", [
+          subjectId,
+          clientId,
+          instance,
+        ]),
+      ]),
+    );
     if (missing.length > 0) {
       this.commit(() => {
         const at = now.toISOString();
@@ -761,7 +833,7 @@ export class PdppAuthStore {
               subjectId,
               clientId,
               instance,
-              `pwi_${encodeBase64Url(globalThis.crypto.getRandomValues(new Uint8Array(32)))}`,
+              derived.get(instance)!,
               at,
             );
           assigned++;

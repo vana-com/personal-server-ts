@@ -181,6 +181,7 @@ export {
   PdppAuthStore,
   PDPP_AUTH_STATE_VERSION,
   translateGrantInstances,
+  PairwiseKeyUnavailableError,
   UnsupportedAuthStateError,
 } from "./auth-state.js";
 export type {
