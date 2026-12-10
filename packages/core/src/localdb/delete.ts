@@ -1396,10 +1396,12 @@ export function createConnectionDeleter(
   ): Promise<ConnectionDeleteStatus> {
     const status = await judgedStatus(connector);
     // `done` in every part is final only once the run that judged it has
-    // recorded it (`recordVerdict`), which it does before it ends.
-    return isFinal(status) && erasures.has(connector)
-      ? { fence: PART_DONE, legacy: PART_PENDING, storage: PART_PENDING }
-      : status;
+    // recorded it (`recordVerdict`), which it does before it ends. A verdict
+    // already recorded stays done while a later run rechecks it.
+    if (!isFinal(status) || !erasures.has(connector)) return status;
+    return finishedIn(await rowsOf(connector))
+      ? status
+      : { fence: PART_DONE, legacy: PART_PENDING, storage: PART_PENDING };
   }
   async function judgedStatus(
     connector: string,
