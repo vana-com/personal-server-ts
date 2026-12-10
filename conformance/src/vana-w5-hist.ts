@@ -58,6 +58,7 @@ type OwnerViewDeclaration = NonNullable<
 const GRANTS_PATH = "/pdpp/v1/grants";
 const AFFECTED_PATH = "/pdpp/v1/owner/grants/affected";
 const END_PATH = "/pdpp/v1/owner/grants/end";
+const DECOMMISSION_PATH = "/pdpp/v1/owner/decommission";
 
 /**
  * Where each fact the cases judge sits in the answers the server gives the owner (the suite's `ownerLifecycleView`
@@ -82,6 +83,8 @@ export function vanaOwnerViewDeclarations(baseUrl: string): readonly OwnerViewDe
           processingStopsBy: { path: "lifecycle.erasure.stop_use_by", optional: true },
           // Present only on a grant with a reported exception; its value is { kind, value }, not a string.
           retainedUntil: { path: "lifecycle.erasure.stages.exceptions.0.retained_until", optional: true },
+          // Every retained report, in the order the server received them (ErasureOwnerView.stages.exceptions).
+          exceptions: { path: "lifecycle.erasure.stages.exceptions", optional: true },
         },
       },
     },
@@ -99,6 +102,22 @@ export function vanaOwnerViewDeclarations(baseUrl: string): readonly OwnerViewDe
           "keep.purpose": "purpose_code",
           "keep.ordinarySurvivingUse": "options.keep.surviving_use",
           "keep.retention": "options.keep.retention_limit",
+        },
+      },
+    },
+    {
+      // GET /owner/decommission (pdpp-auth.ts:2440): every grant whose held data may remain, with its disposition stage
+      // (offered, recorded, sent, receipt_reported; GrantLifecycleService.decommissionView, lifecycle.ts:1451).
+      url: `${baseUrl}${DECOMMISSION_PATH}`,
+      grants: {
+        path: "grants",
+        facts: {
+          grantId: "grant_id",
+          readState: "read_state",
+          stage: "stage",
+          choices: "options",
+          selected: "preselected",
+          deliveryWarning: { path: "warning", optional: true },
         },
       },
     },
@@ -129,6 +148,8 @@ function ownerEndingSurface(config: VanaOwnerHistoryConfig) {
     );
   return {
     endpoint: `${config.baseUrl}${AFFECTED_PATH}`,
+    // The review is read at one route and the choices are submitted at another.
+    submitEndpoint: `${config.baseUrl}${END_PATH}`,
     kind: "interactive",
     review,
     submit,
@@ -157,6 +178,8 @@ export function vanaOwnerHistory(config: VanaOwnerHistoryConfig): OwnerLifecycle
         introspection: `${config.baseUrl}/pdpp/v1/introspect`,
         // The owner's grant list, which carries each grant's erasure stages (the erasure display).
         erasure: `${config.baseUrl}${GRANTS_PATH}`,
+        // The owner's decommission display: each grant's disposition and its progress.
+        decommission: `${config.baseUrl}${DECOMMISSION_PATH}`,
       },
       ownerLifecycleView: vanaOwnerViewDeclarations(config.baseUrl),
     },
@@ -190,6 +213,7 @@ export function vanaOwnerHistory(config: VanaOwnerHistoryConfig): OwnerLifecycle
     view: async (view) => {
       // The erasure display is the owner's grant list, whose rows carry each grant's erasure stages and times.
       if (view === "erasure") return await config.ownerGet(GRANTS_PATH);
+      if (view === "decommission") return await config.ownerGet(DECOMMISSION_PATH);
       throw stop.control(
         `tokens.openOwnerLifecycle.ownerHistory.view.${view}`,
         `The owner's ${view} display from one configured route with a declared decoder. ${ROUTES}`

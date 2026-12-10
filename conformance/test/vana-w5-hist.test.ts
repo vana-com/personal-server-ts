@@ -37,6 +37,7 @@ describe("vanaOwnerHistory", () => {
       issuance: "https://ps.example/pdpp/v1/token",
       introspection: "https://ps.example/pdpp/v1/introspect",
       erasure: "https://ps.example/pdpp/v1/grants",
+      decommission: "https://ps.example/pdpp/v1/owner/decommission",
     });
   });
 
@@ -81,8 +82,8 @@ describe("vanaOwnerHistory", () => {
       stoppedWith("control:tokens.openOwnerLifecycle.ownerHistory.securityEnd")
     );
     await assert.rejects(
-      async () => await built.view("decommission"),
-      stoppedWith("control:tokens.openOwnerLifecycle.ownerHistory.view.decommission")
+      async () => await built.view("security"),
+      stoppedWith("control:tokens.openOwnerLifecycle.ownerHistory.view.security")
     );
   });
 });
@@ -191,6 +192,41 @@ describe("owner view declarations", () => {
         deletionDate: "2027-01-10T00:00:00.000Z",
         processingStopsBy: "2026-12-11T00:00:00.000Z",
         retainedUntil: { kind: "date", value: "2027-02-01" },
+        exceptions: [{ reported_at: "t", received_at: "t", retained_until: { kind: "date", value: "2027-02-01" } }],
+      },
+    ]);
+  });
+
+  it("reads each decommission grant's disposition stage and warning, with nothing preselected", () => {
+    const decoded = decodeOwnerView(declared("/pdpp/v1/owner/decommission"), {
+      grants: [
+        {
+          grant_id: "g1",
+          read_state: "active",
+          stage: "offered",
+          preselected: null,
+          options: { keep: { surviving_use: "u", retention_limit: "l" }, delete: { statements: ["s"] } },
+        },
+        {
+          grant_id: "g2",
+          read_state: "revoked",
+          stage: "sent",
+          warning: "not received",
+          preselected: null,
+          options: { keep: { surviving_use: "u", retention_limit: "l" }, delete: { statements: ["s"] } },
+        },
+      ],
+    });
+    assert.deepEqual(decoded.missing, []);
+    assert.deepEqual(decoded.json.grants, [
+      { grantId: "g1", readState: "active", stage: "offered", choices: ["keep", "delete"], selected: null },
+      {
+        grantId: "g2",
+        readState: "revoked",
+        stage: "sent",
+        choices: ["keep", "delete"],
+        selected: null,
+        deliveryWarning: "not received",
       },
     ]);
   });
@@ -299,6 +335,10 @@ describe("owner ending surface", () => {
     const built = surfaceHistory();
     await built.view("erasure");
     assert.deepEqual(calls, [{ method: "GET", path: "/pdpp/v1/grants" }]);
+    calls.length = 0;
+    await built.view("decommission");
+    assert.deepEqual(calls, [{ method: "GET", path: "/pdpp/v1/owner/decommission" }]);
+    assert.equal(built.captures.endpoints.decommission, "https://ps.example/pdpp/v1/owner/decommission");
     assert.equal(built.captures.endpoints.erasure, "https://ps.example/pdpp/v1/grants");
     await assert.rejects(
       async () => await built.view("security"),
