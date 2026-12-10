@@ -603,6 +603,14 @@ function fixtureFor(process: VanaClockProcess, config: VanaPsConfig & { readonly
       const reply = await ownerGet("/pdpp/v1/owner/lifecycle/history");
       return { status: reply.status, body: reply.json, request: reply.evidence.request };
     },
+    // The product's declared way to complete a recovery (packages/core/src/pdpp-http/pdpp-auth.ts:2622), as the owner
+    // calls it: every grant still active is ended with the disposition "keep". This is the separate server only, so the
+    // product's own product-data write and ended grants are its behaviour under observation; the measured server never
+    // receives this request.
+    reestablishHistory: async () => {
+      const reply = await ownerPost("/pdpp/v1/owner/lifecycle/reestablish", { disposition: "keep" });
+      return { status: reply.status, body: reply.json, request: reply.evidence.request };
+    },
     // The owner's ordinary request for a new grant, carried as far as the server takes it; the answer it ended on.
     issueAttempt: async () => {
       const reply = await authorizeResponse([detail]);
