@@ -7,7 +7,7 @@
 
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { isProductRoute, KeptByRequest } from "../src/vana-ps-page-exchanges.ts";
+import { isProductRoute, KeptByRequest, observedApprovalOrNotRun } from "../src/vana-ps-page-exchanges.ts";
 
 const origins = ["http://127.0.0.1:3000", "http://localhost:3000", "http://127.0.0.1:7662"];
 
@@ -36,5 +36,19 @@ describe("page exchanges named for the verdict", () => {
     kept.decides(review);
     kept.decides({}); // a request that was not kept
     assert.deepEqual(decided, ["review"]);
+  });
+});
+
+describe("owner approval evidence", () => {
+  it("uses the exact recorded status, body and request", () => {
+    const request = { method: "POST" };
+    const body = JSON.stringify({ error: "stale_review" });
+    assert.deepEqual(observedApprovalOrNotRun({ body, request, status: 409 }, undefined), { kind: "answered", body, request, status: 409 });
+  });
+  it("keeps an observed page without an approval response as not run", () => {
+    assert.deepEqual(observedApprovalOrNotRun(undefined, "0001.decision-approve.txt"), {
+      kind: "blocked",
+      reason: "not measurable as shipped: no recorded approval response (page: 0001.decision-approve.txt)",
+    });
   });
 });

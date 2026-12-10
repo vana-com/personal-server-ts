@@ -20,7 +20,7 @@ import { join } from "node:path";
 import { createHash, randomBytes } from "node:crypto";
 import type { AuthorizationOwnerChoice, EnvelopeConsentFixture } from "@pdpp/conformance-suite";
 import { bindExchangeRecorder, CaseStop, type KeptExchange, recordProductExchange, stop } from "@pdpp/conformance-suite";
-import { isProductRoute, KeptByRequest } from "./vana-ps-page-exchanges.ts";
+import { isProductRoute, KeptByRequest, observedApprovalOrNotRun } from "./vana-ps-page-exchanges.ts";
 import type { PageObservation } from "./vana-ps-page-read.ts";
 import { type PageRender, renderInPage } from "./vana-ps-render.ts";
 
@@ -815,6 +815,18 @@ export class OwnerPage {
       return { kind: "unreachable", reason: "the page rendered a review but its own review fetch was not seen" };
     }
     const decide = async (decision: "approve" | "decline"): Promise<PageDecision> => {
+    const saveUnmeasuredApprovalPage = async (): Promise<string | undefined> => {
+      if (decision !== "approve" || !this.#config.artifactDir) {
+        return undefined;
+      }
+      const name = `${label}.decision-approve.txt`;
+      const shown = await page.evaluate(() => (document.body.innerText as string).trim(), undefined).catch(() => "");
+      if (!shown) {
+        return undefined;
+      }
+      writeFileSync(join(this.#config.artifactDir, name), `${shown}\n`);
+      return name;
+    };
       const button = page.locator(`[data-testid="${decision === "approve" ? "pdpp-approve" : "pdpp-deny"}"]`);
       if (decision === "approve") {
         // A request under the legacy ai_training purpose code shows a consent box the owner must tick before Approve is
@@ -831,6 +843,7 @@ export class OwnerPage {
           undefined
         );
         const absent = (await button.count()) === 0;
+        const saved = decision === "approve" && absent ? await saveUnmeasuredApprovalPage() : undefined;
         const pageUrl = page.url();
         await Promise.allSettled(keeping.splice(0));
         await context.close().catch(() => undefined);
@@ -840,6 +853,9 @@ export class OwnerPage {
         }
         if (decision === "approve" && !absent && blocked) {
           return { kind: "owner-page-refused-approval", reason: blocked, url: pageUrl };
+        }
+        if (decision === "approve" && absent) {
+          return observedApprovalOrNotRun(undefined, saved);
         }
         return {
           kind: "blocked",
@@ -868,7 +884,7 @@ export class OwnerPage {
         if (ended === undefined) {
           const shownError = await page.evaluate(pageErrorInPage, undefined).catch(() => null);
           if (shownError && shownError.text !== errorBefore?.text) {
-            ended = await this.#endOnPageError(page, shownError, landedAt, decisionSeen ?? reviewRefusal, () => decisionAnswer, () => decisionRequest);
+            ended = await this.#endOnPageError(page, shownError, landedAt, decisionSeen ?? reviewRefusal, () => decisionAnswer, saveUnmeasuredApprovalPage);
           }
         }
       }
@@ -933,7 +949,7 @@ export class OwnerPage {
     landedAt: Promise<PageDecision>,
     seen: string | undefined,
     answer: () => { body: string; request: AnsweredRequest; status: number } | undefined,
-    lastRequest: () => AnsweredRequest | undefined
+    savePage: () => Promise<string | undefined>
   ): Promise<PageDecision> {
     const detail = `${shown.text}${seen ? ` [the Account route answered ${seen}]` : ""}`;
     const back = page.locator('[data-testid="pdpp-consent-refusal-return"]');
@@ -943,19 +959,13 @@ export class OwnerPage {
       return sent ?? { kind: "refused", reason: `the page showed the Personal Server's refusal (${detail}) and "Return to the app" did not send the owner on` };
     }
     if (shown.code === "stale_review") {
-      // The server answered the approval 409 stale_review and the page showed it: that is the product's answer, with the
-      // approval request it came on.
+      // A stale notice may appear even when the page never received an approval response.
       for (let wait = 0; wait < 8 && answer() === undefined; wait += 1) {
-        // biome-ignore lint/performance/noAwaitInLoops: the page's answer body is still being read
+        // biome-ignore lint/performance/noAwaitInLoops: the page’s exact answer body may still be read
         await page.waitForTimeout(250);
       }
       const answered = answer();
-      return {
-        kind: "answered",
-        status: answered?.status ?? 409,
-        body: answered?.body ?? JSON.stringify({ error: "stale_review" }),
-        ...(answered ?? lastRequest() ? { request: (answered?.request ?? lastRequest()) as AnsweredRequest } : {}),
-      };
+      return observedApprovalOrNotRun(answered, answered ? undefined : await savePage());
     }
     return { kind: "refused", reason: `the page stopped on its own error (${shown.code}) with no way back to the app: ${detail}` };
   }
