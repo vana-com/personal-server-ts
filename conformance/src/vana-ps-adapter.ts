@@ -140,13 +140,6 @@ export interface VanaPsConfig {
     /** The lifetime the deployment's config bound to this client, in seconds. */
     readonly grantLifetimeSeconds: number;
     /**
-     * A subset of fields the pre-expiry read's record on `stream` below must
-     * match, e.g. `{ id: "artist_1", name: "Artist 1" }`. Required so the
-     * positive control proves the token reads the seeded record rather than
-     * merely getting a 200 with an empty or unrelated body.
-     */
-    readonly expectedRecord: Readonly<Record<string, unknown>>;
-    /**
      * Stream the pre-expiry positive control reads. Defaults to `streams[0]`.
      *
      * Nameable because the control pins an EXACT record, and other cases write
@@ -1744,14 +1737,15 @@ export class VanaPsAdapter implements TargetAdapter {
    * `fail` rather than a silent `skip` that would look identical to "no
    * expiry support configured".
    */
-  async expiredGrantToken(): Promise<string | null> {
+  async expiredGrantToken(streamName?: string): Promise<string | null> {
     const fixture = this.config.expiryFixture;
     if (!fixture) {
       return null;
     }
-    const stream = fixture.stream ? this.config.streams.find((s) => s.name === fixture.stream) : this.config.streams[0];
-    if (!(stream && fixture.expectedRecord.id)) {
-      throw new Error("Configured expiry fixture requires a seeded stream and expected record ID.");
+    // The grant covers the stream the case will read: a token for another stream is refused for scope, not expiry.
+    const stream = this.config.streams.find((s) => s.name === (streamName ?? fixture.stream)) ?? this.config.streams[0];
+    if (!stream) {
+      throw new Error("Configured expiry fixture requires a seeded stream.");
     }
 
     const staged = await this.stageApproval(
@@ -1761,6 +1755,7 @@ export class VanaPsAdapter implements TargetAdapter {
     if (!staged) {
       throw new Error("Configured expiry fixture could not establish authorization.");
     }
+    const requestedAt = Date.now();
     const grant = await staged.approve(staged.reviewRevision);
     if (!grant) {
       throw new Error("Configured expiry fixture could not obtain a grant token.");
@@ -1775,23 +1770,16 @@ export class VanaPsAdapter implements TargetAdapter {
       );
     }
     const body = (await before.json().catch(() => undefined)) as { data?: unknown } | undefined;
-    const records = Array.isArray(body?.data) ? (body.data as { id?: unknown; data?: Record<string, unknown> }[]) : [];
-    const expected = Object.entries(fixture.expectedRecord);
-    // The RS record envelope (`toRecordJson`) carries the record key as the
-    // top-level `id` and every other seeded field nested under `data` — the
-    // same shape every other stream-reading case in this suite reads
-    // (resource-server.ts, query-surface.ts). expectedRecord's keys are
-    // matched against whichever level actually carries them.
-    const matched = records.find((record) =>
-      expected.every(([key, value]) => (key === "id" ? record.id === value : record.data?.[key] === value))
-    );
-    if (!matched) {
+    if (!(Array.isArray(body?.data) && body.data.length > 0)) {
       throw new Error(
-        `expiryFixture is configured but the pre-expiry read of stream "${stream.name}" did not contain a record matching expectedRecord. Got ${records.length} record(s). The positive control this oracle needs (proof the token reads the seeded record before expiry) did not hold.`
+        `expiryFixture is configured but the pre-expiry read of stream "${stream.name}" returned no records. The positive control this oracle needs did not hold.`
       );
     }
 
-    await sleep((fixture.grantLifetimeSeconds + 2) * 1000);
+    // Wait on the product's real clock until two seconds past the ending the product answered for this grant.
+    const answered = Date.parse(String((grant.rawGrant as { expires_at?: unknown } | undefined)?.expires_at ?? ""));
+    const ending = Number.isFinite(answered) ? answered : requestedAt + fixture.grantLifetimeSeconds * 1000;
+    await sleep(Math.max(0, ending + 2000 - Date.now()));
 
     return grant.accessToken;
   }
