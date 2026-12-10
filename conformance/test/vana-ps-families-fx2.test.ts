@@ -48,7 +48,8 @@ it("does not treat an empty 2xx or a non-decision status mentioning validation a
       ),
     answeredBy("declarations.admit", 400)
   );
-  const submitted = { version: "1" };
+  // Acceptance needs the snapshot to name the submitted document's own source and version (470039449).
+  const submitted = { version: "1", declaration_version: "r1", source: { id: "https://source.example" } };
   assert.equal(
     await admit(
       Response.json({
