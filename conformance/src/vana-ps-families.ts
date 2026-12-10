@@ -53,6 +53,7 @@ import { vanaErasureConfirmation, vanaNarrowing, vanaOwnerReceiptView, type Owne
 import type { DisposableResources } from "./vana-wrva.ts";
 import { vanaResources } from "./vana-ps-resources.ts";
 import { vanaOtherSourceInstance } from "./vana-elig3.ts";
+import { vanaSeedKit } from "./vana-ps-seed-fixtures.ts";
 import { vanaCountRecords } from "./vana-s-disp.ts";
 import { seedVanaSelectionFixture, vanaSelectionDeclaration, vanaSelectionTimeType } from "./vana-ps-selection.ts";
 import { vanaDeclarationBindings } from "./vana-ps-declare.ts";
@@ -1418,15 +1419,17 @@ export function vanaSelectionFixture(
       readTwoStreamFloorDeclaration: vanaTwoStreamFloorReader({ ...config, http }),
       countRecords: vanaCountRecords({ ...config, sourceId: FIXTURE.source, http }),
       instanceId,
-      otherSourceInstanceId: () =>
-        vanaOtherSourceInstance({
+      // A connection of its own that the owner ends through the owner route, so the request names an ineligible instance.
+      otherSourceInstanceId: async () =>
+        (await vanaSeedKit(config, http).endedInstanceHandle()) ??
+        (await vanaOtherSourceInstance({
           baseUrl: config.baseUrl,
           clientId: config.clientId,
           redirectUri: config.redirectUri,
           purposeCode: config.purposeCode,
           ownerBearer: (sourceId) => ownerBearer(config, http, sourceId),
           http,
-        }),
+        })),
       submit: async (details, options) => {
         const verifier = randomBytes(32).toString("base64url");
         // A case may ask as another registered client (identityClient); every step below is that client's.

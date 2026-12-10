@@ -670,6 +670,29 @@ function createSeed(config: VanaSeedConfig, http: Fetch) {
     };
   };
 
+  /**
+   * The client's handle for a connection this call registered, granted over and then ended through the owner route
+   * (DELETE /pdpp/connections/{id}). The handle names a connection the owner no longer holds, so a request that names it
+   * is a request for an ineligible instance. Nothing else holds the connection; the shared fixture is untouched.
+   * Null when the product refuses a step.
+   */
+  const endedInstanceHandle = async (): Promise<string | null> => {
+    const owner = await sourceOwner();
+    const instance = owner ? await openInstance(owner, "Ended connection") : null;
+    if (!(owner && instance)) {
+      return null;
+    }
+    const handle = (await issueClient(owner, [instance], ["id"]))?.handleOf.get(instance.id);
+    if (!handle) {
+      return null;
+    }
+    const ended = await http(`${base}/pdpp/connections/${instance.id}`, {
+      method: "DELETE",
+      headers: { authorization: `Bearer ${owner}` },
+    });
+    return ended.ok ? handle : null;
+  };
+
   return {
     fixtures: {
       exactInstantListFixture,
@@ -678,7 +701,7 @@ function createSeed(config: VanaSeedConfig, http: Fetch) {
       singleInstanceOwnerReadFixture,
       sparseProjectionFixture,
     },
-    kit: { frozen, ingest, issueClient, issued, openInstance, remove, sourceOwner },
+    kit: { endedInstanceHandle, frozen, ingest, issueClient, issued, openInstance, remove, sourceOwner },
   };
 }
 
