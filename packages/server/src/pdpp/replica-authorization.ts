@@ -1,5 +1,6 @@
 import type { PdppAuthorizationService } from "@opendatalabs/personal-server-ts-core/ports/pdpp-auth";
 import { PdppAuthorizationUnavailableError } from "@opendatalabs/personal-server-ts-core/ports/pdpp-auth";
+import { PdppError } from "@opendatalabs/personal-server-ts-core/errors/pdpp";
 import { resolveLocalInstance } from "@opendatalabs/personal-server-ts-core/replication/identity";
 import {
   PDPP_DATA_ACCESS_TYPE,
@@ -28,19 +29,21 @@ export type ReplicaAuthorizationReason =
   | "mapping_collapsed"
   | "credential_unavailable"
   | "issuer_unavailable"
-  | "invalid_response";
+  | "grant_invalid";
 
 const nonempty = z.string().min(1);
 const date = nonempty.refine((value) => Number.isFinite(Date.parse(value)));
-const uniqueNames = z
-  .array(nonempty)
-  .min(1)
-  .refine((values) => new Set(values).size === values.length);
+function uniqueNames(minimum = 1) {
+  return z
+    .array(nonempty)
+    .min(minimum)
+    .refine((values) => new Set(values).size === values.length);
+}
 const stream = z
   .object({
     name: nonempty,
-    instance_ids: uniqueNames,
-    fields: uniqueNames,
+    instance_ids: uniqueNames(),
+    fields: uniqueNames(),
     resources: z.array(nonempty).optional(),
     time_constraint: z
       .object({
@@ -58,12 +61,12 @@ const stream = z
 const lockedStream = z
   .object({
     name: nonempty,
-    instance_ids: uniqueNames,
-    fields: uniqueNames,
+    instance_ids: uniqueNames(),
+    fields: uniqueNames(),
     resources: z.array(nonempty).optional(),
     // AS item 51: every locked stream row carries the frozen floor, possibly
     // empty. Its absence marks a pre-lock 0.1.0 grant, which stays refused.
-    required_fields: z.array(nonempty),
+    required_fields: uniqueNames(0),
     sort_field: nonempty.optional(),
     time_constraint: z
       .object({
@@ -268,7 +271,16 @@ export function createReplicaAuthorizationService(options: {
       )
         return denied("token_kind");
       const parsed = introspection.safeParse(wire);
-      if (!parsed.success) return unavailable("invalid_response");
+      if (!parsed.success) {
+        // A malformed grant fails closed as grant_invalid (403), matching
+        // the co-located enforcement path; it is not an issuer outage, so
+        // it must not surface as unavailable (503).
+        options.onDecision?.({ outcome: "denied", reason: "grant_invalid" });
+        throw new PdppError(
+          "grant_invalid",
+          "Issuer returned a malformed grant",
+        );
+      }
       const context = parsed.data;
       const grant = context.authorization_details[0].grant;
       // The introspection `subject_id` is the internal subject the RS

@@ -329,12 +329,11 @@ it.each([
     if (kind === "duplicate-fields") stream.fields = ["text", "text"];
     f.setResponse(() => Response.json(wire));
     const response = await f.read();
-    expect(response.status).toBe(500);
-    expect(response.headers.get("Retry-After")).toBe("5");
-    expect((await response.json()).error.code).toBe("api_error");
+    expect(response.status).toBe(403);
+    expect((await response.json()).error.code).toBe("grant_invalid");
     expect(f.decisions.at(-1)).toEqual({
-      outcome: "unavailable",
-      reason: "invalid_response",
+      outcome: "denied",
+      reason: "grant_invalid",
     });
   },
 );
@@ -579,7 +578,7 @@ it("still denies a locked grant whose introspection subject is another owner", a
   });
 });
 
-it("refuses a pre-lock 0.1.0 grant shape (no required_fields) as an invalid response", async () => {
+it("refuses a pre-lock 0.1.0 grant shape (no required_fields) as grant_invalid", async () => {
   const f = fixture(owner, owner, { locked: true });
   const wire = structuredClone(f.wire());
   const entry = wire.authorization_details![0];
@@ -588,11 +587,28 @@ it("refuses a pre-lock 0.1.0 grant shape (no required_fields) as an invalid resp
     .required_fields;
   f.setResponse(() => Response.json(wire));
   const response = await f.read();
-  expect(response.status).toBe(500);
-  expect((await response.json()).error.code).toBe("api_error");
+  expect(response.status).toBe(403);
+  expect((await response.json()).error.code).toBe("grant_invalid");
   expect(f.decisions.at(-1)).toEqual({
-    outcome: "unavailable",
-    reason: "invalid_response",
+    outcome: "denied",
+    reason: "grant_invalid",
+  });
+});
+
+it("refuses duplicate required_fields as grant_invalid, not unavailable", async () => {
+  const f = fixture(owner, owner, { locked: true });
+  expect((await f.read()).status).toBe(200);
+  const wire = structuredClone(f.wire());
+  const entry = wire.authorization_details![0];
+  if (!("grant" in entry)) throw new Error("fixture must issue a full grant");
+  entry.grant.streams[0].required_fields = ["text", "text"];
+  f.setResponse(() => Response.json(wire));
+  const response = await f.read();
+  expect(response.status).toBe(403);
+  expect((await response.json()).error.code).toBe("grant_invalid");
+  expect(f.decisions.at(-1)).toEqual({
+    outcome: "denied",
+    reason: "grant_invalid",
   });
 });
 
