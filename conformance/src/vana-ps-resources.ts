@@ -35,6 +35,7 @@ import {
   stop,
 } from "@pdpp/conformance-suite";
 import { vanaTimeRevision } from "./vana-ps-decl-ops.ts";
+import { W4_OWNER_VIEW, vanaViewRevision, w4OwnerViews } from "./vana-w4-build-a.ts";
 import { vanaResourceIntrospection } from "./vana-ps-resources-b6.ts";
 import { requireOwnerToken, writeQuery } from "./vana-ps-owner.ts";
 import type { OwnerInventory } from "./vana-ps-owner-inventory.ts";
@@ -122,6 +123,7 @@ export function vanaResourcesDeclaration(sourceId: string = VANA_RESOURCES_SOURC
       ...(stream.consentTime ? { consent_time_field: stream.consentTime.field } : {}),
       selection: { fields: true, resources: stream.name === DEFAULT_NAMES.streams.primary },
     })),
+    views: w4OwnerViews(),
     extensions: {},
   };
 }
@@ -484,12 +486,20 @@ export function vanaResources(config: VanaResourcesConfig, http: Fetch = fetch):
       )
     : undefined;
 
+  const viewRevision = config.operatorToken
+    ? vanaViewRevision(
+        { baseUrl: base, http, operatorToken: config.operatorToken },
+        () => vanaResourcesDeclaration(sourceId)
+      )
+    : undefined;
+
   // Records the product acknowledged (accepted, or already held; none rejected) in the latest reseed.
   const acknowledgedSeed = new Set<string>();
   const reseed = async (): Promise<void> => {
     acknowledgedSeed.clear();
     // A time revision the previous case published is undone first, so this case reads the boot declaration.
     await timeRevision?.restore();
+    await viewRevision?.restore();
     await freshOwner();
     const seeded = need(data, "The fixture seeded");
     // The two instances the server stores: the owner's and the registered second one.
@@ -861,6 +871,7 @@ export function vanaResources(config: VanaResourcesConfig, http: Fetch = fetch):
         storedInstances: [seeded.cast.instances.first, seeded.cast.instances.second],
         streams: seeded.streamFixtures,
         ...(ownerExportRecords ? { ownerExportRecords } : {}),
+        ownerQuery: { view: W4_OWNER_VIEW.name, ...(viewRevision ? { changeView: viewRevision.change } : {}) },
         ...subjectMember,
       };
     },
