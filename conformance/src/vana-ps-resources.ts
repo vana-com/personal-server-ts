@@ -38,6 +38,7 @@ import { vanaTimeRevision } from "./vana-ps-decl-ops.ts";
 import { W4_OWNER_VIEW, vanaViewRevision, w4OwnerViews } from "./vana-w4-build-a.ts";
 import { vanaOwnerOrder, vanaOwnerQueryViews } from "./vana-ps-owner-query.ts";
 import { vanaResourceIntrospection } from "./vana-ps-resources-b6.ts";
+import { vanaSubjectIdForGrant } from "./vana-ps-subject-binding.ts";
 import { requireOwnerToken, writeQuery } from "./vana-ps-owner.ts";
 import type { OwnerInventory } from "./vana-ps-owner-inventory.ts";
 import { ownerInventory } from "./vana-ps-owner-inventory.ts";
@@ -876,6 +877,10 @@ export function vanaResources(config: VanaResourcesConfig, http: Fetch = fetch):
       return owner;
     }),
     openRecordReads,
+    subjectIdForGrant: vanaSubjectIdForGrant(base, http, async () => {
+      await freshOwner();
+      return owner;
+    }),
     submitRecord,
     ...(timeRevision ? { publishTimeRevision: timeRevision.publish } : {}),
     get fixture() {
