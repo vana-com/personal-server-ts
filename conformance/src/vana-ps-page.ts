@@ -498,6 +498,10 @@ export class OwnerPage {
     let reviewsRead = 0;
     /** Status and error code of the page's last review fetch the server refused: a diagnostic read after the decision. */
     let reviewRefusal: string | undefined;
+    // Set when the owner clicks a decision. Approving a narrowing makes the page fetch the review the server resolves for
+    // the owner's choices before it sends the decision; the server's refusal of that fetch is its answer to the approval.
+    let decisionClicked = false;
+    let refusedAfterClick: { body: string; status: number } | undefined;
     // The owner-review page's own requests are exchanges with the product too: keep them on the case that opened it.
     const keepExchange = bindExchangeRecorder();
     page.on("response", (response) => {
@@ -538,6 +542,12 @@ export class OwnerPage {
       if (response.request().method() === "GET" && /^\/api\/pdpp-consent\/[^/]+\/review$/u.test(url.pathname)) {
         session = decodeURIComponent(url.pathname.split("/")[3] ?? "");
         reviewFetches += 1;
+        if (response.status() >= 400 && decisionClicked) {
+          const status = response.status();
+          void response.text().then((body) => {
+            refusedAfterClick ??= { body, status };
+          });
+        }
         if (response.status() >= 400) {
           void response
             .json()
@@ -660,6 +670,7 @@ export class OwnerPage {
       }
       // An error the page already showed does not end this decision; only one that appears after the click does.
       const errorBefore = await page.evaluate(pageErrorInPage, undefined).catch(() => null);
+      decisionClicked = true;
       await button.click();
       // The decision ends one of four ways: the page sends the owner on, the server answers it with an error, the page
       // shows a terminal error of its own, or nothing happens within DECISION_MS.
@@ -670,6 +681,11 @@ export class OwnerPage {
         ended = await Promise.race([landedAt, page.waitForTimeout(250).then(() => undefined)]);
         if (ended === undefined && decisionAnswer !== undefined && decisionAnswer.status >= 400) {
           ended = { kind: "answered", status: decisionAnswer.status, body: decisionAnswer.body };
+        }
+        if (ended === undefined && refusedAfterClick !== undefined) {
+          // The server refused the review the page fetched for the owner's approval (for example the owner's date
+          // narrowing, which the page sends as a date-time bound): that refusal, unchanged, is the approval's answer.
+          ended = { kind: "answered", status: refusedAfterClick.status, body: refusedAfterClick.body };
         }
         if (ended === undefined) {
           const shownError = await page.evaluate(pageErrorInPage, undefined).catch(() => null);
