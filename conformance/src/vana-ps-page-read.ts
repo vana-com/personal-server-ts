@@ -354,3 +354,74 @@ export function otherDisclosureWording(html: string, observed: PageObservation):
     .flatMap(sentences)
     .filter((sentence) => !read.has(sentence) && PREVENTION_WORDING.test(sentence) && DISCLOSURE_WORDING.test(sentence));
 }
+
+const ENTITIES: Readonly<Record<string, string>> = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", "#39": "'" };
+
+function pageText(html: string): string {
+  return html
+    .replace(/<[^>]*>/gu, "")
+    .replace(/&(?<name>amp|lt|gt|quot|apos|#39);/gu, (_whole, name: string) => ENTITIES[name] ?? "")
+    .replace(/\s+/gu, " ")
+    .trim();
+}
+
+/** The labelled section (`data-category`) the element with this `data-testid` sits in, as the page marks it. */
+function containerOf(html: string, testid: string, exact = true): string | null {
+  const at = html.indexOf(`data-testid="${testid}${exact ? '"' : ""}`);
+  if (at < 0) {
+    return null;
+  }
+  const sections = [...html.slice(0, at).matchAll(/<section\b[^>]*\bdata-category="(?<category>[^"]+)"[^>]*>/gu)];
+  const section = sections.at(-1);
+  return section?.groups?.category ? `${section.groups.category}/${testid}` : null;
+}
+
+/**
+ * The logo image the page shows for the requester, in the tile that carries the requester's mark. A page that shows a
+ * monogram there (a letter, no image) presents no logo: the monogram is the page's own, drawn from the name.
+ */
+function requesterLogo(html: string): string | undefined {
+  const tile = html.indexOf('data-slot="request-pairing-tile"');
+  if (tile < 0) {
+    return undefined;
+  }
+  const named = html.indexOf('data-testid="pdpp-requester-name"', tile);
+  const region = html.slice(tile, named > tile ? named : tile + 1500);
+  const src = /<img\b[^>]*\bsrc="(?<src>[^"]*)"/u.exec(region)?.groups?.src;
+  return src ? pageText(src) : undefined;
+}
+
+/**
+ * The client's claims and the requester's metadata as the final review page shows them: the claims and who the page
+ * attributes them to, and the four containers the page keeps apart (the claims' own unverified section, the declaration's
+ * name, the selected fields, the purpose). A treatment is the page's own labelled container for that content, so two
+ * categories the page renders in one container read as one treatment. Members the page does not render are left out.
+ */
+export function presentationFromPage(html: string): Pick<AuthorizationReviewTerms, "claimPresentation" | "clientClaims" | "clientDisplay"> {
+  const section = /<section\b[^>]*\bdata-category="client-claims"[^>]*>(?<body>[\s\S]*?)<\/section>/u.exec(html);
+  const name = /data-testid="pdpp-requester-name"[^>]*>(?<name>[^<]*)</u.exec(html)?.groups?.name;
+  const logo = requesterLogo(html);
+  const clientDisplay = name ? { clientDisplay: { name: pageText(name), ...(logo ? { logo_uri: logo } : {}) } } : {};
+  if (!section?.groups?.body) {
+    // A page that was read and shows no claims section shows no claims.
+    return { ...clientDisplay, clientClaims: [] };
+  }
+  const attribution = /data-testid="pdpp-claims-attribution"[^>]*>(?<text>[^<]*)</u.exec(section.groups.body)?.groups?.text;
+  const claims = [...section.groups.body.matchAll(/<li\b[^>]*\bdata-source="client"[^>]*>(?<claim>[\s\S]*?)<\/li>/gu)].map(
+    (item) => pageText(item.groups?.claim ?? "")
+  );
+  const unverified = /data-unverified="true"/u.test(section[0].slice(0, section[0].indexOf(">")));
+  const disclaimer = section.groups.body.includes('data-testid="pdpp-claims-disclaimer"');
+  return {
+    ...clientDisplay,
+    clientClaims: claims,
+    claimPresentation: {
+      claim: claims.join("\n"),
+      attributedTo: attribution ? pageText(attribution).replace(/\s*says:?$/u, "") : null,
+      claimTreatment: `client-claims section; unverified=${unverified}; attribution heading=${attribution !== undefined}; disclaimer=${disclaimer}`,
+      declarationTreatment: containerOf(html, "pdpp-source-name") ?? "not shown",
+      fieldTreatment: containerOf(html, "pdpp-fields-", false) ?? "not shown",
+      purposeTreatment: containerOf(html, "pdpp-purpose") ?? "not shown",
+    },
+  };
+}
