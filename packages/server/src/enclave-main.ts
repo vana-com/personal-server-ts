@@ -1,6 +1,9 @@
 import { createHash } from "node:crypto";
 import { createGatewayClient } from "@opendatalabs/vana-sdk/node";
-import { createVanaSyncStorageAdapter } from "@opendatalabs/personal-server-ts-core/storage/adapters";
+import {
+  createVanaSyncStorageAdapter,
+  type StorageReadAuthorizer,
+} from "@opendatalabs/personal-server-ts-core/storage/adapters";
 import type { CreateServerOptions } from "./bootstrap.js";
 import type { ServerConfig } from "@opendatalabs/personal-server-ts-core/schemas";
 import {
@@ -236,14 +239,80 @@ function installGatewayBypass(gatewayUrl: string, secret: string): void {
   };
 }
 
-/** Sandbox adapter: all signing stays behind the node's closed additions RPC. */
+const STORAGE_READ_SIGNING_PATH = "/agent/v1/storage/reads/sign";
+/** Matches the storage adapter's signing timeout, after which a read goes unsigned. */
+const AGENT_RPC_TIMEOUT_MS = 5_000;
+
+/**
+ * Storage read claims from the node agent, which signs a GET or HEAD only for
+ * a blob of the bound owner on the node's own storage origin. One local RPC
+ * per read: a claim is bound to one path, so none is reused for another.
+ */
+export function createAgentStorageReadAuthorizer(input: {
+  env: Pick<EnclaveEnv, "agentUrl" | "accessToken">;
+  ownerAddress: Address;
+  chainId: number;
+}): StorageReadAuthorizer {
+  const endpoint = `${input.env.agentUrl.replace(/\/+$/, "")}${STORAGE_READ_SIGNING_PATH}`;
+  return async ({ method, url, signal }) => {
+    const timeout = AbortSignal.timeout(AGENT_RPC_TIMEOUT_MS);
+    const response = await fetch(endpoint, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${input.env.accessToken}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        owner: input.ownerAddress,
+        chainId: input.chainId,
+        method,
+        uri: new URL(url).pathname,
+      }),
+      redirect: "error",
+      signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+    });
+    if (!response.ok) {
+      await response.body?.cancel();
+      // "failed (5xx)" reads as transient to the storage retry policy; a
+      // refusal is final.
+      throw Object.assign(
+        new Error(
+          response.status >= 500
+            ? `Storage read signing failed (${response.status})`
+            : `Storage read signing refused (${response.status})`,
+        ),
+        { status: response.status },
+      );
+    }
+    const result: unknown = await response.json();
+    if (
+      typeof result !== "object" ||
+      result === null ||
+      !("authorization" in result) ||
+      typeof result.authorization !== "string" ||
+      !result.authorization.startsWith("Web3Signed ")
+    )
+      throw new Error("Invalid storage read authorization");
+    return result.authorization;
+  };
+}
+
+/** Sandbox adapter: all signing stays behind the node's closed agent RPCs. */
 export async function createEnclaveAdditionsPorts(
   config: ServerConfig,
   env: EnclaveEnv,
 ): Promise<
-  Pick<CreateServerOptions, "additionsInventorySigner" | "additionsWriter">
+  Pick<
+    CreateServerOptions,
+    "additionsInventorySigner" | "additionsWriter" | "storageReadAuthorizer"
+  >
 > {
   const ownerAddress = await recoverOwnerAddress(env.ownerSignature);
+  const storageReadAuthorizer = createAgentStorageReadAuthorizer({
+    env,
+    ownerAddress,
+    chainId: config.gateway.chainId,
+  });
   const sources = new Map<string, string>();
   const sourceFor = (scope: string) =>
     scope.startsWith("vana.system.additions.")
@@ -316,16 +385,16 @@ export async function createEnclaveAdditionsPorts(
       return result.authorization;
     },
   };
-  // This account only resolves public storage URLs. Its signing functions stay
-  // unavailable; upload authorization uses the dedicated RPC below.
-  const publicStorage = createVanaSyncStorageAdapter({
+  // This account cannot sign: reads are signed by the agent's read RPC and
+  // upload authorization uses the dedicated RPC below.
+  const readStorage = createVanaSyncStorageAdapter({
     config,
     serverOwner: ownerAddress,
     serverAccount: createPublicOnlyAccount({
       address: env.serverAddress,
       publicKey: env.serverPublicKey,
     }),
-    reads: "public",
+    readOnly: { authorizeRead: storageReadAuthorizer },
   });
   const storageEndpoint = (
     config.storage.config.vana?.apiUrl ?? "https://storage.vana.org"
@@ -370,13 +439,13 @@ export async function createEnclaveAdditionsPorts(
       return url;
     },
     async download(url) {
-      return publicStorage.download(url);
+      return readStorage.download(url);
     },
     async downloadBounded(url, budget) {
-      return publicStorage.downloadBounded(url, budget);
+      return readStorage.downloadBounded(url, budget);
     },
     async exists(url) {
-      return publicStorage.exists(url);
+      return readStorage.exists(url);
     },
     async delete() {
       throw new Error("Checkpoint deletion is not authorized");
@@ -384,6 +453,7 @@ export async function createEnclaveAdditionsPorts(
   };
   return {
     additionsInventorySigner,
+    storageReadAuthorizer,
     additionsWriter: {
       storageAdapter,
       gateway: createGatewayClient(config.gateway.url),
