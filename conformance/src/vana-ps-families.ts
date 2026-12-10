@@ -269,7 +269,9 @@ async function openSession(
   if (opened.status === 201 && typeof session?.session_id === "string") {
     sessions.set(session.session_id, {
       parameters,
-      source: recoverySource ?? (named === null || requested === undefined ? config.sourceId : requested),
+      // The review mints its owner token again for the source the request names, even when no token could be minted when the
+      // session opened (after the owner's eligibility changed): a token for the deployment's source is refused for it.
+      source: recoverySource ?? requested ?? config.sourceId,
     });
   }
   return opened;
