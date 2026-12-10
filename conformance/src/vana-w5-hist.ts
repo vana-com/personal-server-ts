@@ -77,6 +77,15 @@ export function vanaOwnerViewDeclarations(baseUrl: string): readonly OwnerViewDe
           grantId: "grant_id",
           readState: "lifecycle.read_state",
           stage: { path: "lifecycle.erasure.latest_stage", optional: true },
+          // The instruction's identity and recorded times as the owner sees them (ErasureOwnerView, lifecycle.ts:179-215):
+          // acceptance, first return in a lifecycle answer, and each client report's own and recording times (Core 1652).
+          instructionId: { path: "lifecycle.erasure.instruction_id", optional: true },
+          acceptedAt: { path: "lifecycle.erasure.stages.requested_at", optional: true },
+          effectiveAt: { path: "lifecycle.erasure.effective_at", optional: true },
+          firstReturnedAt: { path: "lifecycle.erasure.stages.sent_at", optional: true },
+          receiptRecordedAt: { path: "lifecycle.erasure.stages.receipt_reported.recorded_at", optional: true },
+          completionReportedAt: { path: "lifecycle.erasure.stages.completion_reported.reported_at", optional: true },
+          completionRecordedAt: { path: "lifecycle.erasure.stages.completion_reported.recorded_at", optional: true },
           receipt: { path: "lifecycle.erasure.stages.receipt_reported.reported_at", optional: true },
           // Core 1661: from a reported receipt time only, so absent until one is reported.
           deletionDate: { path: "lifecycle.erasure.deletion_due_by", optional: true },
