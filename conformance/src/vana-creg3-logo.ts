@@ -70,10 +70,12 @@ export function startLogoHostRecorder(): LogoHostRecorder {
     async control() {
       const origin = await this.origin();
       const before = hits;
-      const at = new Date().toISOString();
+      const sent = new Date().toISOString();
       // The listener destroys the socket at once, so the fetch rejects; the count is read after it settles.
       await fetch(`${origin}/positive-control`, { signal: AbortSignal.timeout(5000) }).catch(() => undefined);
-      return { at, hits: hits - before };
+      // The control's time is when the listener heard it, not when the fetch was sent.
+      const heard = hits > before ? log[log.length - 1]?.at : undefined;
+      return { at: heard ?? sent, hits: hits - before };
     },
     writeArtifact(directory, record) {
       if (!directory) {
