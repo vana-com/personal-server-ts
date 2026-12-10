@@ -938,7 +938,7 @@ export function createRunIntakeStore(
             );
             recordKey = computeRecordKeyFromData(record.data, primaryKey);
             if (
-              record.key !== undefined &&
+              record.key === undefined ||
               !keyMatchesData(record.key, record.data, primaryKey)
             )
               throw invalid("record key does not match data");
