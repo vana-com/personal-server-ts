@@ -47,3 +47,18 @@ test("a page that shows a logo image for the requester presents that logo, and t
     logo_uri: "https://logo.conformance.invalid/uncached.png?a=1&b=2",
   });
 });
+
+// The page isolates each client-supplied value directionally: the value sits inside a <bdi> in its own element.
+test("a <bdi> around the requester name and the attributed name does not change what is read", () => {
+  const isolated = PAGE.replace(">Fixture Reader</strong>", "><bdi>Fixture Reader</bdi></strong>")
+    .replace(">Fixture Reader says:</h3>", "><bdi>Fixture Reader</bdi> says:</h3>");
+  const read = presentationFromPage(isolated);
+  assert.deepEqual(read.clientDisplay, { name: "Fixture Reader" });
+  assert.equal(read.claimPresentation?.attributedTo, "Fixture Reader");
+  assert.deepEqual(presentationFromPage(PAGE).claimPresentation?.attributedTo, read.claimPresentation?.attributedTo);
+});
+
+test("a name that holds nested markup of the same tag is read whole", () => {
+  const nested = PAGE.replace(">Fixture Reader</strong>", "><strong>Fixture</strong> Reader</strong>");
+  assert.deepEqual(presentationFromPage(nested).clientDisplay, { name: "Fixture Reader" });
+});
