@@ -6,7 +6,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { it } from "node:test";
 import type { AuthorizationReviewTerms } from "@pdpp/conformance-suite";
-import { inputValue, pushedRequestFrom } from "../src/vana-ps-page.ts";
+import { inputValue, pushedRequestFrom, redactedBody } from "../src/vana-ps-page.ts";
 import {
   accessEndsAt,
   accessModeOf,
@@ -253,4 +253,15 @@ it("ignores content the page hides by attribute, and script and style", () => {
 
 it("the Vana template names no prevention phrasing the catalog never renders", () => {
   assert.deepEqual(VANA_DISCLOSURE_TEMPLATE.preventionClaims, []);
+});
+
+it("keeps the owner page's approve body with secret-bearing fields redacted", () => {
+  const body = JSON.stringify({ streams: [{ name: "posts", fields: ["id"] }], review_digest: "d1", csrf_token: "abc", nested: { client_secret: "x" } });
+  const kept = JSON.parse(redactedBody(body) ?? "{}");
+  assert.deepEqual(kept.streams, [{ name: "posts", fields: ["id"] }]);
+  assert.equal(kept.review_digest, "d1");
+  assert.equal(kept.csrf_token, "[redacted]");
+  assert.equal(kept.nested.client_secret, "[redacted]");
+  assert.equal(redactedBody(null), undefined);
+  assert.equal(redactedBody("not json"), undefined);
 });
