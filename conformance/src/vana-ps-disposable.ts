@@ -71,6 +71,8 @@ export const DISPOSABLE_DECLARATION_CASES: ReadonlySet<string> = new Set([
   "RS-21/owner-sync-checkpoint-binds-subject-stream-fields-view-and-order",
   "8.L2247a/page-cursor-binds-full-first-page-context",
   "AS-13c/authorization-family-client-read-refuses-current-view",
+  // The views AS-13a requests (the date and date-time sort streams' `chronological`) are published at source level here.
+  "AS-13a/authorization-family-resolved-views-and-frozen-sort",
   "8.L2014c/owner-list-follows-remaining-bindings",
   "RS-23b/client-and-owner-reference-visibility-at-sync-horizons",
 ]);
@@ -191,14 +193,22 @@ export const DISPOSABLE_NOTE_VIEW = { name: "disposable_note", fields: ["id", "n
 const DISPOSABLE_STREAM = "conformance_disposable";
 
 /** Cases whose view or declaration change is made inside the case, by this arrangement of the disposable server. */
-type Arrangement = "publish-note-view" | "publish-title-alias" | "publish-summary-view";
+type Arrangement = "publish-note-view" | "publish-title-alias" | "publish-summary-view" | "publish-chronological-view";
 const ARRANGEMENTS: ReadonlyMap<string, Arrangement> = new Map([
   ["RS-7/owner-sync-eligibility-follows-session-fields-and-view", "publish-note-view"],
   ["RS-21/owner-page-cursor-binds-subject-stream-fields-view-and-order", "publish-note-view"],
   ["RS-21/owner-sync-checkpoint-binds-subject-stream-fields-view-and-order", "publish-note-view"],
   ["8.L2247a/page-cursor-binds-full-first-page-context", "publish-title-alias"],
   ["AS-13c/authorization-family-client-read-refuses-current-view", "publish-summary-view"],
+  ["AS-13a/authorization-family-resolved-views-and-frozen-sort", "publish-chronological-view"],
 ]);
+
+/**
+ * The view AS-13a names on both sort streams. The product reads source-level views only, and applies one to a stream
+ * through the fields that stream declares (packages/core/src/pdpp-http/stream-declarations.ts), so one list serves the
+ * date stream (cursor edited_day) and the date-time stream (cursor edited_at): each resolves to the floor and its cursor.
+ */
+export const DISPOSABLE_CHRONOLOGICAL_VIEW = { name: "chronological", fields: ["id", "edited_day", "edited_at"] } as const;
 
 /**
  * A sibling of the spotify boot declaration the launcher wrote (conformance-notes.json, conformance-selection.json),
@@ -390,7 +400,12 @@ export function vanaDisposableTarget(options: DisposableTargetOptions): Disposab
                     await publishSourceView(options.env, proc, options.operatorToken, "conformance-selection.json", { name: "summary", fields: ["id", "title"] }, "fixture_items", "https://pdpp-conformance.invalid/source/selection");
                     return streams;
                   }
-                : undefined;
+                : arrangement === "publish-chronological-view"
+                  ? async () => {
+                      await publishSourceView(options.env, proc, options.operatorToken, "conformance-selection.json", DISPOSABLE_CHRONOLOGICAL_VIEW, "fixture_sort_dates", "https://pdpp-conformance.invalid/source/selection");
+                      return streams;
+                    }
+                  : undefined;
         return { adapter, streams, close, ...(arrange ? { arrange } : {}) };
       } catch (error) {
         await close();
