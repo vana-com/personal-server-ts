@@ -249,20 +249,35 @@ CREATE INDEX IF NOT EXISTS idx_pdpp_access_family ON pdpp_access_tokens (family_
 `;
 
 /**
- * Parse a persisted grant document; null when it is not a JSON object. Shape
- * beyond that is judged by `isSupportedPersistedGrant`, which fails closed.
+ * The grant document of a stored row. A document that is not a JSON object is
+ * kept visible as an unreadable placeholder (version "unreadable", no
+ * streams): the owner still sees the grant and can end it (spec-core L1566:
+ * every grant in scope gets a disposition), while
+ * `isSupportedPersistedGrant` refuses to serve anything from it.
  */
-function parseStoredGrantJson(json: string): Grant | null {
+function grantFromRow(row: GrantRow): { grant: Grant; unreadable: boolean } {
   try {
-    const parsed: unknown = JSON.parse(json);
-    return typeof parsed === "object" &&
-      parsed !== null &&
-      !Array.isArray(parsed)
-      ? (parsed as Grant)
-      : null;
+    const parsed: unknown = JSON.parse(row.grant_json);
+    if (typeof parsed === "object" && parsed !== null && !Array.isArray(parsed))
+      return { grant: parsed as Grant, unreadable: false };
   } catch {
-    return null;
+    // fall through to the placeholder
   }
+  return {
+    unreadable: true,
+    grant: {
+      version: "unreadable",
+      grant_id: row.grant_id,
+      issued_at: row.issued_at,
+      subject: { id: row.subject_id },
+      client: { client_id: row.client_id },
+      source: { kind: "connector", id: row.source_id },
+      source_declaration: { version: row.declaration_version },
+      purpose_code: "",
+      access_mode: row.access_mode as Grant["access_mode"],
+      streams: [],
+    },
+  };
 }
 
 /** A grant with each stream's instance ids replaced through `handles`. */
@@ -295,6 +310,8 @@ export function newOpaqueToken(prefix: string): string {
 
 export interface StoredGrant {
   grant: Grant;
+  /** The stored grant document could not be read; `grant` is a placeholder. */
+  unreadable?: true;
   subjectId: string;
   clientId: string;
   reviewDigest: string;
@@ -422,6 +439,9 @@ interface GrantRow {
   subject_id: string;
   client_id: string;
   grant_json: string;
+  source_id: string;
+  declaration_version: string;
+  access_mode: string;
   issued_at: string;
   expires_at: string | null;
   revoked_at: string | null;
@@ -915,20 +935,38 @@ export class PdppAuthStore {
     return family !== undefined && family.grant_id === grant.grant_id;
   }
 
-  /** The family and grant a refresh token is filed under, without rotating it. */
+  /**
+   * The family a refresh token is filed under, read without rotating it.
+   * `linked` is false when the family record is missing, or when an access
+   * token of the family names a different grant than the family does: the
+   * refresh must then be refused so the link is not rebuilt without consent.
+   */
   peekRefreshToken(
     presented: string,
-  ): { familyId: string; grantId: string } | null {
+  ): { familyId: string; grantId: string | null; linked: boolean } | null {
     const row = this.db
       .prepare(
         `SELECT t.family_id, f.grant_id
          FROM pdpp_refresh_tokens t
-         JOIN pdpp_refresh_families f ON f.family_id = t.family_id
+         LEFT JOIN pdpp_refresh_families f ON f.family_id = t.family_id
          WHERE t.token_hash = ?`,
       )
       .get(hashToken(presented)) as
-      { family_id: string; grant_id: string } | undefined;
-    return row ? { familyId: row.family_id, grantId: row.grant_id } : null;
+      { family_id: string; grant_id: string | null } | undefined;
+    if (!row) return null;
+    if (row.grant_id === null)
+      return { familyId: row.family_id, grantId: null, linked: false };
+    const foreign = this.db
+      .prepare(
+        `SELECT 1 FROM pdpp_access_tokens
+         WHERE family_id = ? AND (grant_id IS NULL OR grant_id <> ?) LIMIT 1`,
+      )
+      .get(row.family_id, row.grant_id);
+    return {
+      familyId: row.family_id,
+      grantId: row.grant_id,
+      linked: foreign === undefined,
+    };
   }
 
   /** The grant document as the client receives it (pairwise handles). */
@@ -1378,11 +1416,10 @@ export class PdppAuthStore {
       .prepare("SELECT * FROM pdpp_grants WHERE grant_id = ?")
       .get(grantId) as GrantRow | undefined;
     if (!row) return null;
-    const grant = parseStoredGrantJson(row.grant_json);
-    // Unparseable grant state is unusable: no grant, so no token resolves.
-    if (!grant) return null;
+    const { grant, unreadable } = grantFromRow(row);
     return {
       grant,
+      ...(unreadable && { unreadable: true as const }),
       subjectId: row.subject_id,
       clientId: row.client_id,
       reviewDigest: row.review_digest,
@@ -1454,21 +1491,19 @@ export class PdppAuthStore {
         "SELECT * FROM pdpp_grants WHERE subject_id = ? ORDER BY issued_at DESC",
       )
       .all(subjectId) as GrantRow[];
-    return rows.flatMap((row) => {
-      const grant = parseStoredGrantJson(row.grant_json);
-      if (!grant) return [];
-      return [
-        {
-          grant,
-          subjectId: row.subject_id,
-          clientId: row.client_id,
-          reviewDigest: row.review_digest,
-          issuedAt: row.issued_at,
-          expiresAt: row.expires_at,
-          revokedAt: row.revoked_at,
-          consumedAt: row.consumed_at,
-        },
-      ];
+    return rows.map((row) => {
+      const { grant, unreadable } = grantFromRow(row);
+      return {
+        grant,
+        ...(unreadable && { unreadable: true as const }),
+        subjectId: row.subject_id,
+        clientId: row.client_id,
+        reviewDigest: row.review_digest,
+        issuedAt: row.issued_at,
+        expiresAt: row.expires_at,
+        revokedAt: row.revoked_at,
+        consumedAt: row.consumed_at,
+      };
     });
   }
 

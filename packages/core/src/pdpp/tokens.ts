@@ -266,7 +266,20 @@ export class PdppTokenService {
     // supersede the presented token or record an event (spec-core §7).
     const filed = this.store.peekRefreshToken(input.refreshToken);
     if (filed) {
-      const filedGrant = this.store.getGrant(filed.grantId);
+      const filedGrant = filed.grantId
+        ? this.store.getGrant(filed.grantId)
+        : null;
+      if (!filed.linked) {
+        // Missing or foreign family: no rotation and no token; the client
+        // goes through consent again (spec-core §7 Version layering).
+        return {
+          ok: false,
+          failure: {
+            code: "invalid_grant",
+            message: inactiveGrantMessage("unsupported_legacy_shape"),
+          },
+        };
+      }
       if (!filedGrant) {
         return {
           ok: false,

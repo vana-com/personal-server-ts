@@ -311,4 +311,84 @@ describe("legacy:AS-21/upgrade-requires-fresh-consent-for-unlinked-family", () =
     const superseded = store.peekRefreshToken(refreshToken);
     expect(superseded).not.toBeNull();
   });
+
+  /** Read one column straight from the scratch store file. */
+  function directRead<T>(sql: string, ...params: unknown[]): T[] {
+    const Database = createRequire(import.meta.url)("better-sqlite3");
+    const db = new Database(join(dir, "auth.db"));
+    const rows = db.prepare(sql).all(...params) as T[];
+    db.close();
+    return rows;
+  }
+
+  it("refresh on a missing family is refused: no rotation, no token", () => {
+    const { refreshToken } = issue();
+    directWrite("DELETE FROM pdpp_refresh_families");
+    const before = directRead<{ n: number }>(
+      "SELECT count(*) AS n FROM pdpp_access_tokens",
+    )[0].n;
+    const refused = tokens.refresh({ refreshToken });
+    expect(refused.ok).toBe(false);
+    if (!refused.ok) expect(refused.failure.message).toMatch(/fresh consent/);
+    expect(
+      directRead<{ n: number }>(
+        "SELECT count(*) AS n FROM pdpp_access_tokens",
+      )[0].n,
+    ).toBe(before);
+    expect(
+      directRead<{ n: number }>(
+        "SELECT count(*) AS n FROM pdpp_refresh_tokens WHERE superseded_at IS NOT NULL",
+      )[0].n,
+    ).toBe(0);
+  });
+
+  it("refresh on a family linked to another grant is refused: no rotation, no token", () => {
+    const first = issue();
+    const second = issue();
+    directWrite(
+      "UPDATE pdpp_refresh_families SET grant_id = ? WHERE grant_id = ?",
+      second.grant.grant_id,
+      first.grant.grant_id,
+    );
+    const tokenRows = () =>
+      directRead<{ n: number }>(
+        "SELECT count(*) AS n FROM pdpp_access_tokens",
+      )[0].n;
+    const before = tokenRows();
+    const refused = tokens.refresh({ refreshToken: first.refreshToken });
+    expect(refused.ok).toBe(false);
+    if (!refused.ok) expect(refused.failure.message).toMatch(/fresh consent/);
+    expect(tokenRows()).toBe(before);
+    expect(
+      directRead<{ n: number }>(
+        "SELECT count(*) AS n FROM pdpp_refresh_tokens WHERE superseded_at IS NOT NULL",
+      )[0].n,
+    ).toBe(0);
+  });
+});
+
+describe("spec-core L1566: an unreadable grant stays visible and endable", () => {
+  it("lists the unparseable grant marked unreadable, ends it, and serves nothing from it", () => {
+    const { grant, accessToken, refreshToken } = issue();
+    directWrite(
+      "UPDATE pdpp_grants SET grant_json = ? WHERE grant_id = ?",
+      "{not json",
+      grant.grant_id,
+    );
+    const listed = store.listGrantsForSubject(grant.subject.id);
+    expect(listed).toHaveLength(1);
+    expect(listed[0].grant.grant_id).toBe(grant.grant_id);
+    expect(listed[0].unreadable).toBe(true);
+    expect(listed[0].revokedAt).toBeNull();
+
+    // Every client path refuses it.
+    const context = expectRefusedEverywhere(accessToken, refreshToken);
+    expect(context.inactiveReason).toBe("unsupported_legacy_shape");
+
+    // The owner can end it, and it then reads as ended.
+    expect(store.revokeGrant(grant.grant_id)).toBe(true);
+    const after = store.listGrantsForSubject(grant.subject.id)[0];
+    expect(after.unreadable).toBe(true);
+    expect(after.revokedAt).not.toBeNull();
+  });
 });
