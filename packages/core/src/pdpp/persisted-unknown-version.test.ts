@@ -16,6 +16,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { UnsupportedAuthStateError } from "./auth-state.js";
 import { sha256Hex } from "./crypto.js";
+import { hasUnsupportedGrantMajor } from "./types.js";
 import { AUTHORIZATION_CODE_TTL_SECONDS, PdppTokenService } from "./tokens.js";
 import { openPdppAuthStore, type PdppAuthStore } from "./store.js";
 import { PDPP_GRANT_VERSION, type Grant } from "./types.js";
@@ -142,7 +143,13 @@ describe("legacy:AS-21/persisted-reader-rejects-unknown-version", () => {
 
         const context = tokens.resolveToken(accessToken);
         expect(context.active).toBe(false);
-        expect(context.inactiveReason).toBe("unsupported_legacy_shape");
+        // A grant major this build does not support is a version fault
+        // (#975); any other unknown version is an unsupported legacy shape.
+        expect(context.inactiveReason).toBe(
+          hasUnsupportedGrantMajor(version)
+            ? "unsupported_version"
+            : "unsupported_legacy_shape",
+        );
         expect(tokens.introspect(accessToken)).toEqual({ active: false });
 
         const refreshed = tokens.refresh({ refreshToken });
