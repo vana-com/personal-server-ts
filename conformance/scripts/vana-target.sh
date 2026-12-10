@@ -318,6 +318,11 @@ BLOB_PAIR_STREAM="media_pairs"
 # required fields and four optional ones so a field selection can narrow it.
 DISPOSABLE_STREAM="conformance_disposable"
 DISPOSABLE_COUNT=6
+# A SECOND stream of the same source with the same schema and count, so a client grant can cover two disposable
+# streams and a page cursor or sync token can be offered under "another stream under the same grant" (RS-21). It is
+# disposable like the first: the target config lists each of its records. The seeded streams the delete cases must
+# not touch (top_artists, saved_tracks) stay undeclared as disposable.
+DISPOSABLE_STREAM_2="conformance_disposable_2"
 
 # The connector the AS-16 declaration cases submit candidate declarations for,
 # and a fixed operator credential for the route that accepts them.
@@ -690,6 +695,7 @@ const SCOPES = [
   "spotify.$BLOB_STREAM",
   "spotify.$BLOB_PAIR_STREAM",
   "spotify.$DISPOSABLE_STREAM",
+  "spotify.$DISPOSABLE_STREAM_2",
   "$DECLARATION_CONNECTOR.declarations",
 ];
 
@@ -986,6 +992,30 @@ await writeFile(
         name: "$DISPOSABLE_STREAM",
         description: "Disposable records for the owner-side context cases.",
         display: { label: "Disposable records" },
+        semantics: "mutable_state",
+        schema: {
+          \$schema: "https://json-schema.org/draft/2020-12/schema",
+          type: "object",
+          properties: {
+            id: { type: "string" },
+            label: { type: "string" },
+            event_at: { type: "string", format: "date-time" },
+            note: { type: "string" },
+            extra: { type: "string" },
+          },
+          required: ["id", "label"],
+          additionalProperties: false,
+        },
+        primary_key: ["id"],
+        cursor_field: "event_at",
+        consent_time_field: "event_at",
+        selection: { fields: true, resources: false },
+      },
+      {
+        // The second disposable stream, same schema, for the RS-21 cross-stream case. See DISPOSABLE_STREAM_2 above.
+        name: "$DISPOSABLE_STREAM_2",
+        description: "Second disposable records for the owner-side and client context cases.",
+        display: { label: "Second disposable records" },
         semantics: "mutable_state",
         schema: {
           \$schema: "https://json-schema.org/draft/2020-12/schema",
@@ -1542,6 +1572,7 @@ print(review["data"]["streams"][0]["instance_ids"][0])') ||
   ingest_stream "$owner_token" "$instance" "$UNGRANTED_STREAM" "$SAVED_TRACKS_COUNT" tracks
   ingest_stream "$owner_token" "$instance" "$NO_TIME_STREAM" "$PLAYLISTS_COUNT" playlists
   ingest_stream "$owner_token" "$instance" "$DISPOSABLE_STREAM" "$DISPOSABLE_COUNT" disposable
+  ingest_stream "$owner_token" "$instance" "$DISPOSABLE_STREAM_2" "$DISPOSABLE_COUNT" disposable2
   # The disposable stream's records are named in the target config by this instance handle.
   {
     printf 'export PDPP_VANA_DISPOSABLE_INSTANCE=%q\n' "$instance"
@@ -1681,7 +1712,7 @@ ingest_stream() {
 import json, sys
 instance, count, shape = sys.argv[1], int(sys.argv[2]), sys.argv[3]
 records = []
-month = {"artists": "01", "tracks": "02", "playlists": "03", "disposable": "04"}[shape]
+month = {"artists": "01", "tracks": "02", "playlists": "03", "disposable": "04", "disposable2": "05"}[shape]
 for i in range(1, count + 1):
     ts = f"2026-{month}-{i:02d}T00:00:00Z"
     if shape == "artists":
@@ -1696,6 +1727,10 @@ for i in range(1, count + 1):
         data = {"id": f"disp_{i}", "label": f"Disposable {i}", "event_at": ts,
                 "note": f"Note {i}", "extra": f"Extra {i}"}
         key = f"disp_{i}"
+    elif shape == "disposable2":
+        data = {"id": f"dispb_{i}", "label": f"Second disposable {i}", "event_at": ts,
+                "note": f"Note {i}", "extra": f"Extra {i}"}
+        key = f"dispb_{i}"
     else:
         # A COMPOUND key, sent as the component ARRAY rather than a
         # pre-encoded string. RS-1's clause is about how the server encodes a

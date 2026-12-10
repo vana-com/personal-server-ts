@@ -337,6 +337,35 @@
           "extra": "string"
         }
       }
+    },
+    {
+      "name": "conformance_disposable_2",
+      "fields": ["id", "label", "event_at", "note", "extra"],
+      "expectedUnnarrowedWildcardFields": ["id", "label", "event_at", "note", "extra"],
+      "primaryKey": ["id"],
+      "cursorField": "event_at",
+      "consentTimeField": "event_at",
+      "consentTimeFieldFormat": "date-time",
+      "semantics": "mutable_state",
+      "recordCount": 6,
+      "disposableOwnerRecords": [
+          { "id": "dispb_1", "instanceId": "${PDPP_VANA_DISPOSABLE_INSTANCE}" },
+          { "id": "dispb_2", "instanceId": "${PDPP_VANA_DISPOSABLE_INSTANCE}" },
+          { "id": "dispb_3", "instanceId": "${PDPP_VANA_DISPOSABLE_INSTANCE}" },
+          { "id": "dispb_4", "instanceId": "${PDPP_VANA_DISPOSABLE_INSTANCE}" },
+          { "id": "dispb_5", "instanceId": "${PDPP_VANA_DISPOSABLE_INSTANCE}" },
+          { "id": "dispb_6", "instanceId": "${PDPP_VANA_DISPOSABLE_INSTANCE}" }
+      ],
+      "expectedOwnerMetadata": {
+        "schemaRequired": ["id", "label"],
+        "schemaFieldTypes": {
+          "id": "string",
+          "label": "string",
+          "event_at": "string",
+          "note": "string",
+          "extra": "string"
+        }
+      }
     }
   ]
 }
