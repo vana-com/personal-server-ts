@@ -1500,7 +1500,14 @@ export function vanaFamiliesWithSetup(
     identityClient: async (state) => vanaIdentityClientFor(config, state),
   });
   // A case that revised the selection source's declaration leaves it revised; undo that before the next case runs.
-  if (publishing) Object.assign(authorization, { beforeCase: published.restore });
+  // A fresh case starts from an eligible owner: a case that ended with the owner's connection removed (the matched
+  // no-instance comparisons stop there when the review is declined) must not leave the next case without one.
+  Object.assign(authorization, {
+    beforeCase: async () => {
+      if (publishing) await published.restore();
+      if (selection.failure === undefined) await eligibility.restore();
+    },
+  });
   const render = config.page
     ? vanaRenderHooks({
         baseUrl: config.baseUrl,
