@@ -77,6 +77,12 @@ export interface VanaPsConfig {
   /** Single base URL: this deployment co-locates the AS and RS. */
   readonly baseUrl: string;
   /**
+   * Redeem authorization codes through the suite's own recording request, and keep each token response by its access
+   * token (`tokenExchangeOf`), so the owner-lifecycle fixture can hand the suite the real exchange. Off for the main
+   * server, whose exchanges stay as they are.
+   */
+  readonly captureTokenExchanges?: boolean;
+  /**
    * A blob this deployment has already persisted, and the stream/field through
    * which a grant can reach it, for RS-1's byte-fetch cases.
    *
@@ -492,6 +498,14 @@ export class VanaPsAdapter implements TargetAdapter {
   private lastTokenResponseStatus: number | null = null;
   /** The review request last sent for each staged request, and the status that answered it. */
   private readonly reviewExchanges = new Map<string, { readonly request: CapturedRequest; readonly status: number }>();
+  /** Token responses kept by access token when `captureTokenExchanges` is on. */
+  private readonly tokenExchanges = new Map<string, PdppResponse>();
+
+  /** The recorded token-endpoint exchange that issued this access token, when the adapter captured it. */
+  tokenExchangeOf(accessToken: string): PdppResponse | undefined {
+    return this.tokenExchanges.get(accessToken);
+  }
+
   /** Body of the most recent successful token-endpoint redemption (RFC 9396 §7). */
   private lastTokenResponseBody: unknown = undefined;
 
@@ -1330,21 +1344,31 @@ export class VanaPsAdapter implements TargetAdapter {
     if (!code) {
       return null;
     }
-    const response = await fetch(`${this.config.baseUrl}/pdpp/v1/token`, {
-      method: "POST",
-      headers: { "content-type": "application/x-www-form-urlencoded" },
-      body: new URLSearchParams({
-        grant_type: "authorization_code",
-        code,
-        client_id: client.clientId,
-        redirect_uri: client.redirectUri,
-        code_verifier: PKCE_VERIFIER,
-      }).toString(),
-    });
+    const form = new URLSearchParams({
+      grant_type: "authorization_code",
+      code,
+      client_id: client.clientId,
+      redirect_uri: client.redirectUri,
+      code_verifier: PKCE_VERIFIER,
+    }).toString();
+    const captured = this.config.captureTokenExchanges
+      ? await request(this.config.baseUrl, "/pdpp/v1/token", {
+          method: "POST",
+          headers: { "content-type": "application/x-www-form-urlencoded" },
+          body: form,
+        })
+      : undefined;
+    const response = captured
+      ? { ok: captured.status >= 200 && captured.status < 300, status: captured.status, headers: captured.headers }
+      : await fetch(`${this.config.baseUrl}/pdpp/v1/token`, {
+          method: "POST",
+          headers: { "content-type": "application/x-www-form-urlencoded" },
+          body: form,
+        });
     if (!response.ok) {
       return null;
     }
-    const parsedBody: unknown = await response.json();
+    const parsedBody: unknown = captured ? captured.json : await (response as Response).json();
     const token = parsedBody as { access_token?: string };
     if (token.access_token) {
       this.lastTokenResponseBody = parsedBody;
@@ -1354,6 +1378,7 @@ export class VanaPsAdapter implements TargetAdapter {
       // evidence about a different obligation.
       this.lastTokenResponseHeaders = Object.fromEntries([...response.headers].map(([k, v]) => [k.toLowerCase(), v]));
       this.lastTokenResponseStatus = response.status;
+      if (captured) this.tokenExchanges.set(token.access_token, captured);
     }
     return token.access_token ?? null;
   }
