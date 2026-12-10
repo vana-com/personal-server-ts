@@ -17,13 +17,22 @@ export function serverReviewLocation(baseUrl: string, sessionId: string): string
   return `${baseUrl}/pdpp/v1/authorize/${encodeURIComponent(sessionId)}/review`;
 }
 
-/** Owner headers for a review location: Account's cookie and header pair for Account's origin, else the bearer. */
+/**
+ * Owner headers for a review location: Account's cookie and header pair for Account's origin, else the bearer.
+ * `personalServerOrigin` names the server the owner means, as the owner's browser does with x-personal-server-origin.
+ * Account uses its own configured server without it, so it is set only for a server Account is not configured for
+ * (the disposable one), and then only because the Gateway lists that server for the owner.
+ */
 export function ownerHeadersFor(
   location: URL,
-  account: { readonly origin: string; readonly sessionCookie: string } | undefined,
+  account: { readonly origin: string; readonly sessionCookie: string; readonly personalServerOrigin?: string } | undefined,
   owner: string
 ): Record<string, string> {
   return account && location.origin === account.origin
-    ? { cookie: `vana_account_session=${account.sessionCookie}`, "x-pdpp-owner-token": owner }
+    ? {
+        cookie: `vana_account_session=${account.sessionCookie}`,
+        "x-pdpp-owner-token": owner,
+        ...(account.personalServerOrigin ? { "x-personal-server-origin": account.personalServerOrigin } : {}),
+      }
     : { authorization: `Bearer ${owner}` };
 }

@@ -142,3 +142,18 @@ test("an Account-fronted case gets the run's owner key, keeps its Account env an
     globalThis.fetch = realFetch;
   }
 });
+
+test("Account's consent routes are told which server the owner means only when one is named", async () => {
+  const { ownerHeadersFor } = await import("../src/vana-w4-acc-b.ts");
+  const review = new URL("http://account/api/pdpp-consent/s/review");
+  const account = { origin: "http://account", sessionCookie: "c" };
+  assert.deepEqual(ownerHeadersFor(review, account, "o"), {
+    cookie: "vana_account_session=c",
+    "x-pdpp-owner-token": "o",
+  });
+  assert.deepEqual(ownerHeadersFor(review, { ...account, personalServerOrigin: "http://127.0.0.1:2222" }, "o"), {
+    cookie: "vana_account_session=c",
+    "x-pdpp-owner-token": "o",
+    "x-personal-server-origin": "http://127.0.0.1:2222",
+  });
+});
