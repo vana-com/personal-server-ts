@@ -19,6 +19,7 @@ import { vanaFamiliesWithSetup } from "./vana-ps-families.ts";
 import { vanaFanInGrant } from "./vana-fan-f25.ts";
 import { vanaDeclareControl } from "./vana-ctlchan-declare.ts";
 import { withPublishedDeclaration } from "./vana-fan-f17.ts";
+import { withNarrowingDisclosureReview, withOwnerReviewRefusal } from "./vana-ltr17.ts";
 import { vanaF32Inapplicable } from "./vana-fan-f32.ts";
 import { vanaInapplicable } from "./vana-ps-inapplicable.ts";
 import { vanaFieldRefusalFixture, withExcludedBlobs, withProjectionCaptures, withTimeBoundGrant } from "./vana-ps-blobhttp.ts";
@@ -306,7 +307,7 @@ export function createVanaTarget(configPath: string, env: NodeJS.ProcessEnv = pr
         }
       }
     },
-    families: withPublishedDeclaration(clockedFamilies, env),
+    families: withNarrowingDisclosureReview(withPublishedDeclaration(clockedFamilies, env)),
     lifecycleDeployment: vanaLifecycleDeployment(clocks?.open),
     operatorHttpFixture: withProjectionCaptures(
       vanaOperatorHttpFixture({
@@ -321,7 +322,9 @@ export function createVanaTarget(configPath: string, env: NodeJS.ProcessEnv = pr
     ),
     passiveOperatorEvidence: passive.read,
     recordOperatorFixture: withTimeBoundGrant(recordOperator, blobhttp),
-    selectionFixture: withBoundsSentenceWording(withMinimumRefusal(selectionWithTraces, { sourceId: config.sourceId })),
+    selectionFixture: withOwnerReviewRefusal(
+      withBoundsSentenceWording(withMinimumRefusal(selectionWithTraces, { sourceId: config.sourceId }))
+    ),
     // The preset the launcher declares on the deployment's source (scripts/vana-target.sh, spotify.json).
     selectionPresetForControl: "basic",
     setup: async () => {

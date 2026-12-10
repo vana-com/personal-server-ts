@@ -8,7 +8,7 @@
 // read what the server answers; the choice itself is the kit's existing owner ending (POST /pdpp/v1/revoke).
 // Nothing here writes the text the owner sees, and a reply the server does not give leaves the member returning null.
 
-import { ProductAnswer } from "@pdpp/conformance-suite";
+import { decidingRun, ProductAnswer } from "@pdpp/conformance-suite";
 
 type Json = Record<string, unknown>;
 const object = (value: unknown): Json =>
@@ -56,7 +56,10 @@ async function ownerRead(routes: OwnerEndingRoutes, path: string, name: string) 
 export function vanaNarrowing(routes: OwnerEndingRoutes) {
   return async (grantId: string) => {
     const query = new URLSearchParams({ action: "narrowing", grant_id: grantId });
-    const answer = await ownerRead(routes, `/pdpp/v1/owner/grants/affected?${query.toString()}`, "ownerReview");
+    // The owner's review is what the narrowing cases judge: the read is the exchange their verdict rests on.
+    const answer = await decidingRun(() =>
+      ownerRead(routes, `/pdpp/v1/owner/grants/affected?${query.toString()}`, "ownerReview")
+    );
     const entry = object(
       (Array.isArray(object(answer.body).grants) ? (object(answer.body).grants as unknown[]) : []).find(
         (grant) => object(grant).grant_id === grantId
