@@ -137,6 +137,23 @@ export function vanaResourcesDeclaration(sourceId: string = VANA_RESOURCES_SOURC
   };
 }
 
+/**
+ * The owner metadata the resources source's published declaration arranges for one stream, written from what the kit
+ * publishes and not from any answer the product gave: the boot declaration declares no query capability and no
+ * relationship on any stream (the product answers `query: {}` and `relationships: []` for that, as Core's "absent
+ * means none declared"), and two source-level views. The product applies a source-level view to a stream through the
+ * fields the stream declares and shows it when at least one of them is declared
+ * (packages/core/src/pdpp-http/stream-declarations.ts). This is the only populated capability the kit arranges; the
+ * report says so.
+ */
+function withExpectedOwnerMetadata(stream: ResourceStreamFixture, sourceId: string): ResourceStreamFixture {
+  const declared = new Set(stream.fields);
+  const views = (vanaResourcesDeclaration(sourceId).views as { name: string; fields: string[] }[])
+    .map((view) => ({ id: view.name, fields: view.fields.filter((field) => declared.has(field)) }))
+    .filter((view) => view.fields.length > 0);
+  return { ...stream, expectedOwnerMetadata: { query: {}, views, relationships: [] } };
+}
+
 /** The scope rows the server needs to serve the declaration: one per stream, `<connector>.<stream>`. */
 export function vanaResourcesScopes(sourceId: string = VANA_RESOURCES_SOURCE_ID): string[] {
   const connector = sourceId.split("/").filter(Boolean).pop() ?? sourceId;
@@ -999,7 +1016,7 @@ export function vanaResources(config: VanaResourcesConfig, http: Fetch = fetch):
         ...inventory,
         sourceId,
         storedInstances: [seeded.cast.instances.first, seeded.cast.instances.second],
-        streams: seeded.streamFixtures,
+        streams: seeded.streamFixtures.map((stream) => withExpectedOwnerMetadata(stream, sourceId)),
         ...(ownerExportRecords ? { ownerExportRecords } : {}),
         ownerQuery: ownerQuery(seeded),
         ...subjectMember,
