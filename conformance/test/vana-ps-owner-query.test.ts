@@ -6,6 +6,7 @@ import { test } from "node:test";
 import { DEFAULT_NAMES, resourceData } from "@pdpp/conformance-suite";
 import { vanaOwnerOrder } from "../src/vana-ps-owner-query.ts";
 import { vanaResourcesDeclaration } from "../src/vana-ps-resources.ts";
+import { vanaViewRevision } from "../src/vana-w4-build-a.ts";
 
 const names = { ...DEFAULT_NAMES, instances: { first: "conn-a", second: "conn-b", absent: "conn-z" } };
 
@@ -42,13 +43,18 @@ test("the owner order is derived from the cast's cursor values: valid instants, 
 });
 
 test("the declaration carries the owner-query view and the titles view, on a field only the primary stream declares", () => {
-  const declaration = vanaResourcesDeclaration() as { views: unknown; streams: { name: string; schema: { properties: object } }[] };
+  const declaration = vanaResourcesDeclaration() as {
+    views: unknown;
+    streams: { name: string; cursor_field?: string; schema: { properties: object } }[];
+  };
   assert.deepEqual(declaration.views, [
     { name: "title", fields: ["title"] },
     { name: "titles", fields: ["id", "title"] },
   ]);
   const carrying = declaration.streams.filter(({ schema }) => "title" in schema.properties).map(({ name }) => name);
   assert.deepEqual(carrying, ["notes"]);
+  // The order witness needs the primary stream's declared cursor; without it the order cases would silently not run.
+  assert.equal(declaration.streams.find(({ name }) => name === "notes")?.cursor_field, "created_at");
 });
 
 test("missing or inconsistent cursor fields omit the order witness", () => {
@@ -81,4 +87,23 @@ test("order compares code points, not UTF-16 units, and omits the witness for an
   const order = vanaOwnerOrder({ ...cast, records: [row("\u{1F600}", "2026-01-01T00:00:00Z"), row("\uFF61", "2026-01-01T00:00:00Z")] });
   assert.deepEqual(order?.ascending, ["conn-a/\uFF61", "conn-a/\u{1F600}"]);
   assert.equal(vanaOwnerOrder({ ...cast, records: [row("x", "2026-01-01T00:00:00-00:00")] }), undefined);
+});
+
+test("the view change republishes only the titles view's fields and keeps the owner-query view", async () => {
+  const posted: { views: unknown }[] = [];
+  const http = (async (_url: string, init: { body: string }) => {
+    const document = JSON.parse(init.body) as { declaration_version: string; views: unknown };
+    posted.push(document);
+    return new Response(JSON.stringify({ version: document.declaration_version, digest: "d" }), { status: 200 });
+  }) as unknown as typeof fetch;
+  const revision = vanaViewRevision({ baseUrl: "http://ps.invalid", http, operatorToken: "op" }, () =>
+    vanaResourcesDeclaration()
+  );
+  await revision.change(["body"]);
+  await revision.restore();
+  assert.deepEqual(posted[0]?.views, [
+    { name: "title", fields: ["title"] },
+    { name: "titles", fields: ["body"] },
+  ]);
+  assert.deepEqual(posted[1]?.views, vanaResourcesDeclaration().views);
 });
