@@ -620,10 +620,11 @@ describe("P3: exact per-index outcomes", () => {
     data: { user_id: key, ...data },
     emitted_at,
   });
+  // spec-core §4: a delete's `data` carries the primary-key fields.
   const del = (key: string, emitted_at: string) => ({
     instance: `oura:${owner}`,
     key,
-    data: null,
+    data: { user_id: key },
     emitted_at,
     op: "delete",
   });
@@ -723,7 +724,11 @@ describe("P3: exact per-index outcomes", () => {
     // spec-core §4: the duplicate rule "does not block `op: delete` or owner
     // deletion"; `append_only`: "Explicit deletion is permitted."
     const removed = await ingest(ctx, token, "events", [
-      { ...event("wake", "2026-09-04T00:00:00Z"), data: null, op: "delete" },
+      {
+        ...event("wake", "2026-09-04T00:00:00Z"),
+        data: { id: "e1" },
+        op: "delete",
+      },
     ]);
     expect(removed.body.results).toEqual([{ index: 0, outcome: "accepted" }]);
     expect(
@@ -1668,7 +1673,7 @@ describe("P7: stream snapshot replace", () => {
     }
   });
 
-  it("accepts explicit key-only and full-data deletes in a replace snapshot", async () => {
+  it("accepts primary-key-only and full-data deletes in a replace snapshot", async () => {
     ctx = await bootBoth();
     const token = await ownerToken(ctx);
     const instance = await seed(ctx, token);
@@ -1680,6 +1685,7 @@ describe("P7: stream snapshot replace", () => {
       records: [
         {
           key: "k1",
+          data: { user_id: "k1" },
           op: "delete",
           emitted_at: "2026-09-02T00:00:00Z",
         },
@@ -2190,6 +2196,7 @@ describe("P5: record data is validated against the declared stream schema", () =
       {
         instance: instance(),
         key: "s1",
+        data: { id: "s1" },
         op: "delete",
         emitted_at: "2026-09-03T00:00:00Z",
       },

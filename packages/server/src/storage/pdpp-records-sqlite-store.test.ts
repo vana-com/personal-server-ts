@@ -827,7 +827,7 @@ describe("sqlite record store", () => {
                 instance: "inst_1",
                 stream,
                 key: row,
-                data: null,
+                data: { id: row },
                 emitted_at: at,
                 op: "delete" as const,
               }

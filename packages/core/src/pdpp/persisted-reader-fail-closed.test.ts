@@ -13,6 +13,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { sha256Hex } from "./crypto.js";
 import { AUTHORIZATION_CODE_TTL_SECONDS, PdppTokenService } from "./tokens.js";
 import { openPdppAuthStore, type PdppAuthStore } from "./store.js";
 import {
@@ -90,6 +91,21 @@ function directWrite(sql: string, ...params: unknown[]) {
   // Write below the product: no foreign-key guard between us and the state.
   db.pragma("foreign_keys = OFF");
   db.prepare(sql).run(...params);
+  if (sql.startsWith("UPDATE pdpp_grants SET grant_json")) {
+    const grantId = params[params.length - 1];
+    db.prepare(
+      "INSERT OR REPLACE INTO pdpp_grant_integrity (grant_id, integrity) SELECT grant_id, ? FROM pdpp_grants WHERE grant_id = ?",
+    ).run(
+      sha256Hex(
+        (
+          db
+            .prepare("SELECT grant_json FROM pdpp_grants WHERE grant_id = ?")
+            .get(grantId) as { grant_json: string }
+        ).grant_json,
+      ),
+      grantId,
+    );
+  }
   db.close();
 }
 
@@ -108,6 +124,11 @@ function rewriteGrantJson(
     JSON.stringify(grant),
     grantId,
   );
+  // Re-seal: these tests model a reader meeting a document that is
+  // well-formed under its seal but unsupported, not a tampered one.
+  db.prepare(
+    "INSERT OR REPLACE INTO pdpp_grant_integrity (grant_id, integrity) SELECT grant_id, ? FROM pdpp_grants WHERE grant_id = ?",
+  ).run(sha256Hex((db.prepare("SELECT grant_json FROM pdpp_grants WHERE grant_id = ?").get(grantId) as { grant_json: string }).grant_json), grantId);
   db.close();
 }
 
