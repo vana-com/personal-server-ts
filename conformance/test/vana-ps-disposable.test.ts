@@ -68,3 +68,27 @@ test("AS-22a, AS-22b and 5.R798-2 run on the disposable server, which is not res
   });
   assert.equal(target.matches(id), true);
 });
+
+test("the six W-RV-A cases run on the disposable server; the other cases do not", async () => {
+  const { vanaDisposableTarget } = await import("../src/vana-ps-disposable.ts");
+  const target = vanaDisposableTarget({
+    bootPath: "unused",
+    configPath: "unused",
+    env: {},
+    operatorToken: "op",
+    create: () => {
+      throw new Error("not opened");
+    },
+  });
+  for (const id of [
+    "8.L2014c/owner-list-follows-remaining-bindings",
+    "8.L2247a/page-cursor-binds-full-first-page-context",
+    "RS-21/owner-page-cursor-binds-subject-stream-fields-view-and-order",
+    "RS-21/owner-sync-checkpoint-binds-subject-stream-fields-view-and-order",
+    "AS-13c/authorization-family-client-read-refuses-current-view",
+    "RS-23b/client-and-owner-reference-visibility-at-sync-horizons",
+  ]) {
+    assert.equal(target.matches(id), true, id);
+  }
+  assert.equal(target.matches("RS-21/client-page-cursor-binds-grant-stream-fields-and-order"), false);
+});

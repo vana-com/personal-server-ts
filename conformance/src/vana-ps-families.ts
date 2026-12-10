@@ -46,6 +46,7 @@ import { type VanaIdentityClients, vanaIdentityClientFor } from "./vana-registry
 import { openVanaOwnerLifecycle } from "./vana-ps-lifecycle.ts";
 import { LIFECYCLE_EXPIRY_CLIENT_ID } from "./vana-ps-lifecycle-reads.ts";
 import { vanaErasureConfirmation, vanaNarrowing, vanaOwnerReceiptView, type OwnerEndingRoutes } from "./vana-ps-owner-ending.ts";
+import type { DisposableResources } from "./vana-wrva.ts";
 import { vanaResources } from "./vana-ps-resources.ts";
 import { seedVanaSelectionFixture, vanaSelectionDeclaration, vanaSelectionTimeType } from "./vana-ps-selection.ts";
 import { vanaDeclarationBindings } from "./vana-ps-declare.ts";
@@ -71,6 +72,8 @@ export interface VanaFamilyConfig {
   readonly readSelectionDeclaration?: () => unknown;
   /** Operator credential for POST /pdpp/declarations. */
   readonly operatorToken?: string;
+  /** Set only on the disposable server (src/vana-wrva.ts). */
+  readonly disposable?: DisposableResources;
   /** A second pre-registered client for the same owner and instance, with the same redirect URI. */
   readonly otherClientId?: string;
   /** Clients the server was booted with in each requester identity state (see vana-registry-identity.ts). */
