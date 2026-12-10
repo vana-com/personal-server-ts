@@ -29,6 +29,8 @@ const SCHEMA_DIALECT = "https://json-schema.org/draft/2020-12/schema";
 const DATA_ACCESS_TYPE = "https://pdpp.dev/data-access";
 const PKCE_VERIFIER = "pdpp-conformance-verifier-0000000000000000000000000000";
 const BATCH = 30;
+/** Rows per connection in the multi-instance fixture: over the page maximum of 100, so one connection alone needs paging. */
+const SIDE_ROWS = 110;
 
 export const VANA_SEED_SOURCE_ID = "https://pdpp-conformance.invalid/source/seed";
 export const VANA_SEED_CONNECTOR = connectorOf(VANA_SEED_SOURCE_ID);
@@ -281,9 +283,10 @@ function createSeed(config: VanaSeedConfig, http: Fetch) {
         }),
       { request: reviewRequest }
     );
-    const artifact = object(object(await reviewed.json().catch(() => undefined)).review);
+    const reviewBody = await reviewed.json().catch(() => undefined);
+    const artifact = object(object(reviewBody).review);
     if (Object.keys(artifact).length === 0) {
-      throw new ProductAnswer("authorization.review", { status: reviewed.status, request: reviewRequest });
+      throw new ProductAnswer("authorization.review", { status: reviewed.status, body: reviewBody, request: reviewRequest });
     }
     const approveRequest = { method: "POST", url: `${base}/pdpp/v1/authorize/{session}/approve` };
     const approved = await adapterStep(
@@ -300,7 +303,7 @@ function createSeed(config: VanaSeedConfig, http: Fetch) {
     const code =
       typeof approval.redirect_uri === "string" ? new URL(approval.redirect_uri).searchParams.get("code") : null;
     if (!(code && typeof approval.grant_id === "string")) {
-      throw new ProductAnswer("authorization.approve", { status: approved.status, request: approveRequest });
+      throw new ProductAnswer("authorization.approve", { status: approved.status, body: approval, request: approveRequest });
     }
     const tokenRequest = { method: "POST", url: `${base}/pdpp/v1/token` };
     const exchanged = await adapterStep(
@@ -362,6 +365,35 @@ function createSeed(config: VanaSeedConfig, http: Fetch) {
       handles,
       tokenResponse: response,
     };
+  };
+
+  /**
+   * Issue the grant for these connections; when the server refuses a stream that lists several instances
+   * (`unsupported_instance_fan_in`, approval.ts:515-523 and :730-738), issue one grant per connection instead.
+   * Core 1184 and 1398 do not oblige an authorization server to issue fan-in. Any other answer passes through.
+   */
+  const issueClientOrEach = async (
+    owner: string,
+    instances: readonly Instance[],
+    fields: readonly string[]
+  ): Promise<{ readonly fanIn: Client | null; readonly each?: readonly Client[] }> => {
+    try {
+      return { fanIn: await issueClient(owner, instances, fields) };
+    } catch (error) {
+      if (!(error instanceof ProductAnswer && error.errorCode === "unsupported_instance_fan_in")) {
+        throw error;
+      }
+    }
+    const each: Client[] = [];
+    for (const instance of instances) {
+      // biome-ignore lint/performance/noAwaitInLoops: one grant at a time
+      const client = await issueClient(owner, [instance], fields);
+      if (!client) {
+        return { fanIn: null };
+      }
+      each.push(client);
+    }
+    return { fanIn: null, each };
   };
 
   const issued = (client: Client): IssuedGrant => ({
@@ -480,7 +512,29 @@ function createSeed(config: VanaSeedConfig, http: Fetch) {
     if (!(owner && first && second)) {
       return null;
     }
-    const client = await issueClient(owner, [first, second], ["id", "event_at"]);
+    const arranged = await issueClientOrEach(owner, [first, second], ["id", "event_at"]);
+    if (arranged.each) {
+      // One grant per connection; the grants' handles in code-point order are the two slots.
+      const ordered = [...arranged.each].sort((a, b) =>
+        [...(a.handles[0] as string)] < [...(b.handles[0] as string)] ? -1 : 1
+      ) as [Client, Client];
+      for (const slot of [0, 1] as const) {
+        const connection = [...ordered[slot].handleOf.keys()][0];
+        const own = rows.filter((row) => row.instance === slot).map((row) => ({ id: row.id, data: { id: row.id, event_at: row.event_at } }));
+        // biome-ignore lint/performance/noAwaitInLoops: one connection's rows at a time
+        if (!connection || (own.length > 0 && !(await ingest(owner, connection, own)))) {
+          return null;
+        }
+      }
+      return {
+        grant: issued(ordered[0]),
+        instanceIds: [ordered[0].handles[0] as string, ordered[1].handles[0] as string] as [string, string],
+        perInstance: ordered.map((client) => ({ grant: issued(client), instanceId: client.handles[0] as string })),
+        sortField: typeof frozen(ordered[0]).sort_field === "string" ? (frozen(ordered[0]).sort_field as string) : null,
+        stream: VANA_SEED_STREAM,
+      };
+    }
+    const client = arranged.fanIn;
     if (!client) {
       return null;
     }
@@ -504,7 +558,7 @@ function createSeed(config: VanaSeedConfig, http: Fetch) {
   };
 
   /**
-   * One grant listing two handles for the seed stream: 60 records in each connection, cursors interleaved with
+   * One grant listing two handles for the seed stream: 110 records in each connection, cursors interleaved with
    * equal values across the two, and a few records with no cursor. The `records` list is what this fixture wrote,
    * never read back.
    */
@@ -522,7 +576,7 @@ function createSeed(config: VanaSeedConfig, http: Fetch) {
       ["a", first],
       ["b", second],
     ] as const) {
-      for (let i = 0; i < 60; i += 1) {
+      for (let i = 0; i < SIDE_ROWS; i += 1) {
         // Side a takes the even minutes and side b the odd ones; every fifth b row repeats a's instant, and every
         // twentieth row of each side has no cursor, so concatenation and true merge order differ.
         const minute = side === "a" ? 2 * i : i % 5 === 0 ? 2 * i : 2 * i + 1;
@@ -543,7 +597,27 @@ function createSeed(config: VanaSeedConfig, http: Fetch) {
         return null;
       }
     }
-    const client = await issueClient(owner, [first, second], ["id", "label", "event_at"]);
+    const arranged = await issueClientOrEach(owner, [first, second], ["id", "label", "event_at"]);
+    if (arranged.each) {
+      // The server does not issue fan-in: the first connection's own grant, on its own records, stands for the
+      // list, order, cursor and changes_since rules; what only a response spanning two instances shows is not arranged.
+      const [only] = arranged.each;
+      if (!only) {
+        return null;
+      }
+      const own = written.filter((row) => row.connection === first.id);
+      const own_sort = frozen(only).sort_field;
+      return {
+        cursorField: "event_at",
+        fanInRefused: true as const,
+        grant: issued(only),
+        instanceIds: only.handles,
+        records: own.map(({ id, cursor }) => ({ id, instanceId: only.handles[0] as string, cursor })),
+        sortField: typeof own_sort === "string" ? own_sort : null,
+        stream: VANA_SEED_STREAM,
+      };
+    }
+    const client = arranged.fanIn;
     if (!client) {
       return null;
     }
