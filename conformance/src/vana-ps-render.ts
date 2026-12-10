@@ -408,9 +408,10 @@ export function vanaRenderHooks(deps: RenderDeps): {
   };
 
   const renderLocalizedConsent = async (input: LocalizedInput): Promise<LocalizedReview | null> => {
-    // The server has no owner language preference (Core makes one optional), so that scenario cannot be arranged.
+    // The server has no owner language preference (Core makes one optional), so that scenario cannot be arranged. Say
+    // so in the answer: a bare null reads as a page that rendered nothing.
     if (input.ownerLanguage !== undefined) {
-      return null;
+      return { ownerLanguagePreference: "unsupported", rendered: [] };
     }
     const published = await declarations.publish((boot) => ({
       ...boot,
