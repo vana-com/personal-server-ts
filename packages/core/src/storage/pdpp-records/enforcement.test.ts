@@ -102,6 +102,22 @@ describe("resolveReadScope", () => {
     );
   });
 
+  it("fails closed on duplicate required_fields in the frozen floor", () => {
+    const context: PdppTokenContext = {
+      active: true,
+      tokenKind: "client",
+      subjectId: "sub_1",
+      grant: clientGrant({ required_fields: ["id", "id"] }),
+    };
+    try {
+      resolveReadScope(context, "messages", messagesDecl);
+      expect.unreachable();
+    } catch (err) {
+      expect((err as PdppError).code).toBe("grant_invalid");
+      expect((err as PdppError).status).toBe(403);
+    }
+  });
+
   it("rejects a client token with no resolved grant at all", () => {
     const context: PdppTokenContext = {
       active: true,

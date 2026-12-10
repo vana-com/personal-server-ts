@@ -138,11 +138,12 @@ export function resolveReadScope(
     const frozen = streamGrant.required_fields;
     if (
       !Array.isArray(frozen) ||
+      new Set(frozen).size !== frozen.length ||
       frozen.some((f) => !streamGrant.fields.includes(f))
     ) {
       throw new PdppError(
         "grant_invalid",
-        "Candidate grant has no frozen required-field floor within its fields",
+        "Candidate grant has no unique frozen required-field floor within its fields",
       );
     }
     requiredFloor = frozen;
