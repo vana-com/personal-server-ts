@@ -12,7 +12,7 @@
 // frozen replica, a lost history or a compaction step that no ordinary route of the server performs.
 
 import type { LifecycleFixture, PdppResponse } from "@pdpp/conformance-suite";
-import { ProductAnswer } from "@pdpp/conformance-suite";
+import { decidingRun, ProductAnswer } from "@pdpp/conformance-suite";
 
 type ErasureEvidence = NonNullable<LifecycleFixture["erasureEvidence"]>;
 type Instruction = NonNullable<Awaited<ReturnType<ErasureEvidence["instruction"]>>>;
@@ -49,7 +49,8 @@ export function vanaErasureEvidence(ownerGet: (path: string) => Promise<PdppResp
     // A reply that names durability is not declared absent: the kit cannot normalize it, so the case stays not run.
     durabilityNotice: async (): Promise<DurabilityNotice | null> => {
       const surfaces = ["/pdpp/v1/grants", "/pdpp/v1/owner/lifecycle/history"] as const;
-      const replies = await Promise.all(surfaces.map((path) => ownerGet(path)));
+      // The verdict rests on both reads showing no durability text, so both exchanges are the ones it rests on.
+      const replies = await decidingRun(() => Promise.all(surfaces.map((path) => ownerGet(path))));
       const answered = replies.find((reply) => reply.status !== 200);
       if (answered) {
         throw new ProductAnswer("erasureEvidence.durabilityNotice", {
