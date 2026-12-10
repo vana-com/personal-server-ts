@@ -14,6 +14,7 @@
 // document once so the restart appears among the case's exchanges. The owner's boot credential is new after each
 // start, so a request that carries the previous one carries the current one instead; nothing else in a request changes.
 
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -65,6 +66,79 @@ export function restartAfterPublish(base: Fetch, proc: Pick<VanaClockProcess, "b
     }
     return reply;
   };
+}
+
+/**
+ * The records the measured launcher ingests for the Spotify source (scripts/vana-target.sh cmd_seed_unlocked), written
+ * the same way: an owner token, the instance handle read from a grant review, then the owner-authenticated ingest route.
+ * A fresh disposable server holds scope rows only, so a case that reads records needs them put there first.
+ */
+export async function seedSpotifyRecords(
+  http: Fetch,
+  proc: Pick<VanaClockProcess, "baseUrl" | "ownerBootstrapToken" | "clientId" | "redirectUri" | "sourceId">
+): Promise<void> {
+  const call = async (path: string, init: RequestInit, token: string): Promise<unknown> => {
+    const response = await http(`${proc.baseUrl}${path}`, {
+      ...init,
+      headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+    });
+    if (!response.ok) throw new Error(`The disposable server answered ${response.status} to ${path} while seeding`);
+    return response.json();
+  };
+  const { access_token: owner } = (await call(
+    "/pdpp/v1/owner/token",
+    { method: "POST", body: JSON.stringify({ source_id: proc.sourceId }) },
+    proc.ownerBootstrapToken
+  )) as { access_token: string };
+  const verifier = "pdpp-conformance-verifier-0000000000000000000000000000";
+  const { session_id: session } = (await call(
+    "/pdpp/v1/authorize",
+    {
+      method: "POST",
+      body: JSON.stringify({
+        client_id: proc.clientId,
+        redirect_uri: proc.redirectUri,
+        code_challenge: createHash("sha256").update(verifier).digest("base64url"),
+        code_challenge_method: "S256",
+        client_display: { name: "pdpp-conformance-suite" },
+        authorization_details: [
+          {
+            type: "https://pdpp.dev/data-access",
+            source: { id: proc.sourceId },
+            purpose_code: "https://pdpp.dev/purpose/personalization",
+            access_mode: "continuous",
+            streams: [{ name: "top_artists", fields: ["id", "name", "genres", "source_updated_at"] }],
+          },
+        ],
+      }),
+    },
+    owner
+  )) as { session_id: string };
+  const review = (await call(`/pdpp/v1/authorize/${session}/review`, {}, owner)) as {
+    review: { data: { streams: { instance_ids: string[] }[] } };
+  };
+  const instance = review.review.data.streams[0]?.instance_ids[0];
+  if (!instance) throw new Error("The disposable server's grant review named no instance to seed");
+  const rows = (count: number, month: string, make: (i: number, at: string) => { key: unknown; data: unknown }) =>
+    Array.from({ length: count }, (_, index) => {
+      const at = `2026-${month}-${String(index + 1).padStart(2, "0")}T00:00:00Z`;
+      const { key, data } = make(index + 1, at);
+      return { instance, key, emitted_at: at, data };
+    });
+  const streams: [string, ReturnType<typeof rows>][] = [
+    ["top_artists", rows(5, "01", (i, at) => ({ key: `art_${i}`, data: { id: `art_${i}`, name: `Artist ${i}`, genres: ["indie", "rock"], source_updated_at: at } }))],
+    ["saved_tracks", rows(3, "02", (i, at) => ({ key: `trk_${i}`, data: { id: `trk_${i}`, title: `Track ${i}`, artist: `Artist ${i}`, source_updated_at: at } }))],
+    ["playlists", rows(3, "03", (i) => ({ key: ["owner_1", `pl_${i}`], data: { owner_id: "owner_1", playlist_id: `pl_${i}`, title: `Playlist ${i}` } }))],
+  ];
+  for (const [stream, records] of streams) {
+    // biome-ignore lint/performance/noAwaitInLoops: one ingest at a time keeps the store's write order stable
+    const accepted = (await call(
+      `/v1/streams/${stream}/records/ingest?method=spotify&binding_generation=1`,
+      { method: "POST", body: JSON.stringify(records) },
+      owner
+    )) as { accepted?: number };
+    if (accepted.accepted !== records.length) throw new Error(`The disposable server accepted ${accepted.accepted} of ${records.length} ${stream} records`);
+  }
 }
 
 export interface DisposableTargetOptions {
@@ -121,6 +195,7 @@ export function vanaDisposableTarget(options: DisposableTargetOptions): Disposab
       try {
         // Adapters take `fetch` when they are built, so the restarting one is in place first.
         globalThis.fetch = restartAfterPublish(outerFetch, proc);
+        await seedSpotifyRecords(globalThis.fetch, proc);
         const raw = JSON.parse(readFileSync(options.configPath, "utf8")) as Record<
           string,
           unknown
