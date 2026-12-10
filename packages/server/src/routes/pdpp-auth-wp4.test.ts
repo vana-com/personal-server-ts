@@ -369,6 +369,39 @@ describe("review model (AS items 6, 15, 31, 34)", () => {
     });
   });
 
+  it("binds one review digest: shown at decision, on the grant row, in the evidence (item 15)", async () => {
+    const { token, sessionId, reviewed } = await openReview(
+      body({}, { ui_locales: "es" }),
+    );
+    const { review } = (await reviewed.json()) as {
+      review: { review_digest: string };
+    };
+    const shown = review.review_digest;
+    const approved = await postJson(
+      `/pdpp/v1/authorize/${sessionId}/approve`,
+      { review_digest: shown },
+      token,
+    );
+    expect(approved.status).toBe(200);
+    const { grant_id } = (await approved.json()) as { grant_id: string };
+    const db = new Database(join(dir, "auth.db"), { readonly: true });
+    const row = db
+      .prepare(
+        "SELECT review_digest, consent_evidence_json FROM pdpp_grants WHERE grant_id = ?",
+      )
+      .get(grant_id) as {
+      review_digest: string;
+      consent_evidence_json: string;
+    };
+    db.close();
+    const evidence = JSON.parse(row.consent_evidence_json) as {
+      review_digest: string;
+    };
+    expect(shown).toMatch(/\S/);
+    expect(row.review_digest).toBe(shown);
+    expect(evidence.review_digest).toBe(shown);
+  });
+
   it("rejects an approval whose digest bound a different language (item 15)", async () => {
     const token = ownerToken();
     const es = await openReview(body({}, { ui_locales: "es" }));
