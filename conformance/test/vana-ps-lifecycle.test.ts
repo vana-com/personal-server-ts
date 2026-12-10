@@ -29,6 +29,11 @@ test("the lifecycle deployment declares the issuance paths the token endpoint do
   }
 });
 
+test("the lifecycle deployment declares only the restore paths the product's durability statement says it detects", () => {
+  // docs/pdpp-durability-statement.md: a whole-storage-root restore is undetected; losing the log suffix or the anchor is detected.
+  assert.deepEqual(vanaLifecycleDeployment().detectedRestorePaths, ["history-loss"]);
+});
+
 test("the disposable fixture refuses clock changes and uses the new boot credential after restart", async () => {
   let boot = "boot-1";
   const restarts: string[] = [];

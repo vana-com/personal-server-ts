@@ -80,6 +80,12 @@ export function vanaLifecycleDeployment(open?: LifecycleDeployment["open"]): Lif
     ],
     // The one store the authorization server keeps its grants, tokens and lifecycle history in.
     storageSurfaces: ["authorization history store (pdpp-auth.db)"],
+    // The restore paths the product itself states its mechanism detects (Core 1814): docs/pdpp-durability-statement.md,
+    // "Paths the mechanism detects" (a log suffix lost with the anchor intact, a lost or unreadable anchor) and
+    // packages/core/src/pdpp/history.ts:379-421 (check(): history_behind_anchor, anchor_missing, anchor_unreadable). A whole
+    // `<storageRoot>` restore (database and anchor together, which is what captureMain/restoreMain do below) is listed under
+    // "NOT detect", and check() has nothing to compare it against, so `backup` and `stale-replica` are left out.
+    detectedRestorePaths: ["history-loss"],
     capabilities: {
       // The token endpoint serves the authorization-code and refresh grants only (grant_types_supported, and any other
       // grant_type is refused unsupported_grant_type: packages/core/src/pdpp-http/pdpp-auth.ts:500, 1850). Device flow
