@@ -7,8 +7,14 @@
 // from an older file copy or backup, while the anchor file stays current" (docs/pdpp-durability-statement.md, "Paths
 // the mechanism detects"). The check runs when the store opens, so a restore is a stop, a file copy and a start.
 //
-// snapshot: stop the server, copy pdpp-auth.db to a run-scoped backup, start the server.
-// restore:  stop the server, copy that backup over the live pdpp-auth.db, start the server. The anchor file
+// The SQLite database is its file and its write-ahead sidecars (pdpp-auth.db-wal, -shm): a stopped server can
+// leave its newest committed pages in the -wal file, so a copy of the main file alone is not an earlier copy of the
+// database (the first measurement showed the live main file byte-identical to the backup). A database file copy is
+// therefore the file and whichever sidecars exist, and putting it back means those files, with no newer sidecar
+// left beside an older file.
+//
+// snapshot: stop the server, copy pdpp-auth.db (and its sidecars) to a run-scoped backup, start the server.
+// restore:  stop the server, copy that backup over the live pdpp-auth.db (and sidecars), start the server. The anchor file
 //           (pdpp-auth.db.history-anchor.json, packages/core/src/pdpp/store.ts:38) is neither read for a decision
 //           nor touched. Nothing is edited, no clock moves and nothing is held at an internal step.
 // Each step records sha256 digests of whole files, when the server stopped and when it answered again, and the
@@ -45,11 +51,17 @@ const sha256 = async (path: string): Promise<string> => {
 };
 
 /** The backup sits next to the data directory, never inside it. */
-const backupFile = (stateDir: string): string => join(`${stateDir}.db-only-backup`, STORE_FILE);
+const backupDir = (stateDir: string): string => `${stateDir}.db-only-backup`;
+const DATABASE_FILES = [STORE_FILE, ...SIDECARS] as const;
+
+/** Copy a file if it exists, otherwise make sure no copy of it stays at the destination. */
+async function copyOrClear(from: string, to: string): Promise<void> {
+  if ((await sha256(from)) === "absent") await rm(to, { force: true });
+  else await copyFile(from, to);
+}
 
 export function vanaDatabaseOnlyRestore(deps: DatabaseOnlyDeps): DatabaseOnlyRestore {
   const history = () => deps.ownerGet("/pdpp/v1/owner/lifecycle/history");
-  let backupDigest: string | undefined;
   let backupTaken = false;
 
   const step = async (
@@ -66,8 +78,8 @@ export function vanaDatabaseOnlyRestore(deps: DatabaseOnlyDeps): DatabaseOnlyRes
     return { action, bootAnswer: await history(), digests, startedAt, stoppedAt };
   };
 
-  const sidecars = async (stateDir: string): Promise<Record<string, string>> =>
-    Object.fromEntries(await Promise.all(SIDECARS.map(async (name) => [name, await sha256(join(stateDir, name))])));
+  const digestsOf = async (dir: string, suffix = ""): Promise<Record<string, string>> =>
+    Object.fromEntries(await Promise.all(DATABASE_FILES.map(async (name) => [`${name}${suffix}`, await sha256(join(dir, name))])));
 
   return {
     name: "database-only",
@@ -76,36 +88,29 @@ export function vanaDatabaseOnlyRestore(deps: DatabaseOnlyDeps): DatabaseOnlyRes
     reestablish: () => deps.ownerPost("/pdpp/v1/owner/lifecycle/reestablish", { disposition: "keep" }),
     snapshot: () =>
       step("snapshot", async (stateDir) => {
-        const live = join(stateDir, STORE_FILE);
-        const target = backupFile(stateDir);
-        await rm(join(`${stateDir}.db-only-backup`), { recursive: true, force: true });
-        await mkdir(`${stateDir}.db-only-backup`, { recursive: true });
-        await copyFile(live, target);
-        backupDigest = await sha256(target);
+        const saved = backupDir(stateDir);
+        await rm(saved, { recursive: true, force: true });
+        await mkdir(saved, { recursive: true });
+        for (const name of DATABASE_FILES) await copyOrClear(join(stateDir, name), join(saved, name));
         backupTaken = true;
         return {
-          liveDatabase: await sha256(live),
-          backup: backupDigest,
+          ...(await digestsOf(stateDir, " live")),
+          ...(await digestsOf(saved, " backup")),
           anchor: await sha256(join(stateDir, ANCHOR_FILE)),
-          ...(await sidecars(stateDir)),
         };
       }),
     restore: () =>
       step("restore", async (stateDir) => {
         if (!backupTaken) throw new Error("No database-only snapshot was taken from this disposable server");
-        const live = join(stateDir, STORE_FILE);
+        const saved = backupDir(stateDir);
         const anchor = join(stateDir, ANCHOR_FILE);
-        const before = await sha256(live);
-        const anchorBefore = await sha256(anchor);
-        const sidecarsBefore = await sidecars(stateDir);
-        await copyFile(backupFile(stateDir), live);
+        const before = { ...(await digestsOf(stateDir, " live before")), anchorBefore: await sha256(anchor) };
+        for (const name of DATABASE_FILES) await copyOrClear(join(saved, name), join(stateDir, name));
         return {
-          liveDatabaseBefore: before,
-          backup: backupDigest ?? "absent",
-          liveDatabaseAfter: await sha256(live),
-          anchorBefore,
+          ...before,
+          ...(await digestsOf(saved, " backup")),
+          ...(await digestsOf(stateDir, " live after")),
           anchorAfter: await sha256(anchor),
-          ...Object.fromEntries(Object.entries(sidecarsBefore).map(([name, digest]) => [`${name}Before`, digest])),
         };
       }),
   };

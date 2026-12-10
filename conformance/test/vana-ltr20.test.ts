@@ -54,7 +54,7 @@ test("a restore puts back the database alone and leaves the anchor file and othe
     await writeFile(join(s.dir, "owner.key"), "key-1");
     const snapshot = await s.control.snapshot();
     assert.deepEqual(s.events.slice(0, 3), ["stop", "start", "get /pdpp/v1/owner/lifecycle/history"]);
-    assert.equal(snapshot.digests.backup, sha("old-db"));
+    assert.equal(snapshot.digests["pdpp-auth.db backup"], sha("old-db"));
     assert.equal(snapshot.digests.anchor, sha("anchor-1"));
     assert.ok(snapshot.stoppedAt <= snapshot.startedAt);
 
@@ -66,13 +66,32 @@ test("a restore puts back the database alone and leaves the anchor file and othe
     assert.equal(await readFile(join(s.dir, "pdpp-auth.db"), "utf8"), "old-db");
     assert.equal(await readFile(join(s.dir, "pdpp-auth.db.history-anchor.json"), "utf8"), "anchor-2");
     assert.equal(await readFile(join(s.dir, "owner.key"), "utf8"), "key-2");
-    assert.equal(restored.digests.liveDatabaseBefore, sha("new-db"));
-    assert.equal(restored.digests.liveDatabaseAfter, sha("old-db"));
-    assert.equal(restored.digests.backup, sha("old-db"));
+    assert.equal(restored.digests["pdpp-auth.db live before"], sha("new-db"));
+    assert.equal(restored.digests["pdpp-auth.db live after"], sha("old-db"));
+    assert.equal(restored.digests["pdpp-auth.db backup"], sha("old-db"));
     assert.equal(restored.digests.anchorBefore, sha("anchor-2"));
     assert.equal(restored.digests.anchorAfter, sha("anchor-2"));
     assert.equal(restored.bootAnswer.status, 200);
     assert.deepEqual(s.events.slice(3), ["stop", "start", "get /pdpp/v1/owner/lifecycle/history"]);
+  } finally {
+    await s.done();
+  }
+});
+
+test("a newer write-ahead sidecar is not left beside the older database file", async () => {
+  const s = await server();
+  try {
+    await writeFile(join(s.dir, "pdpp-auth.db"), "old-db");
+    await writeFile(join(s.dir, "pdpp-auth.db-wal"), "old-wal");
+    await s.control.snapshot();
+    await writeFile(join(s.dir, "pdpp-auth.db"), "new-db");
+    await writeFile(join(s.dir, "pdpp-auth.db-wal"), "new-wal");
+    await writeFile(join(s.dir, "pdpp-auth.db-shm"), "new-shm");
+    const restored = await s.control.restore();
+    assert.equal(await readFile(join(s.dir, "pdpp-auth.db-wal"), "utf8"), "old-wal");
+    await assert.rejects(() => readFile(join(s.dir, "pdpp-auth.db-shm")), /ENOENT/u);
+    assert.equal(restored.digests["pdpp-auth.db-shm live before"], sha("new-shm"));
+    assert.equal(restored.digests["pdpp-auth.db-shm live after"], "absent");
   } finally {
     await s.done();
   }
