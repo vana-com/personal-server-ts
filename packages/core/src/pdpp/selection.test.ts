@@ -188,6 +188,44 @@ describe("§9 AS item 2 — validate against the retained snapshot", () => {
     expect(result.failure.code).toBe("unsupported_selection_parameter");
   });
 
+  it("rejects resources on a stream declaring resources selection unsupported", () => {
+    const unsupported: DeclarationSnapshot = {
+      ...snapshot,
+      streams: snapshot.streams.map((s) =>
+        s.name === "top_artists"
+          ? { ...s, selection: { fields: true, resources: false } }
+          : s,
+      ),
+    };
+    const result = validateSelectionRequest(
+      request({
+        streams: [{ name: "top_artists", resources: ["artist-1"] }],
+      }),
+      unsupported,
+    );
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.failure.code).toBe("unsupported_selection_parameter");
+  });
+
+  it("rejects fields on a stream declaring fields selection unsupported", () => {
+    const unsupported: DeclarationSnapshot = {
+      ...snapshot,
+      streams: snapshot.streams.map((s) =>
+        s.name === "top_artists"
+          ? { ...s, selection: { fields: false, resources: true } }
+          : s,
+      ),
+    };
+    const result = validateSelectionRequest(
+      request({ streams: [{ name: "top_artists", fields: ["id"] }] }),
+      unsupported,
+    );
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.failure.code).toBe("unsupported_selection_parameter");
+  });
+
   it("accepts time_range on a stream that declares consent_time_field", () => {
     const result = validateSelectionRequest(
       request({

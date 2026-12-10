@@ -480,6 +480,14 @@ function validateStreamRequest(
   }
 
   if (stream.fields !== undefined) {
+    // A declaration that says fields selection is unsupported must refuse a
+    // fields parameter rather than silently honouring (or dropping) it.
+    if (declared.selection?.fields === false) {
+      return fail(
+        "unsupported_selection_parameter",
+        `stream '${stream.name}' does not support fields selection`,
+      );
+    }
     if (!Array.isArray(stream.fields)) {
       return fail(
         "invalid_request",
@@ -536,6 +544,14 @@ function validateStreamRequest(
   }
 
   if (stream.resources !== undefined) {
+    // Likewise for resources: declared unsupported means refused, not
+    // accepted and then ignored at resolution.
+    if (declared.selection?.resources === false) {
+      return fail(
+        "unsupported_selection_parameter",
+        `stream '${stream.name}' does not support resources selection`,
+      );
+    }
     if (!Array.isArray(stream.resources)) {
       return fail(
         "invalid_request",
