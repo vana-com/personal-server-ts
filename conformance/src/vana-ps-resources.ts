@@ -37,6 +37,7 @@ import {
 import { vanaTimeRevision } from "./vana-ps-decl-ops.ts";
 import { W4_OWNER_VIEW, vanaViewRevision, w4OwnerViews } from "./vana-w4-build-a.ts";
 import { vanaOwnerOrder, vanaOwnerQueryViews } from "./vana-ps-owner-query.ts";
+import { type OwnerBlobScope, vanaOwnerBlobScope } from "./vana-s-rsread.ts";
 import { vanaResourceIntrospection } from "./vana-ps-resources-b6.ts";
 import { vanaSubjectIdForGrant } from "./vana-ps-subject-binding.ts";
 import { requireOwnerToken, writeQuery } from "./vana-ps-owner.ts";
@@ -266,6 +267,9 @@ export function vanaResources(config: VanaResourcesConfig, http: Fetch = fetch):
   // Keys (stream, instance, id) a case wrote that the seeded fixture does not hold; a reseed deletes them.
   const strayWrites = new Map<string, { stream: string; instance: string; key: string }>();
   const blobs: { bytes: Uint8Array; id: string; instanceId: string; recordId: string; contentType: string }[] = [];
+  // Owner credentials restricted by connection and by source, for the owner blob scope case; minted again as they near expiry.
+  const blobScopes = vanaOwnerBlobScope(config, http);
+  let blobScope: OwnerBlobScope | undefined;
 
   /** A value the family's `prepare` step sets; absent when that step did not complete. */
   const need = <T>(value: T | undefined, name: string): T => {
@@ -505,6 +509,19 @@ export function vanaResources(config: VanaResourcesConfig, http: Fetch = fetch):
     await viewRevision?.restore();
     await freshOwner();
     const seeded = need(data, "The fixture seeded");
+    const secondRecord = seeded
+      .initialRecords()
+      .find(({ instance_id, stream }) => instance_id === seeded.cast.instances.second && stream === seeded.cast.streams.primary);
+    const [, subject = ""] = seeded.cast.instances.first.split(":");
+    blobScope = secondRecord
+      ? await blobScopes.fixture({
+          first: seeded.cast.instances.first,
+          second: seeded.cast.instances.second,
+          secondRecord: { stream: secondRecord.stream, id: secondRecord.id },
+          sourceId,
+          subject,
+        })
+      : undefined;
     // The two instances the server stores: the owner's and the registered second one.
     const stored = [seeded.cast.instances.first, seeded.cast.instances.second];
     const fixture = seeded.initialRecords().filter(({ instance_id }) => stored.includes(instance_id));
@@ -860,6 +877,7 @@ export function vanaResources(config: VanaResourcesConfig, http: Fetch = fetch):
       view: W4_OWNER_VIEW.name,
       ...(viewRevision ? { changeView: viewRevision.change } : {}),
       ...(order ? { order } : {}),
+      ...(blobScope ? { blobScope } : {}),
     };
   };
 
