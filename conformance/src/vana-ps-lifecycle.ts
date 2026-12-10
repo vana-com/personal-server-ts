@@ -52,7 +52,7 @@ const CLOCK =
  *   issuePackage                                           a multi-grant package credential (not offered)
  * Supplied: restartFromDurableHistory, the launcher's stop and start of the disposable server on its state directory.
  * Supplied (operator controls): captureMain and restoreMain (the launcher stops the server, copies or puts back its
- * own store file, and starts it) and stageSingleUseCode (an ordinary authorize and owner approval). The credential
+ * whole data directory, and starts it) and stageSingleUseCode (an ordinary authorize and owner approval). The credential
  * storage evidence (capturedLifecycleDuties) is not supplied: a separate throwaway server's store cannot be tied to the
  * assessed build and configuration, so 7-1718-0 stays not run.
  * Vana action (a product route the server lacks): owner history readback (no route returns the stored instruction
@@ -626,7 +626,7 @@ function fixtureFor(process: VanaClockProcess, config: VanaPsConfig & { readonly
     },
     // No ownerHistory projection: the product history endpoint reports currency and pending
     // actions, not an independent per-grant instruction ledger or a security-ending view.
-    // Operator controls: stop, put back an earlier copy of the server's own store file, start (vana-ps-store-restore-hook.ts).
+    // Operator controls: stop, replace the whole data directory with a whole backup taken while stopped, start (vana-ps-store-restore-hook.ts).
     ...storeSnapshotMembers(process),
     stageSingleUseCode: stageSingleUseCode({
       baseUrl: process.baseUrl,

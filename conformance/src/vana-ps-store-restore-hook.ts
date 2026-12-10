@@ -1,20 +1,23 @@
 // Copyright The PDP-Connect Contributors
 // SPDX-License-Identifier: Apache-2.0
 //
-// Operator control: stop the disposable server, put back an earlier copy of its own data files, start it. Any
-// operator of any product can do this, so it is an ordinary kit member. Nothing here touches product code.
+// Operator control: stop the disposable server, put back an earlier whole copy of its data directory, start it.
+// Any operator of any product can do this, so it is an ordinary kit member. Nothing here touches product code.
 //
-// The launcher stops the throwaway Personal Server, copies the authorization store as it is, and starts the
-// server again so the test goes on. Later it stops the server, puts the copy back and starts it again. Only the
-// store file `pdpp-auth.db` and its sidecars move. The history anchor and the pending-owner-action journal sit
-// beside it and are left as they are: that is the restore path the server's durability statement says it detects
-// (docs/pdpp-durability-statement.md, "Paths the mechanism detects"). The clock file, the owner key and the
-// port record are not touched, so the restarted server is the same owner at the same address.
+// The declared procedure is: "stop, replace the whole data directory with a whole backup taken while stopped,
+// start". Nothing else counts as a restore. A snapshot stops the throwaway Personal Server, copies the entire
+// data directory (every file and subdirectory) to a place outside it, and starts the server again so the test
+// goes on. A restore stops the server, empties the data directory completely, copies the whole backup back, and
+// starts it again. No file is chosen, no content is edited, and no file from the newer point survives, so the
+// restored directory is one point in time. The same holds for a stale replica: it is only ever a whole-store copy.
+//
+// The data directory also holds the clock file, the owner key and the port record. They come back with the
+// backup, which is a backup of the same server: the same owner at the same address.
 //
 // The hook arranges state and observes files. It never answers for the product: every verdict rests on what the
 // restarted server says over its ordinary routes.
 
-import { copyFile, mkdir, rm } from "node:fs/promises";
+import { access, cp, mkdir, readdir, rm } from "node:fs/promises";
 import { join } from "node:path";
 import type { CapturedRequest, LifecycleFixture } from "@pdpp/conformance-suite";
 import { pdppRequest, ProductAnswer } from "@pdpp/conformance-suite";
@@ -27,22 +30,14 @@ export function testHooksEnabled(env: NodeJS.ProcessEnv): boolean {
   return env.VANA_TEST_HOOKS === "1";
 }
 
-/** The authorization store and the sidecars SQLite keeps beside it while the database is in WAL mode. */
-const STORE_FILES = ["pdpp-auth.db", "pdpp-auth.db-wal", "pdpp-auth.db-shm"] as const;
-const SNAPSHOT_DIR = "hook-snapshots";
+const STORE_FILE = "pdpp-auth.db";
 
-/** A file the store keeps may be absent (no sidecar after a clean stop); any other failure is real. */
-const missing = (error: unknown): boolean =>
-  typeof error === "object" && error !== null && "code" in error && error.code === "ENOENT";
+/** The backup sits next to the data directory, never inside it, so a backup never holds an earlier backup. */
+const backupDir = (stateDir: string, id: string): string => join(`${stateDir}.backups`, id);
 
-async function copyIfPresent(from: string, to: string): Promise<boolean> {
-  try {
-    await copyFile(from, to);
-    return true;
-  } catch (error) {
-    if (missing(error)) return false;
-    throw error;
-  }
+/** Remove everything in the directory and keep the directory itself, which the server was started on. */
+async function empty(dir: string): Promise<void> {
+  for (const name of await readdir(dir)) await rm(join(dir, name), { recursive: true, force: true });
 }
 
 interface StoreRestoreProcess {
@@ -50,34 +45,35 @@ interface StoreRestoreProcess {
 }
 
 /**
- * `captureMain` and `restoreMain` for one disposable server. A snapshot is a stop, a copy of the store files
- * while the server is not running, and a start. A restore is a stop, the store files put back (any file the
- * snapshot did not have is removed, so a later write-ahead log cannot be replayed onto the older database),
- * and a start. A snapshot can be restored more than once.
+ * `captureMain` and `restoreMain` for one disposable server. A snapshot is a stop, a copy of the whole data
+ * directory while the server is not running, and a start. A restore is a stop, the data directory emptied, the
+ * whole backup put back, and a start. A snapshot can be restored more than once.
  */
 export function storeSnapshotMembers(process: StoreRestoreProcess): Pick<LifecycleFixture, "captureMain" | "restoreMain"> {
-  const taken = new Map<string, readonly string[]>();
+  const taken = new Set<string>();
   let counter = 0;
   return {
     captureMain: async () => {
       const id = `snapshot-${++counter}`;
       await process.restart(async (stateDir) => {
-        const dir = join(stateDir, SNAPSHOT_DIR, id);
+        try {
+          await access(join(stateDir, STORE_FILE));
+        } catch {
+          throw new Error("The disposable server had no authorization store to copy");
+        }
+        const dir = backupDir(stateDir, id);
+        await rm(dir, { recursive: true, force: true });
         await mkdir(dir, { recursive: true });
-        const copied: string[] = [];
-        for (const name of STORE_FILES) if (await copyIfPresent(join(stateDir, name), join(dir, name))) copied.push(name);
-        if (!copied.includes("pdpp-auth.db")) throw new Error("The disposable server had no authorization store to copy");
-        taken.set(id, copied);
+        await cp(stateDir, dir, { recursive: true });
+        taken.add(id);
       });
       return id;
     },
     restoreMain: async (snapshot) => {
-      const names = taken.get(snapshot);
-      if (!names) throw new Error("That snapshot was not taken from this disposable server");
+      if (!taken.has(snapshot)) throw new Error("That snapshot was not taken from this disposable server");
       await process.restart(async (stateDir) => {
-        const dir = join(stateDir, SNAPSHOT_DIR, snapshot);
-        for (const name of STORE_FILES) await rm(join(stateDir, name), { force: true });
-        for (const name of names) await copyFile(join(dir, name), join(stateDir, name));
+        await empty(stateDir);
+        await cp(backupDir(stateDir, snapshot), stateDir, { recursive: true });
       });
     },
   };
