@@ -550,16 +550,46 @@ function ownerReview(config: VanaFamilyConfig, http: Fetch, sessions: SessionSou
 }
 
 /**
+ * The owner's one offered action after a refused review is deny: Vana's deny skips the scope check for a session the
+ * review refused, and its answer is the client's redirect (error=access_denied). This is that deny on the JSON route.
+ */
+async function denyRefusedReview(config: VanaFamilyConfig, http: Fetch, sessions: SessionSources, location: string): Promise<Response> {
+  const reviewUrl = new URL(location);
+  const reviewedSource = sessions.get(sessionOf(reviewUrl))?.source ?? config.sourceId;
+  return http(reviewUrl.href.replace(REVIEW_SUFFIX, "/deny"), {
+    method: "POST",
+    headers: {
+      ...ownerHeadersFor(reviewUrl, config.account, await ownerBearer(config, http, reviewedSource)),
+      "content-type": "application/json",
+    },
+    redirect: "manual",
+    body: JSON.stringify({}),
+  }).then(asRedirect);
+}
+
+/**
  * The same review, and, when the owner's page shows no review but offers "Return to the app", the callback the client's
  * browser lands on if it takes it (a Response: the client's terminal answer). `followRefusal` asks for that.
  */
 function ownerReviewOrReturn(config: VanaFamilyConfig, http: Fetch, sessions: SessionSources) {
-  const json = jsonOwnerReview(config, http, sessions);
+  const reviewOnJson = jsonOwnerReview(config, http, sessions);
   return async (
     location: string,
     choice: AuthorizationOwnerChoice | undefined,
     followRefusal: boolean
   ): Promise<AuthorizationReview | Response | null> => {
+    // A caller that follows a refusal to the client's terminal answer takes the owner's one offered action when the
+    // JSON review refuses (HTTP 4xx): deny. The callback it returns is the client's answer.
+    const json = async (at: string, picked?: AuthorizationOwnerChoice): Promise<AuthorizationReview | Response | null> => {
+      try {
+        return await reviewOnJson(at, picked);
+      } catch (refused) {
+        if (followRefusal && refused instanceof ProductAnswer && refused.member === "authorization.review" && refused.status >= 400 && refused.status < 500) {
+          return denyRefusedReview(config, http, sessions, at);
+        }
+        throw refused;
+      }
+    };
     const entrySession = sessionOf(new URL(location));
     const opened = sessions.get(entrySession);
     const page = config.page;
@@ -574,6 +604,9 @@ function ownerReviewOrReturn(config: VanaFamilyConfig, http: Fetch, sessions: Se
       }
       page.note({ path: "json-fallback", entrySession, reason: outcome.reason });
       const viaRoute = await json(location, choice);
+      if (viaRoute instanceof Response) {
+        return viaRoute;
+      }
       // Account's refusal of the pushed request is kept beside the JSON route's review, so each entry is judged apart.
       return viaRoute && outcome.pushRefusal
         ? { ...viaRoute, entryRefusals: [{ entry: ACCOUNT_PUSH_ENTRY, ...outcome.pushRefusal }] }
@@ -594,7 +627,7 @@ function ownerReviewOrReturn(config: VanaFamilyConfig, http: Fetch, sessions: Se
     };
     const { terms, differences } = termsFromPage(model, observedPage);
     // The same session's review on the JSON route, for the comparison: what the page showed against what the route carries.
-    const viaJson = await json(location).catch(() => null);
+    const viaJson = await reviewOnJson(location).catch(() => null);
     const routeDifferences =
       viaJson?.shown && JSON.stringify(modelFacts(viaJson.shown)) !== JSON.stringify(modelFacts(model))
         ? [`the entry session's JSON review differs from the page session's: ${JSON.stringify(modelFacts(viaJson.shown))} against ${JSON.stringify(modelFacts(model))}`]
@@ -1351,7 +1384,23 @@ export function vanaSelectionFixture(
           choose: async (choice) => {
             const location = reviewLocation(config, sessionId);
             const decide = ownerReview(config, http, sessions);
-            const initial = await decide(location);
+            const followed = ownerReviewOrReturn(config, http, sessions);
+            // The owner's review refused (HTTP 4xx): the owner's one offered action is deny (Account's "Return to the
+            // app"), which ends the client's request with a callback. That callback is the transaction's refusal.
+            const concludeByDeny = async (refused: unknown): Promise<{ readonly refusal: SelectionDecision } | null> => {
+              if (!(refused instanceof ProductAnswer && refused.member === "authorization.review" && refused.status >= 400 && refused.status < 500)) {
+                throw refused;
+              }
+              const reply = await followed(location, undefined, true).catch(() => null);
+              const redirect = reply instanceof Response ? redirectOutcome(reply, reply.headers.get("location"), config.redirectUri) : undefined;
+              return redirect ? { refusal: { outcome: redirect } } : null;
+            };
+            let initial: Awaited<ReturnType<typeof decide>>;
+            try {
+              initial = await decide(location);
+            } catch (refused) {
+              return concludeByDeny(refused);
+            }
             if (!initial?.shown) {
               return null;
             }
@@ -1365,7 +1414,12 @@ export function vanaSelectionFixture(
               if (ownerChoice === null) {
                 return null;
               }
-              const narrowed = await decide(location, ownerChoice);
+              let narrowed: Awaited<ReturnType<typeof decide>>;
+              try {
+                narrowed = await decide(location, ownerChoice);
+              } catch (refused) {
+                return concludeByDeny(refused);
+              }
               if (!narrowed?.shown) {
                 return null;
               }
