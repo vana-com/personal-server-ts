@@ -39,6 +39,7 @@ import { VANA_SEED_SOURCE_ID, vanaSeedFixtures, vanaSeedKit } from "./vana-ps-se
 import { vanaProjectionMeaningFixture, withMinimumRefusal } from "./vana-ps-selection-s4.ts";
 import { vanaViewHooks } from "./vana-ps-views.ts";
 import { vanaW5IntroFixture } from "./vana-w5-intro.ts";
+import type { VanaIdentityClients } from "./vana-registry-identity.ts";
 
 const CREATE_SERVER = /\bawait createServer\(/gu;
 const PDPP_ENABLED = /\bpdpp:\s*\{\s*enabled:\s*true/u;
@@ -110,7 +111,7 @@ export function createVanaTarget(configPath: string, env: NodeJS.ProcessEnv = pr
     throw new Error("The target configuration declares no stream.");
   }
   const adapter = new VanaPsAdapter(config);
-  const { otherClientId } = raw as { otherClientId?: unknown };
+  const { otherClientId, identityClients } = raw as { otherClientId?: unknown; identityClients?: VanaIdentityClients };
   // Vana Account as the owner consent surface. Optional: without it the owner steps use the server's own routes.
   const accountOrigin = env.PDPP_VANA_ACCOUNT_URL;
   const accountSession = env.PDPP_VANA_ACCOUNT_SESSION;
@@ -147,6 +148,7 @@ export function createVanaTarget(configPath: string, env: NodeJS.ProcessEnv = pr
     ...(config.operatorToken ? { operatorToken: config.operatorToken } : {}),
     ...(readSelectionDeclaration ? { readSelectionDeclaration } : {}),
     ...(typeof otherClientId === "string" && otherClientId ? { otherClientId } : {}),
+    ...(identityClients ? { identityClients } : {}),
     ...(accountOrigin && accountSession ? { account: { origin: accountOrigin, sessionCookie: accountSession } } : {}),
     ...(page ? { page } : {}),
   });

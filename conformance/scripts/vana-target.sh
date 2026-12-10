@@ -252,6 +252,15 @@ EXPIRY_GRANT_LIFETIME_SECONDS=3
 # fixed here at boot, and the case's observed ending is its deadline.
 LIFECYCLE_EXPIRY_CLIENT_ID="lifecycle_expiry"
 LIFECYCLE_EXPIRY_GRANT_LIFETIME_SECONDS=20
+# TWO clients for the requester-identity cases, one per registry trust state, registered at boot through the
+# server's own client registry (pdpp.clients: client_name, app_approved; packages/core/src/schemas/server-config.ts).
+# The same client_name, so the cases compare the same requester with and without the registry's approval. The server
+# reads the registry once at boot and nothing writes it while running, so a case asks for the client in the state it
+# needs instead of changing one client's registered identity. CLIENT_ID itself has no name: the bare state.
+# These must match "identityClients" in conformance/vana-personal-server.target.json.
+IDENTITY_NAMED_CLIENT_ID="identity_named"
+IDENTITY_APPROVED_CLIENT_ID="identity_approved"
+IDENTITY_REGISTERED_NAME="Registered Requester"
 
 # Both streams are declared and seeded on purpose. The stream-membership
 # oracles (RS-2 enforcement, RS-6 error classification) work by holding one
@@ -644,6 +653,9 @@ const EXPIRY_CLIENT_ID = "$EXPIRY_CLIENT_ID";
 const EXPIRY_GRANT_LIFETIME_SECONDS = $EXPIRY_GRANT_LIFETIME_SECONDS;
 const LIFECYCLE_EXPIRY_CLIENT_ID = "$LIFECYCLE_EXPIRY_CLIENT_ID";
 const LIFECYCLE_EXPIRY_GRANT_LIFETIME_SECONDS = $LIFECYCLE_EXPIRY_GRANT_LIFETIME_SECONDS;
+const IDENTITY_NAMED_CLIENT_ID = "$IDENTITY_NAMED_CLIENT_ID";
+const IDENTITY_APPROVED_CLIENT_ID = "$IDENTITY_APPROVED_CLIENT_ID";
+const IDENTITY_REGISTERED_NAME = "$IDENTITY_REGISTERED_NAME";
 const MAIN_GRANT_LIFETIME_SECONDS = $MAIN_GRANT_LIFETIME_SECONDS;
 // One scope row per declared stream: declaration trust is derived from what the
 // server actually serves, so a declaration is refused without a matching row.
@@ -1074,6 +1086,9 @@ const config = ServerConfigSchema.parse({
         redirectUris: [REDIRECT],
         grantLifetimeSeconds: LIFECYCLE_EXPIRY_GRANT_LIFETIME_SECONDS,
       },
+      // The requester-identity states (see IDENTITY_NAMED_CLIENT_ID above). Same lifetime as the main client.
+      { clientId: IDENTITY_NAMED_CLIENT_ID, redirectUris: [REDIRECT], client_name: IDENTITY_REGISTERED_NAME, grantLifetimeSeconds: MAIN_GRANT_LIFETIME_SECONDS },
+      { clientId: IDENTITY_APPROVED_CLIENT_ID, redirectUris: [REDIRECT], client_name: IDENTITY_REGISTERED_NAME, app_approved: true, grantLifetimeSeconds: MAIN_GRANT_LIFETIME_SECONDS },
     ],
   },
 });

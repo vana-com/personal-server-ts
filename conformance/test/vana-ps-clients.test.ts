@@ -19,17 +19,18 @@ const config = {
 const offline = (() => Promise.reject(new Error("the identity control must not reach the server"))) as typeof fetch;
 const authorization = () => vanaFamilies(config, offline).authorization;
 
-it("supplies no setClientIdentityNames control, because the server has no route or store that sets a client's name or trust", () => {
-  assert.equal(authorization()?.controls?.setClientIdentityNames, undefined);
-});
-
-it("names the product gap for setClientIdentityNames, so its records read Not run with a reason and no code path", () => {
-  const gap = authorization()?.unavailable?.setClientIdentityNames;
-  assert.ok(typeof gap === "string", "the authorization family must name why the identity control is absent");
-  // The reason says what Vana's server lacks, in words a published report can carry.
-  assert.match(gap, /client registry/u);
-  assert.match(gap, /trust status/u);
-  assert.match(gap, /public HTTPS/u);
-  // A published report names no private source file or line (see the families header).
-  assert.doesNotMatch(gap, /packages\/|\.ts\b|:\d+/u);
+it("supplies identityClient from the boot registry and sends nothing to the server", async () => {
+  const identityClients = {
+    named: { clientId: "named", registration: "Registered Requester" },
+    approved: { clientId: "approved", registration: "Registered Requester" },
+  };
+  const family = vanaFamilies({ ...config, identityClients }, offline).authorization;
+  const ask = family?.controls?.identityClient;
+  assert.ok(ask, "the authorization family must supply the identity control");
+  assert.equal((await ask({ sources: [], trusted: false }))?.id, "client");
+  assert.equal((await ask({ sources: ["registration"], trusted: true }))?.id, "approved");
+  assert.equal(await ask({ sources: ["binding"], trusted: false }), null);
+  // The control that changed one client's identity does not exist, and the family names no product gap for it.
+  assert.equal((family?.controls as Record<string, unknown> | undefined)?.setClientIdentityNames, undefined);
+  assert.equal(family?.unavailable?.setClientIdentityNames, undefined);
 });
