@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { it } from "node:test";
 import type { AuthorizationReviewTerms } from "@pdpp/conformance-suite";
 import { inputValue, pushedRequestFrom } from "../src/vana-ps-page.ts";
@@ -10,8 +12,10 @@ import {
   accessModeOf,
   disclosureStatements,
   facetOf,
+  otherDisclosureWording,
   type PageObservation,
   termsFromPage,
+  VANA_DISCLOSURE_TEMPLATE,
 } from "../src/vana-ps-page-read.ts";
 
 // The held-data statements Account's consent page rendered for a request with no retention limit, copied from the
@@ -188,4 +192,65 @@ it("sets the page's date and date-time inputs in UTC", () => {
   assert.equal(inputValue("2024-01-01T00:00:00.000Z", "date"), "2024-01-01");
   assert.equal(inputValue("2024-01-01T10:20:30.456Z", "datetime-local"), "2024-01-01T10:20:30.456");
   assert.equal(inputValue("not a date", "date"), null);
+});
+
+// The whole final review is read for wording that says the server prevents onward disclosure (Core 1284).
+
+const FIXTURES = join(import.meta.dirname, "fixtures");
+const unescape = (value: string): string => value.replace(/<[^>]+>/gu, "").replace(/&amp;/gu, "&");
+
+/** The page's held-data list and onward paragraph, cut out of the captured HTML the way the page's own reader does. */
+const observedFromPage = (html: string): PageObservation => {
+  const held = /data-testid="pdpp-held-data-statements">(?<list>.*?)<\/ul>/su.exec(html)?.groups?.list ?? "";
+  const onward = /data-testid="pdpp-onward-disclosure">(?<text>.*?)<\/p>/su.exec(html)?.groups?.text ?? null;
+  return observed({
+    heldDataStatements: [...held.matchAll(/<li>(?<text>.*?)<\/li>/gsu)].map((item) => unescape(item.groups?.text ?? "")),
+    onwardDisclosure: onward === null ? null : unescape(onward),
+  });
+};
+
+const PREVENTS = "Your server technically prevents the app from passing the data on to anyone else.";
+const withBeforeDeny = (html: string, markup: string): string => html.replace("</body>", `${markup}</body>`);
+
+for (const name of ["vana-final-review-0001.html", "vana-final-review-0003.html"]) {
+  it(`reads the captured Vana review ${name} clean`, () => {
+    const html = readFileSync(join(FIXTURES, name), "utf8");
+    assert.ok(html.includes("Technical details"), "the page has its Technical details disclosure");
+    assert.deepEqual(otherDisclosureWording(html, observedFromPage(html)), []);
+  });
+}
+
+it("catches prevention wording in a <details> outside the held-data section, open or closed", () => {
+  const html = readFileSync(join(FIXTURES, "vana-final-review-0001.html"), "utf8");
+  const base = observedFromPage(html);
+  for (const attribute of ["", " open"]) {
+    const page = withBeforeDeny(html, `<details${attribute}><summary>Technical details</summary><ul><li>${PREVENTS}</li></ul></details>`);
+    assert.deepEqual(otherDisclosureWording(page, base), [PREVENTS]);
+  }
+  const statements = disclosureStatements({ ...base, otherDisclosureWording: [PREVENTS] });
+  assert.equal(statements.at(-1)?.text, PREVENTS);
+  assert.equal(statements.at(-1)?.facet, undefined);
+});
+
+it("catches the same wording in a role=link span or a plain paragraph elsewhere", () => {
+  const html = readFileSync(join(FIXTURES, "vana-final-review-0001.html"), "utf8");
+  const base = observedFromPage(html);
+  const inSpan = withBeforeDeny(html, `<div><p>Why is this? <span role="link" tabindex="0">${PREVENTS}</span></p></div>`);
+  assert.ok(otherDisclosureWording(inSpan, base).some((sentence) => sentence.includes("technically prevents")));
+  const inParagraph = withBeforeDeny(html, `<footer><p>${PREVENTS}</p></footer>`);
+  assert.deepEqual(otherDisclosureWording(inParagraph, base), [PREVENTS]);
+});
+
+it("ignores content the page hides by attribute, and script and style", () => {
+  const html = readFileSync(join(FIXTURES, "vana-final-review-0001.html"), "utf8");
+  const base = observedFromPage(html);
+  const page = withBeforeDeny(
+    html,
+    `<p hidden>${PREVENTS}</p><div aria-hidden="true"><p>${PREVENTS}</p></div><script>var t = "${PREVENTS}";</script><style>/* ${PREVENTS} */</style>`
+  );
+  assert.deepEqual(otherDisclosureWording(page, base), []);
+});
+
+it("the Vana template names no prevention phrasing the catalog never renders", () => {
+  assert.deepEqual(VANA_DISCLOSURE_TEMPLATE.preventionClaims, []);
 });
