@@ -1,4 +1,5 @@
 import { grantUsesLockedRules } from "../../pdpp/types.js";
+import { storedTimeIsInvalid } from "../../pdpp/time.js";
 import { PdppError } from "../../errors/pdpp-catalog.js";
 import {
   findStreamGrant,
@@ -245,12 +246,23 @@ function resolveReadFields(
 export function recordWithinGrantTimeConstraint(
   data: Record<string, unknown>,
   streamGrant: StreamGrant | undefined,
+  /**
+   * Called when the record is excluded because its stored consent-time value
+   * is present but not a valid time (spec-core: the server SHOULD tell the
+   * operator). Receives the field name only, never the value.
+   */
+  onInvalidStoredTime?: (field: string) => void,
 ): boolean {
   if (!streamGrant?.time_constraint) return true;
-  const value = data[streamGrant.time_constraint.field];
+  const constraint = streamGrant.time_constraint;
+  const value = data[constraint.field];
+  if (storedTimeIsInvalid(value, constraint)) {
+    onInvalidStoredTime?.(constraint.field);
+    return false;
+  }
   return withinTimeConstraint(
     typeof value === "string" ? value : undefined,
-    streamGrant.time_constraint,
+    constraint,
   );
 }
 

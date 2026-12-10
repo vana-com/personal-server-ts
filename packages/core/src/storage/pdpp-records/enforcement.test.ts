@@ -328,3 +328,51 @@ it("fails closed when candidate temporal authority has no frozen type", () => {
     PdppError,
   );
 });
+
+describe("recordWithinGrantTimeConstraint operator report", () => {
+  const streamGrant = clientGrant({
+    time_constraint: {
+      field: "source_created_at",
+      until: "2026-06-01T00:00:00Z",
+    },
+  }).streams[0];
+
+  it("reports the field once when the stored value is present but invalid", () => {
+    const seen: string[] = [];
+    expect(
+      recordWithinGrantTimeConstraint(
+        { source_created_at: "not-a-time", body: "secret" },
+        streamGrant,
+        (field) => seen.push(field),
+      ),
+    ).toBe(false);
+    expect(seen).toEqual(["source_created_at"]);
+  });
+
+  it("does not report a valid value, an absent value, or a null value", () => {
+    const seen: string[] = [];
+    const report = (field: string) => seen.push(field);
+    recordWithinGrantTimeConstraint(
+      { source_created_at: "2026-05-31T00:00:00Z" },
+      streamGrant,
+      report,
+    );
+    recordWithinGrantTimeConstraint({}, streamGrant, report);
+    recordWithinGrantTimeConstraint(
+      { source_created_at: null },
+      streamGrant,
+      report,
+    );
+    expect(seen).toEqual([]);
+  });
+
+  it("does not report a valid record excluded only by the bound", () => {
+    const seen: string[] = [];
+    recordWithinGrantTimeConstraint(
+      { source_created_at: "2026-06-02T00:00:00Z" },
+      streamGrant,
+      (field) => seen.push(field),
+    );
+    expect(seen).toEqual([]);
+  });
+});

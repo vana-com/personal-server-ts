@@ -188,6 +188,37 @@ export function compareLegacyTimeBounds(
     : compareTime(left, right, "date-time");
 }
 
+/** Untyped grants read a stored full date as midnight UTC. */
+function storedRecordValue(
+  value: string | undefined,
+  constraint: { type?: TimeType },
+): string | undefined {
+  return constraint.type === undefined &&
+    typeof value === "string" &&
+    /^\d{4}-\d{2}-\d{2}$/.test(value)
+    ? `${value}T00:00:00Z`
+    : value;
+}
+
+/**
+ * True when a consent-time field holds a value (not absent or null) that is
+ * not a valid time of the constraint's type. Such a record is excluded from a
+ * time-bounded read; the operator should hear about it.
+ */
+export function storedTimeIsInvalid(
+  value: unknown,
+  constraint: { type?: TimeType },
+): boolean {
+  if (value === undefined || value === null) return false;
+  return !parseTime(
+    storedRecordValue(
+      typeof value === "string" ? value : undefined,
+      constraint,
+    ),
+    constraint.type ?? "date-time",
+  );
+}
+
 /** Current untyped bounds historically accept full dates as midnight UTC. */
 export function withinTimeRange(
   value: string | undefined,
@@ -198,12 +229,7 @@ export function withinTimeRange(
   // `legacyTimeBound`; stored record values always stay strict.
   const bound = (input: string): string | null =>
     constraint.type === undefined ? legacyTimeBound(input) : input;
-  const record =
-    constraint.type === undefined &&
-    typeof value === "string" &&
-    /^\d{4}-\d{2}-\d{2}$/.test(value)
-      ? `${value}T00:00:00Z`
-      : value;
+  const record = storedRecordValue(value, constraint);
   if (!parseTime(record, type)) return false;
   if (constraint.since !== undefined) {
     const since = bound(constraint.since);

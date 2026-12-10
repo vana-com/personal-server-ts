@@ -369,6 +369,25 @@ export type PdppPublicOrigin = string | ((c: Context) => string);
 
 export interface PdppRouteLogger {
   error(payload: Record<string, unknown>, message: string): void;
+  /** Optional: operator notices that are not faults (see `reportInvalidStoredTime`). */
+  warn?(payload: Record<string, unknown>, message: string): void;
+}
+
+/**
+ * Tells the operator that a record was left out of a time-bounded read because
+ * its stored consent-time value is not a valid time. Names the record, stream
+ * and field only: no value, no record content.
+ */
+function reportInvalidStoredTime(
+  deps: PdppRecordsRouteDeps,
+  stream: string,
+  recordKey: string,
+): (field: string) => void {
+  return (field) =>
+    deps.logger?.warn?.(
+      { stream, recordKey, field },
+      "PDPP read excluded a record: stored consent-time value is not a valid time",
+    );
 }
 
 /**
@@ -751,7 +770,11 @@ export function pdppRecordsRoutes(deps: PdppRecordsRouteDeps): Hono {
           data: Record<string, unknown>;
         }) =>
           recordKeyWithinGrantResources(row.recordKey, scope.streamGrant) &&
-          recordWithinGrantTimeConstraint(row.data, scope.streamGrant),
+          recordWithinGrantTimeConstraint(
+            row.data,
+            scope.streamGrant,
+            reportInvalidStoredTime(deps, stream, row.recordKey),
+          ),
       });
       return {
         object: "list",
@@ -785,7 +808,11 @@ export function pdppRecordsRoutes(deps: PdppRecordsRouteDeps): Hono {
         recordKeyWithinGrantResources(row.recordKey, scope.streamGrant) &&
         (row.deleted
           ? context.tokenKind === "owner"
-          : recordWithinGrantTimeConstraint(row.data, scope.streamGrant)),
+          : recordWithinGrantTimeConstraint(
+              row.data,
+              scope.streamGrant,
+              reportInvalidStoredTime(deps, stream, row.recordKey),
+            )),
     });
     return {
       object: "list",
@@ -1514,7 +1541,11 @@ export function pdppRecordsRoutes(deps: PdppRecordsRouteDeps): Hono {
             if (record) {
               const row = localRecord(instance, record);
               if (
-                recordWithinGrantTimeConstraint(row.data, scope.streamGrant)
+                recordWithinGrantTimeConstraint(
+                  row.data,
+                  scope.streamGrant,
+                  reportInvalidStoredTime(deps, stream, recordKey),
+                )
               ) {
                 return row;
               }
@@ -1551,7 +1582,11 @@ export function pdppRecordsRoutes(deps: PdppRecordsRouteDeps): Hono {
       if (
         !found ||
         (!(found.deleted && context!.tokenKind === "owner") &&
-          !recordWithinGrantTimeConstraint(found.data, scope.streamGrant))
+          !recordWithinGrantTimeConstraint(
+            found.data,
+            scope.streamGrant,
+            reportInvalidStoredTime(deps, stream, recordKey),
+          ))
       ) {
         throw new PdppError("not_found", "Record not found");
       }
