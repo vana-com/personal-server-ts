@@ -339,6 +339,11 @@ export function vanaAuthorizationPrivacyFixture(
     return Object.keys(result).length > 0 ? result : null;
   };
   return () => {
+    // Account entry captures again for each case: the requests a verdict rests on are recorded with the case that
+    // reads them, not with whichever case asked first.
+    if (accountEntry()) {
+      return capture();
+    }
     captured ??= capture();
     return captured;
   };
