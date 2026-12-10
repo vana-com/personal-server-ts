@@ -19,8 +19,9 @@ import {
   resolveReadScope,
 } from "../storage/pdpp-records/enforcement.js";
 import {
-  redactResourceRefs,
+  serveResourceRefs,
   withBlobFetchUrls,
+  type ResourceRefResolver,
 } from "../storage/pdpp-records/served-values.js";
 import type {
   ChangesSinceOptions,
@@ -85,7 +86,10 @@ function servedData(
   fields: string[] | undefined,
   blobBase: string | undefined,
 ): Record<string, unknown> {
-  const projected = redactResourceRefs(projectFields(row.data ?? {}, fields));
+  const projected = serveResourceRefs(
+    projectFields(row.data ?? {}, fields),
+    row.resolveReference,
+  );
   return blobBase === undefined
     ? projected
     : withBlobFetchUrls(projected, row.instance, blobBase);
@@ -104,6 +108,11 @@ export interface ServedRow {
   readonly confirmation?: string;
   readonly visibility?: string;
   readonly status?: string;
+  /**
+   * The `instance_id` each `resource_ref` resolves to for this reader, or
+   * undefined to serve it redacted (spec-core §4). Absent: all redacted.
+   */
+  readonly resolveReference?: ResourceRefResolver;
 }
 
 /**

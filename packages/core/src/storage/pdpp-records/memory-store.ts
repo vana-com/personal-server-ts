@@ -1,4 +1,4 @@
-import { selectSyncChange } from "./sync-selection.js";
+import { createSyncReferences, selectSyncChange } from "./sync-selection.js";
 import {
   assertListCursorSort,
   cursorPosition,
@@ -24,7 +24,11 @@ import {
   summarizeIngest,
   type RecordDataValidator,
 } from "./ingest-plan.js";
-import { decodeCursor, encodeCursor } from "./cursor.js";
+import {
+  decodeCursor,
+  encodeCursor,
+  type ChangesSinceCursorPayload,
+} from "./cursor.js";
 import {
   BlobConflictError,
   CursorExpiredError,
@@ -424,6 +428,8 @@ export function createMemoryRecordStore(
     let horizon: string;
     let sinceHorizon: string | null;
     let offset = 0;
+    let page: ChangesSinceCursorPayload | undefined;
+    let checkpoint: ChangesSinceCursorPayload | undefined;
 
     if (options.cursor) {
       // Continuing an already-anchored session: horizon and sinceHorizon
@@ -433,6 +439,7 @@ export function createMemoryRecordStore(
       horizon = payload.horizon;
       sinceHorizon = payload.sinceHorizon;
       offset = parseOffset(payload.offset);
+      page = payload;
     } else if (options.changesSince) {
       let payload;
       try {
@@ -450,6 +457,7 @@ export function createMemoryRecordStore(
       // land mid-session don't leak into this session's later pages.
       sinceHorizon = payload.horizon;
       horizon = new Date(writeClock).toISOString();
+      checkpoint = payload;
     } else {
       // First-ever sync: no baseline, every current record is "changed".
       sinceHorizon = null;
@@ -475,10 +483,44 @@ export function createMemoryRecordStore(
       }
     }
 
+    const references = createSyncReferences<string>({
+      options,
+      history: {
+        at: (instance, targetStream, recordKey, at) => {
+          let latest: HistoryEntry | undefined;
+          for (const h of history) {
+            if (
+              h.instance === instance &&
+              h.stream === targetStream &&
+              h.recordKey === recordKey &&
+              h.writtenAt <= at &&
+              (!latest || h.version > latest.version)
+            )
+              latest = h;
+          }
+          return latest && !latest.row.deleted ? latest.row : undefined;
+        },
+        deletedAfter: (instance, targetStream, recordKey, at) =>
+          history.some(
+            (h) =>
+              h.row.deleted &&
+              h.writtenAt > at &&
+              h.instance === instance &&
+              h.stream === targetStream &&
+              h.recordKey === recordKey,
+          ),
+      },
+      horizon,
+      sinceHorizon,
+      page,
+      checkpoint,
+    });
+
     const changed: PdppRecordRow[] = [];
     for (const entry of latestAsOfHorizon.values()) {
+      let written = true;
       if (sinceHorizon !== null) {
-        const wroteSincePrior = history.some(
+        written = history.some(
           (h) =>
             h.stream === entry.stream &&
             h.recordKey === entry.recordKey &&
@@ -486,7 +528,7 @@ export function createMemoryRecordStore(
             h.writtenAt > sinceHorizon &&
             h.writtenAt <= horizon,
         );
-        if (!wroteSincePrior) continue;
+        if (!written && !references.candidate(entry.row)) continue;
       }
 
       const previous =
@@ -500,7 +542,14 @@ export function createMemoryRecordStore(
                   h.writtenAt <= sinceHorizon,
               )
               .at(-1)?.row;
-      const selected = selectSyncChange(entry.row, previous, options);
+      const selected = selectSyncChange(
+        entry.row,
+        previous,
+        options,
+        options.references || !written
+          ? references.selection(entry.row, previous, written)
+          : undefined,
+      );
       if (selected) changed.push(selected);
     }
 
@@ -509,11 +558,11 @@ export function createMemoryRecordStore(
     const direction = options.order === "desc" ? -1 : 1;
     changed.sort((a, b) => direction * compareRecordIdentity(a, b));
 
-    const page = changed.slice(offset, offset + options.limit);
+    const rows = changed.slice(offset, offset + options.limit);
     const hasMore = offset + options.limit < changed.length;
     if (
       options.expireOnErasure &&
-      page.some(
+      rows.some(
         (row) =>
           !row.deleted &&
           history.some(
@@ -527,9 +576,10 @@ export function createMemoryRecordStore(
       )
     )
       throw new CursorExpiredError();
+    const data = rows.map((row) => references.serve(row));
 
     return {
-      data: page,
+      data,
       hasMore,
       nextCursor: hasMore
         ? encodeCursor({
@@ -541,6 +591,7 @@ export function createMemoryRecordStore(
             offset: offset + options.limit,
             orderKey: "code-point",
             order: options.order ?? "asc",
+            ...references.pageState(),
           })
         : undefined,
       nextChangesSince: hasMore
@@ -552,6 +603,7 @@ export function createMemoryRecordStore(
             horizon,
             sinceHorizon: null,
             offset: 0,
+            ...references.checkpointState(),
           }),
     };
   }

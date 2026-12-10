@@ -39,9 +39,16 @@ import type {
 } from "../ports/pdpp-auth.js";
 import {
   clientHandleFor,
+  findStreamGrant,
   PdppAuthorizationUnavailableError,
   storedInstanceFor,
 } from "../ports/pdpp-auth.js";
+import {
+  resolveReferences,
+  servedReferences,
+  type ReferenceAuthorizer,
+} from "../storage/pdpp-records/references.js";
+import type { ResourceRefResolver } from "../storage/pdpp-records/served-values.js";
 
 /**
  * AS item 29: the row as its reader may see it. A client sees its pairwise
@@ -704,6 +711,80 @@ export function pdppRecordsRoutes(deps: PdppRecordsRouteDeps): Hono {
     return deps.recordQuery;
   }
 
+  /**
+   * spec-core §4 "Cross-stream references": may this token read `target`,
+   * the existing record a same-source reference names? A client needs every
+   * constraint of its own grant for the target stream: instance,
+   * `resources`, time constraint and access to the target's key fields. An
+   * owner needs the target in its subject, source and connection scope; no
+   * client grant is involved.
+   */
+  function referenceAuthorizer(context: PdppTokenContext): ReferenceAuthorizer {
+    if (context.tokenKind === "owner") {
+      return (ref, target) => {
+        let instances: string[];
+        try {
+          // Names the reference's source: an instance of another source, or
+          // a source outside the token's scope, never resolves.
+          instances = ownerInstances(context, ref.source_id);
+        } catch {
+          return false;
+        }
+        return (
+          instances.includes(target.instance) &&
+          deps.declarations.forInstance(target.instance, ref.stream) !==
+            undefined
+        );
+      };
+    }
+    const grant = context.grant;
+    return (ref, target) => {
+      if (!grant || ref.source_id !== grant.source.id) return false;
+      const streamGrant = findStreamGrant(grant, ref.stream);
+      if (
+        !streamGrant ||
+        streamGrant.fields.length === 0 ||
+        !streamGrant.instance_ids.includes(target.instance) ||
+        !recordKeyWithinGrantResources(target.recordKey, streamGrant) ||
+        !recordWithinGrantTimeConstraint(target.data, streamGrant)
+      )
+        return false;
+      const declaration = deps.declarations.get(ref.stream, grant.source.id);
+      return (
+        declaration !== undefined &&
+        declaration.primaryKey.length > 0 &&
+        declaration.primaryKey.every((field) =>
+          streamGrant.fields.includes(field),
+        )
+      );
+    };
+  }
+
+  /**
+   * How a store row's references are served to this reader: a change-session
+   * row carries its horizon-resolved targets; any other row resolves against
+   * the current records.
+   */
+  function referencesFor(
+    context: PdppTokenContext,
+    row: PdppRecordRow,
+  ): ResourceRefResolver | undefined {
+    if (row.deleted) return undefined;
+    const resolved =
+      row.references ??
+      resolveReferences(
+        row,
+        (instance, stream, key) => {
+          const target = reads(context).getRecord(instance, stream, key);
+          return target && !target.deleted ? target : undefined;
+        },
+        referenceAuthorizer(context),
+      );
+    return servedReferences(resolved, (instance) =>
+      clientHandleFor(context, instance),
+    );
+  }
+
   /** The unswitched account's list: legacy rows, read through `reads`. */
   function legacyRecordList(
     context: PdppTokenContext,
@@ -746,6 +827,7 @@ export function pdppRecordsRoutes(deps: PdppRecordsRouteDeps): Hono {
         fields:
           context.tokenKind === "owner" ? fields : scope.streamGrant!.fields,
         expireOnErasure: true,
+        references: { authorizes: referenceAuthorizer(context) },
         isVisible: (row: {
           recordKey: string;
           data: Record<string, unknown>;
@@ -763,7 +845,7 @@ export function pdppRecordsRoutes(deps: PdppRecordsRouteDeps): Hono {
         data: page.data.map((row) =>
           servedRecordJson(
             stream,
-            asClientRow(context, toServedRow(row)),
+            asClientRow(context, toServedRow(row, referencesFor(context, row))),
             fields,
             tokenKind,
             plan.blobBase,
@@ -794,7 +876,7 @@ export function pdppRecordsRoutes(deps: PdppRecordsRouteDeps): Hono {
       data: page.data.map((row) =>
         servedRecordJson(
           stream,
-          asClientRow(context, toServedRow(row)),
+          asClientRow(context, toServedRow(row, referencesFor(context, row))),
           fields,
           tokenKind,
           plan.blobBase,
@@ -1559,7 +1641,10 @@ export function pdppRecordsRoutes(deps: PdppRecordsRouteDeps): Hono {
       const response = c.json(
         servedRecordJson(
           stream,
-          asClientRow(context!, toServedRow(found)),
+          asClientRow(
+            context!,
+            toServedRow(found, referencesFor(context!, found)),
+          ),
           scope.fields,
           tokenKind,
           blobBaseFor(c, deps.publicOrigin),
@@ -2550,7 +2635,10 @@ function summarizeGrantVisible(
 }
 
 /** A store row in the shape `servedRecordJson` serves (spec-core §4). */
-function toServedRow(row: PdppRecordRow): ServedRow {
+function toServedRow(
+  row: PdppRecordRow,
+  resolveReference?: ResourceRefResolver,
+): ServedRow {
   return row.deleted
     ? {
         instance: row.instance,
@@ -2571,5 +2659,6 @@ function toServedRow(row: PdppRecordRow): ServedRow {
         confirmation: row.confirmation,
         visibility: row.visibility,
         status: row.status,
+        ...(resolveReference && { resolveReference }),
       };
 }
