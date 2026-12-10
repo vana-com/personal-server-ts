@@ -30,6 +30,7 @@ import { launchVanaClockProcess, type VanaClockProcess } from "./vana-ps-clock-p
 import { vanaClientRoster, vanaLifecycleReads } from "./vana-ps-lifecycle-reads.ts";
 import { vanaLifecycleSeed, vanaOwnerNarrowing } from "./vana-w4-build-a.ts";
 import { stageSingleUseCode, storeSnapshotMembers } from "./vana-ps-store-restore-hook.ts";
+import { vanaDeclaredControls } from "./vana-ctlchan.ts";
 import { vanaErasureEvidence } from "./vana-w3-tail2.ts";
 
 const CLOCK =
@@ -638,7 +639,11 @@ function fixtureFor(process: VanaClockProcess, config: VanaPsConfig & { readonly
       pkce: { verifier: PKCE_VERIFIER, challenge: PKCE_CHALLENGE },
     }),
   };
-  return { ...fixture, ...vanaOwnerNarrowing({ fields: stream.fields, ownerPost, issue: (o) => fixture.issue(o) }) };
+  return {
+    ...fixture,
+    ...vanaOwnerNarrowing({ fields: stream.fields, ownerPost, issue: (o) => fixture.issue(o) }),
+    ...vanaDeclaredControls(process, fixture),
+  };
 }
 
 export function vanaClockFixtures(
