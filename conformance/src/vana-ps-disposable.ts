@@ -56,6 +56,8 @@ export const ACCOUNT_FRONTED_CASES: ReadonlySet<string> = new Set([
   "AS-57a/authorization-family-matched-private-selection-variants",
 ]);
 
+const EXPIRE_CURSOR_CASE = "RS-7/expired-sync-cursor-reported-as-gone";
+
 /** The cases that publish a declaration and read the change in effect (legacy case ids and family case ids). */
 export const DISPOSABLE_DECLARATION_CASES: ReadonlySet<string> = new Set([
   "8.L2253b/owner-sync-view-binding",
@@ -81,7 +83,44 @@ export const DISPOSABLE_DECLARATION_CASES: ReadonlySet<string> = new Set([
   // loaded at boot, so a case that stages a declaration needs the publish and restart.
   "RS-32/staged-current-schema-does-not-affect-denial",
   "RS-32/field-denial-precedes-source-schema-and-record-reads",
+  EXPIRE_CURSOR_CASE,
 ]);
+
+/**
+ * RS-7 asks the target to retire a sync cursor it issued. The shipped store retires one when its connection is deleted:
+ * DELETE /pdpp/connections/{id} raises the connection's reset clock, and the store then answers an older changes_since
+ * token with 410 cursor_expired (pdpp-records-sqlite-store.ts, deleteConnection and the reset fence). The disposable
+ * server's one connection is deleted through that owner route, then the case replays the token itself. Whatever the
+ * product answers to the replay (410, or a refusal before the fence) is the recorded answer; the kit does not shape it.
+ */
+
+/** `adapter` with `expireSyncCursor` added: the owner's own delete of every connection of the server's source. */
+export function withConnectionDeleteExpiry(adapter: TargetAdapter, proc: Pick<VanaClockProcess, "baseUrl" | "sourceId">): TargetAdapter {
+  const owner = adapter as unknown as { ownerToken?: () => Promise<string | null> };
+  const expireSyncCursor = async (): Promise<boolean> => {
+    const token = await owner.ownerToken?.();
+    if (!token) return false;
+    const headers = { authorization: `Bearer ${token}` };
+    const listed = await fetch(`${proc.baseUrl}/pdpp/connections?source_id=${encodeURIComponent(proc.sourceId)}`, { headers });
+    if (!listed.ok) return false;
+    const rows = ((await listed.json().catch(() => undefined)) as { connections?: { connection_id?: unknown }[] } | undefined)?.connections ?? [];
+    const ids = rows.flatMap((row) => (typeof row.connection_id === "string" ? [row.connection_id] : []));
+    if (ids.length === 0) return false;
+    for (const id of ids) {
+      // biome-ignore lint/performance/noAwaitInLoops: one deletion at a time keeps the store's order stable
+      const deleted = await fetch(`${proc.baseUrl}/pdpp/connections/${encodeURIComponent(id)}`, { method: "DELETE", headers });
+      if (!deleted.ok) return false;
+    }
+    return true;
+  };
+  return new Proxy(adapter, {
+    get(target, prop) {
+      if (prop === "expireSyncCursor") return expireSyncCursor;
+      const value = Reflect.get(target, prop, target) as unknown;
+      return typeof value === "function" ? (value as (...args: unknown[]) => unknown).bind(target) : value;
+    },
+  });
+}
 
 const urlOf = (input: Parameters<Fetch>[0]): string =>
   typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
@@ -388,11 +427,12 @@ export function vanaDisposableTarget(options: DisposableTargetOptions): Disposab
           }),
           { mode: 0o600 }
         );
-        adapter = options.create(configPath, {
+        const created = options.create(configPath, {
           ...nestedEnv(options.env, fronted),
           PDPP_VANA_DISPOSABLE_INSTANCE: instance,
           PDPP_VANA_DISPOSABLE_SERVER: "1",
         });
+        adapter = caseId === EXPIRE_CURSOR_CASE ? withConnectionDeleteExpiry(created, proc) : created;
         const { streams } = (await adapter.setup()) as { streams: readonly SeededStream[] };
         const arrange =
           arrangement === "publish-note-view"

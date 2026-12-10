@@ -3,7 +3,7 @@
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { restartAfterPublish } from "../src/vana-ps-disposable.ts";
+import { restartAfterPublish, withConnectionDeleteExpiry } from "../src/vana-ps-disposable.ts";
 
 function fixture(status = 200) {
   const log: string[] = [];
@@ -202,4 +202,25 @@ test("AS-13a runs on the disposable server, with one source-level view per sort 
       ["fixture_sort_instants", "chronological-fixture_sort_instants", ["id", "edited_at"]],
     ]
   );
+});
+
+test("RS-7 retires a cursor by deleting the disposable server's connections through the owner route, and only that", async () => {
+  const calls: string[] = [];
+  const outer = globalThis.fetch;
+  globalThis.fetch = (async (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
+    calls.push(`${init?.method ?? "GET"} ${String(input)} ${new Headers(init?.headers).get("authorization")}`);
+    return Response.json({ connections: [{ connection_id: "conn_a" }] });
+  }) as typeof fetch;
+  try {
+    const adapter = { ownerToken: async () => "owner-1", other: () => "kept" } as unknown as Parameters<typeof withConnectionDeleteExpiry>[0];
+    const wrapped = withConnectionDeleteExpiry(adapter, { baseUrl: "http://127.0.0.1:4100", sourceId: "src" });
+    assert.equal(await wrapped.expireSyncCursor?.("notes", "token"), true);
+    assert.equal((wrapped as unknown as { other: () => string }).other(), "kept");
+    assert.deepEqual(calls, [
+      "GET http://127.0.0.1:4100/pdpp/connections?source_id=src Bearer owner-1",
+      "DELETE http://127.0.0.1:4100/pdpp/connections/conn_a Bearer owner-1",
+    ]);
+  } finally {
+    globalThis.fetch = outer;
+  }
 });
