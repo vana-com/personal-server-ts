@@ -31,6 +31,11 @@ export interface PageObservation {
    * a control from which the owner could open an explanation. Null when the page rendered no such section.
    */
   readonly heldDataSectionHasControls?: boolean | null;
+  /**
+   * Sentences elsewhere on the final review that speak of preventing, blocking or enforcing disclosure to others, found
+   * by reading every visible text node of the page (see `otherDisclosureWording`). Absent when the page was not read.
+   */
+  readonly otherDisclosureWording?: readonly string[];
   /** The purpose line, without the purpose code chip, and the chip. */
   readonly purpose: { readonly code: string | null; readonly text: string | null };
   readonly requesterName: string | null;
@@ -88,6 +93,7 @@ export function disclosureStatements(observed: PageObservation): DisclosureState
   const rows = [
     ...observed.heldDataStatements,
     ...(observed.onwardDisclosure ? sentences(observed.onwardDisclosure) : []),
+    ...(observed.otherDisclosureWording ?? []),
   ];
   return rows.map((text) => {
     const facet = facetOf(text);
@@ -193,7 +199,8 @@ function retentionSentence(days: number, onExpiry: "anonymize" | "delete"): stri
  * ones the page renders: the page shows the catalog's text and nothing else on these facets (see `FACET_PATTERNS`).
  * Vana ships one language, so this is the only template. Wording that equates the duty with technical prevention does
  * not exist in the catalog, so `preventionClaims` and `contradicting` are empty; the catalog's own sentence says the
- * server cannot technically prevent onward disclosure and is listed as a non-prevention claim.
+ * server cannot technically prevent onward disclosure and is listed as a non-prevention claim. The wording of the
+ * whole final review, not only of these sections, is read for prevention claims (`otherDisclosureWording`).
  */
 export const VANA_DISCLOSURE_TEMPLATE: DisclosureTemplate = {
   language: "en",
@@ -231,15 +238,14 @@ export const VANA_DISCLOSURE_TEMPLATE: DisclosureTemplate = {
     ],
   },
   contradicting: {},
-  // Phrasings that would equate the client's duty with technical prevention of onward disclosure (Core 1284). A
-  // displayed statement equal to one of them fails the case; any statement outside the tested wording is left to review.
-  preventionClaims: [
-    "Your server prevents the app from giving your data to an independent recipient.",
-    "The app is technically prevented from giving your data to an independent recipient.",
-    "Your server blocks the app from sharing your data with an independent recipient.",
-  ],
+  // Phrasings that would equate the client's duty with technical prevention of onward disclosure (Core 1284). Vana's
+  // catalog has none, so the list is empty and the prevention case cannot pass; wording of that kind elsewhere on the
+  // page is read as a statement (`otherDisclosureWording`) and left to review.
+  preventionClaims: [],
   nonPreventionClaims: [
     "This is a duty of the app; your server cannot technically prevent onward disclosure of a copy the app already holds.",
+    // Under the retention line of the summary: it denies that the server enforces what the app declared.
+    "Vana cannot enforce it once the data has been shared.",
   ],
   retention: [7, 30, 90, 365].flatMap((days) =>
     (["delete", "anonymize"] as const).map((onExpiry) => ({
@@ -248,3 +254,103 @@ export const VANA_DISCLOSURE_TEMPLATE: DisclosureTemplate = {
     }))
   ),
 };
+
+const VOID_ELEMENTS = new Set(["area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "track", "wbr"]);
+const SKIPPED_ELEMENTS = new Set(["script", "style", "noscript", "template", "head", "title"]);
+const INLINE_ELEMENTS = new Set(["a", "abbr", "b", "bdi", "bdo", "cite", "code", "em", "i", "kbd", "label", "mark", "q", "s", "small", "span", "strong", "sub", "sup", "time", "u"]);
+const NAMED_ENTITIES: Readonly<Record<string, string>> = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: " " };
+
+function decodeEntities(value: string): string {
+  return value.replace(/&(?:#(?<dec>\d+)|#[xX](?<hex>[0-9a-fA-F]+)|(?<name>[a-zA-Z]+));/gu, (whole, _d, _h, _n, _o, _s, groups) => {
+    const { dec, hex, name } = groups as { dec?: string; hex?: string; name?: string };
+    const code = dec !== undefined ? Number(dec) : hex !== undefined ? Number.parseInt(hex, 16) : null;
+    if (code !== null) {
+      return code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : whole;
+    }
+    return NAMED_ENTITIES[(name ?? "").toLowerCase()] ?? whole;
+  });
+}
+
+/**
+ * Every visible text block of an HTML page, in page order. Text inside `<details>` counts, open or closed. Only script,
+ * style and the like, and elements the page hides by attribute (`hidden`, `aria-hidden="true"`), are left out. Inline
+ * elements (a link, a span with a role) join the text around them; every other element ends a block.
+ */
+export function visibleTextBlocks(html: string): string[] {
+  const blocks: string[] = [];
+  let current = "";
+  const flush = (): void => {
+    const block = decodeEntities(current).replace(/\s+/gu, " ").trim();
+    if (block) {
+      blocks.push(block);
+    }
+    current = "";
+  };
+  // Open elements, each with whether it hides its content; the page is read where no open element hides.
+  const open: { readonly name: string; readonly hides: boolean }[] = [];
+  const hiding = (): boolean => open.some((element) => element.hides);
+  const token = /<!--[\s\S]*?-->|<!(?:[^>"']|"[^"]*"|'[^']*')*>|<(?<close>\/)?(?<name>[a-zA-Z][^\s/>]*)(?<attrs>(?:[^>"']|"[^"]*"|'[^']*')*)>|(?<text>[^<]+|<)/gu;
+  let match: RegExpExecArray | null;
+  while ((match = token.exec(html)) !== null) {
+    const { close, name: rawName, attrs = "", text } = match.groups ?? {};
+    if (text !== undefined) {
+      if (!hiding()) {
+        current += text;
+      }
+      continue;
+    }
+    if (rawName === undefined) {
+      continue;
+    }
+    const name = rawName.toLowerCase();
+    if (close) {
+      const at = open.map((element) => element.name).lastIndexOf(name);
+      if (at >= 0) {
+        open.length = at;
+      }
+      if (!INLINE_ELEMENTS.has(name)) {
+        flush();
+      }
+      continue;
+    }
+    if (!INLINE_ELEMENTS.has(name)) {
+      flush();
+    }
+    if (SKIPPED_ELEMENTS.has(name)) {
+      // Raw text up to the closing tag is not page content.
+      const end = new RegExp(`</${name}\\s*>`, "iu");
+      const rest = html.slice(token.lastIndex);
+      const found = end.exec(rest);
+      token.lastIndex += found ? found.index + found[0].length : rest.length;
+      continue;
+    }
+    if (VOID_ELEMENTS.has(name) || attrs.endsWith("/")) {
+      continue;
+    }
+    const hides = /(?:^|\s)hidden(?=[\s=]|$)/iu.test(attrs) || /aria-hidden\s*=\s*(?:"true"|'true'|true)/iu.test(attrs);
+    open.push({ name, hides });
+  }
+  flush();
+  return blocks;
+}
+
+/** Wording that speaks of stopping, blocking or enforcing a disclosure to others: the kind Core 1284 forbids for the client duty. */
+const PREVENTION_WORDING = /\b(?:prevent\w*|block\w*|technical(?:ly)?|enforc\w*|forbid\w*|impossible|guarantee\w*|stops?)\b/iu;
+const DISCLOSURE_WORDING = /\b(?:disclos\w*|shar\w*|giv\w*|pass\w*|recipient\w*|onward|third[- ]part\w*|send\w*|hand\w*)\b/iu;
+
+/**
+ * The sentences anywhere on the final review that speak of preventing disclosure and are not already read as a
+ * held-data or onward-disclosure statement. The whole page is read: the sections Vana names are not assumed to be
+ * where the wording is, and text in a collapsed `<details>` counts.
+ */
+export function otherDisclosureWording(html: string, observed: PageObservation): string[] {
+  const read = new Set([
+    ...observed.heldDataStatements,
+    ...(observed.onwardDisclosure ? sentences(observed.onwardDisclosure) : []),
+    // Sentences the template lists as not equating the client duty with technical prevention.
+    ...(VANA_DISCLOSURE_TEMPLATE.nonPreventionClaims ?? []),
+  ]);
+  return visibleTextBlocks(html)
+    .flatMap(sentences)
+    .filter((sentence) => !read.has(sentence) && PREVENTION_WORDING.test(sentence) && DISCLOSURE_WORDING.test(sentence));
+}

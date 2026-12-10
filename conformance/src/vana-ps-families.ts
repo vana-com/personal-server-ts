@@ -38,7 +38,7 @@ import {
 } from "@pdpp/conformance-suite";
 import { mintOwnerToken, requireOwnerToken } from "./vana-ps-owner.ts";
 import type { OwnerPage } from "./vana-ps-page.ts";
-import { accessModeOf, termsFromPage, VANA_DISCLOSURE_TEMPLATE } from "./vana-ps-page-read.ts";
+import { accessModeOf, otherDisclosureWording, termsFromPage, VANA_DISCLOSURE_TEMPLATE } from "./vana-ps-page-read.ts";
 import { type OwnerChoices, ownerChoiceBody, ownerChoiceQuery } from "./vana-ps-adapter.ts";
 import { VANA_CLIENT_UNAVAILABLE } from "./vana-ps-clients.ts";
 import { openVanaOwnerLifecycle } from "./vana-ps-lifecycle.ts";
@@ -500,7 +500,12 @@ function ownerReview(config: VanaFamilyConfig, http: Fetch, sessions: SessionSou
       return json(location, choice);
     }
     const model = vanaReviewTerms(pageReview);
-    const { terms, differences } = termsFromPage(model, shownByPage.observed);
+    // The whole final review is read for prevention wording, not only the sections the page names.
+    const observedPage = {
+      ...shownByPage.observed,
+      otherDisclosureWording: otherDisclosureWording(shownByPage.html, shownByPage.observed),
+    };
+    const { terms, differences } = termsFromPage(model, observedPage);
     // The same session's review on the JSON route, for the comparison: what the page showed against what the route carries.
     const viaJson = await json(location).catch(() => null);
     const routeDifferences =
@@ -566,7 +571,8 @@ function ownerReview(config: VanaFamilyConfig, http: Fetch, sessions: SessionSou
         throw stop.control("owner-decision.page", `An owner decision the page carried to the app (${decided.reason})`);
       },
     };
-    if (shownByPage.observed.heldDataSectionHasControls === false) {
+    // No explanation is reported only when nothing else on the page speaks of preventing disclosure either.
+    if (observedPage.heldDataSectionHasControls === false && observedPage.otherDisclosureWording.length === 0) {
       reviewsWithoutExplanation.add(pageReviewResult);
     }
     return pageReviewResult;
@@ -574,7 +580,7 @@ function ownerReview(config: VanaFamilyConfig, http: Fetch, sessions: SessionSou
 }
 
 /**
- * Page reviews whose rendered "After access ends" section carries no link, button or disclosure, read on the page the
+ * Page reviews whose rendered "After access ends" section carries no link, button or disclosure and whose page says nothing else of preventing disclosure, read on the page the
  * owner saw. Only these reviews are reported to the suite as offering no linked explanation.
  */
 const reviewsWithoutExplanation = new WeakSet<object>();
