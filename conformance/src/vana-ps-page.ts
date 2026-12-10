@@ -599,6 +599,8 @@ export class OwnerPage {
           method: sent.method(),
           url: response.url(),
           requestHeaderNames: Object.keys(sent.headers()),
+          requestHeaders: sent.headers(),
+          ...(sent.postData?.() != null && { requestBody: sent.postData?.() as string }),
           status: response.status(),
           headers: response.headers(),
         };

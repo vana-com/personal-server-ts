@@ -32,6 +32,7 @@ import type {
   SyncExpansionTranscript,
   WithheldRecordCapture,
 } from "@pdpp/conformance-suite";
+import { recordProductExchange } from "@pdpp/conformance-suite";
 import { VANA_OPERATOR_SOURCE_ID } from "./vana-ps-operator.ts";
 import { mintOwnerToken } from "./vana-ps-owner.ts";
 
@@ -125,15 +126,47 @@ export function vanaPassiveOperatorEvidence(
     return now;
   };
 
+  // The exchanges of the captures a case judges, kept as they were made. The capture runs before any case, outside
+  // every recorder, so `read(section)` hands them to the case that reads that section.
+  type KeptSection = "ownerDelete" | "syncExpansion";
+  interface KeptCall {
+    readonly decides: boolean;
+    readonly exchange: Parameters<typeof recordProductExchange>[0];
+  }
+  const keptCalls: Record<KeptSection, KeptCall[]> = { ownerDelete: [], syncExpansion: [] };
+  interface Keep {
+    /** The verdict rests on this exchange (the refusal or the DELETE), not on the setup reads beside it. */
+    readonly decides?: boolean;
+    readonly section: KeptSection;
+  }
+
   /** One request, sent with the Core version header, and what came back. */
-  const call = async (method: string, url: string, token: string, headers: Record<string, string> = {}): Promise<Answer> => {
+  const call = async (
+    method: string,
+    url: string,
+    token: string,
+    headers: Record<string, string> = {},
+    keep?: Keep
+  ): Promise<Answer> => {
     const sentAt = await stamp();
-    const response = await http(url, {
-      method,
-      headers: { authorization: `Bearer ${token}`, "PDPP-Version": CORE_VERSION, ...headers },
-    });
+    const requestHeaders = { authorization: `Bearer ${token}`, "PDPP-Version": CORE_VERSION, ...headers };
+    const response = await http(url, { method, headers: requestHeaders });
     const body = await response.text();
     const receivedAt = await stamp();
+    if (keep) {
+      keptCalls[keep.section].push({
+        decides: keep.decides === true,
+        exchange: {
+          method,
+          url,
+          requestHeaderNames: Object.keys(requestHeaders),
+          requestHeaders,
+          status: response.status,
+          headers: response.headers,
+          body,
+        },
+      });
+    }
     return { body, receivedAt, sentAt, status: response.status, version: response.headers.get("pdpp-version") ?? undefined };
   };
 
@@ -193,9 +226,15 @@ export function vanaPassiveOperatorEvidence(
       };
       const syncQuery = new URLSearchParams({ changes_since: "beginning" });
       const list = (query: URLSearchParams) => streamUrl(client.stream, "/records", query);
-      const sync = await call("GET", list(syncQuery), client.grant.accessToken);
-      const withExpand = await call("GET", list(withParams(syncQuery, expandKey)), client.grant.accessToken);
-      const withExpandLimit = await call("GET", list(withParams(syncQuery, limitKey)), client.grant.accessToken);
+      const sync = await call("GET", list(syncQuery), client.grant.accessToken, {}, { section: "syncExpansion" });
+      const withExpand = await call("GET", list(withParams(syncQuery, expandKey)), client.grant.accessToken, {}, {
+        decides: true,
+        section: "syncExpansion",
+      });
+      const withExpandLimit = await call("GET", list(withParams(syncQuery, limitKey)), client.grant.accessToken, {}, {
+        decides: true,
+        section: "syncExpansion",
+      });
       out.syncExpansion = {
         client: {
           sync: exchange("client", alias, list(syncQuery), sync),
@@ -208,9 +247,15 @@ export function vanaPassiveOperatorEvidence(
       const alias = "owner-instance-token";
       const syncQuery = new URLSearchParams({ changes_since: "beginning" });
       const list = (query: URLSearchParams) => streamUrl(owner.stream, "/records", query);
-      const sync = await call("GET", list(syncQuery), owner.token);
-      const withExpand = await call("GET", list(withParams(syncQuery, expandKey)), owner.token);
-      const withExpandLimit = await call("GET", list(withParams(syncQuery, limitKey)), owner.token);
+      const sync = await call("GET", list(syncQuery), owner.token, {}, { section: "syncExpansion" });
+      const withExpand = await call("GET", list(withParams(syncQuery, expandKey)), owner.token, {}, {
+        decides: true,
+        section: "syncExpansion",
+      });
+      const withExpandLimit = await call("GET", list(withParams(syncQuery, limitKey)), owner.token, {}, {
+        decides: true,
+        section: "syncExpansion",
+      });
       out.syncExpansion = {
         ...out.syncExpansion,
         owner: {
@@ -247,13 +292,13 @@ export function vanaPassiveOperatorEvidence(
     const recordUrl = (query: URLSearchParams) => streamUrl(fixture.stream, `/records/${encodeURIComponent(id)}`, query);
     const query = new URLSearchParams({ instance_id: fixture.instanceId });
     // The pair must be known live before the DELETE, from a read the DELETE does not depend on.
-    const live = await call("GET", recordUrl(query), fixture.ownerToken);
+    const live = await call("GET", recordUrl(query), fixture.ownerToken, {}, { section: "ownerDelete" });
     const token = await introspect(sourceOwner, fixture.ownerToken);
     const instances = Array.isArray(token.instance_ids) ? token.instance_ids : [];
     if (written !== "accepted" || live.status !== 200) {
       return;
     }
-    const answer = await call("DELETE", recordUrl(query), fixture.ownerToken);
+    const answer = await call("DELETE", recordUrl(query), fixture.ownerToken, {}, { decides: true, section: "ownerDelete" });
     const error = object(parse(answer.body).error);
     return {
       authorization: {
@@ -510,7 +555,20 @@ export function vanaPassiveOperatorEvidence(
         console.error(`passive operator records: ${failure}`);
       }
     },
-    /** The records `capture()` made. Sends nothing. */
-    read: (): Promise<PassiveOperatorEvidence | null> => Promise.resolve(captured),
+    /**
+     * The records `capture()` made. Sends nothing. A case that names the section it judges also gets that capture's
+     * exchanges on its own record, the refusal or DELETE it rests on unmarked and the setup reads beside it as context.
+     */
+    read: (section?: keyof PassiveOperatorEvidence): Promise<PassiveOperatorEvidence | null> => {
+      if (section === "ownerDelete" || section === "syncExpansion") {
+        for (const { decides, exchange } of keptCalls[section]) {
+          const kept = recordProductExchange(exchange);
+          if (decides) {
+            kept?.decides();
+          }
+        }
+      }
+      return Promise.resolve(captured);
+    },
   };
 }

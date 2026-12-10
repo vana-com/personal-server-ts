@@ -237,10 +237,11 @@ function fixtureFor(process: VanaClockProcess, config: VanaPsConfig & { readonly
   // label of each kind is that one party; a second, different label is a party the server cannot provide.
   const labels = { client: new Set<string>(), owner: new Set<string>() };
   const bindLabel = (kind: "client" | "owner", label: string | undefined) => {
-    if (label === undefined || (kind === "client" && label === process.clientId)) return;
-    labels[kind].add(label);
-    if (labels[kind].size > 1)
+    if (label === undefined || (kind === "client" && label === process.clientId) || labels[kind].has(label)) return;
+    // A refused second party is not recorded, so the first party keeps working after the refusal.
+    if (labels[kind].size > 0)
       throw stop.control("lifecycleDeployment.issue.identity", `A second separately provisioned ${kind} in this fixture`);
+    labels[kind].add(label);
   };
 
   const sameClient = (member: string, clientId: string) => {

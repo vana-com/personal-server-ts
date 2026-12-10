@@ -239,7 +239,16 @@ function createSeed(config: VanaSeedConfig, http: Fetch) {
     owner: string,
     instances: readonly Instance[],
     fields: readonly string[],
-    also: readonly { readonly name: string; readonly fields: readonly string[] }[] = []
+    also: readonly {
+      readonly name: string;
+      readonly fields: readonly string[];
+      /** A consent time window on this stream only, as the grant journey takes it. */
+      readonly timeRange?: { readonly since?: string; readonly until?: string };
+    }[] = [],
+    /** Grant only these streams instead of the seed stream: the first entry stands in for it. */
+    main: { readonly name: string; readonly timeRange?: { readonly since?: string; readonly until?: string } } = {
+      name: VANA_SEED_STREAM,
+    }
   ): Promise<Client | null> => {
     const authorizeRequest = { method: "POST", url: `${base}/pdpp/v1/authorize` };
     const submitted = await adapterStep(
@@ -261,8 +270,18 @@ function createSeed(config: VanaSeedConfig, http: Fetch) {
                 purpose_code: config.purposeCode,
                 access_mode: "continuous",
                 streams: [
-                  { name: VANA_SEED_STREAM, fields: [...fields], instance_ids: instances.map(({ id }) => id) },
-                  ...also.map((extra) => ({ name: extra.name, fields: [...extra.fields], instance_ids: instances.map(({ id }) => id) })),
+                  {
+                    name: main.name,
+                    fields: [...fields],
+                    instance_ids: instances.map(({ id }) => id),
+                    ...(main.timeRange ? { time_range: { ...main.timeRange } } : {}),
+                  },
+                  ...also.map((extra) => ({
+                    name: extra.name,
+                    fields: [...extra.fields],
+                    instance_ids: instances.map(({ id }) => id),
+                    ...(extra.timeRange ? { time_range: { ...extra.timeRange } } : {}),
+                  })),
                 ],
               },
             ],
@@ -330,7 +349,7 @@ function createSeed(config: VanaSeedConfig, http: Fetch) {
       .map(object)
       .find(({ type }) => type === DATA_ACCESS_TYPE);
     const grant = object(detail?.grant);
-    const stream = (Array.isArray(grant.streams) ? grant.streams : []).map(object).find(({ name }) => name === VANA_SEED_STREAM);
+    const stream = (Array.isArray(grant.streams) ? grant.streams : []).map(object).find(({ name }) => name === main.name);
     const handles = strings(stream?.instance_ids);
     if (grant.grant_id !== approval.grant_id || handles.length !== instances.length) {
       return null;
@@ -343,7 +362,7 @@ function createSeed(config: VanaSeedConfig, http: Fetch) {
     const bindings = object(await introspected.json().catch(() => undefined)).pdpp_instance_bindings;
     const stored = new Map<string, string>();
     for (const binding of (Array.isArray(bindings) ? bindings : []).map(object)) {
-      if (binding.stream === VANA_SEED_STREAM && typeof binding.instance_id === "string" && typeof binding.rs_instance === "string") {
+      if (binding.stream === main.name && typeof binding.instance_id === "string" && typeof binding.rs_instance === "string") {
         stored.set(binding.instance_id, binding.rs_instance);
       }
     }

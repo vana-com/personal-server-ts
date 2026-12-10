@@ -12,10 +12,11 @@
 // frozen replica, a lost history or a compaction step that no ordinary route of the server performs.
 
 import type { LifecycleFixture, PdppResponse } from "@pdpp/conformance-suite";
-import { ProductAnswer } from "@pdpp/conformance-suite";
+import { decidingRun, ProductAnswer } from "@pdpp/conformance-suite";
 
 type ErasureEvidence = NonNullable<LifecycleFixture["erasureEvidence"]>;
 type Instruction = NonNullable<Awaited<ReturnType<ErasureEvidence["instruction"]>>>;
+type DurabilityNotice = NonNullable<Awaited<ReturnType<NonNullable<ErasureEvidence["durabilityNotice"]>>>>;
 
 function object(value: unknown): Record<string, unknown> {
   return typeof value === "object" && value !== null ? (value as Record<string, unknown>) : {};
@@ -43,6 +44,26 @@ function retainedUntilText(value: unknown): string | undefined {
  */
 export function vanaErasureEvidence(ownerGet: (path: string) => Promise<PdppResponse>): ErasureEvidence {
   return {
+    // The owner surfaces the durability statement would be shown on. Vana's description lives only in its repo docs
+    // (docs/pdpp-durability-statement.md); no route serves it. Both reads are ordinary owner GETs, so the case records them.
+    // A reply that names durability is not declared absent: the kit cannot normalize it, so the case stays not run.
+    durabilityNotice: async (): Promise<DurabilityNotice | null> => {
+      const surfaces = ["/pdpp/v1/grants", "/pdpp/v1/owner/lifecycle/history"] as const;
+      // The verdict rests on both reads showing no durability text, so both exchanges are the ones it rests on.
+      const replies = await decidingRun(() => Promise.all(surfaces.map((path) => ownerGet(path))));
+      const answered = replies.find((reply) => reply.status !== 200);
+      if (answered) {
+        throw new ProductAnswer("erasureEvidence.durabilityNotice", {
+          status: answered.status,
+          body: answered.json,
+          headers: answered.headers,
+          request: { method: answered.evidence.request.method, url: answered.evidence.request.url },
+        });
+      }
+      return replies.some((reply) => /durab/iu.test(JSON.stringify(reply.json)))
+        ? null
+        : { absent: true, ownerSurfacesRead: surfaces };
+    },
     instruction: async (grantId): Promise<Instruction | null> => {
       const listing = await ownerGet("/pdpp/v1/grants");
       if (listing.status !== 200) {
