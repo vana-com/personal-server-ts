@@ -402,6 +402,20 @@ export class HistoryRecorder {
       doc.elections ??= {};
       doc.disabled_digests ??= [];
       doc.erasures ??= {};
+      // Fail closed on an anchor whose members this build cannot interpret.
+      const isRecord = (v: unknown) =>
+        typeof v === "object" && v !== null && !Array.isArray(v);
+      if (
+        !Number.isInteger(doc.seq) ||
+        doc.seq < 0 ||
+        typeof doc.epoch !== "string" ||
+        typeof doc.hash !== "string" ||
+        !isRecord(doc.elections) ||
+        !isRecord(doc.erasures) ||
+        !Array.isArray(doc.disabled_digests) ||
+        !doc.disabled_digests.every((d) => typeof d === "string")
+      )
+        throw new Error();
     } catch {
       return { current: false, reason: "anchor_unreadable" };
     }

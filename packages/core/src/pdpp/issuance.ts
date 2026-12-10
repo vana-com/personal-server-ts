@@ -23,6 +23,7 @@ import {
   type RequesterIdentity,
 } from "./review.js";
 import { resolveCommitments } from "./commitments.js";
+import { presentedRequesterIdentity } from "./client-metadata.js";
 import {
   resolveSelection,
   type InstanceInventory,
@@ -265,6 +266,7 @@ export function issueGrant(input: IssueGrantInput): IssuanceResult {
 
   const isV02 = input.request.type === PDPP_DATA_ACCESS_TYPE_V02;
 
+  const presentedRequester = presentedRequesterIdentity(input.requester);
   const grant: Grant = {
     version:
       input.request.type === PDPP_DATA_ACCESS_TYPE_CANDIDATE
@@ -279,8 +281,8 @@ export function issueGrant(input: IssueGrantInput): IssuanceResult {
       client_id: input.requester.client_id,
       // §7: retained client_display is the AS-resolved identity, not raw
       // inline input. `requester.display` already went through resolution.
-      ...(input.requester.display && {
-        client_display: input.requester.display,
+      ...(presentedRequester.display && {
+        client_display: presentedRequester.display,
       }),
     },
     // Provenance comes from the accepted declaration, never from the request.
@@ -335,7 +337,7 @@ export function issueGrant(input: IssueGrantInput): IssuanceResult {
     recipient_terms: commitments.evidence,
     ...(review.display_values && {
       displayed: {
-        client: input.requester,
+        client: presentedRequester,
         display_values: review.display_values,
       },
     }),

@@ -1,4 +1,5 @@
 import { describe, it, expect } from "vitest";
+import { toStreamDeclarations } from "../../pdpp-http/stream-declarations.js";
 import {
   createSourceStreamDeclarationRegistry,
   createStreamDeclarationRegistry,
@@ -63,5 +64,30 @@ describe("createStreamDeclarationRegistry", () => {
     ]);
     expect(registry.get("messages")?.semantics).toBe("append_only");
     expect(registry.get("unknown")).toBeUndefined();
+  });
+});
+
+describe("toStreamDeclarations", () => {
+  it("carries declared query and relationships onto the stream declaration", () => {
+    const query = { range_filters: { updated_at: ["gte", "lt"] } };
+    const relationships = [{ name: "owner", stream: "profiles" }];
+    const [declaration] = toStreamDeclarations({
+      source_id: "https://registry.pdpp.dev/sources/x",
+      source_kind: "connector",
+      version: "1",
+      digest: "d",
+      streams: [
+        {
+          name: "events",
+          fields: ["id"],
+          required_fields: ["id"],
+          primary_key: ["id"],
+          query,
+          relationships,
+        },
+      ],
+    });
+    expect(declaration.query).toEqual(query);
+    expect(declaration.relationships).toEqual(relationships);
   });
 });

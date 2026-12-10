@@ -1,10 +1,12 @@
 import type { PdppAuthorizationService } from "@opendatalabs/personal-server-ts-core/ports/pdpp-auth";
 import { PdppAuthorizationUnavailableError } from "@opendatalabs/personal-server-ts-core/ports/pdpp-auth";
+import { PdppError } from "@opendatalabs/personal-server-ts-core/errors/pdpp";
 import { resolveLocalInstance } from "@opendatalabs/personal-server-ts-core/replication/identity";
 import {
   PDPP_DATA_ACCESS_TYPE,
   PDPP_DATA_ACCESS_TYPE_V02,
   PDPP_GRANT_VERSION,
+  hasUnsupportedGrantMajor,
 } from "@opendatalabs/personal-server-ts-core/pdpp";
 import { z } from "zod";
 
@@ -28,19 +30,22 @@ export type ReplicaAuthorizationReason =
   | "mapping_collapsed"
   | "credential_unavailable"
   | "issuer_unavailable"
-  | "invalid_response";
+  | "grant_invalid"
+  | "unsupported_version";
 
 const nonempty = z.string().min(1);
 const date = nonempty.refine((value) => Number.isFinite(Date.parse(value)));
-const uniqueNames = z
-  .array(nonempty)
-  .min(1)
-  .refine((values) => new Set(values).size === values.length);
+function uniqueNames(minimum = 1) {
+  return z
+    .array(nonempty)
+    .min(minimum)
+    .refine((values) => new Set(values).size === values.length);
+}
 const stream = z
   .object({
     name: nonempty,
-    instance_ids: uniqueNames,
-    fields: uniqueNames,
+    instance_ids: uniqueNames(),
+    fields: uniqueNames(),
     resources: z.array(nonempty).optional(),
     time_constraint: z
       .object({
@@ -58,12 +63,12 @@ const stream = z
 const lockedStream = z
   .object({
     name: nonempty,
-    instance_ids: uniqueNames,
-    fields: uniqueNames,
+    instance_ids: uniqueNames(),
+    fields: uniqueNames(),
     resources: z.array(nonempty).optional(),
     // AS item 51: every locked stream row carries the frozen floor, possibly
     // empty. Its absence marks a pre-lock 0.1.0 grant, which stays refused.
-    required_fields: z.array(nonempty),
+    required_fields: uniqueNames(0),
     sort_field: nonempty.optional(),
     time_constraint: z
       .object({
@@ -181,6 +186,8 @@ async function readContext(response: Response): Promise<unknown> {
  * This is explicit experimental host wiring, not ordinary bootstrap wiring.
  * Inactive RFC 7662 results conceal revocation reasons and yield 401; the
  * co-located issuer can distinguish grant_revoked and returns 401 grant_revoked instead.
+ * A binding fault on an issuer-confirmed grant is not an inactive token:
+ * it refuses as grant_invalid (403).
  * The returned grant is a translated local enforcement view. Its grant_id
  * identifies the immutable issuer grant; never hash this view as consent.
  */
@@ -218,7 +225,11 @@ export function createReplicaAuthorizationService(options: {
   const now = options.now ?? Date.now;
   const denied = (reason: ReplicaAuthorizationReason) => {
     options.onDecision?.({ outcome: "denied", reason });
-    return { active: false as const };
+    // Binding faults (mapping_*) happen after the issuer confirmed the
+    // grant, so they refuse as grant_invalid rather than inactive token.
+    return reason.startsWith("mapping_")
+      ? { active: false as const, inactiveReason: "grant_invalid" as const }
+      : { active: false as const };
   };
   const unavailable = (reason: ReplicaAuthorizationReason): never => {
     options.onDecision?.({ outcome: "unavailable", reason });
@@ -267,8 +278,48 @@ export function createReplicaAuthorizationService(options: {
           .safeParse(wire).success
       )
         return denied("token_kind");
+      // Detect an unsupported grant major before parsing: the frozen grant
+      // shapes cannot validate it, but the answer is 400 unsupported_version,
+      // not an unavailable/invalid issuer response.
+      const wireRecord =
+        wire && typeof wire === "object"
+          ? (wire as Record<string, unknown>)
+          : undefined;
+      const wireDetails = wireRecord?.authorization_details;
+      const wireGrant =
+        Array.isArray(wireDetails) &&
+        wireDetails[0] &&
+        typeof wireDetails[0] === "object"
+          ? (wireDetails[0] as Record<string, unknown>).grant
+          : undefined;
+      const wireGrantVersion =
+        wireGrant && typeof wireGrant === "object"
+          ? (wireGrant as Record<string, unknown>).version
+          : undefined;
+      if (
+        wireRecord?.active === true &&
+        hasUnsupportedGrantMajor(wireGrantVersion)
+      ) {
+        options.onDecision?.({
+          outcome: "denied",
+          reason: "unsupported_version",
+        });
+        return {
+          active: false as const,
+          inactiveReason: "unsupported_version" as const,
+        };
+      }
       const parsed = introspection.safeParse(wire);
-      if (!parsed.success) return unavailable("invalid_response");
+      if (!parsed.success) {
+        // A malformed grant fails closed as grant_invalid (403), matching
+        // the co-located enforcement path; it is not an issuer outage, so
+        // it must not surface as unavailable (503).
+        options.onDecision?.({ outcome: "denied", reason: "grant_invalid" });
+        throw new PdppError(
+          "grant_invalid",
+          "Issuer returned a malformed grant",
+        );
+      }
       const context = parsed.data;
       const grant = context.authorization_details[0].grant;
       // The introspection `subject_id` is the internal subject the RS

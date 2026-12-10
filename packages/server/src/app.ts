@@ -1185,6 +1185,8 @@ export function createApp(deps: AppDeps): Hono {
       pdppAsMetadataHandler(
         deps.pdppAuth.issuer,
         deps.pdppAuth.protocolProfile,
+        false,
+        deps.pdppAuth.accountUrl,
       ),
     );
 

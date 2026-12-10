@@ -28,6 +28,7 @@ import {
   usesLockedRules,
   type DeclarationSnapshot,
   type DeclaredStream,
+  type DeclaredView,
   type SelectionRequest,
   type StreamRequest,
 } from "./types.js";
@@ -114,6 +115,21 @@ function validateResourceKey(raw: string, primaryKey: string[]): string | null {
  * here turns a guaranteed `access_denied` at issuance into a fixable shape
  * error before a human is asked to decide anything.
  */
+/**
+ * Resolve a requested view name for one stream: the stream's own declared
+ * views (`streams[].views`, keyed by `id`) first, then the snapshot's
+ * top-level `views`. A view declared on the stream is the more specific
+ * definition, so it wins a name collision with a top-level entry.
+ */
+export function findDeclaredView(
+  declared: DeclaredStream,
+  snapshot: DeclarationSnapshot,
+  viewName: string,
+): DeclaredView | undefined {
+  const matches = (v: DeclaredView) => v.name === viewName || v.id === viewName;
+  return declared.views?.find(matches) ?? snapshot.views?.find(matches);
+}
+
 export function expandedRequestFields(
   stream: StreamRequest,
   declared: DeclaredStream,
@@ -121,7 +137,7 @@ export function expandedRequestFields(
   allFieldsMarker = false,
 ): string[] {
   if (stream.view !== undefined) {
-    const view = snapshot.views?.find((v) => v.name === stream.view);
+    const view = findDeclaredView(declared, snapshot, stream.view);
     // An unresolvable view already failed above; treat it as empty here.
     return view ? view.fields.filter((f) => declared.fields.includes(f)) : [];
   }
@@ -461,7 +477,7 @@ function validateStreamRequest(
   }
 
   if (stream.view !== undefined) {
-    const view = snapshot.views?.find((v) => v.name === stream.view);
+    const view = findDeclaredView(declared, snapshot, stream.view);
     if (!view) {
       return fail(
         "unknown_view",
@@ -480,6 +496,14 @@ function validateStreamRequest(
   }
 
   if (stream.fields !== undefined) {
+    // A declaration that says fields selection is unsupported must refuse a
+    // fields parameter rather than silently honouring (or dropping) it.
+    if (declared.selection?.fields === false) {
+      return fail(
+        "unsupported_selection_parameter",
+        `stream '${stream.name}' does not support fields selection`,
+      );
+    }
     if (!Array.isArray(stream.fields)) {
       return fail(
         "invalid_request",
@@ -536,6 +560,14 @@ function validateStreamRequest(
   }
 
   if (stream.resources !== undefined) {
+    // Likewise for resources: declared unsupported means refused, not
+    // accepted and then ignored at resolution.
+    if (declared.selection?.resources === false) {
+      return fail(
+        "unsupported_selection_parameter",
+        `stream '${stream.name}' does not support resources selection`,
+      );
+    }
     if (!Array.isArray(stream.resources)) {
       return fail(
         "invalid_request",
@@ -683,9 +715,14 @@ export function validateSelectionRequest(
   }
 
   if (hasPreset) {
-    const preset = snapshot.selection_presets?.find(
-      (p) => p.name === request.selection_preset,
-    );
+    // Core L782: match on `id`; `name` is only a legacy fallback.
+    const preset =
+      snapshot.selection_presets?.find(
+        (p) => p.id === request.selection_preset,
+      ) ??
+      snapshot.selection_presets?.find(
+        (p) => p.name === request.selection_preset,
+      );
     if (!preset) {
       return fail(
         "unknown_preset",

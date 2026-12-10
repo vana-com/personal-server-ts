@@ -103,6 +103,13 @@ export interface ReviewStream {
   consent_time_content_may_exceed?: boolean;
   resources?: string[];
   /**
+   * Candidate reviews: the stream's frozen schema-required floor, the exact
+   * set resolution adds back to any narrowing. A surface keeps these fields
+   * selected and cannot offer to drop them. Bound into the review digest
+   * through the resolved stream, and retained in consent evidence.
+   */
+  required_fields?: string[];
+  /**
    * v0.2 consent-flow control. `optional` means the owner may remove this
    * stream; the surface must not present it as compulsory.
    */
@@ -571,6 +578,7 @@ export function buildConsentReview(
           ...(detail && { display_detail: detail }),
           instance_ids: s.instance_ids,
           fields: s.fields,
+          ...(s.required_fields && { required_fields: s.required_fields }),
           ...(s.time_constraint && {
             time_constraint: {
               ...s.time_constraint,
