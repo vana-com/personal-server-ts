@@ -166,12 +166,16 @@ describe("owner view declarations", () => {
           lifecycle: {
             read_state: "revoked",
             erasure: {
+              instruction_id: "i2",
+              effective_at: "2026-12-10T00:00:00.000Z",
               latest_stage: "exception_reported",
               stop_use_by: "2026-12-11T00:00:00.000Z",
               deletion_due_by: "2027-01-10T00:00:00.000Z",
               stages: {
                 requested_at: "2026-12-10T00:00:00.000Z",
+                sent_at: "2026-12-10T00:30:00.000Z",
                 receipt_reported: { reported_at: "2026-12-10T01:00:00.000Z", recorded_at: "2026-12-10T01:00:01.000Z" },
+                completion_reported: { reported_at: "2026-12-10T02:00:00.000Z", recorded_at: "2026-12-10T02:00:01.000Z" },
                 exceptions: [
                   { reported_at: "t", received_at: "t", retained_until: { kind: "date", value: "2027-02-01" } },
                 ],
@@ -188,7 +192,14 @@ describe("owner view declarations", () => {
         grantId: "g2",
         readState: "revoked",
         stage: "exception_reported",
+        instructionId: "i2",
+        acceptedAt: "2026-12-10T00:00:00.000Z",
+        effectiveAt: "2026-12-10T00:00:00.000Z",
+        firstReturnedAt: "2026-12-10T00:30:00.000Z",
         receipt: "2026-12-10T01:00:00.000Z",
+        receiptRecordedAt: "2026-12-10T01:00:01.000Z",
+        completionReportedAt: "2026-12-10T02:00:00.000Z",
+        completionRecordedAt: "2026-12-10T02:00:01.000Z",
         deletionDate: "2027-01-10T00:00:00.000Z",
         processingStopsBy: "2026-12-11T00:00:00.000Z",
         retainedUntil: { kind: "date", value: "2027-02-01" },
