@@ -557,12 +557,18 @@ export class OwnerPage {
    * `lockedIsOutcome`: a ticked, locked control the owner's choice would have to untick is returned on the review
    * (`review.locked`) and the review is read as the page shows it; without it that choice stops the case as a control the
    * page does not offer, as before.
+   *
+   * `routeWhenNotOffered`: a choice the page does not offer (it would untick a locked field, decline a required stream or
+   * add a field the page lacks) is returned as `unreachable`, so the caller makes the same choice on the server's JSON
+   * owner route and the server's own answer decides it. The page's lock is the page's rule, not the server's. A choice
+   * that sets an expiry, a language or representatives keeps its stop.
    */
   async open(
     parameters: Json,
     choice?: AuthorizationOwnerChoice,
     returnToApp = false,
-    lockedIsOutcome = false
+    lockedIsOutcome = false,
+    routeWhenNotOffered = false
   ): Promise<PageOutcome> {
     const pushed = pushedRequestFrom(parameters);
     if (!pushed.ok) {
@@ -593,7 +599,16 @@ export class OwnerPage {
       }
       const context = await browser.newContext({ viewport: { width: 1000, height: 1800 } });
       this.#open.push(context);
-      const outcome = await this.#read(context, account, pushed.body, requestUri, choice, returnToApp, lockedIsOutcome);
+      const outcome = await this.#read(
+        context,
+        account,
+        pushed.body,
+        requestUri,
+        choice,
+        returnToApp,
+        lockedIsOutcome,
+        routeWhenNotOffered
+      );
       if (outcome.kind === "review") {
         this.#reviews.set(parameters, outcome.review);
       }
@@ -613,7 +628,8 @@ export class OwnerPage {
     requestUri: string,
     choice: AuthorizationOwnerChoice | undefined,
     returnToApp: boolean,
-    lockedIsOutcome: boolean
+    lockedIsOutcome: boolean,
+    routeWhenNotOffered: boolean
   ): Promise<PageOutcome> {
     const redirectUri = request.redirect_uri as string;
     const accountOrigin = new URL(this.#config.accountOrigin).origin;
@@ -858,6 +874,14 @@ export class OwnerPage {
     if (unchosen ?? unchosenLock) {
       await context.close();
       this.#open.splice(this.#open.indexOf(context), 1);
+      const carriedByRoute =
+        choice !== undefined &&
+        choice.expiresAt === undefined &&
+        choice.language === undefined &&
+        choice.representativeSessions === undefined;
+      if (routeWhenNotOffered && carriedByRoute) {
+        return { kind: "unreachable", reason: `the page does not offer this choice: ${(unchosen ?? unchosenLock) as string}` };
+      }
       throw notOffered((unchosen ?? unchosenLock) as string);
     }
     if (choice?.streams !== undefined && Object.keys(choice.streams).length > 0) {

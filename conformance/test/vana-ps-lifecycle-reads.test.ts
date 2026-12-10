@@ -50,6 +50,12 @@ test("readAsRecipient names the grant and client only as the server's introspect
     assert.equal(served.grantId, "g1");
     assert.equal(served.clientId, "c1");
     assert.deepEqual(served.recordIds, ["r1", "r2"]);
+    // The read names the request as sent, so the suite can cite it as an exchange.
+    assert.deepEqual(served.request, {
+      method: "GET",
+      url: `${baseUrl}/v1/streams/s/records?limit=5`,
+      headerNames: ["authorization"],
+    });
     const refused = await readAsRecipient("ended", "c1");
     assert.equal(refused.status, 401);
     assert.equal(refused.grantId, undefined);
