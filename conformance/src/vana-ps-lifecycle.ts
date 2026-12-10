@@ -31,6 +31,7 @@ import { vanaClientRoster, vanaLifecycleReads } from "./vana-ps-lifecycle-reads.
 import { vanaLifecycleSeed, vanaOwnerNarrowing } from "./vana-w4-build-a.ts";
 import { stageSingleUseCode, storeSnapshotMembers } from "./vana-ps-store-restore-hook.ts";
 import { vanaErasureEvidence } from "./vana-w3-tail2.ts";
+import { vanaOwnerHistory } from "./vana-w5-hist.ts";
 
 const CLOCK =
   "A separate, launcher-built Personal Server with a code-only clock. The current launch did not supply the disposable clock boot.";
@@ -624,8 +625,9 @@ function fixtureFor(process: VanaClockProcess, config: VanaPsConfig & { readonly
         throw stop.control("lifecycleDeployment.open.securityRevoke", "The server serves no owner route that ends a grant for security, so there is no security review to read.");
       return { grants: action === "decommission" ? await decommissionRows(grantIds) : await ownerRows(action, grantIds) };
     },
-    // No ownerHistory projection: the product history endpoint reports currency and pending
-    // actions, not an independent per-grant instruction ledger or a security-ending view.
+    // The owner-history readback the server serves in the suite's own reading (vana-w5-hist.ts); each readback it
+    // cannot serve names the exact missing route.
+    ownerHistory: vanaOwnerHistory({ baseUrl: process.baseUrl, stream: stream.name }),
     // Operator controls: stop, replace the whole data directory with a whole backup taken while stopped, start (vana-ps-store-restore-hook.ts).
     ...storeSnapshotMembers(process),
     stageSingleUseCode: stageSingleUseCode({
