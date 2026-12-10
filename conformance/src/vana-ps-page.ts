@@ -716,7 +716,7 @@ export class OwnerPage {
         if (ended === undefined) {
           const shownError = await page.evaluate(pageErrorInPage, undefined).catch(() => null);
           if (shownError && shownError.text !== errorBefore?.text) {
-            ended = await this.#endOnPageError(page, shownError, landedAt, decisionSeen ?? reviewRefusal);
+            ended = await this.#endOnPageError(page, shownError, landedAt, decisionSeen ?? reviewRefusal, () => decisionAnswer);
           }
         }
       }
@@ -761,7 +761,8 @@ export class OwnerPage {
     page: Page,
     shown: { code: string; testid: string; text: string },
     landedAt: Promise<PageDecision>,
-    seen: string | undefined
+    seen: string | undefined,
+    answer: () => { body: string; request: AnsweredRequest; status: number } | undefined
   ): Promise<PageDecision> {
     const detail = `${shown.text}${seen ? ` [the Account route answered ${seen}]` : ""}`;
     const back = page.locator('[data-testid="pdpp-consent-refusal-return"]');
@@ -769,6 +770,21 @@ export class OwnerPage {
       await back.click().catch(() => undefined);
       const sent = await Promise.race([landedAt, page.waitForTimeout(5000).then(() => undefined)]);
       return sent ?? { kind: "refused", reason: `the page showed the Personal Server's refusal (${detail}) and "Return to the app" did not send the owner on` };
+    }
+    if (shown.code === "stale_review") {
+      // The server answered the approval 409 stale_review and the page showed it: that is the product's answer, with the
+      // approval request it came on.
+      for (let wait = 0; wait < 8 && answer() === undefined; wait += 1) {
+        // biome-ignore lint/performance/noAwaitInLoops: the page's answer body is still being read
+        await page.waitForTimeout(250);
+      }
+      const answered = answer();
+      return {
+        kind: "answered",
+        status: answered?.status ?? 409,
+        body: answered?.body ?? JSON.stringify({ error: "stale_review" }),
+        ...(answered ? { request: answered.request } : {}),
+      };
     }
     return { kind: "refused", reason: `the page stopped on its own error (${shown.code}) with no way back to the app: ${detail}` };
   }
