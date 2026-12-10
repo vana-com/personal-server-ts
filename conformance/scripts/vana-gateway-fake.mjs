@@ -6,11 +6,16 @@
 // This fake lists the server under test for any owner, and nothing else. It is not Account and not a Gateway: the
 // run needs one answer, and a real Gateway would need a registered server and a network.
 //
-//   node vana-gateway-fake.mjs <port> <server origin>
+// A case that runs on a disposable server fronted by this Account adds that server's origin, one per line, to the
+// optional origins file; the fake lists every origin in the file next to the server under test. The file is read on
+// each request, so a server added or removed while the run goes on shows at once.
+//
+//   node vana-gateway-fake.mjs <port> <server origin> [origins file]
 
+import { readFileSync } from "node:fs";
 import { createServer } from "node:http";
 
-const [, , portArg, serverUrl] = process.argv;
+const [, , portArg, serverUrl, originsFile] = process.argv;
 const port = Number(portArg);
 if (!Number.isInteger(port) || port <= 0 || !serverUrl) {
   process.stderr.write("usage: vana-gateway-fake.mjs <port> <server origin>\n");
@@ -18,12 +23,24 @@ if (!Number.isInteger(port) || port <= 0 || !serverUrl) {
 }
 const addedAt = new Date().toISOString();
 
+function listedOrigins() {
+  let more = [];
+  if (originsFile) {
+    try {
+      more = readFileSync(originsFile, "utf8").split("\n").map((line) => line.trim()).filter(Boolean);
+    } catch {
+      // No file yet: only the server under test is listed.
+    }
+  }
+  return [...new Set([serverUrl, ...more])];
+}
+
 createServer((request, response) => {
   const url = new URL(request.url ?? "/", "http://gateway.invalid");
   if (request.method === "GET" && url.pathname === "/v1/servers") {
     const ownerAddress = url.searchParams.get("owner") ?? "";
     response.writeHead(200, { "content-type": "application/json" });
-    response.end(JSON.stringify({ active: [{ ownerAddress, serverUrl, addedAt }] }));
+    response.end(JSON.stringify({ active: listedOrigins().map((origin) => ({ ownerAddress, serverUrl: origin, addedAt })) }));
     return;
   }
   response.writeHead(404, { "content-type": "application/json" });

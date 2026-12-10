@@ -186,7 +186,7 @@ cmd_up() {
   if [ -s "$STATE_DIR/gateway.pid" ] && kill -0 "$(cat "$STATE_DIR/gateway.pid")" 2>/dev/null; then
     log "Gateway fake already running (pid $(cat "$STATE_DIR/gateway.pid"))"
   else
-    setsid node "$HERE/vana-gateway-fake.mjs" "$GATEWAY_PORT" "http://127.0.0.1:$PS_PORT" \
+    setsid node "$HERE/vana-gateway-fake.mjs" "$GATEWAY_PORT" "http://127.0.0.1:$PS_PORT" "$STATE_DIR/gateway-origins" \
       >"$STATE_DIR/gateway.log" 2>&1 </dev/null &
     echo $! >"$STATE_DIR/gateway.pid"
   fi
@@ -244,6 +244,7 @@ cmd_env() {
   [ -s "$STATE_DIR/session-token" ] || die "no Account session; run \`scripts/vana-account.sh up\` first."
   printf 'export PDPP_VANA_ACCOUNT_URL=%q\n' "http://127.0.0.1:$ACCOUNT_PORT"
   printf 'export PDPP_VANA_ACCOUNT_SESSION=%q\n' "$(cat "$STATE_DIR/session-token")"
+  printf 'export PDPP_VANA_GATEWAY_ORIGINS_FILE=%q\n' "$STATE_DIR/gateway-origins"
 }
 
 cmd_stop() {
@@ -260,7 +261,7 @@ cmd_stop() {
     rm -rf "$PDPP_VANA_ACCOUNT_CHECKOUT/apps/account-slot-$SLOT"
   fi
   docker rm -f "$CONTAINER" >/dev/null 2>&1 || true
-  rm -f "$STATE_DIR/session-token"
+  rm -f "$STATE_DIR/session-token" "$STATE_DIR/gateway-origins"
   log "stopped"
 }
 
