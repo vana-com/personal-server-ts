@@ -8,7 +8,7 @@ import { mkdtemp, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { launchVanaClockProcess } from "../src/vana-ps-clock-process.ts";
+import { accessTokenTtlSecondsFrom, launchVanaClockProcess } from "../src/vana-ps-clock-process.ts";
 import { startRecordingProxy } from "../src/vana-ps-recording-proxy.ts";
 
 type ClockHost = NonNullable<Parameters<typeof launchVanaClockProcess>[1]>;
@@ -254,4 +254,38 @@ test("the run's owner key reaches the fixture's boot, and without one the boot g
   const plain = await launchVanaClockProcess("/synthetic/boot.mts", watching);
   assert.deepEqual(envs.map((env) => env.PDPP_CLOCK_OWNER_KEY), ["0xrun-owner", "0xrun-owner", undefined]);
   await Promise.all([keyed.close(), plain.close()]);
+});
+
+test("the access-token lifetime is one setting: unset it is the product default and no boot names it, set it reaches every boot", async () => {
+  const seen = async (launchConfig: Parameters<typeof launchVanaClockProcess>[2]) => {
+    const inert = inertHost();
+    const lifetimes: Array<string | undefined> = [];
+    const host: ClockHost = {
+      ...inert.host,
+      launch: (boot, dir, origin, env) => {
+        lifetimes.push(env.PDPP_CLOCK_ACCESS_TOKEN_TTL_SECONDS);
+        return inert.host.launch(boot, dir, origin, env);
+      },
+    };
+    const proc = await launchVanaClockProcess("/synthetic/boot.mts", host, launchConfig);
+    try {
+      await proc.restart();
+      return { seconds: proc.accessTokenTtlSeconds, lifetimes };
+    } finally {
+      await proc.close();
+    }
+  };
+  const unset = process.env.PDPP_VANA_ACCESS_TOKEN_TTL_SECONDS;
+  delete process.env.PDPP_VANA_ACCESS_TOKEN_TTL_SECONDS;
+  try {
+    assert.deepEqual(await seen({}), { seconds: 3600, lifetimes: [undefined, undefined] });
+    assert.deepEqual(await seen({ accessTokenTtlSeconds: 120 }), { seconds: 120, lifetimes: ["120", "120"] });
+    process.env.PDPP_VANA_ACCESS_TOKEN_TTL_SECONDS = "120";
+    assert.deepEqual(await seen({}), { seconds: 120, lifetimes: ["120", "120"] });
+    assert.equal(accessTokenTtlSecondsFrom({ PDPP_VANA_ACCESS_TOKEN_TTL_SECONDS: "" }), undefined);
+    assert.throws(() => accessTokenTtlSecondsFrom({ PDPP_VANA_ACCESS_TOKEN_TTL_SECONDS: "1.5" }));
+  } finally {
+    if (unset === undefined) delete process.env.PDPP_VANA_ACCESS_TOKEN_TTL_SECONDS;
+    else process.env.PDPP_VANA_ACCESS_TOKEN_TTL_SECONDS = unset;
+  }
 });

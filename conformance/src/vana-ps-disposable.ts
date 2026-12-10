@@ -77,6 +77,10 @@ export const DISPOSABLE_DECLARATION_CASES: ReadonlySet<string> = new Set([
   "AS-13a/authorization-family-resolved-views-and-frozen-sort",
   "8.L2014c/owner-list-follows-remaining-bindings",
   "RS-23b/client-and-owner-reference-visibility-at-sync-horizons",
+  // RS-32: the staged current schema and the denial that precedes it. The record server answers from the declarations it
+  // loaded at boot, so a case that stages a declaration needs the publish and restart.
+  "RS-32/staged-current-schema-does-not-affect-denial",
+  "RS-32/field-denial-precedes-source-schema-and-record-reads",
 ]);
 
 const urlOf = (input: Parameters<Fetch>[0]): string =>

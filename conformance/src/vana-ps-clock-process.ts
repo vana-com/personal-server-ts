@@ -15,6 +15,24 @@ interface Ready {
   readonly sourceId: string;
 }
 
+/** The access-token lifetime a Personal Server issues when its configuration names none (tokens.ts DEFAULT_ACCESS_TOKEN_TTL_SECONDS). */
+export const DEFAULT_ACCESS_TOKEN_TTL_SECONDS = 3600;
+
+/**
+ * The one setting that chooses how long the disposable server's access tokens last: PDPP_VANA_ACCESS_TOKEN_TTL_SECONDS.
+ * Unset, the server runs as shipped (3600 s) and is given no lifetime. Set (120 for a product that reads
+ * `pdpp.accessTokenTtlSeconds`, fix #969), the server is configured with it and the cases wait for that real lifetime.
+ * Set it only for a product that reads the key: an older product ignores it, and the wait would end before its tokens do.
+ */
+export function accessTokenTtlSecondsFrom(env: NodeJS.ProcessEnv): number | undefined {
+  const raw = env.PDPP_VANA_ACCESS_TOKEN_TTL_SECONDS;
+  if (raw === undefined || raw === "") return undefined;
+  const seconds = Number(raw);
+  if (!Number.isSafeInteger(seconds) || seconds <= 0)
+    throw new Error("PDPP_VANA_ACCESS_TOKEN_TTL_SECONDS must be a positive whole number of seconds");
+  return seconds;
+}
+
 export interface ClockBootConfig {
   readonly grantLifetimeSeconds?: number;
 }
@@ -31,11 +49,15 @@ export interface ClockLaunchConfig {
    * for the run's owner (Vana Account's page) signs for the fixture's owner too. Without it the launcher makes a key.
    */
   readonly ownerKey?: string;
+  /** Access-token lifetime to configure, in seconds. Omitted: PDPP_VANA_ACCESS_TOKEN_TTL_SECONDS, else the server's own default. */
+  readonly accessTokenTtlSeconds?: number;
 }
 
 export interface VanaClockProcess extends Ready {
   /** The proxy in front of the server. `baseUrl` is its origin, which is also the origin the server publishes. */
   readonly proxy: RecordingProxy;
+  /** How long this server's access tokens last: the configured lifetime, or the product default when none is configured. */
+  readonly accessTokenTtlSeconds: number;
   /** Operator lifetime for the current boot, or undefined when it uses the launcher default. */
   readonly grantLifetimeSeconds?: number | undefined;
   now(): number;
@@ -116,6 +138,7 @@ export async function launchVanaClockProcess(
   let cleanup: Promise<void> | undefined;
   let ready: Ready | undefined;
   let bootedGrantLifetimeSeconds: number | undefined;
+  const configuredTtl = launchConfig.accessTokenTtlSeconds ?? accessTokenTtlSecondsFrom(process.env);
 
   const stopChild = async (message: string, grace: number): Promise<void> => {
     if (!(child && childClosed)) return;
@@ -146,6 +169,8 @@ export async function launchVanaClockProcess(
     const env: NodeJS.ProcessEnv = { HOME: state, PATH: process.env.PATH ?? "" };
     if (launchConfig.operatorToken) env.PDPP_CLOCK_OPERATOR_TOKEN = launchConfig.operatorToken;
     if (launchConfig.ownerKey) env.PDPP_CLOCK_OWNER_KEY = launchConfig.ownerKey;
+    // Every boot of the fixture, restarts included, keeps the one configured token lifetime.
+    if (configuredTtl !== undefined) env.PDPP_CLOCK_ACCESS_TOKEN_TTL_SECONDS = String(configuredTtl);
     if (config?.grantLifetimeSeconds !== undefined)
       env.PDPP_CLOCK_GRANT_LIFETIME_SECONDS = String(config.grantLifetimeSeconds);
     const proc = host.launch(bootPath, state, proxy!.url, env);
@@ -185,6 +210,7 @@ export async function launchVanaClockProcess(
       get clientId() { return ready!.clientId; },
       get redirectUri() { return ready!.redirectUri; },
       get sourceId() { return ready!.sourceId; },
+      accessTokenTtlSeconds: configuredTtl ?? DEFAULT_ACCESS_TOKEN_TTL_SECONDS,
       get grantLifetimeSeconds() { return bootedGrantLifetimeSeconds; },
       now: Date.now,
       restart: (whileStopped, config) => {

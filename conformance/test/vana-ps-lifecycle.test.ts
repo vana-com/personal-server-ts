@@ -168,3 +168,29 @@ test("single-use observations keep the ordinary ending and a separate token dead
   );
   assert.deepEqual(boots, []);
 });
+
+test("the fixture names the server's access-token lifetime and lets a case wait that long, and no longer", async () => {
+  const fixtureWith = async (accessTokenTtlSeconds: number) => {
+    const fake = {
+      baseUrl: "http://127.0.0.1:1", ownerBootstrapToken: "boot-1", clientId: "c", redirectUri: "https://example.invalid/cb",
+      sourceId: "https://example.invalid/source", now: Date.now, accessTokenTtlSeconds, close: async () => {}, restart: async () => {},
+    };
+    const fixtures = vanaClockFixtures("/synthetic/boot.mts", {
+      baseUrl: "http://127.0.0.1:1", clientId: "c", redirectUri: "https://example.invalid/cb", sourceId: "s",
+      streams: [{ name: "s", fields: [], primaryKey: [] }],
+    } as never, async () => fake as never);
+    return { fixture: await fixtures.openOwner(), fixtures };
+  };
+  const short = await fixtureWith(120);
+  const shipped = await fixtureWith(3600);
+  try {
+    assert.equal(short.fixture.lifetimes?.accessTokenSeconds, 120);
+    assert.equal(shipped.fixture.lifetimes?.accessTokenSeconds, 3600);
+    // The wait is real: an instant beyond the lifetime plus the allowance is refused, not shortened or moved.
+    await assert.rejects(short.fixture.advanceTo(Date.now() + 200_000), stoppedWith("control:lifecycleDeployment.open.advanceTo"));
+    await assert.rejects(shipped.fixture.advanceTo(Date.now() + 3_700_000), stoppedWith("control:lifecycleDeployment.open.advanceTo"));
+  } finally {
+    await short.fixtures.close();
+    await shipped.fixtures.close();
+  }
+});
