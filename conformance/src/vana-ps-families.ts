@@ -269,7 +269,9 @@ async function openSession(
   if (opened.status === 201 && typeof session?.session_id === "string") {
     sessions.set(session.session_id, {
       parameters,
-      source: recoverySource ?? (named === null || requested === undefined ? config.sourceId : requested),
+      // The review mints its owner token again for the source the request names, even when no token could be minted when the
+      // session opened (after the owner's eligibility changed): a token for the deployment's source is refused for it.
+      source: recoverySource ?? requested ?? config.sourceId,
     });
   }
   return opened;
@@ -509,16 +511,37 @@ const ownerPageRefusals = new WeakMap<object, { reason: string; url: string }>()
  * opened is read beside it, and any difference between the two is kept in pages/index.json.
  */
 function ownerReview(config: VanaFamilyConfig, http: Fetch, sessions: SessionSources) {
-  const json = jsonOwnerReview(config, http, sessions);
+  const followed = ownerReviewOrReturn(config, http, sessions);
   return async (location: string, choice?: AuthorizationOwnerChoice): Promise<AuthorizationReview | null> => {
+    const reached = await followed(location, choice, false);
+    // Only a caller that asked to follow the page's "Return to the app" is given the callback answer.
+    return reached instanceof Response ? null : reached;
+  };
+}
+
+/**
+ * The same review, and, when the owner's page shows no review but offers "Return to the app", the callback the client's
+ * browser lands on if it takes it (a Response: the client's terminal answer). `followRefusal` asks for that.
+ */
+function ownerReviewOrReturn(config: VanaFamilyConfig, http: Fetch, sessions: SessionSources) {
+  const json = jsonOwnerReview(config, http, sessions);
+  return async (
+    location: string,
+    choice: AuthorizationOwnerChoice | undefined,
+    followRefusal: boolean
+  ): Promise<AuthorizationReview | Response | null> => {
     const entrySession = sessionOf(new URL(location));
     const opened = sessions.get(entrySession);
     const page = config.page;
     if (!(page && opened)) {
       return json(location, choice);
     }
-    const outcome = await page.open(opened.parameters, choice);
+    const outcome = await page.open(opened.parameters, choice, followRefusal);
     if (outcome.kind === "unreachable") {
+      if (outcome.returned !== undefined) {
+        page.note({ path: "page", entrySession, decision: `the page showed no review and "Return to the app" sent the browser to the app (${outcome.reason})` });
+        return new Response(null, { status: 302, headers: { location: outcome.returned } });
+      }
       page.note({ path: "json-fallback", entrySession, reason: outcome.reason });
       return json(location, choice);
     }
@@ -939,6 +962,7 @@ function authorizationFamily(
   };
   const authorizationEndpoint = `${config.baseUrl}/pdpp/v1/authorize`;
   const review = ownerReview(config, http, sessions);
+  const followedReview = ownerReviewOrReturn(config, http, sessions);
   // The responses of the step this family plays, with the exchange really sent for each.
   const played = new WeakMap<Response, string>();
   const playEntry = async (request: Request): Promise<Response> => {
@@ -1007,6 +1031,7 @@ function authorizationFamily(
         "A client-reachable authorization entry in the assessed deployment: the advertised authorization_endpoint serves no client GET, and Vana's production entry, Context Gateway, is outside this deployment",
     },
     review: (location, choice) => review(location, choice),
+    observeReviewEntry: (location) => followedReview(location, undefined, true),
     ...(config.operatorToken
       ? {
           declarations: {
