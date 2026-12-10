@@ -1326,6 +1326,32 @@ export function vanaSelectionFixture(
     if (!instanceId) {
       return null;
     }
+    // The server's own answer to which stored connection each of the client's handles names: the owner introspects the
+    // token it just issued (`pdpp_instance_bindings`). Nothing is mapped by position or by what the request said.
+    const introspectedBindings = async (
+      clientId: string,
+      tokenBody: unknown
+    ): Promise<NonNullable<SelectionDecision["instanceBindings"]>> => {
+      const record = (value: unknown): Record<string, unknown> =>
+        typeof value === "object" && value !== null && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
+      const accessToken = record(tokenBody).access_token;
+      const details = record(tokenBody).authorization_details;
+      const grantId = record(record((Array.isArray(details) ? details : [])[0]).grant).grant_id;
+      if (typeof accessToken !== "string" || typeof grantId !== "string") return [];
+      const owner = await ownerBearer(config, http, FIXTURE.source);
+      const response = await http(`${config.baseUrl}/pdpp/v1/introspect`, {
+        method: "POST",
+        headers: { authorization: `Bearer ${owner}`, "content-type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams({ token: accessToken }).toString(),
+      });
+      const rows = record(await response.json().catch(() => undefined)).pdpp_instance_bindings;
+      return (Array.isArray(rows) ? rows : []).flatMap((row) => {
+        const { stream, instance_id: handle, rs_instance: stored } = record(row);
+        return typeof stream === "string" && typeof handle === "string" && typeof stored === "string"
+          ? [{ authority: "rs-enforcement" as const, clientHandle: handle, clientId, grantId, ownerInstanceId: stored, sourceId: FIXTURE.source, stream }]
+          : [];
+      });
+    };
     return {
       clientId: config.clientId,
       declarationAcceptance: VANA_DECLARATION_ACCEPTANCE,
@@ -1457,13 +1483,14 @@ export function vanaSelectionFixture(
                       code_verifier: verifier,
                     }).toString(),
                   });
-                  return {
-                    outcome: await outcomeOf(token, {
-                      method: "POST",
-                      url: `${config.baseUrl}/pdpp/v1/token`,
-                      headerNames: ["content-type"],
-                    }),
-                  };
+                  const tokenBody: unknown = await token.clone().json().catch(() => undefined);
+                  const tokenOutcome = await outcomeOf(token, {
+                    method: "POST",
+                    url: `${config.baseUrl}/pdpp/v1/token`,
+                    headerNames: ["content-type"],
+                  });
+                  const instanceBindings = await introspectedBindings(askedClientId, tokenBody);
+                  return { outcome: tokenOutcome, ...(instanceBindings.length > 0 ? { instanceBindings } : {}) };
                 },
               },
             };
