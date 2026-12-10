@@ -156,6 +156,7 @@ export function createVanaTarget(configPath: string, env: NodeJS.ProcessEnv = pr
     ...(identityClients ? { identityClients } : {}),
     ...(accountOrigin && accountSession ? { account: { origin: accountOrigin, sessionCookie: accountSession } } : {}),
     ...(page ? { page, logoHost } : {}),
+    ...(env.PDPP_VANA_PAGE_DIR ? { artifactDir: env.PDPP_VANA_PAGE_DIR } : {}),
   });
   const setup = adapter.setup.bind(adapter);
   // The resources family seeds its fixture through the server's routes once, before any case runs.

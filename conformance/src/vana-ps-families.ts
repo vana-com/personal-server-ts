@@ -85,6 +85,8 @@ export interface VanaFamilyConfig {
   readonly page?: OwnerPage;
   /** The run's listener on the logo host a client's logo_uri names (src/vana-creg3-logo.ts). */
   readonly logoHost?: LogoHostRecorder;
+  /** The run's artifact directory (the page directory); the logo host listener's log is written there. */
+  readonly artifactDir?: string;
   readonly purposeCode: string;
   readonly redirectUri: string;
   readonly sourceId: string;
@@ -1431,6 +1433,7 @@ export function vanaFamiliesWithSetup(
         ...(config.operatorToken ? { operatorToken: config.operatorToken } : {}),
         page: config.page,
         ...(config.logoHost ? { logoHost: config.logoHost } : {}),
+        ...(config.artifactDir ? { artifactDir: config.artifactDir } : {}),
         purposeCode: config.purposeCode,
         redirectUri: config.redirectUri,
         review: ownerReview(config, http, sessions),

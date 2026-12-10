@@ -26,3 +26,19 @@ test("the logo host recorder names an https loopback origin and counts each conn
     await recorder.close();
   }
 });
+
+test("a fetch from the run to the https loopback origin registers as one counted connection, then the log keeps it", async () => {
+  const recorder = startLogoHostRecorder();
+  try {
+    const origin = await recorder.origin();
+    assert.equal(recorder.hits(), 0);
+    const control = await recorder.control();
+    assert.equal(control.hits, 1);
+    assert.equal(recorder.hits(), 1);
+    assert.equal(recorder.connections().length, 1);
+    assert.ok(Date.parse(control.at) >= Date.parse(recorder.startedAt() ?? ""));
+    assert.ok(origin.startsWith("https://127.0.0.1:"));
+  } finally {
+    await recorder.close();
+  }
+});
