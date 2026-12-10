@@ -60,6 +60,20 @@ export function vanaErasureEvidence(ownerGet: (path: string) => Promise<PdppResp
           request: { method: answered.evidence.request.method, url: answered.evidence.request.url },
         });
       }
+      // The history route serves the product's own durability words (`durability_statement`, an array of strings) and,
+      // while history is not current, `statement`. They are returned as served, for a reader to judge.
+      const history = object(replies[surfaces.indexOf("/pdpp/v1/owner/lifecycle/history")]?.json);
+      const words = (value: unknown): readonly string[] | undefined =>
+        Array.isArray(value) && value.length > 0 && value.every((line) => typeof line === "string")
+          ? (value as string[])
+          : typeof value === "string" && value !== ""
+            ? [value]
+            : undefined;
+      const prose = words(history.durability_statement);
+      if (prose) {
+        const pending = words(history.statement);
+        return { ownerSurfacesRead: surfaces, prose, ...(pending && { pending }) };
+      }
       return replies.some((reply) => /durab/iu.test(JSON.stringify(reply.json)))
         ? null
         : { absent: true, ownerSurfacesRead: surfaces };
