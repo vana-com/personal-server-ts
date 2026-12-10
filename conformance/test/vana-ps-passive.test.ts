@@ -148,3 +148,44 @@ test("reading another section, or none, hands no exchanges to the case", async (
   );
   assert.equal("evidence" in result ? result.evidence : undefined, undefined);
 });
+
+test("a withheld-record case gets only its own trial's exchanges, the next session's reads marked", async () => {
+  const { http: base } = server(204);
+  let counter = 0;
+  const http = (async (input: string | URL, init?: RequestInit) => {
+    const url = new URL(String(input));
+    if ((init?.method ?? "GET") === "GET" && url.pathname.endsWith("/records")) {
+      const more = !url.searchParams.has("cursor");
+      counter += 1;
+      return Response.json(
+        { object: "list", data: [{ object: "record", id: more ? "withheld-a-deleted" : "withheld-b-deleted", instance_id: "conn_1", stream: "operator_mutable", data: {} }], has_more: more, ...(more ? { next_cursor: `c${counter}` } : { next_changes_since: `t${counter}` }) },
+        { headers: { "pdpp-version": "0.1" } }
+      );
+    }
+    return base(input, init);
+  }) as typeof fetch;
+  const passive = vanaPassiveOperatorEvidence(
+    { baseUrl: BASE, ownerBootstrapToken: "boot" },
+    noSeed,
+    () => Promise.resolve(fixture()),
+    http
+  );
+  await passive.capture();
+  const adapter = { targetId: "fake", targetVersion: "0", baseUrl: BASE, roles: ["resource-server"] } as unknown as TargetAdapter;
+  const result = await runCase(
+    {
+      caseId: "RS-7/passive-withheld",
+      requirementId: "RS-7",
+      assertion: "test double",
+      run: async () => {
+        await passive.read("withheldRecord", "deleted");
+        return pass();
+      },
+    },
+    makeContext(adapter, [])
+  );
+  const rows = (result.evidence ?? []) as readonly { appended?: boolean; request: { url: string } }[];
+  const deciding = rows.filter((row) => row.appended !== true);
+  assert.ok(deciding.length > 0, "the next session's reads decide");
+  assert.ok(rows.some((row) => row.appended === true), "earlier sessions are context");
+});
