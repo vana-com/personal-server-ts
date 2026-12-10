@@ -25,11 +25,18 @@ import { launchVanaClockProcess, type VanaClockProcess } from "./vana-ps-clock-p
 type Fetch = typeof fetch;
 
 /**
+ * AS-22a, AS-22b and 5.R798-2 publish an accepted control and several refused or invalid declarations, so nothing they
+ * publish may reach the measured server. The case only reads the product's answer to each publish: no restart.
+ */
+const AS22_CASE = "AS-22a/authorization-family-closed-declaration-enums-and-languages";
+
+/**
  * Cases whose disposable server takes a published declaration without a restart: a declaration reaches owner review and
  * issuance at once, and the case keeps an owner session open across the publish, which a restart would end.
  */
 export const DISPOSABLE_NO_RESTART_CASES: ReadonlySet<string> = new Set([
   "AS-16a/authorization-family-retained-declaration-through-issuance",
+  AS22_CASE,
 ]);
 
 /** The cases that publish a declaration and read the change in effect (legacy case ids and family case ids). */
@@ -40,6 +47,7 @@ export const DISPOSABLE_DECLARATION_CASES: ReadonlySet<string> = new Set([
   "RS-7/owner-sync-eligibility-follows-session-fields-and-view",
   "7-1387-5/read-follows-issued-fields-after-preset-change",
   "AS-16a/authorization-family-retained-declaration-through-issuance",
+  AS22_CASE,
 ]);
 
 const urlOf = (input: Parameters<Fetch>[0]): string =>

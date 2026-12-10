@@ -51,3 +51,20 @@ test("after a restart the previous boot credential is replaced by the current on
   await wrapped("http://127.0.0.1:9999/x", { headers: { authorization: "Bearer boot-1" } });
   assert.deepEqual(log, ["GET http://127.0.0.1:4100/x Bearer boot-2", "GET http://127.0.0.1:9999/x Bearer boot-1"]);
 });
+
+test("AS-22a, AS-22b and 5.R798-2 run on the disposable server, which is not restarted after their publishes", async () => {
+  const { DISPOSABLE_DECLARATION_CASES, DISPOSABLE_NO_RESTART_CASES, vanaDisposableTarget } = await import("../src/vana-ps-disposable.ts");
+  const id = "AS-22a/authorization-family-closed-declaration-enums-and-languages";
+  assert.ok(DISPOSABLE_DECLARATION_CASES.has(id));
+  assert.ok(DISPOSABLE_NO_RESTART_CASES.has(id));
+  const target = vanaDisposableTarget({
+    bootPath: "unused",
+    configPath: "unused",
+    env: {},
+    operatorToken: "op",
+    create: () => {
+      throw new Error("not opened");
+    },
+  });
+  assert.equal(target.matches(id), true);
+});
