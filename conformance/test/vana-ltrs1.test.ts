@@ -32,7 +32,7 @@ async function run(
     });
   }) as typeof fetch;
   try {
-    const hook = vanaLtrs1ExpireSyncCursor({ baseUrl: BASE, sourceId: SOURCE, ownerToken: async () => owner });
+    const { expireSyncCursor: hook } = vanaLtrs1ExpireSyncCursor({ baseUrl: BASE, sourceId: SOURCE, ownerToken: async () => owner });
     const retired = await hook("top_artists", "cs_token");
     return { retired, calls };
   } finally {

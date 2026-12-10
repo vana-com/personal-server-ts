@@ -28,8 +28,8 @@ export function vanaLtrs1ExpireSyncCursor(target: {
   readonly baseUrl: string;
   readonly sourceId: string;
   readonly ownerToken: () => Promise<string | null>;
-}): NonNullable<TargetAdapter["expireSyncCursor"]> {
-  return async (): Promise<boolean> => {
+}): { expireSyncCursor: NonNullable<TargetAdapter["expireSyncCursor"]> } {
+  const expireSyncCursor: NonNullable<TargetAdapter["expireSyncCursor"]> = async (): Promise<boolean> => {
     const owner = await target.ownerToken();
     if (!owner) return false;
     const listed = await request(target.baseUrl, "/pdpp/connections", {
@@ -49,4 +49,5 @@ export function vanaLtrs1ExpireSyncCursor(target: {
     }
     return false;
   };
+  return { expireSyncCursor };
 }
