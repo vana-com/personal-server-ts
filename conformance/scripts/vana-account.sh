@@ -136,6 +136,10 @@ authorize_probe() {
 # resolution and the workspace root stay the same) holding a real copy of apps/account's entries, with `node_modules`
 # linked and `.next` its own. The source must be a copy: Turbopack finds app routes by walking real directories, and
 # through a linked `src` it finds none, so every route answers 404 (seen on Next.js 16.3.4).
+# The slot is rebuilt from scratch on every start: a directory left or copied in from another checkout would keep a
+# `node_modules` link into that checkout (Turbopack then refuses it: "points out of the filesystem root") and stale
+# source copies from another commit. One slot number has one user at a time (the host's per-slot lock), and the
+# teardown in cmd_stop already removes the whole directory, so nothing is lost by removing it here.
 account_app_dir() {
   local app="$1/apps/account" slot_dir entry name
   if [ -z "$SLOT" ]; then
@@ -144,12 +148,12 @@ account_app_dir() {
   fi
   case "$SLOT" in *[!0-9A-Za-z_-]*) die "PDPP_VANA_ACCOUNT_SLOT must be letters, digits, _ or -." ;; esac
   slot_dir="$1/apps/account-slot-$SLOT"
+  rm -rf "$slot_dir"
   mkdir -p "$slot_dir"
   for entry in "$app"/* "$app"/.[!.]*; do
     [ -e "$entry" ] || [ -L "$entry" ] || continue
     name="$(basename "$entry")"
     [ "$name" != .next ] || continue
-    if [ -e "$slot_dir/$name" ] || [ -L "$slot_dir/$name" ]; then continue; fi
     if [ "$name" = node_modules ]; then ln -s "$entry" "$slot_dir/$name"; else cp -R "$entry" "$slot_dir/$name"; fi
   done
   printf '%s\n' "$slot_dir"
