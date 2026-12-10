@@ -471,6 +471,20 @@ export function purposeRefusalReason(
   return carriedDescription ? "registry-membership" : "other";
 }
 
+/** Closers for what a run opened beside the server; the adapter's teardown runs them once. */
+const teardownHooks: Array<() => Promise<void>> = [];
+export function onVanaTeardown(close: () => Promise<void>): void {
+  teardownHooks.push(close);
+}
+
+/** The product's refusal of a grant journey: the step, HTTP status, error code and request, as the product answered. */
+export interface GrantRefusal {
+  readonly step: "authorize" | "approve";
+  readonly status: number;
+  readonly code?: string;
+  readonly request: CapturedRequest;
+}
+
 export class VanaPsAdapter implements TargetAdapter {
   readonly targetId: string;
   readonly targetVersion: string;
@@ -608,8 +622,13 @@ export class VanaPsAdapter implements TargetAdapter {
   }
 
   async teardown(): Promise<void> {
-    // The suite did not create this server and does not tear it down.
-    await Promise.resolve();
+    // The suite did not create this server and does not tear it down. What a run opened beside it (a public document
+    // tunnel for hosted client identities) is closed here, however the case that opened it ended.
+    const closing = teardownHooks.splice(0);
+    for (const close of closing) {
+      // biome-ignore lint/performance/noAwaitInLoops: closers run one after another so one failing does not hide the rest.
+      await close().catch(() => undefined);
+    }
   }
 
   /** Mint an owner token. How the owner authenticates is out of Core's scope. */
@@ -643,6 +662,7 @@ export class VanaPsAdapter implements TargetAdapter {
       redirectUri: this.config.redirectUri,
     }
   ): Promise<StagedApproval | null> {
+    this.lastGrantRefusal = undefined;
     const owner = await this.ownerToken();
     if (!owner) {
       return null;
@@ -655,6 +675,15 @@ export class VanaPsAdapter implements TargetAdapter {
       body: JSON.stringify(await this.authorizeBody(wanted, client)),
     });
     if (authorized.status !== 201) {
+      // The product's own answer to the request, kept so a caller that needs to show it can (issueGrantOrRefusal).
+      const refused: unknown = await authorized.json().catch(() => undefined);
+      const code = (refused as { error?: unknown } | undefined)?.error;
+      this.lastGrantRefusal = {
+        step: "authorize",
+        status: authorized.status,
+        ...(typeof code === "string" ? { code } : {}),
+        request: { method: "POST", url: `${this.config.baseUrl}/pdpp/v1/authorize`, headerNames: ["authorization", "content-type"] },
+      };
       return null;
     }
     const { session_id: sessionId } = (await authorized.json()) as { session_id?: string };
@@ -722,6 +751,16 @@ export class VanaPsAdapter implements TargetAdapter {
         // The approval endpoint's own decoded refusal (`{ error }`), kept for approveWithTokenResponse.
         const refused: unknown = await response.json().catch(() => undefined);
         const code = (refused as { error?: unknown } | undefined)?.error;
+        this.lastGrantRefusal = {
+          step: "approve",
+          status: response.status,
+          ...(typeof code === "string" ? { code } : {}),
+          request: {
+            method: "POST",
+            url: `${decisionBase}/approve`,
+            headerNames: account ? ["cookie", "x-pdpp-owner-token", "content-type"] : ["authorization", "content-type"],
+          },
+        };
         if (seen && typeof code === "string") {
           seen.refusal = {
             code,
@@ -1474,6 +1513,24 @@ export class VanaPsAdapter implements TargetAdapter {
     }
     const issued = await staged.approve(staged.reviewRevision);
     return issued ? await this.withBeginningSyncInventory(issued, wanted) : issued;
+  }
+
+  /** The product's refusal at the step that last stopped a grant journey (authorize or approve); cleared when a journey starts. */
+  private lastGrantRefusal?: GrantRefusal | undefined;
+
+  /**
+   * issueGrant that keeps the product's refusal. A journey that stops because the product refused (for example Vana's
+   * refusal of a grant over two instances, approval.ts) returns that refusal, with the status, error code and request
+   * as the product gave them, instead of the null every other caller reads as "no grant".
+   */
+  async issueGrantOrRefusal(
+    wanted: GrantRequest
+  ): Promise<{ readonly grant: IssuedGrant } | { readonly refusal: GrantRefusal } | null> {
+    const issued = await this.issueGrant(wanted);
+    if (issued) {
+      return { grant: issued };
+    }
+    return this.lastGrantRefusal ? { refusal: this.lastGrantRefusal } : null;
   }
 
   private beginningSyncInventory?: ReturnType<typeof vanaBeginningSyncInventory>;

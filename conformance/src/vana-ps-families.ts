@@ -46,7 +46,10 @@ import {
 import { mintOwnerToken, requireOwnerToken } from "./vana-ps-owner.ts";
 import type { LockedField, OwnerPage } from "./vana-ps-page.ts";
 import { accessModeOf, otherDisclosureWording, presentationFromPage, termsFromPage, VANA_DISCLOSURE_TEMPLATE } from "./vana-ps-page-read.ts";
-import { type OwnerChoices, ownerChoiceBody, ownerChoiceQuery } from "./vana-ps-adapter.ts";
+import { type OwnerChoices, onVanaTeardown, ownerChoiceBody, ownerChoiceQuery } from "./vana-ps-adapter.ts";
+import { entryMode } from "./vana-ltrp1.ts";
+import { vanaHostedClientIdentity } from "./vana-ps-hosted-identity.ts";
+import { readFileSync } from "node:fs";
 import { type VanaIdentityClients, vanaIdentityClientFor } from "./vana-registry-identity.ts";
 import { openVanaOwnerLifecycle } from "./vana-ps-lifecycle.ts";
 import { LIFECYCLE_EXPIRY_CLIENT_ID } from "./vana-ps-lifecycle-reads.ts";
@@ -817,6 +820,36 @@ async function approveTokenRequest(
   return approved.status === 302 ? approved.headers.get("location") : null;
 }
 
+/**
+ * The lifetime of an access token the measured server issues, in seconds: the launch's setting
+ * (PDPP_VANA_ACCESS_TOKEN_TTL_SECONDS, vana-ps-clock-process.ts), else the shipped 3600.
+ */
+function accessTokenSeconds(env: NodeJS.ProcessEnv = process.env): number {
+  const set = Number(env.PDPP_VANA_ACCESS_TOKEN_TTL_SECONDS);
+  return Number.isFinite(set) && set > 0 ? set : 3600;
+}
+
+/**
+ * advanceTo as a real wait: the run sleeps until the target time on the real clock and never moves it. A target later
+ * than one access-token lifetime plus 60 s from now is refused as a missing control, so no case judges a moment the run
+ * did not reach.
+ */
+export function realWaitUntil(env: NodeJS.ProcessEnv = process.env): (time: number) => Promise<void> {
+  return async (time) => {
+    const wait = time - Date.now();
+    const cap = (accessTokenSeconds(env) + 60) * 1000;
+    if (wait > cap) {
+      throw stop.control(
+        "tokens.controls.advanceTo",
+        `A clock that reaches ${Math.round(wait / 1000)} s ahead (the server's clock is the real one; a wait is limited to its access-token lifetime plus 60 s, ${cap / 1000} s)`
+      );
+    }
+    if (wait > 0) {
+      await new Promise((done) => setTimeout(done, wait));
+    }
+  };
+}
+
 function tokenFamily(config: VanaFamilyConfig, http: Fetch, sessions: SessionSources): TokenLifecycleFamily {
   return {
     kind: "tokens",
@@ -847,6 +880,7 @@ function tokenFamily(config: VanaFamilyConfig, http: Fetch, sessions: SessionSou
     // The main server does not expose crash or restart controls. Disposable fixtures run on the product's real clock;
     // neither the main server nor a disposable fixture supplies a clock advance.
     controls: {
+      advanceTo: realWaitUntil(),
       endGrant: (grantId, disposition) => endGrant(config, http, sessions, grantId, disposition),
       endGrants: (grantIds, disposition) => endGrants(config, http, sessions, grantIds, disposition),
       disableLifecycleToken: (token) => disableLifecycleToken(config, http, sessions, token),
@@ -975,6 +1009,84 @@ async function endGrant(
   });
 }
 
+const ENTRY_FILE = new URL("../vana-entry.json", import.meta.url);
+
+/**
+ * Quality ruling (a): the PAR recommendation is measured through Account, the product's pushed-request entry. The Personal
+ * Server's own metadata names no pushed endpoint and Account publishes no authorization-server metadata, so the kit
+ * declares Account's route as that member when, and only when, the run is in Account entry mode and its entry file sets
+ * `declarePushedAuthorization` (a run of the PAR case alone: the member makes every other case offer pushed entry too).
+ */
+function pushedEndpointDeclaredFor(config: VanaFamilyConfig): string | undefined {
+  if (!config.account || entryMode() !== "account") {
+    return;
+  }
+  try {
+    const file = JSON.parse(readFileSync(ENTRY_FILE, "utf8")) as { declarePushedAuthorization?: unknown };
+    return file.declarePushedAuthorization === true ? `${config.account.origin}/api/pdpp/par` : undefined;
+  } catch {
+    return;
+  }
+}
+
+/** The product's metadata as served, plus the declared member; a response header names the member so the record shows it. */
+export async function declarePushedEndpoint(http: Fetch, request: Request, endpoint: string): Promise<Response> {
+  const response = await http(request);
+  const body: unknown = response.status === 200 ? await response.clone().json().catch(() => undefined) : undefined;
+  if (typeof body !== "object" || body === null || Array.isArray(body) || "pushed_authorization_request_endpoint" in body) {
+    return response;
+  }
+  const headers = new Headers(response.headers);
+  headers.delete("content-length");
+  headers.delete("content-encoding");
+  headers.set("x-kit-declared-member", "pushed_authorization_request_endpoint");
+  return new Response(JSON.stringify({ ...body, pushed_authorization_request_endpoint: endpoint }), {
+    status: response.status,
+    headers,
+  });
+}
+
+/**
+ * Hosted client identities for AS-50a: three client ID documents (a valid one, one whose own client_id names another
+ * document, one for the policy case) served from this machine through a public quick tunnel the launch names
+ * (PDPP_VANA_CLIENT_DOCUMENT_TUNNEL). Undefined when no tunnel is named. The tunnel is closed by the adapter's teardown.
+ */
+async function openHostedClients(
+  config: VanaFamilyConfig
+): Promise<NonNullable<AuthorizationFamily["hostedClients"]> | undefined> {
+  const tunnelCommand = process.env.PDPP_VANA_CLIENT_DOCUMENT_TUNNEL;
+  if (!tunnelCommand) {
+    return;
+  }
+  const hosted = vanaHostedClientIdentity({
+    baseUrl: config.baseUrl,
+    ownerToken: () => ownerBearer(config, fetch, config.sourceId).then((token) => token ?? null),
+    purposeCode: config.purposeCode,
+    sourceId: config.sourceId,
+    stream: config.stream,
+    tunnelCommand,
+  });
+  onVanaTeardown(hosted.close);
+  const open = hosted.members.openUrlHostedClientDocument;
+  if (!open) {
+    return;
+  }
+  const [valid, mismatched, policy] = await Promise.all([open(), open(), open()]);
+  if (!(valid && mismatched && policy)) {
+    await hosted.close();
+    return;
+  }
+  const document = (clientId: string) =>
+    JSON.stringify({ client_id: clientId, client_name: "Conformance hosted client", redirect_uris: [config.redirectUri] });
+  valid.setBody(document(valid.url));
+  // The identity form is wrong: the document at this address names the valid client's address as its client_id.
+  mismatched.setBody(document(valid.url));
+  // A well-formed document at its own address; the product's admission policy decides whether this host is admitted.
+  policy.setBody(document(policy.url));
+  const client = (id: string) => ({ id, redirectUri: config.redirectUri });
+  return { valid: client(valid.url), invalid: client(mismatched.url), policyDenied: client(policy.url) };
+}
+
 function authorizationFamily(
   config: VanaFamilyConfig,
   http: Fetch,
@@ -1007,6 +1119,7 @@ function authorizationFamily(
     },
   };
   const authorizationEndpoint = `${config.baseUrl}/pdpp/v1/authorize`;
+  const declaredPushedEndpoint = pushedEndpointDeclaredFor(config);
   const review = ownerReview(config, http, sessions);
   const followedReview = ownerReviewOrReturn(config, http, sessions);
   // The responses of the step this family plays, with the exchange really sent for each.
@@ -1064,6 +1177,9 @@ function authorizationFamily(
     metadataUrl: `${config.baseUrl}${METADATA_PATH}`,
     narrowing: vanaNarrowing(ownerEndingRoutes(config, http, sessions)),
     request: (request) => {
+      if (declaredPushedEndpoint && request.method === "GET" && request.url === `${config.baseUrl}${METADATA_PATH}`) {
+        return declarePushedEndpoint(http, request, declaredPushedEndpoint);
+      }
       if (selection.failure !== undefined) {
         // The seeding step's own stop or product answer, as it was: the cases that need the fixture name it.
         throw selection.failure;
@@ -1610,6 +1726,11 @@ export function vanaFamiliesWithSetup(
         }
       );
       await resources.prepare();
+      // Hosted client identities need a public tunnel only a launch that names one opens (a standing yes covers AS-50).
+      const hostedClients = await openHostedClients(config).catch(() => undefined);
+      if (hostedClients) {
+        Object.assign(authorization, { hostedClients });
+      }
     },
     // A fresh fixture starts from an eligible owner: a case that ended on another state does not carry it forward.
     selectionFixture: async () => {
