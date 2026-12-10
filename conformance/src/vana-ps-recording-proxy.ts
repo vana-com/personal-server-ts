@@ -48,6 +48,16 @@ export interface RecordingProxy {
     /** The raw `[name, value, ...]` the proxy would send on: hop-by-hop fields dropped, length added. */
     readonly forwardedHeaders: readonly string[];
   }) => boolean, waitMs?: number) => RequestHold;
+  /**
+   * Run `hook` once the product has answered the next request `match` selects, before the answer is passed on. The hook
+   * says whether the answer then goes to the caller ("relay") or is dropped ("drop": the caller's connection is cut with
+   * no status, as when the process behind it died). The product's answer is never edited. One-shot; `done` is true once
+   * the hook ran, false if it was disarmed or the proxy closed first.
+   */
+  readonly afterNextAnswer: (
+    match: Parameters<RecordingProxy["hold"]>[0],
+    hook: (answer: { readonly status: number }) => Promise<"relay" | "drop">,
+  ) => { readonly done: Promise<boolean>; readonly disarm: () => void };
   /** End the current upstream generation; see the header. */
   readonly cutOver: () => void;
   /** Stop listening, cancel every held and in-flight request, and settle every armed hold as not started. */
@@ -93,6 +103,12 @@ export function forwardableRawHeaders(raw: readonly string[], bodyLength: number
 export async function startRecordingProxy(upstream: string | (() => string), port = 0): Promise<RecordingProxy> {
   const log: RecordedExchange[] = [];
   const pending: Pending[] = [];
+  interface AfterAnswer {
+    readonly match: Parameters<RecordingProxy["hold"]>[0];
+    readonly hook: (answer: { readonly status: number }) => Promise<"relay" | "drop">;
+    readonly settle: (ran: boolean) => void;
+  }
+  const afterAnswers: AfterAnswer[] = [];
   /** Requests sent upstream and not yet answered, with the generation each belongs to. */
   const inFlight = new Map<ClientRequest, number>();
   let nextId = 0;
@@ -111,6 +127,10 @@ export async function startRecordingProxy(upstream: string | (() => string), por
         id, method, path, requestHeaders: req.headers, requestBody: body, receivedAt: Date.now(), generation,
       };
       log.push(entry);
+      // The next matching request carries its after-answer hook with it, so the order of arrival decides which one.
+      const view = { method, path, forwardedHeaders: forwardableRawHeaders(req.rawHeaders, body.length), requestBody: body };
+      const afterAt = afterAnswers.findIndex((armed) => armed.match(view));
+      const after = afterAt === -1 ? undefined : afterAnswers.splice(afterAt, 1)[0];
       const forward = () => {
         // After close, or once its generation was cut over, the request fails alone with no status.
         if (closed || entry.generation !== generation) { res.destroy(); return; }
@@ -133,8 +153,17 @@ export async function startRecordingProxy(upstream: string | (() => string), por
               entry.responseHeaders = answer.headers;
               entry.responseBody = payload;
               entry.respondedAt = Date.now();
-              res.writeHead(answer.statusCode ?? 502, forwardableRawHeaders(answer.rawHeaders, payload.length));
-              res.end(payload);
+              const relay = () => {
+                res.writeHead(answer.statusCode ?? 502, forwardableRawHeaders(answer.rawHeaders, payload.length));
+                res.end(payload);
+              };
+              if (!after) { relay(); return; }
+              // The product has answered. What the hook does next (stop a process, release a mount) happens before
+              // the caller sees anything, so the caller cannot act on the answer first.
+              after.hook({ status: entry.status }).then(
+                (verdict) => { after.settle(true); if (verdict === "drop") res.destroy(); else relay(); },
+                () => { after.settle(true); res.destroy(); },
+              );
             });
           },
         );
@@ -196,6 +225,20 @@ export async function startRecordingProxy(upstream: string | (() => string), por
         },
       };
     },
+    afterNextAnswer: (match, hook) => {
+      let settle!: (ran: boolean) => void;
+      const done = new Promise<boolean>((resolve) => { settle = resolve; });
+      const armed: AfterAnswer = { match, hook, settle };
+      afterAnswers.push(armed);
+      return {
+        done,
+        disarm: () => {
+          const at = afterAnswers.indexOf(armed);
+          if (at !== -1) afterAnswers.splice(at, 1);
+          settle(false);
+        },
+      };
+    },
     cutOver: () => {
       const ended = generation;
       generation += 1;
@@ -204,6 +247,7 @@ export async function startRecordingProxy(upstream: string | (() => string), por
     close: () => {
       closed = true;
       for (const hold of [...pending]) hold.cancel();
+      for (const armed of afterAnswers.splice(0)) armed.settle(false);
       for (const out of inFlight.keys()) out.destroy();
       inFlight.clear();
       return new Promise<void>((ok) => { server.closeAllConnections(); server.close(() => ok()); });
