@@ -86,6 +86,19 @@ export class PairwiseKeyUnavailableError extends Error {
   }
 }
 
+// Integrity value for each stored grant, kept apart from the grant row:
+// SHA-256 of the exact grant_json bytes written at issuance. A grant whose
+// stored document no longer matches (corrupted, or edited wider than the
+// owner approved) is refused on read, never acted on. Not part of SCHEMA_SQL:
+// it is created in the same transaction that seals pre-existing grants, so
+// the table existing always means that sealing finished.
+const GRANT_INTEGRITY_SQL = `
+CREATE TABLE IF NOT EXISTS pdpp_grant_integrity (
+  grant_id TEXT PRIMARY KEY,
+  integrity TEXT NOT NULL
+);
+`;
+
 const SCHEMA_SQL = `
 CREATE TABLE IF NOT EXISTS pdpp_state_meta (
   id INTEGER PRIMARY KEY CHECK (id = 1),
@@ -130,15 +143,6 @@ CREATE TABLE IF NOT EXISTS pdpp_grants (
   consent_evidence_json TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_pdpp_grants_subject ON pdpp_grants (subject_id);
-
--- Integrity value for each stored grant, kept apart from the grant row:
--- SHA-256 of the exact grant_json bytes written at issuance. A grant whose
--- stored document no longer matches (corrupted, or edited wider than the
--- owner approved) is refused on read, never acted on.
-CREATE TABLE IF NOT EXISTS pdpp_grant_integrity (
-  grant_id TEXT PRIMARY KEY,
-  integrity TEXT NOT NULL
-);
 
 CREATE TABLE IF NOT EXISTS pdpp_auth_codes (
   code_hash TEXT PRIMARY KEY,
@@ -504,8 +508,10 @@ export function initializePdppAuthStore(
   // Whether the integrity table predates this open decides the legacy
   // migration below: grants written before it existed have no value to
   // check against, so they are sealed once, here, rather than refused
-  // (which would revoke every existing grant on upgrade). Once the table
-  // exists, a missing value is corruption and the grant is refused.
+  // (which would revoke every existing grant on upgrade). The table is
+  // created and the legacy grants sealed in ONE transaction, so a stop
+  // partway leaves no table and the next start seals them all. Once the
+  // table exists, a missing value is corruption and the grant is refused.
   const integrityTableExisted =
     db
       .prepare(
@@ -514,15 +520,18 @@ export function initializePdppAuthStore(
       .get() !== undefined;
   db.exec(SCHEMA_SQL);
   if (!integrityTableExisted) {
-    const legacy = db
-      .prepare("SELECT grant_id, grant_json FROM pdpp_grants")
-      .all() as { grant_id: string; grant_json: string }[];
-    const seal = db.prepare(
-      "INSERT OR IGNORE INTO pdpp_grant_integrity (grant_id, integrity) VALUES (?, ?)",
-    );
-    for (const row of legacy) {
-      seal.run(row.grant_id, sha256Hex(row.grant_json));
-    }
+    db.transaction(() => {
+      db.exec(GRANT_INTEGRITY_SQL);
+      const legacy = db
+        .prepare("SELECT grant_id, grant_json FROM pdpp_grants")
+        .all() as { grant_id: string; grant_json: string }[];
+      const seal = db.prepare(
+        "INSERT OR IGNORE INTO pdpp_grant_integrity (grant_id, integrity) VALUES (?, ?)",
+      );
+      for (const row of legacy) {
+        seal.run(row.grant_id, sha256Hex(row.grant_json));
+      }
+    })();
   }
 
   // Additive column migration. `CREATE TABLE IF NOT EXISTS` above does not
