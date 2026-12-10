@@ -324,6 +324,19 @@ const rows = (value: unknown): readonly unknown[] => (Array.isArray(value) ? val
 const text = (value: unknown): string | undefined =>
   typeof value === "string" && value.length > 0 ? value : undefined;
 
+/**
+ * The declaration name the server chose from a language map, with the language tag it chose: the review's own list of
+ * chosen display values (`display_values`), which its digest covers. A flat name carries no tag and is left to the page.
+ */
+function chosenDeclarationLabel(review: Json): Pick<AuthorizationReviewTerms, "declarationLabel"> {
+  const row = rows(review.display_values)
+    .map(object)
+    .find((entry) => entry.id === "display.name");
+  return row && text(row.language) && text(row.value)
+    ? { declarationLabel: { member: "display.name", language: String(row.language), text: String(row.value) } }
+    : {};
+}
+
 /** Map the server's review model (`review` in GET .../review) onto the suite's review terms. Unshown terms stay absent. */
 export function vanaReviewTerms(review: Json): AuthorizationReviewTerms {
   const data = object(review.data);
@@ -358,6 +371,7 @@ export function vanaReviewTerms(review: Json): AuthorizationReviewTerms {
           : {}),
       };
     }),
+    ...chosenDeclarationLabel(review),
     ...(text(requester.client_id) ? { clientId: String(requester.client_id) } : {}),
     // The requester metadata the AS resolved and the claims it bound, as the review model carries them.
     ...(Object.keys(object(requester.display)).length > 0 ? { clientDisplay: object(requester.display) } : {}),
@@ -947,7 +961,7 @@ function authorizationFamily(
   sessions: SessionSources,
   selection: { readonly failure: Error | undefined },
   controls: ReturnType<typeof vanaDeclarationBindings>["controls"] &
-    Partial<Pick<AuthorizationControls, "identityClient" | "otherSourceInstance" | "publishNextDeclaration" | "setDeclarationLabel" | "setEligibility">>
+    Partial<Pick<AuthorizationControls, "identityClient" | "otherSourceInstance" | "publishNextDeclaration" | "setDeclarationLabel" | "setLocalizedDeclarationName" | "setEligibility">>
 ): AuthorizationFamily {
   const sourceMismatch = (snapshot: { source_id?: unknown }, document: unknown) =>
     typeof document === "object" &&
@@ -1005,6 +1019,9 @@ function authorizationFamily(
     ...vanaW4Deployment(config.baseUrl),
     client: { id: config.clientId, redirectUri: config.redirectUri },
     declarationAcceptance: VANA_DECLARATION_ACCEPTANCE,
+    // Vana's AS keeps no owner language preference and the page has no picker: the priority list is ui_locales alone
+    // (vana-ps-page.ts language choice note; Core "Display language").
+    ownerLanguagePreference: "unsupported",
     controls,
     ...(config.otherClientId ? { otherClient: { id: config.otherClientId, redirectUri: config.redirectUri } } : {}),
     introspect: introspector(config, http, sessions),

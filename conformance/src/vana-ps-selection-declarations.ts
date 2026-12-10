@@ -29,7 +29,7 @@ const PRIVATE_VARIANT_DECLARATIONS: Readonly<Record<DeclarationState, string>> =
 };
 
 type Hooks = Pick<SelectionFixture, "publishNextDeclaration" | "declaredSourceKind">;
-type Controls = Required<Pick<AuthorizationControls, "publishNextDeclaration" | "setDeclarationLabel">>;
+type Controls = Required<Pick<AuthorizationControls, "publishNextDeclaration" | "setDeclarationLabel" | "setLocalizedDeclarationName">>;
 
 const NEXT_FIELD = "next_revision_field";
 
@@ -195,6 +195,17 @@ export function vanaSelectionDeclarationHooks(config: SelectionDeclarationConfig
         }
         changed = true;
         return { version, addedField: NEXT_FIELD };
+      },
+      setLocalizedDeclarationName: async (names, defaultLanguage) => {
+        const version = nextVersion("selection-names");
+        const display = { ...(object(current.display) ?? {}), name: { ...names }, default_language: defaultLanguage };
+        if (!(await publish({ ...current, declaration_version: version, display }))) {
+          throw stop.control(
+            "controls.setLocalizedDeclarationName",
+            "An operator-token POST /pdpp/declarations that the product answers 200 for a revision whose display.name is a language map"
+          );
+        }
+        changed = true;
       },
       setDeclarationLabel: async (text) => {
         const version = nextVersion("selection-label");
