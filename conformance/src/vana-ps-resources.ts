@@ -887,6 +887,7 @@ export function vanaResources(config: VanaResourcesConfig, http: Fetch = fetch):
     const { disposable } = config;
     return {
       view: W4_OWNER_VIEW.name,
+      ownerSubjectExchange: async () => void (await ownerBearer()),
       ...(viewRevision ? { changeView: viewRevision.change } : {}),
       ...(order ? { order } : {}),
       ...(blobScope ? { blobScope } : {}),

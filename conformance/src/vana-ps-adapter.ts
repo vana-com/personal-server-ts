@@ -615,6 +615,14 @@ export class VanaPsAdapter implements TargetAdapter {
   }
 
   /**
+   * One more owner-token request for the configured source, so a case can cite it: the route takes a source id and
+   * returns one bearer, and has no way to name a second subject.
+   */
+  async ownerSubjectExchange(): Promise<void> {
+    await mintOwnerToken(this.config.baseUrl, this.config.ownerBootstrapToken, this.config.sourceId);
+  }
+
+  /**
    * Drive this server's authorization journey to a grant-bound token:
    * authorize (owner-authenticated) → review → approve → code → PKCE exchange.
    *
