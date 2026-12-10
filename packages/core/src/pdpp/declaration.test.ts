@@ -267,6 +267,39 @@ describe("§5 — declaration acceptance", () => {
     expect(result.failure.code).toBe("invalid_document");
   });
 
+  it("names a duplicate-stream preset by its id", () => {
+    const result = parseDeclaration(
+      validDocument({
+        selection_presets: [
+          {
+            id: "dupe_id",
+            name: "dupe_name",
+            streams: [{ name: "top_artists" }, { name: "top_artists" }],
+          },
+        ],
+      }),
+      SOURCE_ID,
+    );
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.failure.message).toContain("'dupe_id'");
+    expect(result.failure.message).not.toContain("dupe_name");
+  });
+
+  it("retains a preset identified only by id", () => {
+    const result = parseDeclaration(
+      validDocument({
+        selection_presets: [
+          { id: "summary", streams: [{ name: "top_artists" }] },
+        ],
+      }),
+      SOURCE_ID,
+    );
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.snapshot.selection_presets?.[0]?.id).toBe("summary");
+  });
+
   it("rejects a stream declared twice", () => {
     const result = parseDeclaration(
       validDocument({

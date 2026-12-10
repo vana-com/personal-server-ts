@@ -1067,7 +1067,8 @@ export function parseDeclaration(
   // That is a declaration-acceptance failure, not deferred to issuance.
   const presets = Array.isArray(doc.selection_presets)
     ? (doc.selection_presets as Array<{
-        name: string;
+        id?: string;
+        name?: string;
         streams: Array<{ name: string }>;
       }>)
     : undefined;
@@ -1080,7 +1081,7 @@ export function parseDeclaration(
             ok: false,
             failure: {
               code: "invalid_document",
-              message: `selection preset '${preset.name}' names stream '${stream.name}' more than once`,
+              message: `selection preset '${preset.id ?? preset.name}' names stream '${stream.name}' more than once`,
             },
           };
         }

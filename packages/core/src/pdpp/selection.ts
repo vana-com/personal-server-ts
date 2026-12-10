@@ -683,9 +683,14 @@ export function validateSelectionRequest(
   }
 
   if (hasPreset) {
-    const preset = snapshot.selection_presets?.find(
-      (p) => p.name === request.selection_preset,
-    );
+    // Core L782: match on `id`; `name` is only a legacy fallback.
+    const preset =
+      snapshot.selection_presets?.find(
+        (p) => p.id === request.selection_preset,
+      ) ??
+      snapshot.selection_presets?.find(
+        (p) => p.name === request.selection_preset,
+      );
     if (!preset) {
       return fail(
         "unknown_preset",

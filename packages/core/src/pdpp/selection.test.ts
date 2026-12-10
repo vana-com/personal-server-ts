@@ -172,6 +172,31 @@ describe("§9 AS item 2 — validate against the retained snapshot", () => {
     expect(result.failure.code).toBe("unknown_preset");
   });
 
+  it("accepts a selection preset matched by id, ahead of a legacy name", () => {
+    // Core L782: the request names the preset's `id`. The preset carrying
+    // that string only as its legacy `name` names an undeclared stream, so
+    // matching it first would fail validation.
+    const byId: DeclarationSnapshot = {
+      ...snapshot,
+      selection_presets: [
+        {
+          id: "chosen",
+          name: "other",
+          streams: [{ name: "top_artists", fields: ["*"] }],
+        },
+        {
+          name: "chosen",
+          streams: [{ name: "not_a_stream", fields: ["*"] }],
+        },
+      ],
+    };
+    const result = validateSelectionRequest(
+      request({ streams: undefined, selection_preset: "chosen" }),
+      byId,
+    );
+    expect(result.ok).toBe(true);
+  });
+
   it("rejects time_range on a stream with no consent_time_field", () => {
     // §6: the declaration's consent_time_field is the authoritative signal
     // that a stream is time-range-capable.

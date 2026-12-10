@@ -410,7 +410,10 @@ export interface DeclaredView {
 }
 
 export interface DeclaredPreset {
-  name: string;
+  /** Core L782: a preset is identified by `id`; requests name that id. */
+  id?: string;
+  /** Legacy identifier, matched only when no preset carries the id. */
+  name?: string;
   streams: StreamRequest[];
 }
 
