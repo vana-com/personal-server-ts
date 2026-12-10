@@ -77,6 +77,9 @@ export const DISPOSABLE_DECLARATION_CASES: ReadonlySet<string> = new Set([
   "AS-13a/authorization-family-resolved-views-and-frozen-sort",
   "8.L2014c/owner-list-follows-remaining-bindings",
   "RS-23b/client-and-owner-reference-visibility-at-sync-horizons",
+  // ltrs1: RS-7 retires the connection's sync cursor through the owner route, which is destructive to the connection;
+  // it runs on a disposable server so the run's other cases keep the connection it would otherwise retire.
+  "RS-7/expired-sync-cursor-reported-as-gone",
 ]);
 
 const urlOf = (input: Parameters<Fetch>[0]): string =>

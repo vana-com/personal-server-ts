@@ -26,6 +26,7 @@ import { vanaFieldRefusalFixture, withExcludedBlobs, withProjectionCaptures, wit
 import { vanaOperatorHttpFixture } from "./vana-ps-http.ts";
 import { vanaFanF03Members, withBoundsSentenceWording } from "./vana-fan-f03.ts";
 import { vanaFanF04 } from "./vana-fan-f04.ts";
+import { vanaLtrs1ExpireSyncCursor } from "./vana-ltrs1.ts";
 import { vanaHostedClientIdentity } from "./vana-ps-hosted-identity.ts";
 import { vanaF35IssueGrant, vanaF35PrivacyFixture, vanaF35StageApproval } from "./vana-fan-f35.ts";
 import { vanaAuthorizationPrivacyFixture, vanaRedirectValidation, vanaResultDelivery } from "./vana-ps-privacy.ts";
@@ -288,6 +289,7 @@ export function createVanaTarget(configPath: string, env: NodeJS.ProcessEnv = pr
     issueMultiInstanceGrant: vanaFanInGrant(seed.issueMultiInstanceGrant),
     ...hosted.members,
     ...vanaFanF03Members({ sourceId: config.sourceId }),
+    ...vanaLtrs1ExpireSyncCursor({ baseUrl: config.baseUrl, sourceId: config.sourceId, ownerToken: () => adapter.ownerToken() }),
     ...views,
     ...f35,
     ...vanaFanF04(declarationPath),
