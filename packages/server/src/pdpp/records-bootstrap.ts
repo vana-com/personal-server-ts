@@ -455,14 +455,39 @@ export function createPdppRecordsDeps(
     return binding.sourceId === null && binding.deletedAt === null;
   };
 
-  const sourceRegistry = createSourceStreamDeclarationRegistry(sources);
+  // The boot snapshots name the sources this RS serves, but they are not
+  // the current declaration for a source: an operator can republish through
+  // POST /pdpp/declarations, which writes the live registry behind
+  // `pdppAuth.resolveDeclaration`. Owner stream metadata and records reads
+  // both resolve through `declarations` below, so it must follow that live
+  // registry on every read or both keep serving the boot-time fields.
+  // Projections are cached by snapshot digest; the boot streams remain the
+  // fallback for a source the live registry does not resolve.
+  const projected = new Map<
+    string,
+    { digest: string; streams: StreamDeclaration[] }
+  >();
+  const currentRegistry = () =>
+    createSourceStreamDeclarationRegistry(
+      sources.map((source) => {
+        const snapshot = pdppAuth.resolveDeclaration?.(source.sourceId);
+        if (!snapshot) return source;
+        const cached = projected.get(source.sourceId);
+        if (cached?.digest === snapshot.digest) {
+          return { ...source, streams: cached.streams };
+        }
+        const streams = toStreamDeclarations(snapshot);
+        projected.set(source.sourceId, { digest: snapshot.digest, streams });
+        return { ...source, streams };
+      }),
+    );
   const declarations: StreamDeclarationRegistry = {
-    get: (stream, sourceId) => sourceRegistry.get(stream, sourceId),
+    get: (stream, sourceId) => currentRegistry().get(stream, sourceId),
     forInstance(instance, stream) {
       // Resolve authority from the live connection registry on every read.
       // A deleted or unregistered handle has no source declaration.
       const sourceId = store.getInstanceBinding(instance).sourceId;
-      if (sourceId) return sourceRegistry.get(stream, sourceId);
+      if (sourceId) return currentRegistry().get(stream, sourceId);
       const connector = heldConnectorOf(instance);
       if (
         !connector ||
@@ -475,12 +500,12 @@ export function createPdppRecordsDeps(
       // that no retained declaration describes is bare.
       const heldSourceId = heldSourceIdOf(connector);
       return (
-        (heldSourceId && sourceRegistry.get(stream, heldSourceId)) ||
+        (heldSourceId && currentRegistry().get(stream, heldSourceId)) ||
         bareStreamDeclaration(stream)
       );
     },
-    declares: (stream) => sourceRegistry.declares(stream),
-    list: () => sourceRegistry.list(),
+    declares: (stream) => currentRegistry().declares(stream),
+    list: () => currentRegistry().list(),
   };
 
   const sourcesForMethod = (connector: string) =>
@@ -596,7 +621,7 @@ export function createPdppRecordsDeps(
       const source = sources.find(
         (candidate) => candidate.sourceId === binding.sourceId,
       );
-      if (!source || !sourceRegistry.get(stream, source.sourceId)) return null;
+      if (!source || !declarations.get(stream, source.sourceId)) return null;
       // Source identity and collector identity differ (github vs github-browser).
       // The bound method is the connector_key of a verified retained manifest;
       // a source URL's basename is not authority to select its local database.
