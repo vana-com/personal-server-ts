@@ -514,7 +514,7 @@ function ownerReview(config: VanaFamilyConfig, http: Fetch, sessions: SessionSou
       pageNumber: shownByPage.record.seq,
       differences: [...differences, ...routeDifferences],
     });
-    return {
+    const pageReviewResult: AuthorizationReview = {
       artifact: terms,
       shown: terms,
       revision: digest,
@@ -566,8 +566,18 @@ function ownerReview(config: VanaFamilyConfig, http: Fetch, sessions: SessionSou
         throw stop.control("owner-decision.page", `An owner decision the page carried to the app (${decided.reason})`);
       },
     };
+    if (shownByPage.observed.heldDataSectionHasControls === false) {
+      reviewsWithoutExplanation.add(pageReviewResult);
+    }
+    return pageReviewResult;
   };
 }
+
+/**
+ * Page reviews whose rendered "After access ends" section carries no link, button or disclosure, read on the page the
+ * owner saw. Only these reviews are reported to the suite as offering no linked explanation.
+ */
+const reviewsWithoutExplanation = new WeakSet<object>();
 
 type Fetch = typeof fetch;
 
@@ -1136,6 +1146,7 @@ export function vanaSelectionFixture(
             return {
               review: {
                 shown,
+                ...(reviewsWithoutExplanation.has(review) ? { openDisclosureExplanation: null } : {}),
                 ...(review.artifact ? { artifact: review.artifact } : {}),
                 approve: async (): Promise<SelectionDecision | null> => {
                   const approved = await review.finish("approve", review.revision).catch((error: unknown) => {

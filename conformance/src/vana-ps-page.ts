@@ -287,6 +287,10 @@ function observeInPage(): PageObservation {
     ),
     language: document.documentElement.getAttribute("lang"),
     onwardDisclosure: text(find("pdpp-onward-disclosure")),
+    heldDataSectionHasControls: (() => {
+      const section = find("pdpp-category-held-data");
+      return section ? section.querySelector("a[href], button, details, summary, [role='button']") !== null : null;
+    })(),
     purpose: { code: text(code), text: purposeText },
     requesterName: text(find("pdpp-requester-name")),
     sourceName: (() => {

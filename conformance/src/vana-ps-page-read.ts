@@ -26,6 +26,11 @@ export interface PageObservation {
   readonly language: string | null;
   /** The "Sharing with others" paragraph. */
   readonly onwardDisclosure: string | null;
+  /**
+   * Whether the "After access ends" section the page rendered carries a link, button or disclosure beyond its text:
+   * a control from which the owner could open an explanation. Null when the page rendered no such section.
+   */
+  readonly heldDataSectionHasControls?: boolean | null;
   /** The purpose line, without the purpose code chip, and the chip. */
   readonly purpose: { readonly code: string | null; readonly text: string | null };
   readonly requesterName: string | null;
@@ -226,7 +231,13 @@ export const VANA_DISCLOSURE_TEMPLATE: DisclosureTemplate = {
     ],
   },
   contradicting: {},
-  preventionClaims: [],
+  // Phrasings that would equate the client's duty with technical prevention of onward disclosure (Core 1284). A
+  // displayed statement equal to one of them fails the case; any statement outside the tested wording is left to review.
+  preventionClaims: [
+    "Your server prevents the app from giving your data to an independent recipient.",
+    "The app is technically prevented from giving your data to an independent recipient.",
+    "Your server blocks the app from sharing your data with an independent recipient.",
+  ],
   nonPreventionClaims: [
     "This is a duty of the app; your server cannot technically prevent onward disclosure of a copy the app already holds.",
   ],
