@@ -120,6 +120,28 @@ export type PageDecision =
    */
   | { readonly kind: "owner-page-refused-approval"; readonly reason: string; readonly url: string };
 
+/**
+ * Why Account's hand-off answer cannot carry the owner on, or null when it can. A pass answers 200 with JSON that holds a
+ * `redirect_to` string (the app's redirect with the code and the hand-off); an empty or non-JSON body, another status, or a
+ * body without `redirect_to` leaves the hand-off undecided: the app was never sent on, so no later redemption rests on it.
+ */
+export function handoffGap(answer: { readonly status: number; readonly body: string } | undefined): string | null {
+  if (answer === undefined) {
+    return null;
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(answer.body);
+  } catch {
+    parsed = undefined;
+  }
+  const redirect = typeof parsed === "object" && parsed !== null ? (parsed as { redirect_to?: unknown }).redirect_to : undefined;
+  if (answer.status === 200 && typeof redirect === "string" && redirect !== "") {
+    return null;
+  }
+  return `Account's hand-off (POST /api/pdpp/par/complete) answered HTTP ${answer.status} ${answer.body === "" ? "with an empty body" : "without a redirect_to"}, so the owner was not handed back to the app`;
+}
+
 export interface PageReview {
   readonly decide: (decision: "approve" | "decline") => Promise<PageDecision>;
   /** The review the page fetched from the server for its own session, as the page received it. */
@@ -576,6 +598,9 @@ export class OwnerPage {
     let readReview: unknown;
     let decisionPage: unknown;
     let refusedPage: unknown;
+    /** Account's hand-off request after the owner approved (POST /api/pdpp/par/complete) and what it answered. */
+    let handoffPage: unknown;
+    let handoffAnswer: { body: string; status: number } | undefined;
     // Bodies still being read; a decision that ends on the page's own refusal waits for them, so the refusal rests on them.
     const keeping: Promise<unknown>[] = [];
     page.on("response", (response) => {
@@ -609,6 +634,19 @@ export class OwnerPage {
           response.text().then(
             (body) => keptFor.keep(sent, keepExchange({ ...exchange, body })),
             () => keptFor.keep(sent, keepExchange(exchange))
+          )
+        );
+      }
+      if (response.request().method() === "POST" && url.origin !== psOrigin && /^\/api\/pdpp\/par\/complete$/u.test(url.pathname)) {
+        handoffPage = response.request();
+        keeping.push(
+          response.text().then(
+            (body) => {
+              handoffAnswer = { body, status: response.status() };
+            },
+            // The page leaves for the app as the answer arrives, and the browser then drops the body: a body that could
+            // not be read is not an empty answer, so no verdict rests on it.
+            () => undefined
           )
         );
       }
@@ -812,6 +850,13 @@ export class OwnerPage {
       // The answers the ended decision rests on: the page's own approve or deny request, and a refused review fetch.
       keptFor.decides(decisionPage);
       keptFor.decides(refusedPage);
+      const gap = ended.kind === "redirect" ? handoffGap(handoffAnswer) : null;
+      if (gap !== null) {
+        // The hand-off did not complete, so whatever reached the app's address is not the hand-off's answer: the
+        // decision is undecided, and the hand-off's own exchange is kept as the evidence.
+        keptFor.decides(handoffPage);
+        ended = { kind: "refused", reason: gap };
+      }
       if (this.#config.artifactDir) {
         // Beside the review's HTML: the approve or deny request the page sent (body redacted) and the answer it got.
         const answered = decisionAnswer as { body: string; status: number } | undefined;
