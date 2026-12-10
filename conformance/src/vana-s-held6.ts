@@ -30,7 +30,16 @@ export async function submitDeclarationDocumentTo(
   const isJsonObject = typeof body === "object" && body !== null;
   const request = { method: "POST", url, headerNames: ["authorization", "content-type"] };
   if (response.status === 200 && isJsonObject) {
-    return { accepted: true, status: 200, body, decisionSource: "decoded-admission", request };
+    // The acknowledgment names the digest of the bytes first accepted for the key (pdpp-declarations.ts:110-119).
+    const digest = (body as { digest?: unknown }).digest;
+    return {
+      accepted: true,
+      status: 200,
+      body,
+      decisionSource: "decoded-admission",
+      request,
+      ...(typeof digest === "string" && /^[0-9a-f]{64}$/.test(digest) && { retainedDigest: digest }),
+    };
   }
   const errorCode = (body as { error?: unknown } | undefined)?.error;
   if (response.status === 400 && isJsonObject && typeof errorCode === "string") {
