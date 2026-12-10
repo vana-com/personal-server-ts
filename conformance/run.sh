@@ -14,6 +14,8 @@
 #   --account DIR     use an installed unity-surfaces checkout at ACCOUNT_COMMIT instead of fetching one
 #   --cases FILE      run only the cases listed in FILE (`legacy:<caseId>` / `family:<caseId>`, comma or line separated), the
 #                     suite's `--cases @FILE`
+#   --statements-dir DIR  screen the signed statements in DIR (statements.json, trust-root.json, subject.json, written by
+#                     sign-statements.sh) with the suite: a verified statement is listed as attested, never as a pass
 #   --rerun-failed PACK  run again only what is still open in the evidence pack PACK (an earlier run's evidence/
 #                     directory) and write the merged run to this run's evidence/ (the suite's fix loop)
 #
@@ -45,6 +47,7 @@ allow_unpinned=false
 account=
 rerun=
 cases=
+statements=
 while (( $# )); do
   case "$1" in
     --out) out=${2:?}; shift 2 ;;
@@ -53,11 +56,13 @@ while (( $# )); do
     --account) account=${2:?}; shift 2 ;;
     --rerun-failed) rerun=${2:?}; shift 2 ;;
     --cases) cases=${2:?}; shift 2 ;;
+    --statements-dir) statements=${2:?}; shift 2 ;;
     *) printf 'Unsupported option: %s\n' "$1" >&2; exit 64 ;;
   esac
 done
 [[ -n "$out" ]] || { printf 'Usage: %s --out DIR [--suite DIR [--allow-unpinned]] [--account DIR]\n' "$0" >&2; exit 64; }
 [[ -z "$cases" ]] || { [[ -f "$cases" ]] || { printf 'No cases file at %s.\n' "$cases" >&2; exit 64; }; cases=$(cd "$(dirname "$cases")" && pwd)/$(basename "$cases"); }
+[[ -z "$statements" ]] || { for f in statements.json trust-root.json subject.json; do [[ -f "$statements/$f" ]] || { printf 'No %s in %s (run conformance/sign-statements.sh first).\n' "$f" "$statements" >&2; exit 64; }; done; statements=$(cd "$statements" && pwd); }
 mkdir -p "$out"
 out=$(cd "$out" && pwd)
 [[ -z "$(ls -A "$out")" ]] || { printf 'The out directory %s is not empty.\n' "$out" >&2; exit 64; }
@@ -136,6 +141,21 @@ rc=0
     const { writeVanaPics } = await import(pathToFileURL(process.argv[1]).href);
     writeVanaPics(process.argv[2], process.argv[3]);
   ' "$conformance/scripts/vana-pics.mjs" "$conformance/vana-personal-server.target.json" "$out/pics.yaml"
+  # What this run executes, pinned by SHA-256 (the Personal Server build, the Account build, the configuration), computed from
+  # the trees and files themselves. sign-statements.sh reads this file and signs for exactly these pins. The suite checks a
+  # statement against the --subject file it is given and cannot see the build, so a statement signed for another build is
+  # dropped here, before the suite sees it, and the run says so.
+  use_statements=$statements
+  if node "$conformance/scripts/subject-pins.mjs" --personal-server "$(dirname "$PDPP_VANA_ROLE_MANIFEST")" \
+    --account "$account" --kit "$conformance" --pics "$out/pics.yaml" --out "$out/subject-pins.json" >&2; then
+    if [[ -n "$use_statements" ]] && ! node "$conformance/scripts/subject-pins.mjs" --same-subject "$out/subject-pins.json" "$statements/subject.json"; then
+      printf 'WARNING: the statements in %s were signed for another build or configuration; this run does not screen them. Run sign-statements.sh again.\n' "$statements" | tee "$out/statements-void.txt" >&2
+      use_statements=
+    fi
+  else
+    printf 'WARNING: no subject-pins.json for this run: statements cannot be signed for it, and none is screened.\n' >&2
+    use_statements=
+  fi
   cd "$suite"
   PDPP_VANA_CONFIG=$conformance/vana-personal-server.target.json exec node --import tsx src/cli.ts \
     --target "$conformance/src/vana-personal-server.ts" \
@@ -143,6 +163,7 @@ rc=0
     --json "$out/report.json" --markdown "$out/report.md" \
     --assessment-json "$out/assessment.json" --assessment-markdown "$out/assessment.md" \
     --evidence-pack "$out/evidence" ${rerun:+--rerun-failed "$rerun"} ${cases:+--cases "@$cases"} \
+    ${use_statements:+--statements "$use_statements/statements.json" --trust-root "$use_statements/trust-root.json" --subject "$use_statements/subject.json"} \
     > "$out/suite.stdout" 2> "$out/suite.stderr"
 ) || rc=$?
 
