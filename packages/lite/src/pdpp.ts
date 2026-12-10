@@ -267,8 +267,11 @@ export function createLitePdpp(options: LitePdppOptions, host: HostOptions) {
       throw new Error("Unsupported PDPP Lite state");
     const sql = await openPdppSql(saved?.authorization);
     try {
-      const store = initializePdppAuthStore(sql);
-      return wireState(sql, store, saved);
+      const pairwiseKey =
+        saved?.pairwiseKey ??
+        globalThis.crypto.getRandomValues(new Uint8Array(32));
+      const store = initializePdppAuthStore(sql, { pairwiseKey });
+      return wireState(sql, store, saved, pairwiseKey);
     } catch (error) {
       sql.close();
       throw error;
@@ -278,7 +281,8 @@ export function createLitePdpp(options: LitePdppOptions, host: HostOptions) {
   function wireState(
     sql: Awaited<ReturnType<typeof openPdppSql>>,
     store: ReturnType<typeof initializePdppAuthStore>,
-    saved?: LitePdppStoredState,
+    saved: LitePdppStoredState | undefined,
+    pairwiseKey: Uint8Array,
   ) {
     const sessions = new AuthorizationSessionStore(saved?.sessions);
     const lifecycle = new GrantLifecycleService(store, {
@@ -628,6 +632,7 @@ export function createLitePdpp(options: LitePdppOptions, host: HostOptions) {
           bindings: [...bindings.values()],
           records: records.snapshot(),
           cursorKey,
+          pairwiseKey,
           blobClaims: [...claims].map(([instance, ids]) => [
             instance,
             [...ids],
