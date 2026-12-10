@@ -4,16 +4,16 @@
 // Slice f05. The owner-lifecycle fixture launches a launcher-owned test server. When that launch does not
 // complete, the case stops with the missing operation named instead of ending as an adapter error.
 
-import type { OwnerLifecycleFixture } from "@pdpp/conformance-suite";
+import type { DeploymentLifetimes, OwnerLifecycleFixture } from "@pdpp/conformance-suite";
 import { stop } from "@pdpp/conformance-suite";
 
 /** Wrap `openOwner` so a failed launch is a named stop; a successful launch is returned unchanged. */
 export function namedOwnerLifecycleLaunch(
-  open: () => Promise<OwnerLifecycleFixture>
-): () => Promise<OwnerLifecycleFixture> {
-  return async () => {
+  open: (options?: { readonly lifetimes?: DeploymentLifetimes }) => Promise<OwnerLifecycleFixture>
+): (options?: { readonly lifetimes?: DeploymentLifetimes }) => Promise<OwnerLifecycleFixture> {
+  return async (options) => {
     try {
-      return await open();
+      return await open(options);
     } catch (error) {
       if (error instanceof Error && error.message.startsWith("The disposable clock server exited")) {
         throw stop.control(

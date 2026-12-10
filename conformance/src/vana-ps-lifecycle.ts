@@ -17,6 +17,7 @@
 import { createHash } from "node:crypto";
 import type {
   CapturedRequest,
+  DeploymentLifetimes,
   LifecycleDeployment,
   LifecycleOwnerView,
   OwnerLifecycleFixture,
@@ -186,7 +187,16 @@ const ERASURE_STAGES = {
 /** Per-case cap on wall-clock waiting in advanceTo; a real-time case keeps its total wait under two minutes. */
 const MAX_REAL_WAIT_MS = 100_000;
 
-function fixtureFor(process: VanaClockProcess, config: VanaPsConfig & { readonly otherClientId?: string }): OwnerLifecycleFixture {
+function fixtureFor(
+  process: VanaClockProcess,
+  config: VanaPsConfig & { readonly otherClientId?: string },
+  lifetimes?: DeploymentLifetimes,
+): OwnerLifecycleFixture {
+  // A server started with a short access-token lifetime is waited on for that lifetime and the minute the case keeps
+  // past it, plus two minutes of slack for the reads on either side; every other fixture keeps the ordinary cap.
+  const maxWaitMs = lifetimes?.accessTokenSeconds === undefined
+    ? MAX_REAL_WAIT_MS
+    : Math.max(MAX_REAL_WAIT_MS, lifetimes.accessTokenSeconds * 1000 + 180_000);
   const stream = config.streams[0];
   if (!stream) throw stop.fixture("disposable-lifecycle-source", "A declared synthetic stream for the separate Personal Server");
   const openedAt = Date.now();
@@ -416,6 +426,7 @@ function fixtureFor(process: VanaClockProcess, config: VanaPsConfig & { readonly
     return { status: reply.status, body: reply.json, request: reply.evidence.request };
   };
   const fixture: OwnerLifecycleFixture = {
+    ...(lifetimes && { lifetimes }),
     metadataUrl: `${process.baseUrl}/.well-known/oauth-authorization-server/pdpp/v1`,
     registeredRedirectUri: process.redirectUri,
     ordinaryDetail: detail,
@@ -425,7 +436,7 @@ function fixtureFor(process: VanaClockProcess, config: VanaPsConfig & { readonly
     // instant (a fixed virtual date earlier than the open) is still refused as a control gap, as before.
     advanceTo: async (at: number) => {
       const wait = at - Date.now();
-      if (at < openedAt || waitedMs + Math.max(wait, 0) > MAX_REAL_WAIT_MS)
+      if (at < openedAt || waitedMs + Math.max(wait, 0) > maxWaitMs)
         throw stop.control("lifecycleDeployment.open.advanceTo", REAL_CLOCK);
       if (wait <= 0) return;
       waitedMs += wait;
@@ -766,13 +777,15 @@ export function vanaClockFixtures(
 ) {
   const active = new Set<Promise<VanaClockProcess>>();
   let closed = false;
-  const open = async (_time?: number): Promise<OwnerLifecycleFixture> => {
+  // `lifetimes.accessTokenSeconds` starts this fixture's own server with that access-token lifetime (see ClockLaunchConfig).
+  const open = async (_time?: number, lifetimes?: DeploymentLifetimes): Promise<OwnerLifecycleFixture> => {
     if (closed) throw new Error("The Vana lifecycle fixture launcher is closed");
-    const starting = launch(bootPath);
+    const accessTokenSeconds = lifetimes?.accessTokenSeconds;
+    const starting = launch(bootPath, undefined, accessTokenSeconds === undefined ? {} : { accessTokenSeconds });
     active.add(starting);
     try {
       const process = await starting;
-      const fixture = fixtureFor(process, config);
+      const fixture = fixtureFor(process, config, accessTokenSeconds === undefined ? undefined : { accessTokenSeconds });
       return {
         ...fixture,
         close: async () => {
@@ -792,7 +805,7 @@ export function vanaClockFixtures(
   };
   return {
     open,
-    openOwner: () => open(),
+    openOwner: (options?: { readonly lifetimes?: DeploymentLifetimes }) => open(undefined, options?.lifetimes),
     close: async () => {
       closed = true;
       await Promise.all([...active].map(async (proc) => (await proc.catch(() => undefined))?.close()));

@@ -255,3 +255,15 @@ test("the run's owner key reaches the fixture's boot, and without one the boot g
   assert.deepEqual(envs.map((env) => env.PDPP_CLOCK_OWNER_KEY), ["0xrun-owner", "0xrun-owner", undefined]);
   await Promise.all([keyed.close(), plain.close()]);
 });
+
+test("a launch that asks for a short access-token lifetime hands it to every boot, and no other launch gets one", async () => {
+  const envs: NodeJS.ProcessEnv[] = [];
+  const { host } = inertHost();
+  const launch = host.launch;
+  const watching: ClockHost = { ...host, launch: (boot, dir, origin, env) => (envs.push(env), launch(boot, dir, origin, env)) };
+  const short = await launchVanaClockProcess("/synthetic/boot.mts", watching, { accessTokenSeconds: 120 });
+  await short.restart();
+  const plain = await launchVanaClockProcess("/synthetic/boot.mts", watching);
+  assert.deepEqual(envs.map((env) => env.PDPP_CLOCK_ACCESS_TOKEN_SECONDS), ["120", "120", undefined]);
+  await Promise.all([short.close(), plain.close()]);
+});

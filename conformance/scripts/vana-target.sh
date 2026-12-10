@@ -1075,6 +1075,11 @@ const config = ServerConfigSchema.parse({
   server: { origin: clockState && process.argv[4] ? process.argv[4] : \`http://127.0.0.1:\${PORT}\` },
   pdpp: {
     enabled: true,
+    // A disposable lifecycle server a case asked for with a short access-token lifetime (the launcher passes it only
+    // then). The server's own setting; no other boot, and no other case, sees it.
+    ...(clockState && process.env.PDPP_CLOCK_ACCESS_TOKEN_SECONDS && {
+      accessTokenTtlSeconds: Number(process.env.PDPP_CLOCK_ACCESS_TOKEN_SECONDS),
+    }),
     declarationPaths: [declarationPath, resourcesDeclarationPath, selectionDeclarationPath, operatorDeclarationPath, seedDeclarationPath, blobhttpDeclarationPath],
     // A write names the method it goes through, and the server refuses one the
     // operator never configured for the source (method_inactive).
