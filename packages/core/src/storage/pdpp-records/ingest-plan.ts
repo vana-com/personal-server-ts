@@ -1,4 +1,5 @@
 import {
+  assertProducerKey,
   encodeRecordKey,
   keyMatchesData,
   RecordKeyError,
@@ -42,6 +43,15 @@ export type RecordDataValidator = (
   data: Record<string, unknown>,
 ) => string | null;
 
+export interface IngestPlanOptions {
+  /**
+   * The record is one the app already stores (a local publication), not a
+   * producer's record arriving at a write interface: its key keeps the
+   * stored encoding instead of the producer rule (`assertProducerKey`).
+   */
+  storedKeys?: boolean;
+}
+
 export function planIngest(
   index: number,
   envelope: PdppRecordEnvelopeInput,
@@ -49,6 +59,7 @@ export function planIngest(
   primaryKey: string[],
   current: (recordKey: string) => CurrentContent | undefined,
   validateData?: RecordDataValidator,
+  options: IngestPlanOptions = {},
 ): IngestPlan {
   const reject = (reason: string): IngestPlan => ({
     outcome: { index, outcome: "rejected", reason },
@@ -89,6 +100,7 @@ export function planIngest(
     );
   }
   try {
+    if (!options.storedKeys) assertProducerKey(envelope.key, data, primaryKey);
     if (!keyMatchesData(envelope.key, data, primaryKey)) {
       return reject(
         "envelope key does not match data's declared primary_key fields",

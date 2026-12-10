@@ -1,5 +1,6 @@
 import { describe, it, expect } from "vitest";
 import {
+  assertProducerKey,
   encodeRecordKey,
   computeRecordKeyFromData,
   keyMatchesData,
@@ -11,15 +12,8 @@ describe("encodeRecordKey", () => {
     expect(encodeRecordKey("msg_abc123")).toBe("msg_abc123");
   });
 
-  it("rejects non-string and empty simple key components", () => {
-    for (const bad of [42, true, "", null, undefined, {}, []]) {
-      expect(() =>
-        encodeRecordKey(bad as unknown as string),
-      ).toThrow(RecordKeyError);
-    }
-    expect(() =>
-      encodeRecordKey(new Date() as unknown as string),
-    ).toThrow(RecordKeyError);
+  it("converts non-string simple key components to strings", () => {
+    expect(encodeRecordKey(42 as unknown as string)).toBe("42");
   });
 
   it("encodes a compound key as minified JSON array of strings", () => {
@@ -28,12 +22,10 @@ describe("encodeRecordKey", () => {
     );
   });
 
-  it("rejects non-string and empty compound key components", () => {
-    for (const bad of [20260401, false, "", null, undefined]) {
-      expect(() =>
-        encodeRecordKey(["user_123", bad as unknown as string]),
-      ).toThrow(RecordKeyError);
-    }
+  it("converts non-string compound key components to strings", () => {
+    expect(encodeRecordKey(["user_123", 20260401 as unknown as string])).toBe(
+      '["user_123","20260401"]',
+    );
   });
 
   it("rejects an empty compound key array", () => {
@@ -60,13 +52,40 @@ describe("computeRecordKeyFromData", () => {
       computeRecordKeyFromData({ id: "x" }, ["id", "missing"]),
     ).toThrow(RecordKeyError);
   });
+});
 
-  it("throws when a data primary key field is not a non-empty string", () => {
-    for (const bad of [42, true, "", null, undefined]) {
-      expect(() => computeRecordKeyFromData({ id: bad }, ["id"])).toThrow(
+describe("assertProducerKey (spec-core §4: a write interface refuses non-string keys)", () => {
+  it("rejects non-string and empty simple key components", () => {
+    for (const bad of [42, true, "", null, undefined, {}, [], new Date()]) {
+      expect(() => assertProducerKey(bad, { id: "x" }, ["id"])).toThrow(
         RecordKeyError,
       );
     }
+  });
+
+  it("rejects non-string and empty compound key components", () => {
+    for (const bad of [20260401, false, "", null, undefined]) {
+      expect(() =>
+        assertProducerKey(["user_123", bad], { user: "user_123", day: "d" }, [
+          "user",
+          "day",
+        ]),
+      ).toThrow(RecordKeyError);
+    }
+  });
+
+  it("throws when a data primary key field is not a non-empty string", () => {
+    for (const bad of [42, true, "", null, undefined]) {
+      expect(() => assertProducerKey("x", { id: bad }, ["id"])).toThrow(
+        RecordKeyError,
+      );
+    }
+  });
+
+  it("accepts non-empty string keys", () => {
+    expect(() =>
+      assertProducerKey(["a", "b"], { x: "a", y: "b" }, ["x", "y"]),
+    ).not.toThrow();
   });
 });
 

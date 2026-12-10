@@ -3,8 +3,11 @@
  *
  * Single-field primary keys: the key is the string form of that value.
  * Multi-field (compound) primary keys: the key is the minified JSON array of
- * key values, in the order declared by the SourceDeclaration `primary_key`.
- * Every component must be a non-empty string; anything else is rejected.
+ * string-converted key values, in the order declared by the SourceDeclaration
+ * `primary_key`. Every component is converted to a string before encoding,
+ * even when the source value is a number, boolean, or date, so records the
+ * app already stores keep the key they were stored under. The stricter rule
+ * for a record arriving at a write interface is `assertProducerKey`.
  *
  * Known encoding ambiguity (reviewed, not fixed — INFO, not exploitable):
  * a single-field key whose literal string value happens to look like a
@@ -31,10 +34,47 @@ import type { EnvelopeKey } from "./types.js";
 
 /** Converts a single primary-key field value to its canonical string form. */
 function toKeyComponentString(value: unknown): string {
-  if (typeof value === "string" && value.length > 0) return value;
+  if (typeof value === "string") return value;
+  if (typeof value === "number" || typeof value === "boolean") {
+    return String(value);
+  }
+  if (value instanceof Date) return value.toISOString();
+  if (value === null || value === undefined) {
+    throw new RecordKeyError(
+      "Primary key component cannot be null or undefined",
+    );
+  }
+  // Objects/arrays are not valid primary-key component types.
   throw new RecordKeyError(
-    "Primary key component must be a non-empty string",
+    `Primary key component has unsupported type: ${typeof value}`,
   );
+}
+
+const isProducerKeyComponent = (value: unknown): value is string =>
+  typeof value === "string" && value.length > 0;
+
+/**
+ * spec-core §4 "Compound key encoding": a resource server or profile-defined
+ * write interface MUST reject a record whose primary-key value is not a
+ * non-empty string. Checks the envelope `key` components and the `data`
+ * primary-key fields; call it where a producer's record is admitted, before
+ * `keyMatchesData`. The encoders above stay lenient for stored records.
+ */
+export function assertProducerKey(
+  envelopeKey: unknown,
+  data: Record<string, unknown>,
+  primaryKeyFields: readonly string[],
+): void {
+  const components = Array.isArray(envelopeKey) ? envelopeKey : [envelopeKey];
+  if (
+    components.length === 0 ||
+    !components.every(isProducerKeyComponent) ||
+    !primaryKeyFields.every((field) => isProducerKeyComponent(data[field]))
+  ) {
+    throw new RecordKeyError(
+      "Primary key component must be a non-empty string",
+    );
+  }
 }
 
 export class RecordKeyError extends Error {}
