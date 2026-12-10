@@ -229,6 +229,9 @@ SOURCE_ID="https://registry.pdpp.dev/connectors/spotify"
 INGEST_METHOD="spotify"
 CLIENT_ID="music_recommendations"
 REDIRECT_URI="https://app.example.com/callback"
+# The second client registers this callback as well as REDIRECT_URI. Its host differs, so the two clients sit in different
+# pairwise sectors (Core 1429: with no sector identifier URI, the sector is the redirect URI host).
+OTHER_REDIRECT_URI="https://other-app.example.com/callback"
 BASE_URL="http://127.0.0.1:$PORT"
 
 # A SECOND, dedicated client registered with an operator-configured
@@ -659,6 +662,7 @@ const SOURCE_ID = "$SOURCE_ID";
 const CLIENT_ID = "$CLIENT_ID";
 const OTHER_CLIENT_ID = "$OTHER_CLIENT_ID";
 const REDIRECT = "$REDIRECT_URI";
+const OTHER_REDIRECT = "$OTHER_REDIRECT_URI";
 const EXPIRY_CLIENT_ID = "$EXPIRY_CLIENT_ID";
 const EXPIRY_GRANT_LIFETIME_SECONDS = $EXPIRY_GRANT_LIFETIME_SECONDS;
 const LIFECYCLE_EXPIRY_CLIENT_ID = "$LIFECYCLE_EXPIRY_CLIENT_ID";
@@ -1115,7 +1119,7 @@ const config = ServerConfigSchema.parse({
       // lifetime that AS-8's expiry oracle needs stays on its own dedicated
       // client below, for the reason recorded there.
       { clientId: CLIENT_ID, redirectUris: [REDIRECT], grantLifetimeSeconds: MAIN_GRANT_LIFETIME_SECONDS },
-      { clientId: OTHER_CLIENT_ID, redirectUris: [REDIRECT], grantLifetimeSeconds: MAIN_GRANT_LIFETIME_SECONDS },
+      { clientId: OTHER_CLIENT_ID, redirectUris: [REDIRECT, OTHER_REDIRECT], grantLifetimeSeconds: MAIN_GRANT_LIFETIME_SECONDS },
       {
         clientId: EXPIRY_CLIENT_ID,
         redirectUris: [REDIRECT],

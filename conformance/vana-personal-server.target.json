@@ -162,6 +162,7 @@
   "operatorToken": "${PDPP_VANA_OPERATOR_TOKEN}",
   "clientId": "music_recommendations",
   "otherClientId": "music_recommendations_other",
+  "otherRedirectUri": "https://other-app.example.com/callback",
   "identityClients": {
     "named": { "clientId": "identity_named", "registration": "Registered Requester" },
     "approved": { "clientId": "identity_approved", "registration": "Registered Requester" }

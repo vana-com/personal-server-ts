@@ -86,6 +86,8 @@ export interface VanaFamilyConfig {
   readonly disposable?: DisposableResources;
   /** A second pre-registered client for the same owner and instance, with the same redirect URI. */
   readonly otherClientId?: string;
+  /** A callback of the second client on another host than `redirectUri`, so the two clients sit in different pairwise sectors. */
+  readonly otherRedirectUri?: string;
   /** Clients the server was booted with in each requester identity state (see vana-registry-identity.ts). */
   readonly identityClients?: VanaIdentityClients;
   readonly ownerBootstrapToken: string;
@@ -447,7 +449,12 @@ function declinesEveryStream(choice: AuthorizationOwnerChoice): boolean {
  * compared with. It carries the owner's streams, fields and time bounds, not an expiry, a language or a representative.
  */
 function jsonOwnerReview(config: VanaFamilyConfig, http: Fetch, sessions: SessionSources) {
-  return async (location: string, choice?: AuthorizationOwnerChoice): Promise<AuthorizationReview | null> => {
+  return async (
+    location: string,
+    choice?: AuthorizationOwnerChoice,
+    // The review is read without the choice in its query, and the choice is carried only on the approval.
+    choiceOnApprovalOnly = false
+  ): Promise<AuthorizationReview | null> => {
     const narrowing = choice?.streams === undefined ? undefined : ownerChoicesOf(choice.streams);
     if (choice?.expiresAt !== undefined) {
       throw stop.control("owner-review.expiry", "An owner review control that sets the grant expiry");
@@ -469,7 +476,7 @@ function jsonOwnerReview(config: VanaFamilyConfig, http: Fetch, sessions: Sessio
       "authorization.review",
       async () => {
         const choiceUrl = new URL(reviewUrl);
-        for (const [key, value] of new URLSearchParams(ownerChoiceQuery(narrowing).slice(1))) {
+        for (const [key, value] of new URLSearchParams(ownerChoiceQuery(choiceOnApprovalOnly ? undefined : narrowing).slice(1))) {
           choiceUrl.searchParams.append(key, value);
         }
         const answered = await http(choiceUrl, { headers, redirect: "manual" });
@@ -654,8 +661,16 @@ function ownerReviewOrReturn(config: VanaFamilyConfig, http: Fetch, sessions: Se
           return answer;
         }
         if ((decided.kind === "blocked" || decided.kind === "owner-page-refused-approval") && choice !== undefined && declinesEveryStream(choice)) {
-          // The owner declined every stream. The page then disables Approve and tells the owner to deny the request,
-          // so the owner's decision is the page's own deny control, on a fresh page session for the same request.
+          // The owner declined every stream. The page disables Approve, so the server is asked on its own approve route
+          // first, with the zero-stream selection; whatever it answers (a refusal, or a grant) is the product's answer.
+          const asked =
+            (await json(location, choice).catch(() => null)) ?? (await json(location, choice, true).catch(() => null));
+          if (asked) {
+            page.note({ path: "json-approve", entrySession, decision: "approve of zero streams, asked of the server's approve route" });
+            return asked.finish("approve", asked.revision);
+          }
+          // Only when that route cannot be reached is the owner's decision the page's own deny control, on a fresh page
+          // session for the same request.
           const again = await page.open(opened.parameters, choice);
           if (again.kind === "review") {
             const denied = await again.review.decide("decline");
@@ -1042,7 +1057,7 @@ function authorizationFamily(
     // (vana-ps-page.ts language choice note; Core "Display language").
     ownerLanguagePreference: "unsupported",
     controls,
-    ...(config.otherClientId ? { otherClient: { id: config.otherClientId, redirectUri: config.redirectUri } } : {}),
+    ...(config.otherClientId ? { otherClient: { id: config.otherClientId, redirectUri: config.otherRedirectUri ?? config.redirectUri } } : {}),
     introspect: introspector(config, http, sessions),
     // The route an owner reads a stream's declaration from, sent with no credential, as an outside client would. A 200
     // that carries the declaration's primary_key shows the declaration is publicly obtainable; a 401, 403 or 404 shows
