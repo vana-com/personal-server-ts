@@ -18,9 +18,12 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { appendFile, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import type { DisposableTarget, SeededStream, TargetAdapter } from "@pdpp/conformance-suite";
 import { launchVanaClockProcess, type VanaClockProcess } from "./vana-ps-clock-process.ts";
+import { VANA_RESOURCES_SOURCE_ID } from "./vana-ps-resources.ts";
+import { requireOwnerToken } from "./vana-ps-owner.ts";
+import { WRVA_EQUIVALENT_VIEW } from "./vana-wrva.ts";
 
 type Fetch = typeof fetch;
 
@@ -61,6 +64,15 @@ export const DISPOSABLE_DECLARATION_CASES: ReadonlySet<string> = new Set([
   "AS-16a/authorization-family-retained-declaration-through-issuance",
   AS22_CASE,
   ...ACCOUNT_FRONTED_CASES,
+  // W-RV-A: the owner cases that vary one first-page context at a time, the owner list after a disconnect, and the client
+  // read that names a published view. 8.L2014c and RS-23b change no declaration; they need a server whose bindings and
+  // records the case may change.
+  "RS-21/owner-page-cursor-binds-subject-stream-fields-view-and-order",
+  "RS-21/owner-sync-checkpoint-binds-subject-stream-fields-view-and-order",
+  "8.L2247a/page-cursor-binds-full-first-page-context",
+  "AS-13c/authorization-family-client-read-refuses-current-view",
+  "8.L2014c/owner-list-follows-remaining-bindings",
+  "RS-23b/client-and-owner-reference-visibility-at-sync-horizons",
 ]);
 
 const urlOf = (input: Parameters<Fetch>[0]): string =>
@@ -179,9 +191,49 @@ export const DISPOSABLE_NOTE_VIEW = { name: "disposable_note", fields: ["id", "n
 const DISPOSABLE_STREAM = "conformance_disposable";
 
 /** Cases whose view or declaration change is made inside the case, by this arrangement of the disposable server. */
-const ARRANGEMENTS: ReadonlyMap<string, "publish-note-view"> = new Map([
+type Arrangement = "publish-note-view" | "publish-title-alias" | "publish-summary-view";
+const ARRANGEMENTS: ReadonlyMap<string, Arrangement> = new Map([
   ["RS-7/owner-sync-eligibility-follows-session-fields-and-view", "publish-note-view"],
+  ["RS-21/owner-page-cursor-binds-subject-stream-fields-view-and-order", "publish-note-view"],
+  ["RS-21/owner-sync-checkpoint-binds-subject-stream-fields-view-and-order", "publish-note-view"],
+  ["8.L2247a/page-cursor-binds-full-first-page-context", "publish-title-alias"],
+  ["AS-13c/authorization-family-client-read-refuses-current-view", "publish-summary-view"],
 ]);
+
+/**
+ * A sibling of the spotify boot declaration the launcher wrote (conformance-notes.json, conformance-selection.json),
+ * republished with one more source-level view. The product reads views from that list only.
+ */
+async function publishSourceView(
+  env: NodeJS.ProcessEnv,
+  proc: Pick<VanaClockProcess, "baseUrl" | "ownerBootstrapToken">,
+  operatorToken: string,
+  declarationFile: string,
+  view: { readonly name: string; readonly fields: readonly string[] },
+  stream: string,
+  sourceId: string
+): Promise<void> {
+  const spotify = env.PDPP_VANA_DECLARATION_PATH;
+  if (!spotify) throw new Error("The launcher named no boot declaration to revise");
+  const boot = JSON.parse(readFileSync(join(dirname(spotify), declarationFile), "utf8")) as Record<string, unknown>;
+  const views = Array.isArray(boot.views) ? boot.views : [];
+  const published = await fetch(`${proc.baseUrl}/pdpp/declarations`, {
+    method: "POST",
+    headers: { authorization: `Bearer ${operatorToken}`, "content-type": "application/json" },
+    body: JSON.stringify({
+      ...boot,
+      declaration_version: `${String(boot.declaration_version)}-${view.name}`,
+      views: [...views, { name: view.name, fields: [...view.fields] }],
+    }),
+  });
+  if (published.status !== 200) throw new Error(`The product answered ${published.status} to the revised declaration`);
+  const owner = await requireOwnerToken(proc.baseUrl, proc.ownerBootstrapToken, sourceId, fetch);
+  const metadata = await fetch(`${proc.baseUrl}/v1/streams/${stream}`, { headers: { authorization: `Bearer ${owner}` } });
+  const document = (await metadata.json()) as { views?: { id?: string }[] };
+  if (!document.views?.some(({ id }) => id === view.name)) {
+    throw new Error(`The owner stream metadata after the restart does not publish the ${view.name} view`);
+  }
+}
 
 /**
  * Publish the source declaration with one more view through the product's own route (the wrapped `fetch` restarts the
@@ -315,7 +367,11 @@ export function vanaDisposableTarget(options: DisposableTargetOptions): Disposab
           }),
           { mode: 0o600 }
         );
-        adapter = options.create(configPath, { ...nestedEnv(options.env, fronted), PDPP_VANA_DISPOSABLE_INSTANCE: instance });
+        adapter = options.create(configPath, {
+          ...nestedEnv(options.env, fronted),
+          PDPP_VANA_DISPOSABLE_INSTANCE: instance,
+          PDPP_VANA_DISPOSABLE_SERVER: "1",
+        });
         const { streams } = (await adapter.setup()) as { streams: readonly SeededStream[] };
         const arrange =
           arrangement === "publish-note-view"
@@ -323,7 +379,18 @@ export function vanaDisposableTarget(options: DisposableTargetOptions): Disposab
                 await publishNoteView(options.env, proc, options.operatorToken, adapter!);
                 return streams;
               }
-            : undefined;
+            : arrangement === "publish-title-alias"
+              ? async () => {
+                  // Same fields as the titles view under another name, so the cursor's view dimension changes alone.
+                  await publishSourceView(options.env, proc, options.operatorToken, "conformance-notes.json", { name: WRVA_EQUIVALENT_VIEW, fields: ["id", "title"] }, "notes", VANA_RESOURCES_SOURCE_ID);
+                  return streams;
+                }
+              : arrangement === "publish-summary-view"
+                ? async () => {
+                    await publishSourceView(options.env, proc, options.operatorToken, "conformance-selection.json", { name: "summary", fields: ["id", "title"] }, "fixture_items", "https://pdpp-conformance.invalid/source/selection");
+                    return streams;
+                  }
+                : undefined;
         return { adapter, streams, close, ...(arrange ? { arrange } : {}) };
       } catch (error) {
         await close();
