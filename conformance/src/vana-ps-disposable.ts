@@ -34,6 +34,18 @@ type Fetch = typeof fetch;
 const AS22_CASE = "AS-22a/authorization-family-closed-declaration-enums-and-languages";
 
 /**
+ * Cases that compare an owner's decline with a private ineligibility, or the client's noninteractive requests across owner
+ * states. They publish nothing. Runs on the measured server stopped at the owner's review, which answered 400
+ * `unsupported_instance_fan_in` (packages/core/src/pdpp/approval.ts: the owner holds more than one connection and the
+ * request names none), so no refusal could be compared. The disposable server starts with one connection of the selection
+ * source, as for AS-57a, so the review is shown and the refusal decides.
+ */
+const OWNER_REFUSAL_CASES = [
+  "6.12-29/authorization-family-equivalent-refusal-transcripts",
+  "AS-52a/authorization-family-owner-independent-entry-points",
+] as const;
+
+/**
  * Cases whose disposable server takes a published declaration without a restart: a declaration reaches owner review and
  * issuance at once, and the case keeps an owner session open across the publish, which a restart would end.
  */
@@ -41,6 +53,7 @@ export const DISPOSABLE_NO_RESTART_CASES: ReadonlySet<string> = new Set([
   "AS-16a/authorization-family-retained-declaration-through-issuance",
   "AS-57/matched-refusal-for-each-private-selection-variant",
   "AS-57a/authorization-family-matched-private-selection-variants",
+  ...OWNER_REFUSAL_CASES,
   AS22_CASE,
 ]);
 
@@ -52,12 +65,16 @@ export const DISPOSABLE_NO_RESTART_CASES: ReadonlySet<string> = new Set([
 export const ACCOUNT_FRONTED_CASES: ReadonlySet<string> = new Set([
   "AS-57/matched-refusal-for-each-private-selection-variant",
   "AS-57a/authorization-family-matched-private-selection-variants",
+  ...OWNER_REFUSAL_CASES,
 ]);
 
 /** The cases that publish a declaration and read the change in effect (legacy case ids and family case ids). */
 export const DISPOSABLE_DECLARATION_CASES: ReadonlySet<string> = new Set([
   "8.L2253b/owner-sync-view-binding",
   "AS-13/view-evolution-does-not-widen-an-issued-grant",
+  // Issues grants over two ordinary streams and publishes nothing. The measured server's review of the same requests
+  // answered `unsupported_instance_fan_in` (see OWNER_REFUSAL_CASES); this server holds one connection.
+  "AS-13a/authorization-family-resolved-views-and-frozen-sort",
   "8.12-29/owner-list-uses-current-cursor-field",
   "RS-7/owner-sync-eligibility-follows-session-fields-and-view",
   "7-1387-5/read-follows-issued-fields-after-preset-change",

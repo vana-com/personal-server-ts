@@ -69,6 +69,22 @@ test("AS-22a, AS-22b and 5.R798-2 run on the disposable server, which is not res
   assert.equal(target.matches(id), true);
 });
 
+test("the owner-refusal and grant-view cases run on the disposable server; the two owner-page cases are Account-fronted", async () => {
+  const { ACCOUNT_FRONTED_CASES, DISPOSABLE_DECLARATION_CASES, DISPOSABLE_NO_RESTART_CASES } = await import("../src/vana-ps-disposable.ts");
+  const owner = [
+    "6.12-29/authorization-family-equivalent-refusal-transcripts",
+    "AS-52a/authorization-family-owner-independent-entry-points",
+  ];
+  for (const id of owner) {
+    assert.ok(DISPOSABLE_DECLARATION_CASES.has(id), id);
+    assert.ok(DISPOSABLE_NO_RESTART_CASES.has(id), id);
+    assert.ok(ACCOUNT_FRONTED_CASES.has(id), id);
+  }
+  const views = "AS-13a/authorization-family-resolved-views-and-frozen-sort";
+  assert.ok(DISPOSABLE_DECLARATION_CASES.has(views));
+  assert.equal(ACCOUNT_FRONTED_CASES.has(views), false);
+});
+
 test("an Account-fronted case gets the run's owner key, keeps its Account env and is listed at the Gateway only while it runs", async () => {
   const { mkdtemp, readFile, writeFile } = await import("node:fs/promises");
   const { tmpdir } = await import("node:os");
