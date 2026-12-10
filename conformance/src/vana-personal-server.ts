@@ -203,6 +203,16 @@ export function createVanaTarget(configPath: string, env: NodeJS.ProcessEnv = pr
       ownerBootstrapToken: config.ownerBootstrapToken,
     })
   );
+  // withB3Authorization copies the authorization family; setup opens the hosted client documents on the original, after
+  // the copy was made. The copy reads them from the original at the time a case asks, so the cases see what setup opened.
+  if (b3Families.authorization && families.authorization && b3Families.authorization !== families.authorization) {
+    const original = families.authorization;
+    Object.defineProperty(b3Families.authorization, "hostedClients", {
+      configurable: true,
+      enumerable: true,
+      get: () => original.hostedClients,
+    });
+  }
   const clockedFamilies = clocks && b3Families.tokens
     ? { ...b3Families, tokens: { ...b3Families.tokens, openOwnerLifecycle: namedOwnerLifecycleLaunch(clocks.openOwner) } }
     : b3Families;
