@@ -46,6 +46,13 @@ function fixture(
     source_declaration: { version: "1" },
     purpose_code: "https://pdpp.dev/purpose/personalization",
     access_mode: "continuous",
+    ...(!options.locked && {
+      requested: {
+        streams: [
+          { name: "messages", necessity: "required", fields: ["text"] },
+        ],
+      },
+    }),
     streams: [
       options.locked
         ? {
