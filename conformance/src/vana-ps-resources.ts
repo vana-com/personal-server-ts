@@ -35,6 +35,7 @@ import {
   stop,
 } from "@pdpp/conformance-suite";
 import { vanaTimeRevision } from "./vana-ps-decl-ops.ts";
+import { type DisposableResources, mintNarrowOwner, WRVA_EQUIVALENT_VIEW } from "./vana-wrva.ts";
 import { W4_OWNER_VIEW, vanaViewRevision, w4OwnerViews } from "./vana-w4-build-a.ts";
 import { vanaOwnerOrder, vanaOwnerQueryViews } from "./vana-ps-owner-query.ts";
 import { type OwnerBlobScope, vanaOwnerBlobScope } from "./vana-s-rsread.ts";
@@ -65,6 +66,8 @@ export interface VanaResourcesConfig {
   readonly sourceId?: string;
   /** The operator credential for POST /pdpp/declarations; the family can publish a time revision only with it. */
   readonly operatorToken?: string;
+  /** Set only for the disposable server: inputs that need its own source, connections and arranged views. */
+  readonly disposable?: DisposableResources;
 }
 
 const TRAILING_SLASH = /\/$/u;
@@ -264,6 +267,9 @@ export function vanaResources(config: VanaResourcesConfig, http: Fetch = fetch):
   // The stored instance (`rs_instance`) each owner handle names, from the owner token's own bindings; undefined
   // when the server's owner introspection carries none.
   let ownerStored: Map<string, string> | undefined;
+  // Disposable server only: an owner token narrowed to the first connection, and one for the other source.
+  let narrowOwner: string | undefined;
+  let foreignOwner: string | undefined;
   // Keys (stream, instance, id) a case wrote that the seeded fixture does not hold; a reseed deletes them.
   const strayWrites = new Map<string, { stream: string; instance: string; key: string }>();
   const blobs: { bytes: Uint8Array; id: string; instanceId: string; recordId: string; contentType: string }[] = [];
@@ -582,10 +588,15 @@ export function vanaResources(config: VanaResourcesConfig, http: Fetch = fetch):
     // The second is the connection registered above, in the id the owner gave it; the absent handle is one the server
     // does not serve, in its own form.
     const [, subject = ""] = first.split(":");
-    data = resourceData({
-      ...DEFAULT_NAMES,
-      instances: { first, second: VANA_SECOND_CONNECTION_ID, absent: `${connector}-absent:${subject}` },
-    });
+    data = resourceData(
+      {
+        ...DEFAULT_NAMES,
+        instances: { first, second: VANA_SECOND_CONNECTION_ID, absent: `${connector}-absent:${subject}` },
+      },
+      // On the disposable server the seeded references name this server's own source, so a same-source reference is one
+      // the product could resolve; the measured server keeps the cast's own fixture source.
+      ...(config.disposable ? [sourceId] : [])
+    );
     inventory = await ownerInventory(
       base,
       bearer,
@@ -873,12 +884,52 @@ export function vanaResources(config: VanaResourcesConfig, http: Fetch = fetch):
       cursorField: seeded.sources[0]?.streams.find(({ name }) => name === primary)?.cursorField,
       declaredCursorField,
     });
+    const { disposable } = config;
     return {
       view: W4_OWNER_VIEW.name,
+      ownerSubjectExchange: async () => void (await ownerBearer()),
       ...(viewRevision ? { changeView: viewRevision.change } : {}),
       ...(order ? { order } : {}),
       ...(blobScope ? { blobScope } : {}),
+      ...(disposable && narrowOwner
+        ? {
+            pageCursor: {
+              equivalentView: WRVA_EQUIVALENT_VIEW,
+              narrowerScope: { token: narrowOwner, excludedInstance: seeded.cast.instances.second },
+            },
+          }
+        : {}),
+      ...(disposable && foreignOwner
+        ? {
+            crossSourceReference: {
+              ownerToken: foreignOwner,
+              source: disposable.foreign.sourceId,
+              stream: disposable.foreign.stream,
+              id: disposable.foreign.recordId,
+              instanceId: disposable.foreign.instance,
+              localTarget: { stream: seeded.cast.streams.related, id: "f1" },
+            },
+          }
+        : {}),
     };
+  };
+
+  /** The owner ends one of its connections through the owner route; the product's own answer comes back. */
+  const disconnectOwnerInstance = async (instanceId: string): Promise<PdppResponse> => {
+    await freshOwner();
+    return pdppRequest(base, `/pdpp/connections/${encodeURIComponent(instanceId)}`, {
+      method: "DELETE",
+      token: need(owner, "An owner bearer"),
+      fetch: http,
+    });
+  };
+
+  const mintDisposableTokens = async (): Promise<void> => {
+    const { disposable } = config;
+    if (!disposable) return;
+    const seeded = need(data, "The fixture seeded");
+    narrowOwner = await mintNarrowOwner(base, config.ownerBootstrapToken, sourceId, seeded.cast.instances.first, http);
+    foreignOwner = await requireOwnerToken(base, config.ownerBootstrapToken, disposable.foreign.sourceId, http);
   };
 
   // departure pending: openSyncHistory needs a retention clock and a controlled history-loss operation (RS-7a, RS-20b)
@@ -888,8 +939,14 @@ export function vanaResources(config: VanaResourcesConfig, http: Fetch = fetch):
     limits: VANA_RESOURCES_LIMITS,
     // The server's store lives across cases, so each case starts from the seeded fixture. A grant never reseeds:
     // a case that writes and then asks for a grant reads its own writes.
-    beforeCase: reseed,
+    beforeCase: config.disposable
+      ? async () => {
+          await reseed();
+          await mintDisposableTokens();
+        }
+      : reseed,
     controls: { write },
+    ...(config.disposable ? { disconnectOwnerInstance } : {}),
     introspection: vanaResourceIntrospection(base, config.clientId, http, async () => {
       await freshOwner();
       return owner;

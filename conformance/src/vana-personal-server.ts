@@ -157,6 +157,18 @@ export function createVanaTarget(configPath: string, env: NodeJS.ProcessEnv = pr
     sourceId: config.sourceId,
     stream: { name: stream.name, fields: stream.fields },
     ...(config.operatorToken ? { operatorToken: config.operatorToken } : {}),
+    ...(env.PDPP_VANA_DISPOSABLE_SERVER === "1" && env.PDPP_VANA_DISPOSABLE_INSTANCE
+      ? {
+          disposable: {
+            foreign: {
+              sourceId: config.sourceId,
+              instance: env.PDPP_VANA_DISPOSABLE_INSTANCE,
+              stream: "top_artists",
+              recordId: "art_1",
+            },
+          },
+        }
+      : {}),
     ...(readSelectionDeclaration ? { readSelectionDeclaration } : {}),
     ...(typeof otherClientId === "string" && otherClientId ? { otherClientId } : {}),
     ...(identityClients ? { identityClients } : {}),
