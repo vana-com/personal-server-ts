@@ -370,6 +370,29 @@ function pageText(html: string): string {
     .trim();
 }
 
+/**
+ * The markup inside the element with this `data-testid`, up to its own closing tag. Nested inline elements (a `<bdi>`
+ * or `dir` wrapper the page puts around a value) stay inside, so the text read from it is the element's text content.
+ */
+function elementInnerHtml(html: string, testid: string): string | undefined {
+  const open = new RegExp(`<(?<tag>[a-zA-Z][a-zA-Z0-9]*)\\b[^>]*\\bdata-testid="${testid}"[^>]*>`, "u").exec(html);
+  const tag = open?.groups?.tag;
+  if (!open || !tag) {
+    return undefined;
+  }
+  const start = open.index + open[0].length;
+  const tags = new RegExp(`<(?<close>/)?${tag}\\b[^>]*>`, "giu");
+  tags.lastIndex = start;
+  let depth = 1;
+  for (let next = tags.exec(html); next; next = tags.exec(html)) {
+    depth += next.groups?.close ? -1 : 1;
+    if (depth === 0) {
+      return html.slice(start, next.index);
+    }
+  }
+  return undefined;
+}
+
 /** The labelled section (`data-category`) the element with this `data-testid` sits in, as the page marks it. */
 function containerOf(html: string, testid: string, exact = true): string | null {
   const at = html.indexOf(`data-testid="${testid}${exact ? '"' : ""}`);
@@ -404,14 +427,14 @@ function requesterLogo(html: string): string | undefined {
  */
 export function presentationFromPage(html: string): Pick<AuthorizationReviewTerms, "claimPresentation" | "clientClaims" | "clientDisplay"> {
   const section = /<section\b[^>]*\bdata-category="client-claims"[^>]*>(?<body>[\s\S]*?)<\/section>/u.exec(html);
-  const name = /data-testid="pdpp-requester-name"[^>]*>(?<name>[^<]*)</u.exec(html)?.groups?.name;
+  const name = elementInnerHtml(html, "pdpp-requester-name");
   const logo = requesterLogo(html);
   const clientDisplay = name ? { clientDisplay: { name: pageText(name), ...(logo ? { logo_uri: logo } : {}) } } : {};
   if (!section?.groups?.body) {
     // A page that was read and shows no claims section shows no claims.
     return { ...clientDisplay, clientClaims: [] };
   }
-  const attribution = /data-testid="pdpp-claims-attribution"[^>]*>(?<text>[^<]*)</u.exec(section.groups.body)?.groups?.text;
+  const attribution = elementInnerHtml(section.groups.body, "pdpp-claims-attribution");
   const claims = [...section.groups.body.matchAll(/<li\b[^>]*\bdata-source="client"[^>]*>(?<claim>[\s\S]*?)<\/li>/gu)].map(
     (item) => pageText(item.groups?.claim ?? "")
   );
