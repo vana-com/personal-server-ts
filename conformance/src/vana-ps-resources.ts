@@ -966,6 +966,17 @@ export function vanaResources(config: VanaResourcesConfig, http: Fetch = fetch):
       return owner;
     }),
     openRecordReads,
+    // The owner's list of client grants (GET /pdpp/v1/grants, packages/core/src/pdpp-http/pdpp-auth.ts:2074), read with the
+    // owner bearer: { grants: [{ grant_id, ... }], history }.
+    ownerGrantList: {
+      url: `${base}/pdpp/v1/grants`,
+      idsOf: (body) => {
+        const grants = (body as { grants?: unknown } | null | undefined)?.grants;
+        return Array.isArray(grants) && grants.every((row) => typeof (row as { grant_id?: unknown })?.grant_id === "string")
+          ? grants.map((row) => (row as { grant_id: string }).grant_id)
+          : undefined;
+      },
+    },
     subjectIdForGrant: vanaSubjectIdForGrant(base, http, async () => {
       await freshOwner();
       return owner;

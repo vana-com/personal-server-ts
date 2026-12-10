@@ -18,6 +18,8 @@
 // receive a token and a resolved grant, and never learn which journey produced
 // them.
 
+import { accountEntry } from "./vana-ltrp1.ts";
+import { ownerHeadersFor } from "./vana-w4-acc-b.ts";
 import { submitDeclarationDocumentTo } from "./vana-s-held6.ts";
 import type {
   BlobFixture,
@@ -670,12 +672,16 @@ export class VanaPsAdapter implements TargetAdapter {
     const choices = ownerChoiceQuery((wanted as LegacyGrantRequest).ownerChoices);
     const choicesBody = ownerChoiceBody((wanted as LegacyGrantRequest).ownerChoices);
 
-    const reviewed = await fetch(
-      `${this.config.baseUrl}/pdpp/v1/authorize/${encodeURIComponent(sessionId)}/review${choices}`,
-      {
-        headers: ownerAuth,
-      }
-    );
+    // Account entry: the owner's review and approval go through Account's consent routes, which carry the review
+    // digest the server checks and answer the server's refusal; else they go to the server's own routes.
+    const account = accountEntry();
+    const decisionBase = account
+      ? `${account.origin}/api/pdpp-consent/${encodeURIComponent(sessionId)}`
+      : `${this.config.baseUrl}/pdpp/v1/authorize/${encodeURIComponent(sessionId)}`;
+    const decisionAuth = account ? ownerHeadersFor(new URL(decisionBase), account, owner) : ownerAuth;
+    const reviewed = await fetch(`${decisionBase}/review${choices}`, {
+      headers: decisionAuth,
+    });
     // Kept WHOLE, not narrowed to the digest. The server's own review body is
     // the final approval artifact clauses 7.2-2 and 6.3-2 are about, and
     // reshaping it here would mean the cases inspect this adapter's summary
@@ -684,8 +690,8 @@ export class VanaPsAdapter implements TargetAdapter {
     this.reviewExchanges.set(sessionId, {
       request: {
         method: "GET",
-        url: `${this.config.baseUrl}/pdpp/v1/authorize/${sessionId}/review`,
-        headerNames: ["authorization"],
+        url: `${decisionBase}/review`,
+        headerNames: account ? ["cookie", "x-pdpp-owner-token"] : ["authorization"],
       },
       status: reviewed.status,
     });
@@ -707,14 +713,11 @@ export class VanaPsAdapter implements TargetAdapter {
       if (choicesBody) {
         body.owner_choices = choicesBody;
       }
-      const response = await fetch(
-        `${this.config.baseUrl}/pdpp/v1/authorize/${encodeURIComponent(sessionId)}/approve${choices}`,
-        {
-          method: "POST",
-          headers: { ...ownerAuth, "content-type": "application/json" },
-          body: JSON.stringify(body),
-        }
-      );
+      const response = await fetch(`${decisionBase}/approve${choices}`, {
+        method: "POST",
+        headers: { ...decisionAuth, "content-type": "application/json" },
+        body: JSON.stringify(body),
+      });
       if (!response.ok) {
         // The approval endpoint's own decoded refusal (`{ error }`), kept for approveWithTokenResponse.
         const refused: unknown = await response.json().catch(() => undefined);
@@ -725,8 +728,8 @@ export class VanaPsAdapter implements TargetAdapter {
             status: response.status,
             request: {
               method: "POST",
-              url: `${this.config.baseUrl}/pdpp/v1/authorize/${sessionId}/approve`,
-              headerNames: ["authorization", "content-type"],
+              url: `${decisionBase}/approve`,
+              headerNames: account ? ["cookie", "x-pdpp-owner-token", "content-type"] : ["authorization", "content-type"],
             },
           };
         }
@@ -811,8 +814,8 @@ export class VanaPsAdapter implements TargetAdapter {
               rawGrantExchange: {
                 request: {
                   method: "POST",
-                  url: `${this.config.baseUrl}/pdpp/v1/authorize/${sessionId}/approve`,
-                  headerNames: ["authorization", "content-type"],
+                  url: `${decisionBase}/approve`,
+                  headerNames: account ? ["cookie", "x-pdpp-owner-token", "content-type"] : ["authorization", "content-type"],
                 },
                 status: response.status,
               },

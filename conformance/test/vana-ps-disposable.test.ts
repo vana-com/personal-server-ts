@@ -182,8 +182,8 @@ test("the six W-RV-A cases run on the disposable server; the other cases do not"
   assert.equal(target.matches("RS-21/client-page-cursor-binds-grant-stream-fields-and-order"), false);
 });
 
-test("AS-13a runs on the disposable server, with the chronological view published at source level for both sort streams", async () => {
-  const { vanaDisposableTarget, DISPOSABLE_CHRONOLOGICAL_VIEW } = await import("../src/vana-ps-disposable.ts");
+test("AS-13a runs on the disposable server, with one source-level view per sort stream", async () => {
+  const { vanaDisposableTarget, DISPOSABLE_CHRONOLOGICAL_VIEWS } = await import("../src/vana-ps-disposable.ts");
   const target = vanaDisposableTarget({
     bootPath: "unused",
     configPath: "unused",
@@ -194,6 +194,12 @@ test("AS-13a runs on the disposable server, with the chronological view publishe
     },
   });
   assert.equal(target.matches("AS-13a/authorization-family-resolved-views-and-frozen-sort"), true);
-  // The product applies a source-level view to a stream through the fields the stream declares: the floor and each cursor.
-  assert.deepEqual([...DISPOSABLE_CHRONOLOGICAL_VIEW.fields], ["id", "edited_day", "edited_at"]);
+  // Vana refuses a view naming a field its stream lacks, so each sort stream gets its own view: the floor and its cursor.
+  assert.deepEqual(
+    DISPOSABLE_CHRONOLOGICAL_VIEWS.map(({ stream, view }) => [stream, view.name, [...view.fields]]),
+    [
+      ["fixture_sort_dates", "chronological-fixture_sort_dates", ["id", "edited_day"]],
+      ["fixture_sort_instants", "chronological-fixture_sort_instants", ["id", "edited_at"]],
+    ]
+  );
 });

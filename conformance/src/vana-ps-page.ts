@@ -133,6 +133,65 @@ export interface PageReview {
   readonly render: PageRender;
   readonly record: PageReviewRecord;
   readonly session: string;
+  /** Controls the owner's choice reached that the page shows ticked and locked (see LockedField); empty when none. */
+  readonly locked?: readonly LockedField[];
+}
+
+/**
+ * A narrowing control the owner's page shows ticked and locked. Vana's page labels every minimum field Required and
+ * disables its checkbox, so the owner has no way to remove it: the outcome the case is given instead of an error.
+ */
+export interface LockedField {
+  readonly field: string;
+  readonly outcome: "locked, required";
+  /** The saved page the control was read on (the file name in the run's pages folder), absent when no folder is kept. */
+  readonly page: string | null;
+  readonly stream: string;
+}
+
+/** The words for a locked control when the caller cannot take it as an outcome. */
+const lockedMessage = (row: Omit<LockedField, "page">) =>
+  `An owner narrowing control for the field ${row.field} of ${row.stream} (the page shows it as required)`;
+
+/** One checkbox the page offers for a field of a stream. */
+export interface OfferedField {
+  readonly checked: boolean;
+  readonly disabled: boolean;
+  readonly field: string;
+}
+
+/**
+ * What the owner's wish for a stream's fields asks of the page's checkboxes. A disabled control that is ticked and would
+ * have to be unticked is locked: the owner cannot narrow below it, so it is recorded and left as it is. A disabled control
+ * that cannot be put where the owner wants it otherwise (a disabled, unticked box the owner wants ticked) is a control the
+ * page does not offer, and stops the choice as before. An enabled control is set.
+ */
+export function planFieldChoice(
+  stream: string,
+  offered: readonly OfferedField[],
+  wanted: readonly string[]
+): { readonly locked: readonly Omit<LockedField, "page">[]; readonly set: readonly { field: string; checked: boolean }[]; readonly unoffered?: string } {
+  const locked: Omit<LockedField, "page">[] = [];
+  const set: { field: string; checked: boolean }[] = [];
+  for (const row of offered) {
+    const want = wanted.includes(row.field);
+    if (want === row.checked) {
+      continue;
+    }
+    if (row.disabled && row.checked) {
+      locked.push({ stream, field: row.field, outcome: "locked, required" });
+      continue;
+    }
+    if (row.disabled) {
+      return {
+        locked,
+        set,
+        unoffered: `An owner narrowing control for the field ${row.field} of ${stream} (the page shows it as required)`,
+      };
+    }
+    set.push({ field: row.field, checked: want });
+  }
+  return { locked, set };
 }
 
 export type PageOutcome =
@@ -164,6 +223,16 @@ function pageErrorInPage(): { code: string; testid: string; text: string } | nul
 }
 
 const DECISION_MS = 30_000;
+
+/**
+ * Whether the owner approves once more on a re-rendered review. After a narrowing the page refetches the review the
+ * server resolves (a new digest) and may show `stale_review` before it sent any approve: the owner then sees the
+ * current review and clicks Approve again. This is true only for that case, once: an approval, the page's stale banner,
+ * no approve request sent yet, and no earlier retry.
+ */
+export function shouldApproveAgain(state: { decision: string; errorCode: string; approveSent: boolean; retried: boolean }): boolean {
+  return state.decision === "approve" && state.errorCode === "stale_review" && !state.approveSent && !state.retried;
+}
 const CONTEXTS_OPEN_AT_MOST = 24;
 
 /** Where an app's `redirect_uri` is, without its query, for matching the page's final navigation. */
@@ -484,7 +553,17 @@ export class OwnerPage {
   }
 
   /** Open the owner's page for a client's request and read it. */
-  async open(parameters: Json, choice?: AuthorizationOwnerChoice, returnToApp = false): Promise<PageOutcome> {
+  /**
+   * `lockedIsOutcome`: a ticked, locked control the owner's choice would have to untick is returned on the review
+   * (`review.locked`) and the review is read as the page shows it; without it that choice stops the case as a control the
+   * page does not offer, as before.
+   */
+  async open(
+    parameters: Json,
+    choice?: AuthorizationOwnerChoice,
+    returnToApp = false,
+    lockedIsOutcome = false
+  ): Promise<PageOutcome> {
     const pushed = pushedRequestFrom(parameters);
     if (!pushed.ok) {
       return { kind: "unreachable", reason: pushed.reason };
@@ -514,7 +593,7 @@ export class OwnerPage {
       }
       const context = await browser.newContext({ viewport: { width: 1000, height: 1800 } });
       this.#open.push(context);
-      const outcome = await this.#read(context, account, pushed.body, requestUri, choice, returnToApp);
+      const outcome = await this.#read(context, account, pushed.body, requestUri, choice, returnToApp, lockedIsOutcome);
       if (outcome.kind === "review") {
         this.#reviews.set(parameters, outcome.review);
       }
@@ -533,7 +612,8 @@ export class OwnerPage {
     request: Json,
     requestUri: string,
     choice: AuthorizationOwnerChoice | undefined,
-    returnToApp: boolean
+    returnToApp: boolean,
+    lockedIsOutcome: boolean
   ): Promise<PageOutcome> {
     const redirectUri = request.redirect_uri as string;
     const accountOrigin = new URL(this.#config.accountOrigin).origin;
@@ -551,6 +631,10 @@ export class OwnerPage {
     await context.addCookies([{ name: "vana_account_session", value: this.#config.sessionCookie, url: this.#pageOrigin }]);
     // The page's functions are compiled by tsx, which wraps named functions in a `__name` helper the page lacks.
     await context.addInitScript("window.__name = window.__name || ((target) => target);");
+    // The page asks the AS for the browser's own language list when the request names none (Account's currentUiLocales).
+    // A headless Chromium reports en-US, which would stand in for an owner who set no language and hide the declaration
+    // default. The kit's browser states no language: an empty list is omitted from ui_locales.
+    await context.addInitScript("Object.defineProperty(Navigator.prototype, 'languages', { configurable: true, get: () => [] });");
     await context.exposeFunction("__vanaSignOwner", (message: string) => account.signMessage({ message }));
     await context.addInitScript((address: string) => {
       const w = window as unknown as { __accountE2eOwnerSigner: unknown; __vanaSignOwner: (m: string) => Promise<string> };
@@ -768,11 +852,13 @@ export class OwnerPage {
       await page.evaluate(stripHeldDataInPage, undefined);
     }
     const fetchedBefore = reviewFetches;
-    const unchosen = choice ? await this.#applyChoice(page, choice) : undefined;
-    if (unchosen) {
+    const locked: Omit<LockedField, "page">[] = [];
+    const unchosen = choice ? await this.#applyChoice(page, choice, locked) : undefined;
+    const unchosenLock = lockedIsOutcome || locked.length === 0 ? undefined : lockedMessage(locked[0] as Omit<LockedField, "page">);
+    if (unchosen ?? unchosenLock) {
       await context.close();
       this.#open.splice(this.#open.indexOf(context), 1);
-      throw notOffered(unchosen);
+      throw notOffered((unchosen ?? unchosenLock) as string);
     }
     if (choice?.streams !== undefined && Object.keys(choice.streams).length > 0) {
       // Wait for the review the page fetched for the owner's choice, up to a bound; none may come when the choice
@@ -800,6 +886,7 @@ export class OwnerPage {
     await markReadReview();
     const seq = (this.#seq += 1);
     const label = String(seq).padStart(4, "0");
+    const lockedFields: LockedField[] = locked.map((row) => ({ ...row, page: this.#config.artifactDir ? `${label}.html` : null }));
     if (this.#config.artifactDir) {
       mkdirSync(this.#config.artifactDir, { recursive: true });
       writeFileSync(join(this.#config.artifactDir, `${label}.html`), html);
@@ -843,7 +930,8 @@ export class OwnerPage {
         };
       }
       // An error the page already showed does not end this decision; only one that appears after the click does.
-      const errorBefore = await page.evaluate(pageErrorInPage, undefined).catch(() => null);
+      let errorBefore = await page.evaluate(pageErrorInPage, undefined).catch(() => null);
+      let retried = false;
       decisionClicked = true;
       await button.click();
       // The decision ends one of four ways: the page sends the owner on, the server answers it with an error, the page
@@ -863,8 +951,34 @@ export class OwnerPage {
         }
         if (ended === undefined) {
           const shownError = await page.evaluate(pageErrorInPage, undefined).catch(() => null);
+          if (
+            shownError &&
+            shouldApproveAgain({ decision, errorCode: shownError.code, approveSent: decisionRequest !== undefined, retried })
+          ) {
+            // Click Approve once more on the review the page re-rendered, as an owner would; the requests that follow are
+            // recorded in afterClick like the first click's.
+            retried = true;
+            await page.waitForTimeout(500);
+            const again = page.locator('[data-testid="pdpp-approve"]');
+            if ((await again.count()) > 0 && !(await again.isDisabled())) {
+              if (this.#config.artifactDir) {
+                // The review the owner reads before approving again is the final review: kept beside the first page.
+                writeFileSync(join(this.#config.artifactDir, `${label}.final-review.html`), await page.evaluate(visibleHtmlInPage, undefined));
+                await page.screenshot({ fullPage: true, path: join(this.#config.artifactDir, `${label}.final-review.png`) });
+              }
+              await again.click();
+              for (let gone = 0; gone < 12 && (await page.evaluate(pageErrorInPage, undefined).catch(() => null))?.code === "stale_review" && decisionRequest === undefined; gone += 1) {
+                // biome-ignore lint/performance/noAwaitInLoops: waiting for the banner to clear or the approve to go out
+                await page.waitForTimeout(250);
+              }
+              // The stale notice stays on the re-rendered review while the second approval goes out: it is the page's
+              // earlier text, not a new error, so a notice with the same text does not end the decision.
+              errorBefore = shownError;
+              continue;
+            }
+          }
           if (shownError && shownError.text !== errorBefore?.text) {
-            ended = await this.#endOnPageError(page, shownError, landedAt, decisionSeen ?? reviewRefusal, () => decisionAnswer, () => decisionRequest);
+            ended = await this.#endOnPageError(page, shownError, landedAt, decisionSeen ?? reviewRefusal, () => decisionAnswer);
           }
         }
       }
@@ -913,6 +1027,7 @@ export class OwnerPage {
         render,
         record: { alert, controls, path: "page", seq, session },
         session,
+        locked: lockedFields,
       },
     };
   }
@@ -928,8 +1043,7 @@ export class OwnerPage {
     shown: { code: string; testid: string; text: string },
     landedAt: Promise<PageDecision>,
     seen: string | undefined,
-    answer: () => { body: string; request: AnsweredRequest; status: number } | undefined,
-    lastRequest: () => AnsweredRequest | undefined
+    answer: () => { body: string; request: AnsweredRequest; status: number } | undefined
   ): Promise<PageDecision> {
     const detail = `${shown.text}${seen ? ` [the Account route answered ${seen}]` : ""}`;
     const back = page.locator('[data-testid="pdpp-consent-refusal-return"]');
@@ -946,12 +1060,14 @@ export class OwnerPage {
         await page.waitForTimeout(250);
       }
       const answered = answer();
-      return {
-        kind: "answered",
-        status: answered?.status ?? 409,
-        body: answered?.body ?? JSON.stringify({ error: "stale_review" }),
-        ...(answered ?? lastRequest() ? { request: (answered?.request ?? lastRequest()) as AnsweredRequest } : {}),
-      };
+      if (!answered) {
+        // No approve answer was recorded: the banner is the page's own, and no status is filled in for it.
+        return {
+          kind: "refused",
+          reason: `the page showed the stale_review banner (${detail}) and no approve request was answered, even after Approve was clicked again on the re-rendered review`,
+        };
+      }
+      return { kind: "answered", status: answered.status, body: answered.body, request: answered.request };
     }
     return { kind: "refused", reason: `the page stopped on its own error (${shown.code}) with no way back to the app: ${detail}` };
   }
@@ -960,7 +1076,11 @@ export class OwnerPage {
    * Make the owner's choice on the page, with the controls it offers. Returns what the page does not offer, naming the
    * missing control, or undefined when every part of the choice was made.
    */
-  async #applyChoice(page: Page, choice: AuthorizationOwnerChoice): Promise<string | undefined> {
+  async #applyChoice(
+    page: Page,
+    choice: AuthorizationOwnerChoice,
+    locked: Omit<LockedField, "page">[]
+  ): Promise<string | undefined> {
     if (choice.expiresAt !== undefined) {
       // Core 1280: "The AS MAY choose grant expiry under its existing policy." Vana's AS chooses it by operator policy per
       // client (a registered client's grantLifetimeSeconds) and no owner or client request carries one; a PDPP wire field
@@ -977,7 +1097,7 @@ export class OwnerPage {
     }
     for (const [stream, wanted] of Object.entries(choice.streams ?? {})) {
       // biome-ignore lint/performance/noAwaitInLoops: each stream's controls are read in turn
-      const missing = await this.#chooseStream(page, stream, wanted);
+      const missing = await this.#chooseStream(page, stream, wanted, locked);
       if (missing) {
         return missing;
       }
@@ -988,7 +1108,8 @@ export class OwnerPage {
   async #chooseStream(
     page: Page,
     stream: string,
-    wanted: NonNullable<AuthorizationOwnerChoice["streams"]>[string]
+    wanted: NonNullable<AuthorizationOwnerChoice["streams"]>[string],
+    locked: Omit<LockedField, "page">[]
   ): Promise<string | undefined> {
     const keep = page.locator(`[data-testid="pdpp-stream-keep-${stream}"]`);
     if (wanted === null) {
@@ -1017,16 +1138,14 @@ export class OwnerPage {
             })),
         stream
       );
-      for (const row of offered) {
-        const want = wanted.fields.includes(row.field);
-        if (want === row.checked) {
-          continue;
-        }
-        if (row.disabled) {
-          return `An owner narrowing control for the field ${row.field} of ${stream} (the page shows it as required)`;
-        }
+      const plan = planFieldChoice(stream, offered, wanted.fields);
+      locked.push(...plan.locked);
+      if (plan.unoffered) {
+        return plan.unoffered;
+      }
+      for (const row of plan.set) {
         // biome-ignore lint/performance/noAwaitInLoops: one control at a time
-        await page.locator(`[data-testid="pdpp-field-${stream}-${row.field}"]`).setChecked(want);
+        await page.locator(`[data-testid="pdpp-field-${stream}-${row.field}"]`).setChecked(row.checked);
       }
       const unknown = wanted.fields.filter((field) => !offered.some((row) => row.field === field));
       if (unknown.length > 0) {
