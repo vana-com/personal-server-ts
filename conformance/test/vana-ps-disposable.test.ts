@@ -181,3 +181,19 @@ test("the six W-RV-A cases run on the disposable server; the other cases do not"
   }
   assert.equal(target.matches("RS-21/client-page-cursor-binds-grant-stream-fields-and-order"), false);
 });
+
+test("AS-13a runs on the disposable server, with the chronological view published at source level for both sort streams", async () => {
+  const { vanaDisposableTarget, DISPOSABLE_CHRONOLOGICAL_VIEW } = await import("../src/vana-ps-disposable.ts");
+  const target = vanaDisposableTarget({
+    bootPath: "unused",
+    configPath: "unused",
+    env: {},
+    operatorToken: "op",
+    create: () => {
+      throw new Error("not opened");
+    },
+  });
+  assert.equal(target.matches("AS-13a/authorization-family-resolved-views-and-frozen-sort"), true);
+  // The product applies a source-level view to a stream through the fields the stream declares: the floor and each cursor.
+  assert.deepEqual([...DISPOSABLE_CHRONOLOGICAL_VIEW.fields], ["id", "edited_day", "edited_at"]);
+});
