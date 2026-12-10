@@ -33,6 +33,7 @@ import {
   CaseStop,
   PDPP_VERSION_HEADER,
   ProductAnswer,
+  recordProductExchange,
   type SentParameters,
   stop,
 } from "@pdpp/conformance-suite";
@@ -237,6 +238,17 @@ async function openSession(
         break;
       }
     }
+  }
+  if (opened.status !== 201) {
+    // The server's refusal of the client's request is the exchange the verdict rests on: keep it on the running case.
+    recordProductExchange({
+      method: "POST",
+      url: `${config.baseUrl}/pdpp/v1/authorize`,
+      requestHeaderNames: ["authorization", "content-type"],
+      status: opened.status,
+      headers: opened.headers,
+      body: await opened.clone().text(),
+    });
   }
   if (opened.status !== 201 && process.env.VANA_TRACE) {
     // VANA_TRACE=1: show the server's refusal, to tell it from an arrangement fault.
