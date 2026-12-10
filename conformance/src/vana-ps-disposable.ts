@@ -24,6 +24,14 @@ import { launchVanaClockProcess, type VanaClockProcess } from "./vana-ps-clock-p
 
 type Fetch = typeof fetch;
 
+/**
+ * Cases whose disposable server takes a published declaration without a restart: a declaration reaches owner review and
+ * issuance at once, and the case keeps an owner session open across the publish, which a restart would end.
+ */
+export const DISPOSABLE_NO_RESTART_CASES: ReadonlySet<string> = new Set([
+  "AS-16a/authorization-family-retained-declaration-through-issuance",
+]);
+
 /** The cases that publish a declaration and read the change in effect (legacy case ids and family case ids). */
 export const DISPOSABLE_DECLARATION_CASES: ReadonlySet<string> = new Set([
   "8.L2253b/owner-sync-view-binding",
@@ -152,6 +160,8 @@ export interface DisposableTargetOptions {
   readonly create: (configPath: string, env: NodeJS.ProcessEnv) => TargetAdapter;
   readonly launch?: typeof launchVanaClockProcess;
   readonly cases?: ReadonlySet<string>;
+  /** Cases in `cases` whose server is not restarted after a publish. */
+  readonly noRestart?: ReadonlySet<string>;
 }
 
 /** The nested adapter's environment: no further disposable servers, no owner page, no run-wide tunnels. */
@@ -173,7 +183,7 @@ export function vanaDisposableTarget(options: DisposableTargetOptions): Disposab
   const launch = options.launch ?? launchVanaClockProcess;
   return {
     matches: (caseId) => cases.has(caseId),
-    open: async () => {
+    open: async (caseId) => {
       const proc = await launch(options.bootPath, undefined, { operatorToken: options.operatorToken });
       const dir = await mkdtemp(join(tmpdir(), "pdpp-vana-disposable-"));
       const outerFetch = globalThis.fetch;
@@ -195,7 +205,9 @@ export function vanaDisposableTarget(options: DisposableTargetOptions): Disposab
       let adapter: TargetAdapter | undefined;
       try {
         // Adapters take `fetch` when they are built, so the restarting one is in place first.
-        globalThis.fetch = restartAfterPublish(outerFetch, proc);
+        if (!(options.noRestart ?? DISPOSABLE_NO_RESTART_CASES).has(caseId)) {
+          globalThis.fetch = restartAfterPublish(outerFetch, proc);
+        }
         await seedSpotifyRecords(globalThis.fetch, proc);
         const raw = JSON.parse(readFileSync(options.configPath, "utf8")) as Record<
           string,
