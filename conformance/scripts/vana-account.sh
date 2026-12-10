@@ -59,6 +59,10 @@
 #   PDPP_VANA_ACCOUNT_SLOT          set by conformance/measure-par.sh when several Accounts run from one checkout: `next dev`
 #                                   then runs from apps/account-slot-<SLOT>, a copy of apps/account's files (node_modules
 #                                   linked) with its own .next, so two servers do not share one `.next`
+#   PDPP_VANA_ACCOUNT_NEXT_DIR      optional, with a slot: a directory on tmpfs (for example /dev/shm). The slot's `.next`
+#                                   then lives in <dir>/pdpp-account-next-<SLOT> and is linked in; `stop` removes it. Turbopack
+#                                   writes about 1.6 GB per slot there (measured on the offload VMs); on a network disk that
+#                                   is the largest writer of a full run. Unset: `.next` stays on the checkout's disk.
 #
 # Subcommands: up, env, stop, node-dir (prints the directory of a Node 24 binary, for run.sh's install step).
 
@@ -152,6 +156,11 @@ account_app_dir() {
     if [ -e "$slot_dir/$name" ] || [ -L "$slot_dir/$name" ]; then continue; fi
     if [ "$name" = node_modules ]; then ln -s "$entry" "$slot_dir/$name"; else cp -R "$entry" "$slot_dir/$name"; fi
   done
+  if [ -n "${PDPP_VANA_ACCOUNT_NEXT_DIR:-}" ] && [ ! -e "$slot_dir/.next" ] && [ ! -L "$slot_dir/.next" ]; then
+    [ -d "$PDPP_VANA_ACCOUNT_NEXT_DIR" ] || die "PDPP_VANA_ACCOUNT_NEXT_DIR must be an existing directory."
+    mkdir -p "$PDPP_VANA_ACCOUNT_NEXT_DIR/pdpp-account-next-$SLOT"
+    ln -s "$PDPP_VANA_ACCOUNT_NEXT_DIR/pdpp-account-next-$SLOT" "$slot_dir/.next"
+  fi
   printf '%s\n' "$slot_dir"
 }
 
@@ -259,6 +268,9 @@ cmd_stop() {
   # The slot's directory holds copies, one link (node_modules) and its own .next; rm -rf removes a link, not its target.
   if [ -n "$SLOT" ] && [ -n "${PDPP_VANA_ACCOUNT_CHECKOUT:-}" ] && [ -d "$PDPP_VANA_ACCOUNT_CHECKOUT/apps/account-slot-$SLOT" ]; then
     rm -rf "$PDPP_VANA_ACCOUNT_CHECKOUT/apps/account-slot-$SLOT"
+  fi
+  if [ -n "$SLOT" ] && [ -n "${PDPP_VANA_ACCOUNT_NEXT_DIR:-}" ]; then
+    rm -rf "${PDPP_VANA_ACCOUNT_NEXT_DIR:?}/pdpp-account-next-$SLOT"
   fi
   docker rm -f "$CONTAINER" >/dev/null 2>&1 || true
   rm -f "$STATE_DIR/session-token" "$STATE_DIR/gateway-origins"
