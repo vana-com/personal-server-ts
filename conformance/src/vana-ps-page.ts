@@ -77,7 +77,12 @@ export type PageDecision =
   /** The page showed an error of its own and sent the owner nowhere. */
   | { readonly kind: "refused"; readonly reason: string }
   /** The page's own checks kept its decision button from being used, so no decision reached the server. */
-  | { readonly kind: "blocked"; readonly reason: string };
+  | { readonly kind: "blocked"; readonly reason: string }
+  /**
+   * The page the product served disabled its Approve button and showed its own reason. That is the product's observable
+   * answer to the request: no grant and no denial happened, and the owner could not approve.
+   */
+  | { readonly kind: "owner-page-refused-approval"; readonly reason: string; readonly url: string };
 
 export interface PageReview {
   readonly decide: (decision: "approve" | "decline") => Promise<PageDecision>;
@@ -504,6 +509,8 @@ export class OwnerPage {
     let refusedAfterClick: { body: string; status: number } | undefined;
     // The owner-review page's own requests are exchanges with the product too: keep them on the case that opened it.
     const keepExchange = bindExchangeRecorder();
+    // Bodies still being read; a decision that ends on the page's own refusal waits for them, so the refusal rests on them.
+    const keeping: Promise<unknown>[] = [];
     page.on("response", (response) => {
       const url = new URL(response.url());
       // Only the routes the owner's decision goes through, not the page's scripts and styles.
@@ -517,9 +524,11 @@ export class OwnerPage {
           headers: response.headers(),
         };
         // A redirect has no body to read; the exchange is still kept.
-        void response.text().then(
-          (body) => keepExchange({ ...exchange, body }),
-          () => keepExchange(exchange)
+        keeping.push(
+          response.text().then(
+            (body) => keepExchange({ ...exchange, body }),
+            () => keepExchange(exchange)
+          )
         );
       }
       if (response.request().method() === "POST" && /^\/api\/pdpp-consent\/[^/]+\/(?:approve|deny)$/u.test(url.pathname)) {
@@ -658,10 +667,15 @@ export class OwnerPage {
           undefined
         );
         const absent = (await button.count()) === 0;
+        const pageUrl = page.url();
+        await Promise.allSettled(keeping.splice(0));
         await context.close().catch(() => undefined);
         const open = this.#open.indexOf(context);
         if (open >= 0) {
           this.#open.splice(open, 1);
+        }
+        if (decision === "approve" && !absent && blocked) {
+          return { kind: "owner-page-refused-approval", reason: blocked, url: pageUrl };
         }
         return {
           kind: "blocked",

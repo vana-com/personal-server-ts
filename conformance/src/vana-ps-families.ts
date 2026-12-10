@@ -467,6 +467,9 @@ function modelFacts(terms: AuthorizationReviewTerms): Json {
   };
 }
 
+/** What the owner's page showed when it would not let the owner approve, keyed by the stop the decision threw. */
+const ownerPageRefusals = new WeakMap<object, { reason: string; url: string }>();
+
 /**
  * The owner's review and decision. On the owner's page when the page can show the request, else on the JSON route.
  * The page's review is the one the suite reads and decides; the JSON route's review of the session the client's request
@@ -531,7 +534,7 @@ function ownerReview(config: VanaFamilyConfig, http: Fetch, sessions: SessionSou
         if (decided.kind === "answered") {
           return new Response(decided.body, { status: decided.status, headers: { "content-type": "application/json" } });
         }
-        if (decided.kind === "blocked" && choice !== undefined && declinesEveryStream(choice)) {
+        if ((decided.kind === "blocked" || decided.kind === "owner-page-refused-approval") && choice !== undefined && declinesEveryStream(choice)) {
           // The owner declined every stream. The page then disables Approve and tells the owner to deny the request,
           // so the owner's decision is the page's own deny control, on a fresh page session for the same request.
           const again = await page.open(opened.parameters, choice);
@@ -549,6 +552,13 @@ function ownerReview(config: VanaFamilyConfig, http: Fetch, sessions: SessionSou
           // request opened, and the review index says so.
           page.note({ path: "json-fallback", entrySession, decision: decided.reason });
           return viaJson.finish(decision, viaJson.revision);
+        }
+        if (decided.kind === "owner-page-refused-approval") {
+          // The page the product served would not let the owner approve, and said why: that is the product's answer.
+          // Callers that read a Response see the control stop as before; the selection fixture reads the refusal.
+          const refused = stop.control("owner-decision.page", `The owner page disabled Approve: ${decided.reason} (${decided.url})`);
+          ownerPageRefusals.set(refused, { reason: decided.reason, url: decided.url });
+          throw refused;
         }
         throw stop.control("owner-decision.page", `An owner decision the page carried to the app (${decided.reason})`);
       },
@@ -1124,7 +1134,17 @@ export function vanaSelectionFixture(
                 shown,
                 ...(review.artifact ? { artifact: review.artifact } : {}),
                 approve: async (): Promise<SelectionDecision | null> => {
-                  const approved = await review.finish("approve", review.revision);
+                  const approved = await review.finish("approve", review.revision).catch((error: unknown) => {
+                    const refusal = typeof error === "object" && error !== null ? ownerPageRefusals.get(error) : undefined;
+                    if (refusal) {
+                      // Status 0: neither a grant nor a denial happened; the suite decides what the refusal means.
+                      return refusal;
+                    }
+                    throw error;
+                  });
+                  if (!(approved instanceof Response)) {
+                    return { outcome: { status: 0, ownerPageRefusal: approved } };
+                  }
                   const location = approved.headers.get("location");
                   const code = approved.status === 302 && location ? new URL(location).searchParams.get("code") : null;
                   if (!code) {
