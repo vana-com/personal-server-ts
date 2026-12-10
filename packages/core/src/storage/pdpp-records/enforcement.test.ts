@@ -226,6 +226,22 @@ describe("resolveReadScope", () => {
     }
   });
 
+  it("maps grant_invalid inactiveReason to a 403 grant_invalid error", () => {
+    const context: PdppTokenContext = {
+      active: false,
+      tokenKind: "client",
+      subjectId: "sub_1",
+      inactiveReason: "grant_invalid",
+    };
+    try {
+      resolveReadScope(context, "messages", messagesDecl);
+      expect.unreachable();
+    } catch (err) {
+      expect((err as PdppError).code).toBe("grant_invalid");
+      expect((err as PdppError).status).toBe(403);
+    }
+  });
+
   it("maps an unknown/inactive token to 401 authentication_error", () => {
     const context: PdppTokenContext = {
       active: false,

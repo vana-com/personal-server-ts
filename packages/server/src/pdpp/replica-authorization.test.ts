@@ -199,11 +199,15 @@ function fixture(
   };
 }
 
-async function expectDenied(pending: Promise<Response> | Response) {
+async function expectRefused(
+  pending: Promise<Response> | Response,
+  status: number,
+  code: string,
+) {
   const response = await pending;
-  expect(response.status).toBe(401);
+  expect(response.status).toBe(status);
   const body = await response.json();
-  expect(body.error.code).toBe("authentication_error");
+  expect(body.error.code).toBe(code);
   expect(body.data).toBeUndefined();
   // copy-assertion-ok: security sentinels must not occur in denied response bytes.
   for (const sentinel of [
@@ -214,6 +218,12 @@ async function expectDenied(pending: Promise<Response> | Response) {
     "C2-SECRET-SENTINEL",
   ])
     expect(JSON.stringify(body)).not.toContain(sentinel);
+}
+async function expectDenied(pending: Promise<Response> | Response) {
+  await expectRefused(pending, 401, "authentication_error");
+}
+async function expectGrantInvalid(pending: Promise<Response> | Response) {
+  await expectRefused(pending, 403, "grant_invalid");
 }
 
 it("reads only the issuer-approved connection through its explicit local handle, then rejects the revoked token", async () => {
@@ -472,7 +482,7 @@ it.each([
       ],
     };
     setConnections(variants[kind]);
-    await expectDenied(read());
+    await expectGrantInvalid(read());
     const reasons: Record<string, string> = {
       missing: "mapping_missing",
       "wrong-source": "mapping_missing",
@@ -545,7 +555,7 @@ it("denies two approved issuer handles mapped to the same logical connection and
       localInstanceId: "replica-handle",
     })),
   );
-  await expectDenied(f.read());
+  await expectGrantInvalid(f.read());
   expect(f.decisions.at(-1)).toEqual({
     outcome: "denied",
     reason: "mapping_collapsed",
@@ -642,7 +652,7 @@ it("denies a locked grant whose introspection carries no binding for a handle", 
   const wire = structuredClone(f.wire());
   delete wire.pdpp_instance_bindings;
   f.setResponse(() => Response.json(wire));
-  await expectDenied(f.read());
+  await expectGrantInvalid(f.read());
   expect(f.decisions.at(-1)).toEqual({
     outcome: "denied",
     reason: "mapping_missing",
@@ -657,7 +667,7 @@ it("denies conflicting bindings for one handle", async () => {
     rs_instance: "independent",
   });
   f.setResponse(() => Response.json(wire));
-  await expectDenied(f.read());
+  await expectGrantInvalid(f.read());
   expect(f.decisions.at(-1)).toEqual({
     outcome: "denied",
     reason: "mapping_ambiguous",
