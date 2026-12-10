@@ -34,15 +34,23 @@ export function vanaF35StageApproval(
   adapter: { stageApproval: StageApproval },
   defaultClientId: string
 ): StageApproval {
-  const original = adapter.stageApproval.bind(adapter);
-  return async (wanted: GrantRequest): Promise<StagedApproval | null> => {
-    const staged = await original(wanted);
+  // The adapter's own method also takes the client the request is made for (the expiry fixture's short-lived client).
+  // The wrapper passes it on; dropping it would send that request as the default client.
+  const original = adapter.stageApproval.bind(adapter) as (
+    wanted: GrantRequest,
+    client?: { readonly clientId: string; readonly redirectUri: string }
+  ) => Promise<StagedApproval | null>;
+  return async (
+    wanted: GrantRequest,
+    client?: { readonly clientId: string; readonly redirectUri: string }
+  ): Promise<StagedApproval | null> => {
+    const staged = await original(wanted, client);
     if (!staged) {
       return null;
     }
     return {
       ...staged,
-      requestClientId: defaultClientId,
+      requestClientId: client?.clientId ?? defaultClientId,
       ...(staged.approvalArtifact ? { approvalArtifactFormat: CONSENT_REVIEW_MODEL } : {}),
     };
   };
