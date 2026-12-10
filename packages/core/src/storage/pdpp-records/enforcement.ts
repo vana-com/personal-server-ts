@@ -243,6 +243,11 @@ export function mapInactiveToError(context: PdppTokenContext): PdppError {
       return new PdppError("grant_revoked", "Grant has been revoked");
     case "grant_expired":
       return new PdppError("grant_expired", "Grant has expired");
+    case "grant_invalid":
+      return new PdppError(
+        "grant_invalid",
+        "Grant cannot be bound to an instance on this server",
+      );
     case "unsupported_legacy_shape":
       return new PdppError(
         "authorization_state.unsupported_legacy_shape",

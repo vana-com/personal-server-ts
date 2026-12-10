@@ -181,6 +181,8 @@ async function readContext(response: Response): Promise<unknown> {
  * This is explicit experimental host wiring, not ordinary bootstrap wiring.
  * Inactive RFC 7662 results conceal revocation reasons and yield 401; the
  * co-located issuer can distinguish grant_revoked and returns 401 grant_revoked instead.
+ * A binding fault on an issuer-confirmed grant is not an inactive token:
+ * it refuses as grant_invalid (403).
  * The returned grant is a translated local enforcement view. Its grant_id
  * identifies the immutable issuer grant; never hash this view as consent.
  */
@@ -218,7 +220,11 @@ export function createReplicaAuthorizationService(options: {
   const now = options.now ?? Date.now;
   const denied = (reason: ReplicaAuthorizationReason) => {
     options.onDecision?.({ outcome: "denied", reason });
-    return { active: false as const };
+    // Binding faults (mapping_*) happen after the issuer confirmed the
+    // grant, so they refuse as grant_invalid rather than inactive token.
+    return reason.startsWith("mapping_")
+      ? { active: false as const, inactiveReason: "grant_invalid" as const }
+      : { active: false as const };
   };
   const unavailable = (reason: ReplicaAuthorizationReason): never => {
     options.onDecision?.({ outcome: "unavailable", reason });
