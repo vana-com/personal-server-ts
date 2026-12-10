@@ -42,6 +42,8 @@ export const VANA_SELECTION_EMPTY_FLOOR = "fixture_empty_floor";
 export const VANA_SELECTION_FIELDS_ONLY = "fixture_fields_only";
 /** The stream whose consent-time field admits null in its schema. */
 export const VANA_SELECTION_NULLABLE_TIME = { stream: "fixture_nullable_time", field: "reported_day" } as const;
+/** A date-time cursor for ordered listing, deliberately not a consent-time field. */
+export const VANA_SELECTION_CURSOR_ONLY = { stream: "fixture_cursor_only", field: FIXTURE.instantField } as const;
 /** The declared meaning of the date-time consent field of `FIXTURE.dateTime`. */
 export const VANA_SELECTION_INSTANT_MEANING = "The instant the source recorded the event.";
 
@@ -138,6 +140,13 @@ export const VANA_SELECTION_STREAMS: readonly FixtureStream[] = [
     consent: { field: VANA_SELECTION_NULLABLE_TIME.field, format: "date", nullable: true },
     resources: true,
   },
+  {
+    name: VANA_SELECTION_CURSOR_ONLY.stream,
+    fields: [FIXTURE.floor, VANA_SELECTION_CURSOR_ONLY.field],
+    required: [FIXTURE.floor],
+    cursor: VANA_SELECTION_CURSOR_ONLY.field,
+    resources: true,
+  },
 ];
 
 /** The connector name the server derives from a source id: its last path segment. */
@@ -218,6 +227,17 @@ function seedRecord(stream: FixtureStream): Json {
   );
 }
 
+/** Only the cursor-only fixture adds records; every existing stream retains its original seed. */
+export function vanaSelectionSeedRecords(stream: FixtureStream): Json[] {
+  const record = seedRecord(stream);
+  if (stream.name !== VANA_SELECTION_CURSOR_ONLY.stream) return [record];
+  return [1, 2, 3].map((index) => ({
+    ...record,
+    [FIXTURE.floor]: `r${index}`,
+    [VANA_SELECTION_CURSOR_ONLY.field]: new Date(Date.parse(SEED_INSTANT) + index * 1000).toISOString(),
+  }));
+}
+
 const object = (value: unknown): Json =>
   typeof value === "object" && value !== null && !Array.isArray(value) ? (value as Json) : {};
 
@@ -288,8 +308,10 @@ export async function seedVanaSelectionFixture(input: {
     if (fixture.name === VANA_SELECTION_EMPTY_STREAM) {
       continue;
     }
-    const record = seedRecord(fixture);
-    const key = (fixture.primaryKey ?? [FIXTURE.floor]).map((member) => String(record[member]));
+    const records = vanaSelectionSeedRecords(fixture).map((record) => {
+      const key = (fixture.primaryKey ?? [FIXTURE.floor]).map((member) => String(record[member]));
+      return { instance: handle, key: key.length === 1 ? key[0] : key, emitted_at: new Date().toISOString(), data: record };
+    });
     // biome-ignore lint/performance/noAwaitInLoops: one ingest at a time keeps the store's write order stable
     const ingestUrl = `${input.baseUrl}/v1/streams/${encodeURIComponent(fixture.name)}/records/ingest?${writeQuery(FIXTURE.source)}`;
     const response = await adapterStep(
@@ -298,14 +320,7 @@ export async function seedVanaSelectionFixture(input: {
         http(ingestUrl, {
           method: "POST",
           headers,
-          body: JSON.stringify([
-            {
-              instance: handle,
-              key: key.length === 1 ? key[0] : key,
-              emitted_at: new Date().toISOString(),
-              data: record,
-            },
-          ]),
+          body: JSON.stringify(records),
         }),
       { request: { method: "POST", url: `${input.baseUrl}/v1/streams/${fixture.name}/records/ingest` } }
     );
