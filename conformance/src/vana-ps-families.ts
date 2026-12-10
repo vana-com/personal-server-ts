@@ -1199,8 +1199,8 @@ const sameSet = (a: readonly string[], b: readonly string[]) =>
   a.length === b.length && a.every((item) => b.includes(item)) && b.every((item) => a.includes(item));
 
 /** A sole "*" asks for every field the stream's review lists (Core 6.11-4), so it equals the review's full list. */
-const sameFields = (wanted: readonly string[], shown: readonly string[]) =>
-  wanted.length === 1 && wanted[0] === "*" ? true : sameSet(wanted, shown);
+const sameFields = (wanted: readonly string[], shown: readonly string[], required: readonly string[] = []) =>
+  wanted.length === 1 && wanted[0] === "*" ? true : sameSet([...new Set([...wanted, ...required])], shown);
 
 /** Whether an owner selection is exactly what the review shows: the only choice the consent surface can carry. */
 function choiceIsReview(choice: OwnerSelection, shown: AuthorizationReviewTerms): boolean {
@@ -1220,7 +1220,7 @@ function choiceIsReview(choice: OwnerSelection, shown: AuthorizationReviewTerms)
     if (!row) {
       return false;
     }
-    const fieldsMatch = wanted.fields === undefined || sameFields(wanted.fields, row.fields);
+    const fieldsMatch = wanted.fields === undefined || sameFields(wanted.fields, row.fields, row.required_fields);
     const window = row.time_constraint;
     const timeMatches =
       wanted.timeRange === undefined ||
@@ -1251,7 +1251,7 @@ function ownerChoiceFor(choice: OwnerSelection, shown: AuthorizationReviewTerms)
         return [
           row.name,
           {
-            ...(wanted.fields !== undefined && !sameFields(wanted.fields, row.fields) ? { fields: wanted.fields } : {}),
+            ...(wanted.fields !== undefined && !sameFields(wanted.fields, row.fields, row.required_fields) ? { fields: wanted.fields } : {}),
             ...(wanted.timeRange === undefined ? {} : { timeRange: wanted.timeRange }),
           },
         ] as const;
