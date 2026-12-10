@@ -217,6 +217,15 @@ function createSeed(config: VanaSeedConfig, http: Fetch) {
     return true;
   };
 
+  /** One owner DELETE of one record, through the ordinary owner route. True when the product answers success. */
+  const remove = async (token: string, stream: string, instance: string, id: string): Promise<boolean> => {
+    const response = await http(
+      `${base}/v1/streams/${stream}/records/${encodeURIComponent(id)}?${new URLSearchParams({ instance_id: instance })}`,
+      { method: "DELETE", headers: { authorization: `Bearer ${token}` } }
+    );
+    return response.ok;
+  };
+
   /** The stored data of one record as the owner reads it, or undefined when the read does not return one. */
   const ownerRead = async (instance: Instance, id: string): Promise<Json | undefined> => {
     const response = await http(
@@ -659,7 +668,7 @@ function createSeed(config: VanaSeedConfig, http: Fetch) {
       singleInstanceOwnerReadFixture,
       sparseProjectionFixture,
     },
-    kit: { frozen, ingest, issueClient, issued, openInstance, sourceOwner },
+    kit: { frozen, ingest, issueClient, issued, openInstance, remove, sourceOwner },
   };
 }
 
