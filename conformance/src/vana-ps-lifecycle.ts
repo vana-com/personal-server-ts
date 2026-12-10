@@ -183,14 +183,19 @@ const ERASURE_STAGES = {
 } as const;
 
 /** No caller-supplied origin, primary credentials or main-server state enters the fixture. */
-/** Per-case cap on wall-clock waiting in advanceTo; a real-time case keeps its total wait under two minutes. */
+/** Per-case cap on wall-clock waiting in advanceTo for a case that does not wait out a token lifetime. */
 const MAX_REAL_WAIT_MS = 100_000;
+/** What a case that waits out the server's access-token lifetime may wait beyond that lifetime, in total. */
+const TOKEN_WAIT_ALLOWANCE_MS = 60_000;
 
 function fixtureFor(process: VanaClockProcess, config: VanaPsConfig & { readonly otherClientId?: string }): OwnerLifecycleFixture {
   const stream = config.streams[0];
   if (!stream) throw stop.fixture("disposable-lifecycle-source", "A declared synthetic stream for the separate Personal Server");
   const openedAt = Date.now();
   let waitedMs = 0;
+  // The one cap that follows the server's configured token lifetime: a case may wait that long, in real time, plus the
+  // allowance. As shipped (3600 s) or with the fix's 120 s, the same line decides.
+  const maxRealWaitMs = Math.max(MAX_REAL_WAIT_MS, process.accessTokenTtlSeconds * 1000 + TOKEN_WAIT_ALLOWANCE_MS);
   const adapterFor = (clientId: string) => new VanaPsAdapter({
     baseUrl: process.baseUrl,
     clientId,
@@ -420,12 +425,14 @@ function fixtureFor(process: VanaClockProcess, config: VanaPsConfig & { readonly
     registeredRedirectUri: process.redirectUri,
     ordinaryDetail: detail,
     now: Date.now,
+    // The deployment's access-token lifetime, which the cases that cross it wait out in real time.
+    lifetimes: { accessTokenSeconds: process.accessTokenTtlSeconds },
     // The product runs on its real clock and is never moved. A case whose instants start after this fixture opened
     // (a real-time case, T0 = its own start) waits in wall-clock time until the instant, capped per case. Any other
     // instant (a fixed virtual date earlier than the open) is still refused as a control gap, as before.
     advanceTo: async (at: number) => {
       const wait = at - Date.now();
-      if (at < openedAt || waitedMs + Math.max(wait, 0) > MAX_REAL_WAIT_MS)
+      if (at < openedAt || waitedMs + Math.max(wait, 0) > maxRealWaitMs)
         throw stop.control("lifecycleDeployment.open.advanceTo", REAL_CLOCK);
       if (wait <= 0) return;
       waitedMs += wait;
