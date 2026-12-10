@@ -189,3 +189,48 @@ test("a withheld-record case gets only its own trial's exchanges, the next sessi
   assert.ok(deciding.length > 0, "the next session's reads decide");
   assert.ok(rows.some((row) => row.appended === true), "earlier sessions are context");
 });
+
+test("a session the delete ends with 410 keeps its pages and the error code, leaves next empty and still records the fresh session", async () => {
+  const { http: base } = server(204);
+  let sessions = 0;
+  const http = (async (input: string | URL, init?: RequestInit) => {
+    const url = new URL(String(input));
+    if ((init?.method ?? "GET") === "GET" && url.pathname.endsWith("/records")) {
+      const cursor = url.searchParams.get("cursor");
+      if (cursor === "across") {
+        return Response.json({ error: { code: "cursor_expired", message: "gone" } }, { status: 410 });
+      }
+      if (!cursor) {
+        sessions += 1;
+      }
+      const more = !cursor;
+      // Session 3 is the one the delete lands in: its first page points on to a cursor that then answers 410.
+      const nextCursor = sessions === 3 ? "across" : `c${sessions}`;
+      return Response.json(
+        {
+          object: "list",
+          data: [{ object: "record", id: more ? "withheld-a-deleted" : "withheld-b-deleted", instance_id: "conn_1", stream: "operator_mutable", data: {} }],
+          has_more: more,
+          ...(more ? { next_cursor: nextCursor } : { next_changes_since: `t${sessions}` }),
+        },
+        { headers: { "pdpp-version": "0.1" } }
+      );
+    }
+    return base(input, init);
+  }) as typeof fetch;
+  const passive = vanaPassiveOperatorEvidence(
+    { baseUrl: BASE, ownerBootstrapToken: "boot" },
+    noSeed,
+    () => Promise.resolve(fixture()),
+    http
+  );
+  await passive.capture();
+  const evidence = await passive.read();
+  const kept = evidence?.withheldRecord?.deleted;
+  assert.ok(kept, "the section is kept");
+  assert.deepEqual(kept.original.map((page) => page.status), [200, 410]);
+  assert.deepEqual(kept.original[1]?.error, { code: "cursor_expired" });
+  assert.equal(kept.original[0]?.error, undefined);
+  assert.deepEqual(kept.next, []);
+  assert.deepEqual(kept.current.map((page) => page.status), [200, 200]);
+});
