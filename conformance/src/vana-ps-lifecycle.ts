@@ -245,6 +245,12 @@ function fixtureFor(process: VanaClockProcess, config: VanaPsConfig & { readonly
     labels[kind].add(label);
   };
 
+  // Recovery is the owner's request made as the client that holds the grant: the primary client or the expiry client.
+  const recoveryClient = (member: string, clientId: string) => {
+    if (clientId !== LIFECYCLE_EXPIRY_CLIENT_ID) sameClient(member, clientId);
+    return clientId;
+  };
+
   const sameClient = (member: string, clientId: string) => {
     if (clientId !== process.clientId)
       throw stop.control(member, "A separately provisioned client in this fixture");
@@ -254,7 +260,10 @@ function fixtureFor(process: VanaClockProcess, config: VanaPsConfig & { readonly
    * The owner's ordinary authorization request, carried as far as the server takes it: authorize, review,
    * approve, exchange the code. A refusal at any step is the answer returned, unchanged.
    */
-  const authorizeResponse = async (details: readonly Readonly<Record<string, unknown>>[]): Promise<PdppResponse> => {
+  const authorizeResponse = async (
+    details: readonly Readonly<Record<string, unknown>>[],
+    clientId: string = process.clientId
+  ): Promise<PdppResponse> => {
     const owner = await adapter.ownerToken();
     if (!owner) throw stop.fixture("disposable-lifecycle-owner", "An owner token for the synthetic source of the separate server");
     const opened = await pdppRequest(process.baseUrl, "/pdpp/v1/authorize", {
@@ -262,7 +271,7 @@ function fixtureFor(process: VanaClockProcess, config: VanaPsConfig & { readonly
       token: owner,
       headers: JSON_BODY,
       body: JSON.stringify({
-        client_id: process.clientId,
+        client_id: clientId,
         redirect_uri: process.redirectUri,
         code_challenge: PKCE_CHALLENGE,
         code_challenge_method: "S256",
@@ -295,19 +304,19 @@ function fixtureFor(process: VanaClockProcess, config: VanaPsConfig & { readonly
       body: new URLSearchParams({
         grant_type: "authorization_code",
         code,
-        client_id: process.clientId,
+        client_id: clientId,
         redirect_uri: process.redirectUri,
         code_verifier: PKCE_VERIFIER,
       }).toString(),
     });
   };
 
-  const authorize = async (details: readonly Readonly<Record<string, unknown>>[]): Promise<{
+  const authorize = async (details: readonly Readonly<Record<string, unknown>>[], clientId?: string): Promise<{
     readonly status: number;
     readonly body: unknown;
     readonly request?: CapturedRequest;
   }> => {
-    const response = await authorizeResponse(details);
+    const response = await authorizeResponse(details, clientId);
     return { status: response.status, body: response.json, request: response.evidence.request };
   };
 
@@ -659,16 +668,16 @@ function fixtureFor(process: VanaClockProcess, config: VanaPsConfig & { readonly
     authorizeDetails: authorize,
     // Lifecycle recovery as the owner does it: the recovery detail, the owner's review and approval, the code exchange.
     recover: async (clientId, grants, options) => {
-      sameClient("lifecycleDeployment.recover.client", clientId);
+      const holder = recoveryClient("lifecycleDeployment.recover.client", clientId);
       return await authorize([
         { type: LIFECYCLE_RECOVERY_TYPE, grant_ids: [...grants] },
         ...(options?.mixed ? [detail] : []),
-      ]);
+      ], holder);
     },
     // The same recovery, with the token endpoint's own reply to the exchange as the suite recorded it.
     recoverWithCapture: async (clientId, grants) => {
-      sameClient("lifecycleDeployment.recover.client", clientId);
-      return await authorizeResponse([{ type: LIFECYCLE_RECOVERY_TYPE, grant_ids: [...grants] }]);
+      const holder = recoveryClient("lifecycleDeployment.recover.client", clientId);
+      return await authorizeResponse([{ type: LIFECYCLE_RECOVERY_TYPE, grant_ids: [...grants] }], holder);
     },
     // The owner's own review screens: the affected set and the grant list, or the decommission list.
     ownerReview: async (action, grantIds) => {
