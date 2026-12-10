@@ -29,6 +29,7 @@ import { VanaPsAdapter, type VanaPsConfig } from "./vana-ps-adapter.ts";
 import { launchVanaClockProcess, type VanaClockProcess } from "./vana-ps-clock-process.ts";
 import { vanaClientRoster, vanaLifecycleReads } from "./vana-ps-lifecycle-reads.ts";
 import { stageSingleUseCode, storeSnapshotMembers } from "./vana-ps-store-restore-hook.ts";
+import { vanaErasureEvidence } from "./vana-w3-tail2.ts";
 
 const CLOCK =
   "A separate, launcher-built Personal Server with a code-only clock. The current launch did not supply the disposable clock boot.";
@@ -598,6 +599,7 @@ function fixtureFor(process: VanaClockProcess, config: VanaPsConfig & { readonly
         query: { limit: "1" },
       })).status;
     },
+    erasureEvidence: vanaErasureEvidence(ownerGet),
     // The records read as a recipient and as an observation of the server's decision (see vana-ps-lifecycle-reads.ts).
     ...vanaLifecycleReads({
       baseUrl: process.baseUrl,
