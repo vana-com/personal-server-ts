@@ -20,6 +20,7 @@ import { join } from "node:path";
 import { createHash, randomBytes } from "node:crypto";
 import type { AuthorizationOwnerChoice, EnvelopeConsentFixture } from "@pdpp/conformance-suite";
 import { bindExchangeRecorder, CaseStop, stop } from "@pdpp/conformance-suite";
+import { isProductRoute, KeptByRequest } from "./vana-ps-page-exchanges.ts";
 import type { PageObservation } from "./vana-ps-page-read.ts";
 import { type PageRender, renderInPage } from "./vana-ps-render.ts";
 
@@ -505,6 +506,7 @@ export class OwnerPage {
   ): Promise<PageOutcome> {
     const redirectUri = request.redirect_uri as string;
     const accountOrigin = new URL(this.#config.accountOrigin).origin;
+    const pageOrigin = new URL(this.#pageOrigin).origin;
     const psOrigin = new URL(this.#config.personalServerOrigin).origin;
     let landed: ((location: string) => void) | undefined;
     const callback = new Promise<string>((resolve) => {
@@ -568,6 +570,12 @@ export class OwnerPage {
     let refusedAfterClick: { body: string; request: AnsweredRequest; status: number } | undefined;
     // The owner-review page's own requests are exchanges with the product too: keep them on the case that opened it.
     const keepExchange = bindExchangeRecorder();
+    // The kept exchange for each page request, so the ones a verdict rests on can be named once the page has run.
+    const keptFor = new KeptByRequest();
+    /** The review fetch whose body is the review the case reads, and the requests that answered the owner's decision. */
+    let readReview: unknown;
+    let decisionPage: unknown;
+    let refusedPage: unknown;
     // Bodies still being read; a decision that ends on the page's own refusal waits for them, so the refusal rests on them.
     const keeping: Promise<unknown>[] = [];
     page.on("response", (response) => {
@@ -584,7 +592,8 @@ export class OwnerPage {
         );
       }
       // Only the routes the owner's decision goes through, not the page's scripts and styles.
-      if ((url.origin === psOrigin || url.origin === accountOrigin) && /^\/(?:api|pdpp)\//u.test(url.pathname)) {
+      // The page itself is opened by the name Account's dev server uses for itself, which is not the name in the config.
+      if (isProductRoute(response.url(), [psOrigin, accountOrigin, pageOrigin])) {
         const sent = response.request();
         const exchange = {
           method: sent.method(),
@@ -596,13 +605,14 @@ export class OwnerPage {
         // A redirect has no body to read; the exchange is still kept.
         keeping.push(
           response.text().then(
-            (body) => keepExchange({ ...exchange, body }),
-            () => keepExchange(exchange)
+            (body) => keptFor.keep(sent, keepExchange({ ...exchange, body })),
+            () => keptFor.keep(sent, keepExchange(exchange))
           )
         );
       }
       if (response.request().method() === "POST" && /^\/api\/pdpp-consent\/[^/]+\/(?:approve|deny)$/u.test(url.pathname)) {
         void response.text().then((body) => {
+          decisionPage = response.request();
           decisionSeen = `HTTP ${response.status()} ${body.replace(/\s+/gu, " ").slice(0, 200)}`;
           decisionAnswer = { body, request: requestOf(response), status: response.status() };
         });
@@ -614,6 +624,7 @@ export class OwnerPage {
         response.status() >= 400
       ) {
         // The page calls the Personal Server directly: keep what it answered, so a refusal is the product's own.
+        decisionPage = response.request();
         void response.text().then((body) => {
           decisionAnswer = { body, request: requestOf(response), status: response.status() };
         });
@@ -623,6 +634,7 @@ export class OwnerPage {
         reviewFetches += 1;
         if (response.status() >= 400 && decisionClicked) {
           const status = response.status();
+          refusedPage ??= response.request();
           void response.text().then((body) => {
             refusedAfterClick ??= { body, request: requestOf(response), status };
           });
@@ -637,6 +649,7 @@ export class OwnerPage {
             .catch(() => undefined);
         }
         void response.json().then((body) => {
+          readReview = response.request();
           envelope = (body ?? {}) as Json;
           reviewsRead += 1;
         });
@@ -680,6 +693,10 @@ export class OwnerPage {
       await page.waitForTimeout(100);
     }
     const customize = page.locator('[data-testid="pdpp-customize"]');
+    const markReadReview = async () => {
+      await Promise.race([Promise.allSettled([...keeping]), page.waitForTimeout(2000)]).catch(() => undefined);
+      keptFor.decides(readReview);
+    };
     if ((await customize.count()) > 0 && !(await customize.evaluate((element) => element.open))) {
       // The disclosure's own summary: the direct child. Sections inside it carry summaries of their own.
       await page.locator('[data-testid="pdpp-customize"] > summary').click();
@@ -717,6 +734,7 @@ export class OwnerPage {
         ),
       undefined
     );
+    await markReadReview();
     const seq = (this.#seq += 1);
     const label = String(seq).padStart(4, "0");
     if (this.#config.artifactDir) {
@@ -789,6 +807,9 @@ export class OwnerPage {
         };
       }
       await Promise.race([Promise.allSettled(keeping), page.waitForTimeout(2000)]).catch(() => undefined);
+      // The answers the ended decision rests on: the page's own approve or deny request, and a refused review fetch.
+      keptFor.decides(decisionPage);
+      keptFor.decides(refusedPage);
       if (this.#config.artifactDir) {
         // Beside the review's HTML: the approve or deny request the page sent (body redacted) and the answer it got.
         const answered = decisionAnswer as { body: string; status: number } | undefined;
