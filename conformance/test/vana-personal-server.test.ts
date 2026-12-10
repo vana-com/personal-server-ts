@@ -70,6 +70,33 @@ test("introspection mints an owner bearer from the boot credential, then asks th
   assert.equal(new URLSearchParams(calls[1]?.body).get("token"), "client-token");
 });
 
+test("introspection asks with the owner token of the source the token under test was issued for", async () => {
+  const other = "https://registry.pdpp.dev/connectors/other";
+  const { calls, http } = fakeServer((call) => {
+    if (call.url.endsWith("/pdpp/v1/owner/token")) {
+      return json({ access_token: `owner-for-${JSON.parse(call.body).source_id}` });
+    }
+    if (call.url.endsWith("/pdpp/v1/authorize")) {
+      return json({ session_id: "s1" }, 201);
+    }
+    return json({ active: call.headers.get("authorization") === `Bearer owner-for-${other}` });
+  });
+  const { tokens } = vanaFamilies(config, http);
+  assert.ok(tokens);
+  const authorization = new URL("http://ps.test/pdpp/v1/authorize");
+  authorization.searchParams.set(
+    "authorization_details",
+    JSON.stringify([{ type: "https://pdpp.dev/data-access", source: { id: other }, streams: [] }])
+  );
+  await tokens.request(new Request(authorization));
+  assert.deepEqual(await tokens.introspect("other-token"), { active: true });
+  const asked = calls.filter((call) => call.url.endsWith("/pdpp/v1/introspect"));
+  assert.deepEqual(
+    asked.map((call) => call.headers.get("authorization")),
+    [`Bearer owner-for-${config.sourceId}`, `Bearer owner-for-${other}`]
+  );
+});
+
 test("an owner credential the server refuses is the server's answer passed through, not an inactive token", async () => {
   const { http } = fakeServer(() => json({ error: "invalid_token" }, 401));
   const { tokens } = vanaFamilies(config, http);
