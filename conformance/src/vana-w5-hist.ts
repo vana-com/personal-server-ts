@@ -83,6 +83,8 @@ export function vanaOwnerViewDeclarations(baseUrl: string): readonly OwnerViewDe
           processingStopsBy: { path: "lifecycle.erasure.stop_use_by", optional: true },
           // Present only on a grant with a reported exception; its value is { kind, value }, not a string.
           retainedUntil: { path: "lifecycle.erasure.stages.exceptions.0.retained_until", optional: true },
+          // Every retained report, in the order the server received them (ErasureOwnerView.stages.exceptions).
+          exceptions: { path: "lifecycle.erasure.stages.exceptions", optional: true },
         },
       },
     },

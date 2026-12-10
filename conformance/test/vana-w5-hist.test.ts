@@ -192,6 +192,7 @@ describe("owner view declarations", () => {
         deletionDate: "2027-01-10T00:00:00.000Z",
         processingStopsBy: "2026-12-11T00:00:00.000Z",
         retainedUntil: { kind: "date", value: "2027-02-01" },
+        exceptions: [{ reported_at: "t", received_at: "t", retained_until: { kind: "date", value: "2027-02-01" } }],
       },
     ]);
   });
