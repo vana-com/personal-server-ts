@@ -248,7 +248,9 @@ export async function createPdppAuthDeps(
     );
   }
 
-  const tokens = new PdppTokenService(store);
+  const tokens = new PdppTokenService(store, {
+    accessTokenTtlSeconds: config.pdpp.accessTokenTtlSeconds,
+  });
   const sessions = new AuthorizationSessionStore();
   const subjectId = options.serverOwner.toLowerCase();
 

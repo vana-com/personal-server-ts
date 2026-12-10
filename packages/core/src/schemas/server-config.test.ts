@@ -224,6 +224,36 @@ describe("pdpp.clients[].grantLifetimeSeconds", () => {
   });
 });
 
+describe("pdpp.accessTokenTtlSeconds", () => {
+  it("defaults to one hour, preserving today's token lifetime", () => {
+    const config = ServerConfigSchema.parse({});
+    expect(config.pdpp.accessTokenTtlSeconds).toBe(3600);
+  });
+
+  it("accepts a positive integer", () => {
+    const config = ServerConfigSchema.parse({
+      pdpp: { accessTokenTtlSeconds: 120 },
+    });
+    expect(config.pdpp.accessTokenTtlSeconds).toBe(120);
+  });
+
+  it("rejects zero, negative, and non-integer durations", () => {
+    for (const accessTokenTtlSeconds of [0, -1, 1.5]) {
+      expect(() =>
+        ServerConfigSchema.parse({ pdpp: { accessTokenTtlSeconds } }),
+      ).toThrow();
+    }
+  });
+
+  it("rejects a duration that could overflow a computed expiry instant", () => {
+    expect(() =>
+      ServerConfigSchema.parse({
+        pdpp: { accessTokenTtlSeconds: Number.MAX_SAFE_INTEGER },
+      }),
+    ).toThrow();
+  });
+});
+
 describe("pdpp.connectionMethods", () => {
   it("parses source and method entries without record declarations", () => {
     const config = ServerConfigSchema.parse({

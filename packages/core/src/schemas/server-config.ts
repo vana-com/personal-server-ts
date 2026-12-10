@@ -137,6 +137,11 @@ export const DEFAULTS = {
     // clients are public clients; without a verifier an intercepted code is
     // redeemable by whoever intercepted it.
     requirePkce: true,
+    // How long an issued client access token stays valid, in seconds.
+    // Operator policy: a deployment that wants shorter-lived tokens (the
+    // refresh path renews continuous grants) sets this; the default matches
+    // the token service's own default, so an unset value changes nothing.
+    accessTokenTtlSeconds: 60 * 60,
     // Registered clients. `redirect_uri` is validated by EXACT match against
     // this list (RFC 6749 §3.1.2.2), because the authorization code is
     // delivered through that redirect: an unvalidated target is code
@@ -381,6 +386,14 @@ export const ServerConfigSchema = z.object({
         )
         .default(DEFAULTS.pdpp.connectionMethods),
       requirePkce: z.boolean().default(DEFAULTS.pdpp.requirePkce),
+      // Bounded like grantLifetimeSeconds below so a computed token expiry
+      // instant can never overflow the Date range.
+      accessTokenTtlSeconds: z
+        .number()
+        .int()
+        .positive()
+        .max(100 * 365 * 24 * 60 * 60)
+        .default(DEFAULTS.pdpp.accessTokenTtlSeconds),
       clients: z
         .array(
           z.object({
