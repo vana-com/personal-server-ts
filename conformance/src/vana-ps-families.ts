@@ -43,7 +43,7 @@ import { accessModeOf, otherDisclosureWording, termsFromPage, VANA_DISCLOSURE_TE
 import { type OwnerChoices, ownerChoiceBody, ownerChoiceQuery } from "./vana-ps-adapter.ts";
 import { VANA_CLIENT_UNAVAILABLE } from "./vana-ps-clients.ts";
 import { openVanaOwnerLifecycle } from "./vana-ps-lifecycle.ts";
-import { vanaErasureConfirmation, vanaNarrowing, type OwnerEndingRoutes } from "./vana-ps-owner-ending.ts";
+import { vanaErasureConfirmation, vanaNarrowing, vanaOwnerReceiptView, type OwnerEndingRoutes } from "./vana-ps-owner-ending.ts";
 import { vanaResources } from "./vana-ps-resources.ts";
 import { seedVanaSelectionFixture, vanaSelectionDeclaration, vanaSelectionTimeType } from "./vana-ps-selection.ts";
 import { vanaDeclarationBindings } from "./vana-ps-declare.ts";
@@ -728,6 +728,7 @@ function tokenFamily(config: VanaFamilyConfig, http: Fetch, sessions: SessionSou
       disableLifecycleToken: (token) => disableLifecycleToken(config, http, token),
     },
     observeOwnerErasureConfirmation: vanaErasureConfirmation(ownerEndingRoutes(config, http, sessions)),
+    observeOwnerReceiptView: vanaOwnerReceiptView(ownerEndingRoutes(config, http, sessions)),
     openOwnerLifecycle: openVanaOwnerLifecycle,
   };
 }
