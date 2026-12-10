@@ -17,7 +17,7 @@
 
 import { createHash, randomBytes } from "node:crypto";
 import type { SelectionFixture, SelectionOutcome, TargetAdapter } from "@pdpp/conformance-suite";
-import { adapterStep, SELECTION_FIXTURE } from "@pdpp/conformance-suite";
+import { adapterStep, decidingRun, SELECTION_FIXTURE } from "@pdpp/conformance-suite";
 import { AccountFlow, accountEntry } from "./vana-ltrp1.ts";
 import { requireOwnerToken } from "./vana-ps-owner.ts";
 
@@ -291,8 +291,11 @@ async function pushedPair(config: VanaPrivacyConfig, http: Fetch): Promise<Priva
   if (!(flow instanceof AccountFlow)) {
     return;
   }
-  const eligible = await flow.push(SELECTION_FIXTURE.stream);
-  const ineligible = await flow.push(UNDECLARED_STREAM);
+  // The receipts are what the owner-independence verdict rests on: kept as exchanges the verdict rests on.
+  const { eligible, ineligible } = await decidingRun(async () => ({
+    eligible: await flow.push(SELECTION_FIXTURE.stream),
+    ineligible: await flow.push(UNDECLARED_STREAM),
+  }));
   return eligible.response.status === 201 && ineligible.response.status === 201
     ? { eligible: openedTranscript(eligible), ineligible: openedTranscript(ineligible) }
     : undefined;
