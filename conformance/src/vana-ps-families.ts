@@ -552,7 +552,11 @@ function ownerReview(config: VanaFamilyConfig, http: Fetch, sessions: SessionSou
           return new Response(null, { status: 302, headers: { location: decided.location } });
         }
         if (decided.kind === "answered") {
-          return new Response(decided.body, { status: decided.status, headers: { "content-type": "application/json" } });
+          const answer = new Response(decided.body, { status: decided.status, headers: { "content-type": "application/json" } });
+          if (decided.request) {
+            answeredRequests.set(answer, decided.request);
+          }
+          return answer;
         }
         if ((decided.kind === "blocked" || decided.kind === "owner-page-refused-approval") && choice !== undefined && declinesEveryStream(choice)) {
           // The owner declined every stream. The page then disables Approve and tells the owner to deny the request,
@@ -1098,6 +1102,9 @@ function redirectOutcome(response: Response, location: string | null, registered
   };
 }
 
+/** The page request whose refusal an approval answer carries, so the answer is recorded with its exchange. */
+const answeredRequests = new WeakMap<Response, NonNullable<SelectionOutcome["request"]>>();
+
 async function outcomeOf(response: Response, request: SelectionOutcome["request"]): Promise<SelectionOutcome> {
   const body = (await response
     .clone()
@@ -1204,7 +1211,7 @@ export function vanaSelectionFixture(
                   const location = approved.headers.get("location");
                   const code = approved.status === 302 && location ? new URL(location).searchParams.get("code") : null;
                   if (!code) {
-                    return { outcome: redirectOutcome(approved, location, config.redirectUri) ?? (await outcomeOf(approved, undefined)) };
+                    return { outcome: redirectOutcome(approved, location, config.redirectUri) ?? (await outcomeOf(approved, answeredRequests.get(approved))) };
                   }
                   const token = await http(`${config.baseUrl}/pdpp/v1/token`, {
                     method: "POST",
