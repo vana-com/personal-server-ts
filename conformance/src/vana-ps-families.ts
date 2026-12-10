@@ -33,6 +33,7 @@ import {
   CaseStop,
   PDPP_VERSION_HEADER,
   ProductAnswer,
+  recordProductExchange,
   type SentParameters,
   stop,
 } from "@pdpp/conformance-suite";
@@ -237,6 +238,17 @@ async function openSession(
         break;
       }
     }
+  }
+  if (opened.status !== 201) {
+    // The server's refusal of the client's request is the exchange the verdict rests on: keep it on the running case.
+    recordProductExchange({
+      method: "POST",
+      url: `${config.baseUrl}/pdpp/v1/authorize`,
+      requestHeaderNames: ["authorization", "content-type"],
+      status: opened.status,
+      headers: opened.headers,
+      body: await opened.clone().text(),
+    });
   }
   if (opened.status !== 201 && process.env.VANA_TRACE) {
     // VANA_TRACE=1: show the server's refusal, to tell it from an arrangement fault.
@@ -1066,6 +1078,26 @@ function ownerChoiceFor(choice: OwnerSelection, shown: AuthorizationReviewTerms)
   };
 }
 
+/**
+ * A decision that ended in a redirect to the client with no code is reported as it was observed (RFC 6749 4.1.2.1): the
+ * redirect's status, the Location, and the `error` and `error_description` read from that Location. Nothing is invented:
+ * a redirect without an `error` parameter carries no error code.
+ */
+function redirectOutcome(response: Response, location: string | null, registeredUri: string): SelectionOutcome | undefined {
+  if ((response.status !== 302 && response.status !== 303) || location === null) {
+    return;
+  }
+  const { searchParams } = new URL(location, registeredUri);
+  const error = searchParams.get("error");
+  const description = searchParams.get("error_description");
+  return {
+    status: response.status,
+    redirect: { location, registeredUri },
+    ...(error === null ? {} : { errorCode: error, body: { error, ...(description === null ? {} : { error_description: description }) } }),
+    request: { method: "GET", url: location, headerNames: [] },
+  };
+}
+
 async function outcomeOf(response: Response, request: SelectionOutcome["request"]): Promise<SelectionOutcome> {
   const body = (await response
     .clone()
@@ -1172,7 +1204,7 @@ export function vanaSelectionFixture(
                   const location = approved.headers.get("location");
                   const code = approved.status === 302 && location ? new URL(location).searchParams.get("code") : null;
                   if (!code) {
-                    return { outcome: await outcomeOf(approved, undefined) };
+                    return { outcome: redirectOutcome(approved, location, config.redirectUri) ?? (await outcomeOf(approved, undefined)) };
                   }
                   const token = await http(`${config.baseUrl}/pdpp/v1/token`, {
                     method: "POST",
