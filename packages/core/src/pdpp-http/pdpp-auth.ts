@@ -92,6 +92,7 @@ import {
   GrantLifecycleService,
   HISTORY_RETRY_AFTER_SECONDS,
   PDPP_GRANT_LIFECYCLE_TYPE,
+  DURABILITY_STATEMENT,
   PENDING_HISTORY_STATEMENT,
   type OwnerActionResult,
   type OwnerEndingAction,
@@ -2733,6 +2734,9 @@ export function pdppAuthRoutes(deps: PdppAuthRouteDeps): Hono {
     return c.json(
       {
         current: status.current,
+        // AS item 44: always served, not only when history is not
+        // current, so Account can show the durability limits.
+        durability_statement: DURABILITY_STATEMENT,
         ...(!status.current && {
           reason: status.reason,
           statement: PENDING_HISTORY_STATEMENT,

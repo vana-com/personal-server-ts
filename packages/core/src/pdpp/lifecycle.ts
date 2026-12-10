@@ -36,6 +36,7 @@ import {
 } from "./lifecycle-store.js";
 import {
   deleteStatements,
+  DURABILITY_STATEMENT,
   keepStatement,
   narrowingStatements,
   PENDING_HISTORY_STATEMENT,
@@ -161,6 +162,8 @@ export interface AffectedGrant {
     keep: { surviving_use: string; retention_limit: string };
     delete: { statements: string[] };
   };
+  /** AS item 44: durability limits shown with the delete review. */
+  durability_statement: string[];
 }
 
 export interface OwnerActionResult {
@@ -1014,6 +1017,7 @@ export class GrantLifecycleService {
           : keep,
         delete: { statements: narrowing ? [narrowing.delete, ...del] : del },
       },
+      durability_statement: DURABILITY_STATEMENT,
     };
   }
 
