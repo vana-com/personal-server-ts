@@ -466,6 +466,19 @@ function two(value: number): string {
   return String(value).padStart(2, "0");
 }
 
+/**
+ * Whether the page's date-time control can hold this instant exactly. The control keeps whole milliseconds at most
+ * (an HTML date-time string has no more than three fractional digits), so an instant stated to the microsecond or
+ * nanosecond cannot be entered; the kit never rounds it into a different window.
+ */
+export function inputHoldsInstant(instant: string, type: string): boolean {
+  if (type === "date") {
+    return true;
+  }
+  const fraction = /T\d{2}:\d{2}:\d{2}\.(?<digits>\d+)/u.exec(instant)?.groups?.digits ?? "";
+  return /^0*$/u.test(fraction.slice(3));
+}
+
 /** The value a date or date-time input takes for an instant, in UTC (the page reads the input as UTC). */
 export function inputValue(instant: string, type: string): string | null {
   const parsed = new Date(instant);
@@ -1207,6 +1220,9 @@ export class OwnerPage {
         const formatted = inputValue(value, type);
         if (formatted === null) {
           return `An owner time-range value the page's ${type} control takes (${value})`;
+        }
+        if (!inputHoldsInstant(value, type)) {
+          return `An owner time-range control that takes the exact instant ${value} (the page's ${type} control holds whole milliseconds, and the kit does not round a bound)`;
         }
         await input.fill(formatted);
       }

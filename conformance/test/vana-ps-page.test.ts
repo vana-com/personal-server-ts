@@ -6,7 +6,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { it } from "node:test";
 import type { AuthorizationReviewTerms } from "@pdpp/conformance-suite";
-import { inputValue, pushedRequestFrom, redactedBody, shouldApproveAgain } from "../src/vana-ps-page.ts";
+import { inputHoldsInstant, inputValue, pushedRequestFrom, redactedBody, shouldApproveAgain } from "../src/vana-ps-page.ts";
 import {
   accessEndsAt,
   accessModeOf,
@@ -192,6 +192,13 @@ it("sets the page's date and date-time inputs in UTC", () => {
   assert.equal(inputValue("2024-01-01T00:00:00.000Z", "date"), "2024-01-01");
   assert.equal(inputValue("2024-01-01T10:20:30.456Z", "datetime-local"), "2024-01-01T10:20:30.456");
   assert.equal(inputValue("not a date", "date"), null);
+});
+
+it("does not round a bound the page's control cannot hold", () => {
+  assert.equal(inputHoldsInstant("2026-01-01T00:00:00.876543219Z", "datetime-local"), false);
+  assert.equal(inputHoldsInstant("2026-01-01T00:00:00.876000000Z", "datetime-local"), true);
+  assert.equal(inputHoldsInstant("2026-01-01T00:00:00Z", "datetime-local"), true);
+  assert.equal(inputHoldsInstant("2026-01-01T00:00:00.123456789Z", "date"), true);
 });
 
 // The whole final review is read for wording that says the server prevents onward disclosure (Core 1284).
