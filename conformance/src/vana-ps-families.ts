@@ -46,7 +46,7 @@ import {
 import { mintOwnerToken, requireOwnerToken } from "./vana-ps-owner.ts";
 import { finalApprovalReview, type LockedField, type OwnerPage } from "./vana-ps-page.ts";
 import { accessModeOf, otherDisclosureWording, presentationFromPage, termsFromPage, VANA_DISCLOSURE_TEMPLATE } from "./vana-ps-page-read.ts";
-import { type OwnerChoices, onVanaTeardown, ownerChoiceBody, ownerChoiceQuery } from "./vana-ps-adapter.ts";
+import { type OwnerChoices, onVanaTeardown, ownerChoiceBody, ownerChoiceQuery, ownerConditionBody } from "./vana-ps-adapter.ts";
 import { entryMode } from "./vana-ltrp1.ts";
 import { vanaHostedClientIdentity } from "./vana-ps-hosted-identity.ts";
 import { readFileSync } from "node:fs";
@@ -439,6 +439,12 @@ function ownerChoicesOf(streams: NonNullable<AuthorizationOwnerChoice["streams"]
   return { declineStreams, fields, timeRange };
 }
 
+/**
+ * An owner choice that also proposes retention terms. The owner's page has no control for them; the owner routes
+ * (`/review` query `retention_*`, `/approve` body `owner_conditions`) do, so a proposal goes through those routes.
+ */
+type ProposedChoice = AuthorizationOwnerChoice & { readonly retention?: NonNullable<OwnerChoices["retention"]> };
+
 /** True when the owner's choice names streams and declines every one of them. */
 function declinesEveryStream(choice: AuthorizationOwnerChoice): boolean {
   const named = Object.values(choice.streams ?? {});
@@ -452,7 +458,11 @@ function declinesEveryStream(choice: AuthorizationOwnerChoice): boolean {
  */
 function jsonOwnerReview(config: VanaFamilyConfig, http: Fetch, sessions: SessionSources) {
   return async (location: string, choice?: AuthorizationOwnerChoice): Promise<AuthorizationReview | null> => {
-    const narrowing = choice?.streams === undefined ? undefined : ownerChoicesOf(choice.streams);
+    const retention = (choice as ProposedChoice | undefined)?.retention;
+    const narrowing =
+      choice?.streams === undefined && retention === undefined
+        ? undefined
+        : { ...ownerChoicesOf(choice?.streams ?? {}), ...(retention === undefined ? {} : { retention }) };
     if (choice?.expiresAt !== undefined) {
       throw stop.control("owner-review.expiry", "An owner review control that sets the grant expiry");
     }
@@ -496,6 +506,7 @@ function jsonOwnerReview(config: VanaFamilyConfig, http: Fetch, sessions: Sessio
     }
     const shown = vanaReviewTerms(review);
     const choicesBody = ownerChoiceBody(narrowing);
+    const conditionsBody = ownerConditionBody(narrowing);
     // The decision carries an owner token minted for the reviewed source when the owner decides: a token minted at
     // review time stops being scoped to the source once the owner removes the reviewed connection, and the server
     // then refuses the approval for the token, not for the change the owner made.
@@ -516,7 +527,11 @@ function jsonOwnerReview(config: VanaFamilyConfig, http: Fetch, sessions: Sessio
       retained: () => Promise.resolve(null),
       finish: (decision, revision) =>
         decision === "approve"
-          ? decide("approve", { review_digest: revision, ...(choicesBody ? { owner_choices: choicesBody } : {}) })
+          ? decide("approve", {
+              review_digest: revision,
+              ...(choicesBody ? { owner_choices: choicesBody } : {}),
+              ...(conditionsBody ? { owner_conditions: conditionsBody } : {}),
+            })
           : decide("deny", {}),
     };
   };
@@ -573,7 +588,8 @@ function ownerReviewOrReturn(config: VanaFamilyConfig, http: Fetch, sessions: Se
     const entrySession = sessionOf(new URL(location));
     const opened = sessions.get(entrySession);
     const page = config.page;
-    if (!(page && opened)) {
+    // The page has no retention control, so a retention proposal is made on the owner routes the page itself calls.
+    if (!(page && opened) || (choice as ProposedChoice | undefined)?.retention !== undefined) {
       return json(location, choice);
     }
     const outcome = await page.open(opened.parameters, choice, followRefusal, lockedIsOutcome);
@@ -1375,14 +1391,16 @@ function choiceIsReview(choice: OwnerSelection, shown: AuthorizationReviewTerms)
  * that the selection leaves out is declined, and each stream it keeps names the fields and time bounds it wants. A
  * selection the page has no control for (new terms, a stream the review does not show) is null: it is not offered.
  */
-function ownerChoiceFor(choice: OwnerSelection, shown: AuthorizationReviewTerms): AuthorizationOwnerChoice | null {
-  if (choice.proposedCondition !== undefined || choice.proposedRetention !== undefined) {
+function ownerChoiceFor(choice: OwnerSelection, shown: AuthorizationReviewTerms): ProposedChoice | null {
+  // A free-text owner condition has no member on any owner route, so none is sent; a retention proposal has one.
+  if (choice.proposedCondition !== undefined) {
     return null;
   }
   if (!choice.streams.every(({ name }) => shown.streams.some((row) => row.name === name))) {
     return null;
   }
   return {
+    ...(choice.proposedRetention === undefined ? {} : { retention: { ...choice.proposedRetention } }),
     streams: Object.fromEntries(
       shown.streams.map((row) => {
         const wanted = choice.streams.find(({ name }) => name === row.name);
@@ -1851,6 +1869,9 @@ export function vanaFamiliesWithSetup(
     },
     // A fresh fixture starts from an eligible owner: a case that ended on another state does not carry it forward.
     selectionFixture: async () => {
+      // Each case starts from the boot declaration: a case that published a revision (AS-51's selection-v2) must not
+      // change what the next case's control is asked to select, whatever order they run in.
+      if (publishing) await published.restore();
       if (selection.failure === undefined) {
         await eligibility.restore();
       }

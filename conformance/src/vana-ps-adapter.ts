@@ -59,6 +59,8 @@ export interface OwnerChoices {
   readonly declineStreams?: readonly string[];
   readonly fields?: Readonly<Record<string, readonly string[]>>;
   readonly timeRange?: Readonly<Record<string, { readonly since?: string; readonly until?: string }>>;
+  /** Retention terms the owner proposes: the review's `retention_*` query values and the approval's `owner_conditions`. */
+  readonly retention?: { readonly max_duration: string; readonly on_expiry: "delete" | "anonymize" };
 }
 type LegacyGrantRequest = GrantRequest & {
   readonly ownerChoices?: OwnerChoices;
@@ -403,6 +405,10 @@ export function ownerChoiceQuery(choices: OwnerChoices | undefined): string {
   for (const stream of choices.declineStreams ?? []) {
     params.append(`decline[${stream}]`, "1");
   }
+  if (choices.retention) {
+    params.append("retention_max_duration", choices.retention.max_duration);
+    params.append("retention_on_expiry", choices.retention.on_expiry);
+  }
   const query = params.toString();
   return query ? `?${query}` : "";
 }
@@ -423,6 +429,11 @@ export function ownerChoiceQuery(choices: OwnerChoices | undefined): string {
  * narrowing on one leg that it does not express on the other, which is the
  * precise condition the digest check exists to reject.
  */
+/** The owner's proposed conditions as the approval's `owner_conditions` member, the same value the review carried. */
+export function ownerConditionBody(choices: OwnerChoices | undefined): Record<string, unknown> | undefined {
+  return choices?.retention ? { retention: { ...choices.retention } } : undefined;
+}
+
 export function ownerChoiceBody(choices: OwnerChoices | undefined): Record<string, unknown> | undefined {
   if (!choices) {
     return undefined;
