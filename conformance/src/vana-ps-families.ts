@@ -946,7 +946,7 @@ function authorizationFamily(
   sessions: SessionSources,
   selection: { readonly failure: Error | undefined },
   controls: ReturnType<typeof vanaDeclarationBindings>["controls"] &
-    Partial<Pick<AuthorizationControls, "identityClient" | "otherSourceInstance" | "publishNextDeclaration" | "setDeclarationLabel" | "setEligibility">>
+    Partial<Pick<AuthorizationControls, "identityClient" | "otherSourceInstance" | "publishNextDeclaration" | "setDeclarationLabel" | "setLocalizedDeclarationName" | "setEligibility">>
 ): AuthorizationFamily {
   const sourceMismatch = (snapshot: { source_id?: unknown }, document: unknown) =>
     typeof document === "object" &&

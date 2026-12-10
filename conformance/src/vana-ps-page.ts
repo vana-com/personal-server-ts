@@ -787,6 +787,15 @@ export class OwnerPage {
     }
     const decide = async (decision: "approve" | "decline"): Promise<PageDecision> => {
       const button = page.locator(`[data-testid="${decision === "approve" ? "pdpp-approve" : "pdpp-deny"}"]`);
+      if (decision === "approve") {
+        // A request under the legacy ai_training purpose code shows a consent box the owner must tick before Approve is
+        // offered (the server refuses the grant without it). The owner who approves it gives that consent here, on the
+        // page's own control; a page without the box is untouched.
+        const consent = page.locator('[data-testid="pdpp-ai-training-consent"]');
+        if ((await consent.count()) > 0 && !(await consent.isChecked())) {
+          await consent.setChecked(true);
+        }
+      }
       if ((await button.count()) === 0 || (await button.isDisabled())) {
         const blocked = await page.evaluate(
           () => document.querySelector('[data-testid="pdpp-selection-invalid"]')?.textContent?.trim() ?? "",
