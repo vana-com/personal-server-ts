@@ -424,16 +424,25 @@ export function withExcludedBlobs(
       return fixture;
     }
     const granted = { name: VANA_BLOB_PAIR_STREAM, fields: ["id", "blob_ref", "source_updated_at"] };
-    const projectionBlob = env[VANA_PAIR_ALT_BLOB_ENV];
     const windowBlob = env[VANA_WINDOW_OUTSIDE_BLOB_ENV];
-    const projectionRequest: GrantRequest = { streams: [granted] };
+    // The projection case's excluded blob is the window-outside blob, whose only reference is `media_pairs.blob_ref`
+    // on `pair_old`. The product's blob reverse index reads only the field named `blob_ref` (extractBlobId,
+    // packages/server/src/storage/pdpp-records-sqlite-store.ts), so a blob referenced through any other field can never
+    // be served and cannot serve as the control. The narrowed grant therefore holds the media stream (the in-grant
+    // blob, through `blob_ref`) and only the other `media_pairs` fields, omitting `blob_ref` there.
+    const projectionRequest: GrantRequest = {
+      streams: [
+        ...fixture.grantRequest.streams,
+        { name: VANA_BLOB_PAIR_STREAM, fields: ["id", "source_updated_at"] },
+      ],
+    };
     const windowRequest: GrantRequest = {
       streams: [granted],
       timeConstraint: { field: "source_updated_at", from: BLOB_WINDOW_FROM },
     };
     return {
       ...fixture,
-      ...(projectionBlob ? { projectionExcluded: { blobId: projectionBlob, grantRequest: projectionRequest } } : {}),
+      ...(windowBlob ? { projectionExcluded: { blobId: windowBlob, grantRequest: projectionRequest } } : {}),
       ...(windowBlob ? { windowExcluded: { blobId: windowBlob, grantRequest: windowRequest } } : {}),
     };
   };

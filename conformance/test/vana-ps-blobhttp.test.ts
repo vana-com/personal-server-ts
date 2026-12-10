@@ -7,7 +7,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
-  VANA_PAIR_ALT_BLOB_ENV,
+  VANA_BLOB_PAIR_STREAM,
   VANA_WINDOW_OUTSIDE_BLOB_ENV,
   vanaBlobHttpDeclaration,
   vanaBlobHttpScopes,
@@ -17,13 +17,16 @@ import {
 const base = () => Promise.resolve({ blobId: "sha256:in", mimeType: "image/jpeg", grantRequest: { streams: [] } });
 
 test("the excluded blobs come from the launcher's exported ids and each has its own grant shape", async () => {
-  const fixture = await withExcludedBlobs(base, { [VANA_PAIR_ALT_BLOB_ENV]: "sha256:alt", [VANA_WINDOW_OUTSIDE_BLOB_ENV]: "sha256:out" })();
-  assert.equal(fixture?.projectionExcluded?.blobId, "sha256:alt");
+  const fixture = await withExcludedBlobs(base, { [VANA_WINDOW_OUTSIDE_BLOB_ENV]: "sha256:out" })();
+  assert.equal(fixture?.projectionExcluded?.blobId, "sha256:out");
   assert.equal(fixture?.windowExcluded?.blobId, "sha256:out");
   assert.equal(fixture?.projectionExcluded?.grantRequest.timeConstraint, undefined);
   assert.equal(fixture?.windowExcluded?.grantRequest.timeConstraint?.field, "source_updated_at");
+  // The projection grant omits the referencing field `blob_ref` on media_pairs, and no grant lists the alt blob field.
+  const projectionPairs = fixture?.projectionExcluded?.grantRequest.streams.find((s) => s.name === VANA_BLOB_PAIR_STREAM);
+  assert.deepEqual(projectionPairs?.fields, ["id", "source_updated_at"]);
   for (const excluded of [fixture?.projectionExcluded, fixture?.windowExcluded]) {
-    assert.ok(!excluded?.grantRequest.streams[0]?.fields.includes("blob_ref_alt"));
+    assert.ok(!excluded?.grantRequest.streams.some((s) => s.fields.includes("blob_ref_alt")));
   }
 });
 
