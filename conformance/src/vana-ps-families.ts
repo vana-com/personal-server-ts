@@ -717,8 +717,8 @@ function tokenFamily(config: VanaFamilyConfig, http: Fetch, sessions: SessionSou
       http(`${config.baseUrl}/v1/streams/${encodeURIComponent(config.stream.name)}/records?limit=1`, {
         headers: { authorization: `Bearer ${token}`, [PDPP_VERSION_HEADER]: CORE_HTTP_VERSION },
       }),
-    // departure pending: crashAfterNextRevocation needs a crash hook; advanceTo, crash and restart need a disposable clock
-    // and process, which this family (the main server) does not have.
+    // The main server does not expose crash or restart controls. Disposable fixtures run on the product's real clock;
+    // neither the main server nor a disposable fixture supplies a clock advance.
     controls: {
       endGrant: (grantId, disposition) => endGrant(config, http, sessions, grantId, disposition),
       disableLifecycleToken: (token) => disableLifecycleToken(config, http, token),

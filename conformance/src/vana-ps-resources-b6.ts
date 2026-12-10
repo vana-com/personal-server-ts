@@ -15,8 +15,8 @@
 // refuses a revoked bearer. It does not show how a separated resource server handles an `active: false` answer from
 // a separate authorization server: that introspection is owner-token only, so the kit does not claim it.
 //
-// `advance` is a no-op because that co-located path keeps no cached lifetime to age (and the replica authorization
-// service keeps no positive introspection cache either, packages/server/src/pdpp/replica-authorization.ts:175).
+// `advance(seconds)` waits that long in real time (at most REAL_WAIT_LIMIT_SECONDS); a longer advance stops. The
+// product's clock is never set or moved.
 // `calls` and `requests` are not supplied: the resource server's lookups of the introspection route are not
 // observable through its routes. Revoking ends the token's grant, so a case that calls `inactive` must treat it as
 // its last step with that bearer.
@@ -25,6 +25,9 @@ import type { PdppResponse, ResourceIntrospectionFacet } from "@pdpp/conformance
 import { pdppRequest, stop } from "@pdpp/conformance-suite";
 
 const FORM = { "content-type": "application/x-www-form-urlencoded" } as const;
+
+/** The longest advance the kit waits out in real time. */
+export const REAL_WAIT_LIMIT_SECONDS = 120;
 
 export function vanaResourceIntrospection(
   base: string,
@@ -49,7 +52,17 @@ export function vanaResourceIntrospection(
     return typeof active === "boolean" ? active : undefined;
   };
   return {
-    advance: () => undefined,
+    // The kit never moves the product's clock. It lets the time pass instead: a short advance waits that many
+    // seconds of real time, so the resource server's own clock has moved at least that far when it returns.
+    advance: async (seconds) => {
+      if (!(Number.isFinite(seconds) && seconds >= 0 && seconds <= REAL_WAIT_LIMIT_SECONDS)) {
+        throw stop.control(
+          "resources.introspection.advance",
+          `A real-time wait of ${seconds} seconds; the kit waits at most ${REAL_WAIT_LIMIT_SECONDS} seconds and never moves the product's clock`,
+        );
+      }
+      await new Promise((resolve) => setTimeout(resolve, Math.ceil(seconds * 1000)));
+    },
     answer: async (token, change) => {
       if (change !== "inactive") {
         throw stop.control(

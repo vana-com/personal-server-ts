@@ -3,14 +3,12 @@
 //
 // Lifecycle fixtures use a launcher-owned test process, not the main target.
 //
-// Two suite members open a disposable deployment whose clock the suite drives:
+// Both lifecycleDeployment.open(time) and tokens.openOwnerLifecycle() open a separate ordinary server.
+// The product runs on its real clock: the start instant is ignored and advanceTo names a missing control.
+// Owner history is available only for the actual supported read and ending surfaces.
 //
-//   - `lifecycleDeployment.open(time)` opens it at 2026-07-01T00:00Z and then moves it forward by hours and days.
-//   - `tokens.openOwnerLifecycle()` opens one with a controllable test clock and the owner's history read back
-//     through the suite's own JSON projection.
-//
-// The launcher advertises a second boot file only when the assessed Personal Server has a code-only clock.
-// The routes the server does serve for these operations are bound where a case can reach them without a clock:
+// The launcher advertises a second boot file for the isolated process.
+// The routes the server does serve for these operations are bound where a case can reach them without moving time:
 // the revocation endpoints in the tokens family and the owner routes in the selection fixture. The owner routes
 // (`/pdpp/v1/grants`, `/owner/grants/affected`, `/owner/grants/end`, `/owner/grants/erasure`,
 // `/owner/decommission`, `/owner/lifecycle/*`) answer in the product's own wire shape; the suite's
@@ -26,20 +24,24 @@ import type {
 } from "@pdpp/conformance-suite";
 import { pdppRequest, ProductAnswer, requestCore, stop } from "@pdpp/conformance-suite";
 import { VanaPsAdapter, type VanaPsConfig } from "./vana-ps-adapter.ts";
+import { vanaOwnerHistory } from "./vana-ps-owner-history-ending.ts";
 import { launchVanaClockProcess, type VanaClockProcess } from "./vana-ps-clock-process.ts";
+import { grantLifetimeBoot, REAL_GRANT_LIFETIME_LIMIT_SECONDS } from "./vana-ps-lifetime-boot.ts";
+import { classifyLifecycleRequest } from "./vana-ps-lifecycle-hold.ts";
 import { vanaClientRoster, vanaLifecycleReads } from "./vana-ps-lifecycle-reads.ts";
 import { vanaLifecycleSeed, vanaOwnerNarrowing } from "./vana-w4-build-a.ts";
 import { stageSingleUseCode, storeSnapshotMembers } from "./vana-ps-store-restore-hook.ts";
 import { vanaDeclaredControls } from "./vana-ctlchan.ts";
 import { vanaErasureEvidence } from "./vana-w3-tail2.ts";
 
-const CLOCK =
-  "A separate, launcher-built Personal Server with a code-only clock. The current launch did not supply the disposable clock boot.";
+const MISSING_BOOT = "A separate, launcher-built Personal Server with its own state and IPC. This launch did not supply the disposable boot.";
+const REAL_CLOCK = "The disposable Personal Server runs on the product's real clock; the kit does not move it.";
 
 /**
  * Departure pending: members of the suite's lifecycle fixture this launch leaves unsupplied, because each
  * needs a hook the product does not have (a fault or hold at a chosen moment, a white-box read of internal
  * state) or a step its ordinary routes cannot take. The kit adds no such hook; the tests that need one wait.
+ *   advanceTo                                              the disposable product runs on its real clock
  *   restoreAuthoritativeHistory                            puts back history the server itself discarded
  *   wireTrace                                              the server's internal decision and credential records
  *   loseHistory                                            destroying the authorization history on purpose
@@ -47,11 +49,12 @@ const CLOCK =
  *                                                          grant: the one code of a grant is redeemed when it is issued
  *   securityRevoke                                         no owner route ends a grant for security
  *   freezeLifecycleReplica, compactLifecycleHistory        no way to hold a stale replica or compact the history
- *   holdLifecycleRequest                                   pauses a request after it arrives and before its authority decision
  *   crashAfterRetainingRevocation, failNextTerminalEvidenceWrite, failNextChildWrite
  *                                                          fault injection at a chosen write
  *   issuePackage                                           a multi-grant package credential (not offered)
  * Supplied: restartFromDurableHistory, the launcher's stop and start of the disposable server on its state directory.
+ * Supplied: holdLifecycleRequest, the recording proxy in front of the disposable server pauses the named request after
+ *   it arrives and before the server sees it (vana-ps-lifecycle-hold.ts).
  * Supplied (operator controls): captureMain and restoreMain (the launcher stops the server, copies or puts back its
  * whole data directory, and starts it) and stageSingleUseCode (an ordinary authorize and owner approval). The credential
  * storage evidence (capturedLifecycleDuties) is not supplied: a separate throwaway server's store cannot be tied to the
@@ -62,7 +65,7 @@ const CLOCK =
  * vana-ps-lifecycle-reads.ts take both from the server's own introspection of the token.
  */
 
-/** The fixed-clock fixture is never borrowed from the main server. */
+/** The disposable real-clock fixture is never borrowed from the main server. */
 export function vanaLifecycleDeployment(open?: LifecycleDeployment["open"]): LifecycleDeployment {
   return {
     adapterId: "vana-personal-server",
@@ -104,7 +107,7 @@ export function vanaLifecycleDeployment(open?: LifecycleDeployment["open"]): Lif
     },
     failureDomains: ["Personal Server process", "authorization history store (pdpp-auth.db)"],
     open: open ?? (() => {
-      throw stop.control("lifecycleDeployment.open.advanceTo", CLOCK);
+      throw stop.control("lifecycleDeployment.open", MISSING_BOOT);
     }),
   };
 }
@@ -113,7 +116,7 @@ export function vanaLifecycleDeployment(open?: LifecycleDeployment["open"]): Lif
 export function openVanaOwnerLifecycle(): never {
   throw stop.control(
     "tokens.openOwnerLifecycle.ownerHistory",
-    `${CLOCK} It also serves no owner-history readback in the suite's projection. The one history route, GET /pdpp/v1/owner/lifecycle/history (packages/core/src/pdpp-http/pdpp-auth.ts:2591), answers only {current, pending_actions, unapplied_actions}; the owner views (/pdpp/v1/grants, /owner/grants/affected) answer in the product's own wire shape (packages/core/src/pdpp/lifecycle.ts:179, ErasureOwnerView). The suite binds each readback to the exact wire reply of a route in its own projection, which the kit may not rebuild from another reply. It has no route for a security ending (see ownerReview).`
+    `${MISSING_BOOT} It also serves no owner-history readback in the suite's projection. The one history route, GET /pdpp/v1/owner/lifecycle/history (packages/core/src/pdpp-http/pdpp-auth.ts:2591), answers only {current, pending_actions, unapplied_actions}; the owner views (/pdpp/v1/grants, /owner/grants/affected) answer in the product's own wire shape (packages/core/src/pdpp/lifecycle.ts:179, ErasureOwnerView). The suite binds each readback to the exact wire reply of a route in its own projection, which the kit may not rebuild from another reply. It has no route for a security ending (see ownerReview).`
   );
 }
 
@@ -192,6 +195,7 @@ function fixtureFor(process: VanaClockProcess, config: VanaPsConfig & { readonly
   const adapter = adapterFor(process.clientId);
   // The second ordinary client the launcher registers on this server, if the target names one.
   const roster = vanaClientRoster(process.clientId, config.otherClientId);
+  const lifetime = grantLifetimeBoot(process);
 
   const ownerPost = async (path: string, body: Readonly<Record<string, unknown>>) => {
     const owner = await adapter.ownerToken();
@@ -377,11 +381,19 @@ function fixtureFor(process: VanaClockProcess, config: VanaPsConfig & { readonly
     metadataUrl: `${process.baseUrl}/.well-known/oauth-authorization-server/pdpp/v1`,
     registeredRedirectUri: process.redirectUri,
     ordinaryDetail: detail,
-    now: process.now,
-    advanceTo: process.advanceTo,
+    now: Date.now,
+    advanceTo: async () => {
+      throw stop.control("lifecycleDeployment.open.advanceTo", REAL_CLOCK);
+    },
     close: process.close,
     // The launcher's own stop and start of the disposable server on its state directory (vana-ps-clock-process.ts).
     restartFromDurableHistory: process.restart,
+    // The case's own lifecycle request goes through the proxy the server's published origin names; the proxy
+    // pauses it after it arrives and before the server sees it, then forwards it unchanged.
+    holdLifecycleRequest: async (operation) => {
+      const hold = process.proxy.hold((request) => classifyLifecycleRequest(request) === operation);
+      return { started: hold.started, release: hold.release };
+    },
     issue: async (options) => {
       if (options.clientAuthentication === "confidential")
         throw stop.control("lifecycleDeployment.issue.identity", "A separately provisioned confidential client in this fixture");
@@ -392,6 +404,26 @@ function fixtureFor(process: VanaClockProcess, config: VanaPsConfig & { readonly
       if (options.refresh === false && options.accessMode !== "single_use")
         throw stop.control("lifecycleDeployment.issue.refresh", "A continuous client configuration that does not issue refresh tokens");
 
+      const requestedExpiresAt = options.expiresAt;
+      // Single-use observations (AS-10) report the server's ordinary lifetimes. Requests with a token deadline
+      // retain the exact-match gate below: the kit cannot configure access-token lifetime independently.
+      const observesServerLifetimes = options.accessMode === "single_use" && options.tokenExpiresAt === undefined;
+      let configuredSeconds: number | undefined;
+      if (requestedExpiresAt !== undefined && options.tokenExpiresAt === undefined && !observesServerLifetimes) {
+        if (!(await lifetime.ensureEndsAt(requestedExpiresAt))) throw stop.control(
+          "lifecycleDeployment.issue.lifetimes",
+          `The disposable launcher configures grant lifetimes from 1 to ${REAL_GRANT_LIFETIME_LIMIT_SECONDS} real seconds from now; the requested ending is outside that window.`,
+        );
+        configuredSeconds = lifetime.grantLifetimeSeconds;
+        if (configuredSeconds === undefined) throw stop.control(
+          "lifecycleDeployment.issue.lifetimes",
+          "The disposable boot's configured grant lifetime was not retained for issuance.",
+        );
+      } else {
+        // Ordinary issuance uses launcher defaults instead of inheriting a previous short-lifetime boot.
+        await lifetime.ensureDefault();
+      }
+      const requestedAt = Date.now();
       await seedOnce();
       const issued = await (issuingClient === process.clientId ? adapter : adapterFor(issuingClient)).issueGrant({
         streams: [{ name: stream.name, fields: options.fields ?? stream.fields }],
@@ -400,6 +432,7 @@ function fixtureFor(process: VanaClockProcess, config: VanaPsConfig & { readonly
           retention: { maxDuration: `P${options.retentionDays}D`, onExpiry: "delete" },
         }),
       });
+      const answeredAt = Date.now();
       if (!issued) return null;
 
       const token = object(issued.tokenResponseBody);
@@ -410,22 +443,25 @@ function fixtureFor(process: VanaClockProcess, config: VanaPsConfig & { readonly
       const streams: unknown[] = Array.isArray(grant.streams) ? grant.streams : [];
       const fields = object(streams.find((entry) => object(entry).name === stream.name)).fields;
       const inspection = object((await adapter.coLocatedIntrospect(issued.accessToken))?.json);
-      if (typeof expires !== "string" || !Number.isFinite(Date.parse(expires)) ||
+      const expiresAt = typeof expires === "string" ? Date.parse(expires) : NaN;
+      if (!Number.isFinite(expiresAt) ||
         inspection.active !== true || typeof inspection.exp !== "number" || !Number.isFinite(inspection.exp))
-        throw stop.fixture("disposable-lifecycle-expiry", "Independently observed grant and token expiry on the clocked server");
+        throw stop.fixture("disposable-lifecycle-expiry", "Independently observed grant and token expiry on the disposable server");
       // A single-use response carries no refresh token (Core AS item 20); the case reads the observed body itself.
       if (options.refresh === true && options.accessMode !== "single_use" && typeof token.refresh_token !== "string")
         throw stop.fixture("disposable-lifecycle-refresh", "The observed response did not issue a refresh token for this fixture");
 
-      // Lifetimes are the server's own configuration, not a request parameter. A request is met only when
-      // the server's configured lifetimes already produce it; otherwise the lifetimes stay a pending departure.
-      // A single-use request that asks only for a grant end, with no token deadline, is a case that reads the
-      // lifetimes the server actually set (AS-10: the first token's observed expiry is finite and no later than the
-      // grant's). The fixture then reports the server's own times; every case that needs a chosen deadline also
-      // names a token deadline or a continuous grant, and keeps the gate below.
-      const observesServerLifetimes = options.accessMode === "single_use" && options.tokenExpiresAt === undefined;
-      if (
-        (options.expiresAt !== undefined && !observesServerLifetimes && options.expiresAt !== Date.parse(expires)) ||
+      if (configuredSeconds !== undefined && requestedExpiresAt !== undefined) {
+        // Bound the observed reply using the actual configured seconds and the issue exchange's completion,
+        // not the later introspection. Never replace the grant's answer with the caller's requested deadline.
+        const latestEnding = answeredAt + configuredSeconds * 1000 + 1000;
+        if (lifetime.grantLifetimeSeconds !== configuredSeconds || expiresAt < requestedExpiresAt || expiresAt > latestEnding)
+          throw stop.control(
+            "lifecycleDeployment.issue.lifetimes",
+            `The grant answered ${new Date(expiresAt).toISOString()}; the requested ending was ${new Date(requestedExpiresAt).toISOString()} (issuance started ${new Date(requestedAt).toISOString()}, latest accepted ending ${new Date(latestEnding).toISOString()}).`,
+          );
+      } else if (
+        (requestedExpiresAt !== undefined && !observesServerLifetimes && requestedExpiresAt !== expiresAt) ||
         (options.tokenExpiresAt !== undefined && options.tokenExpiresAt !== inspection.exp * 1000)
       ) throw stop.control(
         "lifecycleDeployment.issue.lifetimes",
@@ -437,7 +473,7 @@ function fixtureFor(process: VanaClockProcess, config: VanaPsConfig & { readonly
       return {
         accessToken: issued.accessToken,
         clientId: issuingClient,
-        expiresAt: Date.parse(expires),
+        expiresAt,
         grantId: issued.grantId,
         issuedGrant: approval,
         tokenExpiresAt: inspection.exp * 1000,
@@ -625,8 +661,10 @@ function fixtureFor(process: VanaClockProcess, config: VanaPsConfig & { readonly
         throw stop.control("lifecycleDeployment.open.securityRevoke", "The server serves no owner route that ends a grant for security, so there is no security review to read.");
       return { grants: action === "decommission" ? await decommissionRows(grantIds) : await ownerRows(action, grantIds) };
     },
-    // No ownerHistory projection: the product history endpoint reports currency and pending
+    // ownerHistory: the ordinary read and the owner's programmatic ending route only; the rest is a Vana action
+    // (see vana-ps-owner-history-ending.ts). The product history endpoint reports currency and pending
     // actions, not an independent per-grant instruction ledger or a security-ending view.
+    ownerHistory: vanaOwnerHistory({ baseUrl: process.baseUrl, ownerToken: () => adapter.ownerToken(), stream: stream.name }),
     // Operator controls: stop, replace the whole data directory with a whole backup taken while stopped, start (vana-ps-store-restore-hook.ts).
     ...storeSnapshotMembers(process),
     stageSingleUseCode: stageSingleUseCode({
@@ -653,9 +691,9 @@ export function vanaClockFixtures(
 ) {
   const active = new Set<Promise<VanaClockProcess>>();
   let closed = false;
-  const open = async (time: number): Promise<OwnerLifecycleFixture> => {
+  const open = async (_time?: number): Promise<OwnerLifecycleFixture> => {
     if (closed) throw new Error("The Vana lifecycle fixture launcher is closed");
-    const starting = launch(bootPath, time);
+    const starting = launch(bootPath);
     active.add(starting);
     try {
       const process = await starting;
@@ -679,7 +717,7 @@ export function vanaClockFixtures(
   };
   return {
     open,
-    openOwner: () => open(Date.UTC(2026, 6, 1)),
+    openOwner: () => open(),
     close: async () => {
       closed = true;
       await Promise.all([...active].map(async (proc) => (await proc.catch(() => undefined))?.close()));

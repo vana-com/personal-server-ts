@@ -1,19 +1,20 @@
 // Copyright The PDP-Connect Contributors
 // SPDX-License-Identifier: Apache-2.0
 //
-// The lifecycle fixtures this server cannot open refuse with the missing member named; they never open a fixture
-// that would answer on another clock.
+// Missing fixture controls are named. The disposable product uses its real clock.
 
 import assert from "node:assert/strict";
-import { test } from "node:test";
+import { test, type TestContext } from "node:test";
+import { VanaPsAdapter } from "../src/vana-ps-adapter.ts";
+import type { ClockBootConfig } from "../src/vana-ps-clock-process.ts";
 import { openVanaOwnerLifecycle, vanaClockFixtures, vanaLifecycleDeployment } from "../src/vana-ps-lifecycle.ts";
 import { stoppedWith } from "./stops.ts";
 
-test("the lifecycle deployment declares its surfaces and refuses to open without a test clock", () => {
+test("the lifecycle deployment declares its surfaces and refuses to open without a disposable boot", () => {
   const deployment = vanaLifecycleDeployment();
   assert.ok(deployment.operationSurfaces.length > 0);
   assert.ok(deployment.failureDomains.length > 0);
-  assert.throws(() => deployment.open(0), stoppedWith("control:lifecycleDeployment.open.advanceTo"));
+  assert.throws(() => deployment.open(0), stoppedWith("control:lifecycleDeployment.open"));
 });
 
 test("the owner lifecycle fixture names the owner history the server does not serve", () => {
@@ -28,7 +29,7 @@ test("the lifecycle deployment declares the issuance paths the token endpoint do
   }
 });
 
-test("the store controls are supplied on every clock fixture, and each use after a restart carries the new boot credential", async () => {
+test("the disposable fixture refuses clock changes and uses the new boot credential after restart", async () => {
   let boot = "boot-1";
   const restarts: string[] = [];
   const fake = {
@@ -37,8 +38,7 @@ test("the store controls are supplied on every clock fixture, and each use after
     clientId: "c",
     redirectUri: "https://example.invalid/cb",
     sourceId: "https://example.invalid/source",
-    now: () => 0,
-    advanceTo: async () => {},
+    now: Date.now,
     close: async () => {},
     restart: async (whileStopped?: (dir: string) => Promise<void>) => {
       boot = `boot-${restarts.length + 2}`;
@@ -47,6 +47,7 @@ test("the store controls are supplied on every clock fixture, and each use after
     },
   };
   const seen: string[] = [];
+  const previous = process.env.VANA_TEST_HOOKS;
   const realFetch = globalThis.fetch;
   globalThis.fetch = (async (_url: string | URL | Request, init?: RequestInit) => {
     seen.push(String((init?.headers as Record<string, string>).authorization));
@@ -57,17 +58,108 @@ test("the store controls are supplied on every clock fixture, and each use after
     streams: [{ name: "s", fields: [], primaryKey: [] }],
   } as never, async () => fake as never);
   try {
+    delete process.env.VANA_TEST_HOOKS;
     const fixture = await fixtures.openOwner();
+    await assert.rejects(fixture.advanceTo(0), stoppedWith("control:lifecycleDeployment.open.advanceTo"));
     assert.equal(typeof fixture.captureMain, "function");
     assert.equal(typeof fixture.restoreMain, "function");
     assert.equal(typeof fixture.stageSingleUseCode, "function");
-    // No VANA_TEST_HOOKS is needed.
+    // VANA_TEST_HOOKS is unset for both boots; this fake checks only which credential is sent.
     await fixture.stageSingleUseCode!().catch(() => undefined);
     await fixture.restartFromDurableHistory!();
     await fixture.stageSingleUseCode!().catch(() => undefined);
     assert.deepEqual(seen.filter((header) => header.startsWith("Bearer boot-")), ["Bearer boot-1", "Bearer boot-2"]);
   } finally {
+    if (previous === undefined) delete process.env.VANA_TEST_HOOKS;
+    else process.env.VANA_TEST_HOOKS = previous;
     globalThis.fetch = realFetch;
     await fixtures.close();
   }
+});
+
+async function fakeLifetimeFixture(t: TestContext) {
+  const now = 1_800_000_000_000;
+  t.mock.method(Date, "now", () => now);
+  let grantLifetimeSeconds: number | undefined;
+  let expiresAt = now + 20_400;
+  const boots: Array<ClockBootConfig | undefined> = [];
+  const fake = {
+    baseUrl: "http://127.0.0.1:1",
+    ownerBootstrapToken: "inert",
+    clientId: "c",
+    redirectUri: "https://example.invalid/cb",
+    sourceId: "https://example.invalid/source",
+    now: Date.now,
+    close: async () => {},
+    restart: async (_whileStopped?: (dir: string) => Promise<void>, config?: ClockBootConfig) => {
+      boots.push(config);
+      grantLifetimeSeconds = config?.grantLifetimeSeconds;
+    },
+    get grantLifetimeSeconds() { return grantLifetimeSeconds; },
+  };
+  const issue = t.mock.method(VanaPsAdapter.prototype, "issueGrant", async () => ({
+    accessToken: "disposable-access",
+    grantId: "disposable-grant",
+    tokenResponseBody: { authorization_details: [{ grant: { expires_at: new Date(expiresAt).toISOString() } }] },
+  }));
+  t.mock.method(VanaPsAdapter.prototype, "coLocatedIntrospect", async () => ({
+    json: { active: true, exp: Math.floor(expiresAt / 1000) },
+  }));
+  const clocks = vanaClockFixtures("/synthetic/boot.mts", {
+    baseUrl: "http://127.0.0.1:1", clientId: "c", redirectUri: "https://example.invalid/cb", sourceId: "s",
+    streams: [{ name: "s", fields: [], primaryKey: [] }],
+  } as never, async () => fake as never);
+  t.after(() => clocks.close());
+  return {
+    fixture: await clocks.open(),
+    now,
+    boots,
+    issueCount: () => issue.mock.callCount(),
+    setAnswer: (value: number) => { expiresAt = value; },
+  };
+}
+
+test("a short lifetime variant returns the server's actual ending and the next ordinary issue restores the default", async (t) => {
+  const { fixture, now, boots, setAnswer } = await fakeLifetimeFixture(t);
+  const grant = await fixture.issue({ expiresAt: now + 20_000 });
+  assert.equal(grant?.expiresAt, now + 20_400);
+  assert.equal(grant?.tokenExpiresAt, now + 20_000);
+  assert.deepEqual(boots, [{ grantLifetimeSeconds: 20 }]);
+
+  setAnswer(now + 365 * 24 * 60 * 60 * 1000);
+  assert.equal((await fixture.issue({}))?.expiresAt, now + 365 * 24 * 60 * 60 * 1000);
+  assert.deepEqual(boots, [{ grantLifetimeSeconds: 20 }, undefined]);
+});
+
+test("an ending too far away and an unsupported refresh configuration never start another boot", async (t) => {
+  const { fixture, now, boots, issueCount } = await fakeLifetimeFixture(t);
+  await assert.rejects(
+    fixture.issue({ expiresAt: now + 180 * 24 * 60 * 60 * 1000 }),
+    stoppedWith("control:lifecycleDeployment.issue.lifetimes"),
+  );
+  await assert.rejects(
+    fixture.issue({ expiresAt: now + 20_000, refresh: false }),
+    stoppedWith("control:lifecycleDeployment.issue.refresh"),
+  );
+  assert.deepEqual(boots, []);
+  assert.equal(issueCount(), 0);
+});
+
+test("a settled grant ending outside the configured window is not credited", async (t) => {
+  const { fixture, now, setAnswer } = await fakeLifetimeFixture(t);
+  setAnswer(now + 19_999);
+  await assert.rejects(fixture.issue({ expiresAt: now + 20_000 }), stoppedWith("control:lifecycleDeployment.issue.lifetimes"));
+  setAnswer(now + 21_001);
+  await assert.rejects(fixture.issue({ expiresAt: now + 20_000 }), stoppedWith("control:lifecycleDeployment.issue.lifetimes"));
+});
+
+test("single-use observations keep the ordinary ending and a separate token deadline stays an exact-match gate", async (t) => {
+  const { fixture, now, boots } = await fakeLifetimeFixture(t);
+  const observed = await fixture.issue({ accessMode: "single_use", expiresAt: now + 180 * 24 * 60 * 60 * 1000 });
+  assert.equal(observed?.expiresAt, now + 20_400);
+  await assert.rejects(
+    fixture.issue({ expiresAt: now + 20_400, tokenExpiresAt: now + 21_000 }),
+    stoppedWith("control:lifecycleDeployment.issue.lifetimes"),
+  );
+  assert.deepEqual(boots, []);
 });

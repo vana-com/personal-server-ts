@@ -2,9 +2,10 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { fork, type ChildProcess } from "node:child_process";
-import { mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { startRecordingProxy, type RecordingProxy } from "./vana-ps-recording-proxy.ts";
 
 interface Ready {
   readonly baseUrl: string;
@@ -14,9 +15,16 @@ interface Ready {
   readonly sourceId: string;
 }
 
+export interface ClockBootConfig {
+  readonly grantLifetimeSeconds?: number;
+}
+
 export interface VanaClockProcess extends Ready {
+  /** The proxy in front of the server. `baseUrl` is its origin, which is also the origin the server publishes. */
+  readonly proxy: RecordingProxy;
+  /** Operator lifetime for the current boot, or undefined when it uses the launcher default. */
+  readonly grantLifetimeSeconds?: number | undefined;
   now(): number;
-  advanceTo(time: number): Promise<void>;
   close(): Promise<void>;
   /**
    * Stop the server process and start it again on the same state directory, so it opens the store it wrote and
@@ -25,41 +33,31 @@ export interface VanaClockProcess extends Ready {
    *
    * `whileStopped`, when given, runs once the process has ended and before the next one starts, with the state
    * directory. The test-only store hooks use it to copy or put back whole files while nothing has them open.
-   * If it throws, the server is still started again, and the error is raised after that.
+   * If it throws, the server stays stopped, the fixture closes to further use, and the error is rethrown.
+   * Boot configuration applies only to this launch; an omitted config restores the launcher defaults.
    */
-  restart(whileStopped?: (stateDir: string) => Promise<void>): Promise<void>;
+  restart(whileStopped?: (stateDir: string) => Promise<void>, config?: ClockBootConfig): Promise<void>;
 }
 
 interface ClockProcessIo {
-  readonly temp: typeof mkdtemp;
-  readonly read: (path: string) => Promise<string>;
-  readonly write: (path: string, value: string) => Promise<void>;
-  readonly move: (from: string, to: string) => Promise<void>;
+  readonly temp: (prefix: string) => Promise<string>;
   readonly remove: (path: string) => Promise<void>;
-  readonly launch: (bootPath: string, stateDir: string) => ChildProcess;
+  readonly launch: (bootPath: string, stateDir: string, origin: string, env: NodeJS.ProcessEnv) => ChildProcess;
+  readonly startProxy: (upstream: () => string) => Promise<RecordingProxy>;
 }
 
 const io: ClockProcessIo = {
   temp: mkdtemp,
-  read: (path) => readFile(path, "utf8"),
-  write: (path, value) => writeFile(path, value, { mode: 0o600, flag: "wx" }),
-  move: rename,
   remove: (path) => rm(path, { recursive: true, force: true }),
-  launch: (bootPath, stateDir) =>
-    fork(bootPath, [stateDir], {
+  startProxy: (upstream) => startRecordingProxy(upstream),
+  launch: (bootPath, stateDir, origin, env) =>
+    fork(bootPath, [stateDir, origin], {
       cwd: dirname(bootPath),
-      // A fixture cannot inherit the main run's owner, operator, service or log configuration.
-      env: { HOME: stateDir, PATH: process.env.PATH ?? "" },
+      env,
       execArgv: ["--import", "tsx"],
       stdio: ["ignore", "ignore", "ignore", "ipc"],
     }),
 };
-
-function validInstant(time: number): number {
-  if (!Number.isSafeInteger(time) || !Number.isFinite(new Date(time).getTime()))
-    throw new Error("Expected a finite disposable clock instant in milliseconds");
-  return time;
-}
 
 function readyMessage(value: unknown): Ready | undefined {
   if (typeof value !== "object" || value === null || !("ready" in value) || value.ready !== true) return;
@@ -87,22 +85,22 @@ function within<T>(result: Promise<T>, ms: number): Promise<T | undefined> {
   });
 }
 
-/** Own a fresh fixture process and its clock file. The boot path comes only from the launcher, never the target URL. */
+/** Own a fresh real-clock fixture process. The boot path comes only from the launcher, never the target URL. */
 export async function launchVanaClockProcess(
   bootPath: string,
-  time: number,
   host: ClockProcessIo = io,
 ): Promise<VanaClockProcess> {
-  let current = validInstant(time);
   const state = await host.temp(join(tmpdir(), "pdpp-vana-clock-"));
-  const clock = join(state, "clock.ms");
   let stopped = false;
   let restarting = false;
   let child: ChildProcess | undefined;
+  let proxy: RecordingProxy | undefined;
+  let serverUrl = "";
   let childClosed: Promise<boolean> | undefined;
   let updates: Promise<void> = Promise.resolve();
   let cleanup: Promise<void> | undefined;
   let ready: Ready | undefined;
+  let bootedGrantLifetimeSeconds: number | undefined;
 
   const stopChild = async (message: string, grace: number): Promise<void> => {
     if (!(child && childClosed)) return;
@@ -117,15 +115,23 @@ export async function launchVanaClockProcess(
     stopped = true;
     cleanup ??= (async () => {
       await updates;
-      await stopChild("The disposable clock server could not be stopped; its state was retained", 5000);
+      try {
+        await stopChild("The disposable clock server could not be stopped; its state was retained", 5000);
+      } finally {
+        await proxy?.close();
+      }
       await host.remove(state);
     })();
     return cleanup;
   };
 
   /** Start the server on the state directory and wait for its readiness receipt. */
-  const boot = async (): Promise<Ready> => {
-    const proc = host.launch(bootPath, state);
+  const boot = async (config?: ClockBootConfig): Promise<Ready> => {
+    // A fixture cannot inherit the main run's owner, operator, service or log configuration.
+    const env: NodeJS.ProcessEnv = { HOME: state, PATH: process.env.PATH ?? "" };
+    if (config?.grantLifetimeSeconds !== undefined)
+      env.PDPP_CLOCK_GRANT_LIFETIME_SECONDS = String(config.grantLifetimeSeconds);
+    const proc = host.launch(bootPath, state, proxy!.url, env);
     child = proc;
     childClosed = new Promise((resolve) => proc.once("close", () => {
       // A stop the restart asked for is not the end of the fixture.
@@ -145,50 +151,44 @@ export async function launchVanaClockProcess(
       30_000,
     );
     if (!received) throw new Error("The disposable clock server did not become ready");
+    // The proxy forwards to the server's own address, which a restart must keep.
+    serverUrl = received.baseUrl;
     return received;
   };
 
   try {
-    await host.write(clock, `${current}\n`);
+    // The proxy is up before the server boots, so the origin the server publishes is the proxy's.
+    proxy = await host.startProxy(() => serverUrl);
+    const front = proxy;
     ready = await boot();
-    if (await host.read(clock) !== `${current}\n`) throw new Error("The disposable clock changed during launch");
     return {
-      get baseUrl() { return ready!.baseUrl; },
+      baseUrl: front.url,
+      proxy: front,
       get ownerBootstrapToken() { return ready!.ownerBootstrapToken; },
       get clientId() { return ready!.clientId; },
       get redirectUri() { return ready!.redirectUri; },
       get sourceId() { return ready!.sourceId; },
-      now: () => current,
-      advanceTo: (next) => {
-        const step = updates.then(async () => {
-          if (stopped) throw new Error("The disposable clock server is closed");
-          validInstant(next);
-          const pending = `${clock}.next`;
-          await host.write(pending, `${next}\n`);
-          await host.move(pending, clock);
-          current = next;
-        });
-        updates = step.catch(() => undefined);
-        return step;
-      },
-      restart: (whileStopped) => {
+      get grantLifetimeSeconds() { return bootedGrantLifetimeSeconds; },
+      now: Date.now,
+      restart: (whileStopped, config) => {
+        const grantLifetimeSeconds = config?.grantLifetimeSeconds;
         const step = updates.then(async () => {
           if (stopped) throw new Error("The disposable clock server is closed");
           const before = ready!;
           restarting = true;
-          let failure: { readonly error: unknown } | undefined;
           try {
-            // A real stop: the process ends, so nothing it held in memory survives. Its state directory and
-            // clock file stay, and the new process opens the same store.
+            // A real stop: the process ends, so nothing it held in memory survives, and the new process
+            // opens the same store from its existing state directory.
+            // Nothing the stopping process answers, and no request it was sent, may be credited to the new one:
+            // the proxy names no upstream until the new boot is ready and drops what arrived before the cut.
+            serverUrl = "";
+            proxy!.cutOver();
             await stopChild("The disposable clock server could not be stopped for a restart", 10_000);
-            if (whileStopped) {
-              try {
-                await whileStopped(state);
-              } catch (error) {
-                failure = { error };
-              }
-            }
-            ready = await boot();
+            child = undefined;
+            childClosed = undefined;
+            // A failed copy leaves no upstream and reaches the same closed-state guard as a failed boot.
+            if (whileStopped) await whileStopped(state);
+            ready = await boot(grantLifetimeSeconds === undefined ? undefined : { grantLifetimeSeconds });
           } catch (error) {
             stopped = true;
             throw error;
@@ -199,11 +199,7 @@ export async function launchVanaClockProcess(
             stopped = true;
             throw new Error("The restarted disposable clock server did not keep its address and identity");
           }
-          if (failure) {
-            // The server came back on a store the hook may have left half copied: no verdict may rest on it.
-            stopped = true;
-            throw failure.error;
-          }
+          bootedGrantLifetimeSeconds = grantLifetimeSeconds;
         });
         updates = step.catch(() => undefined);
         return step;

@@ -1,0 +1,212 @@
+// Copyright The PDP-Connect Contributors
+// SPDX-License-Identifier: Apache-2.0
+//
+// A forwarding proxy for a throwaway server. It touches no product code and none of the product's stored data.
+// It copies each request to the upstream server and each answer back to the caller (bodies whole; hop-by-hop fields
+// dropped; a length is added when the body was chunked), and keeps a record of both. `receivedAt` is ingress only;
+// `forwardedAt` is set once the upstream began to answer. It never answers for the product: every status a case reads is the product's own.
+//
+// `hold` pauses the next matching request after it arrives at the proxy and before it is forwarded, so a case can
+// act through an ordinary route while that request is still undecided. `release` forwards it unchanged.
+//
+// `cutOver` ends the upstream's current generation (a restart stops one process and starts another at the same
+// address). A request that arrived before the cut and is not yet answered is never answered: a held one is not
+// forwarded, an in-flight one is cancelled, and neither gets a status. So no answer is credited across a restart.
+
+import { type ClientRequest, createServer, request as httpRequest, type IncomingHttpHeaders, type Server } from "node:http";
+import type { AddressInfo } from "node:net";
+
+export interface RecordedExchange {
+  readonly id: number;
+  readonly method: string;
+  readonly path: string;
+  readonly requestHeaders: IncomingHttpHeaders;
+  readonly requestBody: Buffer;
+  /** When the request reached the proxy. This is ingress only: it says nothing about the server having seen it. */
+  readonly receivedAt: number;
+  /** The upstream generation the request arrived in. Only that generation's process can answer it. */
+  readonly generation: number;
+  /** Absent until the upstream accepted the request (its answer began). A request that never reached it has none. */
+  readonly forwardedAt?: number;
+  /** Absent until the upstream answered. */
+  readonly status?: number;
+  readonly responseHeaders?: IncomingHttpHeaders;
+  readonly responseBody?: Buffer;
+  readonly respondedAt?: number;
+}
+
+export interface RequestHold {
+  /** True when a matching request arrived within the bound, false when none did. */
+  readonly started: Promise<boolean>;
+  readonly release: () => Promise<void>;
+}
+
+export interface RecordingProxy {
+  readonly url: string;
+  readonly exchanges: () => readonly RecordedExchange[];
+  readonly hold: (match: (request: Pick<RecordedExchange, "method" | "path" | "requestBody"> & {
+    /** The raw `[name, value, ...]` the proxy would send on: hop-by-hop fields dropped, length added. */
+    readonly forwardedHeaders: readonly string[];
+  }) => boolean, waitMs?: number) => RequestHold;
+  /** End the current upstream generation; see the header. */
+  readonly cutOver: () => void;
+  /** Stop listening, cancel every held and in-flight request, and settle every armed hold as not started. */
+  readonly close: () => Promise<void>;
+}
+
+interface Pending {
+  readonly match: Parameters<RecordingProxy["hold"]>[0];
+  readonly arrived: (forward: () => void) => void;
+  readonly cancel: () => void;
+}
+
+// Hop-by-hop fields (RFC 9110 section 7.6.1) belong to one connection, so a transparent proxy does not pass them on.
+// The fields a Connection header names are hop-by-hop too. Content-Length is set again from the buffered body.
+const HOP_BY_HOP = new Set([
+  "connection", "keep-alive", "proxy-authenticate", "proxy-authorization", "proxy-connection", "te", "trailer",
+  "transfer-encoding", "upgrade",
+]);
+
+/**
+ * Raw `[name, value, name, value, ...]` as received: duplicate fields stay separate and each name keeps its case.
+ * Hop-by-hop fields are dropped. The body was buffered whole, so a chunked message goes on with its length instead.
+ */
+export function forwardableRawHeaders(raw: readonly string[], bodyLength: number): string[] {
+  const named = new Set<string>();
+  for (let i = 0; i + 1 < raw.length; i += 2)
+    if (raw[i]!.toLowerCase() === "connection")
+      for (const token of raw[i + 1]!.split(",")) named.add(token.trim().toLowerCase());
+  const out: string[] = [];
+  let hasLength = false;
+  for (let i = 0; i + 1 < raw.length; i += 2) {
+    const name = raw[i]!;
+    const key = name.toLowerCase();
+    if (HOP_BY_HOP.has(key) || named.has(key)) continue;
+    if (key === "content-length") hasLength = true;
+    out.push(name, raw[i + 1]!);
+  }
+  if (!hasLength && bodyLength > 0) out.push("Content-Length", String(bodyLength));
+  return out;
+}
+
+/** The upstream may be named after the proxy starts: the proxy is up before the server it fronts has a port. */
+export async function startRecordingProxy(upstream: string | (() => string), port = 0): Promise<RecordingProxy> {
+  const log: RecordedExchange[] = [];
+  const pending: Pending[] = [];
+  /** Requests sent upstream and not yet answered, with the generation each belongs to. */
+  const inFlight = new Map<ClientRequest, number>();
+  let nextId = 0;
+  let generation = 0;
+  let closed = false;
+
+  const server: Server = createServer((req, res) => {
+    const chunks: Buffer[] = [];
+    req.on("data", (chunk: Buffer) => chunks.push(chunk));
+    req.on("end", () => {
+      const body = Buffer.concat(chunks);
+      const id = nextId++;
+      const method = req.method ?? "GET";
+      const path = req.url ?? "/";
+      const entry: { -readonly [K in keyof RecordedExchange]: RecordedExchange[K] } = {
+        id, method, path, requestHeaders: req.headers, requestBody: body, receivedAt: Date.now(), generation,
+      };
+      log.push(entry);
+      const forward = () => {
+        // After close, or once its generation was cut over, the request fails alone with no status.
+        if (closed || entry.generation !== generation) { res.destroy(); return; }
+        // A request that reaches the proxy before the server it fronts is named fails alone; the proxy stays up.
+        let target: URL;
+        try { target = new URL(typeof upstream === "string" ? upstream : upstream()); } catch { res.destroy(); return; }
+        const out = httpRequest(
+          { host: target.hostname, port: target.port, method, path, headers: forwardableRawHeaders(req.rawHeaders, body.length) },
+          (answer) => {
+            entry.forwardedAt ??= Date.now();
+            const parts: Buffer[] = [];
+            answer.on("data", (chunk: Buffer) => parts.push(chunk));
+            answer.on("error", () => { res.destroy(); });
+            answer.on("end", () => {
+              inFlight.delete(out);
+              // An answer cut short (its process stopped mid-response) is no answer.
+              if (!answer.complete) { res.destroy(); return; }
+              const payload = Buffer.concat(parts);
+              entry.status = answer.statusCode ?? 502;
+              entry.responseHeaders = answer.headers;
+              entry.responseBody = payload;
+              entry.respondedAt = Date.now();
+              res.writeHead(answer.statusCode ?? 502, forwardableRawHeaders(answer.rawHeaders, payload.length));
+              res.end(payload);
+            });
+          },
+        );
+        inFlight.set(out, entry.generation);
+        out.on("error", () => { inFlight.delete(out); res.destroy(); });
+        out.end(body);
+      };
+      const index = pending.findIndex((hold) => hold.match({ method, path, forwardedHeaders: forwardableRawHeaders(req.rawHeaders, body.length), requestBody: body }));
+      if (index === -1) return forward();
+      const [hold] = pending.splice(index, 1);
+      hold?.arrived(forward);
+    });
+  });
+  await new Promise<void>((ok, fail) => {
+    server.once("error", fail);
+    server.listen(port, "127.0.0.1", ok);
+  });
+  const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+
+  return {
+    url,
+    exchanges: () => log,
+    hold: (match, waitMs = 10_000) => {
+      let forward: (() => void) | undefined;
+      let settled = false;
+      let released = false;
+      let arrive!: (arrived: boolean) => void;
+      const started = new Promise<boolean>((resolve) => { arrive = resolve; });
+      const disarm = () => {
+        const at = pending.indexOf(entry);
+        if (at !== -1) pending.splice(at, 1);
+      };
+      const settle = (arrived: boolean) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        arrive(arrived);
+      };
+      const entry: Pending = {
+        match,
+        arrived: (go) => { forward = go; settle(true); },
+        // Close: the hold settles as not started if nothing arrived, and a held request is never forwarded.
+        cancel: () => { released = true; disarm(); settle(false); forward = undefined; },
+      };
+      pending.push(entry);
+      const timer = setTimeout(() => { disarm(); settle(false); }, waitMs);
+      return {
+        started,
+        // One-shot: the held request is forwarded at most once, however often this is called. A release before any
+        // request arrived disarms the hold, so that request passes unheld and `started` is false at once.
+        release: async () => {
+          if (released) return;
+          released = true;
+          disarm();
+          settle(false);
+          const go = forward;
+          forward = undefined;
+          go?.();
+        },
+      };
+    },
+    cutOver: () => {
+      const ended = generation;
+      generation += 1;
+      for (const [out, of] of inFlight) if (of === ended) { inFlight.delete(out); out.destroy(); }
+    },
+    close: () => {
+      closed = true;
+      for (const hold of [...pending]) hold.cancel();
+      for (const out of inFlight.keys()) out.destroy();
+      inFlight.clear();
+      return new Promise<void>((ok) => { server.closeAllConnections(); server.close(() => ok()); });
+    },
+  };
+}

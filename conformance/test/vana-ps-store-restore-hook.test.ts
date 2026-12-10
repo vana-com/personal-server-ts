@@ -106,11 +106,17 @@ test("a snapshot is refused when the server has no store, and an unknown snapsho
 test("the staging member is supplied whatever the environment says", () => {
   const previous = process.env.VANA_TEST_HOOKS;
   try {
-    delete process.env.VANA_TEST_HOOKS;
-    assert.equal(typeof stageSingleUseCode(deps(() => Promise.resolve(null))), "function");
-    assert.deepEqual(Object.keys(storeSnapshotMembers({ restart: async () => {} })).sort(), ["captureMain", "restoreMain"]);
+    for (const value of [undefined, "0", "true", "1"]) {
+      if (value === undefined) delete process.env.VANA_TEST_HOOKS;
+      else process.env.VANA_TEST_HOOKS = value;
+      assert.equal(typeof stageSingleUseCode(deps(() => Promise.resolve(null))), "function");
+      const { captureMain, restoreMain } = storeSnapshotMembers({ restart: async () => {} });
+      assert.equal(typeof captureMain, "function");
+      assert.equal(typeof restoreMain, "function");
+    }
   } finally {
-    if (previous !== undefined) process.env.VANA_TEST_HOOKS = previous;
+    if (previous === undefined) delete process.env.VANA_TEST_HOOKS;
+    else process.env.VANA_TEST_HOOKS = previous;
   }
 });
 

@@ -51,3 +51,19 @@ test("an introspection route that does not answer is not run, and nothing is rev
   );
   assert.deepEqual(s.paths, ["/pdpp/v1/introspect"]);
 });
+
+test("advance waits that long in real time and sends nothing to the server", async () => {
+  const s = server([]);
+  const facet = vanaResourceIntrospection("http://ps.test", "client", s.http, owner);
+  const began = Date.now();
+  await facet.advance(0.2);
+  assert.ok(Date.now() - began >= 200);
+  assert.deepEqual(s.paths, []);
+});
+
+test("an advance longer than the real-time limit, or not a finite count, stops with the member named", async () => {
+  const facet = vanaResourceIntrospection("http://ps.test", "client", server([]).http, owner);
+  for (const seconds of [121, -1, Number.NaN, Number.POSITIVE_INFINITY]) {
+    await assert.rejects(async () => await facet.advance(seconds), stoppedWith("control:resources.introspection.advance"));
+  }
+});
