@@ -69,11 +69,18 @@ export interface PageReviewRecord {
   readonly session: string | null;
 }
 
+/** The request the page made that the server answered with an error: kept so the answer is a recorded exchange. */
+export interface AnsweredRequest {
+  readonly method: string;
+  readonly url: string;
+  readonly headerNames: readonly string[];
+}
+
 export type PageDecision =
   /** The page sent the owner on to the app. */
   | { readonly kind: "redirect"; readonly location: string }
   /** The server, through Account's consent route, answered the decision with an error; the page showed it. */
-  | { readonly kind: "answered"; readonly status: number; readonly body: string }
+  | { readonly kind: "answered"; readonly status: number; readonly body: string; readonly request?: AnsweredRequest }
   /** The page showed an error of its own and sent the owner nowhere. */
   | { readonly kind: "refused"; readonly reason: string }
   /** The page's own checks kept its decision button from being used, so no decision reached the server. */
@@ -499,7 +506,7 @@ export class OwnerPage {
     let envelope: Json | undefined;
     let session: string | undefined;
     let authorizeRefusal: string | undefined;
-    let decisionAnswer: { body: string; status: number } | undefined;
+    let decisionAnswer: { body: string; request: AnsweredRequest; status: number } | undefined;
     /** What the Account route answered to the page's last approve or deny, whatever the status. */
     let decisionSeen: string | undefined;
     // Reviews the page has fetched and the ones whose body is read: an owner's choice makes the page fetch the review
@@ -511,7 +518,7 @@ export class OwnerPage {
     // Set when the owner clicks a decision. Approving a narrowing makes the page fetch the review the server resolves for
     // the owner's choices before it sends the decision; the server's refusal of that fetch is its answer to the approval.
     let decisionClicked = false;
-    let refusedAfterClick: { body: string; status: number } | undefined;
+    let refusedAfterClick: { body: string; request: AnsweredRequest; status: number } | undefined;
     // The owner-review page's own requests are exchanges with the product too: keep them on the case that opened it.
     const keepExchange = bindExchangeRecorder();
     // Bodies still being read; a decision that ends on the page's own refusal waits for them, so the refusal rests on them.
@@ -539,7 +546,7 @@ export class OwnerPage {
       if (response.request().method() === "POST" && /^\/api\/pdpp-consent\/[^/]+\/(?:approve|deny)$/u.test(url.pathname)) {
         void response.text().then((body) => {
           decisionSeen = `HTTP ${response.status()} ${body.replace(/\s+/gu, " ").slice(0, 200)}`;
-          decisionAnswer = { body, status: response.status() };
+          decisionAnswer = { body, request: requestOf(response), status: response.status() };
         });
       }
       if (
@@ -550,7 +557,7 @@ export class OwnerPage {
       ) {
         // The page calls the Personal Server directly: keep what it answered, so a refusal is the product's own.
         void response.text().then((body) => {
-          decisionAnswer = { body, status: response.status() };
+          decisionAnswer = { body, request: requestOf(response), status: response.status() };
         });
       }
       if (response.request().method() === "GET" && /^\/api\/pdpp-consent\/[^/]+\/review$/u.test(url.pathname)) {
@@ -559,7 +566,7 @@ export class OwnerPage {
         if (response.status() >= 400 && decisionClicked) {
           const status = response.status();
           void response.text().then((body) => {
-            refusedAfterClick ??= { body, status };
+            refusedAfterClick ??= { body, request: requestOf(response), status };
           });
         }
         if (response.status() >= 400) {
@@ -699,12 +706,12 @@ export class OwnerPage {
         // biome-ignore lint/performance/noAwaitInLoops: polling the page for the end of the decision
         ended = await Promise.race([landedAt, page.waitForTimeout(250).then(() => undefined)]);
         if (ended === undefined && decisionAnswer !== undefined && decisionAnswer.status >= 400) {
-          ended = { kind: "answered", status: decisionAnswer.status, body: decisionAnswer.body };
+          ended = { kind: "answered", status: decisionAnswer.status, body: decisionAnswer.body, request: decisionAnswer.request };
         }
         if (ended === undefined && refusedAfterClick !== undefined) {
           // The server refused the review the page fetched for the owner's approval (for example the owner's date
           // narrowing, which the page sends as a date-time bound): that refusal, unchanged, is the approval's answer.
-          ended = { kind: "answered", status: refusedAfterClick.status, body: refusedAfterClick.body };
+          ended = { kind: "answered", status: refusedAfterClick.status, body: refusedAfterClick.body, request: refusedAfterClick.request };
         }
         if (ended === undefined) {
           const shownError = await page.evaluate(pageErrorInPage, undefined).catch(() => null);
@@ -1023,4 +1030,9 @@ export function vanaEnvelopeConsentFixture(config: EnvelopeConsentConfig): () =>
       };
     },
   });
+}
+
+function requestOf(response: { request(): { method(): string; headers(): Record<string, string> }; url(): string }): AnsweredRequest {
+  const sent = response.request();
+  return { method: sent.method(), url: response.url(), headerNames: Object.keys(sent.headers()) };
 }
