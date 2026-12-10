@@ -122,7 +122,7 @@ export function vanaW5IntroFixture(config: VanaW5IntroConfig, seed: VanaSeedKit,
    * surfaces: the declaration version from the review page the owner approved, the floor from the launcher's declaration,
    * the stored instance from the connection the owner registered. The handle is the one the client's token response lists.
    */
-  const issue = async (target: Target, clientId: string): Promise<Issued> => {
+  const issue = async (target: Target, clientId: string, internalSubject: string | undefined): Promise<Issued> => {
     const authorizeRequest = { method: "POST", url: `${base}/pdpp/v1/authorize` };
     const submitted = await adapterStep(
       "authorization.submit",
@@ -224,6 +224,7 @@ export function vanaW5IntroFixture(config: VanaW5IntroConfig, seed: VanaSeedKit,
       capture: {
         approved: {
           clientId,
+          ...(internalSubject ? { internalSubject } : {}),
           revision,
           sourceId: target.source,
           streams: [
@@ -259,7 +260,8 @@ export function vanaW5IntroFixture(config: VanaW5IntroConfig, seed: VanaSeedKit,
   const clientReads = async (
     client: Issued,
     control: Capture,
-    rows: readonly { readonly id: string; readonly data: Json }[]
+    rows: readonly { readonly id: string; readonly data: Json }[],
+    internalSubject: string | undefined
   ): Promise<FrozenRead> => {
     const ids = rows.map(({ id }) => id);
     const headers = { authorization: `Bearer ${client.token}`, "pdpp-version": CONTRACT };
@@ -273,7 +275,6 @@ export function vanaW5IntroFixture(config: VanaW5IntroConfig, seed: VanaSeedKit,
     const detail = await read(`${list}/${encodeURIComponent(ids[0] ?? "")}?${new URLSearchParams({ instance_id: client.handle })}`);
     const later = typeof next === "string" ? await read(`${list}?${new URLSearchParams({ limit: "1", cursor: next })}`) : undefined;
     const full = await read(list);
-    const subject = object(control.body).subject_id;
     return {
       clientResults: [
         { surface: "record detail", result: detail },
@@ -281,7 +282,7 @@ export function vanaW5IntroFixture(config: VanaW5IntroConfig, seed: VanaSeedKit,
         ...(later ? [{ surface: "page continuation" as const, result: later }] : []),
       ],
       control: { contract: CONTRACT, introspection: control, result: full, selection: { stream: VANA_SEED_STREAM } },
-      ...(typeof subject === "string" ? { internalSubject: subject } : {}),
+      ...(internalSubject ? { internalSubject } : {}),
       record: { data: rows[0]?.data ?? {}, id: ids[0] ?? "", instance: client.handle },
     };
   };
@@ -292,6 +293,11 @@ export function vanaW5IntroFixture(config: VanaW5IntroConfig, seed: VanaSeedKit,
     if (!(seedOwner && instance)) {
       return null;
     }
+    // The owner's internal subject, as the deployment's own source owner token reports it when that token is introspected
+    // by itself: a different token and exchange from the client grants it is compared with.
+    const otherOwner = await mintOwnerToken(base, config.ownerBootstrapToken, config.sourceId, http);
+    const ownerSubject = otherOwner ? object((await introspect(otherOwner, otherOwner)).body).subject_id : undefined;
+    const internal = typeof ownerSubject === "string" && ownerSubject ? ownerSubject : undefined;
     const ids = ["sep-1", "sep-2"] as const;
     const rows = ids.map((id) => ({ id, data: { id, label: `Separated ${id}` } }));
     const stored = await seed.ingest(seedOwner, instance.id, rows);
@@ -303,9 +309,9 @@ export function vanaW5IntroFixture(config: VanaW5IntroConfig, seed: VanaSeedKit,
       source: VANA_SEED_SOURCE_ID,
       stream: VANA_SEED_STREAM,
     };
-    const client = await issue(seedTarget, config.clientId);
-    const repeatedClient = await optional(() => issue(seedTarget, config.clientId));
-    const otherClient = config.otherClientId ? await optional(() => issue(seedTarget, config.otherClientId as string)) : undefined;
+    const client = await issue(seedTarget, config.clientId, internal);
+    const repeatedClient = await optional(() => issue(seedTarget, config.clientId, internal));
+    const otherClient = config.otherClientId ? await optional(() => issue(seedTarget, config.otherClientId as string, internal)) : undefined;
     const otherSource = await optional(async () => {
       const operator = await mintOwnerToken(base, config.ownerBootstrapToken, VANA_OPERATOR_SOURCE_ID, http);
       const connection = await open(VANA_OPERATOR_SOURCE_ID, VANA_OPERATOR_CONNECTOR, "Separated introspection other source");
@@ -321,15 +327,12 @@ export function vanaW5IntroFixture(config: VanaW5IntroConfig, seed: VanaSeedKit,
           source: VANA_OPERATOR_SOURCE_ID,
           stream: OPERATOR_STREAM,
         },
-        config.clientId
+        config.clientId,
+        internal
       );
     });
-    // The owner's own context, introspected by the same owner bearer, and the subject another owner token of this
-    // deployment's source reports, read by that token's own request.
     const ownerContext = await introspect(seedOwner, seedOwner);
-    const otherOwner = await mintOwnerToken(base, config.ownerBootstrapToken, config.sourceId, http);
-    const ownerSubject = otherOwner ? object((await introspect(otherOwner, otherOwner)).body).subject_id : undefined;
-    const frozenRead = stored ? await optional(async () => clientReads(client, await introspect(seedOwner, client.token), rows)) : undefined;
+    const frozenRead = stored ? await optional(async () => clientReads(client, await introspect(seedOwner, client.token), rows, internal)) : undefined;
     return {
       client: client.capture,
       ...(frozenRead ? { frozenRead } : {}),
