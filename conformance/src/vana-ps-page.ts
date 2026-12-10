@@ -571,6 +571,10 @@ export class OwnerPage {
     await context.addCookies([{ name: "vana_account_session", value: this.#config.sessionCookie, url: this.#pageOrigin }]);
     // The page's functions are compiled by tsx, which wraps named functions in a `__name` helper the page lacks.
     await context.addInitScript("window.__name = window.__name || ((target) => target);");
+    // The page asks the AS for the browser's own language list when the request names none (Account's currentUiLocales).
+    // A headless Chromium reports en-US, which would stand in for an owner who set no language and hide the declaration
+    // default. The kit's browser states no language: an empty list is omitted from ui_locales.
+    await context.addInitScript("Object.defineProperty(Navigator.prototype, 'languages', { configurable: true, get: () => [] });");
     await context.exposeFunction("__vanaSignOwner", (message: string) => account.signMessage({ message }));
     await context.addInitScript((address: string) => {
       const w = window as unknown as { __accountE2eOwnerSigner: unknown; __vanaSignOwner: (m: string) => Promise<string> };
