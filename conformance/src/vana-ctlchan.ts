@@ -4,7 +4,7 @@
 // The controls this kit's disposable Personal Server declares to the suite, as `LifecycleFixture.controls`.
 //
 // `restart` is the operator's ordinary restart: stop the disposable server and start it again on its own data
-// directory. With `restoreFrom: "database-only"` it is the operator's restore: stop, put back the authorization database copy this server
+// directory. With `restoreFrom: "backup"` it is the operator's restore: stop, put back a whole backup this server
 // took through `captureMain`, start (vana-ps-store-restore-hook.ts). Nothing here touches product code, moves a
 // clock or injects a fault, and nothing answers for the product: the case reads the restarted server over its
 // ordinary routes.
@@ -38,7 +38,7 @@ export function vanaDeclaredControls(
       await process.restart();
       return { state: "ready", persistedState: true };
     }
-    if (request.restoreFrom !== "database-only" || !restoreMain) {
+    if (request.restoreFrom !== "backup" || !restoreMain) {
       throw unsupported(`The kit declares no restore from ${request.restoreFrom}.`);
     }
     const backup = request.backup ?? latest;
