@@ -133,6 +133,65 @@ export interface PageReview {
   readonly render: PageRender;
   readonly record: PageReviewRecord;
   readonly session: string;
+  /** Controls the owner's choice reached that the page shows ticked and locked (see LockedField); empty when none. */
+  readonly locked?: readonly LockedField[];
+}
+
+/**
+ * A narrowing control the owner's page shows ticked and locked. Vana's page labels every minimum field Required and
+ * disables its checkbox, so the owner has no way to remove it: the outcome the case is given instead of an error.
+ */
+export interface LockedField {
+  readonly field: string;
+  readonly outcome: "locked, required";
+  /** The saved page the control was read on (the file name in the run's pages folder), absent when no folder is kept. */
+  readonly page: string | null;
+  readonly stream: string;
+}
+
+/** The words for a locked control when the caller cannot take it as an outcome. */
+const lockedMessage = (row: Omit<LockedField, "page">) =>
+  `An owner narrowing control for the field ${row.field} of ${row.stream} (the page shows it as required)`;
+
+/** One checkbox the page offers for a field of a stream. */
+export interface OfferedField {
+  readonly checked: boolean;
+  readonly disabled: boolean;
+  readonly field: string;
+}
+
+/**
+ * What the owner's wish for a stream's fields asks of the page's checkboxes. A disabled control that is ticked and would
+ * have to be unticked is locked: the owner cannot narrow below it, so it is recorded and left as it is. A disabled control
+ * that cannot be put where the owner wants it otherwise (a disabled, unticked box the owner wants ticked) is a control the
+ * page does not offer, and stops the choice as before. An enabled control is set.
+ */
+export function planFieldChoice(
+  stream: string,
+  offered: readonly OfferedField[],
+  wanted: readonly string[]
+): { readonly locked: readonly Omit<LockedField, "page">[]; readonly set: readonly { field: string; checked: boolean }[]; readonly unoffered?: string } {
+  const locked: Omit<LockedField, "page">[] = [];
+  const set: { field: string; checked: boolean }[] = [];
+  for (const row of offered) {
+    const want = wanted.includes(row.field);
+    if (want === row.checked) {
+      continue;
+    }
+    if (row.disabled && row.checked) {
+      locked.push({ stream, field: row.field, outcome: "locked, required" });
+      continue;
+    }
+    if (row.disabled) {
+      return {
+        locked,
+        set,
+        unoffered: `An owner narrowing control for the field ${row.field} of ${stream} (the page shows it as required)`,
+      };
+    }
+    set.push({ field: row.field, checked: want });
+  }
+  return { locked, set };
 }
 
 export type PageOutcome =
@@ -484,7 +543,17 @@ export class OwnerPage {
   }
 
   /** Open the owner's page for a client's request and read it. */
-  async open(parameters: Json, choice?: AuthorizationOwnerChoice, returnToApp = false): Promise<PageOutcome> {
+  /**
+   * `lockedIsOutcome`: a ticked, locked control the owner's choice would have to untick is returned on the review
+   * (`review.locked`) and the review is read as the page shows it; without it that choice stops the case as a control the
+   * page does not offer, as before.
+   */
+  async open(
+    parameters: Json,
+    choice?: AuthorizationOwnerChoice,
+    returnToApp = false,
+    lockedIsOutcome = false
+  ): Promise<PageOutcome> {
     const pushed = pushedRequestFrom(parameters);
     if (!pushed.ok) {
       return { kind: "unreachable", reason: pushed.reason };
@@ -514,7 +583,7 @@ export class OwnerPage {
       }
       const context = await browser.newContext({ viewport: { width: 1000, height: 1800 } });
       this.#open.push(context);
-      const outcome = await this.#read(context, account, pushed.body, requestUri, choice, returnToApp);
+      const outcome = await this.#read(context, account, pushed.body, requestUri, choice, returnToApp, lockedIsOutcome);
       if (outcome.kind === "review") {
         this.#reviews.set(parameters, outcome.review);
       }
@@ -533,7 +602,8 @@ export class OwnerPage {
     request: Json,
     requestUri: string,
     choice: AuthorizationOwnerChoice | undefined,
-    returnToApp: boolean
+    returnToApp: boolean,
+    lockedIsOutcome: boolean
   ): Promise<PageOutcome> {
     const redirectUri = request.redirect_uri as string;
     const accountOrigin = new URL(this.#config.accountOrigin).origin;
@@ -772,11 +842,13 @@ export class OwnerPage {
       await page.evaluate(stripHeldDataInPage, undefined);
     }
     const fetchedBefore = reviewFetches;
-    const unchosen = choice ? await this.#applyChoice(page, choice) : undefined;
-    if (unchosen) {
+    const locked: Omit<LockedField, "page">[] = [];
+    const unchosen = choice ? await this.#applyChoice(page, choice, locked) : undefined;
+    const unchosenLock = lockedIsOutcome || locked.length === 0 ? undefined : lockedMessage(locked[0] as Omit<LockedField, "page">);
+    if (unchosen ?? unchosenLock) {
       await context.close();
       this.#open.splice(this.#open.indexOf(context), 1);
-      throw notOffered(unchosen);
+      throw notOffered((unchosen ?? unchosenLock) as string);
     }
     if (choice?.streams !== undefined && Object.keys(choice.streams).length > 0) {
       // Wait for the review the page fetched for the owner's choice, up to a bound; none may come when the choice
@@ -804,6 +876,7 @@ export class OwnerPage {
     await markReadReview();
     const seq = (this.#seq += 1);
     const label = String(seq).padStart(4, "0");
+    const lockedFields: LockedField[] = locked.map((row) => ({ ...row, page: this.#config.artifactDir ? `${label}.html` : null }));
     if (this.#config.artifactDir) {
       mkdirSync(this.#config.artifactDir, { recursive: true });
       writeFileSync(join(this.#config.artifactDir, `${label}.html`), html);
@@ -917,6 +990,7 @@ export class OwnerPage {
         render,
         record: { alert, controls, path: "page", seq, session },
         session,
+        locked: lockedFields,
       },
     };
   }
@@ -964,7 +1038,11 @@ export class OwnerPage {
    * Make the owner's choice on the page, with the controls it offers. Returns what the page does not offer, naming the
    * missing control, or undefined when every part of the choice was made.
    */
-  async #applyChoice(page: Page, choice: AuthorizationOwnerChoice): Promise<string | undefined> {
+  async #applyChoice(
+    page: Page,
+    choice: AuthorizationOwnerChoice,
+    locked: Omit<LockedField, "page">[]
+  ): Promise<string | undefined> {
     if (choice.expiresAt !== undefined) {
       // Core 1280: "The AS MAY choose grant expiry under its existing policy." Vana's AS chooses it by operator policy per
       // client (a registered client's grantLifetimeSeconds) and no owner or client request carries one; a PDPP wire field
@@ -981,7 +1059,7 @@ export class OwnerPage {
     }
     for (const [stream, wanted] of Object.entries(choice.streams ?? {})) {
       // biome-ignore lint/performance/noAwaitInLoops: each stream's controls are read in turn
-      const missing = await this.#chooseStream(page, stream, wanted);
+      const missing = await this.#chooseStream(page, stream, wanted, locked);
       if (missing) {
         return missing;
       }
@@ -992,7 +1070,8 @@ export class OwnerPage {
   async #chooseStream(
     page: Page,
     stream: string,
-    wanted: NonNullable<AuthorizationOwnerChoice["streams"]>[string]
+    wanted: NonNullable<AuthorizationOwnerChoice["streams"]>[string],
+    locked: Omit<LockedField, "page">[]
   ): Promise<string | undefined> {
     const keep = page.locator(`[data-testid="pdpp-stream-keep-${stream}"]`);
     if (wanted === null) {
@@ -1021,16 +1100,14 @@ export class OwnerPage {
             })),
         stream
       );
-      for (const row of offered) {
-        const want = wanted.fields.includes(row.field);
-        if (want === row.checked) {
-          continue;
-        }
-        if (row.disabled) {
-          return `An owner narrowing control for the field ${row.field} of ${stream} (the page shows it as required)`;
-        }
+      const plan = planFieldChoice(stream, offered, wanted.fields);
+      locked.push(...plan.locked);
+      if (plan.unoffered) {
+        return plan.unoffered;
+      }
+      for (const row of plan.set) {
         // biome-ignore lint/performance/noAwaitInLoops: one control at a time
-        await page.locator(`[data-testid="pdpp-field-${stream}-${row.field}"]`).setChecked(want);
+        await page.locator(`[data-testid="pdpp-field-${stream}-${row.field}"]`).setChecked(row.checked);
       }
       const unknown = wanted.fields.filter((field) => !offered.some((row) => row.field === field));
       if (unknown.length > 0) {
