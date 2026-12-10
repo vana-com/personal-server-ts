@@ -44,7 +44,7 @@ import {
   stop,
 } from "@pdpp/conformance-suite";
 import { mintOwnerToken, requireOwnerToken } from "./vana-ps-owner.ts";
-import type { LockedField, OwnerPage } from "./vana-ps-page.ts";
+import { finalApprovalReview, type LockedField, type OwnerPage } from "./vana-ps-page.ts";
 import { accessModeOf, otherDisclosureWording, presentationFromPage, termsFromPage, VANA_DISCLOSURE_TEMPLATE } from "./vana-ps-page-read.ts";
 import { type OwnerChoices, ownerChoiceBody, ownerChoiceQuery } from "./vana-ps-adapter.ts";
 import { type VanaIdentityClients, vanaIdentityClientFor } from "./vana-registry-identity.ts";
@@ -645,7 +645,32 @@ function ownerReviewOrReturn(config: VanaFamilyConfig, http: Fetch, sessions: Se
         }
         const decided = await shownByPage.decide(decision);
         if (decided.kind === "redirect") {
-          return new Response(null, { status: 302, headers: { location: decided.location } });
+          const response = new Response(null, { status: 302, headers: { location: decided.location } });
+          const final = finalApprovalReview(decided);
+          if (final !== undefined) {
+            if (final === null) {
+              approvedReviewTerms.set(response, null);
+            } else {
+              const finalModel = object(final.envelope.review ?? final.envelope.recovery);
+              const observed = {
+                ...final.observed,
+                otherDisclosureWording: otherDisclosureWording(final.html, final.observed),
+              };
+              const { terms } = termsFromPage(vanaReviewTerms(finalModel), observed);
+              const presentation = presentationFromPage(final.html);
+              const attributedTo = object(finalModel.client_claims).attributed_to;
+              const claims =
+                terms.clientClaims && presentation.claimPresentation
+                  ? { claimPresentation: {
+                      ...presentation.claimPresentation,
+                      claim: terms.clientClaims.join("\n"),
+                      attributedTo: typeof attributedTo === "string" ? attributedTo : null,
+                    } }
+                  : {};
+              approvedReviewTerms.set(response, { shown: { ...terms, ...presentation }, artifact: { ...terms, ...claims } });
+            }
+          }
+          return response;
         }
         if (decided.kind === "answered") {
           const answer = new Response(decided.body, { status: decided.status, headers: { "content-type": "application/json" } });
@@ -1282,6 +1307,10 @@ function redirectOutcome(response: Response, location: string | null, registered
 
 /** The page request whose refusal an approval answer carries, so the answer is recorded with its exchange. */
 const answeredRequests = new WeakMap<Response, NonNullable<SelectionOutcome["request"]>>();
+const approvedReviewTerms = new WeakMap<Response, {
+  shown: NonNullable<AuthorizationReview["shown"]>;
+  artifact: NonNullable<AuthorizationReview["artifact"]>;
+} | null>();
 
 /** The server's own refusal of an owner review it was asked for, as the client-side transaction's outcome. */
 type ReviewRefusal = Pick<SelectionOutcome, "status" | "errorCode">;
@@ -1421,13 +1450,16 @@ export function vanaSelectionFixture(
               review = narrowed;
               shown = narrowed.shown;
             }
-            return {
+            let artifact = review.artifact;
+            const selected = {
               review: {
-                shown,
+                get shown() {
+                  return shown;
+                },
                 ...(reviewsWithoutExplanation.has(review) ? { openDisclosureExplanation: null } : {}),
-                ...(review.artifact ? { artifact: review.artifact } : {}),
+
                 approve: async (): Promise<SelectionDecision | null> => {
-                  const approved = await review.finish("approve", review.revision).catch((error: unknown) => {
+                  const approved = await decidingRun(() => review.finish("approve", review.revision)).catch((error: unknown) => {
                     const refusal = typeof error === "object" && error !== null ? ownerPageRefusals.get(error) : undefined;
                     if (refusal) {
                       // Status 0: neither a grant nor a denial happened; the suite decides what the refusal means.
@@ -1437,6 +1469,14 @@ export function vanaSelectionFixture(
                   });
                   if (!(approved instanceof Response)) {
                     return { outcome: { status: 0, ownerPageRefusal: approved } };
+                  }
+                  const finalTerms = approvedReviewTerms.get(approved);
+                  // A refreshed approval has to use the review the owner actually saw.
+                  // If the page's refreshed response was not captured, the case has no final-review evidence.
+                  if (finalTerms === null) return null;
+                  if (finalTerms !== undefined) {
+                    shown = finalTerms.shown;
+                    artifact = finalTerms.artifact;
                   }
                   const location = approved.headers.get("location");
                   const code = approved.status === 302 && location ? new URL(location).searchParams.get("code") : null;
@@ -1464,6 +1504,10 @@ export function vanaSelectionFixture(
                 },
               },
             };
+            if (review.artifact) {
+              Object.defineProperty(selected.review, "artifact", { enumerable: true, get: () => artifact });
+            }
+            return selected;
           };
         return {
           outcome,
