@@ -135,8 +135,11 @@ export interface PageReview {
 
 export type PageOutcome =
   | { readonly kind: "review"; readonly review: PageReview }
-  /** The page could not be used for this request; the JSON route stays the way to reach the owner step. */
-  | { readonly kind: "unreachable"; readonly reason: string };
+  /**
+   * The page could not be used for this request; the JSON route stays the way to reach the owner step. `returned` is the
+   * app's callback the owner reached by the page's own "Return to the app" control, set only when the caller asked to follow it.
+   */
+  | { readonly kind: "unreachable"; readonly reason: string; readonly returned?: string };
 
 const REVIEW_READY_MS = 60_000;
 /** The terminal or inline error the Account page shows, with its code, or null when it shows none. */
@@ -462,7 +465,7 @@ export class OwnerPage {
   }
 
   /** Open the owner's page for a client's request and read it. */
-  async open(parameters: Json, choice?: AuthorizationOwnerChoice): Promise<PageOutcome> {
+  async open(parameters: Json, choice?: AuthorizationOwnerChoice, returnToApp = false): Promise<PageOutcome> {
     const pushed = pushedRequestFrom(parameters);
     if (!pushed.ok) {
       return { kind: "unreachable", reason: pushed.reason };
@@ -484,7 +487,7 @@ export class OwnerPage {
       }
       const context = await browser.newContext({ viewport: { width: 1000, height: 1800 } });
       this.#open.push(context);
-      const outcome = await this.#read(context, account, pushed.body, requestUri, choice);
+      const outcome = await this.#read(context, account, pushed.body, requestUri, choice, returnToApp);
       if (outcome.kind === "review") {
         this.#reviews.set(parameters, outcome.review);
       }
@@ -502,7 +505,8 @@ export class OwnerPage {
     account: { address: string; signMessage: (m: { message: string }) => Promise<string> },
     request: Json,
     requestUri: string,
-    choice: AuthorizationOwnerChoice | undefined
+    choice: AuthorizationOwnerChoice | undefined,
+    returnToApp: boolean
   ): Promise<PageOutcome> {
     const redirectUri = request.redirect_uri as string;
     const accountOrigin = new URL(this.#config.accountOrigin).origin;
@@ -698,11 +702,24 @@ export class OwnerPage {
       }
     } catch {
       const seen = await page.evaluate(() => document.body.innerText.replace(/\s+/gu, " ").trim().slice(0, 240), undefined);
+      // A client's browser that the Personal Server's refusal stopped on this page has one way on: the page's own "Return to
+      // the app", which ends the session with a deny and sends the browser to the app's callback. A caller that wants the
+      // client's final answer follows it; the callback it lands on carries the error.
+      let returned: string | undefined;
+      if (returnToApp) {
+        const back = page.locator('[data-testid="pdpp-consent-refusal-return"]');
+        if ((await back.count()) > 0) {
+          await back.click().catch(() => undefined);
+          returned = await Promise.race([callback, page.waitForTimeout(5000).then(() => undefined)]);
+          landedExchange?.decides();
+        }
+      }
       await context.close();
       this.#open.splice(this.#open.indexOf(context), 1);
       return {
         kind: "unreachable",
         reason: `the page showed no review (${authorizeRefusal ?? seen})`,
+        ...(returned === undefined ? {} : { returned }),
       };
     }
     // The review the page fetched arrives with it; give the listener a beat to parse the body.
