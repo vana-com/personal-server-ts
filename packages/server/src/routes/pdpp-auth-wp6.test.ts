@@ -773,6 +773,47 @@ describe("AS item 44 / D4 — routes while the history is not current", () => {
   });
 });
 
+describe("AS item 44 — durability statement served to the owner", () => {
+  const required = [
+    /hash-chained history log/,
+    /one disk/,
+    /not detected/,
+    /revive consumed single_use/,
+    /revive redeemed authorization codes/,
+    /revive superseded refresh tokens/,
+    /restored alone from an older copy/,
+  ];
+
+  it("is on GET /owner/lifecycle/history while the history is current, and on each affected grant in the delete review", async () => {
+    const a = await issueGrant();
+    const token = ownerToken();
+    const history = await app.request("/pdpp/v1/owner/lifecycle/history", {
+      headers: auth(token),
+    });
+    expect(history.status).toBe(200);
+    const body = (await history.json()) as {
+      current: boolean;
+      durability_statement: string[];
+    };
+    expect(body.current).toBe(true);
+    const text = body.durability_statement.join(" ");
+    for (const re of required) expect(text).toMatch(re);
+
+    const review = await app.request(
+      `/pdpp/v1/owner/grants/affected?action=revoke&grant_id=${a.grantId}`,
+      { headers: auth(token) },
+    );
+    expect(review.status).toBe(200);
+    const set = (await review.json()) as {
+      grants: Array<{ grant_id: string; durability_statement: string[] }>;
+    };
+    expect(set.grants.map((g) => g.grant_id)).toEqual([a.grantId]);
+    expect(set.grants[0].durability_statement).toEqual(
+      body.durability_statement,
+    );
+  });
+});
+
 describe("whole-server owner actions take the wallet proof when it is wired", () => {
   it("refuses a source-scoped owner token on reestablish and decommission confirm", async () => {
     const guarded = new Hono();

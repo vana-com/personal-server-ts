@@ -2525,3 +2525,12 @@ describe("owner durability statement (AS item 44)", () => {
       grantIds: [g.grant.grant_id],
       inScope: () => true,
     });
+    expect(affected.ok).toBe(true);
+    if (!affected.ok) return;
+    expect(affected.grants).toHaveLength(1);
+    // Each affected grant in the delete review carries the full statement.
+    expect(affected.grants[0].durability_statement).toEqual(
+      DURABILITY_STATEMENT,
+    );
+  });
+});
