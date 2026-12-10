@@ -32,6 +32,8 @@ const object = (value: unknown): Json =>
 
 const REFERRING_ID = "referrer-1";
 const TARGET_ID = "target-1";
+/** The target's stored consent-time value: 2026-04-03 in the -05:00 offset, the same instant as 2026-04-04T00:00:00Z. */
+export const TARGET_EVENT_AT = "2026-04-03T19:00:00-05:00";
 
 /**
  * Two owner scopes over one stored reference. The first instance holds the target and the referring record; the
@@ -58,7 +60,7 @@ export function vanaResourceReferenceFixture(kit: VanaSeedKit): () => Promise<Re
       (await kit.ingest(
         owner,
         reaching.id,
-        [{ id: TARGET_ID, data: { id: TARGET_ID, label: "Reference target" } }],
+        [{ id: TARGET_ID, data: { id: TARGET_ID, label: "Reference target", event_at: TARGET_EVENT_AT } }],
         VANA_SEED_TARGET_STREAM
       )) &&
       (await kit.ingest(owner, reaching.id, [referring])) &&
