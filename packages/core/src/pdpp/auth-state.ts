@@ -113,6 +113,15 @@ CREATE TABLE IF NOT EXISTS pdpp_grants (
 );
 CREATE INDEX IF NOT EXISTS idx_pdpp_grants_subject ON pdpp_grants (subject_id);
 
+-- Integrity value for each stored grant, kept apart from the grant row:
+-- SHA-256 of the exact grant_json bytes written at issuance. A grant whose
+-- stored document no longer matches (corrupted, or edited wider than the
+-- owner approved) is refused on read, never acted on.
+CREATE TABLE IF NOT EXISTS pdpp_grant_integrity (
+  grant_id TEXT PRIMARY KEY,
+  integrity TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS pdpp_auth_codes (
   code_hash TEXT PRIMARY KEY,
   grant_id TEXT NOT NULL,
@@ -410,6 +419,7 @@ interface GrantRow {
   revoked_at: string | null;
   consumed_at: string | null;
   review_digest: string;
+  grant_integrity: string | null;
 }
 
 /**
@@ -426,7 +436,29 @@ export function initializePdppAuthStore(
     pendingJournal?: { path: string; io: PendingJournalIo };
   } = {},
 ): PdppAuthStore {
+  // Whether the integrity table predates this open decides the legacy
+  // migration below: grants written before it existed have no value to
+  // check against, so they are sealed once, here, rather than refused
+  // (which would revoke every existing grant on upgrade). Once the table
+  // exists, a missing value is corruption and the grant is refused.
+  const integrityTableExisted =
+    db
+      .prepare(
+        "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'pdpp_grant_integrity'",
+      )
+      .get() !== undefined;
   db.exec(SCHEMA_SQL);
+  if (!integrityTableExisted) {
+    const legacy = db
+      .prepare("SELECT grant_id, grant_json FROM pdpp_grants")
+      .all() as { grant_id: string; grant_json: string }[];
+    const seal = db.prepare(
+      "INSERT OR IGNORE INTO pdpp_grant_integrity (grant_id, integrity) VALUES (?, ?)",
+    );
+    for (const row of legacy) {
+      seal.run(row.grant_id, sha256Hex(row.grant_json));
+    }
+  }
 
   // Additive column migration. `CREATE TABLE IF NOT EXISTS` above does not
   // alter an existing table, so a database created before `document` existed
@@ -872,6 +904,7 @@ export class PdppAuthStore {
   }): void {
     const { grant } = input;
     this.commit(() => {
+      const grantJson = JSON.stringify(grant);
       this.db
         .prepare(
           `INSERT INTO pdpp_grants
@@ -887,12 +920,19 @@ export class PdppAuthStore {
           grant.source.id,
           grant.source_declaration.version,
           grant.access_mode,
-          JSON.stringify(grant),
+          grantJson,
           grant.issued_at,
           grant.expires_at ?? null,
           input.reviewDigest,
           input.consentEvidence ? JSON.stringify(input.consentEvidence) : null,
         );
+      // Seal the exact stored document in the same transaction, so a grant
+      // never exists without the value its readers verify against.
+      this.db
+        .prepare(
+          "INSERT INTO pdpp_grant_integrity (grant_id, integrity) VALUES (?, ?)",
+        )
+        .run(grant.grant_id, sha256Hex(grantJson));
       // L1824: grant issuance and grant_id assignment are recorded events.
       this.history.append(
         "grant_issued",
@@ -1284,13 +1324,25 @@ export class PdppAuthStore {
       .run(error.slice(0, 500), now.toISOString(), grantId);
   }
 
-  getGrant(grantId: string): StoredGrant | null {
-    const row = this.db
-      .prepare("SELECT * FROM pdpp_grants WHERE grant_id = ?")
-      .get(grantId) as GrantRow | undefined;
-    if (!row) return null;
+  /**
+   * A stored grant row, verified. Returns null when the document fails its
+   * integrity check (altered or corrupted on disk, missing seal, or
+   * unparseable): such a grant is invalid and must be refused exactly as a
+   * revoked or unknown grant is, never accepted wider than approved.
+   */
+  private storedGrantFromRow(row: GrantRow): StoredGrant | null {
+    if (!row.grant_integrity || sha256Hex(row.grant_json) !== row.grant_integrity) {
+      return null;
+    }
+    let grant: Grant;
+    try {
+      grant = JSON.parse(row.grant_json) as Grant;
+    } catch {
+      return null;
+    }
+    if (grant.grant_id !== row.grant_id) return null;
     return {
-      grant: JSON.parse(row.grant_json) as Grant,
+      grant,
       subjectId: row.subject_id,
       clientId: row.client_id,
       reviewDigest: row.review_digest,
@@ -1301,12 +1353,26 @@ export class PdppAuthStore {
     };
   }
 
+  getGrant(grantId: string): StoredGrant | null {
+    const row = this.db
+      .prepare(
+        `SELECT g.*, i.integrity AS grant_integrity FROM pdpp_grants g
+         LEFT JOIN pdpp_grant_integrity i ON i.grant_id = g.grant_id
+         WHERE g.grant_id = ?`,
+      )
+      .get(grantId) as GrantRow | undefined;
+    if (!row) return null;
+    return this.storedGrantFromRow(row);
+  }
+
   /** Every grant, for history re-establishment only. */
   listAllGrants(): StoredGrant[] {
     const rows = this.db
       .prepare("SELECT grant_id FROM pdpp_grants ORDER BY issued_at")
       .all() as { grant_id: string }[];
-    return rows.map((r) => this.getGrant(r.grant_id)!);
+    return rows
+      .map((r) => this.getGrant(r.grant_id))
+      .filter((g): g is StoredGrant => g !== null);
   }
 
   /**
@@ -1359,19 +1425,14 @@ export class PdppAuthStore {
   listGrantsForSubject(subjectId: string): StoredGrant[] {
     const rows = this.db
       .prepare(
-        "SELECT * FROM pdpp_grants WHERE subject_id = ? ORDER BY issued_at DESC",
+        `SELECT g.*, i.integrity AS grant_integrity FROM pdpp_grants g
+         LEFT JOIN pdpp_grant_integrity i ON i.grant_id = g.grant_id
+         WHERE g.subject_id = ? ORDER BY g.issued_at DESC`,
       )
       .all(subjectId) as GrantRow[];
-    return rows.map((row) => ({
-      grant: JSON.parse(row.grant_json) as Grant,
-      subjectId: row.subject_id,
-      clientId: row.client_id,
-      reviewDigest: row.review_digest,
-      issuedAt: row.issued_at,
-      expiresAt: row.expires_at,
-      revokedAt: row.revoked_at,
-      consumedAt: row.consumed_at,
-    }));
+    return rows
+      .map((row) => this.storedGrantFromRow(row))
+      .filter((g): g is StoredGrant => g !== null);
   }
 
   /**
