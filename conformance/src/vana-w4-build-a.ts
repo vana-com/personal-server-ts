@@ -138,11 +138,16 @@ export interface LifecycleSeedConfig {
 }
 
 /**
- * Give the disposable lifecycle server one record to read, through the owner's ordinary routes: register a
- * connection (PUT /pdpp/connections/{id}) and ingest through the owner ingest route
- * (POST /v1/streams/{stream}/records/ingest), as the launcher does for the main server (scripts/vana-target.sh
+ * Give the disposable lifecycle server one record to read, through the owner's ordinary routes: ingest through the
+ * owner ingest route (POST /v1/streams/{stream}/records/ingest) into the connection the server registered for the
+ * owner at boot (GET /pdpp/connections lists it), as the launcher does for the main server (scripts/vana-target.sh
  * `ingest_stream`, shape "artists"). The disposable server boots with no records, so a recipient read there has
  * nothing to disclose and the first-recipient read case cannot observe a grant's own read.
+ *
+ * The record goes into that one connection and no second connection is registered: a source that holds two
+ * connections answers an ordinary grant request that names no instance with a fan-in refusal, so a second
+ * connection would stop every grant the lifecycle fixture issues afterwards. A connection is registered only when
+ * the source lists none.
  *
  * Idempotent: it runs once per fixture. A refusal by the product leaves the server unseeded (the case then stops
  * where it did before); nothing here decides an outcome and nothing is written behind the product.
@@ -153,13 +158,23 @@ export function vanaLifecycleSeed(config: LifecycleSeedConfig): () => Promise<vo
     const base = config.baseUrl().replace(/\/$/u, "");
     const owner = await mintOwnerToken(base, config.ownerBootstrapToken(), config.sourceId, config.http);
     if (!owner) return;
-    const instance = `conn_${crypto.randomUUID()}`;
-    const registered = await config.http(`${base}/pdpp/connections/${instance}`, {
-      method: "PUT",
-      headers: { authorization: `Bearer ${owner}`, "content-type": "application/json" },
-      body: JSON.stringify({ source_id: config.sourceId, method_id: connectorOf(config.sourceId), label: "Lifecycle fixture" }),
+    const listed = await config.http(`${base}/pdpp/connections?source_id=${encodeURIComponent(config.sourceId)}`, {
+      headers: { authorization: `Bearer ${owner}` },
     });
-    if (!registered.ok) return;
+    const rows = listed.ok ? object(await listed.json().catch(() => undefined))?.connections : undefined;
+    const existing = (Array.isArray(rows) ? rows : [])
+      .map((row) => object(row)?.connection_id)
+      .find((id): id is string => typeof id === "string");
+    let instance = existing;
+    if (instance === undefined) {
+      instance = `conn_${crypto.randomUUID()}`;
+      const registered = await config.http(`${base}/pdpp/connections/${instance}`, {
+        method: "PUT",
+        headers: { authorization: `Bearer ${owner}`, "content-type": "application/json" },
+        body: JSON.stringify({ source_id: config.sourceId, method_id: connectorOf(config.sourceId), label: "Lifecycle fixture" }),
+      });
+      if (!registered.ok) return;
+    }
     await config.http(`${base}/v1/streams/${encodeURIComponent(config.stream)}/records/ingest?${writeQuery(config.sourceId)}`, {
       method: "POST",
       headers: { authorization: `Bearer ${owner}`, "content-type": "application/json" },
