@@ -51,6 +51,7 @@ import { vanaOtherSourceInstance } from "./vana-elig3.ts";
 import { seedVanaSelectionFixture, vanaSelectionDeclaration, vanaSelectionTimeType } from "./vana-ps-selection.ts";
 import { vanaDeclarationBindings } from "./vana-ps-declare.ts";
 import { vanaEligibility } from "./vana-ps-eligibility.ts";
+import { vanaPublicEntry } from "./vana-ps-public-entry.ts";
 import { ownerSourceServing } from "./vana-fan-f34.ts";
 import { ownerHeadersFor, serverReviewLocation } from "./vana-w4-acc-b.ts";
 import { vanaDeclarationReader, vanaTwoStreamFloorReader } from "./vana-s-decl.ts";
@@ -1228,7 +1229,7 @@ export function vanaSelectionFixture(
   instance: () => string | undefined,
   sessions: SessionSources = new Map(),
   declarationFacts?: ReturnType<typeof vanaDeclarationBindings>["selectionFacts"],
-  declarationHooks: Pick<SelectionFixture, "publishNextDeclaration" | "declaredSourceKind" | "logoRender" | "renderInert"> = {}
+  declarationHooks: Pick<SelectionFixture, "publishNextDeclaration" | "declaredSourceKind" | "logoRender" | "renderInert" | "publicEntry"> = {}
 ): () => Promise<SelectionFixture | null> {
   return async () => {
     const instanceId = instance();
@@ -1473,7 +1474,20 @@ export function vanaFamiliesWithSetup(
         await eligibility.restore();
       }
       return await vanaSelectionFixture(config, http, () => selection.instance, sessions, declarations.selectionFacts,
-        { ...(publishing ? published.hooks : {}), ...render?.selection })();
+        {
+          ...(publishing ? published.hooks : {}),
+          ...render?.selection,
+          ...(config.account
+            ? {
+                publicEntry: vanaPublicEntry(
+                  { ...config, accountOrigin: config.account.origin },
+                  http,
+                  eligibility.controls.setEligibility,
+                  (sourceId) => ownerBearer(config, http, sourceId)
+                ),
+              }
+            : {}),
+        })();
     },
   };
 }
