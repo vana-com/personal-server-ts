@@ -105,3 +105,32 @@ export function vanaErasureConfirmation(routes: OwnerEndingRoutes) {
     };
   };
 }
+
+/**
+ * The receipt stage the owner's grant view shows for a grant's erasure instruction (GET /pdpp/v1/grants, the grant's
+ * lifecycle.erasure): its latest stage, the receipt time the client reported, and the deletion date. Only what the
+ * server's own reply carries is read; a reply with no erasure entry for the grant is not read (null). The case wraps
+ * this read in `decidingRun`, so it is kept as an exchange the verdict rests on.
+ */
+export function vanaOwnerReceiptView(routes: OwnerEndingRoutes) {
+  return async (grantId: string) => {
+    const answer = await ownerRead(routes, "/pdpp/v1/grants", "ownerReview");
+    const grants = Array.isArray(object(answer.body).grants) ? (object(answer.body).grants as unknown[]) : [];
+    const erasure = object(object(object(grants.find((grant) => object(grant).grant_id === grantId)).lifecycle).erasure);
+    const stage = typeof erasure.latest_stage === "string" ? erasure.latest_stage.replaceAll("_", "-") : undefined;
+    if (stage === undefined) {
+      return null;
+    }
+    const time = (value: unknown): number | undefined => {
+      const at = typeof value === "string" ? Date.parse(value) : Number.NaN;
+      return Number.isFinite(at) ? at : undefined;
+    };
+    const receiptAt = time(object(object(erasure.stages).receipt_reported).reported_at);
+    const deletionDate = time(erasure.deletion_due_by);
+    return {
+      stage,
+      ...(receiptAt !== undefined && { receiptAt }),
+      ...(deletionDate !== undefined && { deletionDate }),
+    };
+  };
+}

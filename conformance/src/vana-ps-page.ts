@@ -19,7 +19,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { createHash, randomBytes } from "node:crypto";
 import type { AuthorizationOwnerChoice, EnvelopeConsentFixture } from "@pdpp/conformance-suite";
-import { bindExchangeRecorder, CaseStop, stop } from "@pdpp/conformance-suite";
+import { bindExchangeRecorder, CaseStop, type KeptExchange, stop } from "@pdpp/conformance-suite";
 import { isProductRoute, KeptByRequest } from "./vana-ps-page-exchanges.ts";
 import type { PageObservation } from "./vana-ps-page-read.ts";
 import { type PageRender, renderInPage } from "./vana-ps-render.ts";
@@ -512,6 +512,10 @@ export class OwnerPage {
     const callback = new Promise<string>((resolve) => {
       landed = resolve;
     });
+    // The owner-review page's own requests are exchanges with the product too: keep them on the case that opened it.
+    const keepExchange = bindExchangeRecorder();
+    /** The kept exchange for the page's final navigation to the client callback, set when the page lands there. */
+    let landedExchange: KeptExchange | undefined;
     await context.addCookies([{ name: "vana_account_session", value: this.#config.sessionCookie, url: this.#pageOrigin }]);
     // The page's functions are compiled by tsx, which wraps named functions in a `__name` helper the page lacks.
     await context.addInitScript("window.__name = window.__name || ((target) => target);");
@@ -530,7 +534,21 @@ export class OwnerPage {
       }
       if (bare(url) === bare(redirectUri)) {
         landed?.(url);
-        return route.fulfill({ status: 200, body: "The app's redirect target" });
+        // The page's final navigation to the client callback: the request as the browser sent it, with its full query,
+        // and the answer the app's redirect target gives. The landed callback is in no other exchange, so this row is
+        // where a verdict reads the values the callback carried. The recorder keeps it in the private evidence only.
+        const answered = { body: "The app's redirect target", status: 200 };
+        const sent = route.request();
+        landedExchange = keepExchange({
+          method: sent.method(),
+          url,
+          requestHeaderNames: Object.keys(sent.headers()),
+          requestHeaders: sent.headers(),
+          status: answered.status,
+          headers: { "content-type": "text/plain" },
+          body: answered.body,
+        });
+        return route.fulfill(answered);
       }
       return route.abort();
     });
@@ -568,8 +586,6 @@ export class OwnerPage {
       }
     });
     let refusedAfterClick: { body: string; request: AnsweredRequest; status: number } | undefined;
-    // The owner-review page's own requests are exchanges with the product too: keep them on the case that opened it.
-    const keepExchange = bindExchangeRecorder();
     // The kept exchange for each page request, so the ones a verdict rests on can be named once the page has run.
     const keptFor = new KeptByRequest();
     /** The review fetch whose body is the review the case reads, and the requests that answered the owner's decision. */
@@ -811,6 +827,7 @@ export class OwnerPage {
       await Promise.race([Promise.allSettled(keeping), page.waitForTimeout(2000)]).catch(() => undefined);
       // The answers the ended decision rests on: the page's own approve or deny request, and a refused review fetch.
       keptFor.decides(decisionPage);
+      landedExchange?.decides();
       keptFor.decides(refusedPage);
       if (this.#config.artifactDir) {
         // Beside the review's HTML: the approve or deny request the page sent (body redacted) and the answer it got.
