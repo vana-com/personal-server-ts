@@ -9,12 +9,12 @@
 // `issueMultiInstanceGrant` instead of attributing the review refusal to an owner-review fault. Any other answer
 // is passed through unchanged for the suite to classify.
 
-import type { MultiInstanceFixture } from "@pdpp/conformance-suite";
+import type { MultiInstanceFixtureWithOwnerScope } from "@pdpp/conformance-suite";
 import { ProductAnswer } from "@pdpp/conformance-suite";
 
 export function vanaFanInGrant(
-  issue: () => Promise<MultiInstanceFixture | null>
-): () => Promise<MultiInstanceFixture | null> {
+  issue: () => Promise<MultiInstanceFixtureWithOwnerScope | null>
+): () => Promise<MultiInstanceFixtureWithOwnerScope | null> {
   return async () => {
     try {
       return await issue();

@@ -49,6 +49,7 @@ import { vanaErasureConfirmation, vanaNarrowing, vanaOwnerReceiptView, type Owne
 import type { DisposableResources } from "./vana-wrva.ts";
 import { vanaResources } from "./vana-ps-resources.ts";
 import { vanaOtherSourceInstance } from "./vana-elig3.ts";
+import { vanaCountRecords } from "./vana-s-disp.ts";
 import { seedVanaSelectionFixture, vanaSelectionDeclaration, vanaSelectionTimeType } from "./vana-ps-selection.ts";
 import { vanaDeclarationBindings } from "./vana-ps-declare.ts";
 import { vanaEligibility } from "./vana-ps-eligibility.ts";
@@ -1279,6 +1280,7 @@ export function vanaSelectionFixture(
       ...(declarationFacts === undefined ? {} : await declarationFacts()),
       ...declarationHooks,
       readTwoStreamFloorDeclaration: vanaTwoStreamFloorReader({ ...config, http }),
+      countRecords: vanaCountRecords({ ...config, sourceId: FIXTURE.source, http }),
       instanceId,
       otherSourceInstanceId: () =>
         vanaOtherSourceInstance({
