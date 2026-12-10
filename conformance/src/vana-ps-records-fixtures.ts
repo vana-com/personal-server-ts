@@ -31,8 +31,8 @@ const object = (value: unknown): Json =>
   typeof value === "object" && value !== null && !Array.isArray(value) ? (value as Json) : {};
 
 const REFERRING_ID = "referrer-1";
-/** A second visible row of the referring stream, stored first so the referring row falls on the second sync page. */
-const FILLER_ID = "referrer-0";
+/** A second visible row of the referring stream. The product lists changes_since pages in descending key order by default, so this row sorts above the referring row and takes the first page, leaving the referring row on the second. */
+const FILLER_ID = "referrer-2";
 const TARGET_ID = "target-1";
 /** The target's stored consent-time value: 2026-04-03 in the -05:00 offset, the same instant as 2026-04-04T00:00:00Z. */
 export const TARGET_EVENT_AT = "2026-04-03T19:00:00-05:00";
