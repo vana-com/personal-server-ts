@@ -39,6 +39,8 @@ export interface PageObservation {
   /** The purpose line, without the purpose code chip, and the chip. */
   readonly purpose: { readonly code: string | null; readonly text: string | null };
   readonly requesterName: string | null;
+  /** The letter the page draws for the requester in place of a logo (a decorative element); null when it shows none. */
+  readonly requesterMonogram?: string | null;
   /**
    * The source's name as the page shows it: its text, the `lang` the page gives it (the language the server chose for
    * the declaration's name) and whether its direction is isolated (`dir`). Null when the page shows no source name.
@@ -155,6 +157,7 @@ export function termsFromPage(
       ...model,
       accessMode: mode ?? model.accessMode,
       ...(requesterLabel === undefined ? {} : { requesterLabel }),
+      ...(observed.requesterMonogram === undefined ? {} : { requesterMonogram: observed.requesterMonogram }),
       // The trust badge: only a state other than "unverified" is a positive indicator.
       ...(observed.trust.state === null
         ? {}

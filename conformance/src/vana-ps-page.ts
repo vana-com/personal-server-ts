@@ -411,6 +411,7 @@ function observeInPage(): PageObservation {
     })(),
     purpose: { code: text(code), text: purposeText },
     requesterName: text(find("pdpp-requester-name")),
+    requesterMonogram: text(find("pdpp-requester-monogram")),
     sourceName: (() => {
       const name = find("pdpp-source-name");
       return name
