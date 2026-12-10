@@ -57,6 +57,7 @@ import { ownerSourceServing } from "./vana-fan-f34.ts";
 import { ownerHeadersFor, serverReviewLocation } from "./vana-w4-acc-b.ts";
 import { vanaDeclarationReader, vanaTwoStreamFloorReader } from "./vana-s-decl.ts";
 import { vanaSelectionDeclarationHooks } from "./vana-ps-selection-declarations.ts";
+import type { LogoHostRecorder } from "./vana-creg3-logo.ts";
 import { vanaRenderHooks } from "./vana-ps-render.ts";
 
 export interface VanaFamilyConfig {
@@ -88,6 +89,10 @@ export interface VanaFamilyConfig {
    * from and decided on Account's /pdpp/authorize page; any other review takes the JSON route below.
    */
   readonly page?: OwnerPage;
+  /** The run's listener on the logo host a client's logo_uri names (src/vana-creg3-logo.ts). */
+  readonly logoHost?: LogoHostRecorder;
+  /** The run's artifact directory (the page directory); the logo host listener's log is written there. */
+  readonly artifactDir?: string;
   readonly purposeCode: string;
   readonly redirectUri: string;
   readonly sourceId: string;
@@ -1470,6 +1475,8 @@ export function vanaFamiliesWithSetup(
         open: (parameters) => openSession(config, http, sessions, parameters),
         ...(config.operatorToken ? { operatorToken: config.operatorToken } : {}),
         page: config.page,
+        ...(config.logoHost ? { logoHost: config.logoHost } : {}),
+        ...(config.artifactDir ? { artifactDir: config.artifactDir } : {}),
         purposeCode: config.purposeCode,
         redirectUri: config.redirectUri,
         review: ownerReview(config, http, sessions),

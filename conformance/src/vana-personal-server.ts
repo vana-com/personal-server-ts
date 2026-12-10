@@ -12,6 +12,7 @@ import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { ApplicabilityDeclarations, TargetAdapter } from "@pdpp/conformance-suite";
 import { SELECTION_FIXTURE } from "@pdpp/conformance-suite";
+import { startLogoHostRecorder } from "./vana-creg3-logo.ts";
 import type { VanaPsConfig } from "./vana-ps-adapter.ts";
 import { VanaPsAdapter } from "./vana-ps-adapter.ts";
 import { vanaB3Authorization, withB3Authorization } from "./vana-ps-b3.ts";
@@ -120,12 +121,15 @@ export function createVanaTarget(configPath: string, env: NodeJS.ProcessEnv = pr
   const ownerKey = env.PDPP_VANA_OWNER_KEY;
   const checkout = env.PDPP_VANA_ACCOUNT_CHECKOUT;
   const fault = env.PDPP_VANA_PAGE_FAULT;
+  // The run's own listener on the logo host a client's logo_uri names: the consent logo case counts requests to it.
+  const logoHost = startLogoHostRecorder();
   const page =
     accountOrigin && accountSession && ownerKey && checkout && env.PDPP_VANA_PAGE !== "off"
       ? new OwnerPage({
           accountOrigin,
           checkout,
           ownerKey,
+          passThroughOrigins: async () => [await logoHost.origin()],
           personalServerOrigin: config.baseUrl,
           sessionCookie: accountSession,
           ...(env.PDPP_VANA_PAGE_DIR ? { artifactDir: env.PDPP_VANA_PAGE_DIR } : {}),
@@ -174,7 +178,8 @@ export function createVanaTarget(configPath: string, env: NodeJS.ProcessEnv = pr
     ...(identityClients ? { identityClients } : {}),
     ...(account ? { account } : {}),
     ...(account && env.PDPP_VANA_DISPOSABLE_INSTANCE ? { disposableOwnerPage: true } : {}),
-    ...(page ? { page } : {}),
+    ...(page ? { page, logoHost } : {}),
+    ...(env.PDPP_VANA_PAGE_DIR ? { artifactDir: env.PDPP_VANA_PAGE_DIR } : {}),
   });
   const setup = adapter.setup.bind(adapter);
   // The resources family seeds its fixture through the server's routes once, before any case runs.
@@ -325,7 +330,11 @@ export function createVanaTarget(configPath: string, env: NodeJS.ProcessEnv = pr
           try {
             await page?.close();
           } finally {
-            await teardown();
+            try {
+              await logoHost.close();
+            } finally {
+              await teardown();
+            }
           }
         }
       }
