@@ -175,9 +175,14 @@ const ERASURE_STAGES = {
 } as const;
 
 /** No caller-supplied origin, primary credentials or main-server state enters the fixture. */
+/** Per-case cap on wall-clock waiting in advanceTo; a real-time case keeps its total wait under two minutes. */
+const MAX_REAL_WAIT_MS = 100_000;
+
 function fixtureFor(process: VanaClockProcess, config: VanaPsConfig & { readonly otherClientId?: string }): OwnerLifecycleFixture {
   const stream = config.streams[0];
   if (!stream) throw stop.fixture("disposable-lifecycle-source", "A declared synthetic stream for the separate Personal Server");
+  const openedAt = Date.now();
+  let waitedMs = 0;
   const adapterFor = (clientId: string) => new VanaPsAdapter({
     baseUrl: process.baseUrl,
     clientId,
@@ -382,8 +387,16 @@ function fixtureFor(process: VanaClockProcess, config: VanaPsConfig & { readonly
     registeredRedirectUri: process.redirectUri,
     ordinaryDetail: detail,
     now: Date.now,
-    advanceTo: async () => {
-      throw stop.control("lifecycleDeployment.open.advanceTo", REAL_CLOCK);
+    // The product runs on its real clock and is never moved. A case whose instants start after this fixture opened
+    // (a real-time case, T0 = its own start) waits in wall-clock time until the instant, capped per case. Any other
+    // instant (a fixed virtual date earlier than the open) is still refused as a control gap, as before.
+    advanceTo: async (at: number) => {
+      const wait = at - Date.now();
+      if (at < openedAt || waitedMs + Math.max(wait, 0) > MAX_REAL_WAIT_MS)
+        throw stop.control("lifecycleDeployment.open.advanceTo", REAL_CLOCK);
+      if (wait <= 0) return;
+      waitedMs += wait;
+      await new Promise((resolve) => setTimeout(resolve, wait));
     },
     close: process.close,
     // The launcher's own stop and start of the disposable server on its state directory (vana-ps-clock-process.ts).
