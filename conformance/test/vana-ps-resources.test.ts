@@ -331,7 +331,12 @@ test("each case starts from the seeded store: a removed record returns and an ad
 test("a case that starts after the owner token's lifetime reseeds with a newly minted token", async () => {
   // The server's owner token lives 15 minutes; a run reaches this family's cases later than that.
   const { family, server } = await seeded();
-  const mints = () => server.calls.filter(({ path }) => path === "/pdpp/v1/owner/token").length;
+  // The owner blob scope's tokens (one connection, or the seed source) are not this source's owner token; count that one.
+  const mints = () =>
+    server.calls.filter(
+      ({ path, body }) =>
+        path === "/pdpp/v1/owner/token" && !String(body).includes("instance_id") && !String(body).includes("/source/seed")
+    ).length;
   const before = mints();
   await family.beforeCase?.();
   assert.equal(mints(), before, "a token minted minutes ago is kept");
