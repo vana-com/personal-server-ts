@@ -47,6 +47,7 @@ import { seedVanaSelectionFixture, vanaSelectionDeclaration, vanaSelectionTimeTy
 import { vanaDeclarationBindings } from "./vana-ps-declare.ts";
 import { vanaEligibility } from "./vana-ps-eligibility.ts";
 import { ownerSourceServing } from "./vana-fan-f34.ts";
+import { ownerHeadersFor, serverReviewLocation } from "./vana-w4-acc-b.ts";
 import { vanaSelectionDeclarationHooks } from "./vana-ps-selection-declarations.ts";
 import { vanaRenderHooks } from "./vana-ps-render.ts";
 
@@ -188,7 +189,10 @@ async function openOwnerSession(
     sentFor.set(opened, parameters);
     return opened;
   }
-  const entered = new Response(null, { status: 302, headers: { location: reviewLocation(config, session.session_id) } });
+  const location = isRecoveryRequest(parameters)
+    ? serverReviewLocation(config.baseUrl, session.session_id)
+    : reviewLocation(config, session.session_id);
+  const entered = new Response(null, { status: 302, headers: { location } });
   sentFor.set(entered, parameters);
   return entered;
 }
@@ -401,9 +405,7 @@ function jsonOwnerReview(config: VanaFamilyConfig, http: Fetch, sessions: Sessio
     const reviewUrl = new URL(location);
     const owner = await ownerBearer(config, http, sessions.get(sessionOf(reviewUrl))?.source ?? config.sourceId);
     const sessionUrl = reviewUrl.href.replace(REVIEW_SUFFIX, "");
-    const headers: Record<string, string> = config.account
-      ? { cookie: `vana_account_session=${config.account.sessionCookie}`, "x-pdpp-owner-token": owner }
-      : { authorization: `Bearer ${owner}` };
+    const headers = ownerHeadersFor(reviewUrl, config.account, owner);
     // The review is a product call: a refusal goes to the suite as the answer of `authorization.review`, which
     // attributes it by the duty Core places on the product at that step.
     const reviewed = await adapterStep(
