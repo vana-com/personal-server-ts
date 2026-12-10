@@ -1107,6 +1107,11 @@ export class VanaPsAdapter implements TargetAdapter {
     if (wanted.purposeDescription !== undefined) {
       detail.purpose_description = wanted.purposeDescription;
     }
+    // The request-level processing permissions go to the server as asked, so a reserved or unsupported one is
+    // judged by the server's own answer (AS-14) rather than dropped here.
+    if (wanted.processingPermissions !== undefined) {
+      detail.processing_permissions = [...wanted.processingPermissions];
+    }
     if (retention !== undefined) {
       detail.retention = { ...retention };
     }
