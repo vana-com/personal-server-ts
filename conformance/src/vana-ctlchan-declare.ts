@@ -51,7 +51,7 @@ export function vanaDeclareControl(config: DeclareControlConfig): Pick<Controls,
       const response = await config.http(`${base}/pdpp/declarations`, {
         method: "POST",
         headers: { authorization: `Bearer ${config.operatorToken}`, "content-type": "application/json" },
-        body: JSON.stringify(refusalDeclaration(label, declared)),
+        body: JSON.stringify(refusalDeclaration(label, declared, false)),
       });
       if (response.status !== 200) throw new Error(`POST /pdpp/declarations answered ${response.status}.`);
       return { source: request.source, revision: label };
