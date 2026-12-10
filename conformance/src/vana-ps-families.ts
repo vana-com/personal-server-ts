@@ -41,7 +41,7 @@ import { mintOwnerToken, requireOwnerToken } from "./vana-ps-owner.ts";
 import type { OwnerPage } from "./vana-ps-page.ts";
 import { accessModeOf, otherDisclosureWording, termsFromPage, VANA_DISCLOSURE_TEMPLATE } from "./vana-ps-page-read.ts";
 import { type OwnerChoices, ownerChoiceBody, ownerChoiceQuery } from "./vana-ps-adapter.ts";
-import { VANA_CLIENT_UNAVAILABLE } from "./vana-ps-clients.ts";
+import { type VanaIdentityClients, vanaIdentityClientFor } from "./vana-registry-identity.ts";
 import { openVanaOwnerLifecycle } from "./vana-ps-lifecycle.ts";
 import { vanaErasureConfirmation, vanaNarrowing, type OwnerEndingRoutes } from "./vana-ps-owner-ending.ts";
 import { vanaResources } from "./vana-ps-resources.ts";
@@ -70,6 +70,8 @@ export interface VanaFamilyConfig {
   readonly operatorToken?: string;
   /** A second pre-registered client for the same owner and instance, with the same redirect URI. */
   readonly otherClientId?: string;
+  /** Clients the server was booted with in each requester identity state (see vana-registry-identity.ts). */
+  readonly identityClients?: VanaIdentityClients;
   readonly ownerBootstrapToken: string;
   /**
    * The owner's page, driven in a headless browser. When set, an owner review of a request the page can show is read
@@ -830,7 +832,7 @@ function authorizationFamily(
   sessions: SessionSources,
   selection: { readonly failure: Error | undefined },
   controls: ReturnType<typeof vanaDeclarationBindings>["controls"] &
-    Partial<Pick<AuthorizationControls, "publishNextDeclaration" | "setDeclarationLabel" | "setEligibility">>
+    Partial<Pick<AuthorizationControls, "identityClient" | "publishNextDeclaration" | "setDeclarationLabel" | "setEligibility">>
 ): AuthorizationFamily {
   const sourceMismatch = (snapshot: { source_id?: unknown }, document: unknown) =>
     typeof document === "object" &&
@@ -887,7 +889,6 @@ function authorizationFamily(
     ...vanaW4Deployment(config.baseUrl),
     client: { id: config.clientId, redirectUri: config.redirectUri },
     declarationAcceptance: VANA_DECLARATION_ACCEPTANCE,
-    unavailable: VANA_CLIENT_UNAVAILABLE,
     controls,
     ...(config.otherClientId ? { otherClient: { id: config.otherClientId, redirectUri: config.redirectUri } } : {}),
     introspect: introspector(config, http),
@@ -1141,14 +1142,17 @@ export function vanaSelectionFixture(
     return {
       clientId: config.clientId,
       declarationAcceptance: VANA_DECLARATION_ACCEPTANCE,
+      identityClient: async (state) => vanaIdentityClientFor(config, state),
       disclosureTemplate: VANA_DISCLOSURE_TEMPLATE,
       ...(declarationFacts === undefined ? {} : await declarationFacts()),
       ...declarationHooks,
       instanceId,
       submit: async (details, options) => {
         const verifier = randomBytes(32).toString("base64url");
+        // A case may ask as another registered client (identityClient); every step below is that client's.
+        const askedClientId = options?.clientId ?? config.clientId;
         const opened = await openSession(config, http, sessions, {
-          client_id: config.clientId,
+          client_id: askedClientId,
           redirect_uri: config.redirectUri,
           response_type: "code",
           state: "synthetic-selection-state",
@@ -1219,7 +1223,7 @@ export function vanaSelectionFixture(
                     body: new URLSearchParams({
                       grant_type: "authorization_code",
                       code,
-                      client_id: config.clientId,
+                      client_id: askedClientId,
                       redirect_uri: config.redirectUri,
                       code_verifier: verifier,
                     }).toString(),
@@ -1295,6 +1299,7 @@ export function vanaFamiliesWithSetup(
     ...declarations.controls,
     ...eligibility.controls,
     ...(publishing ? published.controls : {}),
+    identityClient: async (state) => vanaIdentityClientFor(config, state),
   });
   // A case that revised the selection source's declaration leaves it revised; undo that before the next case runs.
   if (publishing) Object.assign(authorization, { beforeCase: published.restore });
