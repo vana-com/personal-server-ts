@@ -116,6 +116,10 @@ function grantInactiveReason(
     return "unsupported_version";
   if (!isSupportedPersistedGrant(stored.grant))
     return "unsupported_legacy_shape";
+  // Consent evidence and pairwise bindings are part of the persisted state a
+  // reader must be able to interpret (spec-core §7 Version layering).
+  if (!store.persistedBindingsReadable(stored))
+    return "unsupported_legacy_shape";
   const status = store.grantStatus(stored, now);
   if (status === "revoked") return "grant_revoked";
   if (status === "expired") return "grant_expired";
@@ -278,6 +282,41 @@ export class PdppTokenService {
     // from a history that may omit a terminal event.
     if (!this.store.history.isCurrent()) {
       return { ok: false, failure: HISTORY_UNAVAILABLE };
+    }
+    // Check the grant's shape BEFORE rotating: a refused exchange must not
+    // supersede the presented token or record an event (spec-core §7).
+    const filed = this.store.peekRefreshToken(input.refreshToken);
+    if (filed) {
+      const filedGrant = filed.grantId
+        ? this.store.getGrant(filed.grantId)
+        : null;
+      if (!filed.linked) {
+        // Missing or foreign family: no rotation and no token; the client
+        // goes through consent again (spec-core §7 Version layering).
+        return {
+          ok: false,
+          failure: {
+            code: "invalid_grant",
+            message: inactiveGrantMessage("unsupported_legacy_shape"),
+          },
+        };
+      }
+      if (!filedGrant) {
+        return {
+          ok: false,
+          failure: { code: "invalid_grant", message: "grant not found" },
+        };
+      }
+      const filedInactive = grantInactiveReason(this.store, filedGrant, now);
+      if (filedInactive) {
+        return {
+          ok: false,
+          failure: {
+            code: "invalid_grant",
+            message: inactiveGrantMessage(filedInactive),
+          },
+        };
+      }
     }
     const rotation = this.store.rotateRefreshToken(input.refreshToken, now);
 
@@ -443,6 +482,13 @@ export class PdppTokenService {
         return { active: false, inactiveReason: "unknown" };
       }
       const grantInactive = grantInactiveReason(this.store, stored, now);
+      if (
+        !grantInactive &&
+        !this.store.accessTokenFamilyLinked(record, stored.grant)
+      ) {
+        // Unlinked or foreign family: the grant needs fresh consent.
+        return { active: false, inactiveReason: "unsupported_legacy_shape" };
+      }
       if (grantInactive) {
         return { active: false, inactiveReason: grantInactive };
       }

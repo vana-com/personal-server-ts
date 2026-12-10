@@ -279,6 +279,38 @@ CREATE TABLE IF NOT EXISTS pdpp_pairwise_subjects (
 CREATE INDEX IF NOT EXISTS idx_pdpp_access_family ON pdpp_access_tokens (family_id);
 `;
 
+/**
+ * The grant document of a stored row. A document that is not a JSON object is
+ * kept visible as an unreadable placeholder (version "unreadable", no
+ * streams): the owner still sees the grant and can end it (spec-core L1566:
+ * every grant in scope gets a disposition), while
+ * `isSupportedPersistedGrant` refuses to serve anything from it.
+ */
+function grantFromRow(row: GrantRow): { grant: Grant; unreadable: boolean } {
+  try {
+    const parsed: unknown = JSON.parse(row.grant_json);
+    if (typeof parsed === "object" && parsed !== null && !Array.isArray(parsed))
+      return { grant: parsed as Grant, unreadable: false };
+  } catch {
+    // fall through to the placeholder
+  }
+  return {
+    unreadable: true,
+    grant: {
+      version: "unreadable",
+      grant_id: row.grant_id,
+      issued_at: row.issued_at,
+      subject: { id: row.subject_id },
+      client: { client_id: row.client_id },
+      source: { kind: "connector", id: row.source_id },
+      source_declaration: { version: row.declaration_version },
+      purpose_code: "",
+      access_mode: row.access_mode as Grant["access_mode"],
+      streams: [],
+    },
+  };
+}
+
 /** A grant with each stream's instance ids replaced through `handles`. */
 export function translateGrantInstances(
   grant: Grant,
@@ -309,6 +341,8 @@ export function newOpaqueToken(prefix: string): string {
 
 export interface StoredGrant {
   grant: Grant;
+  /** The stored grant document could not be read; `grant` is a placeholder. */
+  unreadable?: true;
   subjectId: string;
   clientId: string;
   reviewDigest: string;
@@ -436,6 +470,9 @@ interface GrantRow {
   subject_id: string;
   client_id: string;
   grant_json: string;
+  source_id: string;
+  declaration_version: string;
+  access_mode: string;
   issued_at: string;
   expires_at: string | null;
   revoked_at: string | null;
@@ -946,6 +983,96 @@ export class PdppAuthStore {
     return out;
   }
 
+  /**
+   * Whether the persisted consent evidence and pairwise bindings of a grant
+   * can be interpreted (spec-core §7 Version layering: unreadable state is
+   * rejected, not rebuilt). Evidence that exists but is not a JSON object, or
+   * a pairwise grant with a missing or empty handle for one of its instances,
+   * is unreadable.
+   */
+  persistedBindingsReadable(stored: StoredGrant): boolean {
+    const row = this.db
+      .prepare(
+        "SELECT consent_evidence_json FROM pdpp_grants WHERE grant_id = ?",
+      )
+      .get(stored.grant.grant_id) as
+      { consent_evidence_json: string | null } | undefined;
+    if (!row) return false;
+    if (row.consent_evidence_json === null) return true;
+    let evidence: unknown;
+    try {
+      evidence = JSON.parse(row.consent_evidence_json);
+    } catch {
+      return false;
+    }
+    if (typeof evidence !== "object" || evidence === null) return false;
+    if (Array.isArray(evidence)) return false;
+    if ((evidence as Record<string, unknown>).instance_handles !== "pairwise")
+      return true;
+    for (const stream of stored.grant.streams)
+      for (const instance of stream.instance_ids) {
+        const handle = this.findInstanceHandle(
+          stored.subjectId,
+          stored.clientId,
+          instance,
+        );
+        if (!handle) return false;
+      }
+    return true;
+  }
+
+  /**
+   * Whether an access token's family link is consistent with its grant:
+   * a continuous grant's client token carries a family, and any family it
+   * carries exists and belongs to the same grant. Minted together, never
+   * rechecked before this (spec-core §7: an unlinked family needs fresh
+   * consent).
+   */
+  accessTokenFamilyLinked(
+    record: { grantId: string | null; familyId: string | null },
+    grant: Grant,
+  ): boolean {
+    if (record.familyId === null) return grant.access_mode !== "continuous";
+    const family = this.db
+      .prepare("SELECT grant_id FROM pdpp_refresh_families WHERE family_id = ?")
+      .get(record.familyId) as { grant_id: string } | undefined;
+    return family !== undefined && family.grant_id === grant.grant_id;
+  }
+
+  /**
+   * The family a refresh token is filed under, read without rotating it.
+   * `linked` is false when the family record is missing, or when an access
+   * token of the family names a different grant than the family does: the
+   * refresh must then be refused so the link is not rebuilt without consent.
+   */
+  peekRefreshToken(
+    presented: string,
+  ): { familyId: string; grantId: string | null; linked: boolean } | null {
+    const row = this.db
+      .prepare(
+        `SELECT t.family_id, f.grant_id
+         FROM pdpp_refresh_tokens t
+         LEFT JOIN pdpp_refresh_families f ON f.family_id = t.family_id
+         WHERE t.token_hash = ?`,
+      )
+      .get(hashToken(presented)) as
+      { family_id: string; grant_id: string | null } | undefined;
+    if (!row) return null;
+    if (row.grant_id === null)
+      return { familyId: row.family_id, grantId: null, linked: false };
+    const foreign = this.db
+      .prepare(
+        `SELECT 1 FROM pdpp_access_tokens
+         WHERE family_id = ? AND (grant_id IS NULL OR grant_id <> ?) LIMIT 1`,
+      )
+      .get(row.family_id, row.grant_id);
+    return {
+      familyId: row.family_id,
+      grantId: row.grant_id,
+      linked: foreign === undefined,
+    };
+  }
+
   /** The grant document as the client receives it (pairwise handles). */
   clientGrantView(stored: StoredGrant): Grant {
     const handles = this.clientInstanceHandles(stored);
@@ -1398,23 +1525,21 @@ export class PdppAuthStore {
 
   /**
    * A stored grant row, verified. Returns null when the document fails its
-   * integrity check (altered or corrupted on disk, missing seal, or
-   * unparseable): such a grant is invalid and must be refused exactly as a
-   * revoked or unknown grant is, never accepted wider than approved.
+   * integrity check (altered or corrupted on disk, or missing seal): such a
+   * grant is invalid and must be refused exactly as a revoked or unknown
+   * grant is, never accepted wider than approved. A sealed document that is
+   * not a JSON object stays visible as an unreadable placeholder so the owner
+   * can still end it.
    */
   private storedGrantFromRow(row: GrantRow): StoredGrant | null {
     if (!row.grant_integrity || sha256Hex(row.grant_json) !== row.grant_integrity) {
       return null;
     }
-    let grant: Grant;
-    try {
-      grant = JSON.parse(row.grant_json) as Grant;
-    } catch {
-      return null;
-    }
+    const { grant, unreadable } = grantFromRow(row);
     if (grant.grant_id !== row.grant_id) return null;
     return {
       grant,
+      ...(unreadable && { unreadable: true as const }),
       subjectId: row.subject_id,
       clientId: row.client_id,
       reviewDigest: row.review_digest,

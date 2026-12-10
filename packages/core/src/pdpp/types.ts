@@ -655,8 +655,79 @@ export function isSupportedPersistedGrant(
     | undefined,
 ): boolean {
   if (!grant) return false;
-  if (grantUsesLockedRules(grant)) return true;
-  return grant.version === PDPP_GRANT_VERSION_V02;
+  const supportedVersion =
+    grantUsesLockedRules(grant) || grant.version === PDPP_GRANT_VERSION_V02;
+  return supportedVersion && persistedGrantShapeProblem(grant) === null;
+}
+
+const isStr = (v: unknown): v is string => typeof v === "string" && v !== "";
+const isStrArray = (v: unknown): v is string[] =>
+  Array.isArray(v) && v.every((x) => typeof x === "string");
+const isObj = (v: unknown): v is Record<string, unknown> =>
+  typeof v === "object" && v !== null && !Array.isArray(v);
+
+/**
+ * The first reason a persisted grant document cannot be interpreted as a
+ * grant of its declared version, or null. Core §7 "Version layering": a
+ * reader MUST reject persisted state whose shape it cannot validate, so a
+ * document that parses as JSON but lacks a member the enforcement path reads
+ * is refused here, not later at the point of use.
+ */
+export function persistedGrantShapeProblem(grant: unknown): string | null {
+  if (!isObj(grant)) return "grant is not an object";
+  for (const key of ["grant_id", "issued_at", "purpose_code"])
+    if (!isStr(grant[key])) return `${key} is missing`;
+  if (!isObj(grant.subject) || !isStr(grant.subject.id))
+    return "subject.id is missing";
+  if (!isObj(grant.client) || !isStr(grant.client.client_id))
+    return "client.client_id is missing";
+  if (
+    !isObj(grant.source) ||
+    !isStr(grant.source.kind) ||
+    !isStr(grant.source.id)
+  )
+    return "source is malformed";
+  if (
+    !isObj(grant.source_declaration) ||
+    !isStr(grant.source_declaration.version)
+  )
+    return "source_declaration.version is missing";
+  if (grant.access_mode !== "single_use" && grant.access_mode !== "continuous")
+    return "access_mode is not recognised";
+  if (grant.expires_at !== undefined && !isStr(grant.expires_at))
+    return "expires_at is malformed";
+  if (!Array.isArray(grant.streams)) return "streams is missing";
+  for (const stream of grant.streams) {
+    if (
+      !isObj(stream) ||
+      !isStr(stream.name) ||
+      !isStrArray(stream.instance_ids) ||
+      !isStrArray(stream.fields) ||
+      (stream.required_fields !== undefined &&
+        !isStrArray(stream.required_fields))
+    )
+      return "a stream grant is malformed";
+  }
+  if (grant.version === PDPP_GRANT_VERSION_V02) {
+    const requested = grant.requested;
+    if (!isObj(requested) || !Array.isArray(requested.streams))
+      return "requested selection is missing";
+    for (const r of requested.streams) {
+      if (
+        !isObj(r) ||
+        !isStr(r.name) ||
+        (r.necessity !== "required" && r.necessity !== "optional") ||
+        !isStrArray(r.fields)
+      )
+        return "a requested stream is malformed";
+    }
+    if (
+      requested.omitted_streams !== undefined &&
+      !isStrArray(requested.omitted_streams)
+    )
+      return "omitted_streams is malformed";
+  }
+  return null;
 }
 
 export function isPreLockGrant(
