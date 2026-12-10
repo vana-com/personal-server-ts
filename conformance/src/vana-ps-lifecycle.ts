@@ -36,6 +36,7 @@ import { crashAfterRevocationMembers, evidenceWriteFaultMember, historyLossMembe
 import { vanaDeclaredControls } from "./vana-ctlchan.ts";
 import { vanaErasureEvidence } from "./vana-w3-tail2.ts";
 import { vanaOwnerHistory } from "./vana-w5-hist.ts";
+import { loadProseReadings } from "./vana-ps-readings.ts";
 
 const MISSING_BOOT = "A separate, launcher-built Personal Server with its own state and IPC. This launch did not supply the disposable boot.";
 const REAL_CLOCK = "The disposable Personal Server runs on the product's real clock; the kit does not move it.";
@@ -72,6 +73,7 @@ const REAL_CLOCK = "The disposable Personal Server runs on the product's real cl
 
 /** The disposable real-clock fixture is never borrowed from the main server. */
 export function vanaLifecycleDeployment(open?: LifecycleDeployment["open"]): LifecycleDeployment {
+  const readings = loadProseReadings(process.env.PDPP_CONFORMANCE_READINGS);
   return {
     adapterId: "vana-personal-server",
     operationSurfaces: [
@@ -92,6 +94,9 @@ export function vanaLifecycleDeployment(open?: LifecycleDeployment["open"]): Lif
     // do below. A whole `<storageRoot>` restore (database and anchor together) is listed under "NOT detect" and the kit
     // never performs it, so `backup` and `stale-replica` stay out.
     detectedRestorePaths: ["history-loss", "database-only"],
+    // A reader's verdicts on the product's published prose (recovery review, durability statement), from the JSON file
+    // named by PDPP_CONFORMANCE_READINGS. Each reading names its reader and the sha256 of the words it read.
+    ...(readings && { proseReadings: readings }),
     capabilities: {
       // The token endpoint serves the authorization-code and refresh grants only (grant_types_supported, and any other
       // grant_type is refused unsupported_grant_type: packages/core/src/pdpp-http/pdpp-auth.ts:500, 1850). Device flow
@@ -617,8 +622,12 @@ function fixtureFor(
         });
         return {
           ...base,
-          // The review screen states its operations in prose only, so no structured operations are reported.
-          review: { grants: rows },
+          // The review screen states its operations in prose only, so no structured operations are reported. The
+          // statement is returned as served (packages/core/src/pdpp/lifecycle.ts, `recovery.statement`) for a reader.
+          review: {
+            grants: rows,
+            ...(typeof recovery.statement === "string" && recovery.statement !== "" && { prose: [recovery.statement] }),
+          },
           approve: async () => {
             const approved = await pdppRequest(process.baseUrl, `/pdpp/v1/authorize/${session}/approve`, {
               method: "POST",
