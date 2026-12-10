@@ -498,11 +498,9 @@ export function vanaResources(config: VanaResourcesConfig, http: Fetch = fetch):
   };
 
   const now = () => new Date().toISOString();
-  /** A delete carries its key fields in `data` (the declared primary key is `id`), as Core's RECORD envelope requires. */
-  const deleteEnvelope = (instance: string, key: string): Json => ({ instance, key, emitted_at: now(), op: "delete", data: { id: key } });
   const strayKey = (stream: string, instance: string, id: string) => JSON.stringify([stream, instance, id]);
 
-  /** A delete names the record by its primary key (`id`) in `data`; the server refuses one without it. */
+  /** A delete names the record by its primary key (`id`) in `data`, as Core's RECORD envelope requires; the server refuses one without it. */
   const deleteEnvelope = (instance: string, key: string): Json => ({
     instance,
     key,
