@@ -105,6 +105,13 @@ export const VANA_SELECTION_STREAMS: readonly FixtureStream[] = [
     resources: true,
   },
   {
+    name: SEEDS.fieldFloor.stream,
+    fields: [...SEEDS.fieldFloor.primaryKey, "edition", SEEDS.fieldFloor.removable],
+    required: SEEDS.fieldFloor.required,
+    primaryKey: SEEDS.fieldFloor.primaryKey,
+    resources: true,
+  },
+  {
     name: VANA_SELECTION_EMPTY_FLOOR,
     fields: [FIXTURE.floor, FIXTURE.minimum],
     required: [],

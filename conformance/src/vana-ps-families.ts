@@ -50,6 +50,7 @@ import { vanaDeclarationBindings } from "./vana-ps-declare.ts";
 import { vanaEligibility } from "./vana-ps-eligibility.ts";
 import { ownerSourceServing } from "./vana-fan-f34.ts";
 import { ownerHeadersFor, serverReviewLocation } from "./vana-w4-acc-b.ts";
+import { vanaDeclarationReader, vanaTwoStreamFloorReader } from "./vana-s-decl.ts";
 import { vanaSelectionDeclarationHooks } from "./vana-ps-selection-declarations.ts";
 import { vanaRenderHooks } from "./vana-ps-render.ts";
 
@@ -1007,7 +1008,7 @@ function authorizationFamily(
                 request: { method: "POST", url: `${config.baseUrl}/pdpp/declarations` },
               });
             },
-            read: notRead,
+            read: vanaDeclarationReader({ ...config, http }),
             fetch: notRead,
             ...declarationInput,
           },
@@ -1165,6 +1166,7 @@ export function vanaSelectionFixture(
       disclosureTemplate: VANA_DISCLOSURE_TEMPLATE,
       ...(declarationFacts === undefined ? {} : await declarationFacts()),
       ...declarationHooks,
+      readTwoStreamFloorDeclaration: vanaTwoStreamFloorReader({ ...config, http }),
       instanceId,
       submit: async (details, options) => {
         const verifier = randomBytes(32).toString("base64url");
