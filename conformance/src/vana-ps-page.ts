@@ -894,7 +894,9 @@ export class OwnerPage {
                 // biome-ignore lint/performance/noAwaitInLoops: waiting for the banner to clear or the approve to go out
                 await page.waitForTimeout(250);
               }
-              errorBefore = null;
+              // The stale notice stays on the re-rendered review while the second approval goes out: it is the page's
+              // earlier text, not a new error, so a notice with the same text does not end the decision.
+              errorBefore = shownError;
               continue;
             }
           }
