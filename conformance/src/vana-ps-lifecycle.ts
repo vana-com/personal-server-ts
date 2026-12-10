@@ -57,7 +57,7 @@ const REAL_CLOCK = "The disposable Personal Server runs on the product's real cl
  * Supplied: holdLifecycleRequest, the recording proxy in front of the disposable server pauses the named request after
  *   it arrives and before the server sees it (vana-ps-lifecycle-hold.ts).
  * Supplied (operator controls): captureMain and restoreMain (the launcher stops the server, copies or puts back its
- * whole data directory, and starts it) and stageSingleUseCode (an ordinary authorize and owner approval). The credential
+ * authorization database and sidecars, and starts it) and stageSingleUseCode (an ordinary authorize and owner approval). The credential
  * storage evidence (capturedLifecycleDuties) is not supplied: a separate throwaway server's store cannot be tied to the
  * assessed build and configuration, so 7-1718-0 stays not run.
  * Vana action (a product route the server lacks): owner history readback (no route returns the stored instruction
@@ -82,11 +82,12 @@ export function vanaLifecycleDeployment(open?: LifecycleDeployment["open"]): Lif
     // The one store the authorization server keeps its grants, tokens and lifecycle history in.
     storageSurfaces: ["authorization history store (pdpp-auth.db)"],
     // The restore paths the product itself states its mechanism detects (Core 1814): docs/pdpp-durability-statement.md,
-    // "Paths the mechanism detects" (a log suffix lost with the anchor intact, a lost or unreadable anchor) and
-    // packages/core/src/pdpp/history.ts:379-421 (check(): history_behind_anchor, anchor_missing, anchor_unreadable). A whole
-    // `<storageRoot>` restore (database and anchor together, which is what captureMain/restoreMain do below) is listed under
-    // "NOT detect", and check() has nothing to compare it against, so `backup` and `stale-replica` are left out.
-    detectedRestorePaths: ["history-loss"],
+    // "Paths the mechanism detects" (restoring pdpp-auth.db alone from an older copy while the anchor stays current, a log
+    // suffix lost with the anchor intact, a lost or unreadable anchor) and packages/core/src/pdpp/history.ts:379-421
+    // (check(): history_behind_anchor, anchor_missing, anchor_unreadable). `database-only` is what captureMain/restoreMain
+    // do below. A whole `<storageRoot>` restore (database and anchor together) is listed under "NOT detect" and the kit
+    // never performs it, so `backup` and `stale-replica` stay out.
+    detectedRestorePaths: ["history-loss", "database-only"],
     capabilities: {
       // The token endpoint serves the authorization-code and refresh grants only (grant_types_supported, and any other
       // grant_type is refused unsupported_grant_type: packages/core/src/pdpp-http/pdpp-auth.ts:500, 1850). Device flow
@@ -685,7 +686,7 @@ function fixtureFor(process: VanaClockProcess, config: VanaPsConfig & { readonly
         throw stop.control("lifecycleDeployment.open.securityRevoke", "The server serves no owner route that ends a grant for security, so there is no security review to read.");
       return { grants: action === "decommission" ? await decommissionRows(grantIds) : await ownerRows(action, grantIds) };
     },
-    // Operator controls: stop, replace the whole data directory with a whole backup taken while stopped, start (vana-ps-store-restore-hook.ts).
+    // Operator controls: stop, put back the database copy taken while stopped, start (vana-ps-store-restore-hook.ts).
     ...storeSnapshotMembers(process),
     stageSingleUseCode: stageSingleUseCode({
       baseUrl: process.baseUrl,
