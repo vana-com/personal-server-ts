@@ -20,6 +20,11 @@ import {
 } from "@pdpp/conformance-suite";
 import { writeQuery } from "./vana-ps-owner.ts";
 
+/** The view AS-13a names on a sort stream; unique per stream because Vana's views are source-level. */
+export function chronologicalViewName(stream: string): string {
+  return `chronological-${stream}`;
+}
+
 type Fetch = typeof fetch;
 type Json = Record<string, unknown>;
 
@@ -88,7 +93,8 @@ export const VANA_SELECTION_STREAMS: readonly FixtureStream[] = [
       required: [FIXTURE.floor],
       consent: { field: consent, format },
       cursor,
-      views: { chronological: [cursor] },
+      // One view per stream: Vana keeps views at source level and refuses one naming a field its stream lacks.
+      views: { [chronologicalViewName(stream)]: [cursor] },
       resources: true,
     })
   ),

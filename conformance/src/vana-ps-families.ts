@@ -34,6 +34,7 @@ import {
   CaseStop,
   PDPP_VERSION_HEADER,
   ProductAnswer,
+  decidingRun,
   recordProductExchange,
   SELECTION_FIXTURE as FIXTURE,
   type SentParameters,
@@ -1271,6 +1272,15 @@ function redirectOutcome(response: Response, location: string | null, registered
 /** The page request whose refusal an approval answer carries, so the answer is recorded with its exchange. */
 const answeredRequests = new WeakMap<Response, NonNullable<SelectionOutcome["request"]>>();
 
+/** The server's own refusal of an owner review it was asked for, as the client-side transaction's outcome. */
+type ReviewRefusal = Pick<SelectionOutcome, "status" | "errorCode">;
+
+export function reviewRefusalOf(error: unknown): ReviewRefusal | undefined {
+  if (!(error instanceof ProductAnswer) || error.member !== "authorization.review") return undefined;
+  if (error.status < 400 || error.status >= 500) return undefined;
+  return { status: error.status, ...(error.errorCode ? { errorCode: error.errorCode } : {}) };
+}
+
 async function outcomeOf(response: Response, request: SelectionOutcome["request"]): Promise<SelectionOutcome> {
   const body = (await response
     .clone()
@@ -1350,8 +1360,25 @@ export function vanaSelectionFixture(
           outcome,
           choose: async (choice) => {
             const location = reviewLocation(config, sessionId);
-            const decide = ownerReview(config, http, sessions);
+            const openReview = ownerReview(config, http, sessions);
+            // The owner's review is where the server may refuse a selection it accepted at the entry: that refusal is the
+            // server's answer to the request, not a missing route, so it goes back as the transaction's refusal.
+            let reviewRefusal: ReviewRefusal | undefined;
+            const decide = async (at: string, ownerChoice?: AuthorizationOwnerChoice) =>
+              decidingRun(async () => {
+                try {
+                  return await openReview(at, ownerChoice);
+                } catch (error) {
+                  const refusal = reviewRefusalOf(error);
+                  if (!refusal) throw error;
+                  reviewRefusal = refusal;
+                  return null;
+                }
+              });
             const initial = await decide(location);
+            if (reviewRefusal) {
+              return { refusal: { outcome: reviewRefusal } };
+            }
             if (!initial?.shown) {
               return null;
             }
@@ -1366,6 +1393,9 @@ export function vanaSelectionFixture(
                 return null;
               }
               const narrowed = await decide(location, ownerChoice);
+              if (reviewRefusal) {
+                return { refusal: { outcome: reviewRefusal } };
+              }
               if (!narrowed?.shown) {
                 return null;
               }
