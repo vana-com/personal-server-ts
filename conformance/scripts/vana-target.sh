@@ -631,7 +631,9 @@ if (clockState) {
 // is the same owner. The key file is mode 0600 in the launcher-owned temp directory and is removed with it.
 const clockOwnerKeyFile = clockState ? join(STATE, "owner.key") : undefined;
 const OWNER_KEY = clockOwnerKeyFile
-  ? existsSync(clockOwnerKeyFile)
+  ? process.env.PDPP_CLOCK_OWNER_KEY
+    ? process.env.PDPP_CLOCK_OWNER_KEY
+    : existsSync(clockOwnerKeyFile)
     ? readFileSync(clockOwnerKeyFile, "utf8").trim()
     : (() => {
         const key = generatePrivateKey();

@@ -243,3 +243,15 @@ test("a restart boots the new process with the same proxy origin, and the proxy 
     await new Promise<void>((ok) => { upstream.closeAllConnections(); upstream.close(() => ok()); });
   }
 });
+
+test("the run's owner key reaches the fixture's boot, and without one the boot gets none", async () => {
+  const envs: NodeJS.ProcessEnv[] = [];
+  const { host } = inertHost();
+  const launch = host.launch;
+  const watching: ClockHost = { ...host, launch: (boot, dir, origin, env) => (envs.push(env), launch(boot, dir, origin, env)) };
+  const keyed = await launchVanaClockProcess("/synthetic/boot.mts", watching, { ownerKey: "0xrun-owner" });
+  await keyed.restart();
+  const plain = await launchVanaClockProcess("/synthetic/boot.mts", watching);
+  assert.deepEqual(envs.map((env) => env.PDPP_CLOCK_OWNER_KEY), ["0xrun-owner", "0xrun-owner", undefined]);
+  await Promise.all([keyed.close(), plain.close()]);
+});

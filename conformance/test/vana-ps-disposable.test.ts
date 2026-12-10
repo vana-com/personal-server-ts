@@ -68,3 +68,77 @@ test("AS-22a, AS-22b and 5.R798-2 run on the disposable server, which is not res
   });
   assert.equal(target.matches(id), true);
 });
+
+test("an Account-fronted case gets the run's owner key, keeps its Account env and is listed at the Gateway only while it runs", async () => {
+  const { mkdtemp, readFile, writeFile } = await import("node:fs/promises");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const { vanaDisposableTarget } = await import("../src/vana-ps-disposable.ts");
+  const dir = await mkdtemp(join(tmpdir(), "disp-test-"));
+  const configPath = join(dir, "target.json");
+  await writeFile(configPath, JSON.stringify({ streams: [] }));
+  const origins = join(dir, "gateway-origins");
+  await writeFile(origins, "http://127.0.0.1:1111\n");
+  const seen: { launch?: unknown; env?: NodeJS.ProcessEnv; listedDuring?: string } = {};
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = (async (input: Parameters<typeof fetch>[0]) => {
+    const path = new URL(typeof input === "string" ? input : input instanceof URL ? input.href : input.url).pathname;
+    const body = path.endsWith("/owner/token")
+      ? { access_token: "o" }
+      : path.endsWith("/authorize")
+        ? { session_id: "s" }
+        : path.endsWith("/review")
+          ? { review: { data: { streams: [{ instance_ids: ["i"] }] } } }
+          : { accepted: path.includes("conformance_disposable") || path.includes("saved_tracks") || path.includes("playlists") ? (path.includes("saved_tracks") || path.includes("playlists") ? 3 : 6) : 5 };
+    return new Response(JSON.stringify(body), { status: 200 });
+  }) as typeof fetch;
+  try {
+    const run = async (caseId: string) => {
+      const target = vanaDisposableTarget({
+        bootPath: "boot",
+        configPath,
+        env: {
+          PDPP_VANA_ACCOUNT_URL: "http://account",
+          PDPP_VANA_ACCOUNT_SESSION: "sess",
+          PDPP_VANA_ACCOUNT_CHECKOUT: "/co",
+          PDPP_VANA_OWNER_KEY: "0xkey",
+          PDPP_VANA_GATEWAY_ORIGINS_FILE: origins,
+        },
+        operatorToken: "op",
+        cases: new Set([caseId]),
+        launch: (async (_boot: string, _host: unknown, config: unknown) => {
+          seen.launch = config;
+          return {
+            baseUrl: "http://127.0.0.1:2222",
+            ownerBootstrapToken: "b",
+            clientId: "c",
+            redirectUri: "r",
+            sourceId: "s",
+            close: async () => {},
+          };
+        }) as never,
+        create: (_path, env) => {
+          seen.env = env;
+          return { setup: async () => ({ streams: [] }) } as never;
+        },
+      });
+      const opened = await target.open(caseId);
+      seen.listedDuring = await readFile(origins, "utf8");
+      await opened.close();
+    };
+    await run("AS-57a/authorization-family-matched-private-selection-variants");
+    assert.deepEqual(seen.launch, { operatorToken: "op", ownerKey: "0xkey" });
+    assert.equal(seen.env?.PDPP_VANA_OWNER_KEY, "0xkey");
+    assert.equal(seen.env?.PDPP_VANA_ACCOUNT_URL, "http://account");
+    assert.equal(seen.listedDuring, "http://127.0.0.1:1111\nhttp://127.0.0.1:2222\n");
+    assert.equal(await readFile(origins, "utf8"), "http://127.0.0.1:1111\n");
+
+    await run("RS-7/other-case");
+    assert.deepEqual(seen.launch, { operatorToken: "op" });
+    assert.equal(seen.env?.PDPP_VANA_OWNER_KEY, undefined);
+    assert.equal(seen.env?.PDPP_VANA_ACCOUNT_URL, undefined);
+    assert.equal(seen.listedDuring, "http://127.0.0.1:1111\n");
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});

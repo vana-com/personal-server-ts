@@ -26,6 +26,11 @@ export interface ClockLaunchConfig {
    * mounted. Without it the route is not offered, as on any server booted without an operator credential.
    */
   readonly operatorToken?: string;
+  /**
+   * The owner wallet key the run already holds. The server takes its owner from this wallet, so a front that signs
+   * for the run's owner (Vana Account's page) signs for the fixture's owner too. Without it the launcher makes a key.
+   */
+  readonly ownerKey?: string;
 }
 
 export interface VanaClockProcess extends Ready {
@@ -140,6 +145,7 @@ export async function launchVanaClockProcess(
     // A fixture cannot inherit the main run's owner, operator, service or log configuration.
     const env: NodeJS.ProcessEnv = { HOME: state, PATH: process.env.PATH ?? "" };
     if (launchConfig.operatorToken) env.PDPP_CLOCK_OPERATOR_TOKEN = launchConfig.operatorToken;
+    if (launchConfig.ownerKey) env.PDPP_CLOCK_OWNER_KEY = launchConfig.ownerKey;
     if (config?.grantLifetimeSeconds !== undefined)
       env.PDPP_CLOCK_GRANT_LIFETIME_SECONDS = String(config.grantLifetimeSeconds);
     const proc = host.launch(bootPath, state, proxy!.url, env);
