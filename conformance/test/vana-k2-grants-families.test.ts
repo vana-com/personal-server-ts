@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { it } from "node:test";
 import { VanaPsAdapter } from "../src/vana-ps-adapter.ts";
-import { declarePushedEndpoint, realWaitUntil } from "../src/vana-ps-families.ts";
+import { declarePushedEndpoint, issuanceJournal, realWaitUntil } from "../src/vana-ps-families.ts";
 
 function adapter() {
   const target = new VanaPsAdapter({
@@ -78,4 +78,14 @@ it("adds the declared pushed endpoint to metadata that has none, and marks it", 
   const response = await declarePushedEndpoint(http as never, new Request("https://ps.example/m"), "https://a.example/api/pdpp/par");
   assert.equal(response.headers.get("x-kit-declared-member"), "pushed_authorization_request_endpoint");
   assert.deepEqual(await response.json(), { issuer: "i", pushed_authorization_request_endpoint: "https://a.example/api/pdpp/par" });
+});
+
+it("lists a grant the listing gained before approval as issued while choices were open, then the final grant", () => {
+  const final = { grant_id: "g2", streams: [{ name: "s", fields: ["a"] }] };
+  const token = { status: 200, body: { authorization_details: [{ type: "t", grant: final }] } };
+  const journal = issuanceJournal([{ grant_id: "g1" }], [{ grant_id: "g1" }, { grant_id: "temp" }], token as never);
+  assert.deepEqual(journal?.map((event) => event.phase), ["choices-unresolved", "approved"]);
+  assert.equal(journal?.[1]?.grant, final);
+  assert.equal(issuanceJournal(undefined, [], token as never), undefined);
+  assert.equal(issuanceJournal([], [], { status: 400, body: {} } as never), undefined);
 });

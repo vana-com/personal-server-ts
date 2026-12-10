@@ -1401,6 +1401,48 @@ function ownerChoiceFor(choice: OwnerSelection, shown: AuthorizationReviewTerms)
   };
 }
 
+type GrantRow = { readonly grant_id: string; readonly client_id?: unknown; readonly [key: string]: unknown };
+
+/** The owner's grants as GET /pdpp/v1/grants lists them (a read of the product's own listing; nothing is written). */
+async function ownerGrantRows(config: VanaFamilyConfig, http: Fetch): Promise<readonly GrantRow[]> {
+  const response = await http(`${config.baseUrl}/pdpp/v1/grants`, {
+    headers: { authorization: `Bearer ${await ownerBearer(config, http, FIXTURE.source)}` },
+  });
+  const body = (await response.json().catch(() => undefined)) as { grants?: unknown } | undefined;
+  if (!(response.ok && Array.isArray(body?.grants))) {
+    throw new Error(`The owner's grant listing answered HTTP ${response.status}`);
+  }
+  return body.grants.filter(
+    (row): row is GrantRow => typeof row === "object" && row !== null && typeof (row as GrantRow).grant_id === "string"
+  );
+}
+
+/**
+ * The grants issued for one transaction as the run observed them: any grant in the owner's listing at approval time that
+ * the listing did not hold when the transaction opened (issued while the choices were open), then the final grant the
+ * token response carries. It is two reads of the product's own listing around the approval, not a journal the product
+ * keeps; a grant made and ended between the reads would not appear. Undefined when either read was not made or the
+ * token response carried no grant.
+ */
+export function issuanceJournal(
+  before: readonly GrantRow[] | undefined,
+  atApproval: readonly GrantRow[] | undefined,
+  token: SelectionOutcome
+): SelectionDecision["issuance"] | undefined {
+  const details = (token.body as { authorization_details?: unknown } | undefined)?.authorization_details;
+  const final = Array.isArray(details) && details.length === 1 ? (details[0] as { grant?: unknown } | null)?.grant : undefined;
+  if (!(before && atApproval && typeof final === "object" && final !== null)) {
+    return;
+  }
+  const known = new Set(before.map((row) => row.grant_id));
+  return [
+    ...atApproval
+      .filter((row) => !known.has(row.grant_id))
+      .map((row) => ({ phase: "choices-unresolved" as const, grant: row })),
+    { phase: "approved" as const, grant: final },
+  ];
+}
+
 /**
  * A decision that ended in a redirect to the client with no code is reported as it was observed (RFC 6749 4.1.2.1): the
  * redirect's status, the Location, and the `error` and `error_description` read from that Location. Nothing is invented:
@@ -1512,6 +1554,9 @@ export function vanaSelectionFixture(
         if (opened.status !== 201 || typeof sessionId !== "string") {
           return { outcome };
         }
+        // The owner's grants before this transaction's approval: what exists then and is not in this list was issued while
+        // the owner's choices were still open.
+        const baseline = await ownerGrantRows(config, http).catch(() => undefined);
         // `choose` stops the case when the owner's choice would have to untick a control the page locks; `chooseOrLocked`
         // answers with those controls instead, for a case that decides what a locked control means.
         const chooseWith =
@@ -1575,6 +1620,8 @@ export function vanaSelectionFixture(
                 ...(reviewsWithoutExplanation.has(review) ? { openDisclosureExplanation: null } : {}),
 
                 approve: async (): Promise<SelectionDecision | null> => {
+                  // The owner's grants as they stand with the choices made and the approval not yet given.
+                  const beforeApproval = baseline ? await ownerGrantRows(config, http).catch(() => undefined) : undefined;
                   const approved = await decidingRun(() => review.finish("approve", review.revision)).catch((error: unknown) => {
                     const refusal = typeof error === "object" && error !== null ? ownerPageRefusals.get(error) : undefined;
                     if (refusal) {
@@ -1610,12 +1657,38 @@ export function vanaSelectionFixture(
                       code_verifier: verifier,
                     }).toString(),
                   });
+                  const issued = await outcomeOf(token, {
+                    method: "POST",
+                    url: `${config.baseUrl}/pdpp/v1/token`,
+                    headerNames: ["content-type"],
+                  });
+                  const refreshToken = (issued.body as { refresh_token?: unknown } | undefined)?.refresh_token;
+                  const journal = issuanceJournal(baseline, beforeApproval, issued);
                   return {
-                    outcome: await outcomeOf(token, {
-                      method: "POST",
-                      url: `${config.baseUrl}/pdpp/v1/token`,
-                      headerNames: ["content-type"],
-                    }),
+                    outcome: issued,
+                    ...(journal ? { issuance: journal } : {}),
+                    // The ordinary refresh of this grant through the token endpoint, as a client sends it; nothing else is claimed.
+                    ...(issued.status === 200 && typeof refreshToken === "string"
+                      ? {
+                          refresh: async () =>
+                            outcomeOf(
+                              await http(`${config.baseUrl}/pdpp/v1/token`, {
+                                method: "POST",
+                                headers: { "content-type": "application/x-www-form-urlencoded" },
+                                body: new URLSearchParams({
+                                  grant_type: "refresh_token",
+                                  refresh_token: refreshToken,
+                                  client_id: askedClientId,
+                                }).toString(),
+                              }),
+                              {
+                                method: "POST",
+                                url: `${config.baseUrl}/pdpp/v1/token`,
+                                headerNames: ["content-type"],
+                              }
+                            ),
+                        }
+                      : {}),
                   };
                 },
               },
