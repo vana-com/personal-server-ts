@@ -40,7 +40,7 @@ async function ownerRead(config: DeclarationReaderConfig, source: string) {
     return body;
   };
   /** The source kind and revision of the declaration the Authorization Server holds, from an owner review that is never approved. */
-  const review = async (): Promise<{ kind?: string; version?: string }> => {
+  const review = async (): Promise<{ kind?: string; version?: string; answered?: string }> => {
     const opened = await config.http(`${config.baseUrl}/pdpp/v1/authorize`, {
       method: "POST",
       headers: { ...headers, "content-type": "application/json" },
@@ -62,12 +62,13 @@ async function ownerRead(config: DeclarationReaderConfig, source: string) {
       }),
     });
     const session = object(await opened.json().catch(() => undefined))?.session_id;
-    if (opened.status !== 201 || typeof session !== "string") return {};
+    if (opened.status !== 201 || typeof session !== "string") return { answered: `authorize ${opened.status}` };
     const reviewed = await config.http(`${config.baseUrl}/pdpp/v1/authorize/${encodeURIComponent(session)}/review`, { headers });
     const data = object(object(object(await reviewed.json().catch(() => undefined))?.review)?.data);
     const kind = object(data?.source)?.kind;
     const version = data?.source_declaration_version;
     return {
+      answered: `authorize ${opened.status}, review ${reviewed.status}`,
       ...(typeof kind === "string" ? { kind } : {}),
       ...(typeof version === "string" ? { version } : {}),
     };
@@ -96,10 +97,13 @@ export function vanaDeclarationReader(config: DeclarationReaderConfig) {
     }
     const read = await ownerRead(config, source);
     const metadata = await read.metadata(FIXTURE.stream);
-    const { kind, version } = await read.review();
+    const { kind, version, answered } = await read.review();
+    if (kind === undefined || version === undefined) {
+      throw stop.control("declarations.read", `An owner review of the fixture source that names its source kind and declaration revision (${answered})`);
+    }
     return {
-      source: { id: source, ...(kind === undefined ? {} : { kind }) },
-      ...(version === undefined ? {} : { declaration_version: version }),
+      source: { id: source, kind },
+      declaration_version: version,
       streams: [{ name: FIXTURE.stream, views: metadata.views ?? [] }],
     };
   };
@@ -124,7 +128,10 @@ export function vanaTwoStreamFloorReader(config: DeclarationReaderConfig) {
         required: strings(object(metadata.schema)?.required),
       });
     }
-    const { version } = await read.review();
-    return version === undefined ? null : { source: FIXTURE.source, revision: version, streams };
+    const { version, answered } = await read.review();
+    if (version === undefined) {
+      throw stop.control("declarations.read", `An owner review of the fixture source that names its declaration revision (${answered})`);
+    }
+    return { source: FIXTURE.source, revision: version, streams };
   };
 }
