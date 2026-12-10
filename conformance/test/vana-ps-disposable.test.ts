@@ -203,3 +203,11 @@ test("AS-13a runs on the disposable server, with one source-level view per sort 
     ]
   );
 });
+
+test("the two RS-32 field-refusal cases run on the disposable server, restarted after their publishes", async () => {
+  const { DISPOSABLE_DECLARATION_CASES, DISPOSABLE_NO_RESTART_CASES } = await import("../src/vana-ps-disposable.ts");
+  for (const id of ["RS-32/staged-current-schema-does-not-affect-denial", "RS-32/field-denial-precedes-source-schema-and-record-reads"]) {
+    assert.ok(DISPOSABLE_DECLARATION_CASES.has(id));
+    assert.equal(DISPOSABLE_NO_RESTART_CASES.has(id), false);
+  }
+});

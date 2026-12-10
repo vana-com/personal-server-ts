@@ -77,6 +77,9 @@ export const DISPOSABLE_DECLARATION_CASES: ReadonlySet<string> = new Set([
   "AS-13a/authorization-family-resolved-views-and-frozen-sort",
   "8.L2014c/owner-list-follows-remaining-bindings",
   "RS-23b/client-and-owner-reference-visibility-at-sync-horizons",
+  // The field-refusal cases publish a declaration that drops a denied field and read what the server serves after it.
+  "RS-32/staged-current-schema-does-not-affect-denial",
+  "RS-32/field-denial-precedes-source-schema-and-record-reads",
 ]);
 
 const urlOf = (input: Parameters<Fetch>[0]): string =>
