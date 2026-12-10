@@ -34,6 +34,7 @@ import {
   PDPP_VERSION_HEADER,
   ProductAnswer,
   recordProductExchange,
+  SELECTION_FIXTURE as FIXTURE,
   type SentParameters,
   stop,
 } from "@pdpp/conformance-suite";
@@ -425,7 +426,8 @@ function jsonOwnerReview(config: VanaFamilyConfig, http: Fetch, sessions: Sessio
       throw stop.control("owner-review.representatives", "Authorized and unauthorized representative sessions");
     }
     const reviewUrl = new URL(location);
-    const owner = await ownerBearer(config, http, sessions.get(sessionOf(reviewUrl))?.source ?? config.sourceId);
+    const reviewedSource = sessions.get(sessionOf(reviewUrl))?.source ?? config.sourceId;
+    const owner = await ownerBearer(config, http, reviewedSource);
     const sessionUrl = reviewUrl.href.replace(REVIEW_SUFFIX, "");
     const headers = ownerHeadersFor(reviewUrl, config.account, owner);
     // The review is a product call: a refusal goes to the suite as the answer of `authorization.review`, which
@@ -457,10 +459,16 @@ function jsonOwnerReview(config: VanaFamilyConfig, http: Fetch, sessions: Sessio
     }
     const shown = vanaReviewTerms(review);
     const choicesBody = ownerChoiceBody(narrowing);
-    const decide = (path: "approve" | "deny", body: Json) =>
+    // The decision carries an owner token minted for the reviewed source when the owner decides: a token minted at
+    // review time stops being scoped to the source once the owner removes the reviewed connection, and the server
+    // then refuses the approval for the token, not for the change the owner made.
+    const decide = async (path: "approve" | "deny", body: Json) =>
       http(`${sessionUrl}/${path}`, {
         method: "POST",
-        headers: { ...headers, "content-type": "application/json" },
+        headers: {
+          ...ownerHeadersFor(reviewUrl, config.account, await ownerBearer(config, http, reviewedSource)),
+          "content-type": "application/json",
+        },
         redirect: "manual",
         body: JSON.stringify(body),
       }).then(asRedirect);
@@ -936,6 +944,17 @@ function authorizationFamily(
     controls,
     ...(config.otherClientId ? { otherClient: { id: config.otherClientId, redirectUri: config.redirectUri } } : {}),
     introspect: introspector(config, http, sessions),
+    // A client's token reads the stream's records; the owner's token for the fixture source reads the same stream.
+    instanceRecords: {
+      client: (token, stream) =>
+        http(`${config.baseUrl}/v1/streams/${encodeURIComponent(stream)}/records`, {
+          headers: { authorization: `Bearer ${token}` },
+        }),
+      owner: async (stream) =>
+        http(`${config.baseUrl}/v1/streams/${encodeURIComponent(stream)}/records`, {
+          headers: { authorization: `Bearer ${await ownerBearer(config, http, FIXTURE.source)}` },
+        }),
+    },
     metadataUrl: `${config.baseUrl}${METADATA_PATH}`,
     narrowing: vanaNarrowing(ownerEndingRoutes(config, http, sessions)),
     request: (request) => {
