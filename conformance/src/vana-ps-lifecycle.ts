@@ -24,7 +24,7 @@ import type {
 } from "@pdpp/conformance-suite";
 import { pdppRequest, ProductAnswer, requestCore, stop } from "@pdpp/conformance-suite";
 import { VanaPsAdapter, type VanaPsConfig } from "./vana-ps-adapter.ts";
-import { vanaOwnerHistory } from "./vana-ps-owner-history-ending.ts";
+import { vanaOwnerHistory as vanaProgrammaticEndingHistory } from "./vana-ps-owner-history-ending.ts";
 import { launchVanaClockProcess, type VanaClockProcess } from "./vana-ps-clock-process.ts";
 import { grantLifetimeBoot, REAL_GRANT_LIFETIME_LIMIT_SECONDS } from "./vana-ps-lifetime-boot.ts";
 import { classifyLifecycleRequest } from "./vana-ps-lifecycle-hold.ts";
@@ -33,6 +33,7 @@ import { vanaLifecycleSeed, vanaOwnerNarrowing } from "./vana-w4-build-a.ts";
 import { stageSingleUseCode, storeSnapshotMembers } from "./vana-ps-store-restore-hook.ts";
 import { vanaDeclaredControls } from "./vana-ctlchan.ts";
 import { vanaErasureEvidence } from "./vana-w3-tail2.ts";
+import { vanaOwnerHistory } from "./vana-w5-hist.ts";
 
 const MISSING_BOOT = "A separate, launcher-built Personal Server with its own state and IPC. This launch did not supply the disposable boot.";
 const REAL_CLOCK = "The disposable Personal Server runs on the product's real clock; the kit does not move it.";
@@ -191,6 +192,7 @@ function fixtureFor(process: VanaClockProcess, config: VanaPsConfig & { readonly
     get ownerBootstrapToken() { return process.ownerBootstrapToken; },
     redirectUri: process.redirectUri,
     sourceId: process.sourceId,
+    captureTokenExchanges: true,
     capabilities: config.capabilities,
     roles: config.roles,
     streams: [stream],
@@ -247,15 +249,9 @@ function fixtureFor(process: VanaClockProcess, config: VanaPsConfig & { readonly
    * The owner's ordinary authorization request, carried as far as the server takes it: authorize, review,
    * approve, exchange the code. A refusal at any step is the answer returned, unchanged.
    */
-  const authorize = async (details: readonly Readonly<Record<string, unknown>>[]) => {
+  const authorizeResponse = async (details: readonly Readonly<Record<string, unknown>>[]): Promise<PdppResponse> => {
     const owner = await adapter.ownerToken();
     if (!owner) throw stop.fixture("disposable-lifecycle-owner", "An owner token for the synthetic source of the separate server");
-    const answer = (response: PdppResponse): {
-      readonly status: number;
-      readonly body: unknown;
-      readonly request?: CapturedRequest;
-    } => ({ status: response.status, body: response.json, request: response.evidence.request });
-
     const opened = await pdppRequest(process.baseUrl, "/pdpp/v1/authorize", {
       method: "POST",
       token: owner,
@@ -270,11 +266,11 @@ function fixtureFor(process: VanaClockProcess, config: VanaPsConfig & { readonly
       }),
     });
     const sessionId = object(opened.json).session_id;
-    if (opened.status !== 201 || typeof sessionId !== "string") return answer(opened);
+    if (opened.status !== 201 || typeof sessionId !== "string") return opened;
     const session = encodeURIComponent(sessionId);
 
     const reviewed = await pdppRequest(process.baseUrl, `/pdpp/v1/authorize/${session}/review`, { token: owner });
-    if (reviewed.status !== 200) return answer(reviewed);
+    if (reviewed.status !== 200) return reviewed;
     const review = object(reviewed.json);
     const digest = object(review.review ?? review.recovery).review_digest;
 
@@ -286,21 +282,28 @@ function fixtureFor(process: VanaClockProcess, config: VanaPsConfig & { readonly
     });
     const redirect = object(approved.json).redirect_uri;
     const code = typeof redirect === "string" ? new URL(redirect).searchParams.get("code") : null;
-    if (approved.status !== 200 || !code) return answer(approved);
+    if (approved.status !== 200 || !code) return approved;
 
-    return answer(
-      await pdppRequest(process.baseUrl, "/pdpp/v1/token", {
-        method: "POST",
-        headers: FORM,
-        body: new URLSearchParams({
-          grant_type: "authorization_code",
-          code,
-          client_id: process.clientId,
-          redirect_uri: process.redirectUri,
-          code_verifier: PKCE_VERIFIER,
-        }).toString(),
-      })
-    );
+    return await pdppRequest(process.baseUrl, "/pdpp/v1/token", {
+      method: "POST",
+      headers: FORM,
+      body: new URLSearchParams({
+        grant_type: "authorization_code",
+        code,
+        client_id: process.clientId,
+        redirect_uri: process.redirectUri,
+        code_verifier: PKCE_VERIFIER,
+      }).toString(),
+    });
+  };
+
+  const authorize = async (details: readonly Readonly<Record<string, unknown>>[]): Promise<{
+    readonly status: number;
+    readonly body: unknown;
+    readonly request?: CapturedRequest;
+  }> => {
+    const response = await authorizeResponse(details);
+    return { status: response.status, body: response.json, request: response.evidence.request };
   };
 
   /** One grant's row of the owner's review, read from the routes the owner's own app reads. */
@@ -431,7 +434,8 @@ function fixtureFor(process: VanaClockProcess, config: VanaPsConfig & { readonly
       }
       const requestedAt = Date.now();
       await seedOnce();
-      const issued = await (issuingClient === process.clientId ? adapter : adapterFor(issuingClient)).issueGrant({
+      const issuer = issuingClient === process.clientId ? adapter : adapterFor(issuingClient);
+      const issued = await issuer.issueGrant({
         streams: [{ name: stream.name, fields: options.fields ?? stream.fields }],
         ...(options.accessMode && { accessMode: options.accessMode }),
         ...(options.retentionDays !== undefined && {
@@ -474,6 +478,8 @@ function fixtureFor(process: VanaClockProcess, config: VanaPsConfig & { readonly
         `Independent grant and token lifetime controls. The server sets one grant lifetime and one access-token lifetime in its own configuration (grant ends ${expires}, token ends ${new Date(inspection.exp * 1000).toISOString()}); the request asked for other times.`
       );
 
+      // The token endpoint's own reply to the code exchange, as the suite recorded it.
+      const issuanceCapture = issuer.tokenExchangeOf(issued.accessToken);
       roster.bind(issued.accessToken, issuingClient);
       roster.bind(typeof token.refresh_token === "string" ? token.refresh_token : undefined, issuingClient);
       return {
@@ -487,6 +493,7 @@ function fixtureFor(process: VanaClockProcess, config: VanaPsConfig & { readonly
         ...(issued.tokenRequest && { tokenRequest: issued.tokenRequest }),
         ...(Array.isArray(fields) && fields.every((field) => typeof field === "string") && { fields }),
         ...(typeof token.refresh_token === "string" && { refreshToken: token.refresh_token }),
+        ...(issuanceCapture && { issuanceCapture }),
       };
     },
     introspect: async (token) => (await adapter.coLocatedIntrospect(token))?.json,
@@ -661,16 +668,17 @@ function fixtureFor(process: VanaClockProcess, config: VanaPsConfig & { readonly
         ...(options?.mixed ? [detail] : []),
       ]);
     },
+    // The same recovery, with the token endpoint's own reply to the exchange as the suite recorded it.
+    recoverWithCapture: async (clientId, grants) => {
+      sameClient("lifecycleDeployment.recover.client", clientId);
+      return await authorizeResponse([{ type: LIFECYCLE_RECOVERY_TYPE, grant_ids: [...grants] }]);
+    },
     // The owner's own review screens: the affected set and the grant list, or the decommission list.
     ownerReview: async (action, grantIds) => {
       if (action === "security")
         throw stop.control("lifecycleDeployment.open.securityRevoke", "The server serves no owner route that ends a grant for security, so there is no security review to read.");
       return { grants: action === "decommission" ? await decommissionRows(grantIds) : await ownerRows(action, grantIds) };
     },
-    // ownerHistory: the ordinary read and the owner's programmatic ending route only; the rest is a Vana action
-    // (see vana-ps-owner-history-ending.ts). The product history endpoint reports currency and pending
-    // actions, not an independent per-grant instruction ledger or a security-ending view.
-    ownerHistory: vanaOwnerHistory({ baseUrl: process.baseUrl, ownerToken: () => adapter.ownerToken(), stream: stream.name }),
     // Operator controls: stop, replace the whole data directory with a whole backup taken while stopped, start (vana-ps-store-restore-hook.ts).
     ...storeSnapshotMembers(process),
     stageSingleUseCode: stageSingleUseCode({
@@ -683,8 +691,32 @@ function fixtureFor(process: VanaClockProcess, config: VanaPsConfig & { readonly
       pkce: { verifier: PKCE_VERIFIER, challenge: PKCE_CHALLENGE },
     }),
   };
+  // The owner-history readback (vana-w5-hist.ts) and the owner's programmatic ending route (vana-ps-owner-history-ending.ts).
+  // Each field keeps the module that computed it: the ending surfaces are listed together (programmatic, then the
+  // interactive review and ending), the read, erasure view and stops are vana-w5-hist.ts's, and the endpoint captures merge.
+  const history = vanaOwnerHistory({
+    baseUrl: process.baseUrl,
+    stream: stream.name,
+    clientId: process.clientId,
+    ...(config.otherClientId !== undefined && { otherClientId: config.otherClientId }),
+    ...(fixture.disableToken && { disableToken: fixture.disableToken }),
+    introspect: async (token) => await adapter.coLocatedIntrospect(token),
+    ownerGet,
+    ownerPost,
+  });
+  const programmatic = vanaProgrammaticEndingHistory({
+    baseUrl: process.baseUrl,
+    ownerToken: () => adapter.ownerToken(),
+    stream: stream.name,
+  });
+  const ownerHistory = {
+    ...history,
+    captures: { ...history.captures, endpoints: { ...programmatic.captures?.endpoints, ...history.captures?.endpoints } },
+    endingSurfaces: [...programmatic.endingSurfaces, ...history.endingSurfaces],
+  };
   return {
     ...fixture,
+    ownerHistory,
     ...vanaOwnerNarrowing({ fields: stream.fields, ownerPost, issue: (o) => fixture.issue(o) }),
     ...vanaDeclaredControls(process, fixture),
   };
