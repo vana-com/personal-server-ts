@@ -38,6 +38,7 @@ import { vanaTimeRevision } from "./vana-ps-decl-ops.ts";
 import { W4_OWNER_VIEW, vanaViewRevision, w4OwnerViews } from "./vana-w4-build-a.ts";
 import { vanaOwnerOrder, vanaOwnerQueryViews } from "./vana-ps-owner-query.ts";
 import { type OwnerBlobScope, vanaOwnerBlobScope } from "./vana-s-rsread.ts";
+import { type CrossSourceReference, vanaCrossSourceReference } from "./vana-s-secsrc.ts";
 import { vanaResourceIntrospection } from "./vana-ps-resources-b6.ts";
 import { vanaSubjectIdForGrant } from "./vana-ps-subject-binding.ts";
 import { requireOwnerToken, writeQuery } from "./vana-ps-owner.ts";
@@ -270,6 +271,9 @@ export function vanaResources(config: VanaResourcesConfig, http: Fetch = fetch):
   // Owner credentials restricted by connection and by source, for the owner blob scope case; minted again as they near expiry.
   const blobScopes = vanaOwnerBlobScope(config, http);
   let blobScope: OwnerBlobScope | undefined;
+  // A target in the seed source, the second independently identified source, for the cross-source reference case.
+  const crossSources = vanaCrossSourceReference(config, http);
+  let crossSource: CrossSourceReference | undefined;
 
   /** A value the family's `prepare` step sets; absent when that step did not complete. */
   const need = <T>(value: T | undefined, name: string): T => {
@@ -522,6 +526,10 @@ export function vanaResources(config: VanaResourcesConfig, http: Fetch = fetch):
           subject,
         })
       : undefined;
+    const localTarget = seeded
+      .initialRecords()
+      .find(({ instance_id, stream }) => instance_id === seeded.cast.instances.first && stream === seeded.cast.streams.related);
+    crossSource = localTarget ? await crossSources.fixture({ stream: localTarget.stream, id: localTarget.id }) : undefined;
     // The two instances the server stores: the owner's and the registered second one.
     const stored = [seeded.cast.instances.first, seeded.cast.instances.second];
     const fixture = seeded.initialRecords().filter(({ instance_id }) => stored.includes(instance_id));
@@ -878,6 +886,7 @@ export function vanaResources(config: VanaResourcesConfig, http: Fetch = fetch):
       ...(viewRevision ? { changeView: viewRevision.change } : {}),
       ...(order ? { order } : {}),
       ...(blobScope ? { blobScope } : {}),
+      ...(crossSource ? { crossSourceReference: crossSource } : {}),
     };
   };
 
