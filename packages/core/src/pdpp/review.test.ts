@@ -13,6 +13,7 @@ import {
 } from "./review.js";
 import {
   mayRenderRemoteLogo,
+  presentedRequesterIdentity,
   resolveRequesterIdentity,
   verifyClientIdDocument,
 } from "./client-metadata.js";
@@ -354,6 +355,49 @@ describe("§6 — requester identity precedence and trust signals", () => {
       },
     });
     expect(mayRenderRemoteLogo(verified)).toBe(true);
+  });
+
+  it("retains a logo only when it was presentable to the owner", () => {
+    const withLogo = (logo_uri: string) => ({
+      name: "Fixture Reader",
+      logo_uri,
+    });
+    // Approved by local registration but not verified: no logo was shown.
+    const approved = resolveRequesterIdentity({
+      client_id: "identity_approved",
+      registered: {
+        client_id: "identity_approved",
+        approved: true,
+        display: withLogo("https://logo.example.invalid/uncached.png"),
+      },
+    });
+    expect(presentedRequesterIdentity(approved).display?.logo_uri).toBe(
+      undefined,
+    );
+    expect(presentedRequesterIdentity(approved).display?.name).toBe(
+      "Fixture Reader",
+    );
+
+    const verifiedDoc = (logo: string) =>
+      resolveRequesterIdentity({
+        client_id: "https://app.example.com/id",
+        document: {
+          retrieved_from: "https://app.example.com/id",
+          client_id: "https://app.example.com/id",
+          display: withLogo(logo),
+          https: true,
+        },
+      });
+    // Verified, logo on the verified domain: shown, so retained.
+    expect(
+      presentedRequesterIdentity(verifiedDoc("https://app.example.com/l.png"))
+        .display?.logo_uri,
+    ).toBe("https://app.example.com/l.png");
+    // Verified, logo on another host: never shown, so not retained.
+    expect(
+      presentedRequesterIdentity(verifiedDoc("https://cdn.other.test/l.png"))
+        .display?.logo_uri,
+    ).toBeUndefined();
   });
 });
 
