@@ -117,6 +117,8 @@ async function openDocumentHost(tunnelCommand: string): Promise<DocumentHost> {
       close: closeAll,
     };
   } catch (error) {
+    // The caller turns a failure into "no hosted clients"; say why on stderr so a Not run is explained.
+    console.error(`[hosted-identity] the document tunnel did not open: ${error instanceof Error ? error.message : String(error)}`);
     await closeAll();
     throw error;
   }
