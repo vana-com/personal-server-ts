@@ -401,6 +401,20 @@ function fixtureFor(process: VanaClockProcess, config: VanaPsConfig & { readonly
   };
 
   const seedOnce = vanaLifecycleSeed({ baseUrl: () => process.baseUrl, ownerBootstrapToken: () => process.ownerBootstrapToken, http: fetch, sourceId: process.sourceId, stream: stream.name });
+  // The product's declared way to complete a recovery (packages/core/src/pdpp-http/pdpp-auth.ts:2622), as the owner
+  // calls it as the whole-server owner: every grant still active is ended with the disposition "keep". This is the separate server only, so the
+  // product's own product-data write and ended grants are its behaviour under observation; the measured server never
+  // receives this request. The route takes the whole-server owner, which on this server is the boot credential the
+  // owner token mint also takes (a source-scoped owner token is refused there).
+  const reestablishHistory = async () => {
+    const reply = await pdppRequest(process.baseUrl, "/pdpp/v1/owner/lifecycle/reestablish", {
+      method: "POST",
+      token: process.ownerBootstrapToken,
+      headers: JSON_BODY,
+      body: JSON.stringify({ disposition: "keep" }),
+    });
+    return { status: reply.status, body: reply.json, request: reply.evidence.request };
+  };
   const fixture: OwnerLifecycleFixture = {
     metadataUrl: `${process.baseUrl}/.well-known/oauth-authorization-server/pdpp/v1`,
     registeredRedirectUri: process.redirectUri,
@@ -603,21 +617,7 @@ function fixtureFor(process: VanaClockProcess, config: VanaPsConfig & { readonly
       const reply = await ownerGet("/pdpp/v1/owner/lifecycle/history");
       return { status: reply.status, body: reply.json, request: reply.evidence.request };
     },
-    // The product's declared way to complete a recovery (packages/core/src/pdpp-http/pdpp-auth.ts:2622), as the owner
-    // calls it as the whole-server owner: every grant still active is ended with the disposition "keep". This is the separate server only, so the
-    // product's own product-data write and ended grants are its behaviour under observation; the measured server never
-    // receives this request.
-    reestablishHistory: async () => {
-      // The route takes the whole-server owner, which on this server is the boot credential the owner token mint also
-      // takes (a source-scoped owner token is refused there: HTTP 401 INVALID_SIGNATURE, "Missing Web3Signed prefix").
-      const reply = await pdppRequest(process.baseUrl, "/pdpp/v1/owner/lifecycle/reestablish", {
-        method: "POST",
-        token: process.ownerBootstrapToken,
-        headers: JSON_BODY,
-        body: JSON.stringify({ disposition: "keep" }),
-      });
-      return { status: reply.status, body: reply.json, request: reply.evidence.request };
-    },
+    reestablishHistory,
     // The owner's ordinary request for a new grant, carried as far as the server takes it; the answer it ended on.
     issueAttempt: async () => {
       const reply = await authorizeResponse([detail]);
@@ -722,6 +722,9 @@ function fixtureFor(process: VanaClockProcess, config: VanaPsConfig & { readonly
       ownerToken: () => adapter.ownerToken(),
       detail,
       pkce: { verifier: PKCE_VERIFIER, challenge: PKCE_CHALLENGE },
+      // D1a: a second redemption after the database-only restore is judged after the owner's
+      // declared recovery, the same reestablishHistory the sibling restore cases use.
+      reestablish: reestablishHistory,
     }),
   };
   // The owner-history readback (vana-w5-hist.ts) and the owner's programmatic ending route (vana-ps-owner-history-ending.ts).

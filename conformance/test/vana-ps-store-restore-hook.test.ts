@@ -171,3 +171,47 @@ test("a review without its digest is not approved", async () => {
     }
   );
 });
+
+test("a second redemption after a restore is judged after the owner's recovery; the first is never retried", async () => {
+  const tokenAnswers = [
+    { status: 200, body: { access_token: "t", token_type: "Bearer" } },
+    { status: 503, body: { error: "temporarily_unavailable" } },
+    { status: 400, body: { error: "invalid_grant" } },
+  ];
+  let recoveries = 0;
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = (async (input: string | URL | Request) => {
+    const path = new URL(String(input)).pathname.replace(/\/authorize\/[^/]+\//u, "/authorize/{s}/");
+    const answer =
+      path === "/pdpp/v1/authorize"
+        ? { status: 201, body: { session_id: "s" } }
+        : path === "/pdpp/v1/authorize/{s}/review"
+          ? { status: 200, body: { review: { review_digest: "d" } } }
+          : path === "/pdpp/v1/authorize/{s}/approve"
+            ? { status: 200, body: { redirect_uri: "https://example.invalid/cb?code=abc" } }
+            : tokenAnswers.shift();
+    if (!answer) throw new Error(`unscripted ${path}`);
+    return new Response(JSON.stringify(answer.body), {
+      status: answer.status,
+      headers: { "content-type": "application/json" },
+    });
+  }) as typeof fetch;
+  try {
+    const redeem = await stageSingleUseCode({
+      ...deps(() => Promise.resolve("owner")),
+      reestablish: async () => {
+        recoveries += 1;
+        return { status: 200 };
+      },
+    })();
+    assert.ok(redeem);
+    assert.equal((await redeem()).status, 200);
+    assert.equal(recoveries, 0);
+    const second = await redeem();
+    assert.equal(recoveries, 1);
+    assert.equal(second.status, 400);
+    assert.deepEqual(second.body, { error: "invalid_grant" });
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});

@@ -78,6 +78,12 @@ interface StagingDeps {
   readonly ownerToken: () => Promise<string | null>;
   readonly detail: Readonly<Record<string, unknown>>;
   readonly pkce: { readonly verifier: string; readonly challenge: string };
+  /**
+   * The owner's declared recovery after a database-only restore (reestablishHistory in
+   * vana-ps-lifecycle.ts): ends every still-active grant with disposition "keep" and makes the
+   * history current again. Optional so a staging-only caller keeps the plain exchange.
+   */
+  readonly reestablish?: () => Promise<{ readonly status: number }>;
 }
 
 type IssuanceAttempt = NonNullable<Awaited<ReturnType<NonNullable<LifecycleFixture["stageSingleUseCode"]>>>>;
@@ -93,6 +99,14 @@ function object(value: unknown): Record<string, unknown> {
  * before the code is exchanged. The returned attempt is the ordinary code exchange. A refusal, an error or a
  * malformed answer at any step is thrown as the server's answer (status and body); null only when the kit has no
  * owner token.
+ *
+ * A second exchange after a successful first one is the D1a probe: the snapshot taken before the first
+ * redemption is restored database-only, so the history is behind its anchor and the token endpoint answers
+ * 503 temporarily_unavailable, issuing nothing (packages/core/src/pdpp/tokens.ts, redeemAuthorizationCode).
+ * That fail-closed answer alone does not judge a second redemption. The owner's declared recovery for that
+ * restore is re-establishing the history, which ends every still-active grant; the probe therefore performs
+ * that recovery once and exchanges the same code again, returning the product's own answer to the retry.
+ * The first exchange is never recovered or retried, and a failed recovery returns the original 503.
  */
 export function stageSingleUseCode(deps: StagingDeps): NonNullable<LifecycleFixture["stageSingleUseCode"]> {
   return async (): Promise<IssuanceAttempt | null> => {
@@ -133,7 +147,8 @@ export function stageSingleUseCode(deps: StagingDeps): NonNullable<LifecycleFixt
     const redirect = object(approved.json).redirect_uri;
     const code = approved.status === 200 && typeof redirect === "string" ? new URL(redirect).searchParams.get("code") : null;
     if (!code) throw answer("authorization.approve", approved);
-    return async () => {
+    let redeemed = false;
+    const exchange = async () => {
       const reply = await pdppRequest(deps.baseUrl, "/pdpp/v1/token", {
         method: "POST",
         headers: { "content-type": "application/x-www-form-urlencoded" },
@@ -147,6 +162,20 @@ export function stageSingleUseCode(deps: StagingDeps): NonNullable<LifecycleFixt
       });
       const request: CapturedRequest = reply.evidence.request;
       return { status: reply.status, body: reply.json, request };
+    };
+    return async () => {
+      let reply = await exchange();
+      if (
+        redeemed &&
+        reply.status === 503 &&
+        object(reply.body).error === "temporarily_unavailable" &&
+        deps.reestablish
+      ) {
+        const recovery = await deps.reestablish();
+        if (recovery.status === 200) reply = await exchange();
+      }
+      if (reply.status === 200) redeemed = true;
+      return reply;
     };
   };
 }
