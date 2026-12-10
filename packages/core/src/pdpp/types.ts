@@ -402,6 +402,10 @@ export interface DeclaredStream {
   schema?: Record<string, unknown>;
   /** Declared selection capabilities, e.g. `{ fields: true, resources: false }`. */
   selection?: Record<string, unknown>;
+  /** Declared query capabilities (§5), e.g. range filters per field. */
+  query?: Record<string, unknown>;
+  /** Declared relationships to other streams (§5), carried verbatim. */
+  relationships?: unknown[];
 }
 
 export interface DeclaredView {
