@@ -779,6 +779,35 @@ function clientIntrospector(config: VanaFamilyConfig, http: Fetch) {
   };
 }
 
+/**
+ * The RS-only binding from each client handle a freshly issued client token holds to the instance the server stores,
+ * read from the server's owner-authenticated introspection of that token (`pdpp_instance_bindings`, Core 2002): the
+ * server's own statement for this grant, client, source and stream, never copied from the fixture. An answer with no
+ * bindings (inactive token, refused introspection) supplies none, and the cases that need one say so.
+ */
+export async function instanceBindingsOf(
+  introspectToken: (token: string) => Promise<unknown>,
+  clientId: string,
+  issued: SelectionOutcome
+): Promise<NonNullable<SelectionDecision["instanceBindings"]>> {
+  const accessToken = text(object(issued.body).access_token);
+  if (issued.status !== 200 || accessToken === undefined) {
+    return [];
+  }
+  const answer = object(await decidingRun(() => introspectToken(accessToken)).catch(() => undefined));
+  const grantId = text(answer.grant_id);
+  if (answer.active !== true || grantId === undefined || text(answer.client_id) !== clientId) {
+    return [];
+  }
+  return rows(answer.pdpp_instance_bindings).flatMap((row) => {
+    const { source_id, stream, instance_id, rs_instance } = object(row);
+    const [sourceId, streamName, clientHandle, ownerInstanceId] = [source_id, stream, instance_id, rs_instance].map(text);
+    return sourceId && streamName && clientHandle && ownerInstanceId
+      ? [{ authority: "rs-enforcement" as const, clientHandle, clientId, grantId, ownerInstanceId, sourceId, stream: streamName }]
+      : [];
+  });
+}
+
 async function approveTokenRequest(
   config: VanaFamilyConfig,
   http: Fetch,
@@ -1358,6 +1387,7 @@ export function vanaSelectionFixture(
           authorization_details: details,
           ...(options?.clientDisplay ? { client_display: options.clientDisplay } : {}),
         });
+        const introspectToken = introspector(config, http, sessions);
         const outcome = await outcomeOf(opened, {
           method: "POST",
           url: `${config.baseUrl}/pdpp/v1/authorize`,
@@ -1454,13 +1484,13 @@ export function vanaSelectionFixture(
                       code_verifier: verifier,
                     }).toString(),
                   });
-                  return {
-                    outcome: await outcomeOf(token, {
-                      method: "POST",
-                      url: `${config.baseUrl}/pdpp/v1/token`,
-                      headerNames: ["content-type"],
-                    }),
-                  };
+                  const issued = await outcomeOf(token, {
+                    method: "POST",
+                    url: `${config.baseUrl}/pdpp/v1/token`,
+                    headerNames: ["content-type"],
+                  });
+                  const instanceBindings = await instanceBindingsOf(introspectToken, askedClientId, issued);
+                  return { outcome: issued, ...(instanceBindings.length > 0 ? { instanceBindings } : {}) };
                 },
               },
             };
