@@ -38,7 +38,6 @@ interface StoppableProcess {
 
 export interface DatabaseOnlyDeps {
   readonly ownerGet: (path: string) => Promise<PdppResponse>;
-  readonly ownerPost: (path: string, body: Readonly<Record<string, unknown>>) => Promise<PdppResponse>;
   readonly process: StoppableProcess;
 }
 
@@ -50,8 +49,8 @@ const sha256 = async (path: string): Promise<string> => {
   }
 };
 
-/** The backup sits next to the data directory, never inside it. */
-const backupDir = (stateDir: string): string => `${stateDir}.db-only-backup`;
+/** Copies sit next to the data directory, never inside it. */
+const backupRoot = (stateDir: string): string => `${stateDir}.db-only-backup`;
 const DATABASE_FILES = [STORE_FILE, ...SIDECARS] as const;
 
 /** Copy a file if it exists, otherwise make sure no copy of it stays at the destination. */
@@ -62,10 +61,11 @@ async function copyOrClear(from: string, to: string): Promise<void> {
 
 export function vanaDatabaseOnlyRestore(deps: DatabaseOnlyDeps): DatabaseOnlyRestore {
   const history = () => deps.ownerGet("/pdpp/v1/owner/lifecycle/history");
-  let backupTaken = false;
+  const taken: string[] = [];
 
   const step = async (
     action: DatabaseOnlyStep["action"],
+    backup: string,
     whileStopped: (stateDir: string) => Promise<Record<string, string>>
   ): Promise<DatabaseOnlyStep> => {
     let stoppedAt = 0;
@@ -75,7 +75,7 @@ export function vanaDatabaseOnlyRestore(deps: DatabaseOnlyDeps): DatabaseOnlyRes
       digests = await whileStopped(stateDir);
     });
     const startedAt = Date.now();
-    return { action, bootAnswer: await history(), digests, startedAt, stoppedAt };
+    return { action, backup, bootAnswer: await history(), digests, startedAt, stoppedAt };
   };
 
   const digestsOf = async (dir: string, suffix = ""): Promise<Record<string, string>> =>
@@ -85,24 +85,25 @@ export function vanaDatabaseOnlyRestore(deps: DatabaseOnlyDeps): DatabaseOnlyRes
     name: "database-only",
     declaredBy: DATABASE_ONLY_DECLARED_BY,
     history,
-    reestablish: () => deps.ownerPost("/pdpp/v1/owner/lifecycle/reestablish", { disposition: "keep" }),
-    snapshot: () =>
-      step("snapshot", async (stateDir) => {
-        const saved = backupDir(stateDir);
-        await rm(saved, { recursive: true, force: true });
+    snapshot: () => {
+      const id = `copy-${taken.length + 1}`;
+      return step("snapshot", id, async (stateDir) => {
+        const saved = join(backupRoot(stateDir), id);
         await mkdir(saved, { recursive: true });
         for (const name of DATABASE_FILES) await copyOrClear(join(stateDir, name), join(saved, name));
-        backupTaken = true;
+        taken.push(id);
         return {
           ...(await digestsOf(stateDir, " live")),
           ...(await digestsOf(saved, " backup")),
           anchor: await sha256(join(stateDir, ANCHOR_FILE)),
         };
-      }),
-    restore: () =>
-      step("restore", async (stateDir) => {
-        if (!backupTaken) throw new Error("No database-only snapshot was taken from this disposable server");
-        const saved = backupDir(stateDir);
+      });
+    },
+    restore: (named) => {
+      const id = named ?? taken.at(-1);
+      if (id === undefined || !taken.includes(id)) throw new Error("No such database-only snapshot was taken from this disposable server");
+      return step("restore", id, async (stateDir) => {
+        const saved = join(backupRoot(stateDir), id);
         const anchor = join(stateDir, ANCHOR_FILE);
         const before = { ...(await digestsOf(stateDir, " live before")), anchorBefore: await sha256(anchor) };
         for (const name of DATABASE_FILES) await copyOrClear(join(saved, name), join(stateDir, name));
@@ -112,6 +113,7 @@ export function vanaDatabaseOnlyRestore(deps: DatabaseOnlyDeps): DatabaseOnlyRes
           ...(await digestsOf(stateDir, " live after")),
           anchorAfter: await sha256(anchor),
         };
-      }),
+      });
+    },
   };
 }

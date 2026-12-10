@@ -27,10 +27,6 @@ async function server() {
         events.push(`get ${path}`);
         return reply;
       },
-      ownerPost: async (path, body) => {
-        events.push(`post ${path} ${JSON.stringify(body)}`);
-        return reply;
-      },
       process: {
         restart: async (whileStopped) => {
           events.push("stop");
@@ -101,18 +97,27 @@ test("a restore with no snapshot is refused before anything is copied", async ()
   const s = await server();
   try {
     await writeFile(join(s.dir, "pdpp-auth.db"), "live");
-    await assert.rejects(() => s.control.restore(), /No database-only snapshot/u);
+    assert.throws(() => s.control.restore(), /No such database-only snapshot/u);
     assert.equal(await readFile(join(s.dir, "pdpp-auth.db"), "utf8"), "live");
   } finally {
     await s.done();
   }
 });
 
-test("re-establishing is the owner's ordinary POST", async () => {
+test("a named earlier copy can be put back after a later one, and an unknown copy is refused", async () => {
   const s = await server();
   try {
-    await s.control.reestablish();
-    assert.deepEqual(s.events, ['post /pdpp/v1/owner/lifecycle/reestablish {"disposition":"keep"}']);
+    await writeFile(join(s.dir, "pdpp-auth.db"), "one");
+    const first = await s.control.snapshot();
+    await writeFile(join(s.dir, "pdpp-auth.db"), "two");
+    const second = await s.control.snapshot();
+    assert.notEqual(first.backup, second.backup);
+    await s.control.restore(first.backup);
+    assert.equal(await readFile(join(s.dir, "pdpp-auth.db"), "utf8"), "one");
+    const back = await s.control.restore(second.backup);
+    assert.equal(back.backup, second.backup);
+    assert.equal(await readFile(join(s.dir, "pdpp-auth.db"), "utf8"), "two");
+    assert.throws(() => s.control.restore("copy-9"), /No such database-only snapshot/u);
     assert.equal(s.control.name, "database-only");
   } finally {
     await s.done();
