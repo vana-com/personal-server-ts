@@ -550,7 +550,16 @@ export class OwnerPage {
     let decisionClicked = false;
     /** The owner's last approve or deny request the page sent: the request a page-shown refusal came on. */
     let decisionRequest: AnsweredRequest | undefined;
+    /** Every request to the product the page made after the owner clicked, with its answer: kept beside the review. */
+    const afterClick: { answer?: { body: string; status: number }; request: AnsweredRequest }[] = [];
+    const sentAfterClick = new Map<unknown, AnsweredRequest>();
     page.on("request", (sent) => {
+      if (decisionClicked && /^\/(?:api|pdpp)\//u.test(new URL(sent.url()).pathname)) {
+        const body = redactedBody(sent.postData?.());
+        const kept = { method: sent.method(), url: sent.url(), headerNames: Object.keys(sent.headers()), ...(body ? { body } : {}) };
+        sentAfterClick.set(sent, kept);
+        afterClick.push({ request: kept });
+      }
       if (sent.method() === "POST" && /\/(?:api\/pdpp-consent|pdpp\/v1\/authorize)\/[^/]+\/(?:approve|deny)$/u.test(new URL(sent.url()).pathname)) {
         const body = redactedBody(sent.postData?.());
         decisionRequest = { method: sent.method(), url: sent.url(), headerNames: Object.keys(sent.headers()), ...(body ? { body } : {}) };
@@ -563,6 +572,17 @@ export class OwnerPage {
     const keeping: Promise<unknown>[] = [];
     page.on("response", (response) => {
       const url = new URL(response.url());
+      const clicked = afterClick.find((entry) => entry.request === sentAfterClick.get(response.request()));
+      if (clicked) {
+        keeping.push(
+          response.text().then(
+            (body) => {
+              clicked.answer = { body: body.slice(0, 2000), status: response.status() };
+            },
+            () => undefined
+          )
+        );
+      }
       // Only the routes the owner's decision goes through, not the page's scripts and styles.
       if ((url.origin === psOrigin || url.origin === accountOrigin) && /^\/(?:api|pdpp)\//u.test(url.pathname)) {
         const sent = response.request();
@@ -768,6 +788,7 @@ export class OwnerPage {
           reason: `the page did not return the owner to the app${shown ? ` (it showed: ${shown})` : ""}`,
         };
       }
+      await Promise.race([Promise.allSettled(keeping), page.waitForTimeout(2000)]).catch(() => undefined);
       if (this.#config.artifactDir) {
         // Beside the review's HTML: the approve or deny request the page sent (body redacted) and the answer it got.
         const answered = decisionAnswer as { body: string; status: number } | undefined;
@@ -775,6 +796,7 @@ export class OwnerPage {
           decision,
           ended: ended.kind,
           request: decisionRequest ?? null,
+          afterClick,
           answer: answered ? { status: answered.status, body: answered.body.slice(0, 2000) } : null,
           refusedReviewFetch: refusedAfterClick ? { status: refusedAfterClick.status, body: refusedAfterClick.body.slice(0, 2000) } : null,
         };
