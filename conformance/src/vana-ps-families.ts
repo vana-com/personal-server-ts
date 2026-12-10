@@ -39,7 +39,7 @@ import {
 } from "@pdpp/conformance-suite";
 import { mintOwnerToken, requireOwnerToken } from "./vana-ps-owner.ts";
 import type { OwnerPage } from "./vana-ps-page.ts";
-import { accessModeOf, otherDisclosureWording, termsFromPage, VANA_DISCLOSURE_TEMPLATE } from "./vana-ps-page-read.ts";
+import { accessModeOf, otherDisclosureWording, presentationFromPage, termsFromPage, VANA_DISCLOSURE_TEMPLATE } from "./vana-ps-page-read.ts";
 import { type OwnerChoices, ownerChoiceBody, ownerChoiceQuery } from "./vana-ps-adapter.ts";
 import { type VanaIdentityClients, vanaIdentityClientFor } from "./vana-registry-identity.ts";
 import { openVanaOwnerLifecycle } from "./vana-ps-lifecycle.ts";
@@ -341,6 +341,11 @@ export function vanaReviewTerms(review: Json): AuthorizationReviewTerms {
       };
     }),
     ...(text(requester.client_id) ? { clientId: String(requester.client_id) } : {}),
+    // The requester metadata the AS resolved and the claims it bound, as the review model carries them.
+    ...(Object.keys(object(requester.display)).length > 0 ? { clientDisplay: object(requester.display) } : {}),
+    ...(Array.isArray(object(review.client_claims).commitments)
+      ? { clientClaims: rows(object(review.client_claims).commitments).map(String) }
+      : {}),
     ...(text(requester.display_name) ? { requesterLabel: String(requester.display_name) } : {}),
     ...(text(policy.purpose_code) ? { purposeCode: String(policy.purpose_code) } : {}),
     ...(text(policy.purpose_description) ? { purposeDescription: String(policy.purpose_description) } : {}),
@@ -533,9 +538,22 @@ function ownerReview(config: VanaFamilyConfig, http: Fetch, sessions: SessionSou
       pageNumber: shownByPage.record.seq,
       differences: [...differences, ...routeDifferences],
     });
+    // What the page shows of the client's claims and the requester; the review model's own claims and metadata are the artifact's.
+    const fromPage = presentationFromPage(shownByPage.html);
+    const attributed = object(pageReview.client_claims).attributed_to;
+    const bound =
+      terms.clientClaims && fromPage.claimPresentation
+        ? {
+            claimPresentation: {
+              ...fromPage.claimPresentation,
+              claim: terms.clientClaims.join("\n"),
+              attributedTo: typeof attributed === "string" ? attributed : null,
+            },
+          }
+        : {};
     const pageReviewResult: AuthorizationReview = {
-      artifact: terms,
-      shown: terms,
+      artifact: { ...terms, ...bound },
+      shown: { ...terms, ...fromPage },
       revision: digest,
       renderedHtml: shownByPage.html,
       // The mode is the page's own words; the page's prose is not tagged with a language beyond the document's.
