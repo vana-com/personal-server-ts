@@ -35,6 +35,12 @@ type OwnerListSort = NonNullable<OperatorHttpFixture["ownerListSort"]>;
 const SCHEMA_DIALECT = "https://json-schema.org/draft/2020-12/schema";
 
 /** The six witness records the case expects (suite src/harness/operator-http.ts OWNER_LIST_SORT_WITNESSES). */
+/** Name the step that stopped the history, so a run log shows where the product refused. */
+const miss = (step: number): undefined => {
+  console.error(`[owner-list-sort] history stopped at step ${step}`);
+  return undefined;
+};
+
 const WITNESSES = {
   a: { instance: 1, prior_at: "2026-01-05", current_at: "2026-02-02" },
   b: { instance: 0, prior_at: "2026-01-01", current_at: "2026-02-02" },
@@ -101,17 +107,17 @@ export function vanaOwnerListSortFixture(config: VanaBlobHttpConfig, http: Fetch
     const prior = `sort-prior-${run}`;
     const current = `sort-current-${run}`;
     if (!(await publish(prior, "prior_at"))) {
-      return undefined;
+      return miss(1);
     }
     const first = await openConnection(config, source, "Owner-list sort fixture A", http);
     const second = await openConnection(config, source, "Owner-list sort fixture B", http);
     if (!(first && second)) {
-      return undefined;
+      return miss(2);
     }
     // Instance 0 is the connection with the lower handle, the order the case expects the pair in.
     const [low, high] = [first, second].sort((a, b) => byCodePoint(a.id, b.id));
     if (!(low && high)) {
-      return undefined;
+      return miss(3);
     }
     const connections = [low, high] as const;
     for (const [index, connection] of connections.entries()) {
@@ -123,7 +129,7 @@ export function vanaOwnerListSortFixture(config: VanaBlobHttpConfig, http: Fetch
         }));
       // biome-ignore lint/performance/noAwaitInLoops: one connection's ingest at a time keeps the write order stable
       if (!(await ingestRows(config, connection, source, stream, rows, http))) {
-        return undefined;
+        return miss(4);
       }
     }
     const granted = await issueGrant(
@@ -135,21 +141,21 @@ export function vanaOwnerListSortFixture(config: VanaBlobHttpConfig, http: Fetch
     const clientHandles = connections.map(({ id }) => granted?.handleOf.get(id));
     const [clientLow, clientHigh] = clientHandles;
     if (!(granted && clientLow && clientHigh)) {
-      return undefined;
+      return miss(5);
     }
     if (!(await publish(current, "current_at"))) {
-      return undefined;
+      return miss(6);
     }
     const owner = await mintOwnerToken(base, config.ownerBootstrapToken, source, http);
     if (!owner) {
-      return undefined;
+      return miss(7);
     }
     const query = (order: "asc" | "desc") => ({ limit: String(Object.keys(WITNESSES).length), order });
     const ownerAsc = await captureList(base, stream, owner, "", query("asc"));
     const ownerDesc = await captureList(base, stream, owner, "", query("desc"));
     const clientAsc = await captureList(base, stream, granted.accessToken, granted.grantId, query("asc"));
     if (!(ownerAsc && ownerDesc && clientAsc)) {
-      return undefined;
+      return miss(8);
     }
     // An owner read names no grant; the record scope a client read carries stays on the client capture only.
     const ownerRead = ({ clientRecordScope: _scope, ...read }: typeof ownerAsc) => ({ ...read, stream });
