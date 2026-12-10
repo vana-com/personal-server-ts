@@ -224,6 +224,42 @@ describe("pdpp.clients[].grantLifetimeSeconds", () => {
   });
 });
 
+describe("pdpp.clients[].clientSecret", () => {
+  it("is unset by default (public client) and accepts a secret", () => {
+    const pub = ServerConfigSchema.parse({
+      pdpp: {
+        clients: [{ clientId: "c1", redirectUris: ["https://app.example/cb"] }],
+      },
+    });
+    expect(pub.pdpp.clients[0].clientSecret).toBeUndefined();
+    const conf = ServerConfigSchema.parse({
+      pdpp: {
+        clients: [
+          {
+            clientId: "c1",
+            redirectUris: ["https://app.example/cb"],
+            clientSecret: "s3cret-value",
+          },
+        ],
+      },
+    });
+    expect(conf.pdpp.clients[0].clientSecret).toBe("s3cret-value");
+    expect(() =>
+      ServerConfigSchema.parse({
+        pdpp: {
+          clients: [
+            {
+              clientId: "c1",
+              redirectUris: ["https://app.example/cb"],
+              clientSecret: "",
+            },
+          ],
+        },
+      }),
+    ).toThrow();
+  });
+});
+
 describe("pdpp.connectionMethods", () => {
   it("parses source and method entries without record declarations", () => {
     const config = ServerConfigSchema.parse({
