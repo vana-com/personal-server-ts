@@ -147,7 +147,9 @@ export function createVanaTarget(configPath: string, env: NodeJS.ProcessEnv = pr
   const account =
     accountOrigin && accountSession
       ? {
-          origin: accountOrigin,
+          // The address the kit declares for Account's pushed-request route: the run's https tunnel when Account has one
+          // (read at boot; the tunnel's name changes every run), otherwise Account's own address.
+          origin: env.PDPP_VANA_ACCOUNT_PUBLIC_URL || accountOrigin,
           sessionCookie: accountSession,
           ...(env.PDPP_VANA_DISPOSABLE_INSTANCE ? { personalServerOrigin: config.baseUrl } : {}),
         }

@@ -56,6 +56,8 @@
 #                                   wallet the Personal Server booted with, else a fixed placeholder)
 #   PDPP_VANA_PORT                  the Personal Server port vana-target.sh uses (default 8420, as there)
 #   PDPP_VANA_ACCOUNT_STATE_DIR     private state directory (default ~/.cache/pdpp-vana-account)
+#   PDPP_VANA_ACCOUNT_TUNNEL        a tunnel program (cloudflared): Account is also served at a public https Quick Tunnel address;
+#                                   `env` then exports it as PDPP_VANA_ACCOUNT_PUBLIC_URL. Unset: no tunnel.
 #   PDPP_VANA_ACCOUNT_SLOT          set by conformance/measure-par.sh when several Accounts run from one checkout: `next dev`
 #                                   then runs from apps/account-slot-<SLOT>, a copy of apps/account's files (node_modules
 #                                   linked) with its own .next, so two servers do not share one `.next`
@@ -237,7 +239,38 @@ cmd_up() {
   30[1278]\ *) die "/pdpp/authorize answered ${probe%% *} and redirected the owner to ${probe#* }: Account does not recognise the session row (a redirect to /login means the session was not accepted)." ;;
   *) die "/pdpp/authorize answered ${probe%% *}; see $STATE_DIR/account.log" ;;
   esac
+  open_public_tunnel
   log "ready: http://127.0.0.1:$ACCOUNT_PORT"
+}
+
+# When PDPP_VANA_ACCOUNT_TUNNEL names a tunnel program (for example cloudflared), Account is also served at a public
+# https Quick Tunnel address, written to $STATE_DIR/public-url and exported by `env` as PDPP_VANA_ACCOUNT_PUBLIC_URL.
+# The address changes on every run, so it is read at boot, never pinned. Off when the variable is unset.
+open_public_tunnel() {
+  rm -f "$STATE_DIR/public-url"
+  [ -n "${PDPP_VANA_ACCOUNT_TUNNEL:-}" ] || return 0
+  if [ -s "$STATE_DIR/tunnel.pid" ] && kill -0 "$(cat "$STATE_DIR/tunnel.pid")" 2>/dev/null; then
+    kill -- "-$(cat "$STATE_DIR/tunnel.pid")" 2>/dev/null || true
+  fi
+  setsid "$PDPP_VANA_ACCOUNT_TUNNEL" tunnel --url "http://127.0.0.1:$ACCOUNT_PORT" --no-autoupdate \
+    >"$STATE_DIR/tunnel.log" 2>&1 </dev/null &
+  echo $! >"$STATE_DIR/tunnel.pid"
+  local tries=0 url=
+  while [ -z "$url" ]; do
+    url="$(grep -o 'https://[a-z0-9-]*\.trycloudflare\.com' "$STATE_DIR/tunnel.log" 2>/dev/null | head -n 1 || true)"
+    tries=$((tries + 1))
+    [ -n "$url" ] || [ "$tries" -lt 60 ] || die "the Account tunnel gave no address; see $STATE_DIR/tunnel.log"
+    [ -n "$url" ] || sleep 1
+  done
+  # A Quick Tunnel's name resolves a few seconds after it is printed: wait until Account answers through it.
+  tries=0
+  until curl -s --max-time 10 -o /dev/null -w '%{http_code}' "$url/pdpp/authorize" 2>/dev/null | grep -qv '^000$'; do
+    tries=$((tries + 1))
+    [ "$tries" -lt 30 ] || die "Account does not answer through the tunnel $url; see $STATE_DIR/tunnel.log"
+    sleep 2
+  done
+  printf '%s' "$url" >"$STATE_DIR/public-url"
+  log "Account is also served at $url"
 }
 
 cmd_env() {
@@ -245,12 +278,13 @@ cmd_env() {
   printf 'export PDPP_VANA_ACCOUNT_URL=%q\n' "http://127.0.0.1:$ACCOUNT_PORT"
   printf 'export PDPP_VANA_ACCOUNT_SESSION=%q\n' "$(cat "$STATE_DIR/session-token")"
   printf 'export PDPP_VANA_GATEWAY_ORIGINS_FILE=%q\n' "$STATE_DIR/gateway-origins"
+  [ ! -s "$STATE_DIR/public-url" ] || printf 'export PDPP_VANA_ACCOUNT_PUBLIC_URL=%q\n' "$(cat "$STATE_DIR/public-url")"
 }
 
 cmd_stop() {
   # Each leads its own process group (setsid); only groups this script started are touched.
   local name
-  for name in next gateway; do
+  for name in next gateway tunnel; do
     if [ -s "$STATE_DIR/$name.pid" ]; then
       kill -- "-$(cat "$STATE_DIR/$name.pid")" 2>/dev/null || true
       rm -f "$STATE_DIR/$name.pid"
@@ -261,7 +295,7 @@ cmd_stop() {
     rm -rf "$PDPP_VANA_ACCOUNT_CHECKOUT/apps/account-slot-$SLOT"
   fi
   docker rm -f "$CONTAINER" >/dev/null 2>&1 || true
-  rm -f "$STATE_DIR/session-token" "$STATE_DIR/gateway-origins"
+  rm -f "$STATE_DIR/session-token" "$STATE_DIR/gateway-origins" "$STATE_DIR/public-url"
   log "stopped"
 }
 
