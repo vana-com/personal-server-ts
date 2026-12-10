@@ -248,6 +248,23 @@ CREATE TABLE IF NOT EXISTS pdpp_pairwise_subjects (
 CREATE INDEX IF NOT EXISTS idx_pdpp_access_family ON pdpp_access_tokens (family_id);
 `;
 
+/**
+ * Parse a persisted grant document; null when it is not a JSON object. Shape
+ * beyond that is judged by `isSupportedPersistedGrant`, which fails closed.
+ */
+function parseStoredGrantJson(json: string): Grant | null {
+  try {
+    const parsed: unknown = JSON.parse(json);
+    return typeof parsed === "object" &&
+      parsed !== null &&
+      !Array.isArray(parsed)
+      ? (parsed as Grant)
+      : null;
+  } catch {
+    return null;
+  }
+}
+
 /** A grant with each stream's instance ids replaced through `handles`. */
 export function translateGrantInstances(
   grant: Grant,
@@ -842,6 +859,78 @@ export class PdppAuthStore {
     return out;
   }
 
+  /**
+   * Whether the persisted consent evidence and pairwise bindings of a grant
+   * can be interpreted (spec-core §7 Version layering: unreadable state is
+   * rejected, not rebuilt). Evidence that exists but is not a JSON object, or
+   * a pairwise grant with a missing or empty handle for one of its instances,
+   * is unreadable.
+   */
+  persistedBindingsReadable(stored: StoredGrant): boolean {
+    const row = this.db
+      .prepare(
+        "SELECT consent_evidence_json FROM pdpp_grants WHERE grant_id = ?",
+      )
+      .get(stored.grant.grant_id) as
+      { consent_evidence_json: string | null } | undefined;
+    if (!row) return false;
+    if (row.consent_evidence_json === null) return true;
+    let evidence: unknown;
+    try {
+      evidence = JSON.parse(row.consent_evidence_json);
+    } catch {
+      return false;
+    }
+    if (typeof evidence !== "object" || evidence === null) return false;
+    if (Array.isArray(evidence)) return false;
+    if ((evidence as Record<string, unknown>).instance_handles !== "pairwise")
+      return true;
+    for (const stream of stored.grant.streams)
+      for (const instance of stream.instance_ids) {
+        const handle = this.findInstanceHandle(
+          stored.subjectId,
+          stored.clientId,
+          instance,
+        );
+        if (!handle) return false;
+      }
+    return true;
+  }
+
+  /**
+   * Whether an access token's family link is consistent with its grant:
+   * a continuous grant's client token carries a family, and any family it
+   * carries exists and belongs to the same grant. Minted together, never
+   * rechecked before this (spec-core §7: an unlinked family needs fresh
+   * consent).
+   */
+  accessTokenFamilyLinked(
+    record: { grantId: string | null; familyId: string | null },
+    grant: Grant,
+  ): boolean {
+    if (record.familyId === null) return grant.access_mode !== "continuous";
+    const family = this.db
+      .prepare("SELECT grant_id FROM pdpp_refresh_families WHERE family_id = ?")
+      .get(record.familyId) as { grant_id: string } | undefined;
+    return family !== undefined && family.grant_id === grant.grant_id;
+  }
+
+  /** The family and grant a refresh token is filed under, without rotating it. */
+  peekRefreshToken(
+    presented: string,
+  ): { familyId: string; grantId: string } | null {
+    const row = this.db
+      .prepare(
+        `SELECT t.family_id, f.grant_id
+         FROM pdpp_refresh_tokens t
+         JOIN pdpp_refresh_families f ON f.family_id = t.family_id
+         WHERE t.token_hash = ?`,
+      )
+      .get(hashToken(presented)) as
+      { family_id: string; grant_id: string } | undefined;
+    return row ? { familyId: row.family_id, grantId: row.grant_id } : null;
+  }
+
   /** The grant document as the client receives it (pairwise handles). */
   clientGrantView(stored: StoredGrant): Grant {
     const handles = this.clientInstanceHandles(stored);
@@ -1289,8 +1378,11 @@ export class PdppAuthStore {
       .prepare("SELECT * FROM pdpp_grants WHERE grant_id = ?")
       .get(grantId) as GrantRow | undefined;
     if (!row) return null;
+    const grant = parseStoredGrantJson(row.grant_json);
+    // Unparseable grant state is unusable: no grant, so no token resolves.
+    if (!grant) return null;
     return {
-      grant: JSON.parse(row.grant_json) as Grant,
+      grant,
       subjectId: row.subject_id,
       clientId: row.client_id,
       reviewDigest: row.review_digest,
@@ -1362,16 +1454,22 @@ export class PdppAuthStore {
         "SELECT * FROM pdpp_grants WHERE subject_id = ? ORDER BY issued_at DESC",
       )
       .all(subjectId) as GrantRow[];
-    return rows.map((row) => ({
-      grant: JSON.parse(row.grant_json) as Grant,
-      subjectId: row.subject_id,
-      clientId: row.client_id,
-      reviewDigest: row.review_digest,
-      issuedAt: row.issued_at,
-      expiresAt: row.expires_at,
-      revokedAt: row.revoked_at,
-      consumedAt: row.consumed_at,
-    }));
+    return rows.flatMap((row) => {
+      const grant = parseStoredGrantJson(row.grant_json);
+      if (!grant) return [];
+      return [
+        {
+          grant,
+          subjectId: row.subject_id,
+          clientId: row.client_id,
+          reviewDigest: row.review_digest,
+          issuedAt: row.issued_at,
+          expiresAt: row.expires_at,
+          revokedAt: row.revoked_at,
+          consumedAt: row.consumed_at,
+        },
+      ];
+    });
   }
 
   /**
