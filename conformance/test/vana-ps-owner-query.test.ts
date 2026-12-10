@@ -90,20 +90,33 @@ test("order compares code points, not UTF-16 units, and omits the witness for an
 });
 
 test("the view change republishes only the titles view's fields and keeps the owner-query view", async () => {
-  const posted: { views: unknown }[] = [];
-  const http = (async (_url: string, init: { body: string }) => {
-    const document = JSON.parse(init.body) as { declaration_version: string; views: unknown };
-    posted.push(document);
+  const posted: { url: string; method: string | undefined; authorization: string | undefined; document: Record<string, unknown> }[] = [];
+  const http = (async (url: string, init: { method?: string; headers: Record<string, string>; body: string }) => {
+    const document = JSON.parse(init.body) as Record<string, unknown>;
+    posted.push({ url, method: init.method, authorization: init.headers.authorization, document });
     return new Response(JSON.stringify({ version: document.declaration_version, digest: "d" }), { status: 200 });
   }) as unknown as typeof fetch;
+  const boot = vanaResourcesDeclaration();
   const revision = vanaViewRevision({ baseUrl: "http://ps.invalid", http, operatorToken: "op" }, () =>
     vanaResourcesDeclaration()
   );
   await revision.change(["body"]);
   await revision.restore();
-  assert.deepEqual(posted[0]?.views, [
+  assert.equal(posted.length, 2);
+  for (const call of posted) {
+    // The operator's own admission route, authenticated as the operator.
+    assert.equal(call.url, "http://ps.invalid/pdpp/declarations");
+    assert.equal(call.method, "POST");
+    assert.equal(call.authorization, "Bearer op");
+    const { views: _views, declaration_version: _version, ...rest } = call.document;
+    const { views: _bootViews, declaration_version: _bootVersion, ...bootRest } = boot;
+    assert.deepEqual(rest, bootRest);
+  }
+  assert.deepEqual(posted[0]?.document.views, [
     { name: "title", fields: ["title"] },
     { name: "titles", fields: ["body"] },
   ]);
-  assert.deepEqual(posted[1]?.views, vanaResourcesDeclaration().views);
+  assert.deepEqual(posted[1]?.document.views, boot.views);
+  const versions = [boot.declaration_version, ...posted.map(({ document }) => document.declaration_version)];
+  assert.equal(new Set(versions).size, 3);
 });
