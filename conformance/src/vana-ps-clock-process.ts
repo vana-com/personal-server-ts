@@ -31,6 +31,12 @@ export interface ClockLaunchConfig {
    * for the run's owner (Vana Account's page) signs for the fixture's owner too. Without it the launcher makes a key.
    */
   readonly ownerKey?: string;
+  /**
+   * The lifetime, in seconds, of an access token the server issues: the server's own `pdpp.accessTokenTtlSeconds`
+   * setting (packages/core/src/schemas/server-config.ts), set at boot. Only the server this launch builds has it, so a
+   * case that waits out a token's end asks for a server of its own and no other case on any server sees it.
+   */
+  readonly accessTokenSeconds?: number;
 }
 
 export interface VanaClockProcess extends Ready {
@@ -161,6 +167,8 @@ export async function launchVanaClockProcess(
     const env: NodeJS.ProcessEnv = { HOME: state, PATH: process.env.PATH ?? "" };
     if (launchConfig.operatorToken) env.PDPP_CLOCK_OPERATOR_TOKEN = launchConfig.operatorToken;
     if (launchConfig.ownerKey) env.PDPP_CLOCK_OWNER_KEY = launchConfig.ownerKey;
+    if (launchConfig.accessTokenSeconds !== undefined)
+      env.PDPP_CLOCK_ACCESS_TOKEN_SECONDS = String(launchConfig.accessTokenSeconds);
     if (config?.grantLifetimeSeconds !== undefined)
       env.PDPP_CLOCK_GRANT_LIFETIME_SECONDS = String(config.grantLifetimeSeconds);
     const proc = host.launch(bootPath, state, proxy!.url, env);
