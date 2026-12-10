@@ -35,12 +35,7 @@ import {
   stop,
 } from "@pdpp/conformance-suite";
 import { vanaTimeRevision } from "./vana-ps-decl-ops.ts";
-import {
-  type DisposableResources,
-  mintNarrowOwner,
-  WRVA_EQUIVALENT_VIEW,
-  WRVA_OWNER_QUERY_STATEMENTS,
-} from "./vana-wrva.ts";
+import { type DisposableResources, mintNarrowOwner, WRVA_EQUIVALENT_VIEW } from "./vana-wrva.ts";
 import { W4_OWNER_VIEW, vanaViewRevision, w4OwnerViews } from "./vana-w4-build-a.ts";
 import { vanaOwnerOrder, vanaOwnerQueryViews } from "./vana-ps-owner-query.ts";
 import { vanaResourceIntrospection } from "./vana-ps-resources-b6.ts";
@@ -932,9 +927,7 @@ export function vanaResources(config: VanaResourcesConfig, http: Fetch = fetch):
         }
       : reseed,
     controls: { write },
-    ...(config.disposable
-      ? { disconnectOwnerInstance, unavailable: { ...WRVA_OWNER_QUERY_STATEMENTS } }
-      : {}),
+    ...(config.disposable ? { disconnectOwnerInstance } : {}),
     introspection: vanaResourceIntrospection(base, config.clientId, http, async () => {
       await freshOwner();
       return owner;

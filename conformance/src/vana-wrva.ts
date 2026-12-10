@@ -17,16 +17,6 @@ export interface DisposableResources {
   readonly foreign: { readonly sourceId: string; readonly instance: string; readonly stream: string; readonly recordId: string };
 }
 
-/** Why the owner-query legs the product cannot offer do not apply to its owner surface (Core 2228: each is a MAY for an owner read). */
-export const WRVA_OWNER_QUERY_STATEMENTS: Readonly<Record<string, string>> = {
-  "ownerQuery.expansion":
-    "the product declares no expandable relation: its owner stream metadata reports no relationships (packages/core/src/pdpp-http/pdpp-records.ts:1318-1340), and owner expansion is optional (Core 2228).",
-  "ownerQuery.filter":
-    "the product's owner list takes no filter the target can offer on the notes streams, and owner filters are optional (Core 2228).",
-  "ownerQuery.subject":
-    "this deployment binds one owner to the server, so no second subject exists to vary (vana-ps-adapter.ts foreignSubjectOwnerToken).",
-};
-
 /** An owner token for `sourceId` limited to one connection (POST /pdpp/v1/owner/token with instance_id). */
 export async function mintNarrowOwner(
   base: string,
