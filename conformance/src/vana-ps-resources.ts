@@ -19,6 +19,7 @@ import type {
   PdppResponse,
   ResourceCast,
   ResourceGrant,
+  ResourcePresets,
   ResourceStreamFixture,
   ResourceStreamSelection,
   ResourcesFamily,
@@ -311,10 +312,12 @@ export function vanaResources(config: VanaResourcesConfig, http: Fetch = fetch):
     }
   };
 
+  /** Submit an authorization request whose detail selects `streams`, or a declared preset by name. */
   const authorize = async (
-    streams: readonly Json[],
+    streams: readonly Json[] | { readonly preset: string },
     bearer: string
   ): Promise<{ readonly sessionId: string }> => {
+    const selection = Array.isArray(streams) ? { streams } : { selection_preset: (streams as { preset: string }).preset };
     const request = { method: "POST", url: `${base}/pdpp/v1/authorize` };
     const code_challenge = await s256(PKCE_VERIFIER);
     const response = await adapterStep(
@@ -335,7 +338,7 @@ export function vanaResources(config: VanaResourcesConfig, http: Fetch = fetch):
                 source: { id: sourceId },
                 purpose_code: config.purposeCode,
                 access_mode: "continuous",
-                streams,
+                ...selection,
               },
             ],
           }),
@@ -511,6 +514,64 @@ export function vanaResources(config: VanaResourcesConfig, http: Fetch = fetch):
       )
     : undefined;
 
+  // Presets the kit published in this case, by name, as the authorize request would carry them.
+  const publishedPresets = new Map<string, readonly Json[]>();
+  let presetCounter = 0;
+  const postDeclaration = async (document: Json): Promise<Json | undefined> => {
+    const response = await http(`${base}/pdpp/declarations`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${need(config.operatorToken, "An operator credential")}`, "content-type": "application/json" },
+      body: JSON.stringify(document),
+      redirect: "error",
+    });
+    const body = object(await response.json().catch(() => undefined));
+    return response.status === 200 && body.version === document.declaration_version && typeof body.digest === "string"
+      ? body
+      : undefined;
+  };
+  /**
+   * Preset revisions through the operator's own admission route (POST /pdpp/declarations, packages/server/src/routes/
+   * pdpp-declarations.ts): the boot declaration plus the published presets, under a fresh version each time. The 200
+   * answer names the accepted version and digest, which become the source's current revision on the Authorization
+   * Server; a later preset authorization resolves against it. `restore` republishes the boot content before the next case.
+   */
+  const presets: ResourcePresets | undefined = config.operatorToken
+    ? {
+        publish: async (name, selections) => {
+          publishedPresets.set(name, requestedStreams(selections));
+          const version = `${String(vanaResourcesDeclaration(sourceId).declaration_version)}-preset-${++presetCounter}`;
+          const accepted = await postDeclaration({
+            ...vanaResourcesDeclaration(sourceId),
+            declaration_version: version,
+            selection_presets: [...publishedPresets].map(([preset, streams]) => ({ name: preset, streams })),
+          });
+          if (accepted === undefined) {
+            throw stop.control(
+              "resources.presets.publish",
+              "An operator-token POST /pdpp/declarations carrying the preset that the product answers 200 with the new version and a digest"
+            );
+          }
+          return { version: String(accepted.version), digest: String(accepted.digest) };
+        },
+        grant: (name) =>
+          approvedGrant(
+            { preset: name },
+            need(publishedPresets.get(name), "A preset this kit published before granting from it")
+          ),
+      }
+    : undefined;
+  const restorePresets = async (): Promise<void> => {
+    if (publishedPresets.size === 0) return;
+    publishedPresets.clear();
+    const version = `${String(vanaResourcesDeclaration(sourceId).declaration_version)}-preset-restored-${++presetCounter}`;
+    if (!(await postDeclaration({ ...vanaResourcesDeclaration(sourceId), declaration_version: version }))) {
+      throw stop.control(
+        "resources.presets.publish",
+        "An operator-token POST /pdpp/declarations that restores the boot declaration after the preset case"
+      );
+    }
+  };
+
   // Records the product acknowledged (accepted, or already held; none rejected) in the latest reseed.
   const acknowledgedSeed = new Set<string>();
   const reseed = async (): Promise<void> => {
@@ -518,6 +579,7 @@ export function vanaResources(config: VanaResourcesConfig, http: Fetch = fetch):
     // A time revision the previous case published is undone first, so this case reads the boot declaration.
     await timeRevision?.restore();
     await viewRevision?.restore();
+    await restorePresets();
     await freshOwner();
     const seeded = need(data, "The fixture seeded");
     const secondRecord = seeded
@@ -656,10 +718,21 @@ export function vanaResources(config: VanaResourcesConfig, http: Fetch = fetch):
     return { token: response.access_token, response, status: exchanged.status };
   };
 
-  const grant = async (selections: readonly ResourceStreamSelection[]): Promise<ResourceGrant> => {
-    const bearer = need(owner, "An owner bearer");
+  const grant = (selections: readonly ResourceStreamSelection[]): Promise<ResourceGrant> => {
     const streams = requestedStreams(selections);
-    const session = await authorize(streams, bearer);
+    return approvedGrant(streams, streams);
+  };
+
+  /**
+   * Submit a request (explicit streams, or a preset by name), check that the owner review shows `expected`, approve
+   * it and redeem the code. For a preset, `expected` is the selection the kit last published for it.
+   */
+  const approvedGrant = async (
+    request: readonly Json[] | { readonly preset: string },
+    streams: readonly Json[]
+  ): Promise<ResourceGrant> => {
+    const bearer = need(owner, "An owner bearer");
+    const session = await authorize(request, bearer);
     const reviewResult = await review(session.sessionId, bearer);
     const reviewed = reviewResult.artifact;
     const mismatch = reviewShowsSelection(reviewed, streams);
@@ -983,6 +1056,7 @@ export function vanaResources(config: VanaResourcesConfig, http: Fetch = fetch):
     }),
     submitRecord,
     ...(timeRevision ? { publishTimeRevision: timeRevision.publish } : {}),
+    ...(presets ? { presets } : {}),
     get fixture() {
       const seeded = need(data, "The fixture seeded");
       const ownerExportRecords = vanaOwnerExportRecords(
