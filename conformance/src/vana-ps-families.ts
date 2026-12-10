@@ -1004,6 +1004,9 @@ function authorizationFamily(
     ...vanaW4Deployment(config.baseUrl),
     client: { id: config.clientId, redirectUri: config.redirectUri },
     declarationAcceptance: VANA_DECLARATION_ACCEPTANCE,
+    // Vana's AS keeps no owner language preference and the page has no picker: the priority list is ui_locales alone
+    // (vana-ps-page.ts language choice note; Core "Display language").
+    ownerLanguagePreference: "unsupported",
     controls,
     ...(config.otherClientId ? { otherClient: { id: config.otherClientId, redirectUri: config.redirectUri } } : {}),
     introspect: introspector(config, http, sessions),
