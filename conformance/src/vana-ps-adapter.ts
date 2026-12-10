@@ -863,6 +863,8 @@ export class VanaPsAdapter implements TargetAdapter {
       // rather than the suite reconstructing one from its own request.
       ...(reviewBody === undefined ? {} : { approvalArtifact: async () => reviewBody }),
       approve: (revision) => approve(revision),
+      // The approval response carries no grant body here, so AS-15 reads the issued grant back from the owner's listing.
+      storedGrant: (grantId) => this.storedGrantRow(grantId),
       // The same approval, plus the approval endpoint's decoded refusal. A revision the server never issued is
       // answered 409 `stale_review` by the product itself; nothing here decides that.
       approveWithTokenResponse: async (revision) => {
