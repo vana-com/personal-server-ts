@@ -115,105 +115,119 @@ const cases: {
   },
 ];
 
+async function projectsThroughSameBinding(testCase: (typeof cases)[number]) {
+  const { scope, streams, profileKey } = testCase;
+  const binding = profileKey
+    ? legacyBindingsForProfile(profileKey).get(scope)
+    : LEGACY_SCOPE_BINDINGS.get(scope);
+  expect(binding).toBeDefined();
+  if (!binding) return;
+  const method = profileKey ?? binding.pdppSource.split("/").at(-1)!;
+  const sourceId = binding.pdppSource.replace("/connectors/", "/sources/");
+  const selection = { instance: "conn", sourceId, method };
+
+  const db = new Database(":memory:");
+  const store = createSqliteRecordStore(db);
+  try {
+    store.registerConnection({ ...selection, label: testCase.name });
+    for (const [stream, rows] of Object.entries(streams)) {
+      const ingested = store.ingestBatch(
+        rows.map((data) => {
+          const fields = binding.primaryKey[stream] ?? ["id"];
+          return {
+            instance: selection.instance,
+            stream,
+            key:
+              fields.length === 1
+                ? String(data[fields[0]])
+                : fields.map((field) => String(data[field])),
+            data,
+            emitted_at: "2026-10-01T00:00:00.000Z",
+          };
+        }),
+        () => "mutable_state",
+        () => binding.primaryKey[stream] ?? ["id"],
+        { method, generation: 1 },
+      );
+      expect(ingested.rejected).toEqual([]);
+    }
+    const desktop = await readCanonicalLegacyScope({
+      store,
+      scope,
+      selection,
+      profileBy: "method",
+    });
+    expect(desktop.ok).toBe(true);
+    if (!desktop.ok) return;
+    if (testCase.expected) {
+      expect(desktop.envelope.data).toMatchObject(testCase.expected);
+    }
+
+    const storage = createMemoryPsLiteStorage();
+    const accessLog = createMemoryPsLiteAccessLogStore();
+    const lite = createPsLiteRuntime({
+      storage,
+      active: true,
+      accountModeAuthority: fixedModeAuthority("unswitched"),
+      auth: createBearerTokenPsLiteAuth({
+        ownerToken: "owner-token",
+        builderToken: "builder-token",
+      }),
+      gateway: createMockPsLiteGateway(),
+      accessLogReader: accessLog,
+      accessLogWriter: accessLog,
+      tokenStore: createMemoryPsLiteTokenStore(),
+      saveConfig: async () => {},
+      stateCapabilities: { config: "memory" },
+    });
+    const source = scope.slice(0, scope.indexOf("."));
+    for (const [stream, rows] of Object.entries(streams)) {
+      const response = await lite.fetch(
+        new Request(`https://ps.local/v1/data/${source}.${stream}`, {
+          method: "POST",
+          headers: {
+            Authorization: "Bearer owner-token",
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({
+            records: rows.map((data) => ({
+              ...data,
+              $pdpp: { sourceId },
+            })),
+          }),
+        }),
+      );
+      expect(response.status).toBe(201);
+    }
+    const response = await lite.fetch(
+      new Request(`https://ps.local/v1/data/${scope}`, {
+        headers: { Authorization: "Bearer owner-token" },
+      }),
+    );
+    expect(response.status).toBe(200);
+    expect(((await response.json()) as { data: unknown }).data).toEqual(
+      desktop.envelope.data,
+    );
+  } finally {
+    store.close();
+  }
+}
+
+// spec-core §4 "Compound key encoding": a write interface refuses a
+// primary-key value that is not a non-empty string. The Meta declaration
+// keys `post_likes` by the integer `liker_ordinal`, so Desktop ingest now
+// refuses those rows. Known Core v0.1.0 gap of that declaration; this case
+// turns red once the Meta source carries the ordinal as a string.
+const KNOWN_KEY_GAPS = new Set(["Meta"]);
+
 describe("Lite and Desktop legacy profile parity", () => {
-  it.each(cases)(
+  it.each(cases.filter((c) => !KNOWN_KEY_GAPS.has(c.name)))(
     "projects $name through the same binding",
-    async (testCase) => {
-      const { scope, streams, profileKey } = testCase;
-      const binding = profileKey
-        ? legacyBindingsForProfile(profileKey).get(scope)
-        : LEGACY_SCOPE_BINDINGS.get(scope);
-      expect(binding).toBeDefined();
-      if (!binding) return;
-      const method = profileKey ?? binding.pdppSource.split("/").at(-1)!;
-      const sourceId = binding.pdppSource.replace("/connectors/", "/sources/");
-      const selection = { instance: "conn", sourceId, method };
-
-      const db = new Database(":memory:");
-      const store = createSqliteRecordStore(db);
-      try {
-        store.registerConnection({ ...selection, label: testCase.name });
-        for (const [stream, rows] of Object.entries(streams)) {
-          const ingested = store.ingestBatch(
-            rows.map((data) => {
-              const fields = binding.primaryKey[stream] ?? ["id"];
-              return {
-                instance: selection.instance,
-                stream,
-                key:
-                  fields.length === 1
-                    ? String(data[fields[0]])
-                    : fields.map((field) => String(data[field])),
-                data,
-                emitted_at: "2026-10-01T00:00:00.000Z",
-              };
-            }),
-            () => "mutable_state",
-            () => binding.primaryKey[stream] ?? ["id"],
-            { method, generation: 1 },
-          );
-          expect(ingested.rejected).toEqual([]);
-        }
-        const desktop = await readCanonicalLegacyScope({
-          store,
-          scope,
-          selection,
-          profileBy: "method",
-        });
-        expect(desktop.ok).toBe(true);
-        if (!desktop.ok) return;
-        if (testCase.expected) {
-          expect(desktop.envelope.data).toMatchObject(testCase.expected);
-        }
-
-        const storage = createMemoryPsLiteStorage();
-        const accessLog = createMemoryPsLiteAccessLogStore();
-        const lite = createPsLiteRuntime({
-          storage,
-          active: true,
-          accountModeAuthority: fixedModeAuthority("unswitched"),
-          auth: createBearerTokenPsLiteAuth({
-            ownerToken: "owner-token",
-            builderToken: "builder-token",
-          }),
-          gateway: createMockPsLiteGateway(),
-          accessLogReader: accessLog,
-          accessLogWriter: accessLog,
-          tokenStore: createMemoryPsLiteTokenStore(),
-          saveConfig: async () => {},
-          stateCapabilities: { config: "memory" },
-        });
-        const source = scope.slice(0, scope.indexOf("."));
-        for (const [stream, rows] of Object.entries(streams)) {
-          const response = await lite.fetch(
-            new Request(`https://ps.local/v1/data/${source}.${stream}`, {
-              method: "POST",
-              headers: {
-                Authorization: "Bearer owner-token",
-                "Content-Type": "application/json",
-              },
-              body: JSON.stringify({
-                records: rows.map((data) => ({
-                  ...data,
-                  $pdpp: { sourceId },
-                })),
-              }),
-            }),
-          );
-          expect(response.status).toBe(201);
-        }
-        const response = await lite.fetch(
-          new Request(`https://ps.local/v1/data/${scope}`, {
-            headers: { Authorization: "Bearer owner-token" },
-          }),
-        );
-        expect(response.status).toBe(200);
-        expect(((await response.json()) as { data: unknown }).data).toEqual(
-          desktop.envelope.data,
-        );
-      } finally {
-        store.close();
-      }
-    },
+    projectsThroughSameBinding,
   );
+  for (const testCase of cases.filter((c) => KNOWN_KEY_GAPS.has(c.name)))
+    it.fails(
+      `projects ${testCase.name} through the same binding (known gap: integer primary key)`,
+      () => projectsThroughSameBinding(testCase),
+    );
 });
