@@ -680,6 +680,7 @@ const LAUNCHER_SEEDED_IDS: Readonly<Record<string, readonly string[]>> = {
   saved_tracks: ["trk_1", "trk_2", "trk_3"],
   media: ["med_1"],
   conformance_disposable: ["disp_1", "disp_2", "disp_3", "disp_4", "disp_5", "disp_6"],
+  conformance_disposable_2: ["dispb_1", "dispb_2", "dispb_3", "dispb_4", "dispb_5", "dispb_6"],
 };
 
 /**
