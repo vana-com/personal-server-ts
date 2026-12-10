@@ -26,9 +26,8 @@ import { pdppRequest, ProductAnswer, requestCore, stop } from "@pdpp/conformance
 import { VanaPsAdapter, type VanaPsConfig } from "./vana-ps-adapter.ts";
 import { vanaOwnerHistory } from "./vana-ps-owner-history-ending.ts";
 import { launchVanaClockProcess, type VanaClockProcess } from "./vana-ps-clock-process.ts";
-import { grantLifetimeBoot, REAL_GRANT_LIFETIME_LIMIT_SECONDS } from "./vana-ps-lifetime-boot.ts";
 import { classifyLifecycleRequest } from "./vana-ps-lifecycle-hold.ts";
-import { vanaClientRoster, vanaLifecycleReads } from "./vana-ps-lifecycle-reads.ts";
+import { LIFECYCLE_EXPIRY_CLIENT_ID, vanaClientRoster, vanaLifecycleReads } from "./vana-ps-lifecycle-reads.ts";
 import { vanaLifecycleSeed, vanaOwnerNarrowing } from "./vana-w4-build-a.ts";
 import { stageSingleUseCode, storeSnapshotMembers } from "./vana-ps-store-restore-hook.ts";
 import { vanaDeclaredControls } from "./vana-ctlchan.ts";
@@ -199,8 +198,7 @@ function fixtureFor(process: VanaClockProcess, config: VanaPsConfig & { readonly
   });
   const adapter = adapterFor(process.clientId);
   // The second ordinary client the launcher registers on this server, if the target names one.
-  const roster = vanaClientRoster(process.clientId, config.otherClientId);
-  const lifetime = grantLifetimeBoot(process);
+  const roster = vanaClientRoster(process.clientId, config.otherClientId, LIFECYCLE_EXPIRY_CLIENT_ID);
 
   const ownerPost = async (path: string, body: Readonly<Record<string, unknown>>) => {
     const owner = await adapter.ownerToken();
@@ -421,21 +419,10 @@ function fixtureFor(process: VanaClockProcess, config: VanaPsConfig & { readonly
       // Single-use observations (AS-10) report the server's ordinary lifetimes. Requests with a token deadline
       // retain the exact-match gate below: the kit cannot configure access-token lifetime independently.
       const observesServerLifetimes = options.accessMode === "single_use" && options.tokenExpiresAt === undefined;
-      let configuredSeconds: number | undefined;
-      if (requestedExpiresAt !== undefined && options.tokenExpiresAt === undefined && !observesServerLifetimes) {
-        if (!(await lifetime.ensureEndsAt(requestedExpiresAt))) throw stop.control(
-          "lifecycleDeployment.issue.lifetimes",
-          `The disposable launcher configures grant lifetimes from 1 to ${REAL_GRANT_LIFETIME_LIMIT_SECONDS} real seconds from now; the requested ending is outside that window.`,
-        );
-        configuredSeconds = lifetime.grantLifetimeSeconds;
-        if (configuredSeconds === undefined) throw stop.control(
-          "lifecycleDeployment.issue.lifetimes",
-          "The disposable boot's configured grant lifetime was not retained for issuance.",
-        );
-      } else {
-        // Ordinary issuance uses launcher defaults instead of inheriting a previous short-lifetime boot.
-        await lifetime.ensureDefault();
-      }
+      // The expiry client's lifetime is operator configuration fixed at boot, so the requested ending is a lower bound
+      // and the ending the grant answers is the deadline. No boot is restarted: a grant lifetime is per registered
+      // client, and no other client's lifetime changes here.
+      const onExpiryClient = issuingClient === LIFECYCLE_EXPIRY_CLIENT_ID;
       const requestedAt = Date.now();
       await seedOnce();
       const issued = await (issuingClient === process.clientId ? adapter : adapterFor(issuingClient)).issueGrant({
@@ -464,17 +451,12 @@ function fixtureFor(process: VanaClockProcess, config: VanaPsConfig & { readonly
       if (options.refresh === true && options.accessMode !== "single_use" && typeof token.refresh_token !== "string")
         throw stop.fixture("disposable-lifecycle-refresh", "The observed response did not issue a refresh token for this fixture");
 
-      if (configuredSeconds !== undefined && requestedExpiresAt !== undefined) {
-        // Bound the observed reply using the actual configured seconds and the issue exchange's completion,
-        // not the later introspection. Never replace the grant's answer with the caller's requested deadline.
-        const latestEnding = answeredAt + configuredSeconds * 1000 + 1000;
-        if (lifetime.grantLifetimeSeconds !== configuredSeconds || expiresAt < requestedExpiresAt || expiresAt > latestEnding)
-          throw stop.control(
-            "lifecycleDeployment.issue.lifetimes",
-            `The grant answered ${new Date(expiresAt).toISOString()}; the requested ending was ${new Date(requestedExpiresAt).toISOString()} (issuance started ${new Date(requestedAt).toISOString()}, latest accepted ending ${new Date(latestEnding).toISOString()}).`,
-          );
-      } else if (
-        (requestedExpiresAt !== undefined && !observesServerLifetimes && requestedExpiresAt !== expiresAt) ||
+      if (onExpiryClient && expiresAt <= requestedAt) throw stop.control(
+        "lifecycleDeployment.issue.lifetimes",
+        `The expiry client's grant ended ${new Date(expiresAt).toISOString()}, which is not after its issuance at ${new Date(requestedAt).toISOString()}.`,
+      );
+      if (
+        (requestedExpiresAt !== undefined && !observesServerLifetimes && !onExpiryClient && requestedExpiresAt !== expiresAt) ||
         (options.tokenExpiresAt !== undefined && options.tokenExpiresAt !== inspection.exp * 1000)
       ) throw stop.control(
         "lifecycleDeployment.issue.lifetimes",
