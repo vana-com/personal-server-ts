@@ -54,10 +54,15 @@ export function vanaViewRevision(config: ViewRevisionConfig, boot: () => Json) {
   return {
     change: async (fields: readonly string[]): Promise<void> => {
       const version = `${String(boot().declaration_version)}-view-${++counter}`;
+      const declared = boot();
+      const others = (Array.isArray(declared.views) ? declared.views : []).filter(
+        (view) => object(view)?.name !== W4_OWNER_VIEW.name
+      );
+      // Only the titles view changes; every other boot view stays published, so a case reading it is unaffected.
       const document: Json = {
-        ...boot(),
+        ...declared,
         declaration_version: version,
-        views: [{ name: W4_OWNER_VIEW.name, fields: [...fields] }],
+        views: [...others, { name: W4_OWNER_VIEW.name, fields: [...fields] }],
       };
       revised = true;
       if (!(await post(document, version))) {

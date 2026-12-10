@@ -36,6 +36,7 @@ import {
 } from "@pdpp/conformance-suite";
 import { vanaTimeRevision } from "./vana-ps-decl-ops.ts";
 import { W4_OWNER_VIEW, vanaViewRevision, w4OwnerViews } from "./vana-w4-build-a.ts";
+import { vanaOwnerOrder, vanaOwnerQueryViews } from "./vana-ps-owner-query.ts";
 import { vanaResourceIntrospection } from "./vana-ps-resources-b6.ts";
 import { requireOwnerToken, writeQuery } from "./vana-ps-owner.ts";
 import type { OwnerInventory } from "./vana-ps-owner-inventory.ts";
@@ -123,7 +124,8 @@ export function vanaResourcesDeclaration(sourceId: string = VANA_RESOURCES_SOURC
       ...(stream.consentTime ? { consent_time_field: stream.consentTime.field } : {}),
       selection: { fields: true, resources: stream.name === DEFAULT_NAMES.streams.primary },
     })),
-    views: w4OwnerViews(),
+    // The owner-query view and the titles view; the server applies each to every stream that declares its fields.
+    views: [...vanaOwnerQueryViews(), ...w4OwnerViews()],
     extensions: {},
   };
 }
@@ -837,6 +839,29 @@ export function vanaResources(config: VanaResourcesConfig, http: Fetch = fetch):
     return { family, close: reseed };
   };
 
+  // The owner-query witnesses: the titles view and its change through build-a's operator route (restored at each
+  // reseed), and the owner list order derived from the cast the kit wrote. Vana's owner reads have no expansion.
+  const ownerQuery = (seeded: ReturnType<typeof resourceData>) => {
+    const stored = new Set([seeded.cast.instances.first, seeded.cast.instances.second]);
+    const { primary, related } = seeded.cast.streams;
+    const declaredStreams = vanaResourcesDeclaration(sourceId).streams;
+    const declaredCursorField = Array.isArray(declaredStreams)
+      ? object(declaredStreams.find((stream) => object(stream).name === primary)).cursor_field
+      : undefined;
+    const order = vanaOwnerOrder({
+      records: seeded.initialRecords().filter(({ instance_id }) => stored.has(instance_id)),
+      primary,
+      keyOnly: related,
+      cursorField: seeded.sources[0]?.streams.find(({ name }) => name === primary)?.cursorField,
+      declaredCursorField,
+    });
+    return {
+      view: W4_OWNER_VIEW.name,
+      ...(viewRevision ? { changeView: viewRevision.change } : {}),
+      ...(order ? { order } : {}),
+    };
+  };
+
   // departure pending: openSyncHistory needs a retention clock and a controlled history-loss operation (RS-7a, RS-20b)
   // departure pending: openRecordReads needs a controlled clock for comparable cursor reads (RS-21c)
   const family: { -readonly [K in keyof ResourcesFamily]: ResourcesFamily[K] } = {
@@ -871,7 +896,7 @@ export function vanaResources(config: VanaResourcesConfig, http: Fetch = fetch):
         storedInstances: [seeded.cast.instances.first, seeded.cast.instances.second],
         streams: seeded.streamFixtures,
         ...(ownerExportRecords ? { ownerExportRecords } : {}),
-        ownerQuery: { view: W4_OWNER_VIEW.name, ...(viewRevision ? { changeView: viewRevision.change } : {}) },
+        ownerQuery: ownerQuery(seeded),
         ...subjectMember,
       };
     },
