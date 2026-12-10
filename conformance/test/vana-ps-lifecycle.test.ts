@@ -168,3 +168,42 @@ test("single-use observations keep the ordinary ending and a separate token dead
   );
   assert.deepEqual(boots, []);
 });
+
+test("a server that confirmed a short token lifetime declares it, waits past it, and refuses a token that disagrees", async (t) => {
+  const expiresAt = Date.now() + 3_600_000;
+  let expiresIn: unknown = 120;
+  const fake = {
+    baseUrl: "http://127.0.0.1:1", ownerBootstrapToken: "b", clientId: "c", redirectUri: "https://example.invalid/cb",
+    sourceId: "s", now: Date.now, close: async () => {}, restart: async () => {}, accessTokenSeconds: 120,
+  };
+  t.mock.method(VanaPsAdapter.prototype, "issueGrant", async () => ({
+    accessToken: "a", grantId: "g",
+    tokenResponseBody: { expires_in: expiresIn, authorization_details: [{ grant: { expires_at: new Date(expiresAt).toISOString() } }] },
+  }));
+  t.mock.method(VanaPsAdapter.prototype, "coLocatedIntrospect", async () => ({ json: { active: true, exp: Math.floor((Date.now() + 120_000) / 1000) } }));
+  let asked: unknown;
+  const clocks = vanaClockFixtures("/synthetic/boot.mts", {
+    baseUrl: "http://127.0.0.1:1", clientId: "c", redirectUri: "https://example.invalid/cb", sourceId: "s",
+    streams: [{ name: "s", fields: [], primaryKey: [] }],
+  } as never, async (_boot, _host, config) => { asked = config; return fake as never; });
+  t.after(() => clocks.close());
+  const fixture = await clocks.open();
+  assert.deepEqual(asked, { accessTokenSeconds: 120 });
+  assert.deepEqual(fixture.lifetimes, { accessTokenSeconds: 120 });
+  assert.ok(await fixture.issue({}));
+  expiresIn = 3600;
+  await assert.rejects(fixture.issue({}), stoppedWith("fixture:disposable-lifecycle-token-lifetime"));
+});
+
+test("a server without the setting declares no token lifetime", async (t) => {
+  const fake = {
+    baseUrl: "http://127.0.0.1:1", ownerBootstrapToken: "b", clientId: "c", redirectUri: "https://example.invalid/cb",
+    sourceId: "s", now: Date.now, close: async () => {}, restart: async () => {},
+  };
+  const clocks = vanaClockFixtures("/synthetic/boot.mts", {
+    baseUrl: "http://127.0.0.1:1", clientId: "c", redirectUri: "https://example.invalid/cb", sourceId: "s",
+    streams: [{ name: "s", fields: [], primaryKey: [] }],
+  } as never, async () => fake as never);
+  t.after(() => clocks.close());
+  assert.equal((await clocks.open()).lifetimes, undefined);
+});

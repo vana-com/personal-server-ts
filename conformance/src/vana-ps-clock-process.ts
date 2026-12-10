@@ -13,6 +13,8 @@ interface Ready {
   readonly clientId: string;
   readonly redirectUri: string;
   readonly sourceId: string;
+  /** Set only when the server booted with the access-token lifetime it was asked for (pdpp.accessTokenTtlSeconds). */
+  readonly accessTokenTtlSeconds?: number;
 }
 
 export interface ClockBootConfig {
@@ -31,11 +33,18 @@ export interface ClockLaunchConfig {
    * for the run's owner (Vana Account's page) signs for the fixture's owner too. Without it the launcher makes a key.
    */
   readonly ownerKey?: string;
+  /**
+   * The access-token lifetime to ask the server for, in seconds, on every boot. A server that has no such setting
+   * ignores the request and the process reports no `accessTokenSeconds`.
+   */
+  readonly accessTokenSeconds?: number;
 }
 
 export interface VanaClockProcess extends Ready {
   /** The proxy in front of the server. `baseUrl` is its origin, which is also the origin the server publishes. */
   readonly proxy: RecordingProxy;
+  /** The access-token lifetime the server confirmed at its boot, or undefined when it cannot be configured. */
+  readonly accessTokenSeconds?: number | undefined;
   /** Operator lifetime for the current boot, or undefined when it uses the launcher default. */
   readonly grantLifetimeSeconds?: number | undefined;
   now(): number;
@@ -76,7 +85,7 @@ const io: ClockProcessIo = {
 function readyMessage(value: unknown): Ready | undefined {
   if (typeof value !== "object" || value === null || !("ready" in value) || value.ready !== true) return;
   const ready = value as Partial<Ready>;
-  const { baseUrl, ownerBootstrapToken, clientId, redirectUri, sourceId } = ready;
+  const { baseUrl, ownerBootstrapToken, clientId, redirectUri, sourceId, accessTokenTtlSeconds } = ready;
   if (
     typeof baseUrl !== "string" ||
     !/^http:\/\/127\.0\.0\.1:[1-9][0-9]{0,4}$/u.test(baseUrl) ||
@@ -86,7 +95,10 @@ function readyMessage(value: unknown): Ready | undefined {
     typeof redirectUri !== "string" ||
     typeof sourceId !== "string"
   ) return;
-  return { baseUrl, ownerBootstrapToken, clientId, redirectUri, sourceId };
+  return {
+    baseUrl, ownerBootstrapToken, clientId, redirectUri, sourceId,
+    ...(typeof accessTokenTtlSeconds === "number" && Number.isSafeInteger(accessTokenTtlSeconds) && accessTokenTtlSeconds > 0 && { accessTokenTtlSeconds }),
+  };
 }
 
 function within<T>(result: Promise<T>, ms: number): Promise<T | undefined> {
@@ -146,6 +158,8 @@ export async function launchVanaClockProcess(
     const env: NodeJS.ProcessEnv = { HOME: state, PATH: process.env.PATH ?? "" };
     if (launchConfig.operatorToken) env.PDPP_CLOCK_OPERATOR_TOKEN = launchConfig.operatorToken;
     if (launchConfig.ownerKey) env.PDPP_CLOCK_OWNER_KEY = launchConfig.ownerKey;
+    if (launchConfig.accessTokenSeconds !== undefined)
+      env.PDPP_CLOCK_ACCESS_TOKEN_TTL_SECONDS = String(launchConfig.accessTokenSeconds);
     if (config?.grantLifetimeSeconds !== undefined)
       env.PDPP_CLOCK_GRANT_LIFETIME_SECONDS = String(config.grantLifetimeSeconds);
     const proc = host.launch(bootPath, state, proxy!.url, env);
@@ -185,6 +199,7 @@ export async function launchVanaClockProcess(
       get clientId() { return ready!.clientId; },
       get redirectUri() { return ready!.redirectUri; },
       get sourceId() { return ready!.sourceId; },
+      get accessTokenSeconds() { return ready!.accessTokenTtlSeconds; },
       get grantLifetimeSeconds() { return bootedGrantLifetimeSeconds; },
       now: Date.now,
       restart: (whileStopped, config) => {

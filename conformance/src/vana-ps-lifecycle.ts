@@ -186,11 +186,23 @@ const ERASURE_STAGES = {
 /** Per-case cap on wall-clock waiting in advanceTo; a real-time case keeps its total wait under two minutes. */
 const MAX_REAL_WAIT_MS = 100_000;
 
+/**
+ * The access-token lifetime the kit asks the disposable server for, in seconds. Short enough to wait out in real time
+ * (a wait is at most this plus a minute), long enough to read inside it with a margin. The measured server is never
+ * asked: only the disposable boot reads this (conformance/scripts/vana-target.sh, PDPP_CLOCK_ACCESS_TOKEN_TTL_SECONDS).
+ */
+export const DISPOSABLE_ACCESS_TOKEN_SECONDS = 120;
+/** A wait past a token's end may run this long after the lifetime itself. */
+const WAIT_PAST_TOKEN_END_MS = 60_000;
+
 function fixtureFor(process: VanaClockProcess, config: VanaPsConfig & { readonly otherClientId?: string }): OwnerLifecycleFixture {
   const stream = config.streams[0];
   if (!stream) throw stop.fixture("disposable-lifecycle-source", "A declared synthetic stream for the separate Personal Server");
   const openedAt = Date.now();
   let waitedMs = 0;
+  // Present only when the server confirmed it booted with the short lifetime; the case then waits in real time.
+  const tokenSeconds = process.accessTokenSeconds;
+  const waitCapMs = tokenSeconds === undefined ? MAX_REAL_WAIT_MS : Math.max(MAX_REAL_WAIT_MS, tokenSeconds * 1000 + WAIT_PAST_TOKEN_END_MS);
   const adapterFor = (clientId: string) => new VanaPsAdapter({
     baseUrl: process.baseUrl,
     clientId,
@@ -420,12 +432,13 @@ function fixtureFor(process: VanaClockProcess, config: VanaPsConfig & { readonly
     registeredRedirectUri: process.redirectUri,
     ordinaryDetail: detail,
     now: Date.now,
+    ...(tokenSeconds !== undefined && { lifetimes: { accessTokenSeconds: tokenSeconds } }),
     // The product runs on its real clock and is never moved. A case whose instants start after this fixture opened
     // (a real-time case, T0 = its own start) waits in wall-clock time until the instant, capped per case. Any other
     // instant (a fixed virtual date earlier than the open) is still refused as a control gap, as before.
     advanceTo: async (at: number) => {
       const wait = at - Date.now();
-      if (at < openedAt || waitedMs + Math.max(wait, 0) > MAX_REAL_WAIT_MS)
+      if (at < openedAt || waitedMs + Math.max(wait, 0) > waitCapMs)
         throw stop.control("lifecycleDeployment.open.advanceTo", REAL_CLOCK);
       if (wait <= 0) return;
       waitedMs += wait;
@@ -483,6 +496,11 @@ function fixtureFor(process: VanaClockProcess, config: VanaPsConfig & { readonly
       if (!Number.isFinite(expiresAt) ||
         inspection.active !== true || typeof inspection.exp !== "number" || !Number.isFinite(inspection.exp))
         throw stop.fixture("disposable-lifecycle-expiry", "Independently observed grant and token expiry on the disposable server");
+      // The lifetime the case waits on is the one the token response itself declares.
+      if (tokenSeconds !== undefined && token.expires_in !== tokenSeconds) throw stop.fixture(
+        "disposable-lifecycle-token-lifetime",
+        `A token response whose expires_in is the configured ${tokenSeconds} s (the server answered ${JSON.stringify(token.expires_in)})`,
+      );
       // A single-use response carries no refresh token (Core AS item 20); the case reads the observed body itself.
       if (options.refresh === true && options.accessMode !== "single_use" && typeof token.refresh_token !== "string")
         throw stop.fixture("disposable-lifecycle-refresh", "The observed response did not issue a refresh token for this fixture");
@@ -768,7 +786,7 @@ export function vanaClockFixtures(
   let closed = false;
   const open = async (_time?: number): Promise<OwnerLifecycleFixture> => {
     if (closed) throw new Error("The Vana lifecycle fixture launcher is closed");
-    const starting = launch(bootPath);
+    const starting = launch(bootPath, undefined, { accessTokenSeconds: DISPOSABLE_ACCESS_TOKEN_SECONDS });
     active.add(starting);
     try {
       const process = await starting;

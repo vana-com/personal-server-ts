@@ -13,7 +13,7 @@ import { startRecordingProxy } from "../src/vana-ps-recording-proxy.ts";
 
 type ClockHost = NonNullable<Parameters<typeof launchVanaClockProcess>[1]>;
 
-function inertHost(origin: string | ((launch: number) => string) = "http://127.0.0.1:45678", token: (launch: number) => string = () => "inert") {
+function inertHost(origin: string | ((launch: number) => string) = "http://127.0.0.1:45678", token: (launch: number) => string = () => "inert", echoLifetime = false) {
   let launches = 0;
   const events: string[] = [];
   let seq = 0;
@@ -23,7 +23,7 @@ function inertHost(origin: string | ((launch: number) => string) = "http://127.0
     remove: async (dir) => {
       events.push(`remove:${dir}`);
     },
-    launch: (_boot, dir) => {
+    launch: (_boot, dir, _origin, env) => {
       events.push(`launch:${dir}`);
       launches += 1;
       const baseUrl = typeof origin === "function" ? origin(launches) : origin;
@@ -36,6 +36,7 @@ function inertHost(origin: string | ((launch: number) => string) = "http://127.0
           ownerBootstrapToken: token(launches),
           redirectUri: "https://example.invalid/callback",
           sourceId: "https://example.invalid/synthetic-source",
+          ...(echoLifetime && { accessTokenTtlSeconds: Number(env.PDPP_CLOCK_ACCESS_TOKEN_TTL_SECONDS) }),
         }),
       );
       return Object.assign(process, {
@@ -254,4 +255,31 @@ test("the run's owner key reaches the fixture's boot, and without one the boot g
   const plain = await launchVanaClockProcess("/synthetic/boot.mts", watching);
   assert.deepEqual(envs.map((env) => env.PDPP_CLOCK_OWNER_KEY), ["0xrun-owner", "0xrun-owner", undefined]);
   await Promise.all([keyed.close(), plain.close()]);
+});
+
+test("the access-token lifetime is asked of every boot and reported only when the server confirmed it", async () => {
+  const envs: Array<string | undefined> = [];
+  const { host } = inertHost();
+  const launch = host.launch;
+  const watching: ClockHost = {
+    ...host,
+    launch: (boot, dir, origin, env) => {
+      envs.push(env.PDPP_CLOCK_ACCESS_TOKEN_TTL_SECONDS);
+      return launch(boot, dir, origin, env);
+    },
+  };
+  // The inert server never echoes a lifetime, as a server without the setting does not.
+  const unsupported = await launchVanaClockProcess("/synthetic/boot.mts", watching, { accessTokenSeconds: 120 });
+  await unsupported.restart();
+  assert.equal(unsupported.accessTokenSeconds, undefined);
+  const plain = await launchVanaClockProcess("/synthetic/boot.mts", watching);
+  assert.deepEqual(envs, ["120", "120", undefined]);
+  await Promise.all([unsupported.close(), plain.close()]);
+});
+
+test("a server that echoes the lifetime it booted with reports it", async () => {
+  const { host } = inertHost(undefined, undefined, true);
+  const proc = await launchVanaClockProcess("/synthetic/boot.mts", host, { accessTokenSeconds: 120 });
+  assert.equal(proc.accessTokenSeconds, 120);
+  await proc.close();
 });

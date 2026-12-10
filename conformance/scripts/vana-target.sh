@@ -1062,7 +1062,12 @@ SCOPES.forEach((scope, i) => {
 });
 db.close();
 
-const config = ServerConfigSchema.parse({
+// The disposable server's launcher may ask for a short access-token lifetime, so a case that waits past a token's end can
+// run in real time. The setting is plain server config (pdpp.accessTokenTtlSeconds). A server whose schema does not
+// carry it drops or refuses the key; the boot then goes without, and the readiness record says nothing about it, so the
+// kit knows the lifetime is not configurable. The measured (main) boot never reads this variable.
+const REQUESTED_TOKEN_TTL = clockState ? Number(process.env.PDPP_CLOCK_ACCESS_TOKEN_TTL_SECONDS) : Number.NaN;
+const buildConfig = (extraPdpp: Record<string, unknown>) => ServerConfigSchema.parse({
   tunnel: { enabled: false },
   // The origin this server publishes in its own metadata document. Without it
   // the schema default (http://localhost:8080) stands, and every endpoint URL
@@ -1125,8 +1130,23 @@ const config = ServerConfigSchema.parse({
       { clientId: IDENTITY_NAMED_CLIENT_ID, redirectUris: [REDIRECT], client_name: IDENTITY_REGISTERED_NAME, grantLifetimeSeconds: MAIN_GRANT_LIFETIME_SECONDS },
       { clientId: IDENTITY_APPROVED_CLIENT_ID, redirectUris: [REDIRECT], client_name: IDENTITY_REGISTERED_NAME, app_approved: true, grantLifetimeSeconds: MAIN_GRANT_LIFETIME_SECONDS },
     ],
+    ...extraPdpp,
   },
 });
+let ACCESS_TOKEN_TTL_SECONDS: number | undefined;
+let config = buildConfig({});
+if (Number.isSafeInteger(REQUESTED_TOKEN_TTL) && REQUESTED_TOKEN_TTL > 0) {
+  try {
+    const candidate = buildConfig({ accessTokenTtlSeconds: REQUESTED_TOKEN_TTL });
+    const echoed = (candidate.pdpp as Record<string, unknown>).accessTokenTtlSeconds;
+    if (echoed === REQUESTED_TOKEN_TTL) {
+      config = candidate;
+      ACCESS_TOKEN_TTL_SECONDS = REQUESTED_TOKEN_TTL;
+    }
+  } catch {
+    // The schema refuses the key: this server has no such setting.
+  }
+}
 
 const ctx = await createServer(config, {
   serverDir: STATE,
@@ -1170,6 +1190,7 @@ if (clockState) {
     clientId: CLIENT_ID,
     redirectUri: REDIRECT,
     sourceId: SOURCE_ID,
+    ...(ACCESS_TOKEN_TTL_SECONDS !== undefined && { accessTokenTtlSeconds: ACCESS_TOKEN_TTL_SECONDS }),
   });
 } else {
   // The main launcher's existing private readiness record.
