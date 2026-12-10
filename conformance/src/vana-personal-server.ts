@@ -161,6 +161,7 @@ export function createVanaTarget(configPath: string, env: NodeJS.ProcessEnv = pr
     ...(typeof otherClientId === "string" && otherClientId ? { otherClientId } : {}),
     ...(identityClients ? { identityClients } : {}),
     ...(account ? { account } : {}),
+    ...(account && env.PDPP_VANA_DISPOSABLE_INSTANCE ? { disposableOwnerPage: true } : {}),
     ...(page ? { page } : {}),
   });
   const setup = adapter.setup.bind(adapter);

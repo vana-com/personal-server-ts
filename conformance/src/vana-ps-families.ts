@@ -66,6 +66,8 @@ export interface VanaFamilyConfig {
    * owner steps go to the server's own owner routes.
    */
   readonly account?: { readonly origin: string; readonly sessionCookie: string };
+  /** True for a disposable server Account fronts: private selection variants are arranged by declaring on it. */
+  readonly disposableOwnerPage?: boolean;
   readonly baseUrl: string;
   /** Pre-registered client and its exactly matching redirect URI. */
   readonly clientId: string;
@@ -1428,9 +1430,21 @@ export function vanaFamiliesWithSetup(
   });
   // Without the operator credential no revision can be published; the members are then left unsupplied.
   const publishing = config.operatorToken !== undefined;
+  // On a disposable server Account fronts, a private selection variant is the server's own declaration for the source:
+  // the connection is the eligible one, and the variant's declaration is published to this server (never the measured one).
+  const setEligibility: NonNullable<AuthorizationControls["setEligibility"]> =
+    publishing && config.disposableOwnerPage === true
+      ? async (value) => {
+          const variant = ["declaration-acceptance", "temporal-capability", "view-availability"].includes(value);
+          // The base declaration first, so a connection restored below is seeded against a declaration that has the stream.
+          await published.arrangeVariant("base");
+          await eligibility.controls.setEligibility(variant ? "eligible" : value);
+          if (variant) await published.arrangeVariant(value as "declaration-acceptance");
+        }
+      : eligibility.controls.setEligibility;
   const authorization = authorizationFamily(config, http, sessions, selection, {
     ...declarations.controls,
-    ...eligibility.controls,
+    setEligibility,
     otherSourceInstance: (clientId: string) =>
       vanaOtherSourceInstance({
         baseUrl: config.baseUrl,

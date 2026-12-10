@@ -14,6 +14,20 @@ export interface SelectionDeclarationConfig {
   readonly operatorToken?: string;
 }
 
+/**
+ * The states of the source's own declaration the private-selection cases ask for. `base` is the declaration that
+ * supports the request; the others each lack one thing the request relies on.
+ */
+export type DeclarationState = "base" | "declaration-acceptance" | "temporal-capability" | "view-availability";
+
+/** What each variant's declaration lacks, for the stop text a refused publish names. */
+const PRIVATE_VARIANT_DECLARATIONS: Readonly<Record<DeclarationState, string>> = {
+  base: "a source-level view",
+  "declaration-acceptance": "the requested stream",
+  "temporal-capability": "the consent-time field of the requested stream",
+  "view-availability": "the declared view",
+};
+
 type Hooks = Pick<SelectionFixture, "publishNextDeclaration" | "declaredSourceKind">;
 type Controls = Required<Pick<AuthorizationControls, "publishNextDeclaration" | "setDeclarationLabel">>;
 
@@ -37,6 +51,8 @@ export function vanaSelectionDeclarationHooks(config: SelectionDeclarationConfig
   readonly controls: Controls;
   /** Republish the boot content under a fresh version when a control changed it; a no-op otherwise. */
   readonly restore: () => Promise<void>;
+  /** The declaration this source holds for one private selection variant (see `PRIVATE_VARIANT_DECLARATIONS`). */
+  readonly arrangeVariant: (value: DeclarationState) => Promise<void>;
 } {
   let current: Json = vanaSelectionDeclaration();
   let counter = 0;
@@ -114,7 +130,45 @@ export function vanaSelectionDeclarationHooks(config: SelectionDeclarationConfig
     changed = false;
   };
 
+  /**
+   * The selection source's declaration for one variant, with the view at source level, the one place the product reads
+   * views from (packages/core/src/pdpp-http/stream-declarations.ts). The variants differ from `base` in one thing each:
+   * no view, no consent-time field, or no declared stream. Each is an ordinary declaration published to the
+   * disposable server the case runs on.
+   */
+  const variantDocument = (state: DeclarationState): Json => {
+    const document = vanaSelectionDeclaration();
+    const withoutPresets = state === "view-availability" || state === "declaration-acceptance";
+    const streams = (Array.isArray(document.streams) ? document.streams : [])
+      .filter((row) => !(state === "declaration-acceptance" && object(row)?.name === FIXTURE.stream))
+      .map((row) => {
+        const stream = object(row);
+        if (stream?.name !== FIXTURE.stream) return row;
+        const { views: _streamViews, ...rest } = stream;
+        const { consent_time_field: _time, ...untimed } = rest;
+        return state === "temporal-capability" ? untimed : rest;
+      });
+    const { selection_presets: _presets, ...kept } = document;
+    return {
+      ...(withoutPresets ? kept : document),
+      declaration_version: nextVersion(`selection-${state}`),
+      streams,
+      ...(state === "view-availability" ? {} : { views: [{ name: "summary", label: "summary", fields: [FIXTURE.minimum] }] }),
+    };
+  };
+
+  const arrangeVariant = async (state: DeclarationState): Promise<void> => {
+    if (!(await publish(variantDocument(state)))) {
+      throw stop.control(
+        "controls.setEligibility",
+        `An operator-token POST /pdpp/declarations on the disposable server that the product answers 200 for a declaration without ${PRIVATE_VARIANT_DECLARATIONS[state]}`
+      );
+    }
+    changed = true;
+  };
+
   return {
+    arrangeVariant,
     hooks: {
       publishNextDeclaration: async () => {
         const required = [FIXTURE.floor, FIXTURE.removable];
