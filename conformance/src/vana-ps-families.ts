@@ -971,6 +971,11 @@ function authorizationFamily(
     controls,
     ...(config.otherClientId ? { otherClient: { id: config.otherClientId, redirectUri: config.redirectUri } } : {}),
     introspect: introspector(config, http, sessions),
+    // The route an owner reads a stream's declaration from, sent with no credential, as an outside client would. A 200
+    // that carries the declaration's primary_key shows the declaration is publicly obtainable; a 401, 403 or 404 shows
+    // it is not.
+    publicDeclaration: (stream) =>
+      http(`${config.baseUrl}/v1/streams/${encodeURIComponent(stream)}`, { method: "GET", redirect: "error" }),
     // A client's token reads the stream's records; the owner's token for the fixture source reads the same stream.
     instanceRecords: {
       client: (token, stream) =>
