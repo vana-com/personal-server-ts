@@ -23,6 +23,8 @@ import type { DeclarationBinding } from "@opendatalabs/personal-server-ts-core/r
 import { timeSortKey } from "@opendatalabs/personal-server-ts-core/pdpp";
 import {
   selectSyncChange,
+  createSyncReferences,
+  type ChangesSinceCursorPayload,
   decodeListCursor,
   decodeSyncPageCursor,
   listSnapshotPage,
@@ -2147,9 +2149,12 @@ export function createSqliteRecordStore(
     let horizon: number;
     let sinceHorizon: number | null;
     let offset = 0;
+    let page: ChangesSinceCursorPayload | undefined;
+    let checkpoint: ChangesSinceCursorPayload | undefined;
 
     if (options.cursor) {
       const payload = decodeSyncPageCursor(options.cursor, options.order);
+      page = payload;
       assertCursorScope(payload, stream);
       horizon = parseHorizon(payload.horizon);
       sinceHorizon =
@@ -2176,6 +2181,7 @@ export function createSqliteRecordStore(
       sinceHorizon = parseHorizon(payload.horizon);
       replica?.assertCursorIntegrity(payload, options.instanceIds, undefined);
       horizon = freshHorizon ?? allocateHorizon();
+      checkpoint = payload;
     } else {
       sinceHorizon = null;
       horizon = freshHorizon ?? allocateHorizon();
@@ -2193,8 +2199,36 @@ export function createSqliteRecordStore(
       ? snapshotRows(stream, visibleIds, horizon)
       : [];
 
+    const targetAt = db.prepare(
+      `SELECT c.* FROM pdpp_record_changes c INDEXED BY idx_pdpp_record_changes_snapshot_latest
+       WHERE c.instance = ? AND c.stream = ? AND c.record_key = ? AND c.written_at <= ?${unquarantined("c")}
+       ORDER BY c.written_at DESC, c.version DESC LIMIT 1`,
+    );
+    const deletedAfter =
+      db.prepare(`SELECT 1 FROM pdpp_record_changes INDEXED BY idx_pdpp_record_changes_snapshot_latest
+      WHERE instance = ? AND stream = ? AND record_key = ? AND written_at > ? AND deleted = 1 LIMIT 1`);
+    const references = createSyncReferences<number>({
+      options,
+      history: {
+        at: (instance, targetStream, recordKey, at) => {
+          const row = targetAt.get(instance, targetStream, recordKey, at) as
+            RecordRowDb | undefined;
+          return row && !row.deleted
+            ? (toRow(row) as PdppStoredRecord)
+            : undefined;
+        },
+        deletedAfter: (instance, targetStream, recordKey, at) =>
+          deletedAfter.get(instance, targetStream, recordKey, at) !== undefined,
+      },
+      horizon,
+      sinceHorizon,
+      page,
+      checkpoint,
+    });
+
     const changed: PdppRecordRow[] = [];
     for (const entry of latestRows) {
+      let written = true;
       if (sinceHorizon !== null) {
         const wroteSincePrior = db
           .prepare(
@@ -2209,7 +2243,9 @@ export function createSqliteRecordStore(
             sinceHorizon,
             horizon,
           );
-        if (!wroteSincePrior) continue;
+        written = wroteSincePrior !== undefined;
+        if (!written && !references.candidate(toRow(entry as RecordRowDb)))
+          continue;
       }
 
       const previous =
@@ -2250,10 +2286,14 @@ export function createSqliteRecordStore(
             sinceHorizon,
             horizon,
           ) !== undefined;
+      const prior = previous && !rewritten ? toRow(previous) : undefined;
       const selected = selectSyncChange(
         current,
-        previous && !rewritten ? toRow(previous) : undefined,
+        prior,
         options,
+        options.references || !written
+          ? references.selection(current, prior, written)
+          : undefined,
       );
       if (selected) changed.push(selected);
     }
@@ -2280,9 +2320,10 @@ export function createSqliteRecordStore(
             undefined,
       );
     }
+    const data = page.map((row) => references.serve(row));
 
     return {
-      data: page,
+      data,
       hasMore,
       nextCursor: hasMore
         ? encodeCursor({
@@ -2295,6 +2336,7 @@ export function createSqliteRecordStore(
             offset: offset + options.limit,
             orderKey: "code-point",
             order: options.order ?? "asc",
+            ...references.pageState(),
           })
         : undefined,
       nextChangesSince: hasMore
@@ -2307,6 +2349,7 @@ export function createSqliteRecordStore(
             horizon: String(horizon),
             sinceHorizon: null,
             offset: 0,
+            ...references.checkpointState(),
           }),
     };
   }
