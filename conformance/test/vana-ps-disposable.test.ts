@@ -68,3 +68,39 @@ test("AS-22a, AS-22b and 5.R798-2 run on the disposable server, which is not res
   });
   assert.equal(target.matches(id), true);
 });
+
+test("AS-12 and the staged-schema case of RS-32 run on the disposable server and restart after a publish", async () => {
+  const { DISPOSABLE_DECLARATION_CASES, DISPOSABLE_NO_RESTART_CASES } = await import("../src/vana-ps-disposable.ts");
+  for (const id of ["AS-12/authorization-family-declared-view-field-membership", "RS-32/staged-current-schema-does-not-affect-denial"]) {
+    assert.ok(DISPOSABLE_DECLARATION_CASES.has(id), id);
+    assert.equal(DISPOSABLE_NO_RESTART_CASES.has(id), false, id);
+  }
+});
+
+test("the restarted declaration reader returns the product's stream metadata views unchanged, with the current boot credential", async () => {
+  const { restartedDeclarationReader } = await import("../src/vana-s-crvf.ts");
+  const seen: string[] = [];
+  let boot = "boot-2";
+  const views = [{ id: "overview", fields: ["title"] }];
+  const http: typeof fetch = async (input, init) => {
+    const url = String(input);
+    seen.push(`${init?.method ?? "GET"} ${url} ${new Headers(init?.headers).get("authorization")}`);
+    return url.endsWith("/pdpp/v1/owner/token")
+      ? Response.json({ access_token: "owner-1" })
+      : Response.json({ object: "stream_metadata", name: "books", views });
+  };
+  const read = restartedDeclarationReader({ baseUrl: "http://x.test", http, ownerBootstrapToken: () => boot }, "books");
+  assert.deepEqual(await read("urn:s", "r1"), { source: { id: "urn:s" }, streams: [{ name: "books", views }] });
+  assert.deepEqual(seen, ["POST http://x.test/pdpp/v1/owner/token Bearer boot-2", "GET http://x.test/v1/streams/books Bearer owner-1"]);
+  boot = "boot-3";
+  await read("urn:s", "r1");
+  assert.equal(seen[2], "POST http://x.test/pdpp/v1/owner/token Bearer boot-3");
+});
+
+test("a stream the restarted product does not serve stops the read naming its answer", async () => {
+  const { restartedDeclarationReader } = await import("../src/vana-s-crvf.ts");
+  const http: typeof fetch = async (input) =>
+    String(input).endsWith("/pdpp/v1/owner/token") ? Response.json({ access_token: "o" }) : new Response("{}", { status: 404 });
+  const read = restartedDeclarationReader({ baseUrl: "http://x.test", http, ownerBootstrapToken: () => "b" }, "books");
+  await assert.rejects(read("urn:s", "r"), /answered 404/);
+});

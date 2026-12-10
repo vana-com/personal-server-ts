@@ -21,6 +21,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { DisposableTarget, SeededStream, TargetAdapter } from "@pdpp/conformance-suite";
 import { launchVanaClockProcess, type VanaClockProcess } from "./vana-ps-clock-process.ts";
+import { restartedDeclarationReader } from "./vana-s-crvf.ts";
 
 type Fetch = typeof fetch;
 
@@ -39,6 +40,11 @@ export const DISPOSABLE_NO_RESTART_CASES: ReadonlySet<string> = new Set([
   AS22_CASE,
 ]);
 
+/** AS-12 publishes a view naming a field outside the schema, then a valid one, and reads the retained view back. */
+const AS12_VIEW_CASE = "AS-12/authorization-family-declared-view-field-membership";
+/** The stream of the declaration AS-12 submits (suite src/tests/authorization-family-admission.ts). */
+const AS12_VIEW_STREAM = "books";
+
 /** The cases that publish a declaration and read the change in effect (legacy case ids and family case ids). */
 export const DISPOSABLE_DECLARATION_CASES: ReadonlySet<string> = new Set([
   "8.L2253b/owner-sync-view-binding",
@@ -48,6 +54,10 @@ export const DISPOSABLE_DECLARATION_CASES: ReadonlySet<string> = new Set([
   "7-1387-5/read-follows-issued-fields-after-preset-change",
   "AS-16a/authorization-family-retained-declaration-through-issuance",
   AS22_CASE,
+  AS12_VIEW_CASE,
+  // The field-refusal fixture's own staging step publishes a declaration and then reads the product's current stream
+  // metadata, which shows the change only after a restart.
+  "RS-32/staged-current-schema-does-not-affect-denial",
 ]);
 
 const urlOf = (input: Parameters<Fetch>[0]): string =>
@@ -227,6 +237,20 @@ function nestedEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   return next;
 }
 
+/** `adapter` whose declaration read-back is the owner's stream metadata of the restarted disposable server. */
+function withDeclarationRead(adapter: TargetAdapter, proc: Pick<VanaClockProcess, "baseUrl" | "ownerBootstrapToken">, stream: string): TargetAdapter {
+  const authorization = adapter.families?.authorization;
+  if (!authorization?.declarations) return adapter;
+  const read = restartedDeclarationReader(
+    { baseUrl: proc.baseUrl, http: (input, init) => globalThis.fetch(input, init), ownerBootstrapToken: () => proc.ownerBootstrapToken },
+    stream
+  );
+  return {
+    ...adapter,
+    families: { ...adapter.families, authorization: { ...authorization, declarations: { ...authorization.declarations, read } } },
+  };
+}
+
 export function vanaDisposableTarget(options: DisposableTargetOptions): DisposableTarget {
   const cases = options.cases ?? DISPOSABLE_DECLARATION_CASES;
   const launch = options.launch ?? launchVanaClockProcess;
@@ -288,6 +312,7 @@ export function vanaDisposableTarget(options: DisposableTargetOptions): Disposab
         );
         adapter = options.create(configPath, { ...nestedEnv(options.env), PDPP_VANA_DISPOSABLE_INSTANCE: instance });
         const { streams } = (await adapter.setup()) as { streams: readonly SeededStream[] };
+        const built = adapter;
         const arrange =
           arrangement === "publish-note-view"
             ? async () => {
@@ -295,7 +320,8 @@ export function vanaDisposableTarget(options: DisposableTargetOptions): Disposab
                 return streams;
               }
             : undefined;
-        return { adapter, streams, close, ...(arrange ? { arrange } : {}) };
+        const served = caseId === AS12_VIEW_CASE ? withDeclarationRead(built, proc, AS12_VIEW_STREAM) : built;
+        return { adapter: served, streams, close, ...(arrange ? { arrange } : {}) };
       } catch (error) {
         await close();
         throw error;
