@@ -20,10 +20,13 @@ import type {
   AuthorizationReview,
   AuthorizationReviewTerms,
   FamilyAdapters,
+  LockedOwnerChoice,
   OwnerSelection,
+  OwnerSelectionResult,
   SelectionDecision,
   SelectionFixture,
   SelectionOutcome,
+  SelectionSubmission,
   SourceArtifactsFamily,
   TokenLifecycleFamily,
   TokenOwnerChoice,
@@ -41,7 +44,7 @@ import {
   stop,
 } from "@pdpp/conformance-suite";
 import { mintOwnerToken, requireOwnerToken } from "./vana-ps-owner.ts";
-import { finalApprovalReview, type OwnerPage } from "./vana-ps-page.ts";
+import { finalApprovalReview, type LockedField, type OwnerPage } from "./vana-ps-page.ts";
 import { accessModeOf, otherDisclosureWording, presentationFromPage, termsFromPage, VANA_DISCLOSURE_TEMPLATE } from "./vana-ps-page-read.ts";
 import { type OwnerChoices, ownerChoiceBody, ownerChoiceQuery } from "./vana-ps-adapter.ts";
 import { type VanaIdentityClients, vanaIdentityClientFor } from "./vana-registry-identity.ts";
@@ -536,13 +539,16 @@ const ACCOUNT_PUSH_ENTRY = "Account pushed authorization request route (POST /ap
 /** What the owner's page showed when it would not let the owner approve, keyed by the stop the decision threw. */
 const ownerPageRefusals = new WeakMap<object, { reason: string; url: string }>();
 
+/** Controls the owner's choice reached that the page shows ticked and locked, keyed by the review that page showed. */
+const lockedReviews = new WeakMap<object, readonly LockedField[]>();
+
 /**
  * The owner's review and decision. On the owner's page when the page can show the request, else on the JSON route.
  * The page's review is the one the suite reads and decides; the JSON route's review of the session the client's request
  * opened is read beside it, and any difference between the two is kept in pages/index.json.
  */
-function ownerReview(config: VanaFamilyConfig, http: Fetch, sessions: SessionSources) {
-  const followed = ownerReviewOrReturn(config, http, sessions);
+function ownerReview(config: VanaFamilyConfig, http: Fetch, sessions: SessionSources, lockedIsOutcome = false) {
+  const followed = ownerReviewOrReturn(config, http, sessions, lockedIsOutcome);
   return async (location: string, choice?: AuthorizationOwnerChoice): Promise<AuthorizationReview | null> => {
     const reached = await followed(location, choice, false);
     // Only a caller that asked to follow the page's "Return to the app" is given the callback answer.
@@ -554,7 +560,7 @@ function ownerReview(config: VanaFamilyConfig, http: Fetch, sessions: SessionSou
  * The same review, and, when the owner's page shows no review but offers "Return to the app", the callback the client's
  * browser lands on if it takes it (a Response: the client's terminal answer). `followRefusal` asks for that.
  */
-function ownerReviewOrReturn(config: VanaFamilyConfig, http: Fetch, sessions: SessionSources) {
+function ownerReviewOrReturn(config: VanaFamilyConfig, http: Fetch, sessions: SessionSources, lockedIsOutcome = false) {
   const json = jsonOwnerReview(config, http, sessions);
   return async (
     location: string,
@@ -567,7 +573,7 @@ function ownerReviewOrReturn(config: VanaFamilyConfig, http: Fetch, sessions: Se
     if (!(page && opened)) {
       return json(location, choice);
     }
-    const outcome = await page.open(opened.parameters, choice, followRefusal);
+    const outcome = await page.open(opened.parameters, choice, followRefusal, lockedIsOutcome);
     if (outcome.kind === "unreachable") {
       if (outcome.returned !== undefined) {
         page.note({ path: "page", entrySession, decision: `the page showed no review and "Return to the app" sent the browser to the app (${outcome.reason})` });
@@ -620,6 +626,7 @@ function ownerReviewOrReturn(config: VanaFamilyConfig, http: Fetch, sessions: Se
             },
           }
         : {};
+    const lockedHere = shownByPage.locked ?? [];
     const pageReviewResult: AuthorizationReview = {
       artifact: { ...terms, ...bound },
       shown: { ...terms, ...fromPage },
@@ -702,6 +709,10 @@ function ownerReviewOrReturn(config: VanaFamilyConfig, http: Fetch, sessions: Se
       },
     };
     // No explanation is reported only when nothing else on the page speaks of preventing disclosure either.
+    if (lockedHere.length > 0) {
+      lockedReviews.set(pageReviewResult, lockedHere);
+      page.note({ path: "page", entrySession, pageSession: shownByPage.session, locked: lockedHere });
+    }
     if (observedPage.heldDataSectionHasControls === false && observedPage.otherDisclosureWording.length === 0) {
       reviewsWithoutExplanation.add(pageReviewResult);
     }
@@ -1385,11 +1396,13 @@ export function vanaSelectionFixture(
         if (opened.status !== 201 || typeof sessionId !== "string") {
           return { outcome };
         }
-        return {
-          outcome,
-          choose: async (choice) => {
+        // `choose` stops the case when the owner's choice would have to untick a control the page locks; `chooseOrLocked`
+        // answers with those controls instead, for a case that decides what a locked control means.
+        const chooseWith =
+          (lockedIsOutcome: boolean) =>
+          async (choice?: OwnerSelection): Promise<OwnerSelectionResult | LockedOwnerChoice | null> => {
             const location = reviewLocation(config, sessionId);
-            const openReview = ownerReview(config, http, sessions);
+            const openReview = ownerReview(config, http, sessions, lockedIsOutcome);
             // The owner's review is where the server may refuse a selection it accepted at the entry: that refusal is the
             // server's answer to the request, not a missing route, so it goes back as the transaction's refusal.
             let reviewRefusal: ReviewRefusal | undefined;
@@ -1427,6 +1440,12 @@ export function vanaSelectionFixture(
               }
               if (!narrowed?.shown) {
                 return null;
+              }
+              const locked = lockedReviews.get(narrowed);
+              if (locked) {
+                // The page offers no way to remove these fields: the owner's narrowing stops there, and the case is told which
+                // fields are locked and on which saved page, with no review to approve.
+                return { locked: locked.map(({ stream, field, outcome, page }) => ({ stream, field, outcome, page })) };
               }
               review = narrowed;
               shown = narrowed.shown;
@@ -1489,7 +1508,11 @@ export function vanaSelectionFixture(
               Object.defineProperty(selected.review, "artifact", { enumerable: true, get: () => artifact });
             }
             return selected;
-          },
+          };
+        return {
+          outcome,
+          choose: chooseWith(false) as NonNullable<SelectionSubmission["choose"]>,
+          chooseOrLocked: chooseWith(true),
         };
       },
     };
