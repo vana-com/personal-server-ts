@@ -76,7 +76,7 @@ export function restartAfterPublish(base: Fetch, proc: Pick<VanaClockProcess, "b
 export async function seedSpotifyRecords(
   http: Fetch,
   proc: Pick<VanaClockProcess, "baseUrl" | "ownerBootstrapToken" | "clientId" | "redirectUri" | "sourceId">
-): Promise<void> {
+): Promise<string> {
   const call = async (path: string, init: RequestInit, token: string): Promise<unknown> => {
     const response = await http(`${proc.baseUrl}${path}`, {
       ...init,
@@ -129,6 +129,8 @@ export async function seedSpotifyRecords(
     ["top_artists", rows(5, "01", (i, at) => ({ key: `art_${i}`, data: { id: `art_${i}`, name: `Artist ${i}`, genres: ["indie", "rock"], source_updated_at: at } }))],
     ["saved_tracks", rows(3, "02", (i, at) => ({ key: `trk_${i}`, data: { id: `trk_${i}`, title: `Track ${i}`, artist: `Artist ${i}`, source_updated_at: at } }))],
     ["playlists", rows(3, "03", (i) => ({ key: ["owner_1", `pl_${i}`], data: { owner_id: "owner_1", playlist_id: `pl_${i}`, title: `Playlist ${i}` } }))],
+    ["conformance_disposable", rows(6, "04", (i, at) => ({ key: `disp_${i}`, data: { id: `disp_${i}`, label: `Disposable ${i}`, event_at: at, note: `Note ${i}`, extra: `Extra ${i}` } }))],
+    ["conformance_disposable_2", rows(6, "05", (i, at) => ({ key: `dispb_${i}`, data: { id: `dispb_${i}`, label: `Second disposable ${i}`, event_at: at, note: `Note ${i}`, extra: `Extra ${i}` } }))],
   ];
   for (const [stream, records] of streams) {
     // biome-ignore lint/performance/noAwaitInLoops: one ingest at a time keeps the store's write order stable
@@ -138,6 +140,45 @@ export async function seedSpotifyRecords(
       owner
     )) as { accepted?: number };
     if (accepted.accepted !== records.length) throw new Error(`The disposable server accepted ${accepted.accepted} of ${records.length} ${stream} records`);
+  }
+  return instance;
+}
+
+/** The view the owner-sync eligibility case needs: a strict subset of a disposable stream, with a writable field inside and another outside. */
+export const DISPOSABLE_NOTE_VIEW = { name: "disposable_note", fields: ["id", "note"] } as const;
+const DISPOSABLE_STREAM = "conformance_disposable";
+
+/** Cases whose view or declaration change is made inside the case, by this arrangement of the disposable server. */
+const ARRANGEMENTS: ReadonlyMap<string, "publish-note-view"> = new Map([
+  ["RS-7/owner-sync-eligibility-follows-session-fields-and-view", "publish-note-view"],
+]);
+
+/**
+ * Publish the source declaration with one more view through the product's own route (the wrapped `fetch` restarts the
+ * server after the product answers 200), then read the owner's stream metadata so the view shows in effect.
+ */
+async function publishNoteView(
+  env: NodeJS.ProcessEnv,
+  proc: Pick<VanaClockProcess, "baseUrl">,
+  operatorToken: string,
+  adapter: TargetAdapter
+): Promise<void> {
+  const path = env.PDPP_VANA_DECLARATION_PATH;
+  if (!path) throw new Error("The launcher named no boot declaration to revise");
+  const boot = JSON.parse(readFileSync(path, "utf8")) as Record<string, unknown>;
+  const version = `${String(boot.declaration_version)}-note-view`;
+  const views = Array.isArray(boot.views) ? boot.views : [];
+  const published = await fetch(`${proc.baseUrl}/pdpp/declarations`, {
+    method: "POST",
+    headers: { authorization: `Bearer ${operatorToken}`, "content-type": "application/json" },
+    body: JSON.stringify({ ...boot, declaration_version: version, views: [...views, { ...DISPOSABLE_NOTE_VIEW, fields: [...DISPOSABLE_NOTE_VIEW.fields] }] }),
+  });
+  if (published.status !== 200) throw new Error(`The product answered ${published.status} to the revised declaration`);
+  const owner = await adapter.ownerToken();
+  const metadata = await fetch(`${proc.baseUrl}/v1/streams/${DISPOSABLE_STREAM}`, { headers: { authorization: `Bearer ${owner}` } });
+  const document = (await metadata.json()) as { views?: { id?: string }[] };
+  if (!document.views?.some((view) => view.id === DISPOSABLE_NOTE_VIEW.name)) {
+    throw new Error("The owner stream metadata after the restart does not publish the revised view");
   }
 }
 
@@ -172,7 +213,7 @@ export function vanaDisposableTarget(options: DisposableTargetOptions): Disposab
   const launch = options.launch ?? launchVanaClockProcess;
   return {
     matches: (caseId) => cases.has(caseId),
-    open: async () => {
+    open: async (caseId) => {
       const proc = await launch(options.bootPath, undefined, { operatorToken: options.operatorToken });
       const dir = await mkdtemp(join(tmpdir(), "pdpp-vana-disposable-"));
       const outerFetch = globalThis.fetch;
@@ -195,17 +236,26 @@ export function vanaDisposableTarget(options: DisposableTargetOptions): Disposab
       try {
         // Adapters take `fetch` when they are built, so the restarting one is in place first.
         globalThis.fetch = restartAfterPublish(outerFetch, proc);
-        await seedSpotifyRecords(globalThis.fetch, proc);
+        const instance = await seedSpotifyRecords(globalThis.fetch, proc);
         const raw = JSON.parse(readFileSync(options.configPath, "utf8")) as Record<
           string,
           unknown
         >;
-        const { blobFixture: _blobs, ...rest } = raw;
+        const { blobFixture: _blobs, streams: declaredStreams, ...rest } = raw;
+        const arrangement = ARRANGEMENTS.get(caseId);
+        // The view is published in `arrange`; the stream's expected owner metadata names it so the case looks for it.
+        const streamsForCase = (Array.isArray(declaredStreams) ? declaredStreams : []).map((entry) => {
+          const stream = entry as Record<string, unknown>;
+          if (arrangement !== "publish-note-view" || stream.name !== DISPOSABLE_STREAM) return stream;
+          const expected = (stream.expectedOwnerMetadata ?? {}) as Record<string, unknown>;
+          return { ...stream, expectedOwnerMetadata: { ...expected, views: [{ id: DISPOSABLE_NOTE_VIEW.name, fields: [...DISPOSABLE_NOTE_VIEW.fields] }] } };
+        });
         const configPath = join(dir, "target.json");
         await writeFile(
           configPath,
           JSON.stringify({
             ...rest,
+            streams: streamsForCase,
             baseUrl: proc.baseUrl,
             ownerBootstrapToken: proc.ownerBootstrapToken,
             operatorToken: options.operatorToken,
@@ -215,9 +265,16 @@ export function vanaDisposableTarget(options: DisposableTargetOptions): Disposab
           }),
           { mode: 0o600 }
         );
-        adapter = options.create(configPath, nestedEnv(options.env));
+        adapter = options.create(configPath, { ...nestedEnv(options.env), PDPP_VANA_DISPOSABLE_INSTANCE: instance });
         const { streams } = (await adapter.setup()) as { streams: readonly SeededStream[] };
-        return { adapter, streams, close };
+        const arrange =
+          arrangement === "publish-note-view"
+            ? async () => {
+                await publishNoteView(options.env, proc, options.operatorToken, adapter!);
+                return streams;
+              }
+            : undefined;
+        return { adapter, streams, close, ...(arrange ? { arrange } : {}) };
       } catch (error) {
         await close();
         throw error;
