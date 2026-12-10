@@ -851,6 +851,23 @@ function authorizationFamily(
       return source === own.id && revision === declaration.declaration_version ? declaration : null;
     },
   };
+  // The protected-resource identifier this deployment publishes for itself, read from its ordinary metadata and taken
+  // as it is. Core 936 binds a provider_native source.id to it; the admission below asks the product about each case.
+  const protectedResourceMetadata = async (): Promise<string> => {
+    const response = await http(`${config.baseUrl}/.well-known/oauth-protected-resource`);
+    const metadata = (await response.json().catch(() => undefined)) as { resource?: unknown } | null | undefined;
+    if (response.status === 200 && typeof metadata?.resource === "string" && metadata.resource !== "") {
+      return metadata.resource;
+    }
+    throw stop.control(
+      "declarations.protected-resource",
+      "The deployment's published protected-resource identifier (GET /.well-known/oauth-protected-resource)"
+    );
+  };
+  // Spread so the kit still typechecks against a suite that predates the `acceptedProtectedResource` member.
+  const acceptedResource: { readonly acceptedProtectedResource: () => Promise<string> } = {
+    acceptedProtectedResource: protectedResourceMetadata,
+  };
   const authorizationEndpoint = `${config.baseUrl}/pdpp/v1/authorize`;
   const review = ownerReview(config, http, sessions);
   // The responses of the step this family plays, with the exchange really sent for each.
@@ -910,7 +927,9 @@ function authorizationFamily(
       ? {
           declarations: {
             admit: async (document, protectedResource) => {
-              if (protectedResource !== undefined) {
+              // Only the deployment's own accepted resource identifier is bound here; any other is not a value this
+              // deployment can be asked to bind, so the case stops. The product's answer decides the rest.
+              if (protectedResource !== undefined && protectedResource !== (await protectedResourceMetadata())) {
                 throw stop.control("declarations.protected-resource", "A protected-resource binding input on declaration admission");
               }
               const submitted = JSON.stringify(document);
@@ -986,6 +1005,7 @@ function authorizationFamily(
             read: notRead,
             fetch: notRead,
             ...declarationInput,
+            ...acceptedResource,
           },
         }
       : {}),

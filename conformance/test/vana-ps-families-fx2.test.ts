@@ -109,3 +109,29 @@ it("says declaration acceptance is per owner on the authorization family and the
     assert.match(acceptance?.source ?? "", /declaration acceptance in authenticated review, not on the authorization endpoint/);
   }
 });
+
+it("reads the accepted protected resource from the metadata and admits a declaration only for that resource", async () => {
+  const declaration = { version: "1", declaration_version: "r1", source: { id: "https://ps.example/", kind: "provider_native" } };
+  const snapshot = {
+    source_id: declaration.source.id,
+    source_kind: "provider_native",
+    version: "r1",
+    digest: digest(declaration),
+    streams: [],
+  };
+  const served = (url: string) =>
+    url.endsWith("/.well-known/oauth-protected-resource")
+      ? Response.json({ resource: "https://ps.example/" })
+      : Response.json(snapshot);
+  const http = ((input: string | URL | Request) => Promise.resolve(served(String(input)))) as typeof fetch;
+  const declarations = vanaFamilies(config, http).authorization?.declarations;
+  assert.ok(declarations?.acceptedProtectedResource);
+  assert.equal(await declarations.acceptedProtectedResource(), "https://ps.example/");
+  // The matched resource reaches the ordinary admission route and its answer is the verdict.
+  assert.equal(await declarations.admit(declaration, "https://ps.example/"), "accepted");
+  // Any other resource is not a value this deployment is asked to bind: the case stops, nothing is admitted.
+  await assert.rejects(
+    () => declarations.admit(declaration, "https://other.example/"),
+    stoppedWith("control:declarations.protected-resource")
+  );
+});
