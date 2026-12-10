@@ -36,6 +36,8 @@ const AS22_CASE = "AS-22a/authorization-family-closed-declaration-enums-and-lang
  */
 export const DISPOSABLE_NO_RESTART_CASES: ReadonlySet<string> = new Set([
   "AS-16a/authorization-family-retained-declaration-through-issuance",
+  "AS-57/matched-refusal-for-each-private-selection-variant",
+  "AS-57a/authorization-family-matched-private-selection-variants",
   AS22_CASE,
 ]);
 
