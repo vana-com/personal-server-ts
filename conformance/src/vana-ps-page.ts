@@ -74,6 +74,34 @@ export interface AnsweredRequest {
   readonly method: string;
   readonly url: string;
   readonly headerNames: readonly string[];
+  /** The request body the page sent, with secret-bearing fields redacted; absent when the page sent none. */
+  readonly body?: string;
+}
+
+const SECRET_FIELD = /token|secret|password|authorization|cookie|verifier|signature|assertion/iu;
+
+/** A request body as the case keeps it: JSON with secret-bearing fields redacted, anything else not kept. */
+export function redactedBody(raw: string | null | undefined): string | undefined {
+  if (!raw) {
+    return undefined;
+  }
+  const redact = (value: unknown, key = ""): unknown => {
+    if (SECRET_FIELD.test(key)) {
+      return "[redacted]";
+    }
+    if (Array.isArray(value)) {
+      return value.map((item) => redact(item));
+    }
+    if (value && typeof value === "object") {
+      return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, redact(v, k)]));
+    }
+    return value;
+  };
+  try {
+    return JSON.stringify(redact(JSON.parse(raw))).slice(0, 4000);
+  } catch {
+    return undefined;
+  }
 }
 
 export type PageDecision =
@@ -191,6 +219,7 @@ interface Page {
   evaluate<T, A>(fn: (arg: A) => T, arg: A): Promise<T>;
   goto(url: string, options?: { timeout?: number; waitUntil?: string }): Promise<unknown>;
   locator(selector: string): Locator;
+  on(event: "request", handler: (request: PwRequest) => void): void;
   on(event: "response", handler: (response: PwResponse) => void): void;
   screenshot(options: { fullPage: boolean; path: string }): Promise<unknown>;
   url(): string;
@@ -200,6 +229,7 @@ interface Page {
 interface PwRequest {
   headers(): Record<string, string>;
   method(): string;
+  postData?(): string | null;
   url(): string;
 }
 interface PwResponse {
@@ -522,7 +552,12 @@ export class OwnerPage {
     let decisionRequest: AnsweredRequest | undefined;
     page.on("request", (sent) => {
       if (sent.method() === "POST" && /\/(?:api\/pdpp-consent|pdpp\/v1\/authorize)\/[^/]+\/(?:approve|deny)$/u.test(new URL(sent.url()).pathname)) {
-        decisionRequest = { method: sent.method(), url: sent.url(), headerNames: Object.keys(sent.headers()) };
+        const body = redactedBody(sent.postData?.());
+        decisionRequest = { method: sent.method(), url: sent.url(), headerNames: Object.keys(sent.headers()), ...(body ? { body } : {}) };
+        if (process.env.VANA_TRACE === "1") {
+          // Diagnostic after the fact: the owner page's approve or deny request, secrets redacted, for the run's log.
+          console.error(`[vana-trace] page decision request ${sent.method()} ${new URL(sent.url()).pathname} ${body ?? "(no body)"}`);
+        }
       }
     });
     let refusedAfterClick: { body: string; request: AnsweredRequest; status: number } | undefined;
@@ -553,6 +588,9 @@ export class OwnerPage {
       if (response.request().method() === "POST" && /^\/api\/pdpp-consent\/[^/]+\/(?:approve|deny)$/u.test(url.pathname)) {
         void response.text().then((body) => {
           decisionSeen = `HTTP ${response.status()} ${body.replace(/\s+/gu, " ").slice(0, 200)}`;
+          if (process.env.VANA_TRACE === "1") {
+            console.error(`[vana-trace] page decision answer ${response.status()} ${body.replace(/\s+/gu, " ").slice(0, 600)}`);
+          }
           decisionAnswer = { body, request: requestOf(response), status: response.status() };
         });
       }
@@ -1056,7 +1094,11 @@ export function vanaEnvelopeConsentFixture(config: EnvelopeConsentConfig): () =>
   });
 }
 
-function requestOf(response: { request(): { method(): string; headers(): Record<string, string> }; url(): string }): AnsweredRequest {
+function requestOf(response: {
+  request(): { method(): string; headers(): Record<string, string>; postData?(): string | null };
+  url(): string;
+}): AnsweredRequest {
   const sent = response.request();
-  return { method: sent.method(), url: response.url(), headerNames: Object.keys(sent.headers()) };
+  const body = redactedBody(sent.postData?.());
+  return { method: sent.method(), url: response.url(), headerNames: Object.keys(sent.headers()), ...(body ? { body } : {}) };
 }
