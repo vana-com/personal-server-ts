@@ -17,7 +17,8 @@
 
 import { createHash, randomBytes } from "node:crypto";
 import type { SelectionFixture, SelectionOutcome, TargetAdapter } from "@pdpp/conformance-suite";
-import { adapterStep, SELECTION_FIXTURE } from "@pdpp/conformance-suite";
+import { adapterStep, decidingRun, SELECTION_FIXTURE } from "@pdpp/conformance-suite";
+import { AccountFlow, accountEntry } from "./vana-ltrp1.ts";
 import { requireOwnerToken } from "./vana-ps-owner.ts";
 
 type Fetch = typeof fetch;
@@ -65,16 +66,24 @@ async function outcomeOf(response: Response, request: SelectionOutcome["request"
   };
 }
 
+/** What the client's request got back; `ownerSide` is the server's refusal of the owner's session, in Account entry. */
+export interface Opened {
+  readonly response: Response;
+  readonly body: Json;
+  readonly sessionId?: string | undefined;
+  readonly ownerSide?: { readonly response: Response; readonly body: Json };
+}
+
 /** One authorization session of the synthetic client, opened and then reviewed by the owner on the server's routes. */
-class Flow {
-  private readonly verifier = randomBytes(32).toString("base64url");
+export class Flow {
+  readonly verifier = randomBytes(32).toString("base64url");
   private ownerToken: string | undefined;
   constructor(
     private readonly config: VanaPrivacyConfig,
     private readonly http: Fetch
   ) {}
 
-  private async owner(): Promise<string> {
+  async owner(): Promise<string> {
     this.ownerToken ??= await requireOwnerToken(this.config.baseUrl, this.config.ownerBootstrapToken, SOURCE, this.http);
     return this.ownerToken;
   }
@@ -96,7 +105,7 @@ class Flow {
   }
 
   /** The client's request: a session for one stream of the fixture source. The answer is returned as the server gave it. */
-  async open(stream: string, redirectUri: string = this.config.redirectUri) {
+  async open(stream: string, redirectUri: string = this.config.redirectUri): Promise<Opened> {
     const response = await this.post(
       "authorization.privacy-open",
       "/pdpp/v1/authorize",
@@ -182,6 +191,13 @@ function denialTranscript(callback: string): Transcript {
   };
 }
 
+/** The flow of one authorization: the server's own routes, or Account's when the run uses Account entry. */
+function newFlow(config: VanaPrivacyConfig, http: Fetch): Flow | AccountFlow {
+  const flow = new Flow(config, http);
+  const account = accountEntry();
+  return account ? new AccountFlow(flow, config, http, account, { state: PRIVACY_STATE }) : flow;
+}
+
 /** What the client's request got back, exactly as the server answered it: no value is labelled by the kit. */
 function openedTranscript(opened: { response: Response; body: Json }): Transcript {
   return {
@@ -198,7 +214,7 @@ function openedTranscript(opened: { response: Response; body: Json }): Transcrip
  * differ). The suite reads from them which members the server varies per transaction.
  */
 async function controlPair(config: VanaPrivacyConfig, http: Fetch): Promise<readonly [Transcript, Transcript] | undefined> {
-  const flow = new Flow(config, http);
+  const flow = newFlow(config, http);
   const first = await flow.open(SELECTION_FIXTURE.stream);
   await new Promise((resolve) => setTimeout(resolve, 1100));
   const second = await flow.open(SELECTION_FIXTURE.stream);
@@ -217,7 +233,7 @@ interface Refusal {
  * The private ineligibility is explained to the owner when the review refuses; the same denial ends the session.
  */
 async function refusedFlow(config: VanaPrivacyConfig, http: Fetch, stream: string): Promise<Refusal | undefined> {
-  const flow = new Flow(config, http);
+  const flow = newFlow(config, http);
   const opened = await flow.open(stream);
   if (opened.response.status !== 201 || !opened.sessionId) {
     return;
@@ -226,7 +242,8 @@ async function refusedFlow(config: VanaPrivacyConfig, http: Fetch, stream: strin
   const reviewed = await flow.review(opened.sessionId);
   if (stream === UNDECLARED_STREAM) {
     const explained = text(reviewed.body.error_description) ?? text(reviewed.body.message);
-    if (reviewed.status !== 403 || !explained) {
+    // Account's consent route answers the server's 403 as 400 (its own status for a refused review).
+    if (!(reviewed.status === 403 || (flow instanceof AccountFlow && reviewed.status === 400)) || !explained) {
       return;
     }
     events.push({ kind: "owner-eligibility-explained", text: explained });
@@ -244,7 +261,7 @@ async function refusedFlow(config: VanaPrivacyConfig, http: Fetch, stream: strin
 
 /** One ordinary authorization the owner approved, with the instance the owner's review named; its code is not yet redeemed. */
 async function approvedFlow(config: VanaPrivacyConfig, http: Fetch) {
-  const flow = new Flow(config, http);
+  const flow = newFlow(config, http);
   const opened = await flow.open(SELECTION_FIXTURE.stream);
   if (opened.response.status !== 201 || !opened.sessionId) {
     return;
@@ -265,6 +282,25 @@ async function approvedFlow(config: VanaPrivacyConfig, http: Fetch) {
   return { flow, callback, code, instance };
 }
 
+/**
+ * The client's pushed request for an eligible and for an ineligible selection, before any owner has authenticated. Only
+ * Account takes a pushed request (the server publishes no such route), so these captures exist in Account entry only.
+ */
+async function pushedPair(config: VanaPrivacyConfig, http: Fetch): Promise<PrivacyFixture["pushed"] | undefined> {
+  const flow = newFlow(config, http);
+  if (!(flow instanceof AccountFlow)) {
+    return;
+  }
+  // The receipts are what the owner-independence verdict rests on: kept as exchanges the verdict rests on.
+  const { eligible, ineligible } = await decidingRun(async () => ({
+    eligible: await flow.push(SELECTION_FIXTURE.stream),
+    ineligible: await flow.push(UNDECLARED_STREAM),
+  }));
+  return eligible.response.status === 201 && ineligible.response.status === 201
+    ? { eligible: openedTranscript(eligible), ineligible: openedTranscript(ineligible) }
+    : undefined;
+}
+
 /** The privacy fixture: paired refusals, their owner-surface order, and one approved result. */
 export function vanaAuthorizationPrivacyFixture(
   config: VanaPrivacyConfig,
@@ -278,7 +314,9 @@ export function vanaAuthorizationPrivacyFixture(
     const control = declined && ineligible ? await controlPair(config, http) : undefined;
     const approved = await approvedFlow(config, http);
     const granted = approved && (await approved.flow.redeem(approved.code, true));
+    const pushed = await pushedPair(config, http);
     const result: PrivacyFixture = {
+      ...(pushed ? { pushed } : {}),
       ...(declined && ineligible
         ? {
             declined: declined.denial,
@@ -304,6 +342,11 @@ export function vanaAuthorizationPrivacyFixture(
     return Object.keys(result).length > 0 ? result : null;
   };
   return () => {
+    // Account entry captures again for each case: the requests a verdict rests on are recorded with the case that
+    // reads them, not with whichever case asked first.
+    if (accountEntry()) {
+      return capture();
+    }
     captured ??= capture();
     return captured;
   };
@@ -327,7 +370,7 @@ function redirectResponse(response: Response, body: unknown): RedirectResponse {
  */
 export function vanaRedirectValidation(config: VanaPrivacyConfig, http: Fetch = fetch): () => Promise<RedirectTraces | null> {
   return async () => {
-    const flow = new Flow(config, http);
+    const flow = newFlow(config, http);
     const registered = await flow.open(SELECTION_FIXTURE.stream);
     if (registered.response.status !== 201 || !registered.sessionId) {
       return null;
@@ -351,7 +394,10 @@ export function vanaRedirectValidation(config: VanaPrivacyConfig, http: Fetch = 
         },
         unregistered: {
           redirectUri: UNREGISTERED_CALLBACK,
-          responses: [redirectResponse(unregistered.response, unregistered.body)],
+          responses: [
+            redirectResponse(unregistered.response, unregistered.body),
+            ...(unregistered.ownerSide ? [redirectResponse(unregistered.ownerSide.response, unregistered.ownerSide.body)] : []),
+          ],
         },
       },
     ];
