@@ -390,6 +390,22 @@ function observeInPage(): PageObservation {
       timeExplanations[name] = text(element) as string;
     }
   }
+  // The page keeps some of the time explanation in notices of their own (a record can leave the window, content may
+  // exceed the bound), each in a sibling element named after the stream. They are part of what the page tells the owner
+  // about the time bound: a sentence the stream's own text does not already carry is added, never repeated. The
+  // "Technical details" disclosure inside a notice is not part of the sentence.
+  for (const element of document.querySelectorAll('[data-testid^="pdpp-stream-time-notice-"]')) {
+    const rest = (element.getAttribute("data-testid") ?? "").slice("pdpp-stream-time-notice-".length);
+    const stream = Object.keys(timeExplanations).find((name) => rest.startsWith(`${name}-`));
+    if (stream === undefined) {
+      continue;
+    }
+    const sentence = text(element.querySelector("p") ?? element);
+    const held = timeExplanations[stream];
+    if (held !== undefined && sentence && !held.includes(sentence)) {
+      timeExplanations[stream] = `${held} ${sentence}`;
+    }
+  }
   const envelopeByStream: Record<string, string> = {};
   for (const element of document.querySelectorAll('[data-testid^="pdpp-stream-envelope-"]')) {
     const id = element.getAttribute("data-testid") ?? "";
@@ -411,6 +427,7 @@ function observeInPage(): PageObservation {
     })(),
     purpose: { code: text(code), text: purposeText },
     requesterName: text(find("pdpp-requester-name")),
+    requesterMonogram: text(find("pdpp-requester-monogram")),
     sourceName: (() => {
       const name = find("pdpp-source-name");
       return name
