@@ -60,7 +60,7 @@ export function vanaSeedDeclaration(): Json {
             id: { type: "string" },
             label: { type: "string" },
             event_at: { type: "string", format: "date-time" },
-            note: { type: "string" },
+            note: { type: ["string", "null"] },
             extra: { type: "string" },
             private: { type: "string" },
             ref: {
@@ -440,8 +440,8 @@ function createSeed(config: VanaSeedConfig, http: Fetch) {
   };
 
   /**
-   * A record whose frozen floor is the key alone (the seed stream requires only `id`), with `note` and `extra`
-   * granted and `label`, `event_at` and `private` outside the grant. Reports the stored value of any field before
+   * A record whose frozen floor is the key alone (the seed stream requires only `id`), with `note` (a declared-nullable
+   * field, stored as null) and `extra` granted and `label`, `event_at` and `private` outside the grant. Reports the stored value of any field before
    * and after an ordinary replacement, read back through the owner's own scoped token.
    */
   const sparseProjectionFixture = async (): Promise<SparseProjectionFixture | null> => {
@@ -449,7 +449,7 @@ function createSeed(config: VanaSeedConfig, http: Fetch) {
       id: "sparse-1",
       label: "Sparse record",
       event_at: "2026-02-03T04:05:06Z",
-      note: "sparse-note-value",
+      note: null,
       extra: "sparse-extra-value",
       private: "sparse-private-value",
     };
