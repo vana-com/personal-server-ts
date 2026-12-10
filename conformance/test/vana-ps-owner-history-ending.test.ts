@@ -84,3 +84,18 @@ test("the members the server has no route for stop with the member named", async
   assert.equal(history.endingSurfaces[0]?.review, undefined);
   assert.equal(history.captures?.endingInventory, undefined);
 });
+
+test("the history currency member reads the owner's history route with the owner bearer", async () => {
+  const fake = await server(200);
+  try {
+    const history = vanaOwnerHistory({ baseUrl: fake.baseUrl, stream: "s", ownerToken: async () => "owner-1" });
+    assert.equal(history.captures?.endpoints.historyCurrency, `${fake.baseUrl}/pdpp/v1/owner/lifecycle/history`);
+    const reply = await history.historyCurrency!();
+    assert.equal(reply.status, 200);
+    assert.deepEqual(fake.seen.map(({ method, url, auth }) => [method, url, auth]), [
+      ["GET", "/pdpp/v1/owner/lifecycle/history", "Bearer owner-1"],
+    ]);
+  } finally {
+    await fake.close();
+  }
+});

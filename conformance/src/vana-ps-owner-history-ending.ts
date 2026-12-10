@@ -22,6 +22,7 @@ import type { OwnerLifecycleHistory, PdppResponse } from "@pdpp/conformance-suit
 import { pdppRequest, requestCore, stop } from "@pdpp/conformance-suite";
 
 const ENDING_PATH = "/pdpp/v1/owner/grants/end";
+const HISTORY_PATH = "/pdpp/v1/owner/lifecycle/history";
 
 export interface OwnerHistoryEndingOptions {
   readonly baseUrl: string;
@@ -36,7 +37,7 @@ export function vanaOwnerHistory(options: OwnerHistoryEndingOptions): OwnerLifec
   const missing = (member: string, text: string) => (): Promise<never> =>
     Promise.reject(stop.control(`tokens.openOwnerLifecycle.ownerHistory.${member}`, text));
   return {
-    captures: { endpoints: { read: `${baseUrl}${recordsPath}` } },
+    captures: { endpoints: { read: `${baseUrl}${recordsPath}`, historyCurrency: `${baseUrl}${HISTORY_PATH}` } },
     endingSurfaces: [
       {
         kind: "programmatic",
@@ -60,6 +61,14 @@ export function vanaOwnerHistory(options: OwnerHistoryEndingOptions): OwnerLifec
         },
       },
     ],
+    // The owner's own history route (packages/core/src/pdpp-http/pdpp-auth.ts:2591): its `current` flag, as answered.
+    historyCurrency: async (): Promise<PdppResponse> => {
+      const owner = await options.ownerToken();
+      if (!owner) {
+        throw stop.fixture("disposable-lifecycle-owner", "An owner token for the synthetic source of the separate server");
+      }
+      return await pdppRequest(baseUrl, HISTORY_PATH, { method: "GET", token: owner });
+    },
     read: (grant) => requestCore(baseUrl, recordsPath, { token: grant.accessToken, query: { limit: "1" } }),
     instruction: missing(
       "instruction",

@@ -9,6 +9,7 @@ import { test } from "node:test";
 import {
   VANA_BLOB_PAIR_STREAM,
   VANA_WINDOW_OUTSIDE_BLOB_ENV,
+  refusalDeclaration,
   vanaBlobHttpDeclaration,
   vanaBlobHttpScopes,
   withExcludedBlobs,
@@ -42,4 +43,14 @@ test("the field-refusal source declares three pdpp_fixture_ fields and a scope r
   const fields = Object.keys(declaration.streams[0]?.schema.properties ?? {}).filter((name) => name.startsWith("pdpp_fixture_"));
   assert.equal(fields.length, 3);
   assert.deepEqual(vanaBlobHttpScopes(), ["blobhttp.field_refusal"]);
+});
+
+test("the staged declaration lists neither denied field when absent and exactly the first when present", () => {
+  const names = (declaration: unknown) =>
+    Object.keys((declaration as { streams: { schema: { properties: object } }[] }).streams[0]!.schema.properties).filter((n) =>
+      n.startsWith("pdpp_fixture_")
+    );
+  assert.deepEqual(names(refusalDeclaration("v", false, false)), ["pdpp_fixture_granted_field"]);
+  assert.deepEqual(names(refusalDeclaration("v", true, false)), ["pdpp_fixture_granted_field", "pdpp_fixture_denied_alpha"]);
+  assert.equal(names(refusalDeclaration("v", true)).length, 3);
 });

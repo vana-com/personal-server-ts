@@ -66,8 +66,16 @@ export const VANA_FIELD_REFUSAL_STREAM = "field_refusal";
 const GRANTED_FIELD = "pdpp_fixture_granted_field";
 export const DENIED_FIELDS = ["pdpp_fixture_denied_alpha", "pdpp_fixture_denied_beta"] as const;
 
-export function refusalDeclaration(version: string, withFirstDenied: boolean): Json {
-  const fields = [GRANTED_FIELD, ...(withFirstDenied ? [DENIED_FIELDS[0]] : []), DENIED_FIELDS[1]];
+/**
+ * `withSecondDenied` defaults to true (the boot shape and the declare control keep the second field). The staged-schema
+ * fixture passes false so the absent state lists neither denied field and the present state adds exactly the first.
+ */
+export function refusalDeclaration(version: string, withFirstDenied: boolean, withSecondDenied = true): Json {
+  const fields = [
+    GRANTED_FIELD,
+    ...(withFirstDenied ? [DENIED_FIELDS[0]] : []),
+    ...(withSecondDenied ? [DENIED_FIELDS[1]] : []),
+  ];
   return {
     protocol_version: "0.1.0",
     source: { kind: "connector", id: VANA_BLOBHTTP_SOURCE_ID },
@@ -351,7 +359,7 @@ export function vanaFieldRefusalFixture(config: VanaBlobHttpConfig, http: Fetch 
       const published = await http(`${base}/pdpp/declarations`, {
         method: "POST",
         headers: { authorization: `Bearer ${config.operatorToken}`, "content-type": "application/json" },
-        body: JSON.stringify(refusalDeclaration(label, present)),
+        body: JSON.stringify(refusalDeclaration(label, present, false)),
       });
       if (published.status !== 200) {
         return null;
