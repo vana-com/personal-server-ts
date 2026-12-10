@@ -1317,7 +1317,14 @@ export function vanaFamiliesWithSetup(
   const publishing = config.operatorToken !== undefined;
   const authorization = authorizationFamily(config, http, sessions, selection, {
     ...declarations.controls,
-    ...eligibility.controls,
+    setEligibility: async (value) => {
+      // The declaration states are made through the operator's declaration route, which this deployment may lack.
+      if ((value === "temporal-capability" || value === "view-availability") && publishing) {
+        await published.setDeclarationVariant(value);
+        return;
+      }
+      await eligibility.controls.setEligibility(value);
+    },
     ...(publishing ? published.controls : {}),
     identityClient: async (state) => vanaIdentityClientFor(config, state),
   });

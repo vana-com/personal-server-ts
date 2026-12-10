@@ -37,6 +37,11 @@ export function vanaSelectionDeclarationHooks(config: SelectionDeclarationConfig
   readonly controls: Controls;
   /** Republish the boot content under a fresh version when a control changed it; a no-op otherwise. */
   readonly restore: () => Promise<void>;
+  /**
+   * The owner-declaration eligibility states the operator route can make: the retained declaration loses the
+   * consent-time capability (`temporal-capability`) or its views (`view-availability`). Other states are not made here.
+   */
+  readonly setDeclarationVariant: (variant: "temporal-capability" | "view-availability") => Promise<void>;
 } {
   let current: Json = vanaSelectionDeclaration();
   let counter = 0;
@@ -114,7 +119,35 @@ export function vanaSelectionDeclarationHooks(config: SelectionDeclarationConfig
     changed = false;
   };
 
+  const withoutCapability = (variant: "temporal-capability" | "view-availability"): Json => {
+    const base = vanaSelectionDeclaration();
+    const streams = (Array.isArray(base.streams) ? base.streams : []).map((row) => {
+      const stream = object(row) ?? {};
+      if (variant === "temporal-capability") {
+        const { consent_time_field: _field, consent_time_content_may_exceed: _exceed, ...rest } = stream;
+        return rest;
+      }
+      const { views: _views, ...rest } = stream;
+      return rest;
+    });
+    // A preset names a view of its stream, so a declaration without views carries no preset.
+    const { selection_presets: _presets, ...document } = base;
+    return { ...(variant === "view-availability" ? document : base), streams };
+  };
+
+  const setDeclarationVariant = async (variant: "temporal-capability" | "view-availability"): Promise<void> => {
+    const next = { ...withoutCapability(variant), declaration_version: nextVersion(`selection-${variant}`) };
+    if (!(await publish(next))) {
+      throw stop.control(
+        "controls.setEligibility",
+        `An operator-token POST /pdpp/declarations that the product answers 200 for a declaration without ${variant === "temporal-capability" ? "a consent-time field" : "views"} (${variant})`
+      );
+    }
+    changed = true;
+  };
+
   return {
+    setDeclarationVariant,
     hooks: {
       publishNextDeclaration: async () => {
         const required = [FIXTURE.floor, FIXTURE.removable];
