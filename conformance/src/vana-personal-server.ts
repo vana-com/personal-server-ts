@@ -37,6 +37,7 @@ import { vanaResourceReferenceFixture, vanaRetainedGrantFixture } from "./vana-p
 import { withClientReferenceLegs } from "./vana-fan-f07.ts";
 import { VANA_SEED_SOURCE_ID, vanaSeedFixtures, vanaSeedKit } from "./vana-ps-seed-fixtures.ts";
 import { vanaProjectionMeaningFixture, withMinimumRefusal } from "./vana-ps-selection-s4.ts";
+import { WRVA_OWNER_QUERY_STATEMENTS } from "./vana-wrva.ts";
 import { vanaDisposableTarget } from "./vana-ps-disposable.ts";
 import { vanaViewHooks } from "./vana-ps-views.ts";
 import { vanaW5IntroFixture } from "./vana-w5-intro.ts";
@@ -303,6 +304,10 @@ export function createVanaTarget(configPath: string, env: NodeJS.ProcessEnv = pr
       seedKit
     ),
     ...(applicability ? { applicability } : {}),
+    // The disposable server is one owner's; the owner cases state that instead of asking for a second subject.
+    ...(env.PDPP_VANA_DISPOSABLE_SERVER === "1"
+      ? { unavailable: { foreignSubjectOwnerToken: WRVA_OWNER_QUERY_STATEMENTS["ownerQuery.subject"] ?? "" } }
+      : {}),
     declarations: { inapplicable: [...vanaInapplicable, ...vanaF32Inapplicable] },
     teardown: async () => {
       try {
