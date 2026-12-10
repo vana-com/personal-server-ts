@@ -2229,9 +2229,30 @@ export function createSqliteRecordStore(
                 entry.record_key,
                 sinceHorizon,
               ) as RecordRowDb | undefined);
+      const current = toRow(entry as RecordRowDb);
+      // A record erased and rewritten since the prior session was withheld
+      // from that session's pages while it was open, so it is delivered here
+      // even when its content matches the earlier version.
+      const rewritten =
+        sinceHorizon !== null &&
+        !current.deleted &&
+        (!options.isVisible || options.isVisible(current)) &&
+        db
+          .prepare(
+            `SELECT 1 FROM pdpp_record_changes
+             WHERE stream = ? AND instance = ? AND record_key = ? AND deleted = 1
+             AND written_at > ? AND written_at <= ? LIMIT 1`,
+          )
+          .get(
+            entry.stream,
+            entry.instance,
+            entry.record_key,
+            sinceHorizon,
+            horizon,
+          ) !== undefined;
       const selected = selectSyncChange(
-        toRow(entry as RecordRowDb),
-        previous ? toRow(previous) : undefined,
+        current,
+        previous && !rewritten ? toRow(previous) : undefined,
         options,
       );
       if (selected) changed.push(selected);
@@ -2241,21 +2262,23 @@ export function createSqliteRecordStore(
     // `order` selects (RS item 21).
     const direction = options.order === "desc" ? -1 : 1;
     changed.sort((a, b) => direction * compareRecordIdentity(a, b));
-    const page = changed.slice(offset, offset + options.limit);
+    let page = changed.slice(offset, offset + options.limit);
     const hasMore = offset + options.limit < changed.length;
     if (options.expireOnErasure && horizon < readWriteClock()) {
-      const erasure =
-        db.prepare(`SELECT 1 FROM pdpp_record_changes INDEXED BY idx_pdpp_record_changes_snapshot_latest
-        WHERE instance = ? AND stream = ? AND record_key = ? AND written_at > ? AND deleted = 1 LIMIT 1`);
-      if (
-        page.some(
-          (row) =>
-            !row.deleted &&
-            erasure.get(row.instance, stream, row.recordKey, horizon) !==
-              undefined,
-        )
-      )
-        throw new CursorExpiredError();
+      // A record erased after the session horizon is not served on a later
+      // page, even if it was rewritten: the next session delivers it. Dropping
+      // it from the page, not the session list, keeps the offsets of the
+      // remaining pages stable.
+      const erased = db.prepare(
+        `SELECT 1 FROM pdpp_record_changes INDEXED BY idx_pdpp_record_changes_snapshot_latest
+        WHERE instance = ? AND stream = ? AND record_key = ? AND written_at > ? AND deleted = 1 LIMIT 1`,
+      );
+      page = page.filter(
+        (row) =>
+          row.deleted ||
+          erased.get(row.instance, stream, row.recordKey, horizon) ===
+            undefined,
+      );
     }
 
     return {

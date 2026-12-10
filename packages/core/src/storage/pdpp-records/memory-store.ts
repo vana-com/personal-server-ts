@@ -500,7 +500,26 @@ export function createMemoryRecordStore(
                   h.writtenAt <= sinceHorizon,
               )
               .at(-1)?.row;
-      const selected = selectSyncChange(entry.row, previous, options);
+      // Erased and rewritten since the prior session: that session withheld
+      // it from its pages, so deliver it even when unchanged.
+      const rewritten =
+        sinceHorizon !== null &&
+        !entry.row.deleted &&
+        (!options.isVisible || options.isVisible(entry.row)) &&
+        history.some(
+          (h) =>
+            h.row.deleted &&
+            h.stream === entry.stream &&
+            h.recordKey === entry.recordKey &&
+            h.instance === entry.instance &&
+            h.writtenAt > sinceHorizon &&
+            h.writtenAt <= horizon,
+        );
+      const selected = selectSyncChange(
+        entry.row,
+        rewritten ? undefined : previous,
+        options,
+      );
       if (selected) changed.push(selected);
     }
 
@@ -509,14 +528,16 @@ export function createMemoryRecordStore(
     const direction = options.order === "desc" ? -1 : 1;
     changed.sort((a, b) => direction * compareRecordIdentity(a, b));
 
-    const page = changed.slice(offset, offset + options.limit);
+    let page = changed.slice(offset, offset + options.limit);
     const hasMore = offset + options.limit < changed.length;
-    if (
-      options.expireOnErasure &&
-      page.some(
+    if (options.expireOnErasure) {
+      // Erased after the horizon: not served on a later page, even if
+      // rewritten (the next session delivers it). Dropped from the page, not
+      // the session list, so offsets stay stable.
+      page = page.filter(
         (row) =>
-          !row.deleted &&
-          history.some(
+          row.deleted ||
+          !history.some(
             (h) =>
               h.row.deleted &&
               h.writtenAt > horizon &&
@@ -524,9 +545,8 @@ export function createMemoryRecordStore(
               h.stream === stream &&
               h.recordKey === row.recordKey,
           ),
-      )
-    )
-      throw new CursorExpiredError();
+      );
+    }
 
     return {
       data: page,
