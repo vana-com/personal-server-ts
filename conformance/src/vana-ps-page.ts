@@ -223,6 +223,16 @@ function pageErrorInPage(): { code: string; testid: string; text: string } | nul
 }
 
 const DECISION_MS = 30_000;
+
+/**
+ * Whether the owner approves once more on a re-rendered review. After a narrowing the page refetches the review the
+ * server resolves (a new digest) and may show `stale_review` before it sent any approve: the owner then sees the
+ * current review and clicks Approve again. This is true only for that case, once: an approval, the page's stale banner,
+ * no approve request sent yet, and no earlier retry.
+ */
+export function shouldApproveAgain(state: { decision: string; errorCode: string; approveSent: boolean; retried: boolean }): boolean {
+  return state.decision === "approve" && state.errorCode === "stale_review" && !state.approveSent && !state.retried;
+}
 const CONTEXTS_OPEN_AT_MOST = 24;
 
 /** Where an app's `redirect_uri` is, without its query, for matching the page's final navigation. */
@@ -920,7 +930,8 @@ export class OwnerPage {
         };
       }
       // An error the page already showed does not end this decision; only one that appears after the click does.
-      const errorBefore = await page.evaluate(pageErrorInPage, undefined).catch(() => null);
+      let errorBefore = await page.evaluate(pageErrorInPage, undefined).catch(() => null);
+      let retried = false;
       decisionClicked = true;
       await button.click();
       // The decision ends one of four ways: the page sends the owner on, the server answers it with an error, the page
@@ -940,8 +951,34 @@ export class OwnerPage {
         }
         if (ended === undefined) {
           const shownError = await page.evaluate(pageErrorInPage, undefined).catch(() => null);
+          if (
+            shownError &&
+            shouldApproveAgain({ decision, errorCode: shownError.code, approveSent: decisionRequest !== undefined, retried })
+          ) {
+            // Click Approve once more on the review the page re-rendered, as an owner would; the requests that follow are
+            // recorded in afterClick like the first click's.
+            retried = true;
+            await page.waitForTimeout(500);
+            const again = page.locator('[data-testid="pdpp-approve"]');
+            if ((await again.count()) > 0 && !(await again.isDisabled())) {
+              if (this.#config.artifactDir) {
+                // The review the owner reads before approving again is the final review: kept beside the first page.
+                writeFileSync(join(this.#config.artifactDir, `${label}.final-review.html`), await page.evaluate(visibleHtmlInPage, undefined));
+                await page.screenshot({ fullPage: true, path: join(this.#config.artifactDir, `${label}.final-review.png`) });
+              }
+              await again.click();
+              for (let gone = 0; gone < 12 && (await page.evaluate(pageErrorInPage, undefined).catch(() => null))?.code === "stale_review" && decisionRequest === undefined; gone += 1) {
+                // biome-ignore lint/performance/noAwaitInLoops: waiting for the banner to clear or the approve to go out
+                await page.waitForTimeout(250);
+              }
+              // The stale notice stays on the re-rendered review while the second approval goes out: it is the page's
+              // earlier text, not a new error, so a notice with the same text does not end the decision.
+              errorBefore = shownError;
+              continue;
+            }
+          }
           if (shownError && shownError.text !== errorBefore?.text) {
-            ended = await this.#endOnPageError(page, shownError, landedAt, decisionSeen ?? reviewRefusal, () => decisionAnswer, () => decisionRequest);
+            ended = await this.#endOnPageError(page, shownError, landedAt, decisionSeen ?? reviewRefusal, () => decisionAnswer);
           }
         }
       }
@@ -1006,8 +1043,7 @@ export class OwnerPage {
     shown: { code: string; testid: string; text: string },
     landedAt: Promise<PageDecision>,
     seen: string | undefined,
-    answer: () => { body: string; request: AnsweredRequest; status: number } | undefined,
-    lastRequest: () => AnsweredRequest | undefined
+    answer: () => { body: string; request: AnsweredRequest; status: number } | undefined
   ): Promise<PageDecision> {
     const detail = `${shown.text}${seen ? ` [the Account route answered ${seen}]` : ""}`;
     const back = page.locator('[data-testid="pdpp-consent-refusal-return"]');
@@ -1024,12 +1060,14 @@ export class OwnerPage {
         await page.waitForTimeout(250);
       }
       const answered = answer();
-      return {
-        kind: "answered",
-        status: answered?.status ?? 409,
-        body: answered?.body ?? JSON.stringify({ error: "stale_review" }),
-        ...(answered ?? lastRequest() ? { request: (answered?.request ?? lastRequest()) as AnsweredRequest } : {}),
-      };
+      if (!answered) {
+        // No approve answer was recorded: the banner is the page's own, and no status is filled in for it.
+        return {
+          kind: "refused",
+          reason: `the page showed the stale_review banner (${detail}) and no approve request was answered, even after Approve was clicked again on the re-rendered review`,
+        };
+      }
+      return { kind: "answered", status: answered.status, body: answered.body, request: answered.request };
     }
     return { kind: "refused", reason: `the page stopped on its own error (${shown.code}) with no way back to the app: ${detail}` };
   }

@@ -6,7 +6,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { it } from "node:test";
 import type { AuthorizationReviewTerms } from "@pdpp/conformance-suite";
-import { inputValue, pushedRequestFrom, redactedBody } from "../src/vana-ps-page.ts";
+import { inputValue, pushedRequestFrom, redactedBody, shouldApproveAgain } from "../src/vana-ps-page.ts";
 import {
   accessEndsAt,
   accessModeOf,
@@ -264,4 +264,13 @@ it("keeps the owner page's approve body with secret-bearing fields redacted", ()
   assert.equal(kept.nested.client_secret, "[redacted]");
   assert.equal(redactedBody(null), undefined);
   assert.equal(redactedBody("not json"), undefined);
+});
+
+it("approves again only once, only after an approval stopped on the stale_review banner with no approve sent", () => {
+  const base = { decision: "approve", errorCode: "stale_review", approveSent: false, retried: false };
+  assert.equal(shouldApproveAgain(base), true);
+  assert.equal(shouldApproveAgain({ ...base, retried: true }), false);
+  assert.equal(shouldApproveAgain({ ...base, approveSent: true }), false);
+  assert.equal(shouldApproveAgain({ ...base, decision: "decline" }), false);
+  assert.equal(shouldApproveAgain({ ...base, errorCode: "access_denied" }), false);
 });
