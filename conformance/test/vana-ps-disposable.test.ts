@@ -1,0 +1,53 @@
+// Copyright The PDP-Connect Contributors
+// SPDX-License-Identifier: Apache-2.0
+
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { restartAfterPublish } from "../src/vana-ps-disposable.ts";
+
+function fixture(status = 200) {
+  const log: string[] = [];
+  const proc = {
+    baseUrl: "http://127.0.0.1:4100",
+    ownerBootstrapToken: "boot-1",
+    async restart() {
+      log.push("restart");
+      proc.ownerBootstrapToken = "boot-2";
+    },
+  };
+  const base: typeof fetch = async (input, init) => {
+    const auth = new Headers(init?.headers).get("authorization") ?? "-";
+    log.push(`${init?.method ?? "GET"} ${String(input)} ${auth}`);
+    return new Response("{}", { status });
+  };
+  return { log, proc, wrapped: restartAfterPublish(base, proc) };
+}
+
+test("a 200 declaration publish on the disposable server is followed by a restart and a readiness read", async () => {
+  const { log, wrapped } = fixture();
+  await wrapped("http://127.0.0.1:4100/pdpp/declarations", { method: "POST", body: "{}" });
+  assert.deepEqual(log, [
+    "POST http://127.0.0.1:4100/pdpp/declarations -",
+    "restart",
+    "GET http://127.0.0.1:4100/.well-known/oauth-protected-resource -",
+  ]);
+});
+
+test("a refused publish, another origin and other paths never restart", async () => {
+  const refused = fixture(400);
+  await refused.wrapped("http://127.0.0.1:4100/pdpp/declarations", { method: "POST" });
+  const other = fixture();
+  await other.wrapped("http://127.0.0.1:9999/pdpp/declarations", { method: "POST" });
+  await other.wrapped("http://127.0.0.1:4100/v1/streams", { method: "POST" });
+  assert.equal(refused.log.includes("restart"), false);
+  assert.equal(other.log.includes("restart"), false);
+});
+
+test("after a restart the previous boot credential is replaced by the current one on the disposable origin only", async () => {
+  const { log, wrapped } = fixture();
+  await wrapped("http://127.0.0.1:4100/pdpp/declarations", { method: "POST" });
+  log.length = 0;
+  await wrapped("http://127.0.0.1:4100/x", { headers: { authorization: "Bearer boot-1" } });
+  await wrapped("http://127.0.0.1:9999/x", { headers: { authorization: "Bearer boot-1" } });
+  assert.deepEqual(log, ["GET http://127.0.0.1:4100/x Bearer boot-2", "GET http://127.0.0.1:9999/x Bearer boot-1"]);
+});

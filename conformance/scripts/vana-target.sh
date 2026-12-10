@@ -649,6 +649,9 @@ process.env.VANA_MASTER_KEY_SIGNATURE = await privateKeyToAccount(OWNER_KEY as \
 // only when one is present -- a submission surface with no credential fails
 // open, so the server declines to offer it at all.
 if (!clockState) process.env.PS_ACCESS_TOKEN = "$OPERATOR_TOKEN";
+// A disposable server has the operator credential only when its launcher hands one over, so that the declaration route is
+// mounted for a case that publishes through it. Every other disposable server stays as before.
+else if (process.env.PDPP_CLOCK_OPERATOR_TOKEN) process.env.PS_ACCESS_TOKEN = process.env.PDPP_CLOCK_OPERATOR_TOKEN;
 
 const SOURCE_ID = "$SOURCE_ID";
 const CLIENT_ID = "$CLIENT_ID";
