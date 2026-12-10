@@ -8,7 +8,8 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { VanaFamilyConfig } from "../src/vana-ps-families.ts";
 import { vanaSelectionFixture } from "../src/vana-ps-families.ts";
-import type { OwnerPage, PageDecision, PageObservation, PageOutcome } from "../src/vana-ps-page.ts";
+import type { OwnerPage, PageDecision, PageOutcome } from "../src/vana-ps-page.ts";
+import type { PageObservation } from "../src/vana-ps-page-read.ts";
 
 // The text and address recorded from Account's page for a date-time window shorter than a millisecond
 // (conformance run fan-1, apps/account review-model.ts invalid-window).

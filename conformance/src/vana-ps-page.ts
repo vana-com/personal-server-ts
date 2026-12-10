@@ -186,6 +186,7 @@ interface Page {
   locator(selector: string): Locator;
   on(event: "response", handler: (response: PwResponse) => void): void;
   screenshot(options: { fullPage: boolean; path: string }): Promise<unknown>;
+  url(): string;
   waitForSelector(selector: string, options?: { state?: string; timeout?: number }): Promise<unknown>;
   waitForTimeout(ms: number): Promise<void>;
 }
