@@ -345,7 +345,7 @@ export function vanaResources(config: VanaResourcesConfig, http: Fetch = fetch):
       typeof payload === "object" && payload !== null ? (payload as Record<string, unknown>).review : undefined;
     traceRefusal(response, payload);
     if (typeof artifact !== "object" || artifact === null || Array.isArray(artifact)) {
-      throw new ProductAnswer("authorization.review", { status: response.status, request });
+      throw new ProductAnswer("authorization.review", { status: response.status, body: payload, request });
     }
     return { status: response.status, artifact: artifact as Json };
   };
@@ -650,7 +650,7 @@ export function vanaResources(config: VanaResourcesConfig, http: Fetch = fetch):
     const code =
       typeof approval.redirect_uri === "string" ? new URL(approval.redirect_uri).searchParams.get("code") : null;
     if (!(code && typeof approval.grant_id === "string")) {
-      throw new ProductAnswer("authorization.approve", { status: approved.status, request: approveRequest });
+      throw new ProductAnswer("authorization.approve", { status: approved.status, body: approval, request: approveRequest });
     }
     const issued = await redeem(code);
     const { token } = issued;
