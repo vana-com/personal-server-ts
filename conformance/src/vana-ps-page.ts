@@ -554,7 +554,7 @@ export class OwnerPage {
     const afterClick: { answer?: { body: string; status: number }; request: AnsweredRequest }[] = [];
     const sentAfterClick = new Map<unknown, AnsweredRequest>();
     page.on("request", (sent) => {
-      if (decisionClicked && /^\/(?:api|pdpp)\//u.test(new URL(sent.url()).pathname)) {
+      if (decisionClicked && (sent.method() !== "GET" || /^\/(?:api|pdpp)\//u.test(new URL(sent.url()).pathname))) {
         const body = redactedBody(sent.postData?.());
         const kept = { method: sent.method(), url: sent.url(), headerNames: Object.keys(sent.headers()), ...(body ? { body } : {}) };
         sentAfterClick.set(sent, kept);
