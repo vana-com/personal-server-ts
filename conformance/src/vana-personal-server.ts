@@ -16,16 +16,24 @@ import type { VanaPsConfig } from "./vana-ps-adapter.ts";
 import { VanaPsAdapter } from "./vana-ps-adapter.ts";
 import { vanaB3Authorization, withB3Authorization } from "./vana-ps-b3.ts";
 import { vanaFamiliesWithSetup } from "./vana-ps-families.ts";
+import { vanaFanInGrant } from "./vana-fan-f25.ts";
+import { withPublishedDeclaration } from "./vana-fan-f17.ts";
+import { vanaF32Inapplicable } from "./vana-fan-f32.ts";
 import { vanaInapplicable } from "./vana-ps-inapplicable.ts";
 import { vanaFieldRefusalFixture, withExcludedBlobs, withProjectionCaptures, withTimeBoundGrant } from "./vana-ps-blobhttp.ts";
 import { vanaOperatorHttpFixture } from "./vana-ps-http.ts";
+import { vanaFanF03Members, withBoundsSentenceWording } from "./vana-fan-f03.ts";
+import { vanaFanF04 } from "./vana-fan-f04.ts";
 import { vanaHostedClientIdentity } from "./vana-ps-hosted-identity.ts";
+import { vanaF35IssueGrant, vanaF35PrivacyFixture, vanaF35StageApproval } from "./vana-fan-f35.ts";
 import { vanaAuthorizationPrivacyFixture, vanaRedirectValidation, vanaResultDelivery } from "./vana-ps-privacy.ts";
+import { namedOwnerLifecycleLaunch } from "./vana-fan-f05.ts";
 import { vanaClockFixtures, vanaLifecycleDeployment } from "./vana-ps-lifecycle.ts";
 import { vanaRecordOperatorFixture } from "./vana-ps-operator.ts";
 import { OwnerPage, vanaEnvelopeConsentFixture } from "./vana-ps-page.ts";
 import { vanaPassiveOperatorEvidence } from "./vana-ps-passive.ts";
 import { vanaResourceReferenceFixture, vanaRetainedGrantFixture } from "./vana-ps-records-fixtures.ts";
+import { withClientReferenceLegs } from "./vana-fan-f07.ts";
 import { VANA_SEED_SOURCE_ID, vanaSeedFixtures, vanaSeedKit } from "./vana-ps-seed-fixtures.ts";
 import { vanaProjectionMeaningFixture, withMinimumRefusal } from "./vana-ps-selection-s4.ts";
 import { vanaViewHooks } from "./vana-ps-views.ts";
@@ -161,7 +169,7 @@ export function createVanaTarget(configPath: string, env: NodeJS.ProcessEnv = pr
     })
   );
   const clockedFamilies = clocks && b3Families.tokens
-    ? { ...b3Families, tokens: { ...b3Families.tokens, openOwnerLifecycle: clocks.openOwner } }
+    ? { ...b3Families, tokens: { ...b3Families.tokens, openOwnerLifecycle: namedOwnerLifecycleLaunch(clocks.openOwner) } }
     : b3Families;
   // Record fixtures the legacy cases ask for, written through the server's normal routes.
   const seedConfig = {
@@ -237,20 +245,29 @@ export function createVanaTarget(configPath: string, env: NodeJS.ProcessEnv = pr
     stream: { name: stream.name, fields: stream.fields },
     tunnelCommand: env.PDPP_VANA_CLIENT_DOCUMENT_TUNNEL,
   });
+  // Slice f35: the consent review's format and client id, the grant from the token response, and the client's handle.
+  const f35 = {
+    stageApproval: vanaF35StageApproval(adapter, config.clientId),
+    issueGrant: vanaF35IssueGrant(adapter),
+  };
   return Object.assign(adapter, {
     ...seed,
+    issueMultiInstanceGrant: vanaFanInGrant(seed.issueMultiInstanceGrant),
     ...hosted.members,
+    ...vanaFanF03Members({ sourceId: config.sourceId }),
     ...views,
+    ...f35,
+    ...vanaFanF04(declarationPath),
     projectionMeaningFixture: vanaProjectionMeaningFixture({ baseUrl: config.baseUrl, clientId: config.clientId, ownerBootstrapToken: config.ownerBootstrapToken, redirectUri: config.redirectUri, sourceId: VANA_SEED_SOURCE_ID }),
-    resourceReferenceFixture: vanaResourceReferenceFixture(seedKit),
+    resourceReferenceFixture: withClientReferenceLegs(seedKit, vanaResourceReferenceFixture(seedKit)),
     ...envelope,
     ...renderMembers,
-    authorizationPrivacyFixture: vanaAuthorizationPrivacyFixture(privacy),
+    authorizationPrivacyFixture: vanaF35PrivacyFixture(privacy, vanaAuthorizationPrivacyFixture(privacy)),
     blobFixture: withExcludedBlobs(configuredBlobFixture),
     fieldRefusalFixture: vanaFieldRefusalFixture(blobhttp),
     selectionCapabilitiesArePrivate,
     ...(applicability ? { applicability } : {}),
-    declarations: { inapplicable: vanaInapplicable },
+    declarations: { inapplicable: [...vanaInapplicable, ...vanaF32Inapplicable] },
     teardown: async () => {
       try {
         await clocks?.close();
@@ -266,7 +283,7 @@ export function createVanaTarget(configPath: string, env: NodeJS.ProcessEnv = pr
         }
       }
     },
-    families: clockedFamilies,
+    families: withPublishedDeclaration(clockedFamilies, env),
     lifecycleDeployment: vanaLifecycleDeployment(clocks?.open),
     operatorHttpFixture: withProjectionCaptures(
       vanaOperatorHttpFixture({
@@ -281,7 +298,7 @@ export function createVanaTarget(configPath: string, env: NodeJS.ProcessEnv = pr
     ),
     passiveOperatorEvidence: passive.read,
     recordOperatorFixture: withTimeBoundGrant(recordOperator, blobhttp),
-    selectionFixture: withMinimumRefusal(selectionWithTraces, { sourceId: config.sourceId }),
+    selectionFixture: withBoundsSentenceWording(withMinimumRefusal(selectionWithTraces, { sourceId: config.sourceId })),
     // The preset the launcher declares on the deployment's source (scripts/vana-target.sh, spotify.json).
     selectionPresetForControl: "basic",
     setup: async () => {

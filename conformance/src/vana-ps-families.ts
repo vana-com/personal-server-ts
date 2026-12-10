@@ -10,6 +10,7 @@
 // docs/vana-personal-server.md lists, per family, what is and is not
 // supplied and why.
 
+import { vanaW4Deployment } from "./vana-w4-build-a.ts";
 import { createHash, randomBytes } from "node:crypto";
 import type {
   AuthorizationControls,
@@ -37,7 +38,7 @@ import {
 } from "@pdpp/conformance-suite";
 import { mintOwnerToken, requireOwnerToken } from "./vana-ps-owner.ts";
 import type { OwnerPage } from "./vana-ps-page.ts";
-import { accessModeOf, termsFromPage, VANA_DISCLOSURE_TEMPLATE } from "./vana-ps-page-read.ts";
+import { accessModeOf, otherDisclosureWording, termsFromPage, VANA_DISCLOSURE_TEMPLATE } from "./vana-ps-page-read.ts";
 import { type OwnerChoices, ownerChoiceBody, ownerChoiceQuery } from "./vana-ps-adapter.ts";
 import { VANA_CLIENT_UNAVAILABLE } from "./vana-ps-clients.ts";
 import { openVanaOwnerLifecycle } from "./vana-ps-lifecycle.ts";
@@ -46,6 +47,8 @@ import { vanaResources } from "./vana-ps-resources.ts";
 import { seedVanaSelectionFixture, vanaSelectionDeclaration, vanaSelectionTimeType } from "./vana-ps-selection.ts";
 import { vanaDeclarationBindings } from "./vana-ps-declare.ts";
 import { vanaEligibility } from "./vana-ps-eligibility.ts";
+import { ownerSourceServing } from "./vana-fan-f34.ts";
+import { ownerHeadersFor, serverReviewLocation } from "./vana-w4-acc-b.ts";
 import { vanaSelectionDeclarationHooks } from "./vana-ps-selection-declarations.ts";
 import { vanaRenderHooks } from "./vana-ps-render.ts";
 
@@ -187,7 +190,10 @@ async function openOwnerSession(
     sentFor.set(opened, parameters);
     return opened;
   }
-  const entered = new Response(null, { status: 302, headers: { location: reviewLocation(config, session.session_id) } });
+  const location = isRecoveryRequest(parameters)
+    ? serverReviewLocation(config.baseUrl, session.session_id)
+    : reviewLocation(config, session.session_id);
+  const entered = new Response(null, { status: 302, headers: { location } });
   sentFor.set(entered, parameters);
   return entered;
 }
@@ -400,9 +406,7 @@ function jsonOwnerReview(config: VanaFamilyConfig, http: Fetch, sessions: Sessio
     const reviewUrl = new URL(location);
     const owner = await ownerBearer(config, http, sessions.get(sessionOf(reviewUrl))?.source ?? config.sourceId);
     const sessionUrl = reviewUrl.href.replace(REVIEW_SUFFIX, "");
-    const headers: Record<string, string> = config.account
-      ? { cookie: `vana_account_session=${config.account.sessionCookie}`, "x-pdpp-owner-token": owner }
-      : { authorization: `Bearer ${owner}` };
+    const headers = ownerHeadersFor(reviewUrl, config.account, owner);
     // The review is a product call: a refusal goes to the suite as the answer of `authorization.review`, which
     // attributes it by the duty Core places on the product at that step.
     const reviewed = await adapterStep(
@@ -466,6 +470,9 @@ function modelFacts(terms: AuthorizationReviewTerms): Json {
   };
 }
 
+/** What the owner's page showed when it would not let the owner approve, keyed by the stop the decision threw. */
+const ownerPageRefusals = new WeakMap<object, { reason: string; url: string }>();
+
 /**
  * The owner's review and decision. On the owner's page when the page can show the request, else on the JSON route.
  * The page's review is the one the suite reads and decides; the JSON route's review of the session the client's request
@@ -493,7 +500,12 @@ function ownerReview(config: VanaFamilyConfig, http: Fetch, sessions: SessionSou
       return json(location, choice);
     }
     const model = vanaReviewTerms(pageReview);
-    const { terms, differences } = termsFromPage(model, shownByPage.observed);
+    // The whole final review is read for prevention wording, not only the sections the page names.
+    const observedPage = {
+      ...shownByPage.observed,
+      otherDisclosureWording: otherDisclosureWording(shownByPage.html, shownByPage.observed),
+    };
+    const { terms, differences } = termsFromPage(model, observedPage);
     // The same session's review on the JSON route, for the comparison: what the page showed against what the route carries.
     const viaJson = await json(location).catch(() => null);
     const routeDifferences =
@@ -507,7 +519,7 @@ function ownerReview(config: VanaFamilyConfig, http: Fetch, sessions: SessionSou
       pageNumber: shownByPage.record.seq,
       differences: [...differences, ...routeDifferences],
     });
-    return {
+    const pageReviewResult: AuthorizationReview = {
       artifact: terms,
       shown: terms,
       revision: digest,
@@ -530,7 +542,7 @@ function ownerReview(config: VanaFamilyConfig, http: Fetch, sessions: SessionSou
         if (decided.kind === "answered") {
           return new Response(decided.body, { status: decided.status, headers: { "content-type": "application/json" } });
         }
-        if (decided.kind === "blocked" && choice !== undefined && declinesEveryStream(choice)) {
+        if ((decided.kind === "blocked" || decided.kind === "owner-page-refused-approval") && choice !== undefined && declinesEveryStream(choice)) {
           // The owner declined every stream. The page then disables Approve and tells the owner to deny the request,
           // so the owner's decision is the page's own deny control, on a fresh page session for the same request.
           const again = await page.open(opened.parameters, choice);
@@ -549,11 +561,29 @@ function ownerReview(config: VanaFamilyConfig, http: Fetch, sessions: SessionSou
           page.note({ path: "json-fallback", entrySession, decision: decided.reason });
           return viaJson.finish(decision, viaJson.revision);
         }
+        if (decided.kind === "owner-page-refused-approval") {
+          // The page the product served would not let the owner approve, and said why: that is the product's answer.
+          // Callers that read a Response see the control stop as before; the selection fixture reads the refusal.
+          const refused = stop.control("owner-decision.page", `The owner page disabled Approve: ${decided.reason} (${decided.url})`);
+          ownerPageRefusals.set(refused, { reason: decided.reason, url: decided.url });
+          throw refused;
+        }
         throw stop.control("owner-decision.page", `An owner decision the page carried to the app (${decided.reason})`);
       },
     };
+    // No explanation is reported only when nothing else on the page speaks of preventing disclosure either.
+    if (observedPage.heldDataSectionHasControls === false && observedPage.otherDisclosureWording.length === 0) {
+      reviewsWithoutExplanation.add(pageReviewResult);
+    }
+    return pageReviewResult;
   };
 }
+
+/**
+ * Page reviews whose rendered "After access ends" section carries no link, button or disclosure and whose page says nothing else of preventing disclosure, read on the page the
+ * owner saw. Only these reviews are reported to the suite as offering no linked explanation.
+ */
+const reviewsWithoutExplanation = new WeakSet<object>();
 
 type Fetch = typeof fetch;
 
@@ -655,6 +685,9 @@ function tokenFamily(config: VanaFamilyConfig, http: Fetch, sessions: SessionSou
     kind: "tokens",
     limits: VANA_SERVER_LIMITS,
     authorizationEntry: "direct",
+    // Vana's client entry is the owner-session route (POST /pdpp/v1/authorize, JSON); it publishes no PAR endpoint, and its
+    // answer to the client's request, a refusal included, goes back as the product gave it.
+    request: (request) => openOwnerSession(config, http, sessions, request),
     approve: (url, choice) => approveTokenRequest(config, http, sessions, url, choice),
     client: { id: config.clientId, redirectUri: config.redirectUri, authentication: "public" },
     introspect: introspector(config, http),
@@ -687,7 +720,7 @@ function tokenFamily(config: VanaFamilyConfig, http: Fetch, sessions: SessionSou
 function ownerEndingRoutes(config: VanaFamilyConfig, http: Fetch, sessions: SessionSources): OwnerEndingRoutes {
   return {
     baseUrl: config.baseUrl,
-    end: (grantId, disposition) => endGrant(config, http, sessions, grantId, disposition),
+    end: (grantId, disposition, servedBy) => endGrant(config, http, sessions, grantId, disposition, servedBy),
     http,
     ownerFor: (sourceId) => ownerBearer(config, http, sourceId),
     sources: () => [...new Set([config.sourceId, ...[...sessions.values()].map(({ source }) => source)])],
@@ -734,11 +767,16 @@ async function endGrant(
   http: Fetch,
   sessions: SessionSources,
   grantId: string,
-  disposition: "keep" | "delete"
+  disposition: "keep" | "delete",
+  servedBy?: string
 ) {
   let answered = 0;
   let answeredBody: unknown;
-  for (const sourceId of new Set([config.sourceId, ...[...sessions.values()].map(({ source }) => source)])) {
+  const known = [...new Set([config.sourceId, ...[...sessions.values()].map(({ source }) => source)])];
+  // A review the owner route already served for this grant names the source; otherwise the product answers a grant
+  // outside a token's source 404, so the source is found with a read first (vana-fan-f34.ts).
+  const serving = servedBy ?? (await ownerSourceServing(config.baseUrl, http, grantId, known, (id) => ownerBearer(config, http, id)));
+  for (const sourceId of serving === undefined ? known : [serving]) {
     // biome-ignore lint/performance/noAwaitInLoops: the next source is tried only when this one's token is refused
     const owner = await ownerBearer(config, http, sourceId);
     const response = await http(`${config.baseUrl}/pdpp/v1/revoke`, {
@@ -830,6 +868,7 @@ function authorizationFamily(
       ];
     },
     authorizationEntry: "direct",
+    ...vanaW4Deployment(config.baseUrl),
     client: { id: config.clientId, redirectUri: config.redirectUri },
     declarationAcceptance: VANA_DECLARATION_ACCEPTANCE,
     unavailable: VANA_CLIENT_UNAVAILABLE,
@@ -1116,9 +1155,20 @@ export function vanaSelectionFixture(
             return {
               review: {
                 shown,
+                ...(reviewsWithoutExplanation.has(review) ? { openDisclosureExplanation: null } : {}),
                 ...(review.artifact ? { artifact: review.artifact } : {}),
                 approve: async (): Promise<SelectionDecision | null> => {
-                  const approved = await review.finish("approve", review.revision);
+                  const approved = await review.finish("approve", review.revision).catch((error: unknown) => {
+                    const refusal = typeof error === "object" && error !== null ? ownerPageRefusals.get(error) : undefined;
+                    if (refusal) {
+                      // Status 0: neither a grant nor a denial happened; the suite decides what the refusal means.
+                      return refusal;
+                    }
+                    throw error;
+                  });
+                  if (!(approved instanceof Response)) {
+                    return { outcome: { status: 0, ownerPageRefusal: approved } };
+                  }
                   const location = approved.headers.get("location");
                   const code = approved.status === 302 && location ? new URL(location).searchParams.get("code") : null;
                   if (!code) {

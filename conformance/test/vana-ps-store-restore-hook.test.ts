@@ -1,11 +1,11 @@
 // Copyright The PDP-Connect Contributors
 // SPDX-License-Identifier: Apache-2.0
 //
-// The store snapshot restore hook moves whole store files only while the server is stopped, and puts back exactly
-// what it copied. The server here is a stand-in that only records the order of stop and start.
+// The store snapshot restore hook copies and restores the whole data directory only while the server is stopped, and
+// puts back exactly what it copied, leaving nothing from the newer point. The server here is a stand-in that only records the order of stop and start.
 
 import assert from "node:assert/strict";
-import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -25,28 +25,44 @@ async function stoppedServer() {
         events.push("start");
       },
     },
-    done: () => rm(dir, { recursive: true, force: true }),
+    done: async () => {
+      await rm(dir, { recursive: true, force: true });
+      await rm(`${dir}.backups`, { recursive: true, force: true });
+    },
   };
 }
 
-test("a snapshot copies the store while stopped, and a restore puts it back and drops later files", async () => {
+test("a restore puts back the whole data directory: later files anywhere are gone, deleted files return", async () => {
   const server = await stoppedServer();
   try {
     const members = storeSnapshotMembers(server.process);
     await writeFile(join(server.dir, "pdpp-auth.db"), "old-db");
     await writeFile(join(server.dir, "pdpp-auth.db.history-anchor.json"), "anchor-1");
+    await mkdir(join(server.dir, "journal"));
+    await writeFile(join(server.dir, "journal", "pending.json"), "journal-1");
+    await writeFile(join(server.dir, "owner.key"), "key", { mode: 0o600 });
+    await writeFile(join(server.dir, "deleted-later"), "was here");
     const snapshot = await members.captureMain!();
     assert.deepEqual(server.events, ["stop", "start"]);
 
-    // The server goes on: the store grows, a log file appears, and the anchor (a different file) moves on.
+    // The server goes on: the store grows, the anchor moves, a new directory appears, a file is deleted.
     await writeFile(join(server.dir, "pdpp-auth.db"), "new-db");
     await writeFile(join(server.dir, "pdpp-auth.db-wal"), "later-wal");
     await writeFile(join(server.dir, "pdpp-auth.db.history-anchor.json"), "anchor-2");
+    await writeFile(join(server.dir, "journal", "pending.json"), "journal-2");
+    await writeFile(join(server.dir, "journal", "later.json"), "later");
+    await mkdir(join(server.dir, "new-dir", "deep"), { recursive: true });
+    await writeFile(join(server.dir, "new-dir", "deep", "f"), "later");
+    await rm(join(server.dir, "deleted-later"));
 
     await members.restoreMain!(snapshot);
+    assert.deepEqual((await readdir(server.dir)).sort(), ["deleted-later", "journal", "owner.key", "pdpp-auth.db", "pdpp-auth.db.history-anchor.json"]);
+    assert.deepEqual(await readdir(join(server.dir, "journal")), ["pending.json"]);
     assert.equal(await readFile(join(server.dir, "pdpp-auth.db"), "utf8"), "old-db");
-    assert.equal((await readdir(server.dir)).includes("pdpp-auth.db-wal"), false);
-    assert.equal(await readFile(join(server.dir, "pdpp-auth.db.history-anchor.json"), "utf8"), "anchor-2");
+    assert.equal(await readFile(join(server.dir, "pdpp-auth.db.history-anchor.json"), "utf8"), "anchor-1");
+    assert.equal(await readFile(join(server.dir, "journal", "pending.json"), "utf8"), "journal-1");
+    assert.equal(await readFile(join(server.dir, "deleted-later"), "utf8"), "was here");
+    assert.equal((await stat(join(server.dir, "owner.key"))).mode & 0o777, 0o600);
 
     // The same snapshot restores again.
     await writeFile(join(server.dir, "pdpp-auth.db"), "newer-db");
@@ -54,6 +70,24 @@ test("a snapshot copies the store while stopped, and a restore puts it back and 
     assert.equal(await readFile(join(server.dir, "pdpp-auth.db"), "utf8"), "old-db");
     assert.deepEqual(server.events, ["stop", "start", "stop", "start", "stop", "start"]);
   } finally {
+    await server.done();
+  }
+});
+
+test("the backup lives outside the data directory, so a later snapshot holds no earlier backup", async () => {
+  const server = await stoppedServer();
+  try {
+    const members = storeSnapshotMembers(server.process);
+    await writeFile(join(server.dir, "pdpp-auth.db"), "db");
+    const first = await members.captureMain!();
+    assert.deepEqual(await readdir(server.dir), ["pdpp-auth.db"]);
+    const second = await members.captureMain!();
+    assert.deepEqual(await readdir(server.dir), ["pdpp-auth.db"]);
+    await members.restoreMain!(first);
+    await members.restoreMain!(second);
+    assert.deepEqual(await readdir(server.dir), ["pdpp-auth.db"]);
+  } finally {
+    await rm(`${server.dir}.backups`, { recursive: true, force: true });
     await server.done();
   }
 });

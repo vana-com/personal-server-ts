@@ -29,7 +29,9 @@ import { launchVanaClockProcess, type VanaClockProcess } from "./vana-ps-clock-p
 import { grantLifetimeBoot, REAL_GRANT_LIFETIME_LIMIT_SECONDS } from "./vana-ps-lifetime-boot.ts";
 import { classifyLifecycleRequest } from "./vana-ps-lifecycle-hold.ts";
 import { vanaClientRoster, vanaLifecycleReads } from "./vana-ps-lifecycle-reads.ts";
+import { vanaLifecycleSeed, vanaOwnerNarrowing } from "./vana-w4-build-a.ts";
 import { stageSingleUseCode, storeSnapshotMembers } from "./vana-ps-store-restore-hook.ts";
+import { vanaErasureEvidence } from "./vana-w3-tail2.ts";
 
 const MISSING_BOOT = "A separate, launcher-built Personal Server with its own state and IPC. This launch did not supply the disposable boot.";
 const REAL_CLOCK = "The disposable Personal Server runs on the product's real clock; the kit does not move it.";
@@ -53,7 +55,7 @@ const REAL_CLOCK = "The disposable Personal Server runs on the product's real cl
  * Supplied: holdLifecycleRequest, the recording proxy in front of the disposable server pauses the named request after
  *   it arrives and before the server sees it (vana-ps-lifecycle-hold.ts).
  * Supplied (operator controls): captureMain and restoreMain (the launcher stops the server, copies or puts back its
- * own store file, and starts it) and stageSingleUseCode (an ordinary authorize and owner approval). The credential
+ * whole data directory, and starts it) and stageSingleUseCode (an ordinary authorize and owner approval). The credential
  * storage evidence (capturedLifecycleDuties) is not supplied: a separate throwaway server's store cannot be tied to the
  * assessed build and configuration, so 7-1718-0 stays not run.
  * Vana action (a product route the server lacks): owner history readback (no route returns the stored instruction
@@ -113,7 +115,7 @@ export function vanaLifecycleDeployment(open?: LifecycleDeployment["open"]): Lif
 export function openVanaOwnerLifecycle(): never {
   throw stop.control(
     "tokens.openOwnerLifecycle.ownerHistory",
-    `${MISSING_BOOT} The main server does not expose owner-history readback in the suite's projection, a security ending, or the stored instruction history.`
+    `${MISSING_BOOT} It also serves no owner-history readback in the suite's projection. The one history route, GET /pdpp/v1/owner/lifecycle/history (packages/core/src/pdpp-http/pdpp-auth.ts:2591), answers only {current, pending_actions, unapplied_actions}; the owner views (/pdpp/v1/grants, /owner/grants/affected) answer in the product's own wire shape (packages/core/src/pdpp/lifecycle.ts:179, ErasureOwnerView). The suite binds each readback to the exact wire reply of a route in its own projection, which the kit may not rebuild from another reply. It has no route for a security ending (see ownerReview).`
   );
 }
 
@@ -373,7 +375,8 @@ function fixtureFor(process: VanaClockProcess, config: VanaPsConfig & { readonly
     });
   };
 
-  return {
+  const seedOnce = vanaLifecycleSeed({ baseUrl: () => process.baseUrl, ownerBootstrapToken: () => process.ownerBootstrapToken, http: fetch, sourceId: process.sourceId, stream: stream.name });
+  const fixture: OwnerLifecycleFixture = {
     metadataUrl: `${process.baseUrl}/.well-known/oauth-authorization-server/pdpp/v1`,
     registeredRedirectUri: process.redirectUri,
     ordinaryDetail: detail,
@@ -420,6 +423,7 @@ function fixtureFor(process: VanaClockProcess, config: VanaPsConfig & { readonly
         await lifetime.ensureDefault();
       }
       const requestedAt = Date.now();
+      await seedOnce();
       const issued = await (issuingClient === process.clientId ? adapter : adapterFor(issuingClient)).issueGrant({
         streams: [{ name: stream.name, fields: options.fields ?? stream.fields }],
         ...(options.accessMode && { accessMode: options.accessMode }),
@@ -442,7 +446,8 @@ function fixtureFor(process: VanaClockProcess, config: VanaPsConfig & { readonly
       if (!Number.isFinite(expiresAt) ||
         inspection.active !== true || typeof inspection.exp !== "number" || !Number.isFinite(inspection.exp))
         throw stop.fixture("disposable-lifecycle-expiry", "Independently observed grant and token expiry on the disposable server");
-      if (options.refresh === true && typeof token.refresh_token !== "string")
+      // A single-use response carries no refresh token (Core AS item 20); the case reads the observed body itself.
+      if (options.refresh === true && options.accessMode !== "single_use" && typeof token.refresh_token !== "string")
         throw stop.fixture("disposable-lifecycle-refresh", "The observed response did not issue a refresh token for this fixture");
 
       if (configuredSeconds !== undefined && requestedExpiresAt !== undefined) {
@@ -633,6 +638,7 @@ function fixtureFor(process: VanaClockProcess, config: VanaPsConfig & { readonly
         query: { limit: "1" },
       })).status;
     },
+    erasureEvidence: vanaErasureEvidence(ownerGet),
     // The records read as a recipient and as an observation of the server's decision (see vana-ps-lifecycle-reads.ts).
     ...vanaLifecycleReads({
       baseUrl: process.baseUrl,
@@ -658,7 +664,7 @@ function fixtureFor(process: VanaClockProcess, config: VanaPsConfig & { readonly
     // (see vana-ps-owner-history-ending.ts). The product history endpoint reports currency and pending
     // actions, not an independent per-grant instruction ledger or a security-ending view.
     ownerHistory: vanaOwnerHistory({ baseUrl: process.baseUrl, ownerToken: () => adapter.ownerToken(), stream: stream.name }),
-    // Operator controls: stop, put back an earlier copy of the server's own store file, start (vana-ps-store-restore-hook.ts).
+    // Operator controls: stop, replace the whole data directory with a whole backup taken while stopped, start (vana-ps-store-restore-hook.ts).
     ...storeSnapshotMembers(process),
     stageSingleUseCode: stageSingleUseCode({
       baseUrl: process.baseUrl,
@@ -670,6 +676,7 @@ function fixtureFor(process: VanaClockProcess, config: VanaPsConfig & { readonly
       pkce: { verifier: PKCE_VERIFIER, challenge: PKCE_CHALLENGE },
     }),
   };
+  return { ...fixture, ...vanaOwnerNarrowing({ fields: stream.fields, ownerPost, issue: (o) => fixture.issue(o) }) };
 }
 
 export function vanaClockFixtures(

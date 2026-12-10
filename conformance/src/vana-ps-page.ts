@@ -19,7 +19,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { createHash, randomBytes } from "node:crypto";
 import type { AuthorizationOwnerChoice, EnvelopeConsentFixture } from "@pdpp/conformance-suite";
-import { CaseStop, stop } from "@pdpp/conformance-suite";
+import { bindExchangeRecorder, CaseStop, stop } from "@pdpp/conformance-suite";
 import type { PageObservation } from "./vana-ps-page-read.ts";
 import { type PageRender, renderInPage } from "./vana-ps-render.ts";
 
@@ -77,7 +77,12 @@ export type PageDecision =
   /** The page showed an error of its own and sent the owner nowhere. */
   | { readonly kind: "refused"; readonly reason: string }
   /** The page's own checks kept its decision button from being used, so no decision reached the server. */
-  | { readonly kind: "blocked"; readonly reason: string };
+  | { readonly kind: "blocked"; readonly reason: string }
+  /**
+   * The page the product served disabled its Approve button and showed its own reason. That is the product's observable
+   * answer to the request: no grant and no denial happened, and the owner could not approve.
+   */
+  | { readonly kind: "owner-page-refused-approval"; readonly reason: string; readonly url: string };
 
 export interface PageReview {
   readonly decide: (decision: "approve" | "decline") => Promise<PageDecision>;
@@ -181,14 +186,17 @@ interface Page {
   locator(selector: string): Locator;
   on(event: "response", handler: (response: PwResponse) => void): void;
   screenshot(options: { fullPage: boolean; path: string }): Promise<unknown>;
+  url(): string;
   waitForSelector(selector: string, options?: { state?: string; timeout?: number }): Promise<unknown>;
   waitForTimeout(ms: number): Promise<void>;
 }
 interface PwRequest {
+  headers(): Record<string, string>;
   method(): string;
   url(): string;
 }
 interface PwResponse {
+  headers(): Record<string, string>;
   json(): Promise<unknown>;
   request(): PwRequest;
   status(): number;
@@ -279,6 +287,10 @@ function observeInPage(): PageObservation {
     ),
     language: document.documentElement.getAttribute("lang"),
     onwardDisclosure: text(find("pdpp-onward-disclosure")),
+    heldDataSectionHasControls: (() => {
+      const section = find("pdpp-category-held-data");
+      return section ? section.querySelector("a[href], button, details, summary, [role='button']") !== null : null;
+    })(),
     purpose: { code: text(code), text: purposeText },
     requesterName: text(find("pdpp-requester-name")),
     sourceName: (() => {
@@ -494,8 +506,36 @@ export class OwnerPage {
     // the server resolves for it, and that review is the one the owner decides on.
     let reviewFetches = 0;
     let reviewsRead = 0;
+    /** Status and error code of the page's last review fetch the server refused: a diagnostic read after the decision. */
+    let reviewRefusal: string | undefined;
+    // Set when the owner clicks a decision. Approving a narrowing makes the page fetch the review the server resolves for
+    // the owner's choices before it sends the decision; the server's refusal of that fetch is its answer to the approval.
+    let decisionClicked = false;
+    let refusedAfterClick: { body: string; status: number } | undefined;
+    // The owner-review page's own requests are exchanges with the product too: keep them on the case that opened it.
+    const keepExchange = bindExchangeRecorder();
+    // Bodies still being read; a decision that ends on the page's own refusal waits for them, so the refusal rests on them.
+    const keeping: Promise<unknown>[] = [];
     page.on("response", (response) => {
       const url = new URL(response.url());
+      // Only the routes the owner's decision goes through, not the page's scripts and styles.
+      if ((url.origin === psOrigin || url.origin === accountOrigin) && /^\/(?:api|pdpp)\//u.test(url.pathname)) {
+        const sent = response.request();
+        const exchange = {
+          method: sent.method(),
+          url: response.url(),
+          requestHeaderNames: Object.keys(sent.headers()),
+          status: response.status(),
+          headers: response.headers(),
+        };
+        // A redirect has no body to read; the exchange is still kept.
+        keeping.push(
+          response.text().then(
+            (body) => keepExchange({ ...exchange, body }),
+            () => keepExchange(exchange)
+          )
+        );
+      }
       if (response.request().method() === "POST" && /^\/api\/pdpp-consent\/[^/]+\/(?:approve|deny)$/u.test(url.pathname)) {
         void response.text().then((body) => {
           decisionSeen = `HTTP ${response.status()} ${body.replace(/\s+/gu, " ").slice(0, 200)}`;
@@ -516,6 +556,21 @@ export class OwnerPage {
       if (response.request().method() === "GET" && /^\/api\/pdpp-consent\/[^/]+\/review$/u.test(url.pathname)) {
         session = decodeURIComponent(url.pathname.split("/")[3] ?? "");
         reviewFetches += 1;
+        if (response.status() >= 400 && decisionClicked) {
+          const status = response.status();
+          void response.text().then((body) => {
+            refusedAfterClick ??= { body, status };
+          });
+        }
+        if (response.status() >= 400) {
+          void response
+            .json()
+            .then((body) => {
+              const code = (body as Json | null)?.error;
+              reviewRefusal = `the page's last review fetch was refused: HTTP ${response.status()}${typeof code === "string" ? ` ${code.slice(0, 60)}` : ""}`;
+            })
+            .catch(() => undefined);
+        }
         void response.json().then((body) => {
           envelope = (body ?? {}) as Json;
           reviewsRead += 1;
@@ -617,10 +672,15 @@ export class OwnerPage {
           undefined
         );
         const absent = (await button.count()) === 0;
+        const pageUrl = page.url();
+        await Promise.allSettled(keeping.splice(0));
         await context.close().catch(() => undefined);
         const open = this.#open.indexOf(context);
         if (open >= 0) {
           this.#open.splice(open, 1);
+        }
+        if (decision === "approve" && !absent && blocked) {
+          return { kind: "owner-page-refused-approval", reason: blocked, url: pageUrl };
         }
         return {
           kind: "blocked",
@@ -629,6 +689,7 @@ export class OwnerPage {
       }
       // An error the page already showed does not end this decision; only one that appears after the click does.
       const errorBefore = await page.evaluate(pageErrorInPage, undefined).catch(() => null);
+      decisionClicked = true;
       await button.click();
       // The decision ends one of four ways: the page sends the owner on, the server answers it with an error, the page
       // shows a terminal error of its own, or nothing happens within DECISION_MS.
@@ -640,10 +701,15 @@ export class OwnerPage {
         if (ended === undefined && decisionAnswer !== undefined && decisionAnswer.status >= 400) {
           ended = { kind: "answered", status: decisionAnswer.status, body: decisionAnswer.body };
         }
+        if (ended === undefined && refusedAfterClick !== undefined) {
+          // The server refused the review the page fetched for the owner's approval (for example the owner's date
+          // narrowing, which the page sends as a date-time bound): that refusal, unchanged, is the approval's answer.
+          ended = { kind: "answered", status: refusedAfterClick.status, body: refusedAfterClick.body };
+        }
         if (ended === undefined) {
           const shownError = await page.evaluate(pageErrorInPage, undefined).catch(() => null);
           if (shownError && shownError.text !== errorBefore?.text) {
-            ended = await this.#endOnPageError(page, shownError, landedAt, decisionSeen);
+            ended = await this.#endOnPageError(page, shownError, landedAt, decisionSeen ?? reviewRefusal);
           }
         }
       }

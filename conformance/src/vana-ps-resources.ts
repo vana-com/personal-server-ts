@@ -35,10 +35,13 @@ import {
   stop,
 } from "@pdpp/conformance-suite";
 import { vanaTimeRevision } from "./vana-ps-decl-ops.ts";
+import { W4_OWNER_VIEW, vanaViewRevision, w4OwnerViews } from "./vana-w4-build-a.ts";
+import { vanaOwnerOrder, vanaOwnerQueryViews } from "./vana-ps-owner-query.ts";
 import { vanaResourceIntrospection } from "./vana-ps-resources-b6.ts";
 import { requireOwnerToken, writeQuery } from "./vana-ps-owner.ts";
 import type { OwnerInventory } from "./vana-ps-owner-inventory.ts";
 import { ownerInventory } from "./vana-ps-owner-inventory.ts";
+import { seededKey, vanaInternalSubjectId, vanaOwnerExportRecords } from "./vana-ps-subject-fixtures.ts";
 import {
   VANA_PROFILE_TOKEN_KIND_PROBES,
   vanaAuthorizationServerInventory,
@@ -121,6 +124,8 @@ export function vanaResourcesDeclaration(sourceId: string = VANA_RESOURCES_SOURC
       ...(stream.consentTime ? { consent_time_field: stream.consentTime.field } : {}),
       selection: { fields: true, resources: stream.name === DEFAULT_NAMES.streams.primary },
     })),
+    // The owner-query view and the titles view; the server applies each to every stream that declares its fields.
+    views: [...vanaOwnerQueryViews(), ...w4OwnerViews()],
     extensions: {},
   };
 }
@@ -344,7 +349,7 @@ export function vanaResources(config: VanaResourcesConfig, http: Fetch = fetch):
       typeof payload === "object" && payload !== null ? (payload as Record<string, unknown>).review : undefined;
     traceRefusal(response, payload);
     if (typeof artifact !== "object" || artifact === null || Array.isArray(artifact)) {
-      throw new ProductAnswer("authorization.review", { status: response.status, request });
+      throw new ProductAnswer("authorization.review", { status: response.status, body: payload, request });
     }
     return { status: response.status, artifact: artifact as Json };
   };
@@ -483,9 +488,20 @@ export function vanaResources(config: VanaResourcesConfig, http: Fetch = fetch):
       )
     : undefined;
 
+  const viewRevision = config.operatorToken
+    ? vanaViewRevision(
+        { baseUrl: base, http, operatorToken: config.operatorToken },
+        () => vanaResourcesDeclaration(sourceId)
+      )
+    : undefined;
+
+  // Records the product acknowledged (accepted, or already held; none rejected) in the latest reseed.
+  const acknowledgedSeed = new Set<string>();
   const reseed = async (): Promise<void> => {
+    acknowledgedSeed.clear();
     // A time revision the previous case published is undone first, so this case reads the boot declaration.
     await timeRevision?.restore();
+    await viewRevision?.restore();
     await freshOwner();
     const seeded = need(data, "The fixture seeded");
     // The two instances the server stores: the owner's and the registered second one.
@@ -497,6 +513,8 @@ export function vanaResources(config: VanaResourcesConfig, http: Fetch = fetch):
       for (const [, ofInstance] of Map.groupBy(records, ({ instance_id }) => instance_id)) {
         // biome-ignore lint/performance/noAwaitInLoops: one ingest at a time keeps the store's write order stable
         await ingest(stream, ofInstance.map(upsertEnvelope));
+        // `ingest` throws unless the product covered exactly the records sent, so reaching here is the acknowledgement.
+        for (const record of ofInstance) acknowledgedSeed.add(seededKey(record));
       }
     }
     const heldByFixture = new Set(fixture.map(({ stream, instance_id, id }) => strayKey(stream, instance_id, id)));
@@ -644,7 +662,7 @@ export function vanaResources(config: VanaResourcesConfig, http: Fetch = fetch):
     const code =
       typeof approval.redirect_uri === "string" ? new URL(approval.redirect_uri).searchParams.get("code") : null;
     if (!(code && typeof approval.grant_id === "string")) {
-      throw new ProductAnswer("authorization.approve", { status: approved.status, request: approveRequest });
+      throw new ProductAnswer("authorization.approve", { status: approved.status, body: approval, request: approveRequest });
     }
     const issued = await redeem(code);
     const { token } = issued;
@@ -821,6 +839,29 @@ export function vanaResources(config: VanaResourcesConfig, http: Fetch = fetch):
     return { family, close: reseed };
   };
 
+  // The owner-query witnesses: the titles view and its change through build-a's operator route (restored at each
+  // reseed), and the owner list order derived from the cast the kit wrote. Vana's owner reads have no expansion.
+  const ownerQuery = (seeded: ReturnType<typeof resourceData>) => {
+    const stored = new Set([seeded.cast.instances.first, seeded.cast.instances.second]);
+    const { primary, related } = seeded.cast.streams;
+    const declaredStreams = vanaResourcesDeclaration(sourceId).streams;
+    const declaredCursorField = Array.isArray(declaredStreams)
+      ? object(declaredStreams.find((stream) => object(stream).name === primary)).cursor_field
+      : undefined;
+    const order = vanaOwnerOrder({
+      records: seeded.initialRecords().filter(({ instance_id }) => stored.has(instance_id)),
+      primary,
+      keyOnly: related,
+      cursorField: seeded.sources[0]?.streams.find(({ name }) => name === primary)?.cursorField,
+      declaredCursorField,
+    });
+    return {
+      view: W4_OWNER_VIEW.name,
+      ...(viewRevision ? { changeView: viewRevision.change } : {}),
+      ...(order ? { order } : {}),
+    };
+  };
+
   // departure pending: openSyncHistory needs a retention clock and a controlled history-loss operation (RS-7a, RS-20b)
   // departure pending: openRecordReads needs a controlled clock for comparable cursor reads (RS-21c)
   const family: { -readonly [K in keyof ResourcesFamily]: ResourcesFamily[K] } = {
@@ -839,6 +880,14 @@ export function vanaResources(config: VanaResourcesConfig, http: Fetch = fetch):
     ...(timeRevision ? { publishTimeRevision: timeRevision.publish } : {}),
     get fixture() {
       const seeded = need(data, "The fixture seeded");
+      const ownerExportRecords = vanaOwnerExportRecords(
+        seeded.cast as ResourceCast,
+        [seeded.cast.instances.first, seeded.cast.instances.second],
+        seeded.initialRecords(),
+        acknowledgedSeed
+      );
+      const internalSubjectId = vanaInternalSubjectId(process.env.PDPP_VANA_OWNER_ADDRESS_DERIVED);
+      const subjectMember = internalSubjectId === undefined ? {} : { internalSubjectId };
       return {
         blobs,
         cast: seeded.cast as ResourceCast,
@@ -846,6 +895,9 @@ export function vanaResources(config: VanaResourcesConfig, http: Fetch = fetch):
         sourceId,
         storedInstances: [seeded.cast.instances.first, seeded.cast.instances.second],
         streams: seeded.streamFixtures,
+        ...(ownerExportRecords ? { ownerExportRecords } : {}),
+        ownerQuery: ownerQuery(seeded),
+        ...subjectMember,
       };
     },
     authorizationServerInventory: vanaAuthorizationServerInventory(base),
