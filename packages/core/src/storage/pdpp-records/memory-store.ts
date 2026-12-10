@@ -577,13 +577,13 @@ export function createMemoryRecordStore(
     const direction = options.order === "desc" ? -1 : 1;
     changed.sort((a, b) => direction * compareRecordIdentity(a, b));
 
-    let page = changed.slice(offset, offset + options.limit);
+    let rows = changed.slice(offset, offset + options.limit);
     const hasMore = offset + options.limit < changed.length;
     if (options.expireOnErasure) {
       // Erased after the horizon: not served on a later page, even if
       // rewritten (the next session delivers it). Dropped from the page, not
       // the session list, so offsets stay stable.
-      page = page.filter(
+      rows = rows.filter(
         (row) =>
           row.deleted ||
           !history.some(
@@ -596,7 +596,7 @@ export function createMemoryRecordStore(
           ),
       );
     }
-    const data = page.map((row) => references.serve(row));
+    const data = rows.map((row) => references.serve(row));
 
     return {
       data,

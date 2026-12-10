@@ -2302,7 +2302,7 @@ export function createSqliteRecordStore(
     // `order` selects (RS item 21).
     const direction = options.order === "desc" ? -1 : 1;
     changed.sort((a, b) => direction * compareRecordIdentity(a, b));
-    let page = changed.slice(offset, offset + options.limit);
+    let rows = changed.slice(offset, offset + options.limit);
     const hasMore = offset + options.limit < changed.length;
     if (options.expireOnErasure && horizon < readWriteClock()) {
       // A record erased after the session horizon is not served on a later
@@ -2313,14 +2313,14 @@ export function createSqliteRecordStore(
         `SELECT 1 FROM pdpp_record_changes INDEXED BY idx_pdpp_record_changes_snapshot_latest
         WHERE instance = ? AND stream = ? AND record_key = ? AND written_at > ? AND deleted = 1 LIMIT 1`,
       );
-      page = page.filter(
+      rows = rows.filter(
         (row) =>
           row.deleted ||
           erased.get(row.instance, stream, row.recordKey, horizon) ===
             undefined,
       );
     }
-    const data = page.map((row) => references.serve(row));
+    const data = rows.map((row) => references.serve(row));
 
     return {
       data,
