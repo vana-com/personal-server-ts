@@ -40,6 +40,19 @@ export interface VanaClockProcess extends Ready {
   readonly grantLifetimeSeconds?: number | undefined;
   now(): number;
   close(): Promise<void>;
+  /** The data directory the server runs on. It is the launcher's own temporary directory, removed at close. */
+  readonly stateDir: string;
+  /**
+   * Run `cleanup` first when the fixture closes, so an operator action that outlives a case (a mount on a file in the
+   * data directory) is undone before the directory is removed. A failing cleanup does not stop the close.
+   */
+  onClose(cleanup: () => Promise<void>): void;
+  /**
+   * A real crash of the server process: SIGKILL, so it gets no chance to finish a write, flush or answer. Nothing is
+   * restarted; the fixture stays open and `restart` brings the server back on the same state directory, which is the
+   * operator's recovery after a crash.
+   */
+  crash(): Promise<void>;
   /**
    * Stop the server process and start it again on the same state directory, so it opens the store it wrote and
    * keeps nothing in memory. The address and owner stay the same; the boot credential is new, and is read from
@@ -116,6 +129,7 @@ export async function launchVanaClockProcess(
   let cleanup: Promise<void> | undefined;
   let ready: Ready | undefined;
   let bootedGrantLifetimeSeconds: number | undefined;
+  const cleanups: (() => Promise<void>)[] = [];
 
   const stopChild = async (message: string, grace: number): Promise<void> => {
     if (!(child && childClosed)) return;
@@ -130,6 +144,7 @@ export async function launchVanaClockProcess(
     stopped = true;
     cleanup ??= (async () => {
       await updates;
+      for (const cleanup of cleanups.splice(0).reverse()) await cleanup().catch(() => undefined);
       try {
         await stopChild("The disposable clock server could not be stopped; its state was retained", 5000);
       } finally {
@@ -187,6 +202,31 @@ export async function launchVanaClockProcess(
       get sourceId() { return ready!.sourceId; },
       get grantLifetimeSeconds() { return bootedGrantLifetimeSeconds; },
       now: Date.now,
+      stateDir: state,
+      onClose: (cleanup) => { cleanups.push(cleanup); },
+      crash: () => {
+        const step = updates.then(async () => {
+          if (stopped) throw new Error("The disposable clock server is closed");
+          if (!(child && childClosed)) throw new Error("The disposable clock server is not running");
+          restarting = true;
+          try {
+            // Nothing the dying process says, and no request it was sent, is credited to the next one.
+            serverUrl = "";
+            proxy!.cutOver();
+            child.kill("SIGKILL");
+            if (!(await within(childClosed, 5000))) throw new Error("The disposable clock server did not die after SIGKILL");
+            child = undefined;
+            childClosed = undefined;
+          } catch (error) {
+            stopped = true;
+            throw error;
+          } finally {
+            restarting = false;
+          }
+        });
+        updates = step.catch(() => undefined);
+        return step;
+      },
       restart: (whileStopped, config) => {
         const grantLifetimeSeconds = config?.grantLifetimeSeconds;
         const step = updates.then(async () => {

@@ -31,6 +31,7 @@ import { LIFECYCLE_EXPIRY_CLIENT_ID, vanaClientRoster, vanaLifecycleReads } from
 import { vanaLifecycleSeed, vanaOwnerNarrowing } from "./vana-w4-build-a.ts";
 import { stageSingleUseCode, storeSnapshotMembers } from "./vana-ps-store-restore-hook.ts";
 import { vanaDatabaseOnlyRestore } from "./vana-ltr20.ts";
+import { crashAfterRevocationMembers, evidenceWriteFaultMember, historyLossMembers } from "./vana-ps-deployment-events.ts";
 import { vanaDeclaredControls } from "./vana-ctlchan.ts";
 import { vanaErasureEvidence } from "./vana-w3-tail2.ts";
 import { vanaOwnerHistory } from "./vana-w5-hist.ts";
@@ -45,14 +46,16 @@ const REAL_CLOCK = "The disposable Personal Server runs on the product's real cl
  *   advanceTo                                              the disposable product runs on its real clock
  *   restoreAuthoritativeHistory                            puts back history the server itself discarded
  *   wireTrace                                              the server's internal decision and credential records
- *   loseHistory                                            destroying the authorization history on purpose
  *   stageIssuance                                          a second unredeemed exchange for an already-issued
  *                                                          grant: the one code of a grant is redeemed when it is issued
  *   securityRevoke                                         no owner route ends a grant for security
- *   freezeLifecycleReplica, compactLifecycleHistory        no way to hold a stale replica or compact the history
- *   crashAfterRetainingRevocation, failNextTerminalEvidenceWrite, failNextChildWrite
- *                                                          fault injection at a chosen write
+ *   freezeLifecycleReplica, compactLifecycleHistory        the product has neither (LIFECYCLE_ABSENT in vana-ps-deployment-events.ts)
+ *   failNextChildWrite                                     no filesystem fault reaches one child's write inside one request
  *   issuePackage                                           a multi-grant package credential (not offered)
+ * Supplied (deployment events, vana-ps-deployment-events.ts): crashAfterRetainingRevocation and
+ *   restartAfterRevocationCrash (SIGKILL after the product answered, then a plain start), loseHistory (the whole history
+ *   store removed while stopped) with restoreAuthoritativeHistory (the product's own reestablish route), and
+ *   failNextTerminalEvidenceWrite (the anchor file mounted read-only until the next terminal-event write is answered).
  * Supplied: restartFromDurableHistory, the launcher's stop and start of the disposable server on its state directory.
  * Supplied: holdLifecycleRequest, the recording proxy in front of the disposable server pauses the named request after
  *   it arrives and before the server sees it (vana-ps-lifecycle-hold.ts).
@@ -111,6 +114,12 @@ export function vanaLifecycleDeployment(open?: LifecycleDeployment["open"]): Lif
       "signed-blobs": {
         supported: false,
         source: "conformance/vana-personal-server.target.json: PICS item signed-blob-redirect answered false (explicit)",
+      },
+      // The extended access profile (grant packages, Core 1987) is optional, and this server issues one grant per
+      // authorization (Core 1333 without a package credential).
+      packages: {
+        supported: false,
+        source: "packages/core/src/pdpp-http/pdpp-auth.ts:1098: v0.1 issues one grant per authorization, a package of several details is refused; docs/pdpp-durability-statement.md 'Other limits': this AS has no package fan-out",
       },
     },
     failureDomains: ["Personal Server process", "authorization history store (pdpp-auth.db)"],
@@ -714,6 +723,9 @@ function fixtureFor(process: VanaClockProcess, config: VanaPsConfig & { readonly
     },
     // Operator controls: stop, put back the database copy taken while stopped, start (vana-ps-store-restore-hook.ts).
     ...storeSnapshotMembers(process),
+    ...crashAfterRevocationMembers(process),
+    ...historyLossMembers(process, reestablishHistory),
+    ...evidenceWriteFaultMember(process),
     stageSingleUseCode: stageSingleUseCode({
       baseUrl: process.baseUrl,
       clientId: process.clientId,
