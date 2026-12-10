@@ -146,6 +146,8 @@ function ownerEndingSurface(config: VanaOwnerHistoryConfig) {
     );
   return {
     endpoint: `${config.baseUrl}${AFFECTED_PATH}`,
+    // The review is read at one route and the choices are submitted at another.
+    submitEndpoint: `${config.baseUrl}${END_PATH}`,
     kind: "interactive",
     review,
     submit,
