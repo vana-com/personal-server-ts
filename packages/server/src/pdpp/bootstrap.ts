@@ -281,6 +281,7 @@ export async function createPdppAuthDeps(
     // resolves its origin late still advertises the live one.
     issuer: options.serverOrigin,
     protocolProfile: config.pdpp.protocolProfile,
+    accountUrl: config.accountUrl,
     // The records bootstrap replaces this with a live registry lookup once
     // the shared SQLite store is available. Until then, no connection is
     // eligible for consent.

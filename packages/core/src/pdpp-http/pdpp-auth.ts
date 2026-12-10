@@ -122,6 +122,12 @@ export interface PdppAuthRouteDeps {
   /** Candidate protocol behavior is opt-in per deployment. */
   protocolProfile?: "current" | "candidate-0.1.0";
   coreV01Only?: boolean;
+  /**
+   * Bare HTTPS origin of the Account app, which serves clients' authorize page
+   * and pushed-request endpoint. Unset: the metadata keeps naming this
+   * server's own `/authorize`.
+   */
+  accountUrl?: string;
   /** Enable the short lifecycle paths and RFC 7009 form alias on Lite. */
   liteAliases?: boolean;
   logger: {
@@ -452,6 +458,7 @@ export function pdppAsMetadataHandler(
   issuerSource: PdppAuthRouteDeps["issuer"],
   protocolProfile: PdppAuthRouteDeps["protocolProfile"] = "current",
   coreV01Only = false,
+  accountUrl?: string,
 ): (c: Context) => Response {
   return (c: Context) => {
     const issuer =
@@ -470,7 +477,18 @@ export function pdppAsMetadataHandler(
         // RFC 8414 §2/§3: the issuer whose path-inserted well-known URL is
         // this document (see `pdppIssuerIdentifier`).
         issuer: base,
-        authorization_endpoint: `${base}/authorize`,
+        // This server serves only the owner-authenticated `POST /authorize`
+        // for the consent broker. Clients are served by Account, so with an
+        // Account origin configured the metadata names Account's authorize
+        // page and pushed-request endpoint (RFC 8414 allows endpoints on
+        // another host). `require_pushed_authorization_requests` is not set:
+        // this server does not itself accept or require pushed requests.
+        ...(accountUrl
+          ? {
+              authorization_endpoint: `${accountUrl.replace(/\/+$/, "")}/pdpp/authorize`,
+              pushed_authorization_request_endpoint: `${accountUrl.replace(/\/+$/, "")}/api/pdpp/par`,
+            }
+          : { authorization_endpoint: `${base}/authorize` }),
         token_endpoint: `${base}/token`,
         introspection_endpoint: `${base}/introspect`,
         // AS item 25 / spec-core L2781: an AS that supports RFC 7009
@@ -712,7 +730,12 @@ export function pdppAuthRoutes(deps: PdppAuthRouteDeps): Hono {
    */
   app.get(
     "/.well-known/oauth-authorization-server",
-    pdppAsMetadataHandler(deps.issuer, deps.protocolProfile, deps.coreV01Only),
+    pdppAsMetadataHandler(
+      deps.issuer,
+      deps.protocolProfile,
+      deps.coreV01Only,
+      deps.accountUrl,
+    ),
   );
 
   /**

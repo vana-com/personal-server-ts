@@ -190,7 +190,29 @@ export const GdriveStorageConfigSchema = z.object({
   apiBaseUrl: z.url().optional(),
 });
 
+/**
+ * A bare HTTPS origin (no credentials, path, query or fragment), the same
+ * shape `payment.ownAppAccountUrl` is held to at use.
+ */
+const bareHttpsOrigin = z.url().refine((value) => {
+  const u = new URL(value);
+  return (
+    u.protocol === "https:" &&
+    !u.username &&
+    !u.password &&
+    u.pathname === "/" &&
+    !u.search &&
+    !u.hash
+  );
+}, "must be a bare HTTPS origin");
+
 export const ServerConfigSchema = z.object({
+  /**
+   * Where clients are served for authorization: the Account app's origin.
+   * Optional; when set, the PDPP authorization-server metadata names Account's
+   * authorize page and pushed-request endpoint.
+   */
+  accountUrl: bareHttpsOrigin.optional(),
   server: z
     .object({
       port: z.number().int().min(1).max(65535).default(DEFAULTS.server.port),

@@ -387,3 +387,23 @@ describe("ServerConfigSchema — server.port", () => {
     }
   });
 });
+
+describe("accountUrl", () => {
+  it("is optional and accepts a bare HTTPS origin", () => {
+    expect(ServerConfigSchema.parse({}).accountUrl).toBeUndefined();
+    expect(
+      ServerConfigSchema.parse({ accountUrl: "https://account.example.com" })
+        .accountUrl,
+    ).toBe("https://account.example.com");
+  });
+  it.each([
+    "http://account.example.com",
+    "https://account.example.com/app",
+    "https://u:p@account.example.com",
+    "https://account.example.com/?x=1",
+  ])("rejects %s", (value) => {
+    expect(
+      ServerConfigSchema.safeParse({ accountUrl: value }).success,
+    ).toBe(false);
+  });
+});
