@@ -518,6 +518,13 @@ export class OwnerPage {
     // Set when the owner clicks a decision. Approving a narrowing makes the page fetch the review the server resolves for
     // the owner's choices before it sends the decision; the server's refusal of that fetch is its answer to the approval.
     let decisionClicked = false;
+    /** The owner's last approve or deny request the page sent: the request a page-shown refusal came on. */
+    let decisionRequest: AnsweredRequest | undefined;
+    page.on("request", (sent) => {
+      if (sent.method() === "POST" && /\/(?:api\/pdpp-consent|pdpp\/v1\/authorize)\/[^/]+\/(?:approve|deny)$/u.test(new URL(sent.url()).pathname)) {
+        decisionRequest = { method: sent.method(), url: sent.url(), headerNames: Object.keys(sent.headers()) };
+      }
+    });
     let refusedAfterClick: { body: string; request: AnsweredRequest; status: number } | undefined;
     // The owner-review page's own requests are exchanges with the product too: keep them on the case that opened it.
     const keepExchange = bindExchangeRecorder();
@@ -716,7 +723,7 @@ export class OwnerPage {
         if (ended === undefined) {
           const shownError = await page.evaluate(pageErrorInPage, undefined).catch(() => null);
           if (shownError && shownError.text !== errorBefore?.text) {
-            ended = await this.#endOnPageError(page, shownError, landedAt, decisionSeen ?? reviewRefusal, () => decisionAnswer);
+            ended = await this.#endOnPageError(page, shownError, landedAt, decisionSeen ?? reviewRefusal, () => decisionAnswer, () => decisionRequest);
           }
         }
       }
@@ -762,7 +769,8 @@ export class OwnerPage {
     shown: { code: string; testid: string; text: string },
     landedAt: Promise<PageDecision>,
     seen: string | undefined,
-    answer: () => { body: string; request: AnsweredRequest; status: number } | undefined
+    answer: () => { body: string; request: AnsweredRequest; status: number } | undefined,
+    lastRequest: () => AnsweredRequest | undefined
   ): Promise<PageDecision> {
     const detail = `${shown.text}${seen ? ` [the Account route answered ${seen}]` : ""}`;
     const back = page.locator('[data-testid="pdpp-consent-refusal-return"]');
@@ -783,7 +791,7 @@ export class OwnerPage {
         kind: "answered",
         status: answered?.status ?? 409,
         body: answered?.body ?? JSON.stringify({ error: "stale_review" }),
-        ...(answered ? { request: answered.request } : {}),
+        ...(answered ?? lastRequest() ? { request: (answered?.request ?? lastRequest()) as AnsweredRequest } : {}),
       };
     }
     return { kind: "refused", reason: `the page stopped on its own error (${shown.code}) with no way back to the app: ${detail}` };
