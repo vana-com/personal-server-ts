@@ -10,6 +10,7 @@
 // docs/vana-personal-server.md lists, per family, what is and is not
 // supplied and why.
 
+import { submitDeclarationDocumentTo } from "./vana-s-held6.ts";
 import { vanaW4Deployment } from "./vana-w4-build-a.ts";
 import { createHash, randomBytes } from "node:crypto";
 import type {
@@ -528,6 +529,9 @@ function modelFacts(terms: AuthorizationReviewTerms): Json {
   };
 }
 
+/** The entry through which the owner's page takes a client's request. */
+const ACCOUNT_PUSH_ENTRY = "Account pushed authorization request route (POST /api/pdpp/par)";
+
 /** What the owner's page showed when it would not let the owner approve, keyed by the stop the decision threw. */
 const ownerPageRefusals = new WeakMap<object, { reason: string; url: string }>();
 
@@ -569,7 +573,11 @@ function ownerReviewOrReturn(config: VanaFamilyConfig, http: Fetch, sessions: Se
         return new Response(null, { status: 302, headers: { location: outcome.returned } });
       }
       page.note({ path: "json-fallback", entrySession, reason: outcome.reason });
-      return json(location, choice);
+      const viaRoute = await json(location, choice);
+      // Account's refusal of the pushed request is kept beside the JSON route's review, so each entry is judged apart.
+      return viaRoute && outcome.pushRefusal
+        ? { ...viaRoute, entryRefusals: [{ entry: ACCOUNT_PUSH_ENTRY, ...outcome.pushRefusal }] }
+        : viaRoute;
     }
     const { review: shownByPage } = outcome;
     const pageReview = object(shownByPage.envelope.review ?? shownByPage.envelope.recovery);
@@ -1064,6 +1072,13 @@ function authorizationFamily(
     ...(config.operatorToken
       ? {
           declarations: {
+            submit: (document) => submitDeclarationDocumentTo(config, document),
+            // The resource identifier the server publishes for itself (RFC 9728 metadata), as the product states it.
+            servedResource: async () => {
+              const metadata = await http(`${config.baseUrl}/.well-known/oauth-protected-resource`);
+              const body = (await metadata.json().catch(() => undefined)) as { resource?: unknown } | undefined;
+              return metadata.status === 200 && typeof body?.resource === "string" ? body.resource : null;
+            },
             admit: async (document, protectedResource) => {
               if (protectedResource !== undefined) {
                 throw stop.control("declarations.protected-resource", "A protected-resource binding input on declaration admission");
