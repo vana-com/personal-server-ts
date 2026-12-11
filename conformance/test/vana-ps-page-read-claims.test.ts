@@ -4,6 +4,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { presentationFromPage } from "../src/vana-ps-page-read.ts";
+import { observedApprovalRequester } from "../src/vana-ps-families.ts";
 
 // The sections and test ids are the ones Vana's final review renders (read from a recorded review page).
 const PAGE = `
@@ -11,6 +12,24 @@ const PAGE = `
 <section data-category="data" data-testid="pdpp-category-data"><span data-testid="pdpp-source-name">Selection fixture</span><ul data-testid="pdpp-fields-items"></ul></section>
 <section data-category="policy" data-testid="pdpp-category-policy"><p data-testid="pdpp-purpose-code">code</p><p data-testid="pdpp-purpose">Personalization</p></section>
 <section data-category="client-claims" data-testid="pdpp-category-client-claims" data-unverified="true"><h3 data-testid="pdpp-claims-attribution">Fixture Reader says:</h3><ul data-testid="pdpp-claims-list"><li data-source="client">A client promise &amp; café.</li><li data-source="client">Another.</li></ul><p data-testid="pdpp-claims-disclaimer">Not verified.</p></section>`;
+
+test("requester evidence preserves independent sources and requires the same approval", () => {
+  const envelope = { review: {
+    review_digest: "approved-digest",
+    requester: { client_id: "fixture-client", display: { name: "Name carried by review" } },
+  } };
+  const issued = { authorization_details: [{
+    type: "https://pdpp.dev/data-access",
+    grant: { grant_id: "fixture-grant", client: { client_id: "fixture-client", client_display: { name: "Name in issuance" } } },
+  }] };
+  const actual = observedApprovalRequester(envelope, PAGE, "approved-digest", issued, "fixture-client");
+  assert.equal(actual?.clientDisplay.name, "Fixture Reader");
+  assert.equal(actual?.artifact.clientDisplay?.name, "Name carried by review");
+  assert.equal(observedApprovalRequester(envelope, PAGE, "earlier-review", issued, "fixture-client"), undefined);
+  assert.equal(observedApprovalRequester(envelope, undefined, "approved-digest", issued, "fixture-client"), undefined);
+  assert.equal(observedApprovalRequester(envelope, PAGE, "approved-digest", {}, "fixture-client"), undefined);
+  assert.equal(observedApprovalRequester(envelope, PAGE, "approved-digest", issued, "other-client"), undefined);
+});
 
 test("the page's claims, their attribution and the containers the page keeps apart are read", () => {
   const read = presentationFromPage(PAGE);
