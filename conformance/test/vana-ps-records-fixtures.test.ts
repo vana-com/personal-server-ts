@@ -11,6 +11,7 @@ for (const targetHandle of ["client-handle", "different-handle", null] as const)
     let connections = 0;
     const kit: VanaSeedKit = {
       sourceOwner: async () => "fixture-owner",
+      endedInstanceHandle: async () => null,
       openInstance: async () => ({ id: `owned-${++connections}`, scoped: "fixture-owner-scoped" }),
       ingest: async () => true,
       remove: async () => true,

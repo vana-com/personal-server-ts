@@ -14,6 +14,7 @@ import {
   FAMILY_CASES,
   runFamilyAssertions,
   runFamilyCase,
+  SELECTION_FIXTURE,
   TOKEN_LIFECYCLE_CASES,
 } from "@pdpp/conformance-suite";
 import { createVanaTarget, resolvePlaceholders, VANA_TARGET_CONFIG } from "../src/vana-personal-server.ts";
@@ -233,7 +234,9 @@ test("controls the server lacks stay named unbound controls rather than guesses"
   const { http } = fakeServer(() => json({}));
   const { authorization } = vanaFamilies(config, http);
   assert.ok(authorization?.declarations?.read);
-  await assert.rejects(authorization.declarations.read("s", "r"), stoppedWith("control:declarations.read"));
+  await assert.rejects(authorization.declarations.read(SELECTION_FIXTURE.source, "r"), stoppedWith("control:declarations.read"));
+  // A source the server did not boot with is served only after a restart, which the launcher cannot do.
+  await assert.rejects(authorization.declarations.read("s", "r"), stoppedWith("fixture:declaration-served-without-restart"));
   await assert.rejects(
     authorization.declarations.admit({}, "https://other.example"),
     stoppedWith("control:declarations.protected-resource")
@@ -241,7 +244,7 @@ test("controls the server lacks stay named unbound controls rather than guesses"
   // The declared shape controls read the owner metadata of the synthetic boot fixture. Owner eligibility is the owner's real connections (vana-ps-eligibility.ts); no identity or state control is supplied.
   assert.equal(typeof authorization.review, "function");
   assert.deepEqual(Object.keys(authorization.controls ?? {}).sort(), [
-    "declareEmptyRequiredFloor", "declareFieldsOnlySelection", "declareNullableConsentTime", "identityClient", "publishNextDeclaration", "setDeclarationLabel", "setEligibility",
+    "declareEmptyRequiredFloor", "declareFieldsOnlySelection", "declareNullableConsentTime", "identityClient", "otherSourceInstance", "publishNextDeclaration", "setDeclarationLabel", "setEligibility", "setLocalizedDeclarationName",
   ]);
 });
 
@@ -256,8 +259,8 @@ test("the families are offered; the source declaration is the publisher's, so no
     Object.keys(offered).sort((a, b) => a.localeCompare(b)),
     ["authorization", "resources", "tokens"]
   );
-  // Owner revocation and the owner's lifecycle disable route are the token controls the server has (2aabda311).
-  assert.deepEqual(Object.keys(offered.tokens?.controls ?? {}), ["endGrant", "disableLifecycleToken"]);
+  // Owner revocation (one grant or several in one owner request) and the owner's lifecycle disable route are the token controls the server has.
+  assert.deepEqual(Object.keys(offered.tokens?.controls ?? {}), ["endGrant", "endGrants", "disableLifecycleToken"]);
 });
 
 test("no token case passes or fails, each with a reason in words, when the server lacks the control", async () => {
