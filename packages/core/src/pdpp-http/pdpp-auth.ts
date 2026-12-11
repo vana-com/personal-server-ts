@@ -2410,11 +2410,13 @@ export function pdppAuthRoutes(deps: PdppAuthRouteDeps): Hono {
   });
 
   /**
-   * The declaration display text an owner was shown and approved for one of
-   * their grants (Core 7.2-13): each value's id, exact string and chosen
-   * language tag, as the consent evidence retained it. Only that text is
-   * returned. The rest of the evidence (review digest, client claims, terms)
-   * stays unread, as on `/grants`.
+   * What an owner was shown and approved for one of their grants, as the
+   * consent evidence retained it: `display_values` (Core 7.2-13: each value's
+   * id, exact string and chosen language tag) and `evidence`, the retained
+   * record itself (review digest, the required floor and time window per
+   * stream, client claims, recipient terms, what review displayed), exactly
+   * as stored and never rebuilt from the current declaration. `evidence` is
+   * null when the grant retained none. The record holds no token material.
    *
    *   ?grant_id=<id>
    *
@@ -2440,12 +2442,12 @@ export function pdppAuthRoutes(deps: PdppAuthRouteDeps): Hono {
     ) {
       return errorResponse(c, 404, "not_found", "grant not found");
     }
+    const evidence = deps.store.getConsentEvidence(grantId);
     return c.json(
       {
         grant_id: grantId,
-        display_values: retainedDisplayValues(
-          deps.store.getConsentEvidence(grantId),
-        ),
+        display_values: retainedDisplayValues(evidence),
+        evidence,
       },
       200,
       NO_STORE,
