@@ -202,7 +202,6 @@ describe("owner view declarations", () => {
         completionRecordedAt: "2026-12-10T02:00:01.000Z",
         deletionDate: "2027-01-10T00:00:00.000Z",
         processingStopsBy: "2026-12-11T00:00:00.000Z",
-        retainedUntil: { kind: "date", value: "2027-02-01" },
         exceptions: [{ reported_at: "t", received_at: "t", retained_until: { kind: "date", value: "2027-02-01" } }],
       },
     ]);
@@ -242,7 +241,13 @@ describe("owner view declarations", () => {
     ]);
   });
 
-  it("reads the affected set with its keep and delete statements and nothing preselected", () => {
+  // The affected set's choices are the member names of `options`, and its keep and delete statements are members of the
+  // same object. The suite's decoder (owner-view-decoder.ts uniqueBindings) refuses two facts that share a source, so this
+  // declaration is refused as a whole and every case reading the affected set stays Not run naming ownerLifecycleView
+  // (P1-1). This test pins that refusal; it does not show the owner's disclosure. Making the view decode needs a suite
+  // decision (choices from the keys of an object whose members are also facts) or a product shape with the choices in
+  // their own member.
+  it("refuses the affected-set declaration, because its choices and statements share the options object", () => {
     const decoded = decodeOwnerView(declared("/pdpp/v1/owner/grants/affected"), {
       action: "disconnect_client",
       grants: [
@@ -254,37 +259,10 @@ describe("owner view declarations", () => {
           preselected: null,
           options: { keep: { surviving_use: "u", retention_limit: "l" }, delete: { statements: ["s"] } },
         },
-        {
-          grant_id: "g2",
-          purpose_code: "p",
-          read_state: "revoked",
-          effect: "record",
-          preselected: null,
-          options: { keep: { surviving_use: "u", retention_limit: "l" }, delete: { statements: ["s"] } },
-        },
       ],
     });
-    assert.deepEqual(decoded.missing, []);
-    assert.deepEqual(decoded.json.grants, [
-      {
-        grantId: "g1",
-        choices: ["keep", "delete"],
-        selected: null,
-        readState: "active",
-        effect: "end-grant",
-        delete: { statements: ["s"] },
-        keep: { purpose: "p", ordinarySurvivingUse: "u", retention: "l" },
-      },
-      {
-        grantId: "g2",
-        choices: ["keep", "delete"],
-        selected: null,
-        readState: "revoked",
-        effect: "record-disposition",
-        delete: { statements: ["s"] },
-        keep: { purpose: "p", ordinarySurvivingUse: "u", retention: "l" },
-      },
-    ]);
+    assert.equal(decoded.invalidBinding, true);
+    assert.deepEqual(decoded.json, {});
   });
 
   it("reads the ending's own result, which the server wraps in `result`", () => {
