@@ -443,7 +443,9 @@ export class GrantLifecycleService {
           if (limited) return limited;
         }
         if (!this.store.history.isCurrent()) {
-          const entries: LifecycleEntry[] = [];
+          // Check every grant before answering any: evidenceAnswer records
+          // the first return, which must not happen for an answer never sent.
+          const anchoredAll = [];
           for (const grantId of grantIds) {
             const anchored = this.store.history.anchoredErasure(grantId);
             if (!anchored || anchored.client_id !== confidentialClientId) {
@@ -457,9 +459,16 @@ export class GrantLifecycleService {
                 retryAfterSeconds: HISTORY_RETRY_AFTER_SECONDS,
               };
             }
-            entries.push(this.evidenceAnswer(anchored, now));
+            anchoredAll.push(anchored);
           }
-          return { status: 200, body: { grants: entries } };
+          return {
+            status: 200,
+            body: {
+              grants: anchoredAll.map((anchored) =>
+                this.evidenceAnswer(anchored, now),
+              ),
+            },
+          };
         }
         try {
           return {

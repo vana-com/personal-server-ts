@@ -2611,6 +2611,27 @@ describe("confidential client — several grants in one lifecycle query", () => 
     });
   });
 
+  it("records no first return for an answer it does not send while the history is not current", () => {
+    const g = issued();
+    const { db } = backup("b");
+    ownerEnd(
+      "revoke",
+      { [g.grant.grant_id]: "delete" },
+      { grantIds: [g.grant.grant_id] },
+    );
+    restoreFrom(db);
+    const firstReturns = () =>
+      store.pendingActions.list().filter((x) => x.kind === "first_return");
+    const refused = confidentialCall({
+      grant_id: [g.grant.grant_id, "grt_does_not_exist"],
+    });
+    expect(refused.status).toBe(503);
+    expect(firstReturns()).toHaveLength(0);
+    const answered = confidentialCall({ grant_id: g.grant.grant_id });
+    expect(answered.status).toBe(200);
+    expect(firstReturns()).toHaveLength(1);
+  });
+
   it("refuses a write naming another client's grant as invalid_grant", () => {
     const theirs = issued("continuous", {}, OTHER_CLIENT);
     const r = confidentialCall({
