@@ -270,11 +270,7 @@ export function createLitePdpp(options: LitePdppOptions, host: HostOptions) {
       const pairwiseKey =
         saved?.pairwiseKey ??
         globalThis.crypto.getRandomValues(new Uint8Array(32));
-      const store = initializePdppAuthStore(sql, {
-        pairwiseKey,
-        isKnownLocalClient: (id) =>
-          options.clients?.some((client) => client.client_id === id) ?? false,
-      });
+      const store = initializePdppAuthStore(sql, { pairwiseKey });
       return wireState(sql, store, saved, pairwiseKey);
     } catch (error) {
       sql.close();

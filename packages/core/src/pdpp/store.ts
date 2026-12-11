@@ -33,7 +33,6 @@ export interface OpenPdppAuthStoreOptions {
    */
   pairwiseKeyPath?: string | null;
   onUnverifiableActiveGrants?: (count: number) => void;
-  isKnownLocalClient?: (clientId: string) => boolean;
 }
 
 /**
@@ -109,9 +108,6 @@ export function openPdppAuthStore(
               options.pairwiseKeyPath ?? `${dbPath}.pairwise-key`,
             );
   return initializePdppAuthStore(db, {
-    ...(options.isKnownLocalClient && {
-      isKnownLocalClient: options.isKnownLocalClient,
-    }),
     ...(options.onUnverifiableActiveGrants && {
       onUnverifiableActiveGrants: options.onUnverifiableActiveGrants,
     }),

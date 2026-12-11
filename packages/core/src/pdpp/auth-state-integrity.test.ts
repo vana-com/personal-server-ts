@@ -251,44 +251,28 @@ describe("stored grant integrity", () => {
 });
 
 describe("retained grant client binding", () => {
-  const known = (id: string) => id === "registered-app";
-
   it.each([undefined, null, {}, { client_id: "" }, { client_id: "other-app" }])(
     "refuses an absent or different approved identity (%j)",
     (client) => {
-      expect(hasStoredGrantClientBinding("registered-app", client, known)).toBe(
-        false,
-      );
+      expect(hasStoredGrantClientBinding("registered-app", client)).toBe(false);
     },
   );
 
-  it("accepts a stable matching local app and refuses a registration that is gone", () => {
-    expect(
-      hasStoredGrantClientBinding(
-        "registered-app",
-        { client_id: "registered-app" },
-        known,
-      ),
-    ).toBe(true);
-    expect(
-      hasStoredGrantClientBinding(
-        "retired-app",
-        { client_id: "retired-app" },
-        known,
-      ),
-    ).toBe(false);
-    expect(hasStoredGrantClientBinding("", { client_id: "" }, known)).toBe(
-      false,
-    );
-  });
+  it.each(["registered-app", "previously-registered-app", "https://example.test/client"])(
+    "validates matching stored facts independently of the identifier format (%s)",
+    (clientId) => {
+      expect(hasStoredGrantClientBinding(clientId, { client_id: clientId })).toBe(true);
+      expect(hasStoredGrantClientBinding("", { client_id: "" })).toBe(false);
+    },
+  );
 
-  it("refuses only the retired local app on reopen and counts it once", () => {
-    const prior = insertGrant("retired-grant");
+  it("keeps valid approvals visible and endable after reopen without a registration lookup", () => {
+    const prior = insertGrant("existing-grant");
     store.insertGrant({
       grant: {
         ...prior,
-        grant_id: "kept-grant",
-        client: { client_id: "registered-app" },
+        grant_id: "hosted-grant",
+        client: { client_id: "https://example.test/client" },
       },
       subjectId: prior.subject.id,
       reviewDigest: "d".repeat(64),
@@ -296,32 +280,18 @@ describe("retained grant client binding", () => {
     const notifications: number[] = [];
     store.close();
     store = openPdppAuthStore(join(dir, "auth.db"), {
-      isKnownLocalClient: known,
       onUnverifiableActiveGrants: (count) => notifications.push(count),
     });
 
-    expect(store.getGrant("retired-grant")).toBeNull();
-    expect(store.getGrant("kept-grant")?.clientId).toBe("registered-app");
-    expect(
-      store.listGrantsForSubject("user_1").map((row) => row.grant.grant_id),
-    ).toEqual(["kept-grant"]);
-    expect(store.listAllGrants().map((row) => row.grant.grant_id)).toEqual([
-      "kept-grant",
-    ]);
-    expect(notifications).toEqual([1]);
-  });
+    expect(store.getGrant("existing-grant")?.clientId).toBe(prior.client.client_id);
+    expect(store.getGrant("hosted-grant")?.clientId).toBe("https://example.test/client");
+    expect(store.listOwnerGrantsForSubject(prior.subject.id)
+      .map((entry) => entry.grant.grant_id).sort()).toEqual(["existing-grant", "hosted-grant"]);
+    expect(store.listOwnerGrantsForSubject("different-owner")).toEqual([]);
+    expect(store.getGrantForOwner("missing-grant")).toBeNull();
+    expect(notifications).toEqual([]);
 
-  it("keeps an already approved HTTPS identity distinct from a local registration", () => {
-    const clientId = "https://example.test/client";
-    expect(
-      hasStoredGrantClientBinding(clientId, { client_id: clientId }, known),
-    ).toBe(true);
-    expect(
-      hasStoredGrantClientBinding(
-        "https://example.test/other",
-        { client_id: clientId },
-        known,
-      ),
-    ).toBe(false);
+    expect(store.revokeGrant("existing-grant")).toBe(true);
+    expect(store.getGrantForOwner("existing-grant")?.revokedAt).toBeTruthy();
   });
 });

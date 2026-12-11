@@ -224,8 +224,6 @@ export async function createPdppAuthDeps(
   let store;
   try {
     store = openPdppAuthStore(join(options.storageRoot, "pdpp-auth.db"), {
-      isKnownLocalClient: (clientId) =>
-        config.pdpp.clients.some((client) => client.clientId === clientId),
       onUnverifiableActiveGrants: (count) =>
         logger.warn(
           { count },
