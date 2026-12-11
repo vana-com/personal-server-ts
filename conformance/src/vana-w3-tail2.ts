@@ -43,8 +43,36 @@ function retainedUntilText(value: unknown): string | undefined {
  * GET of the disposable server. A non-200 list is the product's answer and is returned as such; a grant with no
  * erasure instruction reads as no record.
  */
-export function vanaErasureEvidence(ownerGet: (path: string) => Promise<PdppResponse>): ErasureEvidence {
+export function vanaErasureEvidence(
+  ownerGet: (path: string) => Promise<PdppResponse>,
+  readSourceSentinel?: ErasureEvidence["readSourceSentinel"],
+): ErasureEvidence {
   return {
+    ...(readSourceSentinel && { readSourceSentinel }),
+    // The terminal record the owner is shown for one grant, whole: the grant's row of the owner's grant list (its ending,
+    // its instruction and every stage the product recorded) and the owner's history route. Nothing is projected away: a
+    // deleted source value anywhere in either reply would be in what is returned. `grantId`, `endedAt` and
+    // `instruction.completedAt` are copies of the values those same replies carry, so the case can tell this grant's
+    // record from another's.
+    readTerminalRecord: async (grantId) => {
+      const [listing, history] = await decidingRun(() =>
+        Promise.all([ownerGet("/pdpp/v1/grants"), ownerGet("/pdpp/v1/owner/lifecycle/history")]),
+      );
+      if (listing.status !== 200 || history.status !== 200) return null;
+      const row = list(object(listing.json).grants).find((grant) => grant.grant_id === grantId);
+      if (!row) return null;
+      const lifecycle = object(row.lifecycle);
+      const stages = object(object(lifecycle.erasure).stages);
+      const completedAt = ms(object(stages.completion_reported).reported_at);
+      const endedAt = ms(lifecycle.ended_at);
+      return {
+        grantId,
+        ...(endedAt !== undefined && { endedAt }),
+        instruction: { ...(completedAt !== undefined && { completedAt }) },
+        grant: row,
+        ownerHistory: history.json,
+      };
+    },
     // The owner surfaces the durability statement would be shown on. Vana's description lives only in its repo docs
     // (docs/pdpp-durability-statement.md); no route serves it. Both reads are ordinary owner GETs, so the case records them.
     // A reply that names durability is not declared absent: the kit cannot normalize it, so the case stays not run.
