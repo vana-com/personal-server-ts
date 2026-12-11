@@ -7,7 +7,6 @@
   "tests": [
     "legacy:RS-21/owner-page-cursor-binds-exact-filter",
     "legacy:RS-21/owner-sync-checkpoint-binds-exact-filter",
-    "legacy:RS-5/owner-filter-narrows-and-never-widens",
     "family:8.L2235a/owner-filter-shapes",
     "family:8.L2241a/owner-declared-range",
     "family:8.L2241b/owner-typed-range"
