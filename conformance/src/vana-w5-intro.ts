@@ -323,12 +323,14 @@ export function vanaW5IntroFixture(config: VanaW5IntroConfig, seed: VanaSeedKit,
     const client = await issue(seedTarget, config.clientId, internal);
     const repeatedClient = await optional(() => issue(seedTarget, config.clientId, internal));
     const otherClient = config.otherClientId ? await optional(() => issue(seedTarget, config.otherClientId as string, internal)) : undefined;
+    let operatorOwner: string | undefined;
     const otherSource = await optional(async () => {
       const operator = await mintOwnerToken(base, config.ownerBootstrapToken, VANA_OPERATOR_SOURCE_ID, http);
       const connection = await open(VANA_OPERATOR_SOURCE_ID, VANA_OPERATOR_CONNECTOR, "Separated introspection other source");
       if (!(operator && connection)) {
         throw new ProductAnswer("authorization.submit", {});
       }
+      operatorOwner = operator;
       return issue(
         {
           fields: [...OPERATOR_REQUIRED],
@@ -343,6 +345,9 @@ export function vanaW5IntroFixture(config: VanaW5IntroConfig, seed: VanaSeedKit,
       );
     });
     const ownerContext = await introspect(seedOwner, seedOwner);
+    // Owner tokens are issued per source, so the owner's connections in a second source are read through that source's own
+    // owner token, after its connection exists. Both answers are the product's own; the case compares them.
+    const otherSourceOwner = operatorOwner ? await optional(() => introspect(operatorOwner as string, operatorOwner as string)) : undefined;
     const frozenRead = stored ? await optional(async () => clientReads(client, await introspect(seedOwner, client.token), rows, internal)) : undefined;
     return {
       client: client.capture,
@@ -350,7 +355,14 @@ export function vanaW5IntroFixture(config: VanaW5IntroConfig, seed: VanaSeedKit,
       ...(otherClient ? { otherClient: otherClient.capture } : {}),
       ...(otherSource ? { otherSource: otherSource.capture } : {}),
       ...(typeof ownerSubject === "string" && ownerSubject
-        ? { owner: { bindings: [], introspection: ownerContext, subject: ownerSubject } }
+        ? {
+            owner: {
+              bindings: [],
+              introspection: ownerContext,
+              ...(otherSourceOwner ? { otherSourceOwner } : {}),
+              subject: ownerSubject,
+            },
+          }
         : {}),
       ...(repeatedClient ? { repeatedClient: repeatedClient.capture } : {}),
       ...(client.expiry === undefined ? {} : { tokenExpiry: client.expiry }),
