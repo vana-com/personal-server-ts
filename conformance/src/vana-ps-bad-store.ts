@@ -84,7 +84,24 @@ export function badStoreLoader(
   return async (state) => {
     const requested = classify(state);
     if (requested === "clean") {
-      return (await process.restartMayRefuse(replaceWithEmptyStore)).started;
+      const { started, window } = await process.restartMayRefuse(replaceWithEmptyStore);
+      // TEMPORARY DIAGNOSIS (to be reverted before landing)
+      const p = process as unknown as { baseUrl?: string; ownerBootstrapToken?: string; sourceId?: string };
+      if (started && p.baseUrl && p.ownerBootstrapToken) {
+        const probes: string[] = [];
+        for (const source of [p.sourceId, "https://pdpp-conformance.invalid/source/selection"]) {
+          const probe = await fetch(`${p.baseUrl}/pdpp/v1/owner/token`, {
+            method: "POST",
+            headers: { authorization: `Bearer ${p.ownerBootstrapToken}`, "content-type": "application/json" },
+            body: JSON.stringify({ source_id: source }),
+          });
+          probes.push(`${source} -> ${probe.status} ${(await probe.text()).slice(0, 200)}`);
+        }
+        const meta = await fetch(`${p.baseUrl}/.well-known/oauth-authorization-server/pdpp/v1`);
+        const log = process.operatorLog.between(window.from, window.to + 5000);
+        throw new Error(`DIAG probes: ${probes.join(" | ")}; metadata ${meta.status}; log tail: ${log.slice(-2500)}`);
+      }
+      return started;
     }
     const { started, window } = await process.restartMayRefuse(async (stateDir) => damage(stateDir, requested));
     if (started) return true;
