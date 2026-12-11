@@ -36,7 +36,11 @@ import { vanaClockFixtures, vanaLifecycleDeployment } from "./vana-ps-lifecycle.
 import { vanaRecordOperatorFixture } from "./vana-ps-operator.ts";
 import { OwnerPage, vanaEnvelopeConsentFixture } from "./vana-ps-page.ts";
 import { vanaPassiveOperatorEvidence } from "./vana-ps-passive.ts";
-import { vanaResourceReferenceFixture, vanaRetainedGrantFixture } from "./vana-ps-records-fixtures.ts";
+import {
+  vanaResourceReferenceFixture,
+  vanaRetainedGrantFixture,
+  withOwnerListSort,
+} from "./vana-ps-records-fixtures.ts";
 import { withClientReferenceLegs } from "./vana-fan-f07.ts";
 import { VANA_SEED_SOURCE_ID, vanaSeedFixtures, vanaSeedKit } from "./vana-ps-seed-fixtures.ts";
 import { vanaProjectionMeaningFixture, withMinimumRefusal } from "./vana-ps-selection-s4.ts";
@@ -222,6 +226,14 @@ export function createVanaTarget(configPath: string, env: NodeJS.ProcessEnv = pr
   };
   const seed = vanaSeedFixtures(seedConfig);
   const seedKit = vanaSeedKit(seedConfig);
+  const httpFixture = vanaOperatorHttpFixture({
+    baseUrl: config.baseUrl,
+    browserOrigin: accountOrigin,
+    retainedGrant: vanaRetainedGrantFixture(seedKit, {
+      baseUrl: config.baseUrl,
+      operatorToken: config.operatorToken,
+    }),
+  });
   const purposeCode = config.purposeCode ?? "https://pdpp.dev/purpose/personalization";
   // Records of ordinary requests made once in setup; the suite reads them and sends nothing.
   const recordOperator = vanaRecordOperatorFixture({
@@ -368,14 +380,10 @@ export function createVanaTarget(configPath: string, env: NodeJS.ProcessEnv = pr
         }
       : {}),
     operatorHttpFixture: withProjectionCaptures(
-      vanaOperatorHttpFixture({
-        baseUrl: config.baseUrl,
-        browserOrigin: accountOrigin,
-        retainedGrant: vanaRetainedGrantFixture(seedKit, {
-          baseUrl: config.baseUrl,
-          operatorToken: config.operatorToken,
-        }),
-      }),
+      // The owner-sort case publishes two revisions, so only the disposable server (which restarts after each) carries it.
+      env.PDPP_VANA_DISPOSABLE_SERVER === "1"
+        ? withOwnerListSort(httpFixture, seedKit, { baseUrl: config.baseUrl, operatorToken: config.operatorToken })
+        : httpFixture,
       blobhttp
     ),
     passiveOperatorEvidence: passive.read,
