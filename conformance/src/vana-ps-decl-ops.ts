@@ -107,6 +107,24 @@ export function vanaTimeRevision(config: TimeRevisionConfig, boot: () => Json) {
 }
 
 /**
+ * The declaration without one stream. The product refuses a source-level view that names a field no stream declares
+ * (packages/core/src/pdpp/declaration.ts, source views check), so each view keeps only the fields the remaining streams
+ * declare and a view left with none is dropped. The other streams are untouched.
+ */
+export function withoutStream(document: Json, stream: string): Json {
+  const streams = (Array.isArray(document.streams) ? document.streams : []).filter((row) => object(row)?.name !== stream);
+  const declared = new Set(
+    streams.flatMap((row) => Object.keys(object(object(object(row)?.schema)?.properties) ?? {}))
+  );
+  const views = (Array.isArray(document.views) ? document.views : []).flatMap((row) => {
+    const view = object(row);
+    const fields = Array.isArray(view?.fields) ? view.fields.filter((f): f is string => typeof f === "string" && declared.has(f)) : [];
+    return view && fields.length > 0 ? [{ ...view, fields }] : [];
+  });
+  return { ...document, streams, ...(Array.isArray(document.views) ? { views } : {}) };
+}
+
+/**
  * Republish the resources family's source without one stream, through the operator's own admission route
  * (POST /pdpp/declarations), and read back the stream names the route says the product now retains. The stored records
  * and the issued grants are untouched. `restore` publishes the boot declaration again under a fresh version; the family
@@ -135,11 +153,7 @@ export function vanaStreamWithdrawal(config: TimeRevisionConfig, boot: () => Jso
   return {
     withdraw: async (stream: string, gone: boolean): Promise<readonly string[] | null> => {
       const document = boot();
-      const streams = Array.isArray(document.streams) ? document.streams : [];
-      const retained = await publish(
-        gone ? { ...document, streams: streams.filter((row) => object(row)?.name !== stream) } : document,
-        next(gone ? "withdrawn" : "restored")
-      );
+      const retained = await publish(gone ? withoutStream(document, stream) : document, next(gone ? "withdrawn" : "restored"));
       withdrawn = gone && retained !== null;
       return retained;
     },
