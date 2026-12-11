@@ -446,7 +446,10 @@ export function withUnrecognizedTokenKind<A extends TargetAdapter>(adapter: A, p
         const stored = setStoredTokenKind(stateDir, issued.grantId, kind);
         if (stored.kinds.some((value) => value !== kind)) throw new Error("The stored token kind did not read back as written");
       });
-      return { accessToken: issued.accessToken };
+      return {
+        accessToken: issued.accessToken,
+        isolatedControl: "the operator stopped the throwaway server, changed the stored token kind of this grant's access token to the unrecognized kind in its own store, and started it again",
+      };
     },
   });
 }

@@ -7,7 +7,12 @@ import assert from "node:assert/strict";
 import { test, type TestContext } from "node:test";
 import { VanaPsAdapter } from "../src/vana-ps-adapter.ts";
 import type { ClockBootConfig } from "../src/vana-ps-clock-process.ts";
-import { openVanaOwnerLifecycle, vanaClockFixtures, vanaLifecycleDeployment } from "../src/vana-ps-lifecycle.ts";
+import {
+  openVanaOwnerLifecycle,
+  PARTIAL_MULTI_GRANT_CASE,
+  vanaClockFixtures,
+  vanaLifecycleDeployment,
+} from "../src/vana-ps-lifecycle.ts";
 import { capturedExchanges } from "@pdpp/conformance-suite";
 import { stoppedWith } from "./stops.ts";
 
@@ -16,6 +21,19 @@ test("the lifecycle deployment declares its surfaces and refuses to open without
   assert.ok(deployment.operationSurfaces.length > 0);
   assert.ok(deployment.failureDomains.length > 0);
   assert.throws(() => deployment.open(0), stoppedWith("control:lifecycleDeployment.open"));
+});
+
+test("only the partial-action case, whose fault the operator makes from outside, says \"isolated control\" in its record", () => {
+  const deployment = vanaLifecycleDeployment();
+  const observationFor = deployment.observationFor;
+  assert.ok(observationFor);
+  const partial = observationFor(PARTIAL_MULTI_GRANT_CASE);
+  assert.ok(partial.failureDomains.some((domain) => domain.includes("(isolated control)")), partial.failureDomains.join("; "));
+  // The declared domains and surfaces stay in the record beside it.
+  for (const domain of deployment.failureDomains) assert.ok(partial.failureDomains.includes(domain));
+  assert.deepEqual(partial.operationSurfaces, deployment.operationSurfaces);
+  const other = observationFor("AS-44/P1a-partial-package-delete-preserves-recorded-clocks");
+  assert.deepEqual(other.failureDomains, deployment.failureDomains);
 });
 
 test("the owner lifecycle fixture names the owner history the server does not serve", () => {
