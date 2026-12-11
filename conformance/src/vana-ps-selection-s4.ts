@@ -16,11 +16,21 @@ import {
   SELECTION_FIXTURE as FIXTURE,
   ProductAnswer,
 } from "@pdpp/conformance-suite";
-import type { ProjectionMeaningFixture, SelectionFixture } from "@pdpp/conformance-suite";
+import type {
+  OwnerSelection,
+  OwnerSelectionResult,
+  ProjectionMeaningFixture,
+  SelectionFixture,
+  SelectionSubmission,
+} from "@pdpp/conformance-suite";
 import { connectorOf, mintOwnerToken, writeQuery } from "./vana-ps-owner.ts";
 
 type Fetch = typeof fetch;
 type Json = Record<string, unknown>;
+/** The submission the kit returns: the suite's members plus `chooseRouted` (vana-ps-families.ts), which the suite type does not name. */
+type RoutedSubmission = SelectionSubmission & {
+  readonly chooseRouted?: (choice?: OwnerSelection) => Promise<OwnerSelectionResult | null>;
+};
 
 const object = (value: unknown): Json =>
   typeof value === "object" && value !== null && !Array.isArray(value) ? (value as Json) : {};
@@ -84,10 +94,13 @@ export function withMinimumRefusal(
         },
         capture: async () => {
           const staged = await base.submit([MINIMUM_REQUEST]);
-          if (!staged?.choose) {
+          // The page's own min/max bounds keep the owner from narrowing below the minimum, so this choice is one the page
+          // cannot offer. It goes to the server's JSON owner route (chooseRouted), and the server's answer decides it.
+          const routed = (staged as RoutedSubmission | null)?.chooseRouted;
+          if (!routed) {
             return null;
           }
-          const chosen = await staged.choose({
+          const chosen = await routed({
             streams: [
               { name: FIXTURE.optional, fields: [FIXTURE.floor] },
               { name: FIXTURE.stream, timeRange: MINIMUM_NARROWED_WINDOW },

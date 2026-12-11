@@ -1484,12 +1484,14 @@ export function vanaSelectionFixture(
           return { outcome };
         }
         // `choose` stops the case when the owner's choice would have to untick a control the page locks; `chooseOrLocked`
-        // answers with those controls instead, for a case that decides what a locked control means.
+        // answers with those controls instead, for a case that decides what a locked control means. `chooseRouted` sends a
+        // choice the page cannot offer (its own min/max bounds or lock) to the server's JSON owner route, so the server's
+        // own answer decides it (ownerReviewOrReturn, routeWhenNotOffered).
         const chooseWith =
-          (lockedIsOutcome: boolean) =>
+          (lockedIsOutcome: boolean, routed = false) =>
           async (choice?: OwnerSelection): Promise<OwnerSelectionResult | LockedOwnerChoice | null> => {
             const location = reviewLocation(config, sessionId);
-            const openReview = ownerReview(config, http, sessions, lockedIsOutcome);
+            const openReview = ownerReview(config, http, sessions, lockedIsOutcome, routed);
             // The owner's review is where the server may refuse a selection it accepted at the entry: that refusal is the
             // server's answer to the request, not a missing route, so it goes back as the transaction's refusal.
             let reviewRefusal: ReviewRefusal | undefined;
@@ -1607,6 +1609,7 @@ export function vanaSelectionFixture(
           outcome,
           choose: chooseWith(false) as NonNullable<SelectionSubmission["choose"]>,
           chooseOrLocked: chooseWith(true),
+          chooseRouted: chooseWith(false, true),
         };
       },
     };
