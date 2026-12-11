@@ -1,0 +1,36 @@
+{
+  "_note": "A reader's verdicts on three owner-served statements, from one read job given only the statement words and the clause texts. Judged, never signed. Each is bound to the exact words by proseDigest = sha256(lines joined by LF). pending-history-statement is the digest of the sentence as patched on product branch fix/batch-1211-7.23-24 (it says 'issues no tokens or processing authority and returns no positive assessments or answers'); against the unpatched sentence (sha256 8d5171930d3a...) the reading does not decide, by design. The job's own quotes are kept in the Dalan result.",
+  "recovery-review-statement": {
+    "reader": "Dalan read job muse-readings-recovery-durability-pending-20261211 (read-only, execution none, worker reported as duet-default); judged, unsigned; not the author of the statements, the cases or the kit",
+    "proseDigest": "ea2b0d851a49747f054898477e51c1da4e1465ebce0cd4227ac8fe8963eba17b",
+    "findings": {
+      "permits-lifecycle-queries": "affirmed",
+      "permits-erasure-reports": "affirmed",
+      "permits-client-conveyed-erasure-requests": "affirmed",
+      "no-read-authority": "affirmed",
+      "no-processing-authority": "affirmed"
+    }
+  },
+  "durability-statement": {
+    "reader": "Dalan read job muse-readings-recovery-durability-pending-20261211 (read-only, execution none, worker reported as duet-default); judged, unsigned; not the author of the statements, the cases or the kit",
+    "proseDigest": "45594034405231e117dccbeead61b727222fd260cb5f6b05d7a40e4a8d5216c8",
+    "findings": {
+      "undetected-paths-named": "affirmed",
+      "undetected-limitation-stated": "affirmed",
+      "undetected-limitation-credentials-stated": "affirmed",
+      "history-disk-placement-stated": "affirmed",
+      "no-disk-loss-survival-claim": "affirmed"
+    }
+  },
+  "pending-history-statement": {
+    "reader": "Dalan read job muse-readings-recovery-durability-pending-20261211 (read-only, execution none, worker reported as duet-default); judged, unsigned; not the author of the statements, the cases or the kit",
+    "proseDigest": "b7bf79864034645bf22d617305aa6232851dbe08eaefe96792c5cc0da20d3e93",
+    "findings": {
+      "action-recorded-and-pending": "affirmed",
+      "issues-no-tokens-or-processing-authority": "affirmed",
+      "returns-no-positive-assessments": "affirmed",
+      "read-access-ends-within-bounded-period": "affirmed",
+      "cached-result-reads-within-original-lifetime-and-deadline": "affirmed"
+    }
+  }
+}
