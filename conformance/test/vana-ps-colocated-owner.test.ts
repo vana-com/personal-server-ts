@@ -24,13 +24,7 @@ const sources = (other: SecondOwner | null, here: Record<string, unknown>, owner
 
 test("the other owner's server is offered when its owner reads the bearer active, this server does not know it, and the subjects differ", async () => {
   const offered = await otherOwnerServer(sources(second({ active: true, subject_id: "0xbbb" }), { active: false }))();
-  assert.deepEqual({ ...offered, recordIds: undefined }, {
-    queryBase: "http://127.0.0.1:2/v1",
-    ownerToken: "theirs-token",
-    stream: "top_artists",
-    recordIds: undefined,
-  });
-  assert.deepEqual(await offered?.recordIds(), ["art_1"]);
+  assert.deepEqual(offered, { queryBase: "http://127.0.0.1:2/v1", ownerToken: "theirs-token", stream: "top_artists" });
 });
 
 test("it is not offered when this server knows the bearer, the subjects match, or there is no second server", async () => {

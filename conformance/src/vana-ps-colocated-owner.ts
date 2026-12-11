@@ -39,7 +39,6 @@ export function otherOwnerServer(sources: OtherOwnerSources): () => Promise<Othe
       queryBase: `${other.baseUrl}/v1`,
       ownerToken: other.token,
       stream: other.stream,
-      recordIds: () => other.recordIds(other.stream),
     };
   };
 }
