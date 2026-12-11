@@ -124,6 +124,8 @@ Node storage persists the exact prepared envelope and original causal deletion m
 
 Older servers reject the dedicated PUT route before ingestion; unsupported storage returns `501 IMPORT_UNSUPPORTED`. Clients must retain pending delivery and request an upgrade, never fall back to POST. Before upgrading a shared root to a build with the owner-import journal, stop all old writers: the index schema version stamp prevents newly starting old binaries, but cannot evict already-open old connections. Back up `index.db`, its WAL and data files as one root; do not discard receipts or downgrade the schema. Historical POST acceptances cannot acquire trustworthy operation receipts retrospectively.
 
+The Personal Server authorization store also cannot be downgraded after it has upgraded its grant integrity format. Stop all older server processes and writers before upgrading. Never start an older build against the upgraded store, even once: older startup code may write before it refuses an incompatible store. Keep a consistent backup of the authorization store and its companion files. At startup the server warns about still-usable approvals whose saved data cannot be verified. It does not repair or replace those approvals.
+
 ### Streamed scope writes (PS-Lite)
 
 A JSON write holds the whole document in memory several times while it is parsed, stamped and stored. On a phone a scope of a few hundred MB does not fit. PS-Lite therefore also takes one new version of a scope as a sequence of record batches, and holds one batch at a time:

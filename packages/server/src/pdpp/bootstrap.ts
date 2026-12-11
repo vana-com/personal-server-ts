@@ -223,7 +223,13 @@ export async function createPdppAuthDeps(
 
   let store;
   try {
-    store = openPdppAuthStore(join(options.storageRoot, "pdpp-auth.db"));
+    store = openPdppAuthStore(join(options.storageRoot, "pdpp-auth.db"), {
+      onUnverifiableActiveGrants: (count) =>
+        logger.warn(
+          { count },
+          "Some approved apps have unavailable access because their saved approvals cannot be verified. No approvals were repaired.",
+        ),
+    });
   } catch (err) {
     if (err instanceof UnsupportedAuthStateError) {
       // §9 AS item 21: persisted authorization state whose contract this build

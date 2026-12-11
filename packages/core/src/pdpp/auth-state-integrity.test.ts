@@ -3,6 +3,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import Database from "better-sqlite3";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { initializePdppAuthStore } from "./auth-state.js";
+import type { PdppSqlDatabase } from "./sql-database.js";
 import { openPdppAuthStore, type PdppAuthStore } from "./store.js";
 import type { Grant } from "./types.js";
 
@@ -19,10 +21,10 @@ afterEach(() => {
   rmSync(dir, { recursive: true, force: true });
 });
 
-function insertGrant(): Grant {
+function insertGrant(grantId = "grant_abc"): Grant {
   const grant: Grant = {
     version: "0.1.0",
-    grant_id: "grant_abc",
+    grant_id: grantId,
     subject: { id: "user_1" },
     client: { client_id: "client_1" },
     source: {
@@ -68,10 +70,179 @@ describe("stored grant integrity", () => {
     store.close();
 
     const raw = new Database(join(dir, "auth.db"));
+    raw.exec("UPDATE pdpp_state_meta SET version = 1 WHERE id = 1");
     raw.exec("DROP TABLE pdpp_grant_integrity");
     raw.close();
 
-    store = openPdppAuthStore(join(dir, "auth.db"));
+    const counts: number[] = [];
+    store = openPdppAuthStore(join(dir, "auth.db"), {
+      onUnverifiableActiveGrants: (count) => counts.push(count),
+    });
+    const upgraded = new Database(join(dir, "auth.db"), { readonly: true });
+    expect(
+      upgraded
+        .prepare("SELECT version FROM pdpp_state_meta WHERE id = 1")
+        .get(),
+    ).toEqual({ version: 2 });
+    upgraded.close();
+    expect(counts).toEqual([]);
     expect(store.getGrant(grant.grant_id)).not.toBeNull();
+  });
+
+  it("finishes the one-time sealing on the next start when a start stopped partway", () => {
+    const first = insertGrant("grant_one");
+    const second = insertGrant("grant_two");
+    store.close();
+
+    // The state of a database from before the integrity table existed.
+    const raw = new Database(join(dir, "auth.db"));
+    raw.exec("UPDATE pdpp_state_meta SET version = 1 WHERE id = 1");
+    raw.exec("DROP TABLE pdpp_grant_integrity");
+
+    // First start after upgrade: the app stops while sealing, after the first
+    // grant has been sealed and before the second has.
+    let sealWrites = 0;
+    const stopsPartway: PdppSqlDatabase = {
+      get inTransaction() {
+        return raw.inTransaction;
+      },
+      exec: (sql) => raw.exec(sql),
+      transaction: (operation) => raw.transaction(operation),
+      close: () => raw.close(),
+      prepare: (sql) => {
+        const statement = raw.prepare(sql);
+        if (!sql.includes("INTO pdpp_grant_integrity")) return statement;
+        return {
+          get: (...args) => statement.get(...args),
+          all: (...args) => statement.all(...args),
+          run: (...args) => {
+            sealWrites += 1;
+            if (sealWrites === 2) throw new Error("app stopped while sealing");
+            return statement.run(...args);
+          },
+        };
+      },
+    };
+    expect(() => initializePdppAuthStore(stopsPartway)).toThrow(
+      "app stopped while sealing",
+    );
+    expect(
+      raw.prepare("SELECT version FROM pdpp_state_meta WHERE id = 1").get(),
+    ).toEqual({ version: 1 });
+    expect(
+      raw
+        .prepare(
+          "SELECT name FROM sqlite_master WHERE name = 'pdpp_grant_integrity'",
+        )
+        .get(),
+    ).toBeUndefined();
+    raw.close();
+
+    // Next start: both grants approved before the upgrade must resolve.
+    store = openPdppAuthStore(join(dir, "auth.db"));
+    expect(store.getGrant(first.grant_id)).not.toBeNull();
+    expect(store.getGrant(second.grant_id)).not.toBeNull();
+    expect(store.listGrantsForSubject("user_1")).toHaveLength(2);
+  });
+
+  it("still refuses a grant that lost its seal after the sealing finished", () => {
+    const kept = insertGrant("grant_kept");
+    const unsealed = insertGrant("grant_unsealed");
+    store.close();
+
+    const raw = new Database(join(dir, "auth.db"));
+    raw
+      .prepare("DELETE FROM pdpp_grant_integrity WHERE grant_id = ?")
+      .run(unsealed.grant_id);
+    raw.close();
+
+    // Not sealed again on start: a missing seal on an existing table is
+    // corruption, not an upgrade.
+    const missing: number[] = [];
+    store = openPdppAuthStore(join(dir, "auth.db"), {
+      onUnverifiableActiveGrants: (count) => missing.push(count),
+    });
+    expect(missing).toEqual([1]);
+    expect(store.getGrant(kept.grant_id)).not.toBeNull();
+    expect(store.getGrant(unsealed.grant_id)).toBeNull();
+    expect(
+      store.listGrantsForSubject("user_1").map((g) => g.grant.grant_id),
+    ).toEqual([kept.grant_id]);
+  });
+
+  it("warns when an otherwise active saved document is damaged even with a seal row", () => {
+    const grant = insertGrant("grant_damaged");
+    store.close();
+    const raw = new Database(join(dir, "auth.db"));
+    // An incomplete serialized document models a damaged local write; it cannot authorize anything.
+    raw
+      .prepare("UPDATE pdpp_grants SET grant_json = ? WHERE grant_id = ?")
+      .run("{", grant.grant_id);
+    raw.close();
+
+    const warned: number[] = [];
+    store = openPdppAuthStore(join(dir, "auth.db"), {
+      onUnverifiableActiveGrants: (count) => warned.push(count),
+    });
+    expect(warned).toEqual([1]);
+    expect(store.getGrant(grant.grant_id)).toBeNull();
+  });
+
+  it("leaves previously sealed grants unavailable when the integrity table is missing", () => {
+    const grant = insertGrant("grant_lost_table");
+    store.close();
+    const raw = new Database(join(dir, "auth.db"));
+    raw.exec("DROP TABLE pdpp_grant_integrity");
+    raw.close();
+
+    const warned: number[] = [];
+    store = openPdppAuthStore(join(dir, "auth.db"), {
+      onUnverifiableActiveGrants: (count) => warned.push(count),
+    });
+    expect(warned).toEqual([1]);
+    expect(store.getGrant(grant.grant_id)).toBeNull();
+  });
+
+  it("does not warn about expired, revoked, or consumed grants with a closed read window", () => {
+    const expired = insertGrant("grant_expired");
+    const revoked = insertGrant("grant_revoked");
+    const consumed = insertGrant("grant_consumed");
+    store.close();
+    const raw = new Database(join(dir, "auth.db"));
+    const lastYear = "2000-01-01T00:00:00Z";
+    raw
+      .prepare("UPDATE pdpp_grants SET expires_at = ? WHERE grant_id = ?")
+      .run(lastYear, expired.grant_id);
+    raw
+      .prepare("UPDATE pdpp_grants SET revoked_at = ? WHERE grant_id = ?")
+      .run(lastYear, revoked.grant_id);
+    raw
+      .prepare(
+        "UPDATE pdpp_grants SET access_mode = 'single_use', consumed_at = ? WHERE grant_id = ?",
+      )
+      .run(lastYear, consumed.grant_id);
+    raw.exec("DELETE FROM pdpp_grant_integrity");
+    raw.close();
+
+    const warned: number[] = [];
+    store = openPdppAuthStore(join(dir, "auth.db"), {
+      onUnverifiableActiveGrants: (count) => warned.push(count),
+    });
+    expect(warned).toEqual([]);
+    expect(store.listGrantsForSubject("user_1")).toEqual([]);
+  });
+
+  it("refuses an unsupported future state version with a clear diagnostic", () => {
+    const location = join(dir, "future.db");
+    openPdppAuthStore(location).close();
+    const versionFixture = new Database(location);
+    versionFixture
+      .prepare("UPDATE pdpp_state_meta SET version = 999 WHERE id = 1")
+      .run();
+    versionFixture.close();
+
+    expect(() => openPdppAuthStore(location)).toThrow(
+      /version 999.*supports 2/u,
+    );
   });
 });
