@@ -348,20 +348,27 @@ function chosenDeclarationLabel(review: Json): Pick<AuthorizationReviewTerms, "d
 type RevisionTerms = NonNullable<Extract<OwnerSelectionResult, { readonly review: unknown }>["review"]["revision"]>;
 
 /**
- * Time terms on the exact served review revision. Unlike the presentation
+ * Scope and time terms on the exact served review revision. Unlike the presentation
  * mapper, this is a wire evidence decoder: do not fill a missing type or
  * bound from the declaration fixture or the request.
  */
 export function servedSelectionRevision(review: Json, digest: string): RevisionTerms | undefined {
   if (!digest || review.review_digest !== digest) return undefined;
-  const streams = rows(object(review.data).streams).map(object);
+  const data = object(review.data);
+  const expiresAt = text(data.expires_at);
+  const streams = rows(data.streams).map(object);
   if (!streams.some((stream) => Object.hasOwn(stream, "time_constraint"))) return undefined;
   const received = [];
   for (const stream of streams) {
     const name = text(stream.name);
     if (name === undefined) return undefined;
+    const fields = stream.fields;
+    const scope = {
+      name,
+      ...(Array.isArray(fields) && fields.every((field) => typeof field === "string") ? { fields } : {}),
+    };
     if (!Object.hasOwn(stream, "time_constraint")) {
-      received.push({ name });
+      received.push(scope);
       continue;
     }
     const { field, type, since, until } = object(stream.time_constraint);
@@ -372,7 +379,7 @@ export function servedSelectionRevision(review: Json, digest: string): RevisionT
       (since === undefined && until === undefined)
     ) return undefined;
     received.push({
-      name,
+      ...scope,
       time_constraint: {
         field,
         type,
@@ -381,7 +388,7 @@ export function servedSelectionRevision(review: Json, digest: string): RevisionT
       },
     });
   }
-  return { streams: received };
+  return { streams: received, ...(expiresAt === undefined ? {} : { expiresAt }) };
 }
 
 // null denotes a timed response without usable revision evidence. Keep it
