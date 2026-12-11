@@ -90,9 +90,10 @@ export function vanaOwnerViewDeclarations(baseUrl: string): readonly OwnerViewDe
           // Core 1661: from a reported receipt time only, so absent until one is reported.
           deletionDate: { path: "lifecycle.erasure.deletion_due_by", optional: true },
           processingStopsBy: { path: "lifecycle.erasure.stop_use_by", optional: true },
-          // Present only on a grant with a reported exception; its value is { kind, value }, not a string.
-          retainedUntil: { path: "lifecycle.erasure.stages.exceptions.0.retained_until", optional: true },
-          // Every retained report, in the order the server received them (ErasureOwnerView.stages.exceptions).
+          // Every retained report, in the order the server received them (ErasureOwnerView.stages.exceptions). Each
+          // report carries its own retained_until ({ kind, value }, not a string) and basis and scope. A separate fact
+          // for the first report's retained_until would read the same captured subtree twice, and the decoder refuses
+          // a declaration whose facts share a source (owner-view-decoder.ts uniqueBindings), so it is not declared.
           exceptions: { path: "lifecycle.erasure.stages.exceptions", optional: true },
         },
       },
