@@ -119,7 +119,7 @@ const NO_DECLARATION_RETRIEVAL: Evidence = [
     observation: "createPinnedDeclarationFetcher builds the address-pinned fetcher; its only user is declaration-node.ts and tests.",
   },
   {
-    source: "vana-com/unity-surfaces apps/account at ACCOUNT_COMMIT 72e6ff62246c (conformance/suite.env)",
+    source: "Vana Account at ACCOUNT_COMMIT 72e6ff62246c (conformance/suite.env)",
     observation:
       "Vana Account makes no declaration retrieval: its only outbound fetch toward a Personal Server is a credential-free HEAD of the AS metadata document (apps/account/src/lib/pdpp-consent/owner-personal-server.ts:296), and no other fetch in apps/account/src or packages names a declaration.",
   },
