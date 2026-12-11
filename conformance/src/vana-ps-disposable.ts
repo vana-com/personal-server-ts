@@ -38,6 +38,9 @@ export const BAD_STATE_CASE = "AS-21a/authorization-family-invalid-persisted-sta
 /** The case that needs a token bound to a stored grant of a version this build does not support. */
 export const UNSUPPORTED_GRANT_VERSION_CASE = "RS-11/unsupported-grant-schema-version-rejected";
 
+/** The case that gives an issued bearer's stored grant a record of an unsupported shape and reads with the bearer. */
+export const UNSUPPORTED_PERSISTED_STATE_CASE = "8.L2419a/unsupported-persisted-state-resource-refusal";
+
 /**
  * AS-22a, AS-22b and 5.R798-2 publish an accepted control and several refused or invalid declarations, so nothing they
  * publish may reach the measured server. The case only reads the product's answer to each publish: no restart.
@@ -101,6 +104,8 @@ export const DISPOSABLE_OBSERVATION_CASES: ReadonlySet<string> = new Set([
   BAD_STATE_CASE,
   // A grant stored by a writer of another version, made in the stopped server's own store (vana-ps-stored-grant.ts).
   UNSUPPORTED_GRANT_VERSION_CASE,
+  // An issued bearer's stored grant of a shape this build does not support, read with that bearer (vana-ps-failure-probes.ts).
+  UNSUPPORTED_PERSISTED_STATE_CASE,
   // A stored value the product reports to the operator when a time-bounded read leaves its record out (Core 1512).
   "7.10-3/invalid-stored-time-operator-diagnostic",
   // The resource server re-resolves a bearer on each request. A token that expires in 100 s lets one real wait
@@ -404,7 +409,7 @@ export function vanaDisposableTarget(options: DisposableTargetOptions): Disposab
         ...(ownerKey ? { ownerKey } : {}),
         ...(accessTokenSeconds === undefined ? {} : { accessTokenSeconds }),
       });
-      registerDisposable(proc.baseUrl, { operatorLog: proc.operatorLog, proxy: proc.proxy });
+      registerDisposable(proc.baseUrl, { operatorLog: proc.operatorLog, proxy: proc.proxy, restart: (whileStopped) => proc.restart(whileStopped) });
       const origins = fronted ? options.env.PDPP_VANA_GATEWAY_ORIGINS_FILE : undefined;
       const dir = await mkdtemp(join(tmpdir(), "pdpp-vana-disposable-"));
       const outerFetch = globalThis.fetch;

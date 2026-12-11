@@ -132,3 +132,17 @@ export const asText =
   (text: string): GrantDocumentEdit =>
   () =>
     text;
+
+/**
+ * A grant document of the pre-lock shape: the version is the one this build writes, and no stream carries the required
+ * fields member that the locked shape has. The build refuses it as persisted state it cannot validate.
+ */
+export const withoutRequiredFields: GrantDocumentEdit = (document) => ({
+  ...document,
+  streams: Array.isArray(document.streams)
+    ? document.streams.map((stream) => {
+        const { required_fields: _required, ...rest } = stream as Record<string, unknown>;
+        return rest;
+      })
+    : document.streams,
+});
