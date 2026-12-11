@@ -156,6 +156,11 @@ export interface VanaPsConfig {
   };
   readonly introspectionCredentials?: { readonly clientId: string; readonly clientSecret: string };
   /**
+   * The secret of a confidential client this adapter acts as. The code exchange then presents it as
+   * client_secret_basic. Absent for a public client, which presents only its client_id.
+   */
+  readonly clientSecret?: string;
+  /**
    * Operator credential for `POST /pdpp/declarations`, the declaration
    * acceptance surface (`submitDeclaration`).
    *
@@ -1333,20 +1338,18 @@ export class VanaPsAdapter implements TargetAdapter {
       redirect_uri: client.redirectUri,
       code_verifier: PKCE_VERIFIER,
     }).toString();
+    const headers: Record<string, string> = {
+      "content-type": "application/x-www-form-urlencoded",
+      ...(this.config.clientSecret !== undefined && {
+        authorization: `Basic ${Buffer.from(`${encodeURIComponent(client.clientId)}:${encodeURIComponent(this.config.clientSecret)}`).toString("base64")}`,
+      }),
+    };
     const captured = this.config.captureTokenExchanges
-      ? await request(this.config.baseUrl, "/pdpp/v1/token", {
-          method: "POST",
-          headers: { "content-type": "application/x-www-form-urlencoded" },
-          body: form,
-        })
+      ? await request(this.config.baseUrl, "/pdpp/v1/token", { method: "POST", headers, body: form })
       : undefined;
     const response = captured
       ? { ok: captured.status >= 200 && captured.status < 300, status: captured.status, headers: captured.headers }
-      : await fetch(`${this.config.baseUrl}/pdpp/v1/token`, {
-          method: "POST",
-          headers: { "content-type": "application/x-www-form-urlencoded" },
-          body: form,
-        });
+      : await fetch(`${this.config.baseUrl}/pdpp/v1/token`, { method: "POST", headers, body: form });
     if (!response.ok) {
       return null;
     }

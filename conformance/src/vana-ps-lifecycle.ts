@@ -14,7 +14,7 @@
 // `/owner/decommission`, `/owner/lifecycle/*`) answer in the product's own wire shape; the suite's
 // `ownerHistory` is a different JSON projection and the contract forbids rebuilding it from another reply.
 
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import type {
   CapturedRequest,
   DeploymentLifetimes,
@@ -202,10 +202,18 @@ const ERASURE_STAGES = {
 /** Per-case cap on wall-clock waiting in advanceTo; a real-time case keeps its total wait under two minutes. */
 const MAX_REAL_WAIT_MS = 100_000;
 
+/**
+ * The confidential client the launcher registers on a server started with a secret (scripts/vana-target.sh, through
+ * the server's own client registry: `pdpp.clients[].clientSecret`).
+ */
+const CONFIDENTIAL_CLIENT_ID = "confidential_probe";
+
 function fixtureFor(
   process: VanaClockProcess,
   config: VanaPsConfig & { readonly otherClientId?: string },
   lifetimes?: DeploymentLifetimes,
+  /** The secret this server was launched with for its confidential client; absent when it holds none. */
+  confidentialSecret?: string,
 ): OwnerLifecycleFixture {
   // A server started with a short access-token lifetime is waited on for that lifetime and the minute the case keeps
   // past it, plus two minutes of slack for the reads on either side; every other fixture keeps the ordinary cap.
@@ -216,9 +224,18 @@ function fixtureFor(
   if (!stream) throw stop.fixture("disposable-lifecycle-source", "A declared synthetic stream for the separate Personal Server");
   const openedAt = Date.now();
   let waitedMs = 0;
+  /** client_secret_basic for the confidential client (RFC 6749 2.3.1: both parts form-urlencoded). */
+  const basicFor = (clientId: string, secret: string) =>
+    `Basic ${Buffer.from(`${encodeURIComponent(clientId)}:${encodeURIComponent(secret)}`).toString("base64")}`;
+  /** The Authorization header a request for this client carries, or none for a public client. */
+  const authorizationFor = (clientId: string): Record<string, string> =>
+    clientId === CONFIDENTIAL_CLIENT_ID && confidentialSecret !== undefined
+      ? { authorization: basicFor(clientId, confidentialSecret) }
+      : {};
   const adapterFor = (clientId: string) => new VanaPsAdapter({
     baseUrl: process.baseUrl,
     clientId,
+    ...(clientId === CONFIDENTIAL_CLIENT_ID && confidentialSecret !== undefined && { clientSecret: confidentialSecret }),
     // Read at each use: a restart gives the server a new boot credential.
     get ownerBootstrapToken() { return process.ownerBootstrapToken; },
     redirectUri: process.redirectUri,
@@ -472,9 +489,11 @@ function fixtureFor(
     },
     issue: async (options) => {
       delete observedLifetimes.accessTokenSeconds;
-      if (options.clientAuthentication === "confidential")
+      if (options.clientAuthentication === "confidential" && confidentialSecret === undefined)
         throw stop.control("lifecycleDeployment.issue.identity", "A separately provisioned confidential client in this fixture");
-      const issuingClient = roster.clientFor(options.client);
+      const issuingClient = options.clientAuthentication === "confidential"
+        ? CONFIDENTIAL_CLIENT_ID
+        : roster.clientFor(options.client);
       if (issuingClient === undefined)
         throw stop.control("lifecycleDeployment.issue.identity", "A second separately provisioned client in this fixture");
       bindLabel("owner", options.ownerId);
@@ -558,6 +577,10 @@ function fixtureFor(
         clientId: issuingClient,
         expiresAt,
         grantId: issued.grantId,
+        // A confidential client's lifecycle query authenticates the client as the token endpoint does.
+        ...(issuingClient === CONFIDENTIAL_CLIENT_ID && {
+          lifecycleAuthentication: async () => ({ headers: authorizationFor(CONFIDENTIAL_CLIENT_ID) }),
+        }),
         issuedGrant: approval,
         tokenExpiresAt: inspection.exp * 1000,
         tokenResponseBody: issued.tokenResponseBody,
@@ -572,7 +595,7 @@ function fixtureFor(
     exchangeRefresh: async (token) => {
       const reply = await pdppRequest(process.baseUrl, "/pdpp/v1/token", {
         method: "POST",
-        headers: FORM,
+        headers: { ...FORM, ...authorizationFor(roster.clientOf(token)) },
         body: new URLSearchParams({ grant_type: "refresh_token", refresh_token: token, client_id: roster.clientOf(token) }).toString(),
       });
       const body = object(reply.json);
@@ -698,16 +721,18 @@ function fixtureFor(
         }),
       };
     },
-    // RFC 7009 on the server's ordinary client route. The throwaway server's one client is public.
+    // RFC 7009 on the server's ordinary client route. A token issued to the confidential client is revoked with that
+    // client's authentication; every other token is revoked by its public client.
     revokeToken: async (token, hint, options) => {
-      if (options?.clientAuthentication === "confidential")
+      const revoking = roster.clientOf(token);
+      if (options?.clientAuthentication === "confidential" && !(revoking === CONFIDENTIAL_CLIENT_ID && confidentialSecret !== undefined))
         throw stop.control("lifecycleDeployment.revokeToken.clientAuthentication", "A separately provisioned confidential client in this fixture");
       const form = new URLSearchParams({ token, token_type_hint: hint, client_id: roster.clientOf(token) });
       if (options?.disposition !== undefined) form.set("pdpp_disposition", options.disposition);
       if (options?.reportedAt !== undefined) form.set("reported_at", new Date(options.reportedAt).toISOString());
       try {
         return (await pdppRequest(process.baseUrl, "/pdpp/v1/token/revoke", {
-          method: "POST", headers: FORM, body: form.toString(),
+          method: "POST", headers: { ...FORM, ...authorizationFor(revoking) }, body: form.toString(),
         })).status;
       } catch {
         return null; // no response arrived
@@ -826,11 +851,16 @@ export function vanaClockFixtures(
   const open = async (_time?: number, lifetimes?: DeploymentLifetimes): Promise<OwnerLifecycleFixture> => {
     if (closed) throw new Error("The Vana lifecycle fixture launcher is closed");
     const accessTokenSeconds = lifetimes?.accessTokenSeconds;
-    const starting = launch(bootPath, undefined, accessTokenSeconds === undefined ? {} : { accessTokenSeconds });
+    // A fresh secret for this server's confidential client, known to this run and its server alone.
+    const confidentialSecret = randomBytes(24).toString("hex");
+    const starting = launch(bootPath, undefined, {
+      confidentialClientSecret: confidentialSecret,
+      ...(accessTokenSeconds !== undefined && { accessTokenSeconds }),
+    });
     active.add(starting);
     try {
       const process = await starting;
-      const fixture = fixtureFor(process, config, accessTokenSeconds === undefined ? undefined : { accessTokenSeconds });
+      const fixture = fixtureFor(process, config, accessTokenSeconds === undefined ? undefined : { accessTokenSeconds }, confidentialSecret);
       return {
         ...fixture,
         close: async () => {
