@@ -274,6 +274,14 @@ export const vanaP3Inapplicable: readonly DeclaredInapplicability[] = [
     ROW(id, 416, EVIDENCE_MEMBER, NO_RECORD_EVIDENCE)
   ),
   ROW("4.7-27", 457, "only when that decision is independent of hidden data", NO_RECORD_EVIDENCE),
+  // The duties whose own Core condition presupposes a delivered evidence item (a composed binding, an item the RS cannot
+  // check, a per-record delivery decision). Core 466: "A resource server that implements no evidence type delivers no
+  // evidence and still conforms." The unconditional delivery records (4.7-28.1 to 4.7-28.4, RS-28a, RS-28c, RS-28e) are
+  // not declared here: the suite refuses a declaration for them.
+  ROW("4.7-8a", 443, "A binding MAY be composed", NO_RECORD_EVIDENCE),
+  ROW("4.7-8b", 443, "A binding MAY be composed", NO_RECORD_EVIDENCE),
+  ROW("4.7-29a", 466, "an item that it cannot check", NO_RECORD_EVIDENCE),
+  ROW("RS-28b", 457, "decide per record whether to deliver an item", NO_RECORD_EVIDENCE),
   // provider-actions (row 28)
   ROW("8.2-4", 1979, BOTH_PERMISSIONS, NO_PROVIDER_ACTIONS),
   ROW("8.2-5", 1979, BOTH_PERMISSIONS, NO_PROVIDER_ACTIONS),
