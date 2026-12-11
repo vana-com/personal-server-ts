@@ -1590,6 +1590,13 @@ export function vanaSelectionFixture(
                     url: `${config.baseUrl}/pdpp/v1/token`,
                     headerNames: ["content-type"],
                   });
+                  if (removedStreamOnPage && tokenOutcome.status === 200) {
+                    const finalScope = ownerPageReviews.get(review)?.approvalPage?.streams;
+                    if (finalScope === undefined) {
+                      throw stop.fixture("recorded-approval-page-scope", "The final approved page's kept streams and checked fields were not completely observed.");
+                    }
+                    shown = { ...shown, streams: finalScope };
+                  }
                   const instanceBindings = await introspectedBindings(askedClientId, tokenBody);
                   return { outcome: tokenOutcome, ...(instanceBindings.length > 0 ? { instanceBindings } : {}) };
                 },
