@@ -230,6 +230,25 @@ function reviewDigestOf(value: unknown): string | undefined {
   return typeof digest === "string" && digest.length > 0 ? digest : undefined;
 }
 
+/** The browser's own record of the assets one review loaded. */
+export interface ReviewAssets {
+  /** Every URL the browser requested for the page, in order, including requests the kit refused. */
+  readonly requestedUrls: readonly string[];
+  /** The first http(s) image shown inside the review (a data: or inline monogram is not a remote logo); null when none. */
+  readonly visibleIconUrl: string | null;
+  /** True when no request was still in flight when the capture was taken. */
+  readonly complete: boolean;
+}
+
+/** The http(s) images the review shows, read in the page: those with a rendered box inside the review element. */
+export function remoteImagesInPage(): readonly string[] {
+  const root = document.querySelector('[data-testid="pdpp-consent-review"]') ?? document.body;
+  return [...root.querySelectorAll("img")]
+    .filter((image) => image.getClientRects().length > 0 && window.getComputedStyle(image).visibility !== "hidden")
+    .map((image) => image.currentSrc || image.src)
+    .filter((source) => /^https?:/iu.test(source));
+}
+
 export interface PageReview {
   readonly approvalPage?: ApprovalPageCapture | undefined;
   /** The review the page approved, when the page fetched it at the owner's click and its digest matches the deciding request. */
@@ -243,6 +262,11 @@ export interface PageReview {
   readonly envelope: Json;
   /** The rendered page the owner sees, as HTML (scripts and styles removed). */
   readonly html: string;
+  /**
+   * What the browser asked for while it loaded this review, and the remote image the owner could see on it. Read from
+   * the browser's own request events (a request the kit then refused still shows), not from the page's HTML.
+   */
+  readonly assets?: ReviewAssets | undefined;
   readonly observed: PageObservation;
   /**
    * What the page showed of each stream's wording, and the review the page held, before the owner made any choice on it:
@@ -422,6 +446,7 @@ interface Page {
   locator(selector: string): Locator;
   on(event: "request", handler: (request: PwRequest) => void): void;
   on(event: "response", handler: (response: PwResponse) => void): void;
+  on(event: "requestfinished" | "requestfailed", handler: (request: PwRequest) => void): void;
   screenshot(options: { fullPage: boolean; path: string }): Promise<unknown>;
   url(): string;
   waitForSelector(selector: string, options?: { state?: string; timeout?: number }): Promise<unknown>;
@@ -862,6 +887,19 @@ export class OwnerPage {
     /** Every request to the product the page made after the owner clicked, with its answer: kept beside the review. */
     const afterClick: { answer?: { body: string; status: number }; request: AnsweredRequest }[] = [];
     const sentAfterClick = new Map<unknown, AnsweredRequest>();
+    // The browser's own list of what it asked for, whether or not the kit let the request out. The count of requests still
+    // in flight says when the list covers the whole review.
+    const requestedUrls: string[] = [];
+    let inFlight = 0;
+    page.on("request", (sent) => {
+      requestedUrls.push(sent.url());
+      inFlight += 1;
+    });
+    const settled = () => {
+      inFlight = Math.max(0, inFlight - 1);
+    };
+    page.on("requestfinished", settled);
+    page.on("requestfailed", settled);
     page.on("request", (sent) => {
       if (decisionClicked && (sent.method() !== "GET" || /^\/(?:api|pdpp)\//u.test(new URL(sent.url()).pathname))) {
         const body = redactedBody(sent.postData?.());
@@ -1059,6 +1097,17 @@ export class OwnerPage {
     const observed = await page.evaluate(observeInPage, undefined);
     const render = await page.evaluate(renderInPage, undefined);
     const html = await page.evaluate(visibleHtmlInPage, undefined);
+    // Let the page's own requests finish so the list covers the whole review; a request still open after the wait stays open.
+    for (let wait = 0; wait < 12 && inFlight > 0; wait += 1) {
+      // biome-ignore lint/performance/noAwaitInLoops: waiting for the page's own requests to settle
+      await page.waitForTimeout(250);
+    }
+    const remoteImages = await page.evaluate(remoteImagesInPage, undefined).catch(() => [] as readonly string[]);
+    const assets: ReviewAssets = {
+      requestedUrls: [...requestedUrls],
+      visibleIconUrl: remoteImages[0] ?? null,
+      complete: inFlight === 0,
+    };
     const alert = await page.evaluate(
       () => document.querySelector('[role="alert"]')?.textContent?.replace(/\s+/gu, " ").trim() ?? null,
       undefined
@@ -1246,6 +1295,7 @@ export class OwnerPage {
         },
         envelope,
         html,
+        assets,
         observed,
         ...(previewStreams && previewReview ? { preview: { review: previewReview, streams: previewStreams } } : {}),
         render,
