@@ -157,6 +157,8 @@ export const DISPOSABLE_HISTORY_LOSS_CASES: ReadonlySet<string> = new Set([
   "RS-20b/unexpired-sync-horizons-and-controlled-history-loss",
   "RS-23/missing-reference-history-expires-the-original-checkpoint",
   "4.4-7/unavailable-history-refuses-the-original-checkpoint",
+  "RS-7/expired-sync-cursor-reported-as-gone",
+  "8.L2430a/expired-checkpoint-error-envelope",
 ]);
 
 /**
@@ -446,7 +448,10 @@ export function withUnrecognizedTokenKind<A extends TargetAdapter>(adapter: A, p
         const stored = setStoredTokenKind(stateDir, issued.grantId, kind);
         if (stored.kinds.some((value) => value !== kind)) throw new Error("The stored token kind did not read back as written");
       });
-      return { accessToken: issued.accessToken };
+      return {
+        accessToken: issued.accessToken,
+        isolatedControl: "the operator stopped the throwaway server, changed the stored token kind of this grant's access token to the unrecognized kind in its own store, and started it again",
+      };
     },
   });
 }

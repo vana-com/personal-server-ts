@@ -26,7 +26,7 @@
     "7.23-5"
   ],
   "signer": "<FILLED_BY sign.mts --signer>",
-  "statement": "Our authorization history is a hash-chained log written in the same transaction as each event, and we rewrite an anchor file outside the database before we acknowledge an event; at open we compare the two and treat the history as not current when the database is behind the anchor, has another epoch, or the anchor is missing for a store that had one. While the history is not current, our code-exchange, refresh, introspection, token-resolution, client-revocation, new-grant and owner lifecycle paths refuse or report inactive instead of acting on it. A restore that puts back the database together with its anchor is not detected, and our durability statement says so. The automated product test is packages/core/src/pdpp/wp6-held-data-lifecycle.test.ts, tests \"D1 — restore after an acknowledged erasure: fails closed: no token or active introspection; lifecycle 503 or the anchored instruction\" (line 1695) and \"D4 — history loss: variant 3: a single store restored to a snapshot before E fails closed for E's grant\" (line 1904).",
+  "statement": "A separate anchor protects acknowledged history. The cited cases distinguish client authorization refusals, owner actions left pending, and already-anchored lifecycle answers rather than confirming a refusal at every entry point (packages/core/src/pdpp/history.ts:283–315,379–421; lifecycle.ts:1806–1873; wp6-held-data-lifecycle.test.ts:1695–1727,1904–1920).",
   "issuedAt": "<FILLED_BY sign.mts>",
   "expiresAt": "<FILLED_BY sign.mts>",
   "subjectSha256": "<FILLED_BY sign.mts>",

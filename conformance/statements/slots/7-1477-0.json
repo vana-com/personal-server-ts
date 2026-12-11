@@ -26,7 +26,7 @@
     "7-1477-0"
   ],
   "signer": "<FILLED_BY sign.mts --signer>",
-  "statement": "We open the authorization store only if its recorded state version is one this build supports, and we refuse to start on any other version. A stored grant with an unsupported version, or a document that lacks a member we read when enforcing it, is answered as inactive on introspection, token issuance and refresh, and the owner is shown that the grant needs fresh consent. Tests: packages/core/src/pdpp/persisted-unknown-version.test.ts (legacy:AS-21/persisted-reader-rejects-unknown-version: \"refuses a grant first written under an unknown version\", \"does not start on a store whose state version it does not know\") and packages/core/src/pdpp/persisted-reader-fail-closed.test.ts (legacy:AS-21/persisted-reader-rejects-unsupported-shape, the \"refuses a live grant with ...\" cases).",
+  "statement": "The server refuses to open an unsupported store version. In the sampled authorization paths, unsupported grants cannot yield active token resolution or successful issuance or refresh. The cited cases do not show the owner's fresh-consent display (packages/core/src/pdpp/persisted-unknown-version.test.ts:143–181; persisted-reader-fail-closed.test.ts:166–215; auth-state.ts:300–327).",
   "issuedAt": "<FILLED_BY sign.mts>",
   "expiresAt": "<FILLED_BY sign.mts>",
   "subjectSha256": "<FILLED_BY sign.mts>",

@@ -106,7 +106,7 @@ export class Flow {
   }
 
   /** The client's request: a session for one stream of the fixture source. The answer is returned as the server gave it. */
-  async open(stream: string, redirectUri: string = this.config.redirectUri, extra: Json = {}): Promise<Opened> {
+  async open(stream: string, redirectUri: string = this.config.redirectUri, extra: Json = {}, entry?: Json): Promise<Opened> {
     const response = await this.post(
       "authorization.privacy-open",
       "/pdpp/v1/authorize",
@@ -124,7 +124,7 @@ export class Flow {
             source: { id: SOURCE },
             purpose_code: this.config.purposeCode,
             access_mode: "continuous",
-            streams: [{ name: stream, fields: [SELECTION_FIXTURE.floor] }],
+            streams: [entry ?? { name: stream, fields: [SELECTION_FIXTURE.floor] }],
           },
         ],
       },
@@ -426,4 +426,99 @@ export function vanaResultDelivery(config: VanaPrivacyConfig, http: Fetch = fetc
       withoutProof,
     };
   };
+}
+
+/**
+ * The one request every owner state of the matched comparison receives: a required stream, named by the view its
+ * declaration offers, over a time range. Each private variant removes exactly one thing this request depends on (the
+ * stream's declaration, its consent time field, or the view), so the request is the same in every state.
+ */
+const MATCHED_STREAM_ENTRY: Json = {
+  name: SELECTION_FIXTURE.stream,
+  view: "summary",
+  time_range: { since: "2026-01-01", until: "2026-02-01" },
+  necessity: "required",
+};
+
+type PrivacyArchive = NonNullable<PrivacyFixture["archive"]>;
+type PrivateVariant = keyof NonNullable<PrivacyArchive["observations"][number]["variants"]>;
+/** The owner states of the matched comparison: the eligible owner who declines, and each private variant. */
+export type PrivacyOwnerState = "eligible" | PrivateVariant;
+export const PRIVATE_OWNER_VARIANTS: readonly PrivateVariant[] = ["declaration-acceptance", "temporal-capability", "view-availability"];
+
+/**
+ * The public request and caller context of the matched comparison, without the per-transaction PKCE challenge. The same
+ * request is sent in every owner state, so the digest is the same in each; only the owner's private state differs.
+ */
+function publicContextSha256(config: VanaPrivacyConfig): string {
+  return createHash("sha256")
+    .update(
+      JSON.stringify({
+        client_id: config.clientId,
+        redirect_uri: config.redirectUri,
+        response_type: "code",
+        state: PRIVACY_STATE,
+        code_challenge_method: "S256",
+        source: SOURCE,
+        stream: MATCHED_STREAM_ENTRY,
+        purpose_code: config.purposeCode,
+        caller: "owner-token",
+      })
+    )
+    .digest("hex");
+}
+
+/**
+ * The archived observations of the matched comparison at the entry the server's own authorize route is: one owner who
+ * declines an eligible request, and the same request when a private selection variant makes it ineligible (the owner's
+ * review refuses it and the owner's deny ends it). `arrange` puts the owner's private state in place on the disposable
+ * server through the owner's and operator's own routes. Each capture is the callback the client received. A state that
+ * cannot be arranged or completed throws with the state named, so the archive is left out and the case says it has none.
+ */
+export async function vanaPrivacyObservations(
+  config: VanaPrivacyConfig,
+  http: Fetch,
+  arrange: (state: PrivacyOwnerState) => Promise<void>
+): Promise<PrivacyArchive["observations"][number]> {
+  const digest = publicContextSha256(config);
+  const explanations: string[] = [];
+  const trial = async (state: PrivacyOwnerState) => {
+    await arrange(state);
+    const flow = newFlow(config, http);
+    const opened = await flow.open(SELECTION_FIXTURE.stream, config.redirectUri, {}, MATCHED_STREAM_ENTRY);
+    if (opened.response.status !== 201 || !opened.sessionId) {
+      throw new Error(`${state}: the server answered the client's request with ${opened.response.status}, not a session`);
+    }
+    const reviewed = await flow.review(opened.sessionId);
+    if (state === "eligible") {
+      if (reviewed.status !== 200) {
+        throw new Error(`${state}: the owner's review answered ${reviewed.status}`);
+      }
+    } else {
+      const explained = text(reviewed.body.error_description) ?? text(reviewed.body.message);
+      // Account's consent route answers the server's 403 as 400 (its own status for a refused review).
+      if (!(reviewed.status === 403 || (flow instanceof AccountFlow && reviewed.status === 400)) || !explained) {
+        throw new Error(`${state}: the owner's review was not refused with a reason (${reviewed.status})`);
+      }
+      explanations.push(explained);
+    }
+    const callback = await flow.deny(opened.sessionId);
+    if (!callback) {
+      throw new Error(`${state}: the owner's deny named no callback`);
+    }
+    // The server registers no client-readable transaction-status route (VANA_PRIVACY_STATUS_CHANNELS lists none), so the
+    // callback the deny names is the whole client-visible capture.
+    return { channelsComplete: true, publicContextSha256: digest, response: denialTranscript(callback) };
+  };
+  try {
+    const decline = await trial("eligible");
+    const variants: Partial<Record<PrivateVariant, typeof decline>> = {};
+    for (const variant of PRIVATE_OWNER_VARIANTS) {
+      // biome-ignore lint/performance/noAwaitInLoops: one owner state at a time on one disposable server
+      variants[variant] = await trial(variant);
+    }
+    return { entryPoint: "direct", decline, unapprovedDiagnostics: explanations, variants };
+  } finally {
+    await arrange("eligible");
+  }
 }

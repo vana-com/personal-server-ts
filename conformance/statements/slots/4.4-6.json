@@ -26,7 +26,7 @@
     "4.4-6"
   ],
   "signer": "<FILLED_BY sign.mts --signer>",
-  "statement": "Our local database keeps an ordered change log and a compaction floor (change_floor, raised when log rows are removed: packages/core/src/localdb/schema.ts:201-203; read at query.ts:529-531). A change session is valid only while both its horizons are at or above that floor (query.ts:553-577); below it the session is expired, not answered from partial state. We keep the change log and record bodies needed to decide visibility at a session's horizons until compaction raises the floor past them. The automated product test is packages/server/src/localdb/replace-public.test.ts, test \"compaction expires a changes cursor even when an unrelated connection retains older events\" (line 156). No automated test asserts retention of every unexpired horizon directly; the test above checks the refusal after compaction.",
+  "statement": "A local change session expires below the compaction floor, or if it no longer has a record body needed to determine visibility (packages/core/src/localdb/query.ts:529–571,744–767,792–805). The test in packages/server/src/localdb/replace-public.test.ts:156–169 verifies refusal after compaction, not retention at every eligible horizon.",
   "issuedAt": "<FILLED_BY sign.mts>",
   "expiresAt": "<FILLED_BY sign.mts>",
   "subjectSha256": "<FILLED_BY sign.mts>",

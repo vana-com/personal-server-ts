@@ -26,7 +26,7 @@
     "7.23-10"
   ],
   "signer": "<FILLED_BY sign.mts --signer>",
-  "statement": "When our history is not current, introspection and token resolution report a client token inactive, and the code-exchange and refresh paths refuse with temporarily_unavailable, so a restored store never reports a revoked grant active or issues a token for it; the codes in the backup, including a single_use code redeemed after the backup, are not redeemable. We have no token re-delivery and no processing authority, so those paths do not exist (docs/pdpp-durability-statement.md, Other limits). The automated product test is packages/core/src/pdpp/wp6-held-data-lifecycle.test.ts, test \"D1a — restore across issuance paths: refresh, code exchange, introspection and lifecycle writes all fail for a revived grant\" (line 1767), with \"D1 — restore after an acknowledged erasure\" (line 1695).",
+  "statement": "When authorization history is detected as not current, the tested client token and authorization decisions fail closed (packages/core/src/pdpp/tokens.ts:451–472; wp6-held-data-lifecycle.test.ts:1695–1727,1767–1805). This does not cover undetected history loss or every possible client path.",
   "issuedAt": "<FILLED_BY sign.mts>",
   "expiresAt": "<FILLED_BY sign.mts>",
   "subjectSha256": "<FILLED_BY sign.mts>",
