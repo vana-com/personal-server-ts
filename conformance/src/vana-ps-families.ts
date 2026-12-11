@@ -1173,7 +1173,9 @@ function authorizationFamily(
               const body = (await metadata.json().catch(() => undefined)) as { resource?: unknown } | undefined;
               return metadata.status === 200 && typeof body?.resource === "string" ? body.resource : null;
             },
-            admit: async (document, protectedResource) => {
+            // The admission request and its answer are the exchange the verdict rests on: run as a deciding run so the
+            // recorder keeps them unmarked.
+            admit: (document, protectedResource) => decidingRun(async () => {
               if (protectedResource !== undefined) {
                 throw stop.control("declarations.protected-resource", "A protected-resource binding input on declaration admission");
               }
@@ -1246,7 +1248,7 @@ function authorizationFamily(
                 headers: response.headers,
                 request: { method: "POST", url: `${config.baseUrl}/pdpp/declarations` },
               });
-            },
+            }),
             read: vanaDeclarationReader({ ...config, http }),
             fetch: notRead,
             ...declarationInput,
