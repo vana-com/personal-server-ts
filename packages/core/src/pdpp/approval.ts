@@ -30,6 +30,7 @@ import { randomHex } from "./crypto.js";
 import {
   buildConsentReview,
   type ConsentReviewModel,
+  type DisplayValueShown,
   type ExistingGrant,
   type RequesterIdentity,
 } from "./review.js";
@@ -84,6 +85,8 @@ export interface AuthorizationSession {
    * review binds (AS item 34). Never part of the grant.
    */
   language_priority?: string[];
+  /** Exact stream text from successful owner review responses; never used to authorize data. */
+  reviewed_stream_display_values?: DisplayValueShown[];
   /**
    * Set when an owner-dependent check failed when the request arrived:
    * private declaration acceptance, declaration-dependent validation, or the
@@ -627,6 +630,20 @@ export function fetchReview(input: {
       : undefined,
   });
 
+  // Draft selections can include a stream that the owner drops later. Keep the
+  // text actually returned under this authenticated session, not a re-resolution
+  // with default choices. Display IDs are stable in the locked snapshot.
+  const shown = review.display_values?.filter(({ id }) =>
+    id.startsWith("streams["),
+  );
+  if (shown?.length) {
+    const values = new Map<string, DisplayValueShown>(
+      session.reviewed_stream_display_values?.map((row) => [row.id, row]) ?? [],
+    );
+    for (const row of shown) values.set(row.id, { ...row });
+    session.reviewed_stream_display_values = [...values.values()];
+  }
+
   return {
     ok: true,
     result: {
@@ -757,6 +774,7 @@ export function approveAuthorization(input: {
     standingTerms: input.standingTerms,
     requester: session.requester,
     approvedReviewDigest: input.reviewDigest,
+    previousReviewDisplayValues: session.reviewed_stream_display_values ?? [],
     explicitAiTrainingConsent: input.explicitAiTrainingConsent,
     expiresAt: session.grant_expires_at,
     streamDescriptions: session.stream_descriptions,
