@@ -44,7 +44,7 @@ import {
   stop,
 } from "@pdpp/conformance-suite";
 import { mintOwnerToken, requireOwnerToken } from "./vana-ps-owner.ts";
-import type { LockedField, OwnerPage, PageReview } from "./vana-ps-page.ts";
+import type { LockedField, OwnerPage, OwnerScope, PageReview } from "./vana-ps-page.ts";
 import { accessModeOf, otherDisclosureWording, presentationFromPage, termsFromPage, VANA_DISCLOSURE_TEMPLATE } from "./vana-ps-page-read.ts";
 import { type OwnerChoices, ownerChoiceBody, ownerChoiceQuery } from "./vana-ps-adapter.ts";
 import { type VanaIdentityClients, vanaIdentityClientFor } from "./vana-registry-identity.ts";
@@ -348,20 +348,29 @@ function chosenDeclarationLabel(review: Json): Pick<AuthorizationReviewTerms, "d
 type RevisionTerms = NonNullable<Extract<OwnerSelectionResult, { readonly review: unknown }>["review"]["revision"]>;
 
 /**
- * Time terms on the exact served review revision. Unlike the presentation
- * mapper, this is a wire evidence decoder: do not fill a missing type or
- * bound from the declaration fixture or the request.
+ * Scope, time, purpose and retention terms on the exact served review revision (the review whose digest the owner
+ * approves). Unlike the presentation mapper, this is a wire evidence decoder: do not fill a missing member, type or
+ * bound from the declaration fixture, the request or a default.
  */
 export function servedSelectionRevision(review: Json, digest: string): RevisionTerms | undefined {
   if (!digest || review.review_digest !== digest) return undefined;
-  const streams = rows(object(review.data).streams).map(object);
+  const data = object(review.data);
+  const expiresAt = text(data.expires_at);
+  const streams = rows(data.streams).map(object);
   if (!streams.some((stream) => Object.hasOwn(stream, "time_constraint"))) return undefined;
   const received = [];
   for (const stream of streams) {
     const name = text(stream.name);
     if (name === undefined) return undefined;
+    const scope = {
+      name,
+      ...servedStrings(stream, "fields"),
+      ...servedStrings(stream, "instance_ids"),
+      ...servedStrings(stream, "required_fields"),
+      ...servedStrings(stream, "resources"),
+    };
     if (!Object.hasOwn(stream, "time_constraint")) {
-      received.push({ name });
+      received.push(scope);
       continue;
     }
     const { field, type, since, until } = object(stream.time_constraint);
@@ -372,7 +381,7 @@ export function servedSelectionRevision(review: Json, digest: string): RevisionT
       (since === undefined && until === undefined)
     ) return undefined;
     received.push({
-      name,
+      ...scope,
       time_constraint: {
         field,
         type,
@@ -381,7 +390,22 @@ export function servedSelectionRevision(review: Json, digest: string): RevisionT
       },
     });
   }
-  return { streams: received };
+  const requester = object(review.requester);
+  const policy = object(review.policy);
+  return {
+    streams: received,
+    ...(text(requester.client_id) ? { clientId: String(requester.client_id) } : {}),
+    ...(text(policy.purpose_code) ? { purposeCode: String(policy.purpose_code) } : {}),
+    ...(text(policy.purpose_description) ? { purposeDescription: String(policy.purpose_description) } : {}),
+    ...(policy.retention === undefined ? {} : { retention: policy.retention }),
+    ...(expiresAt === undefined ? {} : { expiresAt }),
+  };
+}
+
+/** A served member that is a list of strings, as served; absent or malformed stays absent. */
+function servedStrings(row: Json, member: string): Json {
+  const value = row[member];
+  return Array.isArray(value) && value.every((entry) => typeof entry === "string") ? { [member]: value } : {};
 }
 
 // null denotes a timed response without usable revision evidence. Keep it
@@ -609,6 +633,22 @@ const lockedReviews = new WeakMap<object, readonly LockedField[]>();
 const ownerPageReviews = new WeakMap<AuthorizationReview, PageReview>();
 
 /**
+ * What the owner's page approved, when that is a different review from the one the kit read before the owner's choice.
+ * The page fetches the review for the owner's narrowed choice when the owner decides, and sends that review's digest in its
+ * approval (ApprovalPageCapture.decisionDigest). Terms and revision read from the review the page fetched for that digest are
+ * what the owner approved; the review read before the choice still holds the un-narrowed terms.
+ */
+interface ApprovedPageReview {
+  readonly shown: AuthorizationReviewTerms;
+  /** Undefined when the approved review carries no time bound; null when it is timed but its revision is not usable evidence. */
+  readonly revisionTerms: RevisionTerms | null | undefined;
+}
+const approvedPageReviews = new WeakMap<AuthorizationReview, () => ApprovedPageReview | undefined>();
+
+const sameMembers = (a: readonly string[], b: readonly string[]): boolean =>
+  a.length === b.length && a.every((member) => b.includes(member));
+
+/**
  * The owner's review and decision. On the owner's page when the page can show the request, else on the JSON route.
  * The page's review is the one the suite reads and decides; the JSON route's review of the session the client's request
  * opened is read beside it, and any difference between the two is kept in pages/index.json.
@@ -779,6 +819,18 @@ function ownerReviewOrReturn(
     }
     rememberSelectionRevision(pageReviewResult, pageReview);
     ownerPageReviews.set(pageReviewResult, shownByPage);
+    approvedPageReviews.set(pageReviewResult, () => {
+      const envelope = shownByPage.approvedEnvelope;
+      const approved = object(envelope?.review ?? envelope?.recovery);
+      const approvedDigest = text(approved.review_digest);
+      if (approvedDigest === undefined || approvedDigest === digest) return undefined;
+      const { terms: approvedTerms } = termsFromPage(vanaReviewTerms(approved), observedPage);
+      const timedApproved = rows(object(approved.data).streams).some((row) => Object.hasOwn(object(row), "time_constraint"));
+      return {
+        shown: { ...approvedTerms, ...fromPage },
+        revisionTerms: timedApproved ? (servedSelectionRevision(approved, approvedDigest) ?? null) : undefined,
+      };
+    });
     return pageReviewResult;
   };
 }
@@ -1560,8 +1612,7 @@ export function vanaSelectionFixture(
               removedStreamOnPage = ownerPageReviews.has(narrowed) && Object.values(ownerChoice.streams ?? {}).some((stream) => stream === null);
             }
             const timed = timedSelectionRevisions.get(review);
-            return {
-              review: {
+            const out = {
                 get shown() { return shown; },
                 ...(reviewsWithoutExplanation.has(review) ? { openDisclosureExplanation: null } : {}),
                 // For timed reviews the page/model projection is not an
@@ -1597,11 +1648,28 @@ export function vanaSelectionFixture(
                     }).toString(),
                   });
                   const finalScope = removedStreamOnPage ? ownerPageReviews.get(review)?.approvalPage?.streams : undefined;
+                  // The review the page fetched and approved at the owner's click, when it is not the one read before the choice.
+                  const approvedByPage = approvedPageReviews.get(review)?.();
+                  const scoped = (base: AuthorizationReviewTerms, scope: OwnerScope): AuthorizationReviewTerms => ({
+                    ...base,
+                    // A served row stands in for the page's row only when the page's kept fields are exactly that row's fields.
+                    streams: scope.map((kept) => {
+                      const served = base.streams.find((row) => row.name === kept.name);
+                      return (served && sameMembers(served.fields, kept.fields) ? served : kept) as AuthorizationReviewTerms["streams"][number];
+                    }),
+                  });
                   if (removedStreamOnPage) {
                     if (finalScope === undefined) {
                       throw stop.fixture("recorded-approval-page-scope", "The final approved page's kept streams and checked fields were not completely observed.");
                     }
-                    shown = { ...shown, streams: finalScope };
+                    shown = scoped((approvedByPage?.shown ?? shown) as AuthorizationReviewTerms, finalScope);
+                  } else if (approvedByPage) {
+                    shown = approvedByPage.shown;
+                  }
+                  if (approvedByPage?.revisionTerms) {
+                    Object.assign(out, { revision: approvedByPage.revisionTerms });
+                  } else if (approvedByPage?.revisionTerms === null) {
+                    Reflect.deleteProperty(out, "revision");
                   }
                   const tokenBody: unknown = await token.clone().json().catch(() => undefined);
                   const tokenOutcome = await outcomeOf(token, {
@@ -1614,7 +1682,7 @@ export function vanaSelectionFixture(
                     if (finalScope === undefined) {
                       throw stop.fixture("recorded-approval-page-scope", "The final approved page's kept streams and checked fields were not completely observed.");
                     }
-                    shown = { ...shown, streams: finalScope };
+                    shown = scoped((approvedByPage?.shown ?? shown) as AuthorizationReviewTerms, finalScope);
                   }
                   const instanceBindings = await introspectedBindings(askedClientId, tokenBody);
                   // The ordinary refresh_token grant against the same token endpoint, for the same authorized grant (AS-51).
@@ -1644,8 +1712,8 @@ export function vanaSelectionFixture(
                     ...(refresh ? { refresh } : {}),
                   };
                 },
-              },
             };
+            return { review: out };
           };
         return {
           outcome,
