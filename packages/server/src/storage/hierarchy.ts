@@ -226,8 +226,8 @@ export function snapshotScopeFiles(
     directories.push(path);
   }
   for (const path of [
-    buildScopeDir(resolve(options.dataDir), scope),
-    buildScopeDir(join(resolve(options.dataDir), "blocks"), scope),
+    resolve(buildScopeDir(resolve(options.dataDir), scope)),
+    resolve(buildScopeDir(join(resolve(options.dataDir), "blocks"), scope)),
   ]) {
     for (
       let parent = dirname(path);

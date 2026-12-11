@@ -22,7 +22,7 @@ import {
 } from "./hierarchy.js";
 import type { VersionFence } from "@opendatalabs/personal-server-ts-core/ports";
 import { readFile, readdir, stat, unlink } from "node:fs/promises";
-import { join, relative } from "node:path";
+import { join, relative, resolve } from "node:path";
 import { DataFileEnvelopeSchema } from "@opendatalabs/vana-sdk/browser";
 import { IngestPersistedError } from "@opendatalabs/personal-server-ts-core/contracts";
 import { buildDataFilePath } from "@opendatalabs/personal-server-ts-core/storage/hierarchy";
@@ -183,8 +183,9 @@ export async function reindexLegacyDataFiles(
       if (!parsed.success) continue;
       const envelope = parsed.data;
       if (
-        buildDataFilePath(dataDir, envelope.scope, envelope.collectedAt) !==
-        path
+        resolve(
+          buildDataFilePath(dataDir, envelope.scope, envelope.collectedAt),
+        ) !== resolve(path)
       ) {
         continue;
       }
