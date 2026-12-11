@@ -23,6 +23,7 @@ import { DECLARATION_SELECTION_FIXTURE as SEEDS, SELECTION_FIXTURE as FIXTURE } 
 import type { DisposableTarget, SeededStream, TargetAdapter } from "@pdpp/conformance-suite";
 import { badStoreLoader } from "./vana-ps-bad-store.ts";
 import { launchVanaClockProcess, type VanaClockProcess } from "./vana-ps-clock-process.ts";
+import { editStoredGrant, withVersion } from "./vana-ps-stored-grant.ts";
 import { registerDisposable, unregisterDisposable } from "./vana-ps-operator-log.ts";
 import { VANA_RESOURCES_SOURCE_ID } from "./vana-ps-resources.ts";
 import { requireOwnerToken } from "./vana-ps-owner.ts";
@@ -33,6 +34,9 @@ type Fetch = typeof fetch;
 
 /** The case that damages the stopped server's stored authorization state and starts it again. */
 export const BAD_STATE_CASE = "AS-21a/authorization-family-invalid-persisted-state-fails-closed";
+
+/** The case that needs a token bound to a stored grant of a version this build does not support. */
+export const UNSUPPORTED_GRANT_VERSION_CASE = "RS-11/unsupported-grant-schema-version-rejected";
 
 /**
  * AS-22a, AS-22b and 5.R798-2 publish an accepted control and several refused or invalid declarations, so nothing they
@@ -95,6 +99,8 @@ export const DISPOSABLE_DECLARATION_CASES: ReadonlySet<string> = new Set([
 export const DISPOSABLE_OBSERVATION_CASES: ReadonlySet<string> = new Set([
   // Damaged or unsupported stored authorization state, made in the stopped server's own store file (vana-ps-bad-store.ts).
   BAD_STATE_CASE,
+  // A grant stored by a writer of another version, made in the stopped server's own store (vana-ps-stored-grant.ts).
+  UNSUPPORTED_GRANT_VERSION_CASE,
   // A stored value the product reports to the operator when a time-bounded read leaves its record out (Core 1512).
   "7.10-3/invalid-stored-time-operator-diagnostic",
   // The resource server re-resolves a bearer on each request. A token that expires in 100 s lets one real wait
@@ -331,6 +337,30 @@ export function withBadStoreLoader<A extends TargetAdapter>(adapter: A, proc: Pa
   });
 }
 
+/**
+ * `grantWithSchemaVersion` for the throwaway server. The two versions this build writes come from its ordinary routes (the
+ * adapter's own member). Any other version is a stored grant of a writer this build does not know: the grant is issued
+ * through the ordinary routes first, then the stopped server's stored document of it is given that version, with its integrity
+ * value rewritten to match as that writer would have left it, and the server is started again. The token the grant was
+ * issued with is the token returned; only the stored version differs from the control's.
+ */
+export function withUnsupportedGrantVersions<A extends TargetAdapter>(adapter: A, proc: Pick<VanaClockProcess, "restart">): A {
+  const own = adapter.grantWithSchemaVersion?.bind(adapter);
+  if (!own) return adapter;
+  const supported = new Set(["0.1.0", "0.2.0"]);
+  return Object.assign(adapter, {
+    grantWithSchemaVersion: async (version: string, request: Parameters<NonNullable<TargetAdapter["grantWithSchemaVersion"]>>[1]) => {
+      if (supported.has(version)) return own(version, request);
+      const issued = await own("0.1.0", request);
+      if (!issued) return null;
+      await proc.restart(async (stateDir) => {
+        editStoredGrant(stateDir, issued.grantId, withVersion(version), "sealed");
+      });
+      return issued;
+    },
+  });
+}
+
 export interface DisposableTargetOptions {
   readonly bootPath: string;
   /** The measured target's configuration file; the disposable server's adapter is built from the same one. */
@@ -438,6 +468,7 @@ export function vanaDisposableTarget(options: DisposableTargetOptions): Disposab
           PDPP_VANA_DISPOSABLE_SERVER: "1",
         });
         if (caseId === BAD_STATE_CASE) adapter = withBadStoreLoader(adapter, proc);
+        if (caseId === UNSUPPORTED_GRANT_VERSION_CASE) adapter = withUnsupportedGrantVersions(adapter, proc);
         const { streams } = (await adapter.setup()) as { streams: readonly SeededStream[] };
         const arrange =
           arrangement === "publish-note-view"
