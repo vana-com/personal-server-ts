@@ -22,6 +22,7 @@ import type { AuthorizationOwnerChoice, EnvelopeConsentFixture } from "@pdpp/con
 import { bindExchangeRecorder, CaseStop, type KeptExchange, recordProductExchange, stop } from "@pdpp/conformance-suite";
 import { isProductRoute, KeptByRequest, recordedOwnerDecision } from "./vana-ps-page-exchanges.ts";
 import type { PageObservation } from "./vana-ps-page-read.ts";
+import { completedApprovalGrant } from "./vana-ps-approved-grant.ts";
 import { type PageRender, renderInPage } from "./vana-ps-render.ts";
 
 type Json = Record<string, unknown>;
@@ -233,6 +234,8 @@ export interface PageReview {
   readonly approvalPage?: ApprovalPageCapture | undefined;
   /** The review the page approved, when the page fetched it at the owner's click and its digest matches the deciding request. */
   readonly approvedEnvelope?: Json | undefined;
+  /** Grant named by this run’s own approval response, only if it matches the callback. */
+  readonly completedGrantId?: string | undefined;
   /** Rendered immediately before the deciding click, for that same bound review. */
   readonly approvedHtml?: string | undefined;
   readonly decide: (decision: "approve" | "decline") => Promise<PageDecision>;
@@ -843,6 +846,8 @@ export class OwnerPage {
     let session: string | undefined;
     let authorizeRefusal: string | undefined;
     let decisionAnswer: { body: string; request: AnsweredRequest; status: number } | undefined;
+    const approvalAnswers: unknown[] = [];
+    let completedGrantId: string | undefined;
     /** What the Account route answered to the page's last approve or deny, whatever the status. */
     // Reviews the page has fetched and the ones whose body is read: an owner's choice makes the page fetch the review
     // the server resolves for it, and that review is the one the owner decides on.
@@ -890,6 +895,18 @@ export class OwnerPage {
             () => undefined
           )
         );
+      }
+      if (
+        decisionClicked &&
+        response.request().method() === "POST" &&
+        response.status() === 200 &&
+        ((url.origin === psOrigin && /^\/pdpp\/v1\/authorize\/[^/]+\/approve$/u.test(url.pathname)) ||
+          ([accountOrigin, pageOrigin].includes(url.origin) && /^\/api\/pdpp-consent\/[^/]+\/approve$/u.test(url.pathname)))
+      ) {
+        keeping.push(response.json().then(
+          (body) => approvalAnswers.push(body),
+          () => undefined
+        ));
       }
       // Only the routes the owner's decision goes through, not the page's scripts and styles.
       // The page itself is opened by the name Account's dev server uses for itself, which is not the name in the config.
@@ -1176,6 +1193,9 @@ export class OwnerPage {
         };
       }
       await Promise.race([Promise.allSettled(keeping), page.waitForTimeout(2000)]).catch(() => undefined);
+      if (decision === "approve" && ended.kind === "redirect") {
+        completedGrantId = completedApprovalGrant(approvalAnswers, ended.location);
+      }
       // The answers the ended decision rests on: the page's own approve or deny request, and a refused review fetch.
       keptFor.decides(decisionPage);
       landedExchange?.decides();
@@ -1214,6 +1234,7 @@ export class OwnerPage {
       review: {
         decide,
         get approvalPage() { return approvalPage; },
+        get completedGrantId() { return completedGrantId; },
         get approvedHtml() {
           const digest = approvalPage?.decisionDigest;
           return digest !== undefined && digest === approvalPage?.reviewDigest ? approvalHtml : undefined;

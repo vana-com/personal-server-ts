@@ -35,7 +35,7 @@ import {
   stop,
 } from "@pdpp/conformance-suite";
 import { submitDeclarationDocumentTo } from "./vana-s-held6.ts";
-import { vanaTimeRevision } from "./vana-ps-decl-ops.ts";
+import { vanaStreamWithdrawal, vanaTimeRevision } from "./vana-ps-decl-ops.ts";
 import { type DisposableResources, mintNarrowOwner, WRVA_EQUIVALENT_VIEW } from "./vana-wrva.ts";
 import { W4_OWNER_VIEW, vanaViewRevision, w4OwnerViews } from "./vana-w4-build-a.ts";
 import { vanaOwnerOrder, vanaOwnerQueryViews } from "./vana-ps-owner-query.ts";
@@ -541,6 +541,13 @@ export function vanaResources(config: VanaResourcesConfig, http: Fetch = fetch):
       )
     : undefined;
 
+  const streamWithdrawal = config.operatorToken
+    ? vanaStreamWithdrawal(
+        { baseUrl: base, http, operatorToken: config.operatorToken },
+        () => vanaResourcesDeclaration(sourceId)
+      )
+    : undefined;
+
   // Records the product acknowledged (accepted, or already held; none rejected) in the latest reseed.
   const acknowledgedSeed = new Set<string>();
   const reseed = async (): Promise<void> => {
@@ -549,6 +556,7 @@ export function vanaResources(config: VanaResourcesConfig, http: Fetch = fetch):
     await timeRevision?.restore();
     presetSelections.clear();
     await viewRevision?.restore();
+    await streamWithdrawal?.restore();
     await freshOwner();
     const seeded = need(data, "The fixture seeded");
     const secondRecord = seeded
@@ -1082,6 +1090,7 @@ export function vanaResources(config: VanaResourcesConfig, http: Fetch = fetch):
             grant(need(presetSelections.get(name), "An acknowledged preset publication"), name),
         }
       : {}),
+    ...(streamWithdrawal ? { withdrawStream: streamWithdrawal.withdraw } : {}),
     get fixture() {
       const seeded = need(data, "The fixture seeded");
       const ownerExportRecords = vanaOwnerExportRecords(

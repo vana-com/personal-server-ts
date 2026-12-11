@@ -45,7 +45,10 @@
 // does-not-apply. Items go to DIR/declarations.json, next to statements.json, with their own payload: statement signing and
 // verification are unchanged. A changed build, Account or configuration voids them like statements.
 //
-//   node conformance/scripts/sign-statements.mjs --verify-declarations SIGNEDDIR --run RUNDIR
+// A declaration item closes only tests the pinned suite ties to its feature (scripts/declaration-ties.mjs) and none the run recorded
+// a pass or fail for. One test that fails either check refuses the whole signing step: it lists each such test and signs nothing.
+//
+//   node conformance/scripts/sign-statements.mjs --verify-declarations SIGNEDDIR --run RUNDIR [--suite DIR]
 //
 // prints {"<test id>": "<feature>", ...} for every test closed by a validly signed item for that run's pins, and {} when
 // nothing is (unsigned, void, expired, tampered). The reason for each refused item goes to stderr.
@@ -69,6 +72,7 @@ import { homedir, tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
+import { loadTestRecords, tieRefusals } from "./declaration-ties.mjs";
 
 const DEFAULT_PARTY = "Vana Foundation";
 const DRY_RUN_SIGNER = "DRY RUN throwaway key, not a signature";
@@ -166,7 +170,61 @@ function readyDeclarations(declarationsDir) {
  * An item closes its tests only when it is a declaration, its subject digest is the run's pins, the trust root lists its signer
  * for the party of record, its signature holds over every field, and it has not expired.
  */
-export function checkDeclarations({ items, subject, trustRoot, pins, now }) {
+/** Case ids a run recorded a pass or fail for, as `legacy:<id>` and `family:<id>` (the test ids a declaration lists). */
+export function observedDeclarationCaseIds(report, assessment) {
+  const seen = new Set();
+  const decided = (row) => row?.outcome === "pass" || row?.outcome === "fail";
+  const decision = (row) => decided(row) || Object.values(row?.byRecord ?? {}).some(decided);
+  const add = (kind, id) => {
+    if (typeof id === "string" && id.length > 0) seen.add(`${kind}:${id}`);
+  };
+  for (const row of [...(report?.clauseCases ?? []), ...(report?.requirements ?? []).flatMap((requirement) => requirement.cases ?? [])]) {
+    if (decision(row)) add("legacy", row.caseId);
+  }
+  for (const row of [...(assessment?.required ?? []), ...(assessment?.should ?? []), ...(assessment?.may ?? [])]) {
+    if (!decision(row)) continue;
+    if (row.legacy?.caseId !== undefined) {
+      add("legacy", row.legacy.caseId);
+      continue;
+    }
+    // A family assertion over several records is `<case id>@<record id>`; the test id is the case id.
+    const suffix = typeof row.requirement?.id === "string" ? `@${row.requirement.id}` : null;
+    add("family", typeof row.caseId === "string" && suffix && row.caseId.endsWith(suffix) ? row.caseId.slice(0, -suffix.length) : row.caseId);
+  }
+  return seen;
+}
+
+/** The case ids any of these runs (shards) recorded a pass or fail for. */
+function runObservedCases(runDirs) {
+  const observed = new Set();
+  for (const dir of runDirs) {
+    const report = join(dir, "report.json");
+    const assessment = join(dir, "assessment.json");
+    const ids = observedDeclarationCaseIds(existsSync(report) ? readJson(report) : null, existsSync(assessment) ? readJson(assessment) : null);
+    for (const id of ids) observed.add(id);
+  }
+  return observed;
+}
+
+/**
+ * Why a declaration may not close some of its tests, as [{ test, reason }]. A signed row never replaces what a run recorded
+ * (a pass or a fail stays), and closes only a test the pinned suite ties to the row's feature (declaration-ties.mjs).
+ * `testRecords` is `loadTestRecords`' Map; without it nothing can be tied, so every test is refused.
+ */
+export function declarationRefusals(item, { observedCaseIds = new Set(), testRecords }) {
+  const tests = [...new Set(item.testIds)].sort();
+  const refusals = new Map();
+  for (const test of tests) if (observedCaseIds.has(test)) refusals.set(test, `the run recorded a pass or fail for it; a declaration never replaces that`);
+  const tied = testRecords
+    ? tieRefusals({ feature: item.feature, testIds: tests }, testRecords)
+    : tests.map((test) => ({ test, reason: "the suite was not loaded, so the test cannot be tied to the feature" }));
+  for (const { test, reason } of tied) if (!refusals.has(test)) refusals.set(test, reason);
+  return [...refusals].map(([test, reason]) => ({ test, reason }));
+}
+
+const refusalText = (refusals) => refusals.map(({ test, reason }) => `${test} (${reason})`).join("; ");
+
+export function checkDeclarations({ items, subject, trustRoot, pins, now, observedCaseIds = new Set(), testRecords }) {
   const closed = {};
   const refused = [];
   const refuse = (feature, reason) => refused.push({ feature: String(feature), reason });
@@ -212,18 +270,30 @@ export function checkDeclarations({ items, subject, trustRoot, pins, now }) {
       refuse(feature, "bad signature (text, evidence, Core line or test list changed after signing)");
       continue;
     }
+    const refusals = declarationRefusals(item, { observedCaseIds, testRecords });
+    if (refusals.length > 0) {
+      refuse(feature, `the row is refused because ${refusals.length} of its ${item.testIds.length} test(s) cannot be closed by it: ${refusalText(refusals)}`);
+      continue;
+    }
     for (const id of item.testIds) closed[id] ??= feature;
   }
   return { closed, refused };
 }
 
 /** The --verify-declarations command: JSON on stdout, reasons on stderr. Exit 0 always, so a tally reads only the JSON. */
-function verifyDeclarationsCommand({ options, out, err }) {
+async function verifyDeclarationsCommand({ options, env, out, err }) {
   const signedDir = resolve(options["verify-declarations"]);
   const runDirs = expandRunDirs((options.run ?? []).map((dir) => resolve(dir)));
   if (runDirs.length === 0) throw new UsageError("--verify-declarations needs --run RUNDIR.");
   const { pins } = readPins(runDirs);
   const file = join(signedDir, "declarations.json");
+  // The suite that ties each test to its feature: --suite, PDPP_SUITE_DIR, or the one the run recorded. Without it nothing is tied.
+  let testRecords;
+  try {
+    testRecords = await loadTestRecords(loadSuite(resolveSuite(options, env, runDirs)));
+  } catch (error) {
+    err.write(`tests cannot be tied to features, so no declaration closes anything: ${error.message}\n`);
+  }
   let result = { closed: {}, refused: [] };
   if (existsSync(file) && existsSync(join(signedDir, "subject.json")) && existsSync(join(signedDir, "trust-root.json"))) {
     try {
@@ -235,6 +305,8 @@ function verifyDeclarationsCommand({ options, out, err }) {
         trustRoot: readJson(join(signedDir, "trust-root.json")),
         pins,
         now: options.now ? new Date(options.now) : new Date(),
+        observedCaseIds: runObservedCases(runDirs),
+        testRecords,
       });
     } catch (error) {
       err.write(`declarations in ${signedDir} are unreadable: ${error.message}\n`);
@@ -534,7 +606,7 @@ export async function main(argv, io = {}) {
   const days = Number(options.days ?? "90");
   if (!(days > 0 && days <= 365)) throw new UsageError("--days must be above 0 and at most 365.");
 
-  if (options["verify-declarations"] !== undefined) return verifyDeclarationsCommand({ options, out, err });
+  if (options["verify-declarations"] !== undefined) return await verifyDeclarationsCommand({ options, env, out, err });
 
   // 1. The pins the run wrote. Several runs (shards) must agree.
   const { pins } = readPins(runDirs);
@@ -553,6 +625,19 @@ export async function main(argv, io = {}) {
   const declarationsDir = resolve(options.declarations ?? join(dirname(new URL(import.meta.url).pathname), "..", "statements", "declarations"));
   const { items: declarations, notReady: declarationsNotReady } = readyDeclarations(declarationsDir);
   const notReadyText = (counts) => Object.entries(counts).map(([status, count]) => `${count} ${status}`).join(", ") || "none";
+  // A declaration is signed only if every test it lists is one the pinned suite ties to its feature and no run recorded a pass
+  // or fail for it. One refused test refuses the signing step: nothing is shown, signed or written.
+  const observedCaseIds = runObservedCases(runDirs);
+  const testRecords = await loadTestRecords(load);
+  const refusedDeclarations = declarations.map((item) => ({ item, refusals: declarationRefusals(item, { observedCaseIds, testRecords }) })).filter(({ refusals }) => refusals.length > 0);
+  if (refusedDeclarations.length > 0) {
+    out.write(`Not signing: ${refusedDeclarations.length} of ${declarations.length} declaration item(s) list a test they may not close.\n`);
+    for (const { item, refusals } of refusedDeclarations) {
+      out.write(`NOT SIGNED declaration ${item.feature}: ${refusals.length} of ${item.testIds.length} test(s) refused\n${refusals.map(({ test, reason }) => `  ${test}: ${reason}\n`).join("")}`);
+    }
+    out.write("Fix the declaration rows (or the suite pin), then run this again. Nothing was signed and nothing was written.\n");
+    return 1;
+  }
   out.write(
     `Run ${runDirs.join(", ")}\nPins: Personal Server ${pins.artifactSha256[0].slice(0, 12)}, Account ${pins.artifactSha256[1].slice(0, 12)}, configuration ${pins.configSha256.slice(0, 12)}\n` +
       `${slots.length} statement(s) ready to review. Not ready: ${notReadyText(notReady)}.\n` +
@@ -767,7 +852,7 @@ export async function main(argv, io = {}) {
       }
 
       // 6. The suite's own screening, on the run's report when there is one.
-      return await verify({ out, suiteLoad: load, publish, attestation, runDirs, outDir, statements, declared, pins, subject, trustRoot, now: options.now ? new Date(options.now) : new Date(), dryRun });
+      return await verify({ out, suiteLoad: load, publish, attestation, runDirs, outDir, statements, declared, pins, subject, trustRoot, now: options.now ? new Date(options.now) : new Date(), dryRun, testRecords });
     } finally {
       if (throwawayDir) rmSync(throwawayDir, { recursive: true, force: true });
     }
@@ -776,7 +861,7 @@ export async function main(argv, io = {}) {
   }
 }
 
-async function verify({ out, suiteLoad, publish, attestation, runDirs, outDir, statements, declared, pins, subject, trustRoot, now, dryRun }) {
+async function verify({ out, suiteLoad, publish, attestation, runDirs, outDir, statements, declared, pins, subject, trustRoot, now, dryRun, testRecords }) {
   const context = publish.buildAttestationContext({ now, subject, trustRoot });
   const parsed = publish.readStatements(statements);
   const ids = [...new Set(parsed.flatMap(({ requirementIds }) => requirementIds))];
@@ -824,7 +909,7 @@ async function verify({ out, suiteLoad, publish, attestation, runDirs, outDir, s
   );
   const open = ids.filter((id) => !closed.has(id));
   if (open.length > 0) out.write(`Not closed: ${open.join(", ")}\n`);
-  const declarationCheck = checkDeclarations({ items: declared, subject, trustRoot, pins, now });
+  const declarationCheck = checkDeclarations({ items: declared, subject, trustRoot, pins, now, observedCaseIds: runObservedCases(runDirs), testRecords });
   out.write(
     `\nDeclaration items checked the way the tally checks them: ${declared.length - declarationCheck.refused.length} of ${declared.length} valid, closing ${Object.keys(declarationCheck.closed).length} test(s) as does-not-apply. A declaration is never a pass and changes no measured result.\n`,
   );

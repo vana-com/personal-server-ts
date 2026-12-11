@@ -10,7 +10,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { ProductAnswer } from "@pdpp/conformance-suite";
-import { stageSingleUseCode, storeSnapshotMembers } from "../src/vana-ps-store-restore-hook.ts";
+import { stageAuthorizationCode, stageSingleUseCode, storeSnapshotMembers } from "../src/vana-ps-store-restore-hook.ts";
 
 async function stoppedServer() {
   const dir = await mkdtemp(join(tmpdir(), "pdpp-hook-h2-test-"));
@@ -214,4 +214,41 @@ test("a second redemption after a restore is judged after the owner's recovery; 
   } finally {
     globalThis.fetch = realFetch;
   }
+});
+
+const approvalAnswers = (grant: unknown) => ({
+  "/pdpp/v1/authorize": { status: 201, body: { session_id: "s" } },
+  "/pdpp/v1/authorize/{s}/review": { status: 200, body: { review: { review_digest: "d" } } },
+  "/pdpp/v1/authorize/{s}/approve": {
+    status: 200,
+    body: { redirect_uri: "https://example.invalid/cb?code=abc", ...(grant === undefined ? {} : { grant_id: grant }) },
+  },
+  "/pdpp/v1/token": { status: 200, body: { access_token: "t" } },
+});
+
+test("a staged authorization code names the grant its approval created, and the exchange is the ordinary one", async () => {
+  await scripted(approvalAnswers("g-1"), async () => {
+    const staged = await stageAuthorizationCode(deps(() => Promise.resolve("owner")))();
+    assert.ok(staged);
+    assert.equal(staged.grantId, "g-1");
+    assert.equal((await staged.attempt()).status, 200);
+  });
+  assert.equal(await stageAuthorizationCode(deps(() => Promise.resolve(null)))(), null);
+});
+
+test("an approval that names no grant stages nothing; a code past its age is not exchanged", async () => {
+  await scripted(approvalAnswers(undefined), async () => {
+    assert.equal(await stageAuthorizationCode(deps(() => Promise.resolve("owner")))(), null);
+  });
+  const realNow = Date.now;
+  await scripted(approvalAnswers("g-2"), async () => {
+    const staged = await stageAuthorizationCode(deps(() => Promise.resolve("owner")))();
+    assert.ok(staged);
+    Date.now = () => realNow() + 50_000;
+    try {
+      await assert.rejects(staged.attempt(), /too old to be exchanged/u);
+    } finally {
+      Date.now = realNow;
+    }
+  });
 });
