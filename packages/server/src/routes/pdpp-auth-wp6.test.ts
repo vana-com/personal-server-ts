@@ -365,9 +365,8 @@ describe("AS item 25 — a confidential client revokes with current client authe
       authorization: basic(),
     });
     expect(res.status).toBe(200);
-    return (
-      (await res.json()) as { grants: Array<Record<string, unknown>> }
-    ).grants[0];
+    return ((await res.json()) as { grants: Array<Record<string, unknown>> })
+      .grants[0];
   }
 
   it("records delete for a superseded refresh token when the client authenticates with HTTP Basic", async () => {
