@@ -497,6 +497,14 @@ function observeInPage(): PageObservation {
   const firstView = [...(review?.querySelectorAll("p") ?? [])]
     .map((paragraph) => text(paragraph))
     .find((line) => line?.startsWith("The app may keep copies"));
+  const streamNecessity: Record<string, string> = {};
+  for (const element of document.querySelectorAll('[data-testid^="pdpp-stream-necessity-"]')) {
+    const id = element.getAttribute("data-testid") ?? "";
+    const label = text(element);
+    if (label) {
+      streamNecessity[id.slice("pdpp-stream-necessity-".length)] = label;
+    }
+  }
   const timeExplanations: Record<string, string> = {};
   for (const element of document.querySelectorAll('[data-testid^="pdpp-stream-time-"]')) {
     const id = element.getAttribute("data-testid") ?? "";
@@ -549,6 +557,7 @@ function observeInPage(): PageObservation {
         ? { direction: name.getAttribute("dir"), language: name.getAttribute("lang"), text: text(name) as string }
         : null;
     })(),
+    streamNecessity,
     timeExplanations,
     trust: { state: trust?.getAttribute("data-trust") ?? null, text: text(trust) },
   };

@@ -52,6 +52,8 @@ export interface PageObservation {
   } | null;
   /** The explanation the page gives for each stream's time bound, by stream. */
   readonly timeExplanations: Readonly<Record<string, string>>;
+  /** The label the page shows on each stream row of the choice step ("Optional" or "Required"), by stream. Absent when shown on no row. */
+  readonly streamNecessity?: Readonly<Record<string, string>>;
   /** The trust badge: its state and its text. */
   readonly trust: { readonly state: string | null; readonly text: string | null };
 }
