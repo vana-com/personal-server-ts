@@ -1,0 +1,13 @@
+{
+  "feature": "packages",
+  "whatItIs": "One app credential covers several grants (a grant package), or one request is expanded into several grants.",
+  "answer": "Vana's Personal Server does not offer packages on this deployment",
+  "evidence": "packages/core/src/pdpp-http/pdpp-auth.ts:1118–1127 refuses more than one authorization_details entry. The requester reports pairwf-12112127, AS-24, observed that refusal (7.0-1 and 7.0-2); the raw run is not in this grant. An ordinary request refusal by itself does not establish the absence of package credential issuance or refresh. The pinned signing guard requires a suite-provided case tie; the currently linked general grant duties have unconditional triggers.",
+  "core": "1987: the optional extended access profile defines grant packages. 1423: for a credential that a companion binding defines to cover several grants.",
+  "tests": [
+    "legacy:AS-32/package-token-result-contains-distinct-immutable-grants",
+    "legacy:AS-32/package-refresh-preserves-distinct-immutable-grants"
+  ],
+  "evidenceMethod": "declaration",
+  "status": "blocked"
+}
