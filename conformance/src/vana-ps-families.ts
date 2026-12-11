@@ -814,9 +814,34 @@ function ownerReviewOrReturn(
   ): Promise<AuthorizationReview | Response | null> => {
     const entrySession = sessionOf(new URL(location));
     const opened = sessions.get(entrySession);
+    /**
+     * A client's browser that the server's refusal stopped on Account's review step has one way on: the page's own "Return
+     * to the app" sends /deny for the session, and the deny's redirect is the client's callback. This makes that same
+     * call on Account's route, for a caller that follows the refusal; any other answer is the caller's to see.
+     */
+    const denyRefused = async (error: unknown): Promise<Response> => {
+      if (!(error instanceof ProductAnswer && error.member === "authorization.review" && error.status >= 400 && error.status < 500)) {
+        throw error;
+      }
+      const reviewUrl = new URL(location);
+      const reviewedSource = sessions.get(entrySession)?.source ?? config.sourceId;
+      return await http(`${reviewUrl.href.replace(REVIEW_SUFFIX, "")}/deny`, {
+        method: "POST",
+        headers: {
+          ...ownerHeadersFor(reviewUrl, config.account, await ownerBearer(config, http, reviewedSource)),
+          "content-type": "application/json",
+        },
+        redirect: "manual",
+        body: JSON.stringify({}),
+      }).then(asRedirect);
+    };
     const page = config.page;
     if (!(page && opened)) {
-      return json(location, choice);
+      if (!followRefusal) {
+        return json(location, choice);
+      }
+      // No page to click on: the same deny the page's "Return to the app" sends, made without the page.
+      return json(location, choice).catch(denyRefused);
     }
     const outcome = await page.open(opened.parameters, choice, followRefusal, lockedIsOutcome, routeWhenNotOffered);
     if (outcome.kind === "unreachable") {
@@ -825,7 +850,12 @@ function ownerReviewOrReturn(
         return new Response(null, { status: 302, headers: { location: outcome.returned } });
       }
       page.note({ path: "json-fallback", entrySession, reason: outcome.reason });
-      const viaRoute = await json(location, choice);
+      // The page could not show the request (a disposable server is not the one Account lists for the owner), so the
+      // refusal is read and the session ended on Account's own routes, the ones the page would call.
+      const viaRoute = followRefusal ? await json(location, choice).catch(denyRefused) : await json(location, choice);
+      if (viaRoute instanceof Response) {
+        return viaRoute;
+      }
       // Account's refusal of the pushed request is kept beside the JSON route's review, so each entry is judged apart.
       return viaRoute && outcome.pushRefusal
         ? { ...viaRoute, entryRefusals: [{ entry: ACCOUNT_PUSH_ENTRY, ...outcome.pushRefusal }] }
