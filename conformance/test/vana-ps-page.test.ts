@@ -369,3 +369,17 @@ it("counts a stream's page text as declaration text only when it is a display va
     { member: "streams[contacts].display.detail", language: null, text: "Names and handles" },
   ]);
 });
+
+it("reads a kept stream's fields from the review's statement when the page shows no narrowing controls", () => {
+  const row = (id: string, shown: { id: string; text: string }[]) => ({
+    getClientRects: () => [1],
+    getAttribute: (key: string) => (key === "data-testid" ? id : null),
+    querySelectorAll: () => shown.map(({ id: testid, text }) => ({ getAttribute: (key: string) => (key === "data-testid" ? testid : null), textContent: text })),
+  });
+  const kept = row("pdpp-stream-row-items", [{ id: "pdpp-stream-fields-items", text: "Fields: title, id" }]);
+  assert.deepEqual(readOwnerScope({ querySelectorAll: () => [kept] }), [{ name: "items", fields: ["title", "id"] }]);
+  const none = row("pdpp-stream-row-items", []);
+  assert.equal(readOwnerScope({ querySelectorAll: () => [none] }), null);
+  const repeated = row("pdpp-stream-row-items", [{ id: "pdpp-stream-fields-items", text: "Fields: id, id" }]);
+  assert.equal(readOwnerScope({ querySelectorAll: () => [repeated] }), null);
+});

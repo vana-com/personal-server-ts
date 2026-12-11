@@ -163,7 +163,17 @@ export function readOwnerScopeResult(
     }
     if (declined !== null && declined !== "false") return { fault: `${name} has an unreadable declined mark (${declined})` };
     const container = descendants.find((element) => element.getAttribute("data-testid") === `pdpp-fields-${name}`);
-    if (!container) return { fault: `${name} is kept and the page shows no field list for it` };
+    if (!container) {
+      // A review the owner reads without the narrowing controls states each kept stream's fields as text: "Fields: a, b".
+      const stated = /^Fields:\s*(?<list>.+)$/u.exec(
+        (descendants.find((element) => element.getAttribute("data-testid") === `pdpp-stream-fields-${name}`)?.textContent ?? "").trim()
+      )?.groups?.list;
+      if (stated === undefined) return { fault: `${name} is kept and the page shows no field list for it` };
+      const listed = stated.split(",").map((field) => field.trim());
+      if (listed.some((field) => !field) || new Set(listed).size !== listed.length) return { fault: `the stated fields of ${name} are unnamed or repeated` };
+      streams.push({ name, fields: listed });
+      continue;
+    }
     if (!container.getClientRects().length) return { fault: `the field list of ${name} is not visible` };
     const fieldPrefix = `pdpp-field-${name}-`;
     const controls: Element[] = [...container.querySelectorAll('input[type="checkbox"][data-testid]')]
