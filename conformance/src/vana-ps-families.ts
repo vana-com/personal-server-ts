@@ -1709,6 +1709,9 @@ export function vanaSelectionFixture(
     };
     return {
       clientId: config.clientId,
+      // The kit's synthetic client is a redirect target the run listens on: it has no screen of its own, so it offers
+      // no deletion inside the client. The Personal Server has no client field or route that says otherwise.
+      clientOffersDeletion: false,
       declarationAcceptance: VANA_DECLARATION_ACCEPTANCE,
       identityClient: async (state) => vanaIdentityClientFor(config, state),
       disclosureTemplate: VANA_DISCLOSURE_TEMPLATE,
@@ -2073,6 +2076,7 @@ export function vanaFamiliesWithSetup(
         ...(config.artifactDir ? { artifactDir: config.artifactDir } : {}),
         purposeCode: config.purposeCode,
         redirectUri: config.redirectUri,
+        retainedDisplay: (grantId) => readRetainedDisplay(config, http, { grantId, sourceId: FIXTURE.source }),
         review: ownerReview(config, http, sessions),
         reviewLocation: (sessionId) => reviewLocation(config, sessionId),
         sessions,
