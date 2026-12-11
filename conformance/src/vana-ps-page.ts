@@ -176,6 +176,8 @@ function reviewDigestOf(value: unknown): string | undefined {
 
 export interface PageReview {
   readonly approvalPage?: ApprovalPageCapture | undefined;
+  /** The review the page approved, when the page fetched it at the owner's click and its digest matches the deciding request. */
+  readonly approvedEnvelope?: Json | undefined;
   readonly decide: (decision: "approve" | "decline") => Promise<PageDecision>;
   /** The review the page fetched from the server for its own session, as the page received it. */
   readonly envelope: Json;
@@ -765,6 +767,8 @@ export class OwnerPage {
     });
     const page = await context.newPage();
     let envelope: Json | undefined;
+    // Every review the page fetched for its session, in order: the one it fetches when the owner decides is the one it approves.
+    const seenReviews: Json[] = [];
     let session: string | undefined;
     let authorizeRefusal: string | undefined;
     let decisionAnswer: { body: string; request: AnsweredRequest; status: number } | undefined;
@@ -868,6 +872,7 @@ export class OwnerPage {
         void response.json().then((body) => {
           readReview = response.request();
           envelope = (body ?? {}) as Json;
+          seenReviews.push(envelope);
           reviewsRead += 1;
         });
       }
@@ -1133,6 +1138,11 @@ export class OwnerPage {
       review: {
         decide,
         get approvalPage() { return approvalPage; },
+        /** The review the page fetched and approved at the owner's click, matched by the digest in its deciding request. */
+        get approvedEnvelope() {
+          const digest = approvalPage?.decisionDigest;
+          return digest === undefined ? undefined : seenReviews.find((seen) => reviewDigestOf(seen.review ?? seen.recovery) === digest);
+        },
         envelope,
         html,
         observed,
