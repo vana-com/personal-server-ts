@@ -1,0 +1,34 @@
+{
+  "_slot": {
+    "recordId": "AS-21a",
+    "status": "ready",
+    "reason": "Drafted from product code for record AS-21a; second read pending.",
+    "evidenceMethod": "signed-statement",
+    "role": "authorization-server",
+    "level": null,
+    "coreLine": 2537,
+    "coreText": "Rejects unsupported persisted authorization state before introspection or request handling.",
+    "sourceDraft": "dalan conf-stmt-slot-persist-1211 (dot) at kit 1145f20e2",
+    "reviewState": "draft; second read pending. packages/core/src/pdpp/auth-state.ts:572-586; packages/core/src/pdpp/tokens.ts:111-123,299,489",
+    "candidateDrafts": [],
+    "note": "Set status to ready and fill statement only from a reviewed draft. sign.mts signs nothing else.",
+    "filledBy": {
+      "signer": "sign.mts --signer (Tim's chosen signer name; never preset)",
+      "issuedAt": "sign.mts at signing time",
+      "expiresAt": "sign.mts --days after issuedAt",
+      "subjectSha256": "sign.mts: subjectSha256({party,artifactSha256,configSha256}) from --party-id, --artifact, --config-sha256",
+      "signature": "sign.mts --key: Ed25519 over statementPayload, base64"
+    },
+    "verdict": "DRAFT"
+  },
+  "kind": "self-signed",
+  "requirementIds": [
+    "AS-21a"
+  ],
+  "signer": "<FILLED_BY sign.mts --signer>",
+  "statement": "Before we answer introspection or any token route, we check the persisted state it relies on. An unsupported store version stops the server from opening, and a grant with an unsupported version or shape, unreadable consent evidence, or a token whose refresh-family record is missing or belongs to another grant is answered as inactive or refused. Tests: packages/core/src/pdpp/persisted-reader-fail-closed.test.ts (family:AS-21a/authorization-family-invalid-persisted-state-fails-closed: \"refuses a token whose refresh family record is unreadable\", \"does not start with an anchor whose members it cannot interpret\") and packages/core/src/pdpp/persisted-unknown-version.test.ts.",
+  "issuedAt": "<FILLED_BY sign.mts>",
+  "expiresAt": "<FILLED_BY sign.mts>",
+  "subjectSha256": "<FILLED_BY sign.mts>",
+  "signature": "<FILLED_BY sign.mts>"
+}
