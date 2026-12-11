@@ -44,6 +44,7 @@ import {
 import { withClientReferenceLegs } from "./vana-fan-f07.ts";
 import { VANA_SEED_SOURCE_ID, vanaSeedFixtures, vanaSeedKit } from "./vana-ps-seed-fixtures.ts";
 import { vanaProjectionMeaningFixture, withMinimumRefusal } from "./vana-ps-selection-s4.ts";
+import { createRetrievalCanary, withRetrievalCanary } from "./vana-ps-retrieval-canary.ts";
 import { vanaDisposableTarget } from "./vana-ps-disposable.ts";
 import { vanaSecondOwnerServer } from "./vana-ps-second-owner.ts";
 import { vanaViewHooks } from "./vana-ps-views.ts";
@@ -407,7 +408,10 @@ export function createVanaTarget(configPath: string, env: NodeJS.ProcessEnv = pr
     ),
     passiveOperatorEvidence: passive.read,
     recordOperatorFixture: withTimeBoundGrant(recordOperator, blobhttp),
-    selectionFixture: withBoundsSentenceWording(withMinimumRefusal(selectionWithTraces, { sourceId: config.sourceId })),
+    selectionFixture: withRetrievalCanary(
+      withBoundsSentenceWording(withMinimumRefusal(selectionWithTraces, { sourceId: config.sourceId })),
+      createRetrievalCanary({ baseUrl: config.baseUrl })
+    ),
     // The preset the launcher declares on the deployment's source (scripts/vana-target.sh, spotify.json).
     selectionPresetForControl: "basic",
     setup: async () => {
