@@ -32,7 +32,7 @@ export interface OpenPdppAuthStoreOptions {
    * owner-only (0600) when absent; null disables the file.
    */
   pairwiseKeyPath?: string | null;
-  onMissingGrantSeals?: (count: number) => void;
+  onUnverifiableActiveGrants?: (count: number) => void;
 }
 
 /**
@@ -108,8 +108,8 @@ export function openPdppAuthStore(
               options.pairwiseKeyPath ?? `${dbPath}.pairwise-key`,
             );
   return initializePdppAuthStore(db, {
-    ...(options.onMissingGrantSeals && {
-      onMissingGrantSeals: options.onMissingGrantSeals,
+    ...(options.onUnverifiableActiveGrants && {
+      onUnverifiableActiveGrants: options.onUnverifiableActiveGrants,
     }),
     ...(pairwiseKey && { pairwiseKey }),
     ...(anchorPath && {

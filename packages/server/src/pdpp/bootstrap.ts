@@ -222,10 +222,10 @@ export async function createPdppAuthDeps(
   let store;
   try {
     store = openPdppAuthStore(join(options.storageRoot, "pdpp-auth.db"), {
-      onMissingGrantSeals: (count) =>
+      onUnverifiableActiveGrants: (count) =>
         logger.warn(
           { count },
-          "Some approved apps have unavailable access because their saved approvals are missing integrity records. No approvals were repaired.",
+          "Some approved apps have unavailable access because their saved approvals cannot be verified. No approvals were repaired.",
         ),
     });
   } catch (err) {

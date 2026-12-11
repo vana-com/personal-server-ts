@@ -316,6 +316,30 @@ function grantFromRow(row: GrantRow): { grant: Grant; unreadable: boolean } {
   };
 }
 
+/** The same seal and row identity check applies to reads and startup diagnostics. */
+function verifiedGrantFromRow(
+  row: GrantRow,
+): ReturnType<typeof grantFromRow> | null {
+  if (
+    !row.grant_integrity ||
+    sha256Hex(row.grant_json) !== row.grant_integrity
+  ) {
+    return null;
+  }
+  const parsed = grantFromRow(row);
+  return parsed.grant.grant_id === row.grant_id ? parsed : null;
+}
+
+function grantStatusAt(
+  revokedAt: string | null,
+  expiresAt: string | null,
+  now: Date,
+): GrantStatus {
+  if (revokedAt) return "revoked";
+  if (expiresAt && Date.parse(expiresAt) <= now.getTime()) return "expired";
+  return "active";
+}
+
 /** A grant with each stream's instance ids replaced through `handles`. */
 export function translateGrantInstances(
   grant: Grant,
@@ -498,8 +522,8 @@ export function initializePdppAuthStore(
   options: {
     anchor?: { path: string; io: AnchorIo };
     pendingJournal?: { path: string; io: PendingJournalIo };
-    /** Startup diagnostic only. An existing unsealed grant stays refused. */
-    onMissingGrantSeals?: (count: number) => void;
+    /** Startup diagnostic only. No unverified grant is repaired or accepted. */
+    onUnverifiableActiveGrants?: (count: number) => void;
     /**
      * 32-byte key deriving pairwise identifiers, held by the caller outside
      * the restorable authorization database. Without it, existing pairwise
@@ -599,15 +623,6 @@ export function initializePdppAuthStore(
     }
   }
 
-  const unsealed = db
-    .prepare(
-      `SELECT count(*) AS count
-       FROM pdpp_grants AS g LEFT JOIN pdpp_grant_integrity AS s ON s.grant_id = g.grant_id
-       WHERE s.grant_id IS NULL`,
-    )
-    .get() as { count: number };
-  if (unsealed.count > 0) options.onMissingGrantSeals?.(unsealed.count);
-
   const history = new HistoryRecorder(
     db,
     options.anchor?.path ?? null,
@@ -620,7 +635,33 @@ export function initializePdppAuthStore(
   const store = new PdppAuthStore(db, history, journal, options.pairwiseKey);
   // F1/F3: a current history whose anchor lags the database owes an advance,
   // written now (or before the next acknowledgement).
-  history.catchUp(new Date().toISOString());
+  const now = new Date();
+  const at = now.toISOString();
+  history.catchUp(at);
+  if (options.onUnverifiableActiveGrants) {
+    const candidates = db
+      .prepare(
+        `SELECT g.*, i.integrity AS grant_integrity FROM pdpp_grants g
+       LEFT JOIN pdpp_grant_integrity i ON i.grant_id = g.grant_id
+       WHERE g.revoked_at IS NULL`,
+      )
+      .all() as GrantRow[];
+    let count = 0;
+    for (const row of candidates) {
+      if (grantStatusAt(row.revoked_at, row.expires_at, now) !== "active")
+        continue;
+      // Consumption alone prevents issuing again; an already issued access token
+      // can still read until that window closes, as in lifecycle.readStateOf.
+      if (
+        row.access_mode === "single_use" &&
+        row.consumed_at &&
+        !store.lifecycle.hasLiveAccessToken(row.grant_id, at)
+      )
+        continue;
+      if (!verifiedGrantFromRow(row)) count++;
+    }
+    if (count !== 0) options.onUnverifiableActiveGrants(count);
+  }
   return store;
 }
 
@@ -1552,14 +1593,9 @@ export class PdppAuthStore {
    * can still end it.
    */
   private storedGrantFromRow(row: GrantRow): StoredGrant | null {
-    if (
-      !row.grant_integrity ||
-      sha256Hex(row.grant_json) !== row.grant_integrity
-    ) {
-      return null;
-    }
-    const { grant, unreadable } = grantFromRow(row);
-    if (grant.grant_id !== row.grant_id) return null;
+    const verified = verifiedGrantFromRow(row);
+    if (!verified) return null;
+    const { grant, unreadable } = verified;
     return {
       grant,
       ...(unreadable && { unreadable: true as const }),
@@ -1661,11 +1697,7 @@ export class PdppAuthStore {
    * "expired" later just because the clock passed.
    */
   grantStatus(stored: StoredGrant, now: Date = new Date()): GrantStatus {
-    if (stored.revokedAt) return "revoked";
-    if (stored.expiresAt && Date.parse(stored.expiresAt) <= now.getTime()) {
-      return "expired";
-    }
-    return "active";
+    return grantStatusAt(stored.revokedAt, stored.expiresAt, now);
   }
 
   /**
