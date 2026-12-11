@@ -1276,6 +1276,26 @@ describe("D3 / AS item 47 — recovery after lifecycle compromise", () => {
       reviewDigest: review.review.review_digest,
     });
     if (!approved.ok) throw new Error();
+    // The approval is retained with the exact client, grant set and digest.
+    const evidenceDb = new Database(dbPath, { readonly: true });
+    const approvals = evidenceDb
+      .prepare(
+        "SELECT client_id, grant_ids_json, review_digest, subject_id FROM pdpp_recovery_approvals",
+      )
+      .all() as Array<{
+      client_id: string;
+      grant_ids_json: string;
+      review_digest: string;
+      subject_id: string;
+    }>;
+    evidenceDb.close();
+    expect(approvals).toHaveLength(1);
+    expect(approvals[0]!.client_id).toBe(CLIENT);
+    expect(approvals[0]!.subject_id).toBe(OWNER);
+    expect(JSON.parse(approvals[0]!.grant_ids_json)).toEqual([
+      g1.grant.grant_id,
+    ]);
+    expect(approvals[0]!.review_digest).toBe(review.review.review_digest);
     const code = new URL(approved.redirect_uri).searchParams.get("code")!;
     const redeemed = lifecycle.redeemRecoveryCode({
       code,
