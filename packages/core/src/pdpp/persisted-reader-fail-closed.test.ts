@@ -128,7 +128,16 @@ function rewriteGrantJson(
   // well-formed under its seal but unsupported, not a tampered one.
   db.prepare(
     "INSERT OR REPLACE INTO pdpp_grant_integrity (grant_id, integrity) SELECT grant_id, ? FROM pdpp_grants WHERE grant_id = ?",
-  ).run(sha256Hex((db.prepare("SELECT grant_json FROM pdpp_grants WHERE grant_id = ?").get(grantId) as { grant_json: string }).grant_json), grantId);
+  ).run(
+    sha256Hex(
+      (
+        db
+          .prepare("SELECT grant_json FROM pdpp_grants WHERE grant_id = ?")
+          .get(grantId) as { grant_json: string }
+      ).grant_json,
+    ),
+    grantId,
+  );
   db.close();
 }
 

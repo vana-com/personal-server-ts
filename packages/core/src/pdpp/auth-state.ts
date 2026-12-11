@@ -907,13 +907,7 @@ export class PdppAuthStore {
                  (subject_id, client_id, instance_id, handle, assigned_at)
                VALUES (?, ?, ?, ?, ?)`,
             )
-            .run(
-              subjectId,
-              clientId,
-              instance,
-              derived.get(instance)!,
-              at,
-            );
+            .run(subjectId, clientId, instance, derived.get(instance)!, at);
           assigned++;
         }
         // L1824: assignment of a pairwise identifier is a recorded event.
@@ -1541,7 +1535,10 @@ export class PdppAuthStore {
    * can still end it.
    */
   private storedGrantFromRow(row: GrantRow): StoredGrant | null {
-    if (!row.grant_integrity || sha256Hex(row.grant_json) !== row.grant_integrity) {
+    if (
+      !row.grant_integrity ||
+      sha256Hex(row.grant_json) !== row.grant_integrity
+    ) {
       return null;
     }
     const { grant, unreadable } = grantFromRow(row);
