@@ -488,7 +488,7 @@ export class PendingActionJournal {
     this.io!.appendDurably(this.path, `${JSON.stringify(action)}\n`);
   }
 
-  /** One complete frame, so a torn append never exposes only some first returns from this batch. */
+  /** One append of ordinary action lines, replayed only as a complete batch. */
   appendBatch(actions: readonly PendingOwnerAction[]): void {
     if (actions.length === 0) return;
     if (actions.length === 1) {
@@ -496,36 +496,90 @@ export class PendingActionJournal {
       return;
     }
     if (!this.path) throw new Error("no pending-action journal is configured");
-    this.io!.appendDurably(this.path, `${JSON.stringify({ first_returns_v1: actions })}\n`);
+    const batchId = randomHex(16);
+    const lines = actions.map((action) =>
+      JSON.stringify({
+        ...action,
+        journal_batch_id: batchId,
+        journal_batch_size: actions.length,
+      }),
+    );
+    this.io!.appendDurably(this.path, `${lines.join("\n")}\n`);
   }
 
   list(): PendingOwnerAction[] {
     if (!this.path) return [];
     const raw = this.io!.read(this.path);
     if (!raw) return [];
-    return raw
-      .split("\n")
-      .filter((line) => line.trim().length > 0)
-      .flatMap((line) => {
-        try {
-          const record = JSON.parse(line) as
-            | PendingOwnerAction
-            | { first_returns_v1: PendingOwnerAction[] };
-          if ("first_returns_v1" in record) {
-            const actions = record.first_returns_v1;
-            return Array.isArray(actions) &&
-              actions.length > 0 &&
-              actions.every((action) => action?.kind === "first_return")
-              ? actions
-              : [];
-          }
-          return [record];
-        } catch {
-          // A torn last line was never acknowledged (the fsync precedes the
-          // 202), so dropping it loses no acknowledged action.
-          return [];
+    const result: PendingOwnerAction[] = [];
+    let batch: { id: string; size: number; actions: PendingOwnerAction[] } | undefined;
+    const flush = () => {
+      if (
+        batch &&
+        batch.actions.length === batch.size &&
+        new Set(batch.actions.map((action) => action.action_id)).size === batch.size
+      ) {
+        for (const action of batch.actions) result.push(action);
+      }
+      batch = undefined;
+    };
+    // A syntactically valid final fragment still was not a complete line.
+    for (const line of raw.split("\n").slice(0, -1)) {
+      try {
+        const decoded: unknown = JSON.parse(line);
+        if (!decoded || typeof decoded !== "object" || Array.isArray(decoded)) {
+          flush();
+          continue;
         }
-      });
+        if ("first_returns_v1" in decoded) {
+          // Read complete frames written by the earlier build of this change,
+          // but never emit a frame an older server would treat as an action.
+          flush();
+          const actions = decoded.first_returns_v1;
+          if (
+            Array.isArray(actions) &&
+            actions.every((action) => action?.kind === "first_return" && Array.isArray(action.grant_ids))
+          ) {
+            for (const action of actions) result.push(action);
+          }
+          continue;
+        }
+        const { journal_batch_id: id, journal_batch_size: size, ...action } =
+          decoded as PendingOwnerAction & {
+            journal_batch_id?: unknown;
+            journal_batch_size?: unknown;
+          };
+        if (
+          (action.kind !== "end" && action.kind !== "erasure" && action.kind !== "first_return") ||
+          !Array.isArray(action.grant_ids)
+        ) {
+          flush();
+          continue;
+        }
+        if (id === undefined && size === undefined) {
+          flush();
+          result.push(action);
+          continue;
+        }
+        if (typeof id !== "string" || !id || typeof size !== "number" || !Number.isSafeInteger(size) || size < 2) {
+          flush();
+          continue;
+        }
+        if (!batch || batch.id !== id) {
+          flush();
+          batch = { id, size, actions: [] };
+        }
+        if (batch.size !== size) {
+          batch.size = -1;
+        }
+        batch.actions.push(action);
+      } catch {
+        // A separator or torn line cannot complete a run of batch members.
+        flush();
+      }
+    }
+    flush();
+    return result;
   }
 
   /** Empty the journal once every action is applied to the history. */

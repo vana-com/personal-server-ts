@@ -90,8 +90,9 @@ export const defaultPendingJournalIo: PendingJournalIo = {
     const created = !existsSync(path);
     const fd = openSync(path, "a", 0o600);
     try {
-      // A leading separator isolates an earlier torn tail without a read or a rewrite.
-      writeComplete(fd, `\n${line}`);
+      // An invalid separator ends a torn tail without making an otherwise
+      // valid but unterminated action replayable. Old readers skip it too.
+      writeComplete(fd, `#\n${line}`);
       fsyncSync(fd);
     } finally {
       closeSync(fd);

@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
@@ -45,15 +45,62 @@ describe("pending owner action durability", () => {
     }
   });
 
-  it("does not replay a partially present batch frame as individual receipts", () => {
-    const retained = action("retained", "end");
-    const later = action("later", "erasure");
-    const prefix = JSON.stringify({ first_returns_v1: [action("one", "first_return"), action("two", "first_return")] });
-    const journal = new PendingActionJournal("fixture", {
-      read: () => [JSON.stringify(retained), prefix.slice(0, -20), JSON.stringify(later)].join("\n"),
-      appendDurably: () => undefined,
+  const firstReturns = [action("one", "first_return"), action("two", "first_return")];
+  function writtenBatch() {
+    let bytes = "";
+    const writer = new PendingActionJournal("fixture", {
+      read: () => null,
+      appendDurably: (_path, text) => { bytes = text; },
       writeDurably: () => undefined,
     });
-    expect(journal.list()).toEqual([retained, later]);
+    writer.appendBatch(firstReturns);
+    return bytes;
+  }
+  function readFixture(raw: string) {
+    return new PendingActionJournal("fixture", {
+      read: () => raw,
+      appendDurably: () => undefined,
+      writeDurably: () => undefined,
+    }).list();
+  }
+
+  it("ignores a batch missing only the last newline", () => {
+    expect(readFixture(writtenBatch().slice(0, -1))).toEqual([]);
+    expect(readFixture(writtenBatch())).toEqual(firstReturns);
+  });
+
+  it("ignores a batch missing a member but keeps later complete actions", () => {
+    const [first] = writtenBatch().split("\n");
+    const later = action("later", "erasure");
+    expect(readFixture(`${first}\n${JSON.stringify(later)}\n`)).toEqual([later]);
+  });
+
+  it("does not turn an earlier unterminated tail into a complete batch on the next append", () => {
+    const dir = mkdtempSync(join(tmpdir(), "pdpp-pending-tail-"));
+    try {
+      const path = join(dir, "pending.jsonl");
+      const prior = action("prior", "end");
+      const later = action("later", "erasure");
+      writeFileSync(path, `${JSON.stringify(prior)}\n${writtenBatch().slice(0, -1)}`);
+      const journal = new PendingActionJournal(path, defaultPendingJournalIo);
+      expect(journal.list()).toEqual([prior]);
+      journal.append(later);
+      expect(journal.list()).toEqual([prior, later]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("uses action lines readable by the pre-batch parser", () => {
+    // The pre-change list read each nonempty line as one action, ignoring bad JSON.
+    const oldRead = (raw: string) => raw.split("\n").filter((line) => line.trim().length > 0)
+      .flatMap((line) => {
+        try { return [JSON.parse(line) as PendingOwnerAction]; }
+        catch { return []; }
+      });
+    const legacy = oldRead(writtenBatch());
+    expect(legacy).toHaveLength(firstReturns.length);
+    expect(legacy.map(({ action_id, kind, grant_ids }) => ({ action_id, kind, grant_ids })))
+      .toEqual(firstReturns.map(({ action_id, kind, grant_ids }) => ({ action_id, kind, grant_ids })));
   });
 });
