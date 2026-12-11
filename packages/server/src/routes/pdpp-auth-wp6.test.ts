@@ -436,19 +436,16 @@ describe("AS item 25 — a confidential client revokes with current client authe
     });
   });
 
-  it("without client authentication the grant ends and no disposition is recorded", async () => {
+  it("requires configured client authentication before processing revocation", async () => {
     clientSecret = SECRET;
-    const g = await supersededGrant();
-    const revoked = await postForm("/pdpp/v1/token/revoke", {
-      token: g.refresh_token,
+    const answer = await postForm("/pdpp/v1/token/revoke", {
+      token: "unissued-placeholder",
       client_id: CLIENT,
-      pdpp_disposition: "delete",
     });
-    expect(revoked.status).toBe(200);
-    expect(await state(g.grantId)).toMatchObject({
-      read_state: "revoked",
-      held_data: "permitted",
-    });
+    expect(answer.status).toBe(401);
+    expect(((await answer.json()) as { error: string }).error).toBe(
+      "invalid_client",
+    );
   });
 });
 

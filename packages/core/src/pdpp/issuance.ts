@@ -161,6 +161,8 @@ export interface IssueGrantInput {
   requester: RequesterIdentity;
   /** The digest the owner actually approved. */
   approvedReviewDigest: string;
+  /** Exact earlier stream text returned to the owner by this authorization session. */
+  previousReviewDisplayValues?: readonly DisplayValueShown[];
   /**
    * Explicit affirmative consent for `purpose/ai_training`. Required only for
    * that code (§6 AI training consent); ignored otherwise.
@@ -411,7 +413,12 @@ export function issueGrant(input: IssueGrantInput): IssuanceResult {
         client: presentedRequester,
         display_values: [
           ...review.display_values,
-          ...declinedStreamDisplayValues(input, resolution.streams),
+          ...(input.previousReviewDisplayValues === undefined
+            ? declinedStreamDisplayValues(input, resolution.streams)
+            : input.previousReviewDisplayValues.filter(
+                (value) =>
+                  !review.display_values?.some(({ id }) => id === value.id),
+              )),
         ],
       },
     }),
