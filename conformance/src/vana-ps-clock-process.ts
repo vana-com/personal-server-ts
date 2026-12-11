@@ -32,9 +32,8 @@ export interface ClockLaunchConfig {
    */
   readonly ownerKey?: string;
   /**
-   * The lifetime, in seconds, of an access token the server issues: the server's own `pdpp.accessTokenTtlSeconds`
-   * setting (packages/core/src/schemas/server-config.ts), set at boot. Only the server this launch builds has it, so a
-   * case that waits out a token's end asks for a server of its own and no other case on any server sees it.
+   * Requested lifetime in seconds, passed only to this disposable boot. This request is not evidence that the
+   * product configuration carries it through: the lifecycle fixture requires observed issuance before reporting it.
    */
   readonly accessTokenSeconds?: number;
 }

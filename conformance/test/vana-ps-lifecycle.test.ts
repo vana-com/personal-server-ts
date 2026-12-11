@@ -83,11 +83,12 @@ test("the disposable fixture refuses clock changes and uses the new boot credent
   }
 });
 
-async function fakeLifetimeFixture(t: TestContext) {
+async function fakeLifetimeFixture(t: TestContext, requested?: number) {
   const now = 1_800_000_000_000;
   t.mock.method(Date, "now", () => now);
   let grantLifetimeSeconds: number | undefined;
   let expiresAt = now + 20_400;
+  let inspectedLifetime: number | undefined;
   const boots: Array<ClockBootConfig | undefined> = [];
   const fake = {
     baseUrl: "http://127.0.0.1:1",
@@ -109,7 +110,11 @@ async function fakeLifetimeFixture(t: TestContext) {
     tokenResponseBody: { authorization_details: [{ grant: { expires_at: new Date(expiresAt).toISOString() } }] },
   }));
   t.mock.method(VanaPsAdapter.prototype, "coLocatedIntrospect", async () => ({
-    json: { active: true, exp: Math.floor(expiresAt / 1000) },
+    json: {
+      active: true,
+      exp: Math.floor(expiresAt / 1000),
+      ...(inspectedLifetime === undefined ? {} : { iat: Math.floor(expiresAt / 1000) - inspectedLifetime }),
+    },
   }));
   const clocks = vanaClockFixtures("/synthetic/boot.mts", {
     baseUrl: "http://127.0.0.1:1", clientId: "c", redirectUri: "https://example.invalid/cb", sourceId: "s",
@@ -117,11 +122,12 @@ async function fakeLifetimeFixture(t: TestContext) {
   } as never, async () => fake as never);
   t.after(() => clocks.close());
   return {
-    fixture: await clocks.open(),
+    fixture: await clocks.open(undefined, requested === undefined ? undefined : { accessTokenSeconds: requested }),
     now,
     boots,
     issueCount: () => issue.mock.callCount(),
     setAnswer: (value: number) => { expiresAt = value; },
+    setInspectedLifetime: (value: number) => { inspectedLifetime = value; },
   };
 }
 
@@ -184,11 +190,26 @@ test("a fixture opened with a short access-token lifetime starts its own server 
     const short = await fixtures.openOwner({ lifetimes: { accessTokenSeconds: 120 } });
     assert.deepEqual(launches, [{}, { accessTokenSeconds: 120 }]);
     assert.equal(plain.lifetimes, undefined);
-    assert.deepEqual(short.lifetimes, { accessTokenSeconds: 120 });
+    // Requested, not yet observed: nothing is reported until an issued token confirms it.
+    assert.deepEqual(short.lifetimes, {});
     // An hour ahead is past even the longer cap; a wait of the lifetime plus the minute the case keeps is inside it.
     await assert.rejects(short.advanceTo(Date.now() + 3_600_000), stoppedWith("control:lifecycleDeployment.open.advanceTo"));
     await assert.rejects(plain.advanceTo(Date.now() + 150_000), stoppedWith("control:lifecycleDeployment.open.advanceTo"));
   } finally {
     await fixtures.close();
   }
+});
+
+test("reports a boot TTL only after a matching observed issuance", async (t) => {
+  const { fixture, setInspectedLifetime } = await fakeLifetimeFixture(t, 10);
+  assert.equal(fixture.lifetimes?.accessTokenSeconds, undefined);
+  setInspectedLifetime(20);
+  assert.ok(await fixture.issue({}));
+  assert.equal(fixture.lifetimes?.accessTokenSeconds, undefined);
+  setInspectedLifetime(10);
+  assert.ok(await fixture.issue({}));
+  assert.equal(fixture.lifetimes?.accessTokenSeconds, 10);
+  setInspectedLifetime(20);
+  assert.ok(await fixture.issue({}));
+  assert.equal(fixture.lifetimes?.accessTokenSeconds, undefined);
 });

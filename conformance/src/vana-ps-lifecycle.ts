@@ -439,8 +439,12 @@ function fixtureFor(
     });
     return { status: reply.status, body: reply.json, request: reply.evidence.request };
   };
+  // Requested boot inputs are not evidence. Share only a value witnessed on an actual
+  // issuance in this fixture and remove it if a subsequent issuance does not corroborate it.
+  const observedLifetimes: { accessTokenSeconds?: number } = {};
+  const expectedAccessLifetime = lifetimes?.accessTokenSeconds;
   const fixture: OwnerLifecycleFixture = {
-    ...(lifetimes && { lifetimes }),
+    ...(expectedAccessLifetime !== undefined && { lifetimes: observedLifetimes }),
     metadataUrl: `${process.baseUrl}/.well-known/oauth-authorization-server/pdpp/v1`,
     registeredRedirectUri: process.redirectUri,
     ordinaryDetail: detail,
@@ -466,6 +470,7 @@ function fixtureFor(
       return { started: hold.started, release: hold.release };
     },
     issue: async (options) => {
+      delete observedLifetimes.accessTokenSeconds;
       if (options.clientAuthentication === "confidential")
         throw stop.control("lifecycleDeployment.issue.identity", "A separately provisioned confidential client in this fixture");
       const issuingClient = roster.clientFor(options.client);
@@ -526,6 +531,25 @@ function fixtureFor(
 
       // The token endpoint's own reply to the code exchange, as the suite recorded it.
       const issuanceCapture = issuer.tokenExchangeOf(issued.accessToken);
+      const issuedBody = object(issuanceCapture?.json);
+      const issuedSeconds =
+        issuanceCapture?.status === 200 && issuedBody.access_token === issued.accessToken &&
+        typeof issuedBody.expires_in === "number" && Number.isSafeInteger(issuedBody.expires_in)
+          ? issuedBody.expires_in
+          : undefined;
+      const inspectedSeconds =
+        Number.isSafeInteger(inspection.exp) && typeof inspection.iat === "number" &&
+        Number.isSafeInteger(inspection.iat)
+          ? inspection.exp - inspection.iat
+          : undefined;
+      if (
+        expectedAccessLifetime !== undefined && expectedAccessLifetime > 0 &&
+        (issuedSeconds !== undefined || inspectedSeconds !== undefined) &&
+        (issuedSeconds === undefined || issuedSeconds === expectedAccessLifetime) &&
+        (inspectedSeconds === undefined || inspectedSeconds === expectedAccessLifetime)
+      ) {
+        observedLifetimes.accessTokenSeconds = expectedAccessLifetime;
+      }
       roster.bind(issued.accessToken, issuingClient);
       roster.bind(typeof token.refresh_token === "string" ? token.refresh_token : undefined, issuingClient);
       return {
@@ -800,7 +824,7 @@ export function vanaClockFixtures(
 ) {
   const active = new Set<Promise<VanaClockProcess>>();
   let closed = false;
-  // `lifetimes.accessTokenSeconds` starts this fixture's own server with that access-token lifetime (see ClockLaunchConfig).
+  // Pass the requested lifetime to this disposable launch; it does not become measured until issuance.
   const open = async (_time?: number, lifetimes?: DeploymentLifetimes): Promise<OwnerLifecycleFixture> => {
     if (closed) throw new Error("The Vana lifecycle fixture launcher is closed");
     const accessTokenSeconds = lifetimes?.accessTokenSeconds;
