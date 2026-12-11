@@ -31,6 +31,7 @@ import { classifyLifecycleRequest } from "./vana-ps-lifecycle-hold.ts";
 import { recoveryProse } from "./vana-ps-recovery-prose.ts";
 import { LIFECYCLE_EXPIRY_CLIENT_ID, vanaClientRoster, vanaLifecycleReads } from "./vana-ps-lifecycle-reads.ts";
 import { persistedReaderMember } from "./vana-ps-persisted-reader.ts";
+import { upgradeFamiliesMembers } from "./vana-ps-upgrade-families.ts";
 import { vanaLifecycleSeed, vanaOwnerNarrowing } from "./vana-w4-build-a.ts";
 import { stageSingleUseCode, storeSnapshotMembers } from "./vana-ps-store-restore-hook.ts";
 import { vanaDatabaseOnlyRestore } from "./vana-ltr20.ts";
@@ -857,6 +858,7 @@ function fixtureFor(
     ownerHistory,
     ...vanaOwnerNarrowing({ fields: stream.fields, ownerPost, issue: (o) => fixture.issue(o) }),
     ...vanaDeclaredControls(process, fixture),
+    ...upgradeFamiliesMembers(process, (o) => fixture.issue(o)),
   };
 }
 
