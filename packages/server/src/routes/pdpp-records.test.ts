@@ -1920,6 +1920,51 @@ describe("pdpp records routes: record ingest ownership", () => {
     });
   });
 
+  it("refuses a wire delete with missing or mismatching identity and never stores an empty key", async () => {
+    const owner = "fixture-owner-ingest";
+    const { app, store } = buildApp({
+      [owner]: {
+        active: true,
+        tokenKind: "owner",
+        subjectId: "sub_1",
+        instanceIds: ["inst_1"],
+      },
+    });
+    const headers = new Headers({ "Content-Type": "application/json" });
+    headers.set("Authorization", `Bearer ${owner}`);
+    const ingest = (body: object) =>
+      app.request("/streams/playlists/records/ingest", {
+        method: "POST",
+        headers,
+        body: JSON.stringify(body),
+      });
+
+    const inserted = await ingest(envelope);
+    expect(inserted.status).toBe(200);
+    expect(await inserted.json()).toMatchObject({ accepted: 1, rejected: [] });
+    const invalid = await ingest([
+      { ...envelope, op: "delete", data: { id: "other-fixture-row" } },
+      { ...envelope, op: "delete", data: {} },
+      { ...envelope, key: "", data: { id: "" } },
+    ]);
+    expect(invalid.status).toBe(200);
+    expect(await invalid.json()).toMatchObject({
+      accepted: 0,
+      unchanged: 0,
+      results: [
+        { index: 0, outcome: "rejected" },
+        { index: 1, outcome: "rejected" },
+        { index: 2, outcome: "rejected" },
+      ],
+    });
+    expect(store.getRecord("inst_1", "playlists", "pl_1")?.data).toEqual(envelope.data);
+    expect(store.getRecord("inst_1", "playlists", "")).toBeUndefined();
+    const deleted = await ingest({ ...envelope, op: "delete" });
+    expect(deleted.status).toBe(200);
+    expect(await deleted.json()).toMatchObject({ accepted: 1, rejected: [] });
+    expect(store.getRecord("inst_1", "playlists", "pl_1")).toBeUndefined();
+  });
+
   it.each(["memory", "sqlite"] as const)(
     "preserves top-level and nested __proto__ data on %s ingest",
     async (backend) => {

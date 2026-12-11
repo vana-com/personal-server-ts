@@ -17,6 +17,7 @@ import { resolveSelection } from "./resolve.js";
 import { buildConsentReview, type RequesterIdentity } from "./review.js";
 import {
   PDPP_DATA_ACCESS_TYPE,
+  PDPP_DATA_ACCESS_TYPE_V02,
   type DeclarationSnapshot,
   type SelectionRequest,
 } from "./types.js";
@@ -245,5 +246,96 @@ describe("AS item 27 — declaration acceptance of the new members", () => {
       SOURCE,
     );
     expect(result.ok).toBe(false);
+  });
+});
+
+describe("AS item 28 — v0.2 time-bounded review payload", () => {
+  // v0.2 has no locked display_values, but the owner still needs to know what
+  // the time field means and whether matched records can hold data from
+  // outside the bounds (spec-core L877 and L879). The declaration digest
+  // already binds the declared text for this type, so these are additive facts.
+  function reviewV02(
+    snapshot: DeclarationSnapshot,
+    languagePriority: string[],
+  ) {
+    // v0.2 resolves explicit field lists; the `*` wildcard the locked request
+    // uses resolves to an empty set here.
+    const req: SelectionRequest = {
+      type: PDPP_DATA_ACCESS_TYPE_V02,
+      source: { id: SOURCE },
+      purpose_code: "https://pdpp.dev/purpose/personalization",
+      access_mode: "continuous",
+      streams: [
+        {
+          name: "transactions",
+          fields: ["id", "booked_at", "amount"],
+          time_range: { since: "2026-01-01T00:00:00Z" },
+        },
+        {
+          name: "months",
+          fields: ["month", "budgeted"],
+          time_range: { since: "2026-01-01", until: "2026-07-01" },
+        },
+        { name: "accounts", fields: ["id"] },
+      ],
+    };
+    const resolved = resolveSelection(req, snapshot, {
+      eligibleFor: () => ["i1"],
+    });
+    if (!resolved.ok) throw new Error(resolved.failure.message);
+    return buildConsentReview({
+      subjectId: "s",
+      request: req,
+      snapshot,
+      resolvedStreams: resolved.streams,
+      requester,
+      languagePriority,
+    });
+  }
+
+  it("sends the field type, declared meaning, its language and may_exceed per time-bounded stream", () => {
+    const r = reviewV02(snapshotOf(declaration()), ["es-MX"]);
+    // Through a JSON round-trip, exactly as the broker reads it.
+    const wire = JSON.parse(JSON.stringify(r)) as {
+      data: { streams: Array<Record<string, unknown>> };
+    };
+    const byName = Object.fromEntries(
+      wire.data.streams.map((s) => [s.name as string, s]),
+    );
+    expect(byName.transactions.time_constraint).toEqual({
+      field: "booked_at",
+      type: "date-time",
+      since: "2026-01-01T00:00:00Z",
+      meaning: "Cuando el banco registró el pago",
+      meaning_language: "es",
+    });
+    expect(byName.transactions.consent_time_content_may_exceed).toBe(false);
+    expect(byName.months.time_constraint).toEqual({
+      field: "month",
+      type: "date",
+      since: "2026-01-01",
+      until: "2026-07-01",
+    });
+    expect(byName.months.consent_time_content_may_exceed).toBe(true);
+    // A stream with no time bound carries neither member.
+    expect(byName.accounts.time_constraint).toBeUndefined();
+    expect("consent_time_content_may_exceed" in byName.accounts).toBe(false);
+  });
+
+  it("omits the meaning and its language when the declaration states none", () => {
+    const r = reviewV02(snapshotOf(declaration({ fieldsDisplay: {} })), [
+      "es-MX",
+    ]);
+    const wire = JSON.parse(JSON.stringify(r)) as {
+      data: { streams: Array<Record<string, unknown>> };
+    };
+    const transactions = wire.data.streams.find(
+      (s) => s.name === "transactions",
+    );
+    expect(transactions?.time_constraint).toEqual({
+      field: "booked_at",
+      type: "date-time",
+      since: "2026-01-01T00:00:00Z",
+    });
   });
 });

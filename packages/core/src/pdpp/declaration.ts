@@ -23,6 +23,7 @@ import type {
   SourceKind,
 } from "./types.js";
 import { MAX_DECLARATION_BYTES } from "./declaration-limits.js";
+import { declaredTimeType } from "./time.js";
 import {
   isWellFormedLanguageTag,
   validateLanguageMap,
@@ -902,6 +903,39 @@ export function parseDeclaration(
         failure: {
           code: "invalid_document",
           message: `stream '${s.name}' names consent_time_field '${s.consent_time_field}', which its schema does not declare`,
+        },
+      };
+    }
+
+    // §5 `consent_time_field` "Field type": "A `consent_time_field` MUST be a
+    // top-level field whose schema declares format `date` [...] or `date-time`
+    // [...]. Every non-null value is a string in that format. [...] A field of
+    // any other type, such as an epoch integer or a timestamp without an
+    // offset, is not eligible. The AS MUST reject a declaration that names an
+    // ineligible `consent_time_field`" (AS item 27, AS-27a). Declared here, at
+    // admission, because the owner is shown "records at or after ..." for this
+    // field: a bound over an integer or untyped column is evaluated against
+    // values that are not instants. The same predicate (`declaredTimeType`)
+    // later types the grant's `time_constraint`, so admission and issuance
+    // cannot disagree about which fields are eligible.
+    //
+    // Judged only where the document carries a schema to judge: the private flat
+    // shape has no `schema`, so it names a field it cannot describe and keeps
+    // its existing, untyped bound handling.
+    if (
+      typeof s.consent_time_field === "string" &&
+      typeof s.schema === "object" &&
+      s.schema !== null &&
+      declaredTimeType({
+        consent_time_field: s.consent_time_field,
+        schema: s.schema as Record<string, unknown> | undefined,
+      }) === undefined
+    ) {
+      return {
+        ok: false,
+        failure: {
+          code: "invalid_document",
+          message: `stream '${s.name}' names consent_time_field '${s.consent_time_field}', which its schema does not declare as a string with format date or date-time`,
         },
       };
     }

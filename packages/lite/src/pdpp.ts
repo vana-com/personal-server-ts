@@ -70,6 +70,8 @@ export interface LitePdppOptions {
   clients?: readonly RegisteredRedirectPolicy[];
   cimdFetcher?: typeof fetch;
   publicOrigin?: string | (() => string);
+  /** Public display label for RFC 9728 resource metadata. */
+  resourceName?: string;
   /** createIndexedDbPsLiteRuntime supplies per-owner IndexedDB by default. */
   persistence?: LitePdppPersistence;
 }
@@ -201,6 +203,7 @@ export function createLitePdpp(options: LitePdppOptions, host: HostOptions) {
     return c.json(
       pdppProtectedResourceMetadata({
         resource,
+        resourceName: options.resourceName,
         coreQueryBase: "/v1",
         authorizationServers: [pdppIssuerIdentifier(resource)],
       }),

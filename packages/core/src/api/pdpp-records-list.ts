@@ -494,13 +494,24 @@ export async function listPdppRecords(
     stream,
     requested.source,
   );
-  const requestedFields = owner
-    ? (ownerViewFields(
-        typeof declaration === "function" ? declaration() : declaration,
-        requested.view,
-      ) ?? requested.fields)
+  const ownerProjection = owner
+    ? resolveOwnerProjection({
+        instanceIds: ownerInstanceIds,
+        declarationFor: (instance) =>
+          ports.declarations.forInstance(instance, stream),
+        fallback:
+          typeof declaration === "function" ? declaration() : declaration,
+        fields: requested.fields,
+        view: requested.view,
+      })
+    : undefined;
+  const requestedFields = ownerProjection
+    ? ownerProjection.fields
     : requested.fields;
-  const scope = resolveReadScope(context, stream, declaration, requestedFields);
+  const scope = {
+    ...resolveReadScope(context, stream, declaration, requestedFields),
+    ...(ownerProjection && { fieldsFor: ownerProjection.fieldsFor }),
+  };
   const instanceIds = owner ? ownerInstanceIds : scope.instanceIds;
   if (!owner) ports.requireRegisteredConnections?.(instanceIds);
   if (owner && instanceIds.length === 0) {
@@ -642,7 +653,7 @@ export async function listPdppRecords(
             stream,
             // AS item 29: a client sees its pairwise handle.
             { ...row, instance: clientHandleFor(context, row.instance) },
-            scope.fields,
+            scope.fieldsFor?.(row.instance) ?? scope.fields,
             owner ? "owner" : "client",
             input.blobBase,
           ),
@@ -699,6 +710,117 @@ export function ownerViewFields(
   return [
     ...new Set([...found.fields, ...(declaration?.requiredFields ?? [])]),
   ];
+}
+
+/**
+ * What an owner read serves, resolved against the declaration of each instance
+ * the read covers.
+ *
+ * An owner token can cover instances of several sources, and each source
+ * declares the stream itself, so nothing about a row's projection may come from
+ * the first candidate:
+ *
+ * - `fieldsFor(instance)` is the request's `fields` plus the schema-required
+ *   fields of the declaration that governs that instance (spec-core "Effective
+ *   projection": "For an owner token, the effective projection is the read's
+ *   `fields` or resolved `view` projection plus schema-required fields"; 8.L2223e).
+ * - A requested field that no covered declaration declares is `unknown_field`
+ *   (400): "Owner-token current-capability read requests a field absent from
+ *   the current stream schema" (8.L2416a).
+ * - Core is silent on a read over declarations that disagree: one declares a
+ *   requested field or view and another does not, or a view resolves to
+ *   different fields. Answering from either would be a guess, so that read is
+ *   refused with `invalid_request` and a message naming the disagreement; the
+ *   owner narrows it with `source`.
+ *
+ * `fields` is the request-level list that binds cursors and sync tokens.
+ */
+export interface OwnerProjection {
+  readonly fields: string[] | undefined;
+  fieldsFor(instance: string): string[] | undefined;
+}
+
+export function resolveOwnerProjection(input: {
+  readonly instanceIds: readonly string[];
+  readonly declarationFor: (instance: string) => StreamDeclaration | undefined;
+  /** The declaration the read falls back to when no covered instance has one. */
+  readonly fallback?: StreamDeclaration;
+  readonly fields?: string[];
+  readonly view?: string;
+}): OwnerProjection {
+  const covered = [...new Set(input.instanceIds)];
+  const declarations = [
+    ...new Set(
+      covered
+        .map((instance) => input.declarationFor(instance))
+        .filter((d): d is StreamDeclaration => d !== undefined),
+    ),
+  ];
+  const passThrough: OwnerProjection = {
+    fields: input.fields,
+    fieldsFor: () => input.fields,
+  };
+  if (declarations.length === 0) {
+    // No covered instance: the caller refuses the read for that reason. An
+    // unknown view still answers as it always has.
+    if (input.view !== undefined) ownerViewFields(input.fallback, input.view);
+    return passThrough;
+  }
+
+  if (input.view !== undefined) {
+    const resolved = declarations.map((declaration) =>
+      ownerViewFields(declaration, input.view)!,
+    );
+    const first = resolved[0]!;
+    if (
+      resolved.some(
+        (fields) =>
+          fields.length !== first.length ||
+          fields.some((field) => !first.includes(field)),
+      )
+    )
+      throw new PdppError(
+        "invalid_request",
+        `View '${input.view}' resolves to different fields for the sources this read covers; narrow the read with source`,
+        { param: "view" },
+      );
+    return { fields: first, fieldsFor: () => first };
+  }
+
+  const requested = input.fields;
+  if (requested === undefined)
+    return { fields: undefined, fieldsFor: () => undefined };
+
+  const declares = (declaration: StreamDeclaration, field: string) =>
+    declaration.declaredFields === undefined ||
+    declaration.declaredFields.includes(field);
+  const unknown = requested.filter((field) =>
+    declarations.every((declaration) => !declares(declaration, field)),
+  );
+  if (unknown.length > 0)
+    throw new PdppError(
+      "unknown_field",
+      `Unknown field(s) for this stream: ${unknown.join(", ")}`,
+      { param: "fields" },
+    );
+  const split = requested.filter((field) =>
+    declarations.some((declaration) => !declares(declaration, field)),
+  );
+  if (split.length > 0)
+    throw new PdppError(
+      "invalid_request",
+      `Field(s) ${split.join(", ")} are declared by some but not all of the sources this read covers; narrow the read with source`,
+      { param: "fields" },
+    );
+  return {
+    fields: requested,
+    fieldsFor: (instance) => [
+      ...new Set([
+        ...requested,
+        ...(input.declarationFor(instance)?.requiredFields ?? []),
+      ]),
+    ],
+  };
 }
 
 let fallbackSeal: CursorSeal | undefined;
