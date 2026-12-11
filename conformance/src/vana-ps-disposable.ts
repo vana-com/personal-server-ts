@@ -132,6 +132,13 @@ export const DISPOSABLE_OBSERVATION_CASES: ReadonlySet<string> = new Set([
   // The resource server re-resolves a bearer on each request. A token that expires in 100 s lets one real wait
   // cover the 60-second bound and another the bearer's own exp (the server's smallest access-token lifetime is 60 s).
   "8.L1957b/rs-cached-introspection-ages-out",
+  // The co-located resource server resolves a bearer through its local equivalent (Core 1957, 2006), so the context a case
+  // would have a cooperating AS change is changed in the stopped throwaway server's stored state instead: a token kind, a
+  // grant document of another writer (vana-ps-resources-b6.ts, `answer`). The lifetime case waits out a bearer's own exp.
+  "S10-token-security-5/separated-delayed-answers-expire-before-use",
+  "8.L2006b/rs-enforces-the-grant-context-from-the-answer",
+  "8.1-4/rs-enforces-activity-and-kind-from-the-answer",
+  "RS-11/separated-grant-major-is-independent-of-request-contract",
 ]);
 
 /**
@@ -184,6 +191,7 @@ export const DISPOSABLE_HOSTED_ACCOUNT_CASES: ReadonlySet<string> = new Set([
 /** The access-token lifetime, in seconds, a case's throwaway server is started with (the server's own configuration). */
 export const DISPOSABLE_ACCESS_TOKEN_SECONDS: ReadonlyMap<string, number> = new Map([
   ["8.L1957b/rs-cached-introspection-ages-out", 100],
+  ["S10-token-security-5/separated-delayed-answers-expire-before-use", 100],
 ]);
 
 const urlOf = (input: Parameters<Fetch>[0]): string =>
@@ -390,7 +398,9 @@ async function publishNoteView(
 
 /** Take `origin` out of the Gateway fake's origins file; the other lines stay. */
 async function unlistOrigin(file: string, origin: string): Promise<void> {
-  const lines = (await readFile(file, "utf8").catch(() => "")).split("\n").filter((line) => line && line !== origin);
+  const lines = (await readFile(file, "utf8").catch(() => ""))
+    .split("\n")
+    .filter((line) => line && line !== origin && line !== `only ${origin}`);
   await writeFile(file, lines.length ? `${lines.join("\n")}\n` : "");
 }
 
@@ -654,7 +664,8 @@ export function vanaDisposableTarget(options: DisposableTargetOptions): Disposab
           globalThis.fetch = restartAfterPublish(outerFetch, proc);
         }
         // Account takes a server origin only if the Gateway lists it for the owner: list this one while the case runs.
-        if (origins) await appendFile(origins, `${proc.baseUrl}\n`);
+        // A case whose page must show this server's review lists it alone (scripts/vana-gateway-fake.mjs).
+        if (origins) await appendFile(origins, `${DISPOSABLE_HOSTED_ACCOUNT_CASES.has(caseId) ? "only " : ""}${proc.baseUrl}\n`);
         const instance = await seedSpotifyRecords(globalThis.fetch, proc);
         const raw = JSON.parse(readFileSync(options.configPath, "utf8")) as Record<
           string,

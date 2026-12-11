@@ -500,9 +500,16 @@ cmd_build() {
   # so a transitive git dependency added later still has to be reviewed.
   # `--ignore-scripts` first because workspace `prepare` scripts build one
   # another before the links they need exist; native modules are built after.
-  log "installing dependencies"
-  (cd "$RUN_DIR" && npm install --allow-git=root --no-audit --no-fund --ignore-scripts) ||
-    die "dependency install failed; see the npm output above."
+  #
+  # `npm ci`, never `npm install`: it installs exactly what the committed
+  # package-lock.json says and never writes that file. `npm install` rewrote the
+  # lockfile (it re-derives the "dev" flags), so every tree under test showed a
+  # tracked edit, and that edit went into the run's subject pins (changesSha256).
+  # The pins are meant to move only when the product commit moves.
+  log "installing dependencies from the committed lockfile"
+  (cd "$RUN_DIR" && npm ci --allow-git=root --no-audit --no-fund --ignore-scripts) ||
+    die "dependency install failed; see the npm output above. \`npm ci\` also fails when package-lock.json
+and a package.json disagree: that is a defect of the commit under test, not of this kit."
 
   # npm 12's install-script policy blocks preinstall/install/postinstall for
   # any dependency not covered by an `allowScripts` policy -- and blocks it as

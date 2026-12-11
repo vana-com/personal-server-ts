@@ -9,7 +9,7 @@
     "coreLine": 315,
     "coreText": "The resource server MUST retain the state needed to determine visibility at every unexpired horizon.",
     "sourceDraft": "eg-slotsB (sonnet) at kit lane/conf-kitbatch-1211 40d1d3c55",
-    "reviewState": "draft; second read pending. packages/core/src/localdb/query.ts:529-531,553-577,587-642; schema.ts:201-203. Core 315 isolated-control; statement residue only.",
+    "reviewState": "draft from product code at kit lane head; every claim carries a file:line in the statement; second read pending. Core 315 isolated-control; statement residue only.",
     "candidateDrafts": [],
     "note": "Set status to ready and fill statement only from a reviewed draft. sign.mts signs nothing else.",
     "filledBy": {
@@ -26,7 +26,7 @@
     "4.4-6"
   ],
   "signer": "<FILLED_BY sign.mts --signer>",
-  "statement": "A local change session expires below the compaction floor, or if it no longer has a record body needed to determine visibility (packages/core/src/localdb/query.ts:529–571,744–767,792–805). The test in packages/server/src/localdb/replace-public.test.ts:156–169 verifies refusal after compaction, not retention at every eligible horizon.",
+  "statement": "The Personal Server keeps an ordered change log (record_changes) for each stream and a compaction floor: db_meta.change_floor, raised by a trigger to the sequence number of any log row that is deleted (packages/core/src/localdb/schema.ts:198-205), combined with the oldest retained log row minus one (packages/core/src/localdb/query.ts:526-532). A changes session carries the horizon it was issued at in its cursor token (query.ts:538-572). On every page it re-reads the floor and fails the session with CursorExpiredError, which the records route answers 410 cursor_expired (packages/core/src/pdpp-http/pdpp-records.ts:474-477), when the pinned horizon or the since-horizon is below the floor (query.ts:553-556, 573-580), when the log rows that proved visibility at an earlier horizon were compacted and a later change exists (query.ts:587-605), or when a later overwrite or removal has destroyed a record body that a horizon needs (query.ts:621-642). A session therefore answers only where the retained log and bodies decide visibility at its horizons, and otherwise refuses; it does not guess. The suite cases RS-20/append_only-delta-compares-horizons-in-key-order and RS-20/mutable_state-delta-compares-horizons-in-key-order observe retained visibility across bounded fixture writes, and 4.4-7/unavailable-history-refuses-the-original-checkpoint observes one controlled history-loss transition. This statement does not claim retention at horizons or in failure domains those cases did not exercise, such as storage corruption or a restored backup other than the one the suite used.",
   "issuedAt": "<FILLED_BY sign.mts>",
   "expiresAt": "<FILLED_BY sign.mts>",
   "subjectSha256": "<FILLED_BY sign.mts>",

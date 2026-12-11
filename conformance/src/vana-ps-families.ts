@@ -44,6 +44,7 @@ import {
   stop,
 } from "@pdpp/conformance-suite";
 import { mintOwnerToken, requireOwnerToken } from "./vana-ps-owner.ts";
+import { listedConnectionIds } from "./vana-ps-owner-inventory.ts";
 import type { LockedField, OwnerPage, OwnerScope, PageReview } from "./vana-ps-page.ts";
 import { semanticReviewOf } from "./vana-page-readings.ts";
 import { accessModeOf, earlierDeclarationLabels, otherDisclosureWording, presentationFromPage, termsFromPage, VANA_DISCLOSURE_TEMPLATE } from "./vana-ps-page-read.ts";
@@ -629,8 +630,18 @@ export function vanaReviewTerms(review: Json): AuthorizationReviewTerms {
     ...(text(policy.purpose_code) ? { purposeCode: String(policy.purpose_code) } : {}),
     ...(text(policy.purpose_description) ? { purposeDescription: String(policy.purpose_description) } : {}),
     ...(policy.retention === undefined ? {} : { retention: policy.retention }),
+    // The review model's `policy` is the purpose and retention the grant will carry, the Core terms a condition can become.
+    // Every string it carries is a condition the review represents as Core-enforced.
+    coreEnforcedConditions: stringLeaves(policy),
     ...(typeof expiresAt === "string" ? { expiresAt } : {}),
   };
+}
+
+function stringLeaves(value: unknown): string[] {
+  if (typeof value === "string") return [value];
+  if (Array.isArray(value)) return value.flatMap(stringLeaves);
+  if (typeof value === "object" && value !== null) return Object.values(value).flatMap(stringLeaves);
+  return [];
 }
 
 /** The server answers an owner decision with `{ redirect_uri }`; a browser follows it. Express that as the redirect. */
@@ -718,6 +729,8 @@ function jsonOwnerReview(config: VanaFamilyConfig, http: Fetch, sessions: Sessio
     choiceOnApprovalOnly = false
   ): Promise<AuthorizationReview | null> => {
     const narrowing = choice?.streams === undefined ? undefined : ownerChoicesOf(choice.streams);
+    const proposedRetention = retentionOf(choice);
+    const proposedCondition = conditionOf(choice);
     if (choice?.expiresAt !== undefined) {
       throw stop.control("owner-review.expiry", "An owner review control that sets the grant expiry");
     }
@@ -744,6 +757,15 @@ function jsonOwnerReview(config: VanaFamilyConfig, http: Fetch, sessions: Sessio
         for (const [key, value] of new URLSearchParams(ownerChoiceQuery(choiceOnApprovalOnly ? undefined : narrowing).slice(1))) {
           choiceUrl.searchParams.append(key, value);
         }
+        // The owner's proposed retention is a condition on the review (owner conditions: retention_max_duration and
+        // retention_on_expiry), carried by the server's own owner route; Account's page has no control for it.
+        if (proposedRetention) {
+          choiceUrl.searchParams.append("retention_max_duration", proposedRetention.max_duration);
+          choiceUrl.searchParams.append("retention_on_expiry", proposedRetention.on_expiry);
+        }
+        // An owner condition outside the two the owner route defines (retention, purpose) is sent as its own member, the
+        // way an owner's client of the route could send one; the route has nothing to attach it to.
+        if (proposedCondition !== undefined) choiceUrl.searchParams.append("condition_other", proposedCondition);
         const answered = await http(choiceUrl, { headers, redirect: "manual" });
         if (!answered.ok) refusedBody = await answered.clone().json().catch(() => undefined);
         if (!answered.ok && process.env.VANA_TRACE) {
@@ -768,6 +790,15 @@ function jsonOwnerReview(config: VanaFamilyConfig, http: Fetch, sessions: Sessio
     }
     const shown = vanaReviewTerms(review);
     const choicesBody = ownerChoiceBody(narrowing);
+    const conditionsBody =
+      proposedRetention || proposedCondition !== undefined
+        ? {
+            owner_conditions: {
+              ...(proposedRetention ? { retention: proposedRetention } : {}),
+              ...(proposedCondition !== undefined ? { other: proposedCondition } : {}),
+            },
+          }
+        : {};
     // The decision carries an owner token minted for the reviewed source when the owner decides: a token minted at
     // review time stops being scoped to the source once the owner removes the reviewed connection, and the server
     // then refuses the approval for the token, not for the change the owner made.
@@ -794,7 +825,10 @@ function jsonOwnerReview(config: VanaFamilyConfig, http: Fetch, sessions: Sessio
       },
       finish: (decision, revision) =>
         decision === "approve"
-          ? (record ? record.around(() => decide("approve", { review_digest: revision, ...(choicesBody ? { owner_choices: choicesBody } : {}) })) : decide("approve", { review_digest: revision, ...(choicesBody ? { owner_choices: choicesBody } : {}) }))
+          ? (() => {
+              const approve = () => decide("approve", { review_digest: revision, ...(choicesBody ? { owner_choices: choicesBody } : {}), ...conditionsBody });
+              return record ? record.around(approve) : approve();
+            })()
           : decide("deny", {}),
     };
     noteReviewedVersion(review);
@@ -921,7 +955,8 @@ function ownerReviewOrReturn(
       }).then(asRedirect);
     };
     const page = config.page;
-    if (!(page && opened)) {
+    // The page has no control for a retention the owner proposes: that choice is made on the server's owner route.
+    if (!(page && opened) || retentionOf(choice) !== undefined || conditionOf(choice) !== undefined) {
       if (!followRefusal) {
         return json(location, choice);
       }
@@ -1315,6 +1350,13 @@ function tokenFamily(config: VanaFamilyConfig, http: Fetch, sessions: SessionSou
     expiryClient: { id: LIFECYCLE_EXPIRY_CLIENT_ID, redirectUri: config.redirectUri, authentication: "public" },
     introspect: introspector(config, http, sessions),
     introspectAsClient: clientIntrospector(config, http),
+    // An owner token of the deployment's source, and the owner's own connection list for that source (GET
+    // /pdpp/connections), which the suite compares with the bindings the token's introspection carries.
+    ownerIntrospectionScope: async () => {
+      const token = await ownerBearer(config, http);
+      const listed = await listedConnectionIds(config.baseUrl, token, config.sourceId, http);
+      return listed === null ? null : { token, sourceId: config.sourceId, connectionIds: [...listed] };
+    },
     legacyGrantIdForSetup: ({ grant_id }) => (typeof grant_id === "string" && grant_id ? grant_id : undefined),
     metadataUrl: `${config.baseUrl}${METADATA_PATH}`,
     ordinaryDetail: {
@@ -1739,6 +1781,21 @@ function choiceIsReview(choice: OwnerSelection, shown: AuthorizationReviewTerms,
   });
 }
 
+/** The owner's choice with the retention the owner proposes, which only the server's owner route carries. */
+type KitOwnerChoice = AuthorizationOwnerChoice & {
+  readonly retention?: { readonly max_duration: string; readonly on_expiry: "delete" };
+  readonly condition?: string;
+};
+
+/** The owner condition the choice proposes outside the two the owner route defines, as text. */
+function conditionOf(choice: AuthorizationOwnerChoice | undefined): string | undefined {
+  return (choice as KitOwnerChoice | undefined)?.condition;
+}
+
+function retentionOf(choice: AuthorizationOwnerChoice | undefined): KitOwnerChoice["retention"] {
+  return (choice as KitOwnerChoice | undefined)?.retention;
+}
+
 /**
  * The owner's narrowing the selection fixture asks for, as the owner's page carries it: each stream the review shows
  * that the selection leaves out is declined, and each stream it keeps names the fields and time bounds it wants. A
@@ -1748,14 +1805,13 @@ export function ownerChoiceFor(
   choice: OwnerSelection,
   shown: AuthorizationReviewTerms,
   keepsRequired = false
-): AuthorizationOwnerChoice | null {
-  if (choice.proposedCondition !== undefined || choice.proposedRetention !== undefined) {
-    return null;
-  }
+): KitOwnerChoice | null {
   if (!choice.streams.every(({ name }) => shown.streams.some((row) => row.name === name))) {
     return null;
   }
   return {
+    ...(choice.proposedRetention === undefined ? {} : { retention: choice.proposedRetention }),
+    ...(choice.proposedCondition === undefined ? {} : { condition: choice.proposedCondition }),
     streams: Object.fromEntries(
       shown.streams.map((row) => {
         const wanted = choice.streams.find(({ name }) => name === row.name);
@@ -1878,6 +1934,9 @@ export function vanaSelectionFixture(
     };
     return {
       clientId: config.clientId,
+      // The kit's synthetic client is a redirect target the run listens on: it has no screen of its own, so it offers
+      // no deletion inside the client. The Personal Server has no client field or route that says otherwise.
+      clientOffersDeletion: false,
       declarationAcceptance: VANA_DECLARATION_ACCEPTANCE,
       identityClient: async (state) => vanaIdentityClientFor(config, state),
       disclosureTemplate: VANA_DISCLOSURE_TEMPLATE,
@@ -2242,6 +2301,7 @@ export function vanaFamiliesWithSetup(
         ...(config.artifactDir ? { artifactDir: config.artifactDir } : {}),
         purposeCode: config.purposeCode,
         redirectUri: config.redirectUri,
+        retainedDisplay: (grantId) => readRetainedDisplay(config, http, { grantId, sourceId: FIXTURE.source }),
         review: ownerReview(config, http, sessions),
         reviewLocation: (sessionId) => reviewLocation(config, sessionId),
         sessions,
