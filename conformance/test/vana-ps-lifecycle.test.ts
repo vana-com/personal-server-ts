@@ -188,7 +188,13 @@ test("a fixture opened with a short access-token lifetime starts its own server 
   try {
     const plain = await fixtures.openOwner();
     const short = await fixtures.openOwner({ lifetimes: { accessTokenSeconds: 120 } });
-    assert.deepEqual(launches, [{}, { accessTokenSeconds: 120 }]);
+    // Each launch carries a fresh secret for its own confidential client, and only the short one asks for a lifetime.
+    const [first, second] = launches as { confidentialClientSecret?: string; accessTokenSeconds?: number }[];
+    assert.match(first?.confidentialClientSecret ?? "", /^[0-9a-f]{48}$/u);
+    assert.match(second?.confidentialClientSecret ?? "", /^[0-9a-f]{48}$/u);
+    assert.notEqual(first?.confidentialClientSecret, second?.confidentialClientSecret);
+    assert.equal(first?.accessTokenSeconds, undefined);
+    assert.equal(second?.accessTokenSeconds, 120);
     assert.equal(plain.lifetimes, undefined);
     // Requested, not yet observed: nothing is reported until an issued token confirms it.
     assert.deepEqual(short.lifetimes, {});

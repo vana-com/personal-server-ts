@@ -37,6 +37,12 @@ export interface ClockLaunchConfig {
    * product configuration carries it through: the lifecycle fixture requires observed issuance before reporting it.
    */
   readonly accessTokenSeconds?: number;
+  /**
+   * The secret of the confidential client this launch registers beside its public ones, through the server's own
+   * client registry (`pdpp.clients[].clientSecret`, scripts/vana-target.sh). It is made by the caller for this
+   * throwaway server, passed to the server's environment only, and never written to a report or log.
+   */
+  readonly confidentialClientSecret?: string;
 }
 
 export interface VanaClockProcess extends Ready {
@@ -173,6 +179,7 @@ export async function launchVanaClockProcess(
     if (launchConfig.ownerKey) env.PDPP_CLOCK_OWNER_KEY = launchConfig.ownerKey;
     if (launchConfig.accessTokenSeconds !== undefined)
       env.PDPP_CLOCK_ACCESS_TOKEN_SECONDS = String(launchConfig.accessTokenSeconds);
+    if (launchConfig.confidentialClientSecret) env.PDPP_VANA_CONFIDENTIAL_CLIENT_SECRET = launchConfig.confidentialClientSecret;
     if (config?.grantLifetimeSeconds !== undefined)
       env.PDPP_CLOCK_GRANT_LIFETIME_SECONDS = String(config.grantLifetimeSeconds);
     const proc = host.launch(bootPath, state, proxy!.url, env);

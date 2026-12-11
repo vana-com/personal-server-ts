@@ -256,6 +256,18 @@ test("the run's owner key reaches the fixture's boot, and without one the boot g
   await Promise.all([keyed.close(), plain.close()]);
 });
 
+test("a launch's confidential client secret reaches every boot of that server, and no other launch gets one", async () => {
+  const envs: NodeJS.ProcessEnv[] = [];
+  const { host } = inertHost();
+  const launch = host.launch;
+  const watching: ClockHost = { ...host, launch: (boot, dir, origin, env) => (envs.push(env), launch(boot, dir, origin, env)) };
+  const confidential = await launchVanaClockProcess("/synthetic/boot.mts", watching, { confidentialClientSecret: "inert-secret" });
+  await confidential.restart();
+  const plain = await launchVanaClockProcess("/synthetic/boot.mts", watching);
+  assert.deepEqual(envs.map((env) => env.PDPP_VANA_CONFIDENTIAL_CLIENT_SECRET), ["inert-secret", "inert-secret", undefined]);
+  await Promise.all([confidential.close(), plain.close()]);
+});
+
 test("a launch that asks for a short access-token lifetime hands it to every boot, and no other launch gets one", async () => {
   const envs: NodeJS.ProcessEnv[] = [];
   const { host } = inertHost();
