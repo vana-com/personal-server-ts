@@ -17,24 +17,56 @@
 //
 // `advance(seconds)` waits that long in real time (at most REAL_WAIT_LIMIT_SECONDS); a longer advance stops. The
 // product's clock is never set or moved.
-// `calls` and `requests` are not supplied: the resource server's lookups of the introspection route are not
-// observable through its routes. Revoking ends the token's grant, so a case that calls `inactive` must treat it as
-// its last step with that bearer.
+// On the measured server `calls` and `requests` are not supplied: the resource server's lookups of the introspection
+// route are not observable through its routes. Revoking ends the token's grant, so a case that calls `inactive` must
+// treat it as its last step with that bearer.
+//
+// On a throwaway server (`observe`), the kit watches the server through the recording proxy that fronts it. That server
+// resolves a bearer in its own process on every request (it keeps no cache), so it makes no introspection request to
+// anyone: `calls` is empty because nothing but the kit's own requests reaches the introspection route. `requests` lists
+// each protected read the proxy saw: when it arrived on the kit's clock, the path, and the status the server answered.
+// Straight after the server answered, and before the proxy passes the answer on, the kit asks the server's own
+// introspection route about that bearer, and records its answer as the local authorization of that request. The throwaway
+// server is started with a 100 s access-token lifetime (the server's own setting, its smallest is 60 s), so:
+//  - "exp-absent" is a premise the kit checks, not one it makes: the bearer must be active with an exp more than 65 s
+//    away (or none), so that only the 60-second bound can decide;
+//  - "exp-soon" is made by waiting, in real time, until the bearer's own exp is about 12 s away.
+// Neither changes what the server answers.
 
-import type { PdppResponse, ResourceIntrospectionFacet } from "@pdpp/conformance-suite";
+import type { PdppResponse, ResourceGrant, ResourceIntrospectionFacet, ResourceProtectedRequest } from "@pdpp/conformance-suite";
 import { pdppRequest, stop } from "@pdpp/conformance-suite";
+import type { DisposableHandle } from "./vana-ps-operator-log.ts";
 
 const FORM = { "content-type": "application/x-www-form-urlencoded" } as const;
 
 /** The longest advance the kit waits out in real time. */
 export const REAL_WAIT_LIMIT_SECONDS = 120;
 
+/** An "exp-absent" bearer must expire later than this many seconds after the read, so the 60-second bound alone decides. */
+const EXP_ABSENT_MIN_SECONDS = 65;
+/** An "exp-soon" bearer is waited on until its exp is this many seconds away. */
+const EXP_SOON_SECONDS = 12;
+
+const bearerOf = (raw: readonly string[]): string | undefined => {
+  for (let i = 0; i + 1 < raw.length; i += 2) {
+    if (raw[i]?.toLowerCase() === "authorization") {
+      const value = raw[i + 1] ?? "";
+      return value.toLowerCase().startsWith("bearer ") ? value.slice(7) : undefined;
+    }
+  }
+  return undefined;
+};
+
+const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
+
 export function vanaResourceIntrospection(
   base: string,
   clientId: string,
   http: typeof fetch,
   /** An owner bearer for the introspection route, or undefined when the server gave none. */
-  ownerBearer: () => Promise<string | undefined>
+  ownerBearer: () => Promise<string | undefined>,
+  /** Set only on a throwaway server: the recording proxy in front of it. */
+  observe?: Pick<DisposableHandle, "proxy">
 ): ResourceIntrospectionFacet {
   const introspect = (token: string, owner: string): Promise<PdppResponse> =>
     pdppRequest(base, "/pdpp/v1/introspect", {
@@ -51,6 +83,85 @@ export function vanaResourceIntrospection(
       : undefined;
     return typeof active === "boolean" ? active : undefined;
   };
+  /** The server's own introspection of `token`: whether it is active and how many seconds remain to its exp. */
+  const resolve = async (token: string, owner: string): Promise<{ active: boolean | undefined; expiresIn?: number }> => {
+    const reply = await introspect(token, owner);
+    const exp = reply.status === 200 && typeof reply.json === "object" && reply.json !== null
+      ? (reply.json as Record<string, unknown>).exp
+      : undefined;
+    return {
+      active: activeOf(reply),
+      ...(typeof exp === "number" && Number.isFinite(exp) ? { expiresIn: exp - Date.now() / 1000 } : {}),
+    };
+  };
+  const revokeToken = async (token: string): Promise<void> => {
+    const owner = await ownerBearer();
+    // The bearer must be active before revocation, or a no-op revoke would look like a revocation.
+    if (owner === undefined || (await resolve(token, owner)).active !== true) {
+      throw stop.control(
+        "resources.introspection.answer.inactive",
+        "An owner bearer the server's introspection route accepts, and a token it reports active, to observe the answer after revocation"
+      );
+    }
+    const reply: PdppResponse = await pdppRequest(base, "/pdpp/v1/token/revoke", {
+      method: "POST",
+      headers: FORM,
+      body: new URLSearchParams({ token, token_type_hint: "access_token", client_id: clientId }).toString(),
+      fetch: http,
+    });
+    if (reply.status !== 200) {
+      throw stop.control(
+        "resources.introspection.answer.inactive",
+        `The server's token revocation answered HTTP ${reply.status}, so the grant was not made inactive`
+      );
+    }
+    // A 200 from revocation is not proof (it answers 200 for a token it did not revoke): observe the server.
+    if ((await resolve(token, owner)).active !== false) {
+      throw stop.control(
+        "resources.introspection.answer.inactive",
+        "Revocation that makes the server's own introspection answer active:false for this token"
+      );
+    }
+  };
+
+  // Protected reads seen through the proxy, with what the server's introspection said of the bearer right after the
+  // server answered. `requests()` arms the proxy for the next protected read, so a read's entry is complete before the
+  // client sees its answer.
+  const seen: ResourceProtectedRequest[] = [];
+  let armed: { readonly disarm: () => void } | undefined;
+  let next = 0;
+  const arm = (): void => {
+    if (!observe) return;
+    armed?.disarm();
+    let pending: { path: string; bearer: string; at: number } | undefined;
+    armed = observe.proxy.afterNextAnswer(
+      (request) => {
+        const path = request.path.split("?", 1)[0] ?? "";
+        const bearer = bearerOf(request.forwardedHeaders);
+        const protectedRead = request.method === "GET" && path.startsWith("/v1/streams/") && bearer !== undefined;
+        pending = protectedRead ? { path, bearer, at: Date.now() / 1000 } : undefined;
+        return protectedRead;
+      },
+      async (answer) => {
+        const read = pending;
+        if (read) {
+          const owner = await ownerBearer().catch(() => undefined);
+          const local = owner === undefined ? undefined : await resolve(read.bearer, owner).catch(() => undefined);
+          seen.push({
+            at: read.at,
+            inbound: (next += 1),
+            path: read.path,
+            status: answer.status,
+            ...(local?.active === undefined
+              ? {}
+              : { localAuthorization: { active: local.active, ...(local.expiresIn === undefined ? {} : { expiresIn: local.expiresIn }) } }),
+          });
+        }
+        return "relay";
+      }
+    );
+  };
+
   return {
     // The kit never moves the product's clock. It lets the time pass instead: a short advance waits that many
     // seconds of real time, so the resource server's own clock has moved at least that far when it returns.
@@ -64,52 +175,76 @@ export function vanaResourceIntrospection(
       await new Promise((resolve) => setTimeout(resolve, Math.ceil(seconds * 1000)));
     },
     answer: async (token, change) => {
+      if (change === "exp-absent" || change === "exp-soon") {
+        if (!observe) {
+          throw stop.control(
+            `resources.introspection.answer.${change}`,
+            "A cooperating authorization server control for an introspection answer this server gives only for a token it holds"
+          );
+        }
+        const owner = await ownerBearer();
+        if (owner === undefined) {
+          throw stop.control(`resources.introspection.answer.${change}`, "An owner bearer the server's introspection route accepts");
+        }
+        let now = await resolve(token, owner);
+        if (now.active !== true) {
+          throw stop.control(`resources.introspection.answer.${change}`, "A bearer the server's own introspection reports active");
+        }
+        if (change === "exp-absent") {
+          if (now.expiresIn !== undefined && now.expiresIn <= EXP_ABSENT_MIN_SECONDS) {
+            throw stop.control(
+              "resources.introspection.answer.exp-absent",
+              `A bearer with no exp, or one more than ${EXP_ABSENT_MIN_SECONDS} s away, so that only the 60-second bound decides`
+            );
+          }
+          return;
+        }
+        if (now.expiresIn === undefined) {
+          throw stop.control("resources.introspection.answer.exp-soon", "A bearer whose introspection names an exp to wait for");
+        }
+        const wait = now.expiresIn - EXP_SOON_SECONDS;
+        if (wait > REAL_WAIT_LIMIT_SECONDS) {
+          throw stop.control(
+            "resources.introspection.answer.exp-soon",
+            `A bearer whose exp is at most ${REAL_WAIT_LIMIT_SECONDS + EXP_SOON_SECONDS} s away; the kit waits at most ${REAL_WAIT_LIMIT_SECONDS} s and never moves the product's clock`
+          );
+        }
+        if (wait > 0) await sleep(Math.ceil(wait * 1000));
+        now = await resolve(token, owner);
+        if (now.active !== true || now.expiresIn === undefined || now.expiresIn <= 2 || now.expiresIn > EXP_SOON_SECONDS + 8) {
+          throw stop.control(
+            "resources.introspection.answer.exp-soon",
+            "A bearer the server's own introspection still reports active with an exp a few seconds away"
+          );
+        }
+        return;
+      }
       if (change !== "inactive") {
         throw stop.control(
           `resources.introspection.answer.${change}`,
           "A cooperating authorization server control for an introspection answer this server gives only for a token it holds"
         );
       }
-      // Before anything irreversible: the product's introspection must be reachable and must decode.
-      const owner = await ownerBearer();
-      // The bearer must be active before revocation, or a no-op revoke would look like a revocation.
-      if (owner === undefined || activeOf(await introspect(token, owner)) !== true) {
-        throw stop.control(
-          "resources.introspection.answer.inactive",
-          "An owner bearer the server's introspection route accepts, and a token it reports active, to observe the answer after revocation"
-        );
-      }
-      const reply: PdppResponse = await pdppRequest(base, "/pdpp/v1/token/revoke", {
-        method: "POST",
-        headers: FORM,
-        body: new URLSearchParams({ token, token_type_hint: "access_token", client_id: clientId }).toString(),
-        fetch: http,
-      });
-      if (reply.status !== 200) {
-        throw stop.control(
-          "resources.introspection.answer.inactive",
-          `The server's token revocation answered HTTP ${reply.status}, so the grant was not made inactive`
-        );
-      }
-      // A 200 from revocation is not proof (it answers 200 for a token it did not revoke): observe the server.
-      if (activeOf(await introspect(token, owner)) !== false) {
-        throw stop.control(
-          "resources.introspection.answer.inactive",
-          "Revocation that makes the server's own introspection answer active:false for this token"
-        );
-      }
+      await revokeToken(token);
     },
+    // The ordinary RFC 7009 revocation, checked against the server's own introspection (see `answer`).
+    revoke: (grant: ResourceGrant) => revokeToken(grant.token),
     calls: () => {
+      if (observe) return [];
       throw stop.control(
         "resources.introspection.calls",
         "The resource server's lookups of the introspection route, which its routes do not expose"
       );
     },
     requests: () => {
-      throw stop.control(
-        "resources.introspection.requests",
-        "The protected requests the resource server served, which its routes do not expose"
-      );
+      if (!observe) {
+        throw stop.control(
+          "resources.introspection.requests",
+          "The protected requests the resource server served, which its routes do not expose"
+        );
+      }
+      arm();
+      return [...seen];
     },
   };
 }

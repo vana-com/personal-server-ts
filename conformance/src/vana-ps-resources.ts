@@ -41,6 +41,8 @@ import { W4_OWNER_VIEW, vanaViewRevision, w4OwnerViews } from "./vana-w4-build-a
 import { vanaOwnerOrder, vanaOwnerQueryViews } from "./vana-ps-owner-query.ts";
 import { type OwnerBlobScope, vanaOwnerBlobScope } from "./vana-s-rsread.ts";
 import { type CrossSourceReference, vanaCrossSourceReference } from "./vana-s-secsrc.ts";
+import { vanaOpenFailureProbe } from "./vana-ps-failure-probes.ts";
+import { disposableAt } from "./vana-ps-operator-log.ts";
 import { vanaResourceIntrospection } from "./vana-ps-resources-b6.ts";
 import { vanaSubjectIdForGrant } from "./vana-ps-subject-binding.ts";
 import { requireOwnerToken, writeQuery } from "./vana-ps-owner.ts";
@@ -1034,10 +1036,16 @@ export function vanaResources(config: VanaResourcesConfig, http: Fetch = fetch):
       ? { submitDeclarationDocument: (document) => submitDeclarationDocumentTo({ baseUrl: base, operatorToken: config.operatorToken }, document) }
       : {}),
     ...(config.disposable ? { disconnectOwnerInstance } : {}),
-    introspection: vanaResourceIntrospection(base, config.clientId, http, async () => {
-      await freshOwner();
-      return owner;
-    }),
+    introspection: vanaResourceIntrospection(
+      base,
+      config.clientId,
+      http,
+      async () => {
+        await freshOwner();
+        return owner;
+      },
+      disposableAt(base)
+    ),
     openRecordReads,
     openSyncHistory,
     // The owner's list of client grants (GET /pdpp/v1/grants, packages/core/src/pdpp-http/pdpp-auth.ts:2074), read with the
@@ -1088,6 +1096,11 @@ export function vanaResources(config: VanaResourcesConfig, http: Fetch = fetch):
     resource: base,
   };
   family.openExtensionDeployment = vanaOpenExtensionDeployment(() => family);
+  // Only a throwaway server has an operator log the launcher reads; the measured server offers no probe.
+  if (disposableAt(base)) {
+    const openFailureProbe = vanaOpenFailureProbe(base, () => family);
+    if (openFailureProbe) family.openFailureProbe = openFailureProbe;
+  }
   return { prepare, family };
 }
 
