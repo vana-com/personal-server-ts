@@ -30,6 +30,7 @@ import { VANA_RESOURCES_SOURCE_ID } from "./vana-ps-resources.ts";
 import { requireOwnerToken } from "./vana-ps-owner.ts";
 import { WRVA_EQUIVALENT_VIEW } from "./vana-wrva.ts";
 import { chronologicalViewName } from "./vana-ps-selection.ts";
+import { wholeStoreCopies } from "./vana-ps-whole-store.ts";
 
 type Fetch = typeof fetch;
 
@@ -129,6 +130,17 @@ export const DISPOSABLE_OBSERVATION_CASES: ReadonlySet<string> = new Set([
  */
 export const DISPOSABLE_SECOND_OWNER_CASES: ReadonlySet<string> = new Set([
   "RS-12/foreign-subject-cannot-read",
+]);
+
+/**
+ * Cases that lose history by the operator's whole-store restore of a throwaway server (vana-ps-whole-store.ts): a copy of
+ * the data directory taken before the checkpoint is put back after it, and the case presents the checkpoint (Core 315,
+ * 601, 2599). A throwaway server is the only place a restore may be made; the measured server is never stopped.
+ */
+export const DISPOSABLE_HISTORY_LOSS_CASES: ReadonlySet<string> = new Set([
+  "RS-20b/unexpired-sync-horizons-and-controlled-history-loss",
+  "RS-23/missing-reference-history-expires-the-original-checkpoint",
+  "4.4-7/unavailable-history-refuses-the-original-checkpoint",
 ]);
 
 /** The access-token lifetime, in seconds, a case's throwaway server is started with (the server's own configuration). */
@@ -453,7 +465,7 @@ function nestedEnv(env: NodeJS.ProcessEnv, accountFronted: boolean): NodeJS.Proc
 }
 
 export function vanaDisposableTarget(options: DisposableTargetOptions): DisposableTarget {
-  const cases = options.cases ?? new Set([...DISPOSABLE_DECLARATION_CASES, ...DISPOSABLE_OBSERVATION_CASES, ...DISPOSABLE_SECOND_OWNER_CASES]);
+  const cases = options.cases ?? new Set([...DISPOSABLE_DECLARATION_CASES, ...DISPOSABLE_OBSERVATION_CASES, ...DISPOSABLE_SECOND_OWNER_CASES, ...DISPOSABLE_HISTORY_LOSS_CASES]);
   const launch = options.launch ?? launchVanaClockProcess;
   return {
     matches: (caseId) => cases.has(caseId),
@@ -483,6 +495,7 @@ export function vanaDisposableTarget(options: DisposableTargetOptions): Disposab
           try {
             await proc.close();
           } finally {
+            await rm(wholeStoreCopies(proc.stateDir), { recursive: true, force: true });
             await rm(dir, { recursive: true, force: true });
           }
         }
