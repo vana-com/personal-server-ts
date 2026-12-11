@@ -1,0 +1,15 @@
+{
+  "feature": "multiple-http-contracts",
+  "whatItIs": "The server speaks more than one version of the PDPP web interface and lets the app choose.",
+  "answer": "Vana's Personal Server does not offer multiple-http-contracts on this deployment",
+  "evidence": "`packages/core/src/pdpp-version.ts:23-26` lists only HTTP 0.1; `packages/core/src/pdpp-http/pdpp-version-negotiation.ts:30-63` enforces that selection. Other authorization detail/schema versions are not HTTP contracts.",
+  "core": "2440: contract negotiation does not select OAuth or the grant schema.",
+  "tests": [
+    "legacy:AS-21/upgrade-requires-fresh-consent-for-unlinked-family",
+    "legacy:RS-11/continuation-is-bound-to-the-selected-contract",
+    "legacy:RS-11/incompatible-list-format-keeps-its-own-http-version",
+    "legacy:RS-11/reusable-versioned-representations-vary-by-contract"
+  ],
+  "evidenceMethod": "declaration",
+  "status": "ready"
+}

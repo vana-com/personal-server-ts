@@ -1,0 +1,12 @@
+{
+  "feature": "blob-range",
+  "whatItIs": "Apps can download part of a large file instead of the whole file.",
+  "answer": "Vana's Personal Server does not offer blob-range on this deployment",
+  "evidence": "`packages/core/src/pdpp-http/pdpp-blobs.ts:399-417,420-472` uses the same authorized full-response handler for GET and HEAD, does not inspect Range, and emits neither `Accept-Ranges` nor a partial response.",
+  "core": "2364-2368 and 2378: emit the range header when supported; range is recommended for large files.",
+  "tests": [
+    "legacy:RS-1/blob-range-support-is-advertised"
+  ],
+  "evidenceMethod": "declaration",
+  "status": "ready"
+}
