@@ -1600,7 +1600,32 @@ export function vanaSelectionFixture(
                     shown = { ...shown, streams: finalScope };
                   }
                   const instanceBindings = await introspectedBindings(askedClientId, tokenBody);
-                  return { outcome: tokenOutcome, ...(instanceBindings.length > 0 ? { instanceBindings } : {}) };
+                  // The ordinary refresh_token grant against the same token endpoint, for the same authorized grant (AS-51).
+                  const issuedRefresh = (tokenBody as { refresh_token?: unknown } | undefined)?.refresh_token;
+                  const refresh =
+                    tokenOutcome.status === 200 && typeof issuedRefresh === "string"
+                      ? async (): Promise<SelectionOutcome> => {
+                          const again = await http(`${config.baseUrl}/pdpp/v1/token`, {
+                            method: "POST",
+                            headers: { "content-type": "application/x-www-form-urlencoded" },
+                            body: new URLSearchParams({
+                              grant_type: "refresh_token",
+                              refresh_token: issuedRefresh,
+                              client_id: askedClientId,
+                            }).toString(),
+                          });
+                          return outcomeOf(again, {
+                            method: "POST",
+                            url: `${config.baseUrl}/pdpp/v1/token`,
+                            headerNames: ["content-type"],
+                          });
+                        }
+                      : undefined;
+                  return {
+                    outcome: tokenOutcome,
+                    ...(instanceBindings.length > 0 ? { instanceBindings } : {}),
+                    ...(refresh ? { refresh } : {}),
+                  };
                 },
               },
             };
