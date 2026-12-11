@@ -39,6 +39,7 @@ import { stageAuthorizationCode, stageSingleUseCode, storeSnapshotMembers } from
 import { isOtherOwnersCredential } from "./vana-ps-second-owner.ts";
 import { vanaDatabaseOnlyRestore } from "./vana-ltr20.ts";
 import { crashAfterRevocationMembers, evidenceWriteFaultMember, historyLossMembers } from "./vana-ps-deployment-events.ts";
+import { pendingActionWriteFaultMember } from "./vana-ps-pending-write-fault.ts";
 import { childWriteFault } from "./vana-ps-child-write-fault.ts";
 import { vanaDeclaredControls } from "./vana-ctlchan.ts";
 import { vanaErasureEvidence } from "./vana-w3-tail2.ts";
@@ -144,6 +145,12 @@ export function vanaLifecycleDeployment(open?: LifecycleDeployment["open"]): Lif
       "signed-blobs": {
         supported: false,
         source: "conformance/vana-personal-server.target.json: PICS item signed-blob-redirect answered false (explicit)",
+      },
+      // The authorization history is one database with one anchor file on one disk; nothing copies it, and there is no
+      // failover. The opt-in replica read path keeps no copy of it: it asks the issuer to introspect on every read.
+      "lifecycle-replica": {
+        supported: false,
+        source: "docs/pdpp-durability-statement.md 'Other limits' and packages/core/src/pdpp/history.ts:379-421: the authorization history is one database plus one anchor file; packages/server/src/pdpp/replica-authorization.ts:175-190: the replica read path keeps no positive cache and no copy of the history, it asks the issuer",
       },
       // The extended access profile (grant packages, Core 1987) is optional, and this server issues one grant per
       // authorization (Core 1333 without a package credential).
@@ -960,6 +967,7 @@ function fixtureFor(
     ...crashAfterRevocationMembers(process),
     ...historyLossMembers(process, reestablishHistory),
     ...evidenceWriteFaultMember(process),
+    ...pendingActionWriteFaultMember(process),
     stageSingleUseCode: stageSingleUseCode(staging),
     stageAuthorizationCode: stageAuthorizationCode(staging),
   };
