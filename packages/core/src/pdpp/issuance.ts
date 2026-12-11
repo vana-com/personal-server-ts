@@ -80,8 +80,22 @@ export interface ConsentEvidence {
   approved_at: string;
   /** The exact snapshot identity consent was given against. */
   declaration: { source_id: string; version: string; digest: string };
-  /** AS item 51: per-stream floors actually shown and bound by review_digest. */
-  streams?: { name: string; required_fields: string[] }[];
+  /**
+   * What final review showed per stream, as bound by review_digest: AS item
+   * 51's schema floor and AS item 28's time window. The window keeps the
+   * `since`/`until` strings exactly as the owner reviewed them, with no
+   * rounding or zone change. A stream with neither member has no entry, and
+   * an entry carries only the members its stream had.
+   */
+  streams?: {
+    name: string;
+    required_fields?: string[];
+    time_window?: {
+      type?: "date" | "date-time";
+      since?: string;
+      until?: string;
+    };
+  }[];
   client_claims?: { attributed_to: string; commitments: string[] };
   /** Recorded only for purpose codes that require it. */
   explicit_ai_training_consent?: boolean;
@@ -319,16 +333,32 @@ export function issueGrant(input: IssueGrantInput): IssuanceResult {
   };
 
   const normalizedClaims = normalizeClientClaims(input.request.client_claims);
-  const reviewedFloors = review.data.streams.flatMap(
-    ({ name, required_fields }) =>
-      required_fields === undefined
-        ? []
-        : [{ name, required_fields: [...required_fields] }],
+  const reviewedStreams = review.data.streams.flatMap(
+    ({ name, required_fields, time_constraint }) => {
+      const { type, since, until } = time_constraint ?? {};
+      const hasWindow = since !== undefined || until !== undefined;
+      if (required_fields === undefined && !hasWindow) return [];
+      return [
+        {
+          name,
+          ...(required_fields !== undefined && {
+            required_fields: [...required_fields],
+          }),
+          ...(hasWindow && {
+            time_window: {
+              ...(type !== undefined && { type }),
+              ...(since !== undefined && { since }),
+              ...(until !== undefined && { until }),
+            },
+          }),
+        },
+      ];
+    },
   );
   const consentEvidence: ConsentEvidence = {
     review_digest: review.review_digest,
     approved_at: now.toISOString(),
-    ...(reviewedFloors.length > 0 && { streams: reviewedFloors }),
+    ...(reviewedStreams.length > 0 && { streams: reviewedStreams }),
     declaration: {
       source_id: input.snapshot.source_id,
       version: input.snapshot.version,
