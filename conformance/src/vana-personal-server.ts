@@ -16,6 +16,7 @@ import { startLogoHostRecorder } from "./vana-creg3-logo.ts";
 import type { VanaPsConfig } from "./vana-ps-adapter.ts";
 import { VanaPsAdapter } from "./vana-ps-adapter.ts";
 import { vanaResourceObservation } from "./vana-ps-resource-observation.ts";
+import { VANA_SECURITY_ENDING } from "./vana-ps-security-ending.ts";
 import { vanaB3Authorization, withB3Authorization } from "./vana-ps-b3.ts";
 import { vanaFamiliesWithSetup } from "./vana-ps-families.ts";
 import { vanaFanInGrant } from "./vana-fan-f25.ts";
@@ -47,6 +48,7 @@ import { VANA_SEED_SOURCE_ID, vanaSeedFixtures, vanaSeedKit } from "./vana-ps-se
 import { vanaProjectionMeaningFixture, withMinimumRefusal } from "./vana-ps-selection-s4.ts";
 import { createRetrievalCanary, withRetrievalCanary } from "./vana-ps-retrieval-canary.ts";
 import { vanaDisposableTarget } from "./vana-ps-disposable.ts";
+import { attachOtherOwnerServer } from "./vana-ps-colocated-owner.ts";
 import { vanaSecondOwnerServer } from "./vana-ps-second-owner.ts";
 import { vanaViewHooks } from "./vana-ps-views.ts";
 import { vanaW5IntroFixture } from "./vana-w5-intro.ts";
@@ -203,7 +205,10 @@ export function createVanaTarget(configPath: string, env: NodeJS.ProcessEnv = pr
   });
   const setup = adapter.setup.bind(adapter);
   // The resources family seeds its fixture through the server's routes once, before any case runs.
-  const applicability = vanaTopology(env.PDPP_VANA_ROLE_MANIFEST);
+  const applicability: ApplicabilityDeclarations = {
+    ...vanaTopology(env.PDPP_VANA_ROLE_MANIFEST),
+    securityEnding: VANA_SECURITY_ENDING,
+  };
   const teardown = adapter.teardown.bind(adapter);
   const clockBoot = env.PDPP_VANA_CLOCK_BOOT;
   const roleManifest = env.PDPP_VANA_ROLE_MANIFEST;
@@ -220,6 +225,13 @@ export function createVanaTarget(configPath: string, env: NodeJS.ProcessEnv = pr
   const secondOwner = secondOwnerBoot
     ? vanaSecondOwnerServer({ bootPath: secondOwnerBoot, ...(config.operatorToken ? { operatorToken: config.operatorToken } : {}) })
     : undefined;
+  if (secondOwner) {
+    attachOtherOwnerServer(families.resources, {
+      open: secondOwner.open,
+      introspectHere: async (bearer) => (await adapter.coLocatedIntrospect(bearer))?.json,
+      ownerHere: () => adapter.ownerToken(),
+    });
+  }
   const b3Families = withB3Authorization(
     families,
     vanaB3Authorization({
@@ -363,7 +375,7 @@ export function createVanaTarget(configPath: string, env: NodeJS.ProcessEnv = pr
       },
       seedKit
     ),
-    ...(applicability ? { applicability } : {}),
+    applicability,
     declarations: {
       inapplicable: [
         ...vanaInapplicableFor(env.PDPP_VANA_TARGET_PACKAGES_TREE),

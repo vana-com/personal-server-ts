@@ -141,6 +141,11 @@ export const DISPOSABLE_OBSERVATION_CASES: ReadonlySet<string> = new Set([
  */
 export const DISPOSABLE_SECOND_OWNER_CASES: ReadonlySet<string> = new Set([
   "RS-12/foreign-subject-cannot-read",
+  // The co-located single-subject owner isolation tests: this server's owner and the second server's owner each read
+  // their own server and are refused at the other (resource-family-colocated-owner.ts in the suite).
+  "8.4-4a/owner-read-follows-the-introspected-subject",
+  "8.4-4b/owner-refuses-a-known-foreign-subject-record",
+  "RS-12a/authenticated-subject-isolates-owner-sync",
 ]);
 
 /**
