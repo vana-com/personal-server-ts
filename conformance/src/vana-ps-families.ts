@@ -81,6 +81,12 @@ export interface VanaFamilyConfig {
   readonly baseUrl: string;
   /** Pre-registered client and its exactly matching redirect URI. */
   readonly clientId: string;
+  /**
+   * Client IDs of three URL-hosted identities, set only on the disposable server a case opened with a public document
+   * host and an admission policy that lists that host (vana-ps-disposable.ts): a valid one, one whose document names
+   * another client, and one on a host the policy does not admit.
+   */
+  readonly hostedClients?: { readonly valid: string; readonly invalid: string; readonly policyDenied: string };
   /** Read the synthetic declaration file this launcher provisioned, never an arbitrary product declaration. */
   readonly readSelectionDeclaration?: () => unknown;
   /** Operator credential for POST /pdpp/declarations. */
@@ -1262,6 +1268,15 @@ function authorizationFamily(
     authorizationEntry: "direct",
     ...vanaW4Deployment(config.baseUrl),
     client: { id: config.clientId, redirectUri: config.redirectUri },
+    ...(config.hostedClients
+      ? {
+          hostedClients: {
+            valid: { id: config.hostedClients.valid, redirectUri: config.redirectUri },
+            invalid: { id: config.hostedClients.invalid, redirectUri: config.redirectUri },
+            policyDenied: { id: config.hostedClients.policyDenied, redirectUri: config.redirectUri },
+          },
+        }
+      : {}),
     declarationAcceptance: VANA_DECLARATION_ACCEPTANCE,
     // Vana's AS keeps no owner language preference and the page has no picker: the priority list is ui_locales alone
     // (vana-ps-page.ts language choice note; Core "Display language").
