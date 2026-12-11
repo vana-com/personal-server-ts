@@ -1084,6 +1084,11 @@ const config = ServerConfigSchema.parse({
     ...(clockState && process.env.PDPP_CLOCK_ACCESS_TOKEN_SECONDS && {
       accessTokenTtlSeconds: Number(process.env.PDPP_CLOCK_ACCESS_TOKEN_SECONDS),
     }),
+    // A disposable server a case asked to admit URL-hosted clients from named hosts only (the launcher passes it only then):
+    // the server's own local admission policy (pdpp.urlHostedClientHosts). No other boot, and no other case, sees it.
+    ...(clockState && process.env.PDPP_CLOCK_URL_HOSTED_CLIENT_HOSTS && {
+      urlHostedClientHosts: process.env.PDPP_CLOCK_URL_HOSTED_CLIENT_HOSTS.split(",").filter(Boolean),
+    }),
     declarationPaths: [declarationPath, resourcesDeclarationPath, selectionDeclarationPath, operatorDeclarationPath, seedDeclarationPath, blobhttpDeclarationPath],
     // A write names the method it goes through, and the server refuses one the
     // operator never configured for the source (method_inactive).

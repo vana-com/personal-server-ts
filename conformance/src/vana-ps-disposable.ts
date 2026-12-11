@@ -24,6 +24,8 @@ import type { DisposableTarget, SeededStream, TargetAdapter } from "@pdpp/confor
 import { badStoreLoader, missingBindingLoader } from "./vana-ps-bad-store.ts";
 import { launchVanaClockProcess, type VanaClockProcess } from "./vana-ps-clock-process.ts";
 import { runGrantIntegrityTrial } from "./vana-ps-grant-integrity.ts";
+import { setStoredTokenKind } from "./vana-ps-stored-token.ts";
+import { hostOf, openDocumentHost, publishHostedClients, type DocumentHost } from "./vana-ps-hosted-identity.ts";
 import { editStoredGrant, withVersion } from "./vana-ps-stored-grant.ts";
 import { registerDisposable, unregisterDisposable } from "./vana-ps-operator-log.ts";
 import { VANA_RESOURCES_SOURCE_ID } from "./vana-ps-resources.ts";
@@ -38,6 +40,9 @@ export const BAD_STATE_CASE = "AS-21a/authorization-family-invalid-persisted-sta
 
 /** The case that needs a token bound to a stored grant of a version this build does not support. */
 export const UNSUPPORTED_GRANT_VERSION_CASE = "RS-11/unsupported-grant-schema-version-rejected";
+
+/** The case that needs a genuine token whose stored kind is one this build does not define (Core Section 8, token kind extensibility). */
+export const UNRECOGNIZED_TOKEN_KIND_CASE = "RS-4/unrecognized-token-kind-is-unauthorized";
 
 /** The case that gives an issued bearer's stored grant a record of an unsupported shape and reads with the bearer. */
 export const UNSUPPORTED_PERSISTED_STATE_CASE = "8.L2419a/unsupported-persisted-state-resource-refusal";
@@ -111,6 +116,8 @@ export const DISPOSABLE_OBSERVATION_CASES: ReadonlySet<string> = new Set([
   BAD_STATE_CASE,
   // A grant stored by a writer of another version, made in the stopped server's own store (vana-ps-stored-grant.ts).
   UNSUPPORTED_GRANT_VERSION_CASE,
+  // A genuine client token whose stored kind is not owner or client, made in the stopped server's own store (vana-ps-stored-token.ts).
+  UNRECOGNIZED_TOKEN_KIND_CASE,
   // An issued bearer's stored grant of a shape this build does not support, read with that bearer (vana-ps-failure-probes.ts).
   UNSUPPORTED_PERSISTED_STATE_CASE,
   // One stored grant widened in the stopped server's own store, then read through the ordinary routes (vana-ps-grant-integrity.ts).
@@ -129,6 +136,17 @@ export const DISPOSABLE_OBSERVATION_CASES: ReadonlySet<string> = new Set([
  */
 export const DISPOSABLE_SECOND_OWNER_CASES: ReadonlySet<string> = new Set([
   "RS-12/foreign-subject-cannot-read",
+]);
+
+/**
+ * Cases that judge URL-hosted client identities together with the server's local admission policy. The server is started
+ * with an admission policy that lists the public host of the run's document tunnel (the server's own `urlHostedClientHosts`
+ * setting), so a client on any other host is denied by policy; the valid and the mismatched identity are documents on that
+ * host. They run only when the launch names a document tunnel (PDPP_VANA_CLIENT_DOCUMENT_TUNNEL); otherwise the family
+ * offers no hosted clients and the case reads Not run naming that control.
+ */
+export const DISPOSABLE_HOSTED_IDENTITY_CASES: ReadonlySet<string> = new Set([
+  "AS-50a/authorization-family-hosted-identity-and-policy",
 ]);
 
 /** The access-token lifetime, in seconds, a case's throwaway server is started with (the server's own configuration). */
@@ -390,6 +408,29 @@ export function withUnsupportedGrantVersions<A extends TargetAdapter>(adapter: A
 }
 
 /**
+ * `tokenWithIntrospectedKind` for the throwaway server (isolated control). The grant and its token come from the adapter's
+ * ordinary issuance. The server is then stopped, the token's stored kind is rewritten in its own store file to `kind`,
+ * and the server is started again on that file: the state a store written by a build that defines `kind` would leave. The
+ * token returned is the one the grant was issued with; the ordinary control grant of the case is not touched.
+ */
+export function withUnrecognizedTokenKind<A extends TargetAdapter>(adapter: A, proc: Pick<VanaClockProcess, "restart">): A {
+  const issuing = adapter as unknown as {
+    issueGrant: (request: unknown) => Promise<{ accessToken: string; grantId: string } | null>;
+  };
+  return Object.assign(adapter, {
+    tokenWithIntrospectedKind: async (kind: string, request: unknown) => {
+      const issued = await issuing.issueGrant(request);
+      if (!issued) return null;
+      await proc.restart(async (stateDir) => {
+        const stored = setStoredTokenKind(stateDir, issued.grantId, kind);
+        if (stored.kinds.some((value) => value !== kind)) throw new Error("The stored token kind did not read back as written");
+      });
+      return { accessToken: issued.accessToken };
+    },
+  });
+}
+
+/**
  * `passiveOperatorEvidence` for the grant-integrity section on the throwaway server: the trial is run when the case asks,
  * on this server. Any other section is the adapter's own.
  */
@@ -453,7 +494,15 @@ function nestedEnv(env: NodeJS.ProcessEnv, accountFronted: boolean): NodeJS.Proc
 }
 
 export function vanaDisposableTarget(options: DisposableTargetOptions): DisposableTarget {
-  const cases = options.cases ?? new Set([...DISPOSABLE_DECLARATION_CASES, ...DISPOSABLE_OBSERVATION_CASES, ...DISPOSABLE_SECOND_OWNER_CASES]);
+  const tunnelCommand = options.env.PDPP_VANA_CLIENT_DOCUMENT_TUNNEL;
+  const cases =
+    options.cases ??
+    new Set([
+      ...DISPOSABLE_DECLARATION_CASES,
+      ...DISPOSABLE_OBSERVATION_CASES,
+      ...DISPOSABLE_SECOND_OWNER_CASES,
+      ...(tunnelCommand ? DISPOSABLE_HOSTED_IDENTITY_CASES : []),
+    ]);
   const launch = options.launch ?? launchVanaClockProcess;
   return {
     matches: (caseId) => cases.has(caseId),
@@ -461,11 +510,22 @@ export function vanaDisposableTarget(options: DisposableTargetOptions): Disposab
       const fronted = ACCOUNT_FRONTED_CASES.has(caseId);
       const ownerKey = fronted ? options.env.PDPP_VANA_OWNER_KEY : undefined;
       const accessTokenSeconds = DISPOSABLE_ACCESS_TOKEN_SECONDS.get(caseId);
-      const proc = await launch(options.bootPath, undefined, {
-        operatorToken: options.operatorToken,
-        ...(ownerKey ? { ownerKey } : {}),
-        ...(accessTokenSeconds === undefined ? {} : { accessTokenSeconds }),
-      });
+      // The public host of the documents comes first: the server's admission policy names it when it starts.
+      const documents: DocumentHost | undefined =
+        tunnelCommand && DISPOSABLE_HOSTED_IDENTITY_CASES.has(caseId) ? await openDocumentHost(tunnelCommand) : undefined;
+      let proc: VanaClockProcess;
+      try {
+        proc = await launch(options.bootPath, undefined, {
+          operatorToken: options.operatorToken,
+          ...(ownerKey ? { ownerKey } : {}),
+          ...(accessTokenSeconds === undefined ? {} : { accessTokenSeconds }),
+          ...(documents ? { urlHostedClientHosts: [hostOf(documents.publicOrigin)] } : {}),
+        });
+      } catch (error) {
+        await documents?.close();
+        throw error;
+      }
+      const hostedClients = documents ? publishHostedClients(documents, proc.redirectUri) : undefined;
       registerDisposable(proc.baseUrl, { operatorLog: proc.operatorLog, proxy: proc.proxy, restart: (whileStopped) => proc.restart(whileStopped) });
       const origins = fronted ? options.env.PDPP_VANA_GATEWAY_ORIGINS_FILE : undefined;
       const dir = await mkdtemp(join(tmpdir(), "pdpp-vana-disposable-"));
@@ -483,6 +543,7 @@ export function vanaDisposableTarget(options: DisposableTargetOptions): Disposab
           try {
             await proc.close();
           } finally {
+            await documents?.close();
             await rm(dir, { recursive: true, force: true });
           }
         }
@@ -528,10 +589,12 @@ export function vanaDisposableTarget(options: DisposableTargetOptions): Disposab
           ...nestedEnv(options.env, fronted),
           PDPP_VANA_DISPOSABLE_INSTANCE: instance,
           PDPP_VANA_DISPOSABLE_SERVER: "1",
+          ...(hostedClients ? { PDPP_VANA_HOSTED_CLIENTS: JSON.stringify(hostedClients) } : {}),
           ...(DISPOSABLE_SECOND_OWNER_CASES.has(caseId) ? { PDPP_VANA_SECOND_OWNER_BOOT: options.bootPath } : {}),
         });
         if (caseId === BAD_STATE_CASE) adapter = withBadStoreLoader(adapter, proc);
         if (caseId === UNSUPPORTED_GRANT_VERSION_CASE) adapter = withUnsupportedGrantVersions(adapter, proc);
+        if (caseId === UNRECOGNIZED_TOKEN_KIND_CASE) adapter = withUnrecognizedTokenKind(adapter, proc);
         const { streams } = (await adapter.setup()) as { streams: readonly SeededStream[] };
         const arrange =
           arrangement === "publish-note-view"

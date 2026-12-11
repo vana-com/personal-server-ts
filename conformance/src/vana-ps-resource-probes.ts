@@ -58,5 +58,5 @@ export const VANA_PROFILE_TOKEN_KIND_PROBES: NonNullable<ResourcesFamily["profil
 // schema and record-store lookup counts, storage fault, retired checkpoint, withheld projection context, invalid
 // stored time) and operator controls to arrange each failure. The server has neither; the kit adds none.
 // departure pending: resources.openProviderAction needs a provider action profile with a disposable journal.
-// departure pending: resources.openProtectedSources needs two reachable protected resources; the server serves one.
+// resources.openProtectedSources is not offered (the server has one resource identifier); servedSourceProbes lets the suite measure it instead.
 // departure pending: resources.openProvenanceProbe needs a stream with an unrecognized semantic, which the server's declaration admission refuses.

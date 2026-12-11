@@ -14,8 +14,11 @@
 // its cases stay Not run and name the hook; no fixture writes around the product's admission.
 
 import type {
+  Evidence,
+  FanInSelectionAttempt,
   IssuedGrant,
   MultiInstanceFixtureWithOwnerScope,
+  OwnerGrantListing,
   SparseProjectionFixture,
 } from "@pdpp/conformance-suite";
 import { adapterStep, ProductAnswer } from "@pdpp/conformance-suite";
@@ -670,6 +673,87 @@ function createSeed(config: VanaSeedConfig, http: Fetch) {
     };
   };
 
+  /** A request summary and response status, without header values or body text. */
+  const exchangeOf = (method: string, url: string, status: number): Evidence => ({
+    request: { method, url, headers: {} },
+    response: { status, headers: {}, body: "" },
+  });
+
+  /** The owner's own grant list (GET /pdpp/v1/grants, pdpp-auth.ts `app.get("/grants")`) and the ids it names. */
+  const ownerGrantListing = async (owner: string): Promise<OwnerGrantListing | null> => {
+    const url = `${base}/pdpp/v1/grants`;
+    const response = await http(url, { headers: { authorization: `Bearer ${owner}` } });
+    const grants = object(await response.json().catch(() => undefined)).grants;
+    const ids = (Array.isArray(grants) ? grants : []).map((row) => object(row).grant_id);
+    return response.ok && ids.every((id) => typeof id === "string")
+      ? { evidence: exchangeOf("GET", url, response.status), grantIds: ids as string[] }
+      : null;
+  };
+
+  /**
+   * An ordinary owner attempt to authorize the seed stream over two fresh connections, the way `issueClient` does it
+   * (authorize, then review), stopped at the server's answer to the review. The owner's grant list is read before the
+   * attempt and after the answer. Null when the server does not refuse the selection (a fan-in grant can then be
+   * issued through `issueMultiInstanceGrant`), or when a step other than the refusal fails. Nothing is approved, so
+   * no grant exists afterwards; the grant list shows that, not the refusal alone.
+   */
+  const fanInSelectionAttempt = async (): Promise<FanInSelectionAttempt | null> => {
+    const owner = await sourceOwner();
+    const first = owner ? await openInstance(owner, "Fan-in attempt 1") : null;
+    const second = owner ? await openInstance(owner, "Fan-in attempt 2") : null;
+    if (!(owner && first && second)) {
+      return null;
+    }
+    const grantsBefore = await ownerGrantListing(owner);
+    const authorizeRequest = { method: "POST", url: `${base}/pdpp/v1/authorize` };
+    const submitted = await adapterStep(
+      "authorization.submit",
+      async () =>
+        http(authorizeRequest.url, {
+          method: "POST",
+          headers: { authorization: `Bearer ${owner}`, "content-type": "application/json" },
+          body: JSON.stringify({
+            client_id: config.clientId,
+            redirect_uri: config.redirectUri,
+            code_challenge: await s256(PKCE_VERIFIER),
+            code_challenge_method: "S256",
+            client_display: { name: "pdpp-conformance-suite" },
+            authorization_details: [
+              {
+                type: DATA_ACCESS_TYPE,
+                source: { id: VANA_SEED_SOURCE_ID },
+                purpose_code: config.purposeCode,
+                access_mode: "continuous",
+                streams: [{ name: VANA_SEED_STREAM, fields: ["id"], instance_ids: [first.id, second.id] }],
+              },
+            ],
+          }),
+        }),
+      { request: authorizeRequest, accept: (status) => status === 201 }
+    );
+    const session = object(await submitted.json().catch(() => undefined)).session_id;
+    if (typeof session !== "string") {
+      return null;
+    }
+    const reviewUrl = `${base}/pdpp/v1/authorize/${encodeURIComponent(session)}/review`;
+    const reviewed = await http(reviewUrl, { headers: { authorization: `Bearer ${owner}` } });
+    const review = object(object(await reviewed.json().catch(() => undefined)).review);
+    if (reviewed.ok || Object.keys(review).length > 0) {
+      return null;
+    }
+    const grantsAfter = await ownerGrantListing(owner);
+    if (!(grantsBefore && grantsAfter)) {
+      return null;
+    }
+    return {
+      grantsAfter,
+      grantsBefore,
+      instanceIds: [first.id, second.id],
+      refusal: exchangeOf("GET", `${base}/pdpp/v1/authorize/{session}/review`, reviewed.status),
+      stream: VANA_SEED_STREAM,
+    };
+  };
+
   /**
    * The client's handle for a connection this call registered, granted over and then ended through the owner route
    * (DELETE /pdpp/connections/{id}). The handle names a connection the owner no longer holds, so a request that names it
@@ -696,6 +780,7 @@ function createSeed(config: VanaSeedConfig, http: Fetch) {
   return {
     fixtures: {
       exactInstantListFixture,
+      fanInSelectionAttempt,
       issueMultiInstanceGrant,
       singleInstanceClientReadFixture,
       singleInstanceOwnerReadFixture,
