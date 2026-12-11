@@ -427,13 +427,13 @@ export const ServerConfigSchema = z.object({
         )
         .default(DEFAULTS.pdpp.connectionMethods),
       requirePkce: z.boolean().default(DEFAULTS.pdpp.requirePkce),
-      // Bounded like grantLifetimeSeconds below so a computed token expiry
-      // instant can never overflow the Date range.
+      // Keep a meaningful minimum and cap a single token at one day.
+      // The issuer separately clamps it to an earlier grant expiry.
       accessTokenTtlSeconds: z
         .number()
-        .int()
-        .positive()
-        .max(100 * 365 * 24 * 60 * 60)
+        .int("Access token lifetime must be a whole number of seconds")
+        .min(60, "Access token lifetime must be at least 60 seconds")
+        .max(86_400, "Access token lifetime must be at most 86400 seconds")
         .default(DEFAULTS.pdpp.accessTokenTtlSeconds),
       clients: z
         .array(

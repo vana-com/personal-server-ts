@@ -103,6 +103,36 @@ afterEach(() => {
   rmSync(dir, { recursive: true, force: true });
 });
 
+describe("operator access-token lifetime", () => {
+  it.each([undefined, 120])(
+    "matches the issued lifetime and persisted expiry (%s)",
+    (ttl) => {
+      const service = new PdppTokenService(store, {
+        ...(ttl !== undefined && { accessTokenTtlSeconds: ttl }),
+      });
+      const { code } = seedGrant("continuous");
+      const result = service.redeemAuthorizationCode({
+        code,
+        clientId: "music_recommendations",
+        redirectUri: "https://app.example.com/callback",
+      });
+      if (!result.ok) throw Error("the ordinary grant did not issue");
+      const expected = ttl ?? 3600;
+      expect(result.issued.expires_in).toBe(expected);
+      const stored = store.getAccessToken(result.issued.access_token);
+      if (!stored) throw Error("the issued access token was not recorded");
+      const verified = service.introspect(result.issued.access_token);
+      if (!verified.active) throw Error("the new access token was inactive");
+      expect(verified.exp).toBe(
+        Math.floor(Date.parse(stored.expiresAt) / 1000),
+      );
+      expect(
+        (verified.exp ?? 0) - Math.floor(Date.parse(stored.issuedAt) / 1000),
+      ).toBe(expected);
+    },
+  );
+});
+
 describe("§9 AS item 19 — authorization codes consume atomically", () => {
   it("issues a token on first redemption", () => {
     const { code } = seedGrant();
