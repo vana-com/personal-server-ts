@@ -77,6 +77,36 @@ const FACET_PATTERNS: readonly (readonly [DisclosureFacet, RegExp])[] = [
   ["processor-acting-for-client", /\bonly process the data for the (?:app|client)\b.*\bnot independent recipients\b/iu],
 ];
 
+type DeclarationLabel = NonNullable<AuthorizationReviewTerms["declarationLabel"]>;
+
+/**
+ * The declaration display values the owner's page showed on the earlier step, before any choice: a stream's label, detail
+ * or description counts only when the page's text is the exact string the server's review bound as that display value
+ * (a label the page derives from the stream's name is not declaration text). Each is reported with the language the
+ * server's review attributed to it, so the page text, not the review, is what makes it observed.
+ */
+export function earlierDeclarationLabels(
+  streams: readonly { readonly stream: string; readonly label: string | null; readonly detail: string | null; readonly description: string | null }[],
+  review: Readonly<Record<string, unknown>>
+): readonly DeclarationLabel[] {
+  const served = Array.isArray(review.display_values) ? review.display_values : [];
+  const same = (left: string, right: string) => left.replace(/\s+/gu, " ").trim() === right.replace(/\s+/gu, " ").trim();
+  return streams.flatMap(({ stream, label, detail, description }) =>
+    (
+      [
+        [`streams[${stream}].display.label`, label],
+        [`streams[${stream}].display.detail`, detail],
+        [`streams[${stream}].description`, description],
+      ] as const
+    ).flatMap(([id, shown]) => {
+      const value = shown === null ? undefined : served.find((entry) => entry?.id === id && typeof entry.value === "string" && same(entry.value, shown));
+      return value && shown !== null
+        ? [{ member: id, language: typeof value.language === "string" ? value.language : null, text: value.value }]
+        : [];
+    })
+  );
+}
+
 /** The sentences of a paragraph, each as the page wrote it. */
 function sentences(paragraph: string): string[] {
   return paragraph

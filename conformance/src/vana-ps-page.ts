@@ -127,44 +127,99 @@ export type OwnerScope = readonly { readonly name: string; readonly fields: read
 
 export interface ApprovalPageCapture {
   readonly streams?: OwnerScope;
+  /** Why the page's scope was not read completely, when it was not. */
+  readonly scopeFault?: string;
   /** Server review fetched before this click, not proof that the server used it. */
   readonly reviewDigest?: string;
   /** Digest independently read from the page's subsequent deciding request body. */
   readonly decisionDigest?: string;
 }
 
-/** Runs in the browser: a kept row without readable field controls is not a complete scope. */
-export function readOwnerScope(root: { querySelectorAll(selector: string): Iterable<Element> } = document): OwnerScope | null {
+/**
+ * Runs in the browser: the streams the page keeps and their checked fields, or the first reason it is not a complete scope
+ * (a kept row without readable field controls is not one).
+ */
+export function readOwnerScopeResult(
+  root: { querySelectorAll(selector: string): Iterable<Element> } = document
+): { readonly streams: OwnerScope } | { readonly fault: string } {
   const prefix = "pdpp-stream-row-";
   const rows = [...root.querySelectorAll('[data-testid^="pdpp-stream-row-"]')];
   const seen = new Set<string>();
   const streams: { name: string; fields: string[] }[] = [];
-  if (!rows.length) return null;
+  if (!rows.length) return { fault: "the page shows no stream rows" };
   for (const row of rows) {
     if (!row.getClientRects().length) continue;
     const name = (row.getAttribute("data-testid") ?? "").slice(prefix.length);
-    if (!name || seen.has(name)) return null;
+    if (!name) return { fault: "a stream row has no name" };
+    if (seen.has(name)) return { fault: `stream ${name} is shown twice` };
     seen.add(name);
     const descendants: Element[] = [...row.querySelectorAll("[data-testid]")];
     const keep = descendants.find((element) => element.getAttribute("data-testid") === `pdpp-stream-keep-${name}`);
     const declined = row.getAttribute("data-declined");
-    if (keep && (keep.tagName !== "INPUT" || keep.type !== "checkbox")) return null;
+    if (keep && (keep.tagName !== "INPUT" || keep.type !== "checkbox")) return { fault: `the keep control of ${name} is not a checkbox` };
     if (declined === "true" || declined === "" || keep?.checked === false) {
-      if (keep?.checked === true) return null;
+      if (keep?.checked === true) return { fault: `${name} is marked declined while its keep checkbox is checked` };
       continue;
     }
-    if (declined !== null && declined !== "false") return null;
+    if (declined !== null && declined !== "false") return { fault: `${name} has an unreadable declined mark (${declined})` };
     const container = descendants.find((element) => element.getAttribute("data-testid") === `pdpp-fields-${name}`);
-    if (!container || !container.getClientRects().length) return null;
+    if (!container) {
+      // A review the owner reads without the narrowing controls states each kept stream's fields as text: "Fields: a, b".
+      const stated = /^Fields:\s*(?<list>.+)$/u.exec(
+        (descendants.find((element) => element.getAttribute("data-testid") === `pdpp-stream-fields-${name}`)?.textContent ?? "").trim()
+      )?.groups?.list;
+      if (stated === undefined) return { fault: `${name} is kept and the page shows no field list for it` };
+      const listed = stated.split(",").map((field) => field.trim());
+      if (listed.some((field) => !field) || new Set(listed).size !== listed.length) return { fault: `the stated fields of ${name} are unnamed or repeated` };
+      streams.push({ name, fields: listed });
+      continue;
+    }
+    if (!container.getClientRects().length) return { fault: `the field list of ${name} is not visible` };
     const fieldPrefix = `pdpp-field-${name}-`;
     const controls: Element[] = [...container.querySelectorAll('input[type="checkbox"][data-testid]')]
       .filter((element) => (element.getAttribute("data-testid") ?? "").startsWith(fieldPrefix));
-    if (!controls.length) return null;
+    if (!controls.length) return { fault: `${name} is kept and its field list has no checkbox` };
     const names = controls.map((element) => (element.getAttribute("data-testid") ?? "").slice(fieldPrefix.length));
-    if (names.some((field) => !field) || new Set(names).size !== names.length) return null;
+    if (names.some((field) => !field) || new Set(names).size !== names.length) return { fault: `the field controls of ${name} are unnamed or repeated` };
     streams.push({ name, fields: names.filter((_, i) => controls[i]?.checked === true) });
   }
-  return seen.size ? streams : null;
+  return seen.size ? { streams } : { fault: "no stream row is visible" };
+}
+
+/** A kept row without readable field controls is not a complete scope. */
+export function readOwnerScope(root: { querySelectorAll(selector: string): Iterable<Element> } = document): OwnerScope | null {
+  const read = readOwnerScopeResult(root);
+  return "streams" in read ? read.streams : null;
+}
+
+/** The wording the page shows for one stream before the owner chooses; a member the page does not show is null. */
+export interface StreamWording {
+  readonly description: string | null;
+  readonly detail: string | null;
+  readonly label: string | null;
+  readonly stream: string;
+}
+
+/** Runs in the browser: what each stream row shows of the stream's own wording (label, detail, description). */
+export function readStreamWording(root: { querySelectorAll(selector: string): Iterable<Element> } = document): readonly StreamWording[] {
+  const prefix = "pdpp-stream-row-";
+  const shown = (row: Element, id: string): string | null => {
+    const found = [...row.querySelectorAll("[data-testid]")].find((element) => element.getAttribute("data-testid") === id);
+    return found ? (found.textContent ?? "").replace(/\s+/gu, " ").trim() : null;
+  };
+  return [...root.querySelectorAll('[data-testid^="pdpp-stream-row-"]')].flatMap((row) => {
+    const stream = (row.getAttribute("data-testid") ?? "").slice(prefix.length);
+    return stream
+      ? [
+          {
+            stream,
+            label: shown(row, `pdpp-stream-label-${stream}`),
+            detail: shown(row, `pdpp-stream-detail-${stream}`),
+            description: shown(row, `pdpp-stream-description-${stream}`),
+          },
+        ]
+      : [];
+  });
 }
 
 function reviewDigestOf(value: unknown): string | undefined {
@@ -184,6 +239,11 @@ export interface PageReview {
   /** The rendered page the owner sees, as HTML (scripts and styles removed). */
   readonly html: string;
   readonly observed: PageObservation;
+  /**
+   * What the page showed of each stream's wording, and the review the page held, before the owner made any choice on it:
+   * the earlier step of a choice. Absent when the page could not be read before the choice.
+   */
+  readonly preview?: { readonly review: Json; readonly streams: readonly StreamWording[] } | undefined;
   /** Every place the page shows authored text, read in the page (src/vana-ps-render.ts). */
   readonly render: PageRender;
   readonly record: PageReviewRecord;
@@ -939,6 +999,9 @@ export class OwnerPage {
     if (this.#config.fault === "strip-held-data") {
       await page.evaluate(stripHeldDataInPage, undefined);
     }
+    // The earlier step of the owner's choice: the stream wording on screen, and the review behind it, before any choice is made.
+    const previewStreams = await page.evaluate(readStreamWording, undefined).catch(() => null);
+    const previewReview = envelope;
     const fetchedBefore = reviewFetches;
     const locked: Omit<LockedField, "page">[] = [];
     const unchosen = choice ? await this.#applyChoice(page, choice, locked) : undefined;
@@ -996,9 +1059,9 @@ export class OwnerPage {
     let approvalPage: ApprovalPageCapture | undefined;
     const captureApprovalPage = async () => {
       const reviewDigest = reviewDigestOf(envelope?.review ?? envelope?.recovery);
-      const streams = await page.evaluate(readOwnerScope, undefined).catch(() => null);
+      const scope = await page.evaluate(readOwnerScopeResult, undefined).catch((error: unknown) => ({ fault: `the page could not be read: ${String(error).slice(0, 200)}` }));
       approvalPage = {
-        ...(streams !== null && { streams }),
+        ...("streams" in scope ? { streams: scope.streams } : { scopeFault: scope.fault }),
         ...(reviewDigest !== undefined && { reviewDigest }),
       };
     };
@@ -1146,6 +1209,7 @@ export class OwnerPage {
         envelope,
         html,
         observed,
+        ...(previewStreams && previewReview ? { preview: { review: previewReview, streams: previewStreams } } : {}),
         render,
         record: { alert, controls, path: "page", seq, session },
         session,
