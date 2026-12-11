@@ -1212,13 +1212,6 @@ function authorizationFamily(
     document !== null &&
     "source_id" in document &&
     snapshot.source_id !== document.source_id;
-  const notRead = async (): Promise<never> => {
-    await Promise.resolve();
-    throw stop.control(
-      "declarations.read",
-      "Exact retained declaration read-back (the server retains a snapshot but publishes no route that returns the accepted document)"
-    );
-  };
   // The declaration as a test input only: the launcher's own copy of the fixture source's document, which names its
   // presets and views. It is not something the product served back and never stands in for `declarations.read`.
   // Spread so the kit still typechecks against a suite that predates the `input` member.
@@ -1395,7 +1388,6 @@ function authorizationFamily(
               });
             }),
             read: vanaDeclarationReader({ ...config, http }),
-            fetch: notRead,
             ...declarationInput,
           },
         }
