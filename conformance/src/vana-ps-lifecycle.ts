@@ -34,7 +34,7 @@ import { LIFECYCLE_EXPIRY_CLIENT_ID, vanaClientRoster, vanaLifecycleReads } from
 import { persistedReaderMember } from "./vana-ps-persisted-reader.ts";
 import { upgradeFamiliesMembers } from "./vana-ps-upgrade-families.ts";
 import { vanaLifecycleSeed, vanaOwnerNarrowing } from "./vana-w4-build-a.ts";
-import { stageSingleUseCode, storeSnapshotMembers } from "./vana-ps-store-restore-hook.ts";
+import { stageAuthorizationCode, stageSingleUseCode, storeSnapshotMembers } from "./vana-ps-store-restore-hook.ts";
 import { isOtherOwnersCredential } from "./vana-ps-second-owner.ts";
 import { vanaDatabaseOnlyRestore } from "./vana-ltr20.ts";
 import { crashAfterRevocationMembers, evidenceWriteFaultMember, historyLossMembers } from "./vana-ps-deployment-events.ts";
@@ -414,10 +414,16 @@ function fixtureFor(
   ): Promise<LifecycleOwnerView["grants"]> => {
     const query = new URLSearchParams({ action: action === "narrow" ? "narrowing" : "revoke" });
     for (const id of grantIds) query.append("grant_id", id);
-    const [listing, affected] = [
-      answered("ownerReview", await ownerGet("/pdpp/v1/grants")),
-      answered("ownerReview", await ownerGet(`/pdpp/v1/owner/grants/affected?${query.toString()}`)),
-    ];
+    const listing = answered("ownerReview", await ownerGet("/pdpp/v1/grants"));
+    const affectedReply = await ownerGet(`/pdpp/v1/owner/grants/affected?${query.toString()}`);
+    // While the history is not current the product refuses to list the affected set (503 temporarily_unavailable,
+    // "name each grant and its disposition instead": packages/core/src/pdpp-http/pdpp-auth.ts, GET /owner/grants/affected).
+    // The affected set only supplies the choices of a row. The listing alone carries the pending stage, so a 503 here
+    // leaves the row without choices and is not an error of the review.
+    const affected =
+      affectedReply.status === 503 && object(affectedReply.json).error === "temporarily_unavailable"
+        ? affectedReply
+        : answered("ownerReview", affectedReply);
     const history = object(object(listing.json).history);
     const pending = new Set(
       list(history.pending_actions).flatMap((entry) => list(entry.grants).map((grant) => grant.grant_id))
@@ -425,7 +431,9 @@ function fixtureFor(
     const options = new Map(list(object(affected.json).grants).map((grant) => [grant.grant_id, grant]));
     return grantIds.flatMap((grantId) => {
       const grant = list(object(listing.json).grants).find((row) => row.grant_id === grantId);
-      if (!grant) return [];
+      // While the history is lost the listing has no grant rows; the owner's accepted action is shown under
+      // history.pending_actions, which is where the pending stage of the grant comes from.
+      if (!grant) return pending.has(grantId) ? [{ grantId, choices: [], stage: "pending" as const }] : [];
       const lifecycle = object(grant.lifecycle);
       const erasure = object(lifecycle.erasure);
       const stages = object(erasure.stages);
@@ -500,6 +508,19 @@ function fixtureFor(
       body: JSON.stringify({ disposition: "keep" }),
     });
     return { status: reply.status, body: reply.json, request: reply.evidence.request };
+  };
+  // The owner's ordinary approval, stopping before the code exchange (vana-ps-store-restore-hook.ts).
+  const staging = {
+    baseUrl: process.baseUrl,
+    clientId: process.clientId,
+    redirectUri: process.redirectUri,
+    // Read at each use: the adapter mints from the current boot credential, so a restart cannot leave a stale one.
+    ownerToken: () => adapter.ownerToken(),
+    detail,
+    pkce: { verifier: PKCE_VERIFIER, challenge: PKCE_CHALLENGE },
+    // D1a: a second redemption after the database-only restore is judged after the owner's
+    // declared recovery, the same reestablishHistory the sibling restore cases use.
+    reestablish: reestablishHistory,
   };
   // Requested boot inputs are not evidence. Share only a value witnessed on an actual
   // issuance in this fixture and remove it if a subsequent issuance does not corroborate it.
@@ -880,18 +901,8 @@ function fixtureFor(
     ...crashAfterRevocationMembers(process),
     ...historyLossMembers(process, reestablishHistory),
     ...evidenceWriteFaultMember(process),
-    stageSingleUseCode: stageSingleUseCode({
-      baseUrl: process.baseUrl,
-      clientId: process.clientId,
-      redirectUri: process.redirectUri,
-      // Read at each use: the adapter mints from the current boot credential, so a restart cannot leave a stale one.
-      ownerToken: () => adapter.ownerToken(),
-      detail,
-      pkce: { verifier: PKCE_VERIFIER, challenge: PKCE_CHALLENGE },
-      // D1a: a second redemption after the database-only restore is judged after the owner's
-      // declared recovery, the same reestablishHistory the sibling restore cases use.
-      reestablish: reestablishHistory,
-    }),
+    stageSingleUseCode: stageSingleUseCode(staging),
+    stageAuthorizationCode: stageAuthorizationCode(staging),
   };
   // The owner-history readback (vana-w5-hist.ts) and the owner's programmatic ending route (vana-ps-owner-history-ending.ts).
   // Each field keeps the module that computed it: the ending surfaces are listed together (programmatic, then the
