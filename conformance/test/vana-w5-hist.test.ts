@@ -242,12 +242,9 @@ describe("owner view declarations", () => {
   });
 
   // The affected set's choices are the member names of `options`, and its keep and delete statements are members of the
-  // same object. The suite's decoder (owner-view-decoder.ts uniqueBindings) refuses two facts that share a source, so this
-  // declaration is refused as a whole and every case reading the affected set stays Not run naming ownerLifecycleView
-  // (P1-1). This test pins that refusal; it does not show the owner's disclosure. Making the view decode needs a suite
-  // decision (choices from the keys of an object whose members are also facts) or a product shape with the choices in
-  // their own member.
-  it("refuses the affected-set declaration, because its choices and statements share the options object", () => {
+  // same object. The suite's decoder (owner-view-decoder.ts uniqueBindings) reads names and member values as different
+  // data, so this declaration decodes (P1-1). This test decodes the product's own reply shape (pdpp-auth.ts:2242).
+  it("decodes the affected set: choices from the names of `options`, the statements from its members", () => {
     const decoded = decodeOwnerView(declared("/pdpp/v1/owner/grants/affected"), {
       action: "disconnect_client",
       grants: [
@@ -261,8 +258,19 @@ describe("owner view declarations", () => {
         },
       ],
     });
-    assert.equal(decoded.invalidBinding, true);
-    assert.deepEqual(decoded.json, {});
+    assert.equal(decoded.invalidBinding, undefined);
+    assert.deepEqual(decoded.missing, []);
+    assert.deepEqual(decoded.json.grants, [
+      {
+        grantId: "g1",
+        choices: ["keep", "delete"],
+        selected: null,
+        readState: "active",
+        effect: "end-grant",
+        delete: { statements: ["s"] },
+        keep: { purpose: "p", ordinarySurvivingUse: "u", retention: "l" },
+      },
+    ]);
   });
 
   it("reads the ending's own result, which the server wraps in `result`", () => {
