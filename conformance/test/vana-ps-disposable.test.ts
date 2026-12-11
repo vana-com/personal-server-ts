@@ -203,3 +203,41 @@ test("AS-13a runs on the disposable server, with one source-level view per sort 
     ]
   );
 });
+
+test("the retired-refresh disposition case runs on a throwaway server with a confidential client, an interruption, a restart and a real-time wait", async () => {
+  const { CONFIDENTIAL_DISPOSITION_CASE, vanaDisposableTarget, withConfidentialTokenFamily } = await import("../src/vana-ps-disposable.ts");
+  const armed: string[] = [];
+  const proc = {
+    redirectUri: "http://127.0.0.1:4100/callback",
+    stateDir: "/nonexistent",
+    onClose: () => undefined,
+    crash: async () => undefined,
+    restart: async () => undefined,
+    proxy: {
+      afterNextAnswer: () => {
+        armed.push("armed");
+        return { disarm: () => undefined };
+      },
+    },
+  } as unknown as Parameters<typeof withConfidentialTokenFamily>[1];
+  const tokens = { kind: "tokens", client: { id: "public", redirectUri: "x", authentication: "public" }, controls: { endGrant: async () => undefined } };
+  const adapter = { families: { tokens, authorization: {} } } as unknown as Parameters<typeof withConfidentialTokenFamily>[0];
+  const wrapped = withConfidentialTokenFamily(adapter, proc, "s3cret");
+  const family = wrapped.families?.tokens as unknown as typeof tokens & {
+    controls: { crashAfterNextRevocation: () => Promise<void>; advanceTo: (at: number) => Promise<void>; restart: () => Promise<void> };
+  };
+  assert.equal(family.client.authentication, "confidential");
+  assert.equal(family.client.id, "confidential_probe");
+  assert.equal(
+    (family.client as unknown as { headers: { authorization: string } }).headers.authorization,
+    `Basic ${Buffer.from("confidential_probe:s3cret").toString("base64")}`
+  );
+  await family.controls.crashAfterNextRevocation();
+  assert.deepEqual(armed, ["armed"]);
+  await family.controls.advanceTo(Date.now() - 1);
+  await assert.rejects(() => family.controls.advanceTo(Date.now() + 10 * 60_000));
+  await assert.rejects(() => family.controls.restart(), /did not happen/);
+  assert.equal(typeof family.controls.endGrant, "function");
+  const target = vanaDisposableTarget({ bootPath: "x", configPath: "y", env: {}, operatorToken: "t", create: () => ({}) as never });
+  assert.equal(target.matches(CONFIDENTIAL_DISPOSITION_CASE), true);
+});

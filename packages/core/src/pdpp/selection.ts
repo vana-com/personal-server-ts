@@ -486,12 +486,37 @@ function validateStreamRequest(
     }
     // §9 AS item 12: a view naming a field absent from the retained schema is
     // not resolvable, and we reject rather than silently dropping the field.
-    const absent = view.fields.filter((f) => !declared.fields.includes(f));
-    if (absent.length > 0) {
-      return fail(
-        "unknown_field",
-        `view '${stream.view}' names fields absent from stream '${stream.name}': ${absent.join(", ")}`,
-      );
+    if (declared.views?.includes(view)) {
+      // A stream-local view is this stream's own: every field must be here.
+      const absent = view.fields.filter((f) => !declared.fields.includes(f));
+      if (absent.length > 0) {
+        return fail(
+          "unknown_field",
+          `view '${stream.view}' names fields absent from stream '${stream.name}': ${absent.join(", ")}`,
+        );
+      }
+    } else {
+      // A source-level view applies to each stream through the fields that
+      // stream declares (expandedRequestFields), as issuance and owner
+      // metadata already do. A field that NO stream declares is still
+      // unresolvable, so a snapshot retained before admission refused such a
+      // view keeps failing here.
+      const anywhere = new Set(snapshot.streams.flatMap((s) => s.fields));
+      const nowhere = view.fields.filter((f) => !anywhere.has(f));
+      if (nowhere.length > 0) {
+        return fail(
+          "unknown_field",
+          `view '${stream.view}' names fields absent from the source: ${nowhere.join(", ")}`,
+        );
+      }
+      // None of its fields is on this stream: owner metadata lists no such
+      // view for the stream (stream-declarations.ts), so it is unknown here.
+      if (!view.fields.some((f) => declared.fields.includes(f))) {
+        return fail(
+          "unknown_view",
+          `view '${stream.view}' names no field of stream '${stream.name}'`,
+        );
+      }
     }
   }
 
