@@ -17,6 +17,7 @@ import type { HierarchyManagerOptions } from "@opendatalabs/personal-server-ts-c
 import { buildDataFilePath } from "@opendatalabs/personal-server-ts-core/storage/hierarchy";
 import { cacheRequestBodyBytes } from "@opendatalabs/personal-server-ts-core/auth";
 import { publishStagedDataFile } from "../storage/hierarchy.js";
+import { fsyncDirectory } from "../storage/fsync.js";
 import {
   LegacyWriteRefusedError,
   type LegacyWriteSeal,
@@ -475,12 +476,7 @@ async function writeAtomic(
     await handle.close();
   }
   await rename(tempPath, finalPath);
-  const directory = await open(dirname(finalPath), "r");
-  try {
-    await directory.sync();
-  } finally {
-    await directory.close();
-  }
+  await fsyncDirectory(dirname(finalPath));
 }
 
 async function pathExists(path: string): Promise<boolean> {
@@ -543,12 +539,7 @@ export async function eraseScopeImportSessions(
     }
     if (value.scope !== scope) return;
     await rm(path, { recursive: true, force: true });
-    const parent = await open(dirname(path), "r");
-    try {
-      await parent.sync();
-    } finally {
-      await parent.close();
-    }
+    await fsyncDirectory(dirname(path));
   }
   for (const entry of await entries(root)) {
     if (!entry.isDirectory() || !/^[0-9a-f-]{36}$/i.test(entry.name)) continue;
@@ -915,12 +906,7 @@ async function putScopeImportChunkData(
       return { accepted: true as const, index, ...existing };
     }
     await rename(temp, target);
-    const directoryHandle = await open(directory, "r");
-    try {
-      await directoryHandle.sync();
-    } finally {
-      await directoryHandle.close();
-    }
+    await fsyncDirectory(directory);
     metadata.chunks[String(index)] = received;
     await saveMetadata(deps, metadata);
     return { accepted: true as const, index, ...received };

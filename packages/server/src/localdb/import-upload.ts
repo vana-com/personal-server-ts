@@ -2,6 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { constants } from "node:fs";
 import { mkdir, open, realpath, link, unlink } from "node:fs/promises";
 import { resolve, join } from "node:path";
+import { fsyncDirectory } from "../storage/fsync.js";
 import { canonicalJson } from "@opendatalabs/personal-server-ts-stream-sync";
 import { computeRecordKeyFromData } from "@opendatalabs/personal-server-ts-core/storage/pdpp-records";
 import {
@@ -97,12 +98,7 @@ export async function stageLegacyImportUpload(
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
       }
-      const directory = await open(context.root, "r");
-      try {
-        await directory.sync();
-      } finally {
-        await directory.close();
-      }
+      await fsyncDirectory(context.root);
     } finally {
       await removeTemporary(sealTemporary);
     }
