@@ -698,6 +698,12 @@ export class PdppTokenService {
     reportedAt?: string;
     /** A bearer the request carried as extra current client authentication. */
     bearer?: string;
+    /**
+     * The route verified the client's secret (confidential client). That is
+     * current client authentication whatever state the target token is in,
+     * so a superseded refresh token still carries a disposition (L2541).
+     */
+    clientAuthenticated?: boolean;
     now?: Date;
   }):
     | { ok: true; endedGrants: string[]; dispositionRecorded: boolean }
@@ -782,6 +788,7 @@ export class PdppTokenService {
       // RFC 7009 §2.2: an invalid token is not an error.
       return { ok: true, endedGrants: [], dispositionRecorded: false };
 
+    if (input.clientAuthenticated === true) current = true;
     if (!current && input.bearer !== undefined) {
       const bearer = this.resolveToken(input.bearer, now);
       current =
