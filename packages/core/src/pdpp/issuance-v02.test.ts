@@ -18,6 +18,7 @@
  */
 
 import { describe, expect, it } from "vitest";
+import { resolveRequesterIdentity } from "./client-metadata.js";
 import { issueGrant } from "./issuance.js";
 import { buildConsentReview, type RequesterIdentity } from "./review.js";
 import { resolveSelection, type InstanceInventory } from "./resolve.js";
@@ -102,6 +103,7 @@ function issue(
   selection: SelectionRequest,
   ownerChoices?: OwnerChoices,
   expiresAt?: string,
+  resolvedRequester: RequesterIdentity = requester,
 ) {
   const resolution = resolveSelection(
     selection,
@@ -117,7 +119,7 @@ function issue(
     snapshot,
     resolvedStreams: resolution.streams,
     omittedStreams: resolution.omittedStreams,
-    requester,
+    requester: resolvedRequester,
     expiresAt,
   });
   return issueGrant({
@@ -126,12 +128,53 @@ function issue(
     snapshot,
     inventory,
     ownerChoices,
-    requester,
+    requester: resolvedRequester,
     approvedReviewDigest: review.review_digest,
     expiresAt,
     now: new Date("2026-09-14T20:00:00Z"),
   });
 }
+
+const logo = "https://brand.example.test/budget.png";
+
+describe("requester logo retained with the approved grant", () => {
+  it.each([
+    { label: "an approved operator logo", approved: true, expected: logo },
+    {
+      label: "an unapproved operator logo",
+      approved: false,
+      expected: undefined,
+    },
+    {
+      label: "an inline logo on an unverified app",
+      approved: false,
+      expected: undefined,
+    },
+  ])(
+    "retains evidence for $label only if it could be presented",
+    ({ label, approved, expected }) => {
+      const display = { name: "Budget Example", logo_uri: logo };
+      const identity = resolveRequesterIdentity({
+        client_id: requester.client_id,
+        ...(label.startsWith("an inline")
+          ? { inline: display }
+          : {
+              registered: { client_id: requester.client_id, display, approved },
+            }),
+      });
+      const issued = issue(
+        request(PDPP_DATA_ACCESS_TYPE),
+        undefined,
+        undefined,
+        identity,
+      );
+      expect(issued.ok).toBe(true);
+      if (issued.ok) {
+        expect(issued.grant.client.client_display?.logo_uri).toBe(expected);
+      }
+    },
+  );
+});
 
 describe("v0.2 grant version and requested-vs-approved record", () => {
   it("issues a 0.2.0 grant for a v0.2 request", () => {

@@ -106,6 +106,8 @@ function pdppConfig(
     clientId: string;
     redirectUris: string[];
     grantLifetimeSeconds?: number;
+    client_name?: string;
+    app_approved?: boolean;
   }> = [{ clientId: "music_recommendations", redirectUris: [REDIRECT] }],
   accessTokenTtlSeconds?: number,
 ) {
@@ -237,6 +239,80 @@ describe("mounting is conditional on the deployment being able to serve PDPP", (
     // And health is unaffected.
     expect((await ctx.app.request("/health")).status).toBe(200);
   });
+});
+
+describe("owner review of configured client identity on a bootstrapped server", () => {
+  it.each([true, false])(
+    "passes configured display and approval to the review (%s)",
+    async (approved) => {
+      const clientId = "music_recommendations";
+      const inlineName = "Claimed Concert Finder";
+      await seedScope("spotify.top_artists");
+      ctx = await boot(
+        pdppConfig(
+          [await writeDeclaration()],
+          [
+            {
+              clientId,
+              redirectUris: [REDIRECT],
+              ...(approved && {
+                client_name: "Operator Concert Finder",
+                app_approved: true,
+              }),
+            },
+          ],
+        ),
+      );
+      const proof = await registerTestConnection(
+        ctx.app,
+        ctx.devToken,
+        await recoverServerOwner(KNOWN_SIG),
+        SOURCE_ID,
+      );
+      const headers = new Headers({ "content-type": "application/json" });
+      headers.set("authorization", `Bearer ${proof}`);
+      const authorized = await ctx.app.request("/pdpp/v1/authorize", {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          client_id: clientId,
+          redirect_uri: REDIRECT,
+          state: "identity-check",
+          code_challenge: CHALLENGE,
+          code_challenge_method: "S256",
+          client_display: { name: inlineName },
+          authorization_details: [
+            {
+              type: "https://pdpp.dev/data-access",
+              source: { id: SOURCE_ID },
+              purpose_code: "https://pdpp.dev/purpose/personalization",
+              access_mode: "continuous",
+              streams: [{ name: "top_artists", fields: ["*"] }],
+            },
+          ],
+        }),
+      });
+      expect(authorized.status).toBe(201);
+      const { session_id } = (await authorized.json()) as {
+        session_id: string;
+      };
+      const reviewed = await ctx.app.request(
+        `/pdpp/v1/authorize/${session_id}/review`,
+        { headers },
+      );
+      expect(reviewed.status).toBe(200);
+      const { review } = (await reviewed.json()) as {
+        review: { requester: unknown };
+      };
+      const shownName = approved ? "Operator Concert Finder" : inlineName;
+      expect(review.requester).toEqual({
+        client_id: clientId,
+        display_name: shownName,
+        display: { name: shownName },
+        app_approved: approved,
+      });
+    },
+  );
 });
 
 describe("the real OAuth grant flow on a bootstrapped server", () => {
