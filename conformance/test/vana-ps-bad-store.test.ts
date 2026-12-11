@@ -76,3 +76,21 @@ test("a state with grants is not something the control can write", async () => {
   const fake = await server({ starts: true, log: "" });
   await assert.rejects(badStoreLoader(fake.process)({ version: "0.1", grants: [{}] }), /cannot write grants/u);
 });
+
+test("wiring the loader into the adapter keeps the controls the adapter's class supplies", async () => {
+  const { withBadStoreLoader } = await import("../src/vana-ps-disposable.ts");
+  class Adapter {
+    families = { authorization: { controls: { loadAuthorizationState: async () => false as boolean } } };
+    async ownerToken() {
+      return "owner";
+    }
+  }
+  const fake = await server({ starts: true, log: "" });
+  const adapter = new Adapter();
+  const wired = withBadStoreLoader(adapter as never, fake.process) as unknown as Adapter;
+  // A copy made by spreading the instance would drop `ownerToken`, and the suite then stops on a missing owner token control.
+  assert.equal(await wired.ownerToken(), "owner");
+  // The loader in place is the one that restarts this server's own process on an empty store.
+  assert.equal(await (wired.families.authorization.controls.loadAuthorizationState as unknown as (state: unknown) => Promise<unknown>)({ version: "0.1", grants: [] }), true);
+  assert.deepEqual(await readdir(fake.dir), ["index.db"]);
+});

@@ -38,10 +38,6 @@ interface BadStoreProcess {
     whileStopped: (stateDir: string) => Promise<void>
   ): Promise<{ readonly started: boolean; readonly window: { readonly from: number; readonly to: number } }>;
   readonly operatorLog: Pick<OperatorLog, "between">;
-  /** The server's address, boot credential and source, to check that an empty store still lets the owner in. */
-  readonly baseUrl?: string;
-  readonly ownerBootstrapToken?: string;
-  readonly sourceId?: string;
 }
 
 /** The kind of state the suite asks the target to load. */
@@ -88,19 +84,7 @@ export function badStoreLoader(
   return async (state) => {
     const requested = classify(state);
     if (requested === "clean") {
-      const { started, window } = await process.restartMayRefuse(replaceWithEmptyStore);
-      if (started && process.baseUrl && process.ownerBootstrapToken) {
-        const probe = await fetch(`${process.baseUrl}/pdpp/v1/owner/token`, {
-          method: "POST",
-          headers: { authorization: `Bearer ${process.ownerBootstrapToken}`, "content-type": "application/json" },
-          body: JSON.stringify({ source_id: process.sourceId }),
-        });
-        if (!probe.ok) {
-          const log = process.operatorLog.between(0, window.to + 1000);
-          throw new Error(`DIAG the empty store's owner token answered ${probe.status} ${(await probe.text()).slice(0, 300)}; log tail: ${log.slice(-1800)}`);
-        }
-      }
-      return started;
+      return (await process.restartMayRefuse(replaceWithEmptyStore)).started;
     }
     const { started, window } = await process.restartMayRefuse(async (stateDir) => damage(stateDir, requested));
     if (started) return true;

@@ -315,17 +315,20 @@ async function unlistOrigin(file: string, origin: string): Promise<void> {
   await writeFile(file, lines.length ? `${lines.join("\n")}\n` : "");
 }
 
-/** The adapter with its authorization family's state loader replaced by the one that damages this server's own store. */
-function withBadStoreLoader(adapter: TargetAdapter, proc: Parameters<typeof badStoreLoader>[0]): TargetAdapter {
+/**
+ * The adapter with its authorization family's state loader replaced by the one that damages this server's own store.
+ * The adapter is a class instance whose ordinary members (`ownerToken`, `issueGrant`, `revokeGrant`) live on its prototype,
+ * so the family is replaced on the instance itself: a spread copy would leave the suite without those controls.
+ */
+export function withBadStoreLoader<A extends TargetAdapter>(adapter: A, proc: Parameters<typeof badStoreLoader>[0]): A {
   const authorization = adapter.families?.authorization;
   if (!authorization) return adapter;
-  return {
-    ...adapter,
+  return Object.assign(adapter, {
     families: {
       ...adapter.families,
       authorization: { ...authorization, controls: { ...authorization.controls, loadAuthorizationState: badStoreLoader(proc) } },
     },
-  };
+  });
 }
 
 export interface DisposableTargetOptions {
