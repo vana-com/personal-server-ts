@@ -2512,7 +2512,9 @@ describe("owner durability statement (AS item 44)", () => {
     expect(text).toMatch(/anchor file outside the database/);
     expect(text).toMatch(/fails closed/);
     expect(text).toMatch(/one disk/);
-    expect(text).toMatch(/does not claim that any record survives loss of that disk/);
+    expect(text).toMatch(
+      /does not claim that any record survives loss of that disk/,
+    );
     expect(text).toMatch(/not detected/);
     expect(text).toMatch(/revive revoked grants/);
     expect(text).toMatch(/consumed single_use/);

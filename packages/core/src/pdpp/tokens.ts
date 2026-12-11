@@ -128,8 +128,7 @@ function grantInactiveReason(
 
 function inactiveGrantMessage(reason: InactiveReason): string {
   if (reason === "grant_revoked") return "grant is revoked";
-  if (reason === "unsupported_version")
-    return "grant version is not supported";
+  if (reason === "unsupported_version") return "grant version is not supported";
   if (reason === "unsupported_legacy_shape")
     return "grant predates PDPP Core v0.1.0; fresh consent is required";
   return "grant is expired";
