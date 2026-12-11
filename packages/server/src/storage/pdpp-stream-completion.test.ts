@@ -278,16 +278,19 @@ describe("stream completion over the real SQLite record store", () => {
       );
     });
 
-    it("encodes a compound key as the minified string array and a numeric id as its string", () => {
+    it("encodes a compound key as the minified string array and a digit id as its string", () => {
       proves(
         "pairs",
         [{ key: ["x", "y"], data: { a: "x", b: "y" } }],
         `[["[\\"x\\",\\"y\\"]",{"a":"x","b":"y"}]]`,
       );
+      // spec-core §4: ingest refuses a numeric key value, so a numeric id
+      // reaches the store only as a string (record-key.test.ts pins the
+      // stored encoding of older numeric rows).
       proves(
         "profiles",
-        [{ key: "123", data: { id: 123 } }],
-        `[["123",{"id":123}]]`,
+        [{ key: "123", data: { id: "123" } }],
+        `[["123",{"id":"123"}]]`,
       );
     });
 

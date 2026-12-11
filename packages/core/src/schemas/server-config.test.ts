@@ -265,6 +265,76 @@ describe("pdpp.clients[].grantLifetimeSeconds", () => {
   });
 });
 
+describe("pdpp.accessTokenTtlSeconds", () => {
+  it("defaults to one hour, preserving today's token lifetime", () => {
+    const config = ServerConfigSchema.parse({});
+    expect(config.pdpp.accessTokenTtlSeconds).toBe(3600);
+  });
+
+  it("accepts a positive integer", () => {
+    const config = ServerConfigSchema.parse({
+      pdpp: { accessTokenTtlSeconds: 120 },
+    });
+    expect(config.pdpp.accessTokenTtlSeconds).toBe(120);
+  });
+
+  it("rejects zero, negative, below-minimum, and fractional durations", () => {
+    for (const accessTokenTtlSeconds of [0, -1, 59, 60.5]) {
+      expect(() =>
+        ServerConfigSchema.parse({ pdpp: { accessTokenTtlSeconds } }),
+      ).toThrow();
+    }
+  });
+
+  it("accepts both bounds and rejects longer token lifetimes", () => {
+    for (const accessTokenTtlSeconds of [60, 86_400]) {
+      const result = ServerConfigSchema.parse({
+        pdpp: { accessTokenTtlSeconds },
+      });
+      expect(result.pdpp.accessTokenTtlSeconds).toBe(accessTokenTtlSeconds);
+    }
+    expect(() =>
+      ServerConfigSchema.parse({ pdpp: { accessTokenTtlSeconds: 86_401 } }),
+    ).toThrow(/at most 86400 seconds/);
+  });
+});
+
+describe("pdpp.clients[].clientSecret", () => {
+  it("is unset by default (public client) and accepts a secret", () => {
+    const pub = ServerConfigSchema.parse({
+      pdpp: {
+        clients: [{ clientId: "c1", redirectUris: ["https://app.example/cb"] }],
+      },
+    });
+    expect(pub.pdpp.clients[0].clientSecret).toBeUndefined();
+    const conf = ServerConfigSchema.parse({
+      pdpp: {
+        clients: [
+          {
+            clientId: "c1",
+            redirectUris: ["https://app.example/cb"],
+            clientSecret: "s3cret-value",
+          },
+        ],
+      },
+    });
+    expect(conf.pdpp.clients[0].clientSecret).toBe("s3cret-value");
+    expect(() =>
+      ServerConfigSchema.parse({
+        pdpp: {
+          clients: [
+            {
+              clientId: "c1",
+              redirectUris: ["https://app.example/cb"],
+              clientSecret: "",
+            },
+          ],
+        },
+      }),
+    ).toThrow();
+  });
+});
+
 describe("pdpp.connectionMethods", () => {
   it("parses source and method entries without record declarations", () => {
     const config = ServerConfigSchema.parse({
@@ -426,5 +496,25 @@ describe("ServerConfigSchema — server.port", () => {
         port,
       );
     }
+  });
+});
+
+describe("accountUrl", () => {
+  it("is optional and accepts a bare HTTPS origin", () => {
+    expect(ServerConfigSchema.parse({}).accountUrl).toBeUndefined();
+    expect(
+      ServerConfigSchema.parse({ accountUrl: "https://account.example.com" })
+        .accountUrl,
+    ).toBe("https://account.example.com");
+  });
+  it.each([
+    "http://account.example.com",
+    "https://account.example.com/app",
+    "https://u:p@account.example.com",
+    "https://account.example.com/?x=1",
+  ])("rejects %s", (value) => {
+    expect(ServerConfigSchema.safeParse({ accountUrl: value }).success).toBe(
+      false,
+    );
   });
 });

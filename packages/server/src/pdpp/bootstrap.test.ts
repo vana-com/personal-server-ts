@@ -106,12 +106,16 @@ function pdppConfig(
     clientId: string;
     redirectUris: string[];
     grantLifetimeSeconds?: number;
+    client_name?: string;
+    app_approved?: boolean;
   }> = [{ clientId: "music_recommendations", redirectUris: [REDIRECT] }],
+  accessTokenTtlSeconds?: number,
 ) {
   return ServerConfigSchema.parse({
     tunnel: { enabled: false },
     pdpp: {
       enabled: true,
+      ...(accessTokenTtlSeconds !== undefined && { accessTokenTtlSeconds }),
       declarationPaths,
       methods: declarationPaths.map((declaration_path) => ({
         method_id: "spotify",
@@ -123,11 +127,10 @@ function pdppConfig(
   });
 }
 
-async function boot(config: ReturnType<typeof pdppConfig>, now?: () => Date) {
+async function boot(config: ReturnType<typeof pdppConfig>) {
   return createServer(config, {
     serverDir: tempDir,
     dataDir: join(tempDir, "data"),
-    ...(now && { now }),
   });
 }
 
@@ -236,6 +239,80 @@ describe("mounting is conditional on the deployment being able to serve PDPP", (
     // And health is unaffected.
     expect((await ctx.app.request("/health")).status).toBe(200);
   });
+});
+
+describe("owner review of configured client identity on a bootstrapped server", () => {
+  it.each([true, false])(
+    "passes configured display and approval to the review (%s)",
+    async (approved) => {
+      const clientId = "music_recommendations";
+      const inlineName = "Claimed Concert Finder";
+      await seedScope("spotify.top_artists");
+      ctx = await boot(
+        pdppConfig(
+          [await writeDeclaration()],
+          [
+            {
+              clientId,
+              redirectUris: [REDIRECT],
+              ...(approved && {
+                client_name: "Operator Concert Finder",
+                app_approved: true,
+              }),
+            },
+          ],
+        ),
+      );
+      const proof = await registerTestConnection(
+        ctx.app,
+        ctx.devToken,
+        await recoverServerOwner(KNOWN_SIG),
+        SOURCE_ID,
+      );
+      const headers = new Headers({ "content-type": "application/json" });
+      headers.set("authorization", `Bearer ${proof}`);
+      const authorized = await ctx.app.request("/pdpp/v1/authorize", {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          client_id: clientId,
+          redirect_uri: REDIRECT,
+          state: "identity-check",
+          code_challenge: CHALLENGE,
+          code_challenge_method: "S256",
+          client_display: { name: inlineName },
+          authorization_details: [
+            {
+              type: "https://pdpp.dev/data-access",
+              source: { id: SOURCE_ID },
+              purpose_code: "https://pdpp.dev/purpose/personalization",
+              access_mode: "continuous",
+              streams: [{ name: "top_artists", fields: ["*"] }],
+            },
+          ],
+        }),
+      });
+      expect(authorized.status).toBe(201);
+      const { session_id } = (await authorized.json()) as {
+        session_id: string;
+      };
+      const reviewed = await ctx.app.request(
+        `/pdpp/v1/authorize/${session_id}/review`,
+        { headers },
+      );
+      expect(reviewed.status).toBe(200);
+      const { review } = (await reviewed.json()) as {
+        review: { requester: unknown };
+      };
+      const shownName = approved ? "Operator Concert Finder" : inlineName;
+      expect(review.requester).toEqual({
+        client_id: clientId,
+        display_name: shownName,
+        display: { name: shownName },
+        app_approved: approved,
+      });
+    },
+  );
 });
 
 describe("the real OAuth grant flow on a bootstrapped server", () => {
@@ -1015,9 +1092,6 @@ describe("operator per-client grant lifetime policy", () => {
     accessToken: string;
     ownerAccessToken: string;
     grantExpiresAt?: string;
-    sessionExpiresAt: string;
-    expiresIn: number;
-    grantId: string;
   }> {
     const app = ctx!.app;
     const token = await ownerToken(ctx!);
@@ -1045,8 +1119,7 @@ describe("operator per-client grant lifetime policy", () => {
       }),
     });
     expect(authorized.status).toBe(201);
-    const { session_id, expires_at: sessionExpiresAt } =
-      (await authorized.json()) as { session_id: string; expires_at: string };
+    const { session_id } = (await authorized.json()) as { session_id: string };
 
     const reviewed = await app.request(
       `/pdpp/v1/authorize/${session_id}/review`,
@@ -1089,18 +1162,11 @@ describe("operator per-client grant lifetime policy", () => {
       }).toString(),
     });
     expect(tokenResponse.status).toBe(200);
-    const issued = (await tokenResponse.json()) as {
-      access_token: string;
-      expires_in: number;
-      grant_id: string;
-    };
+    const issued = (await tokenResponse.json()) as { access_token: string };
     return {
       accessToken: issued.access_token,
       ownerAccessToken: token,
       grantExpiresAt: review.data.expires_at,
-      sessionExpiresAt,
-      expiresIn: issued.expires_in,
-      grantId: issued.grant_id,
     };
   }
 
@@ -1108,7 +1174,7 @@ describe("operator per-client grant lifetime policy", () => {
   async function introspect(
     ownerAccessToken: string,
     accessToken: string,
-  ): Promise<{ active: boolean; exp?: number }> {
+  ): Promise<{ active: boolean }> {
     const response = await ctx!.app.request("/pdpp/v1/introspect", {
       method: "POST",
       headers: {
@@ -1117,7 +1183,7 @@ describe("operator per-client grant lifetime policy", () => {
       },
       body: new URLSearchParams({ token: accessToken }).toString(),
     });
-    return (await response.json()) as { active: boolean; exp?: number };
+    return (await response.json()) as { active: boolean };
   }
 
   /** Read the known record through the real RS route, as the client would. */
@@ -1190,76 +1256,92 @@ describe("operator per-client grant lifetime policy", () => {
     },
     (GRANT_LIFETIME_SECONDS + 5) * 1000,
   );
+});
 
-  it("uses a host clock for issue, expiry and owner ending at a fixed instant", async () => {
-    await ctx!.cleanup();
-    ctx = undefined;
-    const initial = Date.parse("2090-01-01T00:00:00.000Z");
-    let current = initial;
+describe("pdpp.accessTokenTtlSeconds on a bootstrapped server", () => {
+  it("issues client tokens with the configured lifetime", async () => {
+    await seedScope("spotify.top_artists");
     ctx = await boot(
       pdppConfig(
         [await writeDeclaration()],
-        [
-          { clientId: ORDINARY_CLIENT, redirectUris: [REDIRECT] },
-          {
-            clientId: SHORT_LIVED_CLIENT,
-            redirectUris: [REDIRECT],
-            grantLifetimeSeconds: GRANT_LIFETIME_SECONDS,
-          },
-        ],
+        [{ clientId: "music_recommendations", redirectUris: [REDIRECT] }],
+        120,
       ),
-      () => new Date(current),
     );
-    const ordinary = await issueGrantFor(ORDINARY_CLIENT);
-    const expiring = await issueGrantFor(SHORT_LIVED_CLIENT);
-    expect(Date.parse(expiring.sessionExpiresAt)).toBeGreaterThan(initial);
-    expect(expiring.grantExpiresAt).toBe(
-      new Date(initial + GRANT_LIFETIME_SECONDS * 1000).toISOString(),
+    const app = ctx.app;
+    const owner = await registerTestConnection(
+      app,
+      ctx.devToken,
+      await recoverServerOwner(KNOWN_SIG),
+      SOURCE_ID,
     );
-    expect(expiring.expiresIn).toBe(GRANT_LIFETIME_SECONDS);
-    expect(
-      await introspect(expiring.ownerAccessToken, expiring.accessToken),
-    ).toMatchObject({
-      active: true,
-      exp: initial / 1000 + GRANT_LIFETIME_SECONDS,
-    });
 
-    current += (GRANT_LIFETIME_SECONDS + 1) * 1000;
-    expect(
-      await introspect(expiring.ownerAccessToken, expiring.accessToken),
-    ).toEqual({ active: false });
-    expect(
-      await introspect(ordinary.ownerAccessToken, ordinary.accessToken),
-    ).toMatchObject({ active: true });
-
-    const ended = await ctx.app.request("/pdpp/v1/owner/grants/end", {
+    const authorized = await app.request("/pdpp/v1/authorize", {
       method: "POST",
       headers: {
-        authorization: `Bearer ${ordinary.ownerAccessToken}`,
         "content-type": "application/json",
+        authorization: `Bearer ${owner}`,
       },
       body: JSON.stringify({
-        action: "revoke",
-        grant_ids: [ordinary.grantId],
-        dispositions: { [ordinary.grantId]: "keep" },
+        client_id: "music_recommendations",
+        redirect_uri: REDIRECT,
+        code_challenge: CHALLENGE,
+        code_challenge_method: "S256",
+        authorization_details: [
+          {
+            type: "https://pdpp.dev/data-access",
+            source: { id: SOURCE_ID },
+            purpose_code: "https://pdpp.dev/purpose/personalization",
+            access_mode: "continuous",
+            streams: [{ name: "top_artists", fields: ["*"] }],
+          },
+        ],
       }),
     });
-    expect(ended.status).toBe(200);
-    const grants = await ctx.app.request("/pdpp/v1/grants", {
-      headers: { authorization: `Bearer ${ordinary.ownerAccessToken}` },
+    expect(authorized.status).toBe(201);
+    const { session_id } = (await authorized.json()) as { session_id: string };
+
+    const reviewed = await app.request(
+      `/pdpp/v1/authorize/${session_id}/review`,
+      { headers: { authorization: `Bearer ${owner}` } },
+    );
+    expect(reviewed.status).toBe(200);
+    const { review } = (await reviewed.json()) as {
+      review: { review_digest: string };
+    };
+
+    const approved = await app.request(
+      `/pdpp/v1/authorize/${session_id}/approve`,
+      {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          authorization: `Bearer ${owner}`,
+        },
+        body: JSON.stringify({ review_digest: review.review_digest }),
+      },
+    );
+    expect(approved.status).toBe(200);
+    const { redirect_uri } = (await approved.json()) as {
+      redirect_uri: string;
+    };
+    const code = new URL(redirect_uri).searchParams.get("code")!;
+    expect(code).toBeTruthy();
+
+    const tokenResponse = await app.request("/pdpp/v1/token", {
+      method: "POST",
+      headers: { "content-type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({
+        grant_type: "authorization_code",
+        code,
+        client_id: "music_recommendations",
+        redirect_uri: REDIRECT,
+        code_verifier: VERIFIER,
+      }).toString(),
     });
-    expect(grants.status).toBe(200);
-    expect(await grants.json()).toMatchObject({
-      grants: expect.arrayContaining([
-        expect.objectContaining({
-          grant_id: ordinary.grantId,
-          issued_at: new Date(initial).toISOString(),
-          lifecycle: expect.objectContaining({
-            ended_at: new Date(current).toISOString(),
-            read_state: "revoked",
-          }),
-        }),
-      ]),
-    });
+    expect(tokenResponse.status).toBe(200);
+    const issued = (await tokenResponse.json()) as { expires_in: number };
+    // The configured lifetime, not the one-hour default.
+    expect(issued.expires_in).toBe(120);
   });
 });

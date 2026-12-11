@@ -60,6 +60,7 @@ let store: PdppAuthStore;
 let tokens: PdppTokenService;
 let app: Hono;
 let queryLimit: number | undefined;
+let clientSecret: string | undefined;
 
 function build() {
   store = openPdppAuthStore(dbPath);
@@ -84,7 +85,15 @@ function build() {
       currentSubjectId: (c: Context) =>
         c.req.header("authorization") ? OWNER : null,
       registeredClient: (id) =>
-        id === CLIENT ? { client_id: id, redirect_uris: [REDIRECT] } : null,
+        id === CLIENT
+          ? {
+              client_id: id,
+              redirect_uris: [REDIRECT],
+              ...(clientSecret !== undefined && {
+                client_secret: clientSecret,
+              }),
+            }
+          : null,
     }),
   );
 }
@@ -93,6 +102,7 @@ beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), "pdpp-wp6-routes-"));
   dbPath = join(dir, "auth.db");
   queryLimit = undefined;
+  clientSecret = undefined;
   build();
 });
 
@@ -185,6 +195,7 @@ async function issueGrant() {
     client_id: CLIENT,
     redirect_uri: REDIRECT,
     code_verifier: VERIFIER,
+    ...(clientSecret !== undefined && { client_secret: clientSecret }),
   });
   expect(redeemed.status).toBe(200);
   const issued = (await redeemed.json()) as {
@@ -325,6 +336,122 @@ describe("AS item 39 — the lifecycle endpoint on the wire", () => {
     expect(body.grants![0]).toMatchObject({
       read_state: "revoked",
       held_data: "erase",
+    });
+  });
+});
+
+describe("confidential client — several grants in one lifecycle query", () => {
+  it("accepts client_secret_post with no token and answers in request order", async () => {
+    clientSecret = "s3cret-value";
+    const a = await issueGrant();
+    const b = await issueGrant();
+    const params = new URLSearchParams();
+    params.append("grant_id", b.grantId);
+    params.append("grant_id", "grt_does_not_exist");
+    params.append("grant_id", a.grantId);
+    params.append("grant_id", b.grantId);
+    params.set("client_id", CLIENT);
+    params.set("client_secret", "s3cret-value");
+    const { res, body } = await lifecycleQuery(params);
+    expect(res.status).toBe(200);
+    expect(body.grants!.map((g) => g.grant_id)).toEqual([
+      b.grantId,
+      "grt_does_not_exist",
+      a.grantId,
+      b.grantId,
+    ]);
+    expect(body.grants![1]).toEqual({
+      grant_id: "grt_does_not_exist",
+      error: "invalid_grant",
+    });
+    expect(body.grants![0]).toMatchObject({ read_state: "active" });
+    expect(body.grants![2]).toMatchObject({ read_state: "active" });
+  });
+
+  it("accepts HTTP Basic client authentication with no token", async () => {
+    clientSecret = "s3cret-value";
+    const a = await issueGrant();
+    const b = await issueGrant();
+    const params = new URLSearchParams();
+    params.append("grant_id", a.grantId);
+    params.append("grant_id", b.grantId);
+    const basic = Buffer.from(`${CLIENT}:s3cret-value`).toString("base64");
+    const res = await postForm("/pdpp/v1/grant-lifecycle", params, {
+      authorization: `Basic ${basic}`,
+    });
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as {
+      grants: Array<Record<string, unknown>>;
+    };
+    expect(body.grants.map((g) => g.grant_id)).toEqual([a.grantId, b.grantId]);
+  });
+
+  it("refuses a missing or wrong secret exactly as the token endpoint does", async () => {
+    clientSecret = "s3cret-value";
+    const a = await issueGrant();
+    const missing = await lifecycleQuery({
+      grant_id: a.grantId,
+      client_id: CLIENT,
+    });
+    expect(missing.res.status).toBe(401);
+    expect(missing.body.error).toBe("invalid_client");
+    const wrong = await lifecycleQuery({
+      grant_id: a.grantId,
+      client_id: CLIENT,
+      client_secret: "nope",
+    });
+    expect(wrong.res.status).toBe(401);
+    expect(wrong.body.error).toBe("invalid_client");
+  });
+
+  it("a write still names exactly one grant", async () => {
+    clientSecret = "s3cret-value";
+    const a = await issueGrant();
+    const b = await issueGrant();
+    const params = new URLSearchParams();
+    params.append("grant_id", a.grantId);
+    params.append("grant_id", b.grantId);
+    params.set("client_id", CLIENT);
+    params.set("client_secret", "s3cret-value");
+    params.set("pdpp_disposition", "delete");
+    const { res, body } = await lifecycleQuery(params);
+    expect(res.status).toBe(400);
+    expect(body.error).toBe("invalid_request");
+  });
+
+  it("public-client behaviour is unchanged: one grant, token required, repeat refused", async () => {
+    const g = await issueGrant();
+    const { res, body } = await lifecycleQuery({
+      grant_id: g.grantId,
+      token: g.access_token,
+    });
+    expect(res.status).toBe(200);
+    expect(res.headers.get("cache-control")).toBe("no-store");
+    expect(body).toEqual({
+      grants: [
+        {
+          grant_id: g.grantId,
+          assessed_at: expect.any(String),
+          read_state: "active",
+          held_data: "permitted",
+        },
+      ],
+    });
+    const params = new URLSearchParams();
+    params.append("grant_id", g.grantId);
+    params.append("grant_id", g.grantId);
+    params.set("token", g.access_token);
+    const repeated = await lifecycleQuery(params);
+    expect(repeated.res.status).toBe(400);
+    expect(repeated.body).toEqual({
+      error: "invalid_request",
+      error_description: "a public client sends grant_id once",
+    });
+    const noToken = await lifecycleQuery({ grant_id: g.grantId });
+    expect(noToken.res.status).toBe(401);
+    expect(noToken.body).toEqual({
+      error: "invalid_client",
+      error_description: "a public client authenticates with token",
     });
   });
 });
@@ -770,6 +897,47 @@ describe("AS item 44 / D4 — routes while the history is not current", () => {
       held_data: "permitted",
     });
     expect(tokens.resolveToken(h.access_token).active).toBe(false);
+  });
+});
+
+describe("AS item 44 — durability statement served to the owner", () => {
+  const required = [
+    /hash-chained history log/,
+    /one disk/,
+    /not detected/,
+    /revive consumed single_use/,
+    /revive redeemed authorization codes/,
+    /revive superseded refresh tokens/,
+    /restored alone from an older copy/,
+  ];
+
+  it("is on GET /owner/lifecycle/history while the history is current, and on each affected grant in the delete review", async () => {
+    const a = await issueGrant();
+    const token = ownerToken();
+    const history = await app.request("/pdpp/v1/owner/lifecycle/history", {
+      headers: auth(token),
+    });
+    expect(history.status).toBe(200);
+    const body = (await history.json()) as {
+      current: boolean;
+      durability_statement: string[];
+    };
+    expect(body.current).toBe(true);
+    const text = body.durability_statement.join(" ");
+    for (const re of required) expect(text).toMatch(re);
+
+    const review = await app.request(
+      `/pdpp/v1/owner/grants/affected?action=revoke&grant_id=${a.grantId}`,
+      { headers: auth(token) },
+    );
+    expect(review.status).toBe(200);
+    const set = (await review.json()) as {
+      grants: Array<{ grant_id: string; durability_statement: string[] }>;
+    };
+    expect(set.grants.map((g) => g.grant_id)).toEqual([a.grantId]);
+    expect(set.grants[0].durability_statement).toEqual(
+      body.durability_statement,
+    );
   });
 });
 

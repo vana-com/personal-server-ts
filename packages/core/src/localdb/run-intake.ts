@@ -1,3 +1,4 @@
+import { stageBlobNames } from "./blob-names.js";
 import { ConnectionEvidence } from "./log-observation.js";
 import { nextRegistryObservation } from "../stream-sync/registry-observation.js";
 import { SourceWriteFencedError } from "./source-delete-admission.js";
@@ -21,7 +22,6 @@ import {
   parseScope,
   deriveKeyCheck,
   isPlainObject,
-  pkHash,
   primaryKeyValues,
   streamScope,
   toHex,
@@ -54,6 +54,14 @@ import { announceRecordsCommitted, type LocalSyncDeps } from "./deps.js";
 import type { SqlStatement } from "./driver.js";
 import { checkRunFence } from "./fence.js";
 import { runOwnsConnectionState } from "./run-generation-guard.js";
+import {
+  guardRetainedTypedKey,
+  hashTypedKey,
+  mayHaveLegacyInteger,
+  readTypedKeyWitnesses,
+  resolveLegacyIntegerKey,
+  typedKeyAddress,
+} from "./legacy-typed-key.js";
 import {
   ADMIT_ROW_OFFSET,
   admitUpserts,
@@ -229,7 +237,7 @@ export const STAGED_KEY_CONFLICTS: readonly string[] = [
 ];
 const ROW_CHECK = `CREATE TEMP TRIGGER intake_rows_check BEFORE INSERT ON main.run_rows BEGIN
   SELECT RAISE(ABORT,'connection_stopped') WHERE ${FENCED};
-  SELECT RAISE(ABORT,'key_type_conflict') WHERE
+  SELECT RAISE(ABORT,'key_type_conflict') WHERE NEW.pk_hash='' OR
     ${STAGED_KEY_CONFLICTS.join("\n    OR ")};
 END`;
 const BATCH_CHECK = `CREATE TEMP TRIGGER intake_batch_check BEFORE UPDATE OF last_batch ON main.runs BEGIN
@@ -592,10 +600,15 @@ export function createRunIntakeStore(
           `SELECT c.checkpoint,EXISTS(SELECT 1 FROM stream_state s WHERE s.connection_id=c.connection_id AND s.needs_full=1) AS needs_full FROM connections c WHERE c.connection_id=?`,
           [id],
         );
+        // A connect of a live connection resumes from its cursors, as a
+        // scheduled run does. Only a connect that starts a new lifetime of a
+        // deleted connection (`reconnected`) reads it whole: its old cursors
+        // belong to rows that are gone. A connector update or a changed
+        // declaration resets per stream below.
         const full =
           !systemStream &&
-          (req.connect === true ||
-            req.wantFull === true ||
+          (asksFullRead(req) ||
+            reconnected ||
             cached?.checkpoint == null ||
             cached.needs_full === 1);
         const collection = full ? "full_refresh" : "incremental";
@@ -899,10 +912,7 @@ export function createRunIntakeStore(
           run.selected_streams === null
             ? null
             : JSON.parse(run.selected_streams);
-        const rows: SqlStatement[] = [];
-        const upserts: AdmitRow[] = [];
-        let accepted = 0;
-        for (const record of req.records) {
+        const staged = req.records.map((record) => {
           if (
             !isPlainObject(record as unknown) ||
             !streams.has(record.stream) ||
@@ -921,50 +931,143 @@ export function createRunIntakeStore(
           // semantics; append-only duplicates stay no-ops at ingest.
           const declaration = streams.get(record.stream)!;
           const primaryKey = declaration.primaryKey;
-          let body: string;
-          let bodySha256: string;
-          let recordKey: string;
-          let hash: string;
-          let keyValues: string;
-          try {
-            keyValues = canonicalJson(
-              primaryKeyValues(record.data, primaryKey) as JsonValue,
+          const removed = record.op === "delete";
+          const keyOnly = removed && Object.keys(record.data).length === 0;
+          let data = record.data;
+          if (keyOnly) {
+            const key = record.key;
+            const explicit = Array.isArray(key) ? key : [key];
+            if (
+              primaryKey.length > 1 !== Array.isArray(key) ||
+              explicit.length !== primaryKey.length ||
+              !explicit.every(
+                (value) => typeof value === "string" && value.length > 0,
+              ) ||
+              !mayHaveLegacyInteger(explicit)
+            ) {
+              throw invalid("invalid record or primary key");
+            }
+            data = Object.fromEntries(
+              primaryKey.map((field, index) => [field, explicit[index]]),
             );
-            recordKey = computeRecordKeyFromData(record.data, primaryKey);
+          }
+          try {
+            const values = primaryKeyValues(data, primaryKey);
+            const recordKey = computeRecordKeyFromData(data, primaryKey);
             if (
               record.key !== undefined &&
-              !keyMatchesData(record.key, record.data, primaryKey)
-            )
+              !keyMatchesData(record.key, data, primaryKey)
+            ) {
               throw invalid("record key does not match data");
-            body = canonicalJson(record.data);
-            bodySha256 = toHex(sha256(new TextEncoder().encode(body)));
-            hash = await pkHash(
-              async (b) => sha256(b),
-              record.data,
+            }
+            return {
+              stream: record.stream,
+              removed,
+              keyOnly,
+              values,
+              recordKey,
+              data,
               primaryKey,
-            );
+              hash: hashTypedKey(values),
+              body: canonicalJson(data),
+            };
           } catch {
             throw invalid("invalid record or primary key");
           }
+        });
+        // Do not let alias resolution coalesce two different typed keys in
+        // the incoming batch, even if one matches a committed row.
+        const inputHashes = new Map<string, string>();
+        for (const { stream, recordKey, hash } of staged) {
+          const address = typedKeyAddress(stream, recordKey);
+          const prior = inputHashes.get(address);
+          if (prior !== undefined && prior !== hash) {
+            throw invalid("key_type_conflict");
+          }
+          inputHashes.set(address, hash);
+        }
+        // Resolve against committed identity or the same run only. The write
+        // transaction rechecks its eligible witness and all conflicting runs.
+        const witnesses = await readTypedKeyWitnesses(
+          db,
+          run.connection_id,
+          runId,
+          staged.filter(({ values }) => mayHaveLegacyInteger(values)),
+        );
+        const rows: SqlStatement[] = [];
+        const upserts: AdmitRow[] = [];
+        let accepted = 0;
+        for (const row of staged) {
+          const { stream, recordKey } = row;
+          const current = witnesses.get(typedKeyAddress(stream, recordKey));
+          let { values, hash, body } = row;
+          const guarded = mayHaveLegacyInteger(values);
+          let guardMode: Parameters<typeof guardRetainedTypedKey>[4] =
+            "incoming";
+          if (guarded && current?.hashes.size) {
+            if (current.live.size === 1 && current.live.has(hash)) {
+              guardMode = "exact-live";
+            } else {
+              if (current.hashes.size !== 1) throw invalid("key_type_conflict");
+              guardMode = "retained";
+              if (!current.hashes.has(hash)) {
+                const original = resolveLegacyIntegerKey(
+                  values,
+                  current.hashes,
+                );
+                if (!original) throw invalid("key_type_conflict");
+                values = [...original];
+                hash = hashTypedKey(values);
+                // The saved body and tombstone tuple retain their original types.
+                body = canonicalJson({
+                  ...row.data,
+                  ...Object.fromEntries(
+                    row.primaryKey.map((field, index) => [
+                      field,
+                      values[index],
+                    ]),
+                  ),
+                });
+              }
+            }
+          } else if (row.keyOnly) {
+            throw invalid("invalid record or primary key");
+          }
+          const stable = guarded
+            ? guardRetainedTypedKey(
+                run.connection_id,
+                runId,
+                row,
+                hash,
+                guardMode,
+              )
+            : { sql: "?", params: [hash] };
+          const keyValues = canonicalJson(values as JsonValue);
+          const bodySha256 = toHex(sha256(new TextEncoder().encode(body)));
           rows.push({
             sql: `INSERT OR REPLACE INTO run_rows(run_id,stream,pk_hash,record_key,body,body_sha256,op,pk_values)
-          SELECT ?,?,?,?,?,?,?,? WHERE EXISTS (SELECT 1 FROM runs WHERE run_id=? AND state='collecting' AND last_batch=?)`,
+          SELECT ?,?,${stable.sql},?,?,?,?,? WHERE EXISTS (SELECT 1 FROM runs WHERE run_id=? AND state='collecting' AND last_batch=?)`,
             params: [
               runId,
-              record.stream,
-              hash,
+              stream,
+              ...stable.params,
               recordKey,
               body,
               bodySha256,
-              record.op === "delete" ? "delete" : "upsert",
+              row.removed ? "delete" : "upsert",
               keyValues,
               runId,
               run.last_batch,
             ],
           });
-          if (record.op !== "delete")
+          // Always: a replaced row fires no delete trigger, so a delete staged
+          // over an upsert of the key must clear the upsert's names itself.
+          rows.push(
+            ...stageBlobNames(runId, stream, hash, row.removed ? null : body),
+          );
+          if (!row.removed)
             upserts.push({
-              stream: record.stream,
+              stream,
               pkHash: hash,
               recordKey,
               body,
@@ -1085,6 +1188,20 @@ export function createRunIntakeStore(
 }
 
 /**
+ * Whether a run asks to read its connection in full. `wantFull` says so; a
+ * `connect` that leaves `wantFull` out keeps the meaning `connect` had before
+ * it resumed: Account's embed writer sends exactly that for a stream RSS read
+ * whole. A connect that sends `wantFull: false` (the desktop's Import)
+ * resumes from the connection's cursors.
+ */
+function asksFullRead(request: BeginRequest): boolean {
+  return (
+    request.wantFull === true ||
+    (request.connect === true && request.wantFull === undefined)
+  );
+}
+
+/**
  * An explicit full collection needs no remote checkpoint. Its local head is
  * the immutable replacement basis; publish compares that log position and
  * control lifetime atomically. A competing commit applies the winner and
@@ -1092,6 +1209,8 @@ export function createRunIntakeStore(
  * Retry admission, reconnect and repair still need an authoritative read, and
  * so does a device that has not joined the connection (`authoritative`). A
  * cold stamp clock also needs that contact; the local shortcut cannot anchor it.
+ * A connect that resumes reads the registry as a scheduled run does: its
+ * cursors hold only while the lifetime that wrote them is still the live one.
  */
 async function collectionBasis(
   deps: LocalSyncDeps,
@@ -1101,6 +1220,7 @@ async function collectionBasis(
   if (
     !authoritative &&
     request.connect === true &&
+    asksFullRead(request) &&
     request.expectedControlVersion === undefined
   ) {
     const id = controlScope(request.connector, "");

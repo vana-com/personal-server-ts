@@ -137,6 +137,11 @@ export const DEFAULTS = {
     // clients are public clients; without a verifier an intercepted code is
     // redeemable by whoever intercepted it.
     requirePkce: true,
+    // How long an issued client access token stays valid, in seconds.
+    // Operator policy: a deployment that wants shorter-lived tokens (the
+    // refresh path renews continuous grants) sets this; the default matches
+    // the token service's own default, so an unset value changes nothing.
+    accessTokenTtlSeconds: 60 * 60,
     // Registered clients. `redirect_uri` is validated by EXACT match against
     // this list (RFC 6749 §3.1.2.2), because the authorization code is
     // delivered through that redirect: an unvalidated target is code
@@ -154,6 +159,11 @@ export const DEFAULTS = {
       // today's behavior. This is deployment policy, not something a client
       // can request — there is deliberately no client-supplied expiry field.
       grantLifetimeSeconds?: number;
+      // Optional confidential-client secret. When set, the token endpoint
+      // requires this secret (HTTP Basic or `client_secret`) before issuing
+      // or refreshing tokens for this client; unset keeps the public-client
+      // PKCE-only behavior.
+      clientSecret?: string;
       // Design 2: the app's grantee wallet (its Context Gateway builder
       // address). Required for this client when `chainGrants.enabled`.
       granteeAddress?: string;
@@ -194,6 +204,22 @@ export const GdriveStorageConfigSchema = z.object({
   apiBaseUrl: z.url().optional(),
 });
 
+/**
+ * A bare HTTPS origin (no credentials, path, query or fragment), the same
+ * shape `payment.ownAppAccountUrl` is held to at use.
+ */
+const bareHttpsOrigin = z.url().refine((value) => {
+  const u = new URL(value);
+  return (
+    u.protocol === "https:" &&
+    !u.username &&
+    !u.password &&
+    u.pathname === "/" &&
+    !u.search &&
+    !u.hash
+  );
+}, "must be a bare HTTPS origin");
+
 // These links are published on consent screens, not fetched during registration.
 const pdppClientMetadataUrl = z.string().refine((value) => {
   try {
@@ -205,6 +231,12 @@ const pdppClientMetadataUrl = z.string().refine((value) => {
 }, "Expected an HTTPS URL without credentials");
 
 export const ServerConfigSchema = z.object({
+  /**
+   * Where clients are served for authorization: the Account app's origin.
+   * Optional; when set, the PDPP authorization-server metadata names Account's
+   * authorize page and pushed-request endpoint.
+   */
+  accountUrl: bareHttpsOrigin.optional(),
   server: z
     .object({
       port: z.number().int().min(1).max(65535).default(DEFAULTS.server.port),
@@ -395,6 +427,14 @@ export const ServerConfigSchema = z.object({
         )
         .default(DEFAULTS.pdpp.connectionMethods),
       requirePkce: z.boolean().default(DEFAULTS.pdpp.requirePkce),
+      // Keep a meaningful minimum and cap a single token at one day.
+      // The issuer separately clamps it to an earlier grant expiry.
+      accessTokenTtlSeconds: z
+        .number()
+        .int("Access token lifetime must be a whole number of seconds")
+        .min(60, "Access token lifetime must be at least 60 seconds")
+        .max(86_400, "Access token lifetime must be at most 86400 seconds")
+        .default(DEFAULTS.pdpp.accessTokenTtlSeconds),
       clients: z
         .array(
           z.object({
@@ -418,6 +458,7 @@ export const ServerConfigSchema = z.object({
               .positive()
               .max(100 * 365 * 24 * 60 * 60)
               .optional(),
+            clientSecret: z.string().min(1).optional(),
             granteeAddress: z
               .string()
               .regex(/^0x[0-9a-fA-F]{40}$/)

@@ -58,8 +58,6 @@ export interface CreatePdppAuthDepsOptions {
   devToken?: string;
   accessToken?: string;
   tokenStore?: TokenStore;
-  /** Host clock for AS protocol time, not owner proof or transport time. */
-  now?: () => Date;
 }
 
 /**
@@ -109,7 +107,6 @@ export async function createPdppAuthDeps(
   options: CreatePdppAuthDepsOptions,
 ): Promise<PdppAuthBootResult | undefined> {
   const { config, logger } = options;
-  const now = options.now ?? (() => new Date());
   const hasConnectionRegistry =
     (config.pdpp.connectionMethods?.length ?? 0) > 0;
   if (!config.pdpp.enabled && !hasConnectionRegistry) return undefined;
@@ -182,7 +179,6 @@ export async function createPdppAuthDeps(
     path: join(options.storageRoot, "pdpp-declarations.db"),
     supportedConnectors,
     logger,
-    now,
     seed: declarations.map((d) => ({
       sourceId: d.sourceId,
       document: d.document,
@@ -228,7 +224,11 @@ export async function createPdppAuthDeps(
   let store;
   try {
     store = openPdppAuthStore(join(options.storageRoot, "pdpp-auth.db"), {
-      now,
+      onUnverifiableActiveGrants: (count) =>
+        logger.warn(
+          { count },
+          "Some approved apps have unavailable access because their saved approvals cannot be verified. No approvals were repaired.",
+        ),
     });
   } catch (err) {
     if (err instanceof UnsupportedAuthStateError) {
@@ -256,7 +256,9 @@ export async function createPdppAuthDeps(
     );
   }
 
-  const tokens = new PdppTokenService(store, { clock: now });
+  const tokens = new PdppTokenService(store, {
+    accessTokenTtlSeconds: config.pdpp.accessTokenTtlSeconds,
+  });
   const sessions = new AuthorizationSessionStore();
   const subjectId = options.serverOwner.toLowerCase();
 
@@ -289,6 +291,7 @@ export async function createPdppAuthDeps(
     // resolves its origin late still advertises the live one.
     issuer: options.serverOrigin,
     protocolProfile: config.pdpp.protocolProfile,
+    accountUrl: config.accountUrl,
     // The records bootstrap replaces this with a live registry lookup once
     // the shared SQLite store is available. Until then, no connection is
     // eligible for consent.
@@ -334,6 +337,9 @@ export async function createPdppAuthDeps(
             client_id: registered.clientId,
             redirect_uris: registered.redirectUris,
             ...(identity && { identity }),
+            ...(registered.clientSecret !== undefined && {
+              client_secret: registered.clientSecret,
+            }),
           }
         : null;
     },
@@ -349,7 +355,7 @@ export async function createPdppAuthDeps(
       );
       const lifetimeSeconds = registered?.grantLifetimeSeconds;
       if (!lifetimeSeconds) return undefined;
-      return new Date(now().getTime() + lifetimeSeconds * 1000).toISOString();
+      return new Date(Date.now() + lifetimeSeconds * 1000).toISOString();
     },
     // §6 URL-hosted identity for a client NOT in `clients` above (AS item
     // 50, spec-core L1025-L1029): a valid client ID metadata document is

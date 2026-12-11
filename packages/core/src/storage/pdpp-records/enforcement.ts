@@ -1,4 +1,5 @@
 import { grantUsesLockedRules } from "../../pdpp/types.js";
+import { storedTimeIsInvalid } from "../../pdpp/time.js";
 import { PdppError } from "../../errors/pdpp-catalog.js";
 import {
   findStreamGrant,
@@ -49,7 +50,8 @@ export function resolveReadScope(
       : declarationOrLookup;
 
   if (context.tokenKind === "owner") {
-    if (!lookup()) {
+    const declaration = lookup();
+    if (!declaration) {
       throw new PdppError("not_found", `Stream '${stream}' not found`);
     }
     // Owner tokens carry no grant: full current-capability read, but still
@@ -57,14 +59,46 @@ export function resolveReadScope(
     // only that subject's instance_ids into the store query, which for the
     // owner-token case is "every instance belonging to subjectId". This
     // module doesn't own instance-to-subject resolution (that's the RS
-    // route layer's data-store lookup); it returns `undefined` fields (no
-    // projection restriction) since an owner token has no grant field list.
-    // An owner token has no grant and so no projection to floor: the owner
-    // reads their own records whole.
+    // route layer's data-store lookup).
+    //
+    // The owner projection is still floored at the schema-required fields:
+    // a sparse owner read keeps them, exactly as an owner view does. When
+    // the declaration names its fields, a requested name outside that set
+    // is unknown. A declaration with no field list and no requested fields
+    // keeps the unrestricted (whole-record) projection.
+    const declaredFields = declaration.declaredFields;
+    if (declaredFields && requestedFields && requestedFields.length > 0) {
+      const declared = new Set([
+        ...declaredFields,
+        ...declaration.requiredFields,
+      ]);
+      const unknown = [
+        ...new Set(requestedFields.filter((f) => !declared.has(f))),
+      ];
+      if (unknown.length > 0) {
+        throw new PdppError(
+          "unknown_field",
+          `Unknown fields for stream '${stream}': ${unknown.join(", ")}`,
+          { param: "fields" },
+        );
+      }
+    }
     return {
       instanceIds: [],
-      fields: requestedFields,
-      schemaRequiredFloor: false,
+      fields:
+        !declaredFields && (!requestedFields || requestedFields.length === 0)
+          ? undefined
+          : resolveReadFields(
+              requestedFields,
+              [
+                ...new Set([
+                  ...(declaredFields ?? []),
+                  ...declaration.requiredFields,
+                ]),
+              ],
+              declaration.requiredFields,
+            ),
+      schemaRequiredFloor: true,
     };
   }
 
@@ -138,11 +172,12 @@ export function resolveReadScope(
     const frozen = streamGrant.required_fields;
     if (
       !Array.isArray(frozen) ||
+      new Set(frozen).size !== frozen.length ||
       frozen.some((f) => !streamGrant.fields.includes(f))
     ) {
       throw new PdppError(
         "grant_invalid",
-        "Candidate grant has no frozen required-field floor within its fields",
+        "Candidate grant has no unique frozen required-field floor within its fields",
       );
     }
     requiredFloor = frozen;
@@ -211,12 +246,23 @@ function resolveReadFields(
 export function recordWithinGrantTimeConstraint(
   data: Record<string, unknown>,
   streamGrant: StreamGrant | undefined,
+  /**
+   * Called when the record is excluded because its stored consent-time value
+   * is present but not a valid time (spec-core: the server SHOULD tell the
+   * operator). Receives the field name only, never the value.
+   */
+  onInvalidStoredTime?: (field: string) => void,
 ): boolean {
   if (!streamGrant?.time_constraint) return true;
-  const value = data[streamGrant.time_constraint.field];
+  const constraint = streamGrant.time_constraint;
+  const value = data[constraint.field];
+  if (storedTimeIsInvalid(value, constraint)) {
+    onInvalidStoredTime?.(constraint.field);
+    return false;
+  }
   return withinTimeConstraint(
     typeof value === "string" ? value : undefined,
-    streamGrant.time_constraint,
+    constraint,
   );
 }
 
@@ -243,6 +289,16 @@ export function mapInactiveToError(context: PdppTokenContext): PdppError {
       return new PdppError("grant_revoked", "Grant has been revoked");
     case "grant_expired":
       return new PdppError("grant_expired", "Grant has expired");
+    case "grant_invalid":
+      return new PdppError(
+        "grant_invalid",
+        "Grant cannot be bound to an instance on this server",
+      );
+    case "unsupported_version":
+      return new PdppError(
+        "unsupported_version",
+        "Grant version is not supported",
+      );
     case "unsupported_legacy_shape":
       return new PdppError(
         "authorization_state.unsupported_legacy_shape",

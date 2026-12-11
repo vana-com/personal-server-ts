@@ -112,3 +112,40 @@ it("refuses a candidate grant that froze no required-field floor", () => {
     expect.objectContaining({ code: "grant_invalid" }),
   );
 });
+
+it("keeps the floor when an owner choice leaves a required field out", () => {
+  const resolved = resolveSelection(
+    request(PDPP_DATA_ACCESS_TYPE_CANDIDATE),
+    snapshot,
+    { eligibleFor: () => ["i"] },
+    { fields: { contacts: ["name"] } },
+  );
+  expect(resolved.ok && resolved.streams[0]).toMatchObject({
+    fields: ["name", "id"],
+    required_fields: ["id"],
+  });
+});
+
+it("shows each review stream's required fields, as resolution freezes them", async () => {
+  const { buildConsentReview } = await import("./review.js");
+  const resolved = resolveSelection(
+    request(PDPP_DATA_ACCESS_TYPE_CANDIDATE),
+    snapshot,
+    { eligibleFor: () => ["i"] },
+  );
+  expect(resolved.ok).toBe(true);
+  if (!resolved.ok) return;
+  const review = buildConsentReview({
+    commitments: {
+      purpose_code: "https://pdpp.dev/purpose/analytics",
+      retention: undefined,
+      evidence: {},
+    } as never,
+    subjectId: "sub",
+    request: request(PDPP_DATA_ACCESS_TYPE_CANDIDATE),
+    snapshot,
+    resolvedStreams: resolved.streams,
+    requester: { client_id: "c", display_name: "C", app_approved: false },
+  } as never);
+  expect(review.data.streams[0]?.required_fields).toEqual(["id"]);
+});

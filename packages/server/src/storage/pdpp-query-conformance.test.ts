@@ -357,11 +357,15 @@ it.each(["asc", "desc"] as const)(
   },
 );
 
-it.each([false, true])(
-  "a candidate sync expires rather than serve a record erased after its first page; the current contract keeps the horizon (reinserted: %s)",
-  async (reinsert) => {
-    const { CursorExpiredError } =
-      await import("@opendatalabs/personal-server-ts-core/storage/pdpp-records");
+// Owner-visible behaviour: an open sync session survives ordinary writes.
+// Keys a..d, page size 1: page one serves "d" (highest) as a/b/c wait.
+it.each([
+  ["no delete (control)", false, false],
+  ["delete then re-upsert", true, true],
+  ["delete only", true, false],
+])(
+  "a candidate sync session stays open across writes after its first page: %s",
+  (_name, erase, reinsert) => {
     for (const candidate of [false, true])
       for (const store of stores()) {
         try {
@@ -374,31 +378,68 @@ it.each([false, true])(
           };
           const first = store.changesSince("events", options);
           expect(first.data.map((r) => r.recordKey)).toEqual(["a"]);
-          store.deleteRecord(
-            "inst_1",
-            "events",
-            "b",
-            "2026-04-02T00:00:00Z",
-            "mutable_state",
-          );
+          put(store, "c", "2026-04-02T00:00:00Z", { id: "c", v: "new" });
+          if (erase)
+            store.deleteRecord(
+              "inst_1",
+              "events",
+              "b",
+              "2026-04-02T00:00:00Z",
+              "mutable_state",
+            );
           if (reinsert)
             put(store, "b", "2026-04-01T00:00:00Z", { id: "b", v: "new" });
-          const later = () =>
-            store.changesSince("events", {
-              ...options,
-              cursor: first.nextCursor,
-            });
-          if (candidate) expect(later).toThrow(CursorExpiredError);
-          else
-            expect(later().data.map((r) => [r.recordKey, r.data.v])).toEqual([
-              ["b", "old"],
-            ]);
+          const later = store.changesSince("events", {
+            ...options,
+            cursor: first.nextCursor,
+          });
+          const served = later.data.map((r) => [r.recordKey, r.data.v]);
+          // Never a later write; a record erased and not rewritten is not served.
+          if (candidate && erase) expect(served).toEqual([]);
+          else expect(served).toEqual([["b", "old"]]);
         } finally {
           store.close();
         }
       }
   },
 );
+
+it("the next session delivers a record erased and rewritten unchanged during the last one", () => {
+  for (const store of stores()) {
+    try {
+      for (const key of ["a", "b"])
+        put(store, key, "2026-04-01T00:00:00Z", { id: key, v: "old" });
+      const options = {
+        instanceIds: ["inst_1"],
+        limit: 1,
+        fields: ["id", "v"],
+        expireOnErasure: true,
+      };
+      const first = store.changesSince("events", options);
+      store.deleteRecord(
+        "inst_1",
+        "events",
+        "b",
+        "2026-04-02T00:00:00Z",
+        "mutable_state",
+      );
+      put(store, "b", "2026-04-01T00:00:00Z", { id: "b", v: "old" });
+      const last = store.changesSince("events", {
+        ...options,
+        cursor: first.nextCursor,
+      });
+      expect(last.data).toEqual([]);
+      const next = store.changesSince("events", {
+        ...options,
+        limit: 10,
+        changesSince: last.nextChangesSince,
+      });
+      expect(next.data.map((r) => r.recordKey)).toEqual(["b"]);
+    } finally {
+      store.close();
+    }
+  }
+});
 
 it("expires a list cursor minted under timestamp-text order instead of resuming it by instant", async () => {
   const { encodeCursor, CursorExpiredError } =

@@ -14,6 +14,7 @@ import {
   createRunIntakeStore,
   STAGED_KEY_CONFLICTS,
 } from "../../../core/src/localdb/run-intake.js";
+import { hashTypedKey } from "../../../core/src/localdb/legacy-typed-key.js";
 import { openLocalDb } from "../../../core/src/localdb/open.js";
 import { createRunEndStore } from "../../../core/src/localdb/run-end.js";
 import { RegistryUnavailableError } from "../../../core/src/stream-sync/ports.js";
@@ -147,13 +148,121 @@ it("checks typed keys across a batch, staged runs, and stored records atomically
   await expect(
     f.store.batch("other", { batch: 0, records: [record("1")] }),
   ).rejects.toMatchObject({ message: "key_type_conflict" });
-  await f.end.end("run", endRequest({ lastBatch: 0, live: ["items"] }));
-  await expect(
-    f.store.batch("other", { batch: 0, records: [record("1")] }),
-  ).rejects.toMatchObject({ message: "key_type_conflict" });
   expect(
     await f.db.query("SELECT last_batch FROM runs WHERE run_id='other'"),
   ).toEqual([{ last_batch: -1 }]);
+  await f.end.end("run", endRequest({ lastBatch: 0, live: ["items"] }));
+  const [committed] = await f.db.query<{ pk_hash: string }>(
+    "SELECT pk_hash FROM records WHERE stream='items' AND record_key='1'",
+  );
+  expect(committed).toBeDefined();
+  await f.store.begin("later", request, declaration);
+  await expect(
+    f.store.batch("later", { batch: 0, records: [record(1), record("1")] }),
+  ).rejects.toMatchObject({ message: "key_type_conflict" });
+  const write = await f.store.batch("later", {
+    batch: 0,
+    records: [{ ...record("1"), data: { id: "1", updated: true } }],
+  });
+  expect(write.applied).toBe(true);
+  await f.end.end("later", endRequest({ lastBatch: 0, live: ["items"] }));
+  const updated = await f.db.query<{ pk_hash: string; body: string }>(
+    "SELECT pk_hash,body FROM records WHERE stream='items' AND record_key='1'",
+  );
+  expect(updated.map((row) => row.pk_hash)).toEqual([committed!.pk_hash]);
+  expect(JSON.parse(updated[0]!.body)).toEqual({ id: 1, updated: true });
+
+  await f.store.begin("remove", request, declaration);
+  await f.store.batch("remove", {
+    batch: 0,
+    records: [{ ...record("1"), op: "delete" }],
+  });
+  await f.end.end("remove", endRequest({ lastBatch: 0, deleted: ["items"] }));
+  expect(
+    await f.db.query(
+      "SELECT pk_hash FROM records WHERE stream='items' AND record_key='1'",
+    ),
+  ).toEqual([]);
+});
+
+it("updates and removes the exact live spelling alongside a retained differently typed removal", async () => {
+  const f = await fixture();
+  const row = { stream: "items", data: { id: "5", title: "first" } };
+  await f.store.begin("seed", request, declaration);
+  await f.store.batch("seed", { batch: 0, records: [row] });
+  await f.end.end("seed", endRequest({ lastBatch: 0, live: ["items"] }));
+  const [stored] = await f.db.query<{ connection_id: string }>(
+    "SELECT connection_id FROM records WHERE stream='items' AND record_key='5'",
+  );
+  await f.db.batch([
+    {
+      sql: "INSERT INTO log_tombstones(connection_id,stream,pk_hash,stamp_o,stamp_r,rank,record_key) VALUES (?,'items',?,1,'fixture',0,'5')",
+      params: [stored!.connection_id, hashTypedKey([5])],
+    },
+  ]);
+
+  await f.store.begin("update", request, declaration);
+  await f.store.batch("update", {
+    batch: 0,
+    records: [{ ...row, data: { ...row.data, title: "updated" } }],
+  });
+  await f.end.end("update", endRequest({ lastBatch: 0, live: ["items"] }));
+  expect(await f.db.query("SELECT pk_hash,body FROM records")).toEqual([
+    {
+      pk_hash: hashTypedKey(["5"]),
+      body: JSON.stringify({ id: "5", title: "updated" }),
+    },
+  ]);
+
+  await f.store.begin("delete", request, declaration);
+  await f.store.batch("delete", {
+    batch: 0,
+    records: [{ ...row, op: "delete" }],
+  });
+  await f.end.end("delete", endRequest({ lastBatch: 0, deleted: ["items"] }));
+  expect(await f.db.query("SELECT pk_hash FROM records")).toEqual([]);
+});
+
+it("rechecks a retained removal when a new spelling is staged", async () => {
+  const f = await fixture();
+  await f.store.begin("collect", request, declaration);
+  const [run] = await f.db.query<{ connection_id: string }>(
+    "SELECT connection_id FROM runs WHERE run_id='collect'",
+  );
+  const realBatch = f.db.batch.bind(f.db);
+  let added = false;
+  const spy = vi.spyOn(f.db, "batch").mockImplementation(async (statements) => {
+    if (
+      !added &&
+      statements.some(({ sql }) =>
+        sql.includes("CREATE TEMP TRIGGER intake_rows_check"),
+      )
+    ) {
+      added = true;
+      await realBatch([
+        {
+          sql: "INSERT INTO log_tombstones(connection_id,stream,pk_hash,stamp_o,stamp_r,rank,record_key) VALUES (?,'items',?,1,'fixture',0,'5')",
+          params: [run!.connection_id, hashTypedKey([5])],
+        },
+      ]);
+    }
+    return realBatch(statements);
+  });
+  try {
+    await expect(
+      f.store.batch("collect", {
+        batch: 0,
+        records: [{ stream: "items", data: { id: "5", title: "fixture" } }],
+      }),
+    ).rejects.toMatchObject({ message: "key_type_conflict" });
+    expect(added).toBe(true);
+    expect(await f.db.query("SELECT pk_hash FROM run_rows")).toEqual([]);
+    expect(
+      await f.db.query("SELECT last_batch FROM runs WHERE run_id='collect'"),
+    ).toEqual([{ last_batch: -1 }]);
+  } finally {
+    spy.mockRestore();
+  }
 });
 
 it("stages deletes, upserts duplicate keys, and rejects the whole malformed batch", async () => {
@@ -414,6 +523,112 @@ it("only an explicit connect starts a deleted connection, bound to its new gener
     { generation: 3 },
   ]);
   await f.store.batch("connected", { batch: 0, records: [] });
+});
+
+describe("connect on a connection with saved cursors", () => {
+  // A connection this device collected, with a saved cursor for `items`.
+  async function connected() {
+    const f = await fixture();
+    await f.head("items", [{ id: "base" }]);
+    await f.store.begin("first", request, declaration);
+    await f.db.batch([
+      {
+        sql: "UPDATE connections SET checkpoint=?",
+        params: [JSON.stringify({ items: "C1" })],
+      },
+    ]);
+    return f;
+  }
+  const commitReconnect = (f: Awaited<ReturnType<typeof fixture>>) => {
+    f.registry.post = async (post) => {
+      f.reads.set(post.scope, {
+        found: true,
+        version: Number(post.expectedVersion),
+        dataHash: post.dataHash,
+        metadataHash: post.metadataHash,
+        deleted: false,
+      });
+      return { kind: "committed" };
+    };
+  };
+
+  it("resumes a live connection from its saved cursors, after reading the registry", async () => {
+    const f = await connected();
+    const read = vi.spyOn(f.registry, "read");
+    const response = await f.store.begin(
+      "import",
+      { ...request, connect: true, wantFull: false },
+      declaration,
+    );
+    expect(response.start).toEqual({
+      collection_mode: "incremental",
+      state: { items: "C1" },
+    });
+    expect(response.streams.map((s) => s.mode)).toEqual(["incremental"]);
+    expect(
+      await f.db.query(
+        "SELECT full_read FROM run_streams WHERE run_id='import'",
+      ),
+    ).toEqual([{ full_read: 0 }]);
+    // A resume must see a deletion made on another device, so it reads the
+    // registry as a scheduled run does (no local connect shortcut).
+    expect(read).toHaveBeenCalled();
+  });
+
+  it("reads a connection deleted on another device in full when it is reconnected", async () => {
+    const f = await connected();
+    f.setControl(2, true);
+    commitReconnect(f);
+    const response = await f.store.begin(
+      "import",
+      { ...request, connect: true, wantFull: false },
+      declaration,
+    );
+    expect(response.start).toEqual({
+      collection_mode: "full_refresh",
+      state: null,
+    });
+    expect(
+      await f.db.query("SELECT generation FROM runs WHERE run_id='import'"),
+    ).toEqual([{ generation: 3 }]);
+  });
+
+  it("reads in full when the connect asks for it, or does not say (Account's embed writes)", async () => {
+    for (const asked of [
+      { connect: true, wantFull: true },
+      // Account's embed writer sends `connect` with no `wantFull` for a
+      // stream RSS read whole; it relies on that meaning a full read.
+      { connect: true },
+    ] as const) {
+      const f = await connected();
+      const response = await f.store.begin(
+        "import",
+        { ...request, ...asked },
+        declaration,
+      );
+      expect(response.start).toEqual({
+        collection_mode: "full_refresh",
+        state: null,
+      });
+    }
+  });
+
+  it("reads a stream in full when its cursor's connector version cannot be ordered", async () => {
+    const f = await connected();
+    await f.db.batch([
+      {
+        sql: "UPDATE stream_state SET cursor_version='not-semver' WHERE stream='items'",
+        params: [],
+      },
+    ]);
+    const response = await f.store.begin(
+      "import",
+      { ...request, connect: true, wantFull: false },
+      declaration,
+    );
+    expect(response.streams.map((s) => s.mode)).toEqual(["full_refresh"]);
+    expect(response.start.state).toBeNull();
+  });
 });
 
 it("cannot lift an unfinished delete intent by asking to reconnect", async () => {

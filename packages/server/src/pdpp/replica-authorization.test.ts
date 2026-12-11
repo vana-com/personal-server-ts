@@ -46,6 +46,13 @@ function fixture(
     source_declaration: { version: "1" },
     purpose_code: "https://pdpp.dev/purpose/personalization",
     access_mode: "continuous",
+    ...(!options.locked && {
+      requested: {
+        streams: [
+          { name: "messages", necessity: "required", fields: ["text"] },
+        ],
+      },
+    }),
     streams: [
       options.locked
         ? {
@@ -199,11 +206,15 @@ function fixture(
   };
 }
 
-async function expectDenied(pending: Promise<Response> | Response) {
+async function expectRefused(
+  pending: Promise<Response> | Response,
+  status: number,
+  code: string,
+) {
   const response = await pending;
-  expect(response.status).toBe(401);
+  expect(response.status).toBe(status);
   const body = await response.json();
-  expect(body.error.code).toBe("authentication_error");
+  expect(body.error.code).toBe(code);
   expect(body.data).toBeUndefined();
   // copy-assertion-ok: security sentinels must not occur in denied response bytes.
   for (const sentinel of [
@@ -214,6 +225,12 @@ async function expectDenied(pending: Promise<Response> | Response) {
     "C2-SECRET-SENTINEL",
   ])
     expect(JSON.stringify(body)).not.toContain(sentinel);
+}
+async function expectDenied(pending: Promise<Response> | Response) {
+  await expectRefused(pending, 401, "authentication_error");
+}
+async function expectGrantInvalid(pending: Promise<Response> | Response) {
+  await expectRefused(pending, 403, "grant_invalid");
 }
 
 it("reads only the issuer-approved connection through its explicit local handle, then rejects the revoked token", async () => {
@@ -303,6 +320,20 @@ it.each(["grant_id", "client_id", "subject_id"])(
   },
 );
 
+it("answers 400 unsupported_version for an unsupported grant major", async () => {
+  const f = fixture();
+  const wire = JSON.parse(JSON.stringify(f.wire()));
+  wire.authorization_details[0].grant.version = "1.0.0";
+  f.setResponse(() => Response.json(wire));
+  const response = await f.read();
+  expect(response.status).toBe(400);
+  expect((await response.json()).error.code).toBe("unsupported_version");
+  expect(f.decisions.at(-1)).toEqual({
+    outcome: "denied",
+    reason: "unsupported_version",
+  });
+});
+
 it.each([
   "v01",
   "unknown-stream-restriction",
@@ -329,12 +360,11 @@ it.each([
     if (kind === "duplicate-fields") stream.fields = ["text", "text"];
     f.setResponse(() => Response.json(wire));
     const response = await f.read();
-    expect(response.status).toBe(500);
-    expect(response.headers.get("Retry-After")).toBe("5");
-    expect((await response.json()).error.code).toBe("api_error");
+    expect(response.status).toBe(403);
+    expect((await response.json()).error.code).toBe("grant_invalid");
     expect(f.decisions.at(-1)).toEqual({
-      outcome: "unavailable",
-      reason: "invalid_response",
+      outcome: "denied",
+      reason: "grant_invalid",
     });
   },
 );
@@ -473,7 +503,7 @@ it.each([
       ],
     };
     setConnections(variants[kind]);
-    await expectDenied(read());
+    await expectGrantInvalid(read());
     const reasons: Record<string, string> = {
       missing: "mapping_missing",
       "wrong-source": "mapping_missing",
@@ -546,7 +576,7 @@ it("denies two approved issuer handles mapped to the same logical connection and
       localInstanceId: "replica-handle",
     })),
   );
-  await expectDenied(f.read());
+  await expectGrantInvalid(f.read());
   expect(f.decisions.at(-1)).toEqual({
     outcome: "denied",
     reason: "mapping_collapsed",
@@ -579,7 +609,7 @@ it("still denies a locked grant whose introspection subject is another owner", a
   });
 });
 
-it("refuses a pre-lock 0.1.0 grant shape (no required_fields) as an invalid response", async () => {
+it("refuses a pre-lock 0.1.0 grant shape (no required_fields) as grant_invalid", async () => {
   const f = fixture(owner, owner, { locked: true });
   const wire = structuredClone(f.wire());
   const entry = wire.authorization_details![0];
@@ -588,11 +618,28 @@ it("refuses a pre-lock 0.1.0 grant shape (no required_fields) as an invalid resp
     .required_fields;
   f.setResponse(() => Response.json(wire));
   const response = await f.read();
-  expect(response.status).toBe(500);
-  expect((await response.json()).error.code).toBe("api_error");
+  expect(response.status).toBe(403);
+  expect((await response.json()).error.code).toBe("grant_invalid");
   expect(f.decisions.at(-1)).toEqual({
-    outcome: "unavailable",
-    reason: "invalid_response",
+    outcome: "denied",
+    reason: "grant_invalid",
+  });
+});
+
+it("refuses duplicate required_fields as grant_invalid, not unavailable", async () => {
+  const f = fixture(owner, owner, { locked: true });
+  expect((await f.read()).status).toBe(200);
+  const wire = structuredClone(f.wire());
+  const entry = wire.authorization_details![0];
+  if (!("grant" in entry)) throw new Error("fixture must issue a full grant");
+  entry.grant.streams[0].required_fields = ["text", "text"];
+  f.setResponse(() => Response.json(wire));
+  const response = await f.read();
+  expect(response.status).toBe(403);
+  expect((await response.json()).error.code).toBe("grant_invalid");
+  expect(f.decisions.at(-1)).toEqual({
+    outcome: "denied",
+    reason: "grant_invalid",
   });
 });
 
@@ -626,7 +673,7 @@ it("denies a locked grant whose introspection carries no binding for a handle", 
   const wire = structuredClone(f.wire());
   delete wire.pdpp_instance_bindings;
   f.setResponse(() => Response.json(wire));
-  await expectDenied(f.read());
+  await expectGrantInvalid(f.read());
   expect(f.decisions.at(-1)).toEqual({
     outcome: "denied",
     reason: "mapping_missing",
@@ -641,7 +688,7 @@ it("denies conflicting bindings for one handle", async () => {
     rs_instance: "independent",
   });
   f.setResponse(() => Response.json(wire));
-  await expectDenied(f.read());
+  await expectGrantInvalid(f.read());
   expect(f.decisions.at(-1)).toEqual({
     outcome: "denied",
     reason: "mapping_ambiguous",

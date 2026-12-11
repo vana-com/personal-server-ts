@@ -266,13 +266,79 @@ describe("memory record store: delete + tombstones", () => {
       ).results[0]?.outcome,
     ).toBe("unchanged");
     const result = store.ingestBatch(
-      [{ ...row, data: null, op: "delete" }],
+      [{ ...row, data: { id: "msg_1" }, op: "delete" }],
       messagesSemantics,
       messagesPk,
     );
     expect(result.accepted).toBe(1);
     expect(result.rejected).toHaveLength(0);
     expect(store.getRecord("inst_1", "messages", "msg_1")).toBeUndefined();
+  });
+
+  it("rejects a delete whose data primary key disagrees with the key", () => {
+    const store = createMemoryRecordStore();
+    const row = {
+      instance: "inst_1",
+      stream: "messages",
+      key: "msg_1",
+      emitted_at: "2026-04-01T00:00:00.000Z",
+    };
+    store.ingestBatch(
+      [{ ...row, data: { id: "msg_1" } }],
+      messagesSemantics,
+      messagesPk,
+    );
+    const result = store.ingestBatch(
+      [{ ...row, data: { id: "msg_2" }, op: "delete" }],
+      messagesSemantics,
+      messagesPk,
+    );
+    expect(result.accepted).toBe(0);
+    expect(result.rejected).toHaveLength(1);
+    expect(store.getRecord("inst_1", "messages", "msg_1")).toBeDefined();
+  });
+
+  it("rejects a delete without valid data primary key fields", () => {
+    const store = createMemoryRecordStore();
+    for (const data of [null, {}, { id: 42 }, { id: "" }]) {
+      const result = store.ingestBatch(
+        [
+          {
+            instance: "inst_1",
+            stream: "messages",
+            key: "msg_1",
+            data,
+            op: "delete",
+            emitted_at: "2026-04-01T00:00:00.000Z",
+          },
+        ],
+        messagesSemantics,
+        messagesPk,
+      );
+      expect(result.accepted).toBe(0);
+      expect(result.rejected).toHaveLength(1);
+    }
+  });
+
+  it("rejects invalid producer keys instead of storing them", () => {
+    const store = createMemoryRecordStore();
+    for (const key of [42, true, ""]) {
+      const result = store.ingestBatch(
+        [
+          {
+            instance: "inst_1",
+            stream: "messages",
+            key: key as unknown as string,
+            data: { id: key },
+            emitted_at: "2026-04-01T00:00:00.000Z",
+          },
+        ],
+        messagesSemantics,
+        messagesPk,
+      );
+      expect(result.accepted).toBe(0);
+      expect(result.rejected).toHaveLength(1);
+    }
   });
 });
 
