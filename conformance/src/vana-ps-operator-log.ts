@@ -46,6 +46,8 @@ export function createOperatorLog(now: () => number = Date.now): OperatorLog {
 /** The throwaway servers the launcher has open, by the origin a family reaches them at. */
 export interface DisposableHandle {
   readonly operatorLog: OperatorLog;
+  /** Stop the server, let `whileStopped` change its data directory, start it (the launcher's own restart). */
+  readonly restart: (whileStopped?: (stateDir: string) => Promise<void>) => Promise<void>;
   /** The server's own recording proxy: what each request was and what the server answered. */
   readonly proxy: {
     readonly exchanges: () => readonly {
