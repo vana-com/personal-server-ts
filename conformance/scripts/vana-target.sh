@@ -1133,6 +1133,11 @@ const config = ServerConfigSchema.parse({
       // The requester-identity states (see IDENTITY_NAMED_CLIENT_ID above). Same lifetime as the main client.
       { clientId: IDENTITY_NAMED_CLIENT_ID, redirectUris: [REDIRECT], client_name: IDENTITY_REGISTERED_NAME, grantLifetimeSeconds: MAIN_GRANT_LIFETIME_SECONDS },
       { clientId: IDENTITY_APPROVED_CLIENT_ID, redirectUris: [REDIRECT], client_name: IDENTITY_REGISTERED_NAME, app_approved: true, grantLifetimeSeconds: MAIN_GRANT_LIFETIME_SECONDS },
+      // A confidential client, registered only when the launch names its secret (PDPP_VANA_CONFIDENTIAL_CLIENT_SECRET).
+      // The token endpoint then checks client_secret_basic and client_secret_post against it (pdpp-auth.ts).
+      ...(process.env.PDPP_VANA_CONFIDENTIAL_CLIENT_SECRET
+        ? [{ clientId: "confidential_probe", redirectUris: [REDIRECT], grantLifetimeSeconds: MAIN_GRANT_LIFETIME_SECONDS, clientSecret: process.env.PDPP_VANA_CONFIDENTIAL_CLIENT_SECRET }]
+        : []),
     ],
   },
 });

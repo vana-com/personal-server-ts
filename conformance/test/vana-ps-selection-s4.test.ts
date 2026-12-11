@@ -12,15 +12,16 @@ const refusal = (body: unknown, redirect = false) =>
   ({
     clientId: "client",
     instanceId: "inst_private",
-    submit: async () => ({
-      outcome: { status: 201 },
-      choose: async () => ({
+    submit: async () => {
+      // The probe chooses through `chooseRouted`, the routed choice; the mock answers it the same way.
+      const choose = async () => ({
         review: {
           shown: {},
           approve: async () => ({ outcome: { status: redirect ? 302 : 403, ...(body === undefined ? {} : { body }) } }),
         },
-      }),
-    }),
+      });
+      return { outcome: { status: 201 }, choose, chooseRouted: choose };
+    },
   }) as unknown as SelectionFixture;
 
 test("the minimum refusal reads the OAuth description from the refusal body and names four distinct private ids", async () => {

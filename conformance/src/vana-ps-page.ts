@@ -1264,6 +1264,11 @@ export class OwnerPage {
         if (formatted === null) {
           return `An owner time-range value the page's ${type} control takes (${value})`;
         }
+        // The page's own bounds: a value outside them is one the page does not offer, so the page would not submit it.
+        const bounds = await input.evaluate((element) => ({ min: element.min, max: element.max }));
+        if ((bounds.min && formatted < bounds.min) || (bounds.max && formatted > bounds.max)) {
+          return `An owner time-range value the page does not offer for ${stream} (${bound} ${formatted}; the page allows ${bounds.min || "any"} to ${bounds.max || "any"})`;
+        }
         await input.fill(formatted);
       }
     }

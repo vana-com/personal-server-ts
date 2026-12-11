@@ -16,11 +16,21 @@ import {
   SELECTION_FIXTURE as FIXTURE,
   ProductAnswer,
 } from "@pdpp/conformance-suite";
-import type { ProjectionMeaningFixture, SelectionFixture } from "@pdpp/conformance-suite";
+import type {
+  OwnerSelection,
+  OwnerSelectionResult,
+  ProjectionMeaningFixture,
+  SelectionFixture,
+  SelectionSubmission,
+} from "@pdpp/conformance-suite";
 import { connectorOf, mintOwnerToken, writeQuery } from "./vana-ps-owner.ts";
 
 type Fetch = typeof fetch;
 type Json = Record<string, unknown>;
+/** The submission the kit returns: the suite's members plus `chooseRouted` (vana-ps-families.ts), which the suite type does not name. */
+type RoutedSubmission = SelectionSubmission & {
+  readonly chooseRouted?: (choice?: OwnerSelection) => Promise<OwnerSelectionResult | null>;
+};
 
 const object = (value: unknown): Json =>
   typeof value === "object" && value !== null && !Array.isArray(value) ? (value as Json) : {};
@@ -32,9 +42,13 @@ const PURPOSE_CODE = "https://pdpp.dev/purpose/personalization";
 
 /**
  * The request the suite's own `both` selection sends: the main stream required with a minimum (field `title`,
- * 2026-01-10 up to 2026-01-21), and the optional stream beside it. The owner keeps only the optional stream, so
- * the required stream's minimum cannot be met and the server refuses the approval.
+ * 2026-01-10 up to 2026-01-21), and the optional stream beside it.
+ *
+ * The page cannot decline a required stream, and it locks the minimum field. What it does offer is the owner's
+ * time-bound control on the required stream. The owner narrows that stream to 2026-01-01 up to 2026-01-05, which
+ * holds none of the minimum window, so the minimum cannot be met and the server refuses the approval.
  */
+const MINIMUM_NARROWED_WINDOW = { since: "2026-01-01", until: "2026-01-05" } as const;
 const MINIMUM_REQUEST = {
   type: DATA_ACCESS_TYPE,
   source: { id: FIXTURE.source },
@@ -80,10 +94,18 @@ export function withMinimumRefusal(
         },
         capture: async () => {
           const staged = await base.submit([MINIMUM_REQUEST]);
-          if (!staged?.choose) {
+          // The page's own min/max bounds keep the owner from narrowing below the minimum, so this choice is one the page
+          // cannot offer. It goes to the server's JSON owner route (chooseRouted), and the server's answer decides it.
+          const routed = (staged as RoutedSubmission | null)?.chooseRouted;
+          if (!routed) {
             return null;
           }
-          const chosen = await staged.choose({ streams: [{ name: FIXTURE.optional, fields: [FIXTURE.floor] }] });
+          const chosen = await routed({
+            streams: [
+              { name: FIXTURE.optional, fields: [FIXTURE.floor] },
+              { name: FIXTURE.stream, timeRange: MINIMUM_NARROWED_WINDOW },
+            ],
+          });
           if (!chosen) {
             return null;
           }
