@@ -223,7 +223,7 @@ const MAX_REAL_WAIT_MS = 100_000;
  * The confidential client the launcher registers on a server started with a secret (scripts/vana-target.sh, through
  * the server's own client registry: `pdpp.clients[].clientSecret`).
  */
-const CONFIDENTIAL_CLIENT_ID = "confidential_probe";
+export const CONFIDENTIAL_CLIENT_ID = "confidential_probe";
 
 /**
  * Set the disposable server's wall clock back by restarting its process on the same state directory with the shim
