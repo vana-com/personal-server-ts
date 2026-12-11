@@ -596,8 +596,9 @@ async function oneContractFixture(config: VanaBlobHttpConfig, http: Fetch): Prom
   if (!(original && unserved && list && unservedList)) {
     return undefined;
   }
-  // The expected rows are what the seed wrote, narrowed to the approved fields, in the client's own handle and served order.
-  const rows = seeded.map(({ id, data }) => ({
+  // The expected rows are what the seed wrote, narrowed to the approved fields, in the client's own handle, in the
+  // default descending key order of a client list (Core 2220, 2245).
+  const rows = [...seeded].reverse().map(({ id, data }) => ({
     object: "record",
     id,
     instance_id: handle,
