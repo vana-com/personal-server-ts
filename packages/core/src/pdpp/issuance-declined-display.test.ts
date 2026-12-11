@@ -68,7 +68,12 @@ const request: SelectionRequest = {
 
 /** Approve the review that the owner's choices produce, as the Account does. */
 function approve(ownerChoices?: OwnerChoices, languagePriority?: string[]) {
-  const resolution = resolveSelection(request, snapshot, inventory, ownerChoices);
+  const resolution = resolveSelection(
+    request,
+    snapshot,
+    inventory,
+    ownerChoices,
+  );
   if (!resolution.ok) throw new Error(resolution.failure.code);
   const review = buildConsentReview({
     subjectId: "subject_example",
@@ -97,13 +102,17 @@ function approve(ownerChoices?: OwnerChoices, languagePriority?: string[]) {
 const retained = (evidence: unknown) =>
   (
     evidence as {
-      displayed?: { display_values: { id: string; value: string; language?: string }[] };
+      displayed?: {
+        display_values: { id: string; value: string; language?: string }[];
+      };
     }
   ).displayed?.display_values;
 
 describe("display text of a declined stream (Core 7.2-13)", () => {
   it("is recorded in retained consent evidence, in the language the review chose", () => {
-    const { result, review } = approve({ declined_streams: ["contacts"] }, ["fr"]);
+    const { result, review } = approve({ declined_streams: ["contacts"] }, [
+      "fr",
+    ]);
     const values = retained(result.consentEvidence);
     expect(values).toContainEqual({
       id: "streams[contacts].display.label",
@@ -121,7 +130,9 @@ describe("display text of a declined stream (Core 7.2-13)", () => {
     // The approved review keeps naming the declined stream only by name.
     expect(review.data.omitted_streams).toEqual(["contacts"]);
     expect(
-      review.display_values?.some(({ id }) => id.startsWith("streams[contacts]")),
+      review.display_values?.some(({ id }) =>
+        id.startsWith("streams[contacts]"),
+      ),
     ).toBe(false);
   });
 
@@ -135,7 +146,9 @@ describe("display text of a declined stream (Core 7.2-13)", () => {
   });
 
   it("adds nothing when the owner narrows fields and declines no stream", () => {
-    const { result, review } = approve({ fields: { messages: ["id"] } }, ["en"]);
+    const { result, review } = approve({ fields: { messages: ["id"] } }, [
+      "en",
+    ]);
     expect(retained(result.consentEvidence)).toEqual(review.display_values);
   });
 });

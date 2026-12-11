@@ -519,8 +519,9 @@ function scopedOwnerCoversSnapshot(
 function retainedDisplayValues(
   evidence: Record<string, unknown> | null,
 ): { id: string; value: string; language?: string }[] {
-  const values = (evidence?.displayed as { display_values?: unknown } | undefined)
-    ?.display_values;
+  const values = (
+    evidence?.displayed as { display_values?: unknown } | undefined
+  )?.display_values;
   if (!Array.isArray(values)) return [];
   return values.flatMap((entry) => {
     const { id, value, language } = (entry ?? {}) as Record<string, unknown>;

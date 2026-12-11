@@ -150,7 +150,10 @@ describe("GET /pdpp/v1/owner/grants/consent", () => {
   it("answers an empty list for a grant that retained no display text", async () => {
     const res = await read("?grant_id=no-text");
     expect(res.status).toBe(200);
-    expect(await res.json()).toEqual({ grant_id: "no-text", display_values: [] });
+    expect(await res.json()).toEqual({
+      grant_id: "no-text",
+      display_values: [],
+    });
   });
 
   it("answers not found for an unknown grant and for another subject's grant", async () => {
@@ -161,7 +164,9 @@ describe("GET /pdpp/v1/owner/grants/consent", () => {
   });
 
   it("keeps a source-scoped owner token to its own source", async () => {
-    expect((await read("?grant_id=with-text", ownerToken(CHAT))).status).toBe(200);
+    expect((await read("?grant_id=with-text", ownerToken(CHAT))).status).toBe(
+      200,
+    );
     expect(
       (await read("?grant_id=other-source", ownerToken(CHAT))).status,
     ).toBe(404);
