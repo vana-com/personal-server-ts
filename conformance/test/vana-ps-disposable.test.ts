@@ -241,3 +241,15 @@ test("the retired-refresh disposition case runs on a throwaway server with a con
   const target = vanaDisposableTarget({ bootPath: "x", configPath: "y", env: {}, operatorToken: "t", create: () => ({}) as never });
   assert.equal(target.matches(CONFIDENTIAL_DISPOSITION_CASE), true);
 });
+
+test("the trust-signal case runs on a throwaway server behind Account only when the run has a document tunnel", async () => {
+  const { vanaDisposableTarget, DISPOSABLE_HOSTED_ACCOUNT_CASES } = await import("../src/vana-ps-disposable.ts");
+  const caseId = "6.R1032-1/authorization-family-trust-signal-and-logo-rendering";
+  const target = (env: NodeJS.ProcessEnv) =>
+    vanaDisposableTarget({ bootPath: "boot", configPath: "config", env, operatorToken: "op", create: (() => undefined) as never });
+  assert.equal(target({}).matches(caseId), false);
+  assert.equal(target({ PDPP_VANA_CLIENT_DOCUMENT_TUNNEL: "/bin/cloudflared" }).matches(caseId), true);
+  assert.equal(DISPOSABLE_HOSTED_ACCOUNT_CASES.has(caseId), true);
+  // The hosted-identity case that needs no page stays off Account.
+  assert.equal(DISPOSABLE_HOSTED_ACCOUNT_CASES.has("AS-50a/authorization-family-hosted-identity-and-policy"), false);
+});

@@ -170,6 +170,15 @@ export const DISPOSABLE_HISTORY_LOSS_CASES: ReadonlySet<string> = new Set([
  */
 export const DISPOSABLE_HOSTED_IDENTITY_CASES: ReadonlySet<string> = new Set([
   "AS-50a/authorization-family-hosted-identity-and-policy",
+  // The owner review of the valid hosted client names the domain the server verified (Core 1033). The page is Account's,
+  // so this case also has Account in front of its server (DISPOSABLE_HOSTED_ACCOUNT_CASES). Without a document tunnel it
+  // stays on the measured server, where the family offers no hosted client and the two domain records read Not run.
+  "6.R1032-1/authorization-family-trust-signal-and-logo-rendering",
+]);
+
+/** The hosted-identity cases whose owner step is the page: they run behind Account like ACCOUNT_FRONTED_CASES. */
+export const DISPOSABLE_HOSTED_ACCOUNT_CASES: ReadonlySet<string> = new Set([
+  "6.R1032-1/authorization-family-trust-signal-and-logo-rendering",
 ]);
 
 /** The access-token lifetime, in seconds, a case's throwaway server is started with (the server's own configuration). */
@@ -593,7 +602,7 @@ export function vanaDisposableTarget(options: DisposableTargetOptions): Disposab
   return {
     matches: (caseId) => cases.has(caseId),
     open: async (caseId) => {
-      const fronted = ACCOUNT_FRONTED_CASES.has(caseId);
+      const fronted = ACCOUNT_FRONTED_CASES.has(caseId) || DISPOSABLE_HOSTED_ACCOUNT_CASES.has(caseId);
       const ownerKey = fronted ? options.env.PDPP_VANA_OWNER_KEY : undefined;
       const accessTokenSeconds = DISPOSABLE_ACCESS_TOKEN_SECONDS.get(caseId);
       // A secret made for this server alone: it goes to the server's environment and the adapter, never to a report or log.
