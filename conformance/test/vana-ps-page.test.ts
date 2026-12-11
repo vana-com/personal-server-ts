@@ -274,3 +274,24 @@ it("approves again only once, only after an approval stopped on the stale_review
   assert.equal(shouldApproveAgain({ ...base, decision: "decline" }), false);
   assert.equal(shouldApproveAgain({ ...base, errorCode: "access_denied" }), false);
 });
+
+it("does not pass model-only requester, purpose, trust, or source values off as page evidence", () => {
+  const full = model({
+    requesterLabel: "Only in model",
+    purposeCode: "model-code",
+    purposeDescription: "Only in model",
+    declarationLabel: { member: "display.name", language: "en", text: "Only in model" },
+    positiveTrustIndicator: "Only in model",
+  });
+  const read = termsFromPage(full, observed({
+    requesterName: null,
+    purpose: { text: null, code: null },
+    sourceName: null,
+    trust: { state: null, text: null },
+  }));
+  assert.equal(read.terms.requesterLabel, null);
+  assert.equal(read.terms.purposeCode, undefined);
+  assert.equal(read.terms.purposeDescription, undefined);
+  assert.equal(read.terms.declarationLabel, undefined);
+  assert.equal(read.terms.positiveTrustIndicator, null);
+});

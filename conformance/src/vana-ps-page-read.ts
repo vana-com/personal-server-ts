@@ -133,35 +133,50 @@ export function termsFromPage(
   observed: PageObservation
 ): { readonly terms: AuthorizationReviewTerms; readonly differences: readonly string[] } {
   const differences: string[] = [];
+  // These fields describe what the page rendered, not terms the server
+  // returned to the page but the owner could not see.
+  const {
+    requesterLabel: modelRequester,
+    purposeDescription: modelPurpose,
+    purposeCode: modelPurposeCode,
+    declarationLabel: modelLabel,
+    positiveTrustIndicator: modelTrust,
+    ...review
+  } = model;
   const mode = accessModeOf(observed.accessMode);
   if (mode !== null && mode !== model.accessMode) {
     differences.push(`access mode: page "${mode}", review model "${model.accessMode}"`);
   }
-  const requesterLabel = observed.requesterName ?? undefined;
-  if (requesterLabel !== undefined && model.requesterLabel !== undefined && requesterLabel !== model.requesterLabel) {
-    differences.push(`requester: page "${requesterLabel}", review model "${String(model.requesterLabel)}"`);
+  const requesterLabel = observed.requesterName;
+  if (modelRequester !== undefined && requesterLabel !== modelRequester) {
+    differences.push(`requester: page "${String(requesterLabel)}", review model "${String(modelRequester)}"`);
+  }
+  const positiveTrustIndicator =
+    observed.trust.state !== null && observed.trust.state !== "unverified" ? observed.trust.text : null;
+  if (modelTrust !== undefined && positiveTrustIndicator !== modelTrust) {
+    differences.push("trust indicator on the page differs from the review model");
   }
   const accessEnds = accessEndsAt(observed.accessEnds);
   if (accessEnds !== null && model.expiresAt !== undefined && accessEnds !== model.expiresAt) {
     differences.push(`expiry: page "${accessEnds}", review model "${String(model.expiresAt)}"`);
   }
   const purposeText = observed.purpose.text;
-  if (purposeText !== null && model.purposeDescription !== undefined && purposeText !== model.purposeDescription) {
-    differences.push(`purpose: page "${purposeText}", review model "${model.purposeDescription}"`);
+  if (modelPurpose !== undefined && purposeText !== modelPurpose) {
+    differences.push(`purpose: page "${String(purposeText)}", review model "${modelPurpose}"`);
+  }
+  if (modelPurposeCode !== undefined && observed.purpose.code !== modelPurposeCode) {
+    differences.push("purpose code on the page differs from the review model");
   }
   const statements = disclosureStatements(observed);
   const timeTexts = Object.values(observed.timeExplanations);
   return {
     differences,
     terms: {
-      ...model,
-      accessMode: mode ?? model.accessMode,
-      ...(requesterLabel === undefined ? {} : { requesterLabel }),
+      ...review,
+      accessMode: mode ?? review.accessMode,
+      requesterLabel,
       ...(observed.requesterMonogram === undefined ? {} : { requesterMonogram: observed.requesterMonogram }),
-      // The trust badge: only a state other than "unverified" is a positive indicator.
-      ...(observed.trust.state === null
-        ? {}
-        : { positiveTrustIndicator: observed.trust.state === "unverified" ? null : observed.trust.text }),
+      positiveTrustIndicator,
       // The declaration's name as the page shows it. The language is the `lang` the page marks it with; a name the page
       // shows without one is reported with language null, never guessed.
       // When the page shows the exact text the server chose from a language map, the language is the one the server chose
@@ -172,7 +187,7 @@ export function termsFromPage(
               member: "display.name",
               language:
                 observed.sourceName.language ||
-                (model.declarationLabel?.text === observed.sourceName.text ? model.declarationLabel.language : null) ||
+                (modelLabel?.text === observed.sourceName.text ? modelLabel.language : null) ||
                 null,
               text: observed.sourceName.text,
             },
