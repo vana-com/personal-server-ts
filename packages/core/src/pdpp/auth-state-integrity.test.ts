@@ -11,10 +11,7 @@ import { sha256Hex } from "./crypto.js";
 import { GrantLifecycleService } from "./lifecycle.js";
 import type { PdppSqlDatabase } from "./sql-database.js";
 import { openPdppAuthStore, type PdppAuthStore } from "./store.js";
-import {
-  AUTHORIZATION_CODE_TTL_SECONDS,
-  PdppTokenService,
-} from "./tokens.js";
+import { AUTHORIZATION_CODE_TTL_SECONDS, PdppTokenService } from "./tokens.js";
 import { isSupportedPersistedGrant, type Grant } from "./types.js";
 
 let dir: string;
@@ -264,10 +261,16 @@ describe("retained grant client binding", () => {
     },
   );
 
-  it.each(["registered-app", "previously-registered-app", "https://example.test/client"])(
+  it.each([
+    "registered-app",
+    "previously-registered-app",
+    "https://example.test/client",
+  ])(
     "validates matching stored facts independently of the identifier format (%s)",
     (clientId) => {
-      expect(hasStoredGrantClientBinding(clientId, { client_id: clientId })).toBe(true);
+      expect(
+        hasStoredGrantClientBinding(clientId, { client_id: clientId }),
+      ).toBe(true);
       expect(hasStoredGrantClientBinding("", { client_id: "" })).toBe(false);
     },
   );
@@ -289,10 +292,18 @@ describe("retained grant client binding", () => {
       onUnverifiableActiveGrants: (count) => notifications.push(count),
     });
 
-    expect(store.getGrant("existing-grant")?.clientId).toBe(prior.client.client_id);
-    expect(store.getGrant("hosted-grant")?.clientId).toBe("https://example.test/client");
-    expect(store.listOwnerGrantsForSubject(prior.subject.id)
-      .map((entry) => entry.grant.grant_id).sort()).toEqual(["existing-grant", "hosted-grant"]);
+    expect(store.getGrant("existing-grant")?.clientId).toBe(
+      prior.client.client_id,
+    );
+    expect(store.getGrant("hosted-grant")?.clientId).toBe(
+      "https://example.test/client",
+    );
+    expect(
+      store
+        .listOwnerGrantsForSubject(prior.subject.id)
+        .map((entry) => entry.grant.grant_id)
+        .sort(),
+    ).toEqual(["existing-grant", "hosted-grant"]);
     expect(store.listOwnerGrantsForSubject("different-owner")).toEqual([]);
     expect(store.getGrantForOwner("missing-grant")).toBeNull();
     expect(notifications).toEqual([]);

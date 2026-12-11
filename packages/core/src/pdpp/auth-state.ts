@@ -303,7 +303,10 @@ function grantFromRow(row: GrantRow): { grant: Grant; unreadable: boolean } {
 }
 
 /** Row identity only. Never include fields from a document we refused. */
-function unreadableGrantFromRow(row: GrantRow): { grant: Grant; unreadable: true } {
+function unreadableGrantFromRow(row: GrantRow): {
+  grant: Grant;
+  unreadable: true;
+} {
   return {
     unreadable: true,
     grant: {
@@ -322,7 +325,10 @@ function unreadableGrantFromRow(row: GrantRow): { grant: Grant; unreadable: true
 }
 
 /** Verify only the approval's own stored client binding. Registration policy is independent. */
-export function hasStoredGrantClientBinding(rowClientId: unknown, approvedClient: unknown): boolean {
+export function hasStoredGrantClientBinding(
+  rowClientId: unknown,
+  approvedClient: unknown,
+): boolean {
   return (
     typeof rowClientId === "string" &&
     rowClientId.length > 0 &&
@@ -355,9 +361,7 @@ function verifiedGrantFromRow(
     client !== null &&
     Object.hasOwn(client, "client_id");
   if (!documentHasClientId) return parsed;
-  return hasStoredGrantClientBinding(row.client_id, client)
-    ? parsed
-    : null;
+  return hasStoredGrantClientBinding(row.client_id, client) ? parsed : null;
 }
 
 function grantStatusAt(
@@ -662,12 +666,7 @@ export function initializePdppAuthStore(
     options.pendingJournal?.path ?? null,
     options.pendingJournal?.io,
   );
-  const store = new PdppAuthStore(
-    db,
-    history,
-    journal,
-    options.pairwiseKey,
-  );
+  const store = new PdppAuthStore(db, history, journal, options.pairwiseKey);
   // F1/F3: a current history whose anchor lags the database owes an advance,
   // written now (or before the next acknowledgement).
   const now = new Date();
@@ -694,7 +693,10 @@ export function initializePdppAuthStore(
       )
         continue;
       const verified = verifiedGrantFromRow(row);
-      if (!verified || !hasStoredGrantClientBinding(row.client_id, verified.grant.client)) {
+      if (
+        !verified ||
+        !hasStoredGrantClientBinding(row.client_id, verified.grant.client)
+      ) {
         count++;
       }
     }
@@ -1640,14 +1642,20 @@ export class PdppAuthStore {
     const document = verified?.grant;
     return this.storedGrant(
       row,
-      document && hasStoredGrantClientBinding(row.client_id, document.client) &&
-      document.source && Array.isArray(document.streams) && verified
+      document &&
+        hasStoredGrantClientBinding(row.client_id, document.client) &&
+        document.source &&
+        Array.isArray(document.streams) &&
+        verified
         ? verified
         : unreadableGrantFromRow(row),
     );
   }
 
-  private storedGrant(row: GrantRow, { grant, unreadable }: ReturnType<typeof grantFromRow>): StoredGrant {
+  private storedGrant(
+    row: GrantRow,
+    { grant, unreadable }: ReturnType<typeof grantFromRow>,
+  ): StoredGrant {
     return {
       grant,
       ...(unreadable && { unreadable: true as const }),
@@ -1740,7 +1748,9 @@ export class PdppAuthStore {
   }
 
   listOwnerGrantsForSubject(subjectId: string): StoredGrant[] {
-    return this.grantRowsForSubject(subjectId).map((row) => this.ownerGrantFromRow(row));
+    return this.grantRowsForSubject(subjectId).map((row) =>
+      this.ownerGrantFromRow(row),
+    );
   }
 
   private grantRowsForSubject(subjectId: string): GrantRow[] {
