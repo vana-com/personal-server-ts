@@ -554,6 +554,60 @@ async function projectionFixture(config: VanaBlobHttpConfig, http: Fetch): Promi
   return { explicit, implicit, rows };
 }
 
+/** An identifier no Core 0.1 deployment is required to serve; the Personal Server serves exactly `0.1`. */
+const UNSERVED_VERSION = "0.2";
+
+/**
+ * `oneContract`: two seeded rows under one client grant, read as pages of one (the first page's cursor continued under
+ * explicit 0.1 and under the unserved identifier) and as the whole list under 0.1 and under the unserved identifier.
+ */
+async function oneContractFixture(config: VanaBlobHttpConfig, http: Fetch): Promise<OperatorHttpFixture["oneContract"] | undefined> {
+  const base = config.baseUrl.replace(/\/$/u, "");
+  const connection = await openConnection(config, VANA_SEED_SOURCE_ID, "One-contract fixture", http);
+  const seeded = ["contract-1", "contract-2"].map((id) => ({ id, data: { id, note: `${id}-note` } as Json }));
+  if (!(connection && (await ingestRows(config, connection, VANA_SEED_SOURCE_ID, VANA_SEED_STREAM, seeded, http)))) {
+    return undefined;
+  }
+  const granted = await issueGrant(
+    config,
+    connection.sourceOwner,
+    { fields: ["id", "note"], instanceIds: [connection.id], source: VANA_SEED_SOURCE_ID, stream: VANA_SEED_STREAM },
+    http
+  );
+  const handle = granted?.handleOf.get(connection.id);
+  if (!(granted && handle)) {
+    return undefined;
+  }
+  const read = (query: Readonly<Record<string, string>>, version: string) =>
+    captureList(base, VANA_SEED_STREAM, granted.accessToken, granted.grantId, query, version);
+  const first = await read({ limit: "1" }, CORE_VERSION);
+  const body = first?.response.body as { next_cursor?: unknown } | null | undefined;
+  const cursor = typeof body?.next_cursor === "string" ? body.next_cursor : undefined;
+  if (!(first && cursor)) {
+    return undefined;
+  }
+  const next = { limit: "1", cursor };
+  const [original, unserved, list, unservedList] = await Promise.all([
+    read(next, CORE_VERSION),
+    read(next, UNSERVED_VERSION),
+    read({ limit: "10" }, CORE_VERSION),
+    read({ limit: "10" }, UNSERVED_VERSION),
+  ]);
+  if (!(original && unserved && list && unservedList)) {
+    return undefined;
+  }
+  // The expected rows are what the seed wrote, narrowed to the approved fields, in the client's own handle, in the
+  // default descending key order of a client list (Core 2220, 2245).
+  const rows = [...seeded].reverse().map(({ id, data }) => ({
+    object: "record",
+    id,
+    instance_id: handle,
+    stream: VANA_SEED_STREAM,
+    data: { id, note: (data as { note: string }).note },
+  }));
+  return { first, list, original, rows, unserved, unservedList };
+}
+
 async function timeWindowFixture(config: VanaBlobHttpConfig, http: Fetch): Promise<OperatorHttpFixture["recordListTimeWindow"] | undefined> {
   const base = config.baseUrl.replace(/\/$/u, "");
   const connection = await openConnection(config, VANA_SEED_SOURCE_ID, "Time-window fixture", http);
@@ -601,13 +655,15 @@ export function withProjectionCaptures(
   config: VanaBlobHttpConfig,
   http: Fetch = fetch
 ): () => Promise<OperatorHttpFixture | null> {
-  let extras: Promise<Pick<OperatorHttpFixture, "projection" | "recordListTimeWindow">> | undefined;
+  let extras: Promise<Pick<OperatorHttpFixture, "oneContract" | "projection" | "recordListTimeWindow">> | undefined;
   const capture = async () => {
-    const [projection, recordListTimeWindow] = await Promise.all([
+    const [projection, recordListTimeWindow, oneContract] = await Promise.all([
       projectionFixture(config, http).catch(() => undefined),
       timeWindowFixture(config, http).catch(() => undefined),
+      oneContractFixture(config, http).catch(() => undefined),
     ]);
     return {
+      ...(oneContract ? { oneContract } : {}),
       ...(projection ? { projection } : {}),
       ...(recordListTimeWindow ? { recordListTimeWindow } : {}),
     };
