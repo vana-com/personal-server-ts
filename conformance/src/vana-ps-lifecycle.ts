@@ -30,6 +30,7 @@ import { launchVanaClockProcess, type VanaClockProcess } from "./vana-ps-clock-p
 import { classifyLifecycleRequest } from "./vana-ps-lifecycle-hold.ts";
 import { recoveryProse } from "./vana-ps-recovery-prose.ts";
 import { LIFECYCLE_EXPIRY_CLIENT_ID, vanaClientRoster, vanaLifecycleReads } from "./vana-ps-lifecycle-reads.ts";
+import { persistedReaderMember } from "./vana-ps-persisted-reader.ts";
 import { vanaLifecycleSeed, vanaOwnerNarrowing } from "./vana-w4-build-a.ts";
 import { stageSingleUseCode, storeSnapshotMembers } from "./vana-ps-store-restore-hook.ts";
 import { vanaDatabaseOnlyRestore } from "./vana-ltr20.ts";
@@ -494,6 +495,8 @@ function fixtureFor(
     close: process.close,
     // The launcher's own stop and start of the disposable server on its state directory (vana-ps-clock-process.ts).
     restartFromDurableHistory: process.restart,
+    // One stored grant given a record this build does not support while the server is stopped (vana-ps-persisted-reader.ts).
+    openPersistedAuthorization: persistedReaderMember(process),
     // The case's own lifecycle request goes through the proxy the server's published origin names; the proxy
     // pauses it after it arrives and before the server sees it, then forwards it unchanged.
     holdLifecycleRequest: async (operation) => {
