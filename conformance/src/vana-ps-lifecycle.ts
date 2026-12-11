@@ -26,7 +26,8 @@ import type {
 import { decidingRun, pdppRequest, ProductAnswer, requestCore, stop } from "@pdpp/conformance-suite";
 import { VanaPsAdapter, type VanaPsConfig } from "./vana-ps-adapter.ts";
 import { vanaOwnerHistory as vanaProgrammaticEndingHistory } from "./vana-ps-owner-history-ending.ts";
-import { launchVanaClockProcess, type VanaClockProcess } from "./vana-ps-clock-process.ts";
+import { existsSync } from "node:fs";
+import { FAKETIME_LIBRARY, launchVanaClockProcess, type VanaClockProcess } from "./vana-ps-clock-process.ts";
 import { classifyLifecycleRequest } from "./vana-ps-lifecycle-hold.ts";
 import { recoveryProse } from "./vana-ps-recovery-prose.ts";
 import { LIFECYCLE_EXPIRY_CLIENT_ID, vanaClientRoster, vanaLifecycleReads } from "./vana-ps-lifecycle-reads.ts";
@@ -220,6 +221,27 @@ const MAX_REAL_WAIT_MS = 100_000;
  * the server's own client registry: `pdpp.clients[].clientSecret`).
  */
 const CONFIDENTIAL_CLIENT_ID = "confidential_probe";
+
+/**
+ * Set the disposable server's wall clock back by restarting its process on the same state directory with the shim
+ * loaded, and read the time it serves from the `Date` header of its own answer. The elapsed clock is the kit's own
+ * monotonic clock, which no shim touches. Offsets add up across calls.
+ */
+function wallClockControl(process: VanaClockProcess): NonNullable<OwnerLifecycleFixture["rsClock"]> {
+  let offsetSeconds = 0;
+  return {
+    rewindWallBy: async (milliseconds) => {
+      offsetSeconds -= Math.round(milliseconds / 1000);
+      await process.restart(undefined, { wallClockOffsetSeconds: offsetSeconds });
+    },
+    sample: async () => {
+      const answer = await fetch(`${process.baseUrl}/.well-known/oauth-authorization-server/pdpp/v1`);
+      await answer.arrayBuffer();
+      const wallTimeMs = Date.parse(answer.headers.get("date") ?? "");
+      return Number.isFinite(wallTimeMs) ? { wallTimeMs, elapsedMs: performance.now() } : null;
+    },
+  };
+}
 
 function fixtureFor(
   process: VanaClockProcess,
@@ -494,6 +516,10 @@ function fixtureFor(
     close: process.close,
     // The launcher's own stop and start of the disposable server on its state directory (vana-ps-clock-process.ts).
     restartFromDurableHistory: process.restart,
+    // The server's wall clock is set back from outside, on this throwaway process only (libfaketime loaded into it by
+    // the launcher), so the case sees a real clock discontinuity in the product's own time. The offer exists only
+    // where the shim is installed.
+    ...(existsSync(FAKETIME_LIBRARY) && { rsClock: wallClockControl(process) }),
     // The case's own lifecycle request goes through the proxy the server's published origin names; the proxy
     // pauses it after it arrives and before the server sees it, then forwards it unchanged.
     holdLifecycleRequest: async (operation) => {
@@ -761,7 +787,7 @@ function fixtureFor(
     },
     revocationUrl: `${process.baseUrl}/pdpp/v1/token/revoke`,
     // The ordinary records read. The server keeps no positive introspection cache, so there is no `cached` lifetime to
-    // observe, and `rsClock` does not exist (the RS and AS share one clock).
+    // observe (the RS and AS share one clock; the clock control is the fixture's `rsClock`).
     // departure pending: holdNextPositive needs a hold on the resource-to-authorization path, which the server does not have.
     introspectionProbe: {
       read: async (token, surface) => {
