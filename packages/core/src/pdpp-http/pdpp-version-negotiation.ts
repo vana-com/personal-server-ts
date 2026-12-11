@@ -1,6 +1,7 @@
 import type { Context, MiddlewareHandler } from "hono";
 import { assertSupportedPdppVersion } from "../api/index.js";
 import { PdppError } from "../errors/pdpp-catalog.js";
+import { PDPP_VERSION } from "../pdpp-version.js";
 
 /**
  * `PDPP-Version` negotiation shared by the Core RS routers (records, blobs).
@@ -42,7 +43,14 @@ export function pdppVersionMiddleware(
     }
     await next();
     const failure = failures.get(c.req.raw);
-    if (!failure) return;
+    if (!failure) {
+      // A contract was selected, so every response for the request names it
+      // (spec-core §8), including one no route produced: a method the Core
+      // path does not define falls through to the app's 404.
+      if (!c.res.headers.has("PDPP-Version"))
+        c.res.headers.set("PDPP-Version", PDPP_VERSION);
+      return;
+    }
     if (c.res.status < 400) {
       // A route served the request without passing through authentication
       // (or ignored the failure). Refuse rather than disclose. The refusal is
