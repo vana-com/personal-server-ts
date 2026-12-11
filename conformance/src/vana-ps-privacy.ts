@@ -106,7 +106,7 @@ export class Flow {
   }
 
   /** The client's request: a session for one stream of the fixture source. The answer is returned as the server gave it. */
-  async open(stream: string, redirectUri: string = this.config.redirectUri, extra: Json = {}): Promise<Opened> {
+  async open(stream: string, redirectUri: string = this.config.redirectUri, extra: Json = {}, entry?: Json): Promise<Opened> {
     const response = await this.post(
       "authorization.privacy-open",
       "/pdpp/v1/authorize",
@@ -124,7 +124,7 @@ export class Flow {
             source: { id: SOURCE },
             purpose_code: this.config.purposeCode,
             access_mode: "continuous",
-            streams: [{ name: stream, fields: [SELECTION_FIXTURE.floor] }],
+            streams: [entry ?? { name: stream, fields: [SELECTION_FIXTURE.floor] }],
           },
         ],
       },
@@ -428,6 +428,18 @@ export function vanaResultDelivery(config: VanaPrivacyConfig, http: Fetch = fetc
   };
 }
 
+/**
+ * The one request every owner state of the matched comparison receives: a required stream, named by the view its
+ * declaration offers, over a time range. Each private variant removes exactly one thing this request depends on (the
+ * stream's declaration, its consent time field, or the view), so the request is the same in every state.
+ */
+const MATCHED_STREAM_ENTRY: Json = {
+  name: SELECTION_FIXTURE.stream,
+  view: "summary",
+  time_range: { since: "2026-01-01", until: "2026-02-01" },
+  necessity: "required",
+};
+
 type PrivacyArchive = NonNullable<PrivacyFixture["archive"]>;
 type PrivateVariant = keyof NonNullable<PrivacyArchive["observations"][number]["variants"]>;
 /** The owner states of the matched comparison: the eligible owner who declines, and each private variant. */
@@ -448,7 +460,7 @@ function publicContextSha256(config: VanaPrivacyConfig): string {
         state: PRIVACY_STATE,
         code_challenge_method: "S256",
         source: SOURCE,
-        stream: SELECTION_FIXTURE.stream,
+        stream: MATCHED_STREAM_ENTRY,
         purpose_code: config.purposeCode,
         caller: "owner-token",
       })
@@ -473,7 +485,7 @@ export async function vanaPrivacyObservations(
   const trial = async (state: PrivacyOwnerState) => {
     await arrange(state);
     const flow = newFlow(config, http);
-    const opened = await flow.open(SELECTION_FIXTURE.stream);
+    const opened = await flow.open(SELECTION_FIXTURE.stream, config.redirectUri, {}, MATCHED_STREAM_ENTRY);
     if (opened.response.status !== 201 || !opened.sessionId) {
       throw new Error(`${state}: the server answered the client's request with ${opened.response.status}, not a session`);
     }

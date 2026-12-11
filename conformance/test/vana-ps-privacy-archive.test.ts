@@ -19,7 +19,7 @@ const config = {
  * private selection variant refuses it. It checks what the kit sends and keeps; it is not evidence about the server.
  */
 function fakeServer(refuses: (state: string) => boolean = (state) => state !== "eligible") {
-  const state = { owner: "eligible", sent: [] as string[] };
+  const state = { owner: "eligible", sent: [] as string[], streams: [] as unknown[] };
   const http = (async (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
     const request = new Request(input, init);
     const url = new URL(request.url);
@@ -30,6 +30,7 @@ function fakeServer(refuses: (state: string) => boolean = (state) => state !== "
     }
     if (url.pathname === "/pdpp/v1/authorize") {
       const sent = JSON.parse(body);
+      state.streams.push(sent.authorization_details[0].streams[0]);
       return Response.json({ session_id: `s${state.sent.length}`, redirect: sent.redirect_uri }, { status: 201 });
     }
     const step = url.pathname.split("/")[5];
@@ -64,6 +65,15 @@ test("a decline and each private variant are archived as the same request with t
   // The private reasons are the owner-only diagnostics; the owner's state is restored.
   assert.equal(observed.unapprovedDiagnostics.length, 3);
   assert.equal(seen.at(-1), "eligible");
+  // One request in every owner state: a required stream named by its view, over a time range.
+  assert.equal(state.streams.length, 4);
+  assert.deepEqual(new Set(state.streams.map((entry) => JSON.stringify(entry))).size, 1);
+  assert.deepEqual(state.streams[0], {
+    name: "fixture_items",
+    view: "summary",
+    time_range: { since: "2026-01-01", until: "2026-02-01" },
+    necessity: "required",
+  });
   assert.equal(state.owner, "eligible");
 });
 
