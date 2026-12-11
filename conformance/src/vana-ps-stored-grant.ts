@@ -88,6 +88,20 @@ export function readStoredGrant(stateDir: string, grantId: string): StoredGrantR
   }
 }
 
+/** The stored grant document as the file holds it now, parsed; an error when the row or the document is not there. */
+export function readStoredGrantDocument(stateDir: string, grantId: string): Record<string, unknown> {
+  const db = new DatabaseSync(join(stateDir, STORE_FILE), { readOnly: true });
+  try {
+    const row = db.prepare("SELECT grant_json FROM pdpp_grants WHERE grant_id = ?").get(grantId) as { grant_json: string } | undefined;
+    if (!row) throw new Error(`The stopped server's store holds no grant ${grantId}`);
+    const document = parse(row.grant_json);
+    if (!isObject(document)) throw new Error(`The stored grant ${grantId} is not a document`);
+    return document;
+  } finally {
+    db.close();
+  }
+}
+
 /**
  * Rewrite one stored grant's document. `edit` receives the parsed document and returns the document to store: an object
  * is stored as JSON, a string is stored as given (to put text where a document belongs), any other value as JSON.

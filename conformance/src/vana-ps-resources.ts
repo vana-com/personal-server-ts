@@ -42,6 +42,7 @@ import { vanaOwnerOrder, vanaOwnerQueryViews } from "./vana-ps-owner-query.ts";
 import { type OwnerBlobScope, vanaOwnerBlobScope } from "./vana-s-rsread.ts";
 import { type CrossSourceReference, vanaCrossSourceReference } from "./vana-s-secsrc.ts";
 import { vanaOpenFailureProbe } from "./vana-ps-failure-probes.ts";
+import { vanaLocalLifetime } from "./vana-ps-local-lifetime.ts";
 import { disposableAt } from "./vana-ps-operator-log.ts";
 import { wholeStoreAt } from "./vana-ps-whole-store.ts";
 import { vanaResourceIntrospection } from "./vana-ps-resources-b6.ts";
@@ -1147,6 +1148,11 @@ export function vanaResources(config: VanaResourcesConfig, http: Fetch = fetch):
   if (disposableAt(base)) {
     const openFailureProbe = vanaOpenFailureProbe(base, () => family);
     if (openFailureProbe) family.openFailureProbe = openFailureProbe;
+    // Core 2732 on the local equivalent: a bearer's own expiry on a throwaway server with a short access-token lifetime.
+    family.capturedLocalTokenValidation = vanaLocalLifetime(base, http, () => family, async () => {
+      await freshOwner();
+      return owner;
+    });
   }
   return { prepare, family };
 }
