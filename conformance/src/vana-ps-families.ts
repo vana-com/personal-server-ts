@@ -45,7 +45,7 @@ import {
 } from "@pdpp/conformance-suite";
 import { mintOwnerToken, requireOwnerToken } from "./vana-ps-owner.ts";
 import { listedConnectionIds } from "./vana-ps-owner-inventory.ts";
-import type { LockedField, OwnerPage, OwnerScope, PageReview } from "./vana-ps-page.ts";
+import type { LockedField, OwnerPage, OwnerScope, PageReview, ReviewAssets } from "./vana-ps-page.ts";
 import { accessModeOf, earlierDeclarationLabels, otherDisclosureWording, presentationFromPage, termsFromPage, VANA_DISCLOSURE_TEMPLATE } from "./vana-ps-page-read.ts";
 import { type OwnerChoices, ownerChoiceBody, ownerChoiceQuery } from "./vana-ps-adapter.ts";
 import { type VanaIdentityClients, vanaIdentityClientFor } from "./vana-registry-identity.ts";
@@ -750,6 +750,20 @@ function jsonOwnerReview(config: VanaFamilyConfig, http: Fetch, sessions: Sessio
   };
 }
 
+/**
+ * The browser's trace of one review's assets, with the logo policy the product's own review states for the requester. The
+ * product shows a client-supplied logo only for an approved app or a client whose domain it verified, so a requester that
+ * is neither (`app_approved` false, no `verified_domain`) is under the denied branch; the other two are named from the
+ * same two fields. The trace itself is the browser's: nothing here reads the page's HTML.
+ */
+export function assetTraceOf(review: Json, assets: ReviewAssets | undefined): Pick<AuthorizationReview, "assetTrace"> {
+  if (assets === undefined) return {};
+  const requester = object(review.requester);
+  const logoPolicy =
+    typeof requester.verified_domain === "string" ? "verified" : requester.app_approved === true ? "approved-proxied" : "denied";
+  return { assetTrace: { complete: assets.complete, logoPolicy, requestedUrls: assets.requestedUrls, visibleIconUrl: assets.visibleIconUrl } };
+}
+
 /** The members of the server's review model that the page must show the same way; the model is what the page is read against. */
 function modelFacts(terms: AuthorizationReviewTerms): Json {
   return {
@@ -939,6 +953,7 @@ function ownerReviewOrReturn(
       shown: { ...terms, ...fromPage },
       revision: digest,
       renderedHtml: shownByPage.html,
+      ...assetTraceOf(pageReview, shownByPage.assets),
       // The mode is the page's own words; the page's prose is not tagged with a language beyond the document's.
       displayedAccessMode: { language: null, mode: accessModeOf(shownByPage.observed.accessMode) },
       retained: () => Promise.resolve(null),
