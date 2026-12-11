@@ -311,6 +311,9 @@ export const vanaP3Inapplicable: readonly DeclaredInapplicability[] = [
   ROW("7.23-37", 1829, "It MAY compact resolved history to minimal terminal records", NO_HISTORY_COMPACTION),
   ROW("RS-25b", 2604, "When it attaches `freshness`", NO_FRESHNESS_ATTACHED),
   ROW("RS-25c", 2604, "When it attaches `freshness`", NO_FRESHNESS_ATTACHED),
+  ROW("RS-25d", 2604, "When it attaches `freshness`", NO_FRESHNESS_ATTACHED),
+  ROW("RS-25e", 2604, "When it attaches `freshness`", NO_FRESHNESS_ATTACHED),
+  ROW("8.5-4", 2040, "when the resource server attaches `freshness` to a client-token response", NO_FRESHNESS_ATTACHED),
   // security ending by the AS (7.15-4, 7.15-4b; P7-1..3 are unconditional, so the suite refuses a declaration for them)
   ROW("7.15-4", 1572, "The AS ends a grant that the owner did not ask to end", NO_SECURITY_ENDING),
   ROW("7.15-4b", 1572, "The AS ends a grant that the owner did not ask to end", NO_SECURITY_ENDING),
