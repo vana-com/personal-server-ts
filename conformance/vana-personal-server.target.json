@@ -202,7 +202,7 @@
       { "item": "freshness", "answer": false, "source": "explicit" },
       { "item": "processing-permissions", "answer": false, "source": "explicit" },
       { "item": "representative-approval", "answer": false, "source": "explicit" },
-      { "item": "confidential-clients", "answer": null, "source": "unanswered" },
+      { "item": "confidential-clients", "answer": true, "source": "explicit" },
       { "item": "refresh-tokens", "answer": true, "source": "explicit" },
       { "item": "token-revocation", "answer": true, "source": "explicit" },
       { "item": "extension-profiles", "answer": false, "source": "explicit" },
