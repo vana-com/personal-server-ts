@@ -147,9 +147,9 @@ describe("pairwise identifiers", () => {
   it("re-derives the same subject id and instance handle after a restore loses the assignment rows", () => {
     const dbPath = join(dir, "auth.db");
     const subjectId = store.pairwiseSubjectId("user_1", "client_1");
-    const handle = store.assignPairwiseInstanceHandles("user_1", "client_1", [
-      "instance_1",
-    ]).get("instance_1");
+    const handle = store
+      .assignPairwiseInstanceHandles("user_1", "client_1", ["instance_1"])
+      .get("instance_1");
     expect(subjectId).toMatch(/^pws_/);
     expect(handle).toMatch(/^pwi_/);
     // A different client is a different pair and gets a different value.
