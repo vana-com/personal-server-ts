@@ -295,3 +295,10 @@ it("does not pass model-only requester, purpose, trust, or source values off as 
   assert.equal(read.terms.declarationLabel, undefined);
   assert.equal(read.terms.positiveTrustIndicator, null);
 });
+
+it("leaves a changed date bound unobserved rather than rounding the owner choice", () => {
+  assert.equal(inputValue("2026-01-01T00:00:00.876543219Z", "datetime-local"), null);
+  assert.equal(inputValue("2026-01-01t00:00:00.876000001z", "datetime-local"), null);
+  assert.equal(inputValue("2026-01-01T00:00:00.876000000Z", "datetime-local"), "2026-01-01T00:00:00.876");
+  assert.equal(inputValue("2026-01-01T12:30:00Z", "date"), null);
+});

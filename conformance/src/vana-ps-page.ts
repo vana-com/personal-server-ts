@@ -474,11 +474,20 @@ function two(value: number): string {
 
 /** The value a date or date-time input takes for an instant, in UTC (the page reads the input as UTC). */
 export function inputValue(instant: string, type: string): string | null {
+  // Native controls represent no more than three decimal digits. Do not
+  // turn a real owner narrowing into a different instant just to fill one.
+  const fraction = /[Tt]\d{2}:\d{2}:\d{2}\.(\d+)/u.exec(instant)?.[1];
+  if (fraction !== undefined && /[^0]/u.test(fraction.slice(3))) {
+    return null;
+  }
   const parsed = new Date(instant);
   if (Number.isNaN(parsed.getTime())) {
     return null;
   }
   const date = `${parsed.getUTCFullYear()}-${two(parsed.getUTCMonth() + 1)}-${two(parsed.getUTCDate())}`;
+  if (type === "date" && parsed.getTime() % 86_400_000 !== 0) {
+    return null; // A date control cannot preserve a non-midnight instant.
+  }
   return type === "date"
     ? date
     : `${date}T${two(parsed.getUTCHours())}:${two(parsed.getUTCMinutes())}:${two(parsed.getUTCSeconds())}.${String(parsed.getUTCMilliseconds()).padStart(3, "0")}`;
