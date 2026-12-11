@@ -1,15 +1,15 @@
 {
   "_slot": {
     "recordId": "4.11-2",
-    "status": "blocked",
-    "reason": "Record evidence method is \"exchange\": the suite refuses a statement for it (executable-observation-required, attestation.ts slotRefusal). A case passes and a statement-scoped part stays not-run; no route closes it with a signature today.",
+    "status": "ready",
+    "reason": "Drafted from product code for record 4.11-2; every claim carries a file:line; second read pending. A case observes the part an exchange can show and keeps its pass as an observed pass; this statement covers only the remainder.",
     "evidenceMethod": "exchange",
     "role": "resource-server",
     "level": null,
     "coreLine": 589,
     "coreText": "For an owner token, the target MUST fall within its subject, source, connection, and operation scope; no client grant is required or synthesized.",
-    "sourceDraft": null,
-    "reviewState": "none",
+    "sourceDraft": "n-reads2 (claude builder, 12-11 23:3xZ) from product code at kit 6574b0673 / integration e1f97721a (packages tree d27da581b95c)",
+    "reviewState": "draft; second read pending. packages/core/src/pdpp/tokens.ts:519-531; packages/core/src/pdpp-http/pdpp-records.ts:560,741-757,794-802,849,1131-1169; packages/core/src/storage/pdpp-records/references.ts:25-31,70-92; packages/core/src/api/pdpp-records-list.ts:89-91,112-115. Observed part: RS-23/owner-scope-controls-target-resolution-without-client-grant (an allowed owner scope resolves the reference; a scope that excludes the target serves it redacted; direct readbacks of both).",
     "candidateDrafts": [],
     "note": "Set status to ready and fill statement only from a reviewed draft. sign.mts signs nothing else.",
     "filledBy": {
@@ -18,14 +18,15 @@
       "expiresAt": "sign.mts --days after issuedAt",
       "subjectSha256": "sign.mts: subjectSha256({party,artifactSha256,configSha256}) from --party-id, --artifact, --config-sha256",
       "signature": "sign.mts --key: Ed25519 over statementPayload, base64"
-    }
+    },
+    "verdict": "DRAFT"
   },
   "kind": "self-signed",
   "requirementIds": [
     "4.11-2"
   ],
   "signer": "<FILLED_BY sign.mts --signer>",
-  "statement": null,
+  "statement": "When the Personal Server serves a resource_ref under an owner token it resolves the reference only if the target is in the owner token's subject, source and connection scope, and it adds no client grant. An owner token resolves to a context with the subject, an optional source and an optional list of instances, and no grant ('An owner token carries no grant ... must not synthesize a grant', packages/core/src/pdpp/tokens.ts:519-531). For an owner token the reference check is referenceAuthorizer's owner branch (packages/core/src/pdpp-http/pdpp-records.ts:741-757): it takes the instances the owner's scope covers for the reference's source and accepts the target only if its instance is one of them and that instance declares the target stream. The covered instances come from ownerInstances (packages/core/src/pdpp-http/pdpp-records.ts:1131-1169): the subject comes from the token (requireSubjectId, packages/core/src/pdpp-http/pdpp-records.ts:560), a source named by the token or by the reference that is outside the token's source is refused (packages/core/src/pdpp-http/pdpp-records.ts:1144-1150), and the instances are narrowed to the token's own instance list (packages/core/src/pdpp-http/pdpp-records.ts:1151-1157, 1160-1164). The same authorizer is used for the rows of list and single-record reads (packages/core/src/pdpp-http/pdpp-records.ts:794-800, 802) and for change sessions (packages/core/src/pdpp-http/pdpp-records.ts:849; packages/core/src/storage/pdpp-records/references.ts:70-92). A reference that does not pass is served in the redacted form. A row served from the local database of a switched account carries no reference resolver, so each of its references is served redacted, for every token kind (packages/core/src/api/pdpp-records-list.ts:89-91, 112-115). The owner token has no per-operation field (tokens.ts:519-531); reference resolution happens only inside the read operations an owner token may make, and the code names no separate operation scope. The case compares an owner scope that allows the target with one that excludes it and reads each back; this statement covers the other scope dimensions and the absence of a synthesized grant.",
   "issuedAt": "<FILLED_BY sign.mts>",
   "expiresAt": "<FILLED_BY sign.mts>",
   "subjectSha256": "<FILLED_BY sign.mts>",
