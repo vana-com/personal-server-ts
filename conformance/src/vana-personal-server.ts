@@ -165,6 +165,10 @@ export function createVanaTarget(configPath: string, env: NodeJS.ProcessEnv = pr
           ...(env.PDPP_VANA_DISPOSABLE_INSTANCE ? { personalServerOrigin: config.baseUrl } : {}),
         }
       : undefined;
+  // The three hosted client identities a disposable server was opened for (vana-ps-disposable.ts), as the launcher names them.
+  const hostedClients = env.PDPP_VANA_HOSTED_CLIENTS
+    ? (JSON.parse(env.PDPP_VANA_HOSTED_CLIENTS) as { valid: string; invalid: string; policyDenied: string })
+    : undefined;
   const { families, prepare, renderMembers, selectionFixture } = vanaFamiliesWithSetup({
     baseUrl: config.baseUrl,
     clientId: config.clientId,
@@ -186,6 +190,7 @@ export function createVanaTarget(configPath: string, env: NodeJS.ProcessEnv = pr
           },
         }
       : {}),
+    ...(hostedClients ? { hostedClients } : {}),
     ...(readSelectionDeclaration ? { readSelectionDeclaration } : {}),
     ...(typeof otherClientId === "string" && otherClientId ? { otherClientId } : {}),
     ...(typeof otherRedirectUri === "string" && otherRedirectUri ? { otherRedirectUri } : {}),

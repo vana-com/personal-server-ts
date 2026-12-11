@@ -18,7 +18,7 @@
 import { access, mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import type { CapturedRequest, LifecycleFixture } from "@pdpp/conformance-suite";
-import { pdppRequest, ProductAnswer } from "@pdpp/conformance-suite";
+import { pdppRequest, ProductAnswer, stop } from "@pdpp/conformance-suite";
 import { copyOrClear, DATABASE_FILES } from "./vana-ltr20.ts";
 
 /**
@@ -95,10 +95,75 @@ function object(value: unknown): Record<string, unknown> {
 }
 
 /**
+ * The owner's ordinary authorize, review and approve, stopping before the code is exchanged. The grant exists from the
+ * approval (its id is in the approval's answer). The returned `exchange` is the ordinary code exchange. A refusal, an
+ * error or a malformed answer at any step is thrown as the server's answer (status and body); null only when the kit
+ * has no owner token.
+ */
+async function approveWithoutExchange(
+  deps: StagingDeps,
+  accessMode: "continuous" | "single_use",
+): Promise<{ readonly grantId: string | undefined; readonly exchange: () => Promise<{ status: number; body: unknown; request: CapturedRequest }> } | null> {
+  const owner = await deps.ownerToken();
+  if (!owner) return null;
+  const opened = await pdppRequest(deps.baseUrl, "/pdpp/v1/authorize", {
+    method: "POST",
+    token: owner,
+    headers: JSON_BODY,
+    body: JSON.stringify({
+      client_id: deps.clientId,
+      redirect_uri: deps.redirectUri,
+      code_challenge: deps.pkce.challenge,
+      code_challenge_method: "S256",
+      client_display: { name: "pdpp-conformance-suite" },
+      authorization_details: [{ ...deps.detail, access_mode: accessMode }],
+    }),
+  });
+  // The server's own refusal, an error or a malformed answer is the product's answer to this step: it is passed
+  // through with its status and body. Null is only for a gap on the kit's side (no owner token above).
+  const answer = (member: "authorization.submit" | "authorization.review" | "authorization.approve", reply: typeof opened) =>
+    new ProductAnswer(member, { status: reply.status, body: reply.json, request: reply.evidence.request });
+  const sessionId = object(opened.json).session_id;
+  if (opened.status !== 201 || typeof sessionId !== "string") throw answer("authorization.submit", opened);
+  const session = encodeURIComponent(sessionId);
+  const reviewed = await pdppRequest(deps.baseUrl, `/pdpp/v1/authorize/${session}/review`, { token: owner });
+  if (reviewed.status !== 200) throw answer("authorization.review", reviewed);
+  const review = object(reviewed.json);
+  const digest = object(review.review ?? review.recovery).review_digest;
+  // The approval is bound to the review the owner saw; a review without its digest is not approved.
+  if (typeof digest !== "string" || digest.length === 0) throw answer("authorization.review", reviewed);
+  const approved = await pdppRequest(deps.baseUrl, `/pdpp/v1/authorize/${session}/approve`, {
+    method: "POST",
+    token: owner,
+    headers: JSON_BODY,
+    body: JSON.stringify({ review_digest: digest }),
+  });
+  const redirect = object(approved.json).redirect_uri;
+  const code = approved.status === 200 && typeof redirect === "string" ? new URL(redirect).searchParams.get("code") : null;
+  const approvedGrant = object(approved.json).grant_id;
+  const grantId = typeof approvedGrant === "string" && approvedGrant.length > 0 ? approvedGrant : undefined;
+  if (!code) throw answer("authorization.approve", approved);
+  const exchange = async () => {
+    const reply = await pdppRequest(deps.baseUrl, "/pdpp/v1/token", {
+      method: "POST",
+      headers: { "content-type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({
+        grant_type: "authorization_code",
+        code,
+        client_id: deps.clientId,
+        redirect_uri: deps.redirectUri,
+        code_verifier: deps.pkce.verifier,
+      }).toString(),
+    });
+    const request: CapturedRequest = reply.evidence.request;
+    return { status: reply.status, body: reply.json, request };
+  };
+  return { grantId, exchange };
+}
+
+/**
  * `stageSingleUseCode`: the owner's ordinary authorize, review and approve for a single-use selection, stopping
- * before the code is exchanged. The returned attempt is the ordinary code exchange. A refusal, an error or a
- * malformed answer at any step is thrown as the server's answer (status and body); null only when the kit has no
- * owner token.
+ * before the code is exchanged. The returned attempt is the ordinary code exchange.
  *
  * A second exchange after a successful first one is the D1a probe: the snapshot taken before the first
  * redemption is restored database-only, so the history is behind its anchor and the token endpoint answers
@@ -110,61 +175,11 @@ function object(value: unknown): Record<string, unknown> {
  */
 export function stageSingleUseCode(deps: StagingDeps): NonNullable<LifecycleFixture["stageSingleUseCode"]> {
   return async (): Promise<IssuanceAttempt | null> => {
-    const owner = await deps.ownerToken();
-    if (!owner) return null;
-    const opened = await pdppRequest(deps.baseUrl, "/pdpp/v1/authorize", {
-      method: "POST",
-      token: owner,
-      headers: JSON_BODY,
-      body: JSON.stringify({
-        client_id: deps.clientId,
-        redirect_uri: deps.redirectUri,
-        code_challenge: deps.pkce.challenge,
-        code_challenge_method: "S256",
-        client_display: { name: "pdpp-conformance-suite" },
-        authorization_details: [{ ...deps.detail, access_mode: "single_use" }],
-      }),
-    });
-    // The server's own refusal, an error or a malformed answer is the product's answer to this step: it is passed
-    // through with its status and body. Null is only for a gap on the kit's side (no owner token above).
-    const answer = (member: "authorization.submit" | "authorization.review" | "authorization.approve", reply: typeof opened) =>
-      new ProductAnswer(member, { status: reply.status, body: reply.json, request: reply.evidence.request });
-    const sessionId = object(opened.json).session_id;
-    if (opened.status !== 201 || typeof sessionId !== "string") throw answer("authorization.submit", opened);
-    const session = encodeURIComponent(sessionId);
-    const reviewed = await pdppRequest(deps.baseUrl, `/pdpp/v1/authorize/${session}/review`, { token: owner });
-    if (reviewed.status !== 200) throw answer("authorization.review", reviewed);
-    const review = object(reviewed.json);
-    const digest = object(review.review ?? review.recovery).review_digest;
-    // The approval is bound to the review the owner saw; a review without its digest is not approved.
-    if (typeof digest !== "string" || digest.length === 0) throw answer("authorization.review", reviewed);
-    const approved = await pdppRequest(deps.baseUrl, `/pdpp/v1/authorize/${session}/approve`, {
-      method: "POST",
-      token: owner,
-      headers: JSON_BODY,
-      body: JSON.stringify({ review_digest: digest }),
-    });
-    const redirect = object(approved.json).redirect_uri;
-    const code = approved.status === 200 && typeof redirect === "string" ? new URL(redirect).searchParams.get("code") : null;
-    if (!code) throw answer("authorization.approve", approved);
+    const staged = await approveWithoutExchange(deps, "single_use");
+    if (!staged) return null;
     let redeemed = false;
-    const exchange = async () => {
-      const reply = await pdppRequest(deps.baseUrl, "/pdpp/v1/token", {
-        method: "POST",
-        headers: { "content-type": "application/x-www-form-urlencoded" },
-        body: new URLSearchParams({
-          grant_type: "authorization_code",
-          code,
-          client_id: deps.clientId,
-          redirect_uri: deps.redirectUri,
-          code_verifier: deps.pkce.verifier,
-        }).toString(),
-      });
-      const request: CapturedRequest = reply.evidence.request;
-      return { status: reply.status, body: reply.json, request };
-    };
     return async () => {
-      let reply = await exchange();
+      let reply = await staged.exchange();
       if (
         redeemed &&
         reply.status === 503 &&
@@ -172,10 +187,42 @@ export function stageSingleUseCode(deps: StagingDeps): NonNullable<LifecycleFixt
         deps.reestablish
       ) {
         const recovery = await deps.reestablish();
-        if (recovery.status === 200) reply = await exchange();
+        if (recovery.status === 200) reply = await staged.exchange();
       }
       if (reply.status === 200) redeemed = true;
       return reply;
     };
+  };
+}
+
+/** The product's authorization code lives 60 s (packages/core/src/pdpp-http/pdpp-auth.ts, approve). */
+const CODE_LIFETIME_MS = 60_000;
+/** Margin kept below the code's lifetime, so an exchange that reaches the server is never refused only for age. */
+const CODE_MARGIN_MS = 15_000;
+
+/**
+ * `stageAuthorizationCode` (D1a): the owner's ordinary authorize, review and approve for a continuous selection,
+ * stopping before the code is exchanged, with the grant the approval created. The grant is live from approval, so a
+ * case can end it, restore an earlier copy of the history and then make the ordinary exchange. A code that has aged
+ * past its lifetime would be refused for its age and prove nothing about the restore, so the exchange is not made then:
+ * the case stops with a fixture gap instead.
+ */
+export function stageAuthorizationCode(deps: StagingDeps): NonNullable<LifecycleFixture["stageAuthorizationCode"]> {
+  return async () => {
+    const staged = await approveWithoutExchange(deps, "continuous");
+    if (!staged) return null;
+    // The approval's answer names the grant it created; without that id the owner cannot end it, so nothing is staged.
+    if (staged.grantId === undefined) return null;
+    const approvedAt = Date.now();
+    const attempt: IssuanceAttempt = async () => {
+      if (Date.now() - approvedAt > CODE_LIFETIME_MS - CODE_MARGIN_MS) {
+        throw stop.fixture(
+          "unexpired-staged-authorization-code",
+          "The staged authorization code was too old to be exchanged: a refusal would be for its age, not for the restore.",
+        );
+      }
+      return await staged.exchange();
+    };
+    return { grantId: staged.grantId, attempt };
   };
 }

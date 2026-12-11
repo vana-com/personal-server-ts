@@ -51,6 +51,11 @@ export interface ClockLaunchConfig {
    */
   readonly accessTokenSeconds?: number;
   /**
+   * The hosts this boot admits URL-hosted client identities from (the server's `pdpp.urlHostedClientHosts`, its local
+   * admission policy). Any other host is denied by policy before a document is fetched.
+   */
+  readonly urlHostedClientHosts?: readonly string[];
+  /**
    * The secret of the confidential client this launch registers beside its public ones, through the server's own
    * client registry (`pdpp.clients[].clientSecret`, scripts/vana-target.sh). It is made by the caller for this
    * throwaway server, passed to the server's environment only, and never written to a report or log.
@@ -204,6 +209,8 @@ export async function launchVanaClockProcess(
     if (launchConfig.ownerKey) env.PDPP_CLOCK_OWNER_KEY = launchConfig.ownerKey;
     if (launchConfig.accessTokenSeconds !== undefined)
       env.PDPP_CLOCK_ACCESS_TOKEN_SECONDS = String(launchConfig.accessTokenSeconds);
+    if (launchConfig.urlHostedClientHosts?.length)
+      env.PDPP_CLOCK_URL_HOSTED_CLIENT_HOSTS = launchConfig.urlHostedClientHosts.join(",");
     if (launchConfig.confidentialClientSecret) env.PDPP_VANA_CONFIDENTIAL_CLIENT_SECRET = launchConfig.confidentialClientSecret;
     if (config?.grantLifetimeSeconds !== undefined)
       env.PDPP_CLOCK_GRANT_LIFETIME_SECONDS = String(config.grantLifetimeSeconds);
