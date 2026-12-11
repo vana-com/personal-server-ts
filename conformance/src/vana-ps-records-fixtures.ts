@@ -115,6 +115,219 @@ export function vanaResourceReferenceFixture(kit: VanaSeedKit): () => Promise<Re
   };
 }
 
+/** POST one declaration revision through the operator route. True only when the product answers it with that version. */
+async function postDeclaration(
+  http: Fetch,
+  base: string,
+  operatorToken: string | undefined,
+  declaration: Json,
+  version: string
+): Promise<boolean> {
+  if (!operatorToken) {
+    return false;
+  }
+  const response = await http(`${base}/pdpp/declarations`, {
+    method: "POST",
+    headers: { authorization: `Bearer ${operatorToken}`, "content-type": "application/json" },
+    body: JSON.stringify(declaration),
+    redirect: "error",
+  });
+  const answer = response.status === 200 ? object(await response.json().catch(() => undefined)) : {};
+  return answer.version === version && typeof answer.digest === "string";
+}
+
+// --- ownerListSort ---------------------------------------------------------------------------------------------------
+
+const OWNER_SORT_STREAM = "sort_witnesses";
+const OWNER_SORT_LIMIT = "6";
+/**
+ * The six witnesses of the owner-sort case, by key: the connection each is written to (0 or 1), its prior and current
+ * cursor values, and no current value for `e` (null) and `f` (absent). These are the values the case's own table
+ * expects (packages/conformance-suite/src/harness/operator-http.ts OWNER_LIST_SORT_WITNESSES); the kit writes them.
+ */
+const OWNER_SORT_WITNESSES = {
+  a: { instance: 1, prior_at: "2026-01-05", current_at: "2026-02-02" },
+  b: { instance: 0, prior_at: "2026-01-01", current_at: "2026-02-02" },
+  c: { instance: 0, prior_at: "2026-01-04", current_at: "2026-02-02" },
+  d: { instance: 1, prior_at: "2026-01-06", current_at: "2026-02-01" },
+  e: { instance: 0, prior_at: "2026-01-03", current_at: null },
+  f: { instance: 1, prior_at: "2026-01-02" },
+} as const;
+
+/** The sort stream, declared with `cursor` as its cursor field. The two date fields are both in the schema. */
+function ownerSortStream(cursor: "prior_at" | "current_at"): Json {
+  return {
+    name: OWNER_SORT_STREAM,
+    description: "Six synthetic records whose cursor field a later declaration moves from prior_at to current_at.",
+    display: { label: OWNER_SORT_STREAM },
+    semantics: "mutable_state",
+    schema: {
+      $schema: "https://json-schema.org/draft/2020-12/schema",
+      type: "object",
+      properties: {
+        id: { type: "string" },
+        prior_at: { type: "string", format: "date" },
+        current_at: { type: ["string", "null"], format: "date" },
+      },
+      required: ["id", "prior_at"],
+      additionalProperties: false,
+    },
+    primary_key: ["id"],
+    cursor_field: cursor,
+    selection: { fields: true, resources: false },
+  };
+}
+
+/** Witnesses are written with the seed's ordinary ingest route; `current_at` is omitted for `f` and null for `e`. */
+function ownerSortRow(id: keyof typeof OWNER_SORT_WITNESSES): { id: string; data: Json } {
+  const seed = OWNER_SORT_WITNESSES[id];
+  const data: Json = { id, prior_at: seed.prior_at };
+  if ("current_at" in seed) {
+    data.current_at = seed.current_at;
+  }
+  return { id, data };
+}
+
+export interface OwnerListSortConfig {
+  readonly baseUrl: string;
+  readonly http?: Fetch;
+  /** The operator credential for POST /pdpp/declarations. Without it no revision can be published. */
+  readonly operatorToken?: string | undefined;
+}
+
+type OwnerListSort = NonNullable<OperatorHttpFixture["ownerListSort"]>;
+type OwnerSortRead = OwnerListSort["owner"]["asc"];
+
+/**
+ * Two declaration revisions of one new stream, with the witnesses written and a grant issued between them: the first
+ * revision declares `prior_at` as the cursor field, the second `current_at`. The client grant is issued under the first
+ * revision, so it keeps the prior sort field; the owner's three list captures are made after the second. Every row goes
+ * through the owner ingest route and every revision through the operator route. Undefined when any step is refused.
+ *
+ * The disposable server restarts after each accepted revision (vana-ps-disposable.ts), so the case must run there only.
+ * The result is made once per run.
+ */
+export function vanaOwnerListSortFixture(kit: VanaSeedKit, config: OwnerListSortConfig): () => Promise<OwnerListSort | undefined> {
+  const http = config.http ?? fetch;
+  const base = config.baseUrl.replace(/\/$/u, "");
+  let made: Promise<OwnerListSort | undefined> | undefined;
+
+  const publish = async (cursor: "prior_at" | "current_at"): Promise<string | undefined> => {
+    const version = `seed-sort-${cursor}-${crypto.randomUUID()}`;
+    const current = vanaSeedDeclaration();
+    const streams = [...(current.streams as Json[]), ownerSortStream(cursor)];
+    const accepted = await postDeclaration(http, base, config.operatorToken, { ...current, declaration_version: version, streams }, version);
+    return accepted ? version : undefined;
+  };
+
+  /** One ordinary owner or client list of the sort stream, with the request and response as the wire carried them. */
+  const list = async (token: string, order: "asc" | "desc", grantId?: string): Promise<OwnerSortRead | undefined> => {
+    const query = { limit: OWNER_SORT_LIMIT, order };
+    const url = `${base}/v1/streams/${OWNER_SORT_STREAM}/records`;
+    const response = await http(`${url}?${new URLSearchParams(query)}`, {
+      headers: { authorization: `Bearer ${token}`, "pdpp-version": CORE_HTTP_VERSION },
+    });
+    return {
+      ...(grantId ? { clientRecordScope: { grantId, stream: OWNER_SORT_STREAM } } : {}),
+      query,
+      requestedVersion: CORE_HTTP_VERSION,
+      request: { method: "GET", url, headerNames: ["authorization", "pdpp-version"] },
+      response: {
+        body: await response.json().catch(() => undefined),
+        headers: [...response.headers],
+        status: response.status,
+      },
+      stream: OWNER_SORT_STREAM,
+    };
+  };
+
+  const make = async (): Promise<OwnerListSort | undefined> => {
+    const priorVersion = await publish("prior_at");
+    const owner = priorVersion ? await kit.sourceOwner() : null;
+    const opened = owner ? [await kit.openInstance(owner, "Owner sort fixture A"), await kit.openInstance(owner, "Owner sort fixture B")] : [];
+    if (!(owner && opened[0] && opened[1])) {
+      return undefined;
+    }
+    // Instances are ordered by their owner handle, as the case expects.
+    const pair = opened[0].id < opened[1].id ? [opened[0], opened[1]] : [opened[1], opened[0]];
+    for (const index of [0, 1] as const) {
+      const rows = (Object.keys(OWNER_SORT_WITNESSES) as (keyof typeof OWNER_SORT_WITNESSES)[])
+        .filter((id) => OWNER_SORT_WITNESSES[id].instance === index)
+        .map(ownerSortRow);
+      if (!(await kit.ingest(owner, pair[index]!.id, rows, OWNER_SORT_STREAM))) {
+        return undefined;
+      }
+    }
+    const client = await kit.issueClient(owner, pair, ["id", "prior_at", "current_at"], [], { name: OWNER_SORT_STREAM });
+    const handles = [client?.handleOf.get(pair[0]!.id), client?.handleOf.get(pair[1]!.id)];
+    if (!(client && handles[0] && handles[1])) {
+      return undefined;
+    }
+    const currentVersion = await publish("current_at");
+    const after = currentVersion ? await kit.sourceOwner() : null;
+    if (!after) {
+      return undefined;
+    }
+    const clientAsc = await list(client.accessToken, "asc", client.grantId);
+    const ownerAsc = await list(after, "asc");
+    const ownerDesc = await list(after, "desc");
+    if (!(clientAsc && ownerAsc && ownerDesc)) {
+      return undefined;
+    }
+    return {
+      client: { grant: client.grant, asc: clientAsc },
+      currentDeclaration: {
+        sourceId: VANA_SEED_SOURCE_ID,
+        version: currentVersion!,
+        stream: OWNER_SORT_STREAM,
+        cursorField: "current_at",
+        primaryKey: ["id"],
+      },
+      instances: [
+        { owner: pair[0]!.id, client: handles[0] },
+        { owner: pair[1]!.id, client: handles[1] },
+      ],
+      owner: {
+        scope: { sourceId: VANA_SEED_SOURCE_ID, stream: OWNER_SORT_STREAM, instanceIds: pair.map(({ id }) => id) },
+        asc: ownerAsc,
+        desc: ownerDesc,
+      },
+      priorDeclaration: {
+        sourceId: VANA_SEED_SOURCE_ID,
+        version: priorVersion!,
+        stream: OWNER_SORT_STREAM,
+        cursorField: "prior_at",
+      },
+      seededRecords: OWNER_SORT_WITNESSES,
+    };
+  };
+
+  return () => {
+    made ??= make().catch(() => undefined);
+    return made;
+  };
+}
+
+/**
+ * Add `ownerListSort` to the HTTP fixture. Use it only on the disposable server: the fixture publishes revisions.
+ * The fixture is made when the case asks for it, and the other captures are unchanged.
+ */
+export function withOwnerListSort(
+  httpFixture: () => Promise<OperatorHttpFixture | null>,
+  kit: VanaSeedKit,
+  config: OwnerListSortConfig
+): () => Promise<OperatorHttpFixture | null> {
+  const made = vanaOwnerListSortFixture(kit, config);
+  return async () => {
+    const fixture = await httpFixture();
+    if (!fixture) {
+      return fixture;
+    }
+    const ownerListSort = await made();
+    return ownerListSort ? { ...fixture, ownerListSort } : fixture;
+  };
+}
+
 export interface RetainedGrantConfig {
   readonly baseUrl: string;
   readonly http?: Fetch;
@@ -139,9 +352,6 @@ export function vanaRetainedGrantFixture(kit: VanaSeedKit, config: RetainedGrant
   let made: Promise<Retained | undefined> | undefined;
 
   const publish = async (version: string): Promise<boolean> => {
-    if (!config.operatorToken) {
-      return false;
-    }
     const current = vanaSeedDeclaration();
     const streams = (current.streams as Json[]).map((stream) => {
       if (stream.name !== VANA_SEED_STREAM) {
@@ -150,14 +360,7 @@ export function vanaRetainedGrantFixture(kit: VanaSeedKit, config: RetainedGrant
       const schema = object(stream.schema);
       return { ...stream, schema: { ...schema, properties: { ...object(schema.properties), added_later: { type: "string" } } } };
     });
-    const response = await http(`${base}/pdpp/declarations`, {
-      method: "POST",
-      headers: { authorization: `Bearer ${config.operatorToken}`, "content-type": "application/json" },
-      body: JSON.stringify({ ...current, declaration_version: version, streams }),
-      redirect: "error",
-    });
-    const answer = response.status === 200 ? object(await response.json().catch(() => undefined)) : {};
-    return answer.version === version && typeof answer.digest === "string";
+    return postDeclaration(http, base, config.operatorToken, { ...current, declaration_version: version, streams }, version);
   };
 
   const make = async (): Promise<Retained | undefined> => {
