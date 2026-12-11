@@ -1,0 +1,34 @@
+{
+  "_slot": {
+    "recordId": "AS-56c",
+    "status": "ready",
+    "reason": "Draft from product code at the kit head. The record's method is an independent reading of the rendered disclosure; a product statement does not replace that reading.",
+    "evidenceMethod": "exchange",
+    "role": "authorization-server",
+    "level": "normative-statement",
+    "coreLine": 2572,
+    "coreText": "Does not claim that this duty technically prevents onward disclosure.",
+    "sourceDraft": "n-stmt2 (builder, sonnet) at kit lane/conf-kitbatch-1211 b48bae7d8; Personal Server product at integration/pdpp-conformance-fixes e1f97721a (packages/ identical in the kit lane).",
+    "reviewState": "packages/core/src/pdpp/held-data-statements.ts:77-80; packages/core/src/pdpp/review.ts:232-247,643.",
+    "candidateDrafts": [],
+    "note": "Draft for the signer to read; every claim carries product file:line. sign.mts signs nothing else. Never signed by the builder.",
+    "filledBy": {
+      "signer": "sign.mts --signer (Tim's chosen signer name; never preset)",
+      "issuedAt": "sign.mts at signing time",
+      "expiresAt": "sign.mts --days after issuedAt",
+      "subjectSha256": "sign.mts: subjectSha256({party,artifactSha256,configSha256}) from --party-id, --artifact, --config-sha256",
+      "signature": "sign.mts --key: Ed25519 over statementPayload, base64"
+    },
+    "verdict": "DRAFT"
+  },
+  "kind": "self-signed",
+  "requirementIds": [
+    "AS-56c"
+  ],
+  "signer": "<FILLED_BY sign.mts --signer>",
+  "statement": "The disclosure the Personal Server's final owner review carries for the independent-recipient restriction says it is a duty of the app and not a technical block. finalReviewHeldDataStatements sets held_data.onward_disclosure to: 'This access does not allow the app to give your data to an independent recipient, such as a lender, adviser or another company that would use it for itself. Parties that only process the data for the app, bound by the same duties, are not independent recipients. This is a duty of the app; your server cannot technically prevent onward disclosure of a copy the app already holds.' (packages/core/src/pdpp/held-data-statements.ts:77-80), and the review carries it in held_data (packages/core/src/pdpp/review.ts:232-247, 643). This is the text the product supplies; what the owner is shown on the rendered review page is a separate observation.",
+  "issuedAt": "<FILLED_BY sign.mts>",
+  "expiresAt": "<FILLED_BY sign.mts>",
+  "subjectSha256": "<FILLED_BY sign.mts>",
+  "signature": "<FILLED_BY sign.mts>"
+}
