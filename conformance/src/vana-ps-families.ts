@@ -424,6 +424,16 @@ export function vanaReviewTerms(review: Json): AuthorizationReviewTerms {
   const policy = object(review.policy);
   const requester = object(review.requester);
   const expiresAt = data.expires_at;
+  // The positive trust signal the review model carries, named as Core requires:
+  // approval and verified domain control stay distinct, and neither is
+  // presented as the other. The owner's page badge, when read, replaces this
+  // model wording in termsFromPage; on the JSON route this is what the served
+  // review itself states, so the case can tell a trusted requester from one
+  // with no positive signal (null) instead of not running.
+  const trust = [
+    ...(requester.app_approved === true ? ["Approved app"] : []),
+    ...(text(requester.verified_domain) ? [`Verified domain: ${String(requester.verified_domain)}`] : []),
+  ];
   return {
     accessMode: data.access_mode === "single_use" ? "single_use" : "continuous",
     earlierDeclarationLabels: [],
@@ -460,6 +470,7 @@ export function vanaReviewTerms(review: Json): AuthorizationReviewTerms {
       ? { clientClaims: rows(object(review.client_claims).commitments).map(String) }
       : {}),
     ...(text(requester.display_name) ? { requesterLabel: String(requester.display_name) } : {}),
+    positiveTrustIndicator: trust.length > 0 ? trust.join("; ") : null,
     ...(text(policy.purpose_code) ? { purposeCode: String(policy.purpose_code) } : {}),
     ...(text(policy.purpose_description) ? { purposeDescription: String(policy.purpose_description) } : {}),
     ...(policy.retention === undefined ? {} : { retention: policy.retention }),

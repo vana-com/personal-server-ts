@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { it } from "node:test";
 import { answeredBy, stoppedWith } from "./stops.ts";
-import { servedSelectionRevision, vanaFamilies, vanaSelectionFixture } from "../src/vana-ps-families.ts";
+import { servedSelectionRevision, vanaFamilies, vanaReviewTerms, vanaSelectionFixture } from "../src/vana-ps-families.ts";
 
 const config = {
   baseUrl: "https://ps.example",
@@ -127,4 +127,27 @@ it("reads time bounds from the same served revision without reconstructing them"
   assert.equal(servedSelectionRevision(review(time), "different-digest"), undefined);
   assert.equal(servedSelectionRevision(review({ ...time, type: undefined }), "served-digest"), undefined);
   assert.equal(servedSelectionRevision(review({ ...time, until: 123 }), "served-digest"), undefined);
+});
+
+it("names the review model's positive trust signal, and its absence, for the owner review", () => {
+  const review = (requester: Record<string, unknown>) => ({
+    data: { access_mode: "continuous", streams: [] },
+    policy: { purpose_code: "https://pdpp.dev/purpose/test", purpose_description: "Custom purpose" },
+    requester: { client_id: "client", display_name: "Registered Requester", ...requester },
+  });
+  // On this base vanaReviewTerms dropped requester.app_approved/verified_domain,
+  // so positiveTrustIndicator was undefined and the trust case did not run.
+  assert.equal(vanaReviewTerms(review({ app_approved: true })).positiveTrustIndicator, "Approved app");
+  assert.equal(
+    vanaReviewTerms(review({ app_approved: false, verified_domain: "app.example" })).positiveTrustIndicator,
+    "Verified domain: app.example"
+  );
+  assert.equal(
+    vanaReviewTerms(review({ app_approved: true, verified_domain: "app.example" })).positiveTrustIndicator,
+    "Approved app; Verified domain: app.example"
+  );
+  assert.equal(vanaReviewTerms(review({ app_approved: false })).positiveTrustIndicator, null);
+  const terms = vanaReviewTerms(review({ app_approved: true }));
+  assert.equal(terms.requesterLabel, "Registered Requester");
+  assert.equal(terms.purposeDescription, "Custom purpose");
 });
