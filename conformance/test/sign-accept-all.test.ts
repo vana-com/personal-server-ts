@@ -19,7 +19,7 @@ const SCRIPT = fileURLToPath(new URL("../scripts/sign-statements.mjs", import.me
 const SUITE = path.join(realpathSync(fileURLToPath(new URL("../node_modules/@pdpp/conformance-suite", import.meta.url))));
 const hex = (seed: string) => createHash("sha256").update(seed).digest("hex");
 const IDENTITY = ["--party-id", "Vana Foundation", "--signer-name", "Jane Doe", "--signer-title", "Head of Engineering", "--signer-org", "Vana Foundation"];
-const FEATURES = { freshness: ["legacy:RS-25/a", "family:RS-25b/b"], "rate-limit": ["family:8.L2431a/c"], "blob-range": ["legacy:RS-1/d", "legacy:RS-1/e"] };
+const FEATURES = { freshness: ["legacy:RS-25/freshness-capability-is-discoverable", "family:RS-25b/uses-confirmed-successes-in-the-full-grant-scope"], "identifier-election": ["family:7.4-4/authorization-family-chosen-identifier-binding", "family:7.4-5/authorization-family-stable-identifier-election"], "blob-range": ["legacy:RS-1/blob-range-support-is-advertised"] };
 
 let root: string;
 let ids: string[];
@@ -99,7 +99,7 @@ describe("--accept-all", () => {
     assert.match(done.stdout, /--accept-all: 2 statement\(s\) and 3 declaration item\(s\)/u);
     assert.match(done.stdout, /Sign them\? \[y\] yes/u);
     assert.equal(readOut(out, "statements.json").length, 2);
-    assert.deepEqual(readOut(out, "declarations.json").map((i: { feature: string }) => i.feature), ["blob-range", "freshness", "rate-limit"]);
+    assert.deepEqual(readOut(out, "declarations.json").map((i: { feature: string }) => i.feature), ["blob-range", "freshness", "identifier-election"]);
     assert.deepEqual(Object.keys(verify(out, runDir)).sort(), ALL_TESTS);
   });
 

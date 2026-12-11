@@ -806,7 +806,13 @@ function ownerReviewOrReturn(
             earlierSteps: earlierDeclarationLabels(shownByPage.preview.streams, object(shownByPage.preview.review.review ?? shownByPage.preview.review.recovery)).map(
               (label) => ({ label, affectedChoice: choice !== undefined })
             ),
-            retainedDisplay: () => readRetainedDisplay(config, http, { clientId: String(opened.parameters.client_id), sourceId: opened.source }),
+            retainedDisplay: () => {
+              const grantId = shownByPage.completedGrantId;
+              if (grantId === undefined) {
+                throw stop.fixture("owner-approval.retained-display", "A grant ID from this run’s completed approval, bound to its callback");
+              }
+              return readRetainedDisplay(config, http, { grantId, sourceId: opened.source });
+            },
           }
         : {}),
       finish: async (decision, revision) => {
@@ -906,24 +912,15 @@ const DATA_ACCESS_TYPE = "https://pdpp.dev/data-access";
 /** 4xx answers that concern the caller, the route or the load, not the document submitted. */
 /** The owner bearer the server mints from its boot credential, scoped to one source (default: the deployment's). */
 /**
- * The declaration display values the approval's retained consent evidence recorded, read through the owner's route for it
- * (GET /pdpp/v1/owner/grants/consent). The grant is named, or is the owner's newest active grant of the client, which is
- * the approval just made. Null when the owner's routes name no such grant or answer no record.
+ * Read retained declaration display only for the grant identified by this run's approval.
  */
 async function readRetainedDisplay(
   config: VanaFamilyConfig,
   http: Fetch,
-  target: { readonly clientId?: string; readonly grantId?: string; readonly sourceId: string }
+  target: { readonly grantId: string; readonly sourceId: string }
 ): Promise<readonly NonNullable<AuthorizationReviewTerms["declarationLabel"]>[] | null> {
   const headers = { authorization: `Bearer ${await ownerBearer(config, http, target.sourceId)}` };
-  let grantId = target.grantId;
-  if (grantId === undefined && target.clientId !== undefined) {
-    const listed = await http(`${config.baseUrl}/pdpp/v1/grants?client_id=${encodeURIComponent(target.clientId)}`, { headers });
-    const grants = rows(object(await listed.json().catch(() => undefined)).grants).map(object);
-    grantId = text(grants.find((grant) => grant.status === "active")?.grant_id);
-  }
-  if (grantId === undefined) return null;
-  const read = await http(`${config.baseUrl}/pdpp/v1/owner/grants/consent?grant_id=${encodeURIComponent(grantId)}`, { headers });
+  const read = await http(`${config.baseUrl}/pdpp/v1/owner/grants/consent?grant_id=${encodeURIComponent(target.grantId)}`, { headers });
   if (!read.ok) return null;
   const values = object(await read.json().catch(() => undefined)).display_values;
   if (!Array.isArray(values)) return null;
