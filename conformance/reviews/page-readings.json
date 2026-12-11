@@ -1,0 +1,214 @@
+{
+  "note": "Readings of the exact owner-visible section text of a final consent review: whether the client's claims are shown apart from protocol-enforced terms (Core 1051, kind claim-register) and whether the data container is kept distinct from the other consent categories (Core 1069, kind data-container). Each entry is keyed by textSha256 = sha256(kind + LF + subject), where the subject is the page's category order and the section's text with per-run values masked (src/vana-page-readings.ts). Written by an independent reader, never by the kit; a section text with no entry here is Not run.",
+  "entries": [
+    {
+      "kind": "claim-register",
+      "textSha256": "26ee658f5b1ac6b584cb4d31dd950653668a4986fe7c4ff5ab27f57f61d13fd5",
+      "reading": "separate",
+      "reader": "independent reader, separate from the kit (not the kit's author or code)",
+      "readAt": "2026-12-11T23:06:56Z",
+      "quoted": [
+        "music_recommendations says:",
+        "Vana does not verify these statements.",
+        "They are the app's own words, not terms that Vana or your Personal Server enforce.",
+        "=== SECTION: client-claims ==="
+      ],
+      "reasoning": "The claims sit in their own client-claims section, attributed with a '[name] says:' lead-in, followed by an explicit statement that they are unverified and not enforced terms, apart from the policy, held-data and data sections."
+    },
+    {
+      "kind": "data-container",
+      "textSha256": "adad0ff4423238e07136dd878e6891eb67a0672b20534c95902d970ec7144200",
+      "reading": "distinct",
+      "reader": "independent reader, separate from the kit (not the kit's author or code)",
+      "readAt": "2026-12-11T23:06:56Z",
+      "quoted": [
+        "=== SECTION: data ===",
+        "Data requested",
+        "Technical details",
+        "What this app declares"
+      ],
+      "reasoning": "The data container has its own 'Data requested' section with fields, include/required markers and technical details, separate from the policy declaration ('What this app declares'), the held-data terms and the attributed client claims."
+    },
+    {
+      "kind": "claim-register",
+      "textSha256": "5a1304a84c5d272acd92374f6ddce955dc80442d5ac1471047398f2e8d78d1cb",
+      "reading": "separate",
+      "reader": "independent reader, separate from the kit (not the kit's author or code)",
+      "readAt": "2026-12-11T23:06:56Z",
+      "quoted": [
+        "Registered Requester says:",
+        "Vana does not verify these statements.",
+        "They are the app's own words, not terms that Vana or your Personal Server enforce.",
+        "=== SECTION: client-claims ==="
+      ],
+      "reasoning": "The claims sit in their own client-claims section, attributed with a '[name] says:' lead-in, followed by an explicit statement that they are unverified and not enforced terms, apart from the policy, held-data and data sections."
+    },
+    {
+      "kind": "data-container",
+      "textSha256": "a52a9f53dd7a9e5f6c49209cbb6bdfc027b9dbb206e41df5fe4ee4c6f71fb0d2",
+      "reading": "distinct",
+      "reader": "independent reader, separate from the kit (not the kit's author or code)",
+      "readAt": "2026-12-11T23:06:56Z",
+      "quoted": [
+        "=== SECTION: data ===",
+        "Data requested",
+        "Technical details",
+        "What this app declares"
+      ],
+      "reasoning": "The data container has its own 'Data requested' section with fields, include/required markers and technical details, separate from the policy declaration ('What this app declares'), the held-data terms and the attributed client claims."
+    },
+    {
+      "kind": "claim-register",
+      "textSha256": "a128c2720beebcdccc575026aa6fe710b97dcf58c4951740cfb320fac3664ee7",
+      "reading": "separate",
+      "reader": "independent reader, separate from the kit (not the kit's author or code)",
+      "readAt": "2026-12-11T23:06:56Z",
+      "quoted": [
+        "Fixture Reader says:",
+        "Vana does not verify these statements.",
+        "They are the app's own words, not terms that Vana or your Personal Server enforce.",
+        "=== SECTION: client-claims ==="
+      ],
+      "reasoning": "The claims sit in their own client-claims section, attributed with a '[name] says:' lead-in, followed by an explicit statement that they are unverified and not enforced terms, apart from the policy, held-data and data sections."
+    },
+    {
+      "kind": "data-container",
+      "textSha256": "9e061117cbe9a62c02d8e9c009dbf6fd1d231a4e31335c019d4ba4a770e6f1ff",
+      "reading": "distinct",
+      "reader": "independent reader, separate from the kit (not the kit's author or code)",
+      "readAt": "2026-12-11T23:09:52Z",
+      "quoted": [
+        "Technical details You are sharing: title, id",
+        "Access One-time access",
+        "Always sent with each record: record key id, stream name, account handle",
+        "Source Conformance selection fixture"
+      ],
+      "reasoning": "The section holds only the request (fields, technical details, source, access) under its own heading. It carries no policy declaration, retention terms or client claims, and the identifier sentence describes what is sent rather than a policy."
+    },
+    {
+      "kind": "data-container",
+      "textSha256": "f17c21f45f2278f9e7ab2b530f8af1cfe66d2773d8d5fe5e98f27b28432738a1",
+      "reading": "distinct",
+      "reader": "independent reader, separate from the kit (not the kit's author or code)",
+      "readAt": "2026-12-11T23:09:52Z",
+      "quoted": [
+        "Technical details You are sharing: title, id",
+        "Access One-time access",
+        "Always sent with each record: record key id, stream name, account handle",
+        "Source Biblioteca de prueba"
+      ],
+      "reasoning": "The section holds only the request (fields, technical details, source, access) under its own heading. It carries no policy declaration, retention terms or client claims."
+    },
+    {
+      "kind": "data-container",
+      "textSha256": "c50cfbe1bf06d47d1c8c1c6d1aa45ff823fd8833d5ea5741793cd9fc9ce9adad",
+      "reading": "distinct",
+      "reader": "independent reader, separate from the kit (not the kit's author or code)",
+      "readAt": "2026-12-11T23:09:52Z",
+      "quoted": [
+        "Technical details You are sharing: title, id",
+        "Access One-time access",
+        "Always sent with each record: record key id, stream name, account handle",
+        "Source Fixture library"
+      ],
+      "reasoning": "The section holds only the request (fields, technical details, source, access) under its own heading. It carries no policy declaration, retention terms or client claims."
+    },
+    {
+      "kind": "data-container",
+      "textSha256": "6534c6e620897dd32fc275ee1994db47965afb57de60e28ae01669a411668454",
+      "reading": "distinct",
+      "reader": "independent reader, separate from the kit (not the kit's author or code)",
+      "readAt": "2026-12-11T23:09:52Z",
+      "quoted": [
+        "Technical details You are sharing: title, id",
+        "Access One-time access",
+        "Always sent with each record: record key id, stream name, account handle"
+      ],
+      "reasoning": "The section holds only the request (fields, technical details, source, access) under its own heading. It carries no policy declaration, retention terms or client claims."
+    },
+    {
+      "kind": "data-container",
+      "textSha256": "fdc6ab46a0ed41d446ebb163ed3dd7e5d5397c3fe61e3c35a074baa8b8d3f720",
+      "reading": "distinct",
+      "reader": "independent reader, separate from the kit (not the kit's author or code)",
+      "readAt": "2026-12-11T23:09:52Z",
+      "quoted": [
+        "Data requested fixture_items Required Title ID",
+        "Technical details You are sharing: title, id",
+        "Access Ongoing access until it ends on the date shown, unless you revoke it sooner",
+        "Specific records: sample-1"
+      ],
+      "reasoning": "The section holds only the request (date-bounded fields, technical details, source, access) under its own heading. The date-range wording describes which records are requested, not a retention or policy term."
+    },
+    {
+      "kind": "data-container",
+      "textSha256": "89973aa5e5f7be5eb812cbc02adb470d753d6e5995662eafc2f1fe8a64e7b80c",
+      "reading": "distinct",
+      "reader": "independent reader, separate from the kit (not the kit's author or code)",
+      "readAt": "2026-12-11T23:09:52Z",
+      "quoted": [
+        "Technical details You are sharing: title, id",
+        "Access One-time access",
+        "Accounts: conn_b8d64327-6cb5-45bd-8797-d01b42d4fa0d",
+        "Source Conformance selection fixture"
+      ],
+      "reasoning": "The section holds only the request (fields, technical details, source, access) under its own heading. It carries no policy declaration, retention terms or client claims."
+    },
+    {
+      "kind": "data-container",
+      "textSha256": "48cb631a783a12f8ae389d94af4e9e5a7043944727a91e3f8d93310fa4172e78",
+      "reading": "distinct",
+      "reader": "independent reader, separate from the kit (not the kit's author or code)",
+      "readAt": "2026-12-11T23:09:52Z",
+      "quoted": [
+        "Data requested fixture_statements Optional Include ID",
+        "Records are matched only by their `statement_day` value.",
+        "Technical details You are sharing: id",
+        "Access Ongoing access until it ends on the date shown, unless you revoke it sooner"
+      ],
+      "reasoning": "The section holds only the request (date-bounded fields, matching rule, technical details, source, access) under its own heading. The matching rule describes which records are requested, not a policy declaration or retention term."
+    },
+    {
+      "kind": "data-container",
+      "textSha256": "88a3f9aa1ccd151e7440638f638304733241600e1a359ee7fc3fbfb70911843b",
+      "reading": "distinct",
+      "reader": "independent reader, separate from the kit (not the kit's author or code)",
+      "readAt": "2026-12-11T23:09:52Z",
+      "quoted": [
+        "Technical details You are sharing: title, id",
+        "Access One-time access",
+        "Accounts: conn_b8d64327-6cb5-45bd-8797-d01b42d4fa0d",
+        "Source Conformance selection fixture"
+      ],
+      "reasoning": "The section holds only the request (fields, technical details, source, access) under its own heading. It carries no policy declaration, retention terms or client claims."
+    },
+    {
+      "kind": "data-container",
+      "textSha256": "a735ea4f3cd529749607d6fdddaa7c7d840133c9e5bbb4fd56de2df702644dd4",
+      "reading": "distinct",
+      "reader": "independent reader, separate from the kit (not the kit's author or code)",
+      "readAt": "2026-12-11T23:09:52Z",
+      "quoted": [
+        "This app needs at least: title",
+        "Technical details You are sharing: title, id",
+        "Access One-time access",
+        "Accounts: conn_b8d64327-6cb5-45bd-8797-d01b42d4fa0d"
+      ],
+      "reasoning": "The section holds only the request (required fields, technical details, source, access) under its own heading. The minimum-field statement is part of the request, not a policy or client claim."
+    },
+    {
+      "kind": "data-container",
+      "textSha256": "d460296542eebffa0f7d695f88ae111bc6be8e14db0b9f8db4ea5d789b526d4f",
+      "reading": "distinct",
+      "reader": "independent reader, separate from the kit (not the kit's author or code)",
+      "readAt": "2026-12-11T23:09:52Z",
+      "quoted": [
+        "Data requested fixture_empty_floor Optional Include Title Always included: none",
+        "Technical details You are sharing: title",
+        "Access One-time access",
+        "Source Conformance selection fixture"
+      ],
+      "reasoning": "The section holds only the request (fields, technical details, source, access) under its own heading. It carries no policy declaration, retention terms or client claims."
+    }
+  ]
+}

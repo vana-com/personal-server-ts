@@ -4,7 +4,7 @@
 // What the owner's consent page says, read from the page. Pure functions over text the page rendered: no browser,
 // no network. src/vana-ps-page.ts drives the browser and hands these functions the page's text.
 
-import type { AuthorizationReviewTerms, DisclosureStatement, SelectionFixture } from "@pdpp/conformance-suite";
+import type { AuthorizationReview, AuthorizationReviewTerms, DisclosureStatement, SelectionFixture } from "@pdpp/conformance-suite";
 
 type DisclosureTemplate = NonNullable<SelectionFixture["disclosureTemplate"]>;
 
@@ -467,6 +467,23 @@ function requesterLogo(html: string): string | undefined {
   const region = html.slice(tile, named > tile ? named : tile + 1500);
   const src = /<img\b[^>]*\bsrc="(?<src>[^"]*)"/u.exec(region)?.groups?.src;
   return src ? pageText(src) : undefined;
+}
+
+/**
+ * The browser's own record of one review (Core 1034 obligation 6): every URL the page's browser asked for while the review
+ * was shown, and the icon the page draws for the requester. The policy branch is the page's own trust badge: a requester
+ * the page marks unverified has no verification or approved proxy to show a client-supplied logo under, so the branch is
+ * "denied". A badge of any other state names no logo branch, so no trace is reported for it. `complete` is true only when
+ * the page's network activity had settled, so a request still in flight is not read as no request.
+ */
+export function assetTraceOf(
+  html: string,
+  trust: string | null,
+  requestedUrls: readonly string[],
+  settled: boolean
+): AuthorizationReview["assetTrace"] | undefined {
+  if (trust !== "unverified") return undefined;
+  return { complete: settled, logoPolicy: "denied", requestedUrls: [...requestedUrls], visibleIconUrl: requesterLogo(html) ?? null };
 }
 
 /**

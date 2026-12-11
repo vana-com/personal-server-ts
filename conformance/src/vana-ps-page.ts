@@ -21,7 +21,7 @@ import { createHash, randomBytes } from "node:crypto";
 import type { AuthorizationOwnerChoice, EnvelopeConsentFixture } from "@pdpp/conformance-suite";
 import { bindExchangeRecorder, CaseStop, type KeptExchange, recordProductExchange, stop } from "@pdpp/conformance-suite";
 import { isProductRoute, KeptByRequest, recordedOwnerDecision } from "./vana-ps-page-exchanges.ts";
-import type { PageObservation } from "./vana-ps-page-read.ts";
+import { assetTraceOf, type PageObservation } from "./vana-ps-page-read.ts";
 import { completedApprovalGrant } from "./vana-ps-approved-grant.ts";
 import { type PageRender, renderInPage } from "./vana-ps-render.ts";
 
@@ -238,6 +238,8 @@ export interface PageReview {
   readonly completedGrantId?: string | undefined;
   /** Rendered immediately before the deciding click, for that same bound review. */
   readonly approvedHtml?: string | undefined;
+  /** The browser's record of this review's asset requests; absent when the page's trust badge names no logo policy branch. */
+  readonly assetTrace?: ReturnType<typeof assetTraceOf>;
   readonly decide: (decision: "approve" | "decline") => Promise<PageDecision>;
   /** The review the page fetched from the server for its own session, as the page received it. */
   readonly envelope: Json;
@@ -813,8 +815,11 @@ export class OwnerPage {
     }, account.address);
     // The page may reach Account, the Personal Server and the app's redirect target, which is answered here and never
     // leaves the machine. Anything else is refused: a run needs no outside network.
+    // Every URL the page's browser asks for, whether the run lets it through or aborts it: the review's asset trace.
+    const requestedUrls: string[] = [];
     await context.route("**/*", (route) => {
       const url = route.request().url();
+      requestedUrls.push(url);
       const origin = new URL(url).origin;
       if (origin === new URL(this.#pageOrigin).origin || origin === accountOrigin || origin === psOrigin || passThrough.has(origin)) {
         return route.continue();
@@ -1056,9 +1061,15 @@ export class OwnerPage {
       }
       await page.waitForTimeout(250);
     }
+    // The browser's own network activity must have gone quiet before it can stand for the whole review: no new request
+    // for a full window. (Waiting for an idle network would never end under the dev server's long-lived event stream.)
+    const askedBefore = requestedUrls.length;
+    await page.waitForTimeout(1500);
+    const settled = requestedUrls.length === askedBefore;
     const observed = await page.evaluate(observeInPage, undefined);
     const render = await page.evaluate(renderInPage, undefined);
     const html = await page.evaluate(visibleHtmlInPage, undefined);
+    const assetTrace = assetTraceOf(html, observed.trust.state, requestedUrls, settled);
     const alert = await page.evaluate(
       () => document.querySelector('[role="alert"]')?.textContent?.replace(/\s+/gu, " ").trim() ?? null,
       undefined
@@ -1233,6 +1244,7 @@ export class OwnerPage {
       kind: "review",
       review: {
         decide,
+        ...(assetTrace ? { assetTrace } : {}),
         get approvalPage() { return approvalPage; },
         get completedGrantId() { return completedGrantId; },
         get approvedHtml() {

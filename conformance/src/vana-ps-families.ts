@@ -45,6 +45,7 @@ import {
 } from "@pdpp/conformance-suite";
 import { mintOwnerToken, requireOwnerToken } from "./vana-ps-owner.ts";
 import type { LockedField, OwnerPage, OwnerScope, PageReview } from "./vana-ps-page.ts";
+import { semanticReviewOf } from "./vana-page-readings.ts";
 import { accessModeOf, earlierDeclarationLabels, otherDisclosureWording, presentationFromPage, termsFromPage, VANA_DISCLOSURE_TEMPLATE } from "./vana-ps-page-read.ts";
 import { type OwnerChoices, ownerChoiceBody, ownerChoiceQuery } from "./vana-ps-adapter.ts";
 import { type VanaIdentityClients, vanaIdentityClientFor } from "./vana-registry-identity.ts";
@@ -993,6 +994,9 @@ function ownerReviewOrReturn(
       shown: { ...terms, ...fromPage },
       revision: digest,
       renderedHtml: shownByPage.html,
+      ...(shownByPage.assetTrace ? { assetTrace: shownByPage.assetTrace } : {}),
+      // Readings of the captured page made by a separate reader, found by the exact section text (vana-page-readings.ts).
+      ...((reading) => (reading ? { semanticReview: reading } : {}))(semanticReviewOf(shownByPage.html, terms.requesterLabel)),
       // The mode is the page's own words; the page's prose is not tagged with a language beyond the document's.
       displayedAccessMode: { language: null, mode: accessModeOf(shownByPage.observed.accessMode) },
       retained: async () => {
