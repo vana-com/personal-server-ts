@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { it } from "node:test";
 import { VanaPsAdapter } from "../src/vana-ps-adapter.ts";
 
-function adapter() {
+function adapter(streams: ConstructorParameters<typeof VanaPsAdapter>[0]["streams"] = []) {
   return new VanaPsAdapter({
     baseUrl: "https://ps.example",
     capabilities: {
@@ -23,7 +23,7 @@ function adapter() {
     redirectUri: "https://client.example/callback",
     roles: ["authorization-server"],
     sourceId: "https://source.example",
-    streams: [],
+    streams,
     targetId: "test-vana",
     targetVersion: "1",
   });
@@ -71,4 +71,48 @@ it("does not accept a non-string OAuth token value on a successful response", as
   );
 
   assert.equal(await target.issueRefreshableGrant({ streams: [], accessMode: "continuous" }), null);
+});
+
+const seededFieldStream = [{
+  name: "items",
+  primaryKey: ["id"],
+  fields: ["id", "label"],
+  recordCount: 1,
+  semantics: "mutable_state",
+}] as const;
+
+it("writes the exact field value to the instance observed with the record", async (t) => {
+  const target = adapter(seededFieldStream);
+  t.mock.method(target, "ownerToken", async () => "fixture-owner");
+  let posted: unknown;
+  t.mock.method(globalThis, "fetch", (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
+    const path = new URL(String(input)).pathname;
+    if (path.endsWith("/records")) {
+      return Response.json({ data: [{ id: "record", instance_id: "observed-instance", data: { id: "record", label: "old" } }] });
+    }
+    if (path.endsWith("/ingest")) {
+      posted = JSON.parse(String(init?.body));
+      return Response.json({ accepted: 1 });
+    }
+    assert.equal(path, "/v1/streams/items");
+    return Response.json({ primary_key: ["id"], schema: { properties: { label: { type: "array" } } } });
+  });
+  assert.equal(await target.writeRecordField("items", "record", "label", ["exact"]), true);
+  assert.deepEqual(
+    (posted as { instance: string; data: unknown }[]).map(({ instance, data }) => ({ instance, data })),
+    [{ instance: "observed-instance", data: { id: "record", label: ["exact"] } }],
+  );
+});
+
+it("declines a field write when the same record id is observed in two instances", async (t) => {
+  const target = adapter(seededFieldStream);
+  t.mock.method(target, "ownerToken", async () => "fixture-owner");
+  let requests = 0;
+  t.mock.method(globalThis, "fetch", (input: Parameters<typeof fetch>[0]) => {
+    assert.equal(new URL(String(input)).pathname, "/v1/streams/items/records");
+    requests++;
+    return Response.json({ data: ["a", "b"].map((instance_id) => ({ id: "same", instance_id, data: { id: "same" } })) });
+  });
+  assert.equal(await target.writeRecordField("items", "same", "label", "changed"), false);
+  assert.equal(requests, 1);
 });

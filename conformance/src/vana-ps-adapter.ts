@@ -1575,119 +1575,55 @@ export class VanaPsAdapter implements TargetAdapter {
     return Promise.resolve(null);
   }
 
-  /**
-   * Change ONE field of an existing record, for clauses 8.9-13 and 8.9-14.
-   *
-   * This server's write lane is a whole-record upsert, so the field write is
-   * done by reading the record's current `data` as the owner, replacing the one
-   * field, and re-ingesting. What reaches the store is a record differing from
-   * its predecessor in exactly the named field, which is what the clauses turn
-   * on -- they are about which fields a change touched, not about the shape of
-   * the write API.
-   *
-   * `emitted_at` is advanced deliberately. The clause under test is about
-   * `changes_since` eligibility, and a re-ingest carrying the old timestamp
-   * would be ambiguous between "the server did not register a change" and "the
-   * server registered it and correctly withheld it".
-   *
-   * Returns false rather than throwing at every refusal, so a case reports
-   * `skip` naming this hook rather than a failure that is really a deployment
-   * limitation.
-   */
+  /** Change exactly one field on a uniquely observed disposable owner row. */
   async writeRecordField(stream: string, recordId: string, field: string, value: unknown): Promise<boolean> {
+    const seeded = this.config.streams.find((entry) => entry.name === stream);
+    if (!seeded) return false;
     const owner = await this.ownerToken();
-    if (!owner) {
-      return false;
-    }
-    const instance = await this.seededInstance(stream);
-    if (!instance) {
-      return false;
-    }
+    if (!owner) return false;
+    const object = (candidate: unknown): Record<string, unknown> =>
+      candidate !== null && typeof candidate === "object" && !Array.isArray(candidate)
+        ? candidate as Record<string, unknown>
+        : {};
 
-    // Read the record's CURRENT data, so the re-ingest differs from what is
-    // stored in exactly one field. Composing a record from the adapter's own
-    // idea of the schema would silently rewrite every other field too, and the
-    // out-of-projection leg would then be writing inside the projection.
-    const read = await request(this.config.baseUrl, `/v1/streams/${encodeURIComponent(stream)}/records`, {
+    const streamPath = `/v1/streams/${encodeURIComponent(stream)}`;
+    const read = await request(this.config.baseUrl, `${streamPath}/records`, {
       token: owner,
       query: { limit: "100" },
     });
-    const records = (read.json as { data?: { id?: string; data?: Record<string, unknown> }[] } | undefined)?.data;
-    const current = records?.find((r) => r.id === recordId)?.data;
-    if (!current) {
-      return false;
-    }
 
-    // The ingest route validates against the schema the server publishes. The
-    // suite's declaration may name a different shape for the field (it asks for
-    // a one-element list where the server declares a string), so follow the
-    // published type instead of sending a value the server must refuse.
-    const metadata = await request(this.config.baseUrl, `/v1/streams/${encodeURIComponent(stream)}`, { token: owner });
-    const published = (
-      metadata.json as { schema?: { properties?: Record<string, { type?: unknown }> } } | undefined
-    )?.schema?.properties?.[field]?.type;
-    const written =
-      published === "string" && Array.isArray(value) && value.length === 1 && typeof value[0] === "string"
-        ? value[0]
-        : value;
+    // A record id is unique within an instance, not across them. Never take
+    // one record's body and assign it to a handle from an unrelated review.
+    const rows = object(read.json).data;
+    if (read.status !== 200 || !Array.isArray(rows)) return false;
+    const matches = rows.map(object).filter((row) => row.id === recordId && row.deleted !== true);
+    if (matches.length !== 1) return false;
+    const { data, instance_id: instance } = matches[0]!;
+    if (!data || typeof data !== "object" || Array.isArray(data) ||
+      typeof instance !== "string" || !instance) return false;
+    if (seeded.disposableOwnerRecords && !seeded.disposableOwnerRecords.some((row) =>
+      row.id === recordId && row.instanceId === instance)) return false;
 
-    const emittedAt = new Date().toISOString();
+    const metadata = await request(this.config.baseUrl, streamPath, { token: owner });
+    const declaration = object(metadata.json);
+    const properties = object(object(declaration.schema).properties);
+    if (metadata.status !== 200 || !Array.isArray(declaration.primary_key) ||
+      declaration.primary_key.includes(field) || !Object.hasOwn(properties, field)) return false;
+
+    // The suite independently reads back the exact value it supplied. If the
+    // product schema refuses that value, leave the fixture unresolved.
     const response = await fetch(
-      `${this.config.baseUrl}/v1/streams/${encodeURIComponent(stream)}/records/ingest?${writeQuery(this.config.sourceId)}`,
+      `${this.config.baseUrl}${streamPath}/records/ingest?${writeQuery(this.config.sourceId)}`,
       {
         method: "POST",
         headers: { authorization: `Bearer ${owner}`, "content-type": "application/json" },
         body: JSON.stringify([
-          { instance, key: recordId, emitted_at: emittedAt, data: { ...current, [field]: written } },
+          { instance, key: recordId, emitted_at: new Date().toISOString(), data: { ...data, [field]: value } },
         ]),
       }
     );
-    if (!response.ok) {
-      return false;
-    }
-    const body = (await response.json().catch(() => undefined)) as { accepted?: number } | undefined;
-    return body?.accepted === 1;
-  }
-
-  /**
-   * The instance handle this deployment seeded `stream` under.
-   *
-   * Read from a real grant review rather than derived: the review is the only
-   * surface that publishes it, and a handle composed from a naming convention
-   * works until the server changes how it derives them and then fails as a
-   * confusing ingest rejection.
-   */
-  private async seededInstance(stream: string): Promise<string | null> {
-    const owner = await this.ownerToken();
-    if (!owner) {
-      return null;
-    }
-    const seeded = this.config.streams.find((s) => s.name === stream);
-    if (!seeded) {
-      return null;
-    }
-    const response = await fetch(`${this.config.baseUrl}/pdpp/v1/authorize`, {
-      method: "POST",
-      headers: { authorization: `Bearer ${owner}`, "content-type": "application/json" },
-      body: JSON.stringify(await this.authorizeBody({ streams: [{ name: stream, fields: [...seeded.fields] }] })),
-    });
-    if (!response.ok) {
-      return null;
-    }
-    const sessionId = ((await response.json()) as { session_id?: string }).session_id;
-    if (!sessionId) {
-      return null;
-    }
-    const review = await fetch(`${this.config.baseUrl}/pdpp/v1/authorize/${encodeURIComponent(sessionId)}/review`, {
-      headers: { authorization: `Bearer ${owner}` },
-    });
-    if (!review.ok) {
-      return null;
-    }
-    const body = (await review.json()) as {
-      review?: { data?: { streams?: { name?: string; instance_ids?: string[] }[] } };
-    };
-    return body.review?.data?.streams?.find((s) => s.name === stream)?.instance_ids?.[0] ?? null;
+    if (!response.ok) return false;
+    return object(await response.json().catch(() => undefined)).accepted === 1;
   }
 
   /**
