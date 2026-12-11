@@ -25,7 +25,7 @@ type Evidence = DeclaredInapplicability["evidence"];
  * applies them only to a build with this exact tree, so a change under `packages/` turns them off and a commit that
  * changes only the conformance kit does not.
  */
-export const INAPPLICABILITY_EVIDENCE_PACKAGES_TREE = "135d534fd8ccb9914d03af6704147e5354d996b3";
+export const INAPPLICABILITY_EVIDENCE_PACKAGES_TREE = "69e60cb3413be775ae5b8e4becd93519c06e40f1";
 
 const PS = `personal-server-ts packages tree ${INAPPLICABILITY_EVIDENCE_PACKAGES_TREE.slice(0, 12)}`;
 
@@ -88,6 +88,43 @@ const NO_SIGNED_BLOB_REDIRECT: Evidence = [
   },
 ];
 
+/** Core 934 and 942: retrieving a declaration from a pointer is one way to learn a declaration, not a duty of every AS. */
+const NO_DECLARATION_RETRIEVAL: Evidence = [
+  {
+    source: "PDPP Core spec-core.md:934,942",
+    observation:
+      "An authorization server accepts a declaration through owner or operator onboarding, an installed catalog, an accepted registry entry or local provisioning (934); the retrieval duties begin \"When retrieving a declaration\" (942), so they arise only for a server that retrieves one.",
+  },
+  {
+    source: `${PS} packages/server/src/pdpp/bootstrap.ts:477-524`,
+    observation:
+      "readDeclarations reads the declarations named in config.pdpp.declarationPaths from local files; it opens no network connection.",
+  },
+  {
+    source: `${PS} packages/server/src/routes/pdpp-declarations.ts:64`,
+    observation:
+      "The only runtime route, POST /pdpp/declarations, takes the declaration document in the operator-authenticated request body; it takes no pointer and fetches nothing.",
+  },
+  {
+    source: `${PS} packages/core/src/pdpp/declaration.ts:1329`,
+    observation:
+      "retrieveDeclaration is library code: nothing under packages/server/src or packages/lite/src calls it (see STATIC_ROW_ABSENCES).",
+  },
+  {
+    source: `${PS} packages/core/src/pdpp/declaration-node.ts:13`,
+    observation: "The Node entry point wraps retrieveDeclaration with the pinned fetcher; it is exported and called by nothing in the product.",
+  },
+  {
+    source: `${PS} packages/core/src/pdpp/declaration-pinned-fetch.ts:205`,
+    observation: "createPinnedDeclarationFetcher builds the address-pinned fetcher; its only user is declaration-node.ts and tests.",
+  },
+  {
+    source: "vana-com/unity-surfaces apps/account at ACCOUNT_COMMIT 72e6ff62246c (conformance/suite.env)",
+    observation:
+      "Vana Account makes no declaration retrieval: its only outbound fetch toward a Personal Server is a credential-free HEAD of the AS metadata document (apps/account/src/lib/pdpp-consent/owner-personal-server.ts:296), and no other fetch in apps/account/src or packages names a declaration.",
+  },
+];
+
 const ROW = (recordId: string, coreLine: number, condition: string, evidence: Evidence): DeclaredInapplicability => ({
   recordId,
   condition: { coreLine, condition },
@@ -95,6 +132,7 @@ const ROW = (recordId: string, coreLine: number, condition: string, evidence: Ev
 });
 
 const GRANTORS = "An authorization server that issues a grant with `grantors`";
+const RETRIEVING = "When retrieving a declaration";
 const REPRESENTATIVES = "when representatives approved on the subject's behalf";
 
 /** The conditions below are the record's own, word for word; the suite refuses a declaration that differs. */
@@ -128,6 +166,60 @@ export const vanaInapplicable: readonly DeclaredInapplicability[] = [
   ROW("8.17-18", 2492, "use under another contract", SINGLE_HTTP_CONTRACT),
   ROW("RS-18c", 2597, "a redirect's signed URL", NO_SIGNED_BLOB_REDIRECT),
   ROW("RS-18d", 2597, "a redirect's signed URL", NO_SIGNED_BLOB_REDIRECT),
+  ROW("AS-48a", 942, RETRIEVING, NO_DECLARATION_RETRIEVAL),
+  ROW("AS-48b", 942, RETRIEVING, NO_DECLARATION_RETRIEVAL),
+  ROW("AS-48c", 942, RETRIEVING, NO_DECLARATION_RETRIEVAL),
+  ROW("AS-48d", 942, RETRIEVING, NO_DECLARATION_RETRIEVAL),
+  ROW("5.R942-1", 942, RETRIEVING, NO_DECLARATION_RETRIEVAL),
+  ROW("5.R942-2", 942, RETRIEVING, NO_DECLARATION_RETRIEVAL),
+  ROW(
+    "5.R942-3a",
+    942,
+    "a declaration that requires automatic retrieval of a remote schema",
+    NO_DECLARATION_RETRIEVAL
+  ),
+  ROW("5.R942-3b", 942, "when any check fails", NO_DECLARATION_RETRIEVAL),
+  ROW(
+    "5.R944-1",
+    944,
+    "immediately before each connection attempt, including each redirect hop",
+    NO_DECLARATION_RETRIEVAL
+  ),
+  ROW(
+    "5.R944-2",
+    944,
+    "immediately before each connection attempt, including each redirect hop",
+    NO_DECLARATION_RETRIEVAL
+  ),
+];
+
+/**
+ * Statements of evidence that no code anywhere mentions something cannot be checked by comparing the files a row cites,
+ * because the code that would make them false is in files no row cites. Each is checked against the current tree
+ * (`git grep` of the pattern under `paths`, without `exclude` and without tests); a hit makes the rows it names stale.
+ */
+export interface StaticRowAbsence {
+  readonly rows: readonly string[];
+  readonly claim: string;
+  readonly pattern: string;
+  readonly paths: readonly string[];
+  readonly exclude?: readonly string[];
+}
+
+export const STATIC_ROW_ABSENCES: readonly StaticRowAbsence[] = [
+  {
+    rows: ["6.12-2", "7.5-1a", "AS-23a"],
+    claim: "no product source mentions `grantors`",
+    pattern: "grantors",
+    paths: ["packages/core/src", "packages/server/src"],
+  },
+  {
+    rows: ["AS-48a", "AS-48b", "AS-48c", "AS-48d", "5.R942-1", "5.R942-2", "5.R942-3a", "5.R942-3b", "5.R944-1", "5.R944-2"],
+    claim: "nothing outside the declaration library calls retrieveDeclaration or createPinnedDeclarationFetcher",
+    pattern: "retrieveDeclaration|createPinnedDeclarationFetcher",
+    paths: ["packages"],
+    exclude: ["packages/core/src/pdpp/declaration.ts", "packages/core/src/pdpp/declaration-node.ts", "packages/core/src/pdpp/declaration-pinned-fetch.ts", "packages/core/src/pdpp/index.ts", "packages/core/src/pdpp/index-node.ts"],
+  },
 ];
 
 /** The rows apply only to a build whose `packages/` tree is the one they cite; see `PDPP_VANA_TARGET_PACKAGES_TREE`. */
