@@ -43,6 +43,7 @@ import { type OwnerBlobScope, vanaOwnerBlobScope } from "./vana-s-rsread.ts";
 import { type CrossSourceReference, vanaCrossSourceReference } from "./vana-s-secsrc.ts";
 import { vanaOpenFailureProbe } from "./vana-ps-failure-probes.ts";
 import { disposableAt } from "./vana-ps-operator-log.ts";
+import { wholeStoreAt } from "./vana-ps-whole-store.ts";
 import { vanaResourceIntrospection } from "./vana-ps-resources-b6.ts";
 import { vanaSubjectIdForGrant } from "./vana-ps-subject-binding.ts";
 import { requireOwnerToken, writeQuery } from "./vana-ps-owner.ts";
@@ -992,6 +993,7 @@ export function vanaResources(config: VanaResourcesConfig, http: Fetch = fetch):
   // RS-20b history-loss operation, which this server has no ordinary route for, so it stops with that reason.
   const openSyncHistory = async () => {
     const seeded = need(data, "The fixture seeded");
+    const whole = wholeStoreAt(base);
     const stored = [seeded.cast.instances.first, seeded.cast.instances.second];
     const rows = seeded.initialRecords().filter(({ instance_id }) => stored.includes(instance_id));
     return {
@@ -1030,6 +1032,8 @@ export function vanaResources(config: VanaResourcesConfig, http: Fetch = fetch):
       },
       now: () => Date.now() / 1000,
       retentionSeconds: Number.POSITIVE_INFINITY,
+      // History loss is the operator's whole-store restore on a throwaway server (vana-ps-whole-store.ts); the measured server has none.
+      ...(whole ? { wholeStore: whole } : {}),
     };
   };
 

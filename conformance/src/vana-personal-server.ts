@@ -34,6 +34,7 @@ import { vanaAuthorizationPrivacyFixture, vanaRedirectValidation, vanaResultDeli
 import { namedOwnerLifecycleLaunch } from "./vana-fan-f05.ts";
 import { vanaClockFixtures, vanaLifecycleDeployment } from "./vana-ps-lifecycle.ts";
 import { vanaRecordOperatorFixture } from "./vana-ps-operator.ts";
+import { withOperatorWholeStore, withReferenceWholeStore } from "./vana-ps-whole-store.ts";
 import { OwnerPage, vanaEnvelopeConsentFixture } from "./vana-ps-page.ts";
 import { vanaPassiveOperatorEvidence } from "./vana-ps-passive.ts";
 import {
@@ -325,7 +326,7 @@ export function createVanaTarget(configPath: string, env: NodeJS.ProcessEnv = pr
     ...f35,
     ...vanaFanF04(declarationPath),
     projectionMeaningFixture: vanaProjectionMeaningFixture({ baseUrl: config.baseUrl, clientId: config.clientId, ownerBootstrapToken: config.ownerBootstrapToken, redirectUri: config.redirectUri, sourceId: VANA_SEED_SOURCE_ID }),
-    resourceReferenceFixture: withClientReferenceLegs(seedKit, vanaResourceReferenceFixture(seedKit)),
+    resourceReferenceFixture: withReferenceWholeStore(config.baseUrl, withClientReferenceLegs(seedKit, vanaResourceReferenceFixture(seedKit))),
     ...envelope,
     ...renderMembers,
     authorizationPrivacyFixture: vanaF35PrivacyFixture(privacy, vanaAuthorizationPrivacyFixture(privacy)),
@@ -407,7 +408,7 @@ export function createVanaTarget(configPath: string, env: NodeJS.ProcessEnv = pr
       blobhttp
     ),
     passiveOperatorEvidence: passive.read,
-    recordOperatorFixture: withTimeBoundGrant(recordOperator, blobhttp),
+    recordOperatorFixture: withOperatorWholeStore(config.baseUrl, withTimeBoundGrant(recordOperator, blobhttp)),
     selectionFixture: withRetrievalCanary(
       withBoundsSentenceWording(withMinimumRefusal(selectionWithTraces, { sourceId: config.sourceId })),
       createRetrievalCanary({ baseUrl: config.baseUrl })
