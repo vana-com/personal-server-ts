@@ -9,7 +9,7 @@
     "coreLine": 779,
     "coreText": "The authorization server MUST treat `publisher.id` as authenticated only where an accepted channel or configured mapping binds that publisher to the declaration; absent that binding it MUST NOT support source acceptance, redirect policy, attribution, or any other trust decision.",
     "sourceDraft": "dalan conf-stmt-draft-1210a (dot) at kit 0cb1c44de",
-    "reviewState": "second read conf-stmt-second-read-1210a (muse): AGREE; Same as 5.10-3. packages/server/src/pdpp/bootstrap.ts:129-139,177-206",
+    "reviewState": "second read conf-stmt-second-read-1210a (muse): AGREE; Same as 5.10-3. packages/server/src/pdpp/bootstrap.ts:125-137,175-186; packages/server/src/routes/pdpp-declarations.ts:64-83; packages/server/src/pdpp/declaration-registry.ts:141-152",
     "candidateDrafts": [],
     "note": "Set status to ready and fill statement only from a reviewed draft. sign.mts signs nothing else.",
     "filledBy": {
