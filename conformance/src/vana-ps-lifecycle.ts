@@ -27,6 +27,7 @@ import { decidingRun, pdppRequest, ProductAnswer, requestCore, stop } from "@pdp
 import { VanaPsAdapter, type VanaPsConfig } from "./vana-ps-adapter.ts";
 import { vanaOwnerHistory as vanaProgrammaticEndingHistory } from "./vana-ps-owner-history-ending.ts";
 import { existsSync } from "node:fs";
+import { rm } from "node:fs/promises";
 import { FAKETIME_LIBRARY, launchVanaClockProcess, type VanaClockProcess } from "./vana-ps-clock-process.ts";
 import { classifyLifecycleRequest } from "./vana-ps-lifecycle-hold.ts";
 import { recoveryProse } from "./vana-ps-recovery-prose.ts";
@@ -42,6 +43,7 @@ import { vanaDeclaredControls } from "./vana-ctlchan.ts";
 import { vanaErasureEvidence } from "./vana-w3-tail2.ts";
 import { vanaOwnerHistory } from "./vana-w5-hist.ts";
 import { loadProseReadings } from "./vana-ps-readings.ts";
+import { wholeStoreBackup, wholeStoreCopies } from "./vana-ps-whole-store.ts";
 import { inspectStoredCredentials, type StoredCredentialInspection } from "./vana-ps-token-storage.ts";
 
 const MISSING_BOOT = "A separate, launcher-built Personal Server with its own state and IPC. This launch did not supply the disposable boot.";
@@ -78,6 +80,9 @@ const REAL_CLOCK = "The disposable Personal Server runs on the product's real cl
  * vana-ps-lifecycle-reads.ts take both from the server's own introspection of the token.
  */
 
+/** The restore paths the product states its mechanism detects (see the deployment's declaration below). */
+const DETECTED_RESTORE_PATHS = ["history-loss", "database-only"] as const;
+
 /** The disposable real-clock fixture is never borrowed from the main server. */
 export function vanaLifecycleDeployment(open?: LifecycleDeployment["open"]): LifecycleDeployment {
   const readings = loadProseReadings(process.env.PDPP_CONFORMANCE_READINGS);
@@ -100,7 +105,7 @@ export function vanaLifecycleDeployment(open?: LifecycleDeployment["open"]): Lif
     // (check(): history_behind_anchor, anchor_missing, anchor_unreadable). `database-only` is what captureMain/restoreMain
     // do below. A whole `<storageRoot>` restore (database and anchor together) is listed under "NOT detect" and the kit
     // never performs it, so `backup` and `stale-replica` stay out.
-    detectedRestorePaths: ["history-loss", "database-only"],
+    detectedRestorePaths: DETECTED_RESTORE_PATHS,
     // A reader's verdicts on the product's published prose (recovery review, durability statement), from the JSON file
     // named by PDPP_CONFORMANCE_READINGS. Each reading names its reader and the sha256 of the words it read.
     ...(readings && { proseReadings: readings }),
@@ -270,6 +275,9 @@ function fixtureFor(
   if (!stream) throw stop.fixture("disposable-lifecycle-source", "A declared synthetic stream for the separate Personal Server");
   const openedAt = Date.now();
   let waitedMs = 0;
+  /** The state directory the whole-directory copies sit beside; known once the server has been restarted for a copy. */
+  let copiedState: string | undefined;
+  const fixtureReadings = loadProseReadings(globalThis.process.env.PDPP_CONFORMANCE_READINGS);
   /** client_secret_basic for the confidential client (RFC 6749 2.3.1: both parts form-urlencoded). */
   const basicFor = (clientId: string, secret: string) =>
     `Basic ${Buffer.from(`${encodeURIComponent(clientId)}:${encodeURIComponent(secret)}`).toString("base64")}`;
@@ -570,7 +578,25 @@ function fixtureFor(
       waitedMs += wait;
       await new Promise((resolve) => setTimeout(resolve, wait));
     },
-    close: process.close,
+    // The copies a whole-directory restore takes sit beside the state directory and are removed with the server.
+    close: async () => {
+      try {
+        await process.close();
+      } finally {
+        if (copiedState) await rm(wholeStoreCopies(copiedState), { recursive: true, force: true });
+      }
+    },
+    // The operator's copy and restore of the whole data directory, database and anchor together (Core 1814: a path the
+    // deployment does not declare detected), made on this disposable server only.
+    wholeStore: wholeStoreBackup({
+      restart: (whileStopped) =>
+        process.restart(async (stateDir) => {
+          copiedState = stateDir;
+          await whileStopped?.(stateDir);
+        }),
+    }),
+    detectedRestorePaths: DETECTED_RESTORE_PATHS,
+    ...(fixtureReadings && { proseReadings: fixtureReadings }),
     // The launcher's own stop and start of the disposable server on its state directory (vana-ps-clock-process.ts).
     restartFromDurableHistory: process.restart,
     // The server's wall clock is set back from outside, on this throwaway process only (libfaketime loaded into it by
