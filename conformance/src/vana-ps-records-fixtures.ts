@@ -47,8 +47,8 @@ export const TARGET_EVENT_AT = "2026-04-03T19:00:00-05:00";
  * second holds only a copy of the referring record. An owner token scoped to the first reaches the target, one scoped
  * to the second does not, and both read a referring record whose `ref` field names the target.
  *
- * `ownerLookup` and `sync` (owner delete and re-ingest of the target) are supplied. `restricted` is empty and `independentLookup` is left out, so the client
- * grant cases and the target-change cases that need them stay Not run.
+ * Owner and client controls use separate handles. Sync is exposed only when the same genuine client grant names
+ * the referring and target streams for the witnessed connection. Other client-negative controls remain absent.
  */
 export function vanaResourceReferenceFixture(kit: VanaSeedKit): () => Promise<ResourceReferenceFixture | null> {
   return async () => {
@@ -72,12 +72,22 @@ export function vanaResourceReferenceFixture(kit: VanaSeedKit): () => Promise<Re
     if (!stored) {
       return null;
     }
-    // A client grant over the referring stream and the reference field, so `allowed` is an ordinary grant.
-    const client = await kit.issueClient(owner, [reaching], ["id", "ref"]);
+    // The ordinary positive control must be able to read the target with the very same grant.
+    const client = await kit.issueClient(owner, [reaching], ["id", "ref"], [
+      { name: VANA_SEED_TARGET_STREAM, fields: ["id"] },
+    ]);
     const handle = client?.handleOf.get(reaching.id);
     if (!(client && handle)) {
       return null;
     }
+    const streams = Array.isArray(client.grant.streams) ? client.grant.streams : [];
+    const targetGrant = streams.map(object).filter(({ name }) => name === VANA_SEED_TARGET_STREAM);
+    const targetHandles = targetGrant.length === 1 ? targetGrant[0]?.instance_ids : undefined;
+    // The product's grant translates each stored instance once per client (across its streams).
+    // Bind the target to the client handle already witnessed for the fixture connection; never
+    // infer a target handle by position or pass an owner-only handle to a client read.
+    const witnessedTarget = Array.isArray(targetHandles) &&
+      targetHandles.length === 1 && targetHandles[0] === handle;
     return {
       allowed: { grant: kit.issued(client), referringInstanceId: handle },
       ownerLookup: {
@@ -89,16 +99,17 @@ export function vanaResourceReferenceFixture(kit: VanaSeedKit): () => Promise<Re
       restricted: [],
       // Target-only change, both ordinary owner journeys: the owner deletes the target record, then ingests it again
       // through the route the seed used. Nothing else of the referring stream is touched.
-      sync: {
-        deleteTarget: () => kit.remove(reaching.scoped, VANA_SEED_TARGET_STREAM, reaching.id, TARGET_ID),
-        restoreTarget: () => kit.ingest(owner, reaching.id, [targetRow], VANA_SEED_TARGET_STREAM),
-      },
-      // The owner's handle for the instance that holds the target.
+      ...(witnessedTarget && {
+        sync: {
+          deleteTarget: () => kit.remove(reaching.scoped, VANA_SEED_TARGET_STREAM, reaching.id, TARGET_ID),
+          restoreTarget: () => kit.ingest(owner, reaching.id, [targetRow], VANA_SEED_TARGET_STREAM),
+        },
+      }),
       target: {
         sourceId: VANA_SEED_SOURCE_ID,
         stream: VANA_SEED_TARGET_STREAM,
         recordId: TARGET_ID,
-        instanceId: reaching.id,
+        instanceId: witnessedTarget ? handle : reaching.id,
       },
     };
   };
