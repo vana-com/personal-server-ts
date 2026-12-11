@@ -299,6 +299,14 @@ function grantFromRow(row: GrantRow): { grant: Grant; unreadable: boolean } {
   } catch {
     // fall through to the placeholder
   }
+  return unreadableGrantFromRow(row);
+}
+
+/** Row identity only. Never include fields from a document we refused. */
+function unreadableGrantFromRow(row: GrantRow): {
+  grant: Grant;
+  unreadable: true;
+} {
   return {
     unreadable: true,
     grant: {
@@ -316,6 +324,23 @@ function grantFromRow(row: GrantRow): { grant: Grant; unreadable: boolean } {
   };
 }
 
+/** Verify only the approval's own stored client binding. Registration policy is independent. */
+export function hasStoredGrantClientBinding(
+  rowClientId: unknown,
+  approvedClient: unknown,
+): boolean {
+  return (
+    typeof rowClientId === "string" &&
+    rowClientId.length > 0 &&
+    rowClientId.trim() === rowClientId &&
+    typeof approvedClient === "object" &&
+    approvedClient !== null &&
+    !Array.isArray(approvedClient) &&
+    Object.hasOwn(approvedClient, "client_id") &&
+    (approvedClient as { client_id?: unknown }).client_id === rowClientId
+  );
+}
+
 /** The same seal and row identity check applies to reads and startup diagnostics. */
 function verifiedGrantFromRow(
   row: GrantRow,
@@ -327,7 +352,16 @@ function verifiedGrantFromRow(
     return null;
   }
   const parsed = grantFromRow(row);
-  return parsed.grant.grant_id === row.grant_id ? parsed : null;
+  if (parsed.grant.grant_id !== row.grant_id) return null;
+  // A document with no client id at all is a shape fault: leave it to the
+  // shape validator, which refuses it as unsupported_legacy_shape.
+  const client: unknown = parsed.grant.client;
+  const documentHasClientId =
+    typeof client === "object" &&
+    client !== null &&
+    Object.hasOwn(client, "client_id");
+  if (!documentHasClientId) return parsed;
+  return hasStoredGrantClientBinding(row.client_id, client) ? parsed : null;
 }
 
 function grantStatusAt(
@@ -658,7 +692,13 @@ export function initializePdppAuthStore(
         !store.lifecycle.hasLiveAccessToken(row.grant_id, at)
       )
         continue;
-      if (!verifiedGrantFromRow(row)) count++;
+      const verified = verifiedGrantFromRow(row);
+      if (
+        !verified ||
+        !hasStoredGrantClientBinding(row.client_id, verified.grant.client)
+      ) {
+        count++;
+      }
     }
     if (count !== 0) options.onUnverifiableActiveGrants(count);
   }
@@ -707,6 +747,9 @@ export class PdppAuthStore {
     const erasures: Record<string, AnchoredErasure> = {};
     const elections: Record<string, AnchoredElection> = {};
     for (const i of this.lifecycle.listInstructions()) {
+      const terminal = this.readGrantRow(i.grantId);
+      // This row is used for the history receipt only, never as read authority.
+      const stored = terminal ? this.ownerGrantFromRow(terminal) : null;
       if (!i.effectiveAt) {
         elections[i.grantId] = {
           grant_id: i.grantId,
@@ -714,13 +757,10 @@ export class PdppAuthStore {
           instruction_id: i.instructionId,
           accepted_at: i.acceptedAt,
           advance: true,
-          ...(this.getGrant(i.grantId) && {
-            subject_id: this.getGrant(i.grantId)!.subjectId,
-          }),
+          ...(stored && { subject_id: stored.subjectId }),
         };
         continue;
       }
-      const stored = this.getGrant(i.grantId);
       const ending = stored
         ? this.endingOf(
             stored,
@@ -1594,8 +1634,28 @@ export class PdppAuthStore {
    */
   private storedGrantFromRow(row: GrantRow): StoredGrant | null {
     const verified = verifiedGrantFromRow(row);
-    if (!verified) return null;
-    const { grant, unreadable } = verified;
+    return verified ? this.storedGrant(row, verified) : null;
+  }
+
+  private ownerGrantFromRow(row: GrantRow): StoredGrant {
+    const verified = verifiedGrantFromRow(row);
+    const document = verified?.grant;
+    return this.storedGrant(
+      row,
+      document &&
+        hasStoredGrantClientBinding(row.client_id, document.client) &&
+        document.source &&
+        Array.isArray(document.streams) &&
+        verified
+        ? verified
+        : unreadableGrantFromRow(row),
+    );
+  }
+
+  private storedGrant(
+    row: GrantRow,
+    { grant, unreadable }: ReturnType<typeof grantFromRow>,
+  ): StoredGrant {
     return {
       grant,
       ...(unreadable && { unreadable: true as const }),
@@ -1609,16 +1669,19 @@ export class PdppAuthStore {
     };
   }
 
-  getGrant(grantId: string): StoredGrant | null {
-    const row = this.db
+  private readGrantRow(grantId: string): GrantRow | undefined {
+    return this.db
       .prepare(
         `SELECT g.*, i.integrity AS grant_integrity FROM pdpp_grants g
          LEFT JOIN pdpp_grant_integrity i ON i.grant_id = g.grant_id
          WHERE g.grant_id = ?`,
       )
       .get(grantId) as GrantRow | undefined;
-    if (!row) return null;
-    return this.storedGrantFromRow(row);
+  }
+
+  getGrant(grantId: string): StoredGrant | null {
+    const row = this.readGrantRow(grantId);
+    return row ? this.storedGrantFromRow(row) : null;
   }
 
   /** Every grant, for history re-establishment only. */
@@ -1678,15 +1741,30 @@ export class PdppAuthStore {
     return this.lifecycle.restoreInstruction(e, at);
   }
 
-  listGrantsForSubject(subjectId: string): StoredGrant[] {
-    const rows = this.db
+  /** Administrative lookup for ending or displaying a grant, never for authorizing a read. */
+  getGrantForOwner(grantId: string): StoredGrant | null {
+    const row = this.readGrantRow(grantId);
+    return row ? this.ownerGrantFromRow(row) : null;
+  }
+
+  listOwnerGrantsForSubject(subjectId: string): StoredGrant[] {
+    return this.grantRowsForSubject(subjectId).map((row) =>
+      this.ownerGrantFromRow(row),
+    );
+  }
+
+  private grantRowsForSubject(subjectId: string): GrantRow[] {
+    return this.db
       .prepare(
         `SELECT g.*, i.integrity AS grant_integrity FROM pdpp_grants g
          LEFT JOIN pdpp_grant_integrity i ON i.grant_id = g.grant_id
          WHERE g.subject_id = ? ORDER BY g.issued_at DESC`,
       )
       .all(subjectId) as GrantRow[];
-    return rows
+  }
+
+  listGrantsForSubject(subjectId: string): StoredGrant[] {
+    return this.grantRowsForSubject(subjectId)
       .map((row) => this.storedGrantFromRow(row))
       .filter((g): g is StoredGrant => g !== null);
   }
@@ -1804,7 +1882,7 @@ export class PdppAuthStore {
     const instruction = this.lifecycle.getInstruction(grantId);
     if (!instruction) return null;
     if (instruction.effectiveAt) return instruction;
-    const stored = this.getGrant(grantId);
+    const stored = this.getGrantForOwner(grantId);
     if (!stored) return instruction;
     const ending = this.endingOf(stored, now);
     if (!ending) return instruction;
@@ -1848,8 +1926,6 @@ export class PdppAuthStore {
     }
     // endGrantInTx already settled an advance election at the ending.
     instruction = this.lifecycle.getInstruction(input.grantId)!;
-    const stored = this.getGrant(input.grantId)!;
-    const _ending = this.endingOf(stored, input.now);
     if (input.receiptReportedAt) {
       this.lifecycle.recordReceipt(
         instruction.instructionId,

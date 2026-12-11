@@ -521,11 +521,12 @@ function grantContainedByOwnerScope(
     stored.subjectId === subjectId &&
     (!ownerSourceId || stored.grant.source.id === ownerSourceId) &&
     (!ownerInstanceIds ||
-      stored.grant.streams.every((stream) =>
-        stream.instance_ids.every((instance) =>
-          ownerInstanceIds.includes(instance),
-        ),
-      ))
+      (!stored.unreadable &&
+        stored.grant.streams.every((stream) =>
+          stream.instance_ids.every((instance) =>
+            ownerInstanceIds.includes(instance),
+          ),
+        )))
   );
 }
 
@@ -654,6 +655,7 @@ function resolvedClientName(
   store: PdppAuthStore,
   stored: StoredGrant,
 ): string | undefined {
+  if (stored.unreadable) return undefined;
   const evidence = store.getConsentEvidence(stored.grant.grant_id);
   const shown = (
     evidence?.displayed as { client?: { display_name?: unknown } } | undefined
@@ -2245,7 +2247,7 @@ export function pdppAuthRoutes(deps: PdppAuthRouteDeps): Hono {
     const clientFilter = c.req.query("client_id");
     const at = now();
     const grants = deps.store
-      .listGrantsForSubject(caller.subjectId)
+      .listOwnerGrantsForSubject(caller.subjectId)
       .filter((stored) => !clientFilter || stored.clientId === clientFilter)
       .filter((stored) =>
         grantContainedByOwnerScope(
@@ -3029,7 +3031,7 @@ export function pdppAuthRoutes(deps: PdppAuthRouteDeps): Hono {
     );
     const legacy = input.legacyGrantId
       ? (() => {
-          const stored = deps.store.getGrant(input.legacyGrantId);
+          const stored = deps.store.getGrantForOwner(input.legacyGrantId);
           const view = stored ? lifecycle.ownerView(stored, now()) : undefined;
           return {
             grant_id: input.legacyGrantId,
