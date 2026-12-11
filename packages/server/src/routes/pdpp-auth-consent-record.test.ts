@@ -1,0 +1,174 @@
+/**
+ * GET /pdpp/v1/owner/grants/consent: the declaration display text the owner was
+ * shown and approved for a grant (Core 7.2-13), read from retained consent
+ * evidence through the owner's own token.
+ */
+
+import { Hono } from "hono";
+import pino from "pino";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import {
+  AuthorizationSessionStore,
+  openPdppAuthStore,
+  PdppTokenService,
+  type DeclarationSnapshot,
+  type Grant,
+  type PdppAuthStore,
+} from "@opendatalabs/personal-server-ts-core/pdpp";
+import { pdppAuthRoutes } from "./pdpp-auth.js";
+
+const SUBJECT = "0xowner";
+const CHAT = "https://registry.pdpp.dev/connectors/chat";
+const MAIL = "https://registry.pdpp.dev/connectors/mail";
+
+const declaration = (id: string): DeclarationSnapshot => ({
+  source_id: id,
+  source_kind: "connector",
+  version: "v1",
+  digest: "d".repeat(64),
+  streams: [
+    { name: "s", fields: ["id"], required_fields: ["id"], primary_key: ["id"] },
+  ],
+});
+
+const grant = (id: string, sourceId: string): Grant =>
+  ({
+    version: "0.1.0",
+    grant_id: id,
+    issued_at: new Date().toISOString(),
+    subject: { id: "pws_x" },
+    client: { client_id: "app" },
+    source: { kind: "connector", id: sourceId },
+    source_declaration: { version: "v1" },
+    purpose_code: "https://pdpp.dev/purpose/personalization",
+    access_mode: "continuous",
+    streams: [
+      {
+        name: "s",
+        instance_ids: ["i"],
+        fields: ["id"],
+        required_fields: ["id"],
+      },
+    ],
+  }) as Grant;
+
+let store: PdppAuthStore;
+let tokens: PdppTokenService;
+let app: Hono;
+
+beforeEach(() => {
+  store = openPdppAuthStore(":memory:");
+  tokens = new PdppTokenService(store);
+  app = new Hono();
+  app.route(
+    "/pdpp/v1",
+    pdppAuthRoutes({
+      logger: pino({ level: "silent" }),
+      store,
+      tokens,
+      sessions: new AuthorizationSessionStore(),
+      issuer: "https://ps.example",
+      resolveDeclaration: (id) => declaration(id),
+      inventoryFor: () => ({ eligibleFor: () => ["i"] }),
+      currentSubjectId: () => SUBJECT,
+      ownerSubjectId: () => SUBJECT,
+    }),
+  );
+  store.insertGrant({
+    grant: grant("with-text", CHAT),
+    subjectId: SUBJECT,
+    reviewDigest: "digest-not-for-the-owner",
+    consentEvidence: {
+      review_digest: "digest-not-for-the-owner",
+      client_claims: { attributed_to: "App", commitments: ["a claim"] },
+      displayed: {
+        client: { client_id: "app", display_name: "App" },
+        display_values: [
+          { id: "display.name", value: "Chat", language: "en" },
+          { id: "streams[contacts].display.label", value: "Who you chat with" },
+          { id: 7, value: "not a string id" },
+          { id: "streams[x].display.label", value: 3 },
+          "not an object",
+        ],
+      },
+    },
+  });
+  store.insertGrant({
+    grant: grant("no-text", CHAT),
+    subjectId: SUBJECT,
+    reviewDigest: "r",
+  });
+  store.insertGrant({
+    grant: grant("other-source", MAIL),
+    subjectId: SUBJECT,
+    reviewDigest: "r",
+    consentEvidence: {
+      displayed: {
+        client: { client_id: "app", display_name: "App" },
+        display_values: [{ id: "display.name", value: "Mail" }],
+      },
+    },
+  });
+  store.insertGrant({
+    grant: grant("someone-elses", CHAT),
+    subjectId: "0xsomeoneelse",
+    reviewDigest: "r",
+    consentEvidence: {
+      displayed: {
+        client: { client_id: "app", display_name: "App" },
+        display_values: [{ id: "display.name", value: "Private" }],
+      },
+    },
+  });
+});
+
+afterEach(() => store.close());
+
+const ownerToken = (sourceId?: string) =>
+  tokens.issueOwnerToken({ subjectId: SUBJECT, ...(sourceId && { sourceId }) })
+    .access_token;
+
+const read = (query: string, token: string | undefined = ownerToken()) =>
+  app.request(`/pdpp/v1/owner/grants/consent${query}`, {
+    ...(token && { headers: { authorization: `Bearer ${token}` } }),
+  });
+
+describe("GET /pdpp/v1/owner/grants/consent", () => {
+  it("returns the retained display text with its exact string and language, and nothing else of the evidence", async () => {
+    const res = await read("?grant_id=with-text");
+    expect(res.status).toBe(200);
+    expect(res.headers.get("cache-control")).toBe("no-store");
+    expect(await res.json()).toEqual({
+      grant_id: "with-text",
+      display_values: [
+        { id: "display.name", value: "Chat", language: "en" },
+        { id: "streams[contacts].display.label", value: "Who you chat with" },
+      ],
+    });
+  });
+
+  it("answers an empty list for a grant that retained no display text", async () => {
+    const res = await read("?grant_id=no-text");
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ grant_id: "no-text", display_values: [] });
+  });
+
+  it("answers not found for an unknown grant and for another subject's grant", async () => {
+    expect((await read("?grant_id=missing")).status).toBe(404);
+    const other = await read("?grant_id=someone-elses");
+    expect(other.status).toBe(404);
+    expect(await other.text()).not.toContain("Private");
+  });
+
+  it("keeps a source-scoped owner token to its own source", async () => {
+    expect((await read("?grant_id=with-text", ownerToken(CHAT))).status).toBe(200);
+    expect(
+      (await read("?grant_id=other-source", ownerToken(CHAT))).status,
+    ).toBe(404);
+  });
+
+  it("requires the grant id and an owner token", async () => {
+    expect((await read("")).status).toBe(400);
+    expect((await read("?grant_id=with-text", "")).status).toBe(401);
+  });
+});
