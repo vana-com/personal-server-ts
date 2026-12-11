@@ -933,6 +933,46 @@ async function readRetainedDisplay(
   });
 }
 
+/**
+ * Every grant the owner's own grant listing (GET /pdpp/v1/grants) shows for one client, whatever its status, as
+ * `{grant_id, streams}` rows. Null when the owner's route does not answer a listing.
+ */
+async function ownerGrantRows(
+  config: VanaFamilyConfig,
+  http: Fetch,
+  clientId: string,
+  sourceId: string
+): Promise<readonly Json[] | null> {
+  const headers = { authorization: `Bearer ${await ownerBearer(config, http, sourceId)}` };
+  const listed = await http(`${config.baseUrl}/pdpp/v1/grants?client_id=${encodeURIComponent(clientId)}`, { headers });
+  if (!listed.ok) return null;
+  const grants = object(await listed.json().catch(() => undefined)).grants;
+  return Array.isArray(grants) ? grants.map(object) : null;
+}
+
+/**
+ * The grants one transaction issued, as the owner's own grant listing shows them: each grant of the client that the
+ * listing did not hold when the session opened. The product writes a grant and its authorization code in one step at
+ * the owner's approval, so a grant that appears and is not the one the token answer returned was issued some other
+ * time in the transaction and is reported as a temporary one. Null when the listing was not read both times.
+ */
+function observedIssuance(
+  before: readonly Json[] | null,
+  after: readonly Json[] | null,
+  finalGrant: unknown
+): SelectionDecision["issuance"] | null {
+  const finalId = text(object(finalGrant).grant_id);
+  if (before === null || after === null || finalId === undefined) return null;
+  const known = new Set(before.map((row) => text(row.grant_id)));
+  const added = after.filter((row) => !known.has(text(row.grant_id)));
+  if (!added.some((row) => text(row.grant_id) === finalId)) return null;
+  return added.map((row) =>
+    text(row.grant_id) === finalId
+      ? { phase: "approved" as const, grant: finalGrant }
+      : { phase: "choices-unresolved" as const, grant: { grant_id: row.grant_id, streams: row.streams } }
+  );
+}
+
 async function ownerBearer(config: VanaFamilyConfig, http: Fetch, sourceId: string = config.sourceId): Promise<string> {
   return await requireOwnerToken(config.baseUrl, config.ownerBootstrapToken, sourceId, http);
 }
@@ -1638,6 +1678,8 @@ export function vanaSelectionFixture(
         if (opened.status !== 201 || typeof sessionId !== "string") {
           return { outcome };
         }
+        // The owner's grant listing as the session opened: a grant added after this was issued in this transaction.
+        const grantsBefore = await ownerGrantRows(config, http, askedClientId, FIXTURE.source).catch(() => null);
         // `choose` stops the case when the owner's choice would have to untick a control the page locks; `chooseOrLocked`
         // answers with those controls instead, for a case that decides what a locked control means. `chooseRouted` sends a
         // choice the page cannot offer (its own min/max bounds or lock) to the server's JSON owner route, so the server's
@@ -1811,9 +1853,17 @@ export function vanaSelectionFixture(
                           });
                         }
                       : undefined;
+                  const issuance = tokenOutcome.status === 200
+                    ? observedIssuance(
+                        grantsBefore,
+                        await ownerGrantRows(config, http, askedClientId, FIXTURE.source).catch(() => null),
+                        (tokenBody as { authorization_details?: { grant?: unknown }[] } | undefined)?.authorization_details?.[0]?.grant
+                      )
+                    : null;
                   return {
                     outcome: tokenOutcome,
                     ...(retainedDisplay ? { retainedDisplay } : {}),
+                    ...(issuance ? { issuance } : {}),
                     ...(instanceBindings.length > 0 ? { instanceBindings } : {}),
                     ...(refresh ? { refresh } : {}),
                   };
