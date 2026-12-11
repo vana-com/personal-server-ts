@@ -1974,7 +1974,10 @@ describe("D4 — history loss", () => {
       if (existsSync(dbPath + s)) rmSync(dbPath + s);
     open();
     expect(store.history.isCurrent()).toBe(false);
-    const answer503 = call({ grant_id: g.grant.grant_id, token: g.access_token });
+    const answer503 = call({
+      grant_id: g.grant.grant_id,
+      token: g.access_token,
+    });
     expect(answer503.status).toBe(503);
     expect(answer503.body).toMatchObject({ error: "temporarily_unavailable" });
     expect(answer503.retryAfterSeconds).toBeGreaterThan(0);
