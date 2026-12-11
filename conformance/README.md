@@ -103,6 +103,14 @@ the command offers the same review again. Pass the output directory to `run.sh -
 listed as attested, never as a pass, and changes no measured result. `--dry-run` signs with a throwaway key it deletes. The
 statement texts are in `statements/slots/`.
 
+The same review covers the "not offered" PICS answers as declaration items (`statements/declarations/`, made from the
+declaration table by `scripts/declaration-slots.mjs --table FILE`). A signed item says "Vana's Personal Server does not offer
+<feature> on this deployment" and lists the tests it closes as does-not-apply; it goes to `DIR/declarations.json`, apart
+from `statements.json`. `node scripts/sign-statements.mjs --verify-declarations DIR --run RUNDIR` prints `{test id: feature}`
+for every test closed by a validly signed item for that run's pins, and `{}` for anything unsigned, void, expired or edited.
+When earlier signatures are void only because the pins changed, items whose shown text and evidence are byte-identical are
+re-signed after one confirmation; changed and new items are shown one at a time.
+
 ## Moving the Personal Server pin to this checkout
 
 `PERSONAL_SERVER_COMMIT` pins `31958b7054` (v1.52.1), the commit the suite's earlier in-repository target assessed,

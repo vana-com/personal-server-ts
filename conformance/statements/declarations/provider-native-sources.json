@@ -1,0 +1,12 @@
+{
+  "feature": "provider-native-sources",
+  "whatItIs": "Data sources that the original provider runs itself and connects directly, instead of through a connector.",
+  "answer": "Vana's Personal Server does not offer provider-native-sources on this deployment",
+  "evidence": "`packages/core/src/pdpp/declaration.ts:824-839` recognizes the input kind syntactically. `packages/server/src/pdpp/declaration-registry.ts:116,138-151,354-368` admits configured served connectors, not an independently provisioned provider-native resource identifier. Advertising the same identifier does not onboard it.",
+  "core": "936 requires an identical independently accepted resource identifier if this source kind is supported; ordinary source onboarding remains explicit.",
+  "tests": [
+    "legacy:AS-16/provider-native-source-id-mismatch-refused"
+  ],
+  "evidenceMethod": "declaration",
+  "status": "ready"
+}

@@ -1,0 +1,16 @@
+{
+  "feature": "extension-profiles",
+  "whatItIs": "Optional add-on rule sets beyond Core that change what a grant can ask for.",
+  "answer": "Vana's Personal Server does not offer extension-profiles on this deployment",
+  "evidence": "`packages/core/src/pdpp-http/pdpp-auth.ts:614-622` advertises only the Core data-access types, the grant-lifecycle type and, under the candidate profile, the candidate data-access type; no companion extension profile is advertised. `:1245-1258` rejects any other detail type with `invalid_authorization_details`.",
+  "core": "1987: the extended access profile is optional.",
+  "tests": [
+    "legacy:AS-3/extension-enabled-grants-keep-owner-approved-core-terms",
+    "legacy:RS-11/optional-response-member-preserves-known-core-list-meaning",
+    "family:8.L2060c/profile-keeps-exact-tombstone-and-evidence-shapes",
+    "family:8.L2060d/profile-preserves-frozen-projection-and-required-refusals",
+    "family:S12-extensions-2/registered-capability-is-advertised-and-independently-observed"
+  ],
+  "evidenceMethod": "declaration",
+  "status": "ready"
+}

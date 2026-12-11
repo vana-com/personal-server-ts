@@ -1,0 +1,13 @@
+{
+  "feature": "owner-proposed-terms",
+  "whatItIs": "The person can propose new data-use terms or a new condition of their own while approving, not only narrow what the app asked for.",
+  "answer": "Vana's Personal Server does not offer owner-proposed-terms on this deployment",
+  "evidence": "The Account approval page shows retention terms as text only and has no control to propose terms or conditions (unity-surfaces apps/account/src/app/data-access-requests/[id]/pdpp-consent-review.tsx:841-852; its only text box is the deny reason, :185); no page sets owner_conditions (lib/pdpp-consent/http-consent-transport.ts:149). Narrowing streams, fields and time ranges stays offered. Row to add to DECLARATION.md (builder 12-11 18:2xZ).",
+  "core": "Core 6.16-5 and 6.16-6 govern what happens if such terms are proposed (refuse, or obtain recipient acceptance; never claim an unrepresented condition as a Core term); no Core line requires an owner-facing way to propose them. Lead to confirm the Core line at signing.",
+  "tests": [
+    "legacy:AS-45/owner-narrowing-does-not-accept-new-recipient-terms",
+    "legacy:AS-45/unrepresented-owner-condition-is-not-a-core-term"
+  ],
+  "evidenceMethod": "declaration",
+  "status": "ready"
+}

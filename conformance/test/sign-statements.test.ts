@@ -28,6 +28,7 @@ const IDENTITY = [
 const SIGNER = "Jane Doe, Head of Engineering, Vana Foundation";
 
 let root: string;
+let noDeclarations: string; // these tests are about statements; the declaration items have their own file
 let ids: string[];
 const dirs = () => ({ cfg: mkdtempSync(path.join(root, "cfg-")), out: mkdtempSync(path.join(root, "out-")) });
 
@@ -53,7 +54,11 @@ async function makeRun(version: string) {
     plan,
     results: plan.map(({ caseId }: { caseId: string }) => ({ caseId, outcome: "not-run", reason: reason.fixture("signed-statement", "Signed statement") })),
   });
-  writeFileSync(path.join(run, "assessment.json"), JSON.stringify(report));
+  // A real run records the digest of its pins in the report (suite.ts); the suite refuses statements against a report without it.
+  const { subjectSha256 } = await suiteModule("src/report/attestation.ts");
+  const pins = pinsFor(version);
+  const subjectPinDigest = subjectSha256({ party: { id: "Vana Foundation" }, artifactSha256: pins.artifactSha256, configSha256: pins.configSha256 });
+  writeFileSync(path.join(run, "assessment.json"), JSON.stringify({ ...report, subjectPinDigest }));
   return run;
 }
 
@@ -76,7 +81,7 @@ function makeSlots(extra: Record<string, string> = {}) {
 }
 
 function sign(run: string, slots: string, cfg: string, out: string, input: string, more: string[] = IDENTITY) {
-  return spawnSync(process.execPath, [SCRIPT, "--run", run, "--suite", SUITE, "--slots", slots, "--config-dir", cfg, "--out", out, ...more], {
+  return spawnSync(process.execPath, [SCRIPT, "--run", run, "--suite", SUITE, "--slots", slots, "--declarations", noDeclarations, "--config-dir", cfg, "--out", out, ...more], {
     input,
     encoding: "utf8",
     env: { ...process.env, TMPDIR: root },
@@ -85,6 +90,7 @@ function sign(run: string, slots: string, cfg: string, out: string, input: strin
 
 before(async () => {
   root = mkdtempSync(path.join(tmpdir(), "sign-statements-test-"));
+  noDeclarations = mkdtempSync(path.join(root, "no-declarations-"));
   const { CORE_RECORDS } = await suiteModule("src/requirements/records/index.ts");
   ids = CORE_RECORDS.filter((r: { evidenceMethod: string }) => r.evidenceMethod === "signed-statement")
     .slice(0, 3)
@@ -216,7 +222,7 @@ describe("dry run", () => {
   it("writes into the run's signing-dry-run directory by default", async () => {
     const { cfg } = dirs();
     const run = await makeRun("v1");
-    const done = spawnSync(process.execPath, [SCRIPT, "--run", run, "--suite", SUITE, "--slots", makeSlots(), "--config-dir", cfg, "--dry-run"], { encoding: "utf8", env: { ...process.env, TMPDIR: root } });
+    const done = spawnSync(process.execPath, [SCRIPT, "--run", run, "--suite", SUITE, "--slots", makeSlots(), "--declarations", noDeclarations, "--config-dir", cfg, "--dry-run"], { encoding: "utf8", env: { ...process.env, TMPDIR: root } });
     assert.equal(done.status, 0, done.stdout + done.stderr);
     assert.ok(existsSync(path.join(run, "signing-dry-run", "statements.json")));
   });
@@ -229,9 +235,10 @@ describe("a build change voids earlier signatures", () => {
     assert.equal(sign(await makeRun("v1"), slots, cfg, out, "aaay").status, 0);
     const oldSubject = readFileSync(path.join(out, "subject.json"), "utf8");
     const changed = await makeRun("v2");
-    const done = sign(changed, slots, cfg, out, "aasy");
+    // Nothing changed but the pins, so the first prompt offers the three unchanged statements as a group: r reviews each one.
+    const done = sign(changed, slots, cfg, out, "r" + "aasy");
     assert.equal(done.status, 0, done.stdout + done.stderr);
-    assert.match(done.stdout, /VOID: 3 signature\(s\)/u);
+    assert.match(done.stdout, /VOID: 3 statement signature\(s\) and 0 declaration signature\(s\)/u);
     assert.match(done.stdout, /changed: the Personal Server build, the Account build, the configuration/u);
     assert.ok(readdirSync(out).some((name) => name.startsWith("statements.void-")));
     assert.notEqual(readFileSync(path.join(out, "subject.json"), "utf8"), oldSubject);
@@ -251,7 +258,7 @@ describe("a build change voids earlier signatures", () => {
 
   it("refuses runs that executed different builds", async () => {
     const { cfg, out } = dirs();
-    const done = spawnSync(process.execPath, [SCRIPT, "--run", await makeRun("v1"), "--run", await makeRun("v2"), "--suite", SUITE, "--slots", makeSlots(), "--config-dir", cfg, "--out", out, ...IDENTITY], { input: "aaay", encoding: "utf8" });
+    const done = spawnSync(process.execPath, [SCRIPT, "--run", await makeRun("v1"), "--run", await makeRun("v2"), "--suite", SUITE, "--slots", makeSlots(), "--declarations", noDeclarations, "--config-dir", cfg, "--out", out, ...IDENTITY], { input: "aaay", encoding: "utf8" });
     assert.equal(done.status, 64);
     assert.match(done.stderr, /different build or configuration/u);
   });
@@ -269,7 +276,8 @@ describe("the suite's own screening of what was written", () => {
     const screenWith = (overrides: { subject?: unknown; trustRoot?: unknown; statements?: unknown }) => {
       const context = publish.buildAttestationContext({ now, subject: overrides.subject ?? read("subject.json"), trustRoot: overrides.trustRoot ?? read("trust-root.json") });
       const screened = publish.screenAssessment(report, publish.readStatements(overrides.statements ?? statements), context);
-      return { slots: screened.slots.length, refused: screened.refused.flatMap((entry: { refusals: { reason: string }[] }) => entry.refusals.map(({ reason }) => reason)) };
+      // A report whose recorded pins differ from the claimed subject is refused whole: no slots.
+      return { slots: screened.slots?.length ?? 0, refused: screened.refused.flatMap((entry: { refusals: { reason: string }[] }) => entry.refusals.map(({ reason }) => reason)) };
     };
     assert.equal(screenWith({}).slots, 3);
     const stranger = generateKeyPairSync("ed25519").publicKey.export({ type: "spki", format: "pem" }).toString();

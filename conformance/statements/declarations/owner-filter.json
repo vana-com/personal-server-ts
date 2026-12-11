@@ -1,0 +1,17 @@
+{
+  "feature": "owner-filter",
+  "whatItIs": "The person (owner) can filter their own records by field values when reading them.",
+  "answer": "Vana's Personal Server does not offer owner-filter on this deployment",
+  "evidence": "`packages/core/src/api/pdpp-record-query.ts:5-21,31-64` rejects query keys outside the allowlist except the owner view; exact/range filters are not accepted by this mounted Core parser. Filtering by source or instance is not arbitrary field filtering.",
+  "core": "2221,2241,2247,2888: permitted owner filters narrow and bind the query; they do not broaden grant scope.",
+  "tests": [
+    "legacy:RS-21/owner-page-cursor-binds-exact-filter",
+    "legacy:RS-21/owner-sync-checkpoint-binds-exact-filter",
+    "legacy:RS-5/owner-filter-narrows-and-never-widens",
+    "family:8.L2235a/owner-filter-shapes",
+    "family:8.L2241a/owner-declared-range",
+    "family:8.L2241b/owner-typed-range"
+  ],
+  "evidenceMethod": "declaration",
+  "status": "ready"
+}

@@ -1,0 +1,12 @@
+{
+  "feature": "introspection-cache",
+  "whatItIs": "The data server keeps a cache of token-check answers.",
+  "answer": "Vana's Personal Server does not offer introspection-cache on this deployment",
+  "evidence": "Co-located server: tokens are checked locally on each request, with no positive cache to configure (tokens builder, 12-11). Row to add to DECLARATION.md.",
+  "core": "Core makes a positive introspection cache optional.",
+  "tests": [
+    "legacy:RS-3/D1a-positive-cache-expires-by-sixty-seconds"
+  ],
+  "evidenceMethod": "declaration",
+  "status": "ready"
+}
