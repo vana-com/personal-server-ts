@@ -66,10 +66,12 @@ test("the control issues through the adapter's ordinary route, restarts the stop
     },
   };
   const wrapped = withUnrecognizedTokenKind(adapter as never, proc as never) as unknown as {
-    tokenWithIntrospectedKind: (kind: string, request: unknown) => Promise<{ accessToken: string } | null>;
+    tokenWithIntrospectedKind: (kind: string, request: unknown) => Promise<{ accessToken: string; isolatedControl?: string } | null>;
   };
   const result = await wrapped.tokenWithIntrospectedKind("companion-profile-kind", { streams: [] });
-  assert.deepEqual(result, { accessToken: "token-g1" });
+  assert.equal(result?.accessToken, "token-g1");
+  // The result record labels the token as made by a fault from outside the product.
+  assert.match(result?.isolatedControl ?? "", /stored token kind/);
   assert.deepEqual(log, ['issue {"streams":[]}', "stop", "start"]);
   assert.equal((kinds()[0] as { token_kind: string }).token_kind, "companion-profile-kind");
   assert.equal((kinds()[1] as { token_kind: string }).token_kind, "client");

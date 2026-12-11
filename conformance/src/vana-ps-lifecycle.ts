@@ -82,22 +82,30 @@ const REAL_CLOCK = "The disposable Personal Server runs on the product's real cl
  * vana-ps-lifecycle-reads.ts take both from the server's own introspection of the token.
  */
 
+/** The case whose fault the operator makes from outside the server (vana-ps-child-write-fault.ts). */
+export const PARTIAL_MULTI_GRANT_CASE = "AS-44/P1a-partial-multi-grant-action-records-each-grant";
+export const PARTIAL_MULTI_GRANT_FAULT =
+  "one failed write of the history anchor, made by the operator from outside the throwaway Personal Server (isolated control)";
+
 /** The disposable real-clock fixture is never borrowed from the main server. */
 export function vanaLifecycleDeployment(open?: LifecycleDeployment["open"]): LifecycleDeployment {
   const readings = loadProseReadings(process.env.PDPP_CONFORMANCE_READINGS);
+  const operationSurfaces = [
+    "POST /pdpp/v1/grant-lifecycle",
+    "POST /pdpp/v1/token/revoke",
+    "POST /pdpp/v1/revoke",
+    "POST /pdpp/v1/owner/grants/end",
+    "POST /pdpp/v1/owner/grants/erasure",
+    "POST /pdpp/v1/owner/lifecycle/disable-tokens",
+    "POST /pdpp/v1/owner/lifecycle/reestablish",
+  ];
+  const storageSurfaces = ["authorization history store (pdpp-auth.db)"];
+  const failureDomains = ["Personal Server process", "authorization history store (pdpp-auth.db)"];
   return {
     adapterId: "vana-personal-server",
-    operationSurfaces: [
-      "POST /pdpp/v1/grant-lifecycle",
-      "POST /pdpp/v1/token/revoke",
-      "POST /pdpp/v1/revoke",
-      "POST /pdpp/v1/owner/grants/end",
-      "POST /pdpp/v1/owner/grants/erasure",
-      "POST /pdpp/v1/owner/lifecycle/disable-tokens",
-      "POST /pdpp/v1/owner/lifecycle/reestablish",
-    ],
+    operationSurfaces,
     // The one store the authorization server keeps its grants, tokens and lifecycle history in.
-    storageSurfaces: ["authorization history store (pdpp-auth.db)"],
+    storageSurfaces,
     // The restore paths the product itself states its mechanism detects (Core 1814): docs/pdpp-durability-statement.md,
     // "Paths the mechanism detects" (restoring pdpp-auth.db alone from an older copy while the anchor stays current, a log
     // suffix lost with the anchor intact, a lost or unreadable anchor) and packages/core/src/pdpp/history.ts:379-421
@@ -139,7 +147,13 @@ export function vanaLifecycleDeployment(open?: LifecycleDeployment["open"]): Lif
         source: "packages/core/src/pdpp-http/pdpp-auth.ts:1098: v0.1 issues one grant per authorization, a package of several details is refused; docs/pdpp-durability-statement.md 'Other limits': this AS has no package fan-out",
       },
     },
-    failureDomains: ["Personal Server process", "authorization history store (pdpp-auth.db)"],
+    failureDomains,
+    // The one case whose fault the operator makes from outside the server says so in its own record.
+    observationFor: (caseId) => ({
+      operationSurfaces,
+      storageSurfaces,
+      failureDomains: caseId === PARTIAL_MULTI_GRANT_CASE ? [PARTIAL_MULTI_GRANT_FAULT, ...failureDomains] : failureDomains,
+    }),
     open: open ?? (() => {
       throw stop.control("lifecycleDeployment.open", MISSING_BOOT);
     }),
