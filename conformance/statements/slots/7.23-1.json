@@ -26,7 +26,7 @@
     "7.23-1"
   ],
   "signer": "<FILLED_BY sign.mts --signer>",
-  "statement": "Our durability statement, which the owner sees in the delete review and in the owner lifecycle history, says that a rollback restoring the anchor together with the database is not detected, and lists the snapshot, backup and host-copy paths that do this. Test: packages/core/src/pdpp/wp6-held-data-lifecycle.test.ts \"owner durability statement (AS item 44)\" (line 2528) and \"variant 4: a rollback of database and anchor together is undetected, and the statement says so\" (line 1920).",
+  "statement": "The durability statement discloses that a restore of both database and anchor is not detected. The cited test checks the delete-review payload, not a separate owner lifecycle history screen (packages/core/src/pdpp/held-data-statements.ts:160–165; wp6-held-data-lifecycle.test.ts:2528–2556).",
   "issuedAt": "<FILLED_BY sign.mts>",
   "expiresAt": "<FILLED_BY sign.mts>",
   "subjectSha256": "<FILLED_BY sign.mts>",

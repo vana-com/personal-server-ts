@@ -26,7 +26,7 @@
     "AS-21b"
   ],
   "signer": "<FILLED_BY sign.mts --signer>",
-  "statement": "We do not rebuild facts that persisted authorization state lacks from current configuration. A grant whose state we cannot support is refused with the message that fresh consent is required. Tests: packages/core/src/pdpp/persisted-reader-fail-closed.test.ts (legacy:AS-21/persisted-reader-rejects-unsupported-shape and legacy:AS-21/upgrade-requires-fresh-consent-for-unlinked-family).",
+  "statement": "The reader does not repair unsupported stored authorization facts from current configuration. The tested refresh path requires fresh consent; some other routes return only inactive or invalid-grant (packages/core/src/pdpp/auth-state.ts:300–327; persisted-reader-fail-closed.test.ts:166–215,340–393).",
   "issuedAt": "<FILLED_BY sign.mts>",
   "expiresAt": "<FILLED_BY sign.mts>",
   "subjectSha256": "<FILLED_BY sign.mts>",

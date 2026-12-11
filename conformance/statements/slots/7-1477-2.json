@@ -26,7 +26,7 @@
     "7-1477-2"
   ],
   "signer": "<FILLED_BY sign.mts --signer>",
-  "statement": "A grant whose persisted state we cannot support is not migrated by this build. Introspection and token requests for it are refused with the message that fresh consent is required, and the owner's grant list shows it as requiring fresh consent. The only state we migrate is the one earlier supported version, and only on opening the store. Tests: packages/core/src/pdpp/persisted-reader-fail-closed.test.ts (legacy:AS-21/upgrade-requires-fresh-consent-for-unlinked-family: refresh refusals match /fresh consent/, lines 340, 362, 390).",
+  "statement": "In the tested upgrade, the unlinked family stays unusable and the refresh response requires fresh consent rather than rebuilding missing facts (packages/core/src/pdpp/persisted-reader-fail-closed.test.ts:340–393; auth-state.ts:300–327). The case does not establish the number of migrations, all endpoint wording, or the owner display.",
   "issuedAt": "<FILLED_BY sign.mts>",
   "expiresAt": "<FILLED_BY sign.mts>",
   "subjectSha256": "<FILLED_BY sign.mts>",
