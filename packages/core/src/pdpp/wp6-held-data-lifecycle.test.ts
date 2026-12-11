@@ -1966,6 +1966,19 @@ describe("D4 — history loss", () => {
       reason: "epoch_mismatch",
     });
   });
+
+  it("answers a lifecycle query 503 temporarily_unavailable when the whole database is gone (the token is unknown to the new store)", () => {
+    const g = issued();
+    store.close();
+    for (const s of ["", "-wal", "-shm"])
+      if (existsSync(dbPath + s)) rmSync(dbPath + s);
+    open();
+    expect(store.history.isCurrent()).toBe(false);
+    const answer503 = call({ grant_id: g.grant.grant_id, token: g.access_token });
+    expect(answer503.status).toBe(503);
+    expect(answer503.body).toMatchObject({ error: "temporarily_unavailable" });
+    expect(answer503.retryAfterSeconds).toBeGreaterThan(0);
+  });
 });
 
 // ===========================================================================
