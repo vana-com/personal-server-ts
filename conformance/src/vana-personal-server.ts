@@ -16,6 +16,7 @@ import { startLogoHostRecorder } from "./vana-creg3-logo.ts";
 import type { VanaPsConfig } from "./vana-ps-adapter.ts";
 import { VanaPsAdapter } from "./vana-ps-adapter.ts";
 import { vanaResourceObservation } from "./vana-ps-resource-observation.ts";
+import { VANA_SECURITY_ENDING } from "./vana-ps-security-ending.ts";
 import { vanaB3Authorization, withB3Authorization } from "./vana-ps-b3.ts";
 import { vanaFamiliesWithSetup } from "./vana-ps-families.ts";
 import { vanaFanInGrant } from "./vana-fan-f25.ts";
@@ -205,7 +206,10 @@ export function createVanaTarget(configPath: string, env: NodeJS.ProcessEnv = pr
   });
   const setup = adapter.setup.bind(adapter);
   // The resources family seeds its fixture through the server's routes once, before any case runs.
-  const applicability = vanaTopology(env.PDPP_VANA_ROLE_MANIFEST);
+  const applicability: ApplicabilityDeclarations = {
+    ...vanaTopology(env.PDPP_VANA_ROLE_MANIFEST),
+    securityEnding: VANA_SECURITY_ENDING,
+  };
   const teardown = adapter.teardown.bind(adapter);
   const clockBoot = env.PDPP_VANA_CLOCK_BOOT;
   const roleManifest = env.PDPP_VANA_ROLE_MANIFEST;
@@ -377,7 +381,7 @@ export function createVanaTarget(configPath: string, env: NodeJS.ProcessEnv = pr
       },
       seedKit
     ),
-    ...(applicability ? { applicability } : {}),
+    applicability,
     declarations: {
       inapplicable: [
         ...vanaInapplicableFor(env.PDPP_VANA_TARGET_PACKAGES_TREE),
