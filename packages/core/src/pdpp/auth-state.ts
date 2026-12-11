@@ -1142,9 +1142,11 @@ export class PdppAuthStore {
 
   /**
    * The family a refresh token is filed under, read without rotating it.
-   * `linked` is false when the family record is missing, or when an access
-   * token of the family names a different grant than the family does: the
-   * refresh must then be refused so the link is not rebuilt without consent.
+   * `linked` is false when the family record is missing, when an access
+   * token of the family names a different grant than the family does, or
+   * when no access token of the grant names the family at all (a live family
+   * without persisted bearer linkage, spec-core L2743): the refresh must then
+   * be refused so the link is not rebuilt without consent.
    */
   peekRefreshToken(
     presented: string,
@@ -1167,10 +1169,19 @@ export class PdppAuthStore {
          WHERE family_id = ? AND (grant_id IS NULL OR grant_id <> ?) LIMIT 1`,
       )
       .get(row.family_id, row.grant_id);
+    // Every family is created together with the access token it was issued
+    // beside, and token rows are never deleted, so a family that no access
+    // token of its grant names has lost its bearer linkage.
+    const bearer = this.db
+      .prepare(
+        `SELECT 1 FROM pdpp_access_tokens
+         WHERE family_id = ? AND grant_id = ? LIMIT 1`,
+      )
+      .get(row.family_id, row.grant_id);
     return {
       familyId: row.family_id,
       grantId: row.grant_id,
-      linked: foreign === undefined,
+      linked: foreign === undefined && bearer !== undefined,
     };
   }
 
