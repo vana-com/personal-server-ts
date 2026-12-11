@@ -342,43 +342,14 @@ describe("createPdppImporter", () => {
     expect(stored?.version).toBe(1);
   });
 
-  it("normalizes a legacy numeric key and keeps updates and key-only deletes on the same row", async () => {
+  it("never creates a new string-keyed row from a numeric connector envelope", async () => {
     const { importer, store } = setup();
-    const original = envelope({ recordKey: { id: 37 } });
-    const originalData = original.data as Record<string, unknown>;
-    const numeric = { ...original, data: { ...originalData, id: 37 } };
+    const input = envelope({ recordKey: { id: 37 } });
+    const data = input.data as Record<string, unknown>;
+    const numeric = { ...input, data: { ...data, id: 37 } };
     expect(await importer.importEnvelope(numeric)).toMatchObject({
-      status: "imported",
-      recordKey: "37",
+      status: "rejected",
     });
-    expect(store.getRecord(INSTANCE, "profile", "37")?.data).toMatchObject({
-      id: "37",
-    });
-    expect((await importer.importEnvelope(numeric)).status).toBe("unchanged");
-
-    const updated = {
-      ...numeric,
-      collectedAt: "2026-09-18T10:00:00.000Z",
-      data: { ...numeric.data, username: "updated_profile" },
-    };
-    expect((await importer.importEnvelope(updated)).status).toBe("imported");
-    expect(store.getRecord(INSTANCE, "profile", "37")?.data).toMatchObject({
-      id: "37",
-      username: "updated_profile",
-    });
-
-    const deletion = envelope({
-      op: "delete",
-      recordKey: { id: 37 },
-      collectedAt: "2026-09-19T10:00:00.000Z",
-    });
-    const deletionData = deletion.data as Record<string, unknown>;
-    expect(
-      await importer.importEnvelope({
-        ...deletion,
-        data: { $pdpp: deletionData.$pdpp },
-      }),
-    ).toMatchObject({ status: "imported", recordKey: "37" });
     expect(store.getRecord(INSTANCE, "profile", "37")).toBeUndefined();
   });
 
@@ -421,7 +392,7 @@ describe("createPdppImporter", () => {
     expect(result.rejected).toHaveLength(2);
   });
 
-  it("updates an already stored numeric identity without forking its key", async () => {
+  it("does not rewrite an already stored numeric identity when a canonical update is refused", async () => {
     const origin = createMemoryRecordStore();
     origin.ingestBatch(
       [
@@ -487,10 +458,10 @@ describe("createPdppImporter", () => {
         collectedAt: "2026-09-18T10:00:00.000Z",
         data: { ...data, username: "updated" },
       }),
-    ).toMatchObject({ status: "imported", recordKey: "37" });
+    ).toMatchObject({ status: "rejected" });
     expect(store.getRecord(INSTANCE, "profile", "37")).toMatchObject({
-      data: { id: "37", username: "updated" },
-      version: 2,
+      data: { id: 37, username: "callumflack" },
+      version: 1,
     });
   });
 

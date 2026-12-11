@@ -58,13 +58,14 @@ export const typedKeyAddress = (stream: string, key: string): string =>
 
 // Scope by connection, stream and canonical key using existing indexes. Read
 // no bodies. UNION coalesces the same hash, not different typed identities.
-const WITNESSES = `
+function witnessRows(sameRun: boolean): string {
+  return `
   SELECT w.stream, w.record_key, r.pk_hash FROM wanted w
     JOIN records r ON r.connection_id=w.connection_id AND r.stream=w.stream AND r.record_key=w.record_key
   UNION
   SELECT w.stream, w.record_key, r.pk_hash FROM wanted w
     JOIN run_rows r ON r.stream=w.stream AND r.record_key=w.record_key
-    JOIN runs n ON n.run_id=r.run_id AND n.connection_id=w.connection_id
+    JOIN runs n ON n.run_id=r.run_id AND n.connection_id=w.connection_id${sameRun ? " AND n.run_id=w.run_id" : ""}
   UNION
   SELECT w.stream, w.record_key, t.pk_hash FROM wanted w
     JOIN log_tombstones t ON t.connection_id=w.connection_id AND t.stream=w.stream AND t.record_key=w.record_key
@@ -72,10 +73,12 @@ const WITNESSES = `
   SELECT w.stream, w.record_key, c.pk_hash FROM wanted w
     JOIN record_changes c ON c.connection_id=w.connection_id AND c.stream=w.stream AND c.record_key=w.record_key
       AND c.op='remove' AND c.explicit_delete=1`;
+}
 
 export async function readTypedKeyWitnesses(
   db: SqlReader,
   connectionId: string,
+  runId: string,
   keys: readonly KeyScope[],
 ): Promise<Map<string, Set<string>>> {
   const distinct = [
@@ -87,12 +90,13 @@ export async function readTypedKeyWitnesses(
   for (let start = 0; start < distinct.length; start += 100) {
     const batch = distinct.slice(start, start + 100);
     const rows = await db.query<Witness>(
-      `WITH wanted(connection_id,stream,record_key) AS (VALUES ${batch.map(() => "(?,?,?)").join(",")})
-       ${WITNESSES}`,
+      `WITH wanted(connection_id,stream,record_key,run_id) AS (VALUES ${batch.map(() => "(?,?,?,?)").join(",")})
+       ${witnessRows(true)}`,
       batch.flatMap(({ stream, recordKey }) => [
         connectionId,
         stream,
         recordKey,
+        runId,
       ]),
     );
     for (const row of rows) {
@@ -105,19 +109,24 @@ export async function readTypedKeyWitnesses(
   return out;
 }
 
-/** An empty hash is never stored: the intake trigger aborts a stale choice. */
+/**
+ * Require a still-eligible resolution witness and reject every other run's
+ * conflicting staged hash. Another run's row can block, but cannot justify,
+ * choosing an identity. An empty hash makes the intake trigger abort.
+ */
 export function guardRetainedTypedKey(
   connectionId: string,
+  runId: string,
   { stream, recordKey }: KeyScope,
   hash: string,
 ): { sql: string; params: NonNullable<SqlStatement["params"]> } {
   return {
     sql: `CASE WHEN (
-      SELECT COUNT(*)=1 AND MIN(pk_hash)=? FROM (
-        WITH wanted(connection_id,stream,record_key) AS (VALUES (?,?,?))
-        ${WITNESSES}
-      )
+      WITH wanted(connection_id,stream,record_key,run_id) AS (VALUES (?,?,?,?))
+      SELECT COUNT(*)=1 AND MIN(all_hashes.pk_hash)=?
+        AND EXISTS (SELECT 1 FROM (${witnessRows(true)}) WHERE pk_hash=?)
+      FROM (${witnessRows(false)}) AS all_hashes
     ) THEN ? ELSE '' END`,
-    params: [hash, connectionId, stream, recordKey, hash],
+    params: [connectionId, stream, recordKey, runId, hash, hash, hash],
   };
 }

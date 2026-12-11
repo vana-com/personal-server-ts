@@ -975,11 +975,23 @@ export function createRunIntakeStore(
             throw invalid("invalid record or primary key");
           }
         });
-        // Compare against the same unique evidence in the write transaction;
-        // a changed or disappeared identity aborts staging and early admission.
+        // Do not let alias resolution coalesce two different typed keys in
+        // the incoming batch, even if one matches a committed row.
+        const inputHashes = new Map<string, string>();
+        for (const { stream, recordKey, hash } of staged) {
+          const address = typedKeyAddress(stream, recordKey);
+          const prior = inputHashes.get(address);
+          if (prior !== undefined && prior !== hash) {
+            throw invalid("key_type_conflict");
+          }
+          inputHashes.set(address, hash);
+        }
+        // Resolve against committed identity or the same run only. The write
+        // transaction rechecks its eligible witness and all conflicting runs.
         const witnesses = await readTypedKeyWitnesses(
           db,
           run.connection_id,
+          runId,
           staged.filter(({ values }) => mayHaveLegacyInteger(values)),
         );
         const rows: SqlStatement[] = [];
@@ -1012,7 +1024,7 @@ export function createRunIntakeStore(
           }
           const stable =
             preserved || row.keyOnly
-              ? guardRetainedTypedKey(run.connection_id, row, hash)
+              ? guardRetainedTypedKey(run.connection_id, runId, row, hash)
               : { sql: "?", params: [hash] };
           const keyValues = canonicalJson(values as JsonValue);
           const bodySha256 = toHex(sha256(new TextEncoder().encode(body)));

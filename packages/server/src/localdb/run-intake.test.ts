@@ -147,13 +147,41 @@ it("checks typed keys across a batch, staged runs, and stored records atomically
   await expect(
     f.store.batch("other", { batch: 0, records: [record("1")] }),
   ).rejects.toMatchObject({ message: "key_type_conflict" });
-  await f.end.end("run", endRequest({ lastBatch: 0, live: ["items"] }));
-  await expect(
-    f.store.batch("other", { batch: 0, records: [record("1")] }),
-  ).rejects.toMatchObject({ message: "key_type_conflict" });
   expect(
     await f.db.query("SELECT last_batch FROM runs WHERE run_id='other'"),
   ).toEqual([{ last_batch: -1 }]);
+  await f.end.end("run", endRequest({ lastBatch: 0, live: ["items"] }));
+  const [committed] = await f.db.query<{ pk_hash: string }>(
+    "SELECT pk_hash FROM records WHERE stream='items' AND record_key='1'",
+  );
+  expect(committed).toBeDefined();
+  await f.store.begin("later", request, declaration);
+  await expect(
+    f.store.batch("later", { batch: 0, records: [record(1), record("1")] }),
+  ).rejects.toMatchObject({ message: "key_type_conflict" });
+  const write = await f.store.batch("later", {
+    batch: 0,
+    records: [{ ...record("1"), data: { id: "1", updated: true } }],
+  });
+  expect(write.applied).toBe(true);
+  await f.end.end("later", endRequest({ lastBatch: 0, live: ["items"] }));
+  const updated = await f.db.query<{ pk_hash: string; body: string }>(
+    "SELECT pk_hash,body FROM records WHERE stream='items' AND record_key='1'",
+  );
+  expect(updated.map((row) => row.pk_hash)).toEqual([committed!.pk_hash]);
+  expect(JSON.parse(updated[0]!.body)).toEqual({ id: 1, updated: true });
+
+  await f.store.begin("remove", request, declaration);
+  await f.store.batch("remove", {
+    batch: 0,
+    records: [{ ...record("1"), op: "delete" }],
+  });
+  await f.end.end("remove", endRequest({ lastBatch: 0, deleted: ["items"] }));
+  expect(
+    await f.db.query(
+      "SELECT pk_hash FROM records WHERE stream='items' AND record_key='1'",
+    ),
+  ).toEqual([]);
 });
 
 it("stages deletes, upserts duplicate keys, and rejects the whole malformed batch", async () => {
