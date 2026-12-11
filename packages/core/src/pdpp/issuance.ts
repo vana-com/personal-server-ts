@@ -80,6 +80,8 @@ export interface ConsentEvidence {
   approved_at: string;
   /** The exact snapshot identity consent was given against. */
   declaration: { source_id: string; version: string; digest: string };
+  /** AS item 51: per-stream floors actually shown and bound by review_digest. */
+  streams?: { name: string; required_fields: string[] }[];
   client_claims?: { attributed_to: string; commitments: string[] };
   /** Recorded only for purpose codes that require it. */
   explicit_ai_training_consent?: boolean;
@@ -317,9 +319,15 @@ export function issueGrant(input: IssueGrantInput): IssuanceResult {
   };
 
   const normalizedClaims = normalizeClientClaims(input.request.client_claims);
+  const reviewedFloors = review.data.streams.flatMap(({ name, required_fields }) =>
+    required_fields === undefined
+      ? []
+      : [{ name, required_fields: [...required_fields] }],
+  );
   const consentEvidence: ConsentEvidence = {
     review_digest: review.review_digest,
     approved_at: now.toISOString(),
+    ...(reviewedFloors.length > 0 && { streams: reviewedFloors }),
     declaration: {
       source_id: input.snapshot.source_id,
       version: input.snapshot.version,
