@@ -19,6 +19,7 @@
 import type { ResourcesFamily } from "@pdpp/conformance-suite";
 import { stop } from "@pdpp/conformance-suite";
 import { disposableAt, invalidTimeReports } from "./vana-ps-operator-log.ts";
+import { editStoredGrant, withoutRequiredFields } from "./vana-ps-stored-grant.ts";
 
 type OpenFailureProbe = NonNullable<ResourcesFamily["openFailureProbe"]>;
 
@@ -36,10 +37,24 @@ const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout
 export function vanaOpenFailureProbe(origin: string, family: () => ResourcesFamily): OpenFailureProbe | undefined {
   return async (kind) => {
     const server = disposableAt(origin);
+    if (kind === "legacy-authorization" && server) {
+      // The probe is the family itself. The stored change is the whole arrangement: the same bearer, the same request.
+      // The server writes no per-request trace of a refused read, so there is none to give; the case then reads a second,
+      // untouched grant of the same server (it is the control that the restart alone does not refuse).
+      return Object.assign(Object.create(family()) as ResourcesFamily, {
+        close: async () => {},
+        installLegacyAuthorization: async (grant: { readonly grantId: string }) => {
+          await server.restart(async (stateDir) => {
+            editStoredGrant(stateDir, grant.grantId, withoutRequiredFields, "sealed");
+          });
+        },
+        traceFor: async () => null,
+      });
+    }
     if (!server || kind !== "invalid-stored-time") {
       throw stop.control(
         "resources.openFailureProbe",
-        kind === "invalid-stored-time"
+        kind === "invalid-stored-time" || kind === "legacy-authorization"
           ? "A throwaway server whose operator log the launcher reads"
           : `The Personal Server keeps no per-request trace for a ${kind} failure, and the kit adds none`
       );
