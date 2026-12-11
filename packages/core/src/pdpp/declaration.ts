@@ -859,38 +859,6 @@ export function parseDeclaration(
     };
   }
 
-  // Source-level views are a legacy fallback for any stream without a
-  // matching local view. Retain both supported aliases as lookup does.
-  const sourceViews: DeclaredView[] = Array.isArray(doc.views)
-    ? doc.views.flatMap((raw: unknown) => {
-        if (typeof raw !== "object" || raw === null) return [];
-        const {
-          id: rawId,
-          name: rawName,
-          fields,
-          ...metadata
-        } = raw as Record<string, unknown>;
-        const id =
-          typeof rawId === "string" && rawId.length > 0 ? rawId : undefined;
-        const name =
-          typeof rawName === "string" && rawName.length > 0 ? rawName : id;
-        if (
-          !name ||
-          !Array.isArray(fields) ||
-          !fields.every((field) => typeof field === "string")
-        ) {
-          return [];
-        }
-        return [
-          {
-            ...metadata,
-            name,
-            ...(id === undefined ? {} : { id }),
-            fields: fields as string[],
-          },
-        ];
-      })
-    : [];
   const streams = [];
   const seenStreams = new Set<string>();
   for (const raw of doc.streams) {
@@ -1110,14 +1078,7 @@ export function parseDeclaration(
     // Only views readDeclaredViews would keep (usable id/name and a string
     // field list) are checked; unusable entries stay dropped as before.
     const declaredViews = readDeclaredViews(s.views)?.views ?? [];
-    const resolvedNames = new Set(declaredViews.map((view) => view.name));
-    const reachableSourceViews = sourceViews.filter((view) => {
-      const names = view.id === undefined ? [view.name] : [view.name, view.id];
-      const reachable = names.some((name) => !resolvedNames.has(name));
-      for (const name of names) resolvedNames.add(name);
-      return reachable;
-    });
-    for (const view of [...declaredViews, ...reachableSourceViews]) {
+    for (const view of declaredViews) {
       const undeclared = view.fields.filter((f) => !fields.includes(f));
       if (undeclared.length > 0) {
         return {
@@ -1151,29 +1112,6 @@ export function parseDeclaration(
     // every consumer uses to decide how to interpret fetched bytes, so one no
     // registry defines means each client guesses differently — and the guess
     // is frozen into the document the owner's consent is written against.
-    if (s.schema !== null && typeof s.schema === "object") {
-      const properties = (s.schema as { properties?: unknown }).properties;
-      if (
-        properties !== null &&
-        typeof properties === "object" &&
-        !Array.isArray(properties)
-      ) {
-        const names = new Set(Object.keys(properties));
-        if (
-          fields.length !== names.size ||
-          new Set(fields).size !== names.size ||
-          fields.some((name) => !names.has(name))
-        ) {
-          return {
-            ok: false,
-            failure: {
-              code: "invalid_document",
-              message: `stream '${s.name}' fields do not match schema.properties`,
-            },
-          };
-        }
-      }
-    }
     const mediaTypeProblem = findInvalidBlobMediaType(s);
     if (mediaTypeProblem) {
       return {
@@ -1317,7 +1255,9 @@ export function parseDeclaration(
       // string: a blank name would outrank the source id in the renderer's
       // fallback chain and put an empty heading on the consent surface.
       ...(Object.keys(sourceDisplay).length > 0 && { display: sourceDisplay }),
-      ...(Array.isArray(doc.views) && { views: sourceViews }),
+      ...(Array.isArray(doc.views) && {
+        views: doc.views as DeclarationSnapshot["views"],
+      }),
       ...(presets && {
         selection_presets: presets as DeclarationSnapshot["selection_presets"],
       }),
