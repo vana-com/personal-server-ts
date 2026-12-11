@@ -52,5 +52,5 @@ test("a server that retrieves no declaration is declared out of every retrieval 
   }
   assert.equal(rows.get("5.R942-3b")?.condition.condition, "when any check fails");
   assert.equal(rows.get("5.R944-2")?.condition.coreLine, 944);
-  assert.equal(rows.get("AS-48a")?.evidence.length, 5);
+  assert.equal(rows.get("AS-48a")?.evidence.length, 7);
 });
