@@ -511,6 +511,26 @@ function scopedOwnerCoversSnapshot(
   );
 }
 
+/**
+ * The display values a grant's consent evidence retained, read defensively:
+ * evidence is stored JSON, so only entries with a string id and value come back.
+ * Empty when the grant retained none.
+ */
+function retainedDisplayValues(
+  evidence: Record<string, unknown> | null,
+): { id: string; value: string; language?: string }[] {
+  const values = (
+    evidence?.displayed as { display_values?: unknown } | undefined
+  )?.display_values;
+  if (!Array.isArray(values)) return [];
+  return values.flatMap((entry) => {
+    const { id, value, language } = (entry ?? {}) as Record<string, unknown>;
+    return typeof id === "string" && typeof value === "string"
+      ? [{ id, value, ...(typeof language === "string" && { language }) }]
+      : [];
+  });
+}
+
 function grantContainedByOwnerScope(
   subjectId: string,
   stored: StoredGrant,
@@ -2392,6 +2412,49 @@ export function pdppAuthRoutes(deps: PdppAuthRouteDeps): Hono {
       actionId: asString(body.action_id) ?? `act_${crypto.randomUUID()}`,
       legacyGrantId: grantId,
     });
+  });
+
+  /**
+   * The declaration display text an owner was shown and approved for one of
+   * their grants (Core 7.2-13): each value's id, exact string and chosen
+   * language tag, as the consent evidence retained it. Only that text is
+   * returned. The rest of the evidence (review digest, client claims, terms)
+   * stays unread, as on `/grants`.
+   *
+   *   ?grant_id=<id>
+   *
+   * Scoped like the owner's other grant reads: a grant of another subject, or
+   * outside the owner token's source or instances, answers as not found.
+   */
+  app.get("/owner/grants/consent", (c) => {
+    const caller = resolveOwner(c);
+    if (!caller.ok) return caller.response;
+    const grantId = new URL(c.req.url).searchParams.get("grant_id");
+    if (!grantId) {
+      return errorResponse(c, 400, "invalid_request", "grant_id is required");
+    }
+    const stored = deps.store.getGrant(grantId);
+    if (
+      !stored ||
+      !grantContainedByOwnerScope(
+        caller.subjectId,
+        stored,
+        caller.sourceId,
+        caller.instanceIds,
+      )
+    ) {
+      return errorResponse(c, 404, "not_found", "grant not found");
+    }
+    return c.json(
+      {
+        grant_id: grantId,
+        display_values: retainedDisplayValues(
+          deps.store.getConsentEvidence(grantId),
+        ),
+      },
+      200,
+      NO_STORE,
+    );
   });
 
   /**

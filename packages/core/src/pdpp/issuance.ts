@@ -17,6 +17,7 @@
 import { randomHex } from "./crypto.js";
 import {
   buildConsentReview,
+  chooseDisplayValues,
   computeReviewDigest,
   normalizeClientClaims,
   type DisplayValueShown,
@@ -42,6 +43,7 @@ import {
   type OwnerConditions,
   type RecipientTerms,
   type SelectionRequest,
+  type StreamGrant,
 } from "./types.js";
 
 export type IssuanceFailureCode =
@@ -117,7 +119,9 @@ export interface ConsentEvidence {
   /**
    * AS items 15 and 34: what final review showed, as bound into the digest —
    * the requester identity and each declaration display value with its exact
-   * string and chosen language tag. Locked-rule grants only.
+   * string and chosen language tag. Locked-rule grants only. Also records the
+   * display values of streams the owner saw on the review and then declined,
+   * which final review no longer shows (Core 7.2-13).
    */
   displayed?: {
     client: RequesterIdentity;
@@ -168,6 +172,34 @@ export interface IssueGrantInput {
   /** The review's language priority list (AS item 34); see `BuildReviewInput`. */
   languagePriority?: string[];
   now?: Date;
+}
+
+/**
+ * The display values of streams the owner saw on the review before choosing and
+ * then declined. The review that was approved lists those streams by name only,
+ * so text the owner relied on when declining them would otherwise be lost
+ * (Core 7.2-13: record it in retained evidence, or show it again on final review).
+ * The review before the owner's choices is the resolution without them.
+ */
+function declinedStreamDisplayValues(
+  input: IssueGrantInput,
+  approvedStreams: StreamGrant[],
+): DisplayValueShown[] {
+  if (!input.ownerChoices) return [];
+  const earlier = resolveSelection(
+    input.request,
+    input.snapshot,
+    input.inventory,
+  );
+  if (!earlier.ok) return [];
+  const approved = new Set(approvedStreams.map((stream) => stream.name));
+  return chooseDisplayValues(
+    input.snapshot,
+    earlier.streams.filter((stream) => !approved.has(stream.name)),
+    input.languagePriority ?? [],
+    input.streamDescriptions,
+    false,
+  );
 }
 
 function newGrantId(): string {
@@ -377,7 +409,10 @@ export function issueGrant(input: IssueGrantInput): IssuanceResult {
     ...(review.display_values && {
       displayed: {
         client: presentedRequester,
-        display_values: review.display_values,
+        display_values: [
+          ...review.display_values,
+          ...declinedStreamDisplayValues(input, resolution.streams),
+        ],
       },
     }),
   };
