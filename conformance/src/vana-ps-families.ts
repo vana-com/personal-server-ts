@@ -522,6 +522,9 @@ function jsonOwnerReview(config: VanaFamilyConfig, http: Fetch, sessions: Sessio
     const headers = ownerHeadersFor(reviewUrl, config.account, owner);
     // The review is a product call: a refusal goes to the suite as the answer of `authorization.review`, which
     // attributes it by the duty Core places on the product at that step.
+    // The refusal's own body (its error_description) is kept with the refusal for the case that reads it; ProductAnswer
+    // itself keeps no body text.
+    let refusedBody: unknown;
     const reviewed = await adapterStep(
       "authorization.review",
       async () => {
@@ -530,6 +533,7 @@ function jsonOwnerReview(config: VanaFamilyConfig, http: Fetch, sessions: Sessio
           choiceUrl.searchParams.append(key, value);
         }
         const answered = await http(choiceUrl, { headers, redirect: "manual" });
+        if (!answered.ok) refusedBody = await answered.clone().json().catch(() => undefined);
         if (!answered.ok && process.env.VANA_TRACE) {
           // VANA_TRACE=1: show the server's refusal, to tell a product answer from an arrangement fault.
           process.stderr.write(
@@ -539,7 +543,10 @@ function jsonOwnerReview(config: VanaFamilyConfig, http: Fetch, sessions: Sessio
         return answered;
       },
       { request: { method: "GET", url: `${reviewUrl.origin}${reviewUrl.pathname}` } }
-    );
+    ).catch((error: unknown) => {
+      if (error instanceof ProductAnswer && refusedBody !== undefined) reviewRefusalBodies.set(error, refusedBody);
+      throw error;
+    });
     const envelope = object(await reviewed.json().catch(() => undefined));
     const review = object(envelope.review ?? envelope.recovery);
     const digest = text(review.review_digest);
@@ -1372,12 +1379,20 @@ function redirectOutcome(response: Response, location: string | null, registered
 const answeredRequests = new WeakMap<Response, NonNullable<SelectionOutcome["request"]>>();
 
 /** The server's own refusal of an owner review it was asked for, as the client-side transaction's outcome. */
-type ReviewRefusal = Pick<SelectionOutcome, "status" | "errorCode">;
+type ReviewRefusal = Pick<SelectionOutcome, "status" | "errorCode" | "body">;
+
+/** The refusal body of a review answer, kept beside its ProductAnswer (the answer itself keeps no body text). */
+const reviewRefusalBodies = new WeakMap<object, unknown>();
 
 export function reviewRefusalOf(error: unknown): ReviewRefusal | undefined {
   if (!(error instanceof ProductAnswer) || error.member !== "authorization.review") return undefined;
   if (error.status < 400 || error.status >= 500) return undefined;
-  return { status: error.status, ...(error.errorCode ? { errorCode: error.errorCode } : {}) };
+  const body = reviewRefusalBodies.get(error);
+  return {
+    status: error.status,
+    ...(error.errorCode ? { errorCode: error.errorCode } : {}),
+    ...(body === undefined ? {} : { body: body as SelectionOutcome["body"] }),
+  };
 }
 
 async function outcomeOf(response: Response, request: SelectionOutcome["request"]): Promise<SelectionOutcome> {
