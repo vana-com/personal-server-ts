@@ -25,6 +25,7 @@ import { badStoreLoader, missingBindingLoader } from "./vana-ps-bad-store.ts";
 import { launchVanaClockProcess, type VanaClockProcess } from "./vana-ps-clock-process.ts";
 import { runGrantIntegrityTrial } from "./vana-ps-grant-integrity.ts";
 import { setStoredTokenKind } from "./vana-ps-stored-token.ts";
+import { hostOf, openDocumentHost, publishHostedClients, type DocumentHost } from "./vana-ps-hosted-identity.ts";
 import { editStoredGrant, withVersion } from "./vana-ps-stored-grant.ts";
 import { registerDisposable, unregisterDisposable } from "./vana-ps-operator-log.ts";
 import { VANA_RESOURCES_SOURCE_ID } from "./vana-ps-resources.ts";
@@ -135,6 +136,17 @@ export const DISPOSABLE_OBSERVATION_CASES: ReadonlySet<string> = new Set([
  */
 export const DISPOSABLE_SECOND_OWNER_CASES: ReadonlySet<string> = new Set([
   "RS-12/foreign-subject-cannot-read",
+]);
+
+/**
+ * Cases that judge URL-hosted client identities together with the server's local admission policy. The server is started
+ * with an admission policy that lists the public host of the run's document tunnel (the server's own `urlHostedClientHosts`
+ * setting), so a client on any other host is denied by policy; the valid and the mismatched identity are documents on that
+ * host. They run only when the launch names a document tunnel (PDPP_VANA_CLIENT_DOCUMENT_TUNNEL); otherwise the family
+ * offers no hosted clients and the case reads Not run naming that control.
+ */
+export const DISPOSABLE_HOSTED_IDENTITY_CASES: ReadonlySet<string> = new Set([
+  "AS-50a/authorization-family-hosted-identity-and-policy",
 ]);
 
 /** The access-token lifetime, in seconds, a case's throwaway server is started with (the server's own configuration). */
@@ -482,7 +494,15 @@ function nestedEnv(env: NodeJS.ProcessEnv, accountFronted: boolean): NodeJS.Proc
 }
 
 export function vanaDisposableTarget(options: DisposableTargetOptions): DisposableTarget {
-  const cases = options.cases ?? new Set([...DISPOSABLE_DECLARATION_CASES, ...DISPOSABLE_OBSERVATION_CASES, ...DISPOSABLE_SECOND_OWNER_CASES]);
+  const tunnelCommand = options.env.PDPP_VANA_CLIENT_DOCUMENT_TUNNEL;
+  const cases =
+    options.cases ??
+    new Set([
+      ...DISPOSABLE_DECLARATION_CASES,
+      ...DISPOSABLE_OBSERVATION_CASES,
+      ...DISPOSABLE_SECOND_OWNER_CASES,
+      ...(tunnelCommand ? DISPOSABLE_HOSTED_IDENTITY_CASES : []),
+    ]);
   const launch = options.launch ?? launchVanaClockProcess;
   return {
     matches: (caseId) => cases.has(caseId),
@@ -490,11 +510,22 @@ export function vanaDisposableTarget(options: DisposableTargetOptions): Disposab
       const fronted = ACCOUNT_FRONTED_CASES.has(caseId);
       const ownerKey = fronted ? options.env.PDPP_VANA_OWNER_KEY : undefined;
       const accessTokenSeconds = DISPOSABLE_ACCESS_TOKEN_SECONDS.get(caseId);
-      const proc = await launch(options.bootPath, undefined, {
-        operatorToken: options.operatorToken,
-        ...(ownerKey ? { ownerKey } : {}),
-        ...(accessTokenSeconds === undefined ? {} : { accessTokenSeconds }),
-      });
+      // The public host of the documents comes first: the server's admission policy names it when it starts.
+      const documents: DocumentHost | undefined =
+        tunnelCommand && DISPOSABLE_HOSTED_IDENTITY_CASES.has(caseId) ? await openDocumentHost(tunnelCommand) : undefined;
+      let proc: VanaClockProcess;
+      try {
+        proc = await launch(options.bootPath, undefined, {
+          operatorToken: options.operatorToken,
+          ...(ownerKey ? { ownerKey } : {}),
+          ...(accessTokenSeconds === undefined ? {} : { accessTokenSeconds }),
+          ...(documents ? { urlHostedClientHosts: [hostOf(documents.publicOrigin)] } : {}),
+        });
+      } catch (error) {
+        await documents?.close();
+        throw error;
+      }
+      const hostedClients = documents ? publishHostedClients(documents, proc.redirectUri) : undefined;
       registerDisposable(proc.baseUrl, { operatorLog: proc.operatorLog, proxy: proc.proxy, restart: (whileStopped) => proc.restart(whileStopped) });
       const origins = fronted ? options.env.PDPP_VANA_GATEWAY_ORIGINS_FILE : undefined;
       const dir = await mkdtemp(join(tmpdir(), "pdpp-vana-disposable-"));
@@ -512,6 +543,7 @@ export function vanaDisposableTarget(options: DisposableTargetOptions): Disposab
           try {
             await proc.close();
           } finally {
+            await documents?.close();
             await rm(dir, { recursive: true, force: true });
           }
         }
@@ -557,6 +589,7 @@ export function vanaDisposableTarget(options: DisposableTargetOptions): Disposab
           ...nestedEnv(options.env, fronted),
           PDPP_VANA_DISPOSABLE_INSTANCE: instance,
           PDPP_VANA_DISPOSABLE_SERVER: "1",
+          ...(hostedClients ? { PDPP_VANA_HOSTED_CLIENTS: JSON.stringify(hostedClients) } : {}),
           ...(DISPOSABLE_SECOND_OWNER_CASES.has(caseId) ? { PDPP_VANA_SECOND_OWNER_BOOT: options.bootPath } : {}),
         });
         if (caseId === BAD_STATE_CASE) adapter = withBadStoreLoader(adapter, proc);
