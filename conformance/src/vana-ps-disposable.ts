@@ -390,7 +390,9 @@ async function publishNoteView(
 
 /** Take `origin` out of the Gateway fake's origins file; the other lines stay. */
 async function unlistOrigin(file: string, origin: string): Promise<void> {
-  const lines = (await readFile(file, "utf8").catch(() => "")).split("\n").filter((line) => line && line !== origin);
+  const lines = (await readFile(file, "utf8").catch(() => ""))
+    .split("\n")
+    .filter((line) => line && line !== origin && line !== `only ${origin}`);
   await writeFile(file, lines.length ? `${lines.join("\n")}\n` : "");
 }
 
@@ -654,7 +656,8 @@ export function vanaDisposableTarget(options: DisposableTargetOptions): Disposab
           globalThis.fetch = restartAfterPublish(outerFetch, proc);
         }
         // Account takes a server origin only if the Gateway lists it for the owner: list this one while the case runs.
-        if (origins) await appendFile(origins, `${proc.baseUrl}\n`);
+        // A case whose page must show this server's review lists it alone (scripts/vana-gateway-fake.mjs).
+        if (origins) await appendFile(origins, `${DISPOSABLE_HOSTED_ACCOUNT_CASES.has(caseId) ? "only " : ""}${proc.baseUrl}\n`);
         const instance = await seedSpotifyRecords(globalThis.fetch, proc);
         const raw = JSON.parse(readFileSync(options.configPath, "utf8")) as Record<
           string,
