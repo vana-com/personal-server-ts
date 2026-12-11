@@ -468,8 +468,8 @@ describe("accountUrl", () => {
     "https://u:p@account.example.com",
     "https://account.example.com/?x=1",
   ])("rejects %s", (value) => {
-    expect(
-      ServerConfigSchema.safeParse({ accountUrl: value }).success,
-    ).toBe(false);
+    expect(ServerConfigSchema.safeParse({ accountUrl: value }).success).toBe(
+      false,
+    );
   });
 });
