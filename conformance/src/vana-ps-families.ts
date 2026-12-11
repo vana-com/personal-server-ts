@@ -343,6 +343,54 @@ function chosenDeclarationLabel(review: Json): Pick<AuthorizationReviewTerms, "d
     : {};
 }
 
+type RevisionTerms = NonNullable<Extract<OwnerSelectionResult, { readonly review: unknown }>["review"]["revision"]>;
+
+/**
+ * Time terms on the exact served review revision. Unlike the presentation
+ * mapper, this is a wire evidence decoder: do not fill a missing type or
+ * bound from the declaration fixture or the request.
+ */
+export function servedSelectionRevision(review: Json, digest: string): RevisionTerms | undefined {
+  if (!digest || review.review_digest !== digest) return undefined;
+  const streams = rows(object(review.data).streams).map(object);
+  if (!streams.some((stream) => Object.hasOwn(stream, "time_constraint"))) return undefined;
+  const received = [];
+  for (const stream of streams) {
+    const name = text(stream.name);
+    if (name === undefined) return undefined;
+    if (!Object.hasOwn(stream, "time_constraint")) {
+      received.push({ name });
+      continue;
+    }
+    const { field, type, since, until } = object(stream.time_constraint);
+    if (
+      !text(field) || (type !== "date" && type !== "date-time") ||
+      (since !== undefined && !text(since)) ||
+      (until !== undefined && !text(until)) ||
+      (since === undefined && until === undefined)
+    ) return undefined;
+    received.push({
+      name,
+      time_constraint: {
+        field,
+        type,
+        ...(since !== undefined && { since }),
+        ...(until !== undefined && { until }),
+      },
+    });
+  }
+  return { streams: received };
+}
+
+// null denotes a timed response without usable revision evidence. Keep it
+// distinct from a non-timed case that was not part of this capture.
+const timedSelectionRevisions = new WeakMap<AuthorizationReview, RevisionTerms | null>();
+function rememberSelectionRevision(result: AuthorizationReview, served: Json): void {
+  if (rows(object(served.data).streams).some((row) => Object.hasOwn(object(row), "time_constraint"))) {
+    timedSelectionRevisions.set(result, servedSelectionRevision(served, result.revision) ?? null);
+  }
+}
+
 /** Map the server's review model (`review` in GET .../review) onto the suite's review terms. Unshown terms stay absent. */
 export function vanaReviewTerms(review: Json): AuthorizationReviewTerms {
   const data = object(review.data);
@@ -512,7 +560,7 @@ function jsonOwnerReview(config: VanaFamilyConfig, http: Fetch, sessions: Sessio
         redirect: "manual",
         body: JSON.stringify(body),
       }).then(asRedirect);
-    return {
+    const result: AuthorizationReview = {
       artifact: shown,
       shown,
       revision: digest,
@@ -522,6 +570,8 @@ function jsonOwnerReview(config: VanaFamilyConfig, http: Fetch, sessions: Sessio
           ? decide("approve", { review_digest: revision, ...(choicesBody ? { owner_choices: choicesBody } : {}) })
           : decide("deny", {}),
     };
+    rememberSelectionRevision(result, review);
+    return result;
   };
 }
 
@@ -717,6 +767,7 @@ function ownerReviewOrReturn(
     if (observedPage.heldDataSectionHasControls === false && observedPage.otherDisclosureWording.length === 0) {
       reviewsWithoutExplanation.add(pageReviewResult);
     }
+    rememberSelectionRevision(pageReviewResult, pageReview);
     return pageReviewResult;
   };
 }
@@ -1453,11 +1504,15 @@ export function vanaSelectionFixture(
               review = narrowed;
               shown = narrowed.shown;
             }
+            const timed = timedSelectionRevisions.get(review);
             return {
               review: {
                 shown,
                 ...(reviewsWithoutExplanation.has(review) ? { openDisclosureExplanation: null } : {}),
-                ...(review.artifact ? { artifact: review.artifact } : {}),
+                // For timed reviews the page/model projection is not an
+                // independent approval artifact or retained consent read.
+                ...(timed ? { revision: timed } : {}),
+                ...(timed === undefined && review.artifact ? { artifact: review.artifact } : {}),
                 approve: async (): Promise<SelectionDecision | null> => {
                   const approved = await review.finish("approve", review.revision).catch((error: unknown) => {
                     const refusal = typeof error === "object" && error !== null ? ownerPageRefusals.get(error) : undefined;

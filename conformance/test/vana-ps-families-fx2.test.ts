@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { it } from "node:test";
 import { answeredBy, stoppedWith } from "./stops.ts";
-import { vanaFamilies, vanaSelectionFixture } from "../src/vana-ps-families.ts";
+import { servedSelectionRevision, vanaFamilies, vanaSelectionFixture } from "../src/vana-ps-families.ts";
 
 const config = {
   baseUrl: "https://ps.example",
@@ -108,4 +108,23 @@ it("says declaration acceptance is per owner on the authorization family and the
     assert.match(acceptance?.source ?? "", /declaration registry is per-owner state/);
     assert.match(acceptance?.source ?? "", /declaration acceptance in authenticated review, not on the authorization endpoint/);
   }
+});
+
+it("reads time bounds from the same served revision without reconstructing them", () => {
+  const time = {
+    field: "observed_at",
+    type: "date-time",
+    since: "2026-04-03T12:00:00.000000123Z",
+    until: "2026-04-03T12:00:00.000000124Z",
+  };
+  const review = (time_constraint: Record<string, unknown>) => ({
+    review_digest: "served-digest",
+    data: { streams: [{ name: "events", time_constraint }] },
+  });
+  assert.deepEqual(servedSelectionRevision(review(time), "served-digest"), {
+    streams: [{ name: "events", time_constraint: time }],
+  });
+  assert.equal(servedSelectionRevision(review(time), "different-digest"), undefined);
+  assert.equal(servedSelectionRevision(review({ ...time, type: undefined }), "served-digest"), undefined);
+  assert.equal(servedSelectionRevision(review({ ...time, until: 123 }), "served-digest"), undefined);
 });
