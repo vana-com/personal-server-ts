@@ -400,7 +400,9 @@ function fixtureFor(
     const options = new Map(list(object(affected.json).grants).map((grant) => [grant.grant_id, grant]));
     return grantIds.flatMap((grantId) => {
       const grant = list(object(listing.json).grants).find((row) => row.grant_id === grantId);
-      if (!grant) return [];
+      // While the history is lost the listing has no grant rows; the owner's accepted action is shown under
+      // history.pending_actions, which is where the pending stage of the grant comes from.
+      if (!grant) return pending.has(grantId) ? [{ grantId, choices: [], stage: "pending" as const }] : [];
       const lifecycle = object(grant.lifecycle);
       const erasure = object(lifecycle.erasure);
       const stages = object(erasure.stages);
