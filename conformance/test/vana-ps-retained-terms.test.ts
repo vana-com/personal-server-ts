@@ -42,3 +42,36 @@ test("retained terms take the floor and window from the stored record and are ad
   assert.deepEqual(other.streams, []);
   assert.equal(other.clientId, undefined);
 });
+
+test("retained terms carry the claims, requester display and display labels the record itself keeps, and never the review's copy", () => {
+  const withClaims = {
+    ...review,
+    client_claims: { attributed_to: "Review Name", commitments: ["from the review"] },
+    requester: { client_id: "app", display_name: "Review Name", display: { name: "Review Name" } },
+  };
+  const approved = servedApprovedTerms(withClaims, "digest-1");
+  assert.ok(approved);
+  const record = {
+    review_digest: "digest-1",
+    client_claims: { attributed_to: "Stored Name", commitments: ["stored promise"] },
+    recipient_terms: { id: "urn:terms", version: "v1" },
+    displayed: {
+      client: { client_id: "app", display_name: "Stored Name", display: { name: "Stored Name", policy_uri: "https://a.example/p" } },
+      display_values: [
+        { id: "display.name", value: "Bibliotheque", language: "FR" },
+        { id: "streams[notes].display.label", value: "Notes" },
+      ],
+    },
+  };
+  const kept = retainedTermsOf(record, "digest-1", approved) as Record<string, unknown>;
+  assert.deepEqual(kept.clientClaims, ["stored promise"]);
+  assert.equal(kept.claimAttribution, "Stored Name");
+  assert.deepEqual(kept.clientDisplay, { name: "Stored Name", policy_uri: "https://a.example/p" });
+  assert.deepEqual(kept.declarationLabel, { member: "display.name", language: "FR", text: "Bibliotheque" });
+  assert.deepEqual(kept.recipientTerms, { id: "urn:terms", version: "v1" });
+  // A record that keeps no claims and no display leaves them unobserved instead of reusing the review's.
+  const bare = retainedTermsOf({ review_digest: "digest-1" }, "digest-1", approved) as Record<string, unknown>;
+  assert.equal(bare.clientClaims, undefined);
+  assert.equal(bare.clientDisplay, undefined);
+  assert.equal(bare.declarationLabel, undefined);
+});
