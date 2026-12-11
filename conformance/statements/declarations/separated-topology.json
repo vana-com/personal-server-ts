@@ -17,7 +17,6 @@
     "family:8.L1958a/separated-introspection-selects-token-kind",
     "family:8.L2018c/separated-jwt-read-honors-introspection-revocation",
     "family:S10-token-security-5/separated-delayed-answers-expire-before-use",
-    "legacy:RS-11/unsupported-grant-schema-version-rejected",
     "legacy:RS-3/ordinary-uncached-read-uses-only-authenticated-introspection"
   ],
   "evidenceMethod": "declaration",
