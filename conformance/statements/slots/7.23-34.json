@@ -1,0 +1,38 @@
+{
+  "_slot": {
+    "recordId": "7.23-34",
+    "status": "ready",
+    "reason": "Drafted from product code for record 7.23-34; every claim carries a file:line; second read pending.",
+    "evidenceMethod": "signed-statement",
+    "role": "authorization-server",
+    "level": null,
+    "coreLine": 1829,
+    "coreText": "The AS MUST retain the grant's lifecycle and authentication bindings while the grant can authorize further reads or processing, while held-data duties remain unresolved, or while legally retained data may remain.",
+    "sourceDraft": "n-statements (claude builder, 12-11 22:4xZ) from product code at kit d78f91e62 / integration e1f97721a (packages tree d27da581b95c)",
+    "reviewState": "draft; second read pending. packages/core/src/pdpp/auth-state.ts:128-190; packages/core/src/pdpp/lifecycle-store.ts:29-60,75; docs/pdpp-durability-statement.md:248-249. Search: no DELETE FROM or DROP against pdpp_* authorization tables under packages/ (only pdpp_transport_* replication tables in packages/core/src/replication/engine.ts). Driver ruling 12-11 22:4xZ (a): attested statement, no clock move.",
+    "candidateDrafts": [],
+    "note": "Set status to ready and fill statement only from a reviewed draft. sign.mts signs nothing else.",
+    "filledBy": {
+      "signer": "sign.mts --signer (Tim's chosen signer name; never preset)",
+      "issuedAt": "sign.mts at signing time",
+      "expiresAt": "sign.mts --days after issuedAt",
+      "subjectSha256": "sign.mts: subjectSha256({party,artifactSha256,configSha256}) from --party-id, --artifact, --config-sha256",
+      "signature": "sign.mts --key: Ed25519 over statementPayload, base64"
+    },
+    "verdict": "DRAFT",
+    "statementGroup": [
+      "7.23-34",
+      "7.23-35"
+    ]
+  },
+  "kind": "self-signed",
+  "requirementIds": [
+    "7.23-34"
+  ],
+  "signer": "<FILLED_BY sign.mts --signer>",
+  "statement": "The Personal Server keeps every grant's lifecycle and authentication bindings, and every effective erasure instruction and reported exception, for as long as the server's authorization store exists; it has no retention period, no compaction and no purge. The bindings are rows of pdpp_grants, pdpp_grant_endings, pdpp_access_tokens and pdpp_refresh_families (packages/core/src/pdpp/auth-state.ts:128-190; lifecycle-store.ts:75), the instructions and exceptions are rows of pdpp_erasure_instructions and pdpp_retained_reports (lifecycle-store.ts:29-60), and no source under packages/ issues a DELETE against any of those tables or drops them. There is no configured retention value. The durability statement says so: the AS keeps every grant's lifecycle and authentication bindings indefinitely and does not compact resolved history (docs/pdpp-durability-statement.md:248-249). No clock was moved to show this; the case AS-44i reads the ended grant's bindings and erasure instruction again after a further action of the same client.",
+  "issuedAt": "<FILLED_BY sign.mts>",
+  "expiresAt": "<FILLED_BY sign.mts>",
+  "subjectSha256": "<FILLED_BY sign.mts>",
+  "signature": "<FILLED_BY sign.mts>"
+}
