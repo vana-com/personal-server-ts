@@ -14,7 +14,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { withUnsupportedGrantVersions } from "../src/vana-ps-disposable.ts";
-import { asText, editStoredGrant, readStoredGrant, withoutClient, withVersion } from "../src/vana-ps-stored-grant.ts";
+import { asText, editStoredGrant, readStoredGrant, withoutClient, withoutRequiredFields, withVersion } from "../src/vana-ps-stored-grant.ts";
 
 const digest = (text: string) => createHash("sha256").update(text).digest("hex");
 
@@ -69,6 +69,10 @@ test("a document with no client reads as unbound, and text where the document be
   const unbound = editStoredGrant((await store()).dir, "g1", withoutClient, "sealed");
   assert.equal(unbound.hasClientBinding, false);
   assert.equal(unbound.grantShape, "object");
+  const older = editStoredGrant((await store()).dir, "g1", withoutRequiredFields, "sealed");
+  assert.equal(older.grantShape, "other");
+  assert.equal(older.version, "0.1.0");
+  assert.equal(older.hasClientBinding, true);
   const text = editStoredGrant((await store()).dir, "g1", asText('"unsupported"'), "sealed");
   assert.equal(text.grantShape, "other");
   assert.equal(text.hasClientBinding, true);

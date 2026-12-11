@@ -60,9 +60,9 @@ test("a missing binding leaves the version and shape as issued", async () => {
   assert.deepEqual(reader?.inputs[1], { grantId: "candidate", grantShape: "object", hasClientBinding: false, version: "0.1.0" });
 });
 
-test("an unsupported shape is text where the document belongs, with the row's own client binding", async () => {
+test("an unsupported shape is the shape written before the locked rules, under a supported version and with the client binding", async () => {
   const { open } = await store();
   const reader = await open("control", "candidate", "unsupported-shape");
-  assert.deepEqual(reader?.inputs[1], { grantId: "candidate", grantShape: "other", hasClientBinding: true, version: "" });
+  assert.deepEqual(reader?.inputs[1], { grantId: "candidate", grantShape: "other", hasClientBinding: true, version: "0.1.0" });
   assert.deepEqual(reader?.inputs[0], { grantId: "control", grantShape: "object", hasClientBinding: true, version: "0.1.0" });
 });

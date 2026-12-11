@@ -52,7 +52,7 @@ test("installing the legacy state changes only the named grant's stored shape an
     assert.deepEqual(order, ["stopped", "started"]);
     const changed = readStoredGrant(dir, "g1");
     assert.equal(changed.version, "0.1.0");
-    assert.equal(changed.grantShape, "object");
+    assert.equal(changed.grantShape, "other");
     assert.equal(JSON.parse(new DatabaseSync(join(dir, "pdpp-auth.db")).prepare("SELECT grant_json FROM pdpp_grants WHERE grant_id = 'g1'").get()!.grant_json as string).streams[0].required_fields, undefined);
     assert.deepEqual(JSON.parse(new DatabaseSync(join(dir, "pdpp-auth.db")).prepare("SELECT grant_json FROM pdpp_grants WHERE grant_id = 'g2'").get()!.grant_json as string), { ...document, grant_id: "g2" });
     assert.equal(await probe.traceFor("any"), null);

@@ -13,7 +13,7 @@
 
 import type { LifecycleFixture } from "@pdpp/conformance-suite";
 import type { VanaClockProcess } from "./vana-ps-clock-process.ts";
-import { asText, editStoredGrant, readStoredGrant, type StoredGrantReading, withoutClient, withVersion } from "./vana-ps-stored-grant.ts";
+import { editStoredGrant, readStoredGrant, type StoredGrantReading, withoutClient, withoutRequiredFields, withVersion } from "./vana-ps-stored-grant.ts";
 
 type Open = NonNullable<LifecycleFixture["openPersistedAuthorization"]>;
 
@@ -28,8 +28,8 @@ const UNKNOWN_VERSION = "0.9.0";
 const DAMAGE = {
   "unknown-version": withVersion(UNKNOWN_VERSION),
   "missing-binding": withoutClient,
-  // Text where the grant document belongs: the stored row still names its client and grant.
-  "unsupported-shape": asText('"unsupported"'),
+  // The shape written before the locked rules (no required-fields list on a stream), under a version this build supports.
+  "unsupported-shape": withoutRequiredFields,
 } as const;
 
 const input = ({ grantId, grantShape, hasClientBinding, version }: StoredGrantReading) => ({ grantId, grantShape, hasClientBinding, version });

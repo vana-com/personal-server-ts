@@ -19,10 +19,11 @@ import { readFileSync } from "node:fs";
 import { appendFile, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { DECLARATION_SELECTION_FIXTURE as SEEDS, SELECTION_FIXTURE as FIXTURE } from "@pdpp/conformance-suite";
+import { DECLARATION_SELECTION_FIXTURE as SEEDS, requestCore, SELECTION_FIXTURE as FIXTURE } from "@pdpp/conformance-suite";
 import type { DisposableTarget, SeededStream, TargetAdapter } from "@pdpp/conformance-suite";
 import { badStoreLoader } from "./vana-ps-bad-store.ts";
 import { launchVanaClockProcess, type VanaClockProcess } from "./vana-ps-clock-process.ts";
+import { runGrantIntegrityTrial } from "./vana-ps-grant-integrity.ts";
 import { editStoredGrant, withVersion } from "./vana-ps-stored-grant.ts";
 import { registerDisposable, unregisterDisposable } from "./vana-ps-operator-log.ts";
 import { VANA_RESOURCES_SOURCE_ID } from "./vana-ps-resources.ts";
@@ -40,6 +41,12 @@ export const UNSUPPORTED_GRANT_VERSION_CASE = "RS-11/unsupported-grant-schema-ve
 
 /** The case that gives an issued bearer's stored grant a record of an unsupported shape and reads with the bearer. */
 export const UNSUPPORTED_PERSISTED_STATE_CASE = "8.L2419a/unsupported-persisted-state-resource-refusal";
+
+/** The cases that corrupt one stored grant of the throwaway server and read what the server decides (Core 10.3-1). */
+export const GRANT_INTEGRITY_CASES: ReadonlySet<string> = new Set([
+  "AS-3/corrupted-grant-record-not-accepted-wider-than-original",
+  "RS-2/corrupted-grant-record-discloses-nothing-beyond-original",
+]);
 
 /**
  * AS-22a, AS-22b and 5.R798-2 publish an accepted control and several refused or invalid declarations, so nothing they
@@ -106,6 +113,8 @@ export const DISPOSABLE_OBSERVATION_CASES: ReadonlySet<string> = new Set([
   UNSUPPORTED_GRANT_VERSION_CASE,
   // An issued bearer's stored grant of a shape this build does not support, read with that bearer (vana-ps-failure-probes.ts).
   UNSUPPORTED_PERSISTED_STATE_CASE,
+  // One stored grant widened in the stopped server's own store, then read through the ordinary routes (vana-ps-grant-integrity.ts).
+  ...GRANT_INTEGRITY_CASES,
   // A stored value the product reports to the operator when a time-bounded read leaves its record out (Core 1512).
   "7.10-3/invalid-stored-time-operator-diagnostic",
   // The resource server re-resolves a bearer on each request. A token that expires in 100 s lets one real wait
@@ -366,6 +375,40 @@ export function withUnsupportedGrantVersions<A extends TargetAdapter>(adapter: A
   });
 }
 
+/**
+ * `passiveOperatorEvidence` for the grant-integrity section on the throwaway server: the trial is run when the case asks,
+ * on this server. Any other section is the adapter's own.
+ */
+export function withGrantIntegrityTrial<A extends TargetAdapter>(
+  adapter: A,
+  proc: Pick<VanaClockProcess, "restart" | "baseUrl">,
+  streams: readonly SeededStream[]
+): A {
+  const own = adapter.passiveOperatorEvidence?.bind(adapter);
+  const stream = streams.find(({ fields }) => fields.length >= 2);
+  const grantAdapter = adapter as unknown as {
+    issueGrant: (request: unknown) => Promise<{ accessToken: string; grantId: string } | null>;
+    coLocatedIntrospect: (token: string) => Promise<{ status: number; json: unknown } | null>;
+  };
+  return Object.assign(adapter, {
+    passiveOperatorEvidence: async (section?: Parameters<NonNullable<TargetAdapter["passiveOperatorEvidence"]>>[0], variant?: string) => {
+      if (section !== "grantIntegrity") return own ? await own(section, variant) : null;
+      if (!stream) return null;
+      const grantIntegrity = await runGrantIntegrityTrial({
+        process: proc,
+        stream: { name: stream.name, fields: stream.fields },
+        issue: (fields) => grantAdapter.issueGrant({ streams: [{ name: stream.name, fields: [...fields] }] }),
+        introspect: (token) => grantAdapter.coLocatedIntrospect(token),
+        read: async (token) => {
+          const reply = await requestCore(proc.baseUrl, `/v1/streams/${encodeURIComponent(stream.name)}/records`, { token, query: { limit: "100" } });
+          return { status: reply.status, json: reply.json };
+        },
+      });
+      return grantIntegrity ? { grantIntegrity } : null;
+    },
+  });
+}
+
 export interface DisposableTargetOptions {
   readonly bootPath: string;
   /** The measured target's configuration file; the disposable server's adapter is built from the same one. */
@@ -498,6 +541,7 @@ export function vanaDisposableTarget(options: DisposableTargetOptions): Disposab
                       return streams;
                     }
                   : undefined;
+        if (GRANT_INTEGRITY_CASES.has(caseId)) adapter = withGrantIntegrityTrial(adapter, proc, streams);
         return { adapter, streams, close, ...(arrange ? { arrange } : {}) };
       } catch (error) {
         await close();

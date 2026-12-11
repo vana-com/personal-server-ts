@@ -26,7 +26,7 @@ export type GrantDocumentEdit = (document: Record<string, unknown>) => unknown;
 /** The stored row after the change, read back from the file, never from what the edit meant to write. */
 export interface StoredGrantReading {
   readonly grantId: string;
-  /** `object` when the stored document is a JSON object, `other` for any other JSON value or text that is not JSON. */
+  /** `object` for a document of the locked grant shape; `other` for any other JSON value, text that is not JSON, or an older shape. */
   readonly grantShape: "object" | "other";
   /** True when the row names a client and, where the document is an object, the document names the same client. */
   readonly hasClientBinding: boolean;
@@ -56,9 +56,12 @@ function readRow(row: { grant_id: string; client_id: string; grant_json: string 
   const object = isObject(document);
   const client = object && isObject(document.client) ? document.client : undefined;
   const streams = object && Array.isArray(document.streams) ? document.streams : [];
+  // The locked grant carries a required-fields list on every stream (Core AS item 51: an empty list for an empty floor). A
+  // document without one is of the shape that was written before the locked rules, which this build does not read.
+  const locked = object && streams.length > 0 && streams.every((stream) => isObject(stream) && Array.isArray(stream.required_fields));
   return {
     grantId: row.grant_id,
-    grantShape: object ? "object" : "other",
+    grantShape: locked ? "object" : "other",
     // A document that is not an object has no client member to disagree with the row: the binding is the row's own.
     hasClientBinding: row.client_id.length > 0 && (!object || (client !== undefined && client.client_id === row.client_id)),
     version: object && typeof document.version === "string" ? document.version : "",
