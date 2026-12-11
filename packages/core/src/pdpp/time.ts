@@ -146,6 +146,18 @@ export function declaredTimeType(stream: {
     : undefined;
 }
 
+/** Whether the consent time field's schema admits `null`, so a record can have no value for it. */
+export function timeFieldAllowsNull(stream: {
+  consent_time_field?: string;
+  schema?: Record<string, unknown>;
+}): boolean {
+  const properties = stream.schema?.properties as
+    Record<string, unknown> | undefined;
+  const property = properties?.[stream.consent_time_field ?? ""] as
+    { type?: unknown } | undefined;
+  return Array.isArray(property?.type) && property.type.includes("null");
+}
+
 /**
  * The instant an untyped (current or private-v0.2) authorization bound names,
  * as an RFC 3339 date-time, or `null` if it names none.

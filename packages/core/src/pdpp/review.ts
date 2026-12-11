@@ -28,6 +28,7 @@ import { sha256Hex } from "./crypto.js";
 import { resolveCommitments, type ResolvedCommitments } from "./commitments.js";
 import { chooseLanguageVersion, type LocalizableValue } from "./language.js";
 import { APPENDIX_A_PURPOSE_CODES } from "./public-validation.js";
+import { timeFieldAllowsNull } from "./time.js";
 import {
   AI_TRAINING_PURPOSE,
   usesLockedRules,
@@ -101,6 +102,12 @@ export interface ReviewStream {
    * from outside the bounds.
    */
   consent_time_content_may_exceed?: boolean;
+  /**
+   * §5 (Core 885): `true` when the schema of the time field allows null, so
+   * the surface can say records without a value are not included. Sent only
+   * when true, on time-bounded streams of a locked-rule review.
+   */
+  consent_time_nullable?: boolean;
   resources?: string[];
   /**
    * Candidate reviews: the stream's frozen schema-required floor, the exact
@@ -599,6 +606,9 @@ export function buildConsentReview(
             s.time_constraint && {
               consent_time_content_may_exceed:
                 declared?.consent_time_content_may_exceed === true,
+              ...(declared && timeFieldAllowsNull(declared) && {
+                consent_time_nullable: true,
+              }),
             }),
           ...(s.resources && { resources: s.resources }),
           ...(asked && {
