@@ -21,3 +21,12 @@ test("a locked required field is kept, so no field change is asked of the page",
 test("a case that decides what a lock means still asks for the narrower fields", () => {
   assert.deepEqual(ownerChoiceFor(choice, shown, false), { streams: { events: { fields: ["title"] } } });
 });
+
+test("a retention the owner proposes is carried with the choice, for the owner route; a proposed condition is not offered", () => {
+  const proposed = { ...(choice as object), proposedRetention: { max_duration: "P7D", on_expiry: "delete" } } as never;
+  assert.deepEqual(ownerChoiceFor(proposed, shown, true), {
+    retention: { max_duration: "P7D", on_expiry: "delete" },
+    streams: { events: {} },
+  });
+  assert.equal(ownerChoiceFor({ ...(choice as object), proposedCondition: "x" } as never, shown, true), null);
+});

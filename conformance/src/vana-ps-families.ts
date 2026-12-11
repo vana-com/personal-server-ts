@@ -631,6 +631,7 @@ function jsonOwnerReview(config: VanaFamilyConfig, http: Fetch, sessions: Sessio
     choiceOnApprovalOnly = false
   ): Promise<AuthorizationReview | null> => {
     const narrowing = choice?.streams === undefined ? undefined : ownerChoicesOf(choice.streams);
+    const proposedRetention = retentionOf(choice);
     if (choice?.expiresAt !== undefined) {
       throw stop.control("owner-review.expiry", "An owner review control that sets the grant expiry");
     }
@@ -657,6 +658,12 @@ function jsonOwnerReview(config: VanaFamilyConfig, http: Fetch, sessions: Sessio
         for (const [key, value] of new URLSearchParams(ownerChoiceQuery(choiceOnApprovalOnly ? undefined : narrowing).slice(1))) {
           choiceUrl.searchParams.append(key, value);
         }
+        // The owner's proposed retention is a condition on the review (owner conditions: retention_max_duration and
+        // retention_on_expiry), carried by the server's own owner route; Account's page has no control for it.
+        if (proposedRetention) {
+          choiceUrl.searchParams.append("retention_max_duration", proposedRetention.max_duration);
+          choiceUrl.searchParams.append("retention_on_expiry", proposedRetention.on_expiry);
+        }
         const answered = await http(choiceUrl, { headers, redirect: "manual" });
         if (!answered.ok) refusedBody = await answered.clone().json().catch(() => undefined);
         if (!answered.ok && process.env.VANA_TRACE) {
@@ -681,6 +688,7 @@ function jsonOwnerReview(config: VanaFamilyConfig, http: Fetch, sessions: Sessio
     }
     const shown = vanaReviewTerms(review);
     const choicesBody = ownerChoiceBody(narrowing);
+    const conditionsBody = proposedRetention ? { owner_conditions: { retention: proposedRetention } } : {};
     // The decision carries an owner token minted for the reviewed source when the owner decides: a token minted at
     // review time stops being scoped to the source once the owner removes the reviewed connection, and the server
     // then refuses the approval for the token, not for the change the owner made.
@@ -701,7 +709,7 @@ function jsonOwnerReview(config: VanaFamilyConfig, http: Fetch, sessions: Sessio
       retained: () => Promise.resolve(null),
       finish: (decision, revision) =>
         decision === "approve"
-          ? decide("approve", { review_digest: revision, ...(choicesBody ? { owner_choices: choicesBody } : {}) })
+          ? decide("approve", { review_digest: revision, ...(choicesBody ? { owner_choices: choicesBody } : {}), ...conditionsBody })
           : decide("deny", {}),
     };
     rememberSelectionRevision(result, review);
@@ -806,7 +814,8 @@ function ownerReviewOrReturn(
     const entrySession = sessionOf(new URL(location));
     const opened = sessions.get(entrySession);
     const page = config.page;
-    if (!(page && opened)) {
+    // The page has no control for a retention the owner proposes: that choice is made on the server's owner route.
+    if (!(page && opened) || retentionOf(choice) !== undefined) {
       return json(location, choice);
     }
     const outcome = await page.open(opened.parameters, choice, followRefusal, lockedIsOutcome, routeWhenNotOffered);
@@ -1570,6 +1579,13 @@ function choiceIsReview(choice: OwnerSelection, shown: AuthorizationReviewTerms,
   });
 }
 
+/** The owner's choice with the retention the owner proposes, which only the server's owner route carries. */
+type KitOwnerChoice = AuthorizationOwnerChoice & { readonly retention?: { readonly max_duration: string; readonly on_expiry: "delete" } };
+
+function retentionOf(choice: AuthorizationOwnerChoice | undefined): KitOwnerChoice["retention"] {
+  return (choice as KitOwnerChoice | undefined)?.retention;
+}
+
 /**
  * The owner's narrowing the selection fixture asks for, as the owner's page carries it: each stream the review shows
  * that the selection leaves out is declined, and each stream it keeps names the fields and time bounds it wants. A
@@ -1579,14 +1595,15 @@ export function ownerChoiceFor(
   choice: OwnerSelection,
   shown: AuthorizationReviewTerms,
   keepsRequired = false
-): AuthorizationOwnerChoice | null {
-  if (choice.proposedCondition !== undefined || choice.proposedRetention !== undefined) {
+): KitOwnerChoice | null {
+  if (choice.proposedCondition !== undefined) {
     return null;
   }
   if (!choice.streams.every(({ name }) => shown.streams.some((row) => row.name === name))) {
     return null;
   }
   return {
+    ...(choice.proposedRetention === undefined ? {} : { retention: choice.proposedRetention }),
     streams: Object.fromEntries(
       shown.streams.map((row) => {
         const wanted = choice.streams.find(({ name }) => name === row.name);
