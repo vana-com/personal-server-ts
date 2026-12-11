@@ -58,6 +58,7 @@ import { vanaSeedKit } from "./vana-ps-seed-fixtures.ts";
 import { vanaCountRecords } from "./vana-s-disp.ts";
 import { seedVanaSelectionFixture, vanaSelectionDeclaration, vanaSelectionTimeType } from "./vana-ps-selection.ts";
 import { vanaDeclarationBindings } from "./vana-ps-declare.ts";
+import { vanaNarrowingReview } from "./vana-narrowing-review.ts";
 import { vanaEligibility } from "./vana-ps-eligibility.ts";
 import { vanaPublicEntry } from "./vana-ps-public-entry.ts";
 import { ownerSourceServing } from "./vana-fan-f34.ts";
@@ -1124,6 +1125,8 @@ function authorizationFamily(
     // (vana-ps-page.ts language choice note; Core "Display language").
     ownerLanguagePreference: "unsupported",
     privacyStatusChannels: VANA_PRIVACY_STATUS_CHANNELS,
+    // An independent review of the owner's narrowing disclosure, looked up by the exact text (vana-narrowing-review.ts).
+    ...vanaNarrowingReview,
     controls,
     ...(config.otherClientId ? { otherClient: { id: config.otherClientId, redirectUri: config.otherRedirectUri ?? config.redirectUri } } : {}),
     introspect: introspector(config, http, sessions),

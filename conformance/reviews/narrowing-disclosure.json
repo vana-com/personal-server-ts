@@ -1,0 +1,4 @@
+{
+  "note": "Reviews of the exact owner-visible words shown before an owner confirms narrowing a grant (keep or delete). Each entry is keyed by textSha256 = sha256(option + LF + renderedText), no normalisation. Written by an independent reviewer, never by the kit; a text with no entry here is Not run.",
+  "entries": []
+}
