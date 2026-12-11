@@ -1,7 +1,7 @@
 /**
  * GET /pdpp/v1/owner/grants/consent: the declaration display text the owner was
- * shown and approved for a grant (Core 7.2-13), read from retained consent
- * evidence through the owner's own token.
+ * shown and approved for a grant (Core 7.2-13), and the retained consent
+ * evidence itself, read through the owner's own token.
  */
 
 import { Hono } from "hono";
@@ -80,7 +80,21 @@ beforeEach(() => {
     reviewDigest: "digest-not-for-the-owner",
     consentEvidence: {
       review_digest: "digest-not-for-the-owner",
+      approved_at: "2031-02-03T04:05:06.000Z",
+      declaration: { source_id: CHAT, version: "v7", digest: "e".repeat(64) },
+      streams: [
+        {
+          name: "s",
+          required_fields: ["id", "kept-floor"],
+          time_window: {
+            type: "date",
+            since: "2030-01-02",
+            until: "2030-03-04",
+          },
+        },
+      ],
       client_claims: { attributed_to: "App", commitments: ["a claim"] },
+      recipient_terms: { id: "terms/stored", version: "9.9" },
       displayed: {
         client: { client_id: "app", display_name: "App" },
         display_values: [
@@ -138,12 +152,34 @@ describe("GET /pdpp/v1/owner/grants/consent", () => {
     const res = await read("?grant_id=with-text");
     expect(res.status).toBe(200);
     expect(res.headers.get("cache-control")).toBe("no-store");
-    expect(await res.json()).toEqual({
-      grant_id: "with-text",
-      display_values: [
-        { id: "display.name", value: "Chat", language: "en" },
-        { id: "streams[contacts].display.label", value: "Who you chat with" },
+    const body = (await res.json()) as Record<string, unknown>;
+    expect(body.display_values).toEqual([
+      { id: "display.name", value: "Chat", language: "en" },
+      { id: "streams[contacts].display.label", value: "Who you chat with" },
+    ]);
+  });
+
+  it("returns the retained evidence members exactly as stored, not rebuilt from defaults or the current declaration", async () => {
+    const res = await read("?grant_id=with-text");
+    const body = (await res.json()) as { grant_id: string; evidence: unknown };
+    expect(body.grant_id).toBe("with-text");
+    expect(body.evidence).toEqual(store.getConsentEvidence("with-text"));
+    expect(body.evidence).toMatchObject({
+      review_digest: "digest-not-for-the-owner",
+      approved_at: "2031-02-03T04:05:06.000Z",
+      declaration: { source_id: CHAT, version: "v7", digest: "e".repeat(64) },
+      streams: [
+        {
+          name: "s",
+          required_fields: ["id", "kept-floor"],
+          time_window: {
+            type: "date",
+            since: "2030-01-02",
+            until: "2030-03-04",
+          },
+        },
       ],
+      recipient_terms: { id: "terms/stored", version: "9.9" },
     });
   });
 
@@ -153,6 +189,7 @@ describe("GET /pdpp/v1/owner/grants/consent", () => {
     expect(await res.json()).toEqual({
       grant_id: "no-text",
       display_values: [],
+      evidence: null,
     });
   });
 
