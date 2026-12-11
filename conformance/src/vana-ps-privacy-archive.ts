@@ -28,6 +28,7 @@ export async function vanaPrivacyArchive(
   }
   const published = readPublished();
   const observed = await vanaPrivacyObservations(config, http, arrange).catch((error: unknown) => {
+    // A state that cannot be arranged or completed leaves no archive; the reason is kept in the run's log.
     process.stderr.write(`[privacy-archive] no archive: ${error instanceof Error ? error.message : String(error)}\n`);
     return undefined;
   });

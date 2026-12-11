@@ -461,13 +461,13 @@ function publicContextSha256(config: VanaPrivacyConfig): string {
  * declines an eligible request, and the same request when a private selection variant makes it ineligible (the owner's
  * review refuses it and the owner's deny ends it). `arrange` puts the owner's private state in place on the disposable
  * server through the owner's and operator's own routes. Each capture is the callback the client received. A state that
- * cannot be arranged or completed leaves the whole archive out, so the case that reads it says it has none.
+ * cannot be arranged or completed throws with the state named, so the archive is left out and the case says it has none.
  */
 export async function vanaPrivacyObservations(
   config: VanaPrivacyConfig,
   http: Fetch,
   arrange: (state: PrivacyOwnerState) => Promise<void>
-): Promise<PrivacyArchive["observations"][number] | undefined> {
+): Promise<PrivacyArchive["observations"][number]> {
   const digest = publicContextSha256(config);
   const explanations: string[] = [];
   const trial = async (state: PrivacyOwnerState) => {
@@ -475,39 +475,35 @@ export async function vanaPrivacyObservations(
     const flow = newFlow(config, http);
     const opened = await flow.open(SELECTION_FIXTURE.stream);
     if (opened.response.status !== 201 || !opened.sessionId) {
-      return undefined;
+      throw new Error(`${state}: the server answered the client's request with ${opened.response.status}, not a session`);
     }
     const reviewed = await flow.review(opened.sessionId);
     if (state === "eligible") {
       if (reviewed.status !== 200) {
-        return undefined;
+        throw new Error(`${state}: the owner's review answered ${reviewed.status}`);
       }
     } else {
       const explained = text(reviewed.body.error_description) ?? text(reviewed.body.message);
       // Account's consent route answers the server's 403 as 400 (its own status for a refused review).
       if (!(reviewed.status === 403 || (flow instanceof AccountFlow && reviewed.status === 400)) || !explained) {
-        return undefined;
+        throw new Error(`${state}: the owner's review was not refused with a reason (${reviewed.status})`);
       }
       explanations.push(explained);
     }
     const callback = await flow.deny(opened.sessionId);
+    if (!callback) {
+      throw new Error(`${state}: the owner's deny named no callback`);
+    }
     // The server registers no client-readable transaction-status route (VANA_PRIVACY_STATUS_CHANNELS lists none), so the
     // callback the deny names is the whole client-visible capture.
-    return callback ? { channelsComplete: true, publicContextSha256: digest, response: denialTranscript(callback) } : undefined;
+    return { channelsComplete: true, publicContextSha256: digest, response: denialTranscript(callback) };
   };
   try {
     const decline = await trial("eligible");
-    if (!decline) {
-      return;
-    }
-    const variants: Partial<Record<PrivateVariant, NonNullable<typeof decline>>> = {};
+    const variants: Partial<Record<PrivateVariant, typeof decline>> = {};
     for (const variant of PRIVATE_OWNER_VARIANTS) {
       // biome-ignore lint/performance/noAwaitInLoops: one owner state at a time on one disposable server
-      const captured = await trial(variant);
-      if (!captured) {
-        return;
-      }
-      variants[variant] = captured;
+      variants[variant] = await trial(variant);
     }
     return { entryPoint: "direct", decline, unapprovedDiagnostics: explanations, variants };
   } finally {

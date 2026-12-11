@@ -53,23 +53,23 @@ test("a decline and each private variant are archived as the same request with t
     seen.push(value);
     await arrange(value);
   });
-  assert.equal(observed?.entryPoint, "direct");
-  assert.deepEqual(Object.keys(observed?.variants ?? {}), ["declaration-acceptance", "temporal-capability", "view-availability"]);
-  assert.match(observed?.decline.publicContextSha256 ?? "", /^[a-f0-9]{64}$/u);
-  for (const trial of Object.values(observed?.variants ?? {})) {
-    assert.equal(trial.publicContextSha256, observed?.decline.publicContextSha256);
+  assert.equal(observed.entryPoint, "direct");
+  assert.deepEqual(Object.keys(observed.variants ?? {}), ["declaration-acceptance", "temporal-capability", "view-availability"]);
+  assert.match(observed.decline.publicContextSha256 ?? "", /^[a-f0-9]{64}$/u);
+  for (const trial of Object.values(observed.variants ?? {})) {
+    assert.equal(trial.publicContextSha256, observed.decline.publicContextSha256);
     assert.equal(trial.channelsComplete, true);
     assert.equal(trial.response.callback?.error, "access_denied");
   }
   // The private reasons are the owner-only diagnostics; the owner's state is restored.
-  assert.equal(observed?.unapprovedDiagnostics.length, 3);
+  assert.equal(observed.unapprovedDiagnostics.length, 3);
   assert.equal(seen.at(-1), "eligible");
   assert.equal(state.owner, "eligible");
 });
 
-test("a variant the server did not refuse leaves no archive, and the owner's state is still restored", async () => {
-  const { http, state, arrange } = fakeServer((value) => value === "declaration-acceptance");
-  assert.equal(await vanaPrivacyObservations(config, http, arrange), undefined);
+test("a variant the server did not refuse stops the archive with the variant named, and the owner's state is still restored", async () => {
+  const { http, state, arrange } = fakeServer((value) => value !== "eligible" && value !== "declaration-acceptance");
+  await assert.rejects(() => vanaPrivacyObservations(config, http, arrange), /declaration-acceptance: the owner's review was not refused/u);
   assert.equal(state.owner, "eligible");
 });
 
