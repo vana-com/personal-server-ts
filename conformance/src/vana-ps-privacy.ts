@@ -427,3 +427,90 @@ export function vanaResultDelivery(config: VanaPrivacyConfig, http: Fetch = fetc
     };
   };
 }
+
+type PrivacyArchive = NonNullable<PrivacyFixture["archive"]>;
+type PrivateVariant = keyof NonNullable<PrivacyArchive["observations"][number]["variants"]>;
+/** The owner states of the matched comparison: the eligible owner who declines, and each private variant. */
+export type PrivacyOwnerState = "eligible" | PrivateVariant;
+export const PRIVATE_OWNER_VARIANTS: readonly PrivateVariant[] = ["declaration-acceptance", "temporal-capability", "view-availability"];
+
+/**
+ * The public request and caller context of the matched comparison, without the per-transaction PKCE challenge. The same
+ * request is sent in every owner state, so the digest is the same in each; only the owner's private state differs.
+ */
+function publicContextSha256(config: VanaPrivacyConfig): string {
+  return createHash("sha256")
+    .update(
+      JSON.stringify({
+        client_id: config.clientId,
+        redirect_uri: config.redirectUri,
+        response_type: "code",
+        state: PRIVACY_STATE,
+        code_challenge_method: "S256",
+        source: SOURCE,
+        stream: SELECTION_FIXTURE.stream,
+        purpose_code: config.purposeCode,
+        caller: "owner-token",
+      })
+    )
+    .digest("hex");
+}
+
+/**
+ * The archived observations of the matched comparison at the entry the server's own authorize route is: one owner who
+ * declines an eligible request, and the same request when a private selection variant makes it ineligible (the owner's
+ * review refuses it and the owner's deny ends it). `arrange` puts the owner's private state in place on the disposable
+ * server through the owner's and operator's own routes. Each capture is the callback the client received. A state that
+ * cannot be arranged or completed leaves the whole archive out, so the case that reads it says it has none.
+ */
+export async function vanaPrivacyObservations(
+  config: VanaPrivacyConfig,
+  http: Fetch,
+  arrange: (state: PrivacyOwnerState) => Promise<void>
+): Promise<PrivacyArchive["observations"][number] | undefined> {
+  const digest = publicContextSha256(config);
+  const explanations: string[] = [];
+  const trial = async (state: PrivacyOwnerState) => {
+    await arrange(state);
+    const flow = newFlow(config, http);
+    const opened = await flow.open(SELECTION_FIXTURE.stream);
+    if (opened.response.status !== 201 || !opened.sessionId) {
+      return undefined;
+    }
+    const reviewed = await flow.review(opened.sessionId);
+    if (state === "eligible") {
+      if (reviewed.status !== 200) {
+        return undefined;
+      }
+    } else {
+      const explained = text(reviewed.body.error_description) ?? text(reviewed.body.message);
+      // Account's consent route answers the server's 403 as 400 (its own status for a refused review).
+      if (!(reviewed.status === 403 || (flow instanceof AccountFlow && reviewed.status === 400)) || !explained) {
+        return undefined;
+      }
+      explanations.push(explained);
+    }
+    const callback = await flow.deny(opened.sessionId);
+    // The server registers no client-readable transaction-status route (VANA_PRIVACY_STATUS_CHANNELS lists none), so the
+    // callback the deny names is the whole client-visible capture.
+    return callback ? { channelsComplete: true, publicContextSha256: digest, response: denialTranscript(callback) } : undefined;
+  };
+  try {
+    const decline = await trial("eligible");
+    if (!decline) {
+      return;
+    }
+    const variants: Partial<Record<PrivateVariant, NonNullable<typeof decline>>> = {};
+    for (const variant of PRIVATE_OWNER_VARIANTS) {
+      // biome-ignore lint/performance/noAwaitInLoops: one owner state at a time on one disposable server
+      const captured = await trial(variant);
+      if (!captured) {
+        return;
+      }
+      variants[variant] = captured;
+    }
+    return { entryPoint: "direct", decline, unapprovedDiagnostics: explanations, variants };
+  } finally {
+    await arrange("eligible");
+  }
+}

@@ -31,6 +31,7 @@ import { vanaFanF04 } from "./vana-fan-f04.ts";
 import { vanaHostedClientIdentity } from "./vana-ps-hosted-identity.ts";
 import { vanaF35IssueGrant, vanaF35PrivacyFixture, vanaF35StageApproval } from "./vana-fan-f35.ts";
 import { vanaAuthorizationPrivacyFixture, vanaRedirectValidation, vanaResultDelivery } from "./vana-ps-privacy.ts";
+import { withPrivacyArchive } from "./vana-ps-privacy-archive.ts";
 import { namedOwnerLifecycleLaunch } from "./vana-fan-f05.ts";
 import { vanaClockFixtures, vanaLifecycleDeployment } from "./vana-ps-lifecycle.ts";
 import { vanaRecordOperatorFixture } from "./vana-ps-operator.ts";
@@ -348,7 +349,12 @@ export function createVanaTarget(configPath: string, env: NodeJS.ProcessEnv = pr
     resourceReferenceFixture: withReferenceWholeStore(config.baseUrl, withClientReferenceLegs(seedKit, vanaResourceReferenceFixture(seedKit))),
     ...envelope,
     ...renderMembers,
-    authorizationPrivacyFixture: vanaF35PrivacyFixture(privacy, vanaAuthorizationPrivacyFixture(privacy)),
+    authorizationPrivacyFixture: withPrivacyArchive(
+      vanaF35PrivacyFixture(privacy, vanaAuthorizationPrivacyFixture(privacy)),
+      privacy,
+      // Object.assign below puts `families` on this same object; the family's eligibility is read at call time.
+      () => (adapter as TargetAdapter).families?.authorization?.controls?.setEligibility
+    ),
     blobFixture: withExcludedBlobs(configuredBlobFixture),
     fieldRefusalFixture: vanaFieldRefusalFixture(blobhttp),
     controls: vanaDeclareControl({
