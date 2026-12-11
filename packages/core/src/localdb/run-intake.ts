@@ -1001,31 +1001,34 @@ export function createRunIntakeStore(
           const { stream, recordKey } = row;
           const current = witnesses.get(typedKeyAddress(stream, recordKey));
           let { values, hash, body } = row;
-          let preserved = false;
-          if (mayHaveLegacyInteger(values) && current?.size) {
-            if (current.size !== 1) throw invalid("key_type_conflict");
-            if (!current.has(hash)) {
-              const original = resolveLegacyIntegerKey(values, current);
-              if (!original) throw invalid("key_type_conflict");
-              values = [...original];
-              hash = hashTypedKey(values);
-              // Bodies and tombstone key tuples must still hash exactly as
-              // before the connector changed the representation.
-              body = canonicalJson({
-                ...row.data,
-                ...Object.fromEntries(
-                  row.primaryKey.map((field, index) => [field, values[index]]),
-                ),
-              });
-              preserved = true;
+          const guarded = mayHaveLegacyInteger(values);
+          let guardMode: Parameters<typeof guardRetainedTypedKey>[4] = "incoming";
+          if (guarded && current?.hashes.size) {
+            if (current.live.size === 1 && current.live.has(hash)) {
+              guardMode = "exact-live";
+            } else {
+              if (current.hashes.size !== 1) throw invalid("key_type_conflict");
+              guardMode = "retained";
+              if (!current.hashes.has(hash)) {
+                const original = resolveLegacyIntegerKey(values, current.hashes);
+                if (!original) throw invalid("key_type_conflict");
+                values = [...original];
+                hash = hashTypedKey(values);
+                // The saved body and tombstone tuple retain their original types.
+                body = canonicalJson({
+                  ...row.data,
+                  ...Object.fromEntries(
+                    row.primaryKey.map((field, index) => [field, values[index]]),
+                  ),
+                });
+              }
             }
           } else if (row.keyOnly) {
             throw invalid("invalid record or primary key");
           }
-          const stable =
-            preserved || row.keyOnly
-              ? guardRetainedTypedKey(run.connection_id, runId, row, hash)
-              : { sql: "?", params: [hash] };
+          const stable = guarded
+            ? guardRetainedTypedKey(run.connection_id, runId, row, hash, guardMode)
+            : { sql: "?", params: [hash] };
           const keyValues = canonicalJson(values as JsonValue);
           const bodySha256 = toHex(sha256(new TextEncoder().encode(body)));
           rows.push({

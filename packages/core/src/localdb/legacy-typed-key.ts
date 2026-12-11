@@ -52,25 +52,38 @@ interface KeyScope {
   readonly recordKey: string;
 }
 
-type Witness = { stream: string; record_key: string; pk_hash: string };
+type WitnessKind = "live" | "staged_delete" | "retained";
+type Witness = {
+  stream: string;
+  record_key: string;
+  pk_hash: string;
+  kind: WitnessKind;
+};
+interface TypedKeyWitnesses {
+  readonly live: Set<string>;
+  readonly hashes: Set<string>;
+}
+type GuardMode = "exact-live" | "retained" | "incoming";
 export const typedKeyAddress = (stream: string, key: string): string =>
   JSON.stringify([stream, key]);
 
 // Scope by connection, stream and canonical key using existing indexes. Read
-// no bodies. UNION coalesces the same hash, not different typed identities.
+// no bodies. Keep the witness kind so an exact live row cannot be vetoed
+// by a stale, differently typed historical removal.
 function witnessRows(sameRun: boolean): string {
   return `
-  SELECT w.stream, w.record_key, r.pk_hash FROM wanted w
+  SELECT w.stream, w.record_key, r.pk_hash, 'live' AS kind FROM wanted w
     JOIN records r ON r.connection_id=w.connection_id AND r.stream=w.stream AND r.record_key=w.record_key
   UNION
-  SELECT w.stream, w.record_key, r.pk_hash FROM wanted w
+  SELECT w.stream, w.record_key, r.pk_hash,
+    CASE WHEN r.op='upsert' THEN 'live' ELSE 'staged_delete' END AS kind FROM wanted w
     JOIN run_rows r ON r.stream=w.stream AND r.record_key=w.record_key
     JOIN runs n ON n.run_id=r.run_id AND n.connection_id=w.connection_id${sameRun ? " AND n.run_id=w.run_id" : ""}
   UNION
-  SELECT w.stream, w.record_key, t.pk_hash FROM wanted w
+  SELECT w.stream, w.record_key, t.pk_hash, 'retained' AS kind FROM wanted w
     JOIN log_tombstones t ON t.connection_id=w.connection_id AND t.stream=w.stream AND t.record_key=w.record_key
   UNION
-  SELECT w.stream, w.record_key, c.pk_hash FROM wanted w
+  SELECT w.stream, w.record_key, c.pk_hash, 'retained' AS kind FROM wanted w
     JOIN record_changes c ON c.connection_id=w.connection_id AND c.stream=w.stream AND c.record_key=w.record_key
       AND c.op='remove' AND c.explicit_delete=1`;
 }
@@ -80,13 +93,13 @@ export async function readTypedKeyWitnesses(
   connectionId: string,
   runId: string,
   keys: readonly KeyScope[],
-): Promise<Map<string, Set<string>>> {
+): Promise<Map<string, TypedKeyWitnesses>> {
   const distinct = [
     ...new Map(
       keys.map((key) => [typedKeyAddress(key.stream, key.recordKey), key]),
     ).values(),
   ];
-  const out = new Map<string, Set<string>>();
+  const out = new Map<string, TypedKeyWitnesses>();
   for (let start = 0; start < distinct.length; start += 100) {
     const batch = distinct.slice(start, start + 100);
     const rows = await db.query<Witness>(
@@ -101,32 +114,50 @@ export async function readTypedKeyWitnesses(
     );
     for (const row of rows) {
       const address = typedKeyAddress(row.stream, row.record_key);
-      const hashes = out.get(address) ?? new Set<string>();
-      hashes.add(row.pk_hash);
-      out.set(address, hashes);
+      const witnesses = out.get(address) ?? {
+        live: new Set<string>(),
+        hashes: new Set<string>(),
+      };
+      witnesses.hashes.add(row.pk_hash);
+      if (row.kind === "live") witnesses.live.add(row.pk_hash);
+      out.set(address, witnesses);
     }
   }
   return out;
 }
 
 /**
- * Require a still-eligible resolution witness and reject every other run's
- * conflicting staged hash. Another run's row can block, but cannot justify,
- * choosing an identity. An empty hash makes the intake trigger abort.
+ * Repeat the identity decision inside the staging transaction. Another run's
+ * staged row can block, but only a committed or same-run row can justify it.
+ * For a new spelling, do not permit a competing staged or retained spelling
+ * that appeared after the first read.
  */
 export function guardRetainedTypedKey(
   connectionId: string,
   runId: string,
   { stream, recordKey }: KeyScope,
   hash: string,
+  mode: GuardMode,
 ): { sql: string; params: NonNullable<SqlStatement["params"]> } {
+  const usable =
+    mode === "incoming"
+      ? "1"
+      : `EXISTS (SELECT 1 FROM (${witnessRows(true)}) WHERE pk_hash=?${mode === "exact-live" ? " AND kind='live'" : ""})`;
   return {
     sql: `CASE WHEN (
       WITH wanted(connection_id,stream,record_key,run_id) AS (VALUES (?,?,?,?))
-      SELECT COUNT(*)=1 AND MIN(all_hashes.pk_hash)=?
-        AND EXISTS (SELECT 1 FROM (${witnessRows(true)}) WHERE pk_hash=?)
-      FROM (${witnessRows(false)}) AS all_hashes
+      SELECT ${usable} AND NOT EXISTS (
+        SELECT 1 FROM (${witnessRows(false)}) WHERE pk_hash<>?${mode === "exact-live" ? " AND kind<>'retained'" : ""}
+      )
     ) THEN ? ELSE '' END`,
-    params: [connectionId, stream, recordKey, runId, hash, hash, hash],
+    params: [
+      connectionId,
+      stream,
+      recordKey,
+      runId,
+      ...(mode === "incoming" ? [] : [hash]),
+      hash,
+      hash,
+    ],
   };
 }

@@ -14,6 +14,7 @@ import {
   createRunIntakeStore,
   STAGED_KEY_CONFLICTS,
 } from "../../../core/src/localdb/run-intake.js";
+import { hashTypedKey } from "../../../core/src/localdb/legacy-typed-key.js";
 import { openLocalDb } from "../../../core/src/localdb/open.js";
 import { createRunEndStore } from "../../../core/src/localdb/run-end.js";
 import { RegistryUnavailableError } from "../../../core/src/stream-sync/ports.js";
@@ -182,6 +183,67 @@ it("checks typed keys across a batch, staged runs, and stored records atomically
       "SELECT pk_hash FROM records WHERE stream='items' AND record_key='1'",
     ),
   ).toEqual([]);
+});
+
+it("updates and removes the exact live spelling alongside a retained differently typed removal", async () => {
+  const f = await fixture();
+  const row = { stream: "items", data: { id: "5", title: "first" } };
+  await f.store.begin("seed", request, declaration);
+  await f.store.batch("seed", { batch: 0, records: [row] });
+  await f.end.end("seed", endRequest({ lastBatch: 0, live: ["items"] }));
+  const [stored] = await f.db.query<{ connection_id: string }>(
+    "SELECT connection_id FROM records WHERE stream='items' AND record_key='5'",
+  );
+  await f.db.batch([{
+    sql: "INSERT INTO log_tombstones(connection_id,stream,pk_hash,stamp_o,stamp_r,rank,record_key) VALUES (?,'items',?,1,'fixture',0,'5')",
+    params: [stored!.connection_id, hashTypedKey([5])],
+  }]);
+
+  await f.store.begin("update", request, declaration);
+  await f.store.batch("update", {
+    batch: 0,
+    records: [{ ...row, data: { ...row.data, title: "updated" } }],
+  });
+  await f.end.end("update", endRequest({ lastBatch: 0, live: ["items"] }));
+  expect(await f.db.query("SELECT pk_hash,body FROM records")).toEqual([
+    { pk_hash: hashTypedKey(["5"]), body: JSON.stringify({ id: "5", title: "updated" }) },
+  ]);
+
+  await f.store.begin("delete", request, declaration);
+  await f.store.batch("delete", { batch: 0, records: [{ ...row, op: "delete" }] });
+  await f.end.end("delete", endRequest({ lastBatch: 0, deleted: ["items"] }));
+  expect(await f.db.query("SELECT pk_hash FROM records")).toEqual([]);
+});
+
+it("rechecks a retained removal when a new spelling is staged", async () => {
+  const f = await fixture();
+  await f.store.begin("collect", request, declaration);
+  const [run] = await f.db.query<{ connection_id: string }>(
+    "SELECT connection_id FROM runs WHERE run_id='collect'",
+  );
+  const realBatch = f.db.batch.bind(f.db);
+  let added = false;
+  const spy = vi.spyOn(f.db, "batch").mockImplementation(async (statements) => {
+    if (!added && statements.some(({ sql }) => sql.includes("CREATE TEMP TRIGGER intake_rows_check"))) {
+      added = true;
+      await realBatch([{
+        sql: "INSERT INTO log_tombstones(connection_id,stream,pk_hash,stamp_o,stamp_r,rank,record_key) VALUES (?,'items',?,1,'fixture',0,'5')",
+        params: [run!.connection_id, hashTypedKey([5])],
+      }]);
+    }
+    return realBatch(statements);
+  });
+  try {
+    await expect(f.store.batch("collect", {
+      batch: 0,
+      records: [{ stream: "items", data: { id: "5", title: "fixture" } }],
+    })).rejects.toMatchObject({ message: "key_type_conflict" });
+    expect(added).toBe(true);
+    expect(await f.db.query("SELECT pk_hash FROM run_rows")).toEqual([]);
+    expect(await f.db.query("SELECT last_batch FROM runs WHERE run_id='collect'")).toEqual([{ last_batch: -1 }]);
+  } finally {
+    spy.mockRestore();
+  }
 });
 
 it("stages deletes, upserts duplicate keys, and rejects the whole malformed batch", async () => {
