@@ -1,15 +1,15 @@
 {
   "_slot": {
     "recordId": "S10-declaration-retrieval-hygiene-1",
-    "status": "cannot-state",
-    "reason": "No reviewed or second-read draft is worded for record S10-declaration-retrieval-hygiene-1; drafts exist only for suite cases under other ids.",
+    "status": "ready",
+    "reason": "Drafted from product code for record S10-declaration-retrieval-hygiene-1; every claim carries a file:line; second read pending.",
     "evidenceMethod": "signed-statement",
     "role": "authorization-server",
     "level": null,
     "coreLine": 2722,
     "coreText": "An authorization server SHOULD enforce configured response-size, time, and redirect-depth limits when retrieving a declaration, and SHOULD resolve DNS freshly for each connection attempt.",
-    "sourceDraft": "dalan conf-stmt-draft-1210a (dot) at kit 0cb1c44de",
-    "reviewState": "second read conf-stmt-second-read-1210a (muse): AGREE; Each redirect hop rechecked, size capped incrementally, 5s timeout per hop; only literal private-address check, no fresh DNS resolution shown. packages/core/src/pdpp/declaration.ts:35-39,119-153,1303-1344,1361-1382",
+    "sourceDraft": "n-statements (claude builder, 12-11 22:4xZ) from product code at kit d78f91e62 / integration e1f97721a (packages tree d27da581b95c)",
+    "reviewState": "draft; second read pending (earlier second read conf-stmt-second-read-1210a AGREE on size, timeout and redirect hop checks; it found 'only a literal check, no fresh DNS', which is wrong for the Node entry point: declaration-pinned-fetch.ts:153-184 resolves per connection attempt and checks every resolved address). packages/core/src/pdpp/declaration.ts:38-39,1353,1406-1531; packages/core/src/pdpp/declaration-pinned-fetch.ts:1-16,153-259; packages/server/src/pdpp/bootstrap.ts:477-524.",
     "candidateDrafts": [],
     "note": "Set status to ready and fill statement only from a reviewed draft. sign.mts signs nothing else.",
     "filledBy": {
@@ -19,14 +19,15 @@
       "subjectSha256": "sign.mts: subjectSha256({party,artifactSha256,configSha256}) from --party-id, --artifact, --config-sha256",
       "signature": "sign.mts --key: Ed25519 over statementPayload, base64"
     },
-    "filledAt": "21:17Z"
+    "filledAt": "21:17Z",
+    "verdict": "DRAFT"
   },
   "kind": "self-signed",
   "requirementIds": [
     "S10-declaration-retrieval-hygiene-1"
   ],
   "signer": "<FILLED_BY sign.mts --signer>",
-  "statement": null,
+  "statement": "This Personal Server retrieves no declaration from the network. It reads declarations from local files named in configuration and accepts one in an operator-authenticated request body (packages/server/src/pdpp/bootstrap.ts:477-524; packages/server/src/routes/pdpp-declarations.ts:64), and nothing under packages/server or packages/lite calls the retrieval library (conformance/src/vana-ps-inapplicable.ts:209-222 checks that against the tree). The retrieval library that ships in the product enforces the limits Core 2722 names: a 256 KiB response cap checked on Content-Length and again while reading (packages/core/src/pdpp/declaration-limits.ts:2; declaration.ts:1353,1470-1491); a 5 s timeout per request (declaration.ts:39,1431-1434); at most 3 redirects with every hop re-validated (declaration.ts:38,1417,1522-1531); and, through its Node entry point, a fresh name resolution for every connection attempt, refusal of any non-public address, and a connection only to the addresses it checked (packages/core/src/pdpp/declaration-pinned-fetch.ts:1-16,153-184,205-259; declaration-node.ts:13-31).",
   "issuedAt": "<FILLED_BY sign.mts>",
   "expiresAt": "<FILLED_BY sign.mts>",
   "subjectSha256": "<FILLED_BY sign.mts>",

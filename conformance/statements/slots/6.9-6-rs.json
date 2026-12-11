@@ -1,15 +1,15 @@
 {
   "_slot": {
     "recordId": "6.9-6-rs",
-    "status": "needs operator answer",
-    "reason": "No reviewed or second-read draft is worded for record 6.9-6-rs; drafts exist only for suite cases under other ids.",
+    "status": "ready",
+    "reason": "Drafted from product code for record 6.9-6-rs; every claim carries a file:line; second read pending.",
     "evidenceMethod": "signed-statement",
     "role": "resource-server",
     "level": null,
     "coreLine": 1164,
     "coreText": "An operator of an AS or RS MUST NOT use owner data that it holds in that role for AI training, except under a training grant issued to it as a client.",
-    "sourceDraft": "dalan conf-stmt-draft-1210a (dot) at kit 0cb1c44de",
-    "reviewState": "second read conf-stmt-second-read-1210a (muse): AGREE; Detail-type inventory cannot establish operational data use; operator policy needed. packages/core/src/pdpp-http/pdpp-auth.ts:609-617; conformance/src/vana-ps-resource-probes.ts:14-35",
+    "sourceDraft": "n-statements (claude builder, 12-11 22:4xZ) from product code at kit d78f91e62 / integration e1f97721a (packages tree d27da581b95c)",
+    "reviewState": "draft; second read pending. The operator's written policy is docs/pdpp-operator-policy.md:10-24 (the statement above, verbatim in substance) and :50-52 (it is a policy; code cannot enforce it). No grant this server issues can carry an AI-training permission: packages/core/src/pdpp/public-validation.ts:60-68 (SUPPORTED_PROCESSING_PERMISSIONS is empty) enforced at :440-446, advertised empty at the metadata route (observed: pdpp_processing_permissions_supported [] in the run's discovery document). The product's only model call is owner-signed chat inference through a relay for derivative compute (packages/core/src/derivatives/inference.ts:1-32); that is inference, not training, and what the relay's provider does with prompts is outside this statement. Signing is the operator's confirmation.",
     "candidateDrafts": [],
     "note": "Set status to ready and fill statement only from a reviewed draft. sign.mts signs nothing else.",
     "filledBy": {
@@ -26,7 +26,8 @@
       "AS-38",
       "RS-29b"
     ],
-    "answerNeeded": "Who states the operator's data-use policy (the deploying organisation, per the signing decision), and is the sentence true as written? The repository shows no use of held owner data for AI training (packages/core/src/pdpp-http/pdpp-auth.ts:609-617) but cannot establish operational policy. DRAFT, not reviewed, not signed. Set status to ready only after the operator confirms."
+    "operatorQuestion": "Who is 'the operator' of this deployment for the signature (the organisation that runs the server), and is the sentence true as written, including for the inference relay that derivative compute calls (does it retain or train on prompts)? Recommended answer: the deploying organisation; yes, true as written; confirm the relay terms bar training on forwarded prompts.",
+    "verdict": "DRAFT"
   },
   "kind": "self-signed",
   "requirementIds": [

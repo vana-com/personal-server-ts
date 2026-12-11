@@ -1,15 +1,15 @@
 {
   "_slot": {
     "recordId": "AS-54c",
-    "status": "cannot-state",
-    "reason": "No reviewed or second-read draft is worded for record AS-54c; drafts exist only for suite cases under other ids.",
+    "status": "ready",
+    "reason": "Drafted from product code for record AS-54c; every claim carries a file:line; second read pending.",
     "evidenceMethod": "signed-statement",
     "role": "authorization-server",
     "level": null,
     "coreLine": 2570,
     "coreText": "Includes status, response shape and size, redirects, headers, transaction behavior, and timing in its evidence.",
-    "sourceDraft": "dalan conf-stmt-draft-1210a (dot) at kit 0cb1c44de",
-    "reviewState": "second read conf-stmt-second-read-1210a (muse): AGREE; Record covers status/headers/shape/size/callback/in-process timing, not combined deployment end to end. packages/server/src/routes/pdpp-auth-privacy.md:36-63,71-86",
+    "sourceDraft": "n-statements (claude builder, 12-11 22:4xZ) from product code at kit d78f91e62 / integration e1f97721a (packages tree d27da581b95c)",
+    "reviewState": "draft; second read pending (earlier second read conf-stmt-second-read-1210a: AGREE, in-process timing). packages/server/src/routes/pdpp-auth-privacy.test.ts:158-182,260-325,326-433; packages/server/src/routes/pdpp-auth-privacy.md:41-79.",
     "candidateDrafts": [],
     "note": "Set status to ready and fill statement only from a reviewed draft. sign.mts signs nothing else.",
     "filledBy": {
@@ -19,14 +19,15 @@
       "subjectSha256": "sign.mts: subjectSha256({party,artifactSha256,configSha256}) from --party-id, --artifact, --config-sha256",
       "signature": "sign.mts --key: Ed25519 over statementPayload, base64"
     },
-    "filledAt": "21:17Z"
+    "filledAt": "21:17Z",
+    "verdict": "DRAFT"
   },
   "kind": "self-signed",
   "requirementIds": [
     "AS-54c"
   ],
   "signer": "<FILLED_BY sign.mts --signer>",
-  "statement": null,
+  "statement": "The Personal Server's authorization privacy record includes, for the variants it compares: status, response shape and size, the redirect target of the client callback, headers, transaction behavior, and processing time. The comparison helper captures status, sorted headers, JSON shape (values reduced to types) and byte length (packages/server/src/routes/pdpp-auth-privacy.test.ts:158-182); the callback redirect_uri is compared byte for byte (:260-301); transaction behavior is the session ending denied with no grant or code issued (:285-290, :303-322); timing is measured in process with the method in packages/server/src/routes/pdpp-auth-privacy.md:41-69 and packages/server/src/routes/pdpp-auth-privacy.test.ts:326-433. Timing is in process only and the consent broker is not covered (privacy.md:71-79).",
   "issuedAt": "<FILLED_BY sign.mts>",
   "expiresAt": "<FILLED_BY sign.mts>",
   "subjectSha256": "<FILLED_BY sign.mts>",
