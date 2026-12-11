@@ -52,7 +52,8 @@ import type {
  * require the reader to reject state it cannot validate against a supported
  * contract, and forbid reconstructing missing facts from current config.
  */
-export const PDPP_AUTH_STATE_VERSION = 1;
+const LEGACY_AUTH_STATE_VERSION = 1;
+export const PDPP_AUTH_STATE_VERSION = 2;
 
 export class UnsupportedAuthStateError extends Error {
   constructor(
@@ -85,6 +86,19 @@ export class PairwiseKeyUnavailableError extends Error {
     this.name = "PairwiseKeyUnavailableError";
   }
 }
+
+// Integrity value for each stored grant, kept apart from the grant row:
+// SHA-256 of the exact grant_json bytes written at issuance. A grant whose
+// stored document no longer matches (corrupted, or edited wider than the
+// owner approved) is refused on read, never acted on. Not part of SCHEMA_SQL:
+// it is created in the same transaction that seals pre-existing grants, so
+// the table existing always means that sealing finished.
+const GRANT_INTEGRITY_SQL = `
+CREATE TABLE IF NOT EXISTS pdpp_grant_integrity (
+  grant_id TEXT PRIMARY KEY,
+  integrity TEXT NOT NULL
+);
+`;
 
 const SCHEMA_SQL = `
 CREATE TABLE IF NOT EXISTS pdpp_state_meta (
@@ -130,15 +144,6 @@ CREATE TABLE IF NOT EXISTS pdpp_grants (
   consent_evidence_json TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_pdpp_grants_subject ON pdpp_grants (subject_id);
-
--- Integrity value for each stored grant, kept apart from the grant row:
--- SHA-256 of the exact grant_json bytes written at issuance. A grant whose
--- stored document no longer matches (corrupted, or edited wider than the
--- owner approved) is refused on read, never acted on.
-CREATE TABLE IF NOT EXISTS pdpp_grant_integrity (
-  grant_id TEXT PRIMARY KEY,
-  integrity TEXT NOT NULL
-);
 
 CREATE TABLE IF NOT EXISTS pdpp_auth_codes (
   code_hash TEXT PRIMARY KEY,
@@ -309,6 +314,30 @@ function grantFromRow(row: GrantRow): { grant: Grant; unreadable: boolean } {
       streams: [],
     },
   };
+}
+
+/** The same seal and row identity check applies to reads and startup diagnostics. */
+function verifiedGrantFromRow(
+  row: GrantRow,
+): ReturnType<typeof grantFromRow> | null {
+  if (
+    !row.grant_integrity ||
+    sha256Hex(row.grant_json) !== row.grant_integrity
+  ) {
+    return null;
+  }
+  const parsed = grantFromRow(row);
+  return parsed.grant.grant_id === row.grant_id ? parsed : null;
+}
+
+function grantStatusAt(
+  revokedAt: string | null,
+  expiresAt: string | null,
+  now: Date,
+): GrantStatus {
+  if (revokedAt) return "revoked";
+  if (expiresAt && Date.parse(expiresAt) <= now.getTime()) return "expired";
+  return "active";
 }
 
 /** A grant with each stream's instance ids replaced through `handles`. */
@@ -493,6 +522,8 @@ export function initializePdppAuthStore(
   options: {
     anchor?: { path: string; io: AnchorIo };
     pendingJournal?: { path: string; io: PendingJournalIo };
+    /** Startup diagnostic only. No unverified grant is repaired or accepted. */
+    onUnverifiableActiveGrants?: (count: number) => void;
     /**
      * 32-byte key deriving pairwise identifiers, held by the caller outside
      * the restorable authorization database. Without it, existing pairwise
@@ -501,28 +532,52 @@ export function initializePdppAuthStore(
     pairwiseKey?: Uint8Array;
   } = {},
 ): PdppAuthStore {
-  // Whether the integrity table predates this open decides the legacy
-  // migration below: grants written before it existed have no value to
-  // check against, so they are sealed once, here, rather than refused
-  // (which would revoke every existing grant on upgrade). Once the table
-  // exists, a missing value is corruption and the grant is refused.
-  const integrityTableExisted =
+  const hasTable = (name: string) =>
     db
-      .prepare(
-        "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'pdpp_grant_integrity'",
-      )
-      .get() !== undefined;
-  db.exec(SCHEMA_SQL);
-  if (!integrityTableExisted) {
-    const legacy = db
-      .prepare("SELECT grant_id, grant_json FROM pdpp_grants")
-      .all() as { grant_id: string; grant_json: string }[];
-    const seal = db.prepare(
-      "INSERT OR IGNORE INTO pdpp_grant_integrity (grant_id, integrity) VALUES (?, ?)",
-    );
-    for (const row of legacy) {
-      seal.run(row.grant_id, sha256Hex(row.grant_json));
-    }
+      .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?")
+      .get(name) !== undefined;
+  try {
+    db.transaction(() => {
+      const meta = hasTable("pdpp_state_meta")
+        ? (db
+            .prepare("SELECT version FROM pdpp_state_meta WHERE id = 1")
+            .get() as { version: number } | undefined)
+        : undefined;
+      if (
+        meta &&
+        meta.version !== LEGACY_AUTH_STATE_VERSION &&
+        meta.version !== PDPP_AUTH_STATE_VERSION
+      ) {
+        throw new UnsupportedAuthStateError(meta.version);
+      }
+      db.exec(SCHEMA_SQL);
+      if (!hasTable("pdpp_grant_integrity")) {
+        db.exec(GRANT_INTEGRITY_SQL);
+        // Only a pre-seal store may acquire legacy seals. A missing table
+        // after migration leaves the grants unsealed, not newly trusted.
+        if (meta?.version !== PDPP_AUTH_STATE_VERSION) {
+          const legacy = db
+            .prepare("SELECT grant_id, grant_json FROM pdpp_grants")
+            .all() as {
+            grant_id: string;
+            grant_json: string;
+          }[];
+          const seal = db.prepare(
+            "INSERT OR IGNORE INTO pdpp_grant_integrity (grant_id, integrity) VALUES (?, ?)",
+          );
+          for (const row of legacy)
+            seal.run(row.grant_id, sha256Hex(row.grant_json));
+        }
+      }
+      if (meta?.version !== PDPP_AUTH_STATE_VERSION) {
+        db.prepare(
+          "INSERT INTO pdpp_state_meta (id, version) VALUES (1, ?) ON CONFLICT(id) DO UPDATE SET version = excluded.version",
+        ).run(PDPP_AUTH_STATE_VERSION);
+      }
+    })();
+  } catch (error) {
+    if (error instanceof UnsupportedAuthStateError) db.close();
+    throw error;
   }
 
   // Additive column migration. `CREATE TABLE IF NOT EXISTS` above does not
@@ -530,8 +585,7 @@ export function initializePdppAuthStore(
   // still lacks it. Adding a nullable column is backward compatible in both
   // directions: an older build ignores it, and this build treats NULL as
   // "not verifiable from the store" rather than as a failure. That is why
-  // this does NOT bump PDPP_AUTH_STATE_VERSION, which would throw
-  // UnsupportedAuthStateError and refuse to boot an existing deployment.
+  // this additive migration is not tied to the grant-seal version change.
   const declarationColumns = db
     .prepare("PRAGMA table_info(pdpp_declarations)")
     .all() as { name: string }[];
@@ -569,19 +623,6 @@ export function initializePdppAuthStore(
     }
   }
 
-  const meta = db
-    .prepare("SELECT version FROM pdpp_state_meta WHERE id = 1")
-    .get() as { version: number } | undefined;
-
-  if (meta === undefined) {
-    db.prepare("INSERT INTO pdpp_state_meta (id, version) VALUES (1, ?)").run(
-      PDPP_AUTH_STATE_VERSION,
-    );
-  } else if (meta.version !== PDPP_AUTH_STATE_VERSION) {
-    db.close();
-    throw new UnsupportedAuthStateError(meta.version);
-  }
-
   const history = new HistoryRecorder(
     db,
     options.anchor?.path ?? null,
@@ -594,7 +635,33 @@ export function initializePdppAuthStore(
   const store = new PdppAuthStore(db, history, journal, options.pairwiseKey);
   // F1/F3: a current history whose anchor lags the database owes an advance,
   // written now (or before the next acknowledgement).
-  history.catchUp(new Date().toISOString());
+  const now = new Date();
+  const at = now.toISOString();
+  history.catchUp(at);
+  if (options.onUnverifiableActiveGrants) {
+    const candidates = db
+      .prepare(
+        `SELECT g.*, i.integrity AS grant_integrity FROM pdpp_grants g
+       LEFT JOIN pdpp_grant_integrity i ON i.grant_id = g.grant_id
+       WHERE g.revoked_at IS NULL`,
+      )
+      .all() as GrantRow[];
+    let count = 0;
+    for (const row of candidates) {
+      if (grantStatusAt(row.revoked_at, row.expires_at, now) !== "active")
+        continue;
+      // Consumption alone prevents issuing again; an already issued access token
+      // can still read until that window closes, as in lifecycle.readStateOf.
+      if (
+        row.access_mode === "single_use" &&
+        row.consumed_at &&
+        !store.lifecycle.hasLiveAccessToken(row.grant_id, at)
+      )
+        continue;
+      if (!verifiedGrantFromRow(row)) count++;
+    }
+    if (count !== 0) options.onUnverifiableActiveGrants(count);
+  }
   return store;
 }
 
@@ -1526,14 +1593,9 @@ export class PdppAuthStore {
    * can still end it.
    */
   private storedGrantFromRow(row: GrantRow): StoredGrant | null {
-    if (
-      !row.grant_integrity ||
-      sha256Hex(row.grant_json) !== row.grant_integrity
-    ) {
-      return null;
-    }
-    const { grant, unreadable } = grantFromRow(row);
-    if (grant.grant_id !== row.grant_id) return null;
+    const verified = verifiedGrantFromRow(row);
+    if (!verified) return null;
+    const { grant, unreadable } = verified;
     return {
       grant,
       ...(unreadable && { unreadable: true as const }),
@@ -1635,11 +1697,7 @@ export class PdppAuthStore {
    * "expired" later just because the clock passed.
    */
   grantStatus(stored: StoredGrant, now: Date = new Date()): GrantStatus {
-    if (stored.revokedAt) return "revoked";
-    if (stored.expiresAt && Date.parse(stored.expiresAt) <= now.getTime()) {
-      return "expired";
-    }
-    return "active";
+    return grantStatusAt(stored.revokedAt, stored.expiresAt, now);
   }
 
   /**

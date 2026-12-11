@@ -104,6 +104,7 @@ import {
   type OwnerConditions,
   type PdppAuthStore,
   type RecipientTerms,
+  type RegisteredClientMetadata,
   type RegisteredRedirectPolicy,
   type SelectionRequest,
   type StoredGrant,
@@ -179,7 +180,10 @@ export interface PdppAuthRouteDeps {
    * unregistered, and an unregistered client cannot receive an authorization
    * code — the AS fails closed rather than trusting the requested target.
    */
-  registeredClient?(clientId: string): RegisteredRedirectPolicy | null;
+  registeredClient?(
+    clientId: string,
+  ):
+    (RegisteredRedirectPolicy & { identity?: RegisteredClientMetadata }) | null;
   /**
    * Resolve a URL-hosted client identity (§6) when a client is not locally
    * registered. Optional: leaving it unset preserves registration-only
@@ -1118,7 +1122,8 @@ export function pdppAuthRoutes(deps: PdppAuthRouteDeps): Hono {
     // Only when a client is NOT registered does §6 require us to try its
     // URL-hosted identity: rejecting solely for absence of preregistration is
     // the one reason the spec names as insufficient.
-    let redirectPolicy = deps.registeredClient?.(body.client_id) ?? null;
+    const registration = deps.registeredClient?.(body.client_id) ?? null;
+    let redirectPolicy: RegisteredRedirectPolicy | null = registration;
     // The document that earned redirect admission, carried forward so the
     // consent surface shows the identity the verified domain asserted rather
     // than whatever the client put in `client_display`. §6 ranks validated
@@ -1343,6 +1348,9 @@ export function pdppAuthRoutes(deps: PdppAuthRouteDeps): Hono {
       snapshot,
       requester: resolveRequesterIdentity({
         client_id: body.client_id,
+        ...(registration?.identity?.client_id === body.client_id && {
+          registered: registration.identity,
+        }),
         document: validatedClientDocument,
         inline: body.client_display,
       }),
@@ -2830,9 +2838,11 @@ export function pdppAuthRoutes(deps: PdppAuthRouteDeps): Hono {
 
   /**
    * The grant lifecycle operation (spec-core L1686-L1801, AS item 39):
-   * `application/x-www-form-urlencoded` POST. Queries authenticate with any
-   * token the AS issued to the client covering the grant; writes need
-   * current client authentication. 200 with `{ grants }`; request-level
+   * `application/x-www-form-urlencoded` POST. A public client's queries
+   * authenticate with any token the AS issued to the client covering the
+   * grant; a confidential client authenticates as at the token endpoint
+   * and may query several of its grants at once; writes need current
+   * client authentication. 200 with `{ grants }`; request-level
    * failures per RFC 6749 §5.2; 503 with Retry-After while the history is
    * not current; 429 past the per-grant query allowance.
    */
@@ -2850,7 +2860,49 @@ export function pdppAuthRoutes(deps: PdppAuthRouteDeps): Hono {
     for (const [k, v] of new URLSearchParams(await c.req.text())) {
       params.set(k, [...(params.get(k) ?? []), v]);
     }
-    const result = lifecycle.handleLifecycleRequest(params);
+    // Client authentication exactly as at the token endpoint, through the
+    // same function: a registered client with a secret must present it
+    // (Basic or `client_secret`), and a secret presented for a client with
+    // none registered is refused. Only a client with a registered secret
+    // counts as confidential here; a public client presenting no secret
+    // takes the unchanged token path below.
+    const body: Record<string, unknown> = {};
+    for (const [k, values] of params) body[k] = values[0];
+    const presented = presentedClientAuth(c, body);
+    let confidentialClientId: string | undefined;
+    if (
+      presented.clientId !== undefined &&
+      deps.registeredClient?.(presented.clientId)?.client_secret !== undefined
+    ) {
+      if ((params.get("client_secret")?.length ?? 0) > 1) {
+        return errorResponse(
+          c,
+          400,
+          "invalid_request",
+          "client_secret must not repeat",
+        );
+      }
+      const authFailure = authenticateTokenClient(
+        deps,
+        c,
+        body,
+        presented.clientId,
+      );
+      if (authFailure) return authFailure;
+      confidentialClientId = presented.clientId;
+    } else if (presented.secret !== undefined) {
+      const authFailure = authenticateTokenClient(
+        deps,
+        c,
+        body,
+        presented.clientId,
+      );
+      if (authFailure) return authFailure;
+    }
+    const result = lifecycle.handleLifecycleRequest(
+      params,
+      confidentialClientId,
+    );
     const headers: Record<string, string> = { ...NO_STORE };
     if (
       "retryAfterSeconds" in result &&

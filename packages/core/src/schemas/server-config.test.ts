@@ -161,6 +161,47 @@ describe("ServerConfigSchema — sync fields", () => {
   });
 });
 
+describe("PDPP registered client display", () => {
+  const registration = {
+    clientId: "fixture-client",
+    redirectUris: ["https://example.test/cb"],
+  };
+
+  it("accepts only explicitly configured display and operator approval", () => {
+    const display = {
+      client_name: "Registered Notebook",
+      client_uri: "https://example.test/notebook",
+      logo_uri: "https://example.test/notebook.png",
+      app_approved: true,
+    };
+    expect(
+      ServerConfigSchema.parse({
+        pdpp: { clients: [{ ...registration, ...display }] },
+      }).pdpp.clients,
+    ).toEqual([{ ...registration, ...display }]);
+    expect(
+      ServerConfigSchema.parse({ pdpp: { clients: [registration] } }).pdpp
+        .clients,
+    ).toEqual([registration]);
+  });
+
+  it("rejects blank display names, non-HTTPS and credential-bearing links, and non-boolean approval", () => {
+    for (const invalid of [
+      { client_name: " " },
+      { client_uri: "http://example.test" },
+      { logo_uri: "data:image/png,fixture" },
+      { logo_uri: "https://user:example@example.test/logo" },
+      { app_approved: "true" },
+    ]) {
+      expect(
+        ServerConfigSchema.safeParse({
+          pdpp: { clients: [{ ...registration, ...invalid }] },
+        }).success,
+      ).toBe(false);
+    }
+  });
+});
+
 describe("pdpp.clients[].grantLifetimeSeconds", () => {
   it("is unset by default, preserving no-expiry behavior", () => {
     const config = ServerConfigSchema.parse({
@@ -237,20 +278,24 @@ describe("pdpp.accessTokenTtlSeconds", () => {
     expect(config.pdpp.accessTokenTtlSeconds).toBe(120);
   });
 
-  it("rejects zero, negative, and non-integer durations", () => {
-    for (const accessTokenTtlSeconds of [0, -1, 1.5]) {
+  it("rejects zero, negative, below-minimum, and fractional durations", () => {
+    for (const accessTokenTtlSeconds of [0, -1, 59, 60.5]) {
       expect(() =>
         ServerConfigSchema.parse({ pdpp: { accessTokenTtlSeconds } }),
       ).toThrow();
     }
   });
 
-  it("rejects a duration that could overflow a computed expiry instant", () => {
+  it("accepts both bounds and rejects longer token lifetimes", () => {
+    for (const accessTokenTtlSeconds of [60, 86_400]) {
+      const result = ServerConfigSchema.parse({
+        pdpp: { accessTokenTtlSeconds },
+      });
+      expect(result.pdpp.accessTokenTtlSeconds).toBe(accessTokenTtlSeconds);
+    }
     expect(() =>
-      ServerConfigSchema.parse({
-        pdpp: { accessTokenTtlSeconds: Number.MAX_SAFE_INTEGER },
-      }),
-    ).toThrow();
+      ServerConfigSchema.parse({ pdpp: { accessTokenTtlSeconds: 86_401 } }),
+    ).toThrow(/at most 86400 seconds/);
   });
 });
 

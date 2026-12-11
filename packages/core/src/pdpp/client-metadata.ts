@@ -153,7 +153,8 @@ export function mayRenderRemoteLogo(
  * grant's retained evidence (Core §7: retain what final review showed).
  *
  * A remote logo is presented only when its host is the domain the AS verified
- * (§6 obligation 6). Any other `logo_uri` was never rendered to the owner, so
+ * (§6 obligation 6). Any other `logo_uri`, including one an operator configured
+ * for an approved registered app, was never rendered to the owner, so
  * retaining it would record a display the owner was not shown.
  */
 export function presentedRequesterIdentity(

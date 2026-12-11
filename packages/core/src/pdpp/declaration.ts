@@ -32,6 +32,7 @@ import {
   type LanguageMap,
 } from "./language.js";
 import { declaredTimeType } from "./time.js";
+import { isPrivateAddressError } from "./declaration-fetch-errors.js";
 
 export { MAX_DECLARATION_BYTES };
 export const MAX_REDIRECTS = 3;
@@ -82,9 +83,9 @@ export interface DeclarationTrustPolicy {
 /**
  * Private, loopback, link-local, and unique-local ranges. Checked against
  * address *literals* in the URL. A hostname that resolves into these ranges is
- * a DNS-rebinding concern the fetch layer must also handle; we reject the
- * literal form here and keep the redirect chain bounded so a rebind has a much
- * smaller window to work in.
+ * a DNS-rebinding concern; the literal form is rejected here, and the
+ * resolved address is checked and pinned per connection attempt in
+ * declaration-pinned-fetch.ts.
  */
 function isPrivateAddressLiteral(host: string): boolean {
   // WHATWG URL supplies canonical dotted IPv4 and bracketed IPv6.
@@ -1289,7 +1290,7 @@ async function readCapped(
   return new TextDecoder("utf-8", { ignoreBOM: true }).decode(bytes);
 }
 
-/** Injected so tests exercise the bounds without real network access. */
+/** The host supplies the transport; shared PDPP code never opens a connection itself. */
 export type DeclarationFetcher = (
   url: string,
   init: { redirect: "manual"; signal: AbortSignal },
@@ -1306,14 +1307,25 @@ export async function retrieveDeclaration(
   url: string,
   expectedSourceId: string,
   policy: DeclarationTrustPolicy,
-  options: { fetcher?: DeclarationFetcher; expectedDigest?: string } = {},
+  options: {
+    fetcher?: DeclarationFetcher;
+    expectedDigest?: string;
+  } = {},
 ): Promise<DeclarationResult> {
-  const fetcher = options.fetcher ?? ((u, init) => fetch(u, init));
-
+  const { fetcher } = options;
   let current = url;
   for (let hop = 0; hop <= MAX_REDIRECTS; hop += 1) {
     const problem = checkDeclarationUrl(current, policy);
     if (problem) return { ok: false, failure: problem };
+    if (!fetcher) {
+      return {
+        ok: false,
+        failure: {
+          code: "fetch_failed",
+          message: "Declaration retrieval requires a configured transport",
+        },
+      };
+    }
 
     const controller = new AbortController();
     const timer = setTimeout(
@@ -1383,6 +1395,15 @@ export async function retrieveDeclaration(
 
       return parseDeclaration(body, expectedSourceId, options.expectedDigest);
     } catch (err) {
+      if (isPrivateAddressError(err)) {
+        return {
+          ok: false,
+          failure: {
+            code: "private_address",
+            message: err instanceof Error ? err.message : String(err),
+          },
+        };
+      }
       return {
         ok: false,
         failure: {
