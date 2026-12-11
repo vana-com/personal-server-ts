@@ -49,6 +49,21 @@ function jsonResponse(body: string, init: ResponseInit = {}): Response {
 }
 
 describe("§10 — retrieval is fenced", () => {
+  it("requires an explicit transport in shared PDPP code", async () => {
+    const result = await retrieveDeclaration(
+      "https://declaration.invalid/manifest.json",
+      SOURCE_ID,
+      openPolicy,
+    );
+    expect(result).toEqual({
+      ok: false,
+      failure: {
+        code: "fetch_failed",
+        message: "Declaration retrieval requires a configured transport",
+      },
+    });
+  });
+
   it("keeps the retrieval deadline active while reading the declaration body", async () => {
     vi.useFakeTimers();
     let signal: AbortSignal | undefined;
