@@ -161,47 +161,6 @@ describe("ServerConfigSchema — sync fields", () => {
   });
 });
 
-describe("PDPP registered client display", () => {
-  const registration = {
-    clientId: "fixture-client",
-    redirectUris: ["https://example.test/cb"],
-  };
-
-  it("accepts only explicitly configured display and operator approval", () => {
-    const display = {
-      client_name: "Registered Notebook",
-      client_uri: "https://example.test/notebook",
-      logo_uri: "https://example.test/notebook.png",
-      app_approved: true,
-    };
-    expect(
-      ServerConfigSchema.parse({
-        pdpp: { clients: [{ ...registration, ...display }] },
-      }).pdpp.clients,
-    ).toEqual([{ ...registration, ...display }]);
-    expect(
-      ServerConfigSchema.parse({ pdpp: { clients: [registration] } }).pdpp
-        .clients,
-    ).toEqual([registration]);
-  });
-
-  it("rejects blank display names, non-HTTPS and credential-bearing links, and non-boolean approval", () => {
-    for (const invalid of [
-      { client_name: " " },
-      { client_uri: "http://example.test" },
-      { logo_uri: "data:image/png,fixture" },
-      { logo_uri: "https://user:example@example.test/logo" },
-      { app_approved: "true" },
-    ]) {
-      expect(
-        ServerConfigSchema.safeParse({
-          pdpp: { clients: [{ ...registration, ...invalid }] },
-        }).success,
-      ).toBe(false);
-    }
-  });
-});
-
 describe("pdpp.clients[].grantLifetimeSeconds", () => {
   it("is unset by default, preserving no-expiry behavior", () => {
     const config = ServerConfigSchema.parse({

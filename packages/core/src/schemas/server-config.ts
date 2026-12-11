@@ -150,10 +150,6 @@ export const DEFAULTS = {
     clients: [] as Array<{
       clientId: string;
       redirectUris: string[];
-      client_name?: string;
-      client_uri?: string;
-      logo_uri?: string;
-      app_approved?: boolean;
       // Optional operator policy: cap how long a grant issued to this client
       // stays active, in seconds. Unset means no AS-imposed expiry, exactly
       // today's behavior. This is deployment policy, not something a client
@@ -203,16 +199,6 @@ export const GdriveStorageConfigSchema = z.object({
   /** Optional Drive API base URL override for local/CI loopback E2E tests. */
   apiBaseUrl: z.url().optional(),
 });
-
-// These links are published on consent screens, not fetched during registration.
-const pdppClientMetadataUrl = z.string().refine((value) => {
-  try {
-    const url = new URL(value);
-    return url.protocol === "https:" && !url.username && !url.password;
-  } catch {
-    return false;
-  }
-}, "Expected an HTTPS URL without credentials");
 
 /**
  * A bare HTTPS origin (no credentials, path, query or fragment), the same
@@ -442,11 +428,6 @@ export const ServerConfigSchema = z.object({
             // Absolute URIs only; the AS additionally enforces https (or
             // loopback http) and exact matching at request time.
             redirectUris: z.array(z.string().min(1)).min(1),
-            // RFC 7591 display metadata recorded by the operator, never by a request.
-            client_name: z.string().trim().min(1).optional(),
-            client_uri: pdppClientMetadataUrl.optional(),
-            logo_uri: pdppClientMetadataUrl.optional(),
-            app_approved: z.boolean().optional(),
             // Bounded well under the Date range limit (~±8.64e15ms, itself
             // below Number.MAX_SAFE_INTEGER) so
             // `Date.now() + grantLifetimeSeconds * 1000` can never overflow

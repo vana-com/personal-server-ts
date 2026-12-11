@@ -493,7 +493,6 @@ export function initializePdppAuthStore(
   options: {
     anchor?: { path: string; io: AnchorIo };
     pendingJournal?: { path: string; io: PendingJournalIo };
-    now?: () => Date;
     /**
      * 32-byte key deriving pairwise identifiers, held by the caller outside
      * the restorable authorization database. Without it, existing pairwise
@@ -592,17 +591,10 @@ export function initializePdppAuthStore(
     options.pendingJournal?.path ?? null,
     options.pendingJournal?.io,
   );
-  const now = options.now ?? (() => new Date());
-  const store = new PdppAuthStore(
-    db,
-    history,
-    journal,
-    now,
-    options.pairwiseKey,
-  );
+  const store = new PdppAuthStore(db, history, journal, options.pairwiseKey);
   // F1/F3: a current history whose anchor lags the database owes an advance,
   // written now (or before the next acknowledgement).
-  history.catchUp(now().toISOString());
+  history.catchUp(new Date().toISOString());
   return store;
 }
 
@@ -629,7 +621,6 @@ export class PdppAuthStore {
     readonly pendingActions: PendingActionJournal = new PendingActionJournal(
       null,
     ),
-    private readonly now: () => Date = () => new Date(),
     private readonly pairwiseKey?: Uint8Array,
   ) {
     if (pairwiseKey !== undefined && pairwiseKey.byteLength !== 32) {
@@ -645,7 +636,7 @@ export class PdppAuthStore {
    * token digests; every advance election; every token digest disabled for
    * lifecycle use; and erasures restored for grants a restore lost.
    */
-  anchorEvidence(now: Date = this.now()): AnchorEvidence {
+  anchorEvidence(now: Date = new Date()): AnchorEvidence {
     const erasures: Record<string, AnchoredErasure> = {};
     const elections: Record<string, AnchoredElection> = {};
     for (const i of this.lifecycle.listInstructions()) {
@@ -711,7 +702,7 @@ export class PdppAuthStore {
    * the caller can acknowledge anything (L1816, L1823). Nested calls join the
    * outer transaction and leave the advance to it.
    */
-  commit<T>(fn: () => T, now: Date = this.now()): T {
+  commit<T>(fn: () => T, now: Date = new Date()): T {
     if (this.db.inTransaction) return fn();
     let result: T;
     try {
@@ -767,7 +758,7 @@ export class PdppAuthStore {
         snapshot.digest,
         JSON.stringify(snapshot),
         document ?? null,
-        this.now().toISOString(),
+        new Date().toISOString(),
       );
     if (result.changes === 0) {
       throw new Error("Declaration revision already has a different digest");
@@ -839,7 +830,7 @@ export class PdppAuthStore {
   pairwiseSubjectId(
     subjectId: string,
     clientId: string,
-    now: Date = this.now(),
+    now: Date = new Date(),
   ): string {
     const existing = this.findPairwiseSubjectId(subjectId, clientId);
     if (existing) return existing;
@@ -878,7 +869,7 @@ export class PdppAuthStore {
     subjectId: string,
     clientId: string,
     instances: readonly string[],
-    now: Date = this.now(),
+    now: Date = new Date(),
   ): Map<string, string> {
     const missing = [...new Set(instances)].filter(
       (i) => this.findInstanceHandle(subjectId, clientId, i) === null,
@@ -1283,7 +1274,7 @@ export class PdppAuthStore {
         input.granteeId,
         input.registeredVersion,
         input.seenVersion ?? input.registeredVersion,
-        (input.now ?? this.now()).toISOString(),
+        (input.now ?? new Date()).toISOString(),
         input.grantId,
       );
     return result.changes > 0;
@@ -1301,7 +1292,7 @@ export class PdppAuthStore {
     entry: string;
     now?: Date;
   }): boolean {
-    const at = (input.now ?? this.now()).toISOString();
+    const at = (input.now ?? new Date()).toISOString();
     const result = this.db
       .prepare(
         `INSERT OR IGNORE INTO pdpp_chain_registrations
@@ -1322,7 +1313,7 @@ export class PdppAuthStore {
   }
 
   /** A bound registration whose chain transaction failed: register again. */
-  markChainPending(grantId: string, now: Date = this.now()): boolean {
+  markChainPending(grantId: string, now: Date = new Date()): boolean {
     const result = this.db
       .prepare(
         `UPDATE pdpp_chain_registrations
@@ -1343,7 +1334,7 @@ export class PdppAuthStore {
    */
   hasLiveClientToken(
     grantId: string,
-    now: Date = this.now(),
+    now: Date = new Date(),
     maxTtlSeconds = 60 * 60,
   ): boolean {
     const rows = this.db
@@ -1363,7 +1354,7 @@ export class PdppAuthStore {
   }
 
   /** The grant ended: its entry must leave the slot. Never goes backwards. */
-  markChainEnding(grantId: string, now: Date = this.now()): boolean {
+  markChainEnding(grantId: string, now: Date = new Date()): boolean {
     const result = this.db
       .prepare(
         `UPDATE pdpp_chain_registrations
@@ -1382,7 +1373,7 @@ export class PdppAuthStore {
     grantId: string,
     version: string,
     kind: "removal" | "revocation",
-    now: Date = this.now(),
+    now: Date = new Date(),
   ): boolean {
     const result = this.db
       .prepare(
@@ -1396,7 +1387,7 @@ export class PdppAuthStore {
   }
 
   /** The entry is off the slot on chain (or was never there). Terminal. */
-  markChainEnded(grantId: string, now: Date = this.now()): boolean {
+  markChainEnded(grantId: string, now: Date = new Date()): boolean {
     const result = this.db
       .prepare(
         `UPDATE pdpp_chain_registrations
@@ -1440,7 +1431,7 @@ export class PdppAuthStore {
    * not remove it: another signer dropped it. Terminal (status 'ended'); the
    * grant is unreadable and is never re-registered automatically.
    */
-  markChainDroppedElsewhere(grantId: string, now: Date = this.now()): boolean {
+  markChainDroppedElsewhere(grantId: string, now: Date = new Date()): boolean {
     const result = this.db
       .prepare(
         `UPDATE pdpp_chain_registrations
@@ -1487,7 +1478,7 @@ export class PdppAuthStore {
    * ending reason `dropped_elsewhere` and no disposition change, so no
    * setting can make it readable again.
    */
-  dropChainEntryElsewhere(grantId: string, now: Date = this.now()): boolean {
+  dropChainEntryElsewhere(grantId: string, now: Date = new Date()): boolean {
     return this.commit(() => {
       const marked = this.markChainDroppedElsewhere(grantId, now);
       if (marked && this.getGrant(grantId))
@@ -1523,7 +1514,7 @@ export class PdppAuthStore {
   }
 
   /** Why the last gateway attempt failed; never the salt or document. */
-  noteChainError(grantId: string, error: string, now: Date = this.now()) {
+  noteChainError(grantId: string, error: string, now: Date = new Date()) {
     this.db
       .prepare(
         `UPDATE pdpp_chain_registrations SET last_error = ?, updated_at = ?
@@ -1646,7 +1637,7 @@ export class PdppAuthStore {
    * revokes, that is the fact worth reporting, and it does not become
    * "expired" later just because the clock passed.
    */
-  grantStatus(stored: StoredGrant, now: Date = this.now()): GrantStatus {
+  grantStatus(stored: StoredGrant, now: Date = new Date()): GrantStatus {
     if (stored.revokedAt) return "revoked";
     if (stored.expiresAt && Date.parse(stored.expiresAt) <= now.getTime()) {
       return "expired";
@@ -1667,7 +1658,7 @@ export class PdppAuthStore {
    */
   revokeGrant(
     grantId: string,
-    now: Date = this.now(),
+    now: Date = new Date(),
     ending: { reason: GrantEndingReason; detail?: string } = {
       reason: "owner_withdrawal",
     },
@@ -1845,7 +1836,7 @@ export class PdppAuthStore {
    * `invalid_grant`. An expired code fails the same way, and a replayed code
    * never issues a second token.
    */
-  consumeAuthCode(code: string, now: Date = this.now()): AuthCodeRecord | null {
+  consumeAuthCode(code: string, now: Date = new Date()): AuthCodeRecord | null {
     const hash = hashToken(code);
     const at = now.toISOString();
     return this.commit((): AuthCodeRecord | null => {
@@ -1910,7 +1901,7 @@ export class PdppAuthStore {
     consumeSingleUse: boolean;
     now?: Date;
   }): boolean {
-    const now = input.now ?? this.now();
+    const now = input.now ?? new Date();
     const at = now.toISOString();
 
     return this.commit((): boolean => {
@@ -2004,7 +1995,7 @@ export class PdppAuthStore {
   insertRefreshToken(
     token: string,
     familyId: string,
-    now: Date = this.now(),
+    now: Date = new Date(),
   ): void {
     this.db
       .prepare(
@@ -2033,7 +2024,7 @@ export class PdppAuthStore {
    */
   rotateRefreshToken(
     presented: string,
-    now: Date = this.now(),
+    now: Date = new Date(),
   ):
     | { ok: true; familyId: string; grantId: string }
     | { ok: false; reason: "unknown" | "reuse_detected" | "family_revoked" } {
@@ -2103,7 +2094,7 @@ export class PdppAuthStore {
   }
 
   /** Revoke one access token. Returns false if unknown or already revoked. */
-  revokeAccessToken(token: string, now: Date = this.now()): boolean {
+  revokeAccessToken(token: string, now: Date = new Date()): boolean {
     return this.commit(() => {
       const result = this.db
         .prepare(
@@ -2193,7 +2184,7 @@ export class PdppAuthStore {
     };
     now?: Date;
   }): string[] {
-    const now = input.now ?? this.now();
+    const now = input.now ?? new Date();
     const at = now.toISOString();
     return this.commit((): string[] => {
       const ended: string[] = [];

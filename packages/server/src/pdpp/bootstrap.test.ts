@@ -125,11 +125,10 @@ function pdppConfig(
   });
 }
 
-async function boot(config: ReturnType<typeof pdppConfig>, now?: () => Date) {
+async function boot(config: ReturnType<typeof pdppConfig>) {
   return createServer(config, {
     serverDir: tempDir,
     dataDir: join(tempDir, "data"),
-    ...(now && { now }),
   });
 }
 
@@ -1017,9 +1016,6 @@ describe("operator per-client grant lifetime policy", () => {
     accessToken: string;
     ownerAccessToken: string;
     grantExpiresAt?: string;
-    sessionExpiresAt: string;
-    expiresIn: number;
-    grantId: string;
   }> {
     const app = ctx!.app;
     const token = await ownerToken(ctx!);
@@ -1047,8 +1043,7 @@ describe("operator per-client grant lifetime policy", () => {
       }),
     });
     expect(authorized.status).toBe(201);
-    const { session_id, expires_at: sessionExpiresAt } =
-      (await authorized.json()) as { session_id: string; expires_at: string };
+    const { session_id } = (await authorized.json()) as { session_id: string };
 
     const reviewed = await app.request(
       `/pdpp/v1/authorize/${session_id}/review`,
@@ -1091,18 +1086,11 @@ describe("operator per-client grant lifetime policy", () => {
       }).toString(),
     });
     expect(tokenResponse.status).toBe(200);
-    const issued = (await tokenResponse.json()) as {
-      access_token: string;
-      expires_in: number;
-      grant_id: string;
-    };
+    const issued = (await tokenResponse.json()) as { access_token: string };
     return {
       accessToken: issued.access_token,
       ownerAccessToken: token,
       grantExpiresAt: review.data.expires_at,
-      sessionExpiresAt,
-      expiresIn: issued.expires_in,
-      grantId: issued.grant_id,
     };
   }
 
@@ -1110,7 +1098,7 @@ describe("operator per-client grant lifetime policy", () => {
   async function introspect(
     ownerAccessToken: string,
     accessToken: string,
-  ): Promise<{ active: boolean; exp?: number }> {
+  ): Promise<{ active: boolean }> {
     const response = await ctx!.app.request("/pdpp/v1/introspect", {
       method: "POST",
       headers: {
@@ -1119,7 +1107,7 @@ describe("operator per-client grant lifetime policy", () => {
       },
       body: new URLSearchParams({ token: accessToken }).toString(),
     });
-    return (await response.json()) as { active: boolean; exp?: number };
+    return (await response.json()) as { active: boolean };
   }
 
   /** Read the known record through the real RS route, as the client would. */
@@ -1192,78 +1180,6 @@ describe("operator per-client grant lifetime policy", () => {
     },
     (GRANT_LIFETIME_SECONDS + 5) * 1000,
   );
-
-  it("uses a host clock for issue, expiry and owner ending at a fixed instant", async () => {
-    await ctx!.cleanup();
-    ctx = undefined;
-    const initial = Date.parse("2090-01-01T00:00:00.000Z");
-    let current = initial;
-    ctx = await boot(
-      pdppConfig(
-        [await writeDeclaration()],
-        [
-          { clientId: ORDINARY_CLIENT, redirectUris: [REDIRECT] },
-          {
-            clientId: SHORT_LIVED_CLIENT,
-            redirectUris: [REDIRECT],
-            grantLifetimeSeconds: GRANT_LIFETIME_SECONDS,
-          },
-        ],
-      ),
-      () => new Date(current),
-    );
-    const ordinary = await issueGrantFor(ORDINARY_CLIENT);
-    const expiring = await issueGrantFor(SHORT_LIVED_CLIENT);
-    expect(Date.parse(expiring.sessionExpiresAt)).toBeGreaterThan(initial);
-    expect(expiring.grantExpiresAt).toBe(
-      new Date(initial + GRANT_LIFETIME_SECONDS * 1000).toISOString(),
-    );
-    expect(expiring.expiresIn).toBe(GRANT_LIFETIME_SECONDS);
-    expect(
-      await introspect(expiring.ownerAccessToken, expiring.accessToken),
-    ).toMatchObject({
-      active: true,
-      exp: initial / 1000 + GRANT_LIFETIME_SECONDS,
-    });
-
-    current += (GRANT_LIFETIME_SECONDS + 1) * 1000;
-    expect(
-      await introspect(expiring.ownerAccessToken, expiring.accessToken),
-    ).toEqual({ active: false });
-    expect(
-      await introspect(ordinary.ownerAccessToken, ordinary.accessToken),
-    ).toMatchObject({ active: true });
-
-    const ended = await ctx.app.request("/pdpp/v1/owner/grants/end", {
-      method: "POST",
-      headers: {
-        authorization: `Bearer ${ordinary.ownerAccessToken}`,
-        "content-type": "application/json",
-      },
-      body: JSON.stringify({
-        action: "revoke",
-        grant_ids: [ordinary.grantId],
-        dispositions: { [ordinary.grantId]: "keep" },
-      }),
-    });
-    expect(ended.status).toBe(200);
-    const grants = await ctx.app.request("/pdpp/v1/grants", {
-      headers: { authorization: `Bearer ${ordinary.ownerAccessToken}` },
-    });
-    expect(grants.status).toBe(200);
-    expect(await grants.json()).toMatchObject({
-      grants: expect.arrayContaining([
-        expect.objectContaining({
-          grant_id: ordinary.grantId,
-          issued_at: new Date(initial).toISOString(),
-          lifecycle: expect.objectContaining({
-            ended_at: new Date(current).toISOString(),
-            read_state: "revoked",
-          }),
-        }),
-      ]),
-    });
-  });
 });
 
 describe("pdpp.accessTokenTtlSeconds on a bootstrapped server", () => {
