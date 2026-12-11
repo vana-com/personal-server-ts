@@ -200,8 +200,8 @@ type OwnerSortRead = OwnerListSort["owner"]["asc"];
 
 /**
  * Two declaration revisions of one new stream, with the witnesses written and a grant issued between them: the first
- * revision declares `prior_at` as the cursor field, the second `current_at`. The client grant is issued under the first
- * revision, so it keeps the prior sort field; the owner's three list captures are made after the second. Every row goes
+ * revision declares `prior_at` as the cursor field, the second `current_at`. One client grant per connection is issued under
+ * the first revision, so each keeps the prior sort field; the owner's three list captures are made after the second. Every row goes
  * through the owner ingest route and every revision through the operator route. Undefined when any step is refused.
  *
  * The disposable server restarts after each accepted revision (vana-ps-disposable.ts), so the case must run there only.
@@ -258,9 +258,15 @@ export function vanaOwnerListSortFixture(kit: VanaSeedKit, config: OwnerListSort
         return undefined;
       }
     }
-    const client = await kit.issueClient(owner, pair, ["id", "prior_at", "current_at"], [], { name: OWNER_SORT_STREAM });
-    const handles = [client?.handleOf.get(pair[0]!.id), client?.handleOf.get(pair[1]!.id)];
-    if (!(client && handles[0] && handles[1])) {
+    // One grant per connection: the server refuses a stream that lists more than one (`unsupported_instance_fan_in`,
+    // approval.ts:515-523), and Core 1184 and 1398 do not oblige it to issue one. Both are issued under the first revision.
+    const clients = [];
+    for (const instance of pair) {
+      // biome-ignore lint/performance/noAwaitInLoops: one grant at a time
+      clients.push(await kit.issueClient(owner, [instance], ["id", "prior_at", "current_at"], [], { name: OWNER_SORT_STREAM }));
+    }
+    const handles = [clients[0]?.handleOf.get(pair[0]!.id), clients[1]?.handleOf.get(pair[1]!.id)];
+    if (!(clients[0] && clients[1] && handles[0] && handles[1])) {
       return undefined;
     }
     const currentVersion = await publish("current_at");
@@ -268,14 +274,19 @@ export function vanaOwnerListSortFixture(kit: VanaSeedKit, config: OwnerListSort
     if (!after) {
       return undefined;
     }
-    const clientAsc = await list(client.accessToken, "asc", client.grantId);
+    const clientReads = [await list(clients[0].accessToken, "asc", clients[0].grantId), await list(clients[1].accessToken, "asc", clients[1].grantId)];
     const ownerAsc = await list(after, "asc");
     const ownerDesc = await list(after, "desc");
-    if (!(clientAsc && ownerAsc && ownerDesc)) {
+    if (!(clientReads[0] && clientReads[1] && ownerAsc && ownerDesc)) {
       return undefined;
     }
     return {
-      client: { grant: client.grant, asc: clientAsc },
+      client: {
+        grants: [
+          { grant: clients[0].grant, asc: clientReads[0] },
+          { grant: clients[1].grant, asc: clientReads[1] },
+        ],
+      },
       currentDeclaration: {
         sourceId: VANA_SEED_SOURCE_ID,
         version: currentVersion!,

@@ -360,11 +360,20 @@ type RevisionTerms = NonNullable<Extract<OwnerSelectionResult, { readonly review
  * bound from the declaration fixture, the request or a default.
  */
 export function servedSelectionRevision(review: Json, digest: string): RevisionTerms | undefined {
+  if (!rows(object(review.data).streams).some((stream) => Object.hasOwn(object(stream), "time_constraint"))) return undefined;
+  return servedApprovedTerms(review, digest);
+}
+
+/**
+ * The terms of the review the owner approved, as that review served them, for the digest the approval carried. The product
+ * keeps one object for the final approval artifact and the review revision: the review whose `review_digest` the approval
+ * names. So the artifact and the revision are both this read, bound to the approved digest and to nothing else.
+ */
+export function servedApprovedTerms(review: Json, digest: string): RevisionTerms | undefined {
   if (!digest || review.review_digest !== digest) return undefined;
   const data = object(review.data);
   const expiresAt = text(data.expires_at);
   const streams = rows(data.streams).map(object);
-  if (!streams.some((stream) => Object.hasOwn(stream, "time_constraint"))) return undefined;
   const received = [];
   for (const stream of streams) {
     const name = text(stream.name);
@@ -421,6 +430,59 @@ function noteReviewedVersion(review: Json): void {
   const digest = text(review.review_digest);
   const version = text(object(review.data).source_declaration_version) ?? text(review.source_declaration_version);
   if (digest !== undefined && version !== undefined) reviewedVersions.set(digest, version);
+}
+
+/** The review a result's owner approves, as the product served it (the JSON that carries its `review_digest`). */
+const servedReviews = new WeakMap<AuthorizationReview, Json>();
+
+/**
+ * What the retained consent record kept for one approval: the owner's read of that record for the grant this run's token
+ * exchange issued (GET /pdpp/v1/owner/grants/consent). Null when the owner's routes answer no record for the grant.
+ */
+async function readRetainedEvidence(
+  config: VanaFamilyConfig,
+  http: Fetch,
+  target: { readonly grantId: string; readonly sourceId: string }
+): Promise<Json | null> {
+  const headers = { authorization: `Bearer ${await ownerBearer(config, http, target.sourceId)}` };
+  const read = await http(`${config.baseUrl}/pdpp/v1/owner/grants/consent?grant_id=${encodeURIComponent(target.grantId)}`, { headers });
+  if (!read.ok) return null;
+  const evidence = object(await read.json().catch(() => undefined)).evidence;
+  return typeof evidence === "object" && evidence !== null && !Array.isArray(evidence) ? (evidence as Json) : null;
+}
+
+/**
+ * The persisted consent evidence as terms, for the approval whose digest is `approvedDigest`. The record keeps the digest the
+ * approval bound (a hash over the decision fields: streams with their fields and instances, purpose, retention, expiry,
+ * client) and, per stream, the required floor and the time window; it keeps no copy of the other members. So its terms are
+ * the approved review's own, admitted only when the record's digest is that approval's digest, with the floor and time window
+ * taken from the record's stored members. A record bound to another digest returns terms that carry nothing of the approval,
+ * so the suite reads them as changed.
+ */
+export function retainedTermsOf(evidence: Json, approvedDigest: string, approved: RevisionTerms): RevisionTerms {
+  if (evidence.review_digest !== approvedDigest) return { streams: [] };
+  const stored = rows(evidence.streams).map(object);
+  const streams = rows(approved.streams).map(object).map((row) => {
+    const kept = stored.find((entry) => entry.name === row.name);
+    const window = object(kept?.time_window);
+    const { time_constraint, ...rest } = row;
+    const reviewed = object(time_constraint);
+    return {
+      ...rest,
+      required_fields: rows(kept?.required_fields).map(String),
+      ...(Object.keys(reviewed).length > 0 && (window.since !== undefined || window.until !== undefined)
+        ? {
+            time_constraint: {
+              field: reviewed.field,
+              type: text(window.type) ?? reviewed.type,
+              ...(text(window.since) ? { since: String(window.since) } : {}),
+              ...(text(window.until) ? { until: String(window.until) } : {}),
+            },
+          }
+        : {}),
+    };
+  });
+  return { ...approved, streams };
 }
 
 // null denotes a timed response without usable revision evidence. Keep it
@@ -652,6 +714,7 @@ function jsonOwnerReview(config: VanaFamilyConfig, http: Fetch, sessions: Sessio
     };
     noteReviewedVersion(review);
     rememberSelectionRevision(result, review);
+    servedReviews.set(result, review);
     return result;
   };
 }
@@ -703,6 +766,9 @@ interface ApprovedPageReview {
   readonly shown: AuthorizationReviewTerms;
   /** Undefined when the approved review carries no time bound; null when it is timed but its revision is not usable evidence. */
   readonly revisionTerms: RevisionTerms | null | undefined;
+  /** The review the page fetched and approved at the owner's click, and the digest that approval carried. */
+  readonly served: Json;
+  readonly digest: string;
 }
 const approvedPageReviews = new WeakMap<AuthorizationReview, () => ApprovedPageReview | undefined>();
 
@@ -896,6 +962,7 @@ function ownerReviewOrReturn(
     }
     noteReviewedVersion(pageReview);
     rememberSelectionRevision(pageReviewResult, pageReview);
+    servedReviews.set(pageReviewResult, pageReview);
     ownerPageReviews.set(pageReviewResult, shownByPage);
     approvedPageReviews.set(pageReviewResult, () => {
       const envelope = shownByPage.approvedEnvelope;
@@ -907,6 +974,8 @@ function ownerReviewOrReturn(
       return {
         shown: { ...approvedTerms, ...fromPage },
         revisionTerms: timedApproved ? (servedSelectionRevision(approved, approvedDigest) ?? null) : undefined,
+        served: approved,
+        digest: approvedDigest,
       };
     });
     return pageReviewResult;
@@ -944,6 +1013,46 @@ async function readRetainedDisplay(
     const { id, value, language } = object(entry);
     return typeof id === "string" && typeof value === "string" ? [{ member: id, language: typeof language === "string" ? language : null, text: value }] : [];
   });
+}
+
+/**
+ * Every grant the owner's own grant listing (GET /pdpp/v1/grants) shows for one client, whatever its status, as
+ * `{grant_id, streams}` rows. Null when the owner's route does not answer a listing.
+ */
+async function ownerGrantRows(
+  config: VanaFamilyConfig,
+  http: Fetch,
+  clientId: string,
+  sourceId: string
+): Promise<readonly Json[] | null> {
+  const headers = { authorization: `Bearer ${await ownerBearer(config, http, sourceId)}` };
+  const listed = await http(`${config.baseUrl}/pdpp/v1/grants?client_id=${encodeURIComponent(clientId)}`, { headers });
+  if (!listed.ok) return null;
+  const grants = object(await listed.json().catch(() => undefined)).grants;
+  return Array.isArray(grants) ? grants.map(object) : null;
+}
+
+/**
+ * The grants one transaction issued, as the owner's own grant listing shows them: each grant of the client that the
+ * listing did not hold when the session opened. The product writes a grant and its authorization code in one step at
+ * the owner's approval, so a grant that appears and is not the one the token answer returned was issued some other
+ * time in the transaction and is reported as a temporary one. Null when the listing was not read both times.
+ */
+function observedIssuance(
+  before: readonly Json[] | null,
+  after: readonly Json[] | null,
+  finalGrant: unknown
+): SelectionDecision["issuance"] | null {
+  const finalId = text(object(finalGrant).grant_id);
+  if (before === null || after === null || finalId === undefined) return null;
+  const known = new Set(before.map((row) => text(row.grant_id)));
+  const added = after.filter((row) => !known.has(text(row.grant_id)));
+  if (!added.some((row) => text(row.grant_id) === finalId)) return null;
+  return added.map((row) =>
+    text(row.grant_id) === finalId
+      ? { phase: "approved" as const, grant: finalGrant }
+      : { phase: "choices-unresolved" as const, grant: { grant_id: row.grant_id, streams: row.streams } }
+  );
 }
 
 async function ownerBearer(config: VanaFamilyConfig, http: Fetch, sourceId: string = config.sourceId): Promise<string> {
@@ -1225,13 +1334,6 @@ function authorizationFamily(
     document !== null &&
     "source_id" in document &&
     snapshot.source_id !== document.source_id;
-  const notRead = async (): Promise<never> => {
-    await Promise.resolve();
-    throw stop.control(
-      "declarations.read",
-      "Exact retained declaration read-back (the server retains a snapshot but publishes no route that returns the accepted document)"
-    );
-  };
   // The declaration as a test input only: the launcher's own copy of the fixture source's document, which names its
   // presets and views. It is not something the product served back and never stands in for `declarations.read`.
   // Spread so the kit still typechecks against a suite that predates the `input` member.
@@ -1438,7 +1540,6 @@ function authorizationFamily(
               });
             }),
             read: vanaDeclarationReader({ ...config, http }),
-            fetch: notRead,
             ...declarationInput,
           },
         }
@@ -1681,6 +1782,8 @@ export function vanaSelectionFixture(
         if (opened.status !== 201 || typeof sessionId !== "string") {
           return { outcome };
         }
+        // The owner's grant listing as the session opened: a grant added after this was issued in this transaction.
+        const grantsBefore = await ownerGrantRows(config, http, askedClientId, FIXTURE.source).catch(() => null);
         // `choose` stops the case when the owner's choice would have to untick a control the page locks; `chooseOrLocked`
         // answers with those controls instead, for a case that decides what a locked control means. `chooseRouted` sends a
         // choice the page cannot offer (its own min/max bounds or lock) to the server's JSON owner route, so the server's
@@ -1826,6 +1929,21 @@ export function vanaSelectionFixture(
                       Object.assign(out, { artifact: requester.artifact });
                     }
                   }
+                  // The approved review, read back by the digest the approval carried, is both the final approval artifact and the
+                  // review revision (the product keeps one object for the two). The persisted consent evidence is read through the
+                  // owner's route for THIS approval's grant. Nothing here reads another approval of the client.
+                  const issuedGrantId = (tokenBody as { authorization_details?: { grant?: { grant_id?: unknown } }[] } | undefined)?.authorization_details?.[0]?.grant?.grant_id;
+                  const approvedDigest = approvedByPage?.digest ?? review.revision;
+                  const approvedTerms = tokenOutcome.status === 200 ? servedApprovedTerms(approvedByPage?.served ?? servedReviews.get(review) ?? {}, approvedDigest) : undefined;
+                  if (approvedTerms) {
+                    if (!("artifact" in out)) Object.assign(out, { artifact: approvedTerms });
+                    if (!("revision" in out)) Object.assign(out, { revision: approvedTerms });
+                  }
+                  const retainedEvidence =
+                    approvedTerms && typeof issuedGrantId === "string"
+                      ? await readRetainedEvidence(config, http, { grantId: issuedGrantId, sourceId: FIXTURE.source })
+                      : null;
+                  const retained = approvedTerms && retainedEvidence ? retainedTermsOf(retainedEvidence, approvedDigest, approvedTerms) : undefined;
                   const instanceBindings = await introspectedBindings(askedClientId, tokenBody);
                   // The retained display text, for a review that had an earlier step to compare it with.
                   const approvedGrant = (tokenBody as { authorization_details?: { grant?: { grant_id?: unknown } }[] } | undefined)?.authorization_details?.[0]?.grant?.grant_id;
@@ -1854,9 +1972,18 @@ export function vanaSelectionFixture(
                           });
                         }
                       : undefined;
+                  const issuance = tokenOutcome.status === 200
+                    ? observedIssuance(
+                        grantsBefore,
+                        await ownerGrantRows(config, http, askedClientId, FIXTURE.source).catch(() => null),
+                        (tokenBody as { authorization_details?: { grant?: unknown }[] } | undefined)?.authorization_details?.[0]?.grant
+                      )
+                    : null;
                   return {
                     outcome: tokenOutcome,
+                    ...(retained ? { retained } : {}),
                     ...(retainedDisplay ? { retainedDisplay } : {}),
+                    ...(issuance ? { issuance } : {}),
                     ...(instanceBindings.length > 0 ? { instanceBindings } : {}),
                     ...(refresh ? { refresh } : {}),
                   };

@@ -66,7 +66,11 @@ export const VANA_FIELD_REFUSAL_STREAM = "field_refusal";
 const GRANTED_FIELD = "pdpp_fixture_granted_field";
 export const DENIED_FIELDS = ["pdpp_fixture_denied_alpha", "pdpp_fixture_denied_beta"] as const;
 
-export function refusalDeclaration(version: string, withFirstDenied: boolean): Json {
+/** The stream the withdrawn declaration declares in place of the fixture stream. */
+const WITHDRAWN_PLACEHOLDER_STREAM = "pdpp_fixture_other_stream";
+
+/** `withdrawn`: the declaration no longer declares the fixture stream (it declares a placeholder stream instead). */
+export function refusalDeclaration(version: string, withFirstDenied: boolean, withdrawn = false): Json {
   const fields = [GRANTED_FIELD, ...(withFirstDenied ? [DENIED_FIELDS[0]] : []), DENIED_FIELDS[1]];
   return {
     protocol_version: "0.1.0",
@@ -76,9 +80,9 @@ export function refusalDeclaration(version: string, withFirstDenied: boolean): J
     display: { name: "Conformance field-refusal fixture" },
     streams: [
       {
-        name: VANA_FIELD_REFUSAL_STREAM,
+        name: withdrawn ? WITHDRAWN_PLACEHOLDER_STREAM : VANA_FIELD_REFUSAL_STREAM,
         description: "One record with a granted field and two ungranted fixture fields.",
-        display: { label: VANA_FIELD_REFUSAL_STREAM },
+        display: { label: withdrawn ? WITHDRAWN_PLACEHOLDER_STREAM : VANA_FIELD_REFUSAL_STREAM },
         semantics: "mutable_state",
         schema: {
           $schema: SCHEMA_DIALECT,
@@ -395,6 +399,24 @@ export function vanaFieldRefusalFixture(config: VanaBlobHttpConfig, http: Fetch 
       const stream = review.streams.map(object).find(({ name }) => name === VANA_FIELD_REFUSAL_STREAM);
       return stream && Array.isArray(stream.fields) ? strings(stream.fields) : null;
     };
+    /**
+     * Publish the declaration without the fixture stream (or the full one again) through the operator route, and read
+     * back the stream names the product says it now retains for the source (the route's own answer).
+     */
+    const withdrawStream = async (withdrawn: boolean): Promise<readonly string[] | null> => {
+      if (!config.operatorToken) {
+        return null;
+      }
+      version += 1;
+      const label = `blobhttp-${withdrawn ? "withdraw" : "restore"}-${crypto.randomUUID()}-${version}`;
+      const published = await http(`${base}/pdpp/declarations`, {
+        method: "POST",
+        headers: { authorization: `Bearer ${config.operatorToken}`, "content-type": "application/json" },
+        body: JSON.stringify(refusalDeclaration(label, true, withdrawn)),
+      });
+      const body = object(await published.json().catch(() => undefined));
+      return published.status === 200 && body.version === label && Array.isArray(body.streams) ? strings(body.streams) : null;
+    };
     return {
       deniedFields: [DENIED_FIELDS[0], DENIED_FIELDS[1]],
       frozenFields: strings(grantedStream.fields),
@@ -405,6 +427,7 @@ export function vanaFieldRefusalFixture(config: VanaBlobHttpConfig, http: Fetch 
       recordId,
       stageSchema,
       stream: VANA_FIELD_REFUSAL_STREAM,
+      withdrawStream,
     };
   };
 }

@@ -56,10 +56,19 @@ export function isOtherOwnersCredential(input: {
 
 type Fetch = typeof fetch;
 
+/** The stream the second server's seeding fills first (seedSpotifyRecords writes top_artists). */
+export const SECOND_OWNER_STREAM = "top_artists";
+
 /** What the second owner's server holds once it is started: its owner's bearer and the records that owner reads. */
 export interface SecondOwner {
+  /** The second server's origin. */
+  readonly baseUrl: string;
   /** An owner bearer the second server issued to its own owner. */
   readonly token: string;
+  /** The stream `recordIds` reads by default: one the second server's seeding fills. */
+  readonly stream: string;
+  /** The second server's own RFC 7662 introspection of a bearer, asked with its owner's bearer. */
+  readonly introspect: (bearer: string) => Promise<Json>;
   /** The ids of the records the second owner reads in each stream, as that owner's own read listed them. */
   readonly recordIds: (stream: string) => Promise<readonly string[] | null>;
 }
@@ -94,7 +103,16 @@ export function vanaSecondOwnerServer(options: {
         const ids = rows.flatMap((row) => (typeof row?.id === "string" ? [row.id] : []));
         return reply.status === 200 && ids.length > 0 ? ids : null;
       };
-      return { proc, owner: { token, recordIds: idsIn } };
+      const introspect = async (bearer: string): Promise<Json> => {
+        const reply = await http(`${proc.baseUrl}/pdpp/v1/introspect`, {
+          method: "POST",
+          headers: { authorization: `Bearer ${token}`, "content-type": "application/x-www-form-urlencoded" },
+          body: new URLSearchParams({ token: bearer }).toString(),
+        });
+        const body = (await reply.json().catch(() => undefined)) as Json | undefined;
+        return reply.status === 200 && body !== undefined && typeof body === "object" ? body : {};
+      };
+      return { proc, owner: { baseUrl: proc.baseUrl, token, stream: SECOND_OWNER_STREAM, introspect, recordIds: idsIn } };
     } catch (error) {
       await proc.close();
       throw error;

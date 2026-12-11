@@ -62,19 +62,19 @@ test("owner sort publishes prior then current cursor revisions and returns the t
     frozen: () => ({}),
     issued: ({ accessToken, grantId, grant }) => ({ accessToken, grantId, rawGrant: grant, streams: [] }),
     issueClient: async (_owner, instances, fields, _extra, main) => {
-      assert.deepEqual(instances.map(({ id }) => id), ["conn-1", "conn-2"]);
+      // One grant per connection: the server refuses a grant that lists two connections of one stream.
+      assert.equal(instances.length, 1);
       assert.deepEqual(fields, ["id", "prior_at", "current_at"]);
       assert.equal(main?.name, "sort_witnesses");
+      const [instance] = instances;
+      const handle = instance?.id === "conn-1" ? "client-1" : "client-2";
       return {
-        accessToken: "fixture-client",
-        grantId: "fixture-grant",
+        accessToken: `fixture-client-${handle}`,
+        grantId: `fixture-grant-${handle}`,
         grant: { streams: [] },
         handles: [],
         tokenResponse: {},
-        handleOf: new Map([
-          ["conn-1", "client-1"],
-          ["conn-2", "client-2"],
-        ]),
+        handleOf: new Map([[instance!.id, handle]]),
       };
     },
   };
@@ -103,13 +103,18 @@ test("owner sort publishes prior then current cursor revisions and returns the t
   );
   assert.deepEqual(ingested[0]?.ids.sort(), ["b", "c", "e"].sort());
   assert.deepEqual(ingested[1]?.ids.sort(), ["a", "d", "f"].sort());
-  assert.equal(reads.length, 3, "one client read and two owner reads");
+  assert.equal(reads.length, 4, "two client reads (one per connection) and two owner reads");
   assert.equal(fixture?.priorDeclaration.version, published[0]?.version);
   assert.equal(fixture?.currentDeclaration.version, published[1]?.version);
   assert.equal(fixture?.currentDeclaration.cursorField, "current_at");
   assert.equal(fixture?.owner.asc.query?.order, "asc");
   assert.equal(fixture?.owner.desc.query?.order, "desc");
-  assert.equal(fixture?.client.asc.clientRecordScope?.grantId, "fixture-grant");
+  const client = fixture?.client;
+  assert.ok(client && "grants" in client);
+  assert.deepEqual(
+    client.grants.map(({ asc }) => asc.clientRecordScope?.grantId),
+    ["fixture-grant-client-1", "fixture-grant-client-2"]
+  );
   assert.deepEqual(fixture?.instances, [
     { owner: "conn-1", client: "client-1" },
     { owner: "conn-2", client: "client-2" },

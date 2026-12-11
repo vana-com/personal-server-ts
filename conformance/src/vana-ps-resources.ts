@@ -35,7 +35,7 @@ import {
   stop,
 } from "@pdpp/conformance-suite";
 import { submitDeclarationDocumentTo } from "./vana-s-held6.ts";
-import { vanaTimeRevision } from "./vana-ps-decl-ops.ts";
+import { vanaStreamWithdrawal, vanaTimeRevision } from "./vana-ps-decl-ops.ts";
 import { type DisposableResources, mintNarrowOwner, WRVA_EQUIVALENT_VIEW } from "./vana-wrva.ts";
 import { W4_OWNER_VIEW, vanaViewRevision, w4OwnerViews } from "./vana-w4-build-a.ts";
 import { vanaOwnerOrder, vanaOwnerQueryViews } from "./vana-ps-owner-query.ts";
@@ -43,6 +43,7 @@ import { type OwnerBlobScope, vanaOwnerBlobScope } from "./vana-s-rsread.ts";
 import { type CrossSourceReference, vanaCrossSourceReference } from "./vana-s-secsrc.ts";
 import { vanaOpenFailureProbe } from "./vana-ps-failure-probes.ts";
 import { disposableAt } from "./vana-ps-operator-log.ts";
+import { wholeStoreAt } from "./vana-ps-whole-store.ts";
 import { vanaResourceIntrospection } from "./vana-ps-resources-b6.ts";
 import { vanaSubjectIdForGrant } from "./vana-ps-subject-binding.ts";
 import { requireOwnerToken, writeQuery } from "./vana-ps-owner.ts";
@@ -332,7 +333,8 @@ export function vanaResources(config: VanaResourcesConfig, http: Fetch = fetch):
 
   const authorize = async (
     streams: readonly Json[],
-    bearer: string
+    bearer: string,
+    selectionPreset?: string
   ): Promise<{ readonly sessionId: string }> => {
     const request = { method: "POST", url: `${base}/pdpp/v1/authorize` };
     const code_challenge = await s256(PKCE_VERIFIER);
@@ -354,7 +356,7 @@ export function vanaResources(config: VanaResourcesConfig, http: Fetch = fetch):
                 source: { id: sourceId },
                 purpose_code: config.purposeCode,
                 access_mode: "continuous",
-                streams,
+                ...(selectionPreset === undefined ? { streams } : { selection_preset: selectionPreset }),
               },
             ],
           }),
@@ -532,8 +534,16 @@ export function vanaResources(config: VanaResourcesConfig, http: Fetch = fetch):
       )
     : undefined;
 
+  const presetSelections = new Map<string, readonly ResourceStreamSelection[]>();
   const viewRevision = config.operatorToken
     ? vanaViewRevision(
+        { baseUrl: base, http, operatorToken: config.operatorToken },
+        () => vanaResourcesDeclaration(sourceId)
+      )
+    : undefined;
+
+  const streamWithdrawal = config.operatorToken
+    ? vanaStreamWithdrawal(
         { baseUrl: base, http, operatorToken: config.operatorToken },
         () => vanaResourcesDeclaration(sourceId)
       )
@@ -545,7 +555,9 @@ export function vanaResources(config: VanaResourcesConfig, http: Fetch = fetch):
     acknowledgedSeed.clear();
     // A time revision the previous case published is undone first, so this case reads the boot declaration.
     await timeRevision?.restore();
+    presetSelections.clear();
     await viewRevision?.restore();
+    await streamWithdrawal?.restore();
     await freshOwner();
     const seeded = need(data, "The fixture seeded");
     const secondRecord = seeded
@@ -684,10 +696,13 @@ export function vanaResources(config: VanaResourcesConfig, http: Fetch = fetch):
     return { token: response.access_token, response, status: exchanged.status };
   };
 
-  const grant = async (selections: readonly ResourceStreamSelection[]): Promise<ResourceGrant> => {
+  const grant = async (
+    selections: readonly ResourceStreamSelection[],
+    selectionPreset?: string
+  ): Promise<ResourceGrant> => {
     const bearer = need(owner, "An owner bearer");
     const streams = requestedStreams(selections);
-    const session = await authorize(streams, bearer);
+    const session = await authorize(streams, bearer, selectionPreset);
     const reviewResult = await review(session.sessionId, bearer);
     const reviewed = reviewResult.artifact;
     const mismatch = reviewShowsSelection(reviewed, streams);
@@ -978,6 +993,7 @@ export function vanaResources(config: VanaResourcesConfig, http: Fetch = fetch):
   // RS-20b history-loss operation, which this server has no ordinary route for, so it stops with that reason.
   const openSyncHistory = async () => {
     const seeded = need(data, "The fixture seeded");
+    const whole = wholeStoreAt(base);
     const stored = [seeded.cast.instances.first, seeded.cast.instances.second];
     const rows = seeded.initialRecords().filter(({ instance_id }) => stored.includes(instance_id));
     return {
@@ -1016,12 +1032,17 @@ export function vanaResources(config: VanaResourcesConfig, http: Fetch = fetch):
       },
       now: () => Date.now() / 1000,
       retentionSeconds: Number.POSITIVE_INFINITY,
+      // History loss is the operator's whole-store restore on a throwaway server (vana-ps-whole-store.ts); the measured server has none.
+      ...(whole ? { wholeStore: whole } : {}),
     };
   };
 
   // departure pending: openRecordReads needs a controlled clock for comparable cursor reads (RS-21c)
   const family: { -readonly [K in keyof ResourcesFamily]: ResourcesFamily[K] } = {
     kind: "resources",
+    // One owner per server: the owner is the wallet the server is started with (packages/server/src/pdpp/bootstrap.ts:263,
+    // 301-325) and no route adds a second to a running server.
+    ownerSubjects: "single",
     limits: VANA_RESOURCES_LIMITS,
     // The server's store lives across cases, so each case starts from the seeded fixture. A grant never reseeds:
     // a case that writes and then asks for a grant reads its own writes.
@@ -1079,6 +1100,18 @@ export function vanaResources(config: VanaResourcesConfig, http: Fetch = fetch):
     }),
     submitRecord,
     ...(timeRevision ? { publishTimeRevision: timeRevision.publish } : {}),
+    ...(timeRevision && config.disposable
+      ? {
+          publishPreset: async (name: string, streams: readonly ResourceStreamSelection[]) => {
+            await timeRevision.publishPreset(name, streams);
+            presetSelections.clear();
+            presetSelections.set(name, structuredClone(streams));
+          },
+          grantFromPreset: (name: string) =>
+            grant(need(presetSelections.get(name), "An acknowledged preset publication"), name),
+        }
+      : {}),
+    ...(streamWithdrawal ? { withdrawStream: streamWithdrawal.withdraw } : {}),
     get fixture() {
       const seeded = need(data, "The fixture seeded");
       const ownerExportRecords = vanaOwnerExportRecords(
