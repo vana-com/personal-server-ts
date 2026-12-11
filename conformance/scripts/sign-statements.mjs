@@ -6,7 +6,7 @@
 //
 //   conformance/sign-statements.sh --run RUNDIR [--run RUNDIR ...] [--dry-run] [--accept-all]
 //       [--suite DIR] [--slots DIR] [--out DIR] [--config-dir DIR] [--key FILE] [--days N]
-//       [--party-id ID --signer-name NAME --signer-title TITLE --signer-org ORG]
+//       [--report FILE] [--party-id NAME --signer-name NAME --signer-title TITLE --signer-org ORG]
 //
 // A run writes RUNDIR/subject-pins.json (scripts/subject-pins.mjs): the SHA-256 of the Personal Server build, the Account
 // build and the configuration it executed. This command signs for exactly those pins; nobody types a digest.
@@ -15,6 +15,17 @@
 // it at signing). A named responsible person signs for it: the trust root lists the person as the signer
 // ("Name, Title, Organisation") and maps that name to the organisation through its `principals` table, which is how the
 // suite binds a signer to the assessed party. The signer is never the party itself.
+//
+// The subject's identity. The suite binds a statement to the assessed subject by one value: the report's subject.id (a SHA-256
+// of the target label the run measured, the same in every shard and every run of this target). The signed subject.json must carry
+// it as party.id, and the trust root must map the signer to it (`principals`), or the suite's admissions check covers no slot
+// (admissions.ts screenedSlots). So the party id signed is read from the run's report (--report FILE, the joined report of the run:
+// <run>.page.json.private.json, found beside the shard dirs when it exists; otherwise the shards' assessment.json) and never typed.
+// The organisation's name ("Vana Foundation") is what you confirm and what is printed; it is not the signed id.
+//
+// Screening. The signed statements are screened with the suite against that joined report, so a slot whose real evidence is an
+// observed pass plus a statement residue is accepted as the report will say. Without a report, the screening is the older plan of
+// the named records, which refuses such slots.
 //
 // Key. An Ed25519 key is created on first use in the config directory (default ~/.config/pdpp-conformance), mode 0600, and
 // reused after. The private half is never printed, logged, copied or written anywhere else, and the command refuses a key
@@ -563,6 +574,37 @@ function readPins(runDirs) {
   return { pins };
 }
 
+/**
+ * The joined report of the run and the subject id it records. `--report FILE`, else RUNS/NAME.page.json.private.json beside shard dirs
+ * `NAME-s<N>/run` when that file exists. The subject id is the report's; without a report, the shards' assessment.json (all agree).
+ */
+function readRunSubject(runDirs, options) {
+  let reportFile = options.report === undefined ? undefined : resolve(options.report);
+  if (reportFile === undefined) {
+    const names = new Set(runDirs.map((dir) => /^(.*)-s\d+$/u.exec(basename(dirname(dir)))?.[1] ?? null));
+    const [name] = [...names];
+    if (names.size === 1 && name !== null) {
+      const candidate = join(dirname(dirname(runDirs[0])), `${name}.page.json.private.json`);
+      if (existsSync(candidate)) reportFile = candidate;
+    }
+  } else if (!existsSync(reportFile)) {
+    throw new UsageError(`No report at ${reportFile}.`);
+  }
+  const report = reportFile === undefined ? undefined : readJson(reportFile);
+  const ids = new Set();
+  for (const dir of runDirs) {
+    const file = join(dir, "assessment.json");
+    const id = existsSync(file) ? readJson(file).subject?.id : undefined;
+    if (typeof id === "string" && id.length > 0) ids.add(id);
+  }
+  if (ids.size > 1) throw new UsageError(`The runs record different subject ids (${[...ids].join(", ")}). Sign for one subject at a time.`);
+  const subjectId = report?.subject?.id ?? [...ids][0];
+  if (report && ids.size === 1 && report.subject?.id !== [...ids][0]) {
+    throw new UsageError(`The report ${reportFile} names subject ${report.subject?.id}, the run's assessment.json names ${[...ids][0]}.`);
+  }
+  return { reportFile, report, subjectId: typeof subjectId === "string" && subjectId.length > 0 ? subjectId : undefined };
+}
+
 function describeChange(oldPins, newPins) {
   if (!oldPins) return "the pins it was signed for are not on file";
   const names = { personalServer: "the Personal Server build", account: "the Account build", config: "the configuration" };
@@ -593,6 +635,7 @@ export async function main(argv, io = {}) {
       now: { type: "string" },
       "dry-run": { type: "boolean" },
       "accept-all": { type: "boolean" },
+      report: { type: "string" },
       "party-id": { type: "string" },
       "signer-name": { type: "string" },
       "signer-title": { type: "string" },
@@ -610,6 +653,7 @@ export async function main(argv, io = {}) {
 
   // 1. The pins the run wrote. Several runs (shards) must agree.
   const { pins } = readPins(runDirs);
+  const runSubject = readRunSubject(runDirs, options);
 
   const suiteDir = resolveSuite(options, env, runDirs);
   const load = loadSuite(suiteDir);
@@ -686,7 +730,8 @@ export async function main(argv, io = {}) {
 
     // 4. Review. Items signed before for other pins whose shown text and evidence are byte-identical are offered for one
     // confirmation; everything else (changed or new) is shown one at a time.
-    const carry = voided?.partyId === identity.partyId;
+    const subjectPartyId = runSubject.subjectId ?? identity.partyId;
+    const carry = voided?.partyId === subjectPartyId;
     const unchanged = carry ? slots.filter((slot) => sameShown(earlier.statements.get(statementKey(slot)), shownStatement(slot))) : [];
     const unchangedDeclarations = carry ? declarations.filter((item) => sameShown(earlier.declarations.get(item.feature), shownDeclaration(item))) : [];
     const accepted = [];
@@ -710,7 +755,7 @@ export async function main(argv, io = {}) {
             `${accepted.length} statement(s) accepted: ${accepted.flatMap(({ requirementIds }) => requirementIds).join(", ") || "none"}\n` +
             `${acceptedDeclarations.length} declaration item(s) accepted: ${acceptedDeclarations.map(({ feature }) => feature).join(", ") || "none"}\n` +
             `${resigned > 0 ? `${resigned} of them are unchanged items re-signed for the new pins.\n` : ""}` +
-            `You sign as ${identity.signer} for ${identity.partyId}, for these pins, ${days} days.\n`,
+            `You sign as ${identity.signer} for ${identity.partyId} (subject ${subjectPartyId}), for these pins, ${days} days.\n`,
         );
         if ((await keyboard.key("Sign them? [y] yes  [n] no: ", ["y", "n"])) !== "y") {
           out.write("Nothing was signed.\n");
@@ -764,7 +809,7 @@ export async function main(argv, io = {}) {
       out.write(`\n${accepted.length} statement(s) accepted: ${accepted.flatMap(({ requirementIds }) => requirementIds).join(", ") || "none"}\n`);
       out.write(`${acceptedDeclarations.length} declaration item(s) accepted: ${acceptedDeclarations.map(({ feature }) => feature).join(", ") || "none"}\n`);
       if (resigned > 0) out.write(`${resigned} of them are unchanged items re-signed for the new pins.\n`);
-      out.write(`You sign as ${identity.signer} for ${identity.partyId}, for these pins, ${days} days.\n`);
+      out.write(`You sign as ${identity.signer} for ${identity.partyId} (subject ${subjectPartyId}), for these pins, ${days} days.\n`);
       if ((await keyboard.key("Sign them? [y] yes  [n] no: ", ["y", "n"])) !== "y") {
         out.write("Nothing was signed.\n");
         return 0;
@@ -791,7 +836,7 @@ export async function main(argv, io = {}) {
         out.write(created ? `Created a new signing key at ${keyPath} (mode 0600). Back it up; it is the only copy.\n` : `Using the signing key at ${keyPath}.\n`);
       }
 
-      const subject = { party: { id: identity.partyId }, artifactSha256: pins.artifactSha256, configSha256: pins.configSha256 };
+      const subject = { party: { id: subjectPartyId }, artifactSha256: pins.artifactSha256, configSha256: pins.configSha256 };
       const subjectSha = attestation.subjectSha256(subject);
       const issued = options.now ? new Date(options.now) : new Date();
       issued.setUTCMilliseconds(0);
@@ -826,7 +871,7 @@ export async function main(argv, io = {}) {
       });
       const trustRoot = {
         signers: { [identity.signer]: createPublicKey(privateKey).export({ type: "spki", format: "pem" }).toString() },
-        principals: { [identity.signer]: identity.partyId },
+        principals: { [identity.signer]: subjectPartyId },
       };
 
       mkdirSync(outDir, { recursive: true });
@@ -852,7 +897,7 @@ export async function main(argv, io = {}) {
       }
 
       // 6. The suite's own screening, on the run's report when there is one.
-      return await verify({ out, suiteLoad: load, publish, attestation, runDirs, outDir, statements, declared, pins, subject, trustRoot, now: options.now ? new Date(options.now) : new Date(), dryRun, testRecords });
+      return await verify({ out, report: runSubject.report, reportFile: runSubject.reportFile, suiteLoad: load, publish, attestation, runDirs, outDir, statements, declared, pins, subject, trustRoot, now: options.now ? new Date(options.now) : new Date(), dryRun, testRecords });
     } finally {
       if (throwawayDir) rmSync(throwawayDir, { recursive: true, force: true });
     }
@@ -861,7 +906,7 @@ export async function main(argv, io = {}) {
   }
 }
 
-async function verify({ out, suiteLoad, publish, attestation, runDirs, outDir, statements, declared, pins, subject, trustRoot, now, dryRun, testRecords }) {
+async function verify({ out, report: realReport, reportFile, suiteLoad, publish, attestation, runDirs, outDir, statements, declared, pins, subject, trustRoot, now, dryRun, testRecords }) {
   const context = publish.buildAttestationContext({ now, subject, trustRoot });
   const parsed = publish.readStatements(statements);
   const ids = [...new Set(parsed.flatMap(({ requirementIds }) => requirementIds))];
@@ -871,7 +916,15 @@ async function verify({ out, suiteLoad, publish, attestation, runDirs, outDir, s
   // The suite screens a statement only against a report that records the pins of its run. A run made without
   // --statements-dir records none, so it is screened as a plan; `run.sh --statements-dir` screens the real report afterwards.
   const recorded = existsSync(assessmentFile) ? readJson(assessmentFile) : undefined;
-  if (recorded?.subjectPinDigest) {
+  if (realReport) {
+    // The run's joined report. Its subject id is the signed party id (checked below); the pins it records are the shards' and
+    // the shards' pins are the ones just signed for (readPins), so a joined report without a pin digest takes the signed one.
+    if (realReport.subject?.id !== subject.party.id) {
+      out.write(`WARNING: the report names subject ${realReport.subject?.id} but the signed party is ${subject.party.id}; admissions would cover no slot.\n`);
+    }
+    report = { ...realReport, subjectPinDigest: realReport.subjectPinDigest ?? attestation.subjectSha256(subject) };
+    source = `the run's joined report ${reportFile}`;
+  } else if (recorded?.subjectPinDigest) {
     report = recorded;
     source = "the run's assessment.json";
   } else {
