@@ -6,6 +6,15 @@
 
 import type { KeptExchange } from "@pdpp/conformance-suite";
 
+/** A page banner alone is not an observed answer to the owner's decision. */
+export function recordedOwnerDecision<Request>(
+  response: { readonly body: string; readonly request: Request; readonly status: number } | undefined,
+) {
+  return response
+    ? { kind: "answered" as const, ...response }
+    : { kind: "blocked" as const, reason: "No decision reply or return to the app was observed." };
+}
+
 /** A request the page made to the product's own routes (not its scripts and styles), on an origin the page may reach. */
 export function isProductRoute(url: string, productOrigins: readonly string[]): boolean {
   const parsed = URL.parse(url);

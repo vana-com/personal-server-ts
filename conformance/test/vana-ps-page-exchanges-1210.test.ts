@@ -7,7 +7,7 @@
 
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { isProductRoute, KeptByRequest } from "../src/vana-ps-page-exchanges.ts";
+import { isProductRoute, KeptByRequest, recordedOwnerDecision } from "../src/vana-ps-page-exchanges.ts";
 
 const origins = ["http://127.0.0.1:3000", "http://localhost:3000", "http://127.0.0.1:7662"];
 
@@ -36,5 +36,19 @@ describe("page exchanges named for the verdict", () => {
     kept.decides(review);
     kept.decides({}); // a request that was not kept
     assert.deepEqual(decided, ["review"]);
+  });
+});
+
+describe("owner page decisions", () => {
+  it("keeps the actual recorded decision result, including its response and request", () => {
+    const answer = { body: JSON.stringify({ error: "stale_review" }), request: { method: "POST" }, status: 409 };
+    assert.deepEqual(recordedOwnerDecision(answer), { kind: "answered", ...answer });
+  });
+
+  it("does not infer any status when no reply or redirect was captured", () => {
+    assert.deepEqual(recordedOwnerDecision(undefined), {
+      kind: "blocked",
+      reason: "No decision reply or return to the app was observed.",
+    });
   });
 });

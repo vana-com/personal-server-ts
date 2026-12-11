@@ -20,7 +20,7 @@ import { join } from "node:path";
 import { createHash, randomBytes } from "node:crypto";
 import type { AuthorizationOwnerChoice, EnvelopeConsentFixture } from "@pdpp/conformance-suite";
 import { bindExchangeRecorder, CaseStop, type KeptExchange, recordProductExchange, stop } from "@pdpp/conformance-suite";
-import { isProductRoute, KeptByRequest } from "./vana-ps-page-exchanges.ts";
+import { isProductRoute, KeptByRequest, recordedOwnerDecision } from "./vana-ps-page-exchanges.ts";
 import type { PageObservation } from "./vana-ps-page-read.ts";
 import { type PageRender, renderInPage } from "./vana-ps-render.ts";
 
@@ -769,13 +769,11 @@ export class OwnerPage {
     let authorizeRefusal: string | undefined;
     let decisionAnswer: { body: string; request: AnsweredRequest; status: number } | undefined;
     /** What the Account route answered to the page's last approve or deny, whatever the status. */
-    let decisionSeen: string | undefined;
     // Reviews the page has fetched and the ones whose body is read: an owner's choice makes the page fetch the review
     // the server resolves for it, and that review is the one the owner decides on.
     let reviewFetches = 0;
     let reviewsRead = 0;
     /** Status and error code of the page's last review fetch the server refused: a diagnostic read after the decision. */
-    let reviewRefusal: string | undefined;
     // Set when the owner clicks a decision. Approving a narrowing makes the page fetch the review the server resolves for
     // the owner's choices before it sends the decision; the server's refusal of that fetch is its answer to the approval.
     let decisionClicked = false;
@@ -842,7 +840,6 @@ export class OwnerPage {
       if (response.request().method() === "POST" && /^\/api\/pdpp-consent\/[^/]+\/(?:approve|deny)$/u.test(url.pathname)) {
         void response.text().then((body) => {
           decisionPage = response.request();
-          decisionSeen = `HTTP ${response.status()} ${body.replace(/\s+/gu, " ").slice(0, 200)}`;
           decisionAnswer = { body, request: requestOf(response), status: response.status() };
         });
       }
@@ -867,15 +864,6 @@ export class OwnerPage {
           void response.text().then((body) => {
             refusedAfterClick ??= { body, request: requestOf(response), status };
           });
-        }
-        if (response.status() >= 400) {
-          void response
-            .json()
-            .then((body) => {
-              const code = (body as Json | null)?.error;
-              reviewRefusal = `the page's last review fetch was refused: HTTP ${response.status()}${typeof code === "string" ? ` ${code.slice(0, 60)}` : ""}`;
-            })
-            .catch(() => undefined);
         }
         void response.json().then((body) => {
           readReview = response.request();
@@ -1092,7 +1080,7 @@ export class OwnerPage {
             }
           }
           if (shownError && shownError.text !== errorBefore?.text) {
-            ended = await this.#endOnPageError(page, shownError, landedAt, decisionSeen ?? reviewRefusal, () => decisionAnswer);
+            ended = await this.#endOnPageError(page, shownError, landedAt, () => decisionAnswer);
           }
         }
       }
@@ -1156,44 +1144,26 @@ export class OwnerPage {
     };
   }
 
-  /**
-   * End a decision on the page's own terminal error. When the Personal Server refused the request, the page offers the
-   * owner one action, "Return to the app", which concludes the session with a deny: the app is sent back with
-   * `error=access_denied`, and that redirect is what the test judges. Any other terminal error has no action: the page
-   * stops and the app is never told, so the decision is not run.
-   */
+  /** A terminal page error is evidence only when connected to a recorded HTTP reply or client return. */
   async #endOnPageError(
     page: Page,
     shown: { code: string; testid: string; text: string },
     landedAt: Promise<PageDecision>,
-    seen: string | undefined,
     answer: () => { body: string; request: AnsweredRequest; status: number } | undefined
   ): Promise<PageDecision> {
-    const detail = `${shown.text}${seen ? ` [the Account route answered ${seen}]` : ""}`;
     const back = page.locator('[data-testid="pdpp-consent-refusal-return"]');
     if (shown.code === "access_denied" && (await back.count()) > 0) {
       await back.click().catch(() => undefined);
       const sent = await Promise.race([landedAt, page.waitForTimeout(5000).then(() => undefined)]);
-      return sent ?? { kind: "refused", reason: `the page showed the Personal Server's refusal (${detail}) and "Return to the app" did not send the owner on` };
+      return sent ?? recordedOwnerDecision(answer());
     }
     if (shown.code === "stale_review") {
-      // The server answered the approval 409 stale_review and the page showed it: that is the product's answer, with the
-      // approval request it came on.
       for (let wait = 0; wait < 8 && answer() === undefined; wait += 1) {
         // biome-ignore lint/performance/noAwaitInLoops: the page's answer body is still being read
         await page.waitForTimeout(250);
       }
-      const answered = answer();
-      if (!answered) {
-        // No approve answer was recorded: the banner is the page's own, and no status is filled in for it.
-        return {
-          kind: "refused",
-          reason: `the page showed the stale_review banner (${detail}) and no approve request was answered, even after Approve was clicked again on the re-rendered review`,
-        };
-      }
-      return { kind: "answered", status: answered.status, body: answered.body, request: answered.request };
     }
-    return { kind: "refused", reason: `the page stopped on its own error (${shown.code}) with no way back to the app: ${detail}` };
+    return recordedOwnerDecision(answer());
   }
 
   /**

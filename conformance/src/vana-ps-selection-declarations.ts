@@ -174,7 +174,10 @@ export function vanaSelectionDeclarationHooks(config: SelectionDeclarationConfig
         const required = [FIXTURE.floor, FIXTURE.removable];
         const next = mainStream({ ...current, declaration_version: "selection-v2" }, (stream) =>
           withRequired(stream, required));
-        return (await publish(next)) ? { version: "selection-v2", required } : null;
+        const accepted = await publish(next);
+        if (!accepted) return null;
+        changed = true;
+        return { version: "selection-v2", required };
       },
       declaredSourceKind: async () => {
         // Same document, same version: the registry answers with the retained revision's class.
