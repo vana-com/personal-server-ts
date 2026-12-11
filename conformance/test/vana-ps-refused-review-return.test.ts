@@ -51,3 +51,36 @@ it("a review the server did not refuse is not denied by the entry follow", async
   await assert.rejects(() => families.authorization?.observeReviewEntry?.(review) ?? Promise.resolve());
   assert.ok(!seen.some((entry) => entry.endsWith("/deny")), seen.join(", "));
 });
+
+it("when the owner's page cannot show the request, the refused review ends with the same deny on Account's route", async () => {
+  const seen: string[] = [];
+  const base = fetchOf(Response.json({ error: "access_denied", error_description: "stream is not declared" }, { status: 403 }), seen);
+  const http = ((input: Request | string | URL, init?: RequestInit) => {
+    const url = String(input instanceof Request ? input.url : input);
+    if (new URL(url).pathname === "/pdpp/v1/authorize") {
+      // The server serves no client GET at its authorize route: the entry is played on the owner's route.
+      return Promise.resolve(
+        (input instanceof Request ? input.method : init?.method) === "POST"
+          ? Response.json({ session_id: "as_one" }, { status: 201 })
+          : new Response(null, { status: 405 })
+      );
+    }
+    return base(input, init);
+  }) as typeof fetch;
+  const noted: unknown[] = [];
+  const page = {
+    open: async () => ({ kind: "unreachable", reason: "the page showed no review (offline)" }),
+    note: (entry: unknown) => noted.push(entry),
+  } as unknown as NonNullable<Parameters<typeof vanaFamilies>[0]["page"]>;
+  const families = vanaFamilies({ ...config, page }, http);
+  const entered = await families.authorization?.request?.(
+    new Request(`${config.baseUrl}/pdpp/v1/authorize?client_id=client&redirect_uri=${encodeURIComponent(config.redirectUri)}`)
+  );
+  const location = entered?.headers.get("location") ?? "";
+  assert.ok(location, "the entry names a review");
+  const reply = await families.authorization?.observeReviewEntry?.(location);
+  assert.ok(reply instanceof Response);
+  assert.equal(reply.headers.get("location"), "https://client.example/callback?error=access_denied&state=s");
+  assert.ok(seen.some((entry) => entry.startsWith("POST ") && entry.endsWith("/deny")), seen.join(", "));
+  assert.equal((noted[0] as { path?: string })?.path, "json-fallback");
+});
