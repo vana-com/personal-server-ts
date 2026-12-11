@@ -44,3 +44,13 @@ test("the run reads the build's packages tree, so a kit-only commit keeps the ro
   assert.ok(!declared({ PDPP_VANA_TARGET_PACKAGES_TREE: "e".repeat(40) }).has("8.17-18"));
   assert.ok(!declared({ PDPP_VANA_TARGET_COMMIT: "f".repeat(40) }).has("8.17-18"));
 });
+
+test("a server that retrieves no declaration is declared out of every retrieval duty, on the record's own condition", () => {
+  const rows = new Map(vanaInapplicable.map((row) => [row.recordId, row]));
+  for (const id of ["AS-48a", "AS-48b", "AS-48c", "AS-48d", "5.R942-1", "5.R942-2"]) {
+    assert.deepEqual(rows.get(id)?.condition, { coreLine: 942, condition: "When retrieving a declaration" });
+  }
+  assert.equal(rows.get("5.R942-3b")?.condition.condition, "when any check fails");
+  assert.equal(rows.get("5.R944-2")?.condition.coreLine, 944);
+  assert.equal(rows.get("AS-48a")?.evidence.length, 7);
+});

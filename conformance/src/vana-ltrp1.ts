@@ -124,13 +124,20 @@ export class AccountFlow {
   ) {}
 
   /** The client's pushed request alone, answered as Account answers it (Account limits pushes; a limit is waited out). */
-  async push(stream: string, redirectUri: string = this.config.redirectUri): Promise<{ response: Response; body: Json }> {
-    const body = pushedRequestBody(this.config, {
-      challenge: createChallenge(this.ps.verifier),
-      state: this.options.state,
-      stream,
-      redirectUri,
-    });
+  async push(
+    stream: string,
+    redirectUri: string = this.config.redirectUri,
+    extra: Json = {}
+  ): Promise<{ response: Response; body: Json }> {
+    const body = {
+      ...extra,
+      ...pushedRequestBody(this.config, {
+        challenge: createChallenge(this.ps.verifier),
+        state: this.options.state,
+        stream,
+        redirectUri,
+      }),
+    };
     let response: Response | undefined;
     for (let attempt = 0; attempt < 4; attempt += 1) {
       // biome-ignore lint/performance/noAwaitInLoops: Account limits pushes per minute; a limited push is waited out
@@ -159,6 +166,15 @@ export class AccountFlow {
     const origin = new URL(this.account.origin);
     origin.hostname = "localhost";
     return origin.origin;
+  }
+
+  /**
+   * The front-channel page a pushed request names, requested with no owner session and no cookie. `extra` is added to the
+   * query. The answer is returned as Account gave it, a redirect left unfollowed.
+   */
+  async authorizePage(requestUri: string, extra: Record<string, string> = {}): Promise<Response> {
+    const query = new URLSearchParams({ client_id: this.config.clientId, request_uri: requestUri, ...extra });
+    return await this.http(`${this.pageOrigin}/pdpp/authorize?${query.toString()}`, { redirect: "manual" });
   }
 
   private ownerHeaders(url: string, owner: string): Record<string, string> {

@@ -24,6 +24,7 @@ import type { DisposableTarget, SeededStream, TargetAdapter } from "@pdpp/confor
 import { badStoreLoader, missingBindingLoader } from "./vana-ps-bad-store.ts";
 import { launchVanaClockProcess, type VanaClockProcess } from "./vana-ps-clock-process.ts";
 import { runGrantIntegrityTrial } from "./vana-ps-grant-integrity.ts";
+import { setStoredTokenKind } from "./vana-ps-stored-token.ts";
 import { hostOf, openDocumentHost, publishHostedClients, type DocumentHost } from "./vana-ps-hosted-identity.ts";
 import { editStoredGrant, withVersion } from "./vana-ps-stored-grant.ts";
 import { registerDisposable, unregisterDisposable } from "./vana-ps-operator-log.ts";
@@ -31,6 +32,7 @@ import { VANA_RESOURCES_SOURCE_ID } from "./vana-ps-resources.ts";
 import { requireOwnerToken } from "./vana-ps-owner.ts";
 import { WRVA_EQUIVALENT_VIEW } from "./vana-wrva.ts";
 import { chronologicalViewName } from "./vana-ps-selection.ts";
+import { wholeStoreCopies } from "./vana-ps-whole-store.ts";
 
 type Fetch = typeof fetch;
 
@@ -39,6 +41,9 @@ export const BAD_STATE_CASE = "AS-21a/authorization-family-invalid-persisted-sta
 
 /** The case that needs a token bound to a stored grant of a version this build does not support. */
 export const UNSUPPORTED_GRANT_VERSION_CASE = "RS-11/unsupported-grant-schema-version-rejected";
+
+/** The case that needs a genuine token whose stored kind is one this build does not define (Core Section 8, token kind extensibility). */
+export const UNRECOGNIZED_TOKEN_KIND_CASE = "RS-4/unrecognized-token-kind-is-unauthorized";
 
 /** The case that gives an issued bearer's stored grant a record of an unsupported shape and reads with the bearer. */
 export const UNSUPPORTED_PERSISTED_STATE_CASE = "8.L2419a/unsupported-persisted-state-resource-refusal";
@@ -112,6 +117,8 @@ export const DISPOSABLE_OBSERVATION_CASES: ReadonlySet<string> = new Set([
   BAD_STATE_CASE,
   // A grant stored by a writer of another version, made in the stopped server's own store (vana-ps-stored-grant.ts).
   UNSUPPORTED_GRANT_VERSION_CASE,
+  // A genuine client token whose stored kind is not owner or client, made in the stopped server's own store (vana-ps-stored-token.ts).
+  UNRECOGNIZED_TOKEN_KIND_CASE,
   // An issued bearer's stored grant of a shape this build does not support, read with that bearer (vana-ps-failure-probes.ts).
   UNSUPPORTED_PERSISTED_STATE_CASE,
   // One stored grant widened in the stopped server's own store, then read through the ordinary routes (vana-ps-grant-integrity.ts).
@@ -135,6 +142,17 @@ export const DISPOSABLE_SECOND_OWNER_CASES: ReadonlySet<string> = new Set([
   "8.4-4a/owner-read-follows-the-introspected-subject",
   "8.4-4b/owner-refuses-a-known-foreign-subject-record",
   "RS-12a/authenticated-subject-isolates-owner-sync",
+]);
+
+/**
+ * Cases that lose history by the operator's whole-store restore of a throwaway server (vana-ps-whole-store.ts): a copy of
+ * the data directory taken before the checkpoint is put back after it, and the case presents the checkpoint (Core 315,
+ * 601, 2599). A throwaway server is the only place a restore may be made; the measured server is never stopped.
+ */
+export const DISPOSABLE_HISTORY_LOSS_CASES: ReadonlySet<string> = new Set([
+  "RS-20b/unexpired-sync-horizons-and-controlled-history-loss",
+  "RS-23/missing-reference-history-expires-the-original-checkpoint",
+  "4.4-7/unavailable-history-refuses-the-original-checkpoint",
 ]);
 
 /**
@@ -407,6 +425,29 @@ export function withUnsupportedGrantVersions<A extends TargetAdapter>(adapter: A
 }
 
 /**
+ * `tokenWithIntrospectedKind` for the throwaway server (isolated control). The grant and its token come from the adapter's
+ * ordinary issuance. The server is then stopped, the token's stored kind is rewritten in its own store file to `kind`,
+ * and the server is started again on that file: the state a store written by a build that defines `kind` would leave. The
+ * token returned is the one the grant was issued with; the ordinary control grant of the case is not touched.
+ */
+export function withUnrecognizedTokenKind<A extends TargetAdapter>(adapter: A, proc: Pick<VanaClockProcess, "restart">): A {
+  const issuing = adapter as unknown as {
+    issueGrant: (request: unknown) => Promise<{ accessToken: string; grantId: string } | null>;
+  };
+  return Object.assign(adapter, {
+    tokenWithIntrospectedKind: async (kind: string, request: unknown) => {
+      const issued = await issuing.issueGrant(request);
+      if (!issued) return null;
+      await proc.restart(async (stateDir) => {
+        const stored = setStoredTokenKind(stateDir, issued.grantId, kind);
+        if (stored.kinds.some((value) => value !== kind)) throw new Error("The stored token kind did not read back as written");
+      });
+      return { accessToken: issued.accessToken };
+    },
+  });
+}
+
+/**
  * `passiveOperatorEvidence` for the grant-integrity section on the throwaway server: the trial is run when the case asks,
  * on this server. Any other section is the adapter's own.
  */
@@ -477,6 +518,7 @@ export function vanaDisposableTarget(options: DisposableTargetOptions): Disposab
       ...DISPOSABLE_DECLARATION_CASES,
       ...DISPOSABLE_OBSERVATION_CASES,
       ...DISPOSABLE_SECOND_OWNER_CASES,
+      ...DISPOSABLE_HISTORY_LOSS_CASES,
       ...(tunnelCommand ? DISPOSABLE_HOSTED_IDENTITY_CASES : []),
     ]);
   const launch = options.launch ?? launchVanaClockProcess;
@@ -519,6 +561,7 @@ export function vanaDisposableTarget(options: DisposableTargetOptions): Disposab
           try {
             await proc.close();
           } finally {
+            await rm(wholeStoreCopies(proc.stateDir), { recursive: true, force: true });
             await documents?.close();
             await rm(dir, { recursive: true, force: true });
           }
@@ -570,6 +613,7 @@ export function vanaDisposableTarget(options: DisposableTargetOptions): Disposab
         });
         if (caseId === BAD_STATE_CASE) adapter = withBadStoreLoader(adapter, proc);
         if (caseId === UNSUPPORTED_GRANT_VERSION_CASE) adapter = withUnsupportedGrantVersions(adapter, proc);
+        if (caseId === UNRECOGNIZED_TOKEN_KIND_CASE) adapter = withUnrecognizedTokenKind(adapter, proc);
         const { streams } = (await adapter.setup()) as { streams: readonly SeededStream[] };
         const arrange =
           arrangement === "publish-note-view"
