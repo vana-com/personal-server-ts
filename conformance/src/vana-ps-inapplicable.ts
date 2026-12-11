@@ -106,7 +106,7 @@ const NO_DECLARATION_RETRIEVAL: Evidence = [
       "The only runtime route, POST /pdpp/declarations, takes the declaration document in the operator-authenticated request body; it takes no pointer and fetches nothing.",
   },
   {
-    source: `${PS} packages/core/src/pdpp/declaration.ts:1389; declaration-node.ts:13; declaration-pinned-fetch.ts:205`,
+    source: `${PS} packages/core/src/pdpp/declaration.ts:1329; declaration-node.ts:13; declaration-pinned-fetch.ts:205`,
     observation:
       "retrieveDeclaration and createPinnedDeclarationFetcher are library code with no caller under packages/server/src or packages/lite/src (git grep over packages/ finds them only in packages/core/src/pdpp and its tests).",
   },
