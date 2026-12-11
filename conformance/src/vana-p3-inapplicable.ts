@@ -224,19 +224,6 @@ const CO_LOCATED_AS_RS: Evidence = [
   { source: TARGET, observation: "The worksheet answers `separated-topology` No (source: topology); this corroborates, it is not the evidence." },
 ];
 
-/** Core 2494: the Vary duty binds a response a cache may reuse; every Vana RS response is private, no-store. */
-const NO_REUSABLE_RESPONSES: Evidence = [
-  {
-    source: "PDPP Core spec-core.md:2494",
-    observation: "The `Vary: PDPP-Version` duty binds a response that an HTTP cache can reuse and whose representation depends on `PDPP-Version`.",
-  },
-  {
-    source: `${PS} packages/core/src/pdpp-http/pdpp-records.ts:967-973`,
-    observation:
-      "app.use(\"*\") sets `Cache-Control: private, no-store` on every records-router response (\"no shared or stored copies\"); blob reads set the same value (pdpp-http/pdpp-blobs.ts:413) and so do version refusals (pdpp-version-negotiation.ts:57). The header is served on each response, so a cache may not reuse any of them.",
-  },
-];
-
 /** Core 2604: the freshness duties bind a response that attaches `freshness`; no Vana records response does. */
 const NO_FRESHNESS_ATTACHED: Evidence = [
   {
@@ -319,18 +306,8 @@ export const vanaP3Inapplicable: readonly DeclaredInapplicability[] = [
   ROW("7.23-37", 1829, "It MAY compact resolved history to minimal terminal records", NO_HISTORY_COMPACTION),
   ROW("RS-25b", 2604, "When it attaches `freshness`", NO_FRESHNESS_ATTACHED),
   ROW("RS-25c", 2604, "When it attaches `freshness`", NO_FRESHNESS_ATTACHED),
-  ROW("RS-25d", 2604, "When it attaches `freshness`", NO_FRESHNESS_ATTACHED),
-  ROW("RS-25e", 2604, "When it attaches `freshness`", NO_FRESHNESS_ATTACHED),
-  ROW("8.5-4", 2040, "when the resource server attaches `freshness` to a client-token response", NO_FRESHNESS_ATTACHED),
-  // security ending by the AS (7.15-4, 7.15-4b; P7-1..3 are unconditional, so the suite refuses a declaration for them)
+  // security ending by the AS (7.15-4; 7.15-4b is decided by its own case, which observes no security ending; P7-1..3 are unconditional, so the suite refuses a declaration for them)
   ROW("7.15-4", 1572, "The AS ends a grant that the owner did not ask to end", NO_SECURITY_ENDING),
-  ROW("7.15-4b", 1572, "The AS ends a grant that the owner did not ask to end", NO_SECURITY_ENDING),
   // separated topology (P6 list) and cache reuse (P6 list)
   ROW("AS-18a", 2534, "For a separated AS and RS", CO_LOCATED_AS_RS),
-  ROW(
-    "8.17-20",
-    2494,
-    "If a response is reusable by an HTTP cache and its representation depends on `PDPP-Version`",
-    NO_REUSABLE_RESPONSES
-  ),
 ];
