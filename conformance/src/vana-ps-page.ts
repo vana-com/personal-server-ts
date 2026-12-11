@@ -163,7 +163,17 @@ export function readOwnerScopeResult(
     }
     if (declined !== null && declined !== "false") return { fault: `${name} has an unreadable declined mark (${declined})` };
     const container = descendants.find((element) => element.getAttribute("data-testid") === `pdpp-fields-${name}`);
-    if (!container) return { fault: `${name} is kept and the page shows no field list for it` };
+    if (!container) {
+      // The page offers no field controls for a stream whose review carries no field narrowing: the kept fields are the
+      // page's own resolved line ("Fields: a, b"), which the owner reads at the click.
+      const resolved = descendants.find((element) => element.getAttribute("data-testid") === `pdpp-stream-fields-${name}`);
+      if (!resolved || !resolved.getClientRects().length) return { fault: `${name} is kept and the page shows no field list for it` };
+      const listed = (resolved.textContent ?? "").replace(/\s+/gu, " ").trim();
+      if (!listed.startsWith("Fields:")) return { fault: `the resolved fields line of ${name} is not readable` };
+      const fields = listed.slice("Fields:".length).split(",").map((field: string) => field.trim()).filter(Boolean);
+      streams.push({ name, fields });
+      continue;
+    }
     if (!container.getClientRects().length) return { fault: `the field list of ${name} is not visible` };
     const fieldPrefix = `pdpp-field-${name}-`;
     const controls: Element[] = [...container.querySelectorAll('input[type="checkbox"][data-testid]')]
