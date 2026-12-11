@@ -252,6 +252,28 @@ describe("legacy:AS-21/persisted-reader-rejects-unsupported-shape", () => {
   });
 });
 
+describe("legacy:RS-4/unrecognized-token-kind-is-unauthorized (spec-core §8 \"Token kind extensibility\")", () => {
+  it("refuses a stored token whose kind this reader does not define, and still serves an ordinary client token", () => {
+    const ordinary = issue();
+    const foreign = issue();
+    // A store written by a build that defines another kind: the schema of this
+    // build restricts the column, so the row is written with that check off.
+    const Database = createRequire(import.meta.url)("better-sqlite3");
+    const db = new Database(join(dir, "auth.db"));
+    db.pragma("ignore_check_constraints = ON");
+    db.prepare(
+      "UPDATE pdpp_access_tokens SET token_kind = ? WHERE grant_id = ?",
+    ).run("companion-profile-kind", foreign.grant.grant_id);
+    db.close();
+
+    expect(tokens.resolveToken(ordinary.accessToken).active).toBe(true);
+    const context = tokens.resolveToken(foreign.accessToken);
+    expect(context.active).toBe(false);
+    expect(context.inactiveReason).toBe("unknown");
+    expect(tokens.introspect(foreign.accessToken)).toEqual({ active: false });
+  });
+});
+
 describe("family:AS-21a/authorization-family-invalid-persisted-state-fails-closed", () => {
   it("refuses a token whose refresh family record is unreadable", () => {
     const { grant, accessToken, refreshToken } = issue();
