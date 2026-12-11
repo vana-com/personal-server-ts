@@ -1604,6 +1604,7 @@ export function vanaSelectionFixture(
                     }
                     shown = { ...shown, streams: finalScope };
                   }
+                  config.page?.note({ path: "diag", shown: JSON.parse(JSON.stringify(shown)), revisionTerms: timed ?? null, revisionDigest: review.revision, artifactStreams: review.artifact?.streams ?? null });
                   const instanceBindings = await introspectedBindings(askedClientId, tokenBody);
                   return { outcome: tokenOutcome, ...(instanceBindings.length > 0 ? { instanceBindings } : {}) };
                 },
