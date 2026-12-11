@@ -2150,17 +2150,12 @@ export function pdppAuthRoutes(deps: PdppAuthRouteDeps): Hono {
         "token and client_id are required",
       );
     }
-    // A request that presents a client secret is authenticated exactly as at
-    // the token endpoint; a refused secret ends nothing and records nothing.
-    // Only an authenticated request carries current client authentication
-    // (spec-core L2541, AS item 25), so a disposition may ride on it even
-    // when the target token is superseded.
-    let clientAuthenticated = false;
-    if (presentedAuth.secret !== undefined || presentedAuth.multipleMethods) {
-      const authFailure = authenticateTokenClient(deps, c, body, clientId);
-      if (authFailure) return authFailure;
-      clientAuthenticated = true;
-    }
+    // RFC 7009 requires the configured client authentication before token
+    // lookup or revocation. Public clients still need only their identifier.
+    const authFailure = authenticateTokenClient(deps, c, body, clientId);
+    if (authFailure) return authFailure;
+    // A verified secret, not a public client identifier, is current client authentication.
+    const clientAuthenticated = presentedAuth.secret !== undefined;
     const rawDisposition = body.pdpp_disposition;
     if (
       rawDisposition !== undefined &&
