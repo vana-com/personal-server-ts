@@ -279,3 +279,29 @@ test("a launch that asks for a short access-token lifetime hands it to every boo
   assert.deepEqual(envs.map((env) => env.PDPP_CLOCK_ACCESS_TOKEN_SECONDS), ["120", "120", undefined]);
   await Promise.all([short.close(), plain.close()]);
 });
+
+test("a restart can load the clock shim into the server process for one boot, and nothing else carries it", async () => {
+  const inert = inertHost();
+  const envs: Array<Pick<NodeJS.ProcessEnv, "LD_PRELOAD" | "FAKETIME" | "FAKETIME_DONT_FAKE_MONOTONIC">> = [];
+  const host: ClockHost = {
+    ...inert.host,
+    launch: (boot, dir, origin, env) => {
+      envs.push({ LD_PRELOAD: env.LD_PRELOAD, FAKETIME: env.FAKETIME, FAKETIME_DONT_FAKE_MONOTONIC: env.FAKETIME_DONT_FAKE_MONOTONIC });
+      return inert.host.launch(boot, dir, origin, env);
+    },
+  };
+  const proc = await launchVanaClockProcess("/synthetic/boot.mts", host);
+  try {
+    await proc.restart(undefined, { wallClockOffsetSeconds: -3600 });
+    await proc.restart();
+    assert.equal(envs[0]?.LD_PRELOAD, undefined);
+    assert.deepEqual(envs[1], {
+      LD_PRELOAD: "/usr/lib/x86_64-linux-gnu/faketime/libfaketime.so.1",
+      FAKETIME: "-3600s",
+      FAKETIME_DONT_FAKE_MONOTONIC: "1",
+    });
+    assert.deepEqual(envs[2], { LD_PRELOAD: undefined, FAKETIME: undefined, FAKETIME_DONT_FAKE_MONOTONIC: undefined });
+  } finally {
+    await proc.close();
+  }
+});
