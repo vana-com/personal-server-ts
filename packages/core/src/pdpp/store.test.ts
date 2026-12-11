@@ -172,6 +172,63 @@ describe("pairwise identifiers", () => {
     ).toBe(handle);
   });
 
+  it("derives a different subject id and instance handle when only the subject, the instance or the issuer changes", () => {
+    // Core 1429, 1398: an identifier is scoped to issuer, subject and client
+    // (and the instance, for a handle). Each test below changes ONE input and
+    // keeps the rest, so a derivation that ignored that input would fail.
+    const subjectA = store.pairwiseSubjectId("user_1", "client_1");
+    const handleA = store
+      .assignPairwiseInstanceHandles("user_1", "client_1", ["instance_1"])
+      .get("instance_1");
+
+    // Subject only: same key, same client, same instance.
+    expect(store.pairwiseSubjectId("user_2", "client_1")).not.toBe(subjectA);
+    expect(
+      store
+        .assignPairwiseInstanceHandles("user_2", "client_1", ["instance_1"])
+        .get("instance_1"),
+    ).not.toBe(handleA);
+
+    // Instance only: same key, same subject, same client.
+    expect(
+      store
+        .assignPairwiseInstanceHandles("user_1", "client_1", ["instance_2"])
+        .get("instance_2"),
+    ).not.toBe(handleA);
+
+    // Field boundaries are length-prefixed: moving a character from the
+    // subject into the client does not give the same message.
+    expect(store.pairwiseSubjectId("user_1x", "client_1")).not.toBe(
+      store.pairwiseSubjectId("user_1", "xclient_1"),
+    );
+
+    // A client asking again gets the values it already holds.
+    expect(store.pairwiseSubjectId("user_1", "client_1")).toBe(subjectA);
+    expect(
+      store
+        .assignPairwiseInstanceHandles("user_1", "client_1", ["instance_1"])
+        .get("instance_1"),
+    ).toBe(handleA);
+
+    // Issuer only: a second store has its own derivation key, so the same
+    // subject, client and instance yield different values there.
+    const otherDir = mkdtempSync(join(tmpdir(), "pdpp-store-issuer-"));
+    const otherIssuer = openPdppAuthStore(join(otherDir, "auth.db"));
+    try {
+      expect(otherIssuer.pairwiseSubjectId("user_1", "client_1")).not.toBe(
+        subjectA,
+      );
+      expect(
+        otherIssuer
+          .assignPairwiseInstanceHandles("user_1", "client_1", ["instance_1"])
+          .get("instance_1"),
+      ).not.toBe(handleA);
+    } finally {
+      otherIssuer.close();
+      rmSync(otherDir, { recursive: true, force: true });
+    }
+  });
+
   it("keeps an identifier assigned before derivation existed", () => {
     const dbPath = join(dir, "auth.db");
     store.close();
