@@ -38,6 +38,7 @@ import { stageAuthorizationCode, stageSingleUseCode, storeSnapshotMembers } from
 import { isOtherOwnersCredential } from "./vana-ps-second-owner.ts";
 import { vanaDatabaseOnlyRestore } from "./vana-ltr20.ts";
 import { crashAfterRevocationMembers, evidenceWriteFaultMember, historyLossMembers } from "./vana-ps-deployment-events.ts";
+import { childWriteFault } from "./vana-ps-child-write-fault.ts";
 import { vanaDeclaredControls } from "./vana-ctlchan.ts";
 import { vanaErasureEvidence } from "./vana-w3-tail2.ts";
 import { vanaOwnerHistory } from "./vana-w5-hist.ts";
@@ -58,12 +59,15 @@ const REAL_CLOCK = "The disposable Personal Server runs on the product's real cl
  *                                                          grant: the one code of a grant is redeemed when it is issued
  *   securityRevoke                                         no owner route ends a grant for security
  *   freezeLifecycleReplica, compactLifecycleHistory        the product has neither (LIFECYCLE_ABSENT in vana-ps-deployment-events.ts)
- *   failNextChildWrite                                     no filesystem fault reaches one child's write inside one request
  *   issuePackage                                           a multi-grant package credential (not offered)
  * Supplied (deployment events, vana-ps-deployment-events.ts): crashAfterRetainingRevocation and
  *   restartAfterRevocationCrash (SIGKILL after the product answered, then a plain start), loseHistory (the whole history
  *   store removed while stopped) with restoreAuthoritativeHistory (the product's own reestablish route), and
  *   failNextTerminalEvidenceWrite (the anchor file mounted read-only until the next terminal-event write is answered).
+ * Supplied (vana-ps-child-write-fault.ts): failNextChildWrite, observeChildWriteInterruption and servingInstance. The
+ *   operator attaches strace to the throwaway server just before the owner's ending request and has the kernel fail
+ *   the history-anchor rename of the chosen grant (EIO), and those after it. The witness is the tracer's log plus a
+ *   read-only look at the order of the store's disposition rows.
  * Supplied: restartFromDurableHistory, the launcher's stop and start of the disposable server on its state directory.
  * Supplied: holdLifecycleRequest, the recording proxy in front of the disposable server pauses the named request after
  *   it arrives and before the server sees it (vana-ps-lifecycle-hold.ts).
@@ -295,11 +299,14 @@ function fixtureFor(
     ...(config.purposeCode && { purposeCode: config.purposeCode }),
   });
   const adapter = adapterFor(process.clientId);
+  const childWrites = childWriteFault(process);
+  // While a child-write fault is attached, minting a token would fail with it: the token minted before is used.
+  const ownerBearer = async () => childWrites.heldOwnerToken() ?? (await adapter.ownerToken());
   // The second ordinary client the launcher registers on this server, if the target names one.
   const roster = vanaClientRoster(process.clientId, config.otherClientId, LIFECYCLE_EXPIRY_CLIENT_ID);
 
   const ownerPost = async (path: string, body: Readonly<Record<string, unknown>>) => {
-    const owner = await adapter.ownerToken();
+    const owner = await ownerBearer();
     if (!owner) throw stop.fixture("disposable-lifecycle-owner", "An owner token for the synthetic source of the separate server");
     return await pdppRequest(process.baseUrl, path, {
       method: "POST",
@@ -310,7 +317,7 @@ function fixtureFor(
   };
 
   const ownerGet = async (path: string) => {
-    const owner = await adapter.ownerToken();
+    const owner = await ownerBearer();
     if (!owner) throw stop.fixture("disposable-lifecycle-owner", "An owner token for the synthetic source of the separate server");
     return await pdppRequest(process.baseUrl, path, { token: owner });
   };
@@ -353,7 +360,7 @@ function fixtureFor(
     details: readonly Readonly<Record<string, unknown>>[],
     clientId: string = process.clientId
   ): Promise<PdppResponse> => {
-    const owner = await adapter.ownerToken();
+    const owner = await ownerBearer();
     if (!owner) throw stop.fixture("disposable-lifecycle-owner", "An owner token for the synthetic source of the separate server");
     const opened = await pdppRequest(process.baseUrl, "/pdpp/v1/authorize", {
       method: "POST",
@@ -572,7 +579,12 @@ function fixtureFor(
     },
     close: process.close,
     // The launcher's own stop and start of the disposable server on its state directory (vana-ps-clock-process.ts).
-    restartFromDurableHistory: process.restart,
+    restartFromDurableHistory: async () => {
+      // The fault is for the interrupted request only: the tracer is gone before the server stops and starts again.
+      await childWrites.detach();
+      await process.restart();
+    },
+    ...childWrites.members,
     // The server's wall clock is set back from outside, on this throwaway process only (libfaketime loaded into it by
     // the launcher), so the case sees a real clock discontinuity in the product's own time. The offer exists only
     // where the shim is installed.
@@ -807,6 +819,8 @@ function fixtureFor(
       return { status: reply.status, body: reply.json, request: reply.evidence.request };
     },
     ownerEnd: async (grants, dispositions) => {
+      // An armed child-write fault is attached to the server's process just before this one request is sent.
+      await childWrites.beforeOwnerEnd(grants, () => adapter.ownerToken());
       const result = await ownerPost("/pdpp/v1/owner/grants/end", {
         action: "revoke", grant_ids: grants, dispositions,
       });
