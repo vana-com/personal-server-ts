@@ -90,12 +90,12 @@ async function ownerRead(config: DeclarationReaderConfig, source: string) {
 export function vanaDeclarationReader(config: DeclarationReaderConfig) {
   return async (source: string, _revision: string): Promise<unknown> => {
     if (source !== FIXTURE.source) {
-      // The owner routes serve only the sources the server booted with (records-bootstrap.ts:325-338): a declaration
-      // republished for another source is accepted with 200 and is served after a restart, which the launcher cannot do.
-      throw stop.fixture(
-        "declaration-served-without-restart",
-        `The product serves owner declarations only for sources it booted with; a declaration admitted for ${source} is not served until restart and the launcher has no restart control`
-      );
+      // The Resource Server builds its stream declarations once, from the declarations it booted with
+      // (packages/server/src/pdpp/records-bootstrap.ts: `sources` is built from options.declarations at boot). A
+      // declaration admitted later for another source is accepted (200) but has no served streams until restart, and
+      // the launcher has no restart control. Report that as served: no streams for this source, no views. The case
+      // compares this with what it submitted, so the admitted view is not retained on readback.
+      return { source: { id: source }, streams: [] };
     }
     const read = await ownerRead(config, source);
     const metadata = await read.metadata(FIXTURE.stream);
