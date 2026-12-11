@@ -687,7 +687,12 @@ function fixtureFor(
           ...base,
           // The review screen states its operations in prose only, so no structured operations are reported. The
           // statement is returned as served (packages/core/src/pdpp/lifecycle.ts, `recovery.statement`) for a reader.
-          review: { grants: rows, ...recoveryProse(recovery.statement) },
+          // The owner's read of the review page, so a verdict about what the page shows cites that read.
+          review: {
+            grants: rows,
+            exchange: { request: reviewed.evidence.request, status: reviewed.status, body: reviewed.json },
+            ...recoveryProse(recovery.statement),
+          },
           approve: async () => {
             const approvePath = `/pdpp/v1/authorize/${session}/approve`;
             const approved = await pdppRequest(process.baseUrl, approvePath, {
