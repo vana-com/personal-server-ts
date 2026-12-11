@@ -62,3 +62,22 @@ test("a name that holds nested markup of the same tag is read whole", () => {
   const nested = PAGE.replace(">Fixture Reader</strong>", "><strong>Fixture</strong> Reader</strong>");
   assert.deepEqual(presentationFromPage(nested).clientDisplay, { name: "Fixture Reader" });
 });
+
+// The legal links as Vana's final review renders them (read from a recorded review page): links, or inert text for a non-web value.
+const LEGAL_LINKS = `<p data-testid="pdpp-client-links"><a data-testid="pdpp-client-policy" href="https://client.conformance.invalid/privacy?a=1&amp;b=2" rel="noopener noreferrer" target="_blank">Privacy policy</a><a data-testid="pdpp-client-terms" href="https://client.conformance.invalid/terms" rel="noopener noreferrer" target="_blank">Terms</a></p>`;
+
+test("the policy and terms targets the page draws as links are read as presented", () => {
+  assert.deepEqual(presentationFromPage(LEGAL_LINKS + PAGE).clientDisplay, {
+    name: "Fixture Reader",
+    policy_uri: "https://client.conformance.invalid/privacy?a=1&b=2",
+    tos_uri: "https://client.conformance.invalid/terms",
+  });
+});
+
+test("a value the page draws as inert text is read as presented, and a target the page omits is absent", () => {
+  const inert = `<p data-testid="pdpp-client-policy-unlinked">Privacy policy (not a web link): <code><bdi>javascript:alert(1)</bdi></code></p>`;
+  assert.deepEqual(presentationFromPage(inert + PAGE).clientDisplay, {
+    name: "Fixture Reader",
+    policy_uri: "javascript:alert(1)",
+  });
+});
