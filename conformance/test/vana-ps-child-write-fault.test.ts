@@ -121,7 +121,7 @@ test("the chosen grant's write is the rename at its place in the request; the wi
     s.insert("a");
     s.insert("b");
     s.insert("c");
-    s.setLog(through(s.anchor, OK, INJECTED, INJECTED));
+    s.setLog(through(s.anchor, OK, INJECTED, OK));
     assert.deepEqual(await s.fault.members.observeChildWriteInterruption!(), {
       grantId: "b",
       precedingGrantId: "a",

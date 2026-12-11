@@ -7,11 +7,14 @@
 // The product ends the grants of one owner action one by one: each grant is one commit (its disposition row and its
 // ending), then a rewrite of the history anchor (a temporary file, fsync, rename over the anchor) before the next grant
 // starts (packages/core/src/pdpp/lifecycle.ts endGrantsForOwner, auth-state.ts commit, history-node.ts writeDurably). A
-// write that fails for one grant therefore leaves the earlier grants recorded and that grant, and those after it, pending.
+// write that fails for one grant therefore leaves the earlier grants recorded and that grant pending: the action is not
+// complete, and the next write the product makes (the next grant's, or the owner's retry) writes the evidence it owes.
+// A failure that lasted would make the owner's views refuse (503, "recorded events are not yet durable"; pdpp-auth.ts
+// R1), the product's own fail-closed rule, and leave no view to read. This fault is the one failed write.
 //
 // The fault is the one a failing disk makes, made from outside the throwaway server: the operator attaches `strace` to
-// the server's process just before the owner's request and has the kernel answer EIO to the rename calls from the
-// chosen grant's anchor rewrite on. Nothing in the product changes, no store row is written, no flag or hook is set.
+// the server's process just before the owner's request and has the kernel answer EIO to the one rename call that is the
+// chosen grant's anchor rewrite, and to no other. Nothing in the product changes, no store row is written, no flag or hook is set.
 // The product's own process stays up, runs its own error path, and answers through its own routes.
 //
 // The witness is not the product's answer. It is two things read from outside: the tracer's own log (which rename calls
@@ -80,7 +83,7 @@ export interface Tracer {
 export interface TraceTools {
   /** True when the operator may trace and run `strace` without a password prompt. */
   readonly privileged: () => Promise<boolean>;
-  /** Attach to `pid`; fail with EIO every rename call from the `from`th after the attach (1 is the first). Resolves once attached. */
+  /** Attach to `pid`; fail with EIO the `from`th rename call after the attach (1 is the first), and no other. Resolves once attached. */
   readonly failRenamesFrom: (pid: number, from: number) => Promise<Tracer>;
 }
 
@@ -108,7 +111,7 @@ export const sudoTraceTools: TraceTools = {
       [
         "-n", "strace", "-f", "-p", String(pid),
         "-e", "trace=rename,renameat,renameat2",
-        "-e", `inject=rename,renameat,renameat2:error=EIO:when=${from}+`,
+        "-e", `inject=rename,renameat,renameat2:error=EIO:when=${from}`,
         "-o", path,
       ],
       { stdio: ["ignore", "ignore", "pipe"] },
@@ -165,8 +168,8 @@ export interface ChildWriteFault {
   readonly members: Pick<LifecycleFixture, "failNextChildWrite" | "observeChildWriteInterruption" | "servingInstance">;
   /**
    * Called with the grants of the owner's next ending request, before it is sent: attaches the tracer for an armed
-   * fault. Minting an owner token is itself a commit and an anchor rewrite, which the fault would fail, so the owner's
-   * token is minted first with `mint` and held (see `heldOwnerToken`) until the tracer is detached.
+   * fault. Minting an owner token is itself a commit and an anchor rewrite, which would be counted among the renames the
+   * fault is placed in, so the owner's token is minted first with `mint` and held (see `heldOwnerToken`) until the tracer is detached.
    */
   readonly beforeOwnerEnd: (grants: readonly string[], mint: () => Promise<string | null>) => Promise<void>;
   /** The owner token minted before the tracer attached, while the tracer is attached; otherwise undefined. */
