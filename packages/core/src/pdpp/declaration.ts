@@ -1169,7 +1169,9 @@ export function parseDeclaration(
       // at review as an undefined view, even though the declaration the
       // owner consented to defines it.
       ...(readDeclaredViews(s.views) ?? {}),
-      ...(typeof s.query === "object" && s.query !== null && !Array.isArray(s.query)
+      ...(typeof s.query === "object" &&
+      s.query !== null &&
+      !Array.isArray(s.query)
         ? { query: s.query as Record<string, unknown> }
         : {}),
       ...(Array.isArray(s.relationships)
