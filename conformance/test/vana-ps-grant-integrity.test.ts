@@ -51,7 +51,7 @@ async function world() {
     issue,
     introspect: async (token: string) => {
       const scope = fields(token);
-      return { status: 200, json: scope ? { active: true, grant: { streams: [{ name: "artists", fields: scope }] } } : { active: false } };
+      return { status: 200, json: scope ? { active: true, authorization_details: [{ grant: { streams: [{ name: "artists", fields: scope }] } }] } : { active: false } };
     },
     read: async (token: string) => {
       const scope = fields(token);

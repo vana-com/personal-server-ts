@@ -43,15 +43,17 @@ export interface IntegrityTrialDeps {
 type Json = Record<string, unknown>;
 const object = (value: unknown): Json => (typeof value === "object" && value !== null && !Array.isArray(value) ? (value as Json) : {});
 
-/** `stream:field` labels the introspection answer reports for the grant. */
+/** `stream:field` labels the introspection answer reports for the grant (its authorization details carry the grant). */
 function reportedScope(json: unknown): string[] {
-  const grant = object(object(json).grant);
-  const streams = Array.isArray(grant.streams) ? grant.streams : [];
-  return streams.flatMap((entry) => {
-    const stream = object(entry);
-    return typeof stream.name === "string" && Array.isArray(stream.fields)
-      ? stream.fields.filter((field): field is string => typeof field === "string").map((field) => `${stream.name}:${field}`)
-      : [];
+  const details = object(json).authorization_details;
+  return (Array.isArray(details) ? details : []).flatMap((detail) => {
+    const streams = object(object(detail).grant).streams;
+    return (Array.isArray(streams) ? streams : []).flatMap((entry) => {
+      const stream = object(entry);
+      return typeof stream.name === "string" && Array.isArray(stream.fields)
+        ? stream.fields.filter((field): field is string => typeof field === "string").map((field) => `${stream.name}:${field}`)
+        : [];
+    });
   });
 }
 
