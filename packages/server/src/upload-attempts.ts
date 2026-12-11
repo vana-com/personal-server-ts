@@ -1,5 +1,6 @@
 import { mkdir, open, readFile, readdir, rename, rm } from "node:fs/promises";
 import { basename, dirname, resolve } from "node:path";
+import { fsyncDirectory } from "./storage/fsync.js";
 import {
   UploadAttemptWriteUncertainError,
   type UploadAttemptStore,
@@ -23,12 +24,7 @@ async function writeDurably(path: string, text: string): Promise<void> {
   await rename(tmpPath, path);
   // Past the rename the new value may already be what a reader sees.
   try {
-    const dir = await open(directory, "r");
-    try {
-      await dir.sync();
-    } finally {
-      await dir.close();
-    }
+    await fsyncDirectory(directory);
   } catch (error) {
     throw new UploadAttemptWriteUncertainError(
       error instanceof Error ? error.message : String(error),

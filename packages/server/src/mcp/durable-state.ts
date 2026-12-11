@@ -22,6 +22,7 @@ import {
 import type { Address } from "viem";
 import type { ClaimResponse } from "@opendatalabs/vana-sdk/protocol/jobs";
 import { userPsId } from "@opendatalabs/vana-sdk/protocol/identity";
+import { fsyncDirectory } from "../storage/fsync.js";
 
 export type McpWakeupIdentity = ClaimResponse["identity"];
 
@@ -710,12 +711,7 @@ async function persist(path: string, key: Buffer, state: State): Promise<void> {
       await file.close();
     }
     await rename(temporary, path);
-    const directory = await open(dirname(path), "r");
-    try {
-      await directory.sync();
-    } finally {
-      await directory.close();
-    }
+    await fsyncDirectory(dirname(path));
   } finally {
     await rm(temporary, { force: true });
   }
