@@ -5,13 +5,13 @@
 // same request three ways: ordinary (twice, so the suite can see which members the server varies per transaction),
 // with prompt=none, and with prompt=none plus a login_hint. Nothing is labelled: the suite compares the answers.
 //
-// Entry points: the Personal Server's own POST /pdpp/v1/authorize and GET /mcp/oauth/authorize, and, when the run uses
-// Account entry, Account's pushed-request route and its front-channel page. No owner signs in: the page is requested with
+// Entry points: the Personal Server's own POST /pdpp/v1/authorize and GET /mcp/oauth/authorize, and, when the run has an
+// Account, Account's pushed-request route and its front-channel page. No owner signs in: the page is requested with
 // no cookie, and the pushed request and the Personal Server's session request are the client's own.
 
 import type { TargetAdapter } from "@pdpp/conformance-suite";
 import { SELECTION_FIXTURE } from "@pdpp/conformance-suite";
-import { AccountFlow, accountEntry } from "./vana-ltrp1.ts";
+import { AccountFlow } from "./vana-ltrp1.ts";
 import { Flow, type PrivacyFixture, type VanaPrivacyConfig } from "./vana-ps-privacy.ts";
 
 type Fetch = typeof fetch;
@@ -97,11 +97,12 @@ async function mcpAuthorize(config: VanaPrivacyConfig, http: Fetch): Promise<Pro
 }
 
 async function accountProbes(config: VanaPrivacyConfig, http: Fetch): Promise<Probe[]> {
-  const account = accountEntry();
-  if (!account) {
+  // No owner session is used, so the run's Account origin is enough; the owner's cookie is never sent.
+  const origin = process.env.PDPP_VANA_ACCOUNT_URL;
+  if (!origin) {
     return [];
   }
-  const flow = new AccountFlow(new Flow(config, http), config, http, account, { state: STATE });
+  const flow = new AccountFlow(new Flow(config, http), config, http, { origin, sessionCookie: "" }, { state: STATE });
   const par = await entry("Account POST /api/pdpp/par", async (variant) => {
     const pushed = await flow.push(SELECTION_FIXTURE.stream, config.redirectUri, parameters(variant));
     return await transcriptOf(pushed.response);
