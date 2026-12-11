@@ -43,7 +43,7 @@ export const VANA_SELECTION_FIELDS_ONLY = "fixture_fields_only";
 /** The stream whose consent-time field admits null in its schema. */
 export const VANA_SELECTION_NULLABLE_TIME = { stream: "fixture_nullable_time", field: "reported_day" } as const;
 /** The stream that declares a cursor field and no consent-time field: a time_range on it must be refused. */
-export const VANA_SELECTION_CURSOR_ONLY = { stream: "fixture_cursor_only", cursor: "updated_marker" } as const;
+export const VANA_SELECTION_CURSOR_ONLY = SEEDS.cursorOnly;
 /** The declared meaning of the date-time consent field of `FIXTURE.dateTime`. */
 export const VANA_SELECTION_INSTANT_MEANING = "The instant the source recorded the event.";
 
