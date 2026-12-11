@@ -496,9 +496,12 @@ function fixtureFor(
             }];
       });
       const latestRetained = retained.at(-1);
+      // The affected set says per grant whether the action ends it or records a disposition for it (`effect`).
+      const effect = entry?.effect === "end" || entry?.effect === "record" ? entry.effect : undefined;
       return [{
         grantId,
         choices,
+        ...(effect && { effect }),
         ...((disposition === "keep" || disposition === "delete") && { selected: disposition }),
         ...(stage && { stage }),
         ...(receipt !== undefined && { receipt }),

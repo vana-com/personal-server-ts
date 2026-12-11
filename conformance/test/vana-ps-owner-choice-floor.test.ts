@@ -22,11 +22,18 @@ test("a case that decides what a lock means still asks for the narrower fields",
   assert.deepEqual(ownerChoiceFor(choice, shown, false), { streams: { events: { fields: ["title"] } } });
 });
 
-test("a retention the owner proposes is carried with the choice, for the owner route; a proposed condition is not offered", () => {
+test("a retention the owner proposes is carried with the choice, for the owner route", () => {
   const proposed = { ...(choice as object), proposedRetention: { max_duration: "P7D", on_expiry: "delete" } } as never;
   assert.deepEqual(ownerChoiceFor(proposed, shown, true), {
     retention: { max_duration: "P7D", on_expiry: "delete" },
     streams: { events: {} },
   });
-  assert.equal(ownerChoiceFor({ ...(choice as object), proposedCondition: "x" } as never, shown, true), null);
+});
+
+test("a condition the owner route defines no slot for is carried as its own member of the choice", () => {
+  const proposed = { ...(choice as object), proposedCondition: "Send a paper copy to the owner." } as never;
+  assert.deepEqual(ownerChoiceFor(proposed, shown, true), {
+    condition: "Send a paper copy to the owner.",
+    streams: { events: {} },
+  });
 });
