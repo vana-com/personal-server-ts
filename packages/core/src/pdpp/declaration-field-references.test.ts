@@ -29,6 +29,7 @@ function normativeDocument(overrides: {
   properties: readonly string[];
   primaryKey?: readonly string[];
   cursorField?: string;
+  views?: ReadonlyArray<{ id: string; fields: readonly string[] }>;
 }): string {
   return JSON.stringify({
     protocol_version: "0.1.0",
@@ -53,6 +54,7 @@ function normativeDocument(overrides: {
           ? {}
           : { cursor_field: overrides.cursorField }),
         selection: { fields: true, resources: false },
+        ...(overrides.views === undefined ? {} : { views: overrides.views }),
       },
     ],
     extensions: {},
@@ -133,5 +135,40 @@ describe("§5.2 key and cursor references", () => {
     expect(parsed.ok).toBe(false);
     if (parsed.ok) return;
     expect(parsed.failure.code).toBe("invalid_document");
+  });
+
+  it("refuses a view naming a field the stream's schema does not declare", () => {
+    // A view is composed from fields declared in the stream schema. Admitting
+    // one that names an absent field builds consent and grants around a field
+    // that does not exist, instead of surfacing the publisher's mistake.
+    const parsed = parseDeclaration(
+      normativeDocument({
+        properties: ["id", "title"],
+        views: [{ id: "summary", fields: ["id", "not_a_declared_field"] }],
+      }),
+      SOURCE_ID,
+    );
+
+    expect(parsed.ok).toBe(false);
+    if (parsed.ok) return;
+    expect(parsed.failure.code).toBe("invalid_document");
+    expect(parsed.failure.message).toContain("summary");
+    expect(parsed.failure.message).toContain("not_a_declared_field");
+  });
+
+  it("admits a view composed of declared fields", () => {
+    const parsed = parseDeclaration(
+      normativeDocument({
+        properties: ["id", "title"],
+        views: [{ id: "summary", fields: ["id", "title"] }],
+      }),
+      SOURCE_ID,
+    );
+
+    expect(parsed.ok).toBe(true);
+    if (!parsed.ok) return;
+    expect(parsed.snapshot.streams[0]?.views).toEqual([
+      { name: "summary", fields: ["id", "title"] },
+    ]);
   });
 });

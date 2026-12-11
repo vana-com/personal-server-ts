@@ -1068,6 +1068,29 @@ export function parseDeclaration(
       }
     }
 
+    // A view is a named field set composed from fields declared in the
+    // stream schema. Refuse a view naming an absent field rather than
+    // dropping it silently: admission would build consent and grants around
+    // a field that does not exist and hide the publisher's mistake. Checked
+    // against `fields` for the same reason as primary_key/cursor_field
+    // above — it is the schema-properties projection for a normative
+    // document and the flat shape's field list, so one check covers both.
+    // Only views readDeclaredViews would keep (usable id/name and a string
+    // field list) are checked; unusable entries stay dropped as before.
+    const declaredViews = readDeclaredViews(s.views)?.views ?? [];
+    for (const view of declaredViews) {
+      const undeclared = view.fields.filter((f) => !fields.includes(f));
+      if (undeclared.length > 0) {
+        return {
+          ok: false,
+          failure: {
+            code: "invalid_document",
+            message: `stream '${s.name}' view '${view.name}' names fields its schema does not declare: ${undeclared.join(", ")}`,
+          },
+        };
+      }
+    }
+
     // §5: meta-validate the embedded schema before accepting the declaration.
     // Only when one is present — the internal flat shape carries a field list
     // and no schema, and §5's obligation is about the schema a normative
