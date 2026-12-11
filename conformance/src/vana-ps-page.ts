@@ -122,7 +122,60 @@ export type PageDecision =
    */
   | { readonly kind: "owner-page-refused-approval"; readonly reason: string; readonly url: string };
 
+/** Scope the owner can read at the actual click, not a reconstruction of the server review. */
+export type OwnerScope = readonly { readonly name: string; readonly fields: readonly string[] }[];
+
+export interface ApprovalPageCapture {
+  readonly streams?: OwnerScope;
+  /** Server review fetched before this click, not proof that the server used it. */
+  readonly reviewDigest?: string;
+  /** Digest independently read from the page's subsequent deciding request body. */
+  readonly decisionDigest?: string;
+}
+
+/** Runs in the browser: a kept row without readable field controls is not a complete scope. */
+export function readOwnerScope(root: { querySelectorAll(selector: string): Iterable<Element> } = document): OwnerScope | null {
+  const prefix = "pdpp-stream-row-";
+  const rows = [...root.querySelectorAll('[data-testid^="pdpp-stream-row-"]')];
+  const seen = new Set<string>();
+  const streams: { name: string; fields: string[] }[] = [];
+  if (!rows.length) return null;
+  for (const row of rows) {
+    if (!row.getClientRects().length) continue;
+    const name = (row.getAttribute("data-testid") ?? "").slice(prefix.length);
+    if (!name || seen.has(name)) return null;
+    seen.add(name);
+    const descendants: Element[] = [...row.querySelectorAll("[data-testid]")];
+    const keep = descendants.find((element) => element.getAttribute("data-testid") === `pdpp-stream-keep-${name}`);
+    const declined = row.getAttribute("data-declined");
+    if (keep && (keep.tagName !== "INPUT" || keep.type !== "checkbox")) return null;
+    if (declined === "true" || declined === "" || keep?.checked === false) {
+      if (keep?.checked === true) return null;
+      continue;
+    }
+    if (declined !== null && declined !== "false") return null;
+    const container = descendants.find((element) => element.getAttribute("data-testid") === `pdpp-fields-${name}`);
+    if (!container || !container.getClientRects().length) return null;
+    const fieldPrefix = `pdpp-field-${name}-`;
+    const controls: Element[] = [...container.querySelectorAll('input[type="checkbox"][data-testid]')]
+      .filter((element) => (element.getAttribute("data-testid") ?? "").startsWith(fieldPrefix));
+    if (!controls.length) return null;
+    const names = controls.map((element) => (element.getAttribute("data-testid") ?? "").slice(fieldPrefix.length));
+    if (names.some((field) => !field) || new Set(names).size !== names.length) return null;
+    streams.push({ name, fields: names.filter((_, i) => controls[i]?.checked === true) });
+  }
+  return seen.size ? streams : null;
+}
+
+function reviewDigestOf(value: unknown): string | undefined {
+  if (typeof value !== "object" || value === null) return undefined;
+  const fields = value as Json;
+  const digest = fields.review_digest ?? fields.reviewDigest;
+  return typeof digest === "string" && digest.length > 0 ? digest : undefined;
+}
+
 export interface PageReview {
+  readonly approvalPage?: ApprovalPageCapture | undefined;
   readonly decide: (decision: "approve" | "decline") => Promise<PageDecision>;
   /** The review the page fetched from the server for its own session, as the page received it. */
   readonly envelope: Json;
@@ -947,6 +1000,15 @@ export class OwnerPage {
       this.#open.splice(this.#open.indexOf(context), 1);
       return { kind: "unreachable", reason: "the page rendered a review but its own review fetch was not seen" };
     }
+    let approvalPage: ApprovalPageCapture | undefined;
+    const captureApprovalPage = async () => {
+      const reviewDigest = reviewDigestOf(envelope?.review ?? envelope?.recovery);
+      const streams = await page.evaluate(readOwnerScope, undefined).catch(() => null);
+      approvalPage = {
+        ...(streams !== null && { streams }),
+        ...(reviewDigest !== undefined && { reviewDigest }),
+      };
+    };
     const decide = async (decision: "approve" | "decline"): Promise<PageDecision> => {
       const button = page.locator(`[data-testid="${decision === "approve" ? "pdpp-approve" : "pdpp-deny"}"]`);
       if (decision === "approve") {
@@ -982,6 +1044,7 @@ export class OwnerPage {
       // An error the page already showed does not end this decision; only one that appears after the click does.
       let errorBefore = await page.evaluate(pageErrorInPage, undefined).catch(() => null);
       let retried = false;
+      if (decision === "approve") await captureApprovalPage();
       decisionClicked = true;
       await button.click();
       // The decision ends one of four ways: the page sends the owner on, the server answers it with an error, the page
@@ -1016,6 +1079,7 @@ export class OwnerPage {
                 writeFileSync(join(this.#config.artifactDir, `${label}.final-review.html`), await page.evaluate(visibleHtmlInPage, undefined));
                 await page.screenshot({ fullPage: true, path: join(this.#config.artifactDir, `${label}.final-review.png`) });
               }
+              await captureApprovalPage();
               await again.click();
               for (let gone = 0; gone < 12 && (await page.evaluate(pageErrorInPage, undefined).catch(() => null))?.code === "stale_review" && decisionRequest === undefined; gone += 1) {
                 // biome-ignore lint/performance/noAwaitInLoops: waiting for the banner to clear or the approve to go out
@@ -1047,6 +1111,14 @@ export class OwnerPage {
       keptFor.decides(decisionPage);
       landedExchange?.decides();
       keptFor.decides(refusedPage);
+      if (approvalPage !== undefined && decisionRequest?.body !== undefined) {
+        try {
+          const decisionDigest = reviewDigestOf(JSON.parse(decisionRequest.body));
+          if (decisionDigest !== undefined) approvalPage = { ...approvalPage, decisionDigest };
+        } catch {
+          // A deciding request without readable JSON does not bind the page to a digest.
+        }
+      }
       if (this.#config.artifactDir) {
         // Beside the review's HTML: the approve or deny request the page sent (body redacted) and the answer it got.
         const answered = decisionAnswer as { body: string; status: number } | undefined;
@@ -1054,6 +1126,7 @@ export class OwnerPage {
           decision,
           ended: ended.kind,
           request: decisionRequest ?? null,
+          approvalPage: approvalPage ?? null,
           afterClick,
           answer: answered ? { status: answered.status, body: answered.body.slice(0, 2000) } : null,
           refusedReviewFetch: refusedAfterClick ? { status: refusedAfterClick.status, body: refusedAfterClick.body.slice(0, 2000) } : null,
@@ -1071,6 +1144,7 @@ export class OwnerPage {
       kind: "review",
       review: {
         decide,
+        get approvalPage() { return approvalPage; },
         envelope,
         html,
         observed,

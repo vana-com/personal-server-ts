@@ -6,7 +6,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { it } from "node:test";
 import type { AuthorizationReviewTerms } from "@pdpp/conformance-suite";
-import { inputValue, pushedRequestFrom, redactedBody, shouldApproveAgain } from "../src/vana-ps-page.ts";
+import { inputValue, pushedRequestFrom, readOwnerScope, redactedBody, shouldApproveAgain } from "../src/vana-ps-page.ts";
 import {
   accessEndsAt,
   accessModeOf,
@@ -301,4 +301,33 @@ it("leaves a changed date bound unobserved rather than rounding the owner choice
   assert.equal(inputValue("2026-01-01t00:00:00.876000001z", "datetime-local"), null);
   assert.equal(inputValue("2026-01-01T00:00:00.876000000Z", "datetime-local"), "2026-01-01T00:00:00.876");
   assert.equal(inputValue("2026-01-01T12:30:00Z", "date"), null);
+});
+
+/** Minimal captured control shape: unlike an HTML checked attribute, checked is the live DOM property. */
+it("reads only kept streams and their checked fields at approval", () => {
+  function node(id: string, children: ReturnType<typeof leaf>[] = [], declined: string | null = null) {
+    return {
+      ...leaf(id),
+      getAttribute: (key: string) => key === "data-declined" ? declined : key === "data-testid" ? id : null,
+      querySelectorAll: (_selector: string) => children,
+    };
+  }
+  function leaf(id: string, checked?: boolean) {
+    return {
+      tagName: checked === undefined ? "DIV" : "INPUT",
+      type: checked === undefined ? undefined : "checkbox",
+      checked,
+      getAttribute: (key: string) => key === "data-testid" ? id : null,
+      getClientRects: () => [1],
+    };
+  }
+  const fields = node("pdpp-fields-base", [
+    leaf("pdpp-field-base-id", true),
+    leaf("pdpp-field-base-title", true),
+    leaf("pdpp-field-base-extra", false),
+  ]);
+  const base = node("pdpp-stream-row-base", [fields]);
+  const optional = node("pdpp-stream-row-extra", [leaf("pdpp-stream-keep-extra", false)], "true");
+  assert.deepEqual(readOwnerScope({ querySelectorAll: () => [base, optional] }), [{ name: "base", fields: ["id", "title"] }]);
+  assert.equal(readOwnerScope({ querySelectorAll: () => [node("pdpp-stream-row-base"), optional] }), null);
 });

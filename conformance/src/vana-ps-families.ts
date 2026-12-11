@@ -44,7 +44,7 @@ import {
   stop,
 } from "@pdpp/conformance-suite";
 import { mintOwnerToken, requireOwnerToken } from "./vana-ps-owner.ts";
-import type { LockedField, OwnerPage } from "./vana-ps-page.ts";
+import type { LockedField, OwnerPage, PageReview } from "./vana-ps-page.ts";
 import { accessModeOf, otherDisclosureWording, presentationFromPage, termsFromPage, VANA_DISCLOSURE_TEMPLATE } from "./vana-ps-page-read.ts";
 import { type OwnerChoices, ownerChoiceBody, ownerChoiceQuery } from "./vana-ps-adapter.ts";
 import { type VanaIdentityClients, vanaIdentityClientFor } from "./vana-registry-identity.ts";
@@ -599,6 +599,7 @@ const ownerPageRefusals = new WeakMap<object, { reason: string; url: string }>()
 
 /** Controls the owner's choice reached that the page shows ticked and locked, keyed by the review that page showed. */
 const lockedReviews = new WeakMap<object, readonly LockedField[]>();
+const ownerPageReviews = new WeakMap<AuthorizationReview, PageReview>();
 
 /**
  * The owner's review and decision. On the owner's page when the page can show the request, else on the JSON route.
@@ -770,6 +771,7 @@ function ownerReviewOrReturn(
       reviewsWithoutExplanation.add(pageReviewResult);
     }
     rememberSelectionRevision(pageReviewResult, pageReview);
+    ownerPageReviews.set(pageReviewResult, shownByPage);
     return pageReviewResult;
   };
 }
@@ -1510,7 +1512,9 @@ export function vanaSelectionFixture(
               return null;
             }
             let review = initial;
-            let shown = initial.shown;
+            const shownBeforeChoice = initial.shown;
+            let shown: NonNullable<Extract<OwnerSelectionResult, { review: unknown }>["review"]>["shown"] = shownBeforeChoice;
+            let removedStreamOnPage = false;
             // No choice: the owner approves the review as presented, the ordinary path with no optional narrowing.
             if (choice !== undefined && !choiceIsReview(choice, initial.shown, !lockedIsOutcome)) {
               // Account's consent page offers narrowing (optional streams, fields, time bounds): the owner's choice
@@ -1534,16 +1538,17 @@ export function vanaSelectionFixture(
               }
               review = narrowed;
               shown = narrowed.shown;
+              removedStreamOnPage = ownerPageReviews.has(narrowed) && Object.values(ownerChoice.streams ?? {}).some((stream) => stream === null);
             }
             const timed = timedSelectionRevisions.get(review);
             return {
               review: {
-                shown,
+                get shown() { return shown; },
                 ...(reviewsWithoutExplanation.has(review) ? { openDisclosureExplanation: null } : {}),
                 // For timed reviews the page/model projection is not an
                 // independent approval artifact or retained consent read.
                 ...(timed ? { revision: timed } : {}),
-                ...(timed === undefined && review.artifact ? { artifact: review.artifact } : {}),
+                ...(timed === undefined && !removedStreamOnPage && review.artifact ? { artifact: review.artifact } : {}),
                 approve: async (): Promise<SelectionDecision | null> => {
                   const approved = await review.finish("approve", review.revision).catch((error: unknown) => {
                     const refusal = typeof error === "object" && error !== null ? ownerPageRefusals.get(error) : undefined;
@@ -1572,6 +1577,13 @@ export function vanaSelectionFixture(
                       code_verifier: verifier,
                     }).toString(),
                   });
+                  const finalScope = removedStreamOnPage ? ownerPageReviews.get(review)?.approvalPage?.streams : undefined;
+                  if (removedStreamOnPage) {
+                    if (finalScope === undefined) {
+                      throw stop.fixture("recorded-approval-page-scope", "The final approved page's kept streams and checked fields were not completely observed.");
+                    }
+                    shown = { ...shown, streams: finalScope };
+                  }
                   const tokenBody: unknown = await token.clone().json().catch(() => undefined);
                   const tokenOutcome = await outcomeOf(token, {
                     method: "POST",
