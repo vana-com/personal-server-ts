@@ -155,10 +155,12 @@ describe("resolveReadScope", () => {
   });
 
   it("maps the inactive legacy-shape result to the stable authorization refusal", () => {
-    expect(mapInactiveToError({
-      active: false,
-      inactiveReason: "unsupported_legacy_shape",
-    })).toMatchObject({
+    expect(
+      mapInactiveToError({
+        active: false,
+        inactiveReason: "unsupported_legacy_shape",
+      }),
+    ).toMatchObject({
       status: 401,
       code: "authorization_state.unsupported_legacy_shape",
     });

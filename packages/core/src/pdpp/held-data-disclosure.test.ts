@@ -10,20 +10,32 @@ describe("owner-facing held-data disclosures", () => {
     const disclosure = DURABILITY_STATEMENT.join(" ");
     expect(disclosure).toContain("does not acknowledge the event");
     expect(disclosure).toContain("live on one disk by default");
-    expect(disclosure).toContain("does not claim that any record survives loss of that disk");
-    expect(disclosure).toMatch(/rollback that restores the anchor together with the database is not detected/i);
+    expect(disclosure).toContain(
+      "does not claim that any record survives loss of that disk",
+    );
+    expect(disclosure).toMatch(
+      /rollback that restores the anchor together with the database is not detected/i,
+    );
   });
 
   it("explains the original cache bound while an owner action is pending", () => {
     expect(PENDING_HISTORY_STATEMENT).toContain("recorded and pending");
-    expect(PENDING_HISTORY_STATEMENT).toContain("Read access ends within 60 seconds");
-    expect(PENDING_HISTORY_STATEMENT).toContain("only until that answer's original cache lifetime ends");
+    expect(PENDING_HISTORY_STATEMENT).toContain(
+      "Read access ends within 60 seconds",
+    );
+    expect(PENDING_HISTORY_STATEMENT).toContain(
+      "only until that answer's original cache lifetime ends",
+    );
   });
 
   it("states what lifecycle recovery permits without granting data access or processing", () => {
     expect(RECOVERY_STATEMENT).toContain("the grants listed");
-    expect(RECOVERY_STATEMENT).toContain("received and completed deletion requests");
+    expect(RECOVERY_STATEMENT).toContain(
+      "received and completed deletion requests",
+    );
     expect(RECOVERY_STATEMENT).toContain("pass on deletion requests");
-    expect(RECOVERY_STATEMENT).toContain("no access to read your data and no processing authority");
+    expect(RECOVERY_STATEMENT).toContain(
+      "no access to read your data and no processing authority",
+    );
   });
 });
