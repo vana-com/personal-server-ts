@@ -462,6 +462,14 @@ export class PdppTokenService {
     if (!record) {
       return { active: false, inactiveReason: "unknown" };
     }
+    // §8 "Token kind extensibility": a kind this reader does not define is
+    // neither an owner nor a client token and is unauthorized for every
+    // operation. The store only writes `owner` and `client`; a stored value
+    // outside them comes from a store written by a build that defines more
+    // kinds, and falling through to the client branch would serve it.
+    if (record.tokenKind !== "owner" && record.tokenKind !== "client") {
+      return { active: false, inactiveReason: "unknown" };
+    }
     // AS item 44 / L1825: while the history is not current, no client token
     // resolves active — not at the RS, not in introspection. "unknown" keeps
     // the RS answer a plain 401 rather than a claim about the grant. Owner
