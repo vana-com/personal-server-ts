@@ -1048,6 +1048,20 @@ export function vanaResources(config: VanaResourcesConfig, http: Fetch = fetch):
     ),
     openRecordReads,
     openSyncHistory,
+    // The sources the server serves, from the owner's source list (GET /pdpp/v1/owner/sources, read with the server's
+    // boot credential as the owner route accepts it): each source with a tokenless protected read that names it.
+    servedSourceProbes: async () => {
+      const listed = await http(`${base}/pdpp/v1/owner/sources`, {
+        headers: { authorization: `Bearer ${config.ownerBootstrapToken}` },
+      });
+      const rows = listed.ok ? object(await listed.json().catch(() => undefined)).sources : undefined;
+      const stream = encodeURIComponent(need(data, "The seeded fixture").cast.streams.primary);
+      return (Array.isArray(rows) ? rows.map(object) : []).flatMap(({ source_id: sourceId }) =>
+        typeof sourceId === "string"
+          ? [{ sourceId, path: `/streams/${stream}/records`, query: { source: sourceId } }]
+          : []
+      );
+    },
     // The owner's list of client grants (GET /pdpp/v1/grants, packages/core/src/pdpp-http/pdpp-auth.ts:2074), read with the
     // owner bearer: { grants: [{ grant_id, ... }], history }.
     ownerGrantList: {
