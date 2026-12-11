@@ -299,6 +299,9 @@ function declarationPublisher(deps: RenderDeps) {
   };
 }
 
+/** What the fixture source's declaration says about its stream, for the page that shows the data description. */
+const FIXTURE_STREAM_DESCRIPTION = "Notebook entries: a title and a date for each.";
+
 /** The members this lane supplies, over the page the run drives. */
 export function vanaRenderHooks(deps: RenderDeps): {
   readonly consentDisplayEvidence: (session: string) => readonly DisplayValue[] | null;
@@ -330,7 +333,23 @@ export function vanaRenderHooks(deps: RenderDeps): {
         if (field === "purpose-description") {
           return await rendered(deps, request(deps, { purpose_description: value }));
         }
-        return await rendered(deps, request(deps, { client_claims: { commitments: [value] } }));
+        // The claims page is also the one a person reads for Core 1069's four categories, so the fixture stream carries a
+        // description the source's declaration wrote (its label is the stream's name, so a description equal to it is not
+        // shown). If the revision cannot be published the page is still captured without it.
+        const described = await declarations.publish((boot) => ({
+          ...boot,
+          streams: (Array.isArray(boot.streams) ? boot.streams : []).map((row) => {
+            const stream = row as Json;
+            return stream.name === SELECTION_FIXTURE.stream ? { ...stream, description: FIXTURE_STREAM_DESCRIPTION } : row;
+          }),
+        }));
+        try {
+          return await rendered(deps, request(deps, { client_claims: { commitments: [value] } }));
+        } finally {
+          if (described) {
+            await declarations.restore();
+          }
+        }
       })();
       if (review) {
         entries.push(...renderedFieldsOf(field, value, review.render));
