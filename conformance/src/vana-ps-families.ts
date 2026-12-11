@@ -1796,7 +1796,7 @@ export function vanaSelectionFixture(
           ...(streamChoices ? { streamChoices } : {}),
           choose: chooseWith(false) as NonNullable<SelectionSubmission["choose"]>,
           chooseOrLocked: chooseWith(true),
-          chooseRouted: chooseWith(false, true),
+          chooseRouted: chooseWith(false, true) as NonNullable<SelectionSubmission["chooseRouted"]>,
         };
       },
     };
