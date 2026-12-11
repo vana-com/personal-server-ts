@@ -78,6 +78,15 @@ export interface VanaClockProcess extends Ready {
    * Boot configuration applies only to this launch; an omitted config restores the launcher defaults.
    */
   restart(whileStopped?: (stateDir: string) => Promise<void>, config?: ClockBootConfig): Promise<void>;
+  /**
+   * `restart`, for a start the operator expects the product may refuse: `whileStopped` puts a fault in the data
+   * directory, and the server is started on it. When the process ends before it is ready, `started` is false and the
+   * fixture stays open with no server running (the next `restart` brings one up); any other failure closes the fixture
+   * as `restart` does. `window` is the time span the start took, for reading the server's own log of it.
+   */
+  restartMayRefuse(
+    whileStopped: (stateDir: string) => Promise<void>
+  ): Promise<{ readonly started: boolean; readonly window: { readonly from: number; readonly to: number } }>;
 }
 
 interface ClockProcessIo {
@@ -100,6 +109,9 @@ const io: ClockProcessIo = {
       stdio: ["ignore", "pipe", "pipe", "ipc"],
     }),
 };
+
+/** The server process ended before it was ready: it refused to start on what it found. */
+class StartRefused extends Error {}
 
 function readyMessage(value: unknown): Ready | undefined {
   if (typeof value !== "object" || value === null || !("ready" in value) || value.ready !== true) return;
@@ -197,7 +209,7 @@ export async function launchVanaClockProcess(
     const received = await within(
       new Promise<Ready>((resolve, reject) => {
         proc.once("error", reject);
-        proc.once("close", () => reject(new Error("The disposable clock server exited before it was ready")));
+        proc.once("close", () => reject(new StartRefused("The disposable clock server exited before it was ready")));
         proc.once("message", (message) => {
           const receipt = readyMessage(message);
           if (!receipt) reject(new Error("The disposable clock server did not provide a loopback readiness receipt"));
@@ -210,6 +222,50 @@ export async function launchVanaClockProcess(
     // The proxy forwards to the server's own address, which a restart must keep.
     serverUrl = received.baseUrl;
     return received;
+  };
+
+  /** Stop, let `whileStopped` change the data directory, start. A start the product refuses is returned when allowed. */
+  const restartStep = (
+    whileStopped: ((stateDir: string) => Promise<void>) | undefined,
+    config: ClockBootConfig | undefined,
+    mayRefuse: boolean
+  ): Promise<{ readonly started: boolean; readonly window: { readonly from: number; readonly to: number } }> => {
+    const grantLifetimeSeconds = config?.grantLifetimeSeconds;
+    const from = Date.now();
+    const step = updates.then(async () => {
+      if (stopped) throw new Error("The disposable clock server is closed");
+      const before = ready!;
+      restarting = true;
+      try {
+        // A real stop: the process ends, so nothing it held in memory survives, and the new process
+        // opens the same store from its existing state directory.
+        // Nothing the stopping process answers, and no request it was sent, may be credited to the new one:
+        // the proxy names no upstream until the new boot is ready and drops what arrived before the cut.
+        serverUrl = "";
+        proxy!.cutOver();
+        await stopChild("The disposable clock server could not be stopped for a restart", 10_000);
+        child = undefined;
+        childClosed = undefined;
+        // A failed copy leaves no upstream and reaches the same closed-state guard as a failed boot.
+        if (whileStopped) await whileStopped(state);
+        ready = await boot(grantLifetimeSeconds === undefined ? undefined : { grantLifetimeSeconds });
+      } catch (error) {
+        // A refused start leaves the fixture open with nothing running; the next restart starts a server.
+        if (mayRefuse && error instanceof StartRefused) return { started: false, window: { from, to: Date.now() } };
+        stopped = true;
+        throw error;
+      } finally {
+        restarting = false;
+      }
+      if (ready.baseUrl !== before.baseUrl || ready.clientId !== before.clientId || ready.sourceId !== before.sourceId || ready.redirectUri !== before.redirectUri) {
+        stopped = true;
+        throw new Error("The restarted disposable clock server did not keep its address and identity");
+      }
+      bootedGrantLifetimeSeconds = grantLifetimeSeconds;
+      return { started: true, window: { from, to: Date.now() } };
+    });
+    updates = step.then(() => undefined, () => undefined);
+    return step;
   };
 
   try {
@@ -252,40 +308,8 @@ export async function launchVanaClockProcess(
         updates = step.catch(() => undefined);
         return step;
       },
-      restart: (whileStopped, config) => {
-        const grantLifetimeSeconds = config?.grantLifetimeSeconds;
-        const step = updates.then(async () => {
-          if (stopped) throw new Error("The disposable clock server is closed");
-          const before = ready!;
-          restarting = true;
-          try {
-            // A real stop: the process ends, so nothing it held in memory survives, and the new process
-            // opens the same store from its existing state directory.
-            // Nothing the stopping process answers, and no request it was sent, may be credited to the new one:
-            // the proxy names no upstream until the new boot is ready and drops what arrived before the cut.
-            serverUrl = "";
-            proxy!.cutOver();
-            await stopChild("The disposable clock server could not be stopped for a restart", 10_000);
-            child = undefined;
-            childClosed = undefined;
-            // A failed copy leaves no upstream and reaches the same closed-state guard as a failed boot.
-            if (whileStopped) await whileStopped(state);
-            ready = await boot(grantLifetimeSeconds === undefined ? undefined : { grantLifetimeSeconds });
-          } catch (error) {
-            stopped = true;
-            throw error;
-          } finally {
-            restarting = false;
-          }
-          if (ready.baseUrl !== before.baseUrl || ready.clientId !== before.clientId || ready.sourceId !== before.sourceId || ready.redirectUri !== before.redirectUri) {
-            stopped = true;
-            throw new Error("The restarted disposable clock server did not keep its address and identity");
-          }
-          bootedGrantLifetimeSeconds = grantLifetimeSeconds;
-        });
-        updates = step.catch(() => undefined);
-        return step;
-      },
+      restart: (whileStopped, config) => restartStep(whileStopped, config, false).then(() => undefined),
+      restartMayRefuse: (whileStopped) => restartStep(whileStopped, undefined, true),
       close,
     };
   } catch (error) {

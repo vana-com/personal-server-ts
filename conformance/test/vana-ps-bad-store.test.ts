@@ -1,0 +1,78 @@
+// Copyright The PDP-Connect Contributors
+// SPDX-License-Identifier: Apache-2.0
+//
+// The bad-store control damages only the stopped server's version row, reports a refusal only with the product's own
+// diagnostic in the server's log, and replaces the whole authorization store on a clean load. The server here is a stand-in
+// that records the order of stop and start and whether it "starts".
+
+import assert from "node:assert/strict";
+import { mkdtemp, readdir, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import test from "node:test";
+import { badStoreLoader } from "../src/vana-ps-bad-store.ts";
+
+const DIAGNOSTIC = "Persisted PDPP authorization state is version 999, which this build cannot validate (supports 2).";
+
+async function server(options: { starts: boolean; log: string }) {
+  const dir = await mkdtemp(join(tmpdir(), "pdpp-bad-store-test-"));
+  const db = new DatabaseSync(join(dir, "pdpp-auth.db"));
+  db.exec("CREATE TABLE pdpp_state_meta (id INTEGER PRIMARY KEY CHECK (id = 1), version INTEGER NOT NULL); INSERT INTO pdpp_state_meta VALUES (1, 2);");
+  db.close();
+  await writeFile(join(dir, "pdpp-auth.db.history-anchor.json"), "{}");
+  await writeFile(join(dir, "index.db"), "records");
+  return {
+    dir,
+    version: () => {
+      const reader = new DatabaseSync(join(dir, "pdpp-auth.db"));
+      try {
+        return (reader.prepare("SELECT version FROM pdpp_state_meta").get() as { version: unknown }).version;
+      } finally {
+        reader.close();
+      }
+    },
+    process: {
+      operatorLog: { between: () => options.log },
+      restartMayRefuse: async (whileStopped: (stateDir: string) => Promise<void>) => {
+        await whileStopped(dir);
+        return { started: options.starts, window: { from: 0, to: 1 } };
+      },
+    },
+  };
+}
+
+test("an unsupported version is written to the stopped store and the refusal carries the product's diagnostic", async () => {
+  const fake = await server({ starts: false, log: `boot\nError: ${DIAGNOSTIC}\n    at open` });
+  const answer = await badStoreLoader(fake.process)({ version: "unsupported", grants: [] });
+  assert.deepEqual(answer, { refusedToServe: true, diagnostic: DIAGNOSTIC });
+  assert.equal(fake.version(), 999);
+});
+
+test("a malformed shape puts text where the version belongs", async () => {
+  const fake = await server({ starts: false, log: DIAGNOSTIC });
+  const answer = await badStoreLoader(fake.process)({ version: "0.1", grants: "malformed" });
+  assert.equal(typeof answer, "object");
+  assert.equal(fake.version(), "malformed");
+});
+
+test("a server that comes up on the damaged store has accepted it", async () => {
+  const fake = await server({ starts: true, log: "" });
+  assert.equal(await badStoreLoader(fake.process)({ version: "unsupported", grants: [] }), true);
+});
+
+test("an end with no diagnostic about the state is not a refusal", async () => {
+  const fake = await server({ starts: false, log: "Error: listen EADDRINUSE" });
+  await assert.rejects(badStoreLoader(fake.process)({ version: "unsupported", grants: [] }), /no diagnostic/u);
+});
+
+test("a clean load replaces the whole authorization store and leaves the other files", async () => {
+  const fake = await server({ starts: true, log: "" });
+  assert.equal(await badStoreLoader(fake.process)({ version: "0.1", grants: [] }), true);
+  assert.deepEqual(await readdir(fake.dir), ["index.db"]);
+});
+
+test("a state with grants is not something the control can write", async () => {
+  const fake = await server({ starts: true, log: "" });
+  await assert.rejects(badStoreLoader(fake.process)({ version: "0.1", grants: [{}] }), /cannot write grants/u);
+});

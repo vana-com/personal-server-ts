@@ -21,6 +21,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { DECLARATION_SELECTION_FIXTURE as SEEDS, SELECTION_FIXTURE as FIXTURE } from "@pdpp/conformance-suite";
 import type { DisposableTarget, SeededStream, TargetAdapter } from "@pdpp/conformance-suite";
+import { badStoreLoader } from "./vana-ps-bad-store.ts";
 import { launchVanaClockProcess, type VanaClockProcess } from "./vana-ps-clock-process.ts";
 import { registerDisposable, unregisterDisposable } from "./vana-ps-operator-log.ts";
 import { VANA_RESOURCES_SOURCE_ID } from "./vana-ps-resources.ts";
@@ -29,6 +30,9 @@ import { WRVA_EQUIVALENT_VIEW } from "./vana-wrva.ts";
 import { chronologicalViewName } from "./vana-ps-selection.ts";
 
 type Fetch = typeof fetch;
+
+/** The case that damages the stopped server's stored authorization state and starts it again. */
+export const BAD_STATE_CASE = "AS-21a/authorization-family-invalid-persisted-state-fails-closed";
 
 /**
  * AS-22a, AS-22b and 5.R798-2 publish an accepted control and several refused or invalid declarations, so nothing they
@@ -89,6 +93,8 @@ export const DISPOSABLE_DECLARATION_CASES: ReadonlySet<string> = new Set([
  * and its recording proxy times each request.
  */
 export const DISPOSABLE_OBSERVATION_CASES: ReadonlySet<string> = new Set([
+  // Damaged or unsupported stored authorization state, made in the stopped server's own store file (vana-ps-bad-store.ts).
+  BAD_STATE_CASE,
   // A stored value the product reports to the operator when a time-bounded read leaves its record out (Core 1512).
   "7.10-3/invalid-stored-time-operator-diagnostic",
   // The resource server re-resolves a bearer on each request. A token that expires in 100 s lets one real wait
@@ -309,6 +315,19 @@ async function unlistOrigin(file: string, origin: string): Promise<void> {
   await writeFile(file, lines.length ? `${lines.join("\n")}\n` : "");
 }
 
+/** The adapter with its authorization family's state loader replaced by the one that damages this server's own store. */
+function withBadStoreLoader(adapter: TargetAdapter, proc: Parameters<typeof badStoreLoader>[0]): TargetAdapter {
+  const authorization = adapter.families?.authorization;
+  if (!authorization) return adapter;
+  return {
+    ...adapter,
+    families: {
+      ...adapter.families,
+      authorization: { ...authorization, controls: { ...authorization.controls, loadAuthorizationState: badStoreLoader(proc) } },
+    },
+  };
+}
+
 export interface DisposableTargetOptions {
   readonly bootPath: string;
   /** The measured target's configuration file; the disposable server's adapter is built from the same one. */
@@ -415,6 +434,7 @@ export function vanaDisposableTarget(options: DisposableTargetOptions): Disposab
           PDPP_VANA_DISPOSABLE_INSTANCE: instance,
           PDPP_VANA_DISPOSABLE_SERVER: "1",
         });
+        if (caseId === BAD_STATE_CASE) adapter = withBadStoreLoader(adapter, proc);
         const { streams } = (await adapter.setup()) as { streams: readonly SeededStream[] };
         const arrange =
           arrangement === "publish-note-view"
