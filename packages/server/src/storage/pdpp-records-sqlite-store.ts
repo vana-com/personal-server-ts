@@ -2157,6 +2157,7 @@ export function createSqliteRecordStore(
       page = payload;
       assertCursorScope(payload, stream);
       horizon = parseHorizon(payload.horizon);
+      if (horizon > readWriteClock()) throw new CursorExpiredError();
       sinceHorizon =
         payload.sinceHorizon !== null
           ? parseHorizon(payload.sinceHorizon)
@@ -2181,6 +2182,10 @@ export function createSqliteRecordStore(
       sinceHorizon = parseHorizon(payload.horizon);
       replica?.assertCursorIntegrity(payload, options.instanceIds, undefined);
       horizon = freshHorizon ?? allocateHorizon();
+      // A checkpoint cannot be newer than this store's own write clock. One
+      // that is was issued before the store lost history, so the history it
+      // names is gone.
+      if (sinceHorizon > horizon) throw new CursorExpiredError();
       checkpoint = payload;
     } else {
       sinceHorizon = null;

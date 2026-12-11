@@ -280,6 +280,18 @@ test("a launch that asks for a short access-token lifetime hands it to every boo
   await Promise.all([short.close(), plain.close()]);
 });
 
+test("a launch that names admitted client hosts hands them to every boot, and no other launch gets any", async () => {
+  const envs: NodeJS.ProcessEnv[] = [];
+  const { host } = inertHost();
+  const launch = host.launch;
+  const watching: ClockHost = { ...host, launch: (boot, dir, origin, env) => (envs.push(env), launch(boot, dir, origin, env)) };
+  const admitting = await launchVanaClockProcess("/synthetic/boot.mts", watching, { urlHostedClientHosts: ["documents.example", "other.example"] });
+  await admitting.restart();
+  const plain = await launchVanaClockProcess("/synthetic/boot.mts", watching);
+  assert.deepEqual(envs.map((env) => env.PDPP_CLOCK_URL_HOSTED_CLIENT_HOSTS), ["documents.example,other.example", "documents.example,other.example", undefined]);
+  await Promise.all([admitting.close(), plain.close()]);
+});
+
 test("a restart can load the clock shim into the server process for one boot, and nothing else carries it", async () => {
   const inert = inertHost();
   const envs: Array<Pick<NodeJS.ProcessEnv, "LD_PRELOAD" | "FAKETIME" | "FAKETIME_DONT_FAKE_MONOTONIC">> = [];

@@ -36,7 +36,7 @@ const PROBE_HEADER = "x-conformance-readiness-probe";
 const TUNNEL_READY_MS = 45_000;
 
 /** One local document server and the public tunnel in front of it. */
-interface DocumentHost {
+export interface DocumentHost {
   readonly close: () => Promise<void>;
   /** Requests for a document path that the run's own readiness probe did not make. */
   readonly fetches: (path: string) => number;
@@ -51,7 +51,7 @@ function listen(server: Server): Promise<number> {
   });
 }
 
-async function openDocumentHost(tunnelCommand: string): Promise<DocumentHost> {
+export async function openDocumentHost(tunnelCommand: string): Promise<DocumentHost> {
   const documents = new Map<string, string>();
   const seen: string[] = [];
   const server = createServer((request, response) => {
@@ -214,4 +214,34 @@ export function vanaHostedClientIdentity(options: HostedIdentityOptions): {
       await (await started?.catch(() => undefined))?.close();
     },
   };
+}
+
+/** The host name of a public origin: what the server's admission policy names (`urlHostedClientHosts`). */
+export function hostOf(origin: string): string {
+  return new URL(origin).hostname;
+}
+
+/** The three hosted client identities AS-50a and AS-50b judge. Only identifiers: the documents live on the host. */
+export interface HostedClientIds {
+  readonly valid: string;
+  readonly invalid: string;
+  readonly policyDenied: string;
+}
+
+/**
+ * Publish the client ID metadata documents of the three identities on the document host.
+ * - valid: a document whose `client_id` is its own URL and whose redirect URIs name `redirectUri`.
+ * - invalid: a document that answers, but whose `client_id` is another URL than the one fetched (Core 6.1-4 mismatch).
+ * - policy denied: a client ID on a host the server's admission policy does not list. It is never fetched, so no
+ *   document exists for it; the server denies it by its own local policy.
+ */
+export function publishHostedClients(document: DocumentHost, redirectUri: string): HostedClientIds {
+  const document_ = (clientId: string) => JSON.stringify({ client_id: clientId, redirect_uris: [redirectUri], client_name: "Conformance hosted client" });
+  const url = (published: { readonly path: string }) => `${document.publicOrigin}${published.path}`;
+  const valid = document.publish("");
+  const invalid = document.publish("");
+  const validUrl = url(valid);
+  valid.set(document_(validUrl));
+  invalid.set(document_(validUrl));
+  return { valid: validUrl, invalid: url(invalid), policyDenied: "https://not-admitted.conformance.invalid/client-metadata.json" };
 }
