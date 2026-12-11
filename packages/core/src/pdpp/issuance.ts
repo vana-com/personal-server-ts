@@ -319,10 +319,11 @@ export function issueGrant(input: IssueGrantInput): IssuanceResult {
   };
 
   const normalizedClaims = normalizeClientClaims(input.request.client_claims);
-  const reviewedFloors = review.data.streams.flatMap(({ name, required_fields }) =>
-    required_fields === undefined
-      ? []
-      : [{ name, required_fields: [...required_fields] }],
+  const reviewedFloors = review.data.streams.flatMap(
+    ({ name, required_fields }) =>
+      required_fields === undefined
+        ? []
+        : [{ name, required_fields: [...required_fields] }],
   );
   const consentEvidence: ConsentEvidence = {
     review_digest: review.review_digest,

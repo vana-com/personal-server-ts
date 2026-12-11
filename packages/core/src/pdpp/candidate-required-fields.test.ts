@@ -183,7 +183,11 @@ it.each([false, true])(
         fields,
       })),
     };
-    const requester = { client_id: "c", display_name: "C", app_approved: false };
+    const requester = {
+      client_id: "c",
+      display_name: "C",
+      app_approved: false,
+    };
     const inventory = { eligibleFor: () => ["i"] };
     const resolve = resolveSelection(selected, declared, inventory);
     if (!resolve.ok) throw Error("the ordinary selection did not resolve");
@@ -203,8 +207,9 @@ it.each([false, true])(
           ]
         : []),
     ];
-    const floors = (rows: readonly { name: string; required_fields?: string[] }[]) =>
-      rows.map(({ name, required_fields }) => ({ name, required_fields }));
+    const floors = (
+      rows: readonly { name: string; required_fields?: string[] }[],
+    ) => rows.map(({ name, required_fields }) => ({ name, required_fields }));
     expect(floors(review.data.streams)).toEqual(expected);
     const issue = {
       subjectId: "sub",
