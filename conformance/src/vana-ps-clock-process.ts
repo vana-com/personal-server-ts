@@ -72,6 +72,8 @@ export interface VanaClockProcess extends Ready {
   readonly operatorLog: OperatorLog;
   now(): number;
   close(): Promise<void>;
+  /** The operating-system process id of the server now running, or undefined while none runs. It changes at every restart. */
+  readonly pid: number | undefined;
   /** The data directory the server runs on. It is the launcher's own temporary directory, removed at close. */
   readonly stateDir: string;
   /**
@@ -312,6 +314,7 @@ export async function launchVanaClockProcess(
       get grantLifetimeSeconds() { return bootedGrantLifetimeSeconds; },
       operatorLog,
       now: Date.now,
+      get pid() { return child?.pid; },
       stateDir: state,
       onClose: (cleanup) => { cleanups.push(cleanup); },
       crash: () => {
