@@ -278,20 +278,24 @@ describe("pdpp.accessTokenTtlSeconds", () => {
     expect(config.pdpp.accessTokenTtlSeconds).toBe(120);
   });
 
-  it("rejects zero, negative, and non-integer durations", () => {
-    for (const accessTokenTtlSeconds of [0, -1, 1.5]) {
+  it("rejects zero, negative, below-minimum, and fractional durations", () => {
+    for (const accessTokenTtlSeconds of [0, -1, 59, 60.5]) {
       expect(() =>
         ServerConfigSchema.parse({ pdpp: { accessTokenTtlSeconds } }),
       ).toThrow();
     }
   });
 
-  it("rejects a duration that could overflow a computed expiry instant", () => {
+  it("accepts both bounds and rejects longer token lifetimes", () => {
+    for (const accessTokenTtlSeconds of [60, 86_400]) {
+      const result = ServerConfigSchema.parse({
+        pdpp: { accessTokenTtlSeconds },
+      });
+      expect(result.pdpp.accessTokenTtlSeconds).toBe(accessTokenTtlSeconds);
+    }
     expect(() =>
-      ServerConfigSchema.parse({
-        pdpp: { accessTokenTtlSeconds: Number.MAX_SAFE_INTEGER },
-      }),
-    ).toThrow();
+      ServerConfigSchema.parse({ pdpp: { accessTokenTtlSeconds: 86_401 } }),
+    ).toThrow(/at most 86400 seconds/);
   });
 });
 

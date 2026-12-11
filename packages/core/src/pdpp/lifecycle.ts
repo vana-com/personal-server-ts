@@ -45,7 +45,11 @@ import {
   RECOVERY_STATEMENT,
   stageSummary,
 } from "./held-data-statements.js";
-import type { AnchoredErasure, PendingOwnerAction } from "./history.js";
+import type {
+  AnchoredErasure,
+  PendingActionJournal,
+  PendingOwnerAction,
+} from "./history.js";
 
 export {
   DELETION_BOUND_MS,
@@ -96,6 +100,77 @@ export type LifecycleHttpResult =
       body: { error: string; error_description: string };
       retryAfterSeconds?: number;
     };
+
+/** Serialized response for an already effective, durable erasure. */
+function anchoredEraseAnswer(e: AnchoredErasure, now: Date): LifecycleAnswer {
+  return {
+    grant_id: e.grant_id,
+    assessed_at: now.toISOString(),
+    read_state: e.read_state,
+    ended_at: e.ended_at,
+    held_data: "erase",
+    erasure: {
+      instruction_id: e.instruction_id,
+      accepted_at: e.accepted_at,
+      effective_at: e.effective_at,
+      stop_use_by: e.stop_use_by,
+    },
+  };
+}
+
+/** Preserve the first-return record before replying from non-current history. */
+export function replyWithAnchoredErasures(
+  erasures: readonly AnchoredErasure[],
+  now: Date,
+  journal: Pick<PendingActionJournal, "list" | "append" | "appendBatch">,
+  alreadyRecorded = new Set<string>(),
+): LifecycleHttpResult {
+  try {
+    const newCandidates = erasures.filter(
+      (erasure) => !alreadyRecorded.has(erasure.instruction_id),
+    );
+    const recorded = new Set(
+      newCandidates.length
+        ? journal
+            .list()
+            .filter((entry) => entry.kind === "first_return")
+            .map((entry) => entry.action)
+        : [],
+    );
+    const actions: PendingOwnerAction[] = [];
+    for (const erasure of newCandidates) {
+      if (recorded.has(erasure.instruction_id)) continue;
+      recorded.add(erasure.instruction_id);
+      actions.push({
+        action_id: `fr_${erasure.instruction_id}`,
+        subject_id: "",
+        recorded_at: now.toISOString(),
+        kind: "first_return",
+        action: erasure.instruction_id,
+        grant_ids: [erasure.grant_id],
+        dispositions: {},
+      });
+    }
+    if (actions.length === 1) journal.append(actions[0]!);
+    // A failed multi-grant response must not individually log an earlier
+    // instruction that was never returned in that response.
+    else if (actions.length > 1) journal.appendBatch(actions);
+    for (const item of newCandidates) alreadyRecorded.add(item.instruction_id);
+  } catch {
+    return {
+      status: 503,
+      body: {
+        error: "temporarily_unavailable",
+        error_description: "the lifecycle state could not be recorded",
+      },
+      retryAfterSeconds: 5,
+    };
+  }
+  return {
+    status: 200,
+    body: { grants: erasures.map((e) => anchoredEraseAnswer(e, now)) },
+  };
+}
 
 const RFC3339 =
   /^\d{4}-\d{2}-\d{2}[tT]\d{2}:\d{2}:\d{2}(\.\d+)?([zZ]|[+-]\d{2}:\d{2})$/;
@@ -260,6 +335,7 @@ export interface GrantLifecycleServiceOptions {
 }
 
 export class GrantLifecycleService {
+  private readonly journaledFirstReturns = new Set<string>();
   readonly clock: () => Date;
   private readonly queryLimit: number;
   private readonly windows = new Map<
@@ -267,7 +343,6 @@ export class GrantLifecycleService {
     { start: number; count: number }
   >();
   private readonly recoverySessions = new Map<string, RecoverySession>();
-  private readonly journaledFirstReturns = new Set<string>();
 
   constructor(
     private readonly store: PdppAuthStore,
@@ -462,14 +537,12 @@ export class GrantLifecycleService {
             }
             anchoredAll.push(anchored);
           }
-          return {
-            status: 200,
-            body: {
-              grants: anchoredAll.map((anchored) =>
-                this.evidenceAnswer(anchored, now),
-              ),
-            },
-          };
+          return replyWithAnchoredErasures(
+            anchoredAll,
+            now,
+            this.store.pendingActions,
+            this.journaledFirstReturns,
+          );
         }
         try {
           return {
@@ -551,6 +624,14 @@ export class GrantLifecycleService {
               },
             };
           }
+          if (!this.store.history.isCurrent()) {
+            return replyWithAnchoredErasures(
+              [evidence],
+              now,
+              this.store.pendingActions,
+              this.journaledFirstReturns,
+            );
+          }
           try {
             return {
               status: 200,
@@ -603,10 +684,12 @@ export class GrantLifecycleService {
       if (!write && covered) {
         const anchored = this.store.history.anchoredErasure(grantId);
         if (anchored && anchored.client_id === credential.clientId) {
-          return {
-            status: 200,
-            body: { grants: [this.evidenceAnswer(anchored, now)] },
-          };
+          return replyWithAnchoredErasures(
+            [anchored],
+            now,
+            this.store.pendingActions,
+            this.journaledFirstReturns,
+          );
         }
       }
       return {
@@ -728,35 +811,17 @@ export class GrantLifecycleService {
     return this.store.lifecycle.getOrphanErasure(grantId);
   }
 
-  /** An `erase` answer from evidence (L1820); its first return is recorded. */
+  /** An orphan record from current history; its first return must be durable too. */
   private evidenceAnswer(e: AnchoredErasure, now: Date): LifecycleAnswer {
-    if (!this.store.history.isCurrent()) {
-      this.journalFirstReturn(e.instruction_id, e.grant_id, now);
-    } else {
-      // An orphan record's first return is recorded before the answer
-      // leaves (L1660); a failed evidence write throws to the caller (503).
-      this.store.commit(
-        () =>
-          this.store.lifecycle.recordOrphanFirstReturn(
-            e.grant_id,
-            now.toISOString(),
-          ),
-        now,
-      );
-    }
-    return {
-      grant_id: e.grant_id,
-      assessed_at: now.toISOString(),
-      read_state: e.read_state,
-      ended_at: e.ended_at,
-      held_data: "erase",
-      erasure: {
-        instruction_id: e.instruction_id,
-        accepted_at: e.accepted_at,
-        effective_at: e.effective_at,
-        stop_use_by: e.stop_use_by,
-      },
-    };
+    this.store.commit(
+      () =>
+        this.store.lifecycle.recordOrphanFirstReturn(
+          e.grant_id,
+          now.toISOString(),
+        ),
+      now,
+    );
+    return anchoredEraseAnswer(e, now);
   }
 
   /**
@@ -981,39 +1046,6 @@ export class GrantLifecycleService {
         Math.ceil((window.start + RETRY_INTERVAL_MS - t) / 1000),
       ),
     };
-  }
-
-  private journalFirstReturn(
-    instructionId: string,
-    grantId: string,
-    now: Date,
-  ) {
-    // L1820: "The AS still records its first return of an instruction". The
-    // stale store cannot be written, so the fact waits in the journal, once.
-    if (this.journaledFirstReturns.has(instructionId)) return;
-    if (
-      this.store.pendingActions
-        .list()
-        .some((a) => a.kind === "first_return" && a.action === instructionId)
-    ) {
-      this.journaledFirstReturns.add(instructionId);
-      return;
-    }
-    try {
-      this.store.pendingActions.append({
-        action_id: `fr_${instructionId}`,
-        subject_id: "",
-        recorded_at: now.toISOString(),
-        kind: "first_return",
-        action: instructionId,
-        grant_ids: [grantId],
-        dispositions: {},
-      });
-      this.journaledFirstReturns.add(instructionId);
-    } catch {
-      // Best effort: without the journal the AS cannot record the first
-      // return; the answer is still the durable instruction.
-    }
   }
 
   // ======================================================================

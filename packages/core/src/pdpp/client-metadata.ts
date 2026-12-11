@@ -152,9 +152,10 @@ export function mayRenderRemoteLogo(
  * The requester identity as the owner could actually have seen it, for the
  * grant's retained evidence (Core §7: retain what final review showed).
  *
- * An approved registered identity may present its configured HTTPS logo.
- * Otherwise keep the existing same-host requirement for a verified identity.
- * Do not record an unverified or unsafe logo as presented evidence.
+ * A remote logo is presented only when its host is the domain the AS verified
+ * (§6 obligation 6). Any other `logo_uri`, including one an operator configured
+ * for an approved registered app, was never rendered to the owner, so
+ * retaining it would record a display the owner was not shown.
  */
 export function presentedRequesterIdentity(
   identity: RequesterIdentity,
@@ -166,8 +167,8 @@ export function presentedRequesterIdentity(
     const url = new URL(logo);
     presented =
       url.protocol === "https:" &&
-      mayRenderRemoteLogo(identity) &&
-      (identity.app_approved || url.hostname === identity.verified_domain);
+      identity.verified_domain !== undefined &&
+      url.hostname === identity.verified_domain;
   } catch {
     presented = false;
   }

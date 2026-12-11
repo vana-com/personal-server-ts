@@ -139,7 +139,13 @@ const logo = "https://brand.example.test/budget.png";
 
 describe("requester logo retained with the approved grant", () => {
   it.each([
-    { label: "an approved operator logo", approved: true, expected: logo },
+    // No review surface renders an operator-configured logo (the Account shows a
+    // monogram), so approval alone does not make it presented evidence.
+    {
+      label: "an approved operator logo",
+      approved: true,
+      expected: undefined,
+    },
     {
       label: "an unapproved operator logo",
       approved: false,

@@ -487,6 +487,16 @@ export class PendingActionJournal {
     this.io!.appendDurably(this.path, `${JSON.stringify(action)}\n`);
   }
 
+  /** Place a set of first returns in one durable journal update. */
+  appendBatch(actions: readonly PendingOwnerAction[]): void {
+    if (actions.length === 0) return;
+    if (!this.path) throw new Error("no pending-action journal is configured");
+    const current = this.io!.read(this.path) ?? "";
+    const separator = current.length && !current.endsWith("\n") ? "\n" : "";
+    const added = actions.map((action) => JSON.stringify(action)).join("\n");
+    this.io!.writeDurably(this.path, `${current}${separator}${added}\n`);
+  }
+
   list(): PendingOwnerAction[] {
     if (!this.path) return [];
     const raw = this.io!.read(this.path);
