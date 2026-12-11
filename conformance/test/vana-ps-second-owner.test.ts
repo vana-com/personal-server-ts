@@ -99,3 +99,30 @@ test("a server that cannot be seeded is stopped and the failure reaches the call
   await assert.rejects(second.open(), /seed failed/);
   assert.deepEqual(closed, ["closed"]);
 });
+
+test("the second owner's server answers its own introspection of a bearer, asked with its owner's bearer", async () => {
+  const asked: { url: string; auth: string | null; body: string }[] = [];
+  const http = (async (url: string | URL | Request, init?: RequestInit) => {
+    const target = String(url);
+    if (target.endsWith("/pdpp/v1/owner/token")) return Response.json({ access_token: "second-owner-token" });
+    if (target.endsWith("/pdpp/v1/introspect")) {
+      asked.push({ url: target, auth: new Headers(init?.headers).get("authorization"), body: String(init?.body) });
+      return Response.json({ active: true, subject_id: "0xbbb" });
+    }
+    return Response.json({ data: [{ id: "art_1" }] });
+  }) as typeof fetch;
+  const second = vanaSecondOwnerServer({
+    bootPath: "/synthetic/boot.mts",
+    launch: (async () => fakeProcess([])) as never,
+    seed: (async () => "instance-2") as never,
+    http,
+  });
+  const owner = await second.open();
+  assert.equal(owner?.baseUrl, "http://127.0.0.1:9");
+  assert.equal(owner?.stream, "top_artists");
+  assert.deepEqual(await owner?.introspect("some-bearer"), { active: true, subject_id: "0xbbb" });
+  assert.deepEqual(asked, [
+    { url: "http://127.0.0.1:9/pdpp/v1/introspect", auth: "Bearer second-owner-token", body: "token=some-bearer" },
+  ]);
+  await second.close();
+});

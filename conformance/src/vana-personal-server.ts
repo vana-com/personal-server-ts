@@ -45,6 +45,7 @@ import { withClientReferenceLegs } from "./vana-fan-f07.ts";
 import { VANA_SEED_SOURCE_ID, vanaSeedFixtures, vanaSeedKit } from "./vana-ps-seed-fixtures.ts";
 import { vanaProjectionMeaningFixture, withMinimumRefusal } from "./vana-ps-selection-s4.ts";
 import { vanaDisposableTarget } from "./vana-ps-disposable.ts";
+import { attachOtherOwnerServer } from "./vana-ps-colocated-owner.ts";
 import { vanaSecondOwnerServer } from "./vana-ps-second-owner.ts";
 import { vanaViewHooks } from "./vana-ps-views.ts";
 import { vanaW5IntroFixture } from "./vana-w5-intro.ts";
@@ -213,6 +214,13 @@ export function createVanaTarget(configPath: string, env: NodeJS.ProcessEnv = pr
   const secondOwner = secondOwnerBoot
     ? vanaSecondOwnerServer({ bootPath: secondOwnerBoot, ...(config.operatorToken ? { operatorToken: config.operatorToken } : {}) })
     : undefined;
+  if (secondOwner) {
+    attachOtherOwnerServer(families.resources, {
+      open: secondOwner.open,
+      introspectHere: async (bearer) => (await adapter.coLocatedIntrospect(bearer))?.json,
+      ownerHere: () => adapter.ownerToken(),
+    });
+  }
   const b3Families = withB3Authorization(
     families,
     vanaB3Authorization({

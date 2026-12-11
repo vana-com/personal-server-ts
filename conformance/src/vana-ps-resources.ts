@@ -1022,6 +1022,9 @@ export function vanaResources(config: VanaResourcesConfig, http: Fetch = fetch):
   // departure pending: openRecordReads needs a controlled clock for comparable cursor reads (RS-21c)
   const family: { -readonly [K in keyof ResourcesFamily]: ResourcesFamily[K] } = {
     kind: "resources",
+    // One owner per server: the owner is the wallet the server is started with (packages/server/src/pdpp/bootstrap.ts:263,
+    // 301-325) and no route adds a second to a running server.
+    ownerSubjects: "single",
     limits: VANA_RESOURCES_LIMITS,
     // The server's store lives across cases, so each case starts from the seeded fixture. A grant never reseeds:
     // a case that writes and then asks for a grant reads its own writes.
