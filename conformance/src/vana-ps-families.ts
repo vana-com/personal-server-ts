@@ -45,7 +45,7 @@ import {
 } from "@pdpp/conformance-suite";
 import { mintOwnerToken, requireOwnerToken } from "./vana-ps-owner.ts";
 import type { LockedField, OwnerPage, OwnerScope, PageReview } from "./vana-ps-page.ts";
-import { accessModeOf, otherDisclosureWording, presentationFromPage, termsFromPage, VANA_DISCLOSURE_TEMPLATE } from "./vana-ps-page-read.ts";
+import { accessModeOf, earlierDeclarationLabels, otherDisclosureWording, presentationFromPage, termsFromPage, VANA_DISCLOSURE_TEMPLATE } from "./vana-ps-page-read.ts";
 import { type OwnerChoices, ownerChoiceBody, ownerChoiceQuery } from "./vana-ps-adapter.ts";
 import { type VanaIdentityClients, vanaIdentityClientFor } from "./vana-registry-identity.ts";
 import { openVanaOwnerLifecycle } from "./vana-ps-lifecycle.ts";
@@ -765,6 +765,16 @@ function ownerReviewOrReturn(
       // The mode is the page's own words; the page's prose is not tagged with a language beyond the document's.
       displayedAccessMode: { language: null, mode: accessModeOf(shownByPage.observed.accessMode) },
       retained: () => Promise.resolve(null),
+      // The earlier step is the page as it stood before the owner's choice; its wording counts when the page's text is a
+      // display value the server's review bound. The record is read back through the owner's own route.
+      ...(shownByPage.preview
+        ? {
+            earlierSteps: earlierDeclarationLabels(shownByPage.preview.streams, object(shownByPage.preview.review.review ?? shownByPage.preview.review.recovery)).map(
+              (label) => ({ label, affectedChoice: choice !== undefined })
+            ),
+            retainedDisplay: () => readRetainedDisplay(config, http, { clientId: String(opened.parameters.client_id), sourceId: opened.source }),
+          }
+        : {}),
       finish: async (decision, revision) => {
         if (revision !== digest) {
           // The owner's page cannot send a digest it did not show; the exchange is made on the JSON route.
@@ -861,6 +871,34 @@ const METADATA_PATH = "/.well-known/oauth-authorization-server/pdpp/v1";
 const DATA_ACCESS_TYPE = "https://pdpp.dev/data-access";
 /** 4xx answers that concern the caller, the route or the load, not the document submitted. */
 /** The owner bearer the server mints from its boot credential, scoped to one source (default: the deployment's). */
+/**
+ * The declaration display values the approval's retained consent evidence recorded, read through the owner's route for it
+ * (GET /pdpp/v1/owner/grants/consent). The grant is named, or is the owner's newest active grant of the client, which is
+ * the approval just made. Null when the owner's routes name no such grant or answer no record.
+ */
+async function readRetainedDisplay(
+  config: VanaFamilyConfig,
+  http: Fetch,
+  target: { readonly clientId?: string; readonly grantId?: string; readonly sourceId: string }
+): Promise<readonly NonNullable<AuthorizationReviewTerms["declarationLabel"]>[] | null> {
+  const headers = { authorization: `Bearer ${await ownerBearer(config, http, target.sourceId)}` };
+  let grantId = target.grantId;
+  if (grantId === undefined && target.clientId !== undefined) {
+    const listed = await http(`${config.baseUrl}/pdpp/v1/grants?client_id=${encodeURIComponent(target.clientId)}`, { headers });
+    const grants = rows(object(await listed.json().catch(() => undefined)).grants).map(object);
+    grantId = text(grants.find((grant) => grant.status === "active")?.grant_id);
+  }
+  if (grantId === undefined) return null;
+  const read = await http(`${config.baseUrl}/pdpp/v1/owner/grants/consent?grant_id=${encodeURIComponent(grantId)}`, { headers });
+  if (!read.ok) return null;
+  const values = object(await read.json().catch(() => undefined)).display_values;
+  if (!Array.isArray(values)) return null;
+  return values.flatMap((entry) => {
+    const { id, value, language } = object(entry);
+    return typeof id === "string" && typeof value === "string" ? [{ member: id, language: typeof language === "string" ? language : null, text: value }] : [];
+  });
+}
+
 async function ownerBearer(config: VanaFamilyConfig, http: Fetch, sourceId: string = config.sourceId): Promise<string> {
   return await requireOwnerToken(config.baseUrl, config.ownerBootstrapToken, sourceId, http);
 }
@@ -1629,6 +1667,7 @@ export function vanaSelectionFixture(
             const out = {
                 get shown() { return shown; },
                 ...(reviewsWithoutExplanation.has(review) ? { openDisclosureExplanation: null } : {}),
+                ...(review.earlierSteps ? { earlierSteps: review.earlierSteps } : {}),
                 // For timed reviews the page/model projection is not an
                 // independent approval artifact or retained consent read.
                 ...(timed ? { revision: timed } : {}),
@@ -1699,6 +1738,12 @@ export function vanaSelectionFixture(
                     shown = scoped((approvedByPage?.shown ?? shown) as AuthorizationReviewTerms, finalScope);
                   }
                   const instanceBindings = await introspectedBindings(askedClientId, tokenBody);
+                  // The retained display text, for a review that had an earlier step to compare it with.
+                  const approvedGrant = (tokenBody as { authorization_details?: { grant?: { grant_id?: unknown } }[] } | undefined)?.authorization_details?.[0]?.grant?.grant_id;
+                  const retainedDisplay =
+                    review.earlierSteps && tokenOutcome.status === 200 && typeof approvedGrant === "string"
+                      ? await readRetainedDisplay(config, http, { grantId: approvedGrant, sourceId: FIXTURE.source })
+                      : null;
                   // The ordinary refresh_token grant against the same token endpoint, for the same authorized grant (AS-51).
                   const issuedRefresh = (tokenBody as { refresh_token?: unknown } | undefined)?.refresh_token;
                   const refresh =
@@ -1722,6 +1767,7 @@ export function vanaSelectionFixture(
                       : undefined;
                   return {
                     outcome: tokenOutcome,
+                    ...(retainedDisplay ? { retainedDisplay } : {}),
                     ...(instanceBindings.length > 0 ? { instanceBindings } : {}),
                     ...(refresh ? { refresh } : {}),
                   };

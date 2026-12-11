@@ -167,6 +167,36 @@ export function readOwnerScope(root: { querySelectorAll(selector: string): Itera
   return seen.size ? streams : null;
 }
 
+/** The wording the page shows for one stream before the owner chooses; a member the page does not show is null. */
+export interface StreamWording {
+  readonly description: string | null;
+  readonly detail: string | null;
+  readonly label: string | null;
+  readonly stream: string;
+}
+
+/** Runs in the browser: what each stream row shows of the stream's own wording (label, detail, description). */
+export function readStreamWording(root: { querySelectorAll(selector: string): Iterable<Element> } = document): readonly StreamWording[] {
+  const prefix = "pdpp-stream-row-";
+  const shown = (row: Element, id: string): string | null => {
+    const found = [...row.querySelectorAll("[data-testid]")].find((element) => element.getAttribute("data-testid") === id);
+    return found ? (found.textContent ?? "").replace(/\s+/gu, " ").trim() : null;
+  };
+  return [...root.querySelectorAll('[data-testid^="pdpp-stream-row-"]')].flatMap((row) => {
+    const stream = (row.getAttribute("data-testid") ?? "").slice(prefix.length);
+    return stream
+      ? [
+          {
+            stream,
+            label: shown(row, `pdpp-stream-label-${stream}`),
+            detail: shown(row, `pdpp-stream-detail-${stream}`),
+            description: shown(row, `pdpp-stream-description-${stream}`),
+          },
+        ]
+      : [];
+  });
+}
+
 function reviewDigestOf(value: unknown): string | undefined {
   if (typeof value !== "object" || value === null) return undefined;
   const fields = value as Json;
@@ -184,6 +214,11 @@ export interface PageReview {
   /** The rendered page the owner sees, as HTML (scripts and styles removed). */
   readonly html: string;
   readonly observed: PageObservation;
+  /**
+   * What the page showed of each stream's wording, and the review the page held, before the owner made any choice on it:
+   * the earlier step of a choice. Absent when the page could not be read before the choice.
+   */
+  readonly preview?: { readonly review: Json; readonly streams: readonly StreamWording[] } | undefined;
   /** Every place the page shows authored text, read in the page (src/vana-ps-render.ts). */
   readonly render: PageRender;
   readonly record: PageReviewRecord;
@@ -939,6 +974,9 @@ export class OwnerPage {
     if (this.#config.fault === "strip-held-data") {
       await page.evaluate(stripHeldDataInPage, undefined);
     }
+    // The earlier step of the owner's choice: the stream wording on screen, and the review behind it, before any choice is made.
+    const previewStreams = await page.evaluate(readStreamWording, undefined).catch(() => null);
+    const previewReview = envelope;
     const fetchedBefore = reviewFetches;
     const locked: Omit<LockedField, "page">[] = [];
     const unchosen = choice ? await this.#applyChoice(page, choice, locked) : undefined;
@@ -1146,6 +1184,7 @@ export class OwnerPage {
         envelope,
         html,
         observed,
+        ...(previewStreams && previewReview ? { preview: { review: previewReview, streams: previewStreams } } : {}),
         render,
         record: { alert, controls, path: "page", seq, session },
         session,

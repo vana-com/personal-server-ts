@@ -6,11 +6,12 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { it } from "node:test";
 import type { AuthorizationReviewTerms } from "@pdpp/conformance-suite";
-import { inputValue, pushedRequestFrom, readOwnerScope, redactedBody, shouldApproveAgain } from "../src/vana-ps-page.ts";
+import { inputValue, pushedRequestFrom, readOwnerScope, readStreamWording, redactedBody, shouldApproveAgain } from "../src/vana-ps-page.ts";
 import {
   accessEndsAt,
   accessModeOf,
   disclosureStatements,
+  earlierDeclarationLabels,
   facetOf,
   otherDisclosureWording,
   type PageObservation,
@@ -330,4 +331,41 @@ it("reads only kept streams and their checked fields at approval", () => {
   const optional = node("pdpp-stream-row-extra", [leaf("pdpp-stream-keep-extra", false)], "true");
   assert.deepEqual(readOwnerScope({ querySelectorAll: () => [base, optional] }), [{ name: "base", fields: ["id", "title"] }]);
   assert.equal(readOwnerScope({ querySelectorAll: () => [node("pdpp-stream-row-base"), optional] }), null);
+});
+
+it("reads each stream row's label, detail and description as the page shows them, and null for what it does not show", () => {
+  const text = (id: string, content: string) => ({ getAttribute: (key: string) => (key === "data-testid" ? id : null), textContent: content });
+  const row = (id: string, shown: ReturnType<typeof text>[]) => ({
+    getAttribute: (key: string) => (key === "data-testid" ? id : null),
+    querySelectorAll: () => shown,
+  });
+  const rows = [
+    row("pdpp-stream-row-contacts", [text("pdpp-stream-label-contacts", " Who you\n chat with "), text("pdpp-stream-detail-contacts", "Names and handles")]),
+    row("pdpp-stream-row-", []),
+  ];
+  assert.deepEqual(readStreamWording({ querySelectorAll: () => rows }), [
+    { stream: "contacts", label: "Who you chat with", detail: "Names and handles", description: null },
+  ]);
+});
+
+it("counts a stream's page text as declaration text only when it is a display value the review bound", () => {
+  const review = {
+    display_values: [
+      { id: "streams[contacts].display.label", value: "Who you chat with", language: "en" },
+      { id: "streams[contacts].display.detail", value: "Names and handles" },
+      { id: "streams[notes].display.label", value: "Notes" },
+    ],
+  };
+  const labels = earlierDeclarationLabels(
+    [
+      { stream: "contacts", label: "Who you chat with", detail: "Names and handles", description: null },
+      // The page derived this label from the stream's name; the review bound a different one.
+      { stream: "notes", label: "Notes (page)", detail: null, description: "Not bound" },
+    ],
+    review
+  );
+  assert.deepEqual(labels, [
+    { member: "streams[contacts].display.label", language: "en", text: "Who you chat with" },
+    { member: "streams[contacts].display.detail", language: null, text: "Names and handles" },
+  ]);
 });
