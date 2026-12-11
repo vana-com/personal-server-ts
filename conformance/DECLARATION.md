@@ -28,6 +28,20 @@ This is the pre-run declaration for the co-located authorization-server and reso
 | `owner-narrowing` | Offered | `packages/core/src/pdpp-http/pdpp-auth.ts:1610,2324-2370,3255-3280` accepts bounded narrowing and has a revoke-and-reissue review path. A currently exercised Account flow may still fail to carry an individual edit. | 1250: may narrow within the required floor and explicit minima; 1274-1276: a narrower offer never changes recipient obligations without authority. |
 | `owner-filter` | Not offered | `packages/core/src/api/pdpp-record-query.ts:5-21,31-64` rejects query keys outside the allowlist except the owner view; exact/range filters are not accepted by this mounted Core parser. Filtering by source or instance is not arbitrary field filtering. | 2221,2241,2247,2888: permitted owner filters narrow and bind the query; they do not broaden grant scope. |
 
+## Declaration-only items
+
+These optional features are recorded here only. The suite's capability catalog is closed; no target JSON keys are added.
+
+| PICS item | Answer | Product evidence | PDPP Core applicability |
+|---|---|---|---|
+| `rate-limit` | Not offered | `packages/server/src/app.ts:594-665` mounts the Core read router without an application rate limiter; the built-in `packages/core/src/pdpp-http/pdpp-records.ts:1214-1225,1485-1542` routes authenticate, validate and read with no 429 limiter on the measured direct surface. External proxy limits are not declared here. | 2431 specifies 429 `rate_limit_exceeded` and `Retry-After` when rate-limiting replies are emitted; it does not require a limiter. |
+| `blob-range` | Not offered | `packages/core/src/pdpp-http/pdpp-blobs.ts:399-417,420-472` uses the same authorized full-response handler for GET and HEAD, does not inspect Range, and emits neither `Accept-Ranges` nor a partial response. | 2364-2368 and 2378: emit the range header when supported; range is recommended for large files. |
+| `identifier-election` | Not offered | `packages/core/src/pdpp-http/pdpp-auth.ts:1643-1663,1689-1699` takes the reviewed stream choices and assigns the subject via the per-client pairwise store without an owner election input in the measured issuance route. | 1433 permits an explicit client-specific globally resolvable identifier. 1429 pairwise stability remains required independently. |
+| `history-compaction` | Not offered | `packages/core/src/pdpp/history.ts:283-315,379-421` appends and verifies the durable event chain; `packages/core/src/pdpp/lifecycle-store.ts:604-675` records/reads dispositions as retained history. No logical lifecycle compaction operation is provided by these measured store and lifecycle paths. | 1829 permits compaction of resolved history, not removal of current obligations or erasure authority. |
+| `standing-recipient-terms` | Not offered | `packages/core/src/pdpp-http/pdpp-auth.ts:1498-1502,1658-1662` consumes standing terms only from an optional dependency, not the requester. The Personal Server dependency assembly at `packages/server/src/pdpp/bootstrap.ts:274-389` does not supply that callback. `packages/core/src/pdpp/commitments.ts:86-92,161-165` preserves request-specific evidence instead. | 1274 requires the accepted terms and version, from the current request or applicable recipient-authorized standing terms. A reusable store is not mandatory. |
+| `security-ending` | Unanswered | `packages/core/src/pdpp/lifecycle.ts:1485-1508` implements a real durable internal security-ending method. An automatic caller or configured operator entry point invoking it for this deployment was not independently verified. Missing kit access does not prove absence. | 2777 permits an AS-initiated security ending. Once an ending exists, held-data obligations still apply. |
+| `provider-native-sources` | Not offered | `packages/core/src/pdpp/declaration.ts:824-839` recognizes the input kind syntactically. `packages/server/src/pdpp/declaration-registry.ts:116,138-151,354-368` admits configured served connectors, not an independently provisioned provider-native resource identifier. Advertising the same identifier does not onboard it. | 936 requires an identical independently accepted resource identifier if this source kind is supported; ordinary source onboarding remains explicit. |
+
 ## Applicability of the open tests
 
 | Test(s) | Pre-run declaration and remaining observation |
@@ -42,8 +56,16 @@ This is the pre-run declaration for the co-located authorization-server and reso
 | RS-21 owner page/sync exact-filter opening; RS-5 owner filter | `owner-filter` is the new declaration key for both exact and range owner forms. For the measured parser the optional queries are refused; verify the suite recognizes this key and maps these cases, rather than treating a configuration declaration as a run result. |
 | RS-21 owner view change invalidates checkpoint | `views` is offered; the requested `live-passthrough` topology is not. Owner view-bound cursor/checkpoint behavior on the canonical store remains in scope. |
 | RS-23 single-record explicit instance for fan-in | `multi-instance` is offered. The kit still needs two observed eligible instances on one stream. |
+| `family:8.L2431a/rate-limit-exhaustion-refusal`; `family:8.L2431b/rate-limit-refusal-retry-after` | `rate-limit` not offered by this mounted read surface. A run that never receives a real limit decision has not verified the envelope. |
+| `legacy:RS-1/blob-range-support-is-advertised` | `blob-range` not offered; full byte serving and HEAD are still in scope. |
+| `family:7.4-4/authorization-family-chosen-identifier-binding`; `family:7.4-5/authorization-family-stable-identifier-election`; `legacy:7.4-4/chosen-identifier-and-receiving-client-bound-in-artifact-and-retained-evidence`; `legacy:7.4-5/later-grant-keeps-the-subject-identifier-after-the-election-changes` | `identifier-election` not offered. Pairwise stability is a separate required rule. |
+| `legacy:AS-44/compaction-preserves-unresolved-erasure-and-recovery-bindings` | `history-compaction` not offered; independent preservation and non-revival remain required. |
+| `legacy:AS-45/retained-versioned-recipient-terms` | `standing-recipient-terms` not offered; normal current-request terms must still be bound, retained and attributed. |
+| `legacy:AS-46/P7-security-revocation-offers-later-disposition` | `security-ending` unanswered. Confirm a product caller and independently capture the owner-visible subsequent disposition rather than demanding a test hook. |
+| `legacy:AS-16/provider-native-source-id-mismatch-refused` | `provider-native-sources` not offered in this admission path. The rejected matching positive control is not evidence about mismatch enforcement. |
 
 ## Open
+- `security-ending`: identify the actual product caller and deployment policy that invoke the internal ending operation without an owner request; the helper alone does not establish that the measured deployment offers it.
 
 - `confidential-clients`: obtain a non-secret snapshot confirming whether the tested registration supplies a confidential client. The product implementations and advertised methods are present, so the previous test answer of false is not a code-level absence claim.
 - `owner-filter` is a declaration-only item: the suite's capability catalog is closed (packages/conformance-suite/src/cli/worksheets.ts:159 refuses an unknown item), so it is not in the target's `pics` list. It is answered here and closes its tests through this document.
