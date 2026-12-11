@@ -1,0 +1,686 @@
+{
+  "date": "2026-11-30",
+  "source": "8904713a11773335d7ce0a402ef3238e8912a432",
+  "tlc": "2.19 / tools v1.7.4",
+  "java": "OpenJDK 17.0.21.1",
+  "jarSha256": "936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88",
+  "workers": 2,
+  "heap": "1 GiB",
+  "priority": "nice -n 19 ionice -c3",
+  "parallelJobs": 1,
+  "fp": 0,
+  "seed": 1,
+  "modelSha256": {
+    "PendingClock.tla": "1b3306e7759c8dc886cb0ab64c330bf7b48b6cbc48341abd521442302a129d37",
+    "PendingQueue.tla": "4df237e3552f608ea991e27c9a85310c8c060eff7696e45999e008088722ffee"
+  },
+  "configSha256": {
+    "PendingDGood": "adcce5a8909f732f26c5169dbc6f5b3c9d530d45e5e33ce0dae16f34ce9f9954",
+    "PendingDJump": "fd9497e404720761d7bdec75c5d856c8963d3b2d4f16e877561acfb4f91d4b60",
+    "PendingDCausal": "ee1125099058a959e54606dd947a55a4e4e1685a646bcf61d76bb3380d7b3707",
+    "PendingCapGood": "ecc65d5e712785020aec7d5dc565a878058413668a61b2e784488d8aca1f7002",
+    "PendingCapCausal": "d650e15e00683ae95751688a4010cdd2e169ae5c8bc864d39a0f076f0413953e",
+    "PendingDClamp": "8cce2b0559c8eec692e93f585c410b83f7d28b501dd74ccb1e7ccc5688eb1a40",
+    "PendingDRewrite": "aafd4d6cf39cb39fafe2df6c06da5f574e042e5d824aaedf4092a940f3a47ced",
+    "PendingDHashesOnly": "25a5cbefceb5f99e38c2c5f85af38ea1755ad0f1293dae284f081ec971db6d90",
+    "PendingDUnbound": "389def19cc239b3521d31777e413ae48646fc06c14f31a2bfa4a0f97270fe64f",
+    "PendingDRefuse": "1b0906770e219811703474bcbecab439b92854b7491123fe43d38e3406d0d34b",
+    "PendingDRemeasure": "d4ce21279809a267ca06eaad0ec4430cb58893ff879c7c61314f7b240579a31d",
+    "PendingDOffset": "daffdfb9207c92600e325a0263944d79a3fa37a199a025868bc82ccba0e60dad",
+    "PendingDDeviceTime": "148f719ad1472f89dae4417909ae108c00e0c7525651b6ca74e88624b88b1878",
+    "PendingDSlack": "3ddb3de82248568c45db8cfc7663a743bbf32fa79e198e90ddeb20a4319db0af",
+    "PendingDNoClamp": "1ac62aee3d69b78c1f95b9904334dd2913c4b30d621f375612502b7306073774",
+    "PendingDRetryClamp": "4be79999d699917f47374c6a984fc1ee437c4b5d3d0fd349f88864441d9ecce7",
+    "PendingDRetryWitness": "a611d7f1f78d07228ef964358daeb17952f15d955fc51bc1e26c9578e9f48bc1",
+    "PendingDOnRetry": "d31cc7ebaa363d6790ae695e092198727f6ed2e3e79b3568c3725f2eaac764b8",
+    "PendingDOnSafe": "9fcd3865b9ce41513a1f0146a24a3269e6cac82f8c77bea4081f6b921bad4e94",
+    "PendingDOffSafe": "02b65b8e869820560bbf514eba4d7602b595e1e054a5ce679627f73a818e8dd6",
+    "PendingCapNoCap": "c5bcfbb0dcbd41cfa52785f3f4f95dcf9af28f1d9d356cf9803283113ca8476b",
+    "PendingCapRawClamp": "e6a4f5e16eb59aa1ac4e146d0ee9310fe5d6ce5aa1d8fc03571b979fc8bccc6d",
+    "PendingCapOwnRaw": "f92835e3f5cd8525e01e7b1181e5971499d09fd87a67c0ff9b9fcd510b93cb00",
+    "PendingCapLocalFinality": "15ac725b72eae54cb1e757fd0fc6b3bbeffce85c64713d9cd40be62921eccb40",
+    "PendingCapTieFinality": "7f967c7562b33ec61c6ae69166b87dbfb34d1eb9cc1b07f85d9ad9643ee8e9dc",
+    "PendingCapNoClamp": "513abad2762186ad24ba5bc444af7398dde453ea5f85817f59a9ea76225be0af",
+    "PendingCapMidDelete": "e6df7c881120a1ed2e20a2626618bf0570f33de6346c5efe2c1821e6a1081c0f",
+    "PendingCapConcurrentFlip": "ddd6891ec76779accce3cf009384410e7fffa0a967acd3a7d5d1faeae2b739ca",
+    "PendingCapRawCausal": "d995a6ff91211427b13c2c8273f34f5810992a0b45f164d41a579d0035b89d35",
+    "PendingCapReader": "4c142fd28251afd0bd8c8b68848f432786734e901a32b1d871a903ab919901d0",
+    "PendingQueueCapGood": "d77cd63ff5c5fb304cc2eaa1f795ea5b0bd7a3b38d59b4998009c1128623a92c",
+    "PendingQueueCapMinimal": "f25834529227c69ebc50b037e9228026e57548ac114ab29dbe94fde3b91e441c",
+    "PendingQueueCapNoSealClamp": "cec3d509e3a62f9d24af5f9b6d9a03af01f1d3aec19a12b12a78fd5ae1a9494d",
+    "PendingQueueCapWitness": "742df6711833d1b5afb621039dd46201af9c726ff3002cb843dbfccfd42d9bf7",
+    "PendingQueueGood": "3303381f50c6cd6785596a45ee0643ca9a92db51e1de64f7bc0694b341cd9bf4",
+    "PendingQueueMinimal": "15303292c0489937d485b680702019d9d42464ac8a13fe684ef0ac7acd798b8a",
+    "PendingQueueNoSealClamp": "b3289b70016ff1290e6d594d7e97ba5dd1cf4ff5846c7649424e8b783190e7f7",
+    "PendingQueueRewriteAccepted": "f8853ea23c4daed10733e3bf1f0317208cab51b9d8f507400b507061372ad550",
+    "PendingQueueWitness": "58d5908ab273aa4c7b5e1e44ed41b2df7da3d371d63b9b0ecc58e0345f46fa70"
+  },
+  "runs": [
+    {
+      "config": "PendingDGood",
+      "exit": 0,
+      "seconds": 55.77,
+      "counts": ["588484", "264060"],
+      "depth": "22",
+      "failed": [],
+      "model": "PendingClock",
+      "result": "PASS; finished exhaustive search",
+      "receipt": [
+        "Model checking completed. No error has been found.",
+        "588484 states generated, 264060 distinct states found, 0 states left on queue.",
+        "The depth of the complete state graph search is 22.",
+        "Finished in 55s at (2026-11-30 15:41:35)"
+      ]
+    },
+    {
+      "config": "PendingDJump",
+      "exit": 0,
+      "seconds": 17.39,
+      "counts": ["310170", "119988"],
+      "depth": "16",
+      "failed": [],
+      "model": "PendingClock",
+      "result": "PASS; finished exhaustive search",
+      "receipt": [
+        "Model checking completed. No error has been found.",
+        "310170 states generated, 119988 distinct states found, 0 states left on queue.",
+        "The depth of the complete state graph search is 16.",
+        "Finished in 16s at (2026-11-30 15:41:53)"
+      ]
+    },
+    {
+      "config": "PendingDCausal",
+      "exit": 124,
+      "seconds": 180.44,
+      "counts": null,
+      "depth": null,
+      "failed": [],
+      "model": "PendingClock",
+      "lastProgress": {
+        "depth": 14,
+        "generated": "2,093,540",
+        "distinct": "961,011",
+        "queued": "340,684"
+      },
+      "result": "TIMEOUT; no verdict",
+      "receipt": []
+    },
+    {
+      "config": "PendingCapGood",
+      "exit": 0,
+      "seconds": 55.61,
+      "counts": ["487934", "210138"],
+      "depth": "19",
+      "failed": [],
+      "model": "PendingClock",
+      "result": "PASS; finished exhaustive search",
+      "receipt": [
+        "Model checking completed. No error has been found.",
+        "487934 states generated, 210138 distinct states found, 0 states left on queue.",
+        "The depth of the complete state graph search is 19.",
+        "Finished in 55s at (2026-11-30 15:45:49)"
+      ]
+    },
+    {
+      "config": "PendingCapCausal",
+      "exit": 124,
+      "seconds": 180.42,
+      "counts": null,
+      "depth": null,
+      "failed": [],
+      "model": "PendingClock",
+      "lastProgress": {
+        "depth": 14,
+        "generated": "1,485,286",
+        "distinct": "668,188",
+        "queued": "237,086"
+      },
+      "result": "TIMEOUT; no verdict",
+      "receipt": []
+    },
+    {
+      "config": "PendingDClamp",
+      "exit": 12,
+      "seconds": 0.77,
+      "counts": ["753", "522"],
+      "depth": "5",
+      "failed": ["RetryBound"],
+      "model": "PendingClock",
+      "result": "KILLED; finished intended mutant violation",
+      "receipt": [
+        "Error: Invariant RetryBound is violated.",
+        "753 states generated, 522 distinct states found, 357 states left on queue.",
+        "The depth of the complete state graph search is 5.",
+        "Finished in 00s at (2026-11-30 15:48:50)"
+      ]
+    },
+    {
+      "config": "PendingDRewrite",
+      "exit": 12,
+      "seconds": 0.8,
+      "counts": ["612", "436"],
+      "depth": "5",
+      "failed": ["PendingStampMatchesRun"],
+      "model": "PendingClock",
+      "result": "KILLED; finished intended mutant violation",
+      "receipt": [
+        "Error: Invariant PendingStampMatchesRun is violated.",
+        "612 states generated, 436 distinct states found, 298 states left on queue.",
+        "The depth of the complete state graph search is 5.",
+        "Finished in 00s at (2026-11-30 15:48:51)"
+      ]
+    },
+    {
+      "config": "PendingDHashesOnly",
+      "exit": 12,
+      "seconds": 0.8,
+      "counts": ["706", "486"],
+      "depth": "5",
+      "failed": ["DragAccepted"],
+      "model": "PendingClock",
+      "result": "KILLED; finished intended mutant violation",
+      "receipt": [
+        "Error: Invariant DragAccepted is violated.",
+        "706 states generated, 486 distinct states found, 330 states left on queue.",
+        "The depth of the complete state graph search is 5.",
+        "Finished in 00s at (2026-11-30 15:48:52)"
+      ]
+    },
+    {
+      "config": "PendingDUnbound",
+      "exit": 12,
+      "seconds": 0.72,
+      "counts": ["153", "141"],
+      "depth": "4",
+      "failed": ["WireMatches"],
+      "model": "PendingClock",
+      "result": "KILLED; finished intended mutant violation",
+      "receipt": [
+        "Error: Invariant WireMatches is violated.",
+        "153 states generated, 141 distinct states found, 112 states left on queue.",
+        "The depth of the complete state graph search is 4.",
+        "Finished in 00s at (2026-11-30 15:48:52)"
+      ]
+    },
+    {
+      "config": "PendingDRefuse",
+      "exit": 12,
+      "seconds": 0.76,
+      "counts": ["702", "485"],
+      "depth": "5",
+      "failed": ["DragAccepted"],
+      "model": "PendingClock",
+      "result": "KILLED; finished intended mutant violation",
+      "receipt": [
+        "Error: Invariant DragAccepted is violated.",
+        "702 states generated, 485 distinct states found, 330 states left on queue.",
+        "The depth of the complete state graph search is 5.",
+        "Finished in 00s at (2026-11-30 15:48:53)"
+      ]
+    },
+    {
+      "config": "PendingDRemeasure",
+      "exit": 12,
+      "seconds": 0.8,
+      "counts": ["2238", "1313"],
+      "depth": "6",
+      "failed": ["RetryAccepts"],
+      "model": "PendingClock",
+      "result": "KILLED; finished intended mutant violation",
+      "receipt": [
+        "Error: Invariant RetryAccepts is violated.",
+        "2238 states generated, 1313 distinct states found, 808 states left on queue.",
+        "The depth of the complete state graph search is 6.",
+        "Finished in 00s at (2026-11-30 15:48:54)"
+      ]
+    },
+    {
+      "config": "PendingDOffset",
+      "exit": 12,
+      "seconds": 0.79,
+      "counts": ["2108", "1224"],
+      "depth": "6",
+      "failed": ["RetryAccepts"],
+      "model": "PendingClock",
+      "result": "KILLED; finished intended mutant violation",
+      "receipt": [
+        "Error: Invariant RetryAccepts is violated.",
+        "2108 states generated, 1224 distinct states found, 740 states left on queue.",
+        "The depth of the complete state graph search is 6.",
+        "Finished in 00s at (2026-11-30 15:48:55)"
+      ]
+    },
+    {
+      "config": "PendingDDeviceTime",
+      "exit": 12,
+      "seconds": 0.73,
+      "counts": ["627", "447"],
+      "depth": "5",
+      "failed": ["DragAccepted"],
+      "model": "PendingClock",
+      "result": "KILLED; finished intended mutant violation",
+      "receipt": [
+        "Error: Invariant DragAccepted is violated.",
+        "627 states generated, 447 distinct states found, 306 states left on queue.",
+        "The depth of the complete state graph search is 5.",
+        "Finished in 00s at (2026-11-30 15:48:55)"
+      ]
+    },
+    {
+      "config": "PendingDSlack",
+      "exit": 12,
+      "seconds": 0.79,
+      "counts": ["1984", "1186"],
+      "depth": "6",
+      "failed": ["DragAccepted"],
+      "model": "PendingClock",
+      "result": "KILLED; finished intended mutant violation",
+      "receipt": [
+        "Error: Invariant DragAccepted is violated.",
+        "1984 states generated, 1186 distinct states found, 737 states left on queue.",
+        "The depth of the complete state graph search is 6.",
+        "Finished in 00s at (2026-11-30 15:48:56)"
+      ]
+    },
+    {
+      "config": "PendingDNoClamp",
+      "exit": 12,
+      "seconds": 1.51,
+      "counts": ["84973", "39529"],
+      "depth": "10",
+      "failed": ["BeginAfterWins"],
+      "model": "PendingClock",
+      "result": "KILLED; finished intended mutant violation",
+      "receipt": [
+        "Error: Invariant BeginAfterWins is violated.",
+        "84973 states generated, 39529 distinct states found, 20547 states left on queue.",
+        "The depth of the complete state graph search is 10.",
+        "Finished in 01s at (2026-11-30 15:48:58)"
+      ]
+    },
+    {
+      "config": "PendingDRetryClamp",
+      "exit": 12,
+      "seconds": 2.02,
+      "counts": ["220878", "95353"],
+      "depth": "12",
+      "failed": ["BeginAfterWins"],
+      "model": "PendingClock",
+      "result": "KILLED; finished intended mutant violation",
+      "receipt": [
+        "Error: Invariant BeginAfterWins is violated.",
+        "220878 states generated, 95353 distinct states found, 39070 states left on queue.",
+        "The depth of the complete state graph search is 12.",
+        "Finished in 01s at (2026-11-30 15:49:00)"
+      ]
+    },
+    {
+      "config": "PendingDRetryWitness",
+      "exit": 12,
+      "seconds": 0.71,
+      "counts": ["534", "364"],
+      "depth": "5",
+      "failed": ["NoPendingRetry"],
+      "model": "PendingClock",
+      "result": "REACHED; finished witness",
+      "receipt": [
+        "Error: Invariant NoPendingRetry is violated.",
+        "534 states generated, 364 distinct states found, 230 states left on queue.",
+        "The depth of the complete state graph search is 5.",
+        "Finished in 00s at (2026-11-30 15:49:01)"
+      ]
+    },
+    {
+      "config": "PendingDOnRetry",
+      "exit": 12,
+      "seconds": 2.5,
+      "counts": ["526727", "210099"],
+      "depth": "12",
+      "failed": ["RetryAccepts"],
+      "model": "PendingClock",
+      "result": "COUNTEREXAMPLE; finished design/control finding",
+      "receipt": [
+        "Error: Invariant RetryAccepts is violated.",
+        "526727 states generated, 210099 distinct states found, 93114 states left on queue.",
+        "The depth of the complete state graph search is 12.",
+        "Finished in 02s at (2026-11-30 15:49:03)"
+      ]
+    },
+    {
+      "config": "PendingDOnSafe",
+      "exit": 0,
+      "seconds": 3.9,
+      "counts": ["58840", "27680"],
+      "depth": "15",
+      "failed": [],
+      "model": "PendingClock",
+      "result": "PASS; finished exhaustive search",
+      "receipt": [
+        "Model checking completed. No error has been found.",
+        "58840 states generated, 27680 distinct states found, 0 states left on queue.",
+        "The depth of the complete state graph search is 15.",
+        "Finished in 03s at (2026-11-30 15:49:07)"
+      ]
+    },
+    {
+      "config": "PendingDOffSafe",
+      "exit": 0,
+      "seconds": 4.91,
+      "counts": ["77912", "37048"],
+      "depth": "15",
+      "failed": [],
+      "model": "PendingClock",
+      "result": "PASS; finished exhaustive search",
+      "receipt": [
+        "Model checking completed. No error has been found.",
+        "77912 states generated, 37048 distinct states found, 0 states left on queue.",
+        "The depth of the complete state graph search is 15.",
+        "Finished in 04s at (2026-11-30 15:49:12)"
+      ]
+    },
+    {
+      "config": "PendingCapNoCap",
+      "exit": 12,
+      "seconds": 0.73,
+      "counts": ["630", "448"],
+      "depth": "5",
+      "failed": ["DragEff"],
+      "model": "PendingClock",
+      "result": "KILLED; finished intended mutant violation",
+      "receipt": [
+        "Error: Invariant DragEff is violated.",
+        "630 states generated, 448 distinct states found, 306 states left on queue.",
+        "The depth of the complete state graph search is 5.",
+        "Finished in 00s at (2026-11-30 15:49:13)"
+      ]
+    },
+    {
+      "config": "PendingCapRawClamp",
+      "exit": 12,
+      "seconds": 0.81,
+      "counts": ["5078", "2832"],
+      "depth": "7",
+      "failed": ["DragSlow"],
+      "model": "PendingClock",
+      "result": "KILLED; finished intended mutant violation",
+      "receipt": [
+        "Error: Invariant DragSlow is violated.",
+        "5078 states generated, 2832 distinct states found, 1654 states left on queue.",
+        "The depth of the complete state graph search is 7.",
+        "Finished in 00s at (2026-11-30 15:49:13)"
+      ]
+    },
+    {
+      "config": "PendingCapOwnRaw",
+      "exit": 12,
+      "seconds": 3.79,
+      "counts": ["145049", "61262"],
+      "depth": "12",
+      "failed": ["Converged"],
+      "model": "PendingClock",
+      "result": "KILLED; finished intended mutant violation",
+      "receipt": [
+        "Error: Invariant Converged is violated.",
+        "145049 states generated, 61262 distinct states found, 19205 states left on queue.",
+        "The depth of the complete state graph search is 12.",
+        "Finished in 03s at (2026-11-30 15:49:17)"
+      ]
+    },
+    {
+      "config": "PendingCapLocalFinality",
+      "exit": 12,
+      "seconds": 3.43,
+      "counts": ["156120", "68799"],
+      "depth": "12",
+      "failed": ["Converged"],
+      "model": "PendingClock",
+      "result": "KILLED; finished intended mutant violation",
+      "receipt": [
+        "Error: Invariant Converged is violated.",
+        "156120 states generated, 68799 distinct states found, 23976 states left on queue.",
+        "The depth of the complete state graph search is 12.",
+        "Finished in 03s at (2026-11-30 15:49:21)"
+      ]
+    },
+    {
+      "config": "PendingCapTieFinality",
+      "exit": 12,
+      "seconds": 1.36,
+      "counts": ["73379", "32176"],
+      "depth": "10",
+      "failed": ["BeginAfterWins"],
+      "model": "PendingClock",
+      "result": "KILLED; finished intended mutant violation",
+      "receipt": [
+        "Error: Invariant BeginAfterWins is violated.",
+        "73379 states generated, 32176 distinct states found, 16126 states left on queue.",
+        "The depth of the complete state graph search is 10.",
+        "Finished in 00s at (2026-11-30 15:49:22)"
+      ]
+    },
+    {
+      "config": "PendingCapNoClamp",
+      "exit": 12,
+      "seconds": 1.74,
+      "counts": ["116017", "50363"],
+      "depth": "11",
+      "failed": ["BeginAfterWins"],
+      "model": "PendingClock",
+      "result": "KILLED; finished intended mutant violation",
+      "receipt": [
+        "Error: Invariant BeginAfterWins is violated.",
+        "116017 states generated, 50363 distinct states found, 19945 states left on queue.",
+        "The depth of the complete state graph search is 11.",
+        "Finished in 01s at (2026-11-30 15:49:24)"
+      ]
+    },
+    {
+      "config": "PendingCapMidDelete",
+      "exit": 12,
+      "seconds": 1.35,
+      "counts": ["30533", "15762"],
+      "depth": "9",
+      "failed": ["DeleteWinsTie"],
+      "model": "PendingClock",
+      "result": "KILLED; finished intended mutant violation",
+      "receipt": [
+        "Error: Invariant DeleteWinsTie is violated.",
+        "30533 states generated, 15762 distinct states found, 8879 states left on queue.",
+        "The depth of the complete state graph search is 9.",
+        "Finished in 00s at (2026-11-30 15:49:25)"
+      ]
+    },
+    {
+      "config": "PendingCapConcurrentFlip",
+      "exit": 12,
+      "seconds": 1.47,
+      "counts": ["93297", "41934"],
+      "depth": "11",
+      "failed": ["ConcurrentNoFlip"],
+      "model": "PendingClock",
+      "result": "COUNTEREXAMPLE; finished design/control finding",
+      "receipt": [
+        "Error: Invariant ConcurrentNoFlip is violated.",
+        "93297 states generated, 41934 distinct states found, 18401 states left on queue.",
+        "The depth of the complete state graph search is 11.",
+        "Finished in 01s at (2026-11-30 15:49:26)"
+      ]
+    },
+    {
+      "config": "PendingCapRawCausal",
+      "exit": 12,
+      "seconds": 1.39,
+      "counts": ["97146", "43205"],
+      "depth": "11",
+      "failed": ["RawCausalMonotone"],
+      "model": "PendingClock",
+      "result": "COUNTEREXAMPLE; finished design/control finding",
+      "receipt": [
+        "Error: Invariant RawCausalMonotone is violated.",
+        "97146 states generated, 43205 distinct states found, 18491 states left on queue.",
+        "The depth of the complete state graph search is 11.",
+        "Finished in 00s at (2026-11-30 15:49:28)"
+      ]
+    },
+    {
+      "config": "PendingCapReader",
+      "exit": 12,
+      "seconds": 1.59,
+      "counts": ["93149", "41884"],
+      "depth": "11",
+      "failed": ["ReaderAgrees"],
+      "model": "PendingClock",
+      "result": "COUNTEREXAMPLE; finished design/control finding",
+      "receipt": [
+        "Error: Invariant ReaderAgrees is violated.",
+        "93149 states generated, 41884 distinct states found, 18400 states left on queue.",
+        "The depth of the complete state graph search is 11.",
+        "Finished in 01s at (2026-11-30 15:49:29)"
+      ]
+    },
+    {
+      "config": "PendingQueueCapGood",
+      "exit": 0,
+      "seconds": 0.73,
+      "counts": ["903", "559"],
+      "depth": "11",
+      "failed": [],
+      "model": "PendingQueue",
+      "result": "PASS; finished exhaustive search",
+      "receipt": [
+        "Model checking completed. No error has been found.",
+        "903 states generated, 559 distinct states found, 0 states left on queue.",
+        "The depth of the complete state graph search is 11.",
+        "Finished in 00s at (2026-11-30 15:49:36)"
+      ]
+    },
+    {
+      "config": "PendingQueueCapMinimal",
+      "exit": 12,
+      "seconds": 0.7,
+      "counts": ["1304", "689"],
+      "depth": "10",
+      "failed": ["BeginAfterPendingWins"],
+      "model": "PendingQueue",
+      "result": "COUNTEREXAMPLE; finished design/control finding",
+      "receipt": [
+        "Error: Invariant BeginAfterPendingWins is violated.",
+        "1304 states generated, 689 distinct states found, 107 states left on queue.",
+        "The depth of the complete state graph search is 10.",
+        "Finished in 00s at (2026-11-30 15:49:36)"
+      ]
+    },
+    {
+      "config": "PendingQueueCapNoSealClamp",
+      "exit": 12,
+      "seconds": 0.71,
+      "counts": ["863", "541"],
+      "depth": "11",
+      "failed": ["BeginAfterPendingWins"],
+      "model": "PendingQueue",
+      "result": "COUNTEREXAMPLE; finished design/control finding",
+      "receipt": [
+        "Error: Invariant BeginAfterPendingWins is violated.",
+        "863 states generated, 541 distinct states found, 50 states left on queue.",
+        "The depth of the complete state graph search is 11.",
+        "Finished in 00s at (2026-11-30 15:49:37)"
+      ]
+    },
+    {
+      "config": "PendingQueueCapWitness",
+      "exit": 12,
+      "seconds": 0.76,
+      "counts": ["809", "498"],
+      "depth": "10",
+      "failed": ["NoTwoAccepted"],
+      "model": "PendingQueue",
+      "result": "REACHED; finished witness",
+      "receipt": [
+        "Error: Invariant NoTwoAccepted is violated.",
+        "809 states generated, 498 distinct states found, 63 states left on queue.",
+        "The depth of the complete state graph search is 10.",
+        "Finished in 00s at (2026-11-30 15:49:38)"
+      ]
+    },
+    {
+      "config": "PendingQueueGood",
+      "exit": 0,
+      "seconds": 0.73,
+      "counts": ["992", "540"],
+      "depth": "12",
+      "failed": [],
+      "model": "PendingQueue",
+      "result": "PASS; finished exhaustive search",
+      "receipt": [
+        "Model checking completed. No error has been found.",
+        "992 states generated, 540 distinct states found, 0 states left on queue.",
+        "The depth of the complete state graph search is 12.",
+        "Finished in 00s at (2026-11-30 15:49:39)"
+      ]
+    },
+    {
+      "config": "PendingQueueMinimal",
+      "exit": 12,
+      "seconds": 0.73,
+      "counts": ["1218", "610"],
+      "depth": "10",
+      "failed": ["BeginAfterPendingWins"],
+      "model": "PendingQueue",
+      "result": "COUNTEREXAMPLE; finished design/control finding",
+      "receipt": [
+        "Error: Invariant BeginAfterPendingWins is violated.",
+        "1218 states generated, 610 distinct states found, 140 states left on queue.",
+        "The depth of the complete state graph search is 10.",
+        "Finished in 00s at (2026-11-30 15:49:39)"
+      ]
+    },
+    {
+      "config": "PendingQueueNoSealClamp",
+      "exit": 12,
+      "seconds": 0.74,
+      "counts": ["800", "457"],
+      "depth": "10",
+      "failed": ["BeginAfterPendingWins"],
+      "model": "PendingQueue",
+      "result": "COUNTEREXAMPLE; finished design/control finding",
+      "receipt": [
+        "Error: Invariant BeginAfterPendingWins is violated.",
+        "800 states generated, 457 distinct states found, 73 states left on queue.",
+        "The depth of the complete state graph search is 10.",
+        "Finished in 00s at (2026-11-30 15:49:40)"
+      ]
+    },
+    {
+      "config": "PendingQueueRewriteAccepted",
+      "exit": 13,
+      "seconds": 0.7,
+      "counts": ["229", "168"],
+      "depth": "7",
+      "failed": ["AcceptedImmutable"],
+      "model": "PendingQueue",
+      "result": "KILLED; finished intended mutant violation",
+      "receipt": [
+        "Error: Action property AcceptedImmutable is violated.",
+        "229 states generated, 168 distinct states found, 75 states left on queue.",
+        "The depth of the complete state graph search is 7.",
+        "Finished in 00s at (2026-11-30 15:49:41)"
+      ]
+    },
+    {
+      "config": "PendingQueueWitness",
+      "exit": 12,
+      "seconds": 0.72,
+      "counts": ["800", "449"],
+      "depth": "10",
+      "failed": ["NoTwoAccepted"],
+      "model": "PendingQueue",
+      "result": "REACHED; finished witness",
+      "receipt": [
+        "Error: Invariant NoTwoAccepted is violated.",
+        "800 states generated, 449 distinct states found, 67 states left on queue.",
+        "The depth of the complete state graph search is 10.",
+        "Finished in 00s at (2026-11-30 15:49:42)"
+      ]
+    }
+  ]
+}
