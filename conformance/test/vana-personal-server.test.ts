@@ -235,8 +235,9 @@ test("controls the server lacks stay named unbound controls rather than guesses"
   const { authorization } = vanaFamilies(config, http);
   assert.ok(authorization?.declarations?.read);
   await assert.rejects(authorization.declarations.read(SELECTION_FIXTURE.source, "r"), stoppedWith("control:declarations.read"));
-  // A source the server did not boot with is served only after a restart, which the launcher cannot do.
-  await assert.rejects(authorization.declarations.read("s", "r"), stoppedWith("fixture:declaration-served-without-restart"));
+  // A source the server did not boot with has no served streams until a restart, which the launcher cannot do: the
+  // readback reports that (no streams), it does not stop the case.
+  assert.deepEqual(await authorization.declarations.read("s", "r"), { source: { id: "s" }, streams: [] });
   await assert.rejects(
     authorization.declarations.admit({}, "https://other.example"),
     stoppedWith("control:declarations.protected-resource")
