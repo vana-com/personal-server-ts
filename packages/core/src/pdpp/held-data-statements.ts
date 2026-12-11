@@ -149,7 +149,7 @@ export const RECOVERY_STATEMENT =
 
 /** L1827: the owner surface for an action recorded while history is unavailable. */
 export const PENDING_HISTORY_STATEMENT =
-  "Your server cannot yet confirm that its authorization history is complete. Your request is recorded and pending: it will be applied before your server answers anything about the affected grants. Meanwhile your server issues no tokens and returns no positive answers for them. Read access ends within 60 seconds; a resource server may still use an answer it received earlier only within that answer's original cache lifetime and the read deadline that applies to it.";
+  "Your server cannot yet confirm that its authorization history is complete. Your request is recorded and pending: it will be applied before your server answers anything about the affected grants. Meanwhile your server issues no tokens or processing authority and returns no positive assessments or answers for them. Read access ends within 60 seconds; a resource server may still use an answer it received earlier only within that answer's original cache lifetime and the read deadline that applies to it.";
 
 /**
  * L1810-L1829, AS item 44: the durability this server actually provides,

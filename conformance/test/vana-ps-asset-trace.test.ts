@@ -1,32 +1,29 @@
 // Copyright The PDP-Connect Contributors
 // SPDX-License-Identifier: Apache-2.0
+//
+// The browser's trace of a review's assets reaches the suite with the logo policy the product's own review states for the
+// requester, so a client-supplied logo the browser asked for or showed is judged against the right branch.
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { assetTraceOf } from "../src/vana-ps-page-read.ts";
+import { assetTraceOf } from "../src/vana-ps-families.ts";
 
-const monogram = '<div data-slot="request-pairing-tile"><span>C</span></div><b data-testid="pdpp-requester-name">Fixture Reader</b>';
-const withLogo =
-  '<div data-slot="request-pairing-tile"><img src="https://logo.example/a.png"></div><b data-testid="pdpp-requester-name">Fixture Reader</b>';
+const LOGO = "https://logo.conformance.invalid/uncached.png";
+const assets = { requestedUrls: ["http://account.test/pdpp/authorize", LOGO], visibleIconUrl: null, complete: true };
 
-test("an unverified requester's review reports the browser's requests and no icon when the page draws a monogram", () => {
-  const trace = assetTraceOf(monogram, "unverified", ["https://account.example/pdpp/authorize"], true);
-  assert.deepEqual(trace, {
-    complete: true,
-    logoPolicy: "denied",
-    requestedUrls: ["https://account.example/pdpp/authorize"],
-    visibleIconUrl: null,
-  });
+test("a requester that is neither approved nor domain-verified is under the denied logo policy", () => {
+  const trace = assetTraceOf({ requester: { client_id: "c", app_approved: false } }, assets);
+  assert.deepEqual(trace.assetTrace, { ...assets, logoPolicy: "denied" });
 });
 
-test("the icon the page draws is reported with the requests, and a quiet window that was not reached is incomplete", () => {
-  const trace = assetTraceOf(withLogo, "unverified", ["https://logo.example/a.png"], false);
-  assert.equal(trace?.visibleIconUrl, "https://logo.example/a.png");
-  assert.deepEqual(trace?.requestedUrls, ["https://logo.example/a.png"]);
-  assert.equal(trace?.complete, false);
+test("an approved app and a domain-verified client are named from the same two fields", () => {
+  assert.equal(assetTraceOf({ requester: { app_approved: true } }, assets).assetTrace?.logoPolicy, "approved-proxied");
+  assert.equal(
+    assetTraceOf({ requester: { app_approved: false, verified_domain: "app.example" } }, assets).assetTrace?.logoPolicy,
+    "verified"
+  );
 });
 
-test("a badge that names no logo branch reports no trace", () => {
-  assert.equal(assetTraceOf(monogram, "approved-app", [], true), undefined);
-  assert.equal(assetTraceOf(monogram, null, [], true), undefined);
+test("a review the browser did not trace carries no trace", () => {
+  assert.deepEqual(assetTraceOf({ requester: {} }, undefined), {});
 });

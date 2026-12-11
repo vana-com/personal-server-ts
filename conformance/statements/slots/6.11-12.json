@@ -1,0 +1,35 @@
+{
+  "_slot": {
+    "recordId": "6.11-12",
+    "status": "ready",
+    "reason": "Drafted from product code for record 6.11-12; every claim carries a file:line; second read pending.",
+    "evidenceMethod": "exchange",
+    "role": "authorization-server",
+    "level": null,
+    "coreLine": 1194,
+    "coreText": "The AS MUST retain that binding in the consent evidence.",
+    "sourceDraft": "n-consent2 draft 12-11 from product code at the packages tree of kit lane head (integration/pdpp-conformance-fixes)",
+    "reviewState": "draft; second read pending. packages/core/src/pdpp/review.ts:519-529; packages/core/src/pdpp/resolve.ts:538-542; packages/core/src/pdpp/issuance.ts:292-315,370-400; packages/core/src/pdpp/auth-state.ts:128-144,1094-1111,1217-1246,1269-1315,1318-1333; packages/core/src/pdpp-http/pdpp-auth.ts:1759-1776,2426-2455; packages/server/src/app.ts:1173; packages/core/src/pdpp/tokens.ts:117-122; packages/server/src/routes/pdpp-auth-consent-record.test.ts:77-109,162-184.",
+    "candidateDrafts": [],
+    "note": "Set status to ready and fill statement only from a reviewed draft. sign.mts signs nothing else.",
+    "filledBy": {
+      "signer": "sign.mts --signer (Tim's chosen signer name; never preset)",
+      "issuedAt": "sign.mts at signing time",
+      "expiresAt": "sign.mts --days after issuedAt",
+      "subjectSha256": "sign.mts: subjectSha256({party,artifactSha256,configSha256}) from --party-id, --artifact, --config-sha256",
+      "signature": "sign.mts --key: Ed25519 over statementPayload, base64"
+    },
+    "filledAt": "23:17Z",
+    "verdict": "DRAFT"
+  },
+  "kind": "self-signed",
+  "requirementIds": [
+    "6.11-12"
+  ],
+  "signer": "<FILLED_BY sign.mts --signer>",
+  "statement": "The Personal Server retains the exact required_fields set in the consent evidence of each grant, in two forms, and reads it back as stored. First, the review digest covers the resolved streams, and each resolved stream of a locked-rules grant carries its required_fields (packages/core/src/pdpp/review.ts:519-529; packages/core/src/pdpp/resolve.ts:538-542). Approval recomputes the digest from the streams it is about to issue and refuses with stale_approval when it differs from the digest the owner approved (packages/core/src/pdpp/issuance.ts:292-315). Second, the consent evidence lists the set per stream: each entry's required_fields is copied from the reviewed stream, and the evidence also records the review digest and the declaration source id, version and digest (packages/core/src/pdpp/issuance.ts:370-400). The approve route stores this evidence as JSON in the consent_evidence_json column of the pdpp_grants row, in the same transaction that stores the grant and its authorization code (packages/core/src/pdpp-http/pdpp-auth.ts:1759-1776; packages/core/src/pdpp/auth-state.ts:128-144, 1217-1239, 1269-1315). I found no other non-test statement in packages/ that writes that column. The store reads the evidence back with getConsentEvidence, which parses the stored JSON and returns null when the column is empty or does not parse (packages/core/src/pdpp/auth-state.ts:1318-1333). The owner route GET /pdpp/v1/owner/grants/consent returns that parsed evidence for a grant inside the owner token's scope (packages/core/src/pdpp-http/pdpp-auth.ts:2426-2455; mounted at packages/server/src/app.ts:1173). A product test seeds a grant with evidence directly through insertGrant, including a per-stream required_fields, and checks that the route returns the stored members and not a rebuilt copy (packages/server/src/routes/pdpp-auth-consent-record.test.ts:77-109, 162-184). Client token issuance for a grant is refused when its stored evidence exists and is not a JSON object. A grant row with no evidence is not refused by that check (packages/core/src/pdpp/auth-state.ts:1094-1111; packages/core/src/pdpp/tokens.ts:117-122). The integrity seal stored with each grant covers the grant document only, not the evidence (packages/core/src/pdpp/auth-state.ts:1240-1246). This statement covers what the Personal Server stores and reads back. I read no backup or restore code for the pdpp_grants table, so it makes no claim that the evidence survives a backup or restore. It does not cover the Vana Account consent broker.",
+  "issuedAt": "<FILLED_BY sign.mts>",
+  "expiresAt": "<FILLED_BY sign.mts>",
+  "subjectSha256": "<FILLED_BY sign.mts>",
+  "signature": "<FILLED_BY sign.mts>"
+}

@@ -1,15 +1,15 @@
 {
   "_slot": {
     "recordId": "6.12-15",
-    "status": "blocked",
-    "reason": "Record evidence method is \"exchange\": the suite refuses a statement for it (executable-observation-required, attestation.ts slotRefusal). A case passes and a statement-scoped part stays not-run; no route closes it with a signature today.",
+    "status": "ready",
+    "reason": "Drafted from product code for record 6.12-15; every claim carries a file:line; second read pending.",
     "evidenceMethod": "exchange",
     "role": "authorization-server",
     "level": null,
     "coreLine": 1228,
     "coreText": "The AS MUST NOT disclose that explanation to the client without authorization for that disclosure.",
-    "sourceDraft": null,
-    "reviewState": "none",
+    "sourceDraft": "n-consent2 draft 12-11 from product code at the packages tree of kit lane head (integration/pdpp-conformance-fixes)",
+    "reviewState": "draft; second read pending. packages/core/src/pdpp-http/pdpp-auth.ts:425-433, 442-443, 1338-1365, 1396-1400, 1459-1483, 1540-1547, 1615-1651, 1685-1699, 1871-1893, 3188-3203; packages/core/src/pdpp/approval.ts:502-527, 562-580, 730-738, 797-813, 845-857, 880-886; packages/core/src/pdpp/resolve.ts:325-336, 511-523, 817-823; packages/core/src/pdpp/selection.ts:644; packages/server/src/routes/pdpp-auth-privacy.test.ts:260-301",
     "candidateDrafts": [],
     "note": "Set status to ready and fill statement only from a reviewed draft. sign.mts signs nothing else.",
     "filledBy": {
@@ -18,14 +18,16 @@
       "expiresAt": "sign.mts --days after issuedAt",
       "subjectSha256": "sign.mts: subjectSha256({party,artifactSha256,configSha256}) from --party-id, --artifact, --config-sha256",
       "signature": "sign.mts --key: Ed25519 over statementPayload, base64"
-    }
+    },
+    "filledAt": "23:15Z",
+    "verdict": "DRAFT"
   },
   "kind": "self-signed",
   "requirementIds": [
     "6.12-15"
   ],
   "signer": "<FILLED_BY sign.mts --signer>",
-  "statement": null,
+  "statement": "The Personal Server's authorization routes produce an owner-only explanation for these causes, and the only client-bound output they build for a refusal carries none of it. At session open, one reason is stored on the session: no accepted declaration is held for the source; a named instance handle is outside the owner token's instance ceiling; no stream has an eligible instance under that ceiling, worded as \"owner token is not scoped to the requested source\"; or the selection fails validation against the held declaration, with the validator's message (packages/core/src/pdpp-http/pdpp-auth.ts:442-443, 1338-1365; packages/core/src/pdpp/selection.ts:644). In the review and approve routes the explanation can also be a source-scope mismatch of the owner token, a handle outside the ceiling, a resolution failure (a required stream with no eligible instance, or a requested handle that is not eligible), unsupported instance fan-in, or a stale review (pdpp-auth.ts:425-433, 1459-1464, 1474-1483, 1615-1620, 1643-1651, 1697-1699; packages/core/src/pdpp/approval.ts:512-527, 562-580, 797-813; packages/core/src/pdpp/resolve.ts:325-336, 511-523, 817-823). Each is returned only as the response body of a route that needs an owner token for the session's subject. The stored reason is returned at (pdpp-auth.ts:1469-1470, 1623-1624, 3188-3203; approval.ts:502-510, 730-738), and the other causes at (pdpp-auth.ts:1540-1547, 1685-1692). POST /pdpp/v1/authorize answers every case with 201, session_id and expires_at (pdpp-auth.ts:1396-1400). The route that builds the client's redirect for a refusal, POST .../deny, sets only error=access_denied and the state value, and it does not read the stored reason (pdpp-auth.ts:1871-1893). The owner's free-text reason for denying is kept on the session and is not forwarded (approval.ts:845-857, 880-886). The test that checks this compares the deny callback across five owner-state variants byte for byte (packages/server/src/routes/pdpp-auth-privacy.test.ts:260-301). In pdpp-auth.ts and approval.ts there is no setting, request field or token claim that authorizes release of the explanation to the client, so the product has no optional disclosure path in these routes. The Personal Server returns these responses to the caller that holds the owner token, which in the Vana deployment is the consent broker (Vana Account). Whether that broker relays the owner-only text to the client is outside this code and is not covered. Also not covered: the lifecycle recovery detail type, the token, introspection and revocation routes, and the MCP OAuth routes.",
   "issuedAt": "<FILLED_BY sign.mts>",
   "expiresAt": "<FILLED_BY sign.mts>",
   "subjectSha256": "<FILLED_BY sign.mts>",

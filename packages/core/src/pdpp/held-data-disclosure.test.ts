@@ -21,6 +21,9 @@ describe("owner-facing held-data disclosures", () => {
   it("explains the original cache bound while an owner action is pending", () => {
     expect(PENDING_HISTORY_STATEMENT).toContain("recorded and pending");
     expect(PENDING_HISTORY_STATEMENT).toContain(
+      "issues no tokens or processing authority and returns no positive assessments or answers",
+    );
+    expect(PENDING_HISTORY_STATEMENT).toContain(
       "Read access ends within 60 seconds",
     );
     expect(PENDING_HISTORY_STATEMENT).toContain(

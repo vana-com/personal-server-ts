@@ -96,6 +96,43 @@ const exitOf = (child: ChildProcess): Promise<void> =>
     else child.once("close", () => resolve());
   });
 
+/** Attach `sudo strace -f -p pid` with `tracing` (the filter and injection options) and return the tracer once it is attached. */
+export async function attachTracer(pid: number, tracing: readonly string[], logPrefix = "pdpp-child-write-"): Promise<Tracer> {
+  const dir = await mkdtemp(join(tmpdir(), logPrefix));
+  const path = join(dir, "strace.log");
+  const child = spawn("sudo", ["-n", "strace", "-f", "-p", String(pid), ...tracing, "-o", path], {
+    stdio: ["ignore", "ignore", "pipe"],
+  });
+  child.stderr?.setEncoding("utf8");
+  let said = "";
+  const attached = new Promise<boolean>((resolve) => {
+    child.stderr?.on("data", (text: string) => {
+      said += text;
+      if (said.includes("attached")) resolve(true);
+    });
+    child.once("close", () => resolve(false));
+  });
+  const closed = exitOf(child);
+  if (!(await within(attached, 10_000))) {
+    child.kill("SIGTERM");
+    await within(closed, 3000);
+    await rm(dir, { recursive: true, force: true });
+    throw new Error(`The tracer did not attach to the server process: ${said.trim() || "no output"}`);
+  }
+  let kept: string | undefined;
+  return {
+    log: async () => kept ?? (await readFile(path, "utf8").catch(() => "")),
+    stop: async () => {
+      if (kept !== undefined) return;
+      kept = await readFile(path, "utf8").catch(() => "");
+      // sudo passes the signal to strace, which detaches from the server and ends.
+      child.kill("SIGTERM");
+      if (!(await within(closed, 5000))) child.kill("SIGKILL");
+      await rm(dir, { recursive: true, force: true });
+    },
+  };
+}
+
 export const sudoTraceTools: TraceTools = {
   privileged: () =>
     new Promise((resolve) => {
@@ -103,48 +140,11 @@ export const sudoTraceTools: TraceTools = {
       probe.once("error", () => resolve(false));
       probe.once("close", (code) => resolve(code === 0));
     }),
-  failRenamesFrom: async (pid, from) => {
-    const dir = await mkdtemp(join(tmpdir(), "pdpp-child-write-"));
-    const path = join(dir, "strace.log");
-    const child = spawn(
-      "sudo",
-      [
-        "-n", "strace", "-f", "-p", String(pid),
-        "-e", "trace=rename,renameat,renameat2",
-        "-e", `inject=rename,renameat,renameat2:error=EIO:when=${from}`,
-        "-o", path,
-      ],
-      { stdio: ["ignore", "ignore", "pipe"] },
-    );
-    child.stderr?.setEncoding("utf8");
-    let said = "";
-    const attached = new Promise<boolean>((resolve) => {
-      child.stderr?.on("data", (text: string) => {
-        said += text;
-        if (said.includes("attached")) resolve(true);
-      });
-      child.once("close", () => resolve(false));
-    });
-    const closed = exitOf(child);
-    if (!(await within(attached, 10_000))) {
-      child.kill("SIGTERM");
-      await within(closed, 3000);
-      await rm(dir, { recursive: true, force: true });
-      throw new Error(`The tracer did not attach to the server process: ${said.trim() || "no output"}`);
-    }
-    let kept: string | undefined;
-    return {
-      log: async () => kept ?? (await readFile(path, "utf8").catch(() => "")),
-      stop: async () => {
-        if (kept !== undefined) return;
-        kept = await readFile(path, "utf8").catch(() => "");
-        // sudo passes the signal to strace, which detaches from the server and ends.
-        child.kill("SIGTERM");
-        if (!(await within(closed, 5000))) child.kill("SIGKILL");
-        await rm(dir, { recursive: true, force: true });
-      },
-    };
-  },
+  failRenamesFrom: (pid, from) =>
+    attachTracer(pid, [
+      "-e", "trace=rename,renameat,renameat2",
+      "-e", `inject=rename,renameat,renameat2:error=EIO:when=${from}`,
+    ]),
 };
 
 /** The disposition rows the product inserted after `after`, oldest first, read without opening the store for writing. */
