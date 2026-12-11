@@ -10,6 +10,10 @@
 // optional origins file; the fake lists every origin in the file next to the server under test. The file is read on
 // each request, so a server added or removed while the run goes on shows at once.
 //
+// A line `only <origin>` lists that origin alone while it stays in the file. Account's own page shows the owner a review on
+// the one server it picks from the list, so a case that needs that page to show a disposable server's review lists the
+// disposable server alone for as long as the case runs.
+//
 //   node vana-gateway-fake.mjs <port> <server origin> [origins file]
 
 import { readFileSync } from "node:fs";
@@ -32,7 +36,8 @@ function listedOrigins() {
       // No file yet: only the server under test is listed.
     }
   }
-  return [...new Set([serverUrl, ...more])];
+  const alone = more.filter((line) => line.startsWith("only ")).map((line) => line.slice("only ".length).trim());
+  return alone.length > 0 ? [...new Set(alone)] : [...new Set([serverUrl, ...more])];
 }
 
 createServer((request, response) => {
