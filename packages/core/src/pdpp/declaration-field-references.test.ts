@@ -172,3 +172,79 @@ describe("§5.2 key and cursor references", () => {
     ]);
   });
 });
+
+describe("legacy declaration views at admission", () => {
+  function flat(streams: unknown[], views: unknown[] = []): string {
+    return JSON.stringify({
+      source_id: SOURCE_ID,
+      source_kind: "connector",
+      version: "2026-09-18",
+      streams,
+      views,
+    });
+  }
+
+  const stream = {
+    name: "records",
+    fields: ["id", "title"],
+    required_fields: ["id"],
+    primary_key: ["id"],
+  };
+
+  it("rejects the source-wide fallback when a stream cannot resolve a field", () => {
+    const parsed = parseDeclaration(
+      flat(
+        [stream, { ...stream, name: "notes", fields: ["id"] }],
+        [{ id: "summary", fields: ["title"] }],
+      ),
+      SOURCE_ID,
+    );
+    if (parsed.ok) throw Error("an invalid source view was admitted");
+    expect(parsed.failure.code).toBe("invalid_document");
+    expect(parsed.failure.message).toContain("stream 'notes' view 'summary'");
+  });
+
+  it("preserves a valid local override of a legacy source view", () => {
+    const parsed = parseDeclaration(
+      flat(
+        [
+          stream,
+          {
+            ...stream,
+            name: "notes",
+            fields: ["id"],
+            views: [{ id: "summary", fields: ["id"] }],
+          },
+        ],
+        [{ id: "summary", fields: ["title"] }],
+      ),
+      SOURCE_ID,
+    );
+    if (!parsed.ok) throw Error(parsed.failure.message);
+    expect(parsed.snapshot.views?.[0]).toMatchObject({
+      id: "summary",
+      fields: ["title"],
+    });
+    expect(parsed.snapshot.streams[1]?.views).toEqual([
+      { name: "summary", fields: ["id"] },
+    ]);
+  });
+
+  it("does not accept a flat list that disagrees with explicit schema properties", () => {
+    const schema = { type: "object", properties: { id: { type: "string" } } };
+    const parsed = parseDeclaration(flat([{ ...stream, schema }]), SOURCE_ID);
+    if (parsed.ok) throw Error("conflicting field lists were admitted");
+    expect(parsed.failure.code).toBe("invalid_document");
+    expect(parsed.failure.message).toContain("schema.properties");
+  });
+
+  it("accepts a matching dual shape regardless of field order", () => {
+    const schema = {
+      type: "object",
+      properties: { title: { type: "string" }, id: { type: "string" } },
+    };
+    expect(parseDeclaration(flat([{ ...stream, schema }]), SOURCE_ID).ok).toBe(
+      true,
+    );
+  });
+});
