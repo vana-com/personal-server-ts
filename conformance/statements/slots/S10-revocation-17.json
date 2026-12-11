@@ -1,0 +1,34 @@
+{
+  "_slot": {
+    "recordId": "S10-revocation-17",
+    "status": "ready",
+    "reason": "Draft from product code at the kit head. No exchange shows the order of the product's internal writes.",
+    "evidenceMethod": "exchange",
+    "role": "authorization-server",
+    "level": "must",
+    "coreLine": 2783,
+    "coreText": "The AS MUST record a conveyed disposition before, or atomically with, the refresh-family revocation that carries it.",
+    "sourceDraft": "n-stmt2 (builder, sonnet) at kit lane/conf-kitbatch-1211 b48bae7d8; Personal Server product at integration/pdpp-conformance-fixes e1f97721a (packages/ identical in the kit lane).",
+    "reviewState": "packages/core/src/pdpp/auth-state.ts:812-824,1820-1850,2331-2407; packages/core/src/pdpp/tokens.ts:815-831; test packages/core/src/pdpp/wp6-held-data-lifecycle.test.ts:843-866.",
+    "candidateDrafts": [],
+    "note": "Draft for the signer to read; every claim carries product file:line. sign.mts signs nothing else. Never signed by the builder.",
+    "filledBy": {
+      "signer": "sign.mts --signer (Tim's chosen signer name; never preset)",
+      "issuedAt": "sign.mts at signing time",
+      "expiresAt": "sign.mts --days after issuedAt",
+      "subjectSha256": "sign.mts: subjectSha256({party,artifactSha256,configSha256}) from --party-id, --artifact, --config-sha256",
+      "signature": "sign.mts --key: Ed25519 over statementPayload, base64"
+    },
+    "verdict": "DRAFT"
+  },
+  "kind": "self-signed",
+  "requirementIds": [
+    "S10-revocation-17"
+  ],
+  "signer": "<FILLED_BY sign.mts --signer>",
+  "statement": "The Personal Server records a conveyed disposition in the same database transaction, and ahead of the statements in it, that revoke the refresh family. revokeForClient opens one transaction through commit (packages/core/src/pdpp/auth-state.ts:812-824, 2331), inserts the disposition row and its history event (auth-state.ts:2334-2365), and only then calls endGrantInTx for each grant (auth-state.ts:2379-2386), which sets revoked_at on the grant, its access tokens and its refresh families (auth-state.ts:1820-1850). A failure in any statement rolls the whole transaction back (auth-state.ts:816-819), so a family revocation is never committed without the disposition. tokens.ts supplies the disposition and the ending in the same revokeForClient call (packages/core/src/pdpp/tokens.ts:815-831). Product test: packages/core/src/pdpp/wp6-held-data-lifecycle.test.ts:843-866 (a failure after the durable record leaves the disposition and instruction recorded once, and a retry completes the revocation).",
+  "issuedAt": "<FILLED_BY sign.mts>",
+  "expiresAt": "<FILLED_BY sign.mts>",
+  "subjectSha256": "<FILLED_BY sign.mts>",
+  "signature": "<FILLED_BY sign.mts>"
+}
