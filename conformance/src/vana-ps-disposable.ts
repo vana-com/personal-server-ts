@@ -688,6 +688,11 @@ export function vanaDisposableTarget(options: DisposableTargetOptions): Disposab
           ...nestedEnv(options.env, fronted),
           PDPP_VANA_DISPOSABLE_INSTANCE: instance,
           PDPP_VANA_DISPOSABLE_SERVER: "1",
+          // The measured server's page recorder rewrites pages/index.json when the run ends, so a hosted-identity case that
+          // reads the owner's page keeps its captures and its record of which path each review used in a folder of its own.
+          ...(DISPOSABLE_HOSTED_ACCOUNT_CASES.has(caseId) && options.env.PDPP_VANA_PAGE_DIR
+            ? { PDPP_VANA_PAGE_DIR: join(options.env.PDPP_VANA_PAGE_DIR, caseId.replace(/[^A-Za-z0-9.]+/gu, "-")) }
+            : {}),
           ...(hostedClients ? { PDPP_VANA_HOSTED_CLIENTS: JSON.stringify(hostedClients) } : {}),
           ...(DISPOSABLE_SECOND_OWNER_CASES.has(caseId) ? { PDPP_VANA_SECOND_OWNER_BOOT: options.bootPath } : {}),
         });
