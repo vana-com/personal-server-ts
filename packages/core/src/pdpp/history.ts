@@ -469,6 +469,7 @@ export interface PendingOwnerAction {
 
 export interface PendingJournalIo {
   read(path: string): string | null;
+  /** Append a complete framed record in one durable append; never rewrite the existing journal. */
   appendDurably(path: string, line: string): void;
   writeDurably(path: string, content: string): void;
 }
@@ -487,14 +488,15 @@ export class PendingActionJournal {
     this.io!.appendDurably(this.path, `${JSON.stringify(action)}\n`);
   }
 
-  /** Place a set of first returns in one durable journal update. */
+  /** One complete frame, so a torn append never exposes only some first returns from this batch. */
   appendBatch(actions: readonly PendingOwnerAction[]): void {
     if (actions.length === 0) return;
+    if (actions.length === 1) {
+      this.append(actions[0]!);
+      return;
+    }
     if (!this.path) throw new Error("no pending-action journal is configured");
-    const current = this.io!.read(this.path) ?? "";
-    const separator = current.length && !current.endsWith("\n") ? "\n" : "";
-    const added = actions.map((action) => JSON.stringify(action)).join("\n");
-    this.io!.writeDurably(this.path, `${current}${separator}${added}\n`);
+    this.io!.appendDurably(this.path, `${JSON.stringify({ first_returns_v1: actions })}\n`);
   }
 
   list(): PendingOwnerAction[] {
@@ -506,7 +508,18 @@ export class PendingActionJournal {
       .filter((line) => line.trim().length > 0)
       .flatMap((line) => {
         try {
-          return [JSON.parse(line) as PendingOwnerAction];
+          const record = JSON.parse(line) as
+            | PendingOwnerAction
+            | { first_returns_v1: PendingOwnerAction[] };
+          if ("first_returns_v1" in record) {
+            const actions = record.first_returns_v1;
+            return Array.isArray(actions) &&
+              actions.length > 0 &&
+              actions.every((action) => action?.kind === "first_return")
+              ? actions
+              : [];
+          }
+          return [record];
         } catch {
           // A torn last line was never acknowledged (the fsync precedes the
           // 202), so dropping it loses no acknowledged action.
