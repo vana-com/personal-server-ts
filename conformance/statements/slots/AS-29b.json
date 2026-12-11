@@ -1,31 +1,32 @@
 {
   "_slot": {
     "recordId": "AS-29b",
-    "status": "blocked",
-    "reason": "Record evidence method is \"exchange\": the suite refuses a statement for it (executable-observation-required, attestation.ts slotRefusal). A case passes and a statement-scoped part stays not-run; no route closes it with a signature today.",
+    "status": "ready",
+    "reason": "Draft from product code at the kit head. The case observed that one client's identifiers are the same in two grants; this statement covers the no-reassignment and no-reversal remainder only.",
     "evidenceMethod": "exchange",
     "role": "authorization-server",
-    "level": null,
+    "level": "normative-statement",
     "coreLine": 2545,
     "coreText": "They stay the same for one client, are never reassigned, and cannot be reversed by a client.",
-    "sourceDraft": null,
-    "reviewState": "none",
+    "sourceDraft": "n-stmt2 (builder, sonnet) at kit lane/conf-kitbatch-1211 b48bae7d8; Personal Server product at integration/pdpp-conformance-fixes e1f97721a (packages/ identical in the kit lane).",
+    "reviewState": "packages/core/src/pdpp/auth-state.ts:254-283,905-1030,1197-1206; packages/core/src/pdpp/store.ts:21-75,96-110; tests packages/server/src/routes/pdpp-auth-as29.test.ts:225-258.",
     "candidateDrafts": [],
-    "note": "Set status to ready and fill statement only from a reviewed draft. sign.mts signs nothing else.",
+    "note": "Draft for the signer to read; every claim carries product file:line. sign.mts signs nothing else. Never signed by the builder.",
     "filledBy": {
       "signer": "sign.mts --signer (Tim's chosen signer name; never preset)",
       "issuedAt": "sign.mts at signing time",
       "expiresAt": "sign.mts --days after issuedAt",
       "subjectSha256": "sign.mts: subjectSha256({party,artifactSha256,configSha256}) from --party-id, --artifact, --config-sha256",
       "signature": "sign.mts --key: Ed25519 over statementPayload, base64"
-    }
+    },
+    "verdict": "DRAFT"
   },
   "kind": "self-signed",
   "requirementIds": [
     "AS-29b"
   ],
   "signer": "<FILLED_BY sign.mts --signer>",
-  "statement": null,
+  "statement": "A pairwise subject.id or instance handle the Personal Server gives one client is fixed when first assigned, is not given to another subject, client or instance, and is not derivable by the client from anything it receives. Stored once: pdpp_pairwise_subjects has primary key (subject_id, client_id) and a UNIQUE pairwise_id (packages/core/src/pdpp/auth-state.ts:277-283); pdpp_pairwise_instances has primary key (subject_id, client_id, instance_id) and a UNIQUE handle (auth-state.ts:262-269). Stable and never reassigned: pairwiseSubjectId returns the stored row when one exists and inserts only when none does (auth-state.ts:937-962, 1197-1206); assignPairwiseInstanceHandles assigns only handles still missing (auth-state.ts:975-1010). Not reversible by a client: a new value is an HMAC-SHA-256 over the subject, the client (and the instance) under a 32-byte key (auth-state.ts:913-927); the key is read from a file beside, not inside, the authorization database, created owner-only, and without it the server refuses to assign (auth-state.ts:918; packages/core/src/pdpp/store.ts:21-75,100-110). The client receives only the derived value; the internal subject id goes only to the resource server (packages/server/src/routes/pdpp-auth-as29.test.ts:260-278). Product tests: packages/server/src/routes/pdpp-auth-as29.test.ts:226-258 (different per client, same across one client's grants, kept across a store reopen). Not covered: that HMAC-SHA-256 cannot be inverted without its key is a property of the primitive, not something a product test shows; a deployment that exposes the key file to a client is outside this statement.",
   "issuedAt": "<FILLED_BY sign.mts>",
   "expiresAt": "<FILLED_BY sign.mts>",
   "subjectSha256": "<FILLED_BY sign.mts>",

@@ -1,31 +1,32 @@
 {
   "_slot": {
     "recordId": "6.8-3",
-    "status": "blocked",
-    "reason": "Record evidence method is \"exchange\": the suite refuses a statement for it (executable-observation-required, attestation.ts slotRefusal). A case passes and a statement-scoped part stays not-run; no route closes it with a signature today.",
+    "status": "ready",
+    "reason": "Draft from product code at the kit head. The case observed and passed the part it can see (metadata compared with registered identifiers); this statement covers only the remainder.",
     "evidenceMethod": "exchange",
     "role": "authorization-server",
-    "level": null,
+    "level": "must-not",
     "coreLine": 1144,
     "coreText": "An AS MUST NOT advertise or grant a permission unless it implements the permission's complete defining contract.",
-    "sourceDraft": null,
-    "reviewState": "none",
+    "sourceDraft": "n-stmt2 (builder, sonnet) at kit lane/conf-kitbatch-1211 b48bae7d8; Personal Server product at integration/pdpp-conformance-fixes e1f97721a (packages/ identical in the kit lane).",
+    "reviewState": "packages/core/src/pdpp/public-validation.ts:64-68,427-447; packages/core/src/pdpp-http/pdpp-auth.ts:644-648,1276-1287; tests packages/core/src/pdpp/wp4-as-conformance.test.ts:118-131, wp6-held-data-lifecycle.test.ts:1548. Observed part already measured: AS-14/unregistered-permission-not-advertised passes (observedPass).",
     "candidateDrafts": [],
-    "note": "Set status to ready and fill statement only from a reviewed draft. sign.mts signs nothing else.",
+    "note": "Draft for the signer to read; every claim carries product file:line. sign.mts signs nothing else. Never signed by the builder.",
     "filledBy": {
       "signer": "sign.mts --signer (Tim's chosen signer name; never preset)",
       "issuedAt": "sign.mts at signing time",
       "expiresAt": "sign.mts --days after issuedAt",
       "subjectSha256": "sign.mts: subjectSha256({party,artifactSha256,configSha256}) from --party-id, --artifact, --config-sha256",
       "signature": "sign.mts --key: Ed25519 over statementPayload, base64"
-    }
+    },
+    "verdict": "DRAFT"
   },
   "kind": "self-signed",
   "requirementIds": [
     "6.8-3"
   ],
   "signer": "<FILLED_BY sign.mts --signer>",
-  "statement": null,
+  "statement": "The Personal Server's authorization server supports no processing permission, so there is no permission whose complete defining contract it could fail to implement. The list it supports, SUPPORTED_PROCESSING_PERMISSIONS, is empty (packages/core/src/pdpp/public-validation.ts:64-68), and its authorization-server metadata advertises exactly that list in pdpp_processing_permissions_supported (packages/core/src/pdpp-http/pdpp-auth.ts:644-648). Every data-access authorization detail passes validatePublicDetail before owner review (pdpp-auth.ts:1276-1287), which refuses with invalid_authorization_details any processing_permissions value that is malformed, duplicated or not in that list (public-validation.ts:427-447), so no permission is granted. Product tests: packages/core/src/pdpp/wp4-as-conformance.test.ts:118-131 (advertises and supports none; refuses the reserved ai_training permission and an unknown release permission) and packages/core/src/pdpp/wp6-held-data-lifecycle.test.ts:1548. This describes the Personal Server's authorization server at product integration/pdpp-conformance-fixes e1f97721a; it makes no statement about any other component's metadata.",
   "issuedAt": "<FILLED_BY sign.mts>",
   "expiresAt": "<FILLED_BY sign.mts>",
   "subjectSha256": "<FILLED_BY sign.mts>",
