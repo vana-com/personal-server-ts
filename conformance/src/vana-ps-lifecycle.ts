@@ -31,6 +31,8 @@ import { FAKETIME_LIBRARY, launchVanaClockProcess, type VanaClockProcess } from 
 import { classifyLifecycleRequest } from "./vana-ps-lifecycle-hold.ts";
 import { recoveryProse } from "./vana-ps-recovery-prose.ts";
 import { LIFECYCLE_EXPIRY_CLIENT_ID, vanaClientRoster, vanaLifecycleReads } from "./vana-ps-lifecycle-reads.ts";
+import { persistedReaderMember } from "./vana-ps-persisted-reader.ts";
+import { upgradeFamiliesMembers } from "./vana-ps-upgrade-families.ts";
 import { vanaLifecycleSeed, vanaOwnerNarrowing } from "./vana-w4-build-a.ts";
 import { stageAuthorizationCode, stageSingleUseCode, storeSnapshotMembers } from "./vana-ps-store-restore-hook.ts";
 import { isOtherOwnersCredential } from "./vana-ps-second-owner.ts";
@@ -573,6 +575,8 @@ function fixtureFor(
     // the launcher), so the case sees a real clock discontinuity in the product's own time. The offer exists only
     // where the shim is installed.
     ...(existsSync(FAKETIME_LIBRARY) && { rsClock: wallClockControl(process) }),
+    // One stored grant given a record this build does not support while the server is stopped (vana-ps-persisted-reader.ts).
+    openPersistedAuthorization: persistedReaderMember(process),
     // The case's own lifecycle request goes through the proxy the server's published origin names; the proxy
     // pauses it after it arrives and before the server sees it, then forwards it unchanged.
     holdLifecycleRequest: async (operation) => {
@@ -931,6 +935,7 @@ function fixtureFor(
     ownerHistory,
     ...vanaOwnerNarrowing({ fields: stream.fields, ownerPost, issue: (o) => fixture.issue(o) }),
     ...vanaDeclaredControls(process, fixture),
+    ...upgradeFamiliesMembers(process, (o) => fixture.issue(o)),
   };
 }
 

@@ -2150,17 +2150,12 @@ export function pdppAuthRoutes(deps: PdppAuthRouteDeps): Hono {
         "token and client_id are required",
       );
     }
-    // A request that presents a client secret is authenticated exactly as at
-    // the token endpoint; a refused secret ends nothing and records nothing.
-    // Only an authenticated request carries current client authentication
-    // (spec-core L2541, AS item 25), so a disposition may ride on it even
-    // when the target token is superseded.
-    let clientAuthenticated = false;
-    if (presentedAuth.secret !== undefined || presentedAuth.multipleMethods) {
-      const authFailure = authenticateTokenClient(deps, c, body, clientId);
-      if (authFailure) return authFailure;
-      clientAuthenticated = true;
-    }
+    // RFC 7009 requires the configured client authentication before token
+    // lookup or revocation. Public clients still need only their identifier.
+    const authFailure = authenticateTokenClient(deps, c, body, clientId);
+    if (authFailure) return authFailure;
+    // A verified secret, not a public client identifier, is current client authentication.
+    const clientAuthenticated = presentedAuth.secret !== undefined;
     const rawDisposition = body.pdpp_disposition;
     if (
       rawDisposition !== undefined &&
@@ -2415,11 +2410,13 @@ export function pdppAuthRoutes(deps: PdppAuthRouteDeps): Hono {
   });
 
   /**
-   * The declaration display text an owner was shown and approved for one of
-   * their grants (Core 7.2-13): each value's id, exact string and chosen
-   * language tag, as the consent evidence retained it. Only that text is
-   * returned. The rest of the evidence (review digest, client claims, terms)
-   * stays unread, as on `/grants`.
+   * What an owner was shown and approved for one of their grants, as the
+   * consent evidence retained it: `display_values` (Core 7.2-13: each value's
+   * id, exact string and chosen language tag) and `evidence`, the retained
+   * record itself (review digest, the required floor and time window per
+   * stream, client claims, recipient terms, what review displayed), exactly
+   * as stored and never rebuilt from the current declaration. `evidence` is
+   * null when the grant retained none. The record holds no token material.
    *
    *   ?grant_id=<id>
    *
@@ -2445,12 +2442,12 @@ export function pdppAuthRoutes(deps: PdppAuthRouteDeps): Hono {
     ) {
       return errorResponse(c, 404, "not_found", "grant not found");
     }
+    const evidence = deps.store.getConsentEvidence(grantId);
     return c.json(
       {
         grant_id: grantId,
-        display_values: retainedDisplayValues(
-          deps.store.getConsentEvidence(grantId),
-        ),
+        display_values: retainedDisplayValues(evidence),
+        evidence,
       },
       200,
       NO_STORE,

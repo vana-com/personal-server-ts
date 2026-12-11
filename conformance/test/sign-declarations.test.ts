@@ -27,9 +27,9 @@ const IDENTITY = [
   "--signer-org", "Vana Foundation",
 ];
 const FEATURES = {
-  freshness: ["legacy:RS-25/a", "family:RS-25b/b"],
-  "rate-limit": ["family:8.L2431a/c"],
-  "blob-range": ["legacy:RS-1/d", "legacy:RS-1/e"],
+  freshness: ["legacy:RS-25/freshness-capability-is-discoverable", "family:RS-25b/uses-confirmed-successes-in-the-full-grant-scope"],
+  "identifier-election": ["family:7.4-4/authorization-family-chosen-identifier-binding", "family:7.4-5/authorization-family-stable-identifier-election"],
+  "blob-range": ["legacy:RS-1/blob-range-support-is-advertised"],
 };
 
 let root: string;
@@ -70,7 +70,7 @@ const sign = (run: string, slots: string, decls: string, cfg: string, out: strin
   spawnSync(process.execPath, [SCRIPT, "--run", run, "--suite", SUITE, "--slots", slots, "--declarations", decls, "--config-dir", cfg, "--out", out, ...more], { input, encoding: "utf8", env: { ...process.env, TMPDIR: root } });
 
 const verify = (out: string, run: string, more: string[] = []) => {
-  const done = spawnSync(process.execPath, [SCRIPT, "--verify-declarations", out, "--run", run, ...more], { encoding: "utf8" });
+  const done = spawnSync(process.execPath, [SCRIPT, "--verify-declarations", out, "--run", run, "--suite", SUITE, ...more], { encoding: "utf8" });
   assert.equal(done.status, 0, done.stderr);
   return { closed: JSON.parse(done.stdout) as Record<string, string>, stderr: done.stderr };
 };
@@ -87,19 +87,23 @@ before(async () => {
 after(() => rmSync(root, { recursive: true, force: true }));
 
 describe("review: accept, skip, quit", () => {
-  // Features sort as blob-range, freshness, rate-limit. Statements first (2), then those three items, then the final yes.
+  // Features sort as blob-range, freshness, identifier-election. Statements first (2), then those three items, then the final yes.
   it("shows each item with its tests, answer, evidence and Core line, and signs only the accepted ones", async () => {
     const { cfg, out } = dirs();
     const run = await makeRun("v1");
     const done = sign(run, makeStatementSlots(), makeDeclarations({ draft: "needs answer" }), cfg, out, "aa" + "asa" + "y");
     assert.equal(done.status, 0, done.stdout + done.stderr);
     assert.match(done.stdout, /3 declaration item\(s\) ready to review \(closing 5 tests as does-not-apply\)\. Not ready: 1 needs answer/u);
-    assert.match(done.stdout, /\[declaration 2\/3\] freshness[^]*Answer: Vana's Personal Server does not offer freshness on this deployment[^]*legacy:RS-25\/a[^]*family:RS-25b\/b[^]*Evidence: `packages\/x\/freshness\.ts:1-9`[^]*Core: freshness Core line 42/u);
-    assert.match(done.stdout, /2 declaration item\(s\) accepted: blob-range, rate-limit/u);
+    assert.match(done.stdout, /\[declaration 2\/3\] freshness[^]*Answer: Vana's Personal Server does not offer freshness on this deployment[^]*legacy:RS-25\/freshness-capability-is-discoverable[^]*family:RS-25b\/uses-confirmed-successes-in-the-full-grant-scope[^]*Evidence: `packages\/x\/freshness\.ts:1-9`[^]*Core: freshness Core line 42/u);
+    assert.match(done.stdout, /2 declaration item\(s\) accepted: blob-range, identifier-election/u);
     const items = readOut(out, "declarations.json");
-    assert.deepEqual(items.map((i: { feature: string }) => i.feature), ["blob-range", "rate-limit"]);
+    assert.deepEqual(items.map((i: { feature: string }) => i.feature), ["blob-range", "identifier-election"]);
     assert.ok(items.every((i: { signer: string; kind: string }) => i.kind === "declaration" && i.signer === "Jane Doe, Head of Engineering, Vana Foundation"));
-    assert.deepEqual(verify(out, run).closed, { "legacy:RS-1/d": "blob-range", "legacy:RS-1/e": "blob-range", "family:8.L2431a/c": "rate-limit" });
+    assert.deepEqual(verify(out, run).closed, {
+      "legacy:RS-1/blob-range-support-is-advertised": "blob-range",
+      "family:7.4-4/authorization-family-chosen-identifier-binding": "identifier-election",
+      "family:7.4-5/authorization-family-stable-identifier-election": "identifier-election",
+    });
     // Statements are signed and screened exactly as before, in their own file.
     assert.equal(readOut(out, "statements.json").length, 2);
     assert.match(done.stdout, /2 of 2 slot\(s\) closed as "Attested, not reviewed"/u);
@@ -131,7 +135,7 @@ describe("review: accept, skip, quit", () => {
     const done = sign(run, makeStatementSlots(), makeDeclarations(), cfg, out, "ss" + "saa" + "y");
     assert.equal(done.status, 0, done.stdout + done.stderr);
     assert.deepEqual(readOut(out, "statements.json"), []);
-    assert.equal(Object.keys(verify(out, run).closed).length, 3);
+    assert.equal(Object.keys(verify(out, run).closed).length, 4);
   });
 });
 
@@ -147,7 +151,7 @@ describe("the verifier", () => {
     const { out, run } = await signed();
     const { closed } = verify(out, run);
     assert.deepEqual(Object.keys(closed).length, 5);
-    assert.equal(closed["family:RS-25b/b"], "freshness");
+    assert.equal(closed["family:RS-25b/uses-confirmed-successes-in-the-full-grant-scope"], "freshness");
     const empty = mkdtempSync(path.join(root, "empty-"));
     const none = verify(empty, run);
     assert.deepEqual(none.closed, {});
@@ -166,10 +170,10 @@ describe("the verifier", () => {
     assert.match(result.stderr, /declaration freshness closes nothing: bad signature/u);
     edit("freshness", { evidence: "something else" });
     assert.ok(!Object.values(verify(out, run).closed).includes("freshness"));
-    edit("rate-limit", { testIds: ["family:8.L2431a/c", "legacy:AS-1/extra"] });
+    edit("identifier-election", { testIds: ["family:7.4-4/authorization-family-chosen-identifier-binding", "family:7.4-5/authorization-family-stable-identifier-election", "legacy:AS-1/extra"] });
     result = verify(out, run);
     assert.ok(!("legacy:AS-1/extra" in result.closed));
-    assert.ok(!Object.values(result.closed).includes("rate-limit"));
+    assert.ok(!Object.values(result.closed).includes("identifier-election"));
     writeOut(out, "declarations.json", original);
     assert.equal(Object.keys(verify(out, run).closed).length, 5, "restored, it verifies again");
   });
@@ -221,7 +225,7 @@ describe("a build change voids earlier declaration signatures", () => {
     const done = sign(await makeRun("v2"), slots, decls, cfg, out, "r" + "aa" + "saa" + "y");
     assert.equal(done.status, 0, done.stdout + done.stderr);
     assert.match(done.stdout, /VOID: 2 statement signature\(s\) and 3 declaration signature\(s\)/u);
-    assert.match(done.stdout, /Void declarations: blob-range, freshness, rate-limit/u);
+    assert.match(done.stdout, /Void declarations: blob-range, freshness, identifier-election/u);
     assert.ok(readdirSync(out).some((name) => name.startsWith("declarations.void-")));
     assert.equal(readOut(out, "declarations.json").length, 2);
   });
@@ -310,12 +314,16 @@ describe("the generator", () => {
 
   it("makes slots the signing command reads", async () => {
     const out = mkdtempSync(path.join(root, "gen-"));
-    assert.equal(generate(TABLE, out).status, 0);
+    const table = `${TABLE.split("\n").slice(0, 3).join("\n")}
+| 1 | \`blob-range\` | Range. | Not offered | \`a.ts:1-2\` shows it. | 2370: optional. |  1: \`legacy:RS-1/blob-range-support-is-advertised\` |
+| 2 | \`identifier-election\` | Election. | Not offered | \`e.ts:1\` | 1433: optional. |  1: \`family:7.4-4/authorization-family-chosen-identifier-binding\` |
+`;
+    assert.equal(generate(table, out).status, 0);
     const { cfg } = dirs();
     const run = await makeRun("v1");
     const done = spawnSync(process.execPath, [SCRIPT, "--run", run, "--suite", SUITE, "--slots", makeStatementSlots(), "--declarations", out, "--config-dir", cfg, "--dry-run"], { encoding: "utf8" });
     assert.equal(done.status, 0, done.stdout + done.stderr);
-    assert.deepEqual(Object.keys(verify(path.join(run, "signing-dry-run"), run).closed).sort(), ["family:A-2/y", "legacy:A-1/x", "legacy:E-1/x"]);
+    assert.deepEqual(Object.keys(verify(path.join(run, "signing-dry-run"), run).closed).sort(), ["family:7.4-4/authorization-family-chosen-identifier-binding", "legacy:RS-1/blob-range-support-is-advertised"]);
   });
 
   it("is what the committed slot files came from", () => {
@@ -357,7 +365,7 @@ describe("re-signing what did not change after the pins change", () => {
     const v2 = await makeRun("v2");
     const done = sign(v2, slots, decls, cfg, out, "a" + "a" + "a" + "y");
     assert.equal(done.status, 0, done.stdout + done.stderr);
-    assert.match(done.stdout, new RegExp(`3 item\\(s\\) were signed before for other pins[^]*statement ${ids[1]}\\n[^]*declaration blob-range\\n[^]*declaration rate-limit\\n`, "u"));
+    assert.match(done.stdout, new RegExp(`3 item\\(s\\) were signed before for other pins[^]*statement ${ids[1]}\\n[^]*declaration blob-range\\n[^]*declaration identifier-election\\n`, "u"));
     assert.ok(!/ {2}declaration freshness\n/u.test(done.stdout.split("[1/1]")[0] as string), "the changed declaration is not in the unchanged list");
     assert.match(done.stdout, new RegExp(`\\[1/1\\] ${ids[0]}\\n[^]*We warrant it differently`, "u"));
     assert.match(done.stdout, /We warrant it differently[^]*\[declaration 1\/1\] freshness[^]*shows it absent now/u);
@@ -374,12 +382,12 @@ describe("re-signing what did not change after the pins change", () => {
   it("never re-signs a changed item without showing it: skipping it leaves it unsigned", async () => {
     const { cfg, out, slots, decls } = await signedForV1();
     edit(slots, `${ids[0]}.json`, (slot) => { slot.statement = "We warrant it differently."; });
-    edit(decls, "freshness.json", (slot) => { slot.tests = [...slot.tests, "legacy:RS-25/new-test"]; });
+    edit(decls, "freshness.json", (slot) => { slot.tests = [...slot.tests, "family:RS-25e/freshness-reports-observations-without-a-staleness-verdict"]; });
     const v2 = await makeRun("v2");
     assert.equal(sign(v2, slots, decls, cfg, out, "a" + "s" + "s" + "y").status, 0);
     assert.deepEqual(readOut(out, "statements.json").map((s: { requirementIds: string[] }) => s.requirementIds[0]), [ids[1]]);
-    assert.deepEqual(readOut(out, "declarations.json").map((i: { feature: string }) => i.feature), ["blob-range", "rate-limit"]);
-    assert.ok(!("legacy:RS-25/new-test" in verify(out, v2).closed));
+    assert.deepEqual(readOut(out, "declarations.json").map((i: { feature: string }) => i.feature), ["blob-range", "identifier-election"]);
+    assert.ok(!("family:RS-25e/freshness-reports-observations-without-a-staleness-verdict" in verify(out, v2).closed));
   });
 
   it("treats a changed evidence pointer alone as a changed item, even with identical text", async () => {
@@ -432,7 +440,7 @@ describe("re-signing what did not change after the pins change", () => {
 
   it("in a dry run, lists the unchanged items and accepts everything", async () => {
     const { out, slots, decls } = await signedForV1();
-    edit(decls, "rate-limit.json", (slot) => { slot.core = "rate-limit Core line 43."; });
+    edit(decls, "identifier-election.json", (slot) => { slot.core = "identifier-election Core line 43."; });
     const run = await makeRun("v2");
     const done = spawnSync(process.execPath, [SCRIPT, "--run", run, "--suite", SUITE, "--slots", slots, "--declarations", decls, "--out", out, "--dry-run"], { encoding: "utf8", env: { ...process.env, TMPDIR: root } });
     assert.equal(done.status, 0, done.stdout + done.stderr);
