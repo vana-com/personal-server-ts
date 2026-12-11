@@ -58,3 +58,37 @@ describe("pdppVersionMiddleware safety net", () => {
     expect(res.headers.get("PDPP-Version")).toBeNull();
   });
 });
+
+describe("pdppVersionMiddleware selected contract on unrouted requests", () => {
+  // RS-27b sends PATCH /v1/streams/notes/records/n3 with PDPP-Version: 0.1.
+  // Core defines no PATCH there; the app's 404 fallback answered without the
+  // field (spec-core §8, 8.17-12).
+  function app() {
+    const core = new Hono();
+    core.use("/streams/*", pdppVersionMiddleware(report));
+    core.get("/streams/:stream/records/:id", (c) => c.json({ ok: true }));
+    const root = new Hono();
+    root.route("/v1", core);
+    root.notFound((c) => c.json({ error: { code: 404 } }, 404));
+    return root;
+  }
+
+  it("names the selected contract on the app's 404 for an undefined method", async () => {
+    const res = await app().request("/v1/streams/notes/records/n3", {
+      method: "PATCH",
+      headers: { "PDPP-Version": "0.1" },
+      body: "{}",
+    });
+    expect(res.status).toBe(404);
+    expect(res.headers.get("PDPP-Version")).toBe("0.1");
+  });
+
+  it("omits the field when negotiation failed", async () => {
+    const res = await app().request("/v1/streams/notes/records/n3", {
+      method: "PATCH",
+      headers: { "PDPP-Version": "9" },
+      body: "{}",
+    });
+    expect(res.headers.get("PDPP-Version")).toBeNull();
+  });
+});
