@@ -969,7 +969,54 @@ export function vanaResources(config: VanaResourcesConfig, http: Fetch = fetch):
     foreignOwner = await requireOwnerToken(base, config.ownerBootstrapToken, disposable.foreign.sourceId, http);
   };
 
-  // departure pending: openSyncHistory needs a retention clock and a controlled history-loss operation (RS-7a, RS-20b)
+  // RS-7a's history horizon, from the product's own code. Changes-since cursors carry no time window: nothing prunes
+  // `pdpp_record_changes` by age, so the retention window is unbounded (`retentionSeconds` = Infinity). The only expiry
+  // the product implements is the redacted-reference overflow (packages/core/src/storage/pdpp-records/sync-selection.ts,
+  // MAX_CARRIED_REDACTIONS), which is not a clock. The case never advances an unbounded horizon. `loseHistory` is the
+  // RS-20b history-loss operation, which this server has no ordinary route for, so it stops with that reason.
+  const openSyncHistory = async () => {
+    const seeded = need(data, "The fixture seeded");
+    const stored = [seeded.cast.instances.first, seeded.cast.instances.second];
+    const rows = seeded.initialRecords().filter(({ instance_id }) => stored.includes(instance_id));
+    return {
+      inventory: seeded.streamFixtures.map(({ name: stream }) => {
+        const own = rows.filter((row) => row.stream === stream);
+        // The write control sends a disposable row's data as given, so it needs a seeded row without blob members.
+        const template = own.find((row) => !("blob_ref" in row.data) && !("folder" in row.data));
+        if (!template) {
+          throw stop.control(
+            "resources.openSyncHistory.inventory",
+            `Vana fixture: stream ${stream} holds no seeded record without blob members to template a disposable row from.`
+          );
+        }
+        const id = `rs7a-${stream}`;
+        return {
+          stream,
+          records: own.map((row) => ({ id: row.id, instanceId: row.instance_id })),
+          disposable: {
+            id,
+            instanceId: seeded.cast.instances.first,
+            data: { ...template.data, ...(Object.hasOwn(template.data, "id") ? { id } : {}) },
+          },
+        };
+      }),
+      advance: () => {
+        throw stop.control(
+          "resources.openSyncHistory.advance",
+          "The Personal Server has no retention clock to advance: its horizon is unbounded, so the case never ages it."
+        );
+      },
+      loseHistory: () => {
+        throw stop.control(
+          "resources.openSyncHistory.loseHistory",
+          "Vana action: the Personal Server has no ordinary route that prunes a sync baseline, so RS-20b's history loss is not offered."
+        );
+      },
+      now: () => Date.now() / 1000,
+      retentionSeconds: Number.POSITIVE_INFINITY,
+    };
+  };
+
   // departure pending: openRecordReads needs a controlled clock for comparable cursor reads (RS-21c)
   const family: { -readonly [K in keyof ResourcesFamily]: ResourcesFamily[K] } = {
     kind: "resources",
@@ -992,6 +1039,7 @@ export function vanaResources(config: VanaResourcesConfig, http: Fetch = fetch):
       return owner;
     }),
     openRecordReads,
+    openSyncHistory,
     // The owner's list of client grants (GET /pdpp/v1/grants, packages/core/src/pdpp-http/pdpp-auth.ts:2074), read with the
     // owner bearer: { grants: [{ grant_id, ... }], history }.
     ownerGrantList: {
