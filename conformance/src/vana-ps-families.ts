@@ -1713,7 +1713,7 @@ export function vanaSelectionFixture(
                   });
                   if (removedStreamOnPage) {
                     if (finalScope === undefined) {
-                      throw stop.fixture("recorded-approval-page-scope", "The final approved page's kept streams and checked fields were not completely observed.");
+                      throw stop.fixture("recorded-approval-page-scope", `The final approved page's kept streams and checked fields were not completely observed (${ownerPageReviews.get(review)?.approvalPage?.scopeFault ?? "no reason recorded"}).`);
                     }
                     shown = scoped((approvedByPage?.shown ?? shown) as AuthorizationReviewTerms, finalScope);
                   } else if (approvedByPage) {
@@ -1733,7 +1733,7 @@ export function vanaSelectionFixture(
                   if (removedStreamOnPage && tokenOutcome.status === 200) {
                     const finalScope = ownerPageReviews.get(review)?.approvalPage?.streams;
                     if (finalScope === undefined) {
-                      throw stop.fixture("recorded-approval-page-scope", "The final approved page's kept streams and checked fields were not completely observed.");
+                      throw stop.fixture("recorded-approval-page-scope", `The final approved page's kept streams and checked fields were not completely observed (${ownerPageReviews.get(review)?.approvalPage?.scopeFault ?? "no reason recorded"}).`);
                     }
                     shown = scoped((approvedByPage?.shown ?? shown) as AuthorizationReviewTerms, finalScope);
                   }
