@@ -1330,12 +1330,19 @@ write_target_env() {
       printf 'unset PDPP_VANA_OWNER_ADDRESS_DERIVED\n'
     fi
     printf 'export PDPP_VANA_TARGET_VERSION=%q\n' "$target_version"
-    # Static declarations rely on the actual built tree, not a label or short ref.
-    local built_commit
+    # Static declarations rely on the actual built tree, not a label or short ref. The commit names the build; the
+    # packages tree is what the declarations cite, so a commit that changes only the kit keeps them and a change
+    # under packages/ drops them.
+    local built_commit built_packages_tree
     if built_commit="$(git -C "$RUN_DIR" rev-parse --verify HEAD 2>/dev/null)"; then
       printf 'export PDPP_VANA_TARGET_COMMIT=%q\n' "$built_commit"
     else
       printf 'unset PDPP_VANA_TARGET_COMMIT\n'
+    fi
+    if built_packages_tree="$(git -C "$RUN_DIR" rev-parse --verify HEAD:packages 2>/dev/null)"; then
+      printf 'export PDPP_VANA_TARGET_PACKAGES_TREE=%q\n' "$built_packages_tree"
+    else
+      printf 'unset PDPP_VANA_TARGET_PACKAGES_TREE\n'
     fi
     # The operator credential, exported rather than committed for the same
     # reason as the owner token: a target config carries the NAME of the

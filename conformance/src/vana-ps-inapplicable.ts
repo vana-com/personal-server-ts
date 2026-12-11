@@ -20,10 +20,14 @@ import type { DeclaredInapplicability } from "@pdpp/conformance-suite";
 
 type Evidence = DeclaredInapplicability["evidence"];
 
-/** These static declarations cite the built product at this exact revision. */
-export const INAPPLICABILITY_EVIDENCE_COMMIT = "fe4271e1a44edadb50b884a32acab82abb21f056";
+/**
+ * These static declarations cite the product's `packages/` tree, as `git rev-parse HEAD:packages` names it. The run
+ * applies them only to a build with this exact tree, so a change under `packages/` turns them off and a commit that
+ * changes only the conformance kit does not.
+ */
+export const INAPPLICABILITY_EVIDENCE_PACKAGES_TREE = "135d534fd8ccb9914d03af6704147e5354d996b3";
 
-const PS = `personal-server-ts (${INAPPLICABILITY_EVIDENCE_COMMIT.slice(0, 9)})`;
+const PS = `personal-server-ts packages tree ${INAPPLICABILITY_EVIDENCE_PACKAGES_TREE.slice(0, 12)}`;
 
 /** Core 1453: "An AS that does not support representative approval never issues a grant with `grantors`." */
 const REPRESENTATIVE_APPROVAL: Evidence = [
@@ -38,7 +42,7 @@ const REPRESENTATIVE_APPROVAL: Evidence = [
       "The Grant record the authorization server issues has no `grantors` member; no source under packages/core/src or packages/server/src mentions `grantors`.",
   },
   {
-    source: "conformance/vana-personal-server.target.json:194",
+    source: "conformance/vana-personal-server.target.json pics item `representative-approval`",
     observation: "The worksheet answers `representative-approval` No (source: explicit).",
   },
 ];
@@ -51,12 +55,12 @@ const SINGLE_HTTP_CONTRACT: Evidence = [
       "Selecting between HTTP contracts and rejecting a cursor used under another contract arise only for a resource server that serves more than one contract.",
   },
   {
-    source: `${PS} packages/core/src/pdpp-version.ts:22-26`,
+    source: `${PS} packages/core/src/pdpp-version.ts:23-26,65-68`,
     observation:
       "SUPPORTED_PDPP_VERSIONS is [PDPP_VERSION], the single contract `0.1` (\"Exactly one in v0.1.0\"); any other PDPP-Version value is refused with unsupported_version.",
   },
   {
-    source: "conformance/vana-personal-server.target.json:202",
+    source: "conformance/vana-personal-server.target.json pics item `multiple-http-contracts`",
     observation: "The worksheet answers `multiple-http-contracts` No (source: explicit).",
   },
 ];
@@ -69,12 +73,12 @@ const NO_SIGNED_BLOB_REDIRECT: Evidence = [
       "A signed URL exists only when the resource server answers a blob read with a redirect (HTTP 302); the expiry duties of a redirect's signed URL arise only for a resource server that does so.",
   },
   {
-    source: `${PS} packages/core/src/pdpp-http/pdpp-blobs.ts:400-471`,
+    source: `${PS} packages/core/src/pdpp-http/pdpp-blobs.ts:400-473`,
     observation:
       "The only blob read route (app.get(\"/:blobId\")) answers 200 with the bytes streamed in the response; the file has no redirect response, so no serving path issues a signed URL.",
   },
   {
-    source: `${PS} packages/core/src/pdpp-http/pdpp-blobs.ts:477-484`,
+    source: `${PS} packages/core/src/pdpp-http/pdpp-blobs.ts:478-487`,
     observation:
       "placeholderSignedBlobRedirectTarget is documented as not a real signed-URL service and \"not wired into any route\".",
   },
@@ -126,6 +130,7 @@ export const vanaInapplicable: readonly DeclaredInapplicability[] = [
   ROW("RS-18d", 2597, "a redirect's signed URL", NO_SIGNED_BLOB_REDIRECT),
 ];
 
-export function vanaInapplicableFor(builtCommit: string | undefined): readonly DeclaredInapplicability[] {
-  return builtCommit === INAPPLICABILITY_EVIDENCE_COMMIT ? vanaInapplicable : [];
+/** The rows apply only to a build whose `packages/` tree is the one they cite; see `PDPP_VANA_TARGET_PACKAGES_TREE`. */
+export function vanaInapplicableFor(builtPackagesTree: string | undefined): readonly DeclaredInapplicability[] {
+  return builtPackagesTree === INAPPLICABILITY_EVIDENCE_PACKAGES_TREE ? vanaInapplicable : [];
 }

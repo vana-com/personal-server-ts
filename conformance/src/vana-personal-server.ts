@@ -329,7 +329,7 @@ export function createVanaTarget(configPath: string, env: NodeJS.ProcessEnv = pr
     ...(applicability ? { applicability } : {}),
     declarations: {
       inapplicable: [
-        ...vanaInapplicableFor(env.PDPP_VANA_TARGET_COMMIT),
+        ...vanaInapplicableFor(env.PDPP_VANA_TARGET_PACKAGES_TREE),
         ...vanaF32Inapplicable,
         ...vanaP3Inapplicable,
       ],

@@ -3,12 +3,44 @@
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { INAPPLICABILITY_EVIDENCE_COMMIT, vanaInapplicable, vanaInapplicableFor } from "../src/vana-ps-inapplicable.ts";
+import { createVanaTarget, VANA_TARGET_CONFIG } from "../src/vana-personal-server.ts";
+import {
+  INAPPLICABILITY_EVIDENCE_PACKAGES_TREE,
+  vanaInapplicable,
+  vanaInapplicableFor,
+} from "../src/vana-ps-inapplicable.ts";
 
-test("static evidence applies only to the full commit it actually describes", () => {
-  assert.ok(vanaInapplicableFor(INAPPLICABILITY_EVIDENCE_COMMIT).length > 0);
-  assert.deepEqual(vanaInapplicableFor(INAPPLICABILITY_EVIDENCE_COMMIT), vanaInapplicable);
-  for (const candidate of [undefined, "", INAPPLICABILITY_EVIDENCE_COMMIT.slice(0, 9), "0".repeat(40)]) {
+test("static evidence applies only to the packages tree it actually describes", () => {
+  assert.ok(vanaInapplicableFor(INAPPLICABILITY_EVIDENCE_PACKAGES_TREE).length > 0);
+  assert.deepEqual(vanaInapplicableFor(INAPPLICABILITY_EVIDENCE_PACKAGES_TREE), vanaInapplicable);
+  for (const candidate of [undefined, "", INAPPLICABILITY_EVIDENCE_PACKAGES_TREE.slice(0, 9), "0".repeat(40)]) {
     assert.deepEqual(vanaInapplicableFor(candidate), []);
   }
+});
+
+const ENV = {
+  PDPP_VANA_BASE_URL: "http://127.0.0.1:8420",
+  PDPP_VANA_TARGET_VERSION: "abc123",
+  PDPP_VANA_OWNER_TOKEN: "owner",
+  PDPP_VANA_OPERATOR_TOKEN: "operator",
+  PDPP_VANA_BLOB_ID: "blob",
+  PDPP_VANA_OUT_OF_GRANT_BLOB_ID: "other",
+  PDPP_VANA_BLOB_SHA256: "0".repeat(64),
+  PDPP_VANA_BLOB_SIZE: "1",
+  PDPP_VANA_DISPOSABLE_INSTANCE: "disposable-instance",
+};
+const declared = (extra: NodeJS.ProcessEnv) =>
+  new Set(createVanaTarget(VANA_TARGET_CONFIG, { ...ENV, ...extra }).declarations?.inapplicable?.map(({ recordId }) => recordId));
+
+test("the run reads the build's packages tree, so a kit-only commit keeps the rows and a product change drops them", () => {
+  // The launcher exports the built worktree's commit and its packages tree; only the tree is what the rows cite.
+  assert.ok(declared({ PDPP_VANA_TARGET_PACKAGES_TREE: INAPPLICABILITY_EVIDENCE_PACKAGES_TREE }).has("8.17-18"));
+  assert.ok(
+    declared({
+      PDPP_VANA_TARGET_COMMIT: "f".repeat(40),
+      PDPP_VANA_TARGET_PACKAGES_TREE: INAPPLICABILITY_EVIDENCE_PACKAGES_TREE,
+    }).has("RS-18c")
+  );
+  assert.ok(!declared({ PDPP_VANA_TARGET_PACKAGES_TREE: "e".repeat(40) }).has("8.17-18"));
+  assert.ok(!declared({ PDPP_VANA_TARGET_COMMIT: "f".repeat(40) }).has("8.17-18"));
 });
