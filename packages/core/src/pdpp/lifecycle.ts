@@ -15,9 +15,10 @@
  *   - owner actions while the history is unavailable, and re-establishing
  *     it (L1827, AS item 44).
  *
- * This AS has public clients only: it performs no client authentication at
- * the token endpoint, so the confidential-client paths (several `grant_id`
- * values, assertions) do not apply, and it issues no DPoP-bound token.
+ * A confidential client authenticated by the HTTP layer (the token
+ * endpoint's own client authentication) may query several grants at once;
+ * a public client authenticates with `token` and sends one `grant_id`.
+ * This AS issues no DPoP-bound token.
  */
 
 import { sha256Hex, randomHex } from "./crypto.js";
@@ -291,7 +292,10 @@ export class GrantLifecycleService {
    * One lifecycle request. `params` holds every value of every form field,
    * in order, so a repeated `grant_id` is visible.
    */
-  handleLifecycleRequest(params: Map<string, string[]>): LifecycleHttpResult {
+  handleLifecycleRequest(
+    params: Map<string, string[]>,
+    confidentialClientId?: string,
+  ): LifecycleHttpResult {
     const now = this.clock();
     const bad = (description: string): LifecycleHttpResult => ({
       status: 400,
@@ -392,49 +396,94 @@ export class GrantLifecycleService {
         return bad("retained_until is earlier than reported_at");
     }
 
-    // L1712: a public client authenticates with `token`. This AS has no
-    // confidential clients, so a request without one cannot authenticate.
-    if (!token) {
-      return {
-        status: 401,
-        body: {
-          error: "invalid_client",
-          error_description: "a public client authenticates with token",
-        },
-      };
-    }
-    const credential = this.lookupCredential(token, hint);
-    const digest = hashToken(token);
-    const disabled =
-      this.store.lifecycle.isDigestDisabled(digest) ||
-      // While not current, disablings the stale store lost still hold (F4).
-      (!this.store.history.isCurrent() &&
-        this.store.history.anchoredDisabledDigests().includes(digest));
-    // F5: a grant a restore lost. Its anchored instruction still reaches the
-    // client through a token whose digest the evidence carries.
-    if (!credential && !disabled && grantIds.length === 1) {
-      const evidence = this.evidenceErasureFor(grantIds[0]!);
+    // `confidentialClientId` is set only by the HTTP layer after the token
+    // endpoint's client authentication succeeded for a registered client
+    // with a secret; it is never taken from request parameters here.
+    let credential: LifecycleCredential | null;
+    if (confidentialClientId !== undefined) {
       if (
-        evidence?.token_digests?.includes(digest) &&
-        (clientIdParam === undefined || clientIdParam === evidence.client_id)
+        clientIdParam !== undefined &&
+        clientIdParam !== confidentialClientId
       ) {
-        if (write) {
+        return {
+          status: 401,
+          body: {
+            error: "invalid_client",
+            error_description: "client authentication failed",
+          },
+        };
+      }
+      // The access token is optional for an authenticated confidential
+      // client; one that is presented must still be this client's.
+      if (token !== undefined) {
+        const presented = this.lookupCredential(token, hint);
+        const digest = hashToken(token);
+        if (
+          !presented ||
+          presented.clientId !== confidentialClientId ||
+          this.store.lifecycle.isDigestDisabled(digest) ||
+          (!this.store.history.isCurrent() &&
+            this.store.history.anchoredDisabledDigests().includes(digest))
+        ) {
+          return {
+            status: 401,
+            body: {
+              error: "invalid_token",
+              error_description: "the token cannot authenticate this operation",
+            },
+          };
+        }
+      }
+      if (!write) {
+        // One entry per requested grant_id, in request order. An unknown
+        // id and an id issued to another client get the same per-grant
+        // error, so existence does not leak.
+        for (const grantId of grantIds) {
+          const limited = this.rateLimit(confidentialClientId, grantId, now);
+          if (limited) return limited;
+        }
+        if (!this.store.history.isCurrent()) {
+          // Check every grant before answering any: evidenceAnswer records
+          // the first return, which must not happen for an answer never sent.
+          const anchoredAll = [];
+          for (const grantId of grantIds) {
+            const anchored = this.store.history.anchoredErasure(grantId);
+            if (!anchored || anchored.client_id !== confidentialClientId) {
+              return {
+                status: 503,
+                body: {
+                  error: "temporarily_unavailable",
+                  error_description:
+                    "the authorization history cannot be established as current",
+                },
+                retryAfterSeconds: HISTORY_RETRY_AFTER_SECONDS,
+              };
+            }
+            anchoredAll.push(anchored);
+          }
           return {
             status: 200,
             body: {
-              grants: [
-                {
-                  grant_id: evidence.grant_id,
-                  error: "current_authentication_required",
-                },
-              ],
+              grants: anchoredAll.map((anchored) =>
+                this.evidenceAnswer(anchored, now),
+              ),
             },
           };
         }
         try {
           return {
             status: 200,
-            body: { grants: [this.evidenceAnswer(evidence, now)] },
+            body: {
+              grants: grantIds.map((grantId): LifecycleEntry => {
+                const stored = this.store.getGrant(grantId);
+                if (stored?.clientId === confidentialClientId)
+                  return this.assess(grantId, now);
+                const evidence = this.evidenceErasureFor(grantId);
+                if (evidence?.client_id === confidentialClientId)
+                  return this.evidenceAnswer(evidence, now);
+                return { grant_id: grantId, error: "invalid_grant" };
+              }),
+            },
           };
         } catch {
           return {
@@ -447,24 +496,95 @@ export class GrantLifecycleService {
           };
         }
       }
-    }
-    // L1736: unknown, malformed, another client's, or disabled → invalid_token.
-    if (
-      !credential ||
-      disabled ||
-      (clientIdParam !== undefined && clientIdParam !== credential.clientId)
-    ) {
-      return {
-        status: 401,
-        body: {
-          error: "invalid_token",
-          error_description: "the token cannot authenticate this operation",
-        },
+      // A write names exactly one grant (checked above) and the client
+      // authentication just performed is its current authentication.
+      credential = {
+        kind: "access_token",
+        digest: hashToken(confidentialClientId),
+        clientId: confidentialClientId,
+        covers: grantIds.filter(
+          (grantId) =>
+            this.store.getGrant(grantId)?.clientId === confidentialClientId,
+        ),
+        currentFor: (grantId) =>
+          this.store.getGrant(grantId)?.clientId === confidentialClientId,
       };
+    } else {
+      // L1712: a public client authenticates with `token`, so a request
+      // without one (and without confidential client authentication)
+      // cannot authenticate.
+      if (!token) {
+        return {
+          status: 401,
+          body: {
+            error: "invalid_client",
+            error_description: "a public client authenticates with token",
+          },
+        };
+      }
+      credential = this.lookupCredential(token, hint);
+      const digest = hashToken(token);
+      const disabled =
+        this.store.lifecycle.isDigestDisabled(digest) ||
+        // While not current, disablings the stale store lost still hold (F4).
+        (!this.store.history.isCurrent() &&
+          this.store.history.anchoredDisabledDigests().includes(digest));
+      // F5: a grant a restore lost. Its anchored instruction still reaches the
+      // client through a token whose digest the evidence carries.
+      if (!credential && !disabled && grantIds.length === 1) {
+        const evidence = this.evidenceErasureFor(grantIds[0]!);
+        if (
+          evidence?.token_digests?.includes(digest) &&
+          (clientIdParam === undefined || clientIdParam === evidence.client_id)
+        ) {
+          if (write) {
+            return {
+              status: 200,
+              body: {
+                grants: [
+                  {
+                    grant_id: evidence.grant_id,
+                    error: "current_authentication_required",
+                  },
+                ],
+              },
+            };
+          }
+          try {
+            return {
+              status: 200,
+              body: { grants: [this.evidenceAnswer(evidence, now)] },
+            };
+          } catch {
+            return {
+              status: 503,
+              body: {
+                error: "temporarily_unavailable",
+                error_description: "the lifecycle state could not be recorded",
+              },
+              retryAfterSeconds: 5,
+            };
+          }
+        }
+      }
+      // L1736: unknown, malformed, another client's, or disabled → invalid_token.
+      if (
+        !credential ||
+        disabled ||
+        (clientIdParam !== undefined && clientIdParam !== credential.clientId)
+      ) {
+        return {
+          status: 401,
+          body: {
+            error: "invalid_token",
+            error_description: "the token cannot authenticate this operation",
+          },
+        };
+      }
+      // L1698: a public client sends grant_id once.
+      if (grantIds.length !== 1)
+        return bad("a public client sends grant_id once");
     }
-    // L1698: a public client sends grant_id once.
-    if (grantIds.length !== 1)
-      return bad("a public client sends grant_id once");
     const grantId = grantIds[0]!;
 
     // L1738: admit at least one query per grant per retry interval.

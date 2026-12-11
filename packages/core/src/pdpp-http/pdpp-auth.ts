@@ -2838,9 +2838,11 @@ export function pdppAuthRoutes(deps: PdppAuthRouteDeps): Hono {
 
   /**
    * The grant lifecycle operation (spec-core L1686-L1801, AS item 39):
-   * `application/x-www-form-urlencoded` POST. Queries authenticate with any
-   * token the AS issued to the client covering the grant; writes need
-   * current client authentication. 200 with `{ grants }`; request-level
+   * `application/x-www-form-urlencoded` POST. A public client's queries
+   * authenticate with any token the AS issued to the client covering the
+   * grant; a confidential client authenticates as at the token endpoint
+   * and may query several of its grants at once; writes need current
+   * client authentication. 200 with `{ grants }`; request-level
    * failures per RFC 6749 §5.2; 503 with Retry-After while the history is
    * not current; 429 past the per-grant query allowance.
    */
@@ -2858,7 +2860,49 @@ export function pdppAuthRoutes(deps: PdppAuthRouteDeps): Hono {
     for (const [k, v] of new URLSearchParams(await c.req.text())) {
       params.set(k, [...(params.get(k) ?? []), v]);
     }
-    const result = lifecycle.handleLifecycleRequest(params);
+    // Client authentication exactly as at the token endpoint, through the
+    // same function: a registered client with a secret must present it
+    // (Basic or `client_secret`), and a secret presented for a client with
+    // none registered is refused. Only a client with a registered secret
+    // counts as confidential here; a public client presenting no secret
+    // takes the unchanged token path below.
+    const body: Record<string, unknown> = {};
+    for (const [k, values] of params) body[k] = values[0];
+    const presented = presentedClientAuth(c, body);
+    let confidentialClientId: string | undefined;
+    if (
+      presented.clientId !== undefined &&
+      deps.registeredClient?.(presented.clientId)?.client_secret !== undefined
+    ) {
+      if ((params.get("client_secret")?.length ?? 0) > 1) {
+        return errorResponse(
+          c,
+          400,
+          "invalid_request",
+          "client_secret must not repeat",
+        );
+      }
+      const authFailure = authenticateTokenClient(
+        deps,
+        c,
+        body,
+        presented.clientId,
+      );
+      if (authFailure) return authFailure;
+      confidentialClientId = presented.clientId;
+    } else if (presented.secret !== undefined) {
+      const authFailure = authenticateTokenClient(
+        deps,
+        c,
+        body,
+        presented.clientId,
+      );
+      if (authFailure) return authFailure;
+    }
+    const result = lifecycle.handleLifecycleRequest(
+      params,
+      confidentialClientId,
+    );
     const headers: Record<string, string> = { ...NO_STORE };
     if (
       "retryAfterSeconds" in result &&
