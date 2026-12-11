@@ -554,7 +554,6 @@ export function initializePdppAuthStore(
     pendingJournal?: { path: string; io: PendingJournalIo };
     /** Startup diagnostic only. No unverified grant is repaired or accepted. */
     onUnverifiableActiveGrants?: (count: number) => void;
-    /** The deployment's current registry for local (non-hosted) app identities. */
     /**
      * 32-byte key deriving pairwise identifiers, held by the caller outside
      * the restorable authorization database. Without it, existing pairwise
@@ -694,7 +693,10 @@ export function initializePdppAuthStore(
         !store.lifecycle.hasLiveAccessToken(row.grant_id, at)
       )
         continue;
-      if (!verifiedGrantFromRow(row)) count++;
+      const verified = verifiedGrantFromRow(row);
+      if (!verified || !hasStoredGrantClientBinding(row.client_id, verified.grant.client)) {
+        count++;
+      }
     }
     if (count !== 0) options.onUnverifiableActiveGrants(count);
   }
