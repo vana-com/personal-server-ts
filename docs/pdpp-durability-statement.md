@@ -219,7 +219,9 @@ undetected:
 After any of these, every enforcement point treats the restored store as
 current. A rollback that it does not detect, such as a revert of a
 virtual-machine snapshot, can revive revoked grants and lose recorded
-deletions. In detail, such a path can:
+deletions. After such a revert, your server can act on an authorization
+history that is missing an event it had already acknowledged. In detail, such a
+path can:
 
 - revive **revoked grants**, with their access tokens and refresh-token
   families, so introspection and the Resource Server report them active
