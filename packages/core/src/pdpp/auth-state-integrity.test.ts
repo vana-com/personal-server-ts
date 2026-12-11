@@ -3,7 +3,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import Database from "better-sqlite3";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { initializePdppAuthStore } from "./auth-state.js";
+import {
+  hasStoredGrantClientBinding,
+  initializePdppAuthStore,
+} from "./auth-state.js";
 import type { PdppSqlDatabase } from "./sql-database.js";
 import { openPdppAuthStore, type PdppAuthStore } from "./store.js";
 import type { Grant } from "./types.js";
@@ -244,5 +247,81 @@ describe("stored grant integrity", () => {
     expect(() => openPdppAuthStore(location)).toThrow(
       /version 999.*supports 2/u,
     );
+  });
+});
+
+describe("retained grant client binding", () => {
+  const known = (id: string) => id === "registered-app";
+
+  it.each([undefined, null, {}, { client_id: "" }, { client_id: "other-app" }])(
+    "refuses an absent or different approved identity (%j)",
+    (client) => {
+      expect(hasStoredGrantClientBinding("registered-app", client, known)).toBe(
+        false,
+      );
+    },
+  );
+
+  it("accepts a stable matching local app and refuses a registration that is gone", () => {
+    expect(
+      hasStoredGrantClientBinding(
+        "registered-app",
+        { client_id: "registered-app" },
+        known,
+      ),
+    ).toBe(true);
+    expect(
+      hasStoredGrantClientBinding(
+        "retired-app",
+        { client_id: "retired-app" },
+        known,
+      ),
+    ).toBe(false);
+    expect(hasStoredGrantClientBinding("", { client_id: "" }, known)).toBe(
+      false,
+    );
+  });
+
+  it("refuses only the retired local app on reopen and counts it once", () => {
+    const prior = insertGrant("retired-grant");
+    store.insertGrant({
+      grant: {
+        ...prior,
+        grant_id: "kept-grant",
+        client: { client_id: "registered-app" },
+      },
+      subjectId: prior.subject.id,
+      reviewDigest: "d".repeat(64),
+    });
+    const notifications: number[] = [];
+    store.close();
+    store = openPdppAuthStore(join(dir, "auth.db"), {
+      isKnownLocalClient: known,
+      onUnverifiableActiveGrants: (count) => notifications.push(count),
+    });
+
+    expect(store.getGrant("retired-grant")).toBeNull();
+    expect(store.getGrant("kept-grant")?.clientId).toBe("registered-app");
+    expect(
+      store.listGrantsForSubject("user_1").map((row) => row.grant.grant_id),
+    ).toEqual(["kept-grant"]);
+    expect(store.listAllGrants().map((row) => row.grant.grant_id)).toEqual([
+      "kept-grant",
+    ]);
+    expect(notifications).toEqual([1]);
+  });
+
+  it("keeps an already approved HTTPS identity distinct from a local registration", () => {
+    const clientId = "https://example.test/client";
+    expect(
+      hasStoredGrantClientBinding(clientId, { client_id: clientId }, known),
+    ).toBe(true);
+    expect(
+      hasStoredGrantClientBinding(
+        "https://example.test/other",
+        { client_id: clientId },
+        known,
+      ),
+    ).toBe(false);
   });
 });

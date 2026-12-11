@@ -316,9 +316,46 @@ function grantFromRow(row: GrantRow): { grant: Grant; unreadable: boolean } {
   };
 }
 
+/** Validate the persisted identity without a network lookup or a row rewrite. */
+export function hasStoredGrantClientBinding(
+  rowClientId: unknown,
+  approvedClient: unknown,
+  isKnownLocalClient?: (clientId: string) => boolean,
+): boolean {
+  if (
+    typeof rowClientId !== "string" ||
+    rowClientId.length === 0 ||
+    rowClientId.trim() !== rowClientId ||
+    typeof approvedClient !== "object" ||
+    approvedClient === null ||
+    !("client_id" in approvedClient) ||
+    approvedClient.client_id !== rowClientId
+  ) {
+    return false;
+  }
+  if (isKnownLocalClient === undefined || isKnownLocalClient(rowClientId)) {
+    return true;
+  }
+  // An HTTPS client identity may have been admitted through a verified
+  // hosted document, not a config registration. The sealed approval is
+  // the existing record of that decision; never fetch a document on a read.
+  try {
+    const url = new URL(rowClientId);
+    return (
+      url.protocol === "https:" &&
+      url.username === "" &&
+      url.password === "" &&
+      url.hash === ""
+    );
+  } catch {
+    return false;
+  }
+}
+
 /** The same seal and row identity check applies to reads and startup diagnostics. */
 function verifiedGrantFromRow(
   row: GrantRow,
+  isKnownLocalClient?: (clientId: string) => boolean,
 ): ReturnType<typeof grantFromRow> | null {
   if (
     !row.grant_integrity ||
@@ -327,7 +364,18 @@ function verifiedGrantFromRow(
     return null;
   }
   const parsed = grantFromRow(row);
-  return parsed.grant.grant_id === row.grant_id ? parsed : null;
+  if (parsed.grant.grant_id !== row.grant_id) return null;
+  // A document with no client id at all is a shape fault: leave it to the
+  // shape validator, which refuses it as unsupported_legacy_shape.
+  const client: unknown = parsed.grant.client;
+  const documentHasClientId =
+    typeof client === "object" &&
+    client !== null &&
+    typeof (client as { client_id?: unknown }).client_id === "string";
+  if (!documentHasClientId) return parsed;
+  return hasStoredGrantClientBinding(row.client_id, client, isKnownLocalClient)
+    ? parsed
+    : null;
 }
 
 function grantStatusAt(
@@ -524,6 +572,8 @@ export function initializePdppAuthStore(
     pendingJournal?: { path: string; io: PendingJournalIo };
     /** Startup diagnostic only. No unverified grant is repaired or accepted. */
     onUnverifiableActiveGrants?: (count: number) => void;
+    /** The deployment's current registry for local (non-hosted) app identities. */
+    isKnownLocalClient?: (clientId: string) => boolean;
     /**
      * 32-byte key deriving pairwise identifiers, held by the caller outside
      * the restorable authorization database. Without it, existing pairwise
@@ -632,7 +682,13 @@ export function initializePdppAuthStore(
     options.pendingJournal?.path ?? null,
     options.pendingJournal?.io,
   );
-  const store = new PdppAuthStore(db, history, journal, options.pairwiseKey);
+  const store = new PdppAuthStore(
+    db,
+    history,
+    journal,
+    options.pairwiseKey,
+    options.isKnownLocalClient,
+  );
   // F1/F3: a current history whose anchor lags the database owes an advance,
   // written now (or before the next acknowledgement).
   const now = new Date();
@@ -658,7 +714,7 @@ export function initializePdppAuthStore(
         !store.lifecycle.hasLiveAccessToken(row.grant_id, at)
       )
         continue;
-      if (!verifiedGrantFromRow(row)) count++;
+      if (!verifiedGrantFromRow(row, options.isKnownLocalClient)) count++;
     }
     if (count !== 0) options.onUnverifiableActiveGrants(count);
   }
@@ -689,6 +745,7 @@ export class PdppAuthStore {
       null,
     ),
     private readonly pairwiseKey?: Uint8Array,
+    private readonly isKnownLocalClient?: (clientId: string) => boolean,
   ) {
     if (pairwiseKey !== undefined && pairwiseKey.byteLength !== 32) {
       throw new Error("pairwiseKey must be 32 bytes");
@@ -707,6 +764,10 @@ export class PdppAuthStore {
     const erasures: Record<string, AnchoredErasure> = {};
     const elections: Record<string, AnchoredElection> = {};
     for (const i of this.lifecycle.listInstructions()) {
+      const terminal = this.readGrantRow(i.grantId);
+      // Retiring an app must not erase the subject from existing deletion evidence.
+      // This row is used for the history receipt only, never as read authority.
+      const stored = terminal ? this.storedGrantFromRow(terminal, false) : null;
       if (!i.effectiveAt) {
         elections[i.grantId] = {
           grant_id: i.grantId,
@@ -714,13 +775,10 @@ export class PdppAuthStore {
           instruction_id: i.instructionId,
           accepted_at: i.acceptedAt,
           advance: true,
-          ...(this.getGrant(i.grantId) && {
-            subject_id: this.getGrant(i.grantId)!.subjectId,
-          }),
+          ...(stored && { subject_id: stored.subjectId }),
         };
         continue;
       }
-      const stored = this.getGrant(i.grantId);
       const ending = stored
         ? this.endingOf(
             stored,
@@ -1592,8 +1650,14 @@ export class PdppAuthStore {
    * not a JSON object stays visible as an unreadable placeholder so the owner
    * can still end it.
    */
-  private storedGrantFromRow(row: GrantRow): StoredGrant | null {
-    const verified = verifiedGrantFromRow(row);
+  private storedGrantFromRow(
+    row: GrantRow,
+    requireCurrentRegistration = true,
+  ): StoredGrant | null {
+    const verified = verifiedGrantFromRow(
+      row,
+      requireCurrentRegistration ? this.isKnownLocalClient : undefined,
+    );
     if (!verified) return null;
     const { grant, unreadable } = verified;
     return {
@@ -1609,16 +1673,19 @@ export class PdppAuthStore {
     };
   }
 
-  getGrant(grantId: string): StoredGrant | null {
-    const row = this.db
+  private readGrantRow(grantId: string): GrantRow | undefined {
+    return this.db
       .prepare(
         `SELECT g.*, i.integrity AS grant_integrity FROM pdpp_grants g
          LEFT JOIN pdpp_grant_integrity i ON i.grant_id = g.grant_id
          WHERE g.grant_id = ?`,
       )
       .get(grantId) as GrantRow | undefined;
-    if (!row) return null;
-    return this.storedGrantFromRow(row);
+  }
+
+  getGrant(grantId: string): StoredGrant | null {
+    const row = this.readGrantRow(grantId);
+    return row ? this.storedGrantFromRow(row) : null;
   }
 
   /** Every grant, for history re-establishment only. */
