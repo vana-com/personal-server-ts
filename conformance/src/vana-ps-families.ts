@@ -451,6 +451,49 @@ async function readRetainedEvidence(
   return typeof evidence === "object" && evidence !== null && !Array.isArray(evidence) ? (evidence as Json) : null;
 }
 
+/** Grants a review has already been matched to, so two approvals of one client never read the same record. */
+const claimedGrants = new Set<string>();
+
+/**
+ * The consent record one approval wrote, found through the owner's own routes. The product writes the grant and its consent
+ * evidence at the owner's approval, before the client redeems the code, so the grant the owner's listing shows after the
+ * decision and not before is this approval's. The record counts only when its review digest is one this approval carried.
+ * Nothing here reads a token or the client's copy of the grant.
+ */
+function consentRecordOf(config: VanaFamilyConfig, http: Fetch, target: { readonly clientId: string; readonly sourceId: string }) {
+  let before: readonly Json[] | null = null;
+  let after: readonly Json[] | null = null;
+  let found: Json | null | undefined;
+  return {
+    /** Runs the owner's decision, listing the client's grants on both sides of it. */
+    async around<T>(decide: () => Promise<T>): Promise<T> {
+      before = await ownerGrantRows(config, http, target.clientId, target.sourceId).catch(() => null);
+      const decided = await decide();
+      after = await ownerGrantRows(config, http, target.clientId, target.sourceId).catch(() => null);
+      found = undefined;
+      return decided;
+    },
+    /** The record whose digest is one of these, or null when no new grant of the client carries one. */
+    async evidence(digests: readonly string[]): Promise<Json | null> {
+      if (found !== undefined) return found;
+      if (before === null || after === null) return null;
+      const known = new Set(before.map((row) => text(row.grant_id)));
+      for (const row of after) {
+        const grantId = text(row.grant_id);
+        if (grantId === undefined || known.has(grantId) || claimedGrants.has(grantId)) continue;
+        // biome-ignore lint/performance/noAwaitInLoops: each candidate is read until one carries this approval's digest
+        const record = await readRetainedEvidence(config, http, { grantId, sourceId: target.sourceId });
+        if (record && typeof record.review_digest === "string" && digests.includes(record.review_digest)) {
+          claimedGrants.add(grantId);
+          found = record;
+          return record;
+        }
+      }
+      return null;
+    },
+  };
+}
+
 /**
  * The persisted consent evidence as terms, for the approval whose digest is `approvedDigest`. The record keeps the digest the
  * approval bound (a hash over the decision fields: streams with their fields and instances, purpose, retention, expiry,
@@ -461,6 +504,8 @@ async function readRetainedEvidence(
  */
 export function retainedTermsOf(evidence: Json, approvedDigest: string, approved: RevisionTerms): RevisionTerms {
   if (evidence.review_digest !== approvedDigest) return { streams: [] };
+  const own = membersTheRecordKeeps(evidence);
+  const { clientClaims: _claims, clientDisplay: _display, declarationLabel: _label, ...digestBound } = approved as Partial<AuthorizationReviewTerms> & RevisionTerms;
   const stored = rows(evidence.streams).map(object);
   const streams = rows(approved.streams).map(object).map((row) => {
     const kept = stored.find((entry) => entry.name === row.name);
@@ -482,7 +527,40 @@ export function retainedTermsOf(evidence: Json, approvedDigest: string, approved
         : {}),
     };
   });
-  return { ...approved, streams };
+  return { ...digestBound, ...own, streams };
+}
+
+/**
+ * The members the persisted consent record itself keeps, read from the record and not from the review it was approved
+ * from: the client claims with their attribution, the requester metadata and the declaration display values the review
+ * showed, and the recipient terms identity. A member the record does not keep is left out, so a surface that does not
+ * carry it is unobserved and never inherits the review's copy.
+ */
+function membersTheRecordKeeps(evidence: Json): Partial<AuthorizationReviewTerms> {
+  const claims = object(evidence.client_claims);
+  const displayed = object(evidence.displayed);
+  const client = object(displayed.client);
+  const labels = rows(displayed.display_values)
+    .map(object)
+    .flatMap((entry) =>
+      text(entry.id) && text(entry.value)
+        ? [{ member: String(entry.id), language: text(entry.language) ?? null, text: String(entry.value) }]
+        : []
+    );
+  const name = labels.find((label) => label.member === "display.name");
+  const terms = object(evidence.recipient_terms);
+  return {
+    ...(Array.isArray(claims.commitments)
+      ? {
+          clientClaims: rows(claims.commitments).map(String),
+          ...(typeof claims.attributed_to === "string" ? { claimAttribution: claims.attributed_to } : {}),
+        }
+      : {}),
+    ...(Object.keys(object(client.display)).length > 0 ? { clientDisplay: object(client.display) } : {}),
+    ...(text(client.display_name) ? { requesterLabel: String(client.display_name) } : {}),
+    ...(name ? { declarationLabel: name } : {}),
+    ...(text(terms.id) && text(terms.version) ? { recipientTerms: { id: String(terms.id), version: String(terms.version) } } : {}),
+  };
 }
 
 // null denotes a timed response without usable revision evidence. Keep it
@@ -702,14 +780,20 @@ function jsonOwnerReview(config: VanaFamilyConfig, http: Fetch, sessions: Sessio
         redirect: "manual",
         body: JSON.stringify(body),
       }).then(asRedirect);
+    const askedClient = text(sessions.get(sessionOf(reviewUrl))?.parameters.client_id);
+    const record = askedClient === undefined ? undefined : consentRecordOf(config, http, { clientId: askedClient, sourceId: reviewedSource });
     const result: AuthorizationReview = {
       artifact: shown,
       shown,
       revision: digest,
-      retained: () => Promise.resolve(null),
+      retained: async () => {
+        const evidence = await record?.evidence([digest]);
+        const approved = servedApprovedTerms(review, digest);
+        return evidence && approved ? { accessMode: shown.accessMode, earlierDeclarationLabels: [], ...retainedTermsOf(evidence, digest, approved) } as AuthorizationReviewTerms : null;
+      },
       finish: (decision, revision) =>
         decision === "approve"
-          ? decide("approve", { review_digest: revision, ...(choicesBody ? { owner_choices: choicesBody } : {}) })
+          ? (record ? record.around(() => decide("approve", { review_digest: revision, ...(choicesBody ? { owner_choices: choicesBody } : {}) })) : decide("approve", { review_digest: revision, ...(choicesBody ? { owner_choices: choicesBody } : {}) }))
           : decide("deny", {}),
     };
     noteReviewedVersion(review);
@@ -902,6 +986,8 @@ function ownerReviewOrReturn(
           }
         : {};
     const lockedHere = shownByPage.locked ?? [];
+    const pageClient = text(opened.parameters.client_id);
+    const pageRecord = pageClient === undefined ? undefined : consentRecordOf(config, http, { clientId: pageClient, sourceId: opened.source });
     const pageReviewResult: AuthorizationReview = {
       artifact: { ...terms, ...bound },
       shown: { ...terms, ...fromPage },
@@ -909,7 +995,13 @@ function ownerReviewOrReturn(
       renderedHtml: shownByPage.html,
       // The mode is the page's own words; the page's prose is not tagged with a language beyond the document's.
       displayedAccessMode: { language: null, mode: accessModeOf(shownByPage.observed.accessMode) },
-      retained: () => Promise.resolve(null),
+      retained: async () => {
+        const evidence = await pageRecord?.evidence([digest, ...(approvedPageReviews.get(pageReviewResult)?.()?.digest ? [approvedPageReviews.get(pageReviewResult)?.()?.digest as string] : [])]);
+        if (!evidence || typeof evidence.review_digest !== "string") return null;
+        const served = approvedPageReviews.get(pageReviewResult)?.()?.digest === evidence.review_digest ? approvedPageReviews.get(pageReviewResult)?.()?.served : pageReview;
+        const approved = servedApprovedTerms(served ?? {}, evidence.review_digest);
+        return approved ? { accessMode: terms.accessMode, earlierDeclarationLabels: [], ...retainedTermsOf(evidence, evidence.review_digest, approved) } as AuthorizationReviewTerms : null;
+      },
       // The earlier step is the page as it stood before the owner's choice; its wording counts when the page's text is a
       // display value the server's review bound. The record is read back through the owner's own route.
       ...(shownByPage.preview
@@ -917,12 +1009,15 @@ function ownerReviewOrReturn(
             earlierSteps: earlierDeclarationLabels(shownByPage.preview.streams, object(shownByPage.preview.review.review ?? shownByPage.preview.review.recovery)).map(
               (label) => ({ label, affectedChoice: choice !== undefined })
             ),
-            retainedDisplay: () => {
+            retainedDisplay: async () => {
               const grantId = shownByPage.completedGrantId;
-              if (grantId === undefined) {
+              if (grantId !== undefined) return readRetainedDisplay(config, http, { grantId, sourceId: opened.source });
+              // The approval's callback named no grant: the record is the one the owner's grant listing gained at the approval.
+              const evidence = await pageRecord?.evidence([digest, ...(approvedPageReviews.get(pageReviewResult)?.()?.digest ? [approvedPageReviews.get(pageReviewResult)?.()?.digest as string] : [])]);
+              if (!evidence) {
                 throw stop.fixture("owner-approval.retained-display", "A grant ID from this run’s completed approval, bound to its callback");
               }
-              return readRetainedDisplay(config, http, { grantId, sourceId: opened.source });
+              return displayValuesOf(evidence);
             },
           }
         : {}),
@@ -934,7 +1029,7 @@ function ownerReviewOrReturn(
           }
           return viaJson.finish(decision, revision);
         }
-        const decided = await shownByPage.decide(decision);
+        const decided = await (decision === "approve" && pageRecord ? pageRecord.around(() => shownByPage.decide(decision)) : shownByPage.decide(decision));
         if (decided.kind === "redirect") {
           return new Response(null, { status: 302, headers: { location: decided.location } });
         }
@@ -1039,10 +1134,19 @@ async function readRetainedDisplay(
   if (!read.ok) return null;
   const values = object(await read.json().catch(() => undefined)).display_values;
   if (!Array.isArray(values)) return null;
+  return displayLabels(values);
+}
+
+function displayLabels(values: readonly unknown[]): readonly NonNullable<AuthorizationReviewTerms["declarationLabel"]>[] {
   return values.flatMap((entry) => {
     const { id, value, language } = object(entry);
     return typeof id === "string" && typeof value === "string" ? [{ member: id, language: typeof language === "string" ? language : null, text: value }] : [];
   });
+}
+
+/** The declaration display values a consent record kept, as the owner's consent route lists them. */
+function displayValuesOf(evidence: Json): readonly NonNullable<AuthorizationReviewTerms["declarationLabel"]>[] {
+  return displayLabels(rows(object(evidence.displayed).display_values));
 }
 
 /**
