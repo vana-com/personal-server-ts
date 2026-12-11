@@ -63,6 +63,18 @@ describe("workload digest", () => {
     assert.equal(rebuilt.sourceSha256, committed.sourceSha256);
   });
 
+  it("gives one digest for one edit on two machines whose git abbreviates object ids to different lengths", async () => {
+    // A machine with a large object store abbreviates the ids in `git diff` further. The digest must not depend on that.
+    const [short, long] = [repo(), repo()];
+    git(short, "config", "core.abbrev", "7");
+    git(long, "config", "core.abbrev", "12");
+    for (const dir of [short, long]) writeFileSync(path.join(dir, "a.txt"), "edited\n");
+    const [a, b] = [await workloadDigest(short), await workloadDigest(long)];
+    assert.equal(a.dirty, true);
+    assert.equal(a.changesSha256, b.changesSha256);
+    assert.equal(a.sha256, b.sha256);
+  });
+
   it("ignores untracked files such as installed dependencies and the generated boot file", async () => {
     const dir = repo();
     const clean = await workloadDigest(dir);
