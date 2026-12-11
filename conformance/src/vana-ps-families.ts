@@ -348,9 +348,9 @@ function chosenDeclarationLabel(review: Json): Pick<AuthorizationReviewTerms, "d
 type RevisionTerms = NonNullable<Extract<OwnerSelectionResult, { readonly review: unknown }>["review"]["revision"]>;
 
 /**
- * Scope and time terms on the exact served review revision. Unlike the presentation
- * mapper, this is a wire evidence decoder: do not fill a missing type or
- * bound from the declaration fixture or the request.
+ * Scope, time, purpose and retention terms on the exact served review revision (the review whose digest the owner
+ * approves). Unlike the presentation mapper, this is a wire evidence decoder: do not fill a missing member, type or
+ * bound from the declaration fixture, the request or a default.
  */
 export function servedSelectionRevision(review: Json, digest: string): RevisionTerms | undefined {
   if (!digest || review.review_digest !== digest) return undefined;
@@ -362,10 +362,12 @@ export function servedSelectionRevision(review: Json, digest: string): RevisionT
   for (const stream of streams) {
     const name = text(stream.name);
     if (name === undefined) return undefined;
-    const fields = stream.fields;
     const scope = {
       name,
-      ...(Array.isArray(fields) && fields.every((field) => typeof field === "string") ? { fields } : {}),
+      ...servedStrings(stream, "fields"),
+      ...servedStrings(stream, "instance_ids"),
+      ...servedStrings(stream, "required_fields"),
+      ...servedStrings(stream, "resources"),
     };
     if (!Object.hasOwn(stream, "time_constraint")) {
       received.push(scope);
@@ -388,7 +390,22 @@ export function servedSelectionRevision(review: Json, digest: string): RevisionT
       },
     });
   }
-  return { streams: received, ...(expiresAt === undefined ? {} : { expiresAt }) };
+  const requester = object(review.requester);
+  const policy = object(review.policy);
+  return {
+    streams: received,
+    ...(text(requester.client_id) ? { clientId: String(requester.client_id) } : {}),
+    ...(text(policy.purpose_code) ? { purposeCode: String(policy.purpose_code) } : {}),
+    ...(text(policy.purpose_description) ? { purposeDescription: String(policy.purpose_description) } : {}),
+    ...(policy.retention === undefined ? {} : { retention: policy.retention }),
+    ...(expiresAt === undefined ? {} : { expiresAt }),
+  };
+}
+
+/** A served member that is a list of strings, as served; absent or malformed stays absent. */
+function servedStrings(row: Json, member: string): Json {
+  const value = row[member];
+  return Array.isArray(value) && value.every((entry) => typeof entry === "string") ? { [member]: value } : {};
 }
 
 // null denotes a timed response without usable revision evidence. Keep it

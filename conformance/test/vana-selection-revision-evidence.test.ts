@@ -28,3 +28,22 @@ test("revision evidence neither invents fields nor borrows a policy expiry", () 
     data: { streams: [{ name: "required", time_constraint: time }, { name: "other", fields: [1] }] },
   }, digest), { streams: [{ name: "required", time_constraint: time }, { name: "other" }] });
 });
+
+test("a digest-matched review carries the served rows, requester and policy terms as served", () => {
+  const retention = { max_duration: "P30D", on_expiry: "delete" };
+  const wire = {
+    review_digest: digest,
+    requester: { client_id: "music_recommendations" },
+    policy: { purpose_code: "https://pdpp.dev/purpose/personalization", purpose_description: "Why.", retention },
+    data: {
+      streams: [{ name: "required", fields: ["id"], instance_ids: ["inst-1"], required_fields: ["id"], time_constraint: time }],
+    },
+  };
+  assert.deepEqual(servedSelectionRevision(wire, digest), {
+    clientId: "music_recommendations",
+    purposeCode: "https://pdpp.dev/purpose/personalization",
+    purposeDescription: "Why.",
+    retention,
+    streams: [{ name: "required", fields: ["id"], instance_ids: ["inst-1"], required_fields: ["id"], time_constraint: time }],
+  });
+});
