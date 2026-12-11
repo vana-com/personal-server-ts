@@ -1,7 +1,7 @@
 // Copyright The PDP-Connect Contributors
 // SPDX-License-Identifier: Apache-2.0
 
-import type { ResourceTimeRevision } from "@pdpp/conformance-suite";
+import type { ResourceStreamSelection, ResourceTimeRevision } from "@pdpp/conformance-suite";
 import { DEFAULT_NAMES, stop } from "@pdpp/conformance-suite";
 
 type Json = Record<string, unknown>;
@@ -65,6 +65,29 @@ export function vanaTimeRevision(config: TimeRevisionConfig, boot: () => Json) {
         throw stop.control(
           "resources.publishTimeRevision",
           "An operator-token POST /pdpp/declarations that the product answers 200 with the new version and a digest"
+        );
+      }
+      revised = true;
+    },
+    publishPreset: async (name: string, streams: readonly ResourceStreamSelection[]): Promise<void> => {
+      const original = boot();
+      const version = `${String(original.declaration_version)}-preset-${++counter}`;
+      const selection = streams.map(({ name, fields, instanceIds, resources, timeRange }) => ({
+        name,
+        fields: [...fields],
+        instance_ids: [...instanceIds],
+        ...(resources ? { resources: [...resources] } : {}),
+        ...(timeRange ? { time_range: { ...timeRange } } : {}),
+      }));
+      const declaration = {
+        ...original,
+        declaration_version: version,
+        selection_presets: [{ id: name, label: name, streams: selection }],
+      };
+      if (!(await post(declaration, version))) {
+        throw stop.control(
+          "resources.publishPreset",
+          "An operator declaration publish acknowledged with the new version and a digest"
         );
       }
       revised = true;

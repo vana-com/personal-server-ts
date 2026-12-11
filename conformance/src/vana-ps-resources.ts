@@ -332,7 +332,8 @@ export function vanaResources(config: VanaResourcesConfig, http: Fetch = fetch):
 
   const authorize = async (
     streams: readonly Json[],
-    bearer: string
+    bearer: string,
+    selectionPreset?: string
   ): Promise<{ readonly sessionId: string }> => {
     const request = { method: "POST", url: `${base}/pdpp/v1/authorize` };
     const code_challenge = await s256(PKCE_VERIFIER);
@@ -354,7 +355,7 @@ export function vanaResources(config: VanaResourcesConfig, http: Fetch = fetch):
                 source: { id: sourceId },
                 purpose_code: config.purposeCode,
                 access_mode: "continuous",
-                streams,
+                ...(selectionPreset === undefined ? { streams } : { selection_preset: selectionPreset }),
               },
             ],
           }),
@@ -532,6 +533,7 @@ export function vanaResources(config: VanaResourcesConfig, http: Fetch = fetch):
       )
     : undefined;
 
+  const presetSelections = new Map<string, readonly ResourceStreamSelection[]>();
   const viewRevision = config.operatorToken
     ? vanaViewRevision(
         { baseUrl: base, http, operatorToken: config.operatorToken },
@@ -545,6 +547,7 @@ export function vanaResources(config: VanaResourcesConfig, http: Fetch = fetch):
     acknowledgedSeed.clear();
     // A time revision the previous case published is undone first, so this case reads the boot declaration.
     await timeRevision?.restore();
+    presetSelections.clear();
     await viewRevision?.restore();
     await freshOwner();
     const seeded = need(data, "The fixture seeded");
@@ -684,10 +687,13 @@ export function vanaResources(config: VanaResourcesConfig, http: Fetch = fetch):
     return { token: response.access_token, response, status: exchanged.status };
   };
 
-  const grant = async (selections: readonly ResourceStreamSelection[]): Promise<ResourceGrant> => {
+  const grant = async (
+    selections: readonly ResourceStreamSelection[],
+    selectionPreset?: string
+  ): Promise<ResourceGrant> => {
     const bearer = need(owner, "An owner bearer");
     const streams = requestedStreams(selections);
-    const session = await authorize(streams, bearer);
+    const session = await authorize(streams, bearer, selectionPreset);
     const reviewResult = await review(session.sessionId, bearer);
     const reviewed = reviewResult.artifact;
     const mismatch = reviewShowsSelection(reviewed, streams);
@@ -1065,6 +1071,17 @@ export function vanaResources(config: VanaResourcesConfig, http: Fetch = fetch):
     }),
     submitRecord,
     ...(timeRevision ? { publishTimeRevision: timeRevision.publish } : {}),
+    ...(timeRevision && config.disposable
+      ? {
+          publishPreset: async (name: string, streams: readonly ResourceStreamSelection[]) => {
+            await timeRevision.publishPreset(name, streams);
+            presetSelections.clear();
+            presetSelections.set(name, structuredClone(streams));
+          },
+          grantFromPreset: (name: string) =>
+            grant(need(presetSelections.get(name), "An acknowledged preset publication"), name),
+        }
+      : {}),
     get fixture() {
       const seeded = need(data, "The fixture seeded");
       const ownerExportRecords = vanaOwnerExportRecords(
