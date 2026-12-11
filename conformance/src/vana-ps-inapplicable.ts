@@ -25,7 +25,7 @@ type Evidence = DeclaredInapplicability["evidence"];
  * applies them only to a build with this exact tree, so a change under `packages/` turns them off and a commit that
  * changes only the conformance kit does not.
  */
-export const INAPPLICABILITY_EVIDENCE_PACKAGES_TREE = "b4a67d0cb08bc1d6765900cd72b446017f8e090a";
+export const INAPPLICABILITY_EVIDENCE_PACKAGES_TREE = "d27da581b95c6435ea2b7c1f0462be3a17a5922d";
 
 const PS = `personal-server-ts packages tree ${INAPPLICABILITY_EVIDENCE_PACKAGES_TREE.slice(0, 12)}`;
 
