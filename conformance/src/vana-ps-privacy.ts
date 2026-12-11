@@ -20,6 +20,7 @@ import type { SelectionFixture, SelectionOutcome, TargetAdapter } from "@pdpp/co
 import { adapterStep, decidingRun, SELECTION_FIXTURE } from "@pdpp/conformance-suite";
 import { AccountFlow, accountEntry } from "./vana-ltrp1.ts";
 import { requireOwnerToken } from "./vana-ps-owner.ts";
+import { vanaPromptProbes } from "./vana-ps-prompt-probes.ts";
 
 type Fetch = typeof fetch;
 type Json = Record<string, unknown>;
@@ -105,11 +106,12 @@ export class Flow {
   }
 
   /** The client's request: a session for one stream of the fixture source. The answer is returned as the server gave it. */
-  async open(stream: string, redirectUri: string = this.config.redirectUri): Promise<Opened> {
+  async open(stream: string, redirectUri: string = this.config.redirectUri, extra: Json = {}): Promise<Opened> {
     const response = await this.post(
       "authorization.privacy-open",
       "/pdpp/v1/authorize",
       {
+        ...extra,
         client_id: this.config.clientId,
         redirect_uri: redirectUri,
         response_type: "code",
@@ -307,6 +309,7 @@ export function vanaAuthorizationPrivacyFixture(
   http: Fetch = fetch
 ): () => Promise<PrivacyFixture | null> {
   let captured: Promise<PrivacyFixture | null> | undefined;
+  const probePrompts = vanaPromptProbes(config, http);
   const capture = async (): Promise<PrivacyFixture | null> => {
     // Sequential: each flow is one owner's interaction, and the pair must not interleave.
     const declined = await refusedFlow(config, http, SELECTION_FIXTURE.stream);
@@ -315,8 +318,10 @@ export function vanaAuthorizationPrivacyFixture(
     const approved = await approvedFlow(config, http);
     const granted = approved && (await approved.flow.redeem(approved.code, true));
     const pushed = await pushedPair(config, http);
+    const promptProbes = await probePrompts();
     const result: PrivacyFixture = {
       ...(pushed ? { pushed } : {}),
+      ...(promptProbes ? { promptProbes } : {}),
       ...(declined && ineligible
         ? {
             declined: declined.denial,
