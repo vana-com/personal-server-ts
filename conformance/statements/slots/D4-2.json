@@ -26,7 +26,7 @@
     "D4-2"
   ],
   "signer": "<FILLED_BY sign.mts --signer>",
-  "statement": "The failure domains our durability statement names match the ones our tests exercise. A database restored alone, a replaced database, a missing anchor and a lost log suffix are tested as detected and failing closed. A restore of the database and anchor together is tested as undetected, and the statement says so. Tests: packages/core/src/pdpp/wp6-held-data-lifecycle.test.ts \"variant 1\" (line 1809), \"variant 3\" (line 1904), \"variant 4\" (line 1920), \"detects a missing anchor for an anchored store\" (line 1946), \"detects a database from another history (epoch mismatch)\" (line 1957) and \"owner durability statement (AS item 44)\" (line 2528). The loss of the disk or host is stated but not exercised. No automated test exercises disk or host loss.",
+  "statement": "The cited observations cover detection and selected fail-closed decisions in the documented failure domains, not every effect in every domain. Disk and host loss are explicitly untested (packages/core/src/pdpp/held-data-statements.ts:160–165; wp6-held-data-lifecycle.test.ts:1809–1832,1886–1927,1946–1968,2528–2556).",
   "issuedAt": "<FILLED_BY sign.mts>",
   "expiresAt": "<FILLED_BY sign.mts>",
   "subjectSha256": "<FILLED_BY sign.mts>",

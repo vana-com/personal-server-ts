@@ -26,7 +26,7 @@
     "7.23-20"
   ],
   "signer": "<FILLED_BY sign.mts --signer>",
-  "statement": "While our history is not current, we issue no token from a code or a refresh token, resolve no client token as active and report none active in introspection, and answer a lifecycle request for a grant that is not covered by an anchored erasure with 503 temporarily_unavailable and a Retry-After; a failed exchange does not burn the presented code. We rebuild no grant from the older backup: the grant row is not consulted for these answers while the history is not current. The automated product test is packages/core/src/pdpp/wp6-held-data-lifecycle.test.ts, test \"D1a — restore across issuance paths: refresh, code exchange, introspection and lifecycle writes all fail for a revived grant\" (line 1767) and \"D1 — restore after an acknowledged erasure\" (line 1695).",
+  "statement": "While history is detected as not current, the sampled client token and introspection paths give no positive response. The tested lifecycle path can return an already-anchored instruction or a retryable refusal (packages/core/src/pdpp/tokens.ts:451–472; wp6-held-data-lifecycle.test.ts:1695–1727,1767–1805). The cases do not establish how every grant-row read or failed code exchange is handled.",
   "issuedAt": "<FILLED_BY sign.mts>",
   "expiresAt": "<FILLED_BY sign.mts>",
   "subjectSha256": "<FILLED_BY sign.mts>",
