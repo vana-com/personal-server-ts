@@ -220,6 +220,26 @@ describe("Core 2010: a stored grant's required_fields floor", () => {
     expect(context.inactiveReason).toBe("grant_invalid");
   });
 
+  it("still serves a 0.2.0 grant whose streams carry no floor", () => {
+    const { grant, accessToken } = issue({
+      version: PDPP_GRANT_VERSION_V02,
+      requested: {
+        streams: [
+          {
+            name: "top_artists",
+            necessity: "required",
+            fields: ["id", "name"],
+          },
+        ],
+      },
+    });
+    rewriteGrantJson(
+      grant.grant_id,
+      (g) => delete (g.streams as any[])[0].required_fields,
+    );
+    expect(tokens.resolveToken(accessToken).active).toBe(true);
+  });
+
   it("keeps every other refusal 401 unsupported_legacy_shape", () => {
     // A pre-lock grant (no stream has the member) is a legacy grant, not a locked one with a missing floor.
     const prelock = issue();

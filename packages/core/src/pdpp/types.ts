@@ -755,20 +755,23 @@ const REQUIRED_FIELDS_FAULT =
   "a stream grant's required_fields are not a unique list within its fields";
 
 /**
- * Core 2010-2012: every StreamGrant carries a `required_fields` array of
- * unique strings, each also in that StreamGrant's `fields`; an absent member is
- * not an empty set. A 0.1.0 grant where no stream carries the member at all is
- * the pre-lock shape, which is a legacy grant (AS item 21), not a locked grant
- * with a missing floor, so it passes here and fails as legacy.
+ * Core 2010-2012: every StreamGrant of a locked grant carries a
+ * `required_fields` array of unique strings, each also in that StreamGrant's
+ * `fields`; an absent member is not an empty set. Two shapes are exempt from the
+ * "carries" half. A 0.1.0 grant where no stream has the member at all is the
+ * pre-lock shape, a legacy grant (AS item 21) that fails as legacy. A 0.2.0
+ * grant is the private v0.2 contract, whose streams carry the member only when
+ * the request had a floor. A member that is present is always checked.
  */
 function requiredFieldsAreValid(grant: Record<string, unknown>): boolean {
   const streams = grant.streams as Array<Record<string, unknown>>;
-  const floorExpected =
-    grant.version !== PDPP_GRANT_VERSION ||
-    streams.some((s) => s.required_fields !== undefined);
-  if (!floorExpected) return true;
+  const mustCarry =
+    grant.version === PDPP_GRANT_VERSION_CANDIDATE ||
+    (grant.version === PDPP_GRANT_VERSION &&
+      streams.some((s) => s.required_fields !== undefined));
   return streams.every((s) => {
     const floor = s.required_fields;
+    if (floor === undefined) return !mustCarry;
     return (
       isStrArray(floor) &&
       new Set(floor).size === floor.length &&
