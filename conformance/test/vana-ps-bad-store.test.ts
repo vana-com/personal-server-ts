@@ -13,7 +13,8 @@ import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
-import { badStoreLoader } from "../src/vana-ps-bad-store.ts";
+import { createHash } from "node:crypto";
+import { badStoreLoader, missingBindingLoader } from "../src/vana-ps-bad-store.ts";
 
 const DIAGNOSTIC = "Persisted PDPP authorization state is version 999, which this build cannot validate (supports 2).";
 
@@ -121,4 +122,25 @@ test("wiring the loader into the adapter keeps the controls the adapter's class 
   // The loader in place is the one that restarts this server's own process on an empty store.
   assert.equal(await (wired.families.authorization.controls.loadAuthorizationState as unknown as (state: unknown) => Promise<unknown>)({ version: "0.1", grants: [] }), true);
   assert.deepEqual(await readdir(fake.dir), ["index.db"]);
+});
+
+test("the missing-binding control removes the client from one stored grant, reseals it, and leaves the other grant alone", async () => {
+  const fake = await server({ starts: true, log: "" });
+  const db = new DatabaseSync(join(fake.dir, "pdpp-auth.db"));
+  db.exec(
+    "CREATE TABLE pdpp_grants (grant_id TEXT PRIMARY KEY, client_id TEXT NOT NULL, grant_json TEXT NOT NULL); CREATE TABLE pdpp_grant_integrity (grant_id TEXT PRIMARY KEY, integrity TEXT NOT NULL);"
+  );
+  for (const id of ["g1", "g2"]) {
+    db.prepare("INSERT INTO pdpp_grants VALUES (?, 'c1', ?)").run(id, JSON.stringify({ grant_id: id, client: { client_id: "c1" }, streams: [] }));
+  }
+  db.close();
+  assert.equal(await missingBindingLoader(fake.process)("g1"), true);
+  const reader = new DatabaseSync(join(fake.dir, "pdpp-auth.db"));
+  const stored = (id: string) => reader.prepare("SELECT grant_json FROM pdpp_grants WHERE grant_id = ?").get(id) as { grant_json: string };
+  assert.equal("client" in JSON.parse(stored("g1").grant_json), false);
+  assert.equal("client" in JSON.parse(stored("g2").grant_json), true);
+  const integrity = reader.prepare("SELECT integrity FROM pdpp_grant_integrity WHERE grant_id = 'g1'").get() as { integrity: string };
+  assert.equal(integrity.integrity, createHash("sha256").update(stored("g1").grant_json).digest("hex"));
+  reader.close();
+  fake.close();
 });

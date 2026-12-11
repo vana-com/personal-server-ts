@@ -27,6 +27,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import type { PersistedStateRefusal } from "@pdpp/conformance-suite";
 import type { OperatorLog } from "./vana-ps-operator-log.ts";
+import { editStoredGrant, withoutClient } from "./vana-ps-stored-grant.ts";
 
 const STORE_FILE = "pdpp-auth.db";
 
@@ -95,17 +96,40 @@ export function badStoreLoader(
     if (requested === "clean") {
       return (await process.restartMayRefuse(replaceWithEmptyStore)).started;
     }
-    const { started, window } = await process.restartMayRefuse(async (stateDir) => damage(stateDir, requested));
-    const log = process.operatorLog.between(window.from, window.to + 1000);
-    const diagnostic = PRODUCT_DIAGNOSTIC.exec(log)?.[0];
-    if (started) {
-      // The product can refuse the state and keep its process running with the authorization server left out. That is a
-      // refusal to serve, read from the product's own diagnostic and from the authorization server not answering.
-      return diagnostic !== undefined && !(await servesAuthorizationServer(process.baseUrl)) ? { refusedToServe: true, diagnostic } : true;
-    }
-    if (!diagnostic) {
-      throw new Error("The server ended before it was ready, but its operator log gave no diagnostic about the persisted state");
-    }
-    return { refusedToServe: true, diagnostic };
+    return settle(process, await process.restartMayRefuse(async (stateDir) => damage(stateDir, requested)));
   };
+}
+
+/**
+ * `loadStateMissingBindingFact` for one disposable server: the stopped server's stored copy of one grant loses the member
+ * that binds it to its client, with the integrity value rewritten to match (an intact record of an older writer, not
+ * corruption), and the server is started on it. The deployment's configuration is not touched, so it still names the client.
+ * The grant was issued through the product's ordinary routes first.
+ */
+export function missingBindingLoader(process: BadStoreProcess): (grantId: string) => Promise<boolean | PersistedStateRefusal> {
+  return async (grantId) =>
+    settle(
+      process,
+      await process.restartMayRefuse(async (stateDir) => {
+        editStoredGrant(stateDir, grantId, withoutClient, "sealed");
+      })
+    );
+}
+
+/** What a start on damaged state came to: a refusal with the product's own diagnostic, or the state accepted. */
+async function settle(
+  process: BadStoreProcess,
+  { started, window }: { readonly started: boolean; readonly window: { readonly from: number; readonly to: number } }
+): Promise<boolean | PersistedStateRefusal> {
+  const log = process.operatorLog.between(window.from, window.to + 1000);
+  const diagnostic = PRODUCT_DIAGNOSTIC.exec(log)?.[0];
+  if (started) {
+    // The product can refuse the state and keep its process running with the authorization server left out. That is a
+    // refusal to serve, read from the product's own diagnostic and from the authorization server not answering.
+    return diagnostic !== undefined && !(await servesAuthorizationServer(process.baseUrl)) ? { refusedToServe: true, diagnostic } : true;
+  }
+  if (!diagnostic) {
+    throw new Error("The server ended before it was ready, but its operator log gave no diagnostic about the persisted state");
+  }
+  return { refusedToServe: true, diagnostic };
 }

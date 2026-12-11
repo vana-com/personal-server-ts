@@ -21,7 +21,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { DECLARATION_SELECTION_FIXTURE as SEEDS, requestCore, SELECTION_FIXTURE as FIXTURE } from "@pdpp/conformance-suite";
 import type { DisposableTarget, SeededStream, TargetAdapter } from "@pdpp/conformance-suite";
-import { badStoreLoader } from "./vana-ps-bad-store.ts";
+import { badStoreLoader, missingBindingLoader } from "./vana-ps-bad-store.ts";
 import { launchVanaClockProcess, type VanaClockProcess } from "./vana-ps-clock-process.ts";
 import { runGrantIntegrityTrial } from "./vana-ps-grant-integrity.ts";
 import { editStoredGrant, withVersion } from "./vana-ps-stored-grant.ts";
@@ -346,7 +346,12 @@ export function withBadStoreLoader<A extends TargetAdapter>(adapter: A, proc: Pa
   return Object.assign(adapter, {
     families: {
       ...adapter.families,
-      authorization: { ...authorization, controls: { ...authorization.controls, loadAuthorizationState: badStoreLoader(proc) } },
+      authorization: { ...authorization, controls: {
+          ...authorization.controls,
+          loadAuthorizationState: badStoreLoader(proc),
+          loadStateMissingBindingFact: missingBindingLoader(proc),
+        },
+      },
     },
   });
 }
