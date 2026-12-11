@@ -2118,7 +2118,10 @@ export function pdppAuthRoutes(deps: PdppAuthRouteDeps): Hono {
     }
     const body = await c.req.parseBody();
     const token = asString(body.token);
-    const clientId = asString(body.client_id);
+    // RFC 7009 §2.1 / RFC 6749 §2.3.1: a confidential client may identify
+    // itself with HTTP Basic alone, so the id comes from either place.
+    const presentedAuth = presentedClientAuth(c, body);
+    const clientId = presentedAuth.clientId;
     if (!token || !clientId) {
       return errorResponse(
         c,
@@ -2126,6 +2129,17 @@ export function pdppAuthRoutes(deps: PdppAuthRouteDeps): Hono {
         "invalid_request",
         "token and client_id are required",
       );
+    }
+    // A request that presents a client secret is authenticated exactly as at
+    // the token endpoint; a refused secret ends nothing and records nothing.
+    // Only an authenticated request carries current client authentication
+    // (spec-core L2541, AS item 25), so a disposition may ride on it even
+    // when the target token is superseded.
+    let clientAuthenticated = false;
+    if (presentedAuth.secret !== undefined || presentedAuth.multipleMethods) {
+      const authFailure = authenticateTokenClient(deps, c, body, clientId);
+      if (authFailure) return authFailure;
+      clientAuthenticated = true;
     }
     const rawDisposition = body.pdpp_disposition;
     if (
@@ -2179,6 +2193,7 @@ export function pdppAuthRoutes(deps: PdppAuthRouteDeps): Hono {
         }),
         ...(typeof reportedAt === "string" && { reportedAt }),
         ...(bearer(c) !== undefined && { bearer: bearer(c) }),
+        ...(clientAuthenticated && { clientAuthenticated }),
       });
     } catch (err) {
       // spec-core L2787: 200 only once every ending and disposition is
