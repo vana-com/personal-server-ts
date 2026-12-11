@@ -241,3 +241,54 @@ test("the retired-refresh disposition case runs on a throwaway server with a con
   const target = vanaDisposableTarget({ bootPath: "x", configPath: "y", env: {}, operatorToken: "t", create: () => ({}) as never });
   assert.equal(target.matches(CONFIDENTIAL_DISPOSITION_CASE), true);
 });
+
+test("the trust-signal case runs on a throwaway server behind Account only when the run has a document tunnel", async () => {
+  const { vanaDisposableTarget, DISPOSABLE_HOSTED_ACCOUNT_CASES } = await import("../src/vana-ps-disposable.ts");
+  const caseId = "6.R1032-1/authorization-family-trust-signal-and-logo-rendering";
+  const target = (env: NodeJS.ProcessEnv) =>
+    vanaDisposableTarget({ bootPath: "boot", configPath: "config", env, operatorToken: "op", create: (() => undefined) as never });
+  assert.equal(target({}).matches(caseId), false);
+  assert.equal(target({ PDPP_VANA_CLIENT_DOCUMENT_TUNNEL: "/bin/cloudflared" }).matches(caseId), true);
+  assert.equal(DISPOSABLE_HOSTED_ACCOUNT_CASES.has(caseId), true);
+  // The hosted-identity case that needs no page stays off Account.
+  assert.equal(DISPOSABLE_HOSTED_ACCOUNT_CASES.has("AS-50a/authorization-family-hosted-identity-and-policy"), false);
+});
+
+test("the Gateway fake lists the server under test and the extra origins, or only the origin marked `only`", async () => {
+  const { spawn } = await import("node:child_process");
+  const { mkdtemp, writeFile } = await import("node:fs/promises");
+  const { createServer } = await import("node:net");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const dir = await mkdtemp(join(tmpdir(), "gw-fake-"));
+  const origins = join(dir, "origins");
+  const port = await new Promise<number>((resolve) => {
+    const probe = createServer().listen(0, "127.0.0.1", () => {
+      const { port: free } = probe.address() as { port: number };
+      probe.close(() => resolve(free));
+    });
+  });
+  const child = spawn(process.execPath, [new URL("../scripts/vana-gateway-fake.mjs", import.meta.url).pathname, String(port), "http://main", origins], {
+    stdio: "ignore",
+  });
+  try {
+    const listed = async () => {
+      for (let attempt = 0; ; attempt += 1) {
+        try {
+          const body = (await (await fetch(`http://127.0.0.1:${port}/v1/servers?owner=0x1`)).json()) as { active: { serverUrl: string }[] };
+          return body.active.map((entry) => entry.serverUrl);
+        } catch (error) {
+          if (attempt > 50) throw error;
+          await new Promise((resolve) => setTimeout(resolve, 100));
+        }
+      }
+    };
+    assert.deepEqual(await listed(), ["http://main"]);
+    await writeFile(origins, "http://extra\n");
+    assert.deepEqual(await listed(), ["http://main", "http://extra"]);
+    await writeFile(origins, "http://extra\nonly http://throwaway\n");
+    assert.deepEqual(await listed(), ["http://throwaway"]);
+  } finally {
+    child.kill();
+  }
+});
