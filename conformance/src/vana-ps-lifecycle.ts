@@ -28,6 +28,7 @@ import { VanaPsAdapter, type VanaPsConfig } from "./vana-ps-adapter.ts";
 import { vanaOwnerHistory as vanaProgrammaticEndingHistory } from "./vana-ps-owner-history-ending.ts";
 import { launchVanaClockProcess, type VanaClockProcess } from "./vana-ps-clock-process.ts";
 import { classifyLifecycleRequest } from "./vana-ps-lifecycle-hold.ts";
+import { recoveryProse } from "./vana-ps-recovery-prose.ts";
 import { LIFECYCLE_EXPIRY_CLIENT_ID, vanaClientRoster, vanaLifecycleReads } from "./vana-ps-lifecycle-reads.ts";
 import { vanaLifecycleSeed, vanaOwnerNarrowing } from "./vana-w4-build-a.ts";
 import { stageSingleUseCode, storeSnapshotMembers } from "./vana-ps-store-restore-hook.ts";
@@ -648,10 +649,7 @@ function fixtureFor(
           ...base,
           // The review screen states its operations in prose only, so no structured operations are reported. The
           // statement is returned as served (packages/core/src/pdpp/lifecycle.ts, `recovery.statement`) for a reader.
-          review: {
-            grants: rows,
-            ...(typeof recovery.statement === "string" && recovery.statement !== "" && { prose: [recovery.statement] }),
-          },
+          review: { grants: rows, ...recoveryProse(recovery.statement) },
           approve: async () => {
             const approved = await pdppRequest(process.baseUrl, `/pdpp/v1/authorize/${session}/approve`, {
               method: "POST",
