@@ -42,6 +42,7 @@ import { vanaDeclaredControls } from "./vana-ctlchan.ts";
 import { vanaErasureEvidence } from "./vana-w3-tail2.ts";
 import { vanaOwnerHistory } from "./vana-w5-hist.ts";
 import { loadProseReadings } from "./vana-ps-readings.ts";
+import { inspectStoredCredentials, type StoredCredentialInspection } from "./vana-ps-token-storage.ts";
 
 const MISSING_BOOT = "A separate, launcher-built Personal Server with its own state and IPC. This launch did not supply the disposable boot.";
 const REAL_CLOCK = "The disposable Personal Server runs on the product's real clock; the kit does not move it.";
@@ -68,8 +69,9 @@ const REAL_CLOCK = "The disposable Personal Server runs on the product's real cl
  *   it arrives and before the server sees it (vana-ps-lifecycle-hold.ts).
  * Supplied (operator controls): captureMain and restoreMain (the launcher stops the server, copies or puts back its
  * authorization database and sidecars, and starts it) and stageSingleUseCode (an ordinary authorize and owner approval). The credential
- * storage evidence (capturedLifecycleDuties) is not supplied: a separate throwaway server's store cannot be tied to the
- * assessed build and configuration, so 7-1718-0 stays not run.
+ * storage evidence (capturedLifecycleDuties, Core 1718) is a measurement on a throwaway server of the same boot script:
+ * ordinary requests issue credentials, the server is stopped, and its data directory is searched from outside for the
+ * issued values and their digests (vana-ps-token-storage.ts, inspectCredentialStorage below).
  * Vana action (a product route the server lacks): owner history readback (no route returns the stored instruction
  * or report ledger in the suite's projection), security ending, request-time grant and token lifetimes, a
  * confidential client, and a second owner in one deployment. A read names no grant or client; the members in
@@ -999,8 +1001,52 @@ export function vanaClockFixtures(
       throw error;
     }
   };
+  /**
+   * How a throwaway server of this build keeps the credentials it issued (Core 1718), read once per run. Ordinary
+   * requests issue the credentials (a public grant and a confidential grant, each with a refresh exchange), the server
+   * is stopped, and its data directory is searched from outside for the issued values and their digests
+   * (vana-ps-token-storage.ts). The server is the one the lifecycle cases already use: the same boot script, so the same
+   * build and configuration as the other throwaway servers of this run.
+   */
+  let storage: Promise<StoredCredentialInspection | undefined> | undefined;
+  const inspectCredentialStorage = (): Promise<StoredCredentialInspection | undefined> => {
+    storage ??= (async () => {
+      if (closed) return undefined;
+      const secret = randomBytes(24).toString("hex");
+      const starting = launch(bootPath, undefined, { confidentialClientSecret: secret });
+      active.add(starting);
+      try {
+        const process = await starting;
+        const fixture = fixtureFor(process, config, undefined, secret);
+        const credentials: string[] = [];
+        for (const clientAuthentication of ["public", "confidential"] as const) {
+          const grant = await fixture.issue({ clientAuthentication, refresh: true });
+          if (!grant?.refreshToken) return undefined;
+          credentials.push(grant.accessToken, grant.refreshToken);
+          const rotated = await fixture.exchangeRefresh?.(grant.refreshToken);
+          if (rotated?.status !== 200 || !rotated.accessToken || !rotated.refreshToken) return undefined;
+          credentials.push(rotated.accessToken, rotated.refreshToken);
+        }
+        let inspection: StoredCredentialInspection | undefined;
+        await process.restart(async (stateDir) => {
+          inspection = await inspectStoredCredentials(stateDir, credentials);
+        });
+        return inspection;
+      } catch {
+        return undefined;
+      } finally {
+        try {
+          await (await starting.catch(() => undefined))?.close();
+        } finally {
+          active.delete(starting);
+        }
+      }
+    })();
+    return storage;
+  };
   return {
     open,
+    inspectCredentialStorage,
     openOwner: (options?: { readonly lifetimes?: DeploymentLifetimes }) => open(undefined, options?.lifetimes),
     close: async () => {
       closed = true;

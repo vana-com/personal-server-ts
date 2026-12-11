@@ -228,7 +228,18 @@ export function createVanaTarget(configPath: string, env: NodeJS.ProcessEnv = pr
     })
   );
   const clockedFamilies = clocks && b3Families.tokens
-    ? { ...b3Families, tokens: { ...b3Families.tokens, openOwnerLifecycle: namedOwnerLifecycleLaunch(clocks.openOwner) } }
+    ? {
+        ...b3Families,
+        tokens: {
+          ...b3Families.tokens,
+          openOwnerLifecycle: namedOwnerLifecycleLaunch(clocks.openOwner),
+          // Core 1718: how a throwaway server of this build stored the credentials it issued, read from outside it.
+          capturedLifecycleDuties: async () => {
+            const storage = await clocks.inspectCredentialStorage();
+            return storage ? { storage } : null;
+          },
+        },
+      }
     : b3Families;
   // Record fixtures the legacy cases ask for, written through the server's normal routes.
   const seedConfig = {

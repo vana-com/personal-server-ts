@@ -125,6 +125,8 @@ export const DISPOSABLE_OBSERVATION_CASES: ReadonlySet<string> = new Set([
   UNSUPPORTED_PERSISTED_STATE_CASE,
   // One stored grant widened in the stopped server's own store, then read through the ordinary routes (vana-ps-grant-integrity.ts).
   ...GRANT_INTEGRITY_CASES,
+  // The stopped server's record store damaged from outside, then read with the same bearer (vana-ps-record-store-fault.ts).
+  "8.L2432a/instrumented-internal-read-fault",
   // A stored value the product reports to the operator when a time-bounded read leaves its record out (Core 1512).
   "7.10-3/invalid-stored-time-operator-diagnostic",
   // The resource server re-resolves a bearer on each request. A token that expires in 100 s lets one real wait
