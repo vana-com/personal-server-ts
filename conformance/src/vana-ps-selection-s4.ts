@@ -32,9 +32,13 @@ const PURPOSE_CODE = "https://pdpp.dev/purpose/personalization";
 
 /**
  * The request the suite's own `both` selection sends: the main stream required with a minimum (field `title`,
- * 2026-01-10 up to 2026-01-21), and the optional stream beside it. The owner keeps only the optional stream, so
- * the required stream's minimum cannot be met and the server refuses the approval.
+ * 2026-01-10 up to 2026-01-21), and the optional stream beside it.
+ *
+ * The page cannot decline a required stream, and it locks the minimum field. What it does offer is the owner's
+ * time-bound control on the required stream. The owner narrows that stream to 2026-01-01 up to 2026-01-05, which
+ * holds none of the minimum window, so the minimum cannot be met and the server refuses the approval.
  */
+const MINIMUM_NARROWED_WINDOW = { since: "2026-01-01", until: "2026-01-05" } as const;
 const MINIMUM_REQUEST = {
   type: DATA_ACCESS_TYPE,
   source: { id: FIXTURE.source },
@@ -83,7 +87,12 @@ export function withMinimumRefusal(
           if (!staged?.choose) {
             return null;
           }
-          const chosen = await staged.choose({ streams: [{ name: FIXTURE.optional, fields: [FIXTURE.floor] }] });
+          const chosen = await staged.choose({
+            streams: [
+              { name: FIXTURE.optional, fields: [FIXTURE.floor] },
+              { name: FIXTURE.stream, timeRange: MINIMUM_NARROWED_WINDOW },
+            ],
+          });
           if (!chosen) {
             return null;
           }
