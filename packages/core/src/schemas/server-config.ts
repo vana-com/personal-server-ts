@@ -220,6 +220,29 @@ const bareHttpsOrigin = z.url().refine((value) => {
   );
 }, "must be a bare HTTPS origin");
 
+const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "[::1]"]);
+
+/**
+ * The Account origin: a bare HTTPS origin, or a bare `http` loopback origin
+ * for an Account run on the same machine during development (the same
+ * affordance Account gives a pushed request's redirect URI). A remote origin
+ * must be HTTPS.
+ */
+const accountOrigin = z.url().refine((value) => {
+  const u = new URL(value);
+  const secure =
+    u.protocol === "https:" ||
+    (u.protocol === "http:" && LOOPBACK_HOSTS.has(u.hostname));
+  return (
+    secure &&
+    !u.username &&
+    !u.password &&
+    u.pathname === "/" &&
+    !u.search &&
+    !u.hash
+  );
+}, "must be a bare HTTPS origin (http only for a loopback host)");
+
 // These links are published on consent screens, not fetched during registration.
 const pdppClientMetadataUrl = z.string().refine((value) => {
   try {
@@ -234,9 +257,10 @@ export const ServerConfigSchema = z.object({
   /**
    * Where clients are served for authorization: the Account app's origin.
    * Optional; when set, the PDPP authorization-server metadata names Account's
-   * authorize page and pushed-request endpoint.
+   * authorize page and pushed-request endpoint, and states that authorization
+   * request data is accepted only through that pushed-request endpoint.
    */
-  accountUrl: bareHttpsOrigin.optional(),
+  accountUrl: accountOrigin.optional(),
   server: z
     .object({
       port: z.number().int().min(1).max(65535).default(DEFAULTS.server.port),

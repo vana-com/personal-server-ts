@@ -508,7 +508,17 @@ describe("accountUrl", () => {
     ).toBe("https://account.example.com");
   });
   it.each([
+    "http://127.0.0.1:3084",
+    "http://localhost:3084",
+    "http://[::1]:3084",
+  ])("accepts the loopback origin %s for a local Account", (value) => {
+    expect(ServerConfigSchema.parse({ accountUrl: value }).accountUrl).toBe(
+      value,
+    );
+  });
+  it.each([
     "http://account.example.com",
+    "http://127.0.0.1.evil.example.com",
     "https://account.example.com/app",
     "https://u:p@account.example.com",
     "https://account.example.com/?x=1",
