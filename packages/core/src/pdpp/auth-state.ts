@@ -52,7 +52,8 @@ import type {
  * require the reader to reject state it cannot validate against a supported
  * contract, and forbid reconstructing missing facts from current config.
  */
-export const PDPP_AUTH_STATE_VERSION = 1;
+const LEGACY_AUTH_STATE_VERSION = 1;
+export const PDPP_AUTH_STATE_VERSION = 2;
 
 export class UnsupportedAuthStateError extends Error {
   constructor(
@@ -497,6 +498,8 @@ export function initializePdppAuthStore(
   options: {
     anchor?: { path: string; io: AnchorIo };
     pendingJournal?: { path: string; io: PendingJournalIo };
+    /** Startup diagnostic only. An existing unsealed grant stays refused. */
+    onMissingGrantSeals?: (count: number) => void;
     /**
      * 32-byte key deriving pairwise identifiers, held by the caller outside
      * the restorable authorization database. Without it, existing pairwise
@@ -505,33 +508,52 @@ export function initializePdppAuthStore(
     pairwiseKey?: Uint8Array;
   } = {},
 ): PdppAuthStore {
-  // Whether the integrity table predates this open decides the legacy
-  // migration below: grants written before it existed have no value to
-  // check against, so they are sealed once, here, rather than refused
-  // (which would revoke every existing grant on upgrade). The table is
-  // created and the legacy grants sealed in ONE transaction, so a stop
-  // partway leaves no table and the next start seals them all. Once the
-  // table exists, a missing value is corruption and the grant is refused.
-  const integrityTableExisted =
+  const hasTable = (name: string) =>
     db
-      .prepare(
-        "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'pdpp_grant_integrity'",
-      )
-      .get() !== undefined;
-  db.exec(SCHEMA_SQL);
-  if (!integrityTableExisted) {
+      .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?")
+      .get(name) !== undefined;
+  try {
     db.transaction(() => {
-      db.exec(GRANT_INTEGRITY_SQL);
-      const legacy = db
-        .prepare("SELECT grant_id, grant_json FROM pdpp_grants")
-        .all() as { grant_id: string; grant_json: string }[];
-      const seal = db.prepare(
-        "INSERT OR IGNORE INTO pdpp_grant_integrity (grant_id, integrity) VALUES (?, ?)",
-      );
-      for (const row of legacy) {
-        seal.run(row.grant_id, sha256Hex(row.grant_json));
+      const meta = hasTable("pdpp_state_meta")
+        ? (db
+            .prepare("SELECT version FROM pdpp_state_meta WHERE id = 1")
+            .get() as { version: number } | undefined)
+        : undefined;
+      if (
+        meta &&
+        meta.version !== LEGACY_AUTH_STATE_VERSION &&
+        meta.version !== PDPP_AUTH_STATE_VERSION
+      ) {
+        throw new UnsupportedAuthStateError(meta.version);
+      }
+      db.exec(SCHEMA_SQL);
+      if (!hasTable("pdpp_grant_integrity")) {
+        db.exec(GRANT_INTEGRITY_SQL);
+        // Only a pre-seal store may acquire legacy seals. A missing table
+        // after migration leaves the grants unsealed, not newly trusted.
+        if (meta?.version !== PDPP_AUTH_STATE_VERSION) {
+          const legacy = db
+            .prepare("SELECT grant_id, grant_json FROM pdpp_grants")
+            .all() as {
+            grant_id: string;
+            grant_json: string;
+          }[];
+          const seal = db.prepare(
+            "INSERT OR IGNORE INTO pdpp_grant_integrity (grant_id, integrity) VALUES (?, ?)",
+          );
+          for (const row of legacy)
+            seal.run(row.grant_id, sha256Hex(row.grant_json));
+        }
+      }
+      if (meta?.version !== PDPP_AUTH_STATE_VERSION) {
+        db.prepare(
+          "INSERT INTO pdpp_state_meta (id, version) VALUES (1, ?) ON CONFLICT(id) DO UPDATE SET version = excluded.version",
+        ).run(PDPP_AUTH_STATE_VERSION);
       }
     })();
+  } catch (error) {
+    if (error instanceof UnsupportedAuthStateError) db.close();
+    throw error;
   }
 
   // Additive column migration. `CREATE TABLE IF NOT EXISTS` above does not
@@ -539,8 +561,7 @@ export function initializePdppAuthStore(
   // still lacks it. Adding a nullable column is backward compatible in both
   // directions: an older build ignores it, and this build treats NULL as
   // "not verifiable from the store" rather than as a failure. That is why
-  // this does NOT bump PDPP_AUTH_STATE_VERSION, which would throw
-  // UnsupportedAuthStateError and refuse to boot an existing deployment.
+  // this additive migration is not tied to the grant-seal version change.
   const declarationColumns = db
     .prepare("PRAGMA table_info(pdpp_declarations)")
     .all() as { name: string }[];
@@ -578,18 +599,14 @@ export function initializePdppAuthStore(
     }
   }
 
-  const meta = db
-    .prepare("SELECT version FROM pdpp_state_meta WHERE id = 1")
-    .get() as { version: number } | undefined;
-
-  if (meta === undefined) {
-    db.prepare("INSERT INTO pdpp_state_meta (id, version) VALUES (1, ?)").run(
-      PDPP_AUTH_STATE_VERSION,
-    );
-  } else if (meta.version !== PDPP_AUTH_STATE_VERSION) {
-    db.close();
-    throw new UnsupportedAuthStateError(meta.version);
-  }
+  const unsealed = db
+    .prepare(
+      `SELECT count(*) AS count
+       FROM pdpp_grants AS g LEFT JOIN pdpp_grant_integrity AS s ON s.grant_id = g.grant_id
+       WHERE s.grant_id IS NULL`,
+    )
+    .get() as { count: number };
+  if (unsealed.count > 0) options.onMissingGrantSeals?.(unsealed.count);
 
   const history = new HistoryRecorder(
     db,

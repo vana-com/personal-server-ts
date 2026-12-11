@@ -70,10 +70,22 @@ describe("stored grant integrity", () => {
     store.close();
 
     const raw = new Database(join(dir, "auth.db"));
+    raw.exec("UPDATE pdpp_state_meta SET version = 1 WHERE id = 1");
     raw.exec("DROP TABLE pdpp_grant_integrity");
     raw.close();
 
-    store = openPdppAuthStore(join(dir, "auth.db"));
+    const counts: number[] = [];
+    store = openPdppAuthStore(join(dir, "auth.db"), {
+      onMissingGrantSeals: (count) => counts.push(count),
+    });
+    const upgraded = new Database(join(dir, "auth.db"), { readonly: true });
+    expect(
+      upgraded
+        .prepare("SELECT version FROM pdpp_state_meta WHERE id = 1")
+        .get(),
+    ).toEqual({ version: 2 });
+    upgraded.close();
+    expect(counts).toEqual([]);
     expect(store.getGrant(grant.grant_id)).not.toBeNull();
   });
 
@@ -84,6 +96,7 @@ describe("stored grant integrity", () => {
 
     // The state of a database from before the integrity table existed.
     const raw = new Database(join(dir, "auth.db"));
+    raw.exec("UPDATE pdpp_state_meta SET version = 1 WHERE id = 1");
     raw.exec("DROP TABLE pdpp_grant_integrity");
 
     // First start after upgrade: the app stops while sealing, after the first
@@ -113,6 +126,16 @@ describe("stored grant integrity", () => {
     expect(() => initializePdppAuthStore(stopsPartway)).toThrow(
       "app stopped while sealing",
     );
+    expect(
+      raw.prepare("SELECT version FROM pdpp_state_meta WHERE id = 1").get(),
+    ).toEqual({ version: 1 });
+    expect(
+      raw
+        .prepare(
+          "SELECT name FROM sqlite_master WHERE name = 'pdpp_grant_integrity'",
+        )
+        .get(),
+    ).toBeUndefined();
     raw.close();
 
     // Next start: both grants approved before the upgrade must resolve.
@@ -135,11 +158,29 @@ describe("stored grant integrity", () => {
 
     // Not sealed again on start: a missing seal on an existing table is
     // corruption, not an upgrade.
-    store = openPdppAuthStore(join(dir, "auth.db"));
+    const missing: number[] = [];
+    store = openPdppAuthStore(join(dir, "auth.db"), {
+      onMissingGrantSeals: (count) => missing.push(count),
+    });
+    expect(missing).toEqual([1]);
     expect(store.getGrant(kept.grant_id)).not.toBeNull();
     expect(store.getGrant(unsealed.grant_id)).toBeNull();
     expect(
       store.listGrantsForSubject("user_1").map((g) => g.grant.grant_id),
     ).toEqual([kept.grant_id]);
+  });
+
+  it("refuses an unsupported future state version with a clear diagnostic", () => {
+    const location = join(dir, "future.db");
+    openPdppAuthStore(location).close();
+    const versionFixture = new Database(location);
+    versionFixture
+      .prepare("UPDATE pdpp_state_meta SET version = 999 WHERE id = 1")
+      .run();
+    versionFixture.close();
+
+    expect(() => openPdppAuthStore(location)).toThrow(
+      /version 999.*supports 2/u,
+    );
   });
 });
