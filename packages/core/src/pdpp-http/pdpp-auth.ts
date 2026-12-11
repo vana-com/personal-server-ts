@@ -616,17 +616,12 @@ export function pdppAsMetadataHandler(
         // for the consent broker. Clients are served by Account, so with an
         // Account origin configured the metadata names Account's authorize
         // page and pushed-request endpoint (RFC 8414 allows endpoints on
-        // another host). Account's authorize page reads only a pushed
-        // request's `request_uri`, so with it named the authorization entry
-        // accepts request data only by push: RFC 9126 section 5
-        // `require_pushed_authorization_requests` is true. Without an
-        // Account origin this server names its own owner-only route and says
-        // nothing about pushed requests.
+        // another host). `require_pushed_authorization_requests` is not set:
+        // this server does not itself accept or require pushed requests.
         ...(accountUrl
           ? {
               authorization_endpoint: `${accountUrl.replace(/\/+$/, "")}/pdpp/authorize`,
               pushed_authorization_request_endpoint: `${accountUrl.replace(/\/+$/, "")}/api/pdpp/par`,
-              require_pushed_authorization_requests: true,
             }
           : { authorization_endpoint: `${base}/authorize` }),
         token_endpoint: `${base}/token`,

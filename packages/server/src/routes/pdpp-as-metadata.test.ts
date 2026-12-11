@@ -283,8 +283,8 @@ describe("PDPP AS metadata: issuer round-trips through RFC 8414", () => {
       // Everything this server does serve stays on this server.
       expect(body.token_endpoint).toBe("https://ps.example.com/pdpp/v1/token");
       expect(body.issuer).toBe("https://ps.example.com/pdpp/v1");
-      // Account's authorize page reads only a pushed request's request_uri.
-      expect(body.require_pushed_authorization_requests).toBe(true);
+      // This server does not itself accept or require pushed requests.
+      expect(body).not.toHaveProperty("require_pushed_authorization_requests");
     });
 
     it("keeps the current metadata when no Account origin is set", async () => {

@@ -223,10 +223,9 @@ const bareHttpsOrigin = z.url().refine((value) => {
 const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "[::1]"]);
 
 /**
- * The Account origin: a bare HTTPS origin, or a bare `http` loopback origin
- * for an Account run on the same machine during development (the same
- * affordance Account gives a pushed request's redirect URI). A remote origin
- * must be HTTPS.
+ * The Account origin: a bare origin (no credentials, path, query or fragment)
+ * that is HTTPS, or `http` on a loopback host. Whether `http` is allowed is
+ * decided by `allowLoopbackAccountUrl` below, never by this shape alone.
  */
 const accountOrigin = z.url().refine((value) => {
   const u = new URL(value);
@@ -257,10 +256,17 @@ export const ServerConfigSchema = z.object({
   /**
    * Where clients are served for authorization: the Account app's origin.
    * Optional; when set, the PDPP authorization-server metadata names Account's
-   * authorize page and pushed-request endpoint, and states that authorization
-   * request data is accepted only through that pushed-request endpoint.
+   * authorize page and pushed-request endpoint. It must be HTTPS unless
+   * `allowLoopbackAccountUrl` is set.
    */
   accountUrl: accountOrigin.optional(),
+  /**
+   * Development and test only, off by default: lets `accountUrl` be a plain
+   * `http` origin on a loopback host (127.0.0.1, localhost, [::1]) for an
+   * Account run on the same machine. A production config leaves it unset and
+   * keeps a plain-http Account URL refused.
+   */
+  allowLoopbackAccountUrl: z.boolean().default(false),
   server: z
     .object({
       port: z.number().int().min(1).max(65535).default(DEFAULTS.server.port),
@@ -507,6 +513,19 @@ export const ServerConfigSchema = z.object({
         .default(DEFAULTS.pdpp.urlHostedClientHosts),
     })
     .default(DEFAULTS.pdpp),
+}).superRefine((config, ctx) => {
+  if (
+    config.accountUrl !== undefined &&
+    new URL(config.accountUrl).protocol === "http:" &&
+    !config.allowLoopbackAccountUrl
+  ) {
+    ctx.addIssue({
+      code: "custom",
+      path: ["accountUrl"],
+      message:
+        "must be a bare HTTPS origin (a loopback http origin needs allowLoopbackAccountUrl)",
+    });
+  }
 });
 
 export type ServerConfig = z.infer<typeof ServerConfigSchema>;

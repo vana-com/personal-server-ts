@@ -511,10 +511,37 @@ describe("accountUrl", () => {
     "http://127.0.0.1:3084",
     "http://localhost:3084",
     "http://[::1]:3084",
-  ])("accepts the loopback origin %s for a local Account", (value) => {
-    expect(ServerConfigSchema.parse({ accountUrl: value }).accountUrl).toBe(
-      value,
+  ])("accepts the loopback origin %s only with allowLoopbackAccountUrl", (value) => {
+    expect(
+      ServerConfigSchema.parse({
+        accountUrl: value,
+        allowLoopbackAccountUrl: true,
+      }).accountUrl,
+    ).toBe(value);
+    // Off by default: a production config keeps refusing plain http.
+    expect(ServerConfigSchema.safeParse({ accountUrl: value }).success).toBe(
+      false,
     );
+    expect(
+      ServerConfigSchema.safeParse({
+        accountUrl: value,
+        allowLoopbackAccountUrl: false,
+      }).success,
+    ).toBe(false);
+  });
+  it("leaves allowLoopbackAccountUrl off by default", () => {
+    expect(ServerConfigSchema.parse({}).allowLoopbackAccountUrl).toBe(false);
+  });
+  it.each([
+    "http://account.example.com",
+    "http://127.0.0.1.evil.example.com",
+  ])("refuses the non-loopback http origin %s even with allowLoopbackAccountUrl", (value) => {
+    expect(
+      ServerConfigSchema.safeParse({
+        accountUrl: value,
+        allowLoopbackAccountUrl: true,
+      }).success,
+    ).toBe(false);
   });
   it.each([
     "http://account.example.com",
