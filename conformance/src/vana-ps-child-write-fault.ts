@@ -163,8 +163,14 @@ type FaultProcess = Pick<VanaClockProcess, "pid" | "stateDir" | "onClose">;
 
 export interface ChildWriteFault {
   readonly members: Pick<LifecycleFixture, "failNextChildWrite" | "observeChildWriteInterruption" | "servingInstance">;
-  /** Called with the grants of the owner's next ending request, before it is sent: attaches the tracer for an armed fault. */
-  readonly beforeOwnerEnd: (grants: readonly string[]) => Promise<void>;
+  /**
+   * Called with the grants of the owner's next ending request, before it is sent: attaches the tracer for an armed
+   * fault. Minting an owner token is itself a commit and an anchor rewrite, which the fault would fail, so the owner's
+   * token is minted first with `mint` and held (see `heldOwnerToken`) until the tracer is detached.
+   */
+  readonly beforeOwnerEnd: (grants: readonly string[], mint: () => Promise<string | null>) => Promise<void>;
+  /** The owner token minted before the tracer attached, while the tracer is attached; otherwise undefined. */
+  readonly heldOwnerToken: () => string | undefined;
   /** Detach the tracer. Called before the server is restarted, and when the fixture closes. */
   readonly detach: () => Promise<void>;
 }
@@ -177,9 +183,11 @@ export function childWriteFault(process: FaultProcess, tools: TraceTools = sudoT
   let armed: string | undefined;
   let active: { grants: readonly string[]; grantId: string; position: number; pid: number; after: number; tracer: Tracer } | undefined;
   let registered = false;
+  let held: string | undefined;
   const anchor = () => join(process.stateDir, ANCHOR_FILE);
   const detach = async () => {
     const tracer = active?.tracer;
+    held = undefined;
     await tracer?.stop();
   };
   return {
@@ -209,7 +217,8 @@ export function childWriteFault(process: FaultProcess, tools: TraceTools = sudoT
         }
       },
     },
-    beforeOwnerEnd: async (grants) => {
+    heldOwnerToken: () => held,
+    beforeOwnerEnd: async (grants, mint) => {
       if (armed === undefined) return;
       const grantId = armed;
       armed = undefined;
@@ -218,8 +227,11 @@ export function childWriteFault(process: FaultProcess, tools: TraceTools = sudoT
       const pid = process.pid;
       if (pid === undefined) throw new Error("The throwaway server is not running, so there is nothing to trace");
       const after = lastDispositionId(process.stateDir);
+      const token = await mint();
+      if (!token) throw new Error("No owner token could be minted before the fault was attached");
       // The rewrite for the grant at index `position` is the (position + 1)th after the attach.
       const tracer = await tools.failRenamesFrom(pid, position + 1);
+      held = token;
       active = { grants: [...grants], grantId, position, pid, after, tracer };
       if (!registered) {
         registered = true;

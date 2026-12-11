@@ -18,6 +18,7 @@ import { ANCHOR_FILE } from "../src/vana-ps-deployment-events.ts";
 import { stoppedWith } from "./stops.ts";
 
 const PID = 4242;
+const mint = async () => "owner-token";
 
 const line = (to: string, tail: string, pid = PID) =>
   `${pid} rename("${to}.tmp-ab12", "${to}") = ${tail}`;
@@ -113,8 +114,10 @@ test("the chosen grant's write is the rename at its place in the request; the wi
   const s = await scene();
   try {
     await s.fault.members.failNextChildWrite!("b", "interrupt");
-    await s.fault.beforeOwnerEnd(["a", "b", "c"]);
+    await s.fault.beforeOwnerEnd(["a", "b", "c"], mint);
     assert.deepEqual(s.attaches, [{ pid: PID, from: 2 }]);
+    // Minting is itself a write the fault would fail, so the token made before the attach is held while it is attached.
+    assert.equal(s.fault.heldOwnerToken(), "owner-token");
     s.insert("a");
     s.insert("b");
     s.insert("c");
@@ -127,6 +130,7 @@ test("the chosen grant's write is the rename at its place in the request; the wi
     assert.equal(await s.fault.members.servingInstance!(), String(PID));
     // The fault is for one request: the tracer is gone before a restart, and again at close without a second stop.
     await s.fault.detach();
+    assert.equal(s.fault.heldOwnerToken(), undefined);
     for (const closer of s.closers) await closer();
     assert.equal(s.closers.length, 1);
     assert.ok(s.stops() >= 1);
@@ -140,7 +144,7 @@ test("the witness is null when the log or the order of the rows does not fit the
     const s = await scene();
     try {
       await s.fault.members.failNextChildWrite!("b");
-      await s.fault.beforeOwnerEnd(["a", "b", "c"]);
+      await s.fault.beforeOwnerEnd(["a", "b", "c"], mint);
       arrange(s);
       return await s.fault.members.observeChildWriteInterruption!();
     } finally {
@@ -168,14 +172,14 @@ test("the witness is null when the log or the order of the rows does not fit the
 test("nothing is traced unless a fault was armed, and never for the first grant of the request", async () => {
   const s = await scene();
   try {
-    await s.fault.beforeOwnerEnd(["a", "b"]);
+    await s.fault.beforeOwnerEnd(["a", "b"], mint);
     assert.deepEqual(s.attaches, []);
     assert.equal(await s.fault.members.observeChildWriteInterruption!(), null);
     await s.fault.members.failNextChildWrite!("a");
-    await assert.rejects(s.fault.beforeOwnerEnd(["a", "b"]), /not after the first grant/u);
+    await assert.rejects(s.fault.beforeOwnerEnd(["a", "b"], mint), /not after the first grant/u);
     assert.deepEqual(s.attaches, []);
     // An armed fault is used by one request only.
-    await s.fault.beforeOwnerEnd(["a", "b"]);
+    await s.fault.beforeOwnerEnd(["a", "b"], mint);
     assert.deepEqual(s.attaches, []);
   } finally {
     await s.done();
@@ -189,7 +193,7 @@ test("without the operator's right to trace, the member names the control it lac
       s.fault.members.failNextChildWrite!("b"),
       stoppedWith("control:lifecycleDeployment.open.failNextChildWrite"),
     );
-    await s.fault.beforeOwnerEnd(["a", "b"]);
+    await s.fault.beforeOwnerEnd(["a", "b"], mint);
     assert.deepEqual(s.attaches, []);
   } finally {
     await s.done();
@@ -201,7 +205,7 @@ test("with no server running there is no serving instance and nothing to trace",
   try {
     assert.equal(await s.fault.members.servingInstance!(), null);
     await s.fault.members.failNextChildWrite!("b");
-    await assert.rejects(s.fault.beforeOwnerEnd(["a", "b"]), /nothing to trace/u);
+    await assert.rejects(s.fault.beforeOwnerEnd(["a", "b"], mint), /nothing to trace/u);
   } finally {
     await s.done();
   }

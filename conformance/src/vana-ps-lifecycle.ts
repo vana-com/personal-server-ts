@@ -299,11 +299,14 @@ function fixtureFor(
     ...(config.purposeCode && { purposeCode: config.purposeCode }),
   });
   const adapter = adapterFor(process.clientId);
+  const childWrites = childWriteFault(process);
+  // While a child-write fault is attached, minting a token would fail with it: the token minted before is used.
+  const ownerBearer = async () => childWrites.heldOwnerToken() ?? (await adapter.ownerToken());
   // The second ordinary client the launcher registers on this server, if the target names one.
   const roster = vanaClientRoster(process.clientId, config.otherClientId, LIFECYCLE_EXPIRY_CLIENT_ID);
 
   const ownerPost = async (path: string, body: Readonly<Record<string, unknown>>) => {
-    const owner = await adapter.ownerToken();
+    const owner = await ownerBearer();
     if (!owner) throw stop.fixture("disposable-lifecycle-owner", "An owner token for the synthetic source of the separate server");
     return await pdppRequest(process.baseUrl, path, {
       method: "POST",
@@ -314,7 +317,7 @@ function fixtureFor(
   };
 
   const ownerGet = async (path: string) => {
-    const owner = await adapter.ownerToken();
+    const owner = await ownerBearer();
     if (!owner) throw stop.fixture("disposable-lifecycle-owner", "An owner token for the synthetic source of the separate server");
     return await pdppRequest(process.baseUrl, path, { token: owner });
   };
@@ -357,7 +360,7 @@ function fixtureFor(
     details: readonly Readonly<Record<string, unknown>>[],
     clientId: string = process.clientId
   ): Promise<PdppResponse> => {
-    const owner = await adapter.ownerToken();
+    const owner = await ownerBearer();
     if (!owner) throw stop.fixture("disposable-lifecycle-owner", "An owner token for the synthetic source of the separate server");
     const opened = await pdppRequest(process.baseUrl, "/pdpp/v1/authorize", {
       method: "POST",
@@ -557,7 +560,6 @@ function fixtureFor(
     return grant;
   };
 
-  const childWrites = childWriteFault(process);
   const fixture: OwnerLifecycleFixture = {
     ...(expectedAccessLifetime !== undefined && { lifetimes: observedLifetimes }),
     metadataUrl: `${process.baseUrl}/.well-known/oauth-authorization-server/pdpp/v1`,
@@ -818,7 +820,7 @@ function fixtureFor(
     },
     ownerEnd: async (grants, dispositions) => {
       // An armed child-write fault is attached to the server's process just before this one request is sent.
-      await childWrites.beforeOwnerEnd(grants);
+      await childWrites.beforeOwnerEnd(grants, () => adapter.ownerToken());
       const result = await ownerPost("/pdpp/v1/owner/grants/end", {
         action: "revoke", grant_ids: grants, dispositions,
       });
