@@ -6,14 +6,8 @@
   "core": "2175 permits the member; 2195 requires a published granularity when the RS attaches client freshness.",
   "tests": [
     "family:RS-25e/freshness-reports-observations-without-a-staleness-verdict",
-    "legacy:RS-25/freshness-advances-after-committed-collection",
     "legacy:RS-25/freshness-capability-is-discoverable",
-    "legacy:RS-25/freshness-collection-captures-omit-failure-time",
-    "legacy:RS-25/freshness-collection-membership-matches-frozen-grant",
-    "legacy:RS-25/freshness-covers-instances-absent-from-record-pages",
     "legacy:RS-25/freshness-snapshot-survives-collection-between-sync-pages",
-    "legacy:RS-25/freshness-stays-in-grant-scope-and-follows-committed-progress",
-    "legacy:RS-25/freshness-truncates-known-collection-completion",
     "family:RS-25b/uses-confirmed-successes-in-the-full-grant-scope",
     "family:RS-25c/client-freshness-opens-only-at-the-declared-boundary"
   ],

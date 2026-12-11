@@ -14,15 +14,17 @@
 // document once so the restart appears among the case's exchanges. The owner's boot credential is new after each
 // start, so a request that carries the previous one carries the current one instead; nothing else in a request changes.
 
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { appendFile, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { DECLARATION_SELECTION_FIXTURE as SEEDS, requestCore, SELECTION_FIXTURE as FIXTURE } from "@pdpp/conformance-suite";
+import { DECLARATION_SELECTION_FIXTURE as SEEDS, requestCore, SELECTION_FIXTURE as FIXTURE, stop } from "@pdpp/conformance-suite";
 import type { DisposableTarget, SeededStream, TargetAdapter } from "@pdpp/conformance-suite";
 import { badStoreLoader, missingBindingLoader } from "./vana-ps-bad-store.ts";
 import { launchVanaClockProcess, type VanaClockProcess } from "./vana-ps-clock-process.ts";
+import { crashAfterRevocationMembers } from "./vana-ps-deployment-events.ts";
+import { CONFIDENTIAL_CLIENT_ID } from "./vana-ps-lifecycle.ts";
 import { runGrantIntegrityTrial } from "./vana-ps-grant-integrity.ts";
 import { setStoredTokenKind } from "./vana-ps-stored-token.ts";
 import { hostOf, openDocumentHost, publishHostedClients, type DocumentHost } from "./vana-ps-hosted-identity.ts";
@@ -123,6 +125,8 @@ export const DISPOSABLE_OBSERVATION_CASES: ReadonlySet<string> = new Set([
   UNSUPPORTED_PERSISTED_STATE_CASE,
   // One stored grant widened in the stopped server's own store, then read through the ordinary routes (vana-ps-grant-integrity.ts).
   ...GRANT_INTEGRITY_CASES,
+  // The stopped server's record store damaged from outside, then read with the same bearer (vana-ps-record-store-fault.ts).
+  "8.L2432a/instrumented-internal-read-fault",
   // A stored value the product reports to the operator when a time-bounded read leaves its record out (Core 1512).
   "7.10-3/invalid-stored-time-operator-diagnostic",
   // The resource server re-resolves a bearer on each request. A token that expires in 100 s lets one real wait
@@ -137,6 +141,11 @@ export const DISPOSABLE_OBSERVATION_CASES: ReadonlySet<string> = new Set([
  */
 export const DISPOSABLE_SECOND_OWNER_CASES: ReadonlySet<string> = new Set([
   "RS-12/foreign-subject-cannot-read",
+  // The co-located single-subject owner isolation tests: this server's owner and the second server's owner each read
+  // their own server and are refused at the other (resource-family-colocated-owner.ts in the suite).
+  "8.4-4a/owner-read-follows-the-introspected-subject",
+  "8.4-4b/owner-refuses-a-known-foreign-subject-record",
+  "RS-12a/authenticated-subject-isolates-owner-sync",
 ]);
 
 /**
@@ -478,6 +487,64 @@ export function withGrantIntegrityTrial<A extends TargetAdapter>(
   });
 }
 
+/**
+ * The case that needs a confidential client on a server the kit can interrupt and restart, and whose own time it waits
+ * out: the token family's retired-refresh disposition after an interrupted revocation (AS-25, P4-2, P4-6, P4-8, P4-9,
+ * S10-revocation-12a/12b). The measured server registers no confidential client, offers no interruption and is never
+ * restarted, so the case runs on a throwaway server started with a secret for the confidential client the launcher
+ * registers through the product's own client registry (`pdpp.clients[].clientSecret`).
+ */
+export const CONFIDENTIAL_DISPOSITION_CASE = "AS-25/token-family-retired-refresh-disposition-after-interruption";
+
+/** Per-case cap on waiting out the case's own two minutes in real time: the case's instants are one and two minutes on. */
+const CONFIDENTIAL_WAIT_LIMIT_MS = 150_000;
+
+/**
+ * The token family of the adapter with its client the confidential one and with the three controls the case reads: the
+ * interruption of the next acknowledged revocation (the recording proxy drops the answer and the server process is killed
+ * after the product has answered it), the plain restart on the same state, and `advanceTo`, which waits in real time. The
+ * product's clock is never moved. The adapter is a class instance, so the family is replaced on the instance itself.
+ */
+export function withConfidentialTokenFamily<A extends TargetAdapter>(
+  adapter: A,
+  proc: Pick<VanaClockProcess, "proxy" | "crash" | "restart" | "stateDir" | "onClose" | "redirectUri">,
+  secret: string
+): A {
+  const tokens = adapter.families?.tokens;
+  if (!tokens) return adapter;
+  const basic = `Basic ${Buffer.from(`${encodeURIComponent(CONFIDENTIAL_CLIENT_ID)}:${encodeURIComponent(secret)}`).toString("base64")}`;
+  const events = crashAfterRevocationMembers(proc);
+  let waitedMs = 0;
+  return Object.assign(adapter, {
+    families: {
+      ...adapter.families,
+      tokens: {
+        ...tokens,
+        client: {
+          id: CONFIDENTIAL_CLIENT_ID,
+          redirectUri: proc.redirectUri,
+          authentication: "confidential" as const,
+          headers: { authorization: basic },
+        },
+        controls: {
+          ...tokens.controls,
+          crashAfterNextRevocation: () => events.crashAfterRetainingRevocation?.() ?? Promise.resolve(),
+          restart: () => events.restartAfterRevocationCrash?.() ?? proc.restart(),
+          advanceTo: async (at: number) => {
+            const wait = at - Date.now();
+            if (wait <= 0) return;
+            if (waitedMs + wait > CONFIDENTIAL_WAIT_LIMIT_MS) {
+              throw stop.control("tokens.controls.advanceTo", "The product runs on its real clock and the kit does not move it; this wait is longer than the kit waits.");
+            }
+            waitedMs += wait;
+            await new Promise((resolve) => setTimeout(resolve, wait));
+          },
+        },
+      },
+    },
+  });
+}
+
 export interface DisposableTargetOptions {
   readonly bootPath: string;
   /** The measured target's configuration file; the disposable server's adapter is built from the same one. */
@@ -513,6 +580,7 @@ export function vanaDisposableTarget(options: DisposableTargetOptions): Disposab
     options.cases ??
     new Set([
       ...DISPOSABLE_DECLARATION_CASES,
+      CONFIDENTIAL_DISPOSITION_CASE,
       ...DISPOSABLE_OBSERVATION_CASES,
       ...DISPOSABLE_SECOND_OWNER_CASES,
       ...DISPOSABLE_HISTORY_LOSS_CASES,
@@ -525,6 +593,8 @@ export function vanaDisposableTarget(options: DisposableTargetOptions): Disposab
       const fronted = ACCOUNT_FRONTED_CASES.has(caseId);
       const ownerKey = fronted ? options.env.PDPP_VANA_OWNER_KEY : undefined;
       const accessTokenSeconds = DISPOSABLE_ACCESS_TOKEN_SECONDS.get(caseId);
+      // A secret made for this server alone: it goes to the server's environment and the adapter, never to a report or log.
+      const confidentialSecret = caseId === CONFIDENTIAL_DISPOSITION_CASE ? randomBytes(24).toString("hex") : undefined;
       // The public host of the documents comes first: the server's admission policy names it when it starts.
       const documents: DocumentHost | undefined =
         tunnelCommand && DISPOSABLE_HOSTED_IDENTITY_CASES.has(caseId) ? await openDocumentHost(tunnelCommand) : undefined;
@@ -534,6 +604,7 @@ export function vanaDisposableTarget(options: DisposableTargetOptions): Disposab
           operatorToken: options.operatorToken,
           ...(ownerKey ? { ownerKey } : {}),
           ...(accessTokenSeconds === undefined ? {} : { accessTokenSeconds }),
+          ...(confidentialSecret === undefined ? {} : { confidentialClientSecret: confidentialSecret }),
           ...(documents ? { urlHostedClientHosts: [hostOf(documents.publicOrigin)] } : {}),
         });
       } catch (error) {
@@ -610,6 +681,7 @@ export function vanaDisposableTarget(options: DisposableTargetOptions): Disposab
         });
         if (caseId === BAD_STATE_CASE) adapter = withBadStoreLoader(adapter, proc);
         if (caseId === UNSUPPORTED_GRANT_VERSION_CASE) adapter = withUnsupportedGrantVersions(adapter, proc);
+        if (confidentialSecret !== undefined) adapter = withConfidentialTokenFamily(adapter, proc, confidentialSecret);
         if (caseId === UNRECOGNIZED_TOKEN_KIND_CASE) adapter = withUnrecognizedTokenKind(adapter, proc);
         const { streams } = (await adapter.setup()) as { streams: readonly SeededStream[] };
         const arrange =
