@@ -512,12 +512,14 @@ export class PendingActionJournal {
     const raw = this.io!.read(this.path);
     if (!raw) return [];
     const result: PendingOwnerAction[] = [];
-    let batch: { id: string; size: number; actions: PendingOwnerAction[] } | undefined;
+    let batch:
+      { id: string; size: number; actions: PendingOwnerAction[] } | undefined;
     const flush = () => {
       if (
         batch &&
         batch.actions.length === batch.size &&
-        new Set(batch.actions.map((action) => action.action_id)).size === batch.size
+        new Set(batch.actions.map((action) => action.action_id)).size ===
+          batch.size
       ) {
         for (const action of batch.actions) result.push(action);
       }
@@ -538,19 +540,28 @@ export class PendingActionJournal {
           const actions = decoded.first_returns_v1;
           if (
             Array.isArray(actions) &&
-            actions.every((action) => action?.kind === "first_return" && Array.isArray(action.grant_ids))
+            actions.every(
+              (action) =>
+                action?.kind === "first_return" &&
+                Array.isArray(action.grant_ids),
+            )
           ) {
             for (const action of actions) result.push(action);
           }
           continue;
         }
-        const { journal_batch_id: id, journal_batch_size: size, ...action } =
-          decoded as PendingOwnerAction & {
-            journal_batch_id?: unknown;
-            journal_batch_size?: unknown;
-          };
+        const {
+          journal_batch_id: id,
+          journal_batch_size: size,
+          ...action
+        } = decoded as PendingOwnerAction & {
+          journal_batch_id?: unknown;
+          journal_batch_size?: unknown;
+        };
         if (
-          (action.kind !== "end" && action.kind !== "erasure" && action.kind !== "first_return") ||
+          (action.kind !== "end" &&
+            action.kind !== "erasure" &&
+            action.kind !== "first_return") ||
           !Array.isArray(action.grant_ids)
         ) {
           flush();
@@ -561,7 +572,13 @@ export class PendingActionJournal {
           result.push(action);
           continue;
         }
-        if (typeof id !== "string" || !id || typeof size !== "number" || !Number.isSafeInteger(size) || size < 2) {
+        if (
+          typeof id !== "string" ||
+          !id ||
+          typeof size !== "number" ||
+          !Number.isSafeInteger(size) ||
+          size < 2
+        ) {
           flush();
           continue;
         }

@@ -5,7 +5,10 @@ import { describe, expect, it, vi } from "vitest";
 import { defaultPendingJournalIo } from "./history-node.js";
 import { PendingActionJournal, type PendingOwnerAction } from "./history.js";
 
-const action = (id: string, kind: PendingOwnerAction["kind"]): PendingOwnerAction => ({
+const action = (
+  id: string,
+  kind: PendingOwnerAction["kind"],
+): PendingOwnerAction => ({
   action_id: id,
   subject_id: "fixture",
   recorded_at: "2026-12-11T00:00:00.000Z",
@@ -23,9 +26,16 @@ describe("pending owner action durability", () => {
       const append = vi.fn(defaultPendingJournalIo.appendDurably);
       const read = vi.fn(defaultPendingJournalIo.read);
       const replace = vi.fn(defaultPendingJournalIo.writeDurably);
-      const journal = new PendingActionJournal(path, { read, appendDurably: append, writeDurably: replace });
+      const journal = new PendingActionJournal(path, {
+        read,
+        appendDurably: append,
+        writeDurably: replace,
+      });
       const prior = action("prior", "end");
-      const batch = [action("one", "first_return"), action("two", "first_return")];
+      const batch = [
+        action("one", "first_return"),
+        action("two", "first_return"),
+      ];
       const later = action("later", "erasure");
       journal.append(prior);
       const original = readFileSync(path, "utf8");
@@ -45,12 +55,17 @@ describe("pending owner action durability", () => {
     }
   });
 
-  const firstReturns = [action("one", "first_return"), action("two", "first_return")];
+  const firstReturns = [
+    action("one", "first_return"),
+    action("two", "first_return"),
+  ];
   function writtenBatch() {
     let bytes = "";
     const writer = new PendingActionJournal("fixture", {
       read: () => null,
-      appendDurably: (_path, text) => { bytes = text; },
+      appendDurably: (_path, text) => {
+        bytes = text;
+      },
       writeDurably: () => undefined,
     });
     writer.appendBatch(firstReturns);
@@ -72,7 +87,9 @@ describe("pending owner action durability", () => {
   it("ignores a batch missing a member but keeps later complete actions", () => {
     const [first] = writtenBatch().split("\n");
     const later = action("later", "erasure");
-    expect(readFixture(`${first}\n${JSON.stringify(later)}\n`)).toEqual([later]);
+    expect(readFixture(`${first}\n${JSON.stringify(later)}\n`)).toEqual([
+      later,
+    ]);
   });
 
   it("does not turn an earlier unterminated tail into a complete batch on the next append", () => {
@@ -81,7 +98,10 @@ describe("pending owner action durability", () => {
       const path = join(dir, "pending.jsonl");
       const prior = action("prior", "end");
       const later = action("later", "erasure");
-      writeFileSync(path, `${JSON.stringify(prior)}\n${writtenBatch().slice(0, -1)}`);
+      writeFileSync(
+        path,
+        `${JSON.stringify(prior)}\n${writtenBatch().slice(0, -1)}`,
+      );
       const journal = new PendingActionJournal(path, defaultPendingJournalIo);
       expect(journal.list()).toEqual([prior]);
       journal.append(later);
@@ -93,14 +113,31 @@ describe("pending owner action durability", () => {
 
   it("uses action lines readable by the pre-batch parser", () => {
     // The pre-change list read each nonempty line as one action, ignoring bad JSON.
-    const oldRead = (raw: string) => raw.split("\n").filter((line) => line.trim().length > 0)
-      .flatMap((line) => {
-        try { return [JSON.parse(line) as PendingOwnerAction]; }
-        catch { return []; }
-      });
+    const oldRead = (raw: string) =>
+      raw
+        .split("\n")
+        .filter((line) => line.trim().length > 0)
+        .flatMap((line) => {
+          try {
+            return [JSON.parse(line) as PendingOwnerAction];
+          } catch {
+            return [];
+          }
+        });
     const legacy = oldRead(writtenBatch());
     expect(legacy).toHaveLength(firstReturns.length);
-    expect(legacy.map(({ action_id, kind, grant_ids }) => ({ action_id, kind, grant_ids })))
-      .toEqual(firstReturns.map(({ action_id, kind, grant_ids }) => ({ action_id, kind, grant_ids })));
+    expect(
+      legacy.map(({ action_id, kind, grant_ids }) => ({
+        action_id,
+        kind,
+        grant_ids,
+      })),
+    ).toEqual(
+      firstReturns.map(({ action_id, kind, grant_ids }) => ({
+        action_id,
+        kind,
+        grant_ids,
+      })),
+    );
   });
 });
