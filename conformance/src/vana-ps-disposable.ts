@@ -22,6 +22,7 @@ import { dirname, join } from "node:path";
 import { DECLARATION_SELECTION_FIXTURE as SEEDS, SELECTION_FIXTURE as FIXTURE } from "@pdpp/conformance-suite";
 import type { DisposableTarget, SeededStream, TargetAdapter } from "@pdpp/conformance-suite";
 import { launchVanaClockProcess, type VanaClockProcess } from "./vana-ps-clock-process.ts";
+import { registerDisposable, unregisterDisposable } from "./vana-ps-operator-log.ts";
 import { VANA_RESOURCES_SOURCE_ID } from "./vana-ps-resources.ts";
 import { requireOwnerToken } from "./vana-ps-owner.ts";
 import { WRVA_EQUIVALENT_VIEW } from "./vana-wrva.ts";
@@ -80,6 +81,24 @@ export const DISPOSABLE_DECLARATION_CASES: ReadonlySet<string> = new Set([
   // RS-21c compares first-page cursors across an owner scope that leaves one instance out; that narrower owner token is
   // minted only on this server (vana-ps-resources.ts mintDisposableTokens).
   "RS-21c/opaque-cursors-dont-signal-hidden-changes",
+]);
+
+/**
+ * Cases that read what a throwaway server shows an operator or does over real time, on a server the case may use freely.
+ * None publishes a declaration. The server's operator log is read back through the launcher (vana-ps-operator-log.ts),
+ * and its recording proxy times each request.
+ */
+export const DISPOSABLE_OBSERVATION_CASES: ReadonlySet<string> = new Set([
+  // A stored value the product reports to the operator when a time-bounded read leaves its record out (Core 1512).
+  "7.10-3/invalid-stored-time-operator-diagnostic",
+  // The resource server re-resolves a bearer on each request. A token that expires in 100 s lets one real wait
+  // cover the 60-second bound and another the bearer's own exp (the server's smallest access-token lifetime is 60 s).
+  "8.L1957b/rs-cached-introspection-ages-out",
+]);
+
+/** The access-token lifetime, in seconds, a case's throwaway server is started with (the server's own configuration). */
+export const DISPOSABLE_ACCESS_TOKEN_SECONDS: ReadonlyMap<string, number> = new Map([
+  ["8.L1957b/rs-cached-introspection-ages-out", 100],
 ]);
 
 const urlOf = (input: Parameters<Fetch>[0]): string =>
@@ -320,17 +339,20 @@ function nestedEnv(env: NodeJS.ProcessEnv, accountFronted: boolean): NodeJS.Proc
 }
 
 export function vanaDisposableTarget(options: DisposableTargetOptions): DisposableTarget {
-  const cases = options.cases ?? DISPOSABLE_DECLARATION_CASES;
+  const cases = options.cases ?? new Set([...DISPOSABLE_DECLARATION_CASES, ...DISPOSABLE_OBSERVATION_CASES]);
   const launch = options.launch ?? launchVanaClockProcess;
   return {
     matches: (caseId) => cases.has(caseId),
     open: async (caseId) => {
       const fronted = ACCOUNT_FRONTED_CASES.has(caseId);
       const ownerKey = fronted ? options.env.PDPP_VANA_OWNER_KEY : undefined;
+      const accessTokenSeconds = DISPOSABLE_ACCESS_TOKEN_SECONDS.get(caseId);
       const proc = await launch(options.bootPath, undefined, {
         operatorToken: options.operatorToken,
         ...(ownerKey ? { ownerKey } : {}),
+        ...(accessTokenSeconds === undefined ? {} : { accessTokenSeconds }),
       });
+      registerDisposable(proc.baseUrl, { operatorLog: proc.operatorLog, proxy: proc.proxy });
       const origins = fronted ? options.env.PDPP_VANA_GATEWAY_ORIGINS_FILE : undefined;
       const dir = await mkdtemp(join(tmpdir(), "pdpp-vana-disposable-"));
       const outerFetch = globalThis.fetch;
@@ -338,6 +360,7 @@ export function vanaDisposableTarget(options: DisposableTargetOptions): Disposab
       const close = async (): Promise<void> => {
         if (closed) return;
         closed = true;
+        unregisterDisposable(proc.baseUrl);
         globalThis.fetch = outerFetch;
         try {
           if (origins) await unlistOrigin(origins, proc.baseUrl);

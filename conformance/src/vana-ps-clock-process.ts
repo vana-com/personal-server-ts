@@ -5,6 +5,7 @@ import { fork, type ChildProcess } from "node:child_process";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { createOperatorLog, type OperatorLog } from "./vana-ps-operator-log.ts";
 import { startRecordingProxy, type RecordingProxy } from "./vana-ps-recording-proxy.ts";
 
 interface Ready {
@@ -43,6 +44,8 @@ export interface VanaClockProcess extends Ready {
   readonly proxy: RecordingProxy;
   /** Operator lifetime for the current boot, or undefined when it uses the launcher default. */
   readonly grantLifetimeSeconds?: number | undefined;
+  /** What the server process has written to its standard output and error since the launch, across restarts. */
+  readonly operatorLog: OperatorLog;
   now(): number;
   close(): Promise<void>;
   /** The data directory the server runs on. It is the launcher's own temporary directory, removed at close. */
@@ -87,7 +90,8 @@ const io: ClockProcessIo = {
       cwd: dirname(bootPath),
       env,
       execArgv: ["--import", "tsx"],
-      stdio: ["ignore", "ignore", "ignore", "ipc"],
+      // The server's own output is its operator log. The launcher reads it and keeps it in memory.
+      stdio: ["ignore", "pipe", "pipe", "ipc"],
     }),
 };
 
@@ -135,6 +139,7 @@ export async function launchVanaClockProcess(
   let ready: Ready | undefined;
   let bootedGrantLifetimeSeconds: number | undefined;
   const cleanups: (() => Promise<void>)[] = [];
+  const operatorLog = createOperatorLog();
 
   const stopChild = async (message: string, grace: number): Promise<void> => {
     if (!(child && childClosed)) return;
@@ -171,6 +176,11 @@ export async function launchVanaClockProcess(
     if (config?.grantLifetimeSeconds !== undefined)
       env.PDPP_CLOCK_GRANT_LIFETIME_SECONDS = String(config.grantLifetimeSeconds);
     const proc = host.launch(bootPath, state, proxy!.url, env);
+    // Drain both streams for the life of the process: an unread pipe would stop the server once it filled.
+    for (const stream of [proc.stdout, proc.stderr]) {
+      stream?.setEncoding?.("utf8");
+      stream?.on?.("data", (text: string) => operatorLog.push(text));
+    }
     child = proc;
     childClosed = new Promise((resolve) => proc.once("close", () => {
       // A stop the restart asked for is not the end of the fixture.
@@ -208,6 +218,7 @@ export async function launchVanaClockProcess(
       get redirectUri() { return ready!.redirectUri; },
       get sourceId() { return ready!.sourceId; },
       get grantLifetimeSeconds() { return bootedGrantLifetimeSeconds; },
+      operatorLog,
       now: Date.now,
       stateDir: state,
       onClose: (cleanup) => { cleanups.push(cleanup); },
