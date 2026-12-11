@@ -19,6 +19,13 @@ import * as http from "node:http";
 import * as https from "node:https";
 import { isIP } from "node:net";
 import { Readable } from "node:stream";
+import { PrivateAddressError } from "./declaration-fetch-errors.js";
+
+export {
+  PRIVATE_ADDRESS_ERROR_CODE,
+  PrivateAddressError,
+  isPrivateAddressError,
+} from "./declaration-fetch-errors.js";
 
 export interface ResolvedAddress {
   address: string;
@@ -29,31 +36,6 @@ export interface ResolvedAddress {
 export type DeclarationResolver = (
   hostname: string,
 ) => Promise<ResolvedAddress[]>;
-
-export const PRIVATE_ADDRESS_ERROR_CODE = "ERR_PDPP_PRIVATE_ADDRESS";
-
-export class PrivateAddressError extends Error {
-  readonly code = PRIVATE_ADDRESS_ERROR_CODE;
-  constructor(hostname: string, address?: string) {
-    super(
-      address
-        ? `declaration host ${hostname} resolves to a non-public address: ${address}`
-        : `declaration host ${hostname} did not resolve to any address`,
-    );
-    this.name = "PrivateAddressError";
-  }
-}
-
-export function isPrivateAddressError(err: unknown): boolean {
-  for (let e: unknown = err, depth = 0; e && depth < 4; depth += 1) {
-    if (e instanceof PrivateAddressError) return true;
-    if ((e as { code?: unknown }).code === PRIVATE_ADDRESS_ERROR_CODE) {
-      return true;
-    }
-    e = (e as { cause?: unknown }).cause;
-  }
-  return false;
-}
 
 export const defaultDeclarationResolver: DeclarationResolver = async (host) => {
   const results = await dnsLookup(host, { all: true, verbatim: true });
@@ -88,7 +70,11 @@ function parseIPv6(text: string): number[] | null {
   const tail = halves.length === 2 && halves[1] ? halves[1].split(":") : [];
   const missing = 8 - head.length - tail.length;
   if (halves.length === 1 ? missing !== 0 : missing < 1) return null;
-  const groups = [...head, ...Array<string>(halves.length === 2 ? missing : 0).fill("0"), ...tail];
+  const groups = [
+    ...head,
+    ...Array<string>(halves.length === 2 ? missing : 0).fill("0"),
+    ...tail,
+  ];
   if (groups.length !== 8) return null;
   const bytes: number[] = [];
   for (const g of groups) {
@@ -138,7 +124,10 @@ export function isNonPublicAddress(address: string): boolean {
     }
     // 64:ff9b::/96 NAT64 carries an IPv4 address in its tail.
     if (
-      b[0] === 0x00 && b[1] === 0x64 && b[2] === 0xff && b[3] === 0x9b &&
+      b[0] === 0x00 &&
+      b[1] === 0x64 &&
+      b[2] === 0xff &&
+      b[3] === 0x9b &&
       b.slice(4, 12).every((x) => x === 0)
     ) {
       return isPrivateIPv4(embeddedV4);
@@ -172,14 +161,25 @@ export function createPinningLookup(resolve: DeclarationResolver) {
       (addresses) => {
         const bad = addresses.find((a) => isNonPublicAddress(a.address));
         if (addresses.length === 0 || bad) {
-          callback(new PrivateAddressError(hostname, bad?.address) as NodeJS.ErrnoException, "");
+          callback(
+            new PrivateAddressError(
+              hostname,
+              bad?.address,
+            ) as NodeJS.ErrnoException,
+            "",
+          );
           return;
         }
         if (wantAll) callback(null, addresses);
         else callback(null, addresses[0].address, addresses[0].family);
       },
       (err: unknown) =>
-        callback(err instanceof Error ? (err as NodeJS.ErrnoException) : new Error(String(err)), ""),
+        callback(
+          err instanceof Error
+            ? (err as NodeJS.ErrnoException)
+            : new Error(String(err)),
+          "",
+        ),
     );
   };
 }
@@ -208,7 +208,9 @@ export function createPinnedDeclarationFetcher(
   url: string,
   init: { redirect: "manual"; signal: AbortSignal },
 ) => Promise<Response> {
-  const lookup = createPinningLookup(opts.resolver ?? defaultDeclarationResolver);
+  const lookup = createPinningLookup(
+    opts.resolver ?? defaultDeclarationResolver,
+  );
   return (rawUrl, init) =>
     new Promise<Response>((resolve, reject) => {
       const url = new URL(rawUrl);

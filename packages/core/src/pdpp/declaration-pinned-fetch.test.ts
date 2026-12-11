@@ -8,7 +8,7 @@
 import { EventEmitter } from "node:events";
 import { Readable } from "node:stream";
 import { describe, expect, it, vi } from "vitest";
-import { retrieveDeclaration } from "./declaration.js";
+import { retrieveDeclaration } from "./declaration-node.js";
 import {
   createPinnedDeclarationFetcher,
   isNonPublicAddress,
@@ -46,7 +46,17 @@ function fakeRequest(
   routes: Record<string, { status: number; location?: string; body?: string }>,
   connections: Connection[],
 ): RequestFn {
-  return ((options: { hostname: string; lookup: Function }, cb: Function) => {
+  type Lookup = (
+    hostname: string,
+    options: { all: true },
+    callback: (error: Error | null, addresses: ResolvedAddress[]) => void,
+  ) => void;
+  type Reply = Readable & {
+    statusCode: number;
+    headers: Record<string, string>;
+  };
+  type Options = { hostname: string; lookup: Lookup };
+  return ((options: Options, cb: (response: Reply) => void) => {
     const req = new EventEmitter() as EventEmitter & {
       end(): void;
       destroy(): void;
@@ -61,12 +71,12 @@ function fakeRequest(
             req.emit("error", err);
             return;
           }
-          connections.push({ host: options.hostname, address: addrs[0].address });
+          connections.push({
+            host: options.hostname,
+            address: addrs[0].address,
+          });
           const route = routes[options.hostname];
-          const res = Readable.from([Buffer.from(route.body ?? "")]) as Readable & {
-            statusCode: number;
-            headers: Record<string, string>;
-          };
+          const res = Readable.from([Buffer.from(route.body ?? "")]) as Reply;
           res.statusCode = route.status;
           res.headers = route.location ? { location: route.location } : {};
           cb(res);
@@ -82,6 +92,18 @@ function resolverFor(
 ): DeclarationResolver & ReturnType<typeof vi.fn> {
   return vi.fn(async (host: string) => table[host] ?? []);
 }
+
+it("uses the supplied resolver with the default Node transport", async () => {
+  const resolver = vi.fn<DeclarationResolver>().mockResolvedValue([]);
+  const result = await retrieveDeclaration(SOURCE_ID, SOURCE_ID, policy, {
+    resolver,
+  });
+  expect(resolver).toHaveBeenCalledOnce();
+  expect(result).toMatchObject({
+    ok: false,
+    failure: { code: "private_address" },
+  });
+});
 
 describe("isNonPublicAddress", () => {
   it.each([
@@ -124,7 +146,10 @@ describe("retrieveDeclaration address pinning", () => {
         resolver: resolverFor({
           "source.example": [{ address: "127.0.0.1", family: 4 }],
         }),
-        request: fakeRequest({ "source.example": { status: 200, body: DECLARATION } }, connections),
+        request: fakeRequest(
+          { "source.example": { status: 200, body: DECLARATION } },
+          connections,
+        ),
       }),
     });
     expect(result.ok).toBe(false);
@@ -139,7 +164,10 @@ describe("retrieveDeclaration address pinning", () => {
         resolver: resolverFor({
           "source.example": [PUBLIC, { address: "::ffff:10.0.0.5", family: 6 }],
         }),
-        request: fakeRequest({ "source.example": { status: 200, body: DECLARATION } }, connections),
+        request: fakeRequest(
+          { "source.example": { status: 200, body: DECLARATION } },
+          connections,
+        ),
       }),
     });
     expect(result.ok).toBe(false);
@@ -152,11 +180,16 @@ describe("retrieveDeclaration address pinning", () => {
     const result = await retrieveDeclaration(SOURCE_ID, SOURCE_ID, policy, {
       fetcher: createPinnedDeclarationFetcher({
         resolver,
-        request: fakeRequest({ "source.example": { status: 200, body: DECLARATION } }, connections),
+        request: fakeRequest(
+          { "source.example": { status: 200, body: DECLARATION } },
+          connections,
+        ),
       }),
     });
     expect(result.ok).toBe(true);
-    expect(connections).toEqual([{ host: "source.example", address: PUBLIC.address }]);
+    expect(connections).toEqual([
+      { host: "source.example", address: PUBLIC.address },
+    ]);
     expect(resolver).toHaveBeenCalledTimes(1);
   });
 
@@ -170,7 +203,10 @@ describe("retrieveDeclaration address pinning", () => {
         }),
         request: fakeRequest(
           {
-            "source.example": { status: 302, location: "https://internal.example/d.json" },
+            "source.example": {
+              status: 302,
+              location: "https://internal.example/d.json",
+            },
             "internal.example": { status: 200, body: DECLARATION },
           },
           connections,
@@ -193,12 +229,17 @@ describe("retrieveDeclaration address pinning", () => {
     const result = await retrieveDeclaration(SOURCE_ID, SOURCE_ID, policy, {
       fetcher: createPinnedDeclarationFetcher({
         resolver,
-        request: fakeRequest({ "source.example": { status: 200, body: DECLARATION } }, connections),
+        request: fakeRequest(
+          { "source.example": { status: 200, body: DECLARATION } },
+          connections,
+        ),
       }),
     });
     expect(result.ok).toBe(true);
     // The connection used the public address from the one and only lookup.
-    expect(connections).toEqual([{ host: "source.example", address: PUBLIC.address }]);
+    expect(connections).toEqual([
+      { host: "source.example", address: PUBLIC.address },
+    ]);
     expect(resolver).toHaveBeenCalledTimes(1);
 
     // A later attempt (e.g. a redirect hop back to the same host) resolves
@@ -206,7 +247,10 @@ describe("retrieveDeclaration address pinning", () => {
     const second = await retrieveDeclaration(SOURCE_ID, SOURCE_ID, policy, {
       fetcher: createPinnedDeclarationFetcher({
         resolver,
-        request: fakeRequest({ "source.example": { status: 200, body: DECLARATION } }, connections),
+        request: fakeRequest(
+          { "source.example": { status: 200, body: DECLARATION } },
+          connections,
+        ),
       }),
     });
     expect(second.ok).toBe(false);

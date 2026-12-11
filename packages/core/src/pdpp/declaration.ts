@@ -32,11 +32,7 @@ import {
   type LanguageMap,
 } from "./language.js";
 import { declaredTimeType } from "./time.js";
-import {
-  createPinnedDeclarationFetcher,
-  isPrivateAddressError,
-  type DeclarationResolver,
-} from "./declaration-pinned-fetch.js";
+import { isPrivateAddressError } from "./declaration-fetch-errors.js";
 
 export { MAX_DECLARATION_BYTES };
 export const MAX_REDIRECTS = 3;
@@ -1294,7 +1290,7 @@ async function readCapped(
   return new TextDecoder("utf-8", { ignoreBOM: true }).decode(bytes);
 }
 
-/** Injected so tests exercise the bounds without real network access. */
+/** The host supplies the transport; shared PDPP code never opens a connection itself. */
 export type DeclarationFetcher = (
   url: string,
   init: { redirect: "manual"; signal: AbortSignal },
@@ -1314,27 +1310,22 @@ export async function retrieveDeclaration(
   options: {
     fetcher?: DeclarationFetcher;
     expectedDigest?: string;
-    /**
-     * Resolver for the default pinned fetcher. Ignored when `fetcher` is
-     * supplied. Tests inject one; production uses the system resolver.
-     */
-    resolver?: DeclarationResolver;
   } = {},
 ): Promise<DeclarationResult> {
-  // The default fetcher resolves each connection attempt freshly, rejects
-  // non-public addresses, and connects to the address it checked (S10). The
-  // insecure-for-testing policy keeps plain `fetch` so loopback fixtures work.
-  const fetcher =
-    options.fetcher ??
-    (policy.allowInsecureForTesting
-      ? (u: string, init: { redirect: "manual"; signal: AbortSignal }) =>
-          fetch(u, init)
-      : createPinnedDeclarationFetcher({ resolver: options.resolver }));
-
+  const { fetcher } = options;
   let current = url;
   for (let hop = 0; hop <= MAX_REDIRECTS; hop += 1) {
     const problem = checkDeclarationUrl(current, policy);
     if (problem) return { ok: false, failure: problem };
+    if (!fetcher) {
+      return {
+        ok: false,
+        failure: {
+          code: "fetch_failed",
+          message: "Declaration retrieval requires a configured transport",
+        },
+      };
+    }
 
     const controller = new AbortController();
     const timer = setTimeout(
