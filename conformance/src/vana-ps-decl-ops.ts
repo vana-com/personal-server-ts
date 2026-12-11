@@ -82,3 +82,53 @@ export function vanaTimeRevision(config: TimeRevisionConfig, boot: () => Json) {
     },
   };
 }
+
+/**
+ * Republish the resources family's source without one stream, through the operator's own admission route
+ * (POST /pdpp/declarations), and read back the stream names the route says the product now retains. The stored records
+ * and the issued grants are untouched. `restore` publishes the boot declaration again under a fresh version; the family
+ * calls it before each case, as it does for the time revision.
+ */
+export function vanaStreamWithdrawal(config: TimeRevisionConfig, boot: () => Json) {
+  let withdrawn = false;
+  let counter = 0;
+
+  const publish = async (document: Json, version: string): Promise<readonly string[] | null> => {
+    const response = await config.http(`${config.baseUrl}/pdpp/declarations`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${config.operatorToken}`, "content-type": "application/json" },
+      body: JSON.stringify({ ...document, declaration_version: version }),
+      redirect: "error",
+    });
+    if (response.status !== 200) return null;
+    const body = object(await response.json().catch(() => undefined));
+    return body?.version === version && Array.isArray(body.streams)
+      ? body.streams.filter((name): name is string => typeof name === "string")
+      : null;
+  };
+
+  const next = (kind: string) => `${String(boot().declaration_version)}-${kind}-${++counter}`;
+
+  return {
+    withdraw: async (stream: string, gone: boolean): Promise<readonly string[] | null> => {
+      const document = boot();
+      const streams = Array.isArray(document.streams) ? document.streams : [];
+      const retained = await publish(
+        gone ? { ...document, streams: streams.filter((row) => object(row)?.name !== stream) } : document,
+        next(gone ? "withdrawn" : "restored")
+      );
+      withdrawn = gone && retained !== null;
+      return retained;
+    },
+    restore: async (): Promise<void> => {
+      if (!withdrawn) return;
+      if (!(await publish(boot(), next("restored")))) {
+        throw stop.control(
+          "resources.openFailureProbe",
+          "An operator-token POST /pdpp/declarations that restores the boot declaration after a stream withdrawal"
+        );
+      }
+      withdrawn = false;
+    },
+  };
+}
