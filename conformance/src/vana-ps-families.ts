@@ -424,6 +424,14 @@ function servedStrings(row: Json, member: string): Json {
   return Array.isArray(value) && value.every((entry) => typeof entry === "string") ? { [member]: value } : {};
 }
 
+/** The declaration version each review the owner was shown resolved against, by review digest. */
+const reviewedVersions = new Map<string, string>();
+function noteReviewedVersion(review: Json): void {
+  const digest = text(review.review_digest);
+  const version = text(object(review.data).source_declaration_version) ?? text(review.source_declaration_version);
+  if (digest !== undefined && version !== undefined) reviewedVersions.set(digest, version);
+}
+
 /** The review a result's owner approves, as the product served it (the JSON that carries its `review_digest`). */
 const servedReviews = new WeakMap<AuthorizationReview, Json>();
 
@@ -704,6 +712,7 @@ function jsonOwnerReview(config: VanaFamilyConfig, http: Fetch, sessions: Sessio
           ? decide("approve", { review_digest: revision, ...(choicesBody ? { owner_choices: choicesBody } : {}) })
           : decide("deny", {}),
     };
+    noteReviewedVersion(review);
     rememberSelectionRevision(result, review);
     servedReviews.set(result, review);
     return result;
@@ -951,6 +960,7 @@ function ownerReviewOrReturn(
     if (observedPage.heldDataSectionHasControls === false && observedPage.otherDisclosureWording.length === 0) {
       reviewsWithoutExplanation.add(pageReviewResult);
     }
+    noteReviewedVersion(pageReview);
     rememberSelectionRevision(pageReviewResult, pageReview);
     servedReviews.set(pageReviewResult, pageReview);
     ownerPageReviews.set(pageReviewResult, shownByPage);
@@ -1391,6 +1401,27 @@ function authorizationFamily(
     // it is not.
     publicDeclaration: (stream) =>
       http(`${config.baseUrl}/v1/streams/${encodeURIComponent(stream)}`, { method: "GET", redirect: "error" }),
+    // The declaration snapshot behind one approval, read through the owner's retained consent evidence for the grant
+    // (GET /pdpp/v1/owner/grants/consent). The review's own version is the one the owner was shown for that digest.
+    declarationSnapshots: async (grantId, reviewDigest) => {
+      const read = await http(`${config.baseUrl}/pdpp/v1/owner/grants/consent?grant_id=${encodeURIComponent(grantId)}`, {
+        headers: { authorization: `Bearer ${await ownerBearer(config, http, FIXTURE.source)}` },
+      });
+      if (!read.ok) return null;
+      const evidence = object(object(await read.json().catch(() => undefined)).evidence);
+      const declaration = object(evidence.declaration);
+      const [sourceId, version, digest, retainedReview] = [
+        text(declaration.source_id),
+        text(declaration.version),
+        text(declaration.digest),
+        text(evidence.review_digest),
+      ];
+      if (sourceId === undefined || version === undefined || digest === undefined || retainedReview === undefined) return null;
+      return {
+        grant: { sourceId, version, digest, reviewDigest: retainedReview },
+        resolution: { reviewDigest, version: reviewedVersions.get(reviewDigest) ?? null },
+      };
+    },
     // A client's token reads the stream's records; the owner's token for the fixture source reads the same stream.
     instanceRecords: {
       client: (token, stream) =>
