@@ -233,6 +233,8 @@ export interface PageReview {
   readonly approvalPage?: ApprovalPageCapture | undefined;
   /** The review the page approved, when the page fetched it at the owner's click and its digest matches the deciding request. */
   readonly approvedEnvelope?: Json | undefined;
+  /** Rendered immediately before the deciding click, for that same bound review. */
+  readonly approvedHtml?: string | undefined;
   readonly decide: (decision: "approve" | "decline") => Promise<PageDecision>;
   /** The review the page fetched from the server for its own session, as the page received it. */
   readonly envelope: Json;
@@ -1066,7 +1068,9 @@ export class OwnerPage {
       return { kind: "unreachable", reason: "the page rendered a review but its own review fetch was not seen" };
     }
     let approvalPage: ApprovalPageCapture | undefined;
+    let approvalHtml: string | undefined;
     const captureApprovalPage = async () => {
+      approvalHtml = await page.evaluate(visibleHtmlInPage, undefined).catch(() => undefined);
       const reviewDigest = reviewDigestOf(envelope?.review ?? envelope?.recovery);
       const scope = await page.evaluate(readOwnerScopeResult, undefined).catch((error: unknown) => ({ fault: `the page could not be read: ${String(error).slice(0, 200)}` }));
       approvalPage = {
@@ -1210,6 +1214,10 @@ export class OwnerPage {
       review: {
         decide,
         get approvalPage() { return approvalPage; },
+        get approvedHtml() {
+          const digest = approvalPage?.decisionDigest;
+          return digest !== undefined && digest === approvalPage?.reviewDigest ? approvalHtml : undefined;
+        },
         /** The review the page fetched and approved at the owner's click, matched by the digest in its deciding request. */
         get approvedEnvelope() {
           const digest = approvalPage?.decisionDigest;

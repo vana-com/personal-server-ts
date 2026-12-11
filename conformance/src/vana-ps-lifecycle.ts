@@ -26,12 +26,14 @@ import type {
 import { decidingRun, pdppRequest, ProductAnswer, requestCore, stop } from "@pdpp/conformance-suite";
 import { VanaPsAdapter, type VanaPsConfig } from "./vana-ps-adapter.ts";
 import { vanaOwnerHistory as vanaProgrammaticEndingHistory } from "./vana-ps-owner-history-ending.ts";
-import { launchVanaClockProcess, type VanaClockProcess } from "./vana-ps-clock-process.ts";
+import { existsSync } from "node:fs";
+import { FAKETIME_LIBRARY, launchVanaClockProcess, type VanaClockProcess } from "./vana-ps-clock-process.ts";
 import { classifyLifecycleRequest } from "./vana-ps-lifecycle-hold.ts";
 import { recoveryProse } from "./vana-ps-recovery-prose.ts";
 import { LIFECYCLE_EXPIRY_CLIENT_ID, vanaClientRoster, vanaLifecycleReads } from "./vana-ps-lifecycle-reads.ts";
 import { vanaLifecycleSeed, vanaOwnerNarrowing } from "./vana-w4-build-a.ts";
 import { stageAuthorizationCode, stageSingleUseCode, storeSnapshotMembers } from "./vana-ps-store-restore-hook.ts";
+import { isOtherOwnersCredential } from "./vana-ps-second-owner.ts";
 import { vanaDatabaseOnlyRestore } from "./vana-ltr20.ts";
 import { crashAfterRevocationMembers, evidenceWriteFaultMember, historyLossMembers } from "./vana-ps-deployment-events.ts";
 import { vanaDeclaredControls } from "./vana-ctlchan.ts";
@@ -221,12 +223,39 @@ const MAX_REAL_WAIT_MS = 100_000;
  */
 const CONFIDENTIAL_CLIENT_ID = "confidential_probe";
 
+/**
+ * Set the disposable server's wall clock back by restarting its process on the same state directory with the shim
+ * loaded, and read the time it serves from the `Date` header of its own answer. The elapsed clock is the kit's own
+ * monotonic clock, which no shim touches. Offsets add up across calls.
+ */
+function wallClockControl(process: VanaClockProcess): NonNullable<OwnerLifecycleFixture["rsClock"]> {
+  let offsetSeconds = 0;
+  return {
+    rewindWallBy: async (milliseconds) => {
+      offsetSeconds -= Math.round(milliseconds / 1000);
+      await process.restart(undefined, { wallClockOffsetSeconds: offsetSeconds });
+    },
+    sample: async () => {
+      const answer = await fetch(`${process.baseUrl}/.well-known/oauth-authorization-server/pdpp/v1`);
+      await answer.arrayBuffer();
+      const wallTimeMs = Date.parse(answer.headers.get("date") ?? "");
+      return Number.isFinite(wallTimeMs) ? { wallTimeMs, elapsedMs: performance.now() } : null;
+    },
+  };
+}
+
 function fixtureFor(
   process: VanaClockProcess,
   config: VanaPsConfig & { readonly otherClientId?: string },
   lifetimes?: DeploymentLifetimes,
   /** The secret this server was launched with for its confidential client; absent when it holds none. */
   confidentialSecret?: string,
+  /**
+   * A second, separately provisioned Personal Server with its own owner. A Personal Server serves exactly one owner
+   * (packages/server/src/pdpp/bootstrap.ts:301-325), so a grant of a different owner can only be issued on another
+   * server. Absent on the second server itself, which has no further owner to offer.
+   */
+  otherOwner?: () => Promise<OwnerLifecycleFixture>,
 ): OwnerLifecycleFixture {
   // A server started with a short access-token lifetime is waited on for that lifetime and the minute the case keeps
   // past it, plus two minutes of slack for the reads on either side; every other fixture keeps the ordinary cap.
@@ -495,6 +524,31 @@ function fixtureFor(
   // issuance in this fixture and remove it if a subsequent issuance does not corroborate it.
   const observedLifetimes: { accessTokenSeconds?: number } = {};
   const expectedAccessLifetime = lifetimes?.accessTokenSeconds;
+  /**
+   * A grant of a different owner: the owner's ordinary grant flow on the second server. The kit observes, before it
+   * returns the grant, that the second server's own owner reads it active, that this server does not know it, and
+   * that the two owners are different subjects. Each of those reads is the product's own introspection answer.
+   */
+  const issueForOtherOwner = async (
+    options: Parameters<OwnerLifecycleFixture["issue"]>[0]
+  ): Promise<Awaited<ReturnType<OwnerLifecycleFixture["issue"]>>> => {
+    const other = await otherOwner!();
+    const { ownerId: _label, client: _client, ...rest } = options;
+    const grant = await other.issue(rest);
+    if (!grant) return null;
+    const theirs = object(await other.introspect?.(grant.accessToken));
+    const here = object((await adapter.coLocatedIntrospect(grant.accessToken))?.json);
+    const ownerHere = await adapter.ownerToken();
+    const ownerSubjectHere = ownerHere ? object((await adapter.coLocatedIntrospect(ownerHere))?.json).subject_id : undefined;
+    if (!isOtherOwnersCredential({ theirs, here, ownerSubjectHere, grantId: grant.grantId })) {
+      throw stop.fixture(
+        "recovery-independent-owner-client-contrasts",
+        "A grant the second server's own owner reads as active, that this server's owner reads as unknown, held by a different subject"
+      );
+    }
+    return grant;
+  };
+
   const fixture: OwnerLifecycleFixture = {
     ...(expectedAccessLifetime !== undefined && { lifetimes: observedLifetimes }),
     metadataUrl: `${process.baseUrl}/.well-known/oauth-authorization-server/pdpp/v1`,
@@ -515,6 +569,10 @@ function fixtureFor(
     close: process.close,
     // The launcher's own stop and start of the disposable server on its state directory (vana-ps-clock-process.ts).
     restartFromDurableHistory: process.restart,
+    // The server's wall clock is set back from outside, on this throwaway process only (libfaketime loaded into it by
+    // the launcher), so the case sees a real clock discontinuity in the product's own time. The offer exists only
+    // where the shim is installed.
+    ...(existsSync(FAKETIME_LIBRARY) && { rsClock: wallClockControl(process) }),
     // The case's own lifecycle request goes through the proxy the server's published origin names; the proxy
     // pauses it after it arrives and before the server sees it, then forwards it unchanged.
     holdLifecycleRequest: async (operation) => {
@@ -530,6 +588,9 @@ function fixtureFor(
         : roster.clientFor(options.client);
       if (issuingClient === undefined)
         throw stop.control("lifecycleDeployment.issue.identity", "A second separately provisioned client in this fixture");
+      if (otherOwner !== undefined && options.ownerId !== undefined && labels.owner.size > 0 && !labels.owner.has(options.ownerId)) {
+        return await issueForOtherOwner(options);
+      }
       bindLabel("owner", options.ownerId);
       if (options.refresh === false && options.accessMode !== "single_use")
         throw stop.control("lifecycleDeployment.issue.refresh", "A continuous client configuration that does not issue refresh tokens");
@@ -708,7 +769,12 @@ function fixtureFor(
           ...base,
           // The review screen states its operations in prose only, so no structured operations are reported. The
           // statement is returned as served (packages/core/src/pdpp/lifecycle.ts, `recovery.statement`) for a reader.
-          review: { grants: rows, ...recoveryProse(recovery.statement) },
+          // The owner's read of the review page, so a verdict about what the page shows cites that read.
+          review: {
+            grants: rows,
+            exchange: { request: reviewed.evidence.request, status: reviewed.status, body: reviewed.json },
+            ...recoveryProse(recovery.statement),
+          },
           approve: async () => {
             const approvePath = `/pdpp/v1/authorize/${session}/approve`;
             const approved = await pdppRequest(process.baseUrl, approvePath, {
@@ -777,7 +843,7 @@ function fixtureFor(
     },
     revocationUrl: `${process.baseUrl}/pdpp/v1/token/revoke`,
     // The ordinary records read. The server keeps no positive introspection cache, so there is no `cached` lifetime to
-    // observe, and `rsClock` does not exist (the RS and AS share one clock).
+    // observe (the RS and AS share one clock; the clock control is the fixture's `rsClock`).
     // departure pending: holdNextPositive needs a hold on the resource-to-authorization path, which the server does not have.
     introspectionProbe: {
       read: async (token, surface) => {
@@ -886,14 +952,36 @@ export function vanaClockFixtures(
       ...(accessTokenSeconds !== undefined && { accessTokenSeconds }),
     });
     active.add(starting);
+    // The second owner's server, started the first time a case asks for a different owner and stopped with this one.
+    let second: Promise<OwnerLifecycleFixture> | undefined;
+    const otherOwner = (): Promise<OwnerLifecycleFixture> => {
+      second ??= (async () => {
+        const secret = randomBytes(24).toString("hex");
+        const launching = launch(bootPath, undefined, { confidentialClientSecret: secret });
+        active.add(launching);
+        const proc = await launching;
+        return {
+          ...fixtureFor(proc, config, undefined, secret),
+          close: async () => {
+            await proc.close();
+            active.delete(launching);
+          },
+        };
+      })();
+      return second;
+    };
     try {
       const process = await starting;
-      const fixture = fixtureFor(process, config, accessTokenSeconds === undefined ? undefined : { accessTokenSeconds }, confidentialSecret);
+      const fixture = fixtureFor(process, config, accessTokenSeconds === undefined ? undefined : { accessTokenSeconds }, confidentialSecret, otherOwner);
       return {
         ...fixture,
         close: async () => {
-          await process.close();
-          active.delete(starting);
+          try {
+            await (await second?.catch(() => undefined))?.close();
+          } finally {
+            await process.close();
+            active.delete(starting);
+          }
         },
       };
     } catch (error) {

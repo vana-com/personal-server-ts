@@ -96,6 +96,15 @@ export const DISPOSABLE_OBSERVATION_CASES: ReadonlySet<string> = new Set([
   "8.L1957b/rs-cached-introspection-ages-out",
 ]);
 
+/**
+ * Cases that present a different owner's credential at this server. A Personal Server has one owner, so that owner is a
+ * second throwaway server the nested target starts (vana-ps-second-owner.ts). The measured target never gets the
+ * credential: the cases that already treat the single owner as "no second subject" keep doing so.
+ */
+export const DISPOSABLE_SECOND_OWNER_CASES: ReadonlySet<string> = new Set([
+  "RS-12/foreign-subject-cannot-read",
+]);
+
 /** The access-token lifetime, in seconds, a case's throwaway server is started with (the server's own configuration). */
 export const DISPOSABLE_ACCESS_TOKEN_SECONDS: ReadonlyMap<string, number> = new Map([
   ["8.L1957b/rs-cached-introspection-ages-out", 100],
@@ -339,7 +348,7 @@ function nestedEnv(env: NodeJS.ProcessEnv, accountFronted: boolean): NodeJS.Proc
 }
 
 export function vanaDisposableTarget(options: DisposableTargetOptions): DisposableTarget {
-  const cases = options.cases ?? new Set([...DISPOSABLE_DECLARATION_CASES, ...DISPOSABLE_OBSERVATION_CASES]);
+  const cases = options.cases ?? new Set([...DISPOSABLE_DECLARATION_CASES, ...DISPOSABLE_OBSERVATION_CASES, ...DISPOSABLE_SECOND_OWNER_CASES]);
   const launch = options.launch ?? launchVanaClockProcess;
   return {
     matches: (caseId) => cases.has(caseId),
@@ -414,6 +423,7 @@ export function vanaDisposableTarget(options: DisposableTargetOptions): Disposab
           ...nestedEnv(options.env, fronted),
           PDPP_VANA_DISPOSABLE_INSTANCE: instance,
           PDPP_VANA_DISPOSABLE_SERVER: "1",
+          ...(DISPOSABLE_SECOND_OWNER_CASES.has(caseId) ? { PDPP_VANA_SECOND_OWNER_BOOT: options.bootPath } : {}),
         });
         const { streams } = (await adapter.setup()) as { streams: readonly SeededStream[] };
         const arrange =

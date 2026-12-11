@@ -479,6 +479,27 @@ export function vanaReviewTerms(review: Json): AuthorizationReviewTerms {
 }
 
 /** The server answers an owner decision with `{ redirect_uri }`; a browser follows it. Express that as the redirect. */
+/** Independent rendered and review observations; the returned grant only identifies the issuance. */
+export function observedApprovalRequester(
+  envelope: unknown,
+  html: string | undefined,
+  decisionDigest: string | undefined,
+  issued: unknown,
+  clientId: string,
+) {
+  const review = object(object(envelope).review);
+  if (html === undefined || !decisionDigest || review.review_digest !== decisionDigest) return undefined;
+  const grants = rows(object(issued).authorization_details)
+    .map(object)
+    .filter((item) => item.type === "https://pdpp.dev/data-access")
+    .map((item) => object(item.grant));
+  if (grants.length !== 1 || !text(grants[0]?.grant_id) || object(grants[0]?.client).client_id !== clientId) return undefined;
+  const artifact = vanaReviewTerms(review);
+  const shown = presentationFromPage(html);
+  if (!shown.clientDisplay || !artifact.clientDisplay || artifact.clientId !== clientId) return undefined;
+  return { artifact, clientDisplay: shown.clientDisplay };
+}
+
 async function asRedirect(response: Response): Promise<Response> {
   if (!response.ok) {
     return response;
@@ -1684,7 +1705,9 @@ export function vanaSelectionFixture(
                 // For timed reviews the page/model projection is not an
                 // independent approval artifact or retained consent read.
                 ...(timed ? { revision: timed } : {}),
-                ...(timed === undefined && !removedStreamOnPage && review.artifact ? { artifact: review.artifact } : {}),
+                ...(timed === undefined && !removedStreamOnPage && options?.clientDisplay === undefined && review.artifact
+                  ? { artifact: review.artifact }
+                  : {}),
                 approve: async (): Promise<SelectionDecision | null> => {
                   const approved = await review.finish("approve", review.revision).catch((error: unknown) => {
                     const refusal = typeof error === "object" && error !== null ? ownerPageRefusals.get(error) : undefined;
@@ -1750,6 +1773,16 @@ export function vanaSelectionFixture(
                     }
                     shown = scoped((approvedByPage?.shown ?? shown) as AuthorizationReviewTerms, finalScope);
                   }
+                  if (options?.clientDisplay !== undefined && tokenOutcome.status === 200) {
+                    const page = ownerPageReviews.get(review);
+                    const requester = observedApprovalRequester(
+                      page?.approvedEnvelope, page?.approvedHtml, page?.approvalPage?.decisionDigest, tokenBody, askedClientId
+                    );
+                    if (requester && shown) {
+                      shown = { ...shown, clientDisplay: requester.clientDisplay };
+                      Object.assign(out, { artifact: requester.artifact });
+                    }
+                  }
                   const instanceBindings = await introspectedBindings(askedClientId, tokenBody);
                   // The retained display text, for a review that had an earlier step to compare it with.
                   const approvedGrant = (tokenBody as { authorization_details?: { grant?: { grant_id?: unknown } }[] } | undefined)?.authorization_details?.[0]?.grant?.grant_id;
@@ -1796,7 +1829,7 @@ export function vanaSelectionFixture(
           ...(streamChoices ? { streamChoices } : {}),
           choose: chooseWith(false) as NonNullable<SelectionSubmission["choose"]>,
           chooseOrLocked: chooseWith(true),
-          chooseRouted: chooseWith(false, true),
+          chooseRouted: chooseWith(false, true) as NonNullable<SelectionSubmission["chooseRouted"]>,
         };
       },
     };

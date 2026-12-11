@@ -297,6 +297,22 @@ describe("legacy:AS-21/upgrade-requires-fresh-consent-for-unlinked-family", () =
     expect(tokens.introspect(accessToken)).toEqual({ active: false });
   });
 
+  it("refuses a refresh whose family no access token of the grant names, and rotates nothing", () => {
+    const { refreshToken } = issue();
+    directWrite("UPDATE pdpp_access_tokens SET family_id = NULL");
+    const refused = tokens.refresh({ refreshToken });
+    expect(refused.ok).toBe(false);
+    if (!refused.ok) {
+      expect(refused.failure.code).toBe("invalid_grant");
+      expect(refused.failure.message).toMatch(/fresh consent/);
+    }
+    // Nothing was superseded: presenting the token again is a refusal for the missing link, not reuse.
+    const again = tokens.refresh({ refreshToken });
+    expect(again.ok).toBe(false);
+    if (!again.ok) expect(again.failure.message).toMatch(/fresh consent/);
+    expect(store.peekRefreshToken(refreshToken)?.linked).toBe(false);
+  });
+
   it("refuses a token whose family record does not exist", () => {
     const { accessToken } = issue();
     directWrite("UPDATE pdpp_access_tokens SET family_id = 'rfam_missing'");

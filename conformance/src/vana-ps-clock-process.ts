@@ -18,7 +18,20 @@ interface Ready {
 
 export interface ClockBootConfig {
   readonly grantLifetimeSeconds?: number;
+  /**
+   * Boot this server with its wall clock this many seconds behind the machine's (a negative number). The server
+   * process only: the shim below is loaded into that one process, so the kit, the proxy and every other process on the
+   * machine keep the real time, and nothing in the product knows about it. Applies to this boot only.
+   */
+  readonly wallClockOffsetSeconds?: number;
 }
+
+/**
+ * The libfaketime shim (Debian/Ubuntu package `faketime`). It is loaded into the disposable server's process with
+ * LD_PRELOAD, so the time that process reads is moved from outside the product. Absent on a machine without the
+ * package; then the kit offers no clock control and a case that needs one is not run.
+ */
+export const FAKETIME_LIBRARY = "/usr/lib/x86_64-linux-gnu/faketime/libfaketime.so.1";
 
 /** Settings of the whole launch: they apply to every boot of the fixture, including each restart. */
 export interface ClockLaunchConfig {
@@ -182,6 +195,12 @@ export async function launchVanaClockProcess(
     if (launchConfig.confidentialClientSecret) env.PDPP_VANA_CONFIDENTIAL_CLIENT_SECRET = launchConfig.confidentialClientSecret;
     if (config?.grantLifetimeSeconds !== undefined)
       env.PDPP_CLOCK_GRANT_LIFETIME_SECONDS = String(config.grantLifetimeSeconds);
+    if (config?.wallClockOffsetSeconds !== undefined) {
+      // Wall time only: the process's monotonic clock keeps running, as after a real clock step.
+      env.LD_PRELOAD = FAKETIME_LIBRARY;
+      env.FAKETIME = `${config.wallClockOffsetSeconds}s`;
+      env.FAKETIME_DONT_FAKE_MONOTONIC = "1";
+    }
     const proc = host.launch(bootPath, state, proxy!.url, env);
     // Drain both streams for the life of the process: an unread pipe would stop the server once it filled.
     for (const stream of [proc.stdout, proc.stderr]) {
@@ -254,6 +273,7 @@ export async function launchVanaClockProcess(
       },
       restart: (whileStopped, config) => {
         const grantLifetimeSeconds = config?.grantLifetimeSeconds;
+        const wallClockOffsetSeconds = config?.wallClockOffsetSeconds;
         const step = updates.then(async () => {
           if (stopped) throw new Error("The disposable clock server is closed");
           const before = ready!;
@@ -270,7 +290,10 @@ export async function launchVanaClockProcess(
             childClosed = undefined;
             // A failed copy leaves no upstream and reaches the same closed-state guard as a failed boot.
             if (whileStopped) await whileStopped(state);
-            ready = await boot(grantLifetimeSeconds === undefined ? undefined : { grantLifetimeSeconds });
+            ready = await boot({
+              ...(grantLifetimeSeconds !== undefined && { grantLifetimeSeconds }),
+              ...(wallClockOffsetSeconds !== undefined && { wallClockOffsetSeconds }),
+            });
           } catch (error) {
             stopped = true;
             throw error;
