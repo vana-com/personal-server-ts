@@ -521,11 +521,12 @@ function grantContainedByOwnerScope(
     stored.subjectId === subjectId &&
     (!ownerSourceId || stored.grant.source.id === ownerSourceId) &&
     (!ownerInstanceIds ||
-      (!stored.unreadable && stored.grant.streams.every((stream) =>
-        stream.instance_ids.every((instance) =>
-          ownerInstanceIds.includes(instance),
-        ),
-      )))
+      (!stored.unreadable &&
+        stored.grant.streams.every((stream) =>
+          stream.instance_ids.every((instance) =>
+            ownerInstanceIds.includes(instance),
+          ),
+        )))
   );
 }
 

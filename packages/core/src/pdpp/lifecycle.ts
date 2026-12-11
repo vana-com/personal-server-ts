@@ -713,7 +713,10 @@ export class GrantLifecycleService {
 
     const stored = this.boundClientGrant(grantId);
     if (!stored || stored.clientId !== credential.clientId) {
-      return { status: 200, body: { grants: [{ grant_id: grantId, error: "invalid_grant" }] } };
+      return {
+        status: 200,
+        body: { grants: [{ grant_id: grantId, error: "invalid_grant" }] },
+      };
     }
 
     try {
@@ -745,7 +748,10 @@ export class GrantLifecycleService {
             ...(reportedAt !== undefined && { receiptReportedAt: reportedAt }),
           });
         }, now);
-        return { status: 200, body: { grants: [this.currentClientAssessment(grantId, now)] } };
+        return {
+          status: 200,
+          body: { grants: [this.currentClientAssessment(grantId, now)] },
+        };
       }
       const instruction = this.store.lifecycle.getInstruction(grantId);
       if (!instruction || instruction.instructionId !== instructionId) {
@@ -783,7 +789,10 @@ export class GrantLifecycleService {
           );
         }
       }, now);
-      return { status: 200, body: { grants: [this.currentClientAssessment(grantId, now)] } };
+      return {
+        status: 200,
+        body: { grants: [this.currentClientAssessment(grantId, now)] },
+      };
     } catch (err) {
       // L1816 / L2787: nothing is acknowledged unless it is durable.
       return {
@@ -831,7 +840,8 @@ export class GrantLifecycleService {
    */
   assess(grantId: string, now: Date = this.clock()): LifecycleAnswer {
     const stored = this.boundClientGrant(grantId);
-    if (!stored) throw new Error("A valid grant is required for lifecycle assessment");
+    if (!stored)
+      throw new Error("A valid grant is required for lifecycle assessment");
     return this.assessBoundGrant(stored, now);
   }
 
@@ -997,8 +1007,11 @@ export class GrantLifecycleService {
 
   private boundClientGrant(grantId: string): StoredGrant | null {
     const stored = this.store.getGrant(grantId);
-    return stored && !stored.unreadable &&
-      hasStoredGrantClientBinding(stored.clientId, stored.grant.client) ? stored : null;
+    return stored &&
+      !stored.unreadable &&
+      hasStoredGrantClientBinding(stored.clientId, stored.grant.client)
+      ? stored
+      : null;
   }
 
   private covers(credential: LifecycleCredential, grantId: string): boolean {
@@ -2371,7 +2384,11 @@ export class GrantLifecycleService {
     const grants: StoredGrant[] = [];
     for (const grantId of session.grant_ids) {
       const stored = this.boundClientGrant(grantId);
-      if (!stored || stored.clientId !== session.client_id || stored.subjectId !== session.subject_id) {
+      if (
+        !stored ||
+        stored.clientId !== session.client_id ||
+        stored.subjectId !== session.subject_id
+      ) {
         return null;
       }
       grants.push(stored);
@@ -2407,7 +2424,8 @@ export class GrantLifecycleService {
       } {
     const now = input.now ?? this.clock();
     const session = this.liveRecoverySession(input.sessionId, input.subjectId);
-    if (!session || !this.recoveryGrants(session)) return { ok: false, code: "session_not_found" };
+    if (!session || !this.recoveryGrants(session))
+      return { ok: false, code: "session_not_found" };
     if (input.reviewDigest !== session.review_digest)
       return { ok: false, code: "stale_review" };
     if (!this.store.history.isCurrent())
@@ -2515,7 +2533,11 @@ export class GrantLifecycleService {
           record.redirectUri !== input.redirectUri ||
           !record.grantIds.every((grantId) => {
             const stored = this.boundClientGrant(grantId);
-            return !!stored && stored.clientId === record.clientId && stored.subjectId === record.subjectId;
+            return (
+              !!stored &&
+              stored.clientId === record.clientId &&
+              stored.subjectId === record.subjectId
+            );
           })
         )
           return "mismatch" as const;
