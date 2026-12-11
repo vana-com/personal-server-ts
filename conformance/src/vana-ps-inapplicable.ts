@@ -106,9 +106,17 @@ const NO_DECLARATION_RETRIEVAL: Evidence = [
       "The only runtime route, POST /pdpp/declarations, takes the declaration document in the operator-authenticated request body; it takes no pointer and fetches nothing.",
   },
   {
-    source: `${PS} packages/core/src/pdpp/declaration.ts:1329; declaration-node.ts:13; declaration-pinned-fetch.ts:205`,
+    source: `${PS} packages/core/src/pdpp/declaration.ts:1329`,
     observation:
-      "retrieveDeclaration and createPinnedDeclarationFetcher are library code with no caller under packages/server/src or packages/lite/src (git grep over packages/ finds them only in packages/core/src/pdpp and its tests).",
+      "retrieveDeclaration is library code: nothing under packages/server/src or packages/lite/src calls it (see STATIC_ROW_ABSENCES).",
+  },
+  {
+    source: `${PS} packages/core/src/pdpp/declaration-node.ts:13`,
+    observation: "The Node entry point wraps retrieveDeclaration with the pinned fetcher; it is exported and called by nothing in the product.",
+  },
+  {
+    source: `${PS} packages/core/src/pdpp/declaration-pinned-fetch.ts:205`,
+    observation: "createPinnedDeclarationFetcher builds the address-pinned fetcher; its only user is declaration-node.ts and tests.",
   },
   {
     source: "vana-com/unity-surfaces apps/account at ACCOUNT_COMMIT 72e6ff62246c (conformance/suite.env)",
@@ -183,6 +191,35 @@ export const vanaInapplicable: readonly DeclaredInapplicability[] = [
     "immediately before each connection attempt, including each redirect hop",
     NO_DECLARATION_RETRIEVAL
   ),
+];
+
+/**
+ * Statements of evidence that no code anywhere mentions something cannot be checked by comparing the files a row cites,
+ * because the code that would make them false is in files no row cites. Each is checked against the current tree
+ * (`git grep` of the pattern under `paths`, without `exclude` and without tests); a hit makes the rows it names stale.
+ */
+export interface StaticRowAbsence {
+  readonly rows: readonly string[];
+  readonly claim: string;
+  readonly pattern: string;
+  readonly paths: readonly string[];
+  readonly exclude?: readonly string[];
+}
+
+export const STATIC_ROW_ABSENCES: readonly StaticRowAbsence[] = [
+  {
+    rows: ["6.12-2", "7.5-1a", "AS-23a"],
+    claim: "no product source mentions `grantors`",
+    pattern: "grantors",
+    paths: ["packages/core/src", "packages/server/src"],
+  },
+  {
+    rows: ["AS-48a", "AS-48b", "AS-48c", "AS-48d", "5.R942-1", "5.R942-2", "5.R942-3a", "5.R942-3b", "5.R944-1", "5.R944-2"],
+    claim: "nothing outside the declaration library calls retrieveDeclaration or createPinnedDeclarationFetcher",
+    pattern: "retrieveDeclaration|createPinnedDeclarationFetcher",
+    paths: ["packages"],
+    exclude: ["packages/core/src/pdpp/declaration.ts", "packages/core/src/pdpp/declaration-node.ts", "packages/core/src/pdpp/declaration-pinned-fetch.ts", "packages/core/src/pdpp/index.ts", "packages/core/src/pdpp/index-node.ts"],
+  },
 ];
 
 /** The rows apply only to a build whose `packages/` tree is the one they cite; see `PDPP_VANA_TARGET_PACKAGES_TREE`. */
