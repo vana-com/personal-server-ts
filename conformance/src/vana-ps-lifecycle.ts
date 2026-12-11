@@ -23,7 +23,7 @@ import type {
   OwnerLifecycleFixture,
   PdppResponse,
 } from "@pdpp/conformance-suite";
-import { pdppRequest, ProductAnswer, requestCore, stop } from "@pdpp/conformance-suite";
+import { decidingRun, pdppRequest, ProductAnswer, requestCore, stop } from "@pdpp/conformance-suite";
 import { VanaPsAdapter, type VanaPsConfig } from "./vana-ps-adapter.ts";
 import { vanaOwnerHistory as vanaProgrammaticEndingHistory } from "./vana-ps-owner-history-ending.ts";
 import { launchVanaClockProcess, type VanaClockProcess } from "./vana-ps-clock-process.ts";
@@ -163,6 +163,19 @@ const DATA_ACCESS_TYPE = "https://pdpp.dev/data-access";
 /** The recovery detail's type (Core, grant lifecycle recovery; packages/core/src/pdpp/lifecycle.ts). */
 const LIFECYCLE_RECOVERY_TYPE = "https://pdpp.dev/grant-lifecycle";
 const DEFAULT_PURPOSE = "https://pdpp.dev/purpose/personal_analytics";
+
+/**
+ * The request a reply answered, as the suite records an exchange: the method, the URL on this server and the header
+ * names. The reply's own evidence carries the URL already masked for the report, which the suite cannot read back as
+ * a request, so a verdict citing it would show no exchange.
+ */
+function sentRequest(baseUrl: string, path: string, reply: PdppResponse) {
+  return {
+    method: reply.evidence.request.method,
+    url: new URL(path, baseUrl).href,
+    headerNames: Object.keys(reply.evidence.request.headers),
+  };
+}
 
 /** The owner's own reply when the server does not serve a review route; the suite decides what that means. */
 function answered(member: string, response: PdppResponse): PdppResponse {
@@ -648,12 +661,14 @@ function fixtureFor(
             authorization_details: details,
           }),
         });
-        const base = { status: opened.status, body: opened.json, request: opened.evidence.request };
+        const base = { status: opened.status, body: opened.json, request: sentRequest(process.baseUrl, "/pdpp/v1/authorize", opened) };
         const sessionId = object(opened.json).session_id;
         if (opened.status !== 201 || typeof sessionId !== "string" || !owner) return base;
         const session = encodeURIComponent(sessionId);
-        const reviewed = await pdppRequest(process.baseUrl, `/pdpp/v1/authorize/${session}/review`, { token: owner });
-        if (reviewed.status !== 200) return { status: reviewed.status, body: reviewed.json, request: reviewed.evidence.request };
+        const reviewPath = `/pdpp/v1/authorize/${session}/review`;
+        // The owner's review screen is what the recovery cases read their verdict from, so its read is the exchange they rest on.
+        const reviewed = await decidingRun(() => pdppRequest(process.baseUrl, reviewPath, { token: owner }));
+        if (reviewed.status !== 200) return { status: reviewed.status, body: reviewed.json, request: sentRequest(process.baseUrl, reviewPath, reviewed) };
         const recovery = object(object(reviewed.json).recovery);
         const rows = list(recovery.grants).flatMap((grant) => {
           const client = object(grant.client).client_id;
@@ -674,13 +689,14 @@ function fixtureFor(
           // statement is returned as served (packages/core/src/pdpp/lifecycle.ts, `recovery.statement`) for a reader.
           review: { grants: rows, ...recoveryProse(recovery.statement) },
           approve: async () => {
-            const approved = await pdppRequest(process.baseUrl, `/pdpp/v1/authorize/${session}/approve`, {
+            const approvePath = `/pdpp/v1/authorize/${session}/approve`;
+            const approved = await pdppRequest(process.baseUrl, approvePath, {
               method: "POST",
               token: owner,
               headers: JSON_BODY,
               body: JSON.stringify(typeof recovery.review_digest === "string" ? { review_digest: recovery.review_digest } : {}),
             });
-            return { status: approved.status, body: approved.json, request: approved.evidence.request };
+            return { status: approved.status, body: approved.json, request: sentRequest(process.baseUrl, approvePath, approved) };
           },
         };
       },
@@ -746,11 +762,12 @@ function fixtureFor(
       read: async (token, surface) => {
         if (surface !== "records")
           throw stop.control("lifecycleDeployment.introspectionProbe.read.signed-blob", "The server serves no signed-blob redirect");
-        const reply = await requestCore(process.baseUrl, `/v1/streams/${encodeURIComponent(stream.name)}/records`, {
+        const readPath = `/v1/streams/${encodeURIComponent(stream.name)}/records`;
+        const reply = await requestCore(process.baseUrl, readPath, {
           token,
           query: { limit: "1" },
         });
-        return { status: reply.status, request: reply.evidence.request, authorized: reply.status === 200 };
+        return { status: reply.status, request: sentRequest(process.baseUrl, `${readPath}?limit=1`, reply), authorized: reply.status === 200 };
       },
     },
     // The ordinary resource-server read, pinned to Core 0.1; a success must confirm that version.

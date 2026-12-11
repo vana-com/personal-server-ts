@@ -426,11 +426,13 @@ export interface BuildReviewInput {
  * chose (spec-core L1077-L1083). A value the declaration did not author is
  * absent rather than an empty string.
  */
-function chooseDisplayValues(
+export function chooseDisplayValues(
   snapshot: DeclarationSnapshot,
   streams: StreamGrant[],
   priority: string[],
   streamDescriptions: Record<string, string> | undefined,
+  /** False for streams the final review no longer shows: the source name belongs to the review, not to a stream. */
+  withSourceName = true,
 ): DisplayValueShown[] {
   const defaultLanguage = snapshot.display?.default_language;
   const shown: DisplayValueShown[] = [];
@@ -440,7 +442,8 @@ function chooseDisplayValues(
     if (!chosen || chosen.value.length === 0) return;
     shown.push({ id, ...chosen });
   };
-  add("display.name", snapshot.display?.name_map ?? snapshot.display?.name);
+  if (withSourceName)
+    add("display.name", snapshot.display?.name_map ?? snapshot.display?.name);
   for (const stream of streams) {
     const name = stream.name;
     const declared = snapshot.streams.find((d) => d.name === name);

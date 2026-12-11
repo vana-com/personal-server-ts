@@ -19,6 +19,8 @@
 #   --kit-patch FILE   a patch for the kit, committed in the scratch worktree so the build includes it
 #   --before DIR       an earlier run (its results.json, or its out/run directory) to compare the outcomes with
 #
+# PDPP_STATEMENTS_DIR=DIR (optional): a signed-statements directory (statements.json, trust-root.json, subject.json); it is
+# passed to run.sh as --statements-dir when it exists. Unset: the run is made without statements.
 # The server is built from the scratch kit's HEAD (PDPP_VANA_REF=self), not from suite.env's pin. After the run, the
 # commit the provenance names is compared with that HEAD; a difference voids the measurement.
 #
@@ -234,13 +236,18 @@ fi
 # ends or is signalled; it runs in the background so a signal here reaches the trap at once.
 cases_args=
 [[ "$full" == true ]] || cases_args=$group
+# Signed statements: when PDPP_STATEMENTS_DIR names a directory, run.sh screens them (--statements-dir), so a signed
+# slot reads "attested" instead of "made without --statements-dir". Unset or missing: the run is as before.
+statements_args=()
+[[ -z "${PDPP_STATEMENTS_DIR:-}" || ! -d "$PDPP_STATEMENTS_DIR" ]] || statements_args=(--statements-dir "$PDPP_STATEMENTS_DIR")
 start_epoch=$(date +%s)
 rc=0
 if [[ "$full" == true ]]; then
-  PDPP_VANA_REF=self bash "$kit_wt/conformance/run.sh" --suite "$suite_wt" --allow-unpinned --out "$out/run" 9>&- &
+  PDPP_VANA_REF=self bash "$kit_wt/conformance/run.sh" --suite "$suite_wt" --allow-unpinned --out "$out/run" \
+    ${statements_args[@]+"${statements_args[@]}"} 9>&- &
 else
   PDPP_VANA_REF=self bash "$kit_wt/conformance/run.sh" --suite "$suite_wt" --allow-unpinned --out "$out/run" \
-    --cases "$cases_args" 9>&- &
+    --cases "$cases_args" ${statements_args[@]+"${statements_args[@]}"} 9>&- &
 fi
 child=$!
 wait "$child" || rc=$?

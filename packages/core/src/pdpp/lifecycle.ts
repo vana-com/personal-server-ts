@@ -649,6 +649,20 @@ export class GrantLifecycleService {
           }
         }
       }
+      // L1825: a token this store does not know may belong to a grant whose history
+      // was lost, so while the history is not current the answer is the retryable
+      // one, not "invalid_token" (which would tell the client the credential is bad).
+      if (!credential && !disabled && !this.store.history.isCurrent()) {
+        return {
+          status: 503,
+          body: {
+            error: "temporarily_unavailable",
+            error_description:
+              "the authorization history cannot be established as current",
+          },
+          retryAfterSeconds: HISTORY_RETRY_AFTER_SECONDS,
+        };
+      }
       // L1736: unknown, malformed, another client's, or disabled → invalid_token.
       if (
         !credential ||

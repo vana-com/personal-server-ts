@@ -52,6 +52,8 @@ export interface PageObservation {
   } | null;
   /** The explanation the page gives for each stream's time bound, by stream. */
   readonly timeExplanations: Readonly<Record<string, string>>;
+  /** The label the page shows on each stream row of the choice step ("Optional" or "Required"), by stream. Absent when shown on no row. */
+  readonly streamNecessity?: Readonly<Record<string, string>>;
   /** The trust badge: its state and its text. */
   readonly trust: { readonly state: string | null; readonly text: string | null };
 }
@@ -468,6 +470,26 @@ function requesterLogo(html: string): string | undefined {
 }
 
 /**
+ * The policy and terms targets the page offers for the requester: the link's target when the page draws a link, or the
+ * value in the inert text the page draws instead when the value is not a web link (Core 1031 obligation 3). A target the
+ * page does not draw is absent.
+ */
+function requesterLegalTargets(html: string): { policy_uri?: string; tos_uri?: string } {
+  const target = (testid: string): string | undefined => {
+    const href = new RegExp(`<a\\b[^>]*\\bdata-testid="${testid}"[^>]*\\bhref="(?<href>[^"]*)"`, "u").exec(html)?.groups?.href;
+    if (href !== undefined) {
+      return pageText(href);
+    }
+    const inert = elementInnerHtml(html, `${testid}-unlinked`);
+    const value = inert === undefined ? undefined : /<bdi\b[^>]*>(?<value>[\s\S]*?)<\/bdi>/u.exec(inert)?.groups?.value;
+    return value === undefined ? undefined : pageText(value);
+  };
+  const policy = target("pdpp-client-policy");
+  const terms = target("pdpp-client-terms");
+  return { ...(policy === undefined ? {} : { policy_uri: policy }), ...(terms === undefined ? {} : { tos_uri: terms }) };
+}
+
+/**
  * The client's claims and the requester's metadata as the final review page shows them: the claims and who the page
  * attributes them to, and the four containers the page keeps apart (the claims' own unverified section, the declaration's
  * name, the selected fields, the purpose). A treatment is the page's own labelled container for that content, so two
@@ -477,7 +499,7 @@ export function presentationFromPage(html: string): Pick<AuthorizationReviewTerm
   const section = /<section\b[^>]*\bdata-category="client-claims"[^>]*>(?<body>[\s\S]*?)<\/section>/u.exec(html);
   const name = elementInnerHtml(html, "pdpp-requester-name");
   const logo = requesterLogo(html);
-  const clientDisplay = name ? { clientDisplay: { name: pageText(name), ...(logo ? { logo_uri: logo } : {}) } } : {};
+  const clientDisplay = name ? { clientDisplay: { name: pageText(name), ...(logo ? { logo_uri: logo } : {}), ...requesterLegalTargets(html) } } : {};
   if (!section?.groups?.body) {
     // A page that was read and shows no claims section shows no claims.
     return { ...clientDisplay, clientClaims: [] };

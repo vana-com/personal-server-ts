@@ -8,6 +8,7 @@ import { test, type TestContext } from "node:test";
 import { VanaPsAdapter } from "../src/vana-ps-adapter.ts";
 import type { ClockBootConfig } from "../src/vana-ps-clock-process.ts";
 import { openVanaOwnerLifecycle, vanaClockFixtures, vanaLifecycleDeployment } from "../src/vana-ps-lifecycle.ts";
+import { capturedExchanges } from "@pdpp/conformance-suite";
 import { stoppedWith } from "./stops.ts";
 
 test("the lifecycle deployment declares its surfaces and refuses to open without a disposable boot", () => {
@@ -218,4 +219,17 @@ test("reports a boot TTL only after a matching observed issuance", async (t) => 
   setInspectedLifetime(20);
   assert.ok(await fixture.issue({}));
   assert.equal(fixture.lifetimes?.accessTokenSeconds, undefined);
+});
+
+test("the records read the introspection probe makes is a recorded request a verdict can cite", async (t) => {
+  const { fixture } = await fakeLifetimeFixture(t);
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = (async () => new Response("{}", { status: 200, headers: { "content-type": "application/json", "PDPP-Version": "0.1" } })) as typeof fetch;
+  t.after(() => {
+    globalThis.fetch = realFetch;
+  });
+  const read = await fixture.introspectionProbe?.read("token", "records");
+  assert.equal(read?.request?.method, "GET");
+  assert.equal(read?.request?.url, "http://127.0.0.1:1/v1/streams/s/records?limit=1");
+  assert.equal(capturedExchanges(read).length, 1);
 });
