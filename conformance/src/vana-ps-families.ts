@@ -645,6 +645,19 @@ const lockedReviews = new WeakMap<object, readonly LockedField[]>();
 const ownerPageReviews = new WeakMap<AuthorizationReview, PageReview>();
 
 /**
+ * The labels the owner's page showed on its choice step before any choice, read from the page's stream rows. Undefined when
+ * the review did not come from the page, or the page shows no label; the suite then reads the case as not run.
+ */
+function preChoiceLabels(review: AuthorizationReview): NonNullable<SelectionSubmission["streamChoices"]> | undefined {
+  const page = ownerPageReviews.get(review)?.observed;
+  if (!page?.streamNecessity || !page.language) return undefined;
+  return {
+    language: page.language,
+    labels: Object.entries(page.streamNecessity).map(([stream, text]) => ({ stream, text })),
+  };
+}
+
+/**
  * What the owner's page approved, when that is a different review from the one the kit read before the owner's choice.
  * The page fetches the review for the owner's narrowed choice when the owner decides, and sends that review's digest in its
  * approval (ApprovalPageCapture.decisionDigest). Terms and revision read from the review the page fetched for that digest are
@@ -1729,8 +1742,12 @@ export function vanaSelectionFixture(
             };
             return { review: out };
           };
+        // The choice step before the owner chooses, as the page shows it: the labels a case reads for the optional stream.
+        const preChoice = await ownerReview(config, http, sessions)(reviewLocation(config, sessionId)).catch(() => null);
+        const streamChoices = preChoice ? preChoiceLabels(preChoice) : undefined;
         return {
           outcome,
+          ...(streamChoices ? { streamChoices } : {}),
           choose: chooseWith(false) as NonNullable<SelectionSubmission["choose"]>,
           chooseOrLocked: chooseWith(true),
           chooseRouted: chooseWith(false, true),
