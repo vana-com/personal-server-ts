@@ -45,6 +45,7 @@ import { withClientReferenceLegs } from "./vana-fan-f07.ts";
 import { VANA_SEED_SOURCE_ID, vanaSeedFixtures, vanaSeedKit } from "./vana-ps-seed-fixtures.ts";
 import { vanaProjectionMeaningFixture, withMinimumRefusal } from "./vana-ps-selection-s4.ts";
 import { vanaDisposableTarget } from "./vana-ps-disposable.ts";
+import { vanaSecondOwnerServer } from "./vana-ps-second-owner.ts";
 import { vanaViewHooks } from "./vana-ps-views.ts";
 import { vanaW5IntroFixture } from "./vana-w5-intro.ts";
 import type { VanaIdentityClients } from "./vana-registry-identity.ts";
@@ -206,6 +207,12 @@ export function createVanaTarget(configPath: string, env: NodeJS.ProcessEnv = pr
           ...(typeof otherClientId === "string" && otherClientId ? { otherClientId } : {}),
         })
       : undefined;
+  // A throwaway server run for a case that needs a different owner's credential (vana-ps-disposable.ts names them):
+  // the Personal Server has one owner, so that owner is a second server (vana-ps-second-owner.ts).
+  const secondOwnerBoot = env.PDPP_VANA_SECOND_OWNER_BOOT;
+  const secondOwner = secondOwnerBoot
+    ? vanaSecondOwnerServer({ bootPath: secondOwnerBoot, ...(config.operatorToken ? { operatorToken: config.operatorToken } : {}) })
+    : undefined;
   const b3Families = withB3Authorization(
     families,
     vanaB3Authorization({
@@ -346,8 +353,15 @@ export function createVanaTarget(configPath: string, env: NodeJS.ProcessEnv = pr
         ...vanaP3Inapplicable,
       ],
     },
+    ...(secondOwner
+      ? {
+          foreignSubjectOwnerToken: async () => (await secondOwner.open())?.token ?? null,
+          foreignSubjectRecordIds: async (streamName: string) => (await (await secondOwner.open())?.recordIds(streamName)) ?? null,
+        }
+      : {}),
     teardown: async () => {
       try {
+        await secondOwner?.close();
         await clocks?.close();
       } finally {
         try {
