@@ -330,10 +330,10 @@ export async function createPdppAuthDeps(
         ? {
             client_id: registered.clientId,
             redirect_uris: registered.redirectUris,
+            ...(identity && { identity }),
             ...(registered.clientSecret !== undefined && {
               client_secret: registered.clientSecret,
             }),
-            ...(identity && { identity }),
           }
         : null;
     },
