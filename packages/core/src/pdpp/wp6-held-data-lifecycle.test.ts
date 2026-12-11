@@ -2512,7 +2512,9 @@ describe("owner durability statement (AS item 44)", () => {
     expect(text).toMatch(/anchor file outside the database/);
     expect(text).toMatch(/fails closed/);
     expect(text).toMatch(/one disk/);
-    expect(text).toMatch(/does not claim that any record survives loss of that disk/);
+    expect(text).toMatch(
+      /does not claim that any record survives loss of that disk/,
+    );
     expect(text).toMatch(/not detected/);
     expect(text).toMatch(/revive revoked grants/);
     expect(text).toMatch(/consumed single_use/);
@@ -2532,5 +2534,93 @@ describe("owner durability statement (AS item 44)", () => {
     expect(affected.grants[0].durability_statement).toEqual(
       DURABILITY_STATEMENT,
     );
+  });
+});
+
+describe("confidential client — several grants in one lifecycle query", () => {
+  // The HTTP layer passes the client id only after the token endpoint's
+  // client authentication succeeded; these cases pin what the service
+  // does with that authenticated client.
+  function confidentialCall(fields: Record<string, string | string[]>) {
+    const params = new Map<string, string[]>();
+    for (const [k, v] of Object.entries(fields))
+      params.set(k, Array.isArray(v) ? v : [v]);
+    return lifecycle.handleLifecycleRequest(params, CLIENT);
+  }
+
+  it("answers one entry per requested grant_id, in request order, with no token", () => {
+    const a = issued();
+    const b = issued();
+    const r = confidentialCall({
+      grant_id: [b.grant.grant_id, a.grant.grant_id, b.grant.grant_id],
+    });
+    expect(r.status).toBe(200);
+    if (r.status !== 200) throw new Error("unreachable");
+    expect(r.body.grants.map((g) => g.grant_id)).toEqual([
+      b.grant.grant_id,
+      a.grant.grant_id,
+      b.grant.grant_id,
+    ]);
+    for (const entry of r.body.grants)
+      expect(entry).toMatchObject({
+        read_state: "active",
+        held_data: "permitted",
+      });
+  });
+
+  it("gives an unknown id and another client's id the same per-grant error", () => {
+    const mine = issued();
+    const theirs = issued("continuous", {}, OTHER_CLIENT);
+    const r = confidentialCall({
+      grant_id: [
+        "grt_does_not_exist",
+        theirs.grant.grant_id,
+        mine.grant.grant_id,
+      ],
+    });
+    expect(r.status).toBe(200);
+    if (r.status !== 200) throw new Error("unreachable");
+    expect(r.body.grants[0]).toEqual({
+      grant_id: "grt_does_not_exist",
+      error: "invalid_grant",
+    });
+    expect(r.body.grants[1]).toEqual({
+      grant_id: theirs.grant.grant_id,
+      error: "invalid_grant",
+    });
+    expect(r.body.grants[2]).toMatchObject({ read_state: "active" });
+  });
+
+  it("still names exactly one grant on a write, and a single write succeeds", () => {
+    const a = issued();
+    const b = issued();
+    const multi = confidentialCall({
+      grant_id: [a.grant.grant_id, b.grant.grant_id],
+      pdpp_disposition: "delete",
+    });
+    expect(multi.status).toBe(400);
+    const single = confidentialCall({
+      grant_id: a.grant.grant_id,
+      pdpp_disposition: "delete",
+    });
+    expect(single.status).toBe(200);
+    if (single.status !== 200) throw new Error("unreachable");
+    expect(single.body.grants[0]).toMatchObject({
+      grant_id: a.grant.grant_id,
+      held_data: "erase",
+    });
+  });
+
+  it("refuses a write naming another client's grant as invalid_grant", () => {
+    const theirs = issued("continuous", {}, OTHER_CLIENT);
+    const r = confidentialCall({
+      grant_id: theirs.grant.grant_id,
+      pdpp_disposition: "delete",
+    });
+    expect(r.status).toBe(200);
+    if (r.status !== 200) throw new Error("unreachable");
+    expect(r.body.grants).toEqual([
+      { grant_id: theirs.grant.grant_id, error: "invalid_grant" },
+    ]);
   });
 });
