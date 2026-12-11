@@ -38,6 +38,15 @@ interface BadStoreProcess {
     whileStopped: (stateDir: string) => Promise<void>
   ): Promise<{ readonly started: boolean; readonly window: { readonly from: number; readonly to: number } }>;
   readonly operatorLog: Pick<OperatorLog, "between">;
+  /** Where the server answers; the authorization server's metadata is asked for here. */
+  readonly baseUrl: string;
+}
+
+/** Whether the server publishes its authorization server metadata, which it does only when it took its authorization state. */
+async function servesAuthorizationServer(baseUrl: string): Promise<boolean> {
+  const answer = await fetch(`${baseUrl}/.well-known/oauth-authorization-server/pdpp/v1`);
+  await answer.arrayBuffer();
+  return answer.status === 200;
 }
 
 /** The kind of state the suite asks the target to load. */
@@ -87,9 +96,13 @@ export function badStoreLoader(
       return (await process.restartMayRefuse(replaceWithEmptyStore)).started;
     }
     const { started, window } = await process.restartMayRefuse(async (stateDir) => damage(stateDir, requested));
-    if (started) return true;
     const log = process.operatorLog.between(window.from, window.to + 1000);
     const diagnostic = PRODUCT_DIAGNOSTIC.exec(log)?.[0];
+    if (started) {
+      // The product can refuse the state and keep its process running with the authorization server left out. That is a
+      // refusal to serve, read from the product's own diagnostic and from the authorization server not answering.
+      return diagnostic !== undefined && !(await servesAuthorizationServer(process.baseUrl)) ? { refusedToServe: true, diagnostic } : true;
+    }
     if (!diagnostic) {
       throw new Error("The server ended before it was ready, but its operator log gave no diagnostic about the persisted state");
     }

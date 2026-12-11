@@ -9,21 +9,36 @@ import assert from "node:assert/strict";
 import { mkdtemp, readdir, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { badStoreLoader } from "../src/vana-ps-bad-store.ts";
 
 const DIAGNOSTIC = "Persisted PDPP authorization state is version 999, which this build cannot validate (supports 2).";
 
-async function server(options: { starts: boolean; log: string }) {
+/** A loopback server that answers the authorization server metadata request with one status. */
+async function metadata(status: number): Promise<{ baseUrl: string; close: () => void }> {
+  const http = createServer((_request, response) => {
+    response.statusCode = status;
+    response.end("{}");
+  });
+  await new Promise<void>((resolve) => http.listen(0, "127.0.0.1", resolve));
+  http.unref();
+  return { baseUrl: `http://127.0.0.1:${(http.address() as AddressInfo).port}`, close: () => http.close() };
+}
+
+async function server(options: { starts: boolean; log: string; metadataStatus?: number }) {
   const dir = await mkdtemp(join(tmpdir(), "pdpp-bad-store-test-"));
   const db = new DatabaseSync(join(dir, "pdpp-auth.db"));
   db.exec("CREATE TABLE pdpp_state_meta (id INTEGER PRIMARY KEY CHECK (id = 1), version INTEGER NOT NULL); INSERT INTO pdpp_state_meta VALUES (1, 2);");
   db.close();
   await writeFile(join(dir, "pdpp-auth.db.history-anchor.json"), "{}");
   await writeFile(join(dir, "index.db"), "records");
+  const answers = await metadata(options.metadataStatus ?? 200);
   return {
     dir,
+    close: answers.close,
     version: () => {
       const reader = new DatabaseSync(join(dir, "pdpp-auth.db"));
       try {
@@ -33,6 +48,7 @@ async function server(options: { starts: boolean; log: string }) {
       }
     },
     process: {
+      baseUrl: answers.baseUrl,
       operatorLog: { between: () => options.log },
       restartMayRefuse: async (whileStopped: (stateDir: string) => Promise<void>) => {
         await whileStopped(dir);
@@ -59,6 +75,18 @@ test("a malformed shape puts text where the version belongs", async () => {
 test("a server that comes up on the damaged store has accepted it", async () => {
   const fake = await server({ starts: true, log: "" });
   assert.equal(await badStoreLoader(fake.process)({ version: "unsupported", grants: [] }), true);
+});
+
+test("a server that keeps running without its authorization server and logs the diagnostic has refused the state", async () => {
+  const fake = await server({ starts: true, log: `Error: ${DIAGNOSTIC}`, metadataStatus: 404 });
+  assert.deepEqual(await badStoreLoader(fake.process)({ version: "unsupported", grants: [] }), { refusedToServe: true, diagnostic: DIAGNOSTIC });
+  fake.close();
+});
+
+test("a diagnostic in the log does not count as a refusal while the authorization server answers", async () => {
+  const fake = await server({ starts: true, log: `Error: ${DIAGNOSTIC}`, metadataStatus: 200 });
+  assert.equal(await badStoreLoader(fake.process)({ version: "unsupported", grants: [] }), true);
+  fake.close();
 });
 
 test("an end with no diagnostic about the state is not a refusal", async () => {
