@@ -4,7 +4,7 @@
 // Sign the operator's statements for one run, with a key that stays on this machine, and check them with the suite's own
 // screening. Run it through conformance/sign-statements.sh. Needs Node 22.18 or later: it imports the suite's TypeScript.
 //
-//   conformance/sign-statements.sh --run RUNDIR [--run RUNDIR ...] [--dry-run]
+//   conformance/sign-statements.sh --run RUNDIR [--run RUNDIR ...] [--dry-run] [--accept-all]
 //       [--suite DIR] [--slots DIR] [--out DIR] [--config-dir DIR] [--key FILE] [--days N]
 //       [--party-id ID --signer-name NAME --signer-title TITLE --signer-org ORG]
 //
@@ -22,6 +22,14 @@
 //
 // Review. Each `ready` statement is shown one at a time: its Core sentence, its text and its evidence pointer. a accepts,
 // s skips, q quits and signs nothing. After the last one you confirm once more. Only the accepted ones are signed.
+//
+// --accept-all skips the per-item prompts (and the "re-sign all / review each" prompt) for statements and declaration items: use it
+// after reading the document that lists them. The signer details and the one final [y]/[n] stay. Running the same command again with
+// --accept-all is the re-sign (for new pins, or to renew), and signs the same full set again.
+//
+// --run takes a run dir (RUNDIR/subject-pins.json), RUNDIR/run, or a top-level pair run dir PAIR (for example
+// ~/.tmp/vana-lead-1209/pairwf-12111811): then it reads the shard runs PAIR-s0/run, PAIR-s1/run, ... (siblings of PAIR, not children),
+// refuses if their subject pins disagree, and signs for the common pins.
 //
 // Outputs (DIR = --out, default <config-dir>/signed): statements.json, subject.json, trust-root.json, subject-pins.json,
 // assessment.screened.json (the run's report screened with these statements). Pass DIR to `run.sh --statements-dir`.
@@ -58,7 +66,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 
@@ -212,7 +220,7 @@ export function checkDeclarations({ items, subject, trustRoot, pins, now }) {
 /** The --verify-declarations command: JSON on stdout, reasons on stderr. Exit 0 always, so a tally reads only the JSON. */
 function verifyDeclarationsCommand({ options, out, err }) {
   const signedDir = resolve(options["verify-declarations"]);
-  const runDirs = (options.run ?? []).map((dir) => resolve(dir));
+  const runDirs = expandRunDirs((options.run ?? []).map((dir) => resolve(dir)));
   if (runDirs.length === 0) throw new UsageError("--verify-declarations needs --run RUNDIR.");
   const { pins } = readPins(runDirs);
   const file = join(signedDir, "declarations.json");
@@ -442,6 +450,26 @@ function readySlots(slotsDir) {
   return { slots: [...merged.values()], notReady };
 }
 
+/**
+ * One --run value as the run dirs it means. A run dir (has subject-pins.json) is itself; DIR/run is that run's dir; and a top-level
+ * pair run dir DIR (for example .../pairwf-12111811) means its shard runs, the sibling dirs DIR-s0/run, DIR-s1/run, ... A shard dir
+ * is a sibling of DIR, not a child. Anything else is returned unchanged, so readPins names the missing file.
+ */
+function expandRunDir(dir) {
+  if (existsSync(join(dir, "subject-pins.json"))) return [dir];
+  if (existsSync(join(dir, "run", "subject-pins.json"))) return [join(dir, "run")];
+  const parent = dirname(dir);
+  const prefix = `${basename(dir)}-s`;
+  const shards = existsSync(parent)
+    ? readdirSync(parent)
+        .filter((name) => name.startsWith(prefix) && /^\d+$/u.test(name.slice(prefix.length)) && existsSync(join(parent, name, "run")))
+        .sort((a, b) => Number(a.slice(prefix.length)) - Number(b.slice(prefix.length)))
+    : [];
+  return shards.length === 0 ? [dir] : shards.map((name) => join(parent, name, "run"));
+}
+
+const expandRunDirs = (dirs) => dirs.flatMap(expandRunDir);
+
 /** The pins every run wrote; several runs (shards) must agree. */
 function readPins(runDirs) {
   const allPins = runDirs.map((dir) => {
@@ -492,6 +520,7 @@ export async function main(argv, io = {}) {
       days: { type: "string" },
       now: { type: "string" },
       "dry-run": { type: "boolean" },
+      "accept-all": { type: "boolean" },
       "party-id": { type: "string" },
       "signer-name": { type: "string" },
       "signer-title": { type: "string" },
@@ -499,7 +528,8 @@ export async function main(argv, io = {}) {
     },
   });
   const dryRun = options["dry-run"] === true;
-  const runDirs = (options.run ?? []).map((dir) => resolve(dir));
+  const acceptAll = options["accept-all"] === true;
+  const runDirs = expandRunDirs((options.run ?? []).map((dir) => resolve(dir)));
   if (runDirs.length === 0) throw new UsageError("Need --run RUNDIR (a run written by conformance/run.sh).");
   const days = Number(options.days ?? "90");
   if (!(days > 0 && days <= 365)) throw new UsageError("--days must be above 0 and at most 365.");
@@ -585,10 +615,23 @@ export async function main(argv, io = {}) {
     }
     let toReview = slots;
     let declarationsToReview = declarations;
-    if (dryRun) {
+    if (dryRun || acceptAll) {
       accepted.push(...slots);
       acceptedDeclarations.push(...declarations);
       resigned = unchanged.length + unchangedDeclarations.length;
+      if (!dryRun) {
+        out.write(
+          `\n--accept-all: ${slots.length} statement(s) and ${declarations.length} declaration item(s) are accepted without a per-item prompt.\n` +
+            `${accepted.length} statement(s) accepted: ${accepted.flatMap(({ requirementIds }) => requirementIds).join(", ") || "none"}\n` +
+            `${acceptedDeclarations.length} declaration item(s) accepted: ${acceptedDeclarations.map(({ feature }) => feature).join(", ") || "none"}\n` +
+            `${resigned > 0 ? `${resigned} of them are unchanged items re-signed for the new pins.\n` : ""}` +
+            `You sign as ${identity.signer} for ${identity.partyId}, for these pins, ${days} days.\n`,
+        );
+        if ((await keyboard.key("Sign them? [y] yes  [n] no: ", ["y", "n"])) !== "y") {
+          out.write("Nothing was signed.\n");
+          return 0;
+        }
+      }
     } else {
       if (unchanged.length + unchangedDeclarations.length > 0) {
         const choice = await keyboard.key("  [a] re-sign all of these  [r] review each one  [q] quit and sign nothing: ", ["a", "r", "q"]);
