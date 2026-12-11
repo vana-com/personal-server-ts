@@ -148,6 +148,8 @@ export const DISPOSABLE_HISTORY_LOSS_CASES: ReadonlySet<string> = new Set([
   "RS-20b/unexpired-sync-horizons-and-controlled-history-loss",
   "RS-23/missing-reference-history-expires-the-original-checkpoint",
   "4.4-7/unavailable-history-refuses-the-original-checkpoint",
+  "RS-7/expired-sync-cursor-reported-as-gone",
+  "8.L2430a/expired-checkpoint-error-envelope",
 ]);
 
 /**
