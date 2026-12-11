@@ -450,8 +450,25 @@ function jsonEqual(a: unknown, b: unknown): boolean {
   return aKeys.every((k) => jsonEqual(ao[k], bo[k]));
 }
 
+// Only this importer accepts legacy stored connector rows. Do not use this
+// conversion at the public record-write interface.
+function normalizeLegacyKeyFields(
+  data: Record<string, unknown>,
+  fields: readonly string[],
+): Record<string, unknown> {
+  let normalized = data;
+  for (const field of fields) {
+    const value = data[field];
+    if (typeof value !== "number" || !Number.isFinite(value)) continue;
+    if (normalized === data) normalized = { ...data };
+    normalized[field] = String(value);
+  }
+  return normalized;
+}
+
 export function createPdppImporter(deps: PdppImporterDeps): PdppImporter {
   const { store, logger } = deps;
+  const legacyKeyNotices = new Set<string>();
 
   const bySourceId = new Map<string, RetainedDeclaration>();
   for (const declaration of deps.declarations) {
@@ -582,6 +599,16 @@ export function createPdppImporter(deps: PdppImporterDeps): PdppImporter {
       return reject("malformed_metadata", "envelope data is not an object");
     }
     const payload = stripMetadata(envelope.data);
+    const legacyTombstone =
+      meta.record.op === "delete" && Object.keys(payload).length === 0;
+    const inputData = legacyTombstone
+      ? Object.fromEntries(
+          declaredStream.primaryKey.map((field) => [
+            field,
+            meta.record.key[field],
+          ]),
+        )
+      : payload;
 
     // `record.key` is the producer's claim about identity; the payload is the
     // record. They must agree, or the record would be stored under a key that
@@ -591,7 +618,7 @@ export function createPdppImporter(deps: PdppImporterDeps): PdppImporter {
     let keyFromClaim: string;
     try {
       keyFromData = computeRecordKeyFromData(
-        payload,
+        inputData,
         declaredStream.primaryKey,
       );
       keyFromClaim = computeRecordKeyFromData(
@@ -608,6 +635,10 @@ export function createPdppImporter(deps: PdppImporterDeps): PdppImporter {
       );
     }
 
+    const normalized = normalizeLegacyKeyFields(
+      inputData,
+      declaredStream.primaryKey,
+    );
     // Idempotency. `ingestBatch` allocates a NEW version on every accepted
     // mutable_state upsert, so an unconditional re-ingest would bump the
     // version and publish a `changes_since` entry every time the sync worker
@@ -626,7 +657,11 @@ export function createPdppImporter(deps: PdppImporterDeps): PdppImporter {
       }
       return (
         !!existing &&
-        jsonEqual(existing.data, payload) &&
+        isRecord(existing.data) &&
+        jsonEqual(
+          normalizeLegacyKeyFields(existing.data, declaredStream.primaryKey),
+          normalized,
+        ) &&
         existing.emittedAt === envelope.collectedAt
       );
     };
@@ -644,7 +679,9 @@ export function createPdppImporter(deps: PdppImporterDeps): PdppImporter {
     // in an array would produce `["235680975"]` where the data yields
     // `235680975` — a key/data mismatch the store rejects, on every record of
     // every single-key stream.
-    const components = declaredStream.primaryKey.map((f) => String(payload[f]));
+    const components = declaredStream.primaryKey.map((f) =>
+      String(normalized[f]),
+    );
     const input: PdppRecordEnvelopeInput = {
       instance,
       stream: meta.stream.name,
@@ -656,7 +693,7 @@ export function createPdppImporter(deps: PdppImporterDeps): PdppImporter {
           ? Object.fromEntries(
               declaredStream.primaryKey.map((f, i) => [f, components[i]]),
             )
-          : payload,
+          : normalized,
       emitted_at: envelope.collectedAt,
       op: meta.record.op,
     };
@@ -727,6 +764,30 @@ export function createPdppImporter(deps: PdppImporterDeps): PdppImporter {
         stream: meta.stream.name,
         recordKey: keyFromData,
       };
+    }
+
+    if (legacyTombstone || normalized !== inputData) {
+      const run = meta.run?.id;
+      const noticeKey = JSON.stringify([
+        meta.sourceId,
+        meta.stream.name,
+        run ?? null,
+      ]);
+      if (!legacyKeyNotices.has(noticeKey)) {
+        if (legacyKeyNotices.size >= 1024) {
+          const oldest = legacyKeyNotices.values().next().value;
+          if (oldest !== undefined) legacyKeyNotices.delete(oldest);
+        }
+        legacyKeyNotices.add(noticeKey);
+        logger.info(
+          {
+            stream: meta.stream.name,
+            sourceId: meta.sourceId,
+            ...(run && { runId: run }),
+          },
+          "Normalized a legacy connector record key on canonical import",
+        );
+      }
     }
 
     logger.info(

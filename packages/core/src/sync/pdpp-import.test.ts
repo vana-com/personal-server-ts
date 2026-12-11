@@ -342,6 +342,158 @@ describe("createPdppImporter", () => {
     expect(stored?.version).toBe(1);
   });
 
+  it("normalizes a legacy numeric key and keeps updates and key-only deletes on the same row", async () => {
+    const { importer, store } = setup();
+    const original = envelope({ recordKey: { id: 37 } });
+    const originalData = original.data as Record<string, unknown>;
+    const numeric = { ...original, data: { ...originalData, id: 37 } };
+    expect(await importer.importEnvelope(numeric)).toMatchObject({
+      status: "imported",
+      recordKey: "37",
+    });
+    expect(store.getRecord(INSTANCE, "profile", "37")?.data).toMatchObject({
+      id: "37",
+    });
+    expect((await importer.importEnvelope(numeric)).status).toBe("unchanged");
+
+    const updated = {
+      ...numeric,
+      collectedAt: "2026-09-18T10:00:00.000Z",
+      data: { ...numeric.data, username: "updated_profile" },
+    };
+    expect((await importer.importEnvelope(updated)).status).toBe("imported");
+    expect(store.getRecord(INSTANCE, "profile", "37")?.data).toMatchObject({
+      id: "37",
+      username: "updated_profile",
+    });
+
+    const deletion = envelope({
+      op: "delete",
+      recordKey: { id: 37 },
+      collectedAt: "2026-09-19T10:00:00.000Z",
+    });
+    const deletionData = deletion.data as Record<string, unknown>;
+    expect(
+      await importer.importEnvelope({
+        ...deletion,
+        data: { $pdpp: deletionData.$pdpp },
+      }),
+    ).toMatchObject({ status: "imported", recordKey: "37" });
+    expect(store.getRecord(INSTANCE, "profile", "37")).toBeUndefined();
+  });
+
+  it("does not reinterpret an incomplete record as a key-only legacy tombstone", async () => {
+    const { importer } = setup();
+    const deletion = envelope({ op: "delete", recordKey: { id: "37" } });
+    const data = deletion.data as Record<string, unknown>;
+    expect(
+      await importer.importEnvelope({
+        ...deletion,
+        data: { username: "incomplete", $pdpp: data.$pdpp },
+      }),
+    ).toMatchObject({ status: "rejected" });
+  });
+
+  it("leaves standard store admission strict for both legacy shapes", () => {
+    const { store } = setup();
+    const result = store.ingestBatch(
+      [
+        {
+          instance: INSTANCE,
+          stream: "profile",
+          key: "37",
+          data: { id: 37 },
+          emitted_at: COLLECTED_AT,
+        },
+        {
+          instance: INSTANCE,
+          stream: "profile",
+          key: "37",
+          data: null,
+          emitted_at: COLLECTED_AT,
+          op: "delete",
+        },
+      ],
+      () => "mutable_state",
+      () => ["id"],
+    );
+    expect(result.accepted).toBe(0);
+    expect(result.rejected).toHaveLength(2);
+  });
+
+  it("updates an already stored numeric identity without forking its key", async () => {
+    const origin = createMemoryRecordStore();
+    origin.ingestBatch(
+      [
+        {
+          instance: INSTANCE,
+          stream: "profile",
+          key: "37",
+          data: {
+            id: "37",
+            username: "callumflack",
+            full_name: "Callum Flack",
+          },
+          emitted_at: COLLECTED_AT,
+        },
+      ],
+      () => "mutable_state",
+      () => ["id"],
+    );
+    const snapshot = origin.snapshot();
+    const store = createMemoryRecordStore({
+      ...snapshot,
+      history: snapshot.history.map((entry) =>
+        entry.row.deleted
+          ? entry
+          : {
+              ...entry,
+              row: {
+                ...entry.row,
+                data: {
+                  id: 37,
+                  username: "callumflack",
+                  full_name: "Callum Flack",
+                },
+              },
+            },
+      ),
+    });
+    const importer = createPdppImporter({
+      legacyWriteSeal: fixedLegacyWriteSeal("unswitched"),
+      store,
+      declarations: [RETAINED],
+      instanceFor: (sourceId) =>
+        sourceId === SOURCE_ID ? INSTANCE : undefined,
+      logger: silentLogger(),
+    });
+    expect(store.getRecord(INSTANCE, "profile", "37")?.data).toMatchObject({
+      id: 37,
+    });
+
+    const fixture = envelope({
+      recordKey: { id: 37 },
+      collectedAt: COLLECTED_AT,
+    });
+    const data = { ...(fixture.data as Record<string, unknown>), id: 37 };
+    expect((await importer.importEnvelope({ ...fixture, data })).status).toBe(
+      "unchanged",
+    );
+    expect(store.getRecord(INSTANCE, "profile", "37")?.version).toBe(1);
+
+    expect(
+      await importer.importEnvelope({
+        ...fixture,
+        collectedAt: "2026-09-18T10:00:00.000Z",
+        data: { ...data, username: "updated" },
+      }),
+    ).toMatchObject({ status: "imported", recordKey: "37" });
+    expect(store.getRecord(INSTANCE, "profile", "37")).toMatchObject({
+      data: { id: "37", username: "updated" },
+      version: 2,
+    });
+  });
+
   it("accepts a bare-hex digest as readily as the prefixed form", async () => {
     const { importer } = setup();
     const outcome = await importer.importEnvelope(
