@@ -191,15 +191,53 @@ describe("legacy declaration views at admission", () => {
     primary_key: ["id"],
   };
 
-  it("rejects the source-wide fallback when a stream cannot resolve a field", () => {
+  it("rejects a source-wide view naming a field no stream declares", () => {
     const parsed = parseDeclaration(
       flat(
         [stream, { ...stream, name: "notes", fields: ["id"] }],
-        [{ id: "summary", fields: ["title"] }],
+        [{ id: "summary", fields: ["id", "subtitle"] }],
       ),
       SOURCE_ID,
     );
     if (parsed.ok) throw Error("an invalid source view was admitted");
+    expect(parsed.failure.code).toBe("invalid_document");
+    expect(parsed.failure.message).toContain(
+      "view 'summary' names fields no stream declares: subtitle",
+    );
+  });
+
+  it("accepts a source-wide view that applies to each stream through the fields it declares", () => {
+    // `notes` lacks `title`; consent and owner metadata apply `summary` to it
+    // as just the fields it declares, so the owner is never asked for one it
+    // cannot provide. This is the shape multi-stream connectors publish.
+    const parsed = parseDeclaration(
+      flat(
+        [stream, { ...stream, name: "notes", fields: ["id"] }],
+        [{ id: "summary", fields: ["id", "title"] }],
+      ),
+      SOURCE_ID,
+    );
+    if (!parsed.ok) throw Error(parsed.failure.message);
+    expect(parsed.snapshot.views?.[0]).toMatchObject({
+      id: "summary",
+      fields: ["id", "title"],
+    });
+  });
+
+  it("still rejects a stream-local view naming a field its stream does not declare", () => {
+    const parsed = parseDeclaration(
+      flat([
+        stream,
+        {
+          ...stream,
+          name: "notes",
+          fields: ["id"],
+          views: [{ id: "summary", fields: ["title"] }],
+        },
+      ]),
+      SOURCE_ID,
+    );
+    if (parsed.ok) throw Error("an invalid local view was admitted");
     expect(parsed.failure.code).toBe("invalid_document");
     expect(parsed.failure.message).toContain("stream 'notes' view 'summary'");
   });

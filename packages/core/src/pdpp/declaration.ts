@@ -1109,15 +1109,11 @@ export function parseDeclaration(
     // document and the flat shape's field list, so one check covers both.
     // Only views readDeclaredViews would keep (usable id/name and a string
     // field list) are checked; unusable entries stay dropped as before.
+    // Source-level views are checked once, against the whole source, after
+    // this loop: each applies to a stream through the fields that stream
+    // declares (expandedRequestFields, stream-declarations.ts).
     const declaredViews = readDeclaredViews(s.views)?.views ?? [];
-    const resolvedNames = new Set(declaredViews.map((view) => view.name));
-    const reachableSourceViews = sourceViews.filter((view) => {
-      const names = view.id === undefined ? [view.name] : [view.name, view.id];
-      const reachable = names.some((name) => !resolvedNames.has(name));
-      for (const name of names) resolvedNames.add(name);
-      return reachable;
-    });
-    for (const view of [...declaredViews, ...reachableSourceViews]) {
+    for (const view of declaredViews) {
       const undeclared = view.fields.filter((f) => !fields.includes(f));
       if (undeclared.length > 0) {
         return {
@@ -1264,6 +1260,27 @@ export function parseDeclaration(
         ? { relationships: s.relationships as unknown[] }
         : {}),
     });
+  }
+
+  // A source-level view is a legacy fallback that applies to each stream
+  // through the fields that stream declares: consent expands it per stream
+  // (selection.ts expandedRequestFields) and owner metadata filters it per
+  // stream (stream-declarations.ts). A stream lacking some of its fields is
+  // therefore not an error, but a view naming a field that no stream of the
+  // source declares can never be received, so the declaration is refused
+  // rather than letting consent be built around a field that does not exist.
+  const sourceFields = new Set(streams.flatMap((stream) => stream.fields));
+  for (const view of sourceViews) {
+    const undeclared = view.fields.filter((f) => !sourceFields.has(f));
+    if (undeclared.length > 0) {
+      return {
+        ok: false,
+        failure: {
+          code: "invalid_document",
+          message: `view '${view.name}' names fields no stream declares: ${undeclared.join(", ")}`,
+        },
+      };
+    }
   }
 
   // §6: a preset naming the same stream twice makes the declaration invalid.
