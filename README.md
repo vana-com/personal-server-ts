@@ -69,7 +69,8 @@ The server reads `${PERSONAL_SERVER_ROOT_PATH:-~/personal-server}/config.json` o
 Set `"pretty": true` for human-readable logs during development.
 
 Set `pdpp.accessTokenTtlSeconds` in `config.json` to change the lifetime
-of newly issued PDPP access tokens. The default is `3600` (one hour).
+of newly issued grant-bound PDPP client access tokens (owner session
+tokens keep their own 15-minute lifetime). The default is `3600` (one hour).
 Use a whole number from `60` through `86400` seconds. Each access token
 still expires no later than its grant. Set an individual client's
 `pdpp.clients[].grantLifetimeSeconds` separately to configure that grant
