@@ -1002,7 +1002,8 @@ export function createRunIntakeStore(
           const current = witnesses.get(typedKeyAddress(stream, recordKey));
           let { values, hash, body } = row;
           const guarded = mayHaveLegacyInteger(values);
-          let guardMode: Parameters<typeof guardRetainedTypedKey>[4] = "incoming";
+          let guardMode: Parameters<typeof guardRetainedTypedKey>[4] =
+            "incoming";
           if (guarded && current?.hashes.size) {
             if (current.live.size === 1 && current.live.has(hash)) {
               guardMode = "exact-live";
@@ -1010,7 +1011,10 @@ export function createRunIntakeStore(
               if (current.hashes.size !== 1) throw invalid("key_type_conflict");
               guardMode = "retained";
               if (!current.hashes.has(hash)) {
-                const original = resolveLegacyIntegerKey(values, current.hashes);
+                const original = resolveLegacyIntegerKey(
+                  values,
+                  current.hashes,
+                );
                 if (!original) throw invalid("key_type_conflict");
                 values = [...original];
                 hash = hashTypedKey(values);
@@ -1018,7 +1022,10 @@ export function createRunIntakeStore(
                 body = canonicalJson({
                   ...row.data,
                   ...Object.fromEntries(
-                    row.primaryKey.map((field, index) => [field, values[index]]),
+                    row.primaryKey.map((field, index) => [
+                      field,
+                      values[index],
+                    ]),
                   ),
                 });
               }
@@ -1027,7 +1034,13 @@ export function createRunIntakeStore(
             throw invalid("invalid record or primary key");
           }
           const stable = guarded
-            ? guardRetainedTypedKey(run.connection_id, runId, row, hash, guardMode)
+            ? guardRetainedTypedKey(
+                run.connection_id,
+                runId,
+                row,
+                hash,
+                guardMode,
+              )
             : { sql: "?", params: [hash] };
           const keyValues = canonicalJson(values as JsonValue);
           const bodySha256 = toHex(sha256(new TextEncoder().encode(body)));

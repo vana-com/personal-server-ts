@@ -194,10 +194,12 @@ it("updates and removes the exact live spelling alongside a retained differently
   const [stored] = await f.db.query<{ connection_id: string }>(
     "SELECT connection_id FROM records WHERE stream='items' AND record_key='5'",
   );
-  await f.db.batch([{
-    sql: "INSERT INTO log_tombstones(connection_id,stream,pk_hash,stamp_o,stamp_r,rank,record_key) VALUES (?,'items',?,1,'fixture',0,'5')",
-    params: [stored!.connection_id, hashTypedKey([5])],
-  }]);
+  await f.db.batch([
+    {
+      sql: "INSERT INTO log_tombstones(connection_id,stream,pk_hash,stamp_o,stamp_r,rank,record_key) VALUES (?,'items',?,1,'fixture',0,'5')",
+      params: [stored!.connection_id, hashTypedKey([5])],
+    },
+  ]);
 
   await f.store.begin("update", request, declaration);
   await f.store.batch("update", {
@@ -206,11 +208,17 @@ it("updates and removes the exact live spelling alongside a retained differently
   });
   await f.end.end("update", endRequest({ lastBatch: 0, live: ["items"] }));
   expect(await f.db.query("SELECT pk_hash,body FROM records")).toEqual([
-    { pk_hash: hashTypedKey(["5"]), body: JSON.stringify({ id: "5", title: "updated" }) },
+    {
+      pk_hash: hashTypedKey(["5"]),
+      body: JSON.stringify({ id: "5", title: "updated" }),
+    },
   ]);
 
   await f.store.begin("delete", request, declaration);
-  await f.store.batch("delete", { batch: 0, records: [{ ...row, op: "delete" }] });
+  await f.store.batch("delete", {
+    batch: 0,
+    records: [{ ...row, op: "delete" }],
+  });
   await f.end.end("delete", endRequest({ lastBatch: 0, deleted: ["items"] }));
   expect(await f.db.query("SELECT pk_hash FROM records")).toEqual([]);
 });
@@ -224,23 +232,34 @@ it("rechecks a retained removal when a new spelling is staged", async () => {
   const realBatch = f.db.batch.bind(f.db);
   let added = false;
   const spy = vi.spyOn(f.db, "batch").mockImplementation(async (statements) => {
-    if (!added && statements.some(({ sql }) => sql.includes("CREATE TEMP TRIGGER intake_rows_check"))) {
+    if (
+      !added &&
+      statements.some(({ sql }) =>
+        sql.includes("CREATE TEMP TRIGGER intake_rows_check"),
+      )
+    ) {
       added = true;
-      await realBatch([{
-        sql: "INSERT INTO log_tombstones(connection_id,stream,pk_hash,stamp_o,stamp_r,rank,record_key) VALUES (?,'items',?,1,'fixture',0,'5')",
-        params: [run!.connection_id, hashTypedKey([5])],
-      }]);
+      await realBatch([
+        {
+          sql: "INSERT INTO log_tombstones(connection_id,stream,pk_hash,stamp_o,stamp_r,rank,record_key) VALUES (?,'items',?,1,'fixture',0,'5')",
+          params: [run!.connection_id, hashTypedKey([5])],
+        },
+      ]);
     }
     return realBatch(statements);
   });
   try {
-    await expect(f.store.batch("collect", {
-      batch: 0,
-      records: [{ stream: "items", data: { id: "5", title: "fixture" } }],
-    })).rejects.toMatchObject({ message: "key_type_conflict" });
+    await expect(
+      f.store.batch("collect", {
+        batch: 0,
+        records: [{ stream: "items", data: { id: "5", title: "fixture" } }],
+      }),
+    ).rejects.toMatchObject({ message: "key_type_conflict" });
     expect(added).toBe(true);
     expect(await f.db.query("SELECT pk_hash FROM run_rows")).toEqual([]);
-    expect(await f.db.query("SELECT last_batch FROM runs WHERE run_id='collect'")).toEqual([{ last_batch: -1 }]);
+    expect(
+      await f.db.query("SELECT last_batch FROM runs WHERE run_id='collect'"),
+    ).toEqual([{ last_batch: -1 }]);
   } finally {
     spy.mockRestore();
   }
