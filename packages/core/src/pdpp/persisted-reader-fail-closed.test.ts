@@ -220,7 +220,7 @@ describe("Core 2010: a stored grant's required_fields floor", () => {
     expect(context.inactiveReason).toBe("grant_invalid");
   });
 
-  it("still serves a 0.2.0 grant whose streams carry no floor", () => {
+  it("answers 403 grant_invalid for a 0.2.0 grant whose streams carry no floor", () => {
     const { grant, accessToken } = issue({
       version: PDPP_GRANT_VERSION_V02,
       requested: {
@@ -237,7 +237,9 @@ describe("Core 2010: a stored grant's required_fields floor", () => {
       grant.grant_id,
       (g) => delete (g.streams as any[])[0].required_fields,
     );
-    expect(tokens.resolveToken(accessToken).active).toBe(true);
+    const context = tokens.resolveToken(accessToken);
+    expect(context.active).toBe(false);
+    expect(context.inactiveReason).toBe("grant_invalid");
   });
 
   it("keeps every other refusal 401 unsupported_legacy_shape", () => {

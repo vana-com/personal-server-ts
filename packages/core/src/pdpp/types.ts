@@ -758,15 +758,15 @@ const REQUIRED_FIELDS_FAULT =
  * Core 2010-2012: every StreamGrant of a locked grant carries a
  * `required_fields` array of unique strings, each also in that StreamGrant's
  * `fields`; an absent member is not an empty set. Two shapes are exempt from the
- * "carries" half. A 0.1.0 grant where no stream has the member at all is the
- * pre-lock shape, a legacy grant (AS item 21) that fails as legacy. A 0.2.0
- * grant is the private v0.2 contract, whose streams carry the member only when
- * the request had a floor. A member that is present is always checked.
+ * "carries" half: a 0.1.0 grant where no stream has the member at all is the
+ * pre-lock shape, a legacy grant (AS item 21) that fails as legacy. A member that
+ * is present is always checked.
  */
 function requiredFieldsAreValid(grant: Record<string, unknown>): boolean {
   const streams = grant.streams as Array<Record<string, unknown>>;
   const mustCarry =
     grant.version === PDPP_GRANT_VERSION_CANDIDATE ||
+    grant.version === PDPP_GRANT_VERSION_V02 ||
     (grant.version === PDPP_GRANT_VERSION &&
       streams.some((s) => s.required_fields !== undefined));
   return streams.every((s) => {

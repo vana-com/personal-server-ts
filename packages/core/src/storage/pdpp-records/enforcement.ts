@@ -167,21 +167,25 @@ export function resolveReadScope(
   // fields the grant already carries; private v0.2 selects exactly. The
   // candidate freezes its floor in the grant itself.
   const schemaRequiredFloor = !grantIsV02(context.grant);
-  let requiredFloor = declaration.requiredFields ?? [];
-  if (grantUsesLockedRules(context.grant)) {
-    const frozen = streamGrant.required_fields;
+  // Core 2010-2012: the floor is the one the grant froze, for every stream
+  // of the grant, never the current declaration's. The token context refuses a
+  // grant whose floor is absent, malformed or outside its fields before this
+  // point; this is the same check on the resolved stream, for a context built
+  // without that gate.
+  for (const sg of context.grant.streams) {
+    const frozen = sg.required_fields;
     if (
       !Array.isArray(frozen) ||
       new Set(frozen).size !== frozen.length ||
-      frozen.some((f) => !streamGrant.fields.includes(f))
+      frozen.some((f) => !sg.fields.includes(f))
     ) {
       throw new PdppError(
         "grant_invalid",
-        "Candidate grant has no unique frozen required-field floor within its fields",
+        "Grant has no unique frozen required-field floor within its fields",
       );
     }
-    requiredFloor = frozen;
   }
+  const requiredFloor = streamGrant.required_fields ?? [];
 
   // v0.2 only: can this RS actually serve the projection the grant approved?
   //
