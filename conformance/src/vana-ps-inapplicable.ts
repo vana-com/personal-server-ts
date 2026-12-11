@@ -20,7 +20,10 @@ import type { DeclaredInapplicability } from "@pdpp/conformance-suite";
 
 type Evidence = DeclaredInapplicability["evidence"];
 
-const PS = "personal-server-ts (fe4271e1a)";
+/** These static declarations cite the built product at this exact revision. */
+export const INAPPLICABILITY_EVIDENCE_COMMIT = "fe4271e1a44edadb50b884a32acab82abb21f056";
+
+const PS = `personal-server-ts (${INAPPLICABILITY_EVIDENCE_COMMIT.slice(0, 9)})`;
 
 /** Core 1453: "An AS that does not support representative approval never issues a grant with `grantors`." */
 const REPRESENTATIVE_APPROVAL: Evidence = [
@@ -122,3 +125,7 @@ export const vanaInapplicable: readonly DeclaredInapplicability[] = [
   ROW("RS-18c", 2597, "a redirect's signed URL", NO_SIGNED_BLOB_REDIRECT),
   ROW("RS-18d", 2597, "a redirect's signed URL", NO_SIGNED_BLOB_REDIRECT),
 ];
+
+export function vanaInapplicableFor(builtCommit: string | undefined): readonly DeclaredInapplicability[] {
+  return builtCommit === INAPPLICABILITY_EVIDENCE_COMMIT ? vanaInapplicable : [];
+}

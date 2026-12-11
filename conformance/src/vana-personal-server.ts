@@ -15,6 +15,7 @@ import { SELECTION_FIXTURE } from "@pdpp/conformance-suite";
 import { startLogoHostRecorder } from "./vana-creg3-logo.ts";
 import type { VanaPsConfig } from "./vana-ps-adapter.ts";
 import { VanaPsAdapter } from "./vana-ps-adapter.ts";
+import { vanaResourceObservation } from "./vana-ps-resource-observation.ts";
 import { vanaB3Authorization, withB3Authorization } from "./vana-ps-b3.ts";
 import { vanaFamiliesWithSetup } from "./vana-ps-families.ts";
 import { vanaFanInGrant } from "./vana-fan-f25.ts";
@@ -22,7 +23,7 @@ import { vanaDeclareControl } from "./vana-ctlchan-declare.ts";
 import { withPublishedDeclaration } from "./vana-fan-f17.ts";
 import { vanaF32Inapplicable } from "./vana-fan-f32.ts";
 import { vanaP3Inapplicable } from "./vana-p3-inapplicable.ts";
-import { vanaInapplicable } from "./vana-ps-inapplicable.ts";
+import { vanaInapplicableFor } from "./vana-ps-inapplicable.ts";
 import { vanaFieldRefusalFixture, withExcludedBlobs, withProjectionCaptures, withTimeBoundGrant } from "./vana-ps-blobhttp.ts";
 import { vanaOperatorHttpFixture } from "./vana-ps-http.ts";
 import { vanaFanF03Members, withBoundsSentenceWording } from "./vana-fan-f03.ts";
@@ -114,6 +115,7 @@ export function createVanaTarget(configPath: string, env: NodeJS.ProcessEnv = pr
     throw new Error("The target configuration declares no stream.");
   }
   const adapter = new VanaPsAdapter(config);
+  const resourceObservation = vanaResourceObservation(config.baseUrl);
   const { otherClientId, otherRedirectUri, identityClients } = raw as {
     otherClientId?: unknown;
     otherRedirectUri?: unknown;
@@ -289,7 +291,7 @@ export function createVanaTarget(configPath: string, env: NodeJS.ProcessEnv = pr
     stageApproval: vanaF35StageApproval(adapter, config.clientId),
     issueGrant: vanaF35IssueGrant(adapter),
   };
-  return Object.assign(adapter, {
+  const target = Object.assign(adapter, {
     ...seed,
     issueMultiInstanceGrant: vanaFanInGrant(seed.issueMultiInstanceGrant),
     ...hosted.members,
@@ -325,7 +327,13 @@ export function createVanaTarget(configPath: string, env: NodeJS.ProcessEnv = pr
       seedKit
     ),
     ...(applicability ? { applicability } : {}),
-    declarations: { inapplicable: [...vanaInapplicable, ...vanaF32Inapplicable, ...vanaP3Inapplicable] },
+    declarations: {
+      inapplicable: [
+        ...vanaInapplicableFor(env.PDPP_VANA_TARGET_COMMIT),
+        ...vanaF32Inapplicable,
+        ...vanaP3Inapplicable,
+      ],
+    },
     teardown: async () => {
       try {
         await clocks?.close();
@@ -376,12 +384,15 @@ export function createVanaTarget(configPath: string, env: NodeJS.ProcessEnv = pr
     // The preset the launcher declares on the deployment's source (scripts/vana-target.sh, spotify.json).
     selectionPresetForControl: "basic",
     setup: async () => {
+      resourceObservation.clear();
       await prepare();
       const seeded = await setup();
       await passive.capture();
+      await resourceObservation.capture();
       return seeded;
     },
   });
+  return resourceObservation.attach(target);
 }
 
 /** The committed target configuration, beside this directory's src/. */

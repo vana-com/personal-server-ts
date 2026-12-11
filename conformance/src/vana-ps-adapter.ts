@@ -1032,7 +1032,7 @@ export class VanaPsAdapter implements TargetAdapter {
   private async retainedDeclarationStreams(
     declaration: SourceDeclarationSubmission
   ): Promise<readonly SourceDeclarationStream[] | undefined> {
-    const owner = await this.ownerToken();
+    const owner = await this.ownerToken(declaration.source.id);
     if (!owner) {
       return undefined;
     }

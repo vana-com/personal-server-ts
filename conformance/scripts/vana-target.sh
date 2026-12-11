@@ -1325,6 +1325,13 @@ write_target_env() {
       printf 'unset PDPP_VANA_OWNER_ADDRESS_DERIVED\n'
     fi
     printf 'export PDPP_VANA_TARGET_VERSION=%q\n' "$target_version"
+    # Static declarations rely on the actual built tree, not a label or short ref.
+    local built_commit
+    if built_commit="$(git -C "$RUN_DIR" rev-parse --verify HEAD 2>/dev/null)"; then
+      printf 'export PDPP_VANA_TARGET_COMMIT=%q\n' "$built_commit"
+    else
+      printf 'unset PDPP_VANA_TARGET_COMMIT\n'
+    fi
     # The operator credential, exported rather than committed for the same
     # reason as the owner token: a target config carries the NAME of the
     # variable, never the value.
