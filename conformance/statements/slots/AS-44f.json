@@ -9,7 +9,7 @@
     "coreLine": 2560,
     "coreText": "Describes the durability it actually provides, including the disk and host losses it does not survive, the restore and rollback paths its mechanism does not detect, and what such a path can revive.",
     "sourceDraft": "dalan conf-stmt-draft-1210a (dot) at kit 0cb1c44de",
-    "reviewState": "second read conf-stmt-second-read-1210a (muse): AGREE; Durability doc literally states disk/host loss, flush dependence, detected DB-only rollback and undetected joint rollback reviving grants/tokens/codes. docs/pdpp-durability-statement.md:93-100,183-226; packages/core/src/pdpp/history.ts:7-24",
+    "reviewState": "second read conf-stmt-second-read-1210a (muse): AGREE; Durability doc literally states disk/host loss, flush dependence, detected DB-only rollback and undetected joint rollback reviving grants/tokens/codes. docs/pdpp-durability-statement.md:93-101,189-201,203-234; packages/core/src/pdpp/held-data-statements.ts:160-166",
     "candidateDrafts": [
       {
         "source": "lead/statements-v2.md",
