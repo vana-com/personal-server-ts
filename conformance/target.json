@@ -1,0 +1,81 @@
+{
+  "id": "vana-personal-server",
+  "version": "0.1.0",
+  "adapterModule": "./src/vana-personal-server.ts",
+  "discoveryUrl": {
+    "resourceServer": {
+      "env": "PDPP_VANA_BASE_URL"
+    }
+  },
+  "credentials": {
+    "account_url": {
+      "env": "PDPP_VANA_ACCOUNT_URL"
+    },
+    "account_session": {
+      "env": "PDPP_VANA_ACCOUNT_SESSION"
+    },
+    "account_checkout": {
+      "env": "PDPP_VANA_ACCOUNT_CHECKOUT"
+    },
+    "owner_key": {
+      "env": "PDPP_VANA_OWNER_KEY"
+    },
+    "owner_token": {
+      "env": "PDPP_VANA_OWNER_TOKEN"
+    },
+    "operator_token": {
+      "env": "PDPP_VANA_OPERATOR_TOKEN"
+    },
+    "role_manifest": {
+      "env": "PDPP_VANA_ROLE_MANIFEST"
+    },
+    "subject_pins": {
+      "env": "PDPP_VANA_SUBJECT_PINS"
+    },
+    "page_dir": {
+      "env": "PDPP_VANA_PAGE_DIR"
+    },
+    "declaration_path": {
+      "env": "PDPP_VANA_DECLARATION_PATH"
+    },
+    "target_version": {
+      "env": "PDPP_VANA_TARGET_VERSION"
+    },
+    "target_packages_tree": {
+      "env": "PDPP_VANA_TARGET_PACKAGES_TREE"
+    },
+    "gateway_origins_file": {
+      "env": "PDPP_VANA_GATEWAY_ORIGINS_FILE"
+    },
+    "blob_id": {
+      "env": "PDPP_VANA_BLOB_ID"
+    },
+    "out_of_grant_blob_id": {
+      "env": "PDPP_VANA_OUT_OF_GRANT_BLOB_ID"
+    },
+    "blob_sha256": {
+      "env": "PDPP_VANA_BLOB_SHA256"
+    },
+    "blob_size": {
+      "env": "PDPP_VANA_BLOB_SIZE"
+    },
+    "pair_alt_blob_id": {
+      "env": "PDPP_VANA_PAIR_ALT_BLOB_ID"
+    },
+    "window_outside_blob_id": {
+      "env": "PDPP_VANA_WINDOW_OUTSIDE_BLOB_ID"
+    },
+    "disposable_instance": {
+      "env": "PDPP_VANA_DISPOSABLE_INSTANCE"
+    },
+    "clock_boot": {
+      "env": "PDPP_VANA_CLOCK_BOOT"
+    },
+    "owner_address_derived": {
+      "env": "PDPP_VANA_OWNER_ADDRESS_DERIVED"
+    },
+    "static_rows_hold": {
+      "env": "PDPP_VANA_STATIC_ROWS_HOLD"
+    }
+  }
+}

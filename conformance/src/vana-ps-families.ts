@@ -2087,13 +2087,13 @@ export function vanaSelectionFixture(
       ...(declarationFacts === undefined ? {} : await declarationFacts()),
       ...declarationHooks,
       readTwoStreamFloorDeclaration: vanaTwoStreamFloorReader({ ...config, http }),
-      countRecords: vanaCountRecords({ baseUrl: config.baseUrl, http, ownerBearer: () => requireOwnerToken(config.baseUrl, config.ownerBootstrapToken, FIXTURE.source, http) }),
+      countRecords: vanaCountRecords({ baseUrl: config.baseUrl, ownerBearer: () => requireOwnerToken(config.baseUrl, config.ownerBootstrapToken, FIXTURE.source, http) }),
       // The owner's completion receipt for an empty fixture stream, through the server's own completion route.
       recordStreamComplete: vanaRecordStreamComplete({
         ...config,
         sourceId: FIXTURE.source,
         instance: instanceId,
-        countRecords: vanaCountRecords({ baseUrl: config.baseUrl, http, ownerBearer: () => requireOwnerToken(config.baseUrl, config.ownerBootstrapToken, FIXTURE.source, http) }),
+        countRecords: vanaCountRecords({ baseUrl: config.baseUrl, ownerBearer: () => requireOwnerToken(config.baseUrl, config.ownerBootstrapToken, FIXTURE.source, http) }),
         http,
       }),
       // Isolated control (vana-ps-store-completeness.ts): the stream's completeness, read-only from the run's own store.

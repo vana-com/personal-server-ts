@@ -3,13 +3,9 @@
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { vanaFanF03Members, withBoundsSentenceWording } from "../src/vana-fan-f03.ts";
+import { withBoundsSentenceWording } from "../src/vana-fan-f03.ts";
 
 const SENTENCE = "The app's stated retention limit, if any, bounds all of this.";
-
-test("the provider-native control submits the deployment's own source id", () => {
-  assert.equal(vanaFanF03Members({ sourceId: "https://registry.pdpp.dev/connectors/spotify" }).providerNativeResourceId, "https://registry.pdpp.dev/connectors/spotify");
-});
 
 test("the bounds sentence is known wording that conveys no retention duration, and the rest of the template is kept", async () => {
   const base = { disclosureTemplate: { language: "en", accepted: {}, contradicting: {}, preventionClaims: [] } };

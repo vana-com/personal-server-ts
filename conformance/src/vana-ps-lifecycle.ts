@@ -86,7 +86,7 @@ const REAL_CLOCK = "The disposable Personal Server runs on the product's real cl
  * Vana action (a product route the server lacks): owner history readback (no route returns the stored instruction
  * or report ledger in the suite's projection), security ending, request-time grant and token lifetimes, a
  * confidential client, and a second owner in one deployment. A read names no grant or client; the members in
- * vana-ps-lifecycle-reads.ts take both from the server's own introspection of the token.
+ * suite lifecycle reader takes both from the server's own introspection of the token.
  */
 
 /** The restore paths the product states its mechanism detects (see the deployment's declaration below). */
@@ -793,15 +793,17 @@ function fixtureFor(
     introspect: async (token) => (await adapter.coLocatedIntrospect(token))?.json,
     // The ordinary refresh grant at the token endpoint. The throwaway server's one client is public.
     exchangeRefresh: async (token) => {
+      const client = roster.clientOf(token);
+      if (client === undefined) throw stop.fixture("lifecycle-refresh-client", "The client that received this refresh token.");
       const reply = await pdppRequest(process.baseUrl, "/pdpp/v1/token", {
         method: "POST",
-        headers: { ...FORM, ...authorizationFor(roster.clientOf(token)) },
-        body: new URLSearchParams({ grant_type: "refresh_token", refresh_token: token, client_id: roster.clientOf(token) }).toString(),
+        headers: { ...FORM, ...authorizationFor(client) },
+        body: new URLSearchParams({ grant_type: "refresh_token", refresh_token: token, client_id: client }).toString(),
       });
       const body = object(reply.json);
       // The rotated credentials belong to the same client as the refresh token that produced them.
-      roster.bind(typeof body.access_token === "string" ? body.access_token : undefined, roster.clientOf(token));
-      roster.bind(typeof body.refresh_token === "string" ? body.refresh_token : undefined, roster.clientOf(token));
+      roster.bind(typeof body.access_token === "string" ? body.access_token : undefined, client);
+      roster.bind(typeof body.refresh_token === "string" ? body.refresh_token : undefined, client);
       return {
         request: reply.evidence.request,
         status: reply.status,
@@ -969,9 +971,10 @@ function fixtureFor(
     // client's authentication; every other token is revoked by its public client.
     revokeToken: async (token, hint, options) => {
       const revoking = roster.clientOf(token);
+      if (revoking === undefined) throw stop.fixture("lifecycle-revocation-client", "The client that received this token.");
       if (options?.clientAuthentication === "confidential" && !(revoking === CONFIDENTIAL_CLIENT_ID && confidentialSecret !== undefined))
         throw stop.control("lifecycleDeployment.revokeToken.clientAuthentication", "A separately provisioned confidential client in this fixture");
-      const form = new URLSearchParams({ token, token_type_hint: hint, client_id: roster.clientOf(token) });
+      const form = new URLSearchParams({ token, token_type_hint: hint, client_id: revoking });
       if (options?.disposition !== undefined) form.set("pdpp_disposition", options.disposition);
       if (options?.reportedAt !== undefined) form.set("reported_at", new Date(options.reportedAt).toISOString());
       try {
@@ -1012,10 +1015,11 @@ function fixtureFor(
       ownerGet,
       vanaSourceSentinel({ baseUrl: () => process.baseUrl, ownerBootstrapToken: () => process.ownerBootstrapToken, http: fetch, sourceId: process.sourceId, stream: stream.name }),
     ),
-    // The records read as a recipient and as an observation of the server's decision (see vana-ps-lifecycle-reads.ts).
+    // The records read as a recipient and as an observation of the server's decision.
     ...vanaLifecycleReads({
       baseUrl: process.baseUrl,
-      introspect: async (token) => (await adapter.coLocatedIntrospect(token))?.json,
+      introspectionPath: "/pdpp/v1/introspect",
+      ownerBearer: () => adapter.ownerToken(),
       stream: stream.name,
     }),
     authorizeDetails: authorize,

@@ -13,7 +13,7 @@
 // returns null and the case reads Not run.
 
 import { createHash } from "node:crypto";
-import { adapterStep } from "@pdpp/conformance-suite";
+import { adapterStep, type OwnerRecordCountObservation } from "@pdpp/conformance-suite";
 import { connectorOf, requireOwnerToken, writeQuery } from "./vana-ps-owner.ts";
 
 type Fetch = typeof fetch;
@@ -24,11 +24,12 @@ export function vanaRecordStreamComplete(config: {
   readonly sourceId: string;
   /** The owner's handle for the fixture connection, the one its records were ingested under. */
   readonly instance: string;
-  readonly countRecords: (stream: string) => Promise<number | null>;
+  readonly countRecords: (stream: string) => Promise<OwnerRecordCountObservation>;
   readonly http: Fetch;
-}): (stream: string) => Promise<{ readonly liveCount: number } | null> {
+}): (stream: string) => Promise<{ readonly liveCount: number; readonly countEvidence: OwnerRecordCountObservation["evidence"] } | null> {
   return async (stream) => {
-    if ((await config.countRecords(stream)) !== 0) {
+    const { count, evidence } = await config.countRecords(stream);
+    if (count !== 0) {
       return null;
     }
     const owner = await requireOwnerToken(config.baseUrl, config.ownerBootstrapToken, config.sourceId, config.http);
@@ -61,6 +62,6 @@ export function vanaRecordStreamComplete(config: {
       (entry): entry is { stream: string; live_count: number } =>
         typeof entry === "object" && entry !== null && (entry as { stream?: unknown }).stream === stream
     );
-    return typeof receipt?.live_count === "number" ? { liveCount: receipt.live_count } : null;
+    return typeof receipt?.live_count === "number" ? { liveCount: receipt.live_count, countEvidence: evidence } : null;
   };
 }

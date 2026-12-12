@@ -362,6 +362,8 @@ test("the committed target configuration loads as an adapter that supplies the f
     try {
       const adapter = createVanaTarget(path);
       assert.deepEqual(adapter?.roles, ["resource-server", "authorization-server"]);
+      assert.equal(adapter.providerNativeResourceId, undefined);
+      assert.equal(adapter.readProviderNativeResourceMetadata, true);
       assert.deepEqual(
         Object.keys(adapter?.families ?? {}).sort((a, b) => a.localeCompare(b)),
         ["authorization", "resources", "tokens"]
