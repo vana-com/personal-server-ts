@@ -44,7 +44,7 @@ import {
   stop,
 } from "@pdpp/conformance-suite";
 import { mintOwnerToken, requireOwnerToken } from "./vana-ps-owner.ts";
-import { listedConnectionIds } from "./vana-ps-owner-inventory.ts";
+import { ownerConnectionList } from "./vana-ps-owner-inventory.ts";
 import type { LockedField, OwnerPage, OwnerScope, PageReview, ReviewAssets } from "./vana-ps-page.ts";
 import { semanticReviewOf } from "./vana-page-readings.ts";
 import { accessModeOf, earlierDeclarationLabels, otherDisclosureWording, presentationFromPage, termsFromPage, VANA_DISCLOSURE_TEMPLATE } from "./vana-ps-page-read.ts";
@@ -1370,12 +1370,12 @@ function tokenFamily(config: VanaFamilyConfig, http: Fetch, sessions: SessionSou
     expiryClient: { id: LIFECYCLE_EXPIRY_CLIENT_ID, redirectUri: config.redirectUri, authentication: "public" },
     introspect: introspector(config, http, sessions),
     introspectAsClient: clientIntrospector(config, http),
-    // An owner token of the deployment's source, and the owner's own connection list for that source (GET
+    // An owner token of the deployment's source, and the product's answer, unread, to the owner connection list (GET
     // /pdpp/connections), which the suite compares with the bindings the token's introspection carries.
     ownerIntrospectionScope: async () => {
       const token = await ownerBearer(config, http);
-      const listed = await listedConnectionIds(config.baseUrl, token, config.sourceId, http);
-      return listed === null ? null : { token, sourceId: config.sourceId, connectionIds: [...listed] };
+      const connectionList = await ownerConnectionList(config.baseUrl, token, config.sourceId, http);
+      return { token, sourceId: config.sourceId, connectionList };
     },
     legacyGrantIdForSetup: ({ grant_id }) => (typeof grant_id === "string" && grant_id ? grant_id : undefined),
     metadataUrl: `${config.baseUrl}${METADATA_PATH}`,
