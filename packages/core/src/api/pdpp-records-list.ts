@@ -40,6 +40,8 @@ import { parseRecordQuery, requestedCountGrade } from "./pdpp-record-query.js";
 import {
   expandedMember,
   expansionBinding,
+  recordQueryChildren,
+  type ResolvedExpansion,
   resolveExpansions,
 } from "./pdpp-records-expand.js";
 
@@ -419,6 +421,8 @@ export interface RecordListPlan {
   readonly sort?: ListSort;
   /** This RS's blob endpoint, for `fetch_url`. */
   readonly blobBase?: string;
+  /** Owner `expand[]` relations; every reader serves them (spec-core §8). */
+  readonly expansions: readonly ResolvedExpansion[];
 }
 
 /**
@@ -680,7 +684,7 @@ export async function listPdppRecords(
               ? {
                   ...json,
                   expanded: await expandedMember(
-                    localQuery,
+                    recordQueryChildren(localQuery),
                     { instance: row.instance, recordKey: row.recordKey },
                     expansions,
                     input.blobBase,
@@ -699,12 +703,6 @@ export async function listPdppRecords(
     };
   }
 
-  if (expansions.length > 0) {
-    throw new PdppError(
-      "STREAM_READ_UNAVAILABLE",
-      "Expansion is unavailable on the legacy reader",
-    );
-  }
   if (!ports.legacy) {
     throw new PdppError(
       "STREAM_READ_UNAVAILABLE",
@@ -722,6 +720,7 @@ export async function listPdppRecords(
         instanceIds,
         sort,
         blobBase: input.blobBase,
+        expansions,
       }),
     ),
   };
