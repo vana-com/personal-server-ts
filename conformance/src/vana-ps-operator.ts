@@ -206,8 +206,10 @@ async function exchangeEvidence(method: string, url: string, response: Response)
 /**
  * Core 274 at the product's ordinary producer path (the owner ingest route): a fresh append-only instance takes one
  * record, then a valid same-key record with different data. The producer's own answer to the second write is the
- * 4.2-2a evidence: a conflict is reported only when that answer marks the entry `append_only_conflict`. No owner
- * surface for a recorded conflict is read here, so the owner fields stay null and 4.2-2b stays Not run.
+ * 4.2-2a evidence: a conflict is reported only when that answer marks the entry `append_only_conflict`.
+ * For 4.2-2b the owner reads every route that could show the conflict, once before the differing write and once after:
+ * the record, the stream's record list, the stream's changes from the beginning, and the owner lifecycle history. The
+ * conflict is visible when a read answers 200 and names a conflict or carries the differing write's unique label.
  */
 export function vanaAppendOnlyConflict(
   config: VanaOperatorConfig,
@@ -231,14 +233,36 @@ export function vanaAppendOnlyConflict(
     if (!first.ok || decisionOf(firstBody?.results?.[0]) !== "accepted") {
       return null;
     }
-    const second = await ingest(opened, envelope("different", "2026-01-02T00:00:00Z"), http);
+    const differing = `different-${crypto.randomUUID()}`;
+    const ownerReads = async () => {
+      const read = async (url: string, token: string) => {
+        const response = await http(url, { headers: { authorization: `Bearer ${token}` } });
+        return { url, response, body: await response.clone().text().catch(() => "") };
+      };
+      const stream = `${opened.base}/v1/streams/${encodeURIComponent(opened.stream)}`;
+      const reads = [
+        await read(`${stream}/records/${encodeURIComponent(key)}`, opened.ownerToken),
+        await read(`${stream}/records`, opened.ownerToken),
+        await read(`${stream}/records?${new URLSearchParams({ changes_since: "beginning" })}`, opened.ownerToken),
+        await read(`${opened.base}/pdpp/v1/owner/lifecycle/history`, config.ownerBootstrapToken),
+      ];
+      const shown = reads.some(
+        ({ response, body }) =>
+          response.status === 200 && (/conflict/iu.test(body) || body.includes(differing))
+      );
+      const [record] = reads;
+      return { shown, record: await exchangeEvidence("GET", record!.url, record!.response) };
+    };
+    const before = await ownerReads();
+    const second = await ingest(opened, envelope(differing, "2026-01-02T00:00:00Z"), http);
     const secondBody = (await second.clone().json().catch(() => undefined)) as { results?: Json[] } | undefined;
     const producer = await exchangeEvidence("POST", ingestUrl(opened.base, opened.stream), second);
+    const after = await ownerReads();
     return {
       producerReportedConflict: second.ok && decisionOf(secondBody?.results?.[0]) === "conflict",
-      ownerBefore: null,
-      ownerAfter: null,
-      exchanges: { producer },
+      ownerBefore: before.shown,
+      ownerAfter: after.shown,
+      exchanges: { producer, ownerBefore: before.record, ownerAfter: after.record },
     };
   };
 }
