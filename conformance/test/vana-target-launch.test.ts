@@ -15,7 +15,7 @@ const LIVE_SERVER = /live server|stop/u;
 const NOT_OWNED = /does not own|not empty/u;
 const TRAILING_SEMICOLON = /;$/u;
 // The main boot listens on the configured port; only a disposable-clock boot picks a free loopback port.
-const PORT_8421 = /^const PORT = clockState \? await chooseLoopbackPort\(\) : 8421;$/mu;
+const PORT_8421 = /^const PORT = clockState \? recordedLoopbackPort\(\) : 8421;$/mu;
 const PORT_ENV_NAME = /PDPP_VANA_PORT/u;
 const UNEXPECTED_READY = /unexpectedly-ready/u;
 const CORRECTLY_NOT_READY = /correctly-not-ready/u;
