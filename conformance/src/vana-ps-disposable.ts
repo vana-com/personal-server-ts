@@ -27,7 +27,7 @@ import { crashAfterRevocationMembers } from "./vana-ps-deployment-events.ts";
 import { CONFIDENTIAL_CLIENT_ID } from "./vana-ps-lifecycle.ts";
 import { runGrantIntegrityTrial } from "./vana-ps-grant-integrity.ts";
 import { setStoredTokenKind } from "./vana-ps-stored-token.ts";
-import { hostOf, openDocumentHost, publishHostedClients, type DocumentHost } from "./vana-ps-hosted-identity.ts";
+import { hostOf, openDocumentHostOrNone, publishHostedClients, type DocumentHost } from "./vana-ps-hosted-identity.ts";
 import { editStoredGrant, withVersion } from "./vana-ps-stored-grant.ts";
 import { registerDisposable, unregisterDisposable } from "./vana-ps-operator-log.ts";
 import { VANA_RESOURCES_SOURCE_ID } from "./vana-ps-resources.ts";
@@ -662,7 +662,7 @@ export function vanaDisposableTarget(options: DisposableTargetOptions): Disposab
       const confidentialSecret = CONFIDENTIAL_CLIENT_CASES.has(caseId) ? randomBytes(24).toString("hex") : undefined;
       // The public host of the documents comes first: the server's admission policy names it when it starts.
       const documents: DocumentHost | undefined =
-        tunnelCommand && DISPOSABLE_HOSTED_IDENTITY_CASES.has(caseId) ? await openDocumentHost(tunnelCommand) : undefined;
+        tunnelCommand && DISPOSABLE_HOSTED_IDENTITY_CASES.has(caseId) ? await openDocumentHostOrNone(tunnelCommand) : undefined;
       let proc: VanaClockProcess;
       try {
         proc = await launch(options.bootPath, undefined, {
