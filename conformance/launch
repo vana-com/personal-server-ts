@@ -1,0 +1,144 @@
+#!/usr/bin/env bash
+# Copyright The PDP-Connect Contributors
+# SPDX-License-Identifier: Apache-2.0
+#
+# The Personal Server's conformance launcher (ADAPTER-CONTRACT.md 3.1), for `pdpp-conformance run --launcher`.
+# It starts and stops one throwaway Personal Server and Vana Account, through scripts/vana-target.sh and
+# scripts/vana-account.sh exactly as run.sh did, and prints one JSON object per verb on stdout.
+#
+#   launch up    [--state DIR]   boot both; print {"env": {...}, "servingInstance": {"commit": ...}}
+#   launch env   [--state DIR]   print {"env": {...}}: the slot's numbers, and what `up` printed if it ran
+#   launch down  [--state DIR]   stop what `up` started; print {"state": "stopped"}
+#
+# PDPP_CONFORMANCE_SLOT=i (set by `run --slots`) gives slot i its own numbers, as measure-par.sh did:
+# PDPP_VANA_PORT=8420+10i, PDPP_VANA_ACCOUNT_PORT=3184+10i, PDPP_VANA_ACCOUNT_GATEWAY_PORT=3185+10i,
+# PDPP_VANA_ACCOUNT_DB_PORT=55439+i, PDPP_VANA_ACCOUNT_SLOT=i, PDPP_VANA_ACCOUNT_STATE_DIR=~/.cache/pdpp-vana-account-slot-i.
+# The verbs this product cannot offer (reset, restart, backup, restore) exit 64, so the cases that need them are Not run.
+set -euo pipefail
+
+conformance=$(cd "$(dirname "$0")" && pwd)
+repo_root=$(cd "$conformance/.." && pwd)
+# shellcheck source=suite.env
+. "$conformance/suite.env"
+
+verb=${1:-}
+[[ $# -eq 0 ]] || shift
+state=${PDPP_LAUNCH_STATE:-$conformance/.launch-state}
+while (( $# )); do
+  case "$1" in
+    --state) state=${2:?}; shift 2 ;;
+    *) printf 'Unsupported option for %s: %s\n' "$verb" "$1" >&2; exit 64 ;;
+  esac
+done
+
+# slot_env: export the slot's numbers. Without PDPP_CONFORMANCE_SLOT the launchers' own defaults stand.
+slot_env() {
+  local i=${PDPP_CONFORMANCE_SLOT:-}
+  [[ -n "$i" ]] || return 0
+  [[ "$i" =~ ^[0-9]+$ ]] || { printf 'PDPP_CONFORMANCE_SLOT must be a whole number, not %s.\n' "$i" >&2; exit 64; }
+  export PDPP_VANA_PORT=$((8420 + 10 * i)) PDPP_VANA_ACCOUNT_PORT=$((3184 + 10 * i))
+  export PDPP_VANA_ACCOUNT_GATEWAY_PORT=$((3185 + 10 * i)) PDPP_VANA_ACCOUNT_DB_PORT=$((55439 + i))
+  export PDPP_VANA_ACCOUNT_SLOT=$i PDPP_VANA_ACCOUNT_STATE_DIR=$HOME/.cache/pdpp-vana-account-slot-$i
+}
+
+# json_env <name>...: one JSON object of the named variables that are set, with servingInstance when given.
+json_env() {
+  node -e '
+    const [commit, ...names] = process.argv.slice(1);
+    const env = Object.fromEntries(names.filter((n) => process.env[n] !== undefined).sort().map((n) => [n, process.env[n]]));
+    process.stdout.write(`${JSON.stringify({ env, ...(commit && { servingInstance: { commit } }) })}\n`);
+  ' "${SERVING_COMMIT:-}" "$@"
+}
+
+vana_names() { compgen -e | grep '^PDPP_VANA_' || true; }
+
+# exported_names <file>: the names an `env` verb's output exports.
+exported_names() { sed -n 's/^export \([A-Za-z_][A-Za-z0-9_]*\)=.*/\1/p' "$1"; }
+
+account_checkout() {
+  local cache_root account
+  cache_root=${PDPP_SUITE_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/pdpp-conformance}
+  account=${PDPP_VANA_ACCOUNT_CHECKOUT:-$cache_root/unity-surfaces-$ACCOUNT_COMMIT}
+  if [[ -z "${PDPP_VANA_ACCOUNT_CHECKOUT:-}" && ! -e "$account.ready" ]]; then
+    mkdir -p "$cache_root"
+    rm -rf "$account"
+    printf 'Fetching Vana Account (unity-surfaces) at %s...\n' "$ACCOUNT_COMMIT" >&2
+    git init -q "$account"
+    git -C "$account" fetch -q --depth 1 "$ACCOUNT_REPO" "$ACCOUNT_COMMIT"
+    git -C "$account" -c advice.detachedHead=false checkout -q FETCH_HEAD
+    [[ "$(git -C "$account" rev-parse HEAD)" == "$ACCOUNT_COMMIT" ]] || { printf 'Fetched the wrong commit.\n' >&2; exit 70; }
+    local account_node
+    account_node=$(bash "$conformance/scripts/vana-account.sh" node-dir) || exit 70
+    (cd "$account" && PATH="$account_node:$PATH" corepack pnpm install --frozen-lockfile --prefer-offline --filter '@opendatalabs/account...') >&2
+    : > "$account.ready"
+  fi
+  printf '%s\n' "$account"
+}
+
+slot_env
+case "$verb" in
+  up)
+    mkdir -p "$state"
+    state=$(cd "$state" && pwd)
+    ref=${PDPP_VANA_REF:-$PERSONAL_SERVER_COMMIT}
+    [[ "$ref" != self ]] || ref=HEAD
+    SERVING_COMMIT=$(git -C "$repo_root" rev-parse --verify --quiet "$ref^{commit}") ||
+      { printf 'Commit %s is not in this clone. Fetch it first.\n' "$ref" >&2; exit 64; }
+    account=$(account_checkout)
+    export PDPP_VANA_PS=$repo_root PDPP_VANA_REF=$SERVING_COMMIT PDPP_VANA_ACCOUNT_CHECKOUT=$account
+    export PDPP_VANA_PORT=${PDPP_VANA_PORT:-8420}
+    {
+      bash "$conformance/scripts/vana-target.sh" up
+      bash "$conformance/scripts/vana-target.sh" env > "$state/target.env"
+      # shellcheck disable=SC1091
+      . "$state/target.env"
+      bash "$conformance/scripts/vana-account.sh" up
+      bash "$conformance/scripts/vana-account.sh" env > "$state/account.env"
+      # shellcheck disable=SC1091
+      . "$state/account.env"
+    } >&2
+    export PDPP_VANA_PAGE_DIR=$state/pages PDPP_VANA_CONFIG=$conformance/vana-personal-server.target.json
+    mkdir -p "$PDPP_VANA_PAGE_DIR"
+    node --input-type=module -e '
+      import { pathToFileURL } from "node:url";
+      const { writeVanaPics } = await import(pathToFileURL(process.argv[1]).href);
+      writeVanaPics(process.argv[2], process.argv[3]);
+    ' "$conformance/scripts/vana-pics.mjs" "$PDPP_VANA_CONFIG" "$state/pics.yaml" >&2
+    if node "$conformance/scripts/subject-pins.mjs" --personal-server "$(dirname "$PDPP_VANA_ROLE_MANIFEST")" \
+      --account "$account" --kit "$conformance" --pics "$state/pics.yaml" --out "$state/subject-pins.json" >&2; then
+      export PDPP_VANA_SUBJECT_PINS=$state/subject-pins.json
+    else
+      printf 'WARNING: no subject-pins.json for this run: statements cannot be signed for it, and none is screened.\n' >&2
+    fi
+    # shellcheck disable=SC2046
+    json_env $( { exported_names "$state/target.env"; exported_names "$state/account.env"; vana_names; } | sort -u) | tee "$state/up.json"
+    ;;
+  env)
+    if [[ -f "$state/up.json" ]]; then
+      # What `up` printed, with this slot's numbers over it.
+      node -e '
+        const up = JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8"));
+        const slot = JSON.parse(process.argv[2]).env;
+        process.stdout.write(`${JSON.stringify({ env: { ...up.env, ...slot } })}\n`);
+      ' "$state/up.json" "$(json_env $(vana_names))"
+    else
+      # shellcheck disable=SC2046
+      json_env $(vana_names)
+    fi
+    ;;
+  down)
+    {
+      bash "$conformance/scripts/vana-account.sh" stop || true
+      bash "$conformance/scripts/vana-target.sh" stop || true
+    } >&2
+    printf '{"state":"stopped"}\n'
+    ;;
+  reset | restart | backup | restore)
+    printf 'This launcher does not offer `%s`; the cases that need it are Not run.\n' "$verb" >&2
+    exit 64
+    ;;
+  *)
+    printf 'usage: %s {up|env|down} [--state DIR]\n' "$0" >&2
+    exit 64
+    ;;
+esac
