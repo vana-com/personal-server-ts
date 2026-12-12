@@ -64,6 +64,18 @@ export interface PageOwnerConfig {
   readonly sessionCookie: string;
 }
 
+/** One grant's entry on the owner's grants page (Account's /apps), read and not acted on. */
+export interface AppsGrantEntry {
+  /** The entry's HTML as rendered. */
+  readonly html: string;
+  /** The entry shows the control that lets the owner choose keep or delete. */
+  readonly choiceControl: boolean;
+  /** The entry's keep-or-delete line as the owner sees it; null when it shows none. */
+  readonly dispositionShown: string | null;
+  /** The grant as the server listed it in the answer the page rendered (GET /api/pdpp-grants); absent when not seen. */
+  readonly listed?: Json;
+}
+
 /** What the page offered the owner and did, for the review's artifact record. */
 export interface PageReviewRecord {
   readonly alert: string | null;
@@ -1452,6 +1464,90 @@ export class OwnerPage {
 
   note(entry: Json): void {
     this.#ledger.push({ n: this.#ledger.length + 1, ...entry });
+  }
+
+  /**
+   * Read the owner's grants page (Account's /apps) for one grant: the entry the page renders for it and the server's
+   * answer the page rendered it from. The page is used as the owner uses it to see the list: the source is added when the
+   * page does not list it, and the owner confirms with the wallet to show it. Nothing that ends access or chooses keep or
+   * delete is clicked. Null when the page shows no entry for the grant.
+   */
+  async readAppsGrant(sourceId: string, grantId: string): Promise<AppsGrantEntry | null> {
+    this.#browser ??= this.#start();
+    const { browser, account } = await this.#browser;
+    const context = await browser.newContext({ viewport: { width: 1000, height: 1800 } });
+    this.#open.push(context);
+    try {
+      const allowed = new Set([
+        new URL(this.#pageOrigin).origin,
+        new URL(this.#config.accountOrigin).origin,
+        new URL(this.#config.personalServerOrigin).origin,
+        ...((await this.#config.passThroughOrigins?.()) ?? []),
+      ]);
+      const keepExchange = bindExchangeRecorder();
+      await context.addCookies([{ name: "vana_account_session", value: this.#config.sessionCookie, url: this.#pageOrigin }]);
+      await context.addInitScript("window.__name = window.__name || ((target) => target);");
+      await context.exposeFunction("__vanaSignOwner", (message: string) => account.signMessage({ message }));
+      await context.addInitScript((address: string) => {
+        const w = window as unknown as { __accountE2eOwnerSigner: unknown; __vanaSignOwner: (m: string) => Promise<string> };
+        w.__accountE2eOwnerSigner = { address, signMessage: (message: string) => w.__vanaSignOwner(message) };
+      }, account.address);
+      await context.route("**/*", (route) => (allowed.has(new URL(route.request().url()).origin) ? route.continue() : route.abort()));
+      const page = await context.newPage();
+      // The grant list the page fetched through Account (GET /api/pdpp-grants): the server's answer the entry renders.
+      let listed: Json | undefined;
+      const reading: Promise<unknown>[] = [];
+      page.on("response", (response) => {
+        const url = new URL(response.url());
+        if (response.request().method() !== "GET" || url.pathname !== "/api/pdpp-grants") return;
+        const sent = response.request();
+        reading.push(
+          response.text().then((body) => {
+            keepExchange({
+              method: sent.method(),
+              url: response.url(),
+              requestHeaderNames: Object.keys(sent.headers()),
+              status: response.status(),
+              headers: response.headers(),
+              body,
+            })?.decides();
+            const parsed = JSON.parse(body) as Json;
+            const grants = Array.isArray(parsed.grants) ? (parsed.grants as Json[]) : [];
+            listed = grants.find((grant) => grant.grant_id === grantId) ?? listed;
+          }, () => undefined)
+        );
+      });
+      await page.goto(`${this.#pageOrigin}/apps`, { waitUntil: "domcontentloaded", timeout: REVIEW_READY_MS });
+      await page.waitForSelector('[data-testid="pdpp-grants-screen"]', { timeout: REVIEW_READY_MS });
+      const section = page.locator(`[data-testid="pdpp-grants-source-${sourceId}"]`);
+      if ((await section.count()) === 0) {
+        await page.locator('[data-testid="pdpp-grants-add-source"]').fill(sourceId);
+        await page.locator('[data-testid="pdpp-grants-add-source"] ~ button[type="submit"]').click();
+      }
+      await page.locator(`[data-testid="pdpp-grants-show-${sourceId}"]`).click({ timeout: REVIEW_READY_MS });
+      await page.waitForSelector(
+        `[data-testid="pdpp-grants-list-${sourceId}"], [data-testid="pdpp-grants-failed-${sourceId}"], [data-testid="pdpp-grants-declined-${sourceId}"]`,
+        { timeout: REVIEW_READY_MS }
+      );
+      await Promise.race([Promise.allSettled([...reading]), page.waitForTimeout(5000)]);
+      const entry = page.locator(`[data-testid="pdpp-grant-${grantId}"]`);
+      if ((await entry.count()) === 0) return null;
+      const html = await entry.evaluate((element) => element.outerHTML);
+      const choiceControl = (await page.locator(`[data-testid="pdpp-grant-choose-${grantId}"]`).count()) > 0;
+      const line = page.locator(`[data-testid="pdpp-grant-disposition-${grantId}"]`);
+      const dispositionShown =
+        (await line.count()) > 0 ? (await line.evaluate((element) => element.innerText)).trim() || null : null;
+      if (this.#config.artifactDir) {
+        const label = `apps-${grantId}`;
+        mkdirSync(this.#config.artifactDir, { recursive: true });
+        writeFileSync(join(this.#config.artifactDir, `${label}.html`), await page.evaluate(visibleHtmlInPage, undefined));
+        await page.screenshot({ fullPage: true, path: join(this.#config.artifactDir, `${label}.png`) });
+      }
+      return { html, choiceControl, dispositionShown, ...(listed ? { listed } : {}) };
+    } finally {
+      await context.close().catch(() => undefined);
+      this.#open.splice(this.#open.indexOf(context), 1);
+    }
   }
 
   /** How many reviews used each path. */

@@ -45,7 +45,7 @@ import {
 } from "@pdpp/conformance-suite";
 import { mintOwnerToken, requireOwnerToken } from "./vana-ps-owner.ts";
 import type { LockedField, OwnerPage, OwnerScope, PageReview, ReviewAssets } from "./vana-ps-page.ts";
-import { semanticReviewOf, withRecipientReading } from "./vana-page-readings.ts";
+import { pageReadingOf, semanticReviewOf, withRecipientReading } from "./vana-page-readings.ts";
 import { accessModeOf, earlierDeclarationLabels, otherDisclosureWording, presentationFromPage, termsFromPage, VANA_DISCLOSURE_TEMPLATE } from "./vana-ps-page-read.ts";
 import { type OwnerChoices, ownerChoiceBody, ownerChoiceQuery } from "./vana-ps-adapter.ts";
 import { type VanaIdentityClients, vanaIdentityClientFor } from "./vana-registry-identity.ts";
@@ -1462,6 +1462,28 @@ async function approveTokenRequest(
   return approved.status === 302 ? approved.headers.get("location") : null;
 }
 
+/** Read the expired grant's entry on Account's /apps; the server's own lifecycle for it is the answer the page rendered. */
+function ownerEndedGrant(page: OwnerPage, sourceId: string): NonNullable<TokenLifecycleFamily["observeOwnerEndedGrant"]> {
+  return async (grantId) => {
+    const entry = await page.readAppsGrant(sourceId, grantId);
+    if (!entry) return null;
+    const lifecycle = object(entry.listed?.lifecycle);
+    const text = (value: unknown) => (typeof value === "string" ? value : undefined);
+    const readState = text(lifecycle.read_state);
+    const disposition = text(lifecycle.disposition);
+    return {
+      server: {
+        ...(readState === undefined ? {} : { readState }),
+        ...(disposition === undefined ? {} : { disposition }),
+        ...(typeof lifecycle.held_data_may_remain === "boolean" ? { heldDataMayRemain: lifecycle.held_data_may_remain } : {}),
+      },
+      choiceControl: entry.choiceControl,
+      dispositionShown: entry.dispositionShown,
+      endingShown: pageReadingOf("ending-reason-shown", entry.html),
+    };
+  };
+}
+
 function tokenFamily(config: VanaFamilyConfig, http: Fetch, sessions: SessionSources): TokenLifecycleFamily {
   return {
     kind: "tokens",
@@ -1474,6 +1496,9 @@ function tokenFamily(config: VanaFamilyConfig, http: Fetch, sessions: SessionSou
     client: { id: config.clientId, redirectUri: config.redirectUri, authentication: "public" },
     // The launcher registers this client with a 20 s grant lifetime (scripts/vana-target.sh), on the same server.
     expiryClient: { id: LIFECYCLE_EXPIRY_CLIENT_ID, redirectUri: config.redirectUri, authentication: "public" },
+    // The owner's grants page in Account (/apps), read for one grant after it ended on its own (Core 1572). Whether the
+    // entry shows that access ended and why is a recorded reading by a different reader (vana-page-readings.ts).
+    ...(config.page ? { observeOwnerEndedGrant: ownerEndedGrant(config.page, config.sourceId) } : {}),
     introspect: introspector(config, http, sessions),
     introspectAsClient: clientIntrospector(config, http),
     // An owner token of the deployment's source and the server's base URL: the suite itself asks GET

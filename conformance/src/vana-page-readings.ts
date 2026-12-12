@@ -24,6 +24,8 @@ import type { AuthorizationReview } from "@pdpp/conformance-suite";
 //                                source's display name (stream, field, preset or view labels and meanings).
 //   identity-policy-claims       Core 2520 (AS-7a): the final review keeps requester identity metadata, the client's
 //                                structured policy declarations and its claims apart from each other.
+//   ending-reason-shown          Core 1572 (7.15-4): the owner's grants page entry for a grant the AS ended shows that
+//                                access ended and why. Its subject is the one entry, not the whole page.
 export type PageReadingKind =
   | "claim-register"
   | "data-container"
@@ -32,7 +34,8 @@ export type PageReadingKind =
   | "relative-time-label"
   | "history-unavailable-notice"
   | "declaration-text-beyond-name"
-  | "identity-policy-claims";
+  | "identity-policy-claims"
+  | "ending-reason-shown";
 
 const VALUES = {
   "claim-register": ["separate", "enforcement"],
@@ -43,6 +46,7 @@ const VALUES = {
   "history-unavailable-notice": ["complete", "incomplete"],
   "declaration-text-beyond-name": ["name-only", "more-shown"],
   "identity-policy-claims": ["distinct", "merged"],
+  "ending-reason-shown": ["shown", "missing"],
 } as const satisfies Readonly<Record<PageReadingKind, readonly string[]>>;
 export type ReadingValue = (typeof VALUES)[PageReadingKind][number];
 
@@ -68,6 +72,7 @@ const SECTION_OF: Readonly<Record<PageReadingKind, string | null>> = {
   "history-unavailable-notice": null,
   "declaration-text-beyond-name": null,
   "identity-policy-claims": null,
+  "ending-reason-shown": null,
 };
 
 const isKind = (value: unknown): value is PageReadingKind => typeof value === "string" && Object.hasOwn(VALUES, value);
