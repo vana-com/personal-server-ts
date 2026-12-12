@@ -1,9 +1,0 @@
-{
-  "blocks": {
-    "B7-slice": {
-      "fragmentSha256": "bb5bf6ca4cd013acc39655ddf950fca3aeeff280e25c6f57b68b87d77d864bd4",
-      "kitBase": "b1b502701eb8dee31960629c6f8bf9bf31853c95",
-      "suiteCommit": "c40db517d03b4dfd432aa7dee4b0a7cd2c04892d"
-    }
-  }
-}
