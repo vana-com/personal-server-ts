@@ -2,14 +2,14 @@
   "_slot": {
     "recordId": "AS-21a",
     "status": "ready",
-    "reason": "Drafted from product code for record AS-21a; second read pending.",
+    "reason": "Unsigned pinned source revision; not a live token exchange.",
     "evidenceMethod": "signed-statement",
     "role": "authorization-server",
     "level": null,
     "coreLine": 2537,
     "coreText": "Rejects unsupported persisted authorization state before introspection or request handling.",
     "sourceDraft": "dalan conf-stmt-slot-persist-1211 (dot) at kit 1145f20e2",
-    "reviewState": "draft; second read pending. packages/core/src/pdpp/auth-state.ts:572-586; packages/core/src/pdpp/tokens.ts:111-123,299,489",
+    "reviewState": "packages/core/src/pdpp/auth-state.ts:580-586; packages/core/src/pdpp/tokens.ts:112-127,299-308,499-505; packages/core/src/pdpp/persisted-reader-fail-closed.test.ts:387-410; packages/core/src/pdpp/persisted-unknown-version.test.ts:201ff.",
     "candidateDrafts": [],
     "note": "Set status to ready and fill statement only from a reviewed draft. sign.mts signs nothing else.",
     "filledBy": {
@@ -26,7 +26,7 @@
     "AS-21a"
   ],
   "signer": "<FILLED_BY sign.mts --signer>",
-  "statement": "Before we answer introspection or any token route, we check the persisted state it relies on. An unsupported store version stops the server from opening, and a grant with an unsupported version or shape, unreadable consent evidence, or a token whose refresh-family record is missing or belongs to another grant is answered as inactive or refused. Tests: packages/core/src/pdpp/persisted-reader-fail-closed.test.ts (family:AS-21a/authorization-family-invalid-persisted-state-fails-closed: \"refuses a token whose refresh family record is unreadable\", \"does not start with an anchor whose members it cannot interpret\") and packages/core/src/pdpp/persisted-unknown-version.test.ts.",
+  "statement": "The Personal Server refuses to open an unsupported authorization store version and checks the persisted state read by the named token paths. An unsupported grant or a malformed existing evidence document is refused, and an unreadable or inapplicable family does not produce an active token (packages/core/src/pdpp/auth-state.ts:580-586; packages/core/src/pdpp/tokens.ts:112-127,299-308,499-505). The pinned store and family tests are packages/core/src/pdpp/persisted-reader-fail-closed.test.ts:387-410 and packages/core/src/pdpp/persisted-unknown-version.test.ts:201ff. This is limited to the cited guards and sampled cases, not an assurance for every store, endpoint or migration.",
   "issuedAt": "<FILLED_BY sign.mts>",
   "expiresAt": "<FILLED_BY sign.mts>",
   "subjectSha256": "<FILLED_BY sign.mts>",
