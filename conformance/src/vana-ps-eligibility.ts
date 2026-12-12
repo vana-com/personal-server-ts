@@ -87,6 +87,27 @@ export function vanaEligibility(config: EligibilityConfig) {
 
   // True from the first deletion until a connection holding the fixture is back.
   let removed = false;
+  // The connection `setSecondInstance` registered, removed again before the next case.
+  let second: string | undefined;
+
+  /**
+   * A second eligible instance of the fixture source: one more connection registered through the owner route. The server
+   * lists every connection of a source as an eligible instance of each of its streams (records-bootstrap.ts
+   * `connectionInventory`), so the owner then holds two. Answers the source's connection ids, read back from the owner's
+   * own connection list, which is not the consent review.
+   */
+  const setSecondInstance = async (): Promise<readonly string[]> => {
+    if (second === undefined) {
+      const id = connectionId();
+      await call("eligibility.register-second", "PUT", `/pdpp/connections/${id}`, "/pdpp/connections/{connection}", {
+        source_id: source,
+        method_id: connectorOf(source),
+        label: "Second instance",
+      });
+      second = id;
+    }
+    return await connections();
+  };
 
   const setEligibility: NonNullable<AuthorizationControls["setEligibility"]> = async (value) => {
     if (value === "eligible") {
@@ -125,9 +146,19 @@ export function vanaEligibility(config: EligibilityConfig) {
   };
 
   return {
-    controls: { setEligibility },
-    /** Bring back the eligible owner after a case left the source without a connection; otherwise nothing is called. */
+    controls: { setEligibility, setSecondInstance },
+    /**
+     * Bring back the eligible owner after a case left the source without a connection, and remove a second instance a
+     * case registered; otherwise nothing is called.
+     */
     restore: async () => {
+      if (second !== undefined) {
+        const id = second;
+        second = undefined;
+        if ((await connections()).includes(id)) {
+          await call("eligibility.delete-second", "DELETE", `/pdpp/connections/${encodeURIComponent(id)}`, "/pdpp/connections/{connection}");
+        }
+      }
       if (removed) {
         await setEligibility("eligible");
       }
