@@ -958,6 +958,8 @@ function fixtureFor(
       // request, not independent proof of durable history.
       return {
         acknowledged,
+        // The product's reply as served, so a verdict can tell its not-complete answer from any other refusal.
+        reply: { status: result.status, retryAfter: result.headers.get("retry-after"), body: result.json },
         ...(acknowledged && typeof erasure.instruction_id === "string" && erasure.instruction_id.trim() !== "" && acceptedAt !== undefined && {
           instruction: { id: erasure.instruction_id, acceptedAt },
         }),
