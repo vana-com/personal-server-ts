@@ -2281,7 +2281,6 @@ export class GrantLifecycleService {
     stateParam?: string;
     codeChallenge?: string;
     codeChallengeMethod?: string;
-    inScope: (stored: StoredGrant) => boolean;
     now?: Date;
   }):
     | { ok: true; session_id: string; expires_at: string }
@@ -2292,8 +2291,7 @@ export class GrantLifecycleService {
       if (
         !stored ||
         stored.clientId !== input.clientId ||
-        stored.subjectId !== input.subjectId ||
-        !input.inScope(stored)
+        stored.subjectId !== input.subjectId
       )
         return {
           ok: false,
