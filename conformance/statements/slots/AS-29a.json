@@ -1,8 +1,8 @@
 {
   "_slot": {
     "recordId": "AS-29a",
-    "status": "blocked",
-    "reason": "Statement drafted from product code at the kit head with a file:line for each claim. It names a product TEST that is on personal-server-ts fix/batch-1211-subject-handle (d3f89dd0b) and not yet in integration/pdpp-conformance-fixes, so the build the statement would be signed for does not contain it. Set status to ready after that batch has landed in integration and the kit lane has merged it. Suite: lane/conf-c-nsubject3-suite-1211.",
+    "status": "ready",
+    "reason": "Statement drafted from product code at the kit head with a file:line for each claim. The product test it names (d3f89dd0b, from fix/batch-1211-subject-handle) is in integration/pdpp-conformance-fixes at 67b989a95 and in the kit lane, so the build the statement is signed for contains it; the block on that landing is lifted. Suite: lane/conf-c-nsubject3-suite-1211.",
     "evidenceMethod": "exchange",
     "role": "authorization-server",
     "level": "normative-statement",
