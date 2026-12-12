@@ -3,6 +3,7 @@
 
 import type { AuthorizationControls, SelectionFixture } from "@pdpp/conformance-suite";
 import { SELECTION_FIXTURE as FIXTURE, stop } from "@pdpp/conformance-suite";
+import { freshVersion } from "./vana-ps-decl-ops.ts";
 import { vanaSelectionDeclaration } from "./vana-ps-selection.ts";
 
 type Json = Record<string, unknown>;
@@ -60,7 +61,6 @@ export function vanaSelectionDeclarationHooks(config: SelectionDeclarationConfig
   readonly restoredRevision: () => string | undefined;
 } {
   let current: Json = vanaSelectionDeclaration();
-  let counter = 0;
   let restoredRevision: string | undefined;
 
   const post = async (document: Json): Promise<Json | undefined> => {
@@ -119,7 +119,7 @@ export function vanaSelectionDeclarationHooks(config: SelectionDeclarationConfig
     return undefined;
   };
 
-  const nextVersion = (stem: string) => `${stem}-${++counter}`;
+  const nextVersion = freshVersion;
 
   // The route cannot re-point a source to an earlier revision, so a control's change would otherwise stay for every
   // later case (a floor that already holds the added field, a label already set). Each control marks the source

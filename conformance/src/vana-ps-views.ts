@@ -3,6 +3,7 @@
 
 import { readFileSync } from "node:fs";
 import type { TargetAdapter } from "@pdpp/conformance-suite";
+import { freshVersion } from "./vana-ps-decl-ops.ts";
 
 type Json = Record<string, unknown>;
 
@@ -43,7 +44,6 @@ function schemaFields(stream: Json | undefined): string[] {
  */
 export function vanaViewHooks(config: ViewHooksConfig): ViewHooks {
   let current: Json | undefined;
-  let revisions = 0;
 
   const declaration = (): Json | undefined => {
     if (current) return current;
@@ -88,7 +88,7 @@ export function vanaViewHooks(config: ViewHooksConfig): ViewHooks {
       // A field the stream's schema does not declare would be refused for that reason, not for what the case asks.
       if (!(stream && view && fields) || !schemaFields(stream).includes(addField)) return null;
       const widened = fields.includes(addField) ? fields : [...fields, addField];
-      const version = `${String(doc.declaration_version ?? "views")}-widened-${++revisions}`;
+      const version = freshVersion(`${String(doc.declaration_version ?? "views")}-widened`);
       const next: Json = {
         ...doc,
         declaration_version: version,

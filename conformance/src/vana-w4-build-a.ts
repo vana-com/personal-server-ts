@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { requestCore, stop } from "@pdpp/conformance-suite";
+import { freshVersion } from "./vana-ps-decl-ops.ts";
 import { connectorOf, mintOwnerToken, writeQuery } from "./vana-ps-owner.ts";
 
 type Json = Record<string, unknown>;
@@ -37,7 +38,6 @@ const object = (value: unknown): Json | undefined =>
  */
 export function vanaViewRevision(config: ViewRevisionConfig, boot: () => Json) {
   let revised = false;
-  let counter = 0;
 
   const post = async (document: Json, version: string): Promise<boolean> => {
     const response = await config.http(`${config.baseUrl}/pdpp/declarations`, {
@@ -53,7 +53,7 @@ export function vanaViewRevision(config: ViewRevisionConfig, boot: () => Json) {
 
   return {
     change: async (fields: readonly string[]): Promise<void> => {
-      const version = `${String(boot().declaration_version)}-view-${++counter}`;
+      const version = freshVersion(`${String(boot().declaration_version)}-view`);
       const declared = boot();
       const others = (Array.isArray(declared.views) ? declared.views : []).filter(
         (view) => object(view)?.name !== W4_OWNER_VIEW.name
@@ -74,7 +74,7 @@ export function vanaViewRevision(config: ViewRevisionConfig, boot: () => Json) {
     },
     restore: async (): Promise<void> => {
       if (!revised) return;
-      const version = `${String(boot().declaration_version)}-view-restored-${++counter}`;
+      const version = freshVersion(`${String(boot().declaration_version)}-view-restored`);
       if (!(await post({ ...boot(), declaration_version: version }, version))) {
         throw stop.control(
           "resources.ownerQuery.changeView",
