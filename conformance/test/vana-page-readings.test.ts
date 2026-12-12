@@ -66,6 +66,9 @@ test("a whole-page kind reads the page's masked visible text, and a changed page
   assert.equal(pageReadingOf("declaration-text-beyond-name", page, null, named), "name-only");
   assert.equal(pageReadingOf("history-unavailable-notice", "<main> </main>", null, readings), null);
   assert.equal(semanticReviewOf(page, null, readings), undefined);
+  // AS-34c reads this kind from the review's semantic reading; a changed page finds none and the record stays Not run.
+  assert.deepEqual(semanticReviewOf(page, null, named), { declarationText: "name-only" });
+  assert.equal(semanticReviewOf(page.replace("pending", "queued"), null, named), undefined);
 });
 
 test("a recorded reading with a value outside its kind is ignored", async () => {

@@ -164,11 +164,13 @@ export function semanticReviewOf(
     const value = subject === undefined ? null : recordedReading("policy-register", subject, readings);
     return value === "separate" || value === "enforcement" ? value : undefined;
   })();
-  if (register === undefined && container === undefined && policy === undefined) return undefined;
+  const declarationText = pageReadingOf("declaration-text-beyond-name", html, requesterLabel, readings) ?? undefined;
+  if (register === undefined && container === undefined && policy === undefined && declarationText === undefined) return undefined;
   return {
     ...(register === undefined ? {} : { claimRegister: register }),
     ...(container === undefined ? {} : { dataContainer: container }),
     ...(policy === undefined ? {} : { policyRegister: policy }),
+    ...(declarationText === undefined ? {} : { declarationText }),
   };
 }
 
