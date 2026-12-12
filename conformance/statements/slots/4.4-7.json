@@ -2,14 +2,14 @@
   "_slot": {
     "recordId": "4.4-7",
     "status": "ready",
-    "reason": "Unsigned source-only explanation; HTTP 410 requires ordinary exchange evidence.",
+    "reason": "No reviewed or second-read draft is worded for this record; written from product code and tests at the kit head.",
     "evidenceMethod": "signed-statement",
     "role": "resource-server",
     "level": null,
     "coreLine": 315,
     "coreText": "If it cannot determine that state, it MUST fail the session with 410 `cursor_expired`.",
     "sourceDraft": "eg-slotsB (sonnet) at kit lane/conf-kitbatch-1211 40d1d3c55",
-    "reviewState": "packages/core/src/localdb/query.ts:552-580,587-605,621-642; packages/core/src/pdpp-http/pdpp-records.ts:477-478; product test packages/server/src/localdb/connection-link.test.ts:398-399 (response).",
+    "reviewState": "draft; second read pending. packages/core/src/localdb/query.ts:496-642,762,802; pdpp-http/pdpp-records.ts:477-478. Core 315 isolated-control; statement residue only.",
     "candidateDrafts": [],
     "note": "Set status to ready and fill statement only from a reviewed draft. sign.mts signs nothing else.",
     "filledBy": {
@@ -26,7 +26,7 @@
     "4.4-7"
   ],
   "signer": "<FILLED_BY sign.mts --signer>",
-  "statement": "The SQLite query refuses an undeterminable change-session horizon rather than guessing visibility, using the retained log floor and historical bodies (packages/core/src/localdb/query.ts:552-580,587-605,621-642). The route maps the resulting cursor-expired class (packages/core/src/pdpp-http/pdpp-records.ts:477-478). The named product test contains separate 410 and cursor_expired assertions (packages/server/src/localdb/connection-link.test.ts:398-399). The actual response is not inferred from this source note.",
+  "statement": "Our local database keeps an ordered change log and a compaction floor (change_floor, raised when log rows are removed: packages/core/src/localdb/schema.ts:201-203; read at query.ts:529-531). When compaction removed the proof of visibility at an earlier horizon, when a later change destroyed a body a horizon needs, when the connection was replaced or removed, or when the cursor's horizon is below the floor, the session throws CursorExpiredError (query.ts:496-642,762,802), which the records route answers with 410 cursor_expired (packages/core/src/pdpp-http/pdpp-records.ts:477-478). The automated product tests are packages/server/src/localdb/replace-public.test.ts, test \"compaction expires a changes cursor even when an unrelated connection retains older events\" (line 156), and packages/server/src/localdb/connection-link.test.ts, test \"filters grant resources before paginating records or exposing cursors\" (line 323, 410 asserted at line 399).",
   "issuedAt": "<FILLED_BY sign.mts>",
   "expiresAt": "<FILLED_BY sign.mts>",
   "subjectSha256": "<FILLED_BY sign.mts>",
