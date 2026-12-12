@@ -93,3 +93,25 @@ test("a recipient reading and a page reading are both kept in the one semanticRe
   assert.deepEqual(withRecipientReading({ dataContainer: "distinct" }, undefined), { dataContainer: "distinct" });
   assert.equal(withRecipientReading(undefined, null), undefined);
 });
+
+// An /apps grant entry with an erasure instruction, as Account 683e4de58 renders it (pdpp-grants-screen.tsx:579-597).
+const erasureEntry = (sent: string, stopBy: string, dueBy: string, clock: string) =>
+  `<li data-testid="pdpp-grant-grt_0a1b2c"><div data-testid="pdpp-grant-erasure-grt_0a1b2c"><p>Deletion request: sent on ${sent} at ${clock}` +
+  `<!-- --> · must be deleted by <!-- -->${dueBy}</p><ul><li>The app must stop using the data by ${stopBy}.</li></ul></div></li>`;
+
+test("the deletion-date kind masks every date and clock form, so the same entry on another day finds the same reading", () => {
+  const today = readingSubject("deletion-date-distinct", erasureEntry("2026-12-12", "Dec 14, 2026", "12 January 2027", "9:30 AM"));
+  const later = readingSubject("deletion-date-distinct", erasureEntry("2027-03-01", "March 3, 2027", "31 March 2027", "17:05:09"));
+  assert.equal(today, later);
+  assert.equal(
+    today,
+    "page: Deletion request: sent on {date} at {time} · must be deleted by {date} The app must stop using the data by {date}."
+  );
+  assert.notEqual(today, readingSubject("deletion-date-distinct", erasureEntry("2026-12-12", "Dec 14, 2026", "12 January 2027", "9:30 AM").replace("stop using", "delete")));
+});
+
+test("date masking applies to the deletion-date kind only, so no digest already recorded for another kind moves", () => {
+  const html = erasureEntry("2026-12-12", "Dec 14, 2026", "12 January 2027", "9:30 AM");
+  const ending = readingSubject("ending-reason-shown", html);
+  assert.match(ending ?? "", /sent on 2026-12-12 at 9:30 AM .* by 12 January 2027 .* by Dec 14, 2026\./u);
+});

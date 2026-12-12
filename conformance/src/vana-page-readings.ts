@@ -26,6 +26,9 @@ import type { AuthorizationReview } from "@pdpp/conformance-suite";
 //                                structured policy declarations and its claims apart from each other.
 //   ending-reason-shown          Core 1572 (7.15-4): the owner's grants page entry for a grant the AS ended shows that
 //                                access ended and why. Its subject is the one entry, not the whole page.
+//   deletion-date-distinct       Core 1652 (C4.owner-deletion-date procedure review): the owner's grants page entry for a
+//                                grant with an erasure instruction tells the date the client must stop using the data
+//                                apart from the date it must be deleted by. Its subject is the one entry, dates masked.
 export type PageReadingKind =
   | "claim-register"
   | "data-container"
@@ -35,7 +38,8 @@ export type PageReadingKind =
   | "history-unavailable-notice"
   | "declaration-text-beyond-name"
   | "identity-policy-claims"
-  | "ending-reason-shown";
+  | "ending-reason-shown"
+  | "deletion-date-distinct";
 
 const VALUES = {
   "claim-register": ["separate", "enforcement"],
@@ -47,6 +51,7 @@ const VALUES = {
   "declaration-text-beyond-name": ["name-only", "more-shown"],
   "identity-policy-claims": ["distinct", "merged"],
   "ending-reason-shown": ["shown", "missing"],
+  "deletion-date-distinct": ["distinct", "merged"],
 } as const satisfies Readonly<Record<PageReadingKind, readonly string[]>>;
 export type ReadingValue = (typeof VALUES)[PageReadingKind][number];
 
@@ -73,7 +78,16 @@ const SECTION_OF: Readonly<Record<PageReadingKind, string | null>> = {
   "declaration-text-beyond-name": null,
   "identity-policy-claims": null,
   "ending-reason-shown": null,
+  "deletion-date-distinct": null,
 };
+
+/**
+ * Kinds whose subject masks plain dates and clock times too, because the dates in it move on every run (an entry's
+ * "stop using by" and "deleted by" days). Per kind, so no digest already recorded for another kind moves.
+ */
+const DATE_MASKED: ReadonlySet<PageReadingKind> = new Set(["deletion-date-distinct"]);
+const MONTH = "(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*";
+const MONTH_DATE = new RegExp(`\\b${MONTH}\\.? \\d{1,2}(?:, \\d{4})?\\b|\\b\\d{1,2} ${MONTH} \\d{4}\\b`, "gu");
 
 const isKind = (value: unknown): value is PageReadingKind => typeof value === "string" && Object.hasOwn(VALUES, value);
 
@@ -91,12 +105,16 @@ function visibleText(html: string): string {
 }
 
 /** The values that differ between runs of the same page, replaced by a name for what they are. */
-function masked(text: string, requesterLabel: string | null | undefined): string {
+function masked(text: string, requesterLabel: string | null | undefined, dates = false): string {
   const named = requesterLabel ? text.split(requesterLabel).join("{requester}") : text;
-  return named
-    .replace(/0x[0-9a-fA-F]{8,}/gu, "{handle}")
-    .replace(/\b\d{4}-\d{2}-\d{2}T[\d:.]+Z/gu, "{time}")
-    .replace(/\bgrt_[0-9a-f]+/gu, "{grant}");
+  const timed = named.replace(/0x[0-9a-fA-F]{8,}/gu, "{handle}").replace(/\b\d{4}-\d{2}-\d{2}T[\d:.]+Z/gu, "{time}");
+  const dated = dates
+    ? timed
+        .replace(/\b\d{4}-\d{2}-\d{2}\b/gu, "{date}")
+        .replace(MONTH_DATE, "{date}")
+        .replace(/\b\d{1,2}:\d{2}(?::\d{2})?(?: ?[AP]M)?\b/gu, "{time}")
+    : timed;
+  return dated.replace(/\bgrt_[0-9a-f]+/gu, "{grant}");
 }
 
 /**
@@ -106,7 +124,7 @@ function masked(text: string, requesterLabel: string | null | undefined): string
 export function readingSubject(kind: PageReadingKind, html: string, requesterLabel?: string | null): string | undefined {
   const section = SECTION_OF[kind];
   if (section === null) {
-    const text = masked(visibleText(html), requesterLabel);
+    const text = masked(visibleText(html), requesterLabel, DATE_MASKED.has(kind));
     return text === "" ? undefined : `page: ${text}`;
   }
   const sections = [...html.matchAll(/<section\b[^>]*\bdata-category="(?<name>[^"]+)"[^>]*>(?<body>[\s\S]*?)<\/section>/gu)];
