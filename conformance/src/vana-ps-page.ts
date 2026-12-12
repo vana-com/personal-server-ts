@@ -1470,9 +1470,10 @@ export class OwnerPage {
    * Read the owner's grants page (Account's /apps) for one grant: the entry the page renders for it and the server's
    * answer the page rendered it from. The page is used as the owner uses it to see the list: the source is added when the
    * page does not list it, and the owner confirms with the wallet to show it. Nothing that ends access or chooses keep or
-   * delete is clicked. Null when the page shows no entry for the grant.
+   * delete is clicked. Null when the page shows no entry for the grant. `moment`, when given, names this read in the
+   * artifact file (apps-<grant>-<moment>), so several reads of one grant in a run are each kept.
    */
-  async readAppsGrant(sourceId: string, grantId: string): Promise<AppsGrantEntry | null> {
+  async readAppsGrant(sourceId: string, grantId: string, moment?: string): Promise<AppsGrantEntry | null> {
     this.#browser ??= this.#start();
     const { browser, account } = await this.#browser;
     const context = await browser.newContext({ viewport: { width: 1000, height: 1800 } });
@@ -1538,7 +1539,7 @@ export class OwnerPage {
       const dispositionShown =
         (await line.count()) > 0 ? (await line.evaluate((element) => element.innerText)).trim() || null : null;
       if (this.#config.artifactDir) {
-        const label = `apps-${grantId}`;
+        const label = moment ? `apps-${grantId}-${moment}` : `apps-${grantId}`;
         mkdirSync(this.#config.artifactDir, { recursive: true });
         writeFileSync(join(this.#config.artifactDir, `${label}.html`), await page.evaluate(visibleHtmlInPage, undefined));
         await page.screenshot({ fullPage: true, path: join(this.#config.artifactDir, `${label}.png`) });

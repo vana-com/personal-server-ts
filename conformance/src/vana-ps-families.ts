@@ -1491,8 +1491,8 @@ function ownerEndedGrant(page: OwnerPage, sourceId: string): NonNullable<TokenLi
  * Null when the page shows no entry for the grant or the answer it rendered was not seen.
  */
 function ownerDeletionDate(page: OwnerPage, sourceId: string): NonNullable<TokenLifecycleFamily["observeOwnerDeletionDate"]> {
-  return async (grantId) => {
-    const entry = await page.readAppsGrant(sourceId, grantId);
+  return async (grantId, moment) => {
+    const entry = await page.readAppsGrant(sourceId, grantId, moment);
     if (!entry?.listed) return null;
     const due = object(object(entry.listed.lifecycle).erasure).deletion_due_by;
     return { html: entry.html, ...(typeof due === "string" ? { ps: due } : {}) };
