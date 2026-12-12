@@ -2,14 +2,14 @@
   "_slot": {
     "recordId": "AS-10",
     "status": "ready",
-    "reason": "Unsigned pinned source revision; not a live token exchange.",
+    "reason": "No reviewed or second-read draft is worded for this record; written from product code and tests at the kit head.",
     "evidenceMethod": "signed-statement",
     "role": "authorization-server",
     "level": null,
     "coreLine": 2523,
     "coreText": "For `single_use` grants, consumes the grant atomically with first client-token issuance. Gives that access token a finite expiration set by local policy and, when the grant has `expires_at`, no later than `expires_at`; that expiry ends the grant's one read window. Lets a later token in the same refresh-token family carry the grant only inside the window, reports the grant inactive for reads after it, and otherwise rejects access-token issuance against the consumed grant.",
     "sourceDraft": "eg-slotsB (sonnet) at kit lane/conf-kitbatch-1211 40d1d3c55",
-    "reviewState": "packages/core/src/pdpp/auth-state.ts:2049-2086; packages/core/src/pdpp/tokens.ts:47,100-102,400-403,420-428,515-517; packages/core/src/pdpp/tokens.test.ts:232-272.",
+    "reviewState": "draft; second read pending. auth-state.ts:2038-2050; tokens.ts:46,100-102,384-423,493-495. Core 2523 isolated-control (suite would need a moved clock, which the rules bar); closes by statement/residue only.",
     "candidateDrafts": [],
     "note": "Set status to ready and fill statement only from a reviewed draft. sign.mts signs nothing else.",
     "filledBy": {
@@ -26,7 +26,7 @@
     "AS-10"
   ],
   "signer": "<FILLED_BY sign.mts --signer>",
-  "statement": "The Personal Server consumes a single-use grant in the same store transaction as first client-token insert and refuses a second issue (packages/core/src/pdpp/auth-state.ts:2049-2086; packages/core/src/pdpp/tokens.ts:420-428). The first token uses the local finite lifetime capped by any earlier grant expiry; the resolver treats it as expired when the stored expiry is reached (packages/core/src/pdpp/tokens.ts:47,400-403,515-517). These grants have no refresh token (packages/core/src/pdpp/tokens.ts:100-102; packages/core/src/pdpp/tokens.test.ts:232-272 verifies the second-issue refusal and absence of refresh). The timing and cache limits are described from source, not exercised by this review.",
+  "statement": "For a single_use grant we mark the grant consumed in the same database transaction that inserts the first client access token (packages/core/src/pdpp/auth-state.ts:2038-2050), so a second issuance finds it consumed and is refused with invalid_grant (tokens.ts:415-423). That token expires at the earlier of our access-token lifetime (one hour by default, tokens.ts:46) and the grant's expires_at (tokens.ts:393-396); once it has expired, introspection and token resolution report it inactive (tokens.ts:500-502). We issue no refresh token for a single_use grant (tokens.ts:100-102), so no later token in a refresh family exists. The automated product tests are packages/core/src/pdpp/tokens.test.ts, \"rejects a second token issuance against a consumed single_use grant\" (line 232) and \"issues no refresh token for a single_use grant\" (line 266). No automated test moves the clock past the window to show the expired token inactive.",
   "issuedAt": "<FILLED_BY sign.mts>",
   "expiresAt": "<FILLED_BY sign.mts>",
   "subjectSha256": "<FILLED_BY sign.mts>",

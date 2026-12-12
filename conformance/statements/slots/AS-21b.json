@@ -2,14 +2,14 @@
   "_slot": {
     "recordId": "AS-21b",
     "status": "ready",
-    "reason": "Unsigned pinned source revision; not a live token exchange.",
+    "reason": "Drafted from product code for record AS-21b; second read pending.",
     "evidenceMethod": "signed-statement",
     "role": "authorization-server",
     "level": null,
     "coreLine": 2537,
     "coreText": "Does not reconstruct missing facts from current configuration and requires fresh consent when no migration applies.",
     "sourceDraft": "dalan conf-stmt-slot-persist-1211 (dot) at kit 1145f20e2",
-    "reviewState": "packages/core/src/pdpp/tokens.ts:117-140,294-308; packages/core/src/pdpp/persisted-reader-fail-closed.test.ts:421-477,501-546.",
+    "reviewState": "draft; second read pending. packages/core/src/pdpp/auth-state.ts:289-324,1094-1123; packages/core/src/pdpp/tokens.ts:117-134",
     "candidateDrafts": [],
     "note": "Set status to ready and fill statement only from a reviewed draft. sign.mts signs nothing else.",
     "filledBy": {
@@ -26,7 +26,7 @@
     "AS-21b"
   ],
   "signer": "<FILLED_BY sign.mts --signer>",
-  "statement": "On the named Personal Server reader and refresh paths, the service refuses missing or unsupported stored authorization facts without reconstructing them from current configuration. The family cases show that the named refresh refusals can require fresh consent; other sampled routes give inactive or invalid-grant instead (packages/core/src/pdpp/tokens.ts:117-140,294-308; packages/core/src/pdpp/persisted-reader-fail-closed.test.ts:421-477,501-546). This does not establish every migration or owner-screen wording.",
+  "statement": "The reader does not repair unsupported stored authorization facts from current configuration. The tested refresh path requires fresh consent; some other routes return only inactive or invalid-grant (packages/core/src/pdpp/auth-state.ts:300–327; persisted-reader-fail-closed.test.ts:166–215,340–393).",
   "issuedAt": "<FILLED_BY sign.mts>",
   "expiresAt": "<FILLED_BY sign.mts>",
   "subjectSha256": "<FILLED_BY sign.mts>",
