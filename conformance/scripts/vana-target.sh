@@ -1617,11 +1617,7 @@ PY
     die "authorize failed"
 
   instance=$(curl -fsS --connect-timeout 5 --max-time 30 "$BASE_URL/pdpp/v1/authorize/$session_id/review" \
-    -H "authorization: Bearer $owner_token" |
-    python3 -c '
-import json, sys
-review = json.load(sys.stdin)["review"]
-print(review["data"]["streams"][0]["instance_ids"][0])') ||
+    -H "authorization: Bearer $owner_token" | owner_instance "${PDPP_VANA_OWNER_ADDRESS:-}") ||
     die "review failed; cannot determine the instance handle"
   log "  instance $instance"
 
@@ -1760,6 +1756,25 @@ upload_blob() {
       -H "content-type: $BLOB_MIME" \
       --data-binary @- |
     python3 -c 'import json,sys;print(json.load(sys.stdin)["blob_id"])'
+}
+
+# The instance to seed, from a grant review on stdin: the server owner's own connection, never just the first listed.
+# Runs that seeded the first listed instance and got "accepted 0" had seeded a handle that was not this boot's fresh
+# owner (the same handle recurred on one slot across hosts and hours). With no owner recorded, only a single listed
+# instance is accepted. Otherwise it names every listed instance and fails.
+owner_instance() {
+  python3 -c '
+import json, sys
+ids = json.load(sys.stdin)["review"]["data"]["streams"][0]["instance_ids"]
+owner = sys.argv[1].lower()
+mine = [i for i in ids if owner and i.lower().endswith(":" + owner)]
+if len(mine) == 1:
+    print(mine[0])
+elif not owner and len(ids) == 1:
+    print(ids[0])
+else:
+    sys.exit("the review lists %s; expected exactly one instance of owner %s" % (ids, owner or "(none recorded)"))
+' "$1"
 }
 
 ingest_stream() {
