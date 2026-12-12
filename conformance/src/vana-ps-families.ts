@@ -55,7 +55,7 @@ import { vanaErasureConfirmation, vanaNarrowing, vanaOwnerReceiptView, type Owne
 import type { DisposableResources } from "./vana-wrva.ts";
 import { vanaResources } from "./vana-ps-resources.ts";
 import { vanaOtherSourceInstance } from "./vana-elig3.ts";
-import { vanaSeedKit } from "./vana-ps-seed-fixtures.ts";
+import { VANA_SEED_SOURCE_ID, vanaSeedKit } from "./vana-ps-seed-fixtures.ts";
 import { vanaCountRecords } from "./vana-s-disp.ts";
 import { vanaRecordStreamComplete } from "./vana-s-completion.ts";
 import { seedVanaSelectionFixture, vanaSelectionDeclaration, vanaSelectionTimeType } from "./vana-ps-selection.ts";
@@ -262,6 +262,18 @@ async function openSession(
   let opened = await send(named ?? (await ownerBearer(config, http)));
   let recoverySource: string | undefined;
   if (requested === undefined && isRecoveryRequest(parameters) && opened.status === 400) {
+    const first = await opened.clone().text();
+    recordProductExchange({
+      method: "POST",
+      url: `${config.baseUrl}/pdpp/v1/authorize`,
+      requestHeaderNames: ["authorization", "content-type"],
+      status: opened.status,
+      headers: opened.headers,
+      body: first,
+    });
+    process.stderr.write(
+      `  [recovery] owner token source ${config.sourceId} (deployment): POST /pdpp/v1/authorize -> ${opened.status} ${first.slice(0, 400)}\n`
+    );
     // A lifecycle recovery request names grants, not a source. The server verifies each grant against the owner's
     // token, which is scoped to one source, so the owner's surface tries the source of each grant this run opened a
     // session for, as the owner's own ending does (endGrant). The first source whose token the server accepts decides.
@@ -273,6 +285,20 @@ async function openSession(
       }
       // biome-ignore lint/performance/noAwaitInLoops: the next source is tried only when this one's token is refused
       const retried = await send(token);
+      // Each attempt is the product's answer to one source's owner token: keep it on the running case, and name the
+      // token's source on stderr, which the exchange itself does not show.
+      const answer = await retried.clone().text();
+      recordProductExchange({
+        method: "POST",
+        url: `${config.baseUrl}/pdpp/v1/authorize`,
+        requestHeaderNames: ["authorization", "content-type"],
+        status: retried.status,
+        headers: retried.headers,
+        body: answer,
+      });
+      process.stderr.write(
+        `  [recovery] owner token source ${sourceId}: POST /pdpp/v1/authorize -> ${retried.status} ${answer.slice(0, 400)}\n`
+      );
       opened = retried;
       if (retried.status === 201) {
         recoverySource = sourceId;
@@ -1485,6 +1511,20 @@ function tokenFamily(config: VanaFamilyConfig, http: Fetch, sessions: SessionSou
     }),
     legacyGrantIdForSetup: ({ grant_id }) => (typeof grant_id === "string" && grant_id ? grant_id : undefined),
     metadataUrl: `${config.baseUrl}${METADATA_PATH}`,
+    // A continuous grant to the same client and owner on the seed source, a second source of this server, issued
+    // through the ordinary owner session: authorize, review, approve and the token exchange. The seed kit only opens
+    // the owner's connection. The source joins this run's sessions so the recovery path tries its owner token too.
+    secondSourceGrant: async () => {
+      const kit = vanaSeedKit(config, http);
+      const owner = await kit.sourceOwner();
+      const instance = owner ? await kit.openInstance(owner, "Second-source recovery grant") : null;
+      const client = owner && instance ? await kit.issueClient(owner, [instance], ["id", "label"]) : null;
+      if (!client) {
+        return null;
+      }
+      sessions.set(`grant:${client.grantId}`, { parameters: {}, source: VANA_SEED_SOURCE_ID });
+      return { grantId: client.grantId, sourceId: VANA_SEED_SOURCE_ID };
+    },
     ordinaryDetail: {
       type: DATA_ACCESS_TYPE,
       source: { id: config.sourceId },
