@@ -3,7 +3,8 @@
 
 import assert from "node:assert/strict";
 import { it } from "node:test";
-import { type PageRender, renderedDisplayValues, renderedFieldsOf } from "../src/vana-ps-render.ts";
+import { declarationPublisher, type PageRender, renderedDisplayValues, renderedFieldsOf } from "../src/vana-ps-render.ts";
+import { vanaSelectionDeclaration } from "../src/vana-ps-selection.ts";
 
 const sink = (name: string, text: string, structure = `<strong>${text}</strong>`) => ({
   elements: ["strong"],
@@ -69,4 +70,30 @@ it("reads a display value's language from the review only when the page rendered
   assert.deepEqual(renderedDisplayValues(review), [
     { language: "es", member: "streams.items.display.label", text: "Entradas del cuaderno" },
   ]);
+});
+
+it("restores the boot declaration as the current one, though the route never re-points to an earlier version", async () => {
+  // As the product's registry: a new version becomes current; a version it already holds answers 200 and changes nothing.
+  const held = new Map<string, Record<string, unknown>>();
+  let current: Record<string, unknown> | undefined;
+  const boot = vanaSelectionDeclaration() as Record<string, unknown>;
+  held.set(String(boot.declaration_version), boot);
+  current = boot;
+  const http = (async (_url: string, init?: RequestInit) => {
+    const document = JSON.parse(String(init?.body)) as Record<string, unknown>;
+    const version = String(document.declaration_version);
+    if (!held.has(version)) {
+      held.set(version, document);
+      current = document;
+    }
+    return new Response(JSON.stringify({ version, digest: "d" }), { status: 200 });
+  }) as typeof fetch;
+  const declarations = declarationPublisher({ baseUrl: "http://ps.invalid", http, operatorToken: "op" });
+  assert.equal(await declarations.publish((doc) => ({ ...doc, display: { default_language: "FR" } })), true);
+  assert.deepEqual((current?.display as Record<string, unknown>).default_language, "FR");
+  assert.equal(await declarations.restore(), true);
+  const { declaration_version: restoredVersion, ...restored } = current ?? {};
+  const { declaration_version: bootVersion, ...bootContent } = boot;
+  assert.notEqual(restoredVersion, bootVersion);
+  assert.deepEqual(restored, bootContent);
 });
