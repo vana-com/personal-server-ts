@@ -35,7 +35,8 @@
 //
 // Stored-state answers (throwaway server only, isolated control). Core 1957, 2006 and 2010 let a co-located RS resolve the
 // context through a local equivalent, and this server's local equivalent reads its own stored authorization state. The
-// server's own AS never writes a context that breaks a Core rule, so for `kind-unknown`, `kind-case`, `floor-not-granted`,
+// server's own AS never writes a context that breaks a Core rule, so for `kind-unknown`, `kind-case`, `floor-not-granted`, the four
+// malformed or absent floors (`floor-not-array`, `floor-absent`, `floor-non-string`, `floor-duplicate`),
 // `floor-emptied`, `declaration-revision` and `grant-major` the operator stops the throwaway server, changes the stored record of the grant the bearer was issued
 // with (a token kind or a grant document of a writer this build does not know), reads the file back, and starts the
 // server again. The grant and its bearer come from the ordinary routes; the kit never creates a grant, never edits a
@@ -209,6 +210,33 @@ export function vanaResourceIntrospection(
       if (stored.kinds.some((value) => value !== kind)) throw new Error("The stored token kind did not read back as written");
     });
   const UNGRANTED_FIELD = "fixture_field_the_grant_does_not_list";
+  /** One malformed `required_fields` on the named StreamGrant (every StreamGrant when none is named), read back as written. */
+  const floorEdit =
+    (
+      change: string,
+      stream: string | undefined,
+      floorOf: (floor: unknown[], fields: unknown[]) => unknown,
+      readsBack: (value: unknown) => boolean
+    ) =>
+    (token: string) => {
+      const affected = (entry: Record<string, unknown>) => stream === undefined || entry.name === stream;
+      return grantEdit(
+        change,
+        (document) => ({
+          ...document,
+          streams: (document.streams as Record<string, unknown>[]).map((entry) => {
+            if (!affected(entry)) return entry;
+            const { required_fields: floor, ...rest } = entry;
+            const next = floorOf(Array.isArray(floor) ? floor : [], Array.isArray(entry.fields) ? entry.fields : []);
+            return next === undefined ? rest : { ...rest, required_fields: next };
+          }),
+        }),
+        (document) => {
+          const streams = (document.streams as Record<string, unknown>[]).filter(affected);
+          return streams.length > 0 && streams.every((entry) => readsBack(entry.required_fields));
+        }
+      )(token);
+    };
   const storedAnswers: Readonly<Record<string, (token: string, selector?: string) => Promise<void>>> = {
     "kind-unknown": tokenKind("kind-unknown", "https://fixture.invalid/unrecognized-kind"),
     "kind-case": tokenKind("kind-case", "Client"),
@@ -239,6 +267,19 @@ export function vanaResourceIntrospection(
           (stream) => Array.isArray(stream.required_fields) && stream.required_fields.includes(UNGRANTED_FIELD) && !(stream.fields as unknown[]).includes(UNGRANTED_FIELD)
         )
     ),
+    // Core 2010-2012: a StreamGrant whose `required_fields` is not an array of unique strings, or is absent, is refused 403
+    // `grant_invalid`. The product's own AS never writes one, so the stored grant is sealed as another writer would leave it.
+    "floor-not-array": floorEdit("floor-not-array", undefined, (floor) => (floor[0] ?? "id"), (value) => typeof value === "string"),
+    "floor-absent": floorEdit("floor-absent", undefined, () => undefined, (value) => value === undefined),
+    "floor-non-string": (token, selector) =>
+      floorEdit("floor-non-string", selector, (floor) => [...floor, 1], (value) => Array.isArray(value) && value.includes(1))(token),
+    "floor-duplicate": (token, selector) =>
+      floorEdit(
+        "floor-duplicate",
+        selector,
+        (floor, fields) => [...floor, floor[0] ?? fields[0] ?? "id"],
+        (value) => Array.isArray(value) && new Set(value).size < value.length
+      )(token),
   };
   // The declaration revision the grant froze is opaque to the resource server (Core 1469): only the stored value changes.
   const declarationRevision = (token: string, selector?: string) => {
