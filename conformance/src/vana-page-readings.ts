@@ -1,7 +1,7 @@
 // Copyright The PDP-Connect Contributors
 // SPDX-License-Identifier: Apache-2.0
 
-// Two rules about the final owner review are a person's reading of the page, not a difference between its elements:
+// Some rules about owner pages are a person's reading of the page, not a difference between its elements. On the final review:
 // whether the client's claims are shown apart from protocol-enforced terms (Core 1051), whether the data container is
 // kept distinct from the other consent categories (Core 1069), and whether the structured policy declarations are kept
 // apart from the protocol-enforced terms (Core 1069). The kit must not judge its own capture, so it holds no
@@ -14,8 +14,33 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import type { AuthorizationReview } from "@pdpp/conformance-suite";
 
-export type PageReadingKind = "claim-register" | "data-container" | "policy-register";
-type ReadingValue = "separate" | "enforcement" | "distinct" | "merged";
+// A question about a whole owner page (other pages carry no category sections; a time label may sit anywhere on the review)
+// is keyed by the whole page's visible text, masked the same way. Each kind names the one question its reader answers:
+//   decommission-delete-warning  Core 2562 (AS-46b): the decommission page warns about each `delete` no client received.
+//   relative-time-label          Core 2544 (AS-28b): every relative time label the review shows is one verified for its bounds.
+//   history-unavailable-notice   Core 1826 (7.23-24): the owner is shown that the action is recorded and pending, and that no
+//                                tokens, processing authority or positive assessments are issued for the affected grants meanwhile.
+//   declaration-text-beyond-name Core 2550 (AS-34c): the final review shows declaration-authored text other than the
+//                                source's display name (stream, field, preset or view labels and meanings).
+export type PageReadingKind =
+  | "claim-register"
+  | "data-container"
+  | "policy-register"
+  | "decommission-delete-warning"
+  | "relative-time-label"
+  | "history-unavailable-notice"
+  | "declaration-text-beyond-name";
+
+const VALUES = {
+  "claim-register": ["separate", "enforcement"],
+  "data-container": ["distinct", "merged"],
+  "policy-register": ["separate", "enforcement"],
+  "decommission-delete-warning": ["warned", "missing"],
+  "relative-time-label": ["verified-only", "unverified"],
+  "history-unavailable-notice": ["complete", "incomplete"],
+  "declaration-text-beyond-name": ["name-only", "more-shown"],
+} as const satisfies Readonly<Record<PageReadingKind, readonly string[]>>;
+export type ReadingValue = (typeof VALUES)[PageReadingKind][number];
 
 export interface PageReading {
   readonly kind: PageReadingKind;
@@ -29,17 +54,18 @@ export interface PageReading {
 
 export const PAGE_READINGS_FILE = new URL("../reviews/page-readings.json", import.meta.url);
 
-const SECTION_OF: Readonly<Record<PageReadingKind, string>> = {
+/** The final-review section a kind is about; null when the reader is given the whole page. */
+const SECTION_OF: Readonly<Record<PageReadingKind, string | null>> = {
   "claim-register": "client-claims",
   "data-container": "data",
   "policy-register": "policy",
+  "decommission-delete-warning": null,
+  "relative-time-label": null,
+  "history-unavailable-notice": null,
+  "declaration-text-beyond-name": null,
 };
 
-const VALUES: Readonly<Record<PageReadingKind, readonly ReadingValue[]>> = {
-  "claim-register": ["separate", "enforcement"],
-  "data-container": ["distinct", "merged"],
-  "policy-register": ["separate", "enforcement"],
-};
+const isKind = (value: unknown): value is PageReadingKind => typeof value === "string" && Object.hasOwn(VALUES, value);
 
 function visibleText(html: string): string {
   return html
@@ -68,11 +94,16 @@ function masked(text: string, requesterLabel: string | null | undefined): string
  * about. Undefined when the page has no such section (a page that shows no claims has no claim register to read).
  */
 export function readingSubject(kind: PageReadingKind, html: string, requesterLabel?: string | null): string | undefined {
+  const section = SECTION_OF[kind];
+  if (section === null) {
+    const text = masked(visibleText(html), requesterLabel);
+    return text === "" ? undefined : `page: ${text}`;
+  }
   const sections = [...html.matchAll(/<section\b[^>]*\bdata-category="(?<name>[^"]+)"[^>]*>(?<body>[\s\S]*?)<\/section>/gu)];
-  const wanted = sections.find((section) => section.groups?.name === SECTION_OF[kind]);
+  const wanted = sections.find((found) => found.groups?.name === section);
   if (!wanted?.groups) return undefined;
   const order = sections.map((section) => section.groups?.name).join(",");
-  return `categories: ${order}\n${SECTION_OF[kind]}: ${masked(visibleText(wanted.groups.body ?? ""), requesterLabel)}`;
+  return `categories: ${order}\n${section}: ${masked(visibleText(wanted.groups.body ?? ""), requesterLabel)}`;
 }
 
 export function readingDigest(kind: PageReadingKind, subject: string): string {
@@ -93,9 +124,9 @@ export function readPageReadings(file: URL = PAGE_READINGS_FILE): readonly PageR
     const row = entry as Partial<PageReading> | null;
     return (
       typeof row === "object" && row !== null &&
-      (row.kind === "claim-register" || row.kind === "data-container" || row.kind === "policy-register") &&
+      isKind(row.kind) &&
       typeof row.textSha256 === "string" &&
-      typeof row.reading === "string" && VALUES[row.kind].includes(row.reading) &&
+      typeof row.reading === "string" && (VALUES[row.kind] as readonly string[]).includes(row.reading) &&
       typeof row.reader === "string" && row.reader !== ""
     );
   });
@@ -139,4 +170,18 @@ export function semanticReviewOf(
     ...(container === undefined ? {} : { dataContainer: container }),
     ...(policy === undefined ? {} : { policyRegister: policy }),
   };
+}
+
+/**
+ * The recorded reading of one captured owner page for one kind; null when the page has nothing for that kind to read or no
+ * reading of its exact text is recorded. A case that binds to a kind treats null as Not run, never as a pass.
+ */
+export function pageReadingOf<K extends PageReadingKind>(
+  kind: K,
+  html: string,
+  requesterLabel?: string | null,
+  readings: readonly PageReading[] = readPageReadings()
+): (typeof VALUES)[K][number] | null {
+  const subject = readingSubject(kind, html, requesterLabel);
+  return subject === undefined ? null : (recordedReading(kind, subject, readings) as (typeof VALUES)[K][number] | null);
 }

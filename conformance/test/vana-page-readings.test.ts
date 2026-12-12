@@ -49,3 +49,33 @@ test("a policy-register reading is looked up on the policy section alone (Core 1
   assert.equal(semanticReviewOf(html.replace("personalization", "analytics"), "Fixture Reader", readings), undefined);
   assert.equal(readingSubject("policy-register", page("Fixture Reader", "0x1", "A promise.")), undefined);
 });
+
+test("a whole-page kind reads the page's masked visible text, and a changed page finds no reading", async () => {
+  const { pageReadingOf } = await import("../src/vana-page-readings.ts");
+  const html = (grant: string, at: string, warning: string) =>
+    `<main><h1>Before you decommission</h1><p>Grant ${grant} ended ${at}: delete pending.</p><p>${warning}</p></main>`;
+  const page = html("grt_0a1b", "2026-12-11T05:00:00.000Z", "No app has received this delete yet.");
+  const subject = readingSubject("decommission-delete-warning", page) as string;
+  assert.equal(subject, "page: Before you decommission Grant {grant} ended {time}: delete pending. No app has received this delete yet.");
+  assert.equal(readingSubject("decommission-delete-warning", html("grt_ffff", "2026-12-12T01:02:03Z", "No app has received this delete yet.")), subject);
+  const readings = [entry("decommission-delete-warning", subject, "warned")];
+  assert.equal(pageReadingOf("decommission-delete-warning", page, null, readings), "warned");
+  assert.equal(pageReadingOf("decommission-delete-warning", html("grt_0a1b", "2026-12-11T05:00:00.000Z", ""), null, readings), null);
+  assert.equal(pageReadingOf("history-unavailable-notice", page, null, readings), null);
+  const named = [entry("declaration-text-beyond-name", readingSubject("declaration-text-beyond-name", page) as string, "name-only")];
+  assert.equal(pageReadingOf("declaration-text-beyond-name", page, null, named), "name-only");
+  assert.equal(pageReadingOf("history-unavailable-notice", "<main> </main>", null, readings), null);
+  assert.equal(semanticReviewOf(page, null, readings), undefined);
+});
+
+test("a recorded reading with a value outside its kind is ignored", async () => {
+  const { readPageReadings } = await import("../src/vana-page-readings.ts");
+  const { mkdtempSync, writeFileSync } = await import("node:fs");
+  const { join } = await import("node:path");
+  const { tmpdir } = await import("node:os");
+  const { pathToFileURL } = await import("node:url");
+  const file = join(mkdtempSync(join(tmpdir(), "page-readings-")), "readings.json");
+  const row = (kind: string, reading: string) => ({ kind, textSha256: "x", reading, reader: "r", readAt: "t", quoted: [], reasoning: "" });
+  writeFileSync(file, JSON.stringify({ entries: [row("history-unavailable-notice", "complete"), row("history-unavailable-notice", "separate"), row("unknown-kind", "shown")] }));
+  assert.deepEqual(readPageReadings(pathToFileURL(file)).map((found) => `${found.kind}:${found.reading}`), ["history-unavailable-notice:complete"]);
+});
