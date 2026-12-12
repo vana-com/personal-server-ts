@@ -2,14 +2,14 @@
   "_slot": {
     "recordId": "7-1822-0",
     "status": "ready",
-    "reason": "Drafted from product code; no ordinary route returns processing authority or compares it with a shown time, so the proof is a product test. Second read pending.",
+    "reason": "Drafted from product code; no ordinary route returns processing authority or compares it with a shown time, so the proof is a product test. Second read done.",
     "evidenceMethod": "signed-statement",
     "role": "authorization-server",
     "level": null,
     "coreLine": 1822,
     "coreText": "Once the AS shows the owner a time by which processing stops, no processing authority it returned before or returns after may permit processing past that time.",
     "sourceDraft": "n-lifekit (draft from product code at kit f5c6c1526 / lane conf-kitbatch-1211)",
-    "reviewState": "draft; second read pending. packages/core/src/pdpp/held-data-statements.ts:103-116; packages/core/src/pdpp/public-validation.ts:62-69,424-436; packages/core/src/pdpp-http/pdpp-auth.ts:644-648",
+    "reviewState": "second read n-token 12-12 02:14Z: every file:line checked at Personal Server b25f2ba3e. packages/core/src/pdpp/held-data-statements.ts:103-116; packages/core/src/pdpp/public-validation.ts:62-69,424-436; packages/core/src/pdpp-http/pdpp-auth.ts:644-648",
     "candidateDrafts": [],
     "note": "Set status to ready and fill statement only from a reviewed draft. sign.mts signs nothing else.",
     "filledBy": {
