@@ -255,7 +255,9 @@ cmd_up() {
 
 cmd_env() {
   [ -s "$STATE_DIR/session-token" ] || die "no Account session; run \`scripts/vana-account.sh up\` first."
-  printf 'export PDPP_VANA_ACCOUNT_URL=%q\n' "http://127.0.0.1:$ACCOUNT_PORT"
+  # Account's origin by the name Account gives itself: a dev server started with `-H 127.0.0.1` names itself
+  # `localhost` (src/vana-ps-page.ts), so the server's metadata, the client and the owner's page all use that one origin.
+  printf 'export PDPP_VANA_ACCOUNT_URL=%q\n' "http://localhost:$ACCOUNT_PORT"
   printf 'export PDPP_VANA_ACCOUNT_SESSION=%q\n' "$(cat "$STATE_DIR/session-token")"
   printf 'export PDPP_VANA_GATEWAY_ORIGINS_FILE=%q\n' "$STATE_DIR/gateway-origins"
 }
