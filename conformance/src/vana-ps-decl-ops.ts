@@ -1,6 +1,7 @@
 // Copyright The PDP-Connect Contributors
 // SPDX-License-Identifier: Apache-2.0
 
+import { randomBytes } from "node:crypto";
 import type { ResourceStreamSelection, ResourceTimeRevision } from "@pdpp/conformance-suite";
 import { DEFAULT_NAMES, stop } from "@pdpp/conformance-suite";
 
@@ -12,6 +13,18 @@ export interface TimeRevisionConfig {
   /** The operator credential for POST /pdpp/declarations. Without it no revision can be published. */
   readonly operatorToken: string;
 }
+
+/**
+ * A declaration version no other publish in this server's life has used. The route answers 200 for a version it already
+ * holds but keeps the current revision current (packages/server/src/pdpp/declaration-registry.ts), so two hooks that
+ * both restored under `<boot>-restored-2` left the second restore inert, and the expansion stayed current for every
+ * later case. Per-hook numbering cannot rule that out; a random part can.
+ */
+export function freshVersion(stem: string): string {
+  return `${stem}-${randomBytes(4).toString("hex")}`;
+}
+
+const bootVersion = (boot: Json, kind: string) => freshVersion(`${String(boot.declaration_version)}-${kind}`);
 
 const object = (value: unknown): Json | undefined =>
   typeof value === "object" && value !== null && !Array.isArray(value) ? (value as Json) : undefined;
@@ -27,7 +40,6 @@ const object = (value: unknown): Json | undefined =>
  */
 export function vanaTimeRevision(config: TimeRevisionConfig, boot: () => Json) {
   let revised = false;
-  let counter = 0;
 
   const post = async (document: Json, expectVersion: string): Promise<boolean> => {
     const response = await config.http(`${config.baseUrl}/pdpp/declarations`, {
@@ -71,7 +83,7 @@ export function vanaTimeRevision(config: TimeRevisionConfig, boot: () => Json) {
     },
     publishPreset: async (name: string, streams: readonly ResourceStreamSelection[]): Promise<void> => {
       const original = boot();
-      const version = `${String(original.declaration_version)}-preset-${++counter}`;
+      const version = bootVersion(original, "preset");
       const selection = streams.map(({ name, fields, instanceIds, resources, timeRange }) => ({
         name,
         fields: [...fields],
@@ -99,7 +111,7 @@ export function vanaTimeRevision(config: TimeRevisionConfig, boot: () => Json) {
      */
     declareExpansion: async (): Promise<{ readonly relation: string } | null> => {
       const relation = DEFAULT_NAMES.streams.related;
-      const version = `${String(boot().declaration_version)}-expansion-${++counter}`;
+      const version = bootVersion(boot(), "expansion");
       const declaration = withPrimary({ ...boot(), declaration_version: version }, (stream) => ({
         ...stream,
         query: { expand: [{ name: relation, default_limit: 10, max_limit: 50 }] },
@@ -113,7 +125,7 @@ export function vanaTimeRevision(config: TimeRevisionConfig, boot: () => Json) {
     },
     restore: async (): Promise<void> => {
       if (!revised) return;
-      const version = `${String(boot().declaration_version)}-restored-${++counter}`;
+      const version = bootVersion(boot(), "restored");
       if (!(await post({ ...boot(), declaration_version: version }, version))) {
         throw stop.control(
           "resources.publishTimeRevision",
@@ -151,7 +163,6 @@ export function withoutStream(document: Json, stream: string): Json {
  */
 export function vanaStreamWithdrawal(config: TimeRevisionConfig, boot: () => Json) {
   let withdrawn = false;
-  let counter = 0;
 
   const publish = async (document: Json, version: string): Promise<readonly string[] | null> => {
     const response = await config.http(`${config.baseUrl}/pdpp/declarations`, {
@@ -167,7 +178,7 @@ export function vanaStreamWithdrawal(config: TimeRevisionConfig, boot: () => Jso
       : null;
   };
 
-  const next = (kind: string) => `${String(boot().declaration_version)}-${kind}-${++counter}`;
+  const next = (kind: string) => bootVersion(boot(), kind);
 
   return {
     withdraw: async (stream: string, gone: boolean): Promise<readonly string[] | null> => {

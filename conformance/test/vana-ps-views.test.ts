@@ -46,7 +46,7 @@ test("widening publishes a new revision through the operator route and reports t
     const hooks = vanaViewHooks({ baseUrl: "http://x", http, declarationPath, operatorToken: "op" });
     assert.deepEqual(await hooks.widenView("artists", "basics", "genres"), ["id", "name", "genres"]);
     assert.equal(sent[0]?.auth, "Bearer op");
-    assert.equal(sent[0]?.body.declaration_version, "v1-widened-1");
+    assert.match(String(sent[0]?.body.declaration_version), /^v1-widened-[0-9a-f]{8}$/u);
     assert.deepEqual((await hooks.declaredViews())[0]?.fields, ["id", "name", "genres"]);
   });
 });
