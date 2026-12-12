@@ -58,10 +58,14 @@ const pathOf = (target: string): string => URL.parse(target, "http://proxy.inval
  */
 export function crashAfterRevocationMembers(
   process: EventProcess,
+  // The token the fixture's own revocation is sending now, so a hold takes that request and no other.
+  revoking: () => string | undefined = () => undefined,
 ): Pick<LifecycleFixture, "crashAfterRetainingRevocation" | "restartAfterRevocationCrash"> & {
   readonly crashDuringRevocation: (afterMs: number) => Promise<void>;
 } {
   let armed: ReturnType<EventProcess["proxy"]["afterNextAnswer"]> | undefined;
+  // An after-answer crash already under way: arming again waits for it, as it waits for an in-request kill.
+  let answering: Promise<unknown> | undefined;
   let crashed = false;
   // The in-request kill: settles once the process was killed, or at once when no revocation arrived.
   let during: Promise<void> | undefined;
@@ -71,6 +75,8 @@ export function crashAfterRevocationMembers(
   const disarmAll = async () => {
     armed?.disarm();
     armed = undefined;
+    await answering;
+    answering = undefined;
     await held?.release();
     held = undefined;
     await during;
@@ -87,7 +93,13 @@ export function crashAfterRevocationMembers(
     crashDuringRevocation: async (afterMs: number) => {
       await disarmAll();
       crashed = false;
-      const hold = process.proxy.hold((request) => request.method === "POST" && pathOf(request.path) === REVOKE_PATH);
+      // Only the fixture's own revocation: its token and client id in the form, so a stray revocation passes unheld.
+      const hold = process.proxy.hold((request) => {
+        if (!(request.method === "POST" && pathOf(request.path) === REVOKE_PATH)) return false;
+        const form = new URLSearchParams(request.requestBody.toString("utf8"));
+        const token = revoking();
+        return token !== undefined && form.get("token") === token && Boolean(form.get("client_id"));
+      });
       held = hold;
       during = (async () => {
         if (!(await hold.started)) return;
@@ -103,12 +115,16 @@ export function crashAfterRevocationMembers(
       crashed = false;
       armed = process.proxy.afterNextAnswer(
         (request) => request.method === "POST" && pathOf(request.path) === REVOKE_PATH,
-        async ({ status }) => {
+        ({ status }) => {
           // A refusal retained nothing: the product did not acknowledge, so there is nothing to crash after.
-          if (status !== 200) return "relay";
-          await process.crash();
-          crashed = true;
-          return "drop";
+          if (status !== 200) return Promise.resolve("relay" as const);
+          const crash = (async () => {
+            await process.crash();
+            crashed = true;
+            return "drop" as const;
+          })();
+          answering = crash.catch(() => undefined);
+          return crash;
         },
       );
     },

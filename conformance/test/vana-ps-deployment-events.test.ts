@@ -50,6 +50,12 @@ async function front(status: () => number = () => 200) {
 }
 
 const post = (proxy: RecordingProxy, path: string) => fetch(`${proxy.url}${path}`, { method: "POST", body: "x" });
+const revoke = (proxy: RecordingProxy, token: string) =>
+  fetch(`${proxy.url}/pdpp/v1/token/revoke`, {
+    method: "POST",
+    headers: { "content-type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({ token, client_id: "client" }).toString(),
+  });
 
 test("an after-answer hook runs once the product has answered, before the caller sees the answer", async () => {
   const f = await front();
@@ -172,12 +178,16 @@ test("the in-request crash forwards the revocation unchanged and kills the proce
   const f = await front();
   try {
     const { process, events } = crashingProcess(f.proxy);
-    const members = crashAfterRevocationMembers(process);
+    let sending: string | undefined;
+    const members = crashAfterRevocationMembers(process, () => sending);
     await members.crashDuringRevocation(20);
-    // Other routes pass through unheld.
+    // Other routes, and a revocation of another token than the fixture's, pass through unheld and kill nothing.
     assert.equal((await post(f.proxy, "/pdpp/v1/authorize")).status, 200);
+    sending = "fixture-token";
+    assert.equal((await revoke(f.proxy, "stray-token")).status, 200);
+    assert.deepEqual(events, []);
     // This product answers at once, before the kill, so its own answer reaches the caller.
-    assert.equal((await post(f.proxy, "/pdpp/v1/token/revoke")).status, 200);
+    assert.equal((await revoke(f.proxy, "fixture-token")).status, 200);
     assert.equal(f.seen.at(-1), "POST /pdpp/v1/token/revoke");
     // The restart waits for the kill, then starts the process again.
     await members.restartAfterRevocationCrash!();

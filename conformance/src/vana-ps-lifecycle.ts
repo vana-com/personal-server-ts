@@ -374,6 +374,8 @@ function fixtureFor(
     });
   };
 
+  // The token the fixture's revokeToken is sending now; the in-request kill holds only that request.
+  let revokingToken: string | undefined;
   const ownerGet = async (path: string) => {
     const owner = await ownerBearer();
     if (!owner) throw stop.fixture("disposable-lifecycle-owner", "An owner token for the synthetic source of the separate server");
@@ -1014,12 +1016,15 @@ function fixtureFor(
       const form = new URLSearchParams({ token, token_type_hint: hint, client_id: roster.clientOf(token) });
       if (options?.disposition !== undefined) form.set("pdpp_disposition", options.disposition);
       if (options?.reportedAt !== undefined) form.set("reported_at", new Date(options.reportedAt).toISOString());
+      revokingToken = token;
       try {
         return (await pdppRequest(process.baseUrl, "/pdpp/v1/token/revoke", {
           method: "POST", headers: { ...FORM, ...authorizationFor(revoking) }, body: form.toString(),
         })).status;
       } catch {
         return null; // no response arrived
+      } finally {
+        revokingToken = undefined;
       }
     },
     revocationUrl: `${process.baseUrl}/pdpp/v1/token/revoke`,
@@ -1080,7 +1085,7 @@ function fixtureFor(
     },
     // Operator controls: stop, put back the database copy taken while stopped, start (vana-ps-store-restore-hook.ts).
     ...storeSnapshotMembers(process),
-    ...crashAfterRevocationMembers(process),
+    ...crashAfterRevocationMembers(process, () => revokingToken),
     ...crashRestartMember(process),
     ...historyLossMembers(process, reestablishHistory),
     ...evidenceWriteFaultMember(process),
