@@ -1484,6 +1484,21 @@ function ownerEndedGrant(page: OwnerPage, sourceId: string): NonNullable<TokenLi
   };
 }
 
+/**
+ * The owner's grants page (Account's /apps) for one grant, and the grant's `deletion_due_by` exactly as the server's
+ * answer the page rendered carried it (GET /api/pdpp-grants passes the Personal Server's string through unchanged,
+ * unity-surfaces grant-ending.ts readErasure). The suite reads the erasure entry from the HTML and judges both.
+ * Null when the page shows no entry for the grant or the answer it rendered was not seen.
+ */
+function ownerDeletionDate(page: OwnerPage, sourceId: string): NonNullable<TokenLifecycleFamily["observeOwnerDeletionDate"]> {
+  return async (grantId) => {
+    const entry = await page.readAppsGrant(sourceId, grantId);
+    if (!entry?.listed) return null;
+    const due = object(object(entry.listed.lifecycle).erasure).deletion_due_by;
+    return { html: entry.html, ...(typeof due === "string" ? { ps: due } : {}) };
+  };
+}
+
 function tokenFamily(config: VanaFamilyConfig, http: Fetch, sessions: SessionSources): TokenLifecycleFamily {
   return {
     kind: "tokens",
@@ -1499,6 +1514,7 @@ function tokenFamily(config: VanaFamilyConfig, http: Fetch, sessions: SessionSou
     // The owner's grants page in Account (/apps), read for one grant after it ended on its own (Core 1572). Whether the
     // entry shows that access ended and why is a recorded reading by a different reader (vana-page-readings.ts).
     ...(config.page ? { observeOwnerEndedGrant: ownerEndedGrant(config.page, config.sourceId) } : {}),
+    ...(config.page ? { observeOwnerDeletionDate: ownerDeletionDate(config.page, config.sourceId) } : {}),
     introspect: introspector(config, http, sessions),
     introspectAsClient: clientIntrospector(config, http),
     // An owner token of the deployment's source and the server's base URL: the suite itself asks GET
