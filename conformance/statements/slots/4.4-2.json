@@ -9,7 +9,7 @@
     "coreLine": 294,
     "coreText": "Token equality or ordering MUST NOT signal a change that is not visible to the grant, or to the owner session's effective scope, including after a session that returns nothing.",
     "sourceDraft": "n-reads (claude builder, 12-11 23:5xZ) from product code at the kit lane head (packages tree as pinned by conformance/suite.env)",
-    "reviewState": "draft; second read pending. packages/core/src/api/pdpp-cursor-seal.ts:17-23,39,68-73,80-95; packages/core/src/api/pdpp-records-list.ts:563-571. Observed part: 4.4-2/hidden-only-change-keeps-the-sync-token-equality-relation (a change only to a field outside the grant leaves the equality relation of a resumed session's token with its unchanged controls as it was).",
+    "reviewState": "draft; second read pending. packages/core/src/api/pdpp-cursor-seal.ts:17-23,39,68-73,80-95; packages/core/src/api/pdpp-records-list.ts:583-595. Observed part: 4.4-2/hidden-only-change-keeps-the-sync-token-equality-relation (a change only to a field outside the grant leaves the equality relation of a resumed session's token with its unchanged controls as it was). citations renumbered to ff62d4414 (second reader conf-reread-01-1211)",
     "candidateDrafts": [],
     "note": "Set status to ready and fill statement only from a reviewed draft. sign.mts signs nothing else.",
     "filledBy": {
@@ -26,7 +26,7 @@
     "4.4-2"
   ],
   "signer": "<FILLED_BY sign.mts --signer>",
-  "statement": "Every `next_changes_since` token the Personal Server issues is sealed before it leaves the server (packages/core/src/api/pdpp-records-list.ts:563-571). The seal is AES-256-GCM with a fresh random 12-byte IV for each token, written as the first bytes of the token, so two tokens for the same position are distinct and opaque (packages/core/src/api/pdpp-cursor-seal.ts:17-23, 80-95). The token text is the prefix `cs_` and the base64url of the IV followed by the ciphertext (packages/core/src/api/pdpp-cursor-seal.ts:39, 94). Its order and its equality therefore follow the random IV, not the position the token names, and no change to a record, a field, a record outside the grant, or an owner scope is visible in them. What the token carries inside is a digest of the grant and query context plus the backend position, both encrypted (packages/core/src/api/pdpp-cursor-seal.ts:68-73, 86-89).",
+  "statement": "Every `next_changes_since` token the Personal Server issues is sealed before it leaves the server (packages/core/src/api/pdpp-records-list.ts:583-595). The seal is AES-256-GCM with a fresh random 12-byte IV for each token, written as the first bytes of the token, so two tokens for the same position are distinct and opaque (packages/core/src/api/pdpp-cursor-seal.ts:17-23, 80-95). The token text is the prefix `cs_` and the base64url of the IV followed by the ciphertext (packages/core/src/api/pdpp-cursor-seal.ts:39, 94). Its order and its equality therefore follow the random IV, not the position the token names, and no change to a record, a field, a record outside the grant, or an owner scope is visible in them. What the token carries inside is a digest of the grant and query context plus the backend position, both encrypted (packages/core/src/api/pdpp-cursor-seal.ts:68-73, 86-89).",
   "issuedAt": "<FILLED_BY sign.mts>",
   "expiresAt": "<FILLED_BY sign.mts>",
   "subjectSha256": "<FILLED_BY sign.mts>",
