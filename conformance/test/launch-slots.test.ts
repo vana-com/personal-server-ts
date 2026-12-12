@@ -5,8 +5,8 @@
 // lines and diffs them with what `launch env` prints for slots 0-3. Nothing is started.
 
 import assert from "node:assert/strict";
-import { execFileSync, spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -75,5 +75,124 @@ test("without a slot the launchers' own defaults stand, and verbs the product la
     );
   } finally {
     rmSync(state, { recursive: true, force: true });
+  }
+});
+
+function stubLauncher() {
+  const repo = mkdtempSync(join(tmpdir(), "launch-tests-"));
+  const kit = join(repo, "conformance");
+  const home = join(repo, "home");
+  mkdirSync(join(kit, "scripts"), { recursive: true });
+  mkdirSync(home);
+  copyFileSync(launch, join(kit, "launch"));
+  const launcher = join(kit, "launch");
+  const log = join(repo, "calls.log");
+  execFileSync("git", ["init", "-q", repo]);
+  execFileSync("git", ["-C", repo, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "--allow-empty", "-qm", "start"]);
+  writeFileSync(join(kit, "suite.env"),
+    `PERSONAL_SERVER_COMMIT=HEAD\nACCOUNT_COMMIT=$(git -C "${repo}" rev-parse HEAD)\nACCOUNT_REPO="${repo}"\n`);
+  for (const service of ["target", "account"]) {
+    writeFileSync(join(kit, "scripts", `vana-${service}.sh`), `#!/bin/bash
+set -eu
+case "$1" in
+ up)
+   printf '%s:%s:%s\\n' "${service}" up "${'${PDPP_VANA_PORT:-unset}'}" >> "${log}"
+   [[ "${service}" != account || "${'${FAIL_UP:-}'}" != account ]]
+   ;;
+ stop)
+   printf '%s:%s:%s:%s:%s:%s\\n' "${service}" stop "${'${PDPP_VANA_PORT:-unset}'}" "${'${PDPP_VANA_PS:-unset}'}" "${'${PDPP_VANA_ACCOUNT_CHECKOUT:-unset}'}" "${'${PDPP_VANA_ACCOUNT_DB_PORT:-unset}'}" >> "${log}"
+   [[ ! -f "${repo}/fail-${service}" ]]
+   ;;
+ env)
+   printf 'export PDPP_VANA_ROLE_MANIFEST=%q\\n' "${repo}/fixture"
+   printf 'export PDPP_VANA_ACCOUNT_URL=%q\\n' "http://127.0.0.1:${'${PDPP_VANA_ACCOUNT_PORT:-3184}'}"
+   ;;
+ node-dir)
+   dirname "$(command -v node)"
+   ;;
+esac
+`);
+  }
+  writeFileSync(join(kit, "scripts", "vana-pics.mjs"), 'export function writeVanaPics() { if (process.env.FAIL_UP === "pics") throw new Error("pics failed"); }');
+  writeFileSync(join(kit, "scripts", "subject-pins.mjs"), "");
+  mkdirSync(join(kit, "node_modules", "@pdpp", "conformance-suite"), { recursive: true });
+  const call = (args: string[], env: NodeJS.ProcessEnv) => spawnSync(launcher, args, { env, encoding: "utf8" });
+  const clean = cleanEnv(home);
+  clean.PDPP_SUITE_DIR = join(kit, "node_modules", "@pdpp", "conformance-suite");
+  delete clean.PDPP_CONFORMANCE_SLOT;
+  delete clean.PDPP_LAUNCH_STATE;
+  const env = (slot: number) => ({ ...clean, PDPP_CONFORMANCE_SLOT: String(slot), PDPP_VANA_ACCOUNT_CHECKOUT: repo });
+  return { repo, kit, launcher, log, home, call, env, clean, cleanup: () => rmSync(repo, { recursive: true, force: true }) };
+}
+
+test("down with a clean environment stops the recorded slot and reports stop failure", () => {
+  const f = stubLauncher();
+  try {
+    const state = join(f.repo, "state");
+    const up = f.call(["up", "--state", state], f.env(2));
+    assert.equal(up.status, 0, up.stderr);
+    writeFileSync(join(f.repo, "fail-account"), "");
+    const failure = f.call(["down", "--state", state], f.clean);
+    assert.notEqual(failure.status, 0);
+    assert.match(failure.stdout, /"state":"stop-failed"/u);
+    const log = readFileSync(f.log, "utf8");
+    for (const service of ["account", "target"]) {
+      assert.ok(log.includes(`${service}:stop:8440:${f.repo}:${f.repo}:55441`), log);
+    }
+    assert.equal(existsSync(join(state, "up.json")), false);
+    rmSync(join(f.repo, "fail-account"));
+    assert.equal(f.call(["down", "--state", state], f.clean).status, 0);
+  } finally {
+    f.cleanup();
+  }
+});
+
+test("each partially started service is stopped and stale env is removed when up fails", () => {
+  const f = stubLauncher();
+  try {
+    for (const step of ["account", "pics"]) {
+      const state = join(f.repo, step);
+      mkdirSync(state);
+      writeFileSync(join(state, "up.json"), '{"env":{"PDPP_VANA_OWNER_KEY":"stale"}}');
+      const up = f.call(["up", "--state", state], { ...f.env(1), FAIL_UP: step });
+      assert.notEqual(up.status, 0);
+      assert.equal(existsSync(join(state, "up.json")), false);
+      assert.doesNotMatch(f.call(["env", "--state", state], f.clean).stdout, /stale/u);
+    }
+    const log = readFileSync(f.log, "utf8");
+    for (const service of ["account", "target"]) {
+      assert.equal(log.split(`${service}:stop:8430:`).length - 1, 2, log);
+    }
+  } finally {
+    f.cleanup();
+  }
+});
+
+test("parallel slots keep different launch records and prepare a cold Account cache once", async () => {
+  const f = stubLauncher();
+  try {
+    const bin = join(f.repo, "bin");
+    mkdirSync(bin);
+    writeFileSync(join(bin, "corepack"), `#!/bin/bash\nprintf 'install\\n' >> "${f.log}"\n`, { mode: 0o755 });
+    const run = (slot: number) => new Promise<void>((resolve, reject) => {
+      const env = { ...f.clean, PDPP_CONFORMANCE_SLOT: String(slot), PATH: `${bin}:${f.clean.PATH}` };
+      const child = spawn(f.launcher, ["up"], { env, stdio: ["ignore", "ignore", "pipe"] });
+      let error = "";
+      child.stderr.on("data", (chunk: Buffer) => { error += chunk.toString(); });
+      child.on("error", reject);
+      child.on("close", (code) => code === 0 ? resolve() : reject(new Error(`slot ${slot} exited ${code}: ${error}`)));
+    });
+    const results = await Promise.allSettled([run(0), run(1)]);
+    for (const result of results) if (result.status === "rejected") throw result.reason;
+    const seen = [0, 1].map((slot) => {
+      const result = f.call(["env"], { ...f.clean, PDPP_CONFORMANCE_SLOT: String(slot) });
+      assert.equal(result.status, 0, result.stderr);
+      return JSON.parse(result.stdout).env as Record<string, string>;
+    });
+    assert.deepEqual(seen.map((env) => env.PDPP_VANA_ACCOUNT_URL), ["http://127.0.0.1:3184", "http://127.0.0.1:3194"]);
+    assert.notEqual(seen[0]?.PDPP_VANA_PAGE_DIR, seen[1]?.PDPP_VANA_PAGE_DIR);
+    assert.equal(readFileSync(f.log, "utf8").split("install\n").length - 1, 1);
+  } finally {
+    f.cleanup();
   }
 });

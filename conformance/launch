@@ -15,6 +15,8 @@
 # PDPP_VANA_ACCOUNT_DB_PORT=55439+i, PDPP_VANA_ACCOUNT_SLOT=i, PDPP_VANA_ACCOUNT_STATE_DIR=~/.cache/pdpp-vana-account-slot-i.
 # The verbs this product cannot offer (reset, restart, backup, restore) exit 64, so the cases that need them are Not run.
 set -euo pipefail
+shopt -s inherit_errexit
+umask 077
 
 conformance=$(cd "$(dirname "$0")" && pwd)
 repo_root=$(cd "$conformance/.." && pwd)
@@ -23,19 +25,25 @@ repo_root=$(cd "$conformance/.." && pwd)
 
 verb=${1:-}
 [[ $# -eq 0 ]] || shift
-state=${PDPP_LAUNCH_STATE:-$conformance/.launch-state}
+slot=${PDPP_CONFORMANCE_SLOT:-}
+[[ -z "$slot" || "$slot" =~ ^[0-3]$ ]] ||
+  { printf 'PDPP_CONFORMANCE_SLOT must be 0, 1, 2 or 3.\n' >&2; exit 64; }
+state_root=$conformance/.launch-state
+state=${PDPP_LAUNCH_STATE:-}
 while (( $# )); do
   case "$1" in
-    --state) state=${2:?}; shift 2 ;;
+    --state)
+      [[ -n "${2:-}" ]] || { printf '%s\n' '--state requires a directory.' >&2; exit 64; }
+      state=$2; shift 2 ;;
+
     *) printf 'Unsupported option for %s: %s\n' "$verb" "$1" >&2; exit 64 ;;
   esac
 done
 
 # slot_env: export the slot's numbers. Without PDPP_CONFORMANCE_SLOT the launchers' own defaults stand.
 slot_env() {
-  local i=${PDPP_CONFORMANCE_SLOT:-}
+  local i=$slot
   [[ -n "$i" ]] || return 0
-  [[ "$i" =~ ^[0-9]+$ ]] || { printf 'PDPP_CONFORMANCE_SLOT must be a whole number, not %s.\n' "$i" >&2; exit 64; }
   export PDPP_VANA_PORT=$((8420 + 10 * i)) PDPP_VANA_ACCOUNT_PORT=$((3184 + 10 * i))
   export PDPP_VANA_ACCOUNT_GATEWAY_PORT=$((3185 + 10 * i)) PDPP_VANA_ACCOUNT_DB_PORT=$((55439 + i))
   export PDPP_VANA_ACCOUNT_SLOT=$i PDPP_VANA_ACCOUNT_STATE_DIR=$HOME/.cache/pdpp-vana-account-slot-$i
@@ -55,13 +63,20 @@ vana_names() { compgen -e | grep '^PDPP_VANA_' || true; }
 # exported_names <file>: the names an `env` verb's output exports.
 exported_names() { sed -n 's/^export \([A-Za-z_][A-Za-z0-9_]*\)=.*/\1/p' "$1"; }
 
-account_checkout() {
+account_checkout() (
   local cache_root account
+  if [[ -n "${PDPP_VANA_ACCOUNT_CHECKOUT:-}" ]]; then
+    realpath -- "$PDPP_VANA_ACCOUNT_CHECKOUT"
+    return
+  fi
   cache_root=${PDPP_SUITE_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/pdpp-conformance}
-  account=${PDPP_VANA_ACCOUNT_CHECKOUT:-$cache_root/unity-surfaces-$ACCOUNT_COMMIT}
-  if [[ -z "${PDPP_VANA_ACCOUNT_CHECKOUT:-}" && ! -e "$account.ready" ]]; then
-    mkdir -p "$cache_root"
-    rm -rf "$account"
+  mkdir -p "$cache_root"
+  cache_root=$(cd "$cache_root" && pwd)
+  account=$cache_root/unity-surfaces-$ACCOUNT_COMMIT
+  exec 8>"$account.lock"
+  flock 8
+  if [[ ! -e "$account.ready" ]]; then
+    # A failed fetch can be retried while the cache is still private to the lock holder.
     printf 'Fetching Vana Account (unity-surfaces) at %s...\n' "$ACCOUNT_COMMIT" >&2
     git init -q "$account"
     git -C "$account" fetch -q --depth 1 "$ACCOUNT_REPO" "$ACCOUNT_COMMIT"
@@ -69,17 +84,104 @@ account_checkout() {
     [[ "$(git -C "$account" rev-parse HEAD)" == "$ACCOUNT_COMMIT" ]] || { printf 'Fetched the wrong commit.\n' >&2; exit 70; }
     local account_node
     account_node=$(bash "$conformance/scripts/vana-account.sh" node-dir) || exit 70
-    (cd "$account" && PATH="$account_node:$PATH" corepack pnpm install --frozen-lockfile --prefer-offline --filter '@opendatalabs/account...') >&2
+    (
+      cd "$account"
+      export PATH="$account_node:$PATH"
+      if command -v corepack >/dev/null; then
+        corepack pnpm install --frozen-lockfile --prefer-offline --filter '@opendatalabs/account...'
+      else
+        pnpm install --frozen-lockfile --prefer-offline --filter '@opendatalabs/account...'
+      fi
+    ) >&2
     : > "$account.ready"
   fi
   printf '%s\n' "$account"
+)
+
+target=$conformance/scripts/vana-target.sh
+account_launcher=$conformance/scripts/vana-account.sh
+teardown_names=(
+  PDPP_VANA_PS PDPP_VANA_REF PDPP_VANA_PORT PDPP_VANA_STATE_DIR
+  PDPP_VANA_ACCOUNT_CHECKOUT PDPP_VANA_ACCOUNT_PORT PDPP_VANA_ACCOUNT_GATEWAY_PORT
+  PDPP_VANA_ACCOUNT_DB_PORT PDPP_VANA_ACCOUNT_STATE_DIR PDPP_VANA_ACCOUNT_SLOT PDPP_VANA_ACCOUNT_NEXT_DIR
+)
+
+remove_files() {
+  local path rc=0
+  for path in "$@"; do
+    if [[ -e "$path" || -L "$path" ]]; then unlink "$path" || rc=$?; fi
+  done
+  return "$rc"
 }
 
-slot_env
+save_teardown() {
+  local name
+  for name in "${teardown_names[@]}"; do
+    printf '%s\0%s\0' "$name" "${!name-}"
+  done > "$state/teardown.tmp"
+  mv -T -- "$state/teardown.tmp" "$state/teardown.env"
+}
+
+stop_started() {
+  local name value rc=0
+  remove_files "$state/up.json" "$state/up.tmp" "$state/target.env" "$state/account.env" || return
+  [[ -f "$state/teardown.env" ]] || return 0
+  # The callers of down may have no launch variables, or have different ones.
+  # Read values as data, and accept exactly the saved set in the original order.
+  {
+    for name in "${teardown_names[@]}"; do
+      local saved
+      if ! IFS= read -r -d '' saved || [[ "$saved" != "$name" ]] || ! IFS= read -r -d '' value; then
+        printf 'Invalid teardown settings in %s.\n' "$state" >&2
+        return 70
+      fi
+      export "$name=$value"
+    done
+  } < "$state/teardown.env"
+  if [[ -f "$state/account-started" ]]; then
+    if bash "$account_launcher" stop 9>&-; then remove_files "$state/account-started" || rc=$?; else rc=$?; fi
+  fi
+  if [[ -f "$state/target-started" ]]; then
+    if bash "$target" stop 9>&-; then remove_files "$state/target-started" || rc=$?; else rc=$?; fi
+  fi
+  if (( rc == 0 )); then remove_files "$state/teardown.env" || rc=$?; fi
+  return "$rc"
+}
+
+lock_state() {
+  mkdir -p "$state"
+  state=$(cd "$state" && pwd)
+  exec 9>"$state/lock"
+  flock 9
+}
+
+# For a bare down after a slotted up, select the recorded run only when it is unambiguous.
+if [[ -z "$state" ]]; then
+  state=$state_root
+  if [[ -n "$slot" ]]; then
+    state=$state_root/slot-$slot
+  elif [[ "$verb" == down ]]; then
+    active=()
+    for candidate in "$state_root" "$state_root"/slot-{0,1,2,3}; do
+      if [[ -f "$candidate/teardown.env" ]]; then active+=("$candidate"); fi
+    done
+    if (( ${#active[@]} > 1 )); then
+      printf 'More than one slot is recorded. Set PDPP_CONFORMANCE_SLOT or pass --state.\n' >&2
+      exit 64
+    fi
+    state=${active[0]:-$state_root}
+  fi
+fi
+
 case "$verb" in
   up)
-    mkdir -p "$state"
-    state=$(cd "$state" && pwd)
+    lock_state
+    if [[ -e "$state/teardown.env" ]]; then
+      printf 'A launch is already recorded at %s. Run down for that state first.\n' "$state" >&2
+      exit 70
+    fi
+    remove_files "$state/up.json" "$state/up.tmp" "$state/target.env" "$state/account.env"
+    slot_env
     ref=${PDPP_VANA_REF:-$PERSONAL_SERVER_COMMIT}
     [[ "$ref" != self ]] || ref=HEAD
     SERVING_COMMIT=$(git -C "$repo_root" rev-parse --verify --quiet "$ref^{commit}") ||
@@ -87,16 +189,48 @@ case "$verb" in
     account=$(account_checkout)
     export PDPP_VANA_PS=$repo_root PDPP_VANA_REF=$SERVING_COMMIT PDPP_VANA_ACCOUNT_CHECKOUT=$account
     export PDPP_VANA_PORT=${PDPP_VANA_PORT:-8420}
+    PDPP_VANA_STATE_DIR=$(realpath -m -s -- "${PDPP_VANA_STATE_DIR:-${XDG_RUNTIME_DIR:-$HOME/.cache}/pdpp-vana-target-$PDPP_VANA_PORT}")
+    PDPP_VANA_ACCOUNT_STATE_DIR=$(realpath -m -s -- "${PDPP_VANA_ACCOUNT_STATE_DIR:-$HOME/.cache/pdpp-vana-account}")
+    export PDPP_VANA_STATE_DIR PDPP_VANA_ACCOUNT_STATE_DIR
+    if [[ -n "${PDPP_VANA_ACCOUNT_NEXT_DIR:-}" ]]; then
+      PDPP_VANA_ACCOUNT_NEXT_DIR=$(realpath -m -s -- "$PDPP_VANA_ACCOUNT_NEXT_DIR")
+      export PDPP_VANA_ACCOUNT_NEXT_DIR
+    fi
+    export PDPP_VANA_ACCOUNT_PORT=${PDPP_VANA_ACCOUNT_PORT:-3184}
+    export PDPP_VANA_ACCOUNT_GATEWAY_PORT=${PDPP_VANA_ACCOUNT_GATEWAY_PORT:-3185}
+    export PDPP_VANA_ACCOUNT_DB_PORT=${PDPP_VANA_ACCOUNT_DB_PORT:-55439}
+    if [[ -z "${PDPP_SUITE_DIR:-}" ]]; then
+      . "$conformance/scripts/suite.sh"
+      # Resolution can fetch and install into the same cache for every slot.
+      cache_root=${PDPP_SUITE_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/pdpp-conformance}
+      mkdir -p "$cache_root"
+      {
+        flock 8
+        resolve_suite "" yes >&2
+      } 8>"$cache_root/launcher-suite.lock"
+      export PDPP_SUITE_DIR=$suite
+    fi
+    save_teardown
+    trap 'rc=$?; if (( rc != 0 )); then stop_started >&2 || printf "Cleanup failed. Retry down for %s.\n" "$state" >&2; fi' EXIT
+    trap 'exit 130' INT
+    trap 'exit 143' TERM HUP
     {
-      bash "$conformance/scripts/vana-target.sh" up
-      bash "$conformance/scripts/vana-target.sh" env > "$state/target.env"
+      : > "$state/target-started"
+      # A detached process must not retain the launch-state lock.
+      bash "$target" up 9>&-
+      bash "$target" env > "$state/target.env"
       # shellcheck disable=SC1091
       . "$state/target.env"
-      bash "$conformance/scripts/vana-account.sh" up
-      bash "$conformance/scripts/vana-account.sh" env > "$state/account.env"
+      : > "$state/account-started"
+      bash "$account_launcher" up 9>&-
+      bash "$account_launcher" env > "$state/account.env"
       # shellcheck disable=SC1091
       . "$state/account.env"
     } >&2
+    SERVING_COMMIT=${PDPP_VANA_TARGET_COMMIT:-$SERVING_COMMIT}
+    # The CLI requires a nonempty value for referenced names. A dash holds no static rows.
+    export PDPP_VANA_STATIC_ROWS_HOLD=${PDPP_VANA_STATIC_ROWS_HOLD:--}
+    unset PDPP_VANA_SUBJECT_PINS
     export PDPP_VANA_PAGE_DIR=$state/pages PDPP_VANA_CONFIG=$conformance/vana-personal-server.target.json
     mkdir -p "$PDPP_VANA_PAGE_DIR"
     node --input-type=module -e '
@@ -110,28 +244,34 @@ case "$verb" in
     else
       printf 'WARNING: no subject-pins.json for this run: statements cannot be signed for it, and none is screened.\n' >&2
     fi
-    # shellcheck disable=SC2046
-    json_env $( { exported_names "$state/target.env"; exported_names "$state/account.env"; vana_names; } | sort -u) | tee "$state/up.json"
+    mapfile -t names < <( { exported_names "$state/target.env"; exported_names "$state/account.env"; vana_names; } | sort -u)
+    json_env "${names[@]}" > "$state/up.tmp"
+    mv -T -- "$state/up.tmp" "$state/up.json"
+    cat -- "$state/up.json"
     ;;
   env)
-    if [[ -f "$state/up.json" ]]; then
-      # What `up` printed, with this slot's numbers over it.
-      node -e '
-        const up = JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8"));
-        const slot = JSON.parse(process.argv[2]).env;
-        process.stdout.write(`${JSON.stringify({ env: { ...up.env, ...slot } })}\n`);
-      ' "$state/up.json" "$(json_env $(vana_names))"
+    if [[ -f "$state/teardown.env" && -f "$state/up.json" ]]; then
+      cat -- "$state/up.json"
     else
-      # shellcheck disable=SC2046
-      json_env $(vana_names)
+      slot_env
+      mapfile -t names < <(vana_names)
+      json_env "${names[@]}"
     fi
     ;;
   down)
-    {
-      bash "$conformance/scripts/vana-account.sh" stop || true
-      bash "$conformance/scripts/vana-target.sh" stop || true
-    } >&2
-    printf '{"state":"stopped"}\n'
+    lock_state
+    if [[ -f "$state/up.json" && ! -f "$state/teardown.env" ]]; then
+      printf 'This launch has no recorded teardown settings at %s.\n' "$state" >&2
+      printf '{"state":"stop-failed"}\n'
+      exit 70
+    fi
+    if stop_started >&2; then
+      printf '{"state":"stopped"}\n'
+    else
+      rc=$?
+      printf '{"state":"stop-failed"}\n'
+      exit "$rc"
+    fi
     ;;
   reset | restart | backup | restore)
     printf 'This launcher does not offer `%s`; the cases that need it are Not run.\n' "$verb" >&2
