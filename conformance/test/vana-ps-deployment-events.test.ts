@@ -187,6 +187,23 @@ test("the in-request crash forwards the revocation unchanged and kills the proce
   }
 });
 
+test("arming the after-answer crash withdraws an unused in-request hold, so one revocation meets one crash", async () => {
+  const f = await front();
+  try {
+    const { process, events } = crashingProcess(f.proxy);
+    const members = crashAfterRevocationMembers(process);
+    await members.crashDuringRevocation(0);
+    await members.crashAfterRetainingRevocation!();
+    // The revocation passes unheld to the product; only the after-answer crash acts on it.
+    await assert.rejects(post(f.proxy, "/pdpp/v1/token/revoke"));
+    assert.deepEqual(events, ["crash"]);
+    await members.restartAfterRevocationCrash!();
+    assert.deepEqual(events, ["crash", "restart"]);
+  } finally {
+    await f.close();
+  }
+});
+
 test("an in-request crash with no revocation kills nothing and the restart is refused", async () => {
   const f = await front();
   try {

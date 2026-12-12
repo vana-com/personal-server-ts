@@ -56,6 +56,36 @@ test("a hold pauses a matching request until release and forwards it unchanged",
   }
 });
 
+test("a released hold reports written once the request was handed to the upstream, and false when it never was", async () => {
+  const up = await upstream();
+  const proxy = await startRecordingProxy(up.url);
+  try {
+    const hold = proxy.hold((r) => r.path === "/held");
+    const pending = fetch(`${proxy.url}/held`, { method: "POST", body: "x=3" });
+    assert.equal(await hold.started, true);
+    await hold.release();
+    assert.equal(await hold.written, true);
+    assert.deepEqual(await (await pending).json(), { echoed: "x=3", path: "/held" });
+    // Nothing arrived: nothing was written.
+    assert.equal(await proxy.hold(() => false, 50).written, false);
+  } finally {
+    await proxy.close();
+    up.close();
+  }
+  // The upstream is gone: the request is released but cannot be written, so a caller times nothing from it.
+  const proxy2 = await startRecordingProxy(up.url);
+  try {
+    const hold = proxy2.hold((r) => r.path === "/gone");
+    const pending = fetch(`${proxy2.url}/gone`, { method: "POST", body: "x=4" }).catch(() => undefined);
+    assert.equal(await hold.started, true);
+    await hold.release();
+    assert.equal(await hold.written, false);
+    await pending;
+  } finally {
+    await proxy2.close();
+  }
+});
+
 test("a hold that sees no matching request reports started false", async () => {
   const up = await upstream();
   const proxy = await startRecordingProxy(up.url);

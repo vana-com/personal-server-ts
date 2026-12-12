@@ -7,7 +7,8 @@
 // `forwardedAt` is set once the upstream began to answer. It never answers for the product: every status a case reads is the product's own.
 //
 // `hold` pauses the next matching request after it arrives at the proxy and before it is forwarded, so a case can
-// act through an ordinary route while that request is still undecided. `release` forwards it unchanged.
+// act through an ordinary route while that request is still undecided. `release` forwards it unchanged, and `written`
+// settles once its bytes were handed to the upstream connection, so a caller can time an act from that point.
 //
 // `cutOver` ends the upstream's current generation (a restart stops one process and starts another at the same
 // address). A request that arrived before the cut and is not yet answered is never answered: a held one is not
@@ -39,6 +40,11 @@ export interface RequestHold {
   /** True when a matching request arrived within the bound, false when none did. */
   readonly started: Promise<boolean>;
   readonly release: () => Promise<void>;
+  /**
+   * True once the released request was written whole to the upstream connection (its bytes handed to the server's
+   * socket), false if it was never forwarded or the upstream failed before that.
+   */
+  readonly written: Promise<boolean>;
 }
 
 export interface RecordingProxy {
@@ -66,7 +72,7 @@ export interface RecordingProxy {
 
 interface Pending {
   readonly match: Parameters<RecordingProxy["hold"]>[0];
-  readonly arrived: (forward: () => void) => void;
+  readonly arrived: (forward: () => Promise<boolean>) => void;
   readonly cancel: () => void;
 }
 
@@ -131,12 +137,13 @@ export async function startRecordingProxy(upstream: string | (() => string), por
       const view = { method, path, forwardedHeaders: forwardableRawHeaders(req.rawHeaders, body.length), requestBody: body };
       const afterAt = afterAnswers.findIndex((armed) => armed.match(view));
       const after = afterAt === -1 ? undefined : afterAnswers.splice(afterAt, 1)[0];
-      const forward = () => {
+      // Settles true once the request was written whole to the upstream connection, false if it never was.
+      const forward = (): Promise<boolean> => {
         // After close, or once its generation was cut over, the request fails alone with no status.
-        if (closed || entry.generation !== generation) { res.destroy(); return; }
+        if (closed || entry.generation !== generation) { res.destroy(); return Promise.resolve(false); }
         // A request that reaches the proxy before the server it fronts is named fails alone; the proxy stays up.
         let target: URL;
-        try { target = new URL(typeof upstream === "string" ? upstream : upstream()); } catch { res.destroy(); return; }
+        try { target = new URL(typeof upstream === "string" ? upstream : upstream()); } catch { res.destroy(); return Promise.resolve(false); }
         const out = httpRequest(
           { host: target.hostname, port: target.port, method, path, headers: forwardableRawHeaders(req.rawHeaders, body.length) },
           (answer) => {
@@ -168,11 +175,13 @@ export async function startRecordingProxy(upstream: string | (() => string), por
           },
         );
         inFlight.set(out, entry.generation);
-        out.on("error", () => { inFlight.delete(out); res.destroy(); });
-        out.end(body);
+        return new Promise<boolean>((written) => {
+          out.on("error", () => { inFlight.delete(out); res.destroy(); written(false); });
+          out.end(body, () => written(true));
+        });
       };
       const index = pending.findIndex((hold) => hold.match({ method, path, forwardedHeaders: forwardableRawHeaders(req.rawHeaders, body.length), requestBody: body }));
-      if (index === -1) return forward();
+      if (index === -1) { void forward(); return; }
       const [hold] = pending.splice(index, 1);
       hold?.arrived(forward);
     });
@@ -187,7 +196,9 @@ export async function startRecordingProxy(upstream: string | (() => string), por
     url,
     exchanges: () => log,
     hold: (match, waitMs = 10_000) => {
-      let forward: (() => void) | undefined;
+      let forward: (() => Promise<boolean>) | undefined;
+      let wrote!: (done: boolean) => void;
+      const written = new Promise<boolean>((resolve) => { wrote = resolve; });
       let settled = false;
       let released = false;
       let arrive!: (arrived: boolean) => void;
@@ -206,12 +217,13 @@ export async function startRecordingProxy(upstream: string | (() => string), por
         match,
         arrived: (go) => { forward = go; settle(true); },
         // Close: the hold settles as not started if nothing arrived, and a held request is never forwarded.
-        cancel: () => { released = true; disarm(); settle(false); forward = undefined; },
+        cancel: () => { released = true; disarm(); settle(false); forward = undefined; wrote(false); },
       };
       pending.push(entry);
-      const timer = setTimeout(() => { disarm(); settle(false); }, waitMs);
+      const timer = setTimeout(() => { if (!settled) { disarm(); settle(false); wrote(false); } }, waitMs);
       return {
         started,
+        written,
         // One-shot: the held request is forwarded at most once, however often this is called. A release before any
         // request arrived disarms the hold, so that request passes unheld and `started` is false at once.
         release: async () => {
@@ -221,7 +233,7 @@ export async function startRecordingProxy(upstream: string | (() => string), por
           settle(false);
           const go = forward;
           forward = undefined;
-          go?.();
+          wrote(go ? await go() : false);
         },
       };
     },
