@@ -150,7 +150,7 @@ export function vanaLifecycleDeployment(
       },
       "signed-blobs": {
         supported: false,
-        source: "conformance/vana-personal-server.target.json: PICS item signed-blob-redirect answered false (explicit)",
+        source: "packages/core/src/pdpp-http/pdpp-blobs.ts:481-488: the signed-URL redirect target is a placeholder that no blob route calls, so the PS mints no signed blob URL (PICS item signed-blob-redirect answered false in conformance/vana-personal-server.target.json corroborates)",
       },
       // The authorization history is one database with one anchor file on one disk; nothing copies it, and there is no
       // failover. The opt-in replica read path keeps no copy of it: it asks the issuer to introspect on every read.
