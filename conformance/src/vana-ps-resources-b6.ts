@@ -76,7 +76,7 @@ export function vanaResourceIntrospection(
   /** An owner bearer for the introspection route, or undefined when the server gave none. */
   ownerBearer: () => Promise<string | undefined>,
   /** Set only on a throwaway server: the recording proxy in front of it. */
-  observe?: Pick<DisposableHandle, "proxy" | "restart">
+  observe?: Pick<DisposableHandle, "proxy" | "restart" | "outbound">
 ): ResourceIntrospectionFacet {
   const introspect = (token: string, owner: string): Promise<PdppResponse> =>
     pdppRequest(base, "/pdpp/v1/introspect", {
@@ -257,6 +257,7 @@ export function vanaResourceIntrospection(
   return {
     // A throwaway server's answers are its own stored state, resolved in its process: there is no RS-to-AS call to capture.
     ...(observe ? { localEquivalent: true as const } : {}),
+    ...(observe?.outbound ? { outbound: observe.outbound } : {}),
     // The kit never moves the product's clock. It lets the time pass instead: a short advance waits that many
     // seconds of real time, so the resource server's own clock has moved at least that far when it returns.
     advance: async (seconds) => {

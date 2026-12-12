@@ -147,6 +147,19 @@ export const DISPOSABLE_OBSERVATION_CASES: ReadonlySet<string> = new Set([
   "RS-3a/separated-reads-use-the-authenticated-answer-once",
   "RS-24a/separated-resources-route-and-enforce-instance-bindings",
   "RS-30/separated-sparse-read-follows-frozen-introspected-floor",
+  // The duties that apply only when a separate authorization server answers introspection are judged not applicable only
+  // after the outbound connections of this very server were measured (MEASURED_COLOCATION_CASES).
+  "8.3-17a/separated-reads-need-introspected-bindings",
+]);
+
+/**
+ * Cases whose server runs under `strace -f -e trace=connect`, started by the launcher so the trace is taken from outside
+ * the server process. The suite reads the trace through the introspection facet's `outbound` and selects not-applicable for
+ * a separated-deployment duty only when no request left the server while client reads were decided.
+ */
+export const MEASURED_COLOCATION_CASES: ReadonlySet<string> = new Set([
+  "8.L2006b/rs-enforces-the-grant-context-from-the-answer",
+  "8.3-17a/separated-reads-need-introspected-bindings",
 ]);
 
 /**
@@ -635,6 +648,7 @@ export function vanaDisposableTarget(options: DisposableTargetOptions): Disposab
           ...(ownerKey ? { ownerKey } : {}),
           ...(accessTokenSeconds === undefined ? {} : { accessTokenSeconds }),
           ...(confidentialSecret === undefined ? {} : { confidentialClientSecret: confidentialSecret }),
+          ...(MEASURED_COLOCATION_CASES.has(caseId) ? { traceConnects: true } : {}),
           ...(documents ? { urlHostedClientHosts: [hostOf(documents.publicOrigin)] } : {}),
         });
       } catch (error) {
@@ -642,7 +656,12 @@ export function vanaDisposableTarget(options: DisposableTargetOptions): Disposab
         throw error;
       }
       const hostedClients = documents ? publishHostedClients(documents, proc.redirectUri) : undefined;
-      registerDisposable(proc.baseUrl, { operatorLog: proc.operatorLog, proxy: proc.proxy, restart: (whileStopped) => proc.restart(whileStopped) });
+      registerDisposable(proc.baseUrl, {
+        operatorLog: proc.operatorLog,
+        proxy: proc.proxy,
+        ...(proc.outbound ? { outbound: proc.outbound } : {}),
+        restart: (whileStopped) => proc.restart(whileStopped),
+      });
       const origins = fronted ? options.env.PDPP_VANA_GATEWAY_ORIGINS_FILE : undefined;
       const dir = await mkdtemp(join(tmpdir(), "pdpp-vana-disposable-"));
       const outerFetch = globalThis.fetch;
