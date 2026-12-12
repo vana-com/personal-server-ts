@@ -22,6 +22,23 @@ test("static evidence applies only to the packages tree it actually describes", 
   }
 });
 
+test("on another built tree only the rows the launcher read again on that exact tree apply, with that reading as evidence", () => {
+  const built = "d".repeat(40);
+  const rows = vanaInapplicableFor(built, `${built} AS-48a,5.R944-2,RS-18c`);
+  assert.deepEqual(
+    rows.map(({ recordId }) => recordId),
+    ["AS-48a", "5.R944-2"],
+    "held-back rows stay out even when listed"
+  );
+  assert.match(rows[0]?.evidence.at(-1)?.source ?? "", /packages tree dddddddddddd \(the build under assessment\)/);
+  assert.equal(rows[0]?.evidence.length, (vanaInapplicable.find(({ recordId }) => recordId === "AS-48a")?.evidence.length ?? 0) + 1);
+  assert.deepEqual(vanaInapplicableFor(built, `${"e".repeat(40)} AS-48a`), [], "a reading of another tree does not count");
+  assert.deepEqual(vanaInapplicableFor(built, `${built} `), []);
+  assert.deepEqual(vanaInapplicableFor(built), []);
+  assert.deepEqual(vanaInapplicableFor(undefined, `${built} AS-48a`), []);
+  assert.deepEqual(vanaInapplicableFor(INAPPLICABILITY_EVIDENCE_PACKAGES_TREE, `${built} AS-48a`), vanaInapplicableFor(INAPPLICABILITY_EVIDENCE_PACKAGES_TREE));
+});
+
 const ENV = {
   PDPP_VANA_BASE_URL: "http://127.0.0.1:8420",
   PDPP_VANA_TARGET_VERSION: "abc123",
@@ -43,10 +60,13 @@ test("the run reads the build's packages tree, so a kit-only commit keeps the ro
     declared({
       PDPP_VANA_TARGET_COMMIT: "f".repeat(40),
       PDPP_VANA_TARGET_PACKAGES_TREE: INAPPLICABILITY_EVIDENCE_PACKAGES_TREE,
-    }).has("RS-18c")
+    }).has("AS-48a")
   );
   assert.ok(!declared({ PDPP_VANA_TARGET_PACKAGES_TREE: "e".repeat(40) }).has("8.17-18"));
   assert.ok(!declared({ PDPP_VANA_TARGET_COMMIT: "f".repeat(40) }).has("8.17-18"));
+  assert.ok(
+    declared({ PDPP_VANA_TARGET_PACKAGES_TREE: "e".repeat(40), PDPP_VANA_STATIC_ROWS_HOLD: `${"e".repeat(40)} 8.17-18` }).has("8.17-18")
+  );
 });
 
 test("a server that retrieves no declaration is declared out of every retrieval duty, on the record's own condition", () => {

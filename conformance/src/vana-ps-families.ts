@@ -352,8 +352,10 @@ function chosenDeclarationLabel(review: Json): Pick<AuthorizationReviewTerms, "d
   const row = rows(review.display_values)
     .map(object)
     .find((entry) => entry.id === "display.name");
-  return row && text(row.language) && text(row.value)
-    ? { declarationLabel: { member: "display.name", language: String(row.language), text: String(row.value) } }
+  // Core 1411 binds a language tag only for a value chosen from a language map; a plain-string value is bound as which
+  // value it is and the exact string, with no language (Core 858: the AS must not assume one).
+  return row && text(row.value)
+    ? { declarationLabel: { member: "display.name", language: text(row.language) ? String(row.language) : null, text: String(row.value) } }
     : {};
 }
 

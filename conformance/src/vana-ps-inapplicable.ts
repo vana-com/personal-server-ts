@@ -229,9 +229,33 @@ export const STATIC_ROW_ABSENCES: readonly StaticRowAbsence[] = [
  */
 export const HELD_BACK_ROW_IDS: readonly string[] = ["RS-18c","RS-18d"];
 
-/** The rows apply only to a build whose `packages/` tree is the one they cite; see `PDPP_VANA_TARGET_PACKAGES_TREE`. */
-export function vanaInapplicableFor(builtPackagesTree: string | undefined): readonly DeclaredInapplicability[] {
-  return builtPackagesTree === INAPPLICABILITY_EVIDENCE_PACKAGES_TREE
-    ? vanaInapplicable.filter(({ recordId }) => !HELD_BACK_ROW_IDS.includes(recordId))
-    : [];
+/**
+ * The rows apply to a build whose `packages/` tree is the one they cite (`PDPP_VANA_TARGET_PACKAGES_TREE`), or to another
+ * built tree on which the launcher read them again: `holding` is `PDPP_VANA_STATIC_ROWS_HOLD`, "<tree> <id,id,...>", the
+ * last line of `scripts/repin-static-rows.mjs --holding` run on the build. A row listed there for this exact tree still
+ * reads true on it (every line it cites is unchanged and the code it says is absent is still absent), and its evidence
+ * says so.
+ */
+export function vanaInapplicableFor(
+  builtPackagesTree: string | undefined,
+  holding?: string
+): readonly DeclaredInapplicability[] {
+  const unheld = vanaInapplicable.filter(({ recordId }) => !HELD_BACK_ROW_IDS.includes(recordId));
+  if (!builtPackagesTree) return [];
+  if (builtPackagesTree === INAPPLICABILITY_EVIDENCE_PACKAGES_TREE) return unheld;
+  const [tree, ids = ""] = (holding ?? "").trim().split(/\s+/);
+  if (tree !== builtPackagesTree) return [];
+  const holds = new Set(ids.split(",").filter(Boolean));
+  return unheld
+    .filter(({ recordId }) => holds.has(recordId))
+    .map((row) => ({
+      ...row,
+      evidence: [
+        ...row.evidence,
+        {
+          source: `personal-server-ts packages tree ${builtPackagesTree.slice(0, 12)} (the build under assessment)`,
+          observation: `Read again on this build by conformance/scripts/repin-static-rows.mjs --holding: every product line this row cites reads the same as in packages tree ${INAPPLICABILITY_EVIDENCE_PACKAGES_TREE.slice(0, 12)}, and the code the rows say is absent is still absent.`,
+        },
+      ],
+    }));
 }

@@ -1356,6 +1356,18 @@ write_target_env() {
     else
       printf 'unset PDPP_VANA_TARGET_PACKAGES_TREE\n'
     fi
+    # The static rows cite one pinned tree. On another built tree they keep their force only where the build still reads
+    # as they say: every cited line unchanged and every absence still absent, checked here on the build itself, so a
+    # product change elsewhere does not switch them off until a person re-pins.
+    local static_holding=""
+    if [ -n "$built_packages_tree" ]; then
+      static_holding="$(cd / && node "$CONFORMANCE_DIR/scripts/repin-static-rows.mjs" --repo "$RUN_DIR" --tree "$built_packages_tree" --holding 2>/dev/null | sed -n 's/^HOLDING //p' | tail -n 1)"
+    fi
+    if [ -n "$static_holding" ]; then
+      printf 'export PDPP_VANA_STATIC_ROWS_HOLD=%q\n' "$static_holding"
+    else
+      printf 'unset PDPP_VANA_STATIC_ROWS_HOLD\n'
+    fi
     # The operator credential, exported rather than committed for the same
     # reason as the owner token: a target config carries the NAME of the
     # variable, never the value.
@@ -1789,12 +1801,22 @@ for i in range(1, count + 1):
 print(json.dumps(records))
 PY
   )
-  accepted=$(curl -fsS --connect-timeout 5 --max-time 60 -X POST "$BASE_URL/v1/streams/$stream/records/ingest?method=$INGEST_METHOD&binding_generation=1" \
+  local reply
+  reply=$(curl -fsS --connect-timeout 5 --max-time 60 -X POST "$BASE_URL/v1/streams/$stream/records/ingest?method=$INGEST_METHOD&binding_generation=1" \
     -H "authorization: Bearer $owner_token" -H 'content-type: application/json' \
-    -d "$body" | python3 -c 'import json,sys;print(json.load(sys.stdin)["accepted"])') ||
-    die "ingest into $stream failed"
-  [ "$accepted" = "$count" ] ||
+    -d "$body") || die "ingest into $stream failed"
+  accepted=$(printf '%s' "$reply" | python3 -c 'import json,sys;print(json.load(sys.stdin)["accepted"])') ||
+    die "ingest into $stream answered no accepted count"
+  if [ "$accepted" != "$count" ]; then
+    # Say why: the reply counts unchanged records and names each rejection's reason (fixture data, no owner values).
+    log "ingest reply: $(printf '%s' "$reply" | python3 -c '
+import json, sys
+r = json.load(sys.stdin)
+print(json.dumps({k: r.get(k) for k in ("accepted", "unchanged", "rejected")})[:2000])' 2>/dev/null)"
+    log "server log tail:"
+    tail -n 40 "$LOG_FILE" >&2 || true
     die "ingest into $stream accepted $accepted of $count records"
+  fi
 }
 
 cmd_status() {
