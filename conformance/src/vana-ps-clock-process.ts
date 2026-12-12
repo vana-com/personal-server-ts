@@ -272,6 +272,7 @@ export async function launchVanaClockProcess(
       env.FAKETIME = `${config.wallClockOffsetSeconds}s`;
       env.FAKETIME_DONT_FAKE_MONOTONIC = "1";
     }
+    const launchedAt = Date.now();
     const proc = host.launch(bootPath, state, proxy!.url, env, traceFile);
     // Drain both streams for the life of the process: an unread pipe would stop the server once it filled.
     for (const stream of [proc.stdout, proc.stderr]) {
@@ -287,7 +288,14 @@ export async function launchVanaClockProcess(
     const received = await within(
       new Promise<Ready>((resolve, reject) => {
         proc.once("error", reject);
-        proc.once("close", () => reject(new StartRefused("The disposable clock server exited before it was ready")));
+        proc.once("close", (code, signal) => {
+          // The exit status and the end of what the server wrote say why it did not start; the operator reads them.
+          const said = operatorLog.between(launchedAt, Date.now()).slice(-4000);
+          reject(new StartRefused(
+            `The disposable clock server exited before it was ready (exit ${code ?? "none"}, signal ${signal ?? "none"})` +
+              (said ? `; its last output:\n${said}` : "; it wrote nothing")
+          ));
+        });
         proc.once("message", (message) => {
           const receipt = readyMessage(message);
           if (!receipt) reject(new Error("The disposable clock server did not provide a loopback readiness receipt"));

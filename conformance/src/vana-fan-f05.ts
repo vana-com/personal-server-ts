@@ -16,6 +16,8 @@ export function namedOwnerLifecycleLaunch(
       return await open(options);
     } catch (error) {
       if (error instanceof Error && error.message.startsWith("The disposable clock server exited")) {
+        // The named stop carries no server output; the operator's own stderr keeps why the launch ended.
+        process.stderr.write(`[owner lifecycle] ${error.message}\n`);
         throw stop.control(
           "tokens.openOwnerLifecycle.disposableServer",
           "A separate, launcher-built Personal Server for owner lifecycle cases: its launch ended before it was ready, so no lifecycle case could run against it."
