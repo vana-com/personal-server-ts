@@ -211,6 +211,12 @@ const DEFAULT_PURPOSE = "https://pdpp.dev/purpose/personal_analytics";
  * names. The reply's own evidence carries the URL already masked for the report, which the suite cannot read back as
  * a request, so a verdict citing it would show no exchange.
  */
+/** The authorization code in an approval's redirect URI, if the approval returned one. */
+function codeOf(body: unknown): string | null {
+  const redirect = object(body).redirect_uri;
+  return typeof redirect === "string" ? new URL(redirect).searchParams.get("code") : null;
+}
+
 function sentRequest(baseUrl: string, path: string, reply: PdppResponse) {
   return {
     method: reply.evidence.request.method,
@@ -391,10 +397,10 @@ function fixtureFor(
    * The owner's ordinary authorization request, carried as far as the server takes it: authorize, review,
    * approve, exchange the code. A refusal at any step is the answer returned, unchanged.
    */
-  const authorizeResponse = async (
+  const approvedCode = async (
     details: readonly Readonly<Record<string, unknown>>[],
     clientId: string = process.clientId
-  ): Promise<PdppResponse> => {
+  ): Promise<{ readonly code: string } | { readonly refused: PdppResponse }> => {
     const owner = await ownerBearer();
     if (!owner) throw stop.fixture("disposable-lifecycle-owner", "An owner token for the synthetic source of the separate server");
     const opened = await pdppRequest(process.baseUrl, "/pdpp/v1/authorize", {
@@ -411,11 +417,11 @@ function fixtureFor(
       }),
     });
     const sessionId = object(opened.json).session_id;
-    if (opened.status !== 201 || typeof sessionId !== "string") return opened;
+    if (opened.status !== 201 || typeof sessionId !== "string") return { refused: opened };
     const session = encodeURIComponent(sessionId);
 
     const reviewed = await pdppRequest(process.baseUrl, `/pdpp/v1/authorize/${session}/review`, { token: owner });
-    if (reviewed.status !== 200) return reviewed;
+    if (reviewed.status !== 200) return { refused: reviewed };
     const review = object(reviewed.json);
     const digest = object(review.review ?? review.recovery).review_digest;
 
@@ -425,11 +431,13 @@ function fixtureFor(
       headers: JSON_BODY,
       body: JSON.stringify(typeof digest === "string" ? { review_digest: digest } : {}),
     });
-    const redirect = object(approved.json).redirect_uri;
-    const code = typeof redirect === "string" ? new URL(redirect).searchParams.get("code") : null;
-    if (approved.status !== 200 || !code) return approved;
+    const code = codeOf(approved.json);
+    return approved.status === 200 && code ? { code } : { refused: approved };
+  };
 
-    return await pdppRequest(process.baseUrl, "/pdpp/v1/token", {
+  /** The code exchange at the token endpoint, as the named public client, with the request's redirect URI and verifier. */
+  const redeemCode = async (code: string, clientId: string) =>
+    await pdppRequest(process.baseUrl, "/pdpp/v1/token", {
       method: "POST",
       headers: FORM,
       body: new URLSearchParams({
@@ -440,6 +448,13 @@ function fixtureFor(
         code_verifier: PKCE_VERIFIER,
       }).toString(),
     });
+
+  const authorizeResponse = async (
+    details: readonly Readonly<Record<string, unknown>>[],
+    clientId: string = process.clientId
+  ): Promise<PdppResponse> => {
+    const approved = await approvedCode(details, clientId);
+    return "code" in approved ? await redeemCode(approved.code, clientId) : approved.refused;
   };
 
   const authorize = async (details: readonly Readonly<Record<string, unknown>>[], clientId?: string): Promise<{
@@ -863,7 +878,41 @@ function fixtureFor(
               headers: JSON_BODY,
               body: JSON.stringify(typeof recovery.review_digest === "string" ? { review_digest: recovery.review_digest } : {}),
             });
-            return { status: approved.status, body: approved.json, request: sentRequest(process.baseUrl, approvePath, approved) };
+            const answer = { status: approved.status, body: approved.json, request: sentRequest(process.baseUrl, approvePath, approved) };
+            const code = codeOf(approved.json);
+            if (approved.status !== 200 || !code) return answer;
+            // The server keeps one stored row as both the approval artifact and the retained consent evidence: the
+            // approval inserts it (packages/core/src/pdpp/lifecycle.ts, approveRecovery) and its only reader is the code
+            // redemption (packages/core/src/pdpp/lifecycle-store.ts, consumeRecoveryCode). So that row is observed from
+            // outside through the token route, and there is no second, independent retained capture.
+            // (a) The approving client redeems the code; the token response names the stored grant set.
+            const redeemed = await redeemCode(code, process.clientId);
+            const element = list(object(redeemed.json).authorization_details).find(
+              (entry) => entry.type === LIFECYCLE_RECOVERY_TYPE
+            );
+            const grantIds = Array.isArray(element?.grant_ids) && element.grant_ids.every((id) => typeof id === "string")
+              ? (element.grant_ids as string[])
+              : undefined;
+            // (b) A fresh code from a second approval of the same request, redeemed as another registered public client
+            // with the same redirect URI and verifier. A fresh code because a redemption with the wrong client also
+            // uses the code up (consumeRecoveryCode marks it redeemed before it compares the client), so a refusal of
+            // the code the approving client already redeemed would show single use, not the client binding.
+            const second = await approvedCode(details, process.clientId);
+            const foreign = "code" in second ? await redeemCode(second.code, LIFECYCLE_EXPIRY_CLIENT_ID) : undefined;
+            return {
+              ...answer,
+              oneStoredRow: true as const,
+              redemption: { status: redeemed.status, body: redeemed.json, request: sentRequest(process.baseUrl, "/pdpp/v1/token", redeemed) },
+              ...(redeemed.status === 200 && grantIds && { approved: { clientId: process.clientId, grantIds } }),
+              ...(foreign && {
+                foreignRedemption: {
+                  clientId: LIFECYCLE_EXPIRY_CLIENT_ID,
+                  status: foreign.status,
+                  body: foreign.json,
+                  request: sentRequest(process.baseUrl, "/pdpp/v1/token", foreign),
+                },
+              }),
+            };
           },
         };
       },
