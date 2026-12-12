@@ -9,7 +9,7 @@
     "coreLine": 2722,
     "coreText": "An authorization server SHOULD enforce configured response-size, time, and redirect-depth limits when retrieving a declaration, and SHOULD resolve DNS freshly for each connection attempt.",
     "sourceDraft": "n-statements (claude builder, 12-11 22:4xZ) from product code at kit d78f91e62 / integration e1f97721a (packages tree d27da581b95c)",
-    "reviewState": "draft; second read pending (earlier second read conf-stmt-second-read-1210a AGREE on size, timeout and redirect hop checks; it found 'only a literal check, no fresh DNS', which is wrong for the Node entry point: declaration-pinned-fetch.ts:153-184 resolves per connection attempt and checks every resolved address). packages/core/src/pdpp/declaration.ts:38-39,1353,1406-1531; packages/core/src/pdpp/declaration-pinned-fetch.ts:1-16,153-259; packages/server/src/pdpp/bootstrap.ts:477-524.",
+    "reviewState": "draft; second read pending; narrowed after second read conf-disp-readB-1211. packages/core/src/pdpp/declaration-node.ts:13-31; packages/core/src/pdpp/declaration-pinned-fetch.ts:150-184,202-213.",
     "candidateDrafts": [],
     "note": "Set status to ready and fill statement only from a reviewed draft. sign.mts signs nothing else.",
     "filledBy": {
@@ -27,7 +27,7 @@
     "S10-declaration-retrieval-hygiene-1"
   ],
   "signer": "<FILLED_BY sign.mts --signer>",
-  "statement": "This Personal Server retrieves no declaration from the network. It reads declarations from local files named in configuration and accepts one in an operator-authenticated request body (packages/server/src/pdpp/bootstrap.ts:477-524; packages/server/src/routes/pdpp-declarations.ts:64), and nothing under packages/server or packages/lite calls the retrieval library (conformance/src/vana-ps-inapplicable.ts:209-222 checks that against the tree). The retrieval library that ships in the product enforces the limits Core 2722 names: a 256 KiB response cap checked on Content-Length and again while reading (packages/core/src/pdpp/declaration-limits.ts:2; declaration.ts:1353,1470-1491); a 5 s timeout per request (declaration.ts:39,1431-1434); at most 3 redirects with every hop re-validated (declaration.ts:38,1417,1522-1531); and, through its Node entry point, a fresh name resolution for every connection attempt, refusal of any non-public address, and a connection only to the addresses it checked (packages/core/src/pdpp/declaration-pinned-fetch.ts:1-16,153-184,205-259; declaration-node.ts:13-31).",
+  "statement": "For the default Node declaration retrieval entry point, with the ordinary policy and no caller-supplied transport or resolver, the code selects the pinned transport (packages/core/src/pdpp/declaration-node.ts:13-31). That transport resolves the destination for the connection attempt and rejects unusable or non-public results (packages/core/src/pdpp/declaration-pinned-fetch.ts:150-184,202-213). This is scoped to that default transport, not alternate transports, test configuration, or observed production network behavior.",
   "issuedAt": "<FILLED_BY sign.mts>",
   "expiresAt": "<FILLED_BY sign.mts>",
   "subjectSha256": "<FILLED_BY sign.mts>",
