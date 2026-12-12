@@ -3,7 +3,7 @@
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { retainedTermsOf, servedApprovedTerms, withServedMembers } from "../src/vana-ps-families.ts";
+import { retainedFromRecord, retainedTermsOf, servedApprovedTerms, withServedMembers } from "../src/vana-ps-families.ts";
 
 const review = {
   review_digest: "digest-1",
@@ -104,4 +104,17 @@ test("an artifact takes the label and floor the served review states, and leaves
   const bare = withServedMembers(fromPage, { ...(served as object), declarationLabel: undefined, streams: [{ name: "notes", fields: ["id"], instance_ids: [] }] } as never) as unknown as typeof artifact;
   assert.equal(bare.declarationLabel, undefined);
   assert.equal(Object.hasOwn(bare.streams[0] ?? {}, "required_fields"), false);
+});
+
+test("the retained read is the consent record's alone: no record, or another digest's, is no read", async () => {
+  const record = {
+    review_digest: "digest-1",
+    displayed: { display_values: [{ id: "display.name", language: "fr", value: "Nom stocké" }] },
+    streams: [{ name: "notes" }],
+  };
+  const kept = await retainedFromRecord(() => Promise.resolve(record), review, "digest-1");
+  assert.equal(kept?.declarationLabel?.text, "Nom stocké");
+  assert.equal(Object.hasOwn(kept?.streams[0] ?? {}, "required_fields"), false);
+  assert.equal(await retainedFromRecord(() => Promise.resolve(null), review, "digest-1"), null);
+  assert.equal(await retainedFromRecord(() => Promise.resolve({ ...record, review_digest: "digest-9" }), review, "digest-1"), null);
 });

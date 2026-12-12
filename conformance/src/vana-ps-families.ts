@@ -535,6 +535,26 @@ export function retainedTermsOf(evidence: Json, approvedDigest: string, approved
 }
 
 /**
+ * The terms the owner's consent-record route returns for one approval, apart from every other read of the review:
+ * admitted only for the digest the approval carried, with the members the record itself keeps. A record the route does not
+ * answer, or one bound to another digest, is no retained read (null), never a copy of the review.
+ */
+export async function retainedFromRecord(
+  evidenceFor: () => Promise<Json | null | undefined>,
+  served: Json,
+  digest: string
+): Promise<AuthorizationReviewTerms | null> {
+  const evidence = await evidenceFor();
+  const approved = servedApprovedTerms(served, digest);
+  if (!evidence || !approved || evidence.review_digest !== digest) return null;
+  return {
+    accessMode: vanaReviewTerms(served).accessMode,
+    earlierDeclarationLabels: [],
+    ...retainedTermsOf(evidence, digest, approved),
+  } as unknown as AuthorizationReviewTerms;
+}
+
+/**
  * The members the persisted consent record itself keeps, read from the record and not from the review it was approved
  * from: the client claims with their attribution, the requester metadata and the declaration display values the review
  * showed, and the recipient terms identity. A member the record does not keep is left out, so a surface that does not
@@ -821,7 +841,8 @@ function jsonOwnerReview(config: VanaFamilyConfig, http: Fetch, sessions: Sessio
       artifact: shown,
       shown,
       revision: digest,
-      retained: () => Promise.resolve(null),
+      // The owner's consent-record route for the grant this approval created (found through the owner's grant listing).
+      retained: () => retainedFromRecord(() => (record ? record.evidence([digest]) : Promise.resolve(null)), review, digest),
       finish: (decision, revision) =>
         decision === "approve"
           ? (() => {
@@ -1073,7 +1094,18 @@ function ownerReviewOrReturn(
       ...((reading) => (reading ? { semanticReview: reading } : {}))(semanticReviewOf(shownByPage.html, terms.requesterLabel)),
       // The mode is the page's own words; the page's prose is not tagged with a language beyond the document's.
       displayedAccessMode: { language: null, mode: accessModeOf(shownByPage.observed.accessMode) },
-      retained: () => Promise.resolve(null),
+      // The owner's consent-record route for this approval's grant: by the grant the callback named, else the one the owner's
+      // grant listing gained at the approval. Nothing here reads the artifact or the shown terms.
+      retained: () => {
+        const approved = approvedPageReviews.get(pageReviewResult)?.();
+        const approvedDigest = approved?.digest ?? digest;
+        const grantId = shownByPage.completedGrantId;
+        return retainedFromRecord(
+          () => (grantId !== undefined ? readRetainedEvidence(config, http, { grantId, sourceId: opened.source }) : (pageRecord?.evidence([digest, approvedDigest]) ?? Promise.resolve(null))),
+          approved?.served ?? pageReview,
+          approvedDigest
+        );
+      },
       // The earlier step is the page as it stood before the owner's choice; its wording counts when the page's text is a
       // display value the server's review bound. The record is read back through the owner's own route.
       ...(shownByPage.preview
