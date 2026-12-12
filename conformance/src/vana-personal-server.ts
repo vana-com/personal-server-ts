@@ -354,6 +354,7 @@ export function createVanaTarget(configPath: string, env: NodeJS.ProcessEnv = pr
   };
   const target = Object.assign(adapter, {
     ...seed,
+    enforceProvenance: true as const,
     issueMultiInstanceGrant: vanaFanInGrant(seed.issueMultiInstanceGrant),
     ...hosted.members,
     ...vanaFanF03Members({ sourceId: config.sourceId }),
