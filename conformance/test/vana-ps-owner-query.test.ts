@@ -39,7 +39,17 @@ test("the owner order is derived from the cast's cursor values: valid instants, 
     "conn-a/n5",
     "conn-a/n4",
   ]);
-  assert.deepEqual(order.keyOnly?.descending, ["conn-b/f1", "conn-a/f2", "conn-a/f1"]);
+  // The suite fixture holds two keys per instance that order differently by code unit and by code point
+  // (pdpp b5cccb02b0, Core 2245): U+10000 sorts after U+FF5E by code point, so it comes first descending.
+  assert.deepEqual(order.keyOnly?.descending, [
+    "conn-b/f1",
+    "conn-b/cp-\u{10000}",
+    "conn-b/cp-\uFF5E",
+    "conn-a/f2",
+    "conn-a/f1",
+    "conn-a/cp-\u{10000}",
+    "conn-a/cp-\uFF5E",
+  ]);
 });
 
 test("the declaration carries the owner-query view and the titles view, on a field only the primary stream declares", () => {

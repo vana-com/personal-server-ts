@@ -48,8 +48,10 @@ test("the fixture source's declaration is read from owner metadata and the owner
   assert.equal(read.streams[0]?.views.length, 1);
 });
 
-test("a source the server did not boot with is a named fixture stop, not a verdict", async () => {
-  await assert.rejects(vanaDeclarationReader(config)("urn:other", "r1"), /not served until restart/);
+// Kit d6647b208: the server serves no streams for a source it did not boot with, and the reader reports that served
+// state (no streams, no views) instead of stopping, so the case can judge it.
+test("a source the server did not boot with is read as served: no streams, so no view is read back", async () => {
+  assert.deepEqual(await vanaDeclarationReader(config)("urn:other", "r1"), { source: { id: "urn:other" }, streams: [] });
 });
 
 test("the two-stream floor declaration carries each stream's primary key and required fields", async () => {

@@ -334,7 +334,10 @@ describe("the generator", () => {
       const slot = JSON.parse(readFileSync(path.join(committed, name), "utf8"));
       assert.equal(name, `${slot.feature}.json`);
       assert.equal(slot.answer, `Vana's Personal Server does not offer ${slot.feature} on this deployment`);
-      assert.equal(slot.status, "ready");
+      // A slot is ready to sign, or blocked: kit d78f91e62 sealed packages.json blocked because the run's evidence does
+      // not establish the feature's absence (test/packages-declaration-draft.test.ts holds that slot). The signer
+      // counts a blocked slot as not ready and signs nothing for it.
+      assert.ok(slot.status === "ready" || slot.status === "blocked", `${name}: status ${slot.status}`);
       assert.equal(slot.evidenceMethod, "declaration");
       assert.ok(slot.tests.length > 0 && new Set(slot.tests).size === slot.tests.length);
     }
