@@ -23,6 +23,7 @@ import {
   recordKeyWithinGrantResources,
   recordWithinGrantTimeConstraint,
   resolveReadScope,
+  mapInactiveToError,
   type PdppRecordStore,
   type PdppReplicaReadStore,
   type StreamDeclarationRegistry,
@@ -196,7 +197,7 @@ export function pdppBlobsRoutes(deps: PdppBlobsRouteDeps): Hono {
       return { error: jsonError(c, error, reqId) };
     }
     if (!context.active) {
-      const err = new PdppError("authentication_error", "Invalid access token");
+      const err = mapInactiveToError(context);
       return { error: jsonError(c, err, reqId) };
     }
     // Version is reported only once the token is active (spec-core §8).
@@ -272,8 +273,10 @@ export function pdppBlobsRoutes(deps: PdppBlobsRouteDeps): Hono {
           (instance) => deps.isConnectionAvailable?.(instance) === false,
         )
       ) {
+        // Core 2014: a client handle naming no stored instance is 403
+        // grant_invalid.
         const err = new PdppError(
-          "instance_unavailable",
+          "grant_invalid",
           "The connection for this grant is unavailable",
         );
         return { error: jsonError(c, err, reqId) };

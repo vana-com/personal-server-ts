@@ -15,6 +15,7 @@ export {
   usesLockedRules,
   isPreLockGrant,
   isSupportedPersistedGrant,
+  hasUnsupportedGrantMajor,
   PDPP_GRANT_VERSION_CANDIDATE,
   PDPP_GRANT_VERSION,
   PDPP_GRANT_VERSION_V02,
@@ -181,6 +182,7 @@ export {
   PdppAuthStore,
   PDPP_AUTH_STATE_VERSION,
   translateGrantInstances,
+  PairwiseKeyUnavailableError,
   UnsupportedAuthStateError,
 } from "./auth-state.js";
 export type {
@@ -236,6 +238,7 @@ export type {
 
 export {
   deleteStatements,
+  DURABILITY_STATEMENT,
   finalReviewHeldDataStatements,
   keepStatement,
   narrowingStatements,

@@ -147,3 +147,32 @@ export function mayRenderRemoteLogo(
   if (options.assetProxiedAndApproved === true) return true;
   return identity.app_approved || identity.verified_domain !== undefined;
 }
+
+/**
+ * The requester identity as the owner could actually have seen it, for the
+ * grant's retained evidence (Core §7: retain what final review showed).
+ *
+ * A remote logo is presented only when its host is the domain the AS verified
+ * (§6 obligation 6). Any other `logo_uri`, including one an operator configured
+ * for an approved registered app, was never rendered to the owner, so
+ * retaining it would record a display the owner was not shown.
+ */
+export function presentedRequesterIdentity(
+  identity: RequesterIdentity,
+): RequesterIdentity {
+  const logo = identity.display?.logo_uri;
+  if (logo === undefined) return identity;
+  let presented = false;
+  try {
+    const url = new URL(logo);
+    presented =
+      url.protocol === "https:" &&
+      identity.verified_domain !== undefined &&
+      url.hostname === identity.verified_domain;
+  } catch {
+    presented = false;
+  }
+  if (presented) return identity;
+  const { logo_uri: _unpresented, ...display } = identity.display!;
+  return { ...identity, display };
+}

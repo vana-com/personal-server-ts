@@ -68,6 +68,15 @@ The server reads `${PERSONAL_SERVER_ROOT_PATH:-~/personal-server}/config.json` o
 
 Set `"pretty": true` for human-readable logs during development.
 
+Set `pdpp.accessTokenTtlSeconds` in `config.json` to change the lifetime
+of newly issued grant-bound PDPP client access tokens (owner session
+tokens keep their own 15-minute lifetime). The default is `3600` (one hour).
+Use a whole number from `60` through `86400` seconds. Each access token
+still expires no later than its grant. Set an individual client's
+`pdpp.clients[].grantLifetimeSeconds` separately to configure that grant
+deadline. Changes take effect after the server restarts and do not extend
+previously issued tokens.
+
 ### Server Registration
 
 Register your server with the Vana Gateway so it can participate in the data portability network:
@@ -123,6 +132,8 @@ First acceptance returns `201`; a matching replay returns `200` with the origina
 Node storage persists the exact prepared envelope and original causal deletion marker in SQLite before publishing it without replacement, then commits the index and immutable receipt together. Startup and subsequent publication recover prepared imports at their original timestamp. Only import PUTs use this journal. Ordinary JSON, binary and replica writes keep their own staged-file and revision-guarded index commit, and are not journaled. Imports take the same short SQLite writer gate and the same revision-guarded index insert, so an import advances the scope's CAS revision like any other write and is refused (`409 SCOPE_CLOSED_FOR_WRITES`) when the index has closed the scope for writes. An import lands after the scope's current newest version. This gives processes sharing one root a single import authority; independent roots retain independent acceptance. Import identities and receipts do not expire. Deleting a version or scope durably retires its operations before cleanup; matching retries return `410 IMPORT_DELETED` with the original accepted receipt in `error.details.importReceipt`, and an intentional re-add needs a new operation. A cancelled preparation has no accepted receipt. Scope cleanup removes the files and index rows captured at retirement, preserving later writes. Failed deletion keeps cleanup retryable.
 
 Older servers reject the dedicated PUT route before ingestion; unsupported storage returns `501 IMPORT_UNSUPPORTED`. Clients must retain pending delivery and request an upgrade, never fall back to POST. Before upgrading a shared root to a build with the owner-import journal, stop all old writers: the index schema version stamp prevents newly starting old binaries, but cannot evict already-open old connections. Back up `index.db`, its WAL and data files as one root; do not discard receipts or downgrade the schema. Historical POST acceptances cannot acquire trustworthy operation receipts retrospectively.
+
+The Personal Server authorization store also cannot be downgraded after it has upgraded its grant integrity format. Stop all older server processes and writers before upgrading. Never start an older build against the upgraded store, even once: older startup code may write before it refuses an incompatible store. Keep a consistent backup of the authorization store and its companion files. At startup the server warns about still-usable approvals whose saved data cannot be verified. It does not repair or replace those approvals.
 
 ### Streamed scope writes (PS-Lite)
 

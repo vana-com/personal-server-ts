@@ -253,4 +253,47 @@ describe("PDPP AS metadata: issuer round-trips through RFC 8414", () => {
     expect(body.issuer).toBe("https://ps.example.com/pdpp/v1");
     expect(body.token_endpoint).toBe("https://ps.example.com/pdpp/v1/token");
   });
+
+  describe("with an Account origin configured", () => {
+    const meta = async (accountUrl?: string) => {
+      const app = new Hono();
+      app.get(
+        "/m",
+        pdppAsMetadataHandler(
+          "https://ps.example.com",
+          "current",
+          false,
+          accountUrl,
+        ),
+      );
+      return (await (await app.request("/m")).json()) as Record<
+        string,
+        unknown
+      >;
+    };
+
+    it("names Account's authorize page and pushed-request endpoint", async () => {
+      const body = await meta("https://account.example.com");
+      expect(body.authorization_endpoint).toBe(
+        "https://account.example.com/pdpp/authorize",
+      );
+      expect(body.pushed_authorization_request_endpoint).toBe(
+        "https://account.example.com/api/pdpp/par",
+      );
+      // Everything this server does serve stays on this server.
+      expect(body.token_endpoint).toBe("https://ps.example.com/pdpp/v1/token");
+      expect(body.issuer).toBe("https://ps.example.com/pdpp/v1");
+      // Account's authorize page serves only pushed requests.
+      expect(body.require_pushed_authorization_requests).toBe(true);
+    });
+
+    it("keeps the current metadata when no Account origin is set", async () => {
+      const body = await meta();
+      expect(body.authorization_endpoint).toBe(
+        "https://ps.example.com/pdpp/v1/authorize",
+      );
+      expect(body).not.toHaveProperty("pushed_authorization_request_endpoint");
+      expect(body).not.toHaveProperty("require_pushed_authorization_requests");
+    });
+  });
 });

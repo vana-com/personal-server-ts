@@ -172,6 +172,50 @@ describe("§5.2 embedded stream schema meta-validation", () => {
     );
   });
 
+  it("refuses a schema whose maxProperties is a string", () => {
+    // Meta-validation proper: the dialect is right and every reference is
+    // local, but the schema itself breaks the 2020-12 metaschema, so no
+    // consumer can tell what limit was declared.
+    const parsed = parseDeclaration(
+      documentWithSchema({ ...LOCAL_SCHEMA, maxProperties: "2" }),
+      SOURCE_ID,
+    );
+
+    expect(parsed.ok).toBe(false);
+    if (parsed.ok) return;
+    expect(parsed.failure.code).toBe("invalid_document");
+    expect(parsed.failure.message).toContain("maxProperties");
+  });
+
+  it("refuses a non-string title nested in a subschema", () => {
+    // The metaschema applies recursively; an ill-typed keyword below the
+    // top level is refused exactly as one at the root.
+    const parsed = parseDeclaration(
+      documentWithSchema({
+        $schema: DIALECT,
+        type: "object",
+        properties: { id: { type: "string", title: 42 } },
+        additionalProperties: false,
+      }),
+      SOURCE_ID,
+    );
+
+    expect(parsed.ok).toBe(false);
+    if (parsed.ok) return;
+    expect(parsed.failure.code).toBe("invalid_document");
+    expect(parsed.failure.message).toContain("title");
+  });
+
+  it("accepts an unknown extension keyword", () => {
+    // Unknown keywords are annotations in 2020-12, not errors; only the
+    // known keywords' shapes are fixed by the metaschema.
+    const parsed = parseDeclaration(
+      documentWithSchema({ ...LOCAL_SCHEMA, "x-example-hint": "compact" }),
+      SOURCE_ID,
+    );
+    expect(parsed.ok).toBe(true);
+  });
+
   it("refuses a schema that is not an object at all", () => {
     // The minimum meta-validation the clause implies: a `schema` member that
     // is not a schema cannot have been meta-validated against anything.

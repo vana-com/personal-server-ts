@@ -55,6 +55,9 @@ jobs:
           push: true
           platforms: linux/amd64
           tags: ${{ steps.tags.outputs.tags }}
+          build-args: |
+            PERSONAL_SERVER_BUILD_COMMIT=${{ github.sha }}
+            PERSONAL_SERVER_BUILD_DIRTY=false
           cache-from: type=gha
           cache-to: type=gha,mode=max
 

@@ -19,8 +19,9 @@ import {
   resolveReadScope,
 } from "../storage/pdpp-records/enforcement.js";
 import {
-  redactResourceRefs,
+  serveResourceRefs,
   withBlobFetchUrls,
+  type ResourceRefResolver,
 } from "../storage/pdpp-records/served-values.js";
 import type {
   ChangesSinceOptions,
@@ -36,6 +37,13 @@ import type {
   StreamDeclarationRegistry,
 } from "../storage/pdpp-records/stream-declaration.js";
 import { parseRecordQuery, requestedCountGrade } from "./pdpp-record-query.js";
+import {
+  expandedMember,
+  expansionBinding,
+  recordQueryChildren,
+  type ResolvedExpansion,
+  resolveExpansions,
+} from "./pdpp-records-expand.js";
 
 export interface LocalRecord {
   readonly instance: string;
@@ -85,7 +93,10 @@ function servedData(
   fields: string[] | undefined,
   blobBase: string | undefined,
 ): Record<string, unknown> {
-  const projected = redactResourceRefs(projectFields(row.data ?? {}, fields));
+  const projected = serveResourceRefs(
+    projectFields(row.data ?? {}, fields),
+    row.resolveReference,
+  );
   return blobBase === undefined
     ? projected
     : withBlobFetchUrls(projected, row.instance, blobBase);
@@ -104,6 +115,11 @@ export interface ServedRow {
   readonly confirmation?: string;
   readonly visibility?: string;
   readonly status?: string;
+  /**
+   * The `instance_id` each `resource_ref` resolves to for this reader, or
+   * undefined to serve it redacted (spec-core §4). Absent: all redacted.
+   */
+  readonly resolveReference?: ResourceRefResolver;
 }
 
 /**
@@ -405,6 +421,8 @@ export interface RecordListPlan {
   readonly sort?: ListSort;
   /** This RS's blob endpoint, for `fetch_url`. */
   readonly blobBase?: string;
+  /** Owner `expand[]` relations; every reader serves them (spec-core §8). */
+  readonly expansions: readonly ResolvedExpansion[];
 }
 
 /**
@@ -502,6 +520,19 @@ export async function listPdppRecords(
     : requested.fields;
   const scope = resolveReadScope(context, stream, declaration, requestedFields);
   const instanceIds = owner ? ownerInstanceIds : scope.instanceIds;
+  // spec-core §8 "Expansion": only an owner token reaches this point with
+  // `expand[]` (a client token was refused by the parser, before any
+  // declaration lookup); an undeclared relation is 400 `invalid_expand`.
+  const expansions = owner
+    ? resolveExpansions(
+        typeof declaration === "function" ? declaration() : declaration,
+        requested,
+        (related) =>
+          (instanceIds[0] !== undefined
+            ? ports.declarations.forInstance(instanceIds[0], related)
+            : undefined) ?? ports.declarations.get(related),
+      )
+    : [];
   if (!owner) ports.requireRegisteredConnections?.(instanceIds);
   if (owner && instanceIds.length === 0) {
     throw new PdppError(
@@ -532,6 +563,8 @@ export async function listPdppRecords(
     requestedFields ?? null,
     requested.order,
     requested.source ?? null,
+    // Appended only when expanding, so a plain read binds as it always did.
+    ...(expansions.length > 0 ? [expansionBinding(expansions)] : []),
   ];
   const pageBinding = [...binding, requested.changesSince ?? null];
   const query = {
@@ -637,15 +670,28 @@ export async function listPdppRecords(
         ...(page.nextChangesSince !== undefined && {
           next_changes_since: page.nextChangesSince,
         }),
-        data: page.data.map((row) =>
-          localRecordJson(
-            stream,
-            // AS item 29: a client sees its pairwise handle.
-            { ...row, instance: clientHandleFor(context, row.instance) },
-            scope.fields,
-            owner ? "owner" : "client",
-            input.blobBase,
-          ),
+        data: await Promise.all(
+          page.data.map(async (row) => {
+            const json = localRecordJson(
+              stream,
+              // AS item 29: a client sees its pairwise handle.
+              { ...row, instance: clientHandleFor(context, row.instance) },
+              scope.fields,
+              owner ? "owner" : "client",
+              input.blobBase,
+            );
+            return expansions.length > 0 && localQuery && !row.deleted
+              ? {
+                  ...json,
+                  expanded: await expandedMember(
+                    recordQueryChildren(localQuery),
+                    { instance: row.instance, recordKey: row.recordKey },
+                    expansions,
+                    input.blobBase,
+                  ),
+                }
+              : json;
+          }),
         ),
         ...((count || warnings.length > 0) && {
           meta: {
@@ -674,6 +720,7 @@ export async function listPdppRecords(
         instanceIds,
         sort,
         blobBase: input.blobBase,
+        expansions,
       }),
     ),
   };

@@ -11,6 +11,7 @@
  *   - narrowing: the effect of each disposition (L1529, AS item 46);
  *   - lifecycle recovery approval (L1804);
  *   - owner actions recorded while the history is unavailable (L1827).
+ *   - lifecycle durability and its limits (L1810-L1829, AS item 44).
  *
  * This build supports no processing permission (AS item 14, case O7), so the
  * processing-permission variants of these statements never apply. The
@@ -148,7 +149,21 @@ export const RECOVERY_STATEMENT =
 
 /** L1827: the owner surface for an action recorded while history is unavailable. */
 export const PENDING_HISTORY_STATEMENT =
-  "Your server cannot yet confirm that its authorization history is complete. Your request is recorded and pending: it will be applied before your server answers anything about the affected grants. Meanwhile your server issues no tokens and returns no positive answers for them. Read access ends within 60 seconds; a resource server may still use an answer it received earlier only until that answer's original cache lifetime ends.";
+  "Your server cannot yet confirm that its authorization history is complete. Your request is recorded and pending: it will be applied before your server answers anything about the affected grants. Meanwhile your server issues no tokens or processing authority and returns no positive assessments or answers for them. Read access ends within 60 seconds; a resource server may still use an answer it received earlier only within that answer's original cache lifetime and the read deadline that applies to it.";
+
+/**
+ * L1810-L1829, AS item 44: the durability this server actually provides,
+ * served to the owner (lifecycle history and the delete review) so Account
+ * can show it, not only documented. Mirrors
+ * docs/pdpp-durability-statement.md; keep the two in step.
+ */
+export const DURABILITY_STATEMENT: string[] = [
+  "Your server records revocations, deletion requests, grant issuance, code redemption, single-use consumption and refresh-token supersession in a hash-chained history log in the same transaction as the change itself, then durably rewrites an anchor file outside the database before it acknowledges the event. If that write fails, your server does not acknowledge the event.",
+  "When your server starts, it compares the database with the anchor. If the database was restored alone from an older copy, replaced, or the anchor is missing or unreadable, your server detects it, fails closed (it issues no tokens and returns no positive answers), and waits for you to re-establish the history; re-establishing restores recorded deletion instructions and ends every grant that is still active, so each app must obtain a new grant.",
+  "The database, the anchor and the pending-action journal live on one disk by default. Your server does not claim that any record survives loss of that disk, or loss of the host unless a copy is kept elsewhere.",
+  "A rollback that restores the anchor together with the database is not detected: reverting a virtual-machine, container-volume, filesystem or disk snapshot, restoring the whole storage directory from a backup, or copying an older storage directory onto a new host leaves them consistent with each other.",
+  "After such a revert, your server can act on an authorization history that is missing an event it had already acknowledged. Such an undetected snapshot revert can revive revoked grants (with their access tokens and refresh-token families), revive consumed single_use grants, revive redeemed authorization codes while their expiry has not passed, and revive superseded refresh tokens without reuse detection; it can also lose recorded dispositions, erasure instructions and erasure reports.",
+];
 
 /** L1662: "sent on 2 November; no receipt reported". */
 export function stageSummary(stage: {

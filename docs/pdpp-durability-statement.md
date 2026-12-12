@@ -128,8 +128,12 @@ shows the reason):
   including for grant ids the restored database lacks. Each is appended and
   fsync'd to `<storageRoot>/pdpp-auth.db.pending-owner-actions.jsonl`
   (outside the unavailable database) before the AS answers 202. When the
-  journal file is created, its directory is fsync'd too. The owner sees each
-  grant as `pending`, with the statement that the AS issues no tokens and
+  journal file is created, its directory is fsync'd too. Batched first returns
+  use ordinary action lines in one append and are replayed by this reader only
+  when every member is complete and newline-terminated; an older reader can
+  read the action shape but does not enforce batch completeness. The owner
+  sees each grant as `pending`; while pending, the AS issues no tokens and
+  makes this visible to the owner. It also
   returns no positive answers meanwhile (L1827). A request without an
   explicit disposition is still rejected. A grant the database shows to
   belong to another owner, or to lie outside the owner token's scope, is
@@ -215,7 +219,9 @@ undetected:
 After any of these, every enforcement point treats the restored store as
 current. A rollback that it does not detect, such as a revert of a
 virtual-machine snapshot, can revive revoked grants and lose recorded
-deletions. In detail, such a path can:
+deletions. After such a revert, your server can act on an authorization
+history that is missing an event it had already acknowledged. In detail, such a
+path can:
 
 - revive **revoked grants**, with their access tokens and refresh-token
   families, so introspection and the Resource Server report them active

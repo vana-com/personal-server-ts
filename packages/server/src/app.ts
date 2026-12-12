@@ -148,6 +148,8 @@ import type {
   StreamDeclarationRegistry,
 } from "@opendatalabs/personal-server-ts-core/storage/pdpp-records";
 
+import type { BuildIdentity } from "./build-identity.js";
+
 export interface IdentityInfo {
   address: `0x${string}`;
   publicKey: `0x${string}`;
@@ -158,6 +160,8 @@ export interface AppDeps {
   additions?: DurableAdditionsService;
   logger: Logger;
   version: string;
+  /** Which build is running (health reply); absent when unknown. */
+  build?: BuildIdentity;
   startedAt: Date;
   indexManager: IndexManager;
   hierarchyOptions: HierarchyManagerOptions;
@@ -548,6 +552,7 @@ export function createApp(deps: AppDeps): Hono {
     "/",
     healthRoute({
       version: deps.version,
+      ...(deps.build ? { build: deps.build } : {}),
       startedAt: deps.startedAt,
       serverOrigin: deps.serverOrigin,
       serverOwner: deps.serverOwner,
@@ -1185,6 +1190,8 @@ export function createApp(deps: AppDeps): Hono {
       pdppAsMetadataHandler(
         deps.pdppAuth.issuer,
         deps.pdppAuth.protocolProfile,
+        false,
+        deps.pdppAuth.accountUrl,
       ),
     );
 

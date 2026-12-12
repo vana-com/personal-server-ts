@@ -161,6 +161,47 @@ describe("ServerConfigSchema — sync fields", () => {
   });
 });
 
+describe("PDPP registered client display", () => {
+  const registration = {
+    clientId: "fixture-client",
+    redirectUris: ["https://example.test/cb"],
+  };
+
+  it("accepts only explicitly configured display and operator approval", () => {
+    const display = {
+      client_name: "Registered Notebook",
+      client_uri: "https://example.test/notebook",
+      logo_uri: "https://example.test/notebook.png",
+      app_approved: true,
+    };
+    expect(
+      ServerConfigSchema.parse({
+        pdpp: { clients: [{ ...registration, ...display }] },
+      }).pdpp.clients,
+    ).toEqual([{ ...registration, ...display }]);
+    expect(
+      ServerConfigSchema.parse({ pdpp: { clients: [registration] } }).pdpp
+        .clients,
+    ).toEqual([registration]);
+  });
+
+  it("rejects blank display names, non-HTTPS and credential-bearing links, and non-boolean approval", () => {
+    for (const invalid of [
+      { client_name: " " },
+      { client_uri: "http://example.test" },
+      { logo_uri: "data:image/png,fixture" },
+      { logo_uri: "https://user:example@example.test/logo" },
+      { app_approved: "true" },
+    ]) {
+      expect(
+        ServerConfigSchema.safeParse({
+          pdpp: { clients: [{ ...registration, ...invalid }] },
+        }).success,
+      ).toBe(false);
+    }
+  });
+});
+
 describe("pdpp.clients[].grantLifetimeSeconds", () => {
   it("is unset by default, preserving no-expiry behavior", () => {
     const config = ServerConfigSchema.parse({
@@ -216,6 +257,76 @@ describe("pdpp.clients[].grantLifetimeSeconds", () => {
               clientId: "c1",
               redirectUris: ["https://app.example/cb"],
               grantLifetimeSeconds: Number.MAX_SAFE_INTEGER,
+            },
+          ],
+        },
+      }),
+    ).toThrow();
+  });
+});
+
+describe("pdpp.accessTokenTtlSeconds", () => {
+  it("defaults to one hour, preserving today's token lifetime", () => {
+    const config = ServerConfigSchema.parse({});
+    expect(config.pdpp.accessTokenTtlSeconds).toBe(3600);
+  });
+
+  it("accepts a positive integer", () => {
+    const config = ServerConfigSchema.parse({
+      pdpp: { accessTokenTtlSeconds: 120 },
+    });
+    expect(config.pdpp.accessTokenTtlSeconds).toBe(120);
+  });
+
+  it("rejects zero, negative, below-minimum, and fractional durations", () => {
+    for (const accessTokenTtlSeconds of [0, -1, 59, 60.5]) {
+      expect(() =>
+        ServerConfigSchema.parse({ pdpp: { accessTokenTtlSeconds } }),
+      ).toThrow();
+    }
+  });
+
+  it("accepts both bounds and rejects longer token lifetimes", () => {
+    for (const accessTokenTtlSeconds of [60, 86_400]) {
+      const result = ServerConfigSchema.parse({
+        pdpp: { accessTokenTtlSeconds },
+      });
+      expect(result.pdpp.accessTokenTtlSeconds).toBe(accessTokenTtlSeconds);
+    }
+    expect(() =>
+      ServerConfigSchema.parse({ pdpp: { accessTokenTtlSeconds: 86_401 } }),
+    ).toThrow(/at most 86400 seconds/);
+  });
+});
+
+describe("pdpp.clients[].clientSecret", () => {
+  it("is unset by default (public client) and accepts a secret", () => {
+    const pub = ServerConfigSchema.parse({
+      pdpp: {
+        clients: [{ clientId: "c1", redirectUris: ["https://app.example/cb"] }],
+      },
+    });
+    expect(pub.pdpp.clients[0].clientSecret).toBeUndefined();
+    const conf = ServerConfigSchema.parse({
+      pdpp: {
+        clients: [
+          {
+            clientId: "c1",
+            redirectUris: ["https://app.example/cb"],
+            clientSecret: "s3cret-value",
+          },
+        ],
+      },
+    });
+    expect(conf.pdpp.clients[0].clientSecret).toBe("s3cret-value");
+    expect(() =>
+      ServerConfigSchema.parse({
+        pdpp: {
+          clients: [
+            {
+              clientId: "c1",
+              redirectUris: ["https://app.example/cb"],
+              clientSecret: "",
             },
           ],
         },
@@ -385,5 +496,62 @@ describe("ServerConfigSchema — server.port", () => {
         port,
       );
     }
+  });
+});
+
+describe("accountUrl", () => {
+  it("is optional and accepts a bare HTTPS origin", () => {
+    expect(ServerConfigSchema.parse({}).accountUrl).toBeUndefined();
+    expect(
+      ServerConfigSchema.parse({ accountUrl: "https://account.example.com" })
+        .accountUrl,
+    ).toBe("https://account.example.com");
+  });
+  it.each([
+    "http://127.0.0.1:3084",
+    "http://localhost:3084",
+    "http://[::1]:3084",
+  ])("accepts the loopback origin %s only with allowLoopbackAccountUrl", (value) => {
+    expect(
+      ServerConfigSchema.parse({
+        accountUrl: value,
+        allowLoopbackAccountUrl: true,
+      }).accountUrl,
+    ).toBe(value);
+    // Off by default: a production config keeps refusing plain http.
+    expect(ServerConfigSchema.safeParse({ accountUrl: value }).success).toBe(
+      false,
+    );
+    expect(
+      ServerConfigSchema.safeParse({
+        accountUrl: value,
+        allowLoopbackAccountUrl: false,
+      }).success,
+    ).toBe(false);
+  });
+  it("leaves allowLoopbackAccountUrl off by default", () => {
+    expect(ServerConfigSchema.parse({}).allowLoopbackAccountUrl).toBe(false);
+  });
+  it.each([
+    "http://account.example.com",
+    "http://127.0.0.1.evil.example.com",
+  ])("refuses the non-loopback http origin %s even with allowLoopbackAccountUrl", (value) => {
+    expect(
+      ServerConfigSchema.safeParse({
+        accountUrl: value,
+        allowLoopbackAccountUrl: true,
+      }).success,
+    ).toBe(false);
+  });
+  it.each([
+    "http://account.example.com",
+    "http://127.0.0.1.evil.example.com",
+    "https://account.example.com/app",
+    "https://u:p@account.example.com",
+    "https://account.example.com/?x=1",
+  ])("rejects %s", (value) => {
+    expect(ServerConfigSchema.safeParse({ accountUrl: value }).success).toBe(
+      false,
+    );
   });
 });

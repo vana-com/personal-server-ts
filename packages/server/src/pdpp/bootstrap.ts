@@ -37,6 +37,7 @@ import {
 import type { PdppAuthRouteDeps } from "../routes/pdpp-auth.js";
 import type { TokenStore } from "../token-store.js";
 import { boundedClientDocumentFetcher } from "./client-document-fetch.js";
+import { registeredClientIdentities } from "./registered-client-identity.js";
 import { resolveRetainedSourceId } from "./source-id-compat.js";
 import {
   deriveSupportedConnectors,
@@ -119,6 +120,7 @@ export async function createPdppAuthDeps(
     );
     return undefined;
   }
+  const registeredIdentities = registeredClientIdentities(config.pdpp.clients);
 
   // The connector inventory is what this PS holds. It gates runtime
   // submissions only. A configured declaration is admitted without it: the
@@ -221,7 +223,13 @@ export async function createPdppAuthDeps(
 
   let store;
   try {
-    store = openPdppAuthStore(join(options.storageRoot, "pdpp-auth.db"));
+    store = openPdppAuthStore(join(options.storageRoot, "pdpp-auth.db"), {
+      onUnverifiableActiveGrants: (count) =>
+        logger.warn(
+          { count },
+          "Some approved apps have unavailable access because their saved approvals cannot be verified. No approvals were repaired.",
+        ),
+    });
   } catch (err) {
     if (err instanceof UnsupportedAuthStateError) {
       // §9 AS item 21: persisted authorization state whose contract this build
@@ -248,7 +256,9 @@ export async function createPdppAuthDeps(
     );
   }
 
-  const tokens = new PdppTokenService(store);
+  const tokens = new PdppTokenService(store, {
+    accessTokenTtlSeconds: config.pdpp.accessTokenTtlSeconds,
+  });
   const sessions = new AuthorizationSessionStore();
   const subjectId = options.serverOwner.toLowerCase();
 
@@ -281,6 +291,7 @@ export async function createPdppAuthDeps(
     // resolves its origin late still advertises the live one.
     issuer: options.serverOrigin,
     protocolProfile: config.pdpp.protocolProfile,
+    accountUrl: config.accountUrl,
     // The records bootstrap replaces this with a live registry lookup once
     // the shared SQLite store is available. Until then, no connection is
     // eligible for consent.
@@ -320,10 +331,15 @@ export async function createPdppAuthDeps(
       const registered = config.pdpp.clients.find(
         (candidate) => candidate.clientId === clientId,
       );
+      const identity = registeredIdentities.get(clientId);
       return registered
         ? {
             client_id: registered.clientId,
             redirect_uris: registered.redirectUris,
+            ...(identity && { identity }),
+            ...(registered.clientSecret !== undefined && {
+              client_secret: registered.clientSecret,
+            }),
           }
         : null;
     },

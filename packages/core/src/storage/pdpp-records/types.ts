@@ -9,6 +9,7 @@
 import type { ReplicaReader } from "../../replication/visibility-policy.js";
 import type { CanonicalStreamCompletion } from "../canonical-legacy-projection.js";
 import type { BlobReference } from "./interface.js";
+import type { ReferenceAuthorizer } from "./references.js";
 
 export type StreamSemantics = "append_only" | "mutable_state";
 
@@ -37,6 +38,12 @@ export interface PdppStoredRecord {
   version: number;
   emittedAt: string;
   deleted: false;
+  /**
+   * Change-session rows read with `ChangesSinceOptions.references` only: the
+   * stored instance of each reference target that resolves on this page, by
+   * `referenceIdentity`. A reference with no entry is served redacted.
+   */
+  references?: ReadonlyMap<string, string>;
 }
 
 export interface PdppTombstoneRecord {
@@ -147,6 +154,15 @@ export interface ChangesSinceOptions {
    * as a tombstone (when it was visible at h0) instead of expiring.
    */
   removals?: boolean;
+  /**
+   * Resolve `resource_ref` targets for this reader (spec-core §4
+   * "Cross-stream references"). Eligibility then compares each reference as
+   * resolved or redacted at each horizon; every page resolves against the
+   * session horizon and redacts a target deleted after it; and the session
+   * records each row so redacted, which the next session under its
+   * checkpoint returns again. Absent: every reference is redacted.
+   */
+  references?: { authorizes: ReferenceAuthorizer };
 }
 
 export interface ChangesSincePage {

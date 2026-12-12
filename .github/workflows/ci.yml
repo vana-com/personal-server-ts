@@ -4,9 +4,10 @@ on:
   push:
     branches: [main, develop]
   pull_request:
-    # feat/stream-sync collects stacked PRs before it merges to main; without
-    # this, those PRs merged with no test run.
-    branches: [main, develop, feat/stream-sync]
+    # feat/stream-sync and integration/pdpp-conformance-fixes collect stacked
+    # PRs before they merge to main; without this, those PRs merged with no test run.
+    branches:
+      [main, develop, feat/stream-sync, integration/pdpp-conformance-fixes]
 
 jobs:
   lint:

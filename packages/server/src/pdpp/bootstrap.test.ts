@@ -106,12 +106,16 @@ function pdppConfig(
     clientId: string;
     redirectUris: string[];
     grantLifetimeSeconds?: number;
+    client_name?: string;
+    app_approved?: boolean;
   }> = [{ clientId: "music_recommendations", redirectUris: [REDIRECT] }],
+  accessTokenTtlSeconds?: number,
 ) {
   return ServerConfigSchema.parse({
     tunnel: { enabled: false },
     pdpp: {
       enabled: true,
+      ...(accessTokenTtlSeconds !== undefined && { accessTokenTtlSeconds }),
       declarationPaths,
       methods: declarationPaths.map((declaration_path) => ({
         method_id: "spotify",
@@ -235,6 +239,80 @@ describe("mounting is conditional on the deployment being able to serve PDPP", (
     // And health is unaffected.
     expect((await ctx.app.request("/health")).status).toBe(200);
   });
+});
+
+describe("owner review of configured client identity on a bootstrapped server", () => {
+  it.each([true, false])(
+    "passes configured display and approval to the review (%s)",
+    async (approved) => {
+      const clientId = "music_recommendations";
+      const inlineName = "Claimed Concert Finder";
+      await seedScope("spotify.top_artists");
+      ctx = await boot(
+        pdppConfig(
+          [await writeDeclaration()],
+          [
+            {
+              clientId,
+              redirectUris: [REDIRECT],
+              ...(approved && {
+                client_name: "Operator Concert Finder",
+                app_approved: true,
+              }),
+            },
+          ],
+        ),
+      );
+      const proof = await registerTestConnection(
+        ctx.app,
+        ctx.devToken,
+        await recoverServerOwner(KNOWN_SIG),
+        SOURCE_ID,
+      );
+      const headers = new Headers({ "content-type": "application/json" });
+      headers.set("authorization", `Bearer ${proof}`);
+      const authorized = await ctx.app.request("/pdpp/v1/authorize", {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          client_id: clientId,
+          redirect_uri: REDIRECT,
+          state: "identity-check",
+          code_challenge: CHALLENGE,
+          code_challenge_method: "S256",
+          client_display: { name: inlineName },
+          authorization_details: [
+            {
+              type: "https://pdpp.dev/data-access",
+              source: { id: SOURCE_ID },
+              purpose_code: "https://pdpp.dev/purpose/personalization",
+              access_mode: "continuous",
+              streams: [{ name: "top_artists", fields: ["*"] }],
+            },
+          ],
+        }),
+      });
+      expect(authorized.status).toBe(201);
+      const { session_id } = (await authorized.json()) as {
+        session_id: string;
+      };
+      const reviewed = await ctx.app.request(
+        `/pdpp/v1/authorize/${session_id}/review`,
+        { headers },
+      );
+      expect(reviewed.status).toBe(200);
+      const { review } = (await reviewed.json()) as {
+        review: { requester: unknown };
+      };
+      const shownName = approved ? "Operator Concert Finder" : inlineName;
+      expect(review.requester).toEqual({
+        client_id: clientId,
+        display_name: shownName,
+        display: { name: shownName },
+        app_approved: approved,
+      });
+    },
+  );
 });
 
 describe("the real OAuth grant flow on a bootstrapped server", () => {
@@ -1178,4 +1256,92 @@ describe("operator per-client grant lifetime policy", () => {
     },
     (GRANT_LIFETIME_SECONDS + 5) * 1000,
   );
+});
+
+describe("pdpp.accessTokenTtlSeconds on a bootstrapped server", () => {
+  it("issues client tokens with the configured lifetime", async () => {
+    await seedScope("spotify.top_artists");
+    ctx = await boot(
+      pdppConfig(
+        [await writeDeclaration()],
+        [{ clientId: "music_recommendations", redirectUris: [REDIRECT] }],
+        120,
+      ),
+    );
+    const app = ctx.app;
+    const owner = await registerTestConnection(
+      app,
+      ctx.devToken,
+      await recoverServerOwner(KNOWN_SIG),
+      SOURCE_ID,
+    );
+
+    const authorized = await app.request("/pdpp/v1/authorize", {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        authorization: `Bearer ${owner}`,
+      },
+      body: JSON.stringify({
+        client_id: "music_recommendations",
+        redirect_uri: REDIRECT,
+        code_challenge: CHALLENGE,
+        code_challenge_method: "S256",
+        authorization_details: [
+          {
+            type: "https://pdpp.dev/data-access",
+            source: { id: SOURCE_ID },
+            purpose_code: "https://pdpp.dev/purpose/personalization",
+            access_mode: "continuous",
+            streams: [{ name: "top_artists", fields: ["*"] }],
+          },
+        ],
+      }),
+    });
+    expect(authorized.status).toBe(201);
+    const { session_id } = (await authorized.json()) as { session_id: string };
+
+    const reviewed = await app.request(
+      `/pdpp/v1/authorize/${session_id}/review`,
+      { headers: { authorization: `Bearer ${owner}` } },
+    );
+    expect(reviewed.status).toBe(200);
+    const { review } = (await reviewed.json()) as {
+      review: { review_digest: string };
+    };
+
+    const approved = await app.request(
+      `/pdpp/v1/authorize/${session_id}/approve`,
+      {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          authorization: `Bearer ${owner}`,
+        },
+        body: JSON.stringify({ review_digest: review.review_digest }),
+      },
+    );
+    expect(approved.status).toBe(200);
+    const { redirect_uri } = (await approved.json()) as {
+      redirect_uri: string;
+    };
+    const code = new URL(redirect_uri).searchParams.get("code")!;
+    expect(code).toBeTruthy();
+
+    const tokenResponse = await app.request("/pdpp/v1/token", {
+      method: "POST",
+      headers: { "content-type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({
+        grant_type: "authorization_code",
+        code,
+        client_id: "music_recommendations",
+        redirect_uri: REDIRECT,
+        code_verifier: VERIFIER,
+      }).toString(),
+    });
+    expect(tokenResponse.status).toBe(200);
+    const issued = (await tokenResponse.json()) as { expires_in: number };
+    // The configured lifetime, not the one-hour default.
+    expect(issued.expires_in).toBe(120);
+  });
 });

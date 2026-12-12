@@ -1,3 +1,4 @@
+import { parseResourceKey } from "./resource-key.js";
 import {
   compareTime,
   compareLegacyTimeBounds,
@@ -28,6 +29,7 @@ import {
   usesLockedRules,
   type DeclarationSnapshot,
   type DeclaredStream,
+  type DeclaredView,
   type SelectionRequest,
   type StreamRequest,
 } from "./types.js";
@@ -77,28 +79,18 @@ function fail(
  * list is rejected at issuance rather than silently matching nothing at the RS.
  */
 function validateResourceKey(raw: string, primaryKey: string[]): string | null {
+  const key = parseResourceKey(raw);
+  if (key.kind === "invalid") return `resource key ${key.reason}`;
   if (primaryKey.length <= 1) {
-    // A simple key is a plain string. A JSON array here is an arity error.
-    if (raw.startsWith("[")) {
+    // A simple key is a plain string. A compound key here is an arity error.
+    if (key.kind === "compound")
       return "expected a simple key string, got a compound key array";
-    }
     return raw.length > 0 ? null : "resource key must not be empty";
   }
-
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(raw);
-  } catch {
+  if (key.kind === "simple")
     return "compound resource key must be a minified JSON array";
-  }
-  if (!Array.isArray(parsed)) {
-    return "compound resource key must be a JSON array";
-  }
-  if (parsed.length !== primaryKey.length) {
-    return `compound resource key has ${parsed.length} parts, declaration primary_key has ${primaryKey.length}`;
-  }
-  if (!parsed.every((part) => typeof part === "string")) {
-    return "compound resource key parts must be strings";
+  if (key.parts.length !== primaryKey.length) {
+    return `compound resource key has ${key.parts.length} parts, declaration primary_key has ${primaryKey.length}`;
   }
   return null;
 }
@@ -114,6 +106,21 @@ function validateResourceKey(raw: string, primaryKey: string[]): string | null {
  * here turns a guaranteed `access_denied` at issuance into a fixable shape
  * error before a human is asked to decide anything.
  */
+/**
+ * Resolve a requested view name for one stream: the stream's own declared
+ * views (`streams[].views`, keyed by `id`) first, then the snapshot's
+ * top-level `views`. A view declared on the stream is the more specific
+ * definition, so it wins a name collision with a top-level entry.
+ */
+export function findDeclaredView(
+  declared: DeclaredStream,
+  snapshot: DeclarationSnapshot,
+  viewName: string,
+): DeclaredView | undefined {
+  const matches = (v: DeclaredView) => v.name === viewName || v.id === viewName;
+  return declared.views?.find(matches) ?? snapshot.views?.find(matches);
+}
+
 export function expandedRequestFields(
   stream: StreamRequest,
   declared: DeclaredStream,
@@ -121,7 +128,7 @@ export function expandedRequestFields(
   allFieldsMarker = false,
 ): string[] {
   if (stream.view !== undefined) {
-    const view = snapshot.views?.find((v) => v.name === stream.view);
+    const view = findDeclaredView(declared, snapshot, stream.view);
     // An unresolvable view already failed above; treat it as empty here.
     return view ? view.fields.filter((f) => declared.fields.includes(f)) : [];
   }
@@ -461,7 +468,7 @@ function validateStreamRequest(
   }
 
   if (stream.view !== undefined) {
-    const view = snapshot.views?.find((v) => v.name === stream.view);
+    const view = findDeclaredView(declared, snapshot, stream.view);
     if (!view) {
       return fail(
         "unknown_view",
@@ -470,16 +477,49 @@ function validateStreamRequest(
     }
     // §9 AS item 12: a view naming a field absent from the retained schema is
     // not resolvable, and we reject rather than silently dropping the field.
-    const absent = view.fields.filter((f) => !declared.fields.includes(f));
-    if (absent.length > 0) {
-      return fail(
-        "unknown_field",
-        `view '${stream.view}' names fields absent from stream '${stream.name}': ${absent.join(", ")}`,
-      );
+    if (declared.views?.includes(view)) {
+      // A stream-local view is this stream's own: every field must be here.
+      const absent = view.fields.filter((f) => !declared.fields.includes(f));
+      if (absent.length > 0) {
+        return fail(
+          "unknown_field",
+          `view '${stream.view}' names fields absent from stream '${stream.name}': ${absent.join(", ")}`,
+        );
+      }
+    } else {
+      // A source-level view applies to each stream through the fields that
+      // stream declares (expandedRequestFields), as issuance and owner
+      // metadata already do. A field that NO stream declares is still
+      // unresolvable, so a snapshot retained before admission refused such a
+      // view keeps failing here.
+      const anywhere = new Set(snapshot.streams.flatMap((s) => s.fields));
+      const nowhere = view.fields.filter((f) => !anywhere.has(f));
+      if (nowhere.length > 0) {
+        return fail(
+          "unknown_field",
+          `view '${stream.view}' names fields absent from the source: ${nowhere.join(", ")}`,
+        );
+      }
+      // None of its fields is on this stream: owner metadata lists no such
+      // view for the stream (stream-declarations.ts), so it is unknown here.
+      if (!view.fields.some((f) => declared.fields.includes(f))) {
+        return fail(
+          "unknown_view",
+          `view '${stream.view}' names no field of stream '${stream.name}'`,
+        );
+      }
     }
   }
 
   if (stream.fields !== undefined) {
+    // A declaration that says fields selection is unsupported must refuse a
+    // fields parameter rather than silently honouring (or dropping) it.
+    if (declared.selection?.fields === false) {
+      return fail(
+        "unsupported_selection_parameter",
+        `stream '${stream.name}' does not support fields selection`,
+      );
+    }
     if (!Array.isArray(stream.fields)) {
       return fail(
         "invalid_request",
@@ -536,6 +576,14 @@ function validateStreamRequest(
   }
 
   if (stream.resources !== undefined) {
+    // Likewise for resources: declared unsupported means refused, not
+    // accepted and then ignored at resolution.
+    if (declared.selection?.resources === false) {
+      return fail(
+        "unsupported_selection_parameter",
+        `stream '${stream.name}' does not support resources selection`,
+      );
+    }
     if (!Array.isArray(stream.resources)) {
       return fail(
         "invalid_request",
@@ -683,9 +731,14 @@ export function validateSelectionRequest(
   }
 
   if (hasPreset) {
-    const preset = snapshot.selection_presets?.find(
-      (p) => p.name === request.selection_preset,
-    );
+    // Core L782: match on `id`; `name` is only a legacy fallback.
+    const preset =
+      snapshot.selection_presets?.find(
+        (p) => p.id === request.selection_preset,
+      ) ??
+      snapshot.selection_presets?.find(
+        (p) => p.name === request.selection_preset,
+      );
     if (!preset) {
       return fail(
         "unknown_preset",

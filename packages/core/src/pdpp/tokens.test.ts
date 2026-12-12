@@ -18,6 +18,7 @@ import {
   mayIssueRefreshToken,
   PdppTokenService,
 } from "./tokens.js";
+import { sha256Hex } from "./crypto.js";
 import { openPdppAuthStore, type PdppAuthStore } from "./store.js";
 import {
   PDPP_DATA_ACCESS_TYPE,
@@ -100,6 +101,36 @@ beforeEach(() => {
 afterEach(() => {
   store.close();
   rmSync(dir, { recursive: true, force: true });
+});
+
+describe("operator access-token lifetime", () => {
+  it.each([undefined, 120])(
+    "matches the issued lifetime and persisted expiry (%s)",
+    (ttl) => {
+      const service = new PdppTokenService(store, {
+        ...(ttl !== undefined && { accessTokenTtlSeconds: ttl }),
+      });
+      const { code } = seedGrant("continuous");
+      const result = service.redeemAuthorizationCode({
+        code,
+        clientId: "music_recommendations",
+        redirectUri: "https://app.example.com/callback",
+      });
+      if (!result.ok) throw Error("the ordinary grant did not issue");
+      const expected = ttl ?? 3600;
+      expect(result.issued.expires_in).toBe(expected);
+      const stored = store.getAccessToken(result.issued.access_token);
+      if (!stored) throw Error("the issued access token was not recorded");
+      const verified = service.introspect(result.issued.access_token);
+      if (!verified.active) throw Error("the new access token was inactive");
+      expect(verified.exp).toBe(
+        Math.floor(Date.parse(stored.expiresAt) / 1000),
+      );
+      expect(
+        (verified.exp ?? 0) - Math.floor(Date.parse(stored.issuedAt) / 1000),
+      ).toBe(expected);
+    },
+  );
 });
 
 describe("§9 AS item 19 — authorization codes consume atomically", () => {
@@ -548,6 +579,20 @@ describe("§9 AS item 21 — persisted pre-lock state is rejected on every path"
       JSON.stringify(grant),
       grantId,
     );
+    // Re-seal: these tests model a reader meeting a document that is
+    // well-formed under its seal but unsupported, not a tampered one.
+    db.prepare(
+      "INSERT OR REPLACE INTO pdpp_grant_integrity (grant_id, integrity) SELECT grant_id, ? FROM pdpp_grants WHERE grant_id = ?",
+    ).run(
+      sha256Hex(
+        (
+          db
+            .prepare("SELECT grant_json FROM pdpp_grants WHERE grant_id = ?")
+            .get(grantId) as { grant_json: string }
+        ).grant_json,
+      ),
+      grantId,
+    );
     db.close();
   }
   const stripFloor = (g: Record<string, unknown>) => {
@@ -584,6 +629,18 @@ describe("§9 AS item 21 — persisted pre-lock state is rejected on every path"
     });
     expect(tokens.resolveToken(issued.issued.access_token).inactiveReason).toBe(
       "unsupported_legacy_shape",
+    );
+  });
+
+  it("reports an unsupported grant major as unsupported_version", () => {
+    const { grant, code } = seedGrant("continuous");
+    const issued = redeem(code);
+    if (!issued.ok) throw new Error("setup");
+    rewriteGrant(grant.grant_id, (g) => {
+      g.version = "1.0.0";
+    });
+    expect(tokens.resolveToken(issued.issued.access_token).inactiveReason).toBe(
+      "unsupported_version",
     );
   });
 

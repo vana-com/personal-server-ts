@@ -6,7 +6,8 @@
  * failed write must find no partial state left behind.
  */
 
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, statSync } from "node:fs";
+import Database from "better-sqlite3";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -139,5 +140,131 @@ describe("insertGrantWithAuthCode", () => {
     expect(store.consumeAuthCode("pdpp_code_collide")?.grantId).toBe(
       priorGrant.grant_id,
     );
+  });
+});
+
+describe("pairwise identifiers", () => {
+  it("re-derives the same subject id and instance handle after a restore loses the assignment rows", () => {
+    const dbPath = join(dir, "auth.db");
+    const subjectId = store.pairwiseSubjectId("user_1", "client_1");
+    const handle = store
+      .assignPairwiseInstanceHandles("user_1", "client_1", ["instance_1"])
+      .get("instance_1");
+    expect(subjectId).toMatch(/^pws_/);
+    expect(handle).toMatch(/^pwi_/);
+    // A different client is a different pair and gets a different value.
+    expect(store.pairwiseSubjectId("user_1", "client_2")).not.toBe(subjectId);
+    store.close();
+
+    // Simulate restoring the database to a snapshot taken before those
+    // assignments: the rows are gone, the key file beside it is not.
+    const raw = new Database(dbPath);
+    raw.exec("DELETE FROM pdpp_pairwise_subjects");
+    raw.exec("DELETE FROM pdpp_pairwise_instances");
+    raw.close();
+
+    store = openPdppAuthStore(dbPath);
+    expect(store.pairwiseSubjectId("user_1", "client_1")).toBe(subjectId);
+    expect(
+      store
+        .assignPairwiseInstanceHandles("user_1", "client_1", ["instance_1"])
+        .get("instance_1"),
+    ).toBe(handle);
+  });
+
+  it("derives a different subject id and instance handle when only the subject, the instance or the issuer changes", () => {
+    // Core 1429, 1398: an identifier is scoped to issuer, subject and client
+    // (and the instance, for a handle). Each test below changes ONE input and
+    // keeps the rest, so a derivation that ignored that input would fail.
+    const subjectA = store.pairwiseSubjectId("user_1", "client_1");
+    const handleA = store
+      .assignPairwiseInstanceHandles("user_1", "client_1", ["instance_1"])
+      .get("instance_1");
+
+    // Subject only: same key, same client, same instance.
+    expect(store.pairwiseSubjectId("user_2", "client_1")).not.toBe(subjectA);
+    expect(
+      store
+        .assignPairwiseInstanceHandles("user_2", "client_1", ["instance_1"])
+        .get("instance_1"),
+    ).not.toBe(handleA);
+
+    // Instance only: same key, same subject, same client.
+    expect(
+      store
+        .assignPairwiseInstanceHandles("user_1", "client_1", ["instance_2"])
+        .get("instance_2"),
+    ).not.toBe(handleA);
+
+    // Field boundaries are length-prefixed: moving a character from the
+    // subject into the client does not give the same message.
+    expect(store.pairwiseSubjectId("user_1x", "client_1")).not.toBe(
+      store.pairwiseSubjectId("user_1", "xclient_1"),
+    );
+
+    // A client asking again gets the values it already holds.
+    expect(store.pairwiseSubjectId("user_1", "client_1")).toBe(subjectA);
+    expect(
+      store
+        .assignPairwiseInstanceHandles("user_1", "client_1", ["instance_1"])
+        .get("instance_1"),
+    ).toBe(handleA);
+
+    // Issuer only: a second store has its own derivation key, so the same
+    // subject, client and instance yield different values there.
+    const otherDir = mkdtempSync(join(tmpdir(), "pdpp-store-issuer-"));
+    const otherIssuer = openPdppAuthStore(join(otherDir, "auth.db"));
+    try {
+      expect(otherIssuer.pairwiseSubjectId("user_1", "client_1")).not.toBe(
+        subjectA,
+      );
+      expect(
+        otherIssuer
+          .assignPairwiseInstanceHandles("user_1", "client_1", ["instance_1"])
+          .get("instance_1"),
+      ).not.toBe(handleA);
+    } finally {
+      otherIssuer.close();
+      rmSync(otherDir, { recursive: true, force: true });
+    }
+  });
+
+  it("keeps an identifier assigned before derivation existed", () => {
+    const dbPath = join(dir, "auth.db");
+    store.close();
+    const raw = new Database(dbPath);
+    raw
+      .prepare(
+        `INSERT INTO pdpp_pairwise_subjects
+           (subject_id, client_id, pairwise_id, assigned_at)
+         VALUES (?, ?, ?, ?)`,
+      )
+      .run("user_1", "client_1", "pws_legacy", new Date().toISOString());
+    raw.close();
+
+    store = openPdppAuthStore(dbPath);
+    expect(store.pairwiseSubjectId("user_1", "client_1")).toBe("pws_legacy");
+  });
+
+  it("refuses a new assignment without a key, while existing ones stay readable", () => {
+    const dbPath = join(dir, "auth.db");
+    const subjectId = store.pairwiseSubjectId("user_1", "client_1");
+    store.close();
+
+    store = openPdppAuthStore(dbPath, { pairwiseKey: null });
+    expect(store.pairwiseSubjectId("user_1", "client_1")).toBe(subjectId);
+    expect(() => store.pairwiseSubjectId("user_1", "client_2")).toThrow(
+      /pairwise derivation key/i,
+    );
+    expect(() =>
+      store.assignPairwiseInstanceHandles("user_1", "client_1", ["instance_1"]),
+    ).toThrow(/pairwise derivation key/i);
+    expect(store.findPairwiseSubjectId("user_1", "client_2")).toBeNull();
+  });
+
+  it("creates the derivation key beside the database, owner-only", () => {
+    store.pairwiseSubjectId("user_1", "client_1");
+    const keyPath = join(dir, "auth.db.pairwise-key");
+    expect(statSync(keyPath).mode & 0o777).toBe(0o600);
   });
 });

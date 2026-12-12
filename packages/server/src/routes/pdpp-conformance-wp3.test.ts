@@ -119,6 +119,89 @@ const tokens: Record<string, PdppTokenContext> = {
       "g6",
     ),
   },
+  // The same reference read under grants that each fail one constraint for
+  // the target (spec-core §4 "Cross-stream references").
+  refsResources: {
+    active: true,
+    tokenKind: "client",
+    subjectId: "sub",
+    clientId: "c1",
+    grant: grant(
+      [
+        {
+          ...twoInstances,
+          instance_ids: [A],
+          fields: ["id", "name", "target"],
+          resources: ["r1"],
+        },
+      ],
+      "g7",
+    ),
+  },
+  refsWindowed: {
+    active: true,
+    tokenKind: "client",
+    subjectId: "sub",
+    clientId: "c1",
+    grant: grant(
+      [
+        {
+          ...twoInstances,
+          instance_ids: [A],
+          fields: ["id", "name", "target", "at"],
+          time_constraint: {
+            field: "at",
+            type: "date-time",
+            since: "2026-01-01T00:00:00Z",
+          },
+        },
+      ],
+      "g8",
+    ),
+  },
+  refsNoKey: {
+    active: true,
+    tokenKind: "client",
+    subjectId: "sub",
+    clientId: "c1",
+    grant: grant(
+      [
+        {
+          ...twoInstances,
+          instance_ids: [A],
+          fields: ["name", "target"],
+          required_fields: ["name"],
+        },
+      ],
+      "g9",
+    ),
+  },
+  refsPairwise: {
+    active: true,
+    tokenKind: "client",
+    subjectId: "sub",
+    clientId: "c1",
+    clientInstanceHandles: { [A]: "h_a" },
+    grant: grant(
+      [{ ...twoInstances, instance_ids: [A], fields: ["id", "target"] }],
+      "g10",
+    ),
+  },
+  // Owner tokens scoped to one source and one connection each.
+  ownerA: {
+    active: true,
+    tokenKind: "owner",
+    subjectId: "owner",
+    sourceId: "src",
+    instanceIds: [A],
+  },
+  ownerB: {
+    active: true,
+    tokenKind: "owner",
+    subjectId: "owner",
+    sourceId: "src",
+    instanceIds: [B],
+  },
 };
 
 type Backend = "memory" | "sqlite";
@@ -126,6 +209,7 @@ type Backend = "memory" | "sqlite";
 function setup(
   backend: Backend,
   wrap?: (s: PdppRecordStore) => PdppRecordStore,
+  extra: Partial<Parameters<typeof pdppRecordsRoutes>[0]> = {},
 ) {
   let store: PdppRecordStore;
   if (backend === "memory") store = createMemoryRecordStore();
@@ -166,6 +250,7 @@ function setup(
       auth: createFixtureAuthorizationService(tokens),
       declarations,
       instancesForSubject: () => [A, B],
+      ...extra,
     }),
   );
   const get = (path: string, token = "client") =>
@@ -609,31 +694,36 @@ describe.each<Backend>(["memory", "sqlite"])(
       });
     });
 
-    it("RS 23: every resource_ref is served redacted for client and owner, on list, get and changes_since, and the field is kept", async () => {
-      const { ingest, get, del } = setup(backend);
+    it("RS 23: a same-source reference resolves only when the reader may read its target; every other one is redacted in place", async () => {
+      const { ingest, get } = setup(backend);
       ingest([
+        // The target, outside the windowed grant's time constraint.
+        { instance: A, id: "t1", name: "n", at: "2025-06-01T00:00:00Z" },
         // A target in an ungranted stream, and one in another source.
         {
           instance: A,
-          id: "t1",
+          id: "r2",
           name: "n",
           target: { source_id: "src", stream: "other", record_id: "x1" },
         },
         {
           instance: A,
-          id: "t2",
+          id: "r3",
           name: "n",
-          target: {
-            source_id: "elsewhere",
-            stream: "s",
-            record_id: ["a", "b"],
-          },
+          target: { source_id: "elsewhere", stream: "s", record_id: "t1" },
         },
-        // A target inside the grant: still redacted (no resolution here).
+        // A missing target, and the readable one.
         {
           instance: A,
-          id: "t3",
+          id: "r4",
           name: "n",
+          target: { source_id: "src", stream: "s", record_id: "gone" },
+        },
+        {
+          instance: A,
+          id: "r1",
+          name: "n",
+          at: "2026-02-01T00:00:00Z",
           target: { source_id: "src", stream: "s", record_id: "t1" },
         },
       ]);
@@ -642,60 +732,187 @@ describe.each<Backend>(["memory", "sqlite"])(
         stream,
         redacted: true,
       });
-      const expected = {
-        t1: redacted("other"),
-        t2: redacted("s", "elsewhere"),
-        t3: redacted("s"),
+      const resolved = (instance: string) => ({
+        source_id: "src",
+        stream: "s",
+        record_id: "t1",
+        instance_id: instance,
+      });
+      const expected: Record<string, unknown> = {
+        r1: resolved(A),
+        r2: redacted("other"),
+        r3: redacted("s", "elsewhere"),
+        r4: redacted("s"),
       };
-      for (const token of ["refs", "owner"]) {
-        const list = await (await get("/streams/s/records", token)).json();
+      for (const path of [
+        "/streams/s/records",
+        "/streams/s/records?changes_since=beginning",
+      ]) {
+        const list = await (await get(path, "refs")).json();
         for (const record of list.data)
-          expect(record.data.target).toEqual(
-            expected[record.id as keyof typeof expected],
-          );
-        const one = await (
-          await get(`/streams/s/records/t1?instance_id=${A}`, token)
-        ).json();
-        expect(one.data.target).toEqual(redacted("other"));
-        const sync = await (
-          await get("/streams/s/records?changes_since=beginning", token)
-        ).json();
-        // Assert on the served records only: the body also holds a sealed
-        // token, random base64url that can contain any short string.
-        for (const record of sync.data)
-          expect(JSON.stringify(record.data)).not.toContain("record_id");
+          if (record.id !== "t1")
+            expect([record.id, record.data.target]).toEqual([
+              record.id,
+              expected[record.id],
+            ]);
       }
-      const start = await (
-        await get("/streams/s/records?changes_since=beginning", "refs")
+      const one = await (
+        await get(`/streams/s/records/r1?instance_id=${A}`, "refs")
       ).json();
-      // A target deletion, and a change to the hidden record_id only: neither
-      // changes the served form, so neither re-returns the referrer.
-      expect((await del(`/streams/s/records/t1?instance_id=${A}`)).status).toBe(
-        204,
-      );
+      expect(one.data.target).toEqual(resolved(A));
+      // The target outside `resources`, outside the time constraint, or with
+      // its key field not granted: the referring field stays, redacted.
+      for (const token of ["refsResources", "refsWindowed", "refsNoKey"]) {
+        const body = await (
+          await get(`/streams/s/records/r1?instance_id=${A}`, token)
+        ).json();
+        expect([token, body.data.target]).toEqual([token, redacted("s")]);
+      }
+      // A pairwise client sees its own handle for the target instance.
+      const pairwise = await (
+        await get(`/streams/s/records/r1?instance_id=h_a`, "refsPairwise")
+      ).json();
+      expect(pairwise.data.target).toEqual(resolved("h_a"));
+      // An owner token with no reachable source scope resolves nothing.
+      const owner = await (
+        await get(`/streams/s/records/r1?instance_id=${A}`, "owner")
+      ).json();
+      expect(owner.data.target).toEqual(redacted("s"));
+    });
+
+    it("RS 23: an owner reference resolves only when that owner scope reaches the target", async () => {
+      const { ingest, get } = setup(backend, undefined, {
+        instancesForSource: (_subject, source) =>
+          source === "src" ? [A, B] : [],
+      });
+      const ref = { source_id: "src", stream: "s", record_id: "t1" };
       ingest([
-        {
-          instance: A,
-          id: "t3",
-          name: "n",
-          target: { source_id: "src", stream: "s", record_id: "zzz" },
-        },
+        { instance: A, id: "t1", name: "n" },
+        { instance: A, id: "r1", name: "n", target: ref },
+        { instance: B, id: "r1", name: "n", target: ref },
       ]);
-      const next = await (
+      const reachable = await (
+        await get(`/streams/s/records/r1`, "ownerA")
+      ).json();
+      expect(reachable.data.target).toEqual({ ...ref, instance_id: A });
+      // The copy in B names a target that B does not hold.
+      const other = await (await get(`/streams/s/records/r1`, "ownerB")).json();
+      expect(other.data.target).toEqual({
+        source_id: "src",
+        stream: "s",
+        redacted: true,
+      });
+      const sync = await (
+        await get("/streams/s/records?changes_since=beginning", "ownerA")
+      ).json();
+      expect(
+        sync.data.find((r: { id: string }) => r.id === "r1").data.target,
+      ).toEqual({ ...ref, instance_id: A });
+    });
+
+    it("RS 23: target deletion and restoration re-return the referring record, including after a mid-session redaction", async () => {
+      const { ingest, get, del } = setup(backend);
+      const ref = { source_id: "src", stream: "s", record_id: "a-target" };
+      const target = { instance: A, id: "a-target", name: "n" };
+      ingest([
+        target,
+        { instance: A, id: "b-filler", name: "n" },
+        { instance: A, id: "c-ref", name: "n", target: ref },
+      ]);
+      const resolved = { ...ref, instance_id: A };
+      const redacted = { source_id: "src", stream: "s", redacted: true };
+      const sync = (query: string) =>
+        get(`/streams/s/records?order=asc&${query}`, "refs").then((r) =>
+          r.json(),
+        );
+      const refOf = (body: { data: { id: string; data?: any }[] }) =>
+        body.data.find((r) => r.id === "c-ref")?.data?.target;
+      const baseline = await sync("changes_since=beginning");
+      expect(refOf(baseline)).toEqual(resolved);
+      // Nothing changed: the referring record is not returned again.
+      const unchanged = await sync(
+        `changes_since=${encodeURIComponent(baseline.next_changes_since)}`,
+      );
+      expect(unchanged.data).toEqual([]);
+
+      // A session whose first page is served before the target is deleted.
+      const first = await sync("changes_since=beginning&limit=1");
+      expect(first.data.map((r: { id: string }) => r.id)).toEqual(["a-target"]);
+      expect(
+        (await del(`/streams/s/records/a-target?instance_id=${A}`)).status,
+      ).toBe(204);
+      let page = first;
+      const later: { id: string; data?: any }[] = [];
+      while (page.has_more) {
+        page = await sync(
+          `changes_since=beginning&limit=1&cursor=${encodeURIComponent(page.next_cursor)}`,
+        );
+        later.push(...page.data);
+      }
+      // All pages resolve against the session horizon, but a target deleted
+      // after it is redacted on the later page.
+      expect(refOf({ data: later })).toEqual(redacted);
+      const midSession = page.next_changes_since;
+
+      // From the pre-deletion checkpoint: the projection changed (resolved at
+      // h0, redacted at h1), so the referrer is returned with the tombstone.
+      const afterDelete = await sync(
+        `changes_since=${encodeURIComponent(baseline.next_changes_since)}`,
+      );
+      expect(afterDelete.data.map((r: { id: string }) => r.id)).toEqual([
+        "a-target",
+        "c-ref",
+      ]);
+      expect(refOf(afterDelete)).toEqual(redacted);
+
+      ingest([target]);
+      // From the mid-session checkpoint, the target resolves at both horizons,
+      // yet that session served the referrer redacted: it is returned again.
+      const replay = await sync(
+        `changes_since=${encodeURIComponent(midSession)}`,
+      );
+      expect(refOf(replay)).toEqual(resolved);
+      // The next session after that has nothing left to re-return.
+      const settled = await sync(
+        `changes_since=${encodeURIComponent(replay.next_changes_since)}`,
+      );
+      expect(refOf(settled)).toBeUndefined();
+    });
+
+    it("RS 23: a session that redacts more referrers than its token can carry expires the next session", async () => {
+      const { ingest, get, del } = setup(backend);
+      const ref = { source_id: "src", stream: "s", record_id: "a-target" };
+      ingest([
+        { instance: A, id: "a-target", name: "n" },
+        ...Array.from({ length: 257 }, (_, i) => ({
+          instance: A,
+          id: `r${String(i).padStart(3, "0")}`,
+          name: "n",
+          target: ref,
+        })),
+      ]);
+      let page = await (
         await get(
-          `/streams/s/records?changes_since=${encodeURIComponent(start.next_changes_since)}`,
+          "/streams/s/records?order=asc&changes_since=beginning&limit=1",
           "refs",
         )
       ).json();
-      expect(next.data).toEqual([
-        {
-          object: "record",
-          id: "t1",
-          instance_id: A,
-          stream: "s",
-          deleted: true,
-        },
-      ]);
+      expect(
+        (await del(`/streams/s/records/a-target?instance_id=${A}`)).status,
+      ).toBe(204);
+      while (page.has_more) {
+        page = await (
+          await get(
+            `/streams/s/records?order=asc&changes_since=beginning&limit=100&cursor=${encodeURIComponent(page.next_cursor)}`,
+            "refs",
+          )
+        ).json();
+      }
+      const next = await get(
+        `/streams/s/records?order=asc&changes_since=${encodeURIComponent(page.next_changes_since)}`,
+        "refs",
+      );
+      expect(next.status).toBe(410);
     });
 
     it("RS 23: references inside arrays and nested objects, and with an invalid record_id, are redacted too", async () => {

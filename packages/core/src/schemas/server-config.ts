@@ -137,6 +137,11 @@ export const DEFAULTS = {
     // clients are public clients; without a verifier an intercepted code is
     // redeemable by whoever intercepted it.
     requirePkce: true,
+    // How long an issued client access token stays valid, in seconds.
+    // Operator policy: a deployment that wants shorter-lived tokens (the
+    // refresh path renews continuous grants) sets this; the default matches
+    // the token service's own default, so an unset value changes nothing.
+    accessTokenTtlSeconds: 60 * 60,
     // Registered clients. `redirect_uri` is validated by EXACT match against
     // this list (RFC 6749 §3.1.2.2), because the authorization code is
     // delivered through that redirect: an unvalidated target is code
@@ -145,11 +150,20 @@ export const DEFAULTS = {
     clients: [] as Array<{
       clientId: string;
       redirectUris: string[];
+      client_name?: string;
+      client_uri?: string;
+      logo_uri?: string;
+      app_approved?: boolean;
       // Optional operator policy: cap how long a grant issued to this client
       // stays active, in seconds. Unset means no AS-imposed expiry, exactly
       // today's behavior. This is deployment policy, not something a client
       // can request — there is deliberately no client-supplied expiry field.
       grantLifetimeSeconds?: number;
+      // Optional confidential-client secret. When set, the token endpoint
+      // requires this secret (HTTP Basic or `client_secret`) before issuing
+      // or refreshing tokens for this client; unset keeps the public-client
+      // PKCE-only behavior.
+      clientSecret?: string;
       // Design 2: the app's grantee wallet (its Context Gateway builder
       // address). Required for this client when `chainGrants.enabled`.
       granteeAddress?: string;
@@ -190,7 +204,69 @@ export const GdriveStorageConfigSchema = z.object({
   apiBaseUrl: z.url().optional(),
 });
 
+/**
+ * A bare HTTPS origin (no credentials, path, query or fragment), the same
+ * shape `payment.ownAppAccountUrl` is held to at use.
+ */
+const bareHttpsOrigin = z.url().refine((value) => {
+  const u = new URL(value);
+  return (
+    u.protocol === "https:" &&
+    !u.username &&
+    !u.password &&
+    u.pathname === "/" &&
+    !u.search &&
+    !u.hash
+  );
+}, "must be a bare HTTPS origin");
+
+const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "[::1]"]);
+
+/**
+ * The Account origin: a bare origin (no credentials, path, query or fragment)
+ * that is HTTPS, or `http` on a loopback host. Whether `http` is allowed is
+ * decided by `allowLoopbackAccountUrl` below, never by this shape alone.
+ */
+const accountOrigin = z.url().refine((value) => {
+  const u = new URL(value);
+  const secure =
+    u.protocol === "https:" ||
+    (u.protocol === "http:" && LOOPBACK_HOSTS.has(u.hostname));
+  return (
+    secure &&
+    !u.username &&
+    !u.password &&
+    u.pathname === "/" &&
+    !u.search &&
+    !u.hash
+  );
+}, "must be a bare HTTPS origin (http only for a loopback host)");
+
+// These links are published on consent screens, not fetched during registration.
+const pdppClientMetadataUrl = z.string().refine((value) => {
+  try {
+    const url = new URL(value);
+    return url.protocol === "https:" && !url.username && !url.password;
+  } catch {
+    return false;
+  }
+}, "Expected an HTTPS URL without credentials");
+
 export const ServerConfigSchema = z.object({
+  /**
+   * Where clients are served for authorization: the Account app's origin.
+   * Optional; when set, the PDPP authorization-server metadata names Account's
+   * authorize page and pushed-request endpoint. It must be HTTPS unless
+   * `allowLoopbackAccountUrl` is set.
+   */
+  accountUrl: accountOrigin.optional(),
+  /**
+   * Development and test only, off by default: lets `accountUrl` be a plain
+   * `http` origin on a loopback host (127.0.0.1, localhost, [::1]) for an
+   * Account run on the same machine. A production config leaves it unset and
+   * keeps a plain-http Account URL refused.
+   */
+  allowLoopbackAccountUrl: z.boolean().default(false),
   server: z
     .object({
       port: z.number().int().min(1).max(65535).default(DEFAULTS.server.port),
@@ -381,6 +457,14 @@ export const ServerConfigSchema = z.object({
         )
         .default(DEFAULTS.pdpp.connectionMethods),
       requirePkce: z.boolean().default(DEFAULTS.pdpp.requirePkce),
+      // Keep a meaningful minimum and cap a single token at one day.
+      // The issuer separately clamps it to an earlier grant expiry.
+      accessTokenTtlSeconds: z
+        .number()
+        .int("Access token lifetime must be a whole number of seconds")
+        .min(60, "Access token lifetime must be at least 60 seconds")
+        .max(86_400, "Access token lifetime must be at most 86400 seconds")
+        .default(DEFAULTS.pdpp.accessTokenTtlSeconds),
       clients: z
         .array(
           z.object({
@@ -388,6 +472,11 @@ export const ServerConfigSchema = z.object({
             // Absolute URIs only; the AS additionally enforces https (or
             // loopback http) and exact matching at request time.
             redirectUris: z.array(z.string().min(1)).min(1),
+            // RFC 7591 display metadata recorded by the operator, never by a request.
+            client_name: z.string().trim().min(1).optional(),
+            client_uri: pdppClientMetadataUrl.optional(),
+            logo_uri: pdppClientMetadataUrl.optional(),
+            app_approved: z.boolean().optional(),
             // Bounded well under the Date range limit (~±8.64e15ms, itself
             // below Number.MAX_SAFE_INTEGER) so
             // `Date.now() + grantLifetimeSeconds * 1000` can never overflow
@@ -399,6 +488,7 @@ export const ServerConfigSchema = z.object({
               .positive()
               .max(100 * 365 * 24 * 60 * 60)
               .optional(),
+            clientSecret: z.string().min(1).optional(),
             granteeAddress: z
               .string()
               .regex(/^0x[0-9a-fA-F]{40}$/)
@@ -423,6 +513,19 @@ export const ServerConfigSchema = z.object({
         .default(DEFAULTS.pdpp.urlHostedClientHosts),
     })
     .default(DEFAULTS.pdpp),
+}).superRefine((config, ctx) => {
+  if (
+    config.accountUrl !== undefined &&
+    new URL(config.accountUrl).protocol === "http:" &&
+    !config.allowLoopbackAccountUrl
+  ) {
+    ctx.addIssue({
+      code: "custom",
+      path: ["accountUrl"],
+      message:
+        "must be a bare HTTPS origin (a loopback http origin needs allowLoopbackAccountUrl)",
+    });
+  }
 });
 
 export type ServerConfig = z.infer<typeof ServerConfigSchema>;

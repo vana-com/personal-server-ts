@@ -29,6 +29,8 @@ import {
   grantUsesLockedRules,
   PDPP_DATA_ACCESS_TYPE_CANDIDATE,
   PDPP_GRANT_VERSION_CANDIDATE,
+  hasUnsupportedGrantMajor,
+  isRequiredFieldsFault,
   isSupportedPersistedGrant,
   PDPP_DATA_ACCESS_TYPE,
   PDPP_DATA_ACCESS_TYPE_V02,
@@ -111,7 +113,17 @@ function grantInactiveReason(
   // state. Every issuance, refresh and introspection path asks here, so a
   // pre-lock code or refresh token redeems to `invalid_grant`, not to a token
   // that is dead on arrival.
+  if (hasUnsupportedGrantMajor(stored.grant?.version))
+    return "unsupported_version";
   if (!isSupportedPersistedGrant(stored.grant))
+    // Core 2010: a grant whose required_fields fail the floor checks is an
+    // invalid grant (403), not a pre-lock one needing fresh consent.
+    return isRequiredFieldsFault(stored.grant)
+      ? "grant_invalid"
+      : "unsupported_legacy_shape";
+  // Consent evidence and pairwise bindings are part of the persisted state a
+  // reader must be able to interpret (spec-core §7 Version layering).
+  if (!store.persistedBindingsReadable(stored))
     return "unsupported_legacy_shape";
   const status = store.grantStatus(stored, now);
   if (status === "revoked") return "grant_revoked";
@@ -121,10 +133,24 @@ function grantInactiveReason(
 
 function inactiveGrantMessage(reason: InactiveReason): string {
   if (reason === "grant_revoked") return "grant is revoked";
+  if (reason === "unsupported_version") return "grant version is not supported";
+  if (reason === "grant_invalid")
+    return "grant required_fields are not a unique list within its fields";
   if (reason === "unsupported_legacy_shape")
     return "grant predates PDPP Core v0.1.0; fresh consent is required";
   return "grant is expired";
 }
+
+/**
+ * The owner's current connections within an owner token's scope: each stored
+ * instance with the source it belongs to. Supplied by the host that holds the
+ * connection inventory; the token service has none of its own.
+ */
+export type OwnerInstanceScopeResolver = (scope: {
+  subjectId: string;
+  sourceId?: string;
+  instanceIds?: string[];
+}) => Array<{ source_id: string; instance: string }>;
 
 export interface PdppTokenServiceOptions {
   accessTokenTtlSeconds?: number;
@@ -135,6 +161,11 @@ export interface PdppTokenServiceOptions {
 export class PdppTokenService {
   private readonly accessTtl: number;
   readonly clock: () => Date;
+  /**
+   * Set by the host once its connection inventory exists. Without it an owner
+   * introspection carries no `pdpp_instance_bindings`.
+   */
+  ownerInstanceScope?: OwnerInstanceScopeResolver;
 
   constructor(
     private readonly store: PdppAuthStore,
@@ -257,6 +288,41 @@ export class PdppTokenService {
     // from a history that may omit a terminal event.
     if (!this.store.history.isCurrent()) {
       return { ok: false, failure: HISTORY_UNAVAILABLE };
+    }
+    // Check the grant's shape BEFORE rotating: a refused exchange must not
+    // supersede the presented token or record an event (spec-core §7).
+    const filed = this.store.peekRefreshToken(input.refreshToken);
+    if (filed) {
+      const filedGrant = filed.grantId
+        ? this.store.getGrant(filed.grantId)
+        : null;
+      if (!filed.linked) {
+        // Missing or foreign family: no rotation and no token; the client
+        // goes through consent again (spec-core §7 Version layering).
+        return {
+          ok: false,
+          failure: {
+            code: "invalid_grant",
+            message: inactiveGrantMessage("unsupported_legacy_shape"),
+          },
+        };
+      }
+      if (!filedGrant) {
+        return {
+          ok: false,
+          failure: { code: "invalid_grant", message: "grant not found" },
+        };
+      }
+      const filedInactive = grantInactiveReason(this.store, filedGrant, now);
+      if (filedInactive) {
+        return {
+          ok: false,
+          failure: {
+            code: "invalid_grant",
+            message: inactiveGrantMessage(filedInactive),
+          },
+        };
+      }
     }
     const rotation = this.store.rotateRefreshToken(input.refreshToken, now);
 
@@ -403,6 +469,14 @@ export class PdppTokenService {
     if (!record) {
       return { active: false, inactiveReason: "unknown" };
     }
+    // §8 "Token kind extensibility": a kind this reader does not define is
+    // neither an owner nor a client token and is unauthorized for every
+    // operation. The store only writes `owner` and `client`; a stored value
+    // outside them comes from a store written by a build that defines more
+    // kinds, and falling through to the client branch would serve it.
+    if (record.tokenKind !== "owner" && record.tokenKind !== "client") {
+      return { active: false, inactiveReason: "unknown" };
+    }
     // AS item 44 / L1825: while the history is not current, no client token
     // resolves active — not at the RS, not in introspection. "unknown" keeps
     // the RS answer a plain 401 rather than a claim about the grant. Owner
@@ -422,6 +496,13 @@ export class PdppTokenService {
         return { active: false, inactiveReason: "unknown" };
       }
       const grantInactive = grantInactiveReason(this.store, stored, now);
+      if (
+        !grantInactive &&
+        !this.store.accessTokenFamilyLinked(record, stored.grant)
+      ) {
+        // Unlinked or foreign family: the grant needs fresh consent.
+        return { active: false, inactiveReason: "unsupported_legacy_shape" };
+      }
       if (grantInactive) {
         return { active: false, inactiveReason: grantInactive };
       }
@@ -513,7 +594,27 @@ export class PdppTokenService {
       }),
     };
 
-    if (context.tokenKind === "owner" || !context.grant) {
+    if (context.tokenKind === "owner") {
+      // spec-core §8 (L2014): an owner context carries bindings too. An owner
+      // holds the stored instance ids themselves as its handles, so each
+      // binding maps an instance to itself under its source.
+      const scope = this.ownerInstanceScope?.({
+        subjectId: context.subjectId!,
+        sourceId: context.sourceId,
+        instanceIds: context.instanceIds,
+      });
+      return scope
+        ? {
+            ...base,
+            pdpp_instance_bindings: scope.map((entry) => ({
+              source_id: entry.source_id,
+              instance_id: entry.instance,
+              rs_instance: entry.instance,
+            })),
+          }
+        : base;
+    }
+    if (!context.grant) {
       return base;
     }
 
@@ -612,6 +713,12 @@ export class PdppTokenService {
     reportedAt?: string;
     /** A bearer the request carried as extra current client authentication. */
     bearer?: string;
+    /**
+     * The route verified the client's secret (confidential client). That is
+     * current client authentication whatever state the target token is in,
+     * so a superseded refresh token still carries a disposition (L2541).
+     */
+    clientAuthenticated?: boolean;
     now?: Date;
   }):
     | { ok: true; endedGrants: string[]; dispositionRecorded: boolean }
@@ -686,9 +793,14 @@ export class PdppTokenService {
         return { ok: true, endedGrants: [], dispositionRecorded: false };
       grantId = refresh.grantId;
       credential = "refresh_token";
+      // A family without persisted bearer linkage is refused at refresh and
+      // needs fresh consent (spec-core L1477, AS item 21); its token is not
+      // current client authentication either, so it ends the grant but
+      // records no disposition.
       current =
         !refresh.superseded &&
         !refresh.familyRevoked &&
+        this.store.peekRefreshToken(input.token)?.linked === true &&
         grantInactiveReason(this.store, stored, now) === null;
       break;
     }
@@ -696,6 +808,7 @@ export class PdppTokenService {
       // RFC 7009 §2.2: an invalid token is not an error.
       return { ok: true, endedGrants: [], dispositionRecorded: false };
 
+    if (input.clientAuthenticated === true) current = true;
     if (!current && input.bearer !== undefined) {
       const bearer = this.resolveToken(input.bearer, now);
       current =

@@ -16,6 +16,12 @@ import {
 } from "../api/index.js";
 import { type RecordQuery } from "../localdb/index.js";
 import { parseRecordQuery } from "../api/pdpp-record-query.js";
+import {
+  type ChildRecords,
+  expandedMember,
+  recordQueryChildren,
+  resolveExpansions,
+} from "../api/pdpp-records-expand.js";
 import type { GrantRecordReader } from "../api/pdpp-records-list.js";
 import type { ReplicaReader } from "../replication/visibility-policy.js";
 import { Hono, type Context } from "hono";
@@ -39,9 +45,16 @@ import type {
 } from "../ports/pdpp-auth.js";
 import {
   clientHandleFor,
+  findStreamGrant,
   PdppAuthorizationUnavailableError,
   storedInstanceFor,
 } from "../ports/pdpp-auth.js";
+import {
+  resolveReferences,
+  servedReferences,
+  type ReferenceAuthorizer,
+} from "../storage/pdpp-records/references.js";
+import type { ResourceRefResolver } from "../storage/pdpp-records/served-values.js";
 
 /**
  * AS item 29: the row as its reader may see it. A client sees its pairwise
@@ -369,6 +382,25 @@ export type PdppPublicOrigin = string | ((c: Context) => string);
 
 export interface PdppRouteLogger {
   error(payload: Record<string, unknown>, message: string): void;
+  /** Optional: operator notices that are not faults (see `reportInvalidStoredTime`). */
+  warn?(payload: Record<string, unknown>, message: string): void;
+}
+
+/**
+ * Tells the operator that a record was left out of a time-bounded read because
+ * its stored consent-time value is not a valid time. Names the record, stream
+ * and field only: no value, no record content.
+ */
+function reportInvalidStoredTime(
+  deps: PdppRecordsRouteDeps,
+  stream: string,
+  recordKey: string,
+): (field: string) => void {
+  return (field) =>
+    deps.logger?.warn?.(
+      { stream, recordKey, field },
+      "PDPP read excluded a record: stored consent-time value is not a valid time",
+    );
 }
 
 /**
@@ -704,11 +736,116 @@ export function pdppRecordsRoutes(deps: PdppRecordsRouteDeps): Hono {
     return deps.recordQuery;
   }
 
+  /**
+   * spec-core §4 "Cross-stream references": may this token read `target`,
+   * the existing record a same-source reference names? A client needs every
+   * constraint of its own grant for the target stream: instance,
+   * `resources`, time constraint and access to the target's key fields. An
+   * owner needs the target in its subject, source and connection scope; no
+   * client grant is involved.
+   */
+  function referenceAuthorizer(context: PdppTokenContext): ReferenceAuthorizer {
+    if (context.tokenKind === "owner") {
+      return (ref, target) => {
+        let instances: string[];
+        try {
+          // Names the reference's source: an instance of another source, or
+          // a source outside the token's scope, never resolves.
+          instances = ownerInstances(context, ref.source_id);
+        } catch {
+          return false;
+        }
+        return (
+          instances.includes(target.instance) &&
+          deps.declarations.forInstance(target.instance, ref.stream) !==
+            undefined
+        );
+      };
+    }
+    const grant = context.grant;
+    return (ref, target) => {
+      if (!grant || ref.source_id !== grant.source.id) return false;
+      const streamGrant = findStreamGrant(grant, ref.stream);
+      if (
+        !streamGrant ||
+        streamGrant.fields.length === 0 ||
+        !streamGrant.instance_ids.includes(target.instance) ||
+        !recordKeyWithinGrantResources(target.recordKey, streamGrant) ||
+        !recordWithinGrantTimeConstraint(target.data, streamGrant)
+      )
+        return false;
+      const declaration = deps.declarations.get(ref.stream, grant.source.id);
+      return (
+        declaration !== undefined &&
+        declaration.primaryKey.length > 0 &&
+        declaration.primaryKey.every((field) =>
+          streamGrant.fields.includes(field),
+        )
+      );
+    };
+  }
+
+  /**
+   * How a store row's references are served to this reader: a change-session
+   * row carries its horizon-resolved targets; any other row resolves against
+   * the current records.
+   */
+  function referencesFor(
+    context: PdppTokenContext,
+    row: PdppRecordRow,
+  ): ResourceRefResolver | undefined {
+    if (row.deleted) return undefined;
+    const resolved =
+      row.references ??
+      resolveReferences(
+        row,
+        (instance, stream, key) => {
+          const target = reads(context).getRecord(instance, stream, key);
+          return target && !target.deleted ? target : undefined;
+        },
+        referenceAuthorizer(context),
+      );
+    return servedReferences(resolved, (instance) =>
+      clientHandleFor(context, instance),
+    );
+  }
+
   /** The unswitched account's list: legacy rows, read through `reads`. */
-  function legacyRecordList(
+  /**
+   * The live children an unswitched account's legacy reader holds, so owner
+   * `expand[]` is served there as on the linked store (spec-core §8).
+   */
+  function legacyChildren(context: PdppTokenContext): ChildRecords {
+    return async (instance, stream) => {
+      const rows: Awaited<ReturnType<ChildRecords>> = [];
+      let cursor: string | undefined;
+      do {
+        const page = reads(context).listRecords(stream, {
+          instanceIds: [instance],
+          limit: 100,
+          order: "asc",
+          cursor,
+          isVisible: (row) => !row.deleted,
+        });
+        for (const row of page.data) {
+          if (row.deleted) continue;
+          rows.push({
+            instance: row.instance,
+            recordKey: row.recordKey,
+            data: row.data,
+            emittedAt: row.emittedAt,
+          });
+        }
+        cursor = page.hasMore ? page.nextCursor : undefined;
+      } while (cursor !== undefined);
+      return rows;
+    };
+  }
+
+  async function legacyRecordList(
     context: PdppTokenContext,
     plan: RecordListPlan,
-  ): Record<string, unknown> {
+  ): Promise<Record<string, unknown>> {
     const { stream, scope, instanceIds, query, sort } = plan;
     const { limit, clamped, order, cursor } = query;
     const fields = scope.fields;
@@ -746,12 +883,17 @@ export function pdppRecordsRoutes(deps: PdppRecordsRouteDeps): Hono {
         fields:
           context.tokenKind === "owner" ? fields : scope.streamGrant!.fields,
         expireOnErasure: true,
+        references: { authorizes: referenceAuthorizer(context) },
         isVisible: (row: {
           recordKey: string;
           data: Record<string, unknown>;
         }) =>
           recordKeyWithinGrantResources(row.recordKey, scope.streamGrant) &&
-          recordWithinGrantTimeConstraint(row.data, scope.streamGrant),
+          recordWithinGrantTimeConstraint(
+            row.data,
+            scope.streamGrant,
+            reportInvalidStoredTime(deps, stream, row.recordKey),
+          ),
       });
       return {
         object: "list",
@@ -763,7 +905,7 @@ export function pdppRecordsRoutes(deps: PdppRecordsRouteDeps): Hono {
         data: page.data.map((row) =>
           servedRecordJson(
             stream,
-            asClientRow(context, toServedRow(row)),
+            asClientRow(context, toServedRow(row, referencesFor(context, row))),
             fields,
             tokenKind,
             plan.blobBase,
@@ -785,20 +927,39 @@ export function pdppRecordsRoutes(deps: PdppRecordsRouteDeps): Hono {
         recordKeyWithinGrantResources(row.recordKey, scope.streamGrant) &&
         (row.deleted
           ? context.tokenKind === "owner"
-          : recordWithinGrantTimeConstraint(row.data, scope.streamGrant)),
+          : recordWithinGrantTimeConstraint(
+              row.data,
+              scope.streamGrant,
+              reportInvalidStoredTime(deps, stream, row.recordKey),
+            )),
     });
+    const children =
+      plan.expansions.length > 0 ? legacyChildren(context) : undefined;
     return {
       object: "list",
       has_more: page.hasMore,
       ...(page.nextCursor && { next_cursor: page.nextCursor }),
-      data: page.data.map((row) =>
-        servedRecordJson(
-          stream,
-          asClientRow(context, toServedRow(row)),
-          fields,
-          tokenKind,
-          plan.blobBase,
-        ),
+      data: await Promise.all(
+        page.data.map(async (row) => {
+          const json = servedRecordJson(
+            stream,
+            asClientRow(context, toServedRow(row, referencesFor(context, row))),
+            fields,
+            tokenKind,
+            plan.blobBase,
+          );
+          return children && !row.deleted
+            ? {
+                ...json,
+                expanded: await expandedMember(
+                  children,
+                  { instance: row.instance, recordKey: row.recordKey },
+                  plan.expansions,
+                  plan.blobBase,
+                ),
+              }
+            : json;
+        }),
       ),
       ...(meta && { meta }),
     };
@@ -1067,8 +1228,10 @@ export function pdppRecordsRoutes(deps: PdppRecordsRouteDeps): Hono {
         return binding.sourceId === null || binding.deletedAt !== null;
       })
     ) {
+      // Core 2014: a client handle that names no stored instance is 403
+      // grant_invalid. Owner reads never reach this check.
       throw new PdppError(
-        "instance_unavailable",
+        "grant_invalid",
         "The connection for this grant is unavailable",
       );
     }
@@ -1318,11 +1481,8 @@ export function pdppRecordsRoutes(deps: PdppRecordsRouteDeps): Hono {
         // metadata (RS item 14). `cursor_field` is the declared field, not
         // the store's internal emitted-time order. `views` are the retained
         // declaration's views for this stream, which owner reads accept as
-        // `view=<id>`. `query` and `relationships` are empty: the §5
-        // declaration format this server retains (DeclarationSnapshot in
-        // core/src/pdpp/types.ts) carries neither relationships nor query
-        // capabilities, and this RS implements no owner range filter or
-        // expansion.
+        // `view=<id>`. `query` and `relationships` are the retained
+        // declaration's, as declared; absent means none declared.
         return c.json(
           {
             object: "stream_metadata",
@@ -1334,9 +1494,9 @@ export function pdppRecordsRoutes(deps: PdppRecordsRouteDeps): Hono {
             }),
             consent_time_field: declaration!.consentTimeField ?? null,
             selection: declaration!.selection ?? null,
-            query: {},
+            query: declaration!.query ?? {},
             views: declaration!.views ?? [],
-            relationships: [],
+            relationships: declaration!.relationships ?? [],
           },
           200,
           { "Request-Id": reqId, "PDPP-Version": PDPP_VERSION },
@@ -1397,7 +1557,7 @@ export function pdppRecordsRoutes(deps: PdppRecordsRouteDeps): Hono {
           declarations: deps.declarations,
           ownerInstances,
           requireRegisteredConnections,
-          legacy: (plan) => Promise.resolve(legacyRecordList(context!, plan)),
+          legacy: (plan) => legacyRecordList(context!, plan),
           cursorSeal,
         },
         {
@@ -1476,6 +1636,20 @@ export function pdppRecordsRoutes(deps: PdppRecordsRouteDeps): Hono {
         tokenKind === "owner"
           ? readDeclaration(context!, stream)
           : { ownerInstanceIds: [] };
+      // spec-core §8 "Expansion": a client token never gets here with
+      // `expand[]` (the parser refused it); an owner's relation must be
+      // declared under `query.expand`, else 400 `invalid_expand`.
+      const expansions =
+        tokenKind === "owner"
+          ? resolveExpansions(
+              readDeclaration(context!, stream).declaration,
+              query,
+              (related) =>
+                (ownerInstanceIds[0] !== undefined
+                  ? deps.declarations.forInstance(ownerInstanceIds[0], related)
+                  : undefined) ?? deps.declarations.get(related),
+            )
+          : [];
 
       // AS item 29: a client names its pairwise handle; resolve it to the
       // stored instance (a handle that is not this client's matches none).
@@ -1514,7 +1688,11 @@ export function pdppRecordsRoutes(deps: PdppRecordsRouteDeps): Hono {
             if (record) {
               const row = localRecord(instance, record);
               if (
-                recordWithinGrantTimeConstraint(row.data, scope.streamGrant)
+                recordWithinGrantTimeConstraint(
+                  row.data,
+                  scope.streamGrant,
+                  reportInvalidStoredTime(deps, stream, recordKey),
+                )
               ) {
                 return row;
               }
@@ -1525,14 +1703,25 @@ export function pdppRecordsRoutes(deps: PdppRecordsRouteDeps): Hono {
           ? await linked(({ recordQuery }) => find(recordQuery))
           : localQuery && (await find(localQuery));
         if (!found) throw new PdppError("not_found", "Record not found");
+        const json = localRecordJson(
+          stream,
+          asClientRow(context!, found),
+          scope.fields,
+          tokenKind,
+          blobBaseFor(c, deps.publicOrigin),
+        );
         const response = c.json(
-          localRecordJson(
-            stream,
-            asClientRow(context!, found),
-            scope.fields,
-            tokenKind,
-            blobBaseFor(c, deps.publicOrigin),
-          ),
+          expansions.length > 0 && localQuery && !found.deleted
+            ? {
+                ...json,
+                expanded: await expandedMember(
+                  recordQueryChildren(localQuery),
+                  { instance: found.instance, recordKey: found.recordKey },
+                  expansions,
+                  blobBaseFor(c, deps.publicOrigin),
+                ),
+              }
+            : json,
           200,
           { "Request-Id": reqId, "PDPP-Version": PDPP_VERSION },
         );
@@ -1551,19 +1740,34 @@ export function pdppRecordsRoutes(deps: PdppRecordsRouteDeps): Hono {
       if (
         !found ||
         (!(found.deleted && context!.tokenKind === "owner") &&
-          !recordWithinGrantTimeConstraint(found.data, scope.streamGrant))
+          !recordWithinGrantTimeConstraint(
+            found.data,
+            scope.streamGrant,
+            reportInvalidStoredTime(deps, stream, recordKey),
+          ))
       ) {
         throw new PdppError("not_found", "Record not found");
       }
 
+      const served = servedRecordJson(
+        stream,
+        asClientRow(context!, toServedRow(found, referencesFor(context!, found))),
+        scope.fields,
+        tokenKind,
+        blobBaseFor(c, deps.publicOrigin),
+      );
       const response = c.json(
-        servedRecordJson(
-          stream,
-          asClientRow(context!, toServedRow(found)),
-          scope.fields,
-          tokenKind,
-          blobBaseFor(c, deps.publicOrigin),
-        ),
+        expansions.length > 0 && !found.deleted
+          ? {
+              ...served,
+              expanded: await expandedMember(
+                legacyChildren(context!),
+                { instance: found.instance, recordKey: found.recordKey },
+                expansions,
+                blobBaseFor(c, deps.publicOrigin),
+              ),
+            }
+          : served,
         200,
         { "Request-Id": reqId, "PDPP-Version": PDPP_VERSION },
       );
@@ -2550,7 +2754,10 @@ function summarizeGrantVisible(
 }
 
 /** A store row in the shape `servedRecordJson` serves (spec-core §4). */
-function toServedRow(row: PdppRecordRow): ServedRow {
+function toServedRow(
+  row: PdppRecordRow,
+  resolveReference?: ResourceRefResolver,
+): ServedRow {
   return row.deleted
     ? {
         instance: row.instance,
@@ -2571,5 +2778,6 @@ function toServedRow(row: PdppRecordRow): ServedRow {
         confirmation: row.confirmation,
         visibility: row.visibility,
         status: row.status,
+        ...(resolveReference && { resolveReference }),
       };
 }
