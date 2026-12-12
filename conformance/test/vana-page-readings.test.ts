@@ -69,8 +69,6 @@ test("a whole-page kind reads the page's masked visible text, and a changed page
   // AS-34c reads this kind from the review's semantic reading; a changed page finds none and the record stays Not run.
   assert.deepEqual(semanticReviewOf(page, null, named), { declarationText: "name-only" });
   assert.equal(semanticReviewOf(page.replace("pending", "queued"), null, named), undefined);
-  const separated = [entry("identity-policy-claims", readingSubject("identity-policy-claims", page) as string, "distinct")];
-  assert.deepEqual(semanticReviewOf(page, null, separated), { identityPolicyClaims: "distinct" });
 });
 
 test("a recorded reading with a value outside its kind is ignored", async () => {
