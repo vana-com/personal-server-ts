@@ -249,6 +249,8 @@ test("controls the server lacks stay named unbound controls rather than guesses"
   assert.equal(typeof authorization.review, "function");
   assert.deepEqual(Object.keys(authorization.controls ?? {}).sort(), [
     "declareEmptyRequiredFloor", "declareFieldsOnlySelection", "declareNullableConsentTime", "identityClient", "otherSourceInstance", "publishNextDeclaration", "setDeclarationLabel", "setEligibility", "setLocalizedDeclarationName",
+    // Kit b0275b3b5: a second eligible instance is registered through the owner connection route.
+    "setSecondInstance",
   ]);
 });
 

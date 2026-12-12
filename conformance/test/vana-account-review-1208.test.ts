@@ -223,7 +223,7 @@ test("an Account refusal reaches the case as Account answered it", async () => {
   assert.equal(reply?.status, 409);
 });
 
-test("the owner's streams, fields and time bounds go to the review route and the approval; other choices are unbound controls", async () => {
+test("the owner's streams, fields, time bounds and instance picks go to the review route and the approval; other choices are unbound controls", async () => {
   const { calls, http } = fakeDeployment(() => Response.json({ review: REVIEW }));
   const review = vanaFamilies(config, http).authorization?.review;
   assert.ok(review);
@@ -252,9 +252,16 @@ test("the owner's streams, fields and time bounds go to the review route and the
       declined_streams: ["fixture_other"],
     },
   });
+  // Kit b0275b3b5: an owner instance pick is carried as instance[stream] on the review; a resource pick is not offered.
+  const picked = await review(location, { streams: { fixture_items: { instanceIds: ["selection:0xother"] } } });
+  assert.ok(picked);
+  const pickedReview = calls.filter(({ method, url }) => method === "GET" && url.includes("/review?")).at(-1);
+  assert.deepEqual(new URL(pickedReview?.url ?? "http://invalid/").searchParams.getAll("instance[fixture_items]"), [
+    "selection:0xother",
+  ]);
   await assert.rejects(
-    review(location, { streams: { fixture_items: { instanceIds: ["selection:0xother"] } } }),
-    stoppedWith("control:owner-review.instance-pick")
+    review(location, { streams: { fixture_items: { resources: ["r1"] } } }),
+    stoppedWith("control:owner-review.resource-pick")
   );
   await assert.rejects(review(location, { expiresAt: "2027-01-01T00:00:00Z" }), stoppedWith("control:owner-review.expiry"));
   await assert.rejects(review(location, { language: "fr" }), stoppedWith("control:owner-review.language"));
