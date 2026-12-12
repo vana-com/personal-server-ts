@@ -1,7 +1,7 @@
 {
   "_slot": {
     "recordId": "5.6-8",
-    "status": "ready",
+    "status": "pending",
     "reason": "Drafted from product code for record 5.6-8; every claim carries a file:line; second read pending. A case observes the part an exchange can show and keeps its pass as an observed pass; this statement covers only the remainder.",
     "evidenceMethod": "exchange",
     "role": "authorization-server",
@@ -9,7 +9,7 @@
     "coreLine": 881,
     "coreText": "The AS MAY show a relative label, such as \"last 90 days\", only if the AS has verified that the label is true for that stream's exact bounds.",
     "sourceDraft": "n-reads2 (claude builder, 12-11 23:3xZ) from product code at kit 6574b0673 / integration e1f97721a (packages tree d27da581b95c)",
-    "reviewState": "draft; second read pending. apps/account/src/lib/pdpp-consent/review-model.ts:462-507 (unity-surfaces 9487c75b5403); search of apps/account/src/lib/pdpp-consent, apps/account/src/app, apps/account/src/components at 9487c75b5403 for relative-label phrases. Observed part: AS-28/instant-review-and-artifact-preserve-exact-boundaries (a set of relative labels refused for one exact window).",
+    "reviewState": "draft; second read pending. apps/account/src/lib/pdpp-consent/review-model.ts:462-507 (unity-surfaces 9487c75b5403); search of apps/account/src/lib/pdpp-consent, apps/account/src/app, apps/account/src/components at 9487c75b5403 for relative-label phrases. Observed part: AS-28/instant-review-and-artifact-preserve-exact-boundaries (a set of relative labels refused for one exact window). | pin corrected from 9487c75b5403 to 683e4de5; lines shifted; the search result 'only layout class names' was false and now lists what the search finds. Account citations re-read natively at unity-surfaces 683e4de5 (the run pin, conformance/suite.env:20) and written as 'unity-surfaces <path>:<lines>'; needs one more read with the unity-surfaces repo at 683e4de5 available",
     "candidateDrafts": [],
     "note": "Set status to ready and fill statement only from a reviewed draft. sign.mts signs nothing else.",
     "filledBy": {
@@ -26,7 +26,7 @@
     "5.6-8"
   ],
   "signer": "<FILLED_BY sign.mts --signer>",
-  "statement": "In unity-surfaces commit 9487c75b5403, the Account build the measured run pins (conformance/suite.env ACCOUNT_COMMIT), the owner's consent screen of the Vana Account never shows a relative time label, so there is no label to verify. The sentence the screen shows for a stream's time window is built by describeConsentWindow from the stream's exact bounds only: \"at or after <since> (included)\" and \"before <until> (not included)\", or \"with no date limit\" (apps/account/src/lib/pdpp-consent/review-model.ts:478-507). The function's own comment records that no relative label is ever produced because the renderer does not verify one (apps/account/src/lib/pdpp-consent/review-model.ts:474-477). A search of apps/account/src (lib/pdpp-consent, app, components) at that commit for the phrases \"last N\", \"past N\", \"within the last\", \"rolling\", \"days ago\" and \"relative\" finds only layout class names. The case rejects a set of relative labels for one fixed one-nanosecond window; this statement covers the wording the screen cannot produce.",
+  "statement": "In Account commit 683e4de5 (conformance/suite.env ACCOUNT_COMMIT), the owner's consent screen of the Vana Account never shows a relative time label, so there is no label to verify. The sentence the screen shows for a stream's time window is built by describeConsentWindow from the stream's exact bounds only: \"at or after <since> (included)\" and \"before <until> (not included)\", or \"with no date limit\" (unity-surfaces apps/account/src/lib/pdpp-consent/review-model.ts:483-512); the screen renders it at unity-surfaces apps/account/src/app/data-access-requests/[id]/pdpp-consent-review.tsx:1413-1420, and the screen's other time text is absolute (\"Access ends <date>\" or \"Until you revoke it\", pdpp-consent-review.tsx:953-961). The function's own comment records that no relative label is ever produced because the renderer does not verify one (unity-surfaces apps/account/src/lib/pdpp-consent/review-model.ts:479-481). A search of apps/account/src at that commit for \"last N\", \"past N\", \"within the last\", \"rolling\", \"days ago\", \"ago\" and \"relative\" finds, in the consent code, only that comment, a comment at review-model.ts:501 (\"never a rolling window\"), tests that assert no such label is shown (unity-surfaces apps/account/src/app/data-access-requests/[id]/pdpp-consent-v010.test.tsx:224-226, 292-297), an unrelated comment in the pushed-request store (unity-surfaces apps/account/src/lib/pdpp-consent/par-store.ts:252) and a code comment about tense (pdpp-consent-review.tsx:2072); outside the consent code it finds only CSS class names and the test-credits API's own strings (unity-surfaces apps/account/src/app/api/v1/moksha-test-credits/route.ts:29; apps/account/src/lib/moksha-test-credits/policy.ts:6-37). The case rejects a set of relative labels for one fixed one-nanosecond window; this statement covers the wording the screen cannot produce.",
   "issuedAt": "<FILLED_BY sign.mts>",
   "expiresAt": "<FILLED_BY sign.mts>",
   "subjectSha256": "<FILLED_BY sign.mts>",
