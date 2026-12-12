@@ -245,6 +245,30 @@
         "fixture_items"
       ],
       "reasoning": "The page shows declaration text beyond the source display name: the stream label `fixture_items` (streams[name=fixture_items].display.label) appears as the 'Data requested' card label, not only as an appended technical identifier. The kit sets that label from the declaration (conformance/src/vana-ps-selection.ts:166-183); the localized declaration changes only source display.name and language (vana-ps-selection-declarations.ts:213-222)."
+    },
+    {
+      "kind": "undisplayed-stream-heading",
+      "textSha256": "79a8812f8017c47c8830fc488538a1909ce6471601109a6d4ec7fe9fbf39ff8c",
+      "reading": "description-or-name",
+      "reader": "independent reader, separate from the kit (not the kit's author or code): Muse job conf-c54-pagereading-1212",
+      "readAt": "2026-12-12T08:40:00Z",
+      "quoted": [
+        "Data requested Items the fixture declares with a description and no display labels. Optional Include ID Required Title Always included: id Technical details Stream key: fixture_undisplayed_described",
+        "fixture_undisplayed_bare Optional Include ID Required Title Always included: id Technical details You are sharing: id, title"
+      ],
+      "reasoning": "The described stream's section is headed by its exact description, with the raw stream key only later under Technical details. The bare stream, which has no description, is headed by its raw stream name fixture_undisplayed_bare. The earlier summary line lists both streams in a humanized form, but the per-stream headings in the Data requested section are as quoted."
+    },
+    {
+      "kind": "undisplayed-stream-detail",
+      "textSha256": "40327b89049679f05224483808473a99f0c7b3d86bff2c0118f0f3b22be976f7",
+      "reading": "none-generated",
+      "reader": "independent reader, separate from the kit (not the kit's author or code): Muse job conf-c54-pagereading-1212",
+      "readAt": "2026-12-12T08:40:00Z",
+      "quoted": [
+        "Items the fixture declares with a description and no display labels. Optional Include ID Required Title Always included: id Technical details Stream key: fixture_undisplayed_described You are sharing: id, title Accounts: selection:{handle} Always sent with each record: record key id, stream name, account handle",
+        "fixture_undisplayed_bare Optional Include ID Required Title Always included: id Technical details You are sharing: id, title Accounts: selection:{handle} Always sent with each record: record key id, stream name, account handle"
+      ],
+      "reasoning": "Beyond the described stream's own description heading, neither stream section contains descriptive prose about the stream; what follows each heading is field-selection controls and technical-details lines. Field lists such as 'You are sharing: id, title' name fields and are not a description, so no schema-generated detail is shown for either stream."
     }
   ]
 }
