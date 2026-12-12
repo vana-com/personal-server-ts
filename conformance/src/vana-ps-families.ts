@@ -1502,6 +1502,7 @@ function tokenFamily(config: VanaFamilyConfig, http: Fetch, sessions: SessionSou
     observeOwnerErasureConfirmation: vanaErasureConfirmation(ownerEndingRoutes(config, http, sessions)),
     observeOwnerReceiptView: vanaOwnerReceiptView(ownerEndingRoutes(config, http, sessions)),
     openOwnerLifecycle: openVanaOwnerLifecycle,
+    openOwnerLifecycleMovableClock: async (options) => (await import("./vana-ps-movable-clock-owner.ts")).openVanaMovableClockOwnerLifecycle(config, options),
   };
 }
 
