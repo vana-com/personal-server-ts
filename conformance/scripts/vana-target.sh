@@ -1789,12 +1789,22 @@ for i in range(1, count + 1):
 print(json.dumps(records))
 PY
   )
-  accepted=$(curl -fsS --connect-timeout 5 --max-time 60 -X POST "$BASE_URL/v1/streams/$stream/records/ingest?method=$INGEST_METHOD&binding_generation=1" \
+  local reply
+  reply=$(curl -fsS --connect-timeout 5 --max-time 60 -X POST "$BASE_URL/v1/streams/$stream/records/ingest?method=$INGEST_METHOD&binding_generation=1" \
     -H "authorization: Bearer $owner_token" -H 'content-type: application/json' \
-    -d "$body" | python3 -c 'import json,sys;print(json.load(sys.stdin)["accepted"])') ||
-    die "ingest into $stream failed"
-  [ "$accepted" = "$count" ] ||
+    -d "$body") || die "ingest into $stream failed"
+  accepted=$(printf '%s' "$reply" | python3 -c 'import json,sys;print(json.load(sys.stdin)["accepted"])') ||
+    die "ingest into $stream answered no accepted count"
+  if [ "$accepted" != "$count" ]; then
+    # Say why: the reply counts unchanged records and names each rejection's reason (fixture data, no owner values).
+    log "ingest reply: $(printf '%s' "$reply" | python3 -c '
+import json, sys
+r = json.load(sys.stdin)
+print(json.dumps({k: r.get(k) for k in ("accepted", "unchanged", "rejected")})[:2000])' 2>/dev/null)"
+    log "server log tail:"
+    tail -n 40 "$LOG_FILE" >&2 || true
     die "ingest into $stream accepted $accepted of $count records"
+  fi
 }
 
 cmd_status() {
