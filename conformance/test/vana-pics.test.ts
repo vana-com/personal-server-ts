@@ -32,7 +32,9 @@ test("the Vana run worksheet loads on the pinned suite without copying fixture c
     assert.equal(worksheet.pics.answers["separated-topology"], false);
     assert.equal(worksheet.pics.answers["multi-instance"], true);
     assert.equal(worksheet.pics.answers["owner-narrowing"], true);
-    assert.equal(worksheet.pics.answers["localized-review"], null);
+    // Answered offered by the written declaration (kit 93321a763): the authorization server selects and binds
+    // declaration text by ui_locales.
+    assert.equal(worksheet.pics.answers["localized-review"], true);
     assert.equal(worksheet.pics.answers.views, true);
     // The adapter flag is its own statement: true because the launcher's boot declaration defines the source-level
     // view artist_basics, which `declaredViews` reads through src/vana-ps-views.ts.

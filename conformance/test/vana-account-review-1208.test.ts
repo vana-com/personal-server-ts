@@ -188,7 +188,7 @@ test("the owner reviews and decides through Account with the Account session and
       name: "fixture_items",
       fields: ["id", "title"],
       instance_ids: ["selection:0xowner"],
-      required_fields: [],
+      // The served review states no floor, so the shown stream has none: absent, never an empty list (kit cf07ee739).
       // The type comes from the fixture declaration the suite wrote, not from the server.
       time_constraint: { field: "event_date", type: "date", since: "2026-01-01" },
     },

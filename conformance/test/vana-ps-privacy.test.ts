@@ -24,6 +24,11 @@ function fakeServer() {
   const http = (async (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
     const request = new Request(input, init);
     const url = new URL(request.url);
+    // The kit delivers a refusal's callback to its own loopback stand-in for the client's callback address (kit
+    // cbf117e2c); that request is the client's, not the server's, so it goes to the real listener.
+    if (url.hostname === "127.0.0.1") {
+      return fetch(request);
+    }
     const body = await request.text();
     calls.push(`${request.method} ${url.pathname}`);
     const json = (value: unknown, status = 200) => Response.json(value, { status, headers: { "request-id": `r${calls.length}` } });
@@ -67,7 +72,19 @@ test("the paired refusals carry the callback the server sent, and the owner step
   const { http } = fakeServer();
   const fixture = await vanaAuthorizationPrivacyFixture(config, http)();
   assert.ok(fixture?.declined && fixture.ineligible && fixture.reviewBoundary);
-  assert.deepEqual(fixture.declined, fixture.ineligible);
+  // Each delivery goes to its own one-shot loopback listener (kit cbf117e2c), so only the port differs: the client
+  // receives the same request, path and query, for the declined and the ineligible selection.
+  const delivered = (denial: typeof fixture.declined) => {
+    const { recorded, ...answer } = denial as typeof denial & { recorded?: { method: string; url: string } };
+    const url = new URL(recorded?.url ?? "http://invalid/");
+    return { ...answer, recorded: { method: recorded?.method, host: url.hostname, path: url.pathname + url.search } };
+  };
+  assert.deepEqual(delivered(fixture.declined), delivered(fixture.ineligible));
+  assert.deepEqual(delivered(fixture.declined).recorded, {
+    method: "GET",
+    host: "127.0.0.1",
+    path: "/callback?error=access_denied&state=synthetic-privacy-state",
+  });
   assert.equal(fixture.declined.callback?.error, "access_denied");
   assert.equal(fixture.declined.requestState, fixture.declined.callback?.state);
   const kinds = (events: readonly { kind: string }[]) => events.map(({ kind }) => kind);
