@@ -851,6 +851,23 @@ export function assetTraceOf(review: Json, assets: ReviewAssets | undefined): Pi
   return { assetTrace: { complete: assets.complete, logoPolicy, requestedUrls: assets.requestedUrls, visibleIconUrl: assets.visibleIconUrl } };
 }
 
+/**
+ * An artifact whose declaration label and per-stream floor are the ones the server's review states (the review whose
+ * digest the approval carried), not the page's reading of them: a member the review does not state is left out, never
+ * filled from the page.
+ */
+export function withServedMembers(artifact: AuthorizationReviewTerms, served: AuthorizationReviewTerms): AuthorizationReviewTerms {
+  const { declarationLabel: _page, ...withoutLabel } = artifact;
+  return {
+    ...withoutLabel,
+    ...(served.declarationLabel ? { declarationLabel: served.declarationLabel } : {}),
+    streams: artifact.streams.map(({ required_fields: _own, ...row }) => {
+      const floor = served.streams.find((entry) => entry.name === row.name)?.required_fields;
+      return (floor === undefined ? row : { ...row, required_fields: floor }) as AuthorizationReviewTerms["streams"][number];
+    }),
+  };
+}
+
 /** The members of the server's review model that the page must show the same way; the model is what the page is read against. */
 function modelFacts(terms: AuthorizationReviewTerms): Json {
   return {
@@ -1039,7 +1056,12 @@ function ownerReviewOrReturn(
     const pageRecord = pageClient === undefined ? undefined : consentRecordOf(config, http, { clientId: pageClient, sourceId: opened.source });
     const recipientReading = recordedRecipientReading(associatedRecipientText(terms.disclosureStatements));
     const pageReviewResult: AuthorizationReview = {
-      artifact: { ...terms, ...bound },
+      // The review the server served for the approved digest (the one the owner approved, else the one the page showed)
+      // states the label and floors the artifact binds; the page's own reading of them is the shown side.
+      get artifact() {
+        const approved = approvedPageReviews.get(pageReviewResult)?.();
+        return withServedMembers({ ...terms, ...bound }, vanaReviewTerms(approved?.served ?? pageReview));
+      },
       shown: { ...terms, ...fromPage },
       revision: digest,
       renderedHtml: shownByPage.html,
@@ -2161,18 +2183,7 @@ export function vanaSelectionFixture(
                   const servedApproved = approvedTerms ? (approvedByPage?.served ?? servedReviews.get(review)) : undefined;
                   const boundArtifact = (out as { artifact?: AuthorizationReviewTerms }).artifact;
                   if (servedApproved && boundArtifact) {
-                    const bound = vanaReviewTerms(servedApproved);
-                    const { declarationLabel: _page, ...withoutLabel } = boundArtifact;
-                    Object.assign(out, {
-                      artifact: {
-                        ...withoutLabel,
-                        ...(bound.declarationLabel ? { declarationLabel: bound.declarationLabel } : {}),
-                        streams: boundArtifact.streams.map(({ required_fields: _own, ...row }) => {
-                          const floor = bound.streams.find((entry) => entry.name === row.name)?.required_fields;
-                          return (floor === undefined ? row : { ...row, required_fields: floor }) as AuthorizationReviewTerms["streams"][number];
-                        }),
-                      },
-                    });
+                    Object.assign(out, { artifact: withServedMembers(boundArtifact, vanaReviewTerms(servedApproved)) });
                   }
                   if (approvedTerms) {
                     if (!("artifact" in out)) Object.assign(out, { artifact: approvedTerms });

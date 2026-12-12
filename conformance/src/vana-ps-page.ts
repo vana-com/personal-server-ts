@@ -559,16 +559,6 @@ function observeInPage(): PageObservation {
       timeExplanations[stream] = `${held} ${sentence}`;
     }
   }
-  // The fields the page ticks and locks (disabled and checked) in each stream's field list: the floor the owner cannot
-  // remove. A stream whose field list the page does not render is left out, never read as an empty floor.
-  const requiredFields: Record<string, string[]> = {};
-  for (const container of document.querySelectorAll('[data-testid^="pdpp-fields-"]')) {
-    const stream = (container.getAttribute("data-testid") ?? "").slice("pdpp-fields-".length);
-    const prefix = `pdpp-field-${stream}-`;
-    requiredFields[stream] = [...container.querySelectorAll(`input[data-testid^="${prefix}"]`)]
-      .filter((input) => input.disabled && input.checked)
-      .map((input) => (input.getAttribute("data-testid") ?? "").slice(prefix.length));
-  }
   const envelopeByStream: Record<string, string> = {};
   for (const element of document.querySelectorAll('[data-testid^="pdpp-stream-envelope-"]')) {
     const id = element.getAttribute("data-testid") ?? "";
@@ -598,7 +588,6 @@ function observeInPage(): PageObservation {
         : null;
     })(),
     streamNecessity,
-    requiredFields,
     timeExplanations,
     trust: { state: trust?.getAttribute("data-trust") ?? null, text: text(trust) },
   };

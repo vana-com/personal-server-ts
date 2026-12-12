@@ -3,7 +3,7 @@
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { retainedTermsOf, servedApprovedTerms } from "../src/vana-ps-families.ts";
+import { retainedTermsOf, servedApprovedTerms, withServedMembers } from "../src/vana-ps-families.ts";
 
 const review = {
   review_digest: "digest-1",
@@ -83,4 +83,25 @@ test("a stream the stored record keeps no floor for states none, never an empty 
   const kept = retainedTermsOf(stored, "digest-1", approved) as { streams: Record<string, unknown>[] };
   assert.equal(Object.hasOwn(kept.streams[0] ?? {}, "required_fields"), false);
   assert.deepEqual(kept.streams[1]?.required_fields, []);
+});
+
+test("an artifact takes the label and floor the served review states, and leaves out what that review does not state", () => {
+  const fromPage = {
+    accessMode: "continuous",
+    earlierDeclarationLabels: [],
+    declarationLabel: { member: "display.name", language: null, text: "page text" },
+    streams: [{ name: "notes", fields: ["id"], instance_ids: [], required_fields: ["page-floor"] }],
+  } as never;
+  const served = {
+    accessMode: "continuous",
+    earlierDeclarationLabels: [],
+    declarationLabel: { member: "display.name", language: "fr", text: "served text" },
+    streams: [{ name: "notes", fields: ["id"], instance_ids: [], required_fields: ["served-floor"] }],
+  } as never;
+  const artifact = withServedMembers(fromPage, served) as unknown as { declarationLabel?: { language: string | null }; streams: { required_fields?: string[] }[] };
+  assert.equal(artifact.declarationLabel?.language, "fr");
+  assert.deepEqual(artifact.streams[0]?.required_fields, ["served-floor"]);
+  const bare = withServedMembers(fromPage, { ...(served as object), declarationLabel: undefined, streams: [{ name: "notes", fields: ["id"], instance_ids: [] }] } as never) as unknown as typeof artifact;
+  assert.equal(bare.declarationLabel, undefined);
+  assert.equal(Object.hasOwn(bare.streams[0] ?? {}, "required_fields"), false);
 });
