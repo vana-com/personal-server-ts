@@ -445,14 +445,18 @@ export function createPdppRecordsDeps(
   // device has a method for the connector. A held connection has no registry
   // row; its handle is the legacy one, `<connector>:<owner>`, and it is used
   // only while that handle is unregistered, so a registered or deleted
-  // connection is never read around.
+  // connection is never read around. A registered connection reads the held
+  // data of the connector its method names (see `connectionLink`), so once
+  // the owner deletes such a connection that data is not served again as held.
   const heldSources = options.heldSources;
   const heldHandle = (connector: string) => `${connector}:${subjectId}`;
   const heldConnectorOf = (instance: string) =>
     heldSources?.connectors().find((c) => heldHandle(c) === instance);
-  const isUnregistered = (instance: string) => {
-    const binding = store.getInstanceBinding(instance);
-    return binding.sourceId === null && binding.deletedAt === null;
+  const heldServes = (connector: string) => {
+    const binding = store.getInstanceBinding(heldHandle(connector));
+    if (binding.sourceId !== null || binding.deletedAt !== null) return false;
+    const sourceId = heldSourceIdOf(connector);
+    return !sourceId || !store.hasDeletedConnection(sourceId, connector);
   };
 
   // The boot snapshots name the sources this RS serves, but they are not
@@ -491,7 +495,7 @@ export function createPdppRecordsDeps(
       const connector = heldConnectorOf(instance);
       if (
         !connector ||
-        !isUnregistered(instance) ||
+        !heldServes(connector) ||
         !heldSources!.streamsOf(connector).includes(stream)
       ) {
         return undefined;
@@ -522,9 +526,11 @@ export function createPdppRecordsDeps(
     sourceIdForConnector(connector) ?? canonicalSourceIdCandidate(connector);
   const heldInstancesOf = (sourceId: string) =>
     (heldSources?.connectors() ?? [])
-      .filter((connector) => heldSourceIdOf(connector) === sourceId)
-      .map(heldHandle)
-      .filter(isUnregistered);
+      .filter(
+        (connector) =>
+          heldSourceIdOf(connector) === sourceId && heldServes(connector),
+      )
+      .map(heldHandle);
   // The one precedence rule, used by the mint and by every read: a source's
   // registered connections serve it; held connections serve it only while it
   // has none. A registered connection links to the connector its method names

@@ -135,6 +135,8 @@ async function boot(
     switched?: boolean;
     media?: Media;
     clients?: { clientId: string; redirectUris: string[] }[];
+    /** The source a method collects for, when its name is not the method's. */
+    sourceOf?: Record<string, string>;
   } = {},
 ) {
   const root =
@@ -180,7 +182,7 @@ async function boot(
     const sourceId =
       key === "fixture-source"
         ? CONFIGURED
-        : `https://registry.pdpp.dev/sources/${key}`;
+        : `https://registry.pdpp.dev/sources/${options.sourceOf?.[key] ?? key}`;
     await writeFile(declarationPath, declaration(sourceId));
     await writeFile(manifestPath, manifest(key));
     declarationPaths.push(declarationPath);
@@ -571,6 +573,69 @@ describe("a registered connection outranks held data for the same source", () =>
     expect(body.active).toBe(true);
     expect(body.pdpp_instance_bindings).toEqual([]);
   });
+
+  // A source's registered connections, the legacy handle and one under its
+  // own id, both read the held data of the method they name. Deleting them
+  // must not let that data's held handle serve it again, to the read or in
+  // introspection.
+  it("does not resurrect held data when the owner deletes a connection with its own id", async () => {
+    // The youtube-browser method collects for youtube, so its held handle,
+    // `youtube-browser:<owner>`, is not the legacy one boot registers.
+    const context = await boot(ABC("youtube-browser"), {
+      methods: ["youtube-browser"],
+      sourceOf: { "youtube-browser": "youtube" },
+    });
+    const owner = await registerTestConnection(
+      context.app,
+      context.devToken,
+      context.serverOwner!,
+      YOUTUBE,
+      "youtube-browser",
+    );
+    const connection = "conn_123e4567-e89b-42d3-a456-426614174000";
+    const registered = await context.app.request(
+      `/pdpp/connections/${connection}`,
+      {
+        method: "PUT",
+        headers: {
+          authorization: `Bearer ${owner}`,
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({
+          source_id: YOUTUBE,
+          method_id: "youtube-browser",
+          label: "Personal",
+        }),
+      },
+    );
+    expect(registered.status, await registered.clone().text()).toBe(200);
+    for (const instance of [
+      legacyTestConnectionId(context.serverOwner!, YOUTUBE),
+      connection,
+    ]) {
+      const deleted = await context.app.request(
+        `/pdpp/connections/${encodeURIComponent(instance)}`,
+        { method: "DELETE", headers: { authorization: `Bearer ${owner}` } },
+      );
+      expect(deleted.status, await deleted.clone().text()).toBe(200);
+    }
+    // The data the owner deleted is not served again under the held handle,
+    // and no binding names that handle (spec-core §8, L2014).
+    const again = await mint(context, YOUTUBE);
+    expect(again.status, await again.clone().text()).toBe(200);
+    const { access_token } = (await again.json()) as { access_token: string };
+    const response = await read(
+      context,
+      access_token,
+      `?source=${encodeURIComponent(YOUTUBE)}`,
+    );
+    expect(response.status, await response.clone().text()).toBe(404);
+    const { body } = await introspect(context, access_token, access_token);
+    expect(body.active).toBe(true);
+    expect(body.pdpp_instance_bindings).toEqual([]);
+  });
+;
+;
 });
 
 describe("a switched owner reads the blobs of a source no connector method here covers", () => {
