@@ -36,3 +36,41 @@ export class KeptByRequest {
     this.#kept.get(request)?.decides();
   }
 }
+
+/** One answer the owner's grants page received for GET /api/pdpp-grants. */
+export interface GrantsAnswer {
+  readonly status: number;
+  readonly body: string;
+  readonly kept: KeptExchange | undefined;
+}
+
+/**
+ * The grant the page rendered its entry from, and the answer that carried it. The page renders an entry only from a 200
+ * whose body carries a grants array (Account pdpp-apps-section.tsx), so only such answers that list the grant count.
+ * When answers that count disagree about the grant, the page alone cannot say which one it rendered: unobserved. Only
+ * the chosen answer is named as deciding; every other answer stays plain evidence.
+ */
+export function renderedGrant(answers: readonly GrantsAnswer[], grantId: string): Record<string, unknown> | undefined {
+  const listing: { grant: Record<string, unknown>; kept: KeptExchange | undefined }[] = [];
+  for (const answer of answers) {
+    if (answer.status !== 200) continue;
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(answer.body);
+    } catch {
+      continue;
+    }
+    const grants = (parsed as { grants?: unknown } | null)?.grants;
+    if (!Array.isArray(grants)) continue;
+    const grant = grants.find(
+      (candidate): candidate is Record<string, unknown> =>
+        typeof candidate === "object" && candidate !== null && (candidate as { grant_id?: unknown }).grant_id === grantId,
+    );
+    if (grant) listing.push({ grant, kept: answer.kept });
+  }
+  const first = JSON.stringify(listing[0]?.grant);
+  if (listing.length === 0 || listing.some((entry) => JSON.stringify(entry.grant) !== first)) return undefined;
+  const chosen = listing[listing.length - 1];
+  chosen?.kept?.decides();
+  return chosen?.grant;
+}

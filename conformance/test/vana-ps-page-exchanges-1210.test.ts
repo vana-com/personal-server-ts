@@ -7,7 +7,7 @@
 
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { isProductRoute, KeptByRequest, recordedOwnerDecision } from "../src/vana-ps-page-exchanges.ts";
+import { isProductRoute, KeptByRequest, recordedOwnerDecision, renderedGrant } from "../src/vana-ps-page-exchanges.ts";
 
 const origins = ["http://127.0.0.1:3000", "http://localhost:3000", "http://127.0.0.1:7662"];
 
@@ -50,5 +50,61 @@ describe("owner page decisions", () => {
       kind: "blocked",
       reason: "No decision reply or return to the app was observed.",
     });
+  });
+});
+
+// Protected risk: the date and entry the owner's /apps page shows were paired with a grants answer the entry was not
+// rendered from (a failed or malformed answer, or one of two that disagree), and every answer was cited as deciding.
+describe("the grants answer the /apps entry was rendered from", () => {
+  const spy = (name: string, decided: string[]) => ({ decides: () => void decided.push(name) });
+  const body = (grants: unknown) => JSON.stringify({ grants });
+  const grant = (due: string) => ({ grant_id: "grt_1", lifecycle: { erasure: { deletion_due_by: due } } });
+
+  it("takes the one 200 answer that lists the grant and names only it", () => {
+    const decided: string[] = [];
+    const listed = renderedGrant(
+      [
+        { status: 500, body: body([grant("2027-01-01T00:00:00Z")]), kept: spy("failed", decided) },
+        { status: 200, body: "not json", kept: spy("malformed", decided) },
+        { status: 200, body: JSON.stringify({ error: "x" }), kept: spy("no-array", decided) },
+        { status: 200, body: body([{ grant_id: "grt_2" }]), kept: spy("other-grant", decided) },
+        { status: 200, body: body([grant("2027-01-11T07:37:59.346Z")]), kept: spy("rendered", decided) },
+      ],
+      "grt_1",
+    );
+    assert.deepEqual(listed, grant("2027-01-11T07:37:59.346Z"));
+    assert.deepEqual(decided, ["rendered"]);
+  });
+
+  it("is unobserved when two answers disagree about the grant", () => {
+    const decided: string[] = [];
+    const listed = renderedGrant(
+      [
+        { status: 200, body: body([grant("2027-01-11T00:00:00Z")]), kept: spy("a", decided) },
+        { status: 200, body: body([grant("2027-01-12T00:00:00Z")]), kept: spy("b", decided) },
+      ],
+      "grt_1",
+    );
+    assert.equal(listed, undefined);
+    assert.deepEqual(decided, []);
+  });
+
+  it("accepts repeated answers that agree, naming one", () => {
+    const decided: string[] = [];
+    const same = body([grant("2027-01-11T00:00:00Z")]);
+    const listed = renderedGrant(
+      [
+        { status: 200, body: same, kept: spy("a", decided) },
+        { status: 200, body: same, kept: spy("b", decided) },
+      ],
+      "grt_1",
+    );
+    assert.deepEqual(listed, grant("2027-01-11T00:00:00Z"));
+    assert.deepEqual(decided, ["b"]);
+  });
+
+  it("is unobserved when no answer lists the grant", () => {
+    assert.equal(renderedGrant([], "grt_1"), undefined);
+    assert.equal(renderedGrant([{ status: 200, body: body([]), kept: undefined }], "grt_1"), undefined);
   });
 });

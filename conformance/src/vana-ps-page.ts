@@ -20,7 +20,7 @@ import { join } from "node:path";
 import { createHash, randomBytes } from "node:crypto";
 import type { AuthorizationOwnerChoice, EnvelopeConsentFixture } from "@pdpp/conformance-suite";
 import { bindExchangeRecorder, CaseStop, type KeptExchange, recordProductExchange, stop } from "@pdpp/conformance-suite";
-import { isProductRoute, KeptByRequest, recordedOwnerDecision } from "./vana-ps-page-exchanges.ts";
+import { type GrantsAnswer, isProductRoute, KeptByRequest, recordedOwnerDecision, renderedGrant } from "./vana-ps-page-exchanges.ts";
 import type { PageObservation } from "./vana-ps-page-read.ts";
 import { completedApprovalGrant } from "./vana-ps-approved-grant.ts";
 import { type PageRender, renderInPage } from "./vana-ps-render.ts";
@@ -1495,26 +1495,26 @@ export class OwnerPage {
       }, account.address);
       await context.route("**/*", (route) => (allowed.has(new URL(route.request().url()).origin) ? route.continue() : route.abort()));
       const page = await context.newPage();
-      // The grant list the page fetched through Account (GET /api/pdpp-grants): the server's answer the entry renders.
-      let listed: Json | undefined;
+      // The grant list the page fetched from its own origin (GET /api/pdpp-grants): the server's answer the entry renders.
+      // Every answer is kept as evidence; renderedGrant picks the one the entry was rendered from and names only it.
+      const pageOrigin = new URL(this.#pageOrigin).origin;
+      const answers: GrantsAnswer[] = [];
       const reading: Promise<unknown>[] = [];
       page.on("response", (response) => {
         const url = new URL(response.url());
-        if (response.request().method() !== "GET" || url.pathname !== "/api/pdpp-grants") return;
+        if (response.request().method() !== "GET" || url.origin !== pageOrigin || url.pathname !== "/api/pdpp-grants") return;
         const sent = response.request();
         reading.push(
           response.text().then((body) => {
-            keepExchange({
+            const kept = keepExchange({
               method: sent.method(),
               url: response.url(),
               requestHeaderNames: Object.keys(sent.headers()),
               status: response.status(),
               headers: response.headers(),
               body,
-            })?.decides();
-            const parsed = JSON.parse(body) as Json;
-            const grants = Array.isArray(parsed.grants) ? (parsed.grants as Json[]) : [];
-            listed = grants.find((grant) => grant.grant_id === grantId) ?? listed;
+            });
+            answers.push({ status: response.status(), body, kept });
           }, () => undefined)
         );
       });
@@ -1544,6 +1544,7 @@ export class OwnerPage {
         writeFileSync(join(this.#config.artifactDir, `${label}.html`), await page.evaluate(visibleHtmlInPage, undefined));
         await page.screenshot({ fullPage: true, path: join(this.#config.artifactDir, `${label}.png`) });
       }
+      const listed = renderedGrant(answers, grantId) as Json | undefined;
       return { html, choiceControl, dispositionShown, ...(listed ? { listed } : {}) };
     } finally {
       await context.close().catch(() => undefined);
