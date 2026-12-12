@@ -108,3 +108,31 @@ describe("the grants answer the /apps entry was rendered from", () => {
     assert.equal(renderedGrant([{ status: 200, body: body([]), kept: undefined }], "grt_1"), undefined);
   });
 });
+
+// Protected risk (Muse read conf-c4date3-kit-read-1212): an answer whose body was never read could have disagreed, so
+// accepting the one that was read paired the entry with an answer it may not have been rendered from.
+describe("the grants answer set must be complete and citable", () => {
+  const spy = (name: string, decided: string[]) => ({ decides: () => void decided.push(name) });
+  const body = (grants: unknown) => JSON.stringify({ grants });
+  const grant = { grant_id: "grt_1", lifecycle: { erasure: { deletion_due_by: "2027-01-11T00:00:00Z" } } };
+
+  it("is unobserved when any answer's body was not read", () => {
+    const decided: string[] = [];
+    const listed = renderedGrant(
+      [{ status: 200 }, { status: 200, body: body([grant]), kept: spy("read", decided) }],
+      "grt_1",
+    );
+    assert.equal(listed, undefined);
+    assert.deepEqual(decided, []);
+  });
+
+  it("is unobserved when the chosen answer was not kept for the verdict", () => {
+    assert.equal(renderedGrant([{ status: 200, body: body([grant]) }], "grt_1"), undefined);
+  });
+
+  it("is unobserved when one answer lists the grant twice", () => {
+    const decided: string[] = [];
+    assert.equal(renderedGrant([{ status: 200, body: body([grant, grant]), kept: spy("twice", decided) }], "grt_1"), undefined);
+    assert.deepEqual(decided, []);
+  });
+});

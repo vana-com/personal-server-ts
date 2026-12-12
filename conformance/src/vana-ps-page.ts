@@ -1496,7 +1496,8 @@ export class OwnerPage {
       await context.route("**/*", (route) => (allowed.has(new URL(route.request().url()).origin) ? route.continue() : route.abort()));
       const page = await context.newPage();
       // The grant list the page fetched from its own origin (GET /api/pdpp-grants): the server's answer the entry renders.
-      // Every answer is kept as evidence; renderedGrant picks the one the entry was rendered from and names only it.
+      // Each answer takes its place in arrival order when it arrives, and its body when it is read; an unread body stays
+      // undefined. Every answer is kept as evidence; renderedGrant picks the one the entry was rendered from and names it.
       const pageOrigin = new URL(this.#pageOrigin).origin;
       const answers: GrantsAnswer[] = [];
       const reading: Promise<unknown>[] = [];
@@ -1504,9 +1505,12 @@ export class OwnerPage {
         const url = new URL(response.url());
         if (response.request().method() !== "GET" || url.origin !== pageOrigin || url.pathname !== "/api/pdpp-grants") return;
         const sent = response.request();
+        const answer: { status: number; body?: string; kept?: KeptExchange | undefined } = { status: response.status() };
+        answers.push(answer);
         reading.push(
           response.text().then((body) => {
-            const kept = keepExchange({
+            answer.body = body;
+            answer.kept = keepExchange({
               method: sent.method(),
               url: response.url(),
               requestHeaderNames: Object.keys(sent.headers()),
@@ -1514,7 +1518,6 @@ export class OwnerPage {
               headers: response.headers(),
               body,
             });
-            answers.push({ status: response.status(), body, kept });
           }, () => undefined)
         );
       });
@@ -1530,7 +1533,13 @@ export class OwnerPage {
         `[data-testid="pdpp-grants-list-${sourceId}"], [data-testid="pdpp-grants-failed-${sourceId}"], [data-testid="pdpp-grants-declined-${sourceId}"]`,
         { timeout: REVIEW_READY_MS }
       );
-      await Promise.race([Promise.allSettled([...reading]), page.waitForTimeout(5000)]);
+      // The answer set is frozen before the entry is read: every answer that arrived is read (or failed), and an answer
+      // that arrives while the entry is read makes the pairing unknown (checked after the read).
+      const arrived = answers.length;
+      const settled = await Promise.race([
+        Promise.allSettled(reading.slice(0, arrived)).then(() => true),
+        page.waitForTimeout(REVIEW_READY_MS).then(() => false),
+      ]);
       const entry = page.locator(`[data-testid="pdpp-grant-${grantId}"]`);
       if ((await entry.count()) === 0) return null;
       const html = await entry.evaluate((element) => element.outerHTML);
@@ -1538,13 +1547,14 @@ export class OwnerPage {
       const line = page.locator(`[data-testid="pdpp-grant-disposition-${grantId}"]`);
       const dispositionShown =
         (await line.count()) > 0 ? (await line.evaluate((element) => element.innerText)).trim() || null : null;
+      const frozen = settled && answers.length === arrived;
       if (this.#config.artifactDir) {
         const label = moment ? `apps-${grantId}-${moment}` : `apps-${grantId}`;
         mkdirSync(this.#config.artifactDir, { recursive: true });
         writeFileSync(join(this.#config.artifactDir, `${label}.html`), await page.evaluate(visibleHtmlInPage, undefined));
         await page.screenshot({ fullPage: true, path: join(this.#config.artifactDir, `${label}.png`) });
       }
-      const listed = renderedGrant(answers, grantId) as Json | undefined;
+      const listed = frozen ? (renderedGrant(answers, grantId) as Json | undefined) : undefined;
       return { html, choiceControl, dispositionShown, ...(listed ? { listed } : {}) };
     } finally {
       await context.close().catch(() => undefined);
