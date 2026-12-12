@@ -22,6 +22,8 @@ import type { AuthorizationReview } from "@pdpp/conformance-suite";
 //                                tokens, processing authority or positive assessments are issued for the affected grants meanwhile.
 //   declaration-text-beyond-name Core 2550 (AS-34c): the final review shows declaration-authored text other than the
 //                                source's display name (stream, field, preset or view labels and meanings).
+//   identity-policy-claims       Core 2520 (AS-7a): the final review keeps requester identity metadata, the client's
+//                                structured policy declarations and its claims apart from each other.
 export type PageReadingKind =
   | "claim-register"
   | "data-container"
@@ -29,7 +31,8 @@ export type PageReadingKind =
   | "decommission-delete-warning"
   | "relative-time-label"
   | "history-unavailable-notice"
-  | "declaration-text-beyond-name";
+  | "declaration-text-beyond-name"
+  | "identity-policy-claims";
 
 const VALUES = {
   "claim-register": ["separate", "enforcement"],
@@ -39,6 +42,7 @@ const VALUES = {
   "relative-time-label": ["verified-only", "unverified"],
   "history-unavailable-notice": ["complete", "incomplete"],
   "declaration-text-beyond-name": ["name-only", "more-shown"],
+  "identity-policy-claims": ["distinct", "merged"],
 } as const satisfies Readonly<Record<PageReadingKind, readonly string[]>>;
 export type ReadingValue = (typeof VALUES)[PageReadingKind][number];
 
@@ -63,6 +67,7 @@ const SECTION_OF: Readonly<Record<PageReadingKind, string | null>> = {
   "relative-time-label": null,
   "history-unavailable-notice": null,
   "declaration-text-beyond-name": null,
+  "identity-policy-claims": null,
 };
 
 const isKind = (value: unknown): value is PageReadingKind => typeof value === "string" && Object.hasOwn(VALUES, value);
@@ -165,12 +170,14 @@ export function semanticReviewOf(
     return value === "separate" || value === "enforcement" ? value : undefined;
   })();
   const declarationText = pageReadingOf("declaration-text-beyond-name", html, requesterLabel, readings) ?? undefined;
-  if (register === undefined && container === undefined && policy === undefined && declarationText === undefined) return undefined;
+  const identityPolicyClaims = pageReadingOf("identity-policy-claims", html, requesterLabel, readings) ?? undefined;
+  if ([register, container, policy, declarationText, identityPolicyClaims].every((value) => value === undefined)) return undefined;
   return {
     ...(register === undefined ? {} : { claimRegister: register }),
     ...(container === undefined ? {} : { dataContainer: container }),
     ...(policy === undefined ? {} : { policyRegister: policy }),
     ...(declarationText === undefined ? {} : { declarationText }),
+    ...(identityPolicyClaims === undefined ? {} : { identityPolicyClaims }),
   };
 }
 
