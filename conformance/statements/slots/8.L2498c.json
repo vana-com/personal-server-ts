@@ -9,7 +9,7 @@
     "coreLine": 2498,
     "coreText": "An incompatible HTTP contract MUST have a distinct identifier and MUST NOT be served as `0.1`.",
     "sourceDraft": "n-reads (claude builder, 12-11 23:5xZ) from product code at the kit lane head (packages tree as pinned by conformance/suite.env)",
-    "reviewState": "draft; second read pending. packages/core/src/pdpp-version.ts:12-17,23-26,57-71; packages/core/src/pdpp-http/pdpp-records.ts:1077-1091. Observed part: RS-11a/version-selection-and-rejection (alias identifiers are refused as unsupported_version and do not select 0.1, and an exact 0.1 selects it).",
+    "reviewState": "Source-backed review against ff62d4414 lines: packages/core/src/pdpp-version.ts:23-26,47-73; packages/core/src/pdpp-http/pdpp-records.ts:1117-1120,1129-1144,1268-1294,1457-1464,1544-1548; packages/core/src/pdpp-http/pdpp-version-negotiation.ts:37-71. Observed part: RS-11a/version-selection-and-rejection.",
     "candidateDrafts": [],
     "note": "Set status to ready and fill statement only from a reviewed draft. sign.mts signs nothing else.",
     "filledBy": {
@@ -26,7 +26,7 @@
     "8.L2498c"
   ],
   "signer": "<FILLED_BY sign.mts --signer>",
-  "statement": "The Personal Server implements exactly one resource-server HTTP contract, identified `0.1` (packages/core/src/pdpp-version.ts:23-26). A request that names any other identifier is refused with 400 `unsupported_version` and the reply carries no `PDPP-Version` header (packages/core/src/pdpp-version.ts:12-17, 65-71); an identifier that is not a single HTTP token is refused with 400 `invalid_request` (packages/core/src/pdpp-version.ts:57-64). The negotiation runs on the stream, record and blob routes of the resource server (packages/core/src/pdpp-http/pdpp-records.ts:1077-1091). The server holds no second contract to serve under `0.1`: the list of supported identifiers has one member.",
+  "statement": "The full Personal Server resource router supports one HTTP contract identifier, 0.1 (packages/core/src/pdpp-version.ts:23-26). Version negotiation selects the exact supported identifier, defaults an absent field to 0.1, and classifies malformed and unsupported inputs separately (packages/core/src/pdpp-version.ts:47-73). The middleware is attached to /streams, /streams/*, /records/* and /blobs/ingest (packages/core/src/pdpp-http/pdpp-records.ts:1129-1144). It records the result before the handler. For an active token, authentication returns the version failure before the resource operation (packages/core/src/pdpp-http/pdpp-records.ts:1117-1120). For an inactive token, the handler instead returns the authentication refusal first, for example the list paths at :1268-1294 and the metadata and record handlers at :1457-1464,1544-1548. Middleware removes the PDPP-Version header on a failed negotiation, and replaces any success from such a request with the version error (packages/core/src/pdpp-http/pdpp-version-negotiation.ts:37-71). The supported list contains no second contract or alias.",
   "issuedAt": "<FILLED_BY sign.mts>",
   "expiresAt": "<FILLED_BY sign.mts>",
   "subjectSha256": "<FILLED_BY sign.mts>",
