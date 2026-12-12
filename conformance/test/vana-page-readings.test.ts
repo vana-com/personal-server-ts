@@ -79,3 +79,12 @@ test("a recorded reading with a value outside its kind is ignored", async () => 
   writeFileSync(file, JSON.stringify({ entries: [row("history-unavailable-notice", "complete"), row("history-unavailable-notice", "separate"), row("unknown-kind", "shown")] }));
   assert.deepEqual(readPageReadings(pathToFileURL(file)).map((found) => `${found.kind}:${found.reading}`), ["history-unavailable-notice:complete"]);
 });
+
+test("a recipient reading and a page reading are both kept in the one semanticReview", async () => {
+  const { withRecipientReading } = await import("../src/vana-page-readings.ts");
+  const recipient = { preventionPromised: false, restrictionShown: true };
+  assert.deepEqual(withRecipientReading({ claimRegister: "separate" }, recipient), { claimRegister: "separate", independentRecipient: recipient });
+  assert.deepEqual(withRecipientReading(undefined, recipient), { independentRecipient: recipient });
+  assert.deepEqual(withRecipientReading({ dataContainer: "distinct" }, undefined), { dataContainer: "distinct" });
+  assert.equal(withRecipientReading(undefined, null), undefined);
+});

@@ -185,3 +185,14 @@ export function pageReadingOf<K extends PageReadingKind>(
   const subject = readingSubject(kind, html, requesterLabel);
   return subject === undefined ? null : (recordedReading(kind, subject, readings) as (typeof VALUES)[K][number] | null);
 }
+
+type SemanticReview = NonNullable<AuthorizationReview["semanticReview"]>;
+
+/** The page's section readings and AS-56c's recipient reading in one semanticReview; neither replaces the other. */
+export function withRecipientReading(
+  page: SemanticReview | undefined,
+  recipient: SemanticReview["independentRecipient"] | undefined
+): SemanticReview | undefined {
+  if (!recipient) return page;
+  return { ...page, independentRecipient: recipient };
+}
