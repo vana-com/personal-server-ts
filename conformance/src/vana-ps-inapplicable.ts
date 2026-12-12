@@ -227,7 +227,7 @@ export const STATIC_ROW_ABSENCES: readonly StaticRowAbsence[] = [
  * moves the pin: the rows that still hold keep their force on the new tree, and these stay out of the run until a person
  * re-reads the changed file, fixes the row and removes its id here. One stale row must not switch off the others.
  */
-export const HELD_BACK_ROW_IDS: readonly string[] = ["6.12-2","7.5-1a","7.5-1b","7.5-1c","7.5-1d","7.5-1e","7.5-1f","7-1390-5","7-1390-8","7-1390-9","7-1390-10","7-1390-11","AS-23a","AS-23b","AS-23c"];
+export const HELD_BACK_ROW_IDS: readonly string[] = [];
 
 /** The rows apply only to a build whose `packages/` tree is the one they cite; see `PDPP_VANA_TARGET_PACKAGES_TREE`. */
 export function vanaInapplicableFor(builtPackagesTree: string | undefined): readonly DeclaredInapplicability[] {
