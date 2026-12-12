@@ -1,15 +1,15 @@
 {
   "_slot": {
     "recordId": "AS-55a",
-    "status": "ready",
-    "reason": "No reviewed or second-read draft is worded for record AS-55a; drafts exist only for suite cases under other ids.",
+    "status": "pending",
+    "reason": "Worded from the Personal Server's published authorization-privacy record and the kit's reading of it; every claim carries a file:line; second read pending.",
     "evidenceMethod": "signed-statement",
     "role": "authorization-server",
     "level": null,
     "coreLine": 2571,
     "coreText": "Records the entry points, protected-state variants, timing method, and observation limits exercised by its authorization-privacy tests.",
     "sourceDraft": "dalan conf-stmt-draft-1210a (dot) at kit 0cb1c44de",
-    "reviewState": "second read conf-stmt-second-read-1210a (muse): AGREE; Record lists entry points, variants, timing method and limits, separating owner review and broker. packages/server/src/routes/pdpp-auth-privacy.md:8-39,41-55,71-86",
+    "reviewState": "second read conf-stmt-second-read-1210a (muse): AGREE; Record lists entry points, variants, timing method and limits, separating owner review and broker. packages/server/src/routes/pdpp-auth-privacy.md:8-39,41-55,71-86 | 12-12: worded from the product's published record (pdpp-auth-privacy.md) after the kit-data read found status ready with no draft worded; kit claims from the Muse read nstmt-as55-record-1212a; needs one more read",
     "candidateDrafts": [],
     "note": "Set status to ready and fill statement only from a reviewed draft. sign.mts signs nothing else.",
     "filledBy": {
@@ -27,7 +27,7 @@
     "AS-55a"
   ],
   "signer": "<FILLED_BY sign.mts --signer>",
-  "statement": "We maintain a test record listing the Personal Server entry points, the protected owner-state variants, the in-process timing method, and the observation limits. The record separates the owner-only review and the consent broker from the paths whose client-facing effects we observed.",
+  "statement": "The Personal Server publishes, in its source tree, the record of its authorization-privacy tests: packages/server/src/routes/pdpp-auth-privacy.md at Personal Server commit ff62d4414, for the cases in pdpp-auth-privacy.test.ts and pdpp-auth-wp4.test.ts (pdpp-auth-privacy.md:1-6). It lists the entry points, with who calls each, whether the tests exercise it and the result (pdpp-auth-privacy.md:8-21); the five protected owner-state variants S0-S4 and what the tests compare for each (pdpp-auth-privacy.md:23-39); the timing method: in-process timing around app.request with performance.now(), 30 warm-up and 150 round-robin rounds, the median per variant, the pooled median absolute deviation and the pass bound (pdpp-auth-privacy.md:41-55), with a sample run (pdpp-auth-privacy.md:57-69); and the observation limits: the consent broker is not observed, timing is in-process only, the review is owner-only by design, and the 0.2 type is outside the differential case (pdpp-auth-privacy.md:71-86). The record is not served at a URL. The conformance kit reads that file from the product tree at the measured commit and archives its rows beside the kit's own observations (conformance/src/vana-ps-privacy-record.ts:4-15, 154-156; conformance/src/vana-ps-privacy-archive.ts:4-10).",
   "issuedAt": "<FILLED_BY sign.mts>",
   "expiresAt": "<FILLED_BY sign.mts>",
   "subjectSha256": "<FILLED_BY sign.mts>",

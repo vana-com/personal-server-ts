@@ -1,15 +1,15 @@
 {
   "_slot": {
     "recordId": "AS-55b",
-    "status": "ready",
-    "reason": "No reviewed or second-read draft is worded for record AS-55b; drafts exist only for suite cases under other ids.",
+    "status": "pending",
+    "reason": "Worded from the Personal Server's published authorization-privacy record and the kit's reading of it; every claim carries a file:line; second read pending.",
     "evidenceMethod": "signed-statement",
     "role": "authorization-server",
     "level": null,
     "coreLine": 2571,
     "coreText": "Reports an unobserved supported path as UNVERIFIED rather than passed.",
     "sourceDraft": "dalan conf-stmt-draft-1210a (dot) at kit 0cb1c44de",
-    "reviewState": "second read conf-stmt-second-read-1210a (muse): AGREE; Broker and unresolved timing recorded UNVERIFIED, not passed. packages/server/src/routes/pdpp-auth-privacy.md:49-55,71-86",
+    "reviewState": "second read conf-stmt-second-read-1210a (muse): AGREE; Broker and unresolved timing recorded UNVERIFIED, not passed. packages/server/src/routes/pdpp-auth-privacy.md:49-55,71-86 | 12-12: worded from the product's published record (pdpp-auth-privacy.md) after the kit-data read found status ready with no draft worded; kit claims from the Muse read nstmt-as55-record-1212a; needs one more read",
     "candidateDrafts": [],
     "note": "Set status to ready and fill statement only from a reviewed draft. sign.mts signs nothing else.",
     "filledBy": {
@@ -27,7 +27,7 @@
     "AS-55b"
   ],
   "signer": "<FILLED_BY sign.mts --signer>",
-  "statement": "In our documented Personal Server privacy tests, we record unobserved broker behavior and insufficiently resolved timing evidence as UNVERIFIED, rather than passing those observations.",
+  "statement": "The Personal Server's published authorization-privacy record (packages/server/src/routes/pdpp-auth-privacy.md at Personal Server commit ff62d4414) reports what its tests did not observe as UNVERIFIED or not exercised, never as passed. The consent broker, where the client's own pre-authentication observables live, is marked not observed and UNVERIFIED (pdpp-auth-privacy.md:73-78). When a timing run cannot resolve its bound (the pooled median absolute deviation exceeds max(0.02 ms, 0.15 × the S0 median)), the timing test is skipped with an UNVERIFIED note instead of passing (pdpp-auth-privacy.md:51-53; the test does this at packages/server/src/routes/pdpp-auth-privacy.test.ts:333, 389). Entry points the tests do not exercise are marked \"not part of this case\", \"not exercised\" or \"no\" (pdpp-auth-privacy.md:18-21). The conformance kit carries the record's pushed-request row with status unverified and no variants, and no code path in the kit can mark that row exercised (conformance/src/vana-ps-privacy-record.ts:144-150; conformance/src/vana-ps-privacy-archive.ts:9-10).",
   "issuedAt": "<FILLED_BY sign.mts>",
   "expiresAt": "<FILLED_BY sign.mts>",
   "subjectSha256": "<FILLED_BY sign.mts>",
