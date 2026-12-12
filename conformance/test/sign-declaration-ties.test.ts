@@ -112,6 +112,14 @@ describe("the committed declarations that name a Core condition", () => {
     assert.deepEqual(refusals("provider-actions", declared("provider-actions")), []);
   });
 
+  it("cite every record the worksheet holds for them: 8.2-1 to 8.2-3, 8.L2431a and b, and 7-1390-10", () => {
+    const cited = (feature: string) => new Set(declared(feature).flatMap((test) => (records.get(test) ?? []).map(({ id }) => id)));
+    for (const id of ["8.2-1", "8.2-2", "8.2-3"]) assert.ok(cited("provider-actions").has(id), id);
+    for (const id of ["8.L2431a", "8.L2431b"]) assert.ok(cited("rate-limit").has(id), id);
+    assert.ok(cited("representative-approval").has("7-1390-10"));
+    assert.deepEqual(refusals("representative-approval", declared("representative-approval")), []);
+  });
+
   it("do not list a test the run measures or the suite makes unconditional", () => {
     const listed = declared("provider-actions");
     assert.ok(!listed.some((test) => test.startsWith("family:RS-27a/") || test.startsWith("family:RS-27b/")));
