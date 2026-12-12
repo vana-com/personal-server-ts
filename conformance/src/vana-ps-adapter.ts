@@ -43,6 +43,7 @@ import type {
 } from "@pdpp/conformance-suite";
 import { isNonDecision, pdppRequest as request, SELECTION_FIXTURE } from "@pdpp/conformance-suite";
 import { mintOwnerToken, writeQuery } from "./vana-ps-owner.ts";
+import { VANA_PROCESSING_SUPPORT } from "./vana-ps-processing-inventory.ts";
 import { vanaBeginningSyncInventory } from "./vana-ps-seed-fixtures.ts";
 
 /**
@@ -483,6 +484,8 @@ export class VanaPsAdapter implements TargetAdapter {
   readonly roles: readonly Role[];
   readonly capabilities: TargetCapabilities;
   readonly reviewEvidence?: readonly ReviewEvidence[];
+  /** The processing-profile inventory: none (see vana-ps-processing-inventory.ts). */
+  readonly processingSupport = VANA_PROCESSING_SUPPORT;
   /** RS-11's positive control; see `VanaPsConfig.supportedGrantSchemaVersion`. */
   readonly supportedGrantSchemaVersion?: string;
   private readonly config: VanaPsConfig;
