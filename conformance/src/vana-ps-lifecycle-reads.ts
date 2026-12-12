@@ -98,6 +98,9 @@ export function vanaLifecycleReads(options: {
  */
 export const LIFECYCLE_EXPIRY_CLIENT_ID = "lifecycle_expiry";
 
+/** The expiry client's lifetime when the boot names none: vana-target.sh LIFECYCLE_EXPIRY_GRANT_LIFETIME_SECONDS. */
+export const LIFECYCLE_EXPIRY_DEFAULT_SECONDS = 20;
+
 /**
  * The clients one disposable server holds. The launcher registers two ordinary clients on it: the one it reports as
  * ready and a second, named by the target configuration. A fixture names its clients by label; a label that is

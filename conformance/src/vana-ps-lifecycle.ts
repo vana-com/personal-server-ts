@@ -32,7 +32,8 @@ import { FAKETIME_LIBRARY, launchVanaClockProcess, type VanaClockProcess } from 
 import { restoreSystemClock, systemClockControl } from "./vana-ps-system-clock.ts";
 import { classifyLifecycleRequest } from "./vana-ps-lifecycle-hold.ts";
 import { recoveryProse } from "./vana-ps-recovery-prose.ts";
-import { LIFECYCLE_EXPIRY_CLIENT_ID, vanaClientRoster, vanaLifecycleReads } from "./vana-ps-lifecycle-reads.ts";
+import { LIFECYCLE_EXPIRY_CLIENT_ID, LIFECYCLE_EXPIRY_DEFAULT_SECONDS, vanaClientRoster, vanaLifecycleReads } from "./vana-ps-lifecycle-reads.ts";
+import { grantLifetimeBoot, REAL_GRANT_LIFETIME_LIMIT_SECONDS } from "./vana-ps-lifetime-boot.ts";
 import { persistedReaderMember } from "./vana-ps-persisted-reader.ts";
 import { upgradeFamiliesMembers } from "./vana-ps-upgrade-families.ts";
 import { vanaLifecycleSeed, vanaOwnerNarrowing, vanaSourceSentinel } from "./vana-w4-build-a.ts";
@@ -350,6 +351,7 @@ function fixtureFor(
   const ownerBearer = async () => childWrites.heldOwnerToken() ?? (await adapter.ownerToken());
   // The second ordinary client the launcher registers on this server, if the target names one.
   const roster = vanaClientRoster(process.clientId, config.otherClientId, LIFECYCLE_EXPIRY_CLIENT_ID);
+  const lifetime = grantLifetimeBoot(process);
 
   const ownerPost = async (path: string, body: Readonly<Record<string, unknown>>) => {
     const owner = await ownerBearer();
@@ -703,9 +705,17 @@ function fixtureFor(
       // retain the exact-match gate below: the kit cannot configure access-token lifetime independently.
       const observesServerLifetimes = options.accessMode === "single_use" && options.tokenExpiresAt === undefined;
       // The expiry client's lifetime is operator configuration fixed at boot, so the requested ending is a lower bound
-      // and the ending the grant answers is the deadline. No boot is restarted: a grant lifetime is per registered
-      // client, and no other client's lifetime changes here.
+      // and the ending the grant answers is the deadline. When a request ends later than the booted lifetime reaches,
+      // the boot restarts with a lifetime that reaches it (vana-target.sh applies it to the expiry client only). A
+      // shorter request keeps the boot it has.
       const onExpiryClient = issuingClient === LIFECYCLE_EXPIRY_CLIENT_ID;
+      if (onExpiryClient && requestedExpiresAt !== undefined) {
+        const booted = (process.grantLifetimeSeconds ?? LIFECYCLE_EXPIRY_DEFAULT_SECONDS) * 1000;
+        if (requestedExpiresAt - Date.now() > booted && !(await lifetime.ensureEndsAt(requestedExpiresAt))) throw stop.control(
+          "lifecycleDeployment.issue.lifetimes",
+          `The disposable launcher configures the expiry client's grant lifetime from 1 to ${REAL_GRANT_LIFETIME_LIMIT_SECONDS} real seconds from now; the requested ending ${new Date(requestedExpiresAt).toISOString()} is outside that window.`,
+        );
+      }
       const requestedAt = Date.now();
       await seedOnce();
       const issuer = issuingClient === process.clientId ? adapter : adapterFor(issuingClient);

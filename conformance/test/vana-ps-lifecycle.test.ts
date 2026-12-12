@@ -162,6 +162,22 @@ test("an expiry-client issue is observed at its own ending and never restarts th
   assert.deepEqual(boots, []);
 });
 
+test("an expiry-client request past the booted lifetime restarts the boot once with a lifetime that reaches it", async (t) => {
+  const { fixture, now, boots, setAnswer } = await fakeLifetimeFixture(t);
+  setAnswer(now + 62_000);
+  assert.equal((await fixture.issue({ client: "lifecycle_expiry", expiresAt: now + 61_500 }))?.expiresAt, now + 62_000);
+  assert.deepEqual(boots, [{ grantLifetimeSeconds: 62 }]);
+  // The boot now reaches that far, so the same or a shorter request keeps it.
+  await fixture.issue({ client: "lifecycle_expiry", expiresAt: now + 61_500 });
+  await fixture.issue({ client: "lifecycle_expiry", expiresAt: now + 20_000 });
+  assert.deepEqual(boots, [{ grantLifetimeSeconds: 62 }]);
+  await assert.rejects(
+    fixture.issue({ client: "lifecycle_expiry", expiresAt: now + 601_000 }),
+    stoppedWith("control:lifecycleDeployment.issue.lifetimes"),
+  );
+  assert.deepEqual(boots, [{ grantLifetimeSeconds: 62 }]);
+});
+
 test("an ending the server does not honour is a control gap and never restarts the boot", async (t) => {
   const { fixture, now, boots } = await fakeLifetimeFixture(t);
   await assert.rejects(
