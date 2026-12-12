@@ -67,6 +67,7 @@ import { ownerSourceServing } from "./vana-fan-f34.ts";
 import { ownerHeadersFor, serverReviewLocation } from "./vana-w4-acc-b.ts";
 import { vanaDeclarationReader, vanaTwoStreamFloorReader } from "./vana-s-decl.ts";
 import { vanaSelectionDeclarationHooks } from "./vana-ps-selection-declarations.ts";
+import { vanaRecipientAuthority } from "./vana-ps-recipient-terms.ts";
 import type { LogoHostRecorder } from "./vana-creg3-logo.ts";
 import { createDeclarationPointerProbe } from "./vana-ps-declaration-pointer-probe.ts";
 import { vanaRenderHooks } from "./vana-ps-render.ts";
@@ -2053,6 +2054,12 @@ export function vanaSelectionFixture(
       declarationAcceptance: VANA_DECLARATION_ACCEPTANCE,
       identityClient: async (state) => vanaIdentityClientFor(config, state),
       disclosureTemplate: VANA_DISCLOSURE_TEMPLATE,
+      // Core 1274: the terms in force for the next request, read from the owner's review before consent.
+      recipientAuthority: vanaRecipientAuthority({
+        ...config,
+        ownerBearer: (sourceId) => ownerBearer(config, http, sourceId),
+        http,
+      }),
       ...(declarationFacts === undefined ? {} : await declarationFacts()),
       ...declarationHooks,
       readTwoStreamFloorDeclaration: vanaTwoStreamFloorReader({ ...config, http }),
