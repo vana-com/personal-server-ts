@@ -67,6 +67,7 @@ function fixture() {
     module,
     `export const INAPPLICABILITY_EVIDENCE_PACKAGES_TREE = "${pinned}";
 export const vanaInapplicable = [{ recordId: "R1", evidence: [{ source: "tree packages/core/cited.ts:1", observation: "o" }] }];
+export const HELD_BACK_ROW_IDS = [];
 export const STATIC_ROW_ABSENCES = [{ rows: ["R1"], claim: "nothing calls forbidden", pattern: "forbidden\\\\(", paths: ["packages"] }];
 `
   );
@@ -91,25 +92,37 @@ test("the script moves the pin when only files no row cites have changed", () =>
   assert.match(run().stdout, /pin already current/);
 });
 
-test("the script leaves the pin and exits non-zero when a cited file changed", () => {
+test("a row whose cited file changed is held back and the pin still moves for the others", () => {
   const { repo, module, pinned, run, commit } = fixture();
+  writeFileSync(
+    module,
+    readFileSync(module, "utf8").replace(
+      "];\nexport const HELD",
+      `, { recordId: "R2", evidence: [{ source: "tree packages/core/other.ts:1", observation: "o" }] }];\nexport const HELD`
+    ).replace('rows: ["R1"]', 'rows: ["R1", "R2"]')
+  );
   writeFileSync(join(repo, "packages/core/cited.ts"), "export const a = 2;\n");
-  commit("two");
+  const next = commit("two");
   const result = run();
-  assert.equal(result.status, 2);
+  assert.equal(result.status, 0, result.stdout + result.stderr);
   assert.match(result.stdout, /static row R1: packages\/core\/cited\.ts changed/);
-  assert.match(result.stdout, /STATIC ROWS STALE: R1/);
-  assert.match(readFileSync(module, "utf8"), new RegExp(`PACKAGES_TREE = "${pinned}"`));
+  assert.match(result.stdout, /STATIC ROWS HELD BACK: R1/);
+  const written = readFileSync(module, "utf8");
+  assert.match(written, new RegExp(`PACKAGES_TREE = "${next}"`));
+  assert.notEqual(next, pinned);
+  assert.match(written, /HELD_BACK_ROW_IDS = \["R1"\]/);
+  // A held-back row is not judged again, and the rows that hold stay quiet.
+  assert.match(run().stdout, /pin already current/);
 });
 
-test("the script reports stale when code the evidence says is absent appears, and under --check edits nothing", () => {
+test("code the evidence says is absent holds the row back, and under --check edits nothing", () => {
   const { repo, module, pinned, run, commit } = fixture();
   writeFileSync(join(repo, "packages/core/other.ts"), "forbidden();\n");
   commit("two");
-  const result = run();
-  assert.equal(result.status, 2);
-  assert.match(result.stdout, /nothing calls forbidden, but HEAD:packages\/core\/other\.ts:1/);
-  assert.match(result.stdout, /STATIC ROWS STALE: R1/);
+  const check = run("--check");
+  assert.equal(check.status, 0);
+  assert.match(check.stdout, /nothing calls forbidden, but HEAD:packages\/core\/other\.ts:1/);
+  assert.match(check.stdout, /STATIC ROWS HELD BACK: R1/);
   assert.match(readFileSync(module, "utf8"), new RegExp(`PACKAGES_TREE = "${pinned}"`));
 });
 
