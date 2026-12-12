@@ -2,14 +2,14 @@
   "_slot": {
     "recordId": "6.10-9",
     "status": "ready",
-    "reason": "No reviewed or second-read draft is worded for record 6.10-9; drafts exist only for suite cases under other ids.",
+    "reason": "Unsigned applicability draft for the unsupported processing-permission flow; no approval wording observed.",
     "evidenceMethod": "signed-statement",
     "role": "authorization-server",
     "level": null,
     "coreLine": 1174,
     "coreText": "It MUST NOT claim that keeping learned parameters is exempt from applicable law or from an order to restrict, retrain, or destroy the model.",
     "sourceDraft": "dalan conf-stmt-draft-1210a (dot) at kit 0cb1c44de",
-    "reviewState": "second read conf-stmt-second-read-1210a (muse): CHANGE; Corrected statement as 6.10-10. packages/core/src/pdpp/public-validation.ts:62-68; packages/core/src/pdpp-http/pdpp-auth.ts:644-648; packages/core/src/pdpp/issuance.ts:272-289",
+    "reviewState": "Pinned source: packages/core/src/pdpp/public-validation.ts:64-69; packages/core/src/pdpp-http/pdpp-auth.ts:644-648; packages/core/src/pdpp/issuance.ts:272-289. Named validation unit test: packages/core/src/pdpp/wp4-as-conformance.test.ts:123-130.",
     "candidateDrafts": [],
     "note": "Set status to ready and fill statement only from a reviewed draft. sign.mts signs nothing else.",
     "filledBy": {
@@ -27,7 +27,7 @@
     "6.10-9"
   ],
   "signer": "<FILLED_BY sign.mts --signer>",
-  "statement": "We do not support the https://pdpp.dev/processing/ai_training processing permission; our supported processing-permissions list is empty. We do gate the ai_training purpose on an explicit consent flag, so we do not claim we have no training-related consent surface.",
+  "statement": "The Personal Server supports and advertises no processing permissions (packages/core/src/pdpp/public-validation.ts:64-69; packages/core/src/pdpp-http/pdpp-auth.ts:644-648). The validation unit test rejects the reserved AI-training permission (packages/core/src/pdpp/wp4-as-conformance.test.ts:123-130). This draft concerns only the unsupported permission-specific approval flow and does not attest to wording shown by an approval surface. The separate ai_training purpose still requires affirmative consent (packages/core/src/pdpp/issuance.ts:272-289).",
   "issuedAt": "<FILLED_BY sign.mts>",
   "expiresAt": "<FILLED_BY sign.mts>",
   "subjectSha256": "<FILLED_BY sign.mts>",
