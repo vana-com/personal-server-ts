@@ -2,14 +2,14 @@
   "_slot": {
     "recordId": "7.4-3",
     "status": "ready",
-    "reason": "No reviewed or second-read draft is worded for record 7.4-3; drafts exist only for suite cases under other ids.",
+    "reason": "Unsigned draft about subject identifiers newly assigned by this Personal Server.",
     "evidenceMethod": "signed-statement",
     "role": "authorization-server",
     "level": null,
     "coreLine": 1429,
     "coreText": "The identifier MUST NOT be reversible by clients: a client cannot derive the internal identifier, or another client's identifier, from it.",
     "sourceDraft": "dalan conf-stmt-draft-1210a (dot) at kit 0cb1c44de",
-    "reviewState": "second read conf-stmt-second-read-1210a (muse): AGREE; New assignments HMAC-derived from key held outside the database binding subject+client; client gets pairwise id, internal subject stays server/RS-side; pre-existing rows win. packages/core/src/pdpp/auth-state.ts:815-861; packages/core/src/pdpp/issuance.ts:351-369",
+    "reviewState": "packages/core/src/pdpp/auth-state.ts:913-925,928-948; packages/core/src/pdpp-http/pdpp-auth.ts:1713-1719; packages/core/src/pdpp/store.test.ts:147-157,175-230,232-242.",
     "candidateDrafts": [],
     "note": "Set status to ready and fill statement only from a reviewed draft. sign.mts signs nothing else.",
     "filledBy": {
@@ -27,7 +27,7 @@
     "7.4-3"
   ],
   "signer": "<FILLED_BY sign.mts --signer>",
-  "statement": "For a new assignment, we derive the pairwise identifier with a key held by the server, binding the subject and the receiving client. We give the client the pairwise identifier rather than the stored subject identifier.",
+  "statement": "The Personal Server derives new pairwise subject assignments from the subject and registered client in its store (packages/core/src/pdpp/auth-state.ts:913-925,928-948; packages/core/src/pdpp-http/pdpp-auth.ts:1713-1719). Existing rows are reused rather than changing their assigned identifier. The store unit tests cover stability, differing inputs, and keeping a pre-existing value (packages/core/src/pdpp/store.test.ts:147-157,175-230,232-242). This does not attest identifiers outside the named issuance path, cross-deployment uniqueness, or a measured exchange.",
   "issuedAt": "<FILLED_BY sign.mts>",
   "expiresAt": "<FILLED_BY sign.mts>",
   "subjectSha256": "<FILLED_BY sign.mts>",

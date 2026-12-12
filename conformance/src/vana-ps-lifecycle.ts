@@ -34,14 +34,15 @@ import { recoveryProse } from "./vana-ps-recovery-prose.ts";
 import { LIFECYCLE_EXPIRY_CLIENT_ID, vanaClientRoster, vanaLifecycleReads } from "./vana-ps-lifecycle-reads.ts";
 import { persistedReaderMember } from "./vana-ps-persisted-reader.ts";
 import { upgradeFamiliesMembers } from "./vana-ps-upgrade-families.ts";
-import { vanaLifecycleSeed, vanaOwnerNarrowing } from "./vana-w4-build-a.ts";
+import { vanaLifecycleSeed, vanaOwnerNarrowing, vanaSourceSentinel } from "./vana-w4-build-a.ts";
 import { stageAuthorizationCode, stageSingleUseCode, storeSnapshotMembers } from "./vana-ps-store-restore-hook.ts";
 import { isOtherOwnersCredential } from "./vana-ps-second-owner.ts";
 import { vanaDatabaseOnlyRestore } from "./vana-ltr20.ts";
-import { crashAfterRevocationMembers, evidenceWriteFaultMember, historyLossMembers } from "./vana-ps-deployment-events.ts";
+import { crashAfterRevocationMembers, crashRestartMember, evidenceWriteFaultMember, historyLossMembers } from "./vana-ps-deployment-events.ts";
 import { pendingActionWriteFaultMember } from "./vana-ps-pending-write-fault.ts";
 import { childWriteFault } from "./vana-ps-child-write-fault.ts";
 import { vanaDeclaredControls } from "./vana-ctlchan.ts";
+import { historyStorageMember } from "./vana-ps-history-devices.ts";
 import { vanaErasureEvidence } from "./vana-w3-tail2.ts";
 import { vanaOwnerHistory } from "./vana-w5-hist.ts";
 import { loadProseReadings } from "./vana-ps-readings.ts";
@@ -935,7 +936,10 @@ function fixtureFor(
         query: { limit: "1" },
       })).status;
     },
-    erasureEvidence: vanaErasureEvidence(ownerGet),
+    erasureEvidence: vanaErasureEvidence(
+      ownerGet,
+      vanaSourceSentinel({ baseUrl: () => process.baseUrl, ownerBootstrapToken: () => process.ownerBootstrapToken, http: fetch, sourceId: process.sourceId, stream: stream.name }),
+    ),
     // The records read as a recipient and as an observation of the server's decision (see vana-ps-lifecycle-reads.ts).
     ...vanaLifecycleReads({
       baseUrl: process.baseUrl,
@@ -965,9 +969,11 @@ function fixtureFor(
     // Operator controls: stop, put back the database copy taken while stopped, start (vana-ps-store-restore-hook.ts).
     ...storeSnapshotMembers(process),
     ...crashAfterRevocationMembers(process),
+    ...crashRestartMember(process),
     ...historyLossMembers(process, reestablishHistory),
     ...evidenceWriteFaultMember(process),
     ...pendingActionWriteFaultMember(process),
+    ...historyStorageMember(process),
     stageSingleUseCode: stageSingleUseCode(staging),
     stageAuthorizationCode: stageAuthorizationCode(staging),
   };

@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createVanaTarget, VANA_TARGET_CONFIG } from "../src/vana-personal-server.ts";
 import {
+  HELD_BACK_ROW_IDS,
   INAPPLICABILITY_EVIDENCE_PACKAGES_TREE,
   vanaInapplicable,
   vanaInapplicableFor,
@@ -12,7 +13,10 @@ import {
 
 test("static evidence applies only to the packages tree it actually describes", () => {
   assert.ok(vanaInapplicableFor(INAPPLICABILITY_EVIDENCE_PACKAGES_TREE).length > 0);
-  assert.deepEqual(vanaInapplicableFor(INAPPLICABILITY_EVIDENCE_PACKAGES_TREE), vanaInapplicable);
+  assert.deepEqual(
+    vanaInapplicableFor(INAPPLICABILITY_EVIDENCE_PACKAGES_TREE),
+    vanaInapplicable.filter(({ recordId }) => !HELD_BACK_ROW_IDS.includes(recordId))
+  );
   for (const candidate of [undefined, "", INAPPLICABILITY_EVIDENCE_PACKAGES_TREE.slice(0, 9), "0".repeat(40)]) {
     assert.deepEqual(vanaInapplicableFor(candidate), []);
   }

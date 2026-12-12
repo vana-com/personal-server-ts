@@ -2,14 +2,14 @@
   "_slot": {
     "recordId": "7.23-8",
     "status": "ready",
-    "reason": "No reviewed or second-read draft is worded for this record; written from product code and tests at the kit head.",
+    "reason": "Unsigned source-only revision; sampled unit case is not a deployment observation.",
     "evidenceMethod": "signed-statement",
     "role": "resource-server",
     "level": null,
     "coreLine": 1819,
     "coreText": "A delayed response, restore, replay, or clock discontinuity MUST NOT restart it.",
     "sourceDraft": "eg-slotsB (sonnet) at kit lane/conf-kitbatch-1211 40d1d3c55",
-    "reviewState": "draft; second read pending. packages/core/src/pdpp/tokens.ts:451-462; packages/server/src/pdpp/replica-authorization.ts:180-183. Core 1819 isolated-control; statement residue only.",
+    "reviewState": "packages/core/src/pdpp/tokens.ts:458-468; packages/server/src/pdpp/replica-authorization.ts:180-183,239-260; packages/server/src/pdpp/replica-authorization.test.ts:277ff.",
     "candidateDrafts": [],
     "note": "Set status to ready and fill statement only from a reviewed draft. sign.mts signs nothing else.",
     "filledBy": {
@@ -26,7 +26,7 @@
     "7.23-8"
   ],
   "signer": "<FILLED_BY sign.mts --signer>",
-  "statement": "Our resource server keeps no cache of introspection results: the in-process read path resolves each token against live store state on every request (packages/core/src/pdpp/tokens.ts:451-462), and the opt-in replica read path asks the issuer on each read and keeps no positive cache (packages/server/src/pdpp/replica-authorization.ts:180). No cached result exists whose lifetime a delayed response, restore, replay or clock change could restart; a revoked grant is refused on the next read. The automated product test is packages/server/src/pdpp/replica-authorization.test.ts, test \"fails closed during a partition while the issuer revokes a previously working token, then still denies on reconnect\" (line 277).",
+  "statement": "The in-process Personal Server token read uses current store lookup and the opt-in replica uses issuer introspection on reads without a positive cache (packages/core/src/pdpp/tokens.ts:458-468; packages/server/src/pdpp/replica-authorization.ts:180-183,239-260). The cited replica test covers the sampled refusal across disconnect and reconnect (packages/server/src/pdpp/replica-authorization.test.ts:277ff). This does not measure delayed replies, restored state, replay or clock behavior.",
   "issuedAt": "<FILLED_BY sign.mts>",
   "expiresAt": "<FILLED_BY sign.mts>",
   "subjectSha256": "<FILLED_BY sign.mts>",

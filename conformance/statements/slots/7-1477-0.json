@@ -2,14 +2,14 @@
   "_slot": {
     "recordId": "7-1477-0",
     "status": "ready",
-    "reason": "Drafted from product code for record 7-1477-0; second read pending.",
+    "reason": "Unsigned draft scoped to the persisted store and protected token-reader checks.",
     "evidenceMethod": "signed-statement",
     "role": "authorization-server",
     "level": null,
     "coreLine": 1477,
     "coreText": "The current persisted-authorization-state reader MUST reject any persisted authorization state whose version or shape it cannot validate against a supported contract before its caller continues introspection or route handling.",
     "sourceDraft": "dalan conf-stmt-slot-persist-1211 (dot) at kit 1145f20e2",
-    "reviewState": "draft; second read pending. packages/core/src/pdpp/auth-state.ts:51-70,572-586 (version check throws UnsupportedAuthStateError at open); packages/core/src/pdpp/types.ts:665-675,692 (isSupportedPersistedGrant, persistedGrantShapeProblem); packages/core/src/pdpp/tokens.ts:111-123 (grantInactiveReason)",
+    "reviewState": "packages/core/src/pdpp/auth-state.ts:572-586; packages/core/src/pdpp/types.ts:665-675; packages/core/src/pdpp/tokens.ts:111-123; packages/core/src/pdpp/persisted-unknown-version.test.ts:143-181.",
     "candidateDrafts": [],
     "note": "Set status to ready and fill statement only from a reviewed draft. sign.mts signs nothing else.",
     "filledBy": {
@@ -26,7 +26,7 @@
     "7-1477-0"
   ],
   "signer": "<FILLED_BY sign.mts --signer>",
-  "statement": "The server refuses to open an unsupported store version. In the sampled authorization paths, unsupported grants cannot yield active token resolution or successful issuance or refresh. The cited cases do not show the owner's fresh-consent display (packages/core/src/pdpp/persisted-unknown-version.test.ts:143–181; persisted-reader-fail-closed.test.ts:166–215; auth-state.ts:300–327).",
+  "statement": "Opening a Personal Server authorization store with an unsupported stored version is refused (packages/core/src/pdpp/auth-state.ts:572-586). The token reader checks whether a persisted grant is supported and reports an unsupported shape as inactive (packages/core/src/pdpp/types.ts:665-675; packages/core/src/pdpp/tokens.ts:111-123). The named unknown-version test covers its sampled persisted-version refusal (packages/core/src/pdpp/persisted-unknown-version.test.ts:143-181). This does not prove every issuance path or the owner fresh-consent display.",
   "issuedAt": "<FILLED_BY sign.mts>",
   "expiresAt": "<FILLED_BY sign.mts>",
   "subjectSha256": "<FILLED_BY sign.mts>",

@@ -25,7 +25,7 @@ type Evidence = DeclaredInapplicability["evidence"];
  * applies them only to a build with this exact tree, so a change under `packages/` turns them off and a commit that
  * changes only the conformance kit does not.
  */
-export const INAPPLICABILITY_EVIDENCE_PACKAGES_TREE = "a0b56a6812e8a2268d97f4ff26ec68061372ed62";
+export const INAPPLICABILITY_EVIDENCE_PACKAGES_TREE = "3ab8345ff959e17ea3ec331ae48177c493a1bcdf";
 
 const PS = `personal-server-ts packages tree ${INAPPLICABILITY_EVIDENCE_PACKAGES_TREE.slice(0, 12)}`;
 
@@ -106,7 +106,7 @@ const NO_DECLARATION_RETRIEVAL: Evidence = [
       "The only runtime route, POST /pdpp/declarations, takes the declaration document in the operator-authenticated request body; it takes no pointer and fetches nothing.",
   },
   {
-    source: `${PS} packages/core/src/pdpp/declaration.ts:1329`,
+    source: `${PS} packages/core/src/pdpp/declaration.ts:1406`,
     observation:
       "retrieveDeclaration is library code: nothing under packages/server/src or packages/lite/src calls it (see STATIC_ROW_ABSENCES).",
   },
@@ -222,7 +222,16 @@ export const STATIC_ROW_ABSENCES: readonly StaticRowAbsence[] = [
   },
 ];
 
+/**
+ * Rows whose cited product file changed since an earlier pin. `scripts/repin-static-rows.mjs` writes this list when it
+ * moves the pin: the rows that still hold keep their force on the new tree, and these stay out of the run until a person
+ * re-reads the changed file, fixes the row and removes its id here. One stale row must not switch off the others.
+ */
+export const HELD_BACK_ROW_IDS: readonly string[] = [];
+
 /** The rows apply only to a build whose `packages/` tree is the one they cite; see `PDPP_VANA_TARGET_PACKAGES_TREE`. */
 export function vanaInapplicableFor(builtPackagesTree: string | undefined): readonly DeclaredInapplicability[] {
-  return builtPackagesTree === INAPPLICABILITY_EVIDENCE_PACKAGES_TREE ? vanaInapplicable : [];
+  return builtPackagesTree === INAPPLICABILITY_EVIDENCE_PACKAGES_TREE
+    ? vanaInapplicable.filter(({ recordId }) => !HELD_BACK_ROW_IDS.includes(recordId))
+    : [];
 }

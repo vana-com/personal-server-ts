@@ -61,7 +61,29 @@ export function recordedOwnerNoticeVerdict(
   return verdicts.size === 1 ? [...verdicts][0] ?? null : null;
 }
 
+/** The reading the suite accepts: the verdict, the digest of the exact text read, and the independent reader. */
+export interface OwnerNoticeReading {
+  readonly verdict: boolean;
+  readonly textSha256: string;
+  readonly reviewer: string;
+}
+
+/**
+ * The recorded reading for exactly this text, with the reader named, or null when none stands (no entry, or entries that
+ * disagree). The suite checks the digest and that the reader is not the kit author; the kit never supplies a bare verdict.
+ */
+export function recordedOwnerNoticeReading(
+  renderedText: string,
+  reviews: readonly OwnerNoticeReview[] = readOwnerNoticeReviews()
+): OwnerNoticeReading | null {
+  const verdict = recordedOwnerNoticeVerdict(renderedText, reviews);
+  if (verdict === null) return null;
+  const textSha256 = ownerNoticeTextDigest(renderedText);
+  const reviewer = reviews.find((r) => r.textSha256 === textSha256)?.reviewer;
+  return reviewer ? { verdict, textSha256, reviewer } : null;
+}
+
 export const vanaOwnerNoticeReview = {
-  reviewOwnerDeleteNotice: (_grantId: string, renderedText: string): Promise<boolean | null> =>
-    Promise.resolve(recordedOwnerNoticeVerdict(renderedText)),
+  reviewOwnerDeleteNotice: (_grantId: string, renderedText: string): Promise<OwnerNoticeReading | null> =>
+    Promise.resolve(recordedOwnerNoticeReading(renderedText)),
 } as const;
