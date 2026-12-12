@@ -57,6 +57,7 @@ import { vanaResources } from "./vana-ps-resources.ts";
 import { vanaOtherSourceInstance } from "./vana-elig3.ts";
 import { vanaSeedKit } from "./vana-ps-seed-fixtures.ts";
 import { vanaCountRecords } from "./vana-s-disp.ts";
+import { vanaRecordStreamComplete } from "./vana-s-completion.ts";
 import { seedVanaSelectionFixture, vanaSelectionDeclaration, vanaSelectionTimeType } from "./vana-ps-selection.ts";
 import { vanaDeclarationBindings } from "./vana-ps-declare.ts";
 import { vanaNarrowingReview } from "./vana-narrowing-review.ts";
@@ -1293,6 +1294,19 @@ function observedIssuance(
   );
 }
 
+/**
+ * The grants a refused transaction issued, from the same owner listing read when the session opened and again after the
+ * refusal: each grant of the client the first read did not hold. An empty list is a read that found none; null when
+ * either read failed, so the suite never takes an unread history for an empty one.
+ */
+function refusedIssuance(before: readonly Json[] | null, after: readonly Json[] | null): SelectionDecision["issuance"] | null {
+  if (before === null || after === null) return null;
+  const known = new Set(before.map((row) => text(row.grant_id)));
+  return after
+    .filter((row) => !known.has(text(row.grant_id)))
+    .map((row) => ({ phase: "choices-unresolved" as const, grant: { grant_id: row.grant_id, streams: row.streams } }));
+}
+
 async function ownerBearer(config: VanaFamilyConfig, http: Fetch, sourceId: string = config.sourceId): Promise<string> {
   return await requireOwnerToken(config.baseUrl, config.ownerBootstrapToken, sourceId, http);
 }
@@ -2021,6 +2035,14 @@ export function vanaSelectionFixture(
       ...declarationHooks,
       readTwoStreamFloorDeclaration: vanaTwoStreamFloorReader({ ...config, http }),
       countRecords: vanaCountRecords({ ...config, sourceId: FIXTURE.source, http }),
+      // The owner's completion receipt for an empty fixture stream, through the server's own completion route.
+      recordStreamComplete: vanaRecordStreamComplete({
+        ...config,
+        sourceId: FIXTURE.source,
+        instance: instanceId,
+        countRecords: vanaCountRecords({ ...config, sourceId: FIXTURE.source, http }),
+        http,
+      }),
       instanceId,
       // A connection of its own that the owner ends through the owner route, so the request names an ineligible instance.
       otherSourceInstanceId: async () =>
@@ -2058,6 +2080,15 @@ export function vanaSelectionFixture(
         }
         // The owner's grant listing as the session opened: a grant added after this was issued in this transaction.
         const grantsBefore = await ownerGrantRows(config, http, askedClientId, FIXTURE.source).catch(() => null);
+        // A refusal carries the transaction's issuance history, read again after it, so the suite sees what was issued
+        // before the refusal and not only the final answer (Core 1226, 1301).
+        const refusalHistory = async (): Promise<Pick<SelectionDecision, "issuance">> => {
+          const issuance = refusedIssuance(
+            grantsBefore,
+            await ownerGrantRows(config, http, askedClientId, FIXTURE.source).catch(() => null)
+          );
+          return issuance ? { issuance } : {};
+        };
         // `choose` stops the case when the owner's choice would have to untick a control the page locks; `chooseOrLocked`
         // answers with those controls instead, for a case that decides what a locked control means. `chooseRouted` sends a
         // choice the page cannot offer (its own min/max bounds or lock) to the server's JSON owner route, so the server's
@@ -2083,7 +2114,7 @@ export function vanaSelectionFixture(
               });
             const initial = await decide(location);
             if (reviewRefusal) {
-              return { refusal: { outcome: reviewRefusal } };
+              return { refusal: { outcome: reviewRefusal, ...(await refusalHistory()) } };
             }
             if (!initial?.shown) {
               return null;
@@ -2102,7 +2133,7 @@ export function vanaSelectionFixture(
               }
               const narrowed = await decide(location, ownerChoice);
               if (reviewRefusal) {
-                return { refusal: { outcome: reviewRefusal } };
+                return { refusal: { outcome: reviewRefusal, ...(await refusalHistory()) } };
               }
               if (!narrowed?.shown) {
                 return null;
@@ -2143,7 +2174,10 @@ export function vanaSelectionFixture(
                   const location = approved.headers.get("location");
                   const code = approved.status === 302 && location ? new URL(location).searchParams.get("code") : null;
                   if (!code) {
-                    return { outcome: redirectOutcome(approved, location, config.redirectUri) ?? (await outcomeOf(approved, answeredRequests.get(approved))) };
+                    return {
+                      outcome: redirectOutcome(approved, location, config.redirectUri) ?? (await outcomeOf(approved, answeredRequests.get(approved))),
+                      ...(await refusalHistory()),
+                    };
                   }
                   const token = await http(`${config.baseUrl}/pdpp/v1/token`, {
                     method: "POST",
@@ -2260,7 +2294,7 @@ export function vanaSelectionFixture(
                         await ownerGrantRows(config, http, askedClientId, FIXTURE.source).catch(() => null),
                         (tokenBody as { authorization_details?: { grant?: unknown }[] } | undefined)?.authorization_details?.[0]?.grant
                       )
-                    : null;
+                    : ((await refusalHistory()).issuance ?? null);
                   return {
                     outcome: tokenOutcome,
                     ...(retained ? { retained } : {}),
