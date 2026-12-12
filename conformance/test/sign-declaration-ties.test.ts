@@ -8,7 +8,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdtempSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { after, before, describe, it } from "node:test";
@@ -20,7 +20,7 @@ const hex = (seed: string) => createHash("sha256").update(seed).digest("hex");
 
 const BLOB_RANGE = "legacy:RS-1/blob-range-support-is-advertised";
 const ELECTION = ["family:7.4-4/authorization-family-chosen-identifier-binding", "family:7.4-5/authorization-family-stable-identifier-election"];
-const UNCONDITIONAL = "family:8.L2431a/rate-limit-exhaustion-refusal";
+const UNCONDITIONAL = "family:8.L2430a/expired-checkpoint-error-envelope";
 
 let root: string;
 // The scripts are plain modules with no declaration files.
@@ -74,7 +74,7 @@ describe("a test the suite does not tie to the feature", () => {
   it("is refused when its record is unconditional, naming the test, the record and the feature", () => {
     const [refused] = refusals("identifier-election", [UNCONDITIONAL]);
     assert.equal(refused?.test, UNCONDITIONAL);
-    assert.match(refused?.reason ?? "", /not conditioned on identifier-election: it cites 8\.L2431a \(unconditional\)/u);
+    assert.match(refused?.reason ?? "", /not conditioned on identifier-election: it cites 8\.L2430a \(unconditional\)/u);
   });
 
   it("is refused when it is tied to another feature", () => {
@@ -96,10 +96,33 @@ describe("a test the suite does not tie to the feature", () => {
   });
 
   it("is never tied by its id: a feature the table does not list refuses every test, whatever the ids say", () => {
-    assert.equal(refusals("rate-limit", [UNCONDITIONAL]).length, 1);
-    assert.match(refusals("rate-limit", [UNCONDITIONAL])[0]?.reason ?? "", /names no suite trigger for feature rate-limit/u);
+    assert.equal(refusals("owner-proposed-terms", [UNCONDITIONAL]).length, 1);
+    assert.match(refusals("owner-proposed-terms", [UNCONDITIONAL])[0]?.reason ?? "", /names no suite trigger for feature owner-proposed-terms/u);
     assert.equal(refusals("blob-ranges", [BLOB_RANGE]).length, 1, "a misspelt feature has no alias");
     assert.equal(refusals("toString", [BLOB_RANGE]).length, 1, "nor does an inherited object key");
+  });
+});
+
+describe("the committed declarations that name a Core condition", () => {
+  const declared = (feature: string) =>
+    JSON.parse(readFileSync(fileURLToPath(new URL(`../statements/declarations/${feature}.json`, import.meta.url)), "utf8")).tests as string[];
+
+  it("tie the rate-limit tests through Core 2431's own condition, and the provider-actions tests through 1975-1985", () => {
+    assert.deepEqual(refusals("rate-limit", declared("rate-limit")), []);
+    assert.deepEqual(refusals("provider-actions", declared("provider-actions")), []);
+  });
+
+  it("cite every record the worksheet holds for them: 8.2-1 to 8.2-3, 8.L2431a and b, and 7-1390-10", () => {
+    const cited = (feature: string) => new Set(declared(feature).flatMap((test) => (records.get(test) ?? []).map(({ id }) => id)));
+    for (const id of ["8.2-1", "8.2-2", "8.2-3"]) assert.ok(cited("provider-actions").has(id), id);
+    for (const id of ["8.L2431a", "8.L2431b"]) assert.ok(cited("rate-limit").has(id), id);
+    assert.ok(cited("representative-approval").has("7-1390-10"));
+    assert.deepEqual(refusals("representative-approval", declared("representative-approval")), []);
+  });
+
+  it("do not list a test the run measures or the suite makes unconditional", () => {
+    const listed = declared("provider-actions");
+    assert.ok(!listed.some((test) => test.startsWith("family:RS-27a/") || test.startsWith("family:RS-27b/")));
   });
 });
 
@@ -162,16 +185,16 @@ describe("the signing step", () => {
     const out = mkdtempSync(path.join(root, "out-"));
     const done = dryRun(makeRun(), makeDeclarations({ "blob-range": [BLOB_RANGE], "identifier-election": [...ELECTION, UNCONDITIONAL] }), out);
     assert.equal(done.status, 1, done.stdout + done.stderr);
-    assert.match(done.stdout, /NOT SIGNED declaration identifier-election: 1 of 3 test\(s\) refused\n {2}family:8\.L2431a\/rate-limit-exhaustion-refusal: not conditioned on identifier-election/u);
+    assert.match(done.stdout, /NOT SIGNED declaration identifier-election: 1 of 3 test\(s\) refused\n {2}family:8\.L2430a\/expired-checkpoint-error-envelope: not conditioned on identifier-election/u);
     assert.ok(!/NOT SIGNED declaration blob-range/u.test(done.stdout));
     assert.deepEqual(readdirSync(out), []);
   });
 
   it("refuses the step for a feature with no alias", () => {
     const out = mkdtempSync(path.join(root, "out-"));
-    const done = dryRun(makeRun(), makeDeclarations({ "rate-limit": [UNCONDITIONAL] }), out);
+    const done = dryRun(makeRun(), makeDeclarations({ "owner-proposed-terms": [UNCONDITIONAL] }), out);
     assert.equal(done.status, 1);
-    assert.match(done.stdout, /NOT SIGNED declaration rate-limit[^]*names no suite trigger for feature rate-limit/u);
+    assert.match(done.stdout, /NOT SIGNED declaration owner-proposed-terms[^]*names no suite trigger for feature owner-proposed-terms/u);
   });
 
   it("refuses the step when the run recorded a pass for a listed test, and verification closes nothing for it", () => {

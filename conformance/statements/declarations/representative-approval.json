@@ -5,6 +5,7 @@
   "evidence": "`packages/core/src/pdpp-http/pdpp-auth.ts:1268-1368` opens ordinary consent for the authenticated owner subject. It neither builds a grantor set nor passes one into that session. This describes Personal Server's measured route, not an Account-only capability.",
   "core": "1443-1453: a server without representative approval issues no grantors; the authorization/display duties apply when supported.",
   "tests": [
+    "family:7-1390-10/authorization-family-representative-grantor-ids-are-pairwise",
     "family:AS-23a/authorization-family-same-revision-representative-approval",
     "legacy:AS-23/approval-surface-states-the-subject-and-capacity",
     "legacy:AS-23/artifact-and-retained-evidence-bind-each-grantor-and-capacity",
