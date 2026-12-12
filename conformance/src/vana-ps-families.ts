@@ -709,7 +709,7 @@ async function asRedirect(response: Response): Promise<Response> {
 /**
  * The owner's streams, fields and time bounds as the server's review and approve routes carry them (and Account's, which
  * forward them): `decline[s]`, `field[s]` and `since[s]`/`until[s]` on the review, `owner_choices` on the approval. An
- * instance or resource pick has no such member: it is not offered.
+ * instance pick is carried apart (`instancePicksOf`); a resource pick has no such member: it is not offered.
  */
 function ownerChoicesOf(streams: NonNullable<AuthorizationOwnerChoice["streams"]>): OwnerChoices {
   const declineStreams: string[] = [];
@@ -720,10 +720,10 @@ function ownerChoicesOf(streams: NonNullable<AuthorizationOwnerChoice["streams"]
       declineStreams.push(name);
       continue;
     }
-    if (wanted.instanceIds !== undefined || wanted.resources !== undefined) {
+    if (wanted.resources !== undefined) {
       throw stop.control(
-        "owner-review.instance-pick",
-        `An owner choice of instances or resources for ${name}, which the review and approval routes do not carry`
+        "owner-review.resource-pick",
+        `An owner choice of resources for ${name}, which the review and approval routes do not carry`
       );
     }
     if (wanted.fields !== undefined) {
@@ -735,6 +735,18 @@ function ownerChoicesOf(streams: NonNullable<AuthorizationOwnerChoice["streams"]
     }
   }
   return { declineStreams, fields, timeRange };
+}
+
+/**
+ * The owner's instance picks as the server's own owner routes carry them: `instance[stream]` on the review query and
+ * `instance_choices` on the approval body (pdpp-auth.ts parseInstanceChoices and the approve route). Undefined when the
+ * choice names none.
+ */
+function instancePicksOf(choice: AuthorizationOwnerChoice | undefined): Record<string, string[]> | undefined {
+  const picks = Object.entries(choice?.streams ?? {}).flatMap(([name, wanted]) =>
+    wanted?.instanceIds === undefined ? [] : [[name, [...wanted.instanceIds] as string[]] as const]
+  );
+  return picks.length > 0 ? Object.fromEntries(picks) : undefined;
 }
 
 /** True when the owner's choice names streams and declines every one of them. */
@@ -756,6 +768,7 @@ function jsonOwnerReview(config: VanaFamilyConfig, http: Fetch, sessions: Sessio
     choiceOnApprovalOnly = false
   ): Promise<AuthorizationReview | null> => {
     const narrowing = choice?.streams === undefined ? undefined : ownerChoicesOf(choice.streams);
+    const instancePicks = instancePicksOf(choice);
     const proposedRetention = retentionOf(choice);
     const proposedCondition = conditionOf(choice);
     if (choice?.expiresAt !== undefined) {
@@ -783,6 +796,10 @@ function jsonOwnerReview(config: VanaFamilyConfig, http: Fetch, sessions: Sessio
         const choiceUrl = new URL(reviewUrl);
         for (const [key, value] of new URLSearchParams(ownerChoiceQuery(choiceOnApprovalOnly ? undefined : narrowing).slice(1))) {
           choiceUrl.searchParams.append(key, value);
+        }
+        // The owner's instance pick resolves the review; it is sent on the review even when other choices wait for the approval.
+        for (const [stream, picks] of Object.entries(instancePicks ?? {})) {
+          for (const pick of picks) choiceUrl.searchParams.append(`instance[${stream}]`, pick);
         }
         // The owner's proposed retention is a condition on the review (owner conditions: retention_max_duration and
         // retention_on_expiry), carried by the server's own owner route; Account's page has no control for it.
@@ -850,7 +867,7 @@ function jsonOwnerReview(config: VanaFamilyConfig, http: Fetch, sessions: Sessio
       finish: (decision, revision) =>
         decision === "approve"
           ? (() => {
-              const approve = () => decide("approve", { review_digest: revision, ...(choicesBody ? { owner_choices: choicesBody } : {}), ...conditionsBody });
+              const approve = () => decide("approve", { review_digest: revision, ...(choicesBody ? { owner_choices: choicesBody } : {}), ...(instancePicks ? { instance_choices: instancePicks } : {}), ...conditionsBody });
               return record ? record.around(approve) : approve();
             })()
           : decide("deny", {}),
@@ -1010,8 +1027,9 @@ function ownerReviewOrReturn(
       }).then(asRedirect);
     };
     const page = config.page;
-    // The page has no control for a retention the owner proposes: that choice is made on the server's owner route.
-    if (!(page && opened) || retentionOf(choice) !== undefined || conditionOf(choice) !== undefined) {
+    // The page has no control for a retention the owner proposes or an instance the owner picks: those choices are made
+    // on the server's owner route.
+    if (!(page && opened) || retentionOf(choice) !== undefined || conditionOf(choice) !== undefined || instancePicksOf(choice) !== undefined) {
       if (!followRefusal) {
         return json(location, choice);
       }
@@ -1611,7 +1629,7 @@ function authorizationFamily(
   sessions: SessionSources,
   selection: { readonly failure: Error | undefined },
   controls: ReturnType<typeof vanaDeclarationBindings>["controls"] &
-    Partial<Pick<AuthorizationControls, "identityClient" | "otherSourceInstance" | "publishNextDeclaration" | "setDeclarationLabel" | "setLocalizedDeclarationName" | "setEligibility">>
+    Partial<Pick<AuthorizationControls, "identityClient" | "otherSourceInstance" | "publishNextDeclaration" | "setDeclarationLabel" | "setLocalizedDeclarationName" | "setEligibility" | "setSecondInstance">>
 ): AuthorizationFamily {
   const sourceMismatch = (snapshot: { source_id?: unknown }, document: unknown) =>
     typeof document === "object" &&
@@ -2431,6 +2449,7 @@ export function vanaFamiliesWithSetup(
   const authorization = authorizationFamily(config, http, sessions, selection, {
     ...declarations.controls,
     setEligibility,
+    setSecondInstance: eligibility.controls.setSecondInstance,
     otherSourceInstance: (clientId: string) =>
       vanaOtherSourceInstance({
         baseUrl: config.baseUrl,
