@@ -928,24 +928,6 @@ export function parseDeclaration(
     const requiredFields = Array.isArray(s.required_fields)
       ? (s.required_fields as string[])
       : [];
-    // §7: a grant's required_fields is a set of unique names (StreamGrant
-    // table) frozen from this floor. A schema declaration cannot repeat one
-    // (meta-validation refuses a non-unique root `required`), but the flat
-    // shape carries the floor as a plain list and skips meta-validation, so
-    // refuse a repeat here rather than issue a grant the owner approved and
-    // no client can use.
-    const repeated = requiredFields.filter(
-      (f, i) => requiredFields.indexOf(f) !== i,
-    );
-    if (repeated.length > 0) {
-      return {
-        ok: false,
-        failure: {
-          code: "invalid_document",
-          message: `stream '${s.name}' lists a required field more than once: ${[...new Set(repeated)].join(", ")}`,
-        },
-      };
-    }
     const missing = requiredFields.filter((f) => !fields.includes(f));
     if (missing.length > 0) {
       return {

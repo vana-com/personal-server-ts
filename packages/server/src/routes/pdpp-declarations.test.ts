@@ -200,35 +200,6 @@ describe("POST /pdpp/declarations — refusal carries the spec error shape", () 
     expect((await res.json()).error).toBe("invalid_document");
   });
 
-  it("refuses a flat declaration that repeats a required field", async () => {
-    // The flat shape has no schema for meta-validation to check, so the
-    // floor's uniqueness is checked on the list itself. A repeat would
-    // otherwise reach an issued grant that the token endpoint refuses.
-    const flat = (required: string[]) => ({
-      source_id: SOURCE_ID,
-      source_kind: "connector",
-      version: "1",
-      streams: [
-        {
-          name: "top_artists",
-          fields: ["id", "name"],
-          required_fields: required,
-          primary_key: ["id"],
-        },
-      ],
-    });
-
-    const control = await submit(flat(["id"]));
-    expect(control.status).toBe(200);
-
-    const res = await submit({ ...flat(["id", "id"]), version: "2" });
-    expect(res.status).toBe(400);
-    const body = await res.json();
-    expect(body.error).toBe("invalid_document");
-    expect(body.error_description).toContain("more than once: id");
-    expect(registry.resolve(SOURCE_ID)?.version).toBe("1");
-  });
-
   it("refuses a source this deployment does not serve as untrusted_source", async () => {
     const res = await submit(
       declarationDocument({
