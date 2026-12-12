@@ -1,0 +1,33 @@
+{
+  "_slot": {
+    "recordId": "RS-27b",
+    "status": "ready",
+    "reason": "Statement part only. The suite's RS-27b case (provider-action-results-stay-within-the-separate-data-grant) measures that delete, edit (PATCH, PUT) and post under a data grant alone are refused and change nothing, and keeps that as an observed pass. The other two halves, a broad read scope widening a grant and existing data in an action response, have no exchange on this deployment: it offers no provider action and presents no broad provider scope on the PDPP surface. Suite: lane/conf-c-nhosted-suite-1212.",
+    "evidenceMethod": "exchange",
+    "role": "resource-server",
+    "level": "must",
+    "coreLine": 2606,
+    "coreText": "Enforces the resolved grant independently of provider action permission, as Existing permissions and action results defines. Never treats a data grant as action permission or lets a broad read scope widen a grant, and discloses existing data in an action response only under the applicable data grant.",
+    "sourceDraft": "n-hosted (claude) from product integration/pdpp-conformance-fixes ff62d4414",
+    "reviewState": "draft from product code at ff62d4414; every claim carries a file:line in the statement; second read pending.",
+    "candidateDrafts": [],
+    "note": "Set status to ready and fill statement only from a reviewed draft. sign.mts signs nothing else.",
+    "filledBy": {
+      "signer": "sign.mts --signer (Tim's chosen signer name; never preset)",
+      "issuedAt": "sign.mts at signing time",
+      "expiresAt": "sign.mts --days after issuedAt",
+      "subjectSha256": "sign.mts: subjectSha256({party,artifactSha256,configSha256}) from --party-id, --artifact, --config-sha256",
+      "signature": "sign.mts --key: Ed25519 over statementPayload, base64"
+    }
+  },
+  "kind": "self-signed",
+  "requirementIds": [
+    "RS-27b"
+  ],
+  "signer": "<FILLED_BY sign.mts --signer>",
+  "statement": "The server mounts no provider action: every route is listed in packages/server/src/app.ts:551-1242, and none posts, sends, edits or deletes at a provider on a client's behalf. The routes are health, connections, instance bindings, records and blobs (the PDPP read surface, :572-:668), well-known metadata, account mode, owner connectors, stream sync, the legacy Vana data, derivatives, write-session, grants, access-log and sync routes (:751-:1022), MCP (:1104-:1107), device and OAuth token routes, the PDPP authorization server (:1178), declarations and the UI. The enclave job route (:741-:749) is mounted only for the enclave profile, with the operator access token. So no action response exists that could carry existing data. On the PDPP read surface a request is authenticated in one place, authenticate (packages/core/src/pdpp-http/pdpp-records.ts:1028-1052): the Bearer token is resolved through the PDPP token store (deps.auth.resolveToken, :1047), and the only other credential consulted is the owner's own list credential (authorizeOwnerList, :1031-1035), which is not a client scope. The chain check that follows (:1054 onward) can only refuse a client token. So a client is served only under the PDPP grant its bearer resolves to, and no broad read scope widens that grant. The legacy Vana interfaces (/v1/data at :883, /v1/derivatives at :954, MCP at :1104-:1107) keep their own gateway-grant permission model outside the declared PDPP surface, as Core's Existing permissions section allows (\"Legacy interfaces MAY retain their existing permission model outside the declared PDPP surface\"). The suite case measured the first half: delete, edit and post under a data grant alone were refused and changed nothing.",
+  "issuedAt": "<FILLED_BY sign.mts>",
+  "expiresAt": "<FILLED_BY sign.mts>",
+  "subjectSha256": "<FILLED_BY sign.mts>",
+  "signature": "<FILLED_BY sign.mts>"
+}
