@@ -317,3 +317,28 @@ test("a restart can load the clock shim into the server process for one boot, an
     await proc.close();
   }
 });
+
+test("a server that exits before it is ready names its exit status and its last output", async () => {
+  const { host } = inertHost();
+  const refusing: ClockHost = {
+    ...host,
+    launch: () => {
+      const stderr = new EventEmitter();
+      const process = Object.assign(new EventEmitter(), {
+        stdout: null,
+        stderr: Object.assign(stderr, { setEncoding: () => stderr }),
+        kill: () => true,
+      });
+      queueMicrotask(() => {
+        stderr.emit("data", "Error: listen EADDRINUSE: address already in use 127.0.0.1:41234\n");
+        process.emit("close", 1, null);
+      });
+      return process as unknown as ChildProcess;
+    },
+  };
+  await assert.rejects(launchVanaClockProcess("/synthetic/boot.mts", refusing), (error: Error) => {
+    assert.match(error.message, /^The disposable clock server exited before it was ready \(exit 1, signal none\); its last output:\n/u);
+    assert.match(error.message, /EADDRINUSE/u);
+    return true;
+  });
+});

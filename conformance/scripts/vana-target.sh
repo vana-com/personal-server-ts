@@ -593,7 +593,7 @@ write_boot_file() {
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { copyFile, mkdir, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
-import { createServer as reservePort, type AddressInfo } from "node:net";
+import type { AddressInfo } from "node:net";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 
 const MAIN_STATE = $STATE_JSON;
@@ -606,27 +606,19 @@ if (
 const STATE = clockState ?? MAIN_STATE;
 
 // A disposable server that the kit stops and starts again on the same state directory (the lifecycle restart)
-// keeps its address: the first boot records the port it chose, and a later boot of that directory reuses it.
-async function chooseLoopbackPort(): Promise<number> {
-  const recorded = join(STATE, "loopback.port");
-  if (existsSync(recorded)) {
-    const previous = Number(readFileSync(recorded, "utf8").trim());
-    if (!Number.isInteger(previous) || previous < 1 || previous > 65535)
-      throw new Error("Invalid disposable loopback port");
-    return previous;
-  }
-  const socket = reservePort();
-  await new Promise<void>((ok, fail) => {
-    socket.once("error", fail);
-    socket.listen(0, "127.0.0.1", ok);
-  });
-  const port = (socket.address() as AddressInfo).port;
-  await new Promise<void>((ok, fail) => socket.close((err) => err ? fail(err) : ok()));
-  writeFileSync(recorded, String(port) + "\n", { mode: 0o600 });
-  return port;
+// keeps its address: the first boot listens on a port the kernel picks and records the port it got, and a later boot
+// of that directory reuses it. The first boot binds once; it does not reserve a port, release it and bind it again,
+// which another process on a busy host could take in between.
+const LOOPBACK_PORT_FILE = join(STATE, "loopback.port");
+function recordedLoopbackPort(): number {
+  if (!existsSync(LOOPBACK_PORT_FILE)) return 0;
+  const previous = Number(readFileSync(LOOPBACK_PORT_FILE, "utf8").trim());
+  if (!Number.isInteger(previous) || previous < 1 || previous > 65535)
+    throw new Error("Invalid disposable loopback port");
+  return previous;
 }
 
-const PORT = clockState ? await chooseLoopbackPort() : $PORT;
+const PORT = clockState ? recordedLoopbackPort() : $PORT;
 if (clockState) {
   await mkdir(join(STATE, "declarations"), { recursive: true });
   for (const name of ["conformance-notes.json", "conformance-selection.json", "conformance-operator.json", "conformance-seed.json", "conformance-blobhttp.json"])
@@ -1175,6 +1167,7 @@ const listener = await listenHttpServer({
     bound = info;
   },
 });
+if (clockState && PORT === 0) writeFileSync(LOOPBACK_PORT_FILE, String(bound!.port) + "\n", { mode: 0o600 });
 
 if (clockState) {
   let stopping = false;
