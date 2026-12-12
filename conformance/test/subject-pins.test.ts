@@ -11,7 +11,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { after, before, describe, it } from "node:test";
-import { configDigest, sameSubject, workloadDigest } from "../scripts/subject-pins.mjs";
+import { configDigest, PRODUCT_PATHS, sameSubject, workloadDigest } from "../scripts/subject-pins.mjs";
 
 let root: string;
 const git = (dir: string, ...args: string[]) => {
@@ -82,6 +82,36 @@ describe("workload digest", () => {
     writeFileSync(path.join(dir, "node_modules", "x.js"), "x");
     writeFileSync(path.join(dir, "pdpp-conformance-boot.mts"), `const STATE = "${dir}";`);
     assert.equal((await workloadDigest(dir)).sha256, clean.sha256);
+  });
+
+  it("for the product paths, stays still when only conformance/ changes and moves when packages/ changes", async () => {
+    // The run executes the kit's own commit. A kit commit (conformance/ only) must not void a signature for the product.
+    const dir = repo();
+    const built = path.join(dir, "packages", "core", "dist");
+    mkdirSync(path.join(dir, "packages", "core", "src"), { recursive: true });
+    mkdirSync(path.join(dir, "conformance"), { recursive: true });
+    writeFileSync(path.join(dir, "packages", "core", "src", "index.ts"), "export {};\n");
+    writeFileSync(path.join(dir, "package.json"), "{}\n");
+    writeFileSync(path.join(dir, "conformance", "kit.ts"), "one\n");
+    git(dir, "add", "-A", "packages/core/src", "package.json", "conformance");
+    git(dir, "commit", "-qm", "base");
+    const pin = () => workloadDigest(dir, { builtDir: built, paths: PRODUCT_PATHS });
+    const base = await pin();
+    writeFileSync(path.join(dir, "conformance", "kit.ts"), "two\n");
+    assert.equal((await pin()).sha256, base.sha256, "an uncommitted kit edit moved the product digest");
+    git(dir, "commit", "-qam", "kit only");
+    const kitOnly = await pin();
+    assert.equal(kitOnly.sha256, base.sha256, "a kit-only commit moved the product digest");
+    assert.notEqual((await workloadDigest(dir, { builtDir: built })).sha256, base.sha256);
+    writeFileSync(path.join(dir, "packages", "core", "src", "index.ts"), "export const x = 1;\n");
+    assert.notEqual((await pin()).sha256, base.sha256, "an uncommitted product edit left the digest still");
+    git(dir, "commit", "-qam", "product");
+    assert.notEqual((await pin()).sha256, base.sha256, "a product commit left the digest still");
+    writeFileSync(path.join(dir, "package.json"), "{\"x\":1}\n");
+    git(dir, "commit", "-qam", "root build file");
+    const root = await pin();
+    assert.notEqual(root.sha256, kitOnly.sha256);
+    assert.deepEqual(root.paths, PRODUCT_PATHS);
   });
 
   it("fails when the build output is missing, so a run that built nothing pins nothing", async () => {
