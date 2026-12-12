@@ -1002,6 +1002,18 @@ export function vanaResources(config: VanaResourcesConfig, http: Fetch = fetch):
     });
   };
 
+  /** The server's own introspection of a token, asked with the owner bearer as its introspection route requires. */
+  const introspectHere = async (token: string): Promise<PdppResponse> => {
+    await freshOwner();
+    return pdppRequest(base, "/pdpp/v1/introspect", {
+      method: "POST",
+      token: need(owner, "An owner bearer"),
+      headers: { "content-type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({ token }).toString(),
+      fetch: http,
+    });
+  };
+
   const mintDisposableTokens = async (): Promise<void> => {
     const { disposable } = config;
     if (!disposable) return;
@@ -1081,6 +1093,7 @@ export function vanaResources(config: VanaResourcesConfig, http: Fetch = fetch):
       ? { submitDeclarationDocument: (document) => submitDeclarationDocumentTo({ baseUrl: base, operatorToken: config.operatorToken }, document) }
       : {}),
     ...(config.disposable ? { disconnectOwnerInstance } : {}),
+    introspectHere,
     introspection: vanaResourceIntrospection(
       base,
       config.clientId,
