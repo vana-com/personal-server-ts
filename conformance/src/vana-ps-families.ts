@@ -820,11 +820,7 @@ function jsonOwnerReview(config: VanaFamilyConfig, http: Fetch, sessions: Sessio
       artifact: shown,
       shown,
       revision: digest,
-      retained: async () => {
-        const evidence = await record?.evidence([digest]);
-        const approved = servedApprovedTerms(review, digest);
-        return evidence && approved ? { accessMode: shown.accessMode, earlierDeclarationLabels: [], ...retainedTermsOf(evidence, digest, approved) } as AuthorizationReviewTerms : null;
-      },
+      retained: () => Promise.resolve(null),
       finish: (decision, revision) =>
         decision === "approve"
           ? (() => {
@@ -1054,13 +1050,7 @@ function ownerReviewOrReturn(
       ...((reading) => (reading ? { semanticReview: reading } : {}))(semanticReviewOf(shownByPage.html, terms.requesterLabel)),
       // The mode is the page's own words; the page's prose is not tagged with a language beyond the document's.
       displayedAccessMode: { language: null, mode: accessModeOf(shownByPage.observed.accessMode) },
-      retained: async () => {
-        const evidence = await pageRecord?.evidence([digest, ...(approvedPageReviews.get(pageReviewResult)?.()?.digest ? [approvedPageReviews.get(pageReviewResult)?.()?.digest as string] : [])]);
-        if (!evidence || typeof evidence.review_digest !== "string") return null;
-        const served = approvedPageReviews.get(pageReviewResult)?.()?.digest === evidence.review_digest ? approvedPageReviews.get(pageReviewResult)?.()?.served : pageReview;
-        const approved = servedApprovedTerms(served ?? {}, evidence.review_digest);
-        return approved ? { accessMode: terms.accessMode, earlierDeclarationLabels: [], ...retainedTermsOf(evidence, evidence.review_digest, approved) } as AuthorizationReviewTerms : null;
-      },
+      retained: () => Promise.resolve(null),
       // The earlier step is the page as it stood before the owner's choice; its wording counts when the page's text is a
       // display value the server's review bound. The record is read back through the owner's own route.
       ...(shownByPage.preview
