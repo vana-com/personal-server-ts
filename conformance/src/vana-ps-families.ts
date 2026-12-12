@@ -2451,6 +2451,9 @@ export function vanaFamiliesWithSetup(
       if (publishing) await published.restore();
       if (selection.failure === undefined) await eligibility.restore();
     },
+    // The product cannot re-point the source to the boot revision, so after a restore the boot content is held by the
+    // revision the restore published (the selection fixture names it the same way).
+    ...(publishing ? { declarationRevision: () => published.restoredRevision() } : {}),
   });
   const render = config.page
     ? vanaRenderHooks({
