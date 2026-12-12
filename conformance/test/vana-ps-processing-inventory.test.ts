@@ -27,6 +27,15 @@ function productFiles(dir: string): string[] {
   });
 }
 
+function sourceFiles(dir: string): string[] {
+  return readdirSync(dir).flatMap((name) => {
+    const path = join(dir, name);
+    if (name === "node_modules" || name === "dist" || name.startsWith(".")) return [];
+    if (statSync(path).isDirectory()) return sourceFiles(path);
+    return /\.(c|m)?(t|j)sx?$/u.test(name) && !/\.test\.(c|m)?(t|j)sx?$/u.test(name) ? [path] : [];
+  });
+}
+
 test("the declared inventory is what the product's own source says: no processing permission", () => {
   assert.deepEqual(VANA_PROCESSING_SUPPORT.profiles, []);
   const validation = readFileSync(join(packages, "core/src/pdpp/public-validation.ts"), "utf8");
@@ -45,12 +54,25 @@ test("the declared inventory is what the product's own source says: no processin
     "core/src/pdpp/public-validation.ts",
     "core/src/pdpp/types.ts",
   ]);
-  // The owner-statement input for processing permissions stays empty: no product code passes it.
-  const passing = ["core/src", "server/src"]
-    .flatMap((dir) => productFiles(join(packages, dir)))
-    .filter((path) => /processingPermissions\s*:/u.test(readFileSync(path, "utf8")))
-    .map((path) => path.slice(packages.length + 1));
-  assert.deepEqual(passing, []);
+  // The owner-statement input for processing permissions stays empty: across every package's source, the only code
+  // that names it is its own declaration and the reads of it, in held-data-statements.ts. Any caller that passed it,
+  // in any spelling (property, shorthand, assignment, spread of a named value), would name it too.
+  const mentions = readdirSync(packages)
+    .map((name) => join(packages, name, "src"))
+    .filter((dir) => statSync(dir, { throwIfNoEntry: false })?.isDirectory())
+    .flatMap((dir) => sourceFiles(dir))
+    .flatMap((path) =>
+      readFileSync(path, "utf8")
+        .split("\n")
+        .filter((line) => line.includes("processingPermissions"))
+        .map((line) => `${path.slice(packages.length + 1)}: ${line.trim()}`),
+    );
+  assert.deepEqual(mentions, [
+    "core/src/pdpp/held-data-statements.ts: processingPermissions?: readonly string[];",
+    "core/src/pdpp/held-data-statements.ts: const processing = (input.processingPermissions ?? []).length > 0;",
+    "core/src/pdpp/held-data-statements.ts: const processing = (input.processingPermissions ?? []).length > 0;",
+    "core/src/pdpp/held-data-statements.ts: const processing = (input.processingPermissions ?? []).length > 0;",
+  ]);
 });
 
 test("the adapter hands the suite that inventory", () => {
