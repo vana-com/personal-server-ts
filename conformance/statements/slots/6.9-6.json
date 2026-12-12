@@ -1,15 +1,15 @@
 {
   "_slot": {
     "recordId": "6.9-6",
-    "status": "ready",
-    "reason": "Drafted from product code for record 6.9-6; every claim carries a file:line; second read pending.",
+    "status": "pending",
+    "reason": "Operator statement; its product basis (no built-in path sends owner data to training) carries a file:line for each claim at ff62d4414; second read pending.",
     "evidenceMethod": "signed-statement",
     "role": "authorization-server",
     "level": null,
     "coreLine": 1164,
     "coreText": "An operator of an AS or RS MUST NOT use owner data that it holds in that role for AI training, except under a training grant issued to it as a client.",
     "sourceDraft": "n-statements (claude builder, 12-11 22:4xZ) from product code at kit d78f91e62 / integration e1f97721a (packages tree d27da581b95c)",
-    "reviewState": "draft; second read pending. The operator's written policy is docs/pdpp-operator-policy.md:10-24 (the statement above, verbatim in substance) and :50-52 (it is a policy; code cannot enforce it). No grant this server issues can carry an AI-training permission: packages/core/src/pdpp/public-validation.ts:60-68 (SUPPORTED_PROCESSING_PERMISSIONS is empty) enforced at :440-446, advertised empty at the metadata route (observed: pdpp_processing_permissions_supported [] in the run's discovery document). The product's only model call is owner-signed chat inference through a relay for derivative compute (packages/core/src/derivatives/inference.ts:1-32); that is inference, not training, and what the relay's provider does with prompts is outside this statement. Signing is the operator's confirmation.",
+    "reviewState": "draft; second read pending. The operator's written policy is docs/pdpp-operator-policy.md:10-24 (the statement above, verbatim in substance) and :50-52 (it is a policy; code cannot enforce it). No grant this server issues can carry an AI-training permission: packages/core/src/pdpp/public-validation.ts:60-68 (SUPPORTED_PROCESSING_PERMISSIONS is empty) enforced at :440-446, advertised empty at the metadata route (observed: pdpp_processing_permissions_supported [] in the run's discovery document). The product's only model call is owner-signed chat inference through a relay for derivative compute (packages/core/src/derivatives/inference.ts:1-32); that is inference, not training, and what the relay's provider does with prompts is outside this statement. Signing is the operator's confirmation. | 12-12: rewritten after the kit-data read (rulings/n-controls2-read.md) found no file:line; product basis from the Muse egress sweep nstmt-egress-6x9x6-1212a (NO-TRAINING-EGRESS; every network send in packages/core/src and packages/server/src); needs one more read",
     "candidateDrafts": [],
     "note": "Set status to ready and fill statement only from a reviewed draft. sign.mts signs nothing else.",
     "filledBy": {
@@ -34,7 +34,7 @@
     "6.9-6"
   ],
   "signer": "<FILLED_BY sign.mts --signer>",
-  "statement": "The operator of this Personal Server deployment does not use owner data it holds, in the authorization-server role or the resource-server role, for AI training, except under a training grant issued to it as a client. This covers the operator's own use of data held on behalf of owners; it does not cover use by a client that holds a grant (Core 1164, 2554, 2608).",
+  "statement": "The operator of this Personal Server deployment does not use owner data it holds, in the authorization-server role or the resource-server role, for AI training, except under a training grant issued to it as a client. The product, at Personal Server commit ff62d4414 (packages/core/src and packages/server/src), gives the operator no built-in path to such use. The only code that sends owner record data to a model is derivative inference: it answers a question the owner or a builder registered, re-checks a builder's grant before every computation (packages/core/src/derivatives/compute.ts:512-562, 593-596), and posts the question with the latest records to the configured chat-completions endpoint (packages/core/src/derivatives/inference.ts:284-292, 304-307) with zero-data-retention routing requested (inference.ts:136-138); by default that endpoint is an attested provider and the prompt is end-to-end encrypted (packages/core/src/schemas/server-config.ts:89-98). No code calls a training, fine-tuning or embedding endpoint. The server's search index is a keyword index built and kept in the server process (packages/core/src/mcp/search/index.ts:27-28). The server has no telemetry, analytics, error-reporting or log-shipping client; it logs to standard output (packages/server/src/logger/index.ts:9-12). Its other sends carry owner data only to storage the owner configured or as responses to an authorized owner or client. A client grant for the ai_training purpose needs the owner's explicit affirmative consent before it is issued (packages/core/src/pdpp/issuance.ts:274-286). This statement covers the operator's own use of data held on behalf of owners. It does not cover use by a client that holds a grant, an operator who points inference at another endpoint, or the inference provider's own handling of a request (Core 1164, 2554, 2608).",
   "issuedAt": "<FILLED_BY sign.mts>",
   "expiresAt": "<FILLED_BY sign.mts>",
   "subjectSha256": "<FILLED_BY sign.mts>",
