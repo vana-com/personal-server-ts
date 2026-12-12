@@ -9,7 +9,7 @@
     "coreLine": 2570,
     "coreText": "Includes status, response shape and size, redirects, headers, transaction behavior, and timing in its evidence.",
     "sourceDraft": "n-statements (claude builder, 12-11 22:4xZ) from product code at kit d78f91e62 / integration e1f97721a (packages tree d27da581b95c)",
-    "reviewState": "draft; second read pending (earlier second read conf-stmt-second-read-1210a: AGREE, in-process timing). packages/server/src/routes/pdpp-auth-privacy.test.ts:158-182,260-325,326-433; packages/server/src/routes/pdpp-auth-privacy.md:41-79.",
+    "reviewState": "draft; second read pending; narrowed after second read conf-disp-readB-1211. packages/server/src/routes/pdpp-auth-privacy.test.ts:158-182,260-301,303-325.",
     "candidateDrafts": [],
     "note": "Set status to ready and fill statement only from a reviewed draft. sign.mts signs nothing else.",
     "filledBy": {
@@ -27,7 +27,7 @@
     "AS-54c"
   ],
   "signer": "<FILLED_BY sign.mts --signer>",
-  "statement": "The Personal Server's authorization privacy record includes, for the variants it compares: status, response shape and size, the redirect target of the client callback, headers, transaction behavior, and processing time. The comparison helper captures status, sorted headers, JSON shape (values reduced to types) and byte length (packages/server/src/routes/pdpp-auth-privacy.test.ts:158-182); the callback redirect_uri is compared byte for byte (:260-301); transaction behavior is the session ending denied with no grant or code issued (:285-290, :303-322); timing is measured in process with the method in packages/server/src/routes/pdpp-auth-privacy.md:41-69 and packages/server/src/routes/pdpp-auth-privacy.test.ts:326-433. Timing is in process only and the consent broker is not covered (privacy.md:71-79).",
+  "statement": "The authorization privacy test records response status, sorted headers, parsed JSON shape and response text length (packages/server/src/routes/pdpp-auth-privacy.test.ts:158-182). Its owner-denial fixtures compare the client callback and assert that the session becomes denied and the owner's stored grant list remains empty (packages/server/src/routes/pdpp-auth-privacy.test.ts:260-301,303-325). Those transaction checks do not inspect code-store issuance, so this statement makes no assertion that no code was issued.",
   "issuedAt": "<FILLED_BY sign.mts>",
   "expiresAt": "<FILLED_BY sign.mts>",
   "subjectSha256": "<FILLED_BY sign.mts>",
