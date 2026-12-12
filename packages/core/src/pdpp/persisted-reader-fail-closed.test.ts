@@ -269,6 +269,38 @@ describe("Core 2010: a stored grant's required_fields floor", () => {
       ]);
     }
   });
+
+  it("does not read an absent required_fields as an empty floor", () => {
+    // Core 2012: "The RS MUST NOT interpret an absent `required_fields`
+    // member as an empty set." Two streams, one with an empty floor: the
+    // control resolves, and the same grant with the second member absent
+    // instead of empty is refused 403 grant_invalid.
+    const withEmptyFloors = (g: Record<string, unknown>) => {
+      (g.streams as any[])[0].required_fields = [];
+      (g.streams as any[]).push({
+        name: "top_tracks",
+        instance_ids: ["spotify-account-a"],
+        fields: ["id", "title"],
+        required_fields: [],
+      });
+    };
+    const control = issue();
+    rewriteGrantJson(control.grant.grant_id, withEmptyFloors);
+    expect(tokens.resolveToken(control.accessToken).active).toBe(true);
+
+    const absent = issue();
+    rewriteGrantJson(absent.grant.grant_id, (g) => {
+      withEmptyFloors(g);
+      delete (g.streams as any[])[1].required_fields;
+    });
+    const context = expectRefusedEverywhere(
+      absent.accessToken,
+      absent.refreshToken,
+    );
+    expect(context.inactiveReason).toBe("grant_invalid");
+    const error = mapInactiveToError(context);
+    expect([error.status, error.code]).toEqual([403, "grant_invalid"]);
+  });
 });
 
 describe("legacy:AS-21/persisted-reader-rejects-unsupported-shape", () => {
