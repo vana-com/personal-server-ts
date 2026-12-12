@@ -9,7 +9,7 @@
     "coreLine": 1817,
     "coreText": "A backup restore or a failover through a path that the AS declares its mechanism detects MUST NOT make any enforcement point act on a history that omits an acknowledged terminal event.",
     "sourceDraft": "eg-slotsB (sonnet) at kit lane/conf-kitbatch-1211 40d1d3c55",
-    "reviewState": "packages/core/src/pdpp/history.ts:283-315,379-421; packages/core/src/pdpp/wp6-held-data-lifecycle.test.ts:1695-1727,1904-1920.",
+    "reviewState": "packages/core/src/pdpp/history.ts:314-350,379-434; packages/core/src/pdpp/wp6-held-data-lifecycle.test.ts:1695-1727,1904-1920.",
     "candidateDrafts": [],
     "note": "Set status to ready and fill statement only from a reviewed draft. sign.mts signs nothing else.",
     "filledBy": {
@@ -26,7 +26,7 @@
     "7.23-5"
   ],
   "signer": "<FILLED_BY sign.mts --signer>",
-  "statement": "The Personal Server's separate anchor supports detection of stale authorization history where the retained anchor can be compared with the stored history (packages/core/src/pdpp/history.ts:283-315,379-421). The cited product tests distinguish the sampled refusals and already-anchored answers and cover the named single-store case (packages/core/src/pdpp/wp6-held-data-lifecycle.test.ts:1695-1727,1904-1920). This does not claim detection of every rollback or a refusal at all enforcement points; measured responses are separate.",
+  "statement": "The Personal Server's separate anchor supports detection of stale authorization history where the retained anchor can be compared with the stored history (packages/core/src/pdpp/history.ts:314-350,379-434). The cited product tests distinguish the sampled refusals and already-anchored answers and cover the named single-store case (packages/core/src/pdpp/wp6-held-data-lifecycle.test.ts:1695-1727,1904-1920). This does not claim detection of every rollback or a refusal at all enforcement points; measured responses are separate.",
   "issuedAt": "<FILLED_BY sign.mts>",
   "expiresAt": "<FILLED_BY sign.mts>",
   "subjectSha256": "<FILLED_BY sign.mts>",

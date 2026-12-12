@@ -9,7 +9,7 @@
     "coreLine": 1017,
     "coreText": "The AS MAY replace or augment inline values with locally registered metadata, validated binding metadata, validated software-statement metadata, or trust-registry metadata.",
     "sourceDraft": "dalan conf-stmt-draft-1210a (dot) at kit 0cb1c44de",
-    "reviewState": "Pinned source: packages/core/src/pdpp/client-metadata.ts:101-132. Product unit tests: packages/core/src/pdpp/review.test.ts:241-279. No UI or trust-registry assessment.",
+    "reviewState": "Pinned source: packages/core/src/pdpp/client-metadata.ts:101-132. Product unit tests: packages/core/src/pdpp/review.test.ts:240-282. No UI or trust-registry assessment.",
     "candidateDrafts": [],
     "note": "Set status to ready and fill statement only from a reviewed draft. sign.mts signs nothing else.",
     "filledBy": {
@@ -27,7 +27,7 @@
     "6.1-1"
   ],
   "signer": "<FILLED_BY sign.mts --signer>",
-  "statement": "The requester model takes client display metadata from local registration first, then a verified client binding, then inline client display. If the chosen display has no usable name, it uses the client identifier (packages/core/src/pdpp/client-metadata.ts:101-132; precedence and name fallback tests at packages/core/src/pdpp/review.test.ts:241-279). This describes model selection, not browser display or verification by a trust registry; this build does not support software-statement metadata.",
+  "statement": "The requester model takes client display metadata from local registration first, then a verified client binding, then inline client display. If the chosen display has no usable name, it uses the client identifier (packages/core/src/pdpp/client-metadata.ts:101-132; precedence and name fallback tests at packages/core/src/pdpp/review.test.ts:240-282). This describes model selection, not browser display or verification by a trust registry; this build does not support software-statement metadata.",
   "issuedAt": "<FILLED_BY sign.mts>",
   "expiresAt": "<FILLED_BY sign.mts>",
   "subjectSha256": "<FILLED_BY sign.mts>",
