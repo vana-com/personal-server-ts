@@ -21,7 +21,7 @@
       "signature": "sign.mts --key: Ed25519 over statementPayload, base64"
     },
     "verdict": "DRAFT",
-    "formatNote": "A list of facts; each entry carries id, coreLine, text (the sentence signed), evidence and corroboration. Adding a fact is adding one entry; the signed statement is the entries' texts in list order. Exact field names and the fact ids await the after-Vana lead's format."
+    "formatNote": "A list of facts; each entry carries id, coreLine, text, evidence and corroboration, so adding a fact is adding one entry. Settled by the after-Vana lead (relayed 12-12): fact ids are a closed suite list; the signature must cover the structured data the reader acts on (fact ids, the claimed and notClaimed arrays, the deployment identity and the corroboration digests) through one canonical serialization, so 'statement' is a readable rendering only, not the signed payload. The exact payload and field names come with FORMAT.md."
   },
   "kind": "self-signed",
   "requirementIds": [],
@@ -55,11 +55,11 @@
         },
         "shardFile": "run/assessment.json; the hostTrace shard values are that file's sha256"
       },
-      "idStatus": "provisional until the suite defines its fact ids (after-Vana lead sets the format)"
+      "idStatus": "provisional: fact ids are a closed list the suite defines; an id the suite does not list is refused"
     },
     {
       "id": "claimed-roles",
-      "coreLine": null,
+      "coreLine": 2506,
       "text": "Claimed roles for this assessment: authorization-server, resource-server; not claimed: client, collection-runtime, conformance-report-publisher, data-holder, declaration-publisher, profile-publisher, registry-maintainer, source-declaration, specification-publisher.",
       "claimed": [
         "authorization-server",
@@ -76,9 +76,9 @@
         "source-declaration",
         "specification-publisher"
       ],
-      "evidence": "Core Section 9 roles: authorization-server, resource-server, client (pdpp packages/conformance-suite/src/requirements/catalog.ts:18). The target claims config.roles (personal-server-ts conformance/src/vana-ps-adapter.ts:546). On pairwf-12120613 the selected records are authorization-server 650 and resource-server 330; 380 records are not applicable on a role: basis (client 278, profile-publisher 38, source-declaration 29, conformance-report-publisher 17, collection-runtime 9, specification-publisher 4, registry-maintainer 3, declaration-publisher 1, data-holder 1). Readers: C2-2, C2-3, C8-4, C8-5 and the scope rows. Line supplied verbatim by n-signprep (~/.tmp/endgame/n-signprep-roles-fact-1212.txt), which drops its draft slot assessment-claimed-roles.json once this file carries it.",
+      "evidence": "Core Section 9 (2506: conformance claims reference this section; role sections at 2510 authorization server, 2575 resource server, 2616 client). The exact Core line awaits FORMAT.md. The target claims config.roles (personal-server-ts conformance/src/vana-ps-adapter.ts:546). On pairwf-12120613 the selected records are authorization-server 650 and resource-server 330; 380 records are not applicable on a role: basis (client 278, profile-publisher 38, source-declaration 29, conformance-report-publisher 17, collection-runtime 9, specification-publisher 4, registry-maintainer 3, declaration-publisher 1, data-holder 1). Readers: C2-2, C2-3, C8-4, C8-5 and the scope rows. Line supplied verbatim by n-signprep (~/.tmp/endgame/n-signprep-roles-fact-1212.txt), which drops its draft slot assessment-claimed-roles.json once this file carries it.",
       "corroboration": null,
-      "idStatus": "provisional until the suite defines its fact ids (after-Vana lead sets the format)"
+      "idStatus": "provisional: fact ids are a closed list the suite defines; an id the suite does not list is refused"
     }
   ],
   "signer": "<FILLED_BY sign.mts --signer>",
