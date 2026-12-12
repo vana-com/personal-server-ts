@@ -42,6 +42,7 @@ import { crashAfterRevocationMembers, crashRestartMember, evidenceWriteFaultMemb
 import { pendingActionWriteFaultMember } from "./vana-ps-pending-write-fault.ts";
 import { childWriteFault } from "./vana-ps-child-write-fault.ts";
 import { vanaDeclaredControls } from "./vana-ctlchan.ts";
+import { historyStorageMember } from "./vana-ps-history-devices.ts";
 import { vanaErasureEvidence } from "./vana-w3-tail2.ts";
 import { vanaOwnerHistory } from "./vana-w5-hist.ts";
 import { loadProseReadings } from "./vana-ps-readings.ts";
@@ -972,6 +973,7 @@ function fixtureFor(
     ...historyLossMembers(process, reestablishHistory),
     ...evidenceWriteFaultMember(process),
     ...pendingActionWriteFaultMember(process),
+    ...historyStorageMember(process),
     stageSingleUseCode: stageSingleUseCode(staging),
     stageAuthorizationCode: stageAuthorizationCode(staging),
   };
