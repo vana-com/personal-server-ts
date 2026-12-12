@@ -1,0 +1,34 @@
+{
+  "_slot": {
+    "recordId": "RS-30a",
+    "status": "ready",
+    "reason": "Drafted from product unit tests for record RS-30a: on a co-located server no product route stores a supported-shape grant without required_fields, so the missing-list part has no observable exchange. Every claim carries a file:line; second read pending. The maintainers' list entry in /home/tnunamak/.local/state/pdpp-conformance/lead/maintainers-list-1211.md asks the precedence of Core 1477 (401 unsupported_legacy_shape) over Core 2010-2012 (403 grant_invalid) for one stored grant without required_fields.",
+    "evidenceMethod": "exchange",
+    "role": "resource-server",
+    "level": "normative-statement",
+    "coreLine": 2609,
+    "coreText": "Validates each StreamGrant's explicit `required_fields` and its containment in `fields` before disclosure.",
+    "sourceDraft": "n-separated (builder, 12-12 01:2xZ) from the product unit tests n-rf403 confirmed",
+    "reviewState": "draft; second read pending. personal-server-ts fix/batch-1211-rf403 at d70007c726 (on integration 67b989a95; 60/60 pass on pco9): packages/core/src/pdpp/persisted-reader-fail-closed.test.ts:188 (a required_fields entry not in fields: refused 403 grant_invalid), :192-206 (a locked 0.1.0 grant whose one StreamGrant lacks required_fields beside a stream that has it: refused 403 grant_invalid), :210 (a 0.1.0-candidate or 0.2.0 grant whose floor is absent: 403 grant_invalid), :273 (two empty floors resolve; the same grant with one floor absent instead of empty is refused 403 grant_invalid: absent is not empty); packages/core/src/storage/pdpp-records/enforcement.test.ts:272 (inactive reason grant_invalid maps to HTTP 403 grant_invalid). Observed part (isolated control on a throwaway server, case 8.L2006b/rs-enforces-the-grant-context-from-the-answer): stored floors that are not an array, hold a non-string, repeat a field, or name a field the grant does not list are each refused 403 grant_invalid. A stored 0.1.0 grant with no required_fields on any StreamGrant is the pre-lock shape, refused 401 authorization_state.unsupported_legacy_shape by the persisted-state reader first (case 8.L2419a/co-located-reader-refuses-a-pre-lock-grant; driver ruling 12-12 ~01:10Z).",
+    "candidateDrafts": [],
+    "note": "Set status to ready and fill statement only from a reviewed draft. sign.mts signs nothing else.",
+    "filledBy": {
+      "signer": "sign.mts --signer (Tim's chosen signer name; never preset)",
+      "issuedAt": "sign.mts at signing time",
+      "expiresAt": "sign.mts --days after issuedAt",
+      "subjectSha256": "sign.mts: subjectSha256({party,artifactSha256,configSha256}) from --party-id, --artifact, --config-sha256",
+      "signature": "sign.mts --key: Ed25519 over statementPayload, base64"
+    },
+    "verdict": "DRAFT"
+  },
+  "kind": "self-signed",
+  "requirementIds": [
+    "RS-30a"
+  ],
+  "signer": "<FILLED_BY sign.mts --signer>",
+  "statement": "The part of this statement not observed by the case: Before serving data under a grant of a supported shape, the Personal Server's resource server refuses a grant any of whose StreamGrants lacks a required_fields member with HTTP 403 grant_invalid, and does not treat the absent member as an empty set: a locked 0.1.0 grant with one StreamGrant missing the member beside a stream that carries it is refused 403 grant_invalid (packages/core/src/pdpp/persisted-reader-fail-closed.test.ts:192-206 at d70007c726), as is a 0.1.0-candidate or 0.2.0 grant whose floor is absent (same file:210), while the same grant with an empty floor instead resolves (same file:273); the refusal reason maps to HTTP 403 grant_invalid on the read (packages/core/src/storage/pdpp-records/enforcement.test.ts:272). A 0.1.0 grant with no required_fields on any StreamGrant is not a supported shape: the persisted-state reader refuses it earlier with 401 authorization_state.unsupported_legacy_shape (Core 1477).",
+  "issuedAt": "<FILLED_BY sign.mts>",
+  "expiresAt": "<FILLED_BY sign.mts>",
+  "subjectSha256": "<FILLED_BY sign.mts>",
+  "signature": "<FILLED_BY sign.mts>"
+}

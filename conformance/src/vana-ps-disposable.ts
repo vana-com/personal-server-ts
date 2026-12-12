@@ -137,6 +137,9 @@ export const DISPOSABLE_OBSERVATION_CASES: ReadonlySet<string> = new Set([
   // grant document of another writer (vana-ps-resources-b6.ts, `answer`). The lifetime case waits out a bearer's own exp.
   "S10-token-security-5/separated-delayed-answers-expire-before-use",
   "8.L2006b/rs-enforces-the-grant-context-from-the-answer",
+  // A stored 0.1.0 grant with no required_fields on any stream, the pre-lock shape: the persisted-state reader's refusal
+  // (Core 1477), made in the stopped throwaway server's store (vana-ps-resources-b6.ts, `floor-absent`).
+  "8.L2419a/co-located-reader-refuses-a-pre-lock-grant",
   "8.1-4/rs-enforces-activity-and-kind-from-the-answer",
   "RS-11/separated-grant-major-is-independent-of-request-contract",
   // The same local-equivalent routes for the token-kind, version, binding and sparse-floor duties (suite
