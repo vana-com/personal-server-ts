@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import { parseProseReadings, type ProseReadings } from "@pdpp/conformance-suite";
 
 /**
@@ -18,4 +19,15 @@ export function loadProseReadings(path: string | undefined): ProseReadings | und
   } catch {
     return undefined;
   }
+}
+
+/** The reader's verdicts recorded in the kit, each bound by its digest to the exact words it read. */
+export const PROSE_READINGS_FILE = fileURLToPath(new URL("../reviews/prose-readings-lifesuite.json", import.meta.url));
+
+/**
+ * The readings a run uses: the file named by PDPP_CONFORMANCE_READINGS, else the kit's recorded file. A reading of words
+ * the product no longer serves does not decide (the suite compares digests), so the recorded file is safe as the default.
+ */
+export function runProseReadings(env: NodeJS.ProcessEnv = process.env): ProseReadings | undefined {
+  return loadProseReadings(env.PDPP_CONFORMANCE_READINGS ?? PROSE_READINGS_FILE);
 }

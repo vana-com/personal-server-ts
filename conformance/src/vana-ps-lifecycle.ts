@@ -45,7 +45,7 @@ import { vanaDeclaredControls } from "./vana-ctlchan.ts";
 import { historyStorageMember } from "./vana-ps-history-devices.ts";
 import { vanaErasureEvidence } from "./vana-w3-tail2.ts";
 import { vanaOwnerHistory } from "./vana-w5-hist.ts";
-import { loadProseReadings } from "./vana-ps-readings.ts";
+import { runProseReadings } from "./vana-ps-readings.ts";
 import { wholeStoreBackup, wholeStoreCopies } from "./vana-ps-whole-store.ts";
 import { inspectStoredCredentials, type StoredCredentialInspection } from "./vana-ps-token-storage.ts";
 
@@ -99,7 +99,7 @@ export function vanaLifecycleDeployment(
   open?: LifecycleDeployment["open"],
   declaredBuild?: LifecycleDeployment["declaredBuild"],
 ): LifecycleDeployment {
-  const readings = loadProseReadings(process.env.PDPP_CONFORMANCE_READINGS);
+  const readings = runProseReadings();
   const operationSurfaces = [
     "POST /pdpp/v1/grant-lifecycle",
     "POST /pdpp/v1/token/revoke",
@@ -124,7 +124,8 @@ export function vanaLifecycleDeployment(
     // never performs it, so `backup` and `stale-replica` stay out.
     detectedRestorePaths: DETECTED_RESTORE_PATHS,
     // A reader's verdicts on the product's published prose (recovery review, durability statement), from the JSON file
-    // named by PDPP_CONFORMANCE_READINGS. Each reading names its reader and the sha256 of the words it read.
+    // named by PDPP_CONFORMANCE_READINGS, else the kit's recorded conformance/reviews/prose-readings-lifesuite.json. Each
+    // reading names its reader and the sha256 of the words it read.
     ...(readings && { proseReadings: readings }),
     capabilities: {
       // The token endpoint serves the authorization-code and refresh grants only (grant_types_supported, and any other
@@ -314,7 +315,7 @@ function fixtureFor(
   let waitedMs = 0;
   /** The state directory the whole-directory copies sit beside; known once the server has been restarted for a copy. */
   let copiedState: string | undefined;
-  const fixtureReadings = loadProseReadings(globalThis.process.env.PDPP_CONFORMANCE_READINGS);
+  const fixtureReadings = runProseReadings(globalThis.process.env);
   /** client_secret_basic for the confidential client (RFC 6749 2.3.1: both parts form-urlencoded). */
   const basicFor = (clientId: string, secret: string) =>
     `Basic ${Buffer.from(`${encodeURIComponent(clientId)}:${encodeURIComponent(secret)}`).toString("base64")}`;
