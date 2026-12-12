@@ -639,6 +639,92 @@ describe("a registered connection outranks held data for the same source", () =>
   // What the owner deleted stays deleted when this device no longer
   // configures the method: the held connector then resolves to its canonical
   // source, not the one the deleted connections named.
+  // Deleting one connection stops only what it served: another connection
+  // of the same connector, still registered, keeps serving its data, before
+  // and after a restart.
+  it("keeps serving a connector's other connection after one is deleted", async () => {
+    const options = {
+      methods: ["youtube-browser"],
+      sourceOf: { "youtube-browser": "youtube" },
+    };
+    const first = await boot(ABC("youtube-browser"), options);
+    const owner = await registerTestConnection(
+      first.app,
+      first.devToken,
+      first.serverOwner!,
+      YOUTUBE,
+      "youtube-browser",
+    );
+    const [kept, removed] = [
+      "conn_123e4567-e89b-42d3-a456-426614174000",
+      "conn_223e4567-e89b-42d3-a456-426614174000",
+    ];
+    for (const connection of [kept, removed]) {
+      const registered = await first.app.request(
+        `/pdpp/connections/${connection}`,
+        {
+          method: "PUT",
+          headers: {
+            authorization: `Bearer ${owner}`,
+            "content-type": "application/json",
+          },
+          body: JSON.stringify({
+            source_id: YOUTUBE,
+            method_id: "youtube-browser",
+            label: connection,
+          }),
+        },
+      );
+      expect(registered.status, await registered.clone().text()).toBe(200);
+    }
+    for (const instance of [
+      legacyTestConnectionId(first.serverOwner!, YOUTUBE),
+      removed,
+    ]) {
+      const deleted = await first.app.request(
+        `/pdpp/connections/${encodeURIComponent(instance)}`,
+        { method: "DELETE", headers: { authorization: `Bearer ${owner}` } },
+      );
+      expect(deleted.status, await deleted.clone().text()).toBe(200);
+    }
+    const servedBy = async (context: ServerContext) => {
+      const minted = await mint(context, YOUTUBE);
+      expect(minted.status, await minted.clone().text()).toBe(200);
+      const { access_token } = (await minted.json()) as {
+        access_token: string;
+      };
+      const response = await read(
+        context,
+        access_token,
+        `?source=${encodeURIComponent(YOUTUBE)}&order=asc`,
+      );
+      expect(response.status, await response.clone().text()).toBe(200);
+      const body = (await response.json()) as {
+        data: { id: string; instance_id: string }[];
+      };
+      const { body: introspected } = await introspect(
+        context,
+        access_token,
+        access_token,
+      );
+      return {
+        rows: body.data.map((row) => `${row.instance_id}/${row.id}`),
+        bindings: (introspected.pdpp_instance_bindings ?? []).map(
+          (binding) => binding.instance_id,
+        ),
+      };
+    };
+    const expected = {
+      rows: ["a", "b", "c"].map((id) => `${kept}/${id}`),
+      bindings: [kept],
+    };
+    expect(await servedBy(first)).toEqual(expected);
+    contexts.splice(contexts.indexOf(first), 1);
+    await first.cleanup();
+    const context = await boot({}, { session: first.session, ...options });
+    expect(await servedBy(context)).toEqual(expected);
+  });
+
   it("does not resurrect deleted held data after a restart without the method", async () => {
     const first = await boot(ABC("youtube-browser"), {
       methods: ["youtube-browser"],
