@@ -211,13 +211,11 @@ async function exchangeEvidence(method: string, url: string, response: Response,
 
 /**
  * Core 274 at the product's ordinary producer path (the owner ingest route): a fresh append-only instance takes one
- * record, then a valid same-key record with different data. The producer's own answer to the second write is the
- * 4.2-2a evidence: a conflict is reported only when that answer marks the entry `append_only_conflict`.
- * For 4.2-2b the owner reads every route that could show the conflict, once before the differing write and once after:
- * the record, the stream's record list, the stream's changes from the beginning, and the owner lifecycle history. The
- * conflict is visible when a read answers 200 and carries the product's own conflict flag (`append_only_conflict`) or
- * the differing write's unique label; the key and the first write carry neither, so the read before must show none.
- * Every capture goes to the suite with the fixture, which decodes both verdicts itself.
+ * record, then a valid same-key record with different data. The kit hands over captures only, and the suite decodes
+ * both verdicts from them: the two writes as sent with the producer's answers (4.2-2a), and the owner's reads of every
+ * route that could show the conflict, just before the differing write and again just after it (4.2-2b): the record,
+ * the stream's record list, the stream's changes from the beginning, and the owner lifecycle history. Every read is
+ * handed over whatever it answered.
  */
 export function vanaAppendOnlyConflict(
   config: VanaOperatorConfig,
@@ -237,58 +235,39 @@ export function vanaAppendOnlyConflict(
       emitted_at: emittedAt,
       data: data(label),
     });
-    const first = await ingest(opened, envelope("original", "2026-01-01T00:00:00Z"), http);
+    const url = ingestUrl(opened.base, opened.stream);
+    const original = envelope("original", "2026-01-01T00:00:00Z");
+    const first = await ingest(opened, original, http);
     const firstBody = (await first.clone().json().catch(() => undefined)) as { results?: Json[] } | undefined;
     if (!first.ok || decisionOf(firstBody?.results?.[0]) !== "accepted") {
       return null;
     }
-    const differing = `different-${crypto.randomUUID()}`;
+    const firstWrite = await exchangeEvidence("POST", url, first, JSON.stringify([original]));
     const ownerReads = async () => {
-      const read = async (url: string, token: string) => {
-        const response = await http(url, { headers: { authorization: `Bearer ${token}` } });
-        return { url, response, body: await response.clone().text().catch(() => "") };
-      };
+      const read = async (target: string, token: string) =>
+        exchangeEvidence("GET", target, await http(target, { headers: { authorization: `Bearer ${token}` } }));
       const stream = `${opened.base}/v1/streams/${encodeURIComponent(opened.stream)}`;
-      const reads = [
+      return [
         await read(`${stream}/records/${encodeURIComponent(key)}`, opened.ownerToken),
         await read(`${stream}/records`, opened.ownerToken),
         await read(`${stream}/records?${new URLSearchParams({ changes_since: "beginning" })}`, opened.ownerToken),
         await read(`${opened.base}/pdpp/v1/owner/lifecycle/history`, config.ownerBootstrapToken),
       ];
-      const showing = reads.find(
-        ({ response, body }) =>
-          response.status === 200 && (body.includes("append_only_conflict") || body.includes(differing))
-      );
-      // The evidence is the read that showed the conflict, or the record read when none did.
-      const cited = showing ?? reads[0]!;
-      return {
-        shown: showing !== undefined,
-        record: await exchangeEvidence("GET", cited.url, cited.response),
-        all: await Promise.all(reads.map(({ url, response }) => exchangeEvidence("GET", url, response))),
-      };
     };
-    const answered = (one: Evidence | undefined, other: Evidence | undefined) =>
-      one?.response.status === 200 && other?.response.status === 200;
     const before = await ownerReads();
+    const differing = `different-${crypto.randomUUID()}`;
     const sent = envelope(differing, "2026-01-02T00:00:00Z");
-    const second = await ingest(opened, sent, http);
-    const secondBody = (await second.clone().json().catch(() => undefined)) as { results?: Json[] } | undefined;
-    const producer = await exchangeEvidence("POST", ingestUrl(opened.base, opened.stream), second, JSON.stringify([sent]));
+    const producer = await exchangeEvidence("POST", url, await ingest(opened, sent, http), JSON.stringify([sent]));
     const after = await ownerReads();
     return {
-      producerReportedConflict: second.ok && decisionOf(secondBody?.results?.[0]) === "conflict",
-      ownerBefore: before.shown,
-      ownerAfter: after.shown,
-      exchanges: {
-        producer,
-        ownerBefore: before.record,
-        ownerAfter: after.record,
-        // Only the routes that answered the owner both times: a route that refuses the owner shows the owner nothing.
-        ownerReadsBefore: before.all.filter((read, index) => answered(read, after.all[index])),
-        ownerReadsAfter: after.all.filter((read, index) => answered(before.all[index], read)),
+      exchanges: { first: firstWrite, producer, ownerReadsBefore: before, ownerReadsAfter: after },
+      fixture: {
+        instanceId: opened.instance,
+        stream: opened.stream,
+        key,
+        first: data("original"),
+        differing: data(differing),
       },
-      fixture: { instanceId: opened.instance, key, first: data("original"), differing: data(differing) },
-      conflictMarks: ["append_only_conflict"],
     };
   };
 }
