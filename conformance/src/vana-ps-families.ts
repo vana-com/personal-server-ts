@@ -45,7 +45,7 @@ import {
 } from "@pdpp/conformance-suite";
 import { mintOwnerToken, requireOwnerToken } from "./vana-ps-owner.ts";
 import type { LockedField, OwnerPage, OwnerScope, PageReview, ReviewAssets } from "./vana-ps-page.ts";
-import { semanticReviewOf } from "./vana-page-readings.ts";
+import { semanticReviewOf, withRecipientReading } from "./vana-page-readings.ts";
 import { accessModeOf, earlierDeclarationLabels, otherDisclosureWording, presentationFromPage, termsFromPage, VANA_DISCLOSURE_TEMPLATE } from "./vana-ps-page-read.ts";
 import { type OwnerChoices, ownerChoiceBody, ownerChoiceQuery } from "./vana-ps-adapter.ts";
 import { type VanaIdentityClients, vanaIdentityClientFor } from "./vana-registry-identity.ts";
@@ -1111,12 +1111,13 @@ function ownerReviewOrReturn(
       shown: { ...terms, ...fromPage },
       revision: digest,
       renderedHtml: shownByPage.html,
-      // AS-56c: an independent reading of the exact restriction text, looked up in the record (vana-recipient-review.ts); no
-      // reading recorded for this text means no semanticReview, and the case stays Not run.
-      ...(recipientReading ? { semanticReview: { independentRecipient: recipientReading } } : {}),
       ...assetTraceOf(pageReview, shownByPage.assets),
-      // Readings of the captured page made by a separate reader, found by the exact section text (vana-page-readings.ts).
-      ...((reading) => (reading ? { semanticReview: reading } : {}))(semanticReviewOf(shownByPage.html, terms.requesterLabel)),
+      // Readings of the captured page made by a separate reader: the page's sections, found by their exact text
+      // (vana-page-readings.ts), and AS-56c's restriction text (vana-recipient-review.ts). A reading not recorded for the
+      // captured text is absent, and the records that need it stay Not run. Both kinds go into the one semanticReview.
+      ...((reading) => (reading ? { semanticReview: reading } : {}))(
+        withRecipientReading(semanticReviewOf(shownByPage.html, terms.requesterLabel), recipientReading)
+      ),
       // The mode is the page's own words; the page's prose is not tagged with a language beyond the document's.
       displayedAccessMode: { language: null, mode: accessModeOf(shownByPage.observed.accessMode) },
       // The owner's consent-record route for this approval's grant: by the grant the callback named, else the one the owner's
