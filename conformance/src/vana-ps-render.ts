@@ -17,6 +17,7 @@ import { SELECTION_FIXTURE } from "@pdpp/conformance-suite";
 import type { LogoHostRecorder } from "./vana-creg3-logo.ts";
 import type { PageReview } from "./vana-ps-page.ts";
 import { vanaSelectionDeclaration } from "./vana-ps-selection.ts";
+import { rememberPublished } from "./vana-ps-published-declarations.ts";
 
 type Json = Record<string, unknown>;
 type RenderedField = NonNullable<Awaited<ReturnType<NonNullable<SelectionFixture["renderInert"]>>>>[number];
@@ -370,7 +371,9 @@ export function declarationPublisher(deps: Pick<RenderDeps, "baseUrl" | "http" |
         redirect: "error",
       });
       const answer = (await response.json().catch(() => undefined)) as Json | undefined;
-      return response.status === 200 && answer !== undefined && answer.version === document.declaration_version && typeof answer.digest === "string";
+      const accepted = response.status === 200 && answer !== undefined && answer.version === document.declaration_version && typeof answer.digest === "string";
+      if (accepted) rememberPublished(document);
+      return accepted;
     } catch {
       return false;
     }

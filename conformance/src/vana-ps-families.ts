@@ -74,6 +74,7 @@ import { vanaRenderHooks } from "./vana-ps-render.ts";
 import { associatedRecipientText, recordedRecipientReading } from "./vana-recipient-review.ts";
 
 import { vanaStoreCompleteness } from "./vana-ps-store-completeness.ts";
+import { publishedDeclaration } from "./vana-ps-published-declarations.ts";
 
 export interface VanaFamilyConfig {
   /**
@@ -1647,7 +1648,9 @@ function authorizationFamily(
       await Promise.resolve();
       const declaration = vanaSelectionDeclaration();
       const own = declaration.source as { id?: unknown };
-      return source === own.id && revision === declaration.declaration_version ? declaration : null;
+      if (source === own.id && revision === declaration.declaration_version) return declaration;
+      // A later revision the kit published for the source (a restore, a control's change): its own copy.
+      return publishedDeclaration(source, revision) ?? null;
     },
   };
   const authorizationEndpoint = `${config.baseUrl}/pdpp/v1/authorize`;

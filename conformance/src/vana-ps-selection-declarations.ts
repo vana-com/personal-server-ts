@@ -4,6 +4,7 @@
 import type { AuthorizationControls, SelectionFixture } from "@pdpp/conformance-suite";
 import { SELECTION_FIXTURE as FIXTURE, stop } from "@pdpp/conformance-suite";
 import { freshVersion } from "./vana-ps-decl-ops.ts";
+import { rememberPublished } from "./vana-ps-published-declarations.ts";
 import { vanaSelectionDeclaration } from "./vana-ps-selection.ts";
 
 type Json = Record<string, unknown>;
@@ -73,7 +74,9 @@ export function vanaSelectionDeclarationHooks(config: SelectionDeclarationConfig
         redirect: "error",
       });
       if (response.status !== 200) return undefined;
-      return object(await response.json());
+      const answer = object(await response.json());
+      if (answer?.version === document.declaration_version) rememberPublished(document);
+      return answer;
     } catch {
       return undefined;
     }
