@@ -1406,8 +1406,9 @@ type SessionSources = Map<string, SessionRecord>;
 /**
  * RFC 7662 observation through the server's co-located introspection route. The owner's token is scoped to one source
  * and the server answers a token of another source "inactive", so the token under test is asked about with the owner's
- * token of its own source: the deployment's source first, then each source this run opened a session for. The first
- * active answer is the token's; when no source's token finds it active, the deployment's source's answer stands.
+ * token of its own source: the deployment's source first, then each source this run opened a session for or pushed a
+ * request for through Account entry (where Account's page, not this run, opens the session). The first active answer is
+ * the token's; when no source's token finds it active, the deployment's source's answer stands.
  */
 function introspector(config: VanaFamilyConfig, http: Fetch, sessions: SessionSources) {
   const url = `${config.baseUrl}/pdpp/v1/introspect`;
@@ -1430,7 +1431,7 @@ function introspector(config: VanaFamilyConfig, http: Fetch, sessions: SessionSo
     if (object(first).active === true) {
       return first;
     }
-    const others = new Set([...sessions.values()].map(({ source }) => source));
+    const others = new Set([...[...sessions.values()], ...accountEntries.values()].map(({ source }) => source));
     others.delete(config.sourceId);
     for (const sourceId of others) {
       // biome-ignore lint/performance/noAwaitInLoops: the next source is asked only when this one's token finds the token inactive
