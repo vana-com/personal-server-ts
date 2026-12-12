@@ -783,12 +783,18 @@ export class OwnerPage {
    * Open the owner's page for a request the client already pushed to Account (its `request_uri`), without pushing again.
    * `parameters` needs only the request's client_id and redirect_uri.
    */
-  openPushed(requestUri: string, parameters: Json, choice?: AuthorizationOwnerChoice): Promise<PageOutcome> {
+  openPushed(
+    requestUri: string,
+    parameters: Json,
+    choice?: AuthorizationOwnerChoice,
+    returnToApp = false,
+    lockedIsOutcome = false
+  ): Promise<PageOutcome> {
     const { client_id: clientId, redirect_uri: redirectUri } = parameters;
     if (typeof clientId !== "string" || typeof redirectUri !== "string") {
       return Promise.resolve({ kind: "unreachable", reason: "the pushed request names no client_id and redirect_uri" });
     }
-    return this.#openAt(parameters, { client_id: clientId, redirect_uri: redirectUri }, requestUri, choice, false, false, false);
+    return this.#openAt(parameters, { client_id: clientId, redirect_uri: redirectUri }, requestUri, choice, returnToApp, lockedIsOutcome, false);
   }
 
   async #openAt(

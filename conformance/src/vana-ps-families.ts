@@ -989,6 +989,28 @@ function ownerReview(
 }
 
 /**
+ * Account entry: the request each client push left at Account, by the location Account sent the client's browser to
+ * (absolute URL). The owner's step for it is on Account's page for that same request_uri, never on the server's JSON
+ * owner route: a choice the page cannot make is not run.
+ */
+const accountEntries = new Map<string, { readonly requestUri: string; readonly parameters: Json; readonly source: string }>();
+
+/** The source the pushed request's one authorization detail names. */
+function pushedSource(pushed: URLSearchParams): string | undefined {
+  try {
+    const details: unknown = JSON.parse(pushed.get("authorization_details") ?? "null");
+    return Array.isArray(details) ? text(object(object(details[0]).source).id) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Account entry: the owner's step could not be made on Account's page, so the record is not run. */
+function noAccountRoute(reason: string): never {
+  throw stop.control("owner-review.account-page", `The owner's step on Account's page for the client's own pushed request (${reason})`);
+}
+
+/**
  * The same review, and, when the owner's page shows no review but offers "Return to the app", the callback the client's
  * browser lands on if it takes it (a Response: the client's terminal answer). `followRefusal` asks for that.
  */
@@ -999,14 +1021,17 @@ function ownerReviewOrReturn(
   lockedIsOutcome = false,
   routeWhenNotOffered = false
 ) {
-  const json = jsonOwnerReview(config, http, sessions);
+  const jsonRoute = jsonOwnerReview(config, http, sessions);
   return async (
     location: string,
     choice: AuthorizationOwnerChoice | undefined,
     followRefusal: boolean
   ): Promise<AuthorizationReview | Response | null> => {
-    const entrySession = sessionOf(new URL(location));
-    const opened = sessions.get(entrySession);
+    const entry = accountEntries.get(location);
+    // Account entry has no JSON owner route to fall back to: the owner's step is Account's page or nothing.
+    const json: typeof jsonRoute = entry ? async () => noAccountRoute("the page could not carry it") : jsonRoute;
+    const entrySession = entry ? `account:${entry.requestUri}` : sessionOf(new URL(location));
+    const opened = entry ? { parameters: entry.parameters, source: entry.source } : sessions.get(entrySession);
     /**
      * A client's browser that the server's refusal stopped on Account's review step has one way on: the page's own "Return
      * to the app" sends /deny for the session, and the deny's redirect is the client's callback. This makes that same
@@ -1032,14 +1057,22 @@ function ownerReviewOrReturn(
     // The page has no control for a retention the owner proposes or an instance the owner picks: those choices are made
     // on the server's owner route.
     if (!(page && opened) || retentionOf(choice) !== undefined || conditionOf(choice) !== undefined || instancePicksOf(choice) !== undefined) {
+      if (entry) {
+        noAccountRoute(page ? "the page has no control for a proposed retention, a condition or an instance pick" : "no Account page is configured for this run");
+      }
       if (!followRefusal) {
         return json(location, choice);
       }
       // No page to click on: the same deny the page's "Return to the app" sends, made without the page.
       return json(location, choice).catch(denyRefused);
     }
-    const outcome = await page.open(opened.parameters, choice, followRefusal, lockedIsOutcome, routeWhenNotOffered);
+    const outcome = entry
+      ? await page.openPushed(entry.requestUri, entry.parameters, choice, followRefusal, lockedIsOutcome)
+      : await page.open(opened.parameters, choice, followRefusal, lockedIsOutcome, routeWhenNotOffered);
     if (outcome.kind === "unreachable") {
+      if (entry && outcome.returned === undefined) {
+        noAccountRoute(outcome.reason);
+      }
       if (outcome.returned !== undefined) {
         page.note({ path: "page", entrySession, decision: `the page showed no review and "Return to the app" sent the browser to the app (${outcome.reason})` });
         return new Response(null, { status: 302, headers: { location: outcome.returned } });
@@ -1179,8 +1212,8 @@ function ownerReviewOrReturn(
           }
           // Only when that route cannot be reached is the owner's decision the page's own deny control, on a fresh page
           // session for the same request.
-          const again = await page.open(opened.parameters, choice);
-          if (again.kind === "review") {
+          const again = entry ? undefined : await page.open(opened.parameters, choice);
+          if (again?.kind === "review") {
             const denied = await again.review.decide("decline");
             if (denied.kind === "redirect") {
               page.note({ path: "page", entrySession, decision: "deny: the page offers no approval of zero streams" });
@@ -1693,10 +1726,16 @@ function authorizationFamily(
     const location = direct.headers.get("location");
     const toSignIn =
       direct.status >= 300 && direct.status < 400 && location !== null && new URL(location, request.url).pathname === "/login";
-    if (!(toSignIn && pushed && pushed.get("client_id") === query.get("client_id"))) {
+    const requestUri = query.get("request_uri");
+    if (!(toSignIn && location && requestUri && pushed && pushed.get("client_id") === query.get("client_id"))) {
       return direct;
     }
-    return await openOwnerSession(config, http, sessions, new Request(`${authorizationEndpoint}?${pushed.toString()}`));
+    // Account's own answer goes back to the client unchanged; the owner's step for this request_uri is Account's page.
+    const parameters: Json = Object.fromEntries(pushed);
+    const entry = { requestUri, parameters, source: pushedSource(pushed) ?? config.sourceId };
+    accountEntries.set(location, entry);
+    accountEntries.set(new URL(location, request.url).href, entry);
+    return direct;
   };
   return {
     kind: "authorization",
