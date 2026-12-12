@@ -3,8 +3,10 @@
 //
 // The Personal Server's processing-profile inventory (Core 1144-1146, 1486-1497, 2682): the processing permissions
 // its authorization server can put in a grant, and so the processing authority it can issue. It is empty. The suite
-// compares this inventory with the advertisement it observes in the server's metadata, and reports the C7 processing
-// procedures Not applicable on it only with a reviewed finding (section9-scenarios.ts procedureOutcome).
+// does not compare this inventory with the server's live metadata: it records the source text and its SHA-256 as the
+// claim, and reports the C7 processing procedures Not applicable on it only with a reviewed finding
+// (section9-scenarios.ts procedureOutcome). The test beside this file fails when the cited product source stops saying
+// what the source text says; the reviewer's finding carries the run's observed pdpp_processing_permissions_supported.
 //
 // Where the product settles it, in packages/ at the commit named in the source:
 // - The supported set is the empty list (packages/core/src/pdpp/public-validation.ts:61-69).
