@@ -44,8 +44,12 @@ export function createOperatorLog(now: () => number = Date.now): OperatorLog {
 }
 
 /** The throwaway servers the launcher has open, by the origin a family reaches them at. */
+import type { OutboundTrace } from "./vana-ps-clock-process.ts";
+
 export interface DisposableHandle {
   readonly operatorLog: OperatorLog;
+  /** Present when the launcher traced the server's outbound connections from outside the process. */
+  readonly outbound?: OutboundTrace;
   /** Stop the server, let `whileStopped` change its data directory, start it (the launcher's own restart). */
   readonly restart: (whileStopped?: (stateDir: string) => Promise<void>) => Promise<void>;
   /** The server's own recording proxy: what each request was and what the server answered. */
