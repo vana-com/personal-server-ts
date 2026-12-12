@@ -8,7 +8,8 @@ import type { DeclaredInapplicability } from "@pdpp/conformance-suite";
 
 type Evidence = DeclaredInapplicability["evidence"];
 
-const PS = "personal-server-ts (fe4271e1a)";
+// Product lines are those of the packages tree pinned in vana-ps-inapplicable.ts, which guards these rows with its own.
+const PS = "personal-server-ts, the packages tree pinned in conformance/src/vana-ps-inapplicable.ts,";
 
 const ROW = (recordId: string, coreLine: number, condition: string, evidence: Evidence): DeclaredInapplicability =>
   ({ recordId, condition: { coreLine, condition }, evidence });
@@ -21,12 +22,12 @@ const BLOB_DIRECT_ONLY: Evidence = [
       "The 302 duties (Location to a signed URL, Cache-Control: no-store) bind only a resource server that answers a blob fetch with a redirect; a direct response has its own duties.",
   },
   {
-    source: `${PS} packages/core/src/pdpp-http/pdpp-blobs.ts:471`,
+    source: `${PS} packages/core/src/pdpp-http/pdpp-blobs.ts:474`,
     observation:
       "The one blob route answers `c.body(body, 200, headers)`; the file has no other response path (no 302 or Location anywhere in it).",
   },
   {
-    source: `${PS} packages/core/src/pdpp-http/pdpp-blobs.ts:478-484`,
+    source: `${PS} packages/core/src/pdpp-http/pdpp-blobs.ts:481-487`,
     observation:
       "placeholderSignedBlobRedirectTarget is documented as not wired into any route, and has no other caller under packages/.",
   },
@@ -40,14 +41,9 @@ const NO_OWNER_FILTERS: Evidence = [
       "Owner-token current-capability reads MAY use filter[...]; a resource server that accepts none owes none of the filter duties.",
   },
   {
-    source: `${PS} packages/core/src/api/pdpp-record-query.ts:3-13,54-66`,
+    source: `${PS} packages/core/src/api/pdpp-record-query.ts:3-21,55-67`,
     observation:
       "The sole record-query parser allows only limit, order, cursor, fields, changes_since, source (and owner `view`/expand); any `filter[...]` key is refused 400 `invalid_request` (Unsupported query parameter), for list and get alike.",
-  },
-  {
-    source: `${PS} packages/core/src/pdpp-http/pdpp-records.ts:1320-1326,1337`,
-    observation:
-      "The owner metadata branch states the RS implements no owner range filter or expansion and answers query: {}.",
   },
 ];
 

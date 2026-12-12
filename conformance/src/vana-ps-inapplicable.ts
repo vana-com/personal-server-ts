@@ -17,6 +17,8 @@
 //   cases decide no record, so no declaration reaches them.
 
 import type { DeclaredInapplicability } from "@pdpp/conformance-suite";
+import { vanaF32Inapplicable } from "./vana-fan-f32.ts";
+import { vanaP3Inapplicable } from "./vana-p3-inapplicable.ts";
 
 type Evidence = DeclaredInapplicability["evidence"];
 
@@ -25,7 +27,7 @@ type Evidence = DeclaredInapplicability["evidence"];
  * applies them only to a build with this exact tree, so a change under `packages/` turns them off and a commit that
  * changes only the conformance kit does not.
  */
-export const INAPPLICABILITY_EVIDENCE_PACKAGES_TREE = "56d2d1fe84d738006db75a0b4e172a57389fd258";
+export const INAPPLICABILITY_EVIDENCE_PACKAGES_TREE = "06230dda98cc77c1ed5c72a6e14cf8b7cc40b94a";
 
 const PS = `personal-server-ts packages tree ${INAPPLICABILITY_EVIDENCE_PACKAGES_TREE.slice(0, 12)}`;
 
@@ -106,7 +108,7 @@ const NO_DECLARATION_RETRIEVAL: Evidence = [
       "The only runtime route, POST /pdpp/declarations, takes the declaration document in the operator-authenticated request body; it takes no pointer and fetches nothing.",
   },
   {
-    source: `${PS} packages/core/src/pdpp/declaration.ts:1406`,
+    source: `${PS} packages/core/src/pdpp/declaration.ts:1424`,
     observation:
       "retrieveDeclaration is library code: nothing under packages/server/src or packages/lite/src calls it (see STATIC_ROW_ABSENCES).",
   },
@@ -223,6 +225,13 @@ export const STATIC_ROW_ABSENCES: readonly StaticRowAbsence[] = [
 ];
 
 /**
+ * Every static "does not apply" row the kit declares: this module's, slice f32's and packet P3's. All cite lines of the
+ * one pinned tree, and all pass through the same check (scripts/repin-static-rows.mjs) and the same gate below, so no
+ * row applies on a build whose cited lines it has not been read against.
+ */
+export const vanaStaticRows: readonly DeclaredInapplicability[] = [...vanaInapplicable, ...vanaF32Inapplicable, ...vanaP3Inapplicable];
+
+/**
  * Rows whose cited product file changed since an earlier pin. `scripts/repin-static-rows.mjs` writes this list when it
  * moves the pin: the rows that still hold keep their force on the new tree, and these stay out of the run until a person
  * re-reads the changed file, fixes the row and removes its id here. One stale row must not switch off the others.
@@ -240,7 +249,7 @@ export function vanaInapplicableFor(
   builtPackagesTree: string | undefined,
   holding?: string
 ): readonly DeclaredInapplicability[] {
-  const unheld = vanaInapplicable.filter(({ recordId }) => !HELD_BACK_ROW_IDS.includes(recordId));
+  const unheld = vanaStaticRows.filter(({ recordId }) => !HELD_BACK_ROW_IDS.includes(recordId));
   if (!builtPackagesTree) return [];
   if (builtPackagesTree === INAPPLICABILITY_EVIDENCE_PACKAGES_TREE) return unheld;
   const [tree, ids = ""] = (holding ?? "").trim().split(/\s+/);

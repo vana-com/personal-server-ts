@@ -5,7 +5,8 @@
 // them are Not applicable rather than Not run. Each row names the record, the Core line and condition the suite
 // planned for it, and two kinds of source: the Core line that makes the duty conditional, and the product code that
 // shows Vana does not have the thing. A declaration fills only a record no case observed (suite declared-outcomes.ts).
-// Product line numbers are those of the with-fixes checkout named in PS.
+// Product line numbers are those of the packages tree pinned in vana-ps-inapplicable.ts, which guards these rows
+// with its own (scripts/repin-static-rows.mjs).
 //
 // What is NOT declared here, and why (each checked against the code, not the PICS worksheet):
 //   confidential clients (P4-6 and the AS-25 / P4-2 / P4-8 / P4-9 / S10-revocation-12 records)
@@ -24,7 +25,7 @@ import type { DeclaredInapplicability } from "@pdpp/conformance-suite";
 
 type Evidence = DeclaredInapplicability["evidence"];
 
-const PS = "personal-server-ts (0cb1c44de, with the conformance fixes)";
+const PS = "personal-server-ts, the packages tree pinned in conformance/src/vana-ps-inapplicable.ts,";
 const TARGET = "conformance/vana-personal-server.target.json";
 
 /** Core 416: a record MAY carry an `evidence` member; v0.1 defines no evidence type. */
@@ -35,7 +36,7 @@ const NO_RECORD_EVIDENCE: Evidence = [
       "A served record MAY carry an `evidence` member; the evidence duties of 4.7 bind a resource server that delivers evidence items.",
   },
   {
-    source: `${PS} packages/core/src/api/pdpp-records-list.ts:130-175`,
+    source: `${PS} packages/core/src/api/pdpp-records-list.ts:137-182`,
     observation:
       "servedRecordJson builds every served record: identity, `data`, `emitted_at` for an owner, and owner-only preview labels. It has no `evidence` member, and it is the only place under packages/ that builds an object of `object: \"record\"` for a response (line 139).",
   },
@@ -55,7 +56,7 @@ const NO_PROVIDER_ACTIONS: Evidence = [
       "The action-permission duties arise only for an operation that needs both a PDPP data grant and a provider action permission, or that returns an action receipt or response.",
   },
   {
-    source: `${PS} packages/core/src/pdpp-http/pdpp-auth.ts:615-622`,
+    source: `${PS} packages/core/src/pdpp-http/pdpp-auth.ts:638-645`,
     observation:
       "authorization_details_types_supported lists the data-access types and the grant-lifecycle type only; no action permission type is advertised or accepted (an unsupported type is refused: core/src/pdpp/public-validation.ts:405-416).",
   },
@@ -75,12 +76,12 @@ const ONE_GRANT_PER_CREDENTIAL: Evidence = [
       "The duties for a credential that covers several grants arise only when a companion binding defines such a credential.",
   },
   {
-    source: `${PS} packages/core/src/pdpp/tokens.ts:387-408`,
+    source: `${PS} packages/core/src/pdpp/tokens.ts:393-414`,
     observation:
       "Each access token is issued with one `grantId` (line 401) and each refresh family is created for one grant (createRefreshFamily(grant.grant_id), line 387); no token row names a second grant.",
   },
   {
-    source: `${PS} packages/core/src/pdpp/tokens.ts:501-521`,
+    source: `${PS} packages/core/src/pdpp/tokens.ts:515-535`,
     observation:
       "resolveToken looks up the one grant the token record names and returns that single grant as the token's context; introspection (line 615) answers with that one grant_id.",
   },
@@ -99,16 +100,16 @@ const TOKENS_ALWAYS_EXPIRE: Evidence = [
       "`expires_in` and `exp` are omitted only for a token that has no expiration; the duty binds an AS that issues such a token.",
   },
   {
-    source: `${PS} packages/core/src/pdpp/tokens.ts:394-408,438-441`,
+    source: `${PS} packages/core/src/pdpp/tokens.ts:400-414,444-447`,
     observation:
       "A client token is issued with expiresAt = the access lifetime (default one hour, line 46) or the earlier grant expiry; expires_in is derived from that persisted expiry, always at least 1.",
   },
   {
-    source: `${PS} packages/core/src/pdpp/tokens.ts:656-672`,
+    source: `${PS} packages/core/src/pdpp/tokens.ts:670-686`,
     observation: "An owner token is issued with expiresAt = now + ttl. These two methods are the only token issuers (issueAccessToken, auth-state.ts:1899, has no other non-test caller).",
   },
   {
-    source: `${PS} packages/core/src/pdpp/tokens.ts:578-580`,
+    source: `${PS} packages/core/src/pdpp/tokens.ts:592-594`,
     observation: "Introspection adds `exp` from the token's persisted expiry, which every issued token has.",
   },
   { source: TARGET, observation: "The worksheet answers `non-expiring-tokens` No (source: explicit); this corroborates, it is not the evidence." },
@@ -122,12 +123,12 @@ const NO_SIGNED_BLOB_REDIRECT: Evidence = [
       "A signed URL exists only when the resource server answers a blob read with a redirect (HTTP 302); the expiry duties of 2376 arise only for a resource server that does so.",
   },
   {
-    source: `${PS} packages/core/src/pdpp-http/pdpp-blobs.ts:401-471`,
+    source: `${PS} packages/core/src/pdpp-http/pdpp-blobs.ts:403-473`,
     observation:
       "The only blob read route (app.get(\"/:blobId\")) answers 200 with the bytes streamed in the response; the file has no redirect response, so no serving path issues a signed URL.",
   },
   {
-    source: `${PS} packages/core/src/pdpp-http/pdpp-blobs.ts:477-484`,
+    source: `${PS} packages/core/src/pdpp-http/pdpp-blobs.ts:479-486`,
     observation:
       "placeholderSignedBlobRedirectTarget is documented as not a real signed-URL service and \"not wired into any route\".",
   },
@@ -142,12 +143,12 @@ const OPAQUE_TOKENS_ONLY: Evidence = [
       "The limit on self-contained JWTs (they MUST NOT be the sole revocation mechanism) binds a deployment whose tokens are self-contained; an opaque token carries nothing the RS could trust without asking.",
   },
   {
-    source: `${PS} packages/core/src/pdpp/tokens.ts:390,432,656`,
+    source: `${PS} packages/core/src/pdpp/tokens.ts:396,438,670`,
     observation:
       "Every token is minted by newOpaqueToken (prefixes pdpp_at, pdpp_rt, pdpp_ot): random strings with no claims. No source under packages/core/src or packages/server/src signs, decodes or reads a JWT.",
   },
   {
-    source: `${PS} packages/core/src/pdpp/tokens.ts:458-520`,
+    source: `${PS} packages/core/src/pdpp/tokens.ts:464-534`,
     observation:
       "Each resolution reads the token's row and the grant's current state from the store, so revocation is checked on every read, never inferred from the token's own content.",
   },
@@ -161,7 +162,7 @@ const NO_LIVE_PASSTHROUGH: Evidence = [
       "The upstream-grant bound applies only when the personal server does not hold a copy and reads from the platform to fulfill a downstream request.",
   },
   {
-    source: `${PS} packages/core/src/api/pdpp-records-list.ts:203-260`,
+    source: `${PS} packages/core/src/api/pdpp-records-list.ts:210-267`,
     observation:
       "localRecordPage answers a record read from the authorized stored instances only (\"Only authorized connection ids enter the query\"); the record, list and blob routes make no outbound request to a platform (no fetch call in api/pdpp-records-list.ts, pdpp-http/pdpp-blobs.ts or server/src/routes/pdpp-records.ts).",
   },
@@ -194,12 +195,12 @@ const NO_SECURITY_ENDING: Evidence = [
       "\"The AS MAY also end a grant for a security reason\": the owner-surface duties of 1572 (show that the grant ended and why, offer the disposition) arise once the AS does so.",
   },
   {
-    source: `${PS} packages/core/src/pdpp/lifecycle.ts:1297-1317`,
+    source: `${PS} packages/core/src/pdpp/lifecycle.ts:1502-1522`,
     observation:
       "securityRevoke is the only code that ends a grant with reason \"security\". Its only caller under packages/ is a unit test (pdpp/wp6-held-data-lifecycle.test.ts:980); no route, job or timer calls it.",
   },
   {
-    source: `${PS} packages/core/src/pdpp-http/pdpp-auth.ts:2461-2483`,
+    source: `${PS} packages/core/src/pdpp-http/pdpp-auth.ts:2533-2555`,
     observation:
       "The owner ending route accepts the actions revoke, narrowing and disconnect_client only; each is the owner's own request. Refresh-token reuse burns the family and its tokens but is recorded as \"a credential event, not a grant ending\" (pdpp/auth-state.ts:2078). Client revocation, owner erasure and expiry are separate endings with their own Core rows.",
   },
@@ -217,7 +218,7 @@ const CO_LOCATED_AS_RS: Evidence = [
     observation: "The duty to authenticate the RS at the RFC 7662 introspection endpoint binds a separated AS and RS.",
   },
   {
-    source: `${PS} packages/server/src/pdpp/records-bootstrap.ts:809 and packages/server/src/pdpp/bootstrap.ts:321`,
+    source: `${PS} packages/server/src/pdpp/records-bootstrap.ts:809 and packages/server/src/pdpp/bootstrap.ts:320`,
     observation:
       "The resource server resolves a presented token in process (pdppAuth.tokens.resolveToken(accessToken)); it makes no introspection request to an authorization server. The AS and RS are one server on one store.",
   },
@@ -231,7 +232,7 @@ const NO_FRESHNESS_ATTACHED: Evidence = [
     observation: "\"When it attaches `freshness`\": the duties on its entries bind an RS that attaches the member.",
   },
   {
-    source: `${PS} packages/core/src/pdpp-http/pdpp-records.ts:849-867`,
+    source: `${PS} packages/core/src/pdpp-http/pdpp-records.ts:886-904`,
     observation:
       "The records list response is built as { object, has_more, next_cursor?, next_changes_since?, data } and no `freshness` member is added; no non-test file under packages/core/src/pdpp-http or packages/server/src/routes sets one. This is the route a client token reads.",
   },

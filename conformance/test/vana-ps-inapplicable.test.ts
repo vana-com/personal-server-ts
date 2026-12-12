@@ -9,13 +9,14 @@ import {
   INAPPLICABILITY_EVIDENCE_PACKAGES_TREE,
   vanaInapplicable,
   vanaInapplicableFor,
+  vanaStaticRows,
 } from "../src/vana-ps-inapplicable.ts";
 
 test("static evidence applies only to the packages tree it actually describes", () => {
   assert.ok(vanaInapplicableFor(INAPPLICABILITY_EVIDENCE_PACKAGES_TREE).length > 0);
   assert.deepEqual(
     vanaInapplicableFor(INAPPLICABILITY_EVIDENCE_PACKAGES_TREE),
-    vanaInapplicable.filter(({ recordId }) => !HELD_BACK_ROW_IDS.includes(recordId))
+    vanaStaticRows.filter(({ recordId }) => !HELD_BACK_ROW_IDS.includes(recordId))
   );
   for (const candidate of [undefined, "", INAPPLICABILITY_EVIDENCE_PACKAGES_TREE.slice(0, 9), "0".repeat(40)]) {
     assert.deepEqual(vanaInapplicableFor(candidate), []);
@@ -64,6 +65,11 @@ test("the run reads the build's packages tree, so a kit-only commit keeps the ro
   );
   assert.ok(!declared({ PDPP_VANA_TARGET_PACKAGES_TREE: "e".repeat(40) }).has("8.17-18"));
   assert.ok(!declared({ PDPP_VANA_TARGET_COMMIT: "f".repeat(40) }).has("8.17-18"));
+  // Slice f32 and packet P3 rows cite product lines too, so they follow the same tree gate.
+  assert.ok(declared({ PDPP_VANA_TARGET_PACKAGES_TREE: INAPPLICABILITY_EVIDENCE_PACKAGES_TREE }).has("8.12-34"));
+  assert.ok(declared({ PDPP_VANA_TARGET_PACKAGES_TREE: INAPPLICABILITY_EVIDENCE_PACKAGES_TREE }).has("7.15-4"));
+  assert.ok(!declared({ PDPP_VANA_TARGET_PACKAGES_TREE: "e".repeat(40) }).has("8.12-34"));
+  assert.ok(!declared({ PDPP_VANA_TARGET_PACKAGES_TREE: "e".repeat(40) }).has("7.15-4"));
   assert.ok(
     declared({ PDPP_VANA_TARGET_PACKAGES_TREE: "e".repeat(40), PDPP_VANA_STATIC_ROWS_HOLD: `${"e".repeat(40)} 8.17-18` }).has("8.17-18")
   );

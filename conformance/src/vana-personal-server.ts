@@ -25,8 +25,6 @@ import { vanaFamiliesWithSetup } from "./vana-ps-families.ts";
 import { vanaFanInGrant } from "./vana-fan-f25.ts";
 import { vanaDeclareControl } from "./vana-ctlchan-declare.ts";
 import { withPublishedDeclaration } from "./vana-fan-f17.ts";
-import { vanaF32Inapplicable } from "./vana-fan-f32.ts";
-import { vanaP3Inapplicable } from "./vana-p3-inapplicable.ts";
 import { vanaInapplicableFor } from "./vana-ps-inapplicable.ts";
 import { vanaFieldRefusalFixture, withExcludedBlobs, withProjectionCaptures, withTimeBoundGrant } from "./vana-ps-blobhttp.ts";
 import { vanaOperatorHttpFixture } from "./vana-ps-http.ts";
@@ -401,8 +399,6 @@ export function createVanaTarget(configPath: string, env: NodeJS.ProcessEnv = pr
     declarations: {
       inapplicable: [
         ...vanaInapplicableFor(env.PDPP_VANA_TARGET_PACKAGES_TREE, env.PDPP_VANA_STATIC_ROWS_HOLD),
-        ...vanaF32Inapplicable,
-        ...vanaP3Inapplicable,
         // Signed "not offered" declarations, as the tally verifies them; only when run.sh matched the signed subject.
         ...signedDeclarationsFrom(env),
       ],
