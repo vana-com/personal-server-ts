@@ -190,15 +190,21 @@ function openOperatorInstance(config: VanaOperatorConfig, http: Fetch) {
   };
 }
 
-/** The exchange as evidence: the producer's credential is never kept, and the body is cut at 4 KiB. */
-async function exchangeEvidence(method: string, url: string, response: Response): Promise<Evidence> {
+/**
+ * The exchange as evidence: the credential is never kept, the report's body is cut at 4 KiB, and the wire keeps the body
+ * as sent and up to 8 KiB of the answer, for the suite to decode.
+ */
+async function exchangeEvidence(method: string, url: string, response: Response, sent?: string): Promise<Evidence> {
   const body = await response.clone().text().catch(() => "");
+  const headers = { authorization: "Bearer [redacted]", ...(sent === undefined ? {} : { "content-type": "application/json" }) };
+  const responseHeaders = Object.fromEntries(response.headers);
+  const { pathname, search } = new URL(url);
   return {
-    request: { method, url, headers: { authorization: "Bearer [redacted]", "content-type": "application/json" } },
-    response: {
-      status: response.status,
-      headers: Object.fromEntries(response.headers),
-      body: body.slice(0, 4096),
+    request: { method, url, headers },
+    response: { status: response.status, headers: responseHeaders, body: body.slice(0, 4096) },
+    wire: {
+      request: { ...(sent === undefined ? {} : { body: sent }), headers, target: `${pathname}${search}` },
+      response: { body: body.slice(0, 8192), headers: responseHeaders },
     },
   };
 }
@@ -211,6 +217,7 @@ async function exchangeEvidence(method: string, url: string, response: Response)
  * the record, the stream's record list, the stream's changes from the beginning, and the owner lifecycle history. The
  * conflict is visible when a read answers 200 and carries the product's own conflict flag (`append_only_conflict`) or
  * the differing write's unique label; the key and the first write carry neither, so the read before must show none.
+ * Every capture goes to the suite with the fixture, which decodes both verdicts itself.
  */
 export function vanaAppendOnlyConflict(
   config: VanaOperatorConfig,
@@ -223,11 +230,12 @@ export function vanaAppendOnlyConflict(
       return null;
     }
     const key = `k-${crypto.randomUUID()}`;
+    const data = (label: string): Json => ({ id: key, label, event_at: "2026-01-01T00:00:00Z" });
     const envelope = (label: string, emittedAt: string): Json => ({
       instance: opened.instance,
       key,
       emitted_at: emittedAt,
-      data: { id: key, label, event_at: "2026-01-01T00:00:00Z" },
+      data: data(label),
     });
     const first = await ingest(opened, envelope("original", "2026-01-01T00:00:00Z"), http);
     const firstBody = (await first.clone().json().catch(() => undefined)) as { results?: Json[] } | undefined;
@@ -253,18 +261,34 @@ export function vanaAppendOnlyConflict(
       );
       // The evidence is the read that showed the conflict, or the record read when none did.
       const cited = showing ?? reads[0]!;
-      return { shown: showing !== undefined, record: await exchangeEvidence("GET", cited.url, cited.response) };
+      return {
+        shown: showing !== undefined,
+        record: await exchangeEvidence("GET", cited.url, cited.response),
+        all: await Promise.all(reads.map(({ url, response }) => exchangeEvidence("GET", url, response))),
+      };
     };
+    const answered = (one: Evidence | undefined, other: Evidence | undefined) =>
+      one?.response.status === 200 && other?.response.status === 200;
     const before = await ownerReads();
-    const second = await ingest(opened, envelope(differing, "2026-01-02T00:00:00Z"), http);
+    const sent = envelope(differing, "2026-01-02T00:00:00Z");
+    const second = await ingest(opened, sent, http);
     const secondBody = (await second.clone().json().catch(() => undefined)) as { results?: Json[] } | undefined;
-    const producer = await exchangeEvidence("POST", ingestUrl(opened.base, opened.stream), second);
+    const producer = await exchangeEvidence("POST", ingestUrl(opened.base, opened.stream), second, JSON.stringify([sent]));
     const after = await ownerReads();
     return {
       producerReportedConflict: second.ok && decisionOf(secondBody?.results?.[0]) === "conflict",
       ownerBefore: before.shown,
       ownerAfter: after.shown,
-      exchanges: { producer, ownerBefore: before.record, ownerAfter: after.record },
+      exchanges: {
+        producer,
+        ownerBefore: before.record,
+        ownerAfter: after.record,
+        // Only the routes that answered the owner both times: a route that refuses the owner shows the owner nothing.
+        ownerReadsBefore: before.all.filter((read, index) => answered(read, after.all[index])),
+        ownerReadsAfter: after.all.filter((read, index) => answered(before.all[index], read)),
+      },
+      fixture: { instanceId: opened.instance, key, first: data("original"), differing: data(differing) },
+      conflictMarks: ["append_only_conflict"],
     };
   };
 }
