@@ -156,6 +156,8 @@ export const DISPOSABLE_OBSERVATION_CASES: ReadonlySet<string> = new Set([
   // An ordinary grant without `extensions` shows no unknown extension value only where the server consults no other
   // issuer: the same connect trace (suite tests/unknown-extension-absence.ts).
   "7-1391-5/unknown-extension-does-not-change-core-read",
+  // D1a-6: a server that makes no introspection call holds no cached result whose limits a restore could restart.
+  "D1a-6/restore-keeps-cached-introspection-limits",
 ]);
 
 /**
@@ -169,6 +171,7 @@ export const MEASURED_COLOCATION_CASES: ReadonlySet<string> = new Set([
   // RS-24a and RS-24b (separated-only) are closed in this case by the same measurement (suite resource-family-separated.ts).
   "RS-24a/separated-resources-route-and-enforce-instance-bindings",
   "7-1391-5/unknown-extension-does-not-change-core-read",
+  "D1a-6/restore-keeps-cached-introspection-limits",
 ]);
 
 /**
