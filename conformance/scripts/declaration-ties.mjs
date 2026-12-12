@@ -75,8 +75,8 @@ function parseEntry(entry) {
 
 /**
  * The records each test id cites, read from the pinned suite: `legacy:<case id>` through the clause-matrix links, and
- * `family:<case id>` through the family registry. Returns a Map of test id to [{ id, item, condition }], where `item` is the
- * record's trigger item (UNCONDITIONAL when it has none) and `condition` its Core condition.
+ * `family:<case id>` through the family registry. Returns a Map of test id to [{ id, item, condition, coreLine }], where `item`
+ * is the record's trigger item (UNCONDITIONAL when it has none) and `condition` / `coreLine` its Core condition and line.
  */
 export async function loadTestRecords(load) {
   const { legacyLinkedRecords } = await load("src/report/plan.ts");
@@ -85,7 +85,7 @@ export async function loadTestRecords(load) {
   const cited = (record) =>
     record.trigger.kind === "unconditional"
       ? { id: record.id, item: UNCONDITIONAL }
-      : { id: record.id, item: capabilityItemOf(record), condition: record.trigger.condition };
+      : { id: record.id, item: capabilityItemOf(record), condition: record.trigger.condition, coreLine: record.trigger.coreLine };
   const tests = new Map();
   for (const [caseId, records] of legacyLinkedRecords(LEGACY_ROLES)) tests.set(`legacy:${caseId}`, records.map(cited));
   for (const { caseId, requirements } of registeredFamilyCaseList()) tests.set(`family:${caseId}`, requirements.map(cited));

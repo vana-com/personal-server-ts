@@ -7,6 +7,7 @@
 // conformance/run.sh boots the server and Account and runs the suite with it.
 
 import { declaredBuildFrom } from "./vana-ps-declared-build.ts";
+import { signedDeclarationsFrom } from "./vana-ps-signed-declarations.ts";
 import { subjectFrom } from "./vana-ps-subject.ts";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
@@ -402,6 +403,8 @@ export function createVanaTarget(configPath: string, env: NodeJS.ProcessEnv = pr
         ...vanaInapplicableFor(env.PDPP_VANA_TARGET_PACKAGES_TREE, env.PDPP_VANA_STATIC_ROWS_HOLD),
         ...vanaF32Inapplicable,
         ...vanaP3Inapplicable,
+        // Signed "not offered" declarations, as the tally verifies them; only when run.sh matched the signed subject.
+        ...signedDeclarationsFrom(env),
       ],
     },
     ...(secondOwner
