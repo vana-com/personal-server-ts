@@ -148,8 +148,6 @@ rc=0
   use_statements=$statements
   if node "$conformance/scripts/subject-pins.mjs" --personal-server "$(dirname "$PDPP_VANA_ROLE_MANIFEST")" \
     --account "$account" --kit "$conformance" --pics "$out/pics.yaml" --out "$out/subject-pins.json" >&2; then
-    # The crash-and-retry case names the Personal Server build that answered it from this file (vana-ps-lifecycle.ts).
-    export PDPP_VANA_SUBJECT_PINS=$out/subject-pins.json
     if [[ -n "$use_statements" ]] && ! node "$conformance/scripts/subject-pins.mjs" --same-subject "$out/subject-pins.json" "$statements/subject.json"; then
       printf 'WARNING: the statements in %s were signed for another build or configuration; this run does not screen them. Run sign-statements.sh again.\n' "$statements" | tee "$out/statements-void.txt" >&2
       use_statements=

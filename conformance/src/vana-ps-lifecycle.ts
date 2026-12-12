@@ -26,7 +26,7 @@ import type {
 import { decidingRun, pdppRequest, ProductAnswer, requestCore, stop } from "@pdpp/conformance-suite";
 import { VanaPsAdapter, type VanaPsConfig } from "./vana-ps-adapter.ts";
 import { vanaOwnerHistory as vanaProgrammaticEndingHistory } from "./vana-ps-owner-history-ending.ts";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync } from "node:fs";
 import { rm } from "node:fs/promises";
 import { FAKETIME_LIBRARY, launchVanaClockProcess, type VanaClockProcess } from "./vana-ps-clock-process.ts";
 import { classifyLifecycleRequest } from "./vana-ps-lifecycle-hold.ts";
@@ -94,35 +94,8 @@ export const PARTIAL_MULTI_GRANT_CASE = "AS-44/P1a-partial-multi-grant-action-re
 export const PARTIAL_MULTI_GRANT_FAULT =
   "one failed write of the history anchor, made by the operator from outside the throwaway Personal Server (isolated control)";
 
-/**
- * The crash-and-retry case, whose S10-revocation-16 and -17 pass only when the record names the build that answered. The
- * disposable server boots from the same Personal Server checkout the run pins (the clock boot must sit beside the role
- * manifest), so that checkout's workload digest from subject-pins.json names it.
- */
-export const CRASH_AND_RETRY_CASE = "AS-44/P4-revocation-completes-after-durable-request-crash";
-
-/**
- * The Personal Server workload digest the run pinned (run.sh writes subject-pins.json before the suite starts and names it
- * in PDPP_VANA_SUBJECT_PINS). Undefined when the file is absent or does not hold a SHA-256.
- */
-export function pinnedPersonalServerDigest(path: string | undefined): string | undefined {
-  if (!path) {
-    return undefined;
-  }
-  try {
-    const digest = (JSON.parse(readFileSync(path, "utf8")) as { components?: { personalServer?: { sha256?: unknown } } })
-      .components?.personalServer?.sha256;
-    return typeof digest === "string" && /^[a-f0-9]{64}$/u.test(digest) ? `sha256:${digest}` : undefined;
-  } catch {
-    return undefined;
-  }
-}
-
 /** The disposable real-clock fixture is never borrowed from the main server. */
-export function vanaLifecycleDeployment(
-  open?: LifecycleDeployment["open"],
-  personalServerDigest?: string
-): LifecycleDeployment {
+export function vanaLifecycleDeployment(open?: LifecycleDeployment["open"]): LifecycleDeployment {
   const readings = loadProseReadings(process.env.PDPP_CONFORMANCE_READINGS);
   const operationSurfaces = [
     "POST /pdpp/v1/grant-lifecycle",
@@ -193,7 +166,6 @@ export function vanaLifecycleDeployment(
       operationSurfaces,
       storageSurfaces,
       failureDomains: caseId === PARTIAL_MULTI_GRANT_CASE ? [PARTIAL_MULTI_GRANT_FAULT, ...failureDomains] : failureDomains,
-      ...(open && personalServerDigest && caseId === CRASH_AND_RETRY_CASE && { configurationDigest: personalServerDigest }),
     }),
     open: open ?? (() => {
       throw stop.control("lifecycleDeployment.open", MISSING_BOOT);
