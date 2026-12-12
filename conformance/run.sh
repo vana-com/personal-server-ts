@@ -173,6 +173,21 @@ rc=0
     > "$out/suite.stdout" 2> "$out/suite.stderr"
 ) || rc=$?
 
+# The gateway stand-in's log (scripts/vana-target.sh boot file): every request a server of this run sent to its
+# gateway, which is a loopback listener that answers 404. An empty count means no call left for a gateway.
+gateway_log=${PDPP_VANA_GATEWAY_LOG:-}
+if [[ -n "$gateway_log" && -f "$gateway_log" && ! -L "$gateway_log" ]]; then
+  cp -- "$gateway_log" "$out/gateway-standin.jsonl"
+else
+  : > "$out/gateway-standin.jsonl"
+fi
+node -e '
+  const lines = require("node:fs").readFileSync(process.argv[1], "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l));
+  const calls = {};
+  for (const l of lines) calls[`${l.method} ${l.path}`] = (calls[`${l.method} ${l.path}`] ?? 0) + 1;
+  process.stdout.write(`${JSON.stringify({ label: "gateway replaced by a stand-in", requests: lines.length, calls }, null, 2)}\n`);
+' "$out/gateway-standin.jsonl" > "$out/gateway-standin.json" || true
+
 # What was assessed, with what. No credential is recorded.
 node -e '
   const [suiteRepo, suiteCommit, ps, accountRepo, account, node, rc] = process.argv.slice(1);

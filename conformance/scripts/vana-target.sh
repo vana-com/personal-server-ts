@@ -182,7 +182,7 @@ spawn_detached() {
 # Every file this script writes into the state directory. A symlink planted at
 # any of them would carry a write (the dev token, the log, a pid) outside it.
 STATE_FILES=(server.pid server.identity server.identity.tmp server.launch .pdpp-tree-owner
-  .pdpp-state-owner server.log target.env declarations)
+  .pdpp-state-owner server.log target.env declarations gateway-standin.jsonl)
 refuse_state_symlinks() {
   local name
   for name in "${STATE_FILES[@]}"; do
@@ -213,6 +213,7 @@ LAUNCH_FILE="$STATE_DIR/server.launch"
 TREE_IDENTITY="$STATE_DIR/.pdpp-tree-owner"
 LOG_FILE="$STATE_DIR/server.log"
 ENV_FILE="$STATE_DIR/target.env"
+GATEWAY_LOG="$STATE_DIR/gateway-standin.jsonl" # the gateway stand-in's request log (see the boot file)
 BOOT_FILE_NAME="pdpp-conformance-boot.mts"
 CLOCK_BOOT_FILE_NAME="pdpp-conformance-clock-boot.mts"
 
@@ -590,7 +591,8 @@ write_boot_file() {
 // own verified recipe: a declaration file, a pre-registered client whose
 // redirect_uri matches exactly, a data_files scope row per stream, and the
 // owner signature. Nothing about the server is modified.
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
+import { createServer as createHttpServer } from "node:http";
 import { copyFile, mkdir, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { createServer as reservePort, type AddressInfo } from "node:net";
@@ -604,6 +606,33 @@ if (
 )
   throw new Error("The disposable boot requires a separate launcher-owned state directory and IPC");
 const STATE = clockState ?? MAIN_STATE;
+
+// The gateway stand-in. A deployed server talks to the Vana data gateway; this run has none. Without a setting the
+// server would use its default, the live dev gateway, so every boot of this file (the main server and each disposable
+// one) points gateway.url at this loopback listener instead. It answers every request 404 and appends one line per
+// request (time, which boot, method, path, query names) to gateway-standin.jsonl in the main state directory. run.sh
+// copies that file and its count into the run's output, so each run shows whether the server called its gateway, and
+// which calls. A 404 is never a silent success: a delete the stand-in cannot carry out reads as failed to the server.
+const GATEWAY_LOG = join(MAIN_STATE, "gateway-standin.jsonl");
+const gatewayStandIn = createHttpServer((request, response) => {
+  const url = new URL(request.url ?? "/", "http://gateway-stand-in.invalid");
+  appendFileSync(GATEWAY_LOG, JSON.stringify({
+    t: new Date().toISOString(),
+    boot: clockState ? "disposable" : "main",
+    method: request.method,
+    path: url.pathname,
+    query: [...url.searchParams.keys()],
+  }) + "\n", { mode: 0o600 });
+  request.resume();
+  response.writeHead(404, { "content-type": "application/json" });
+  response.end(JSON.stringify({ error: "not_found", detail: "gateway stand-in: this conformance run has no gateway" }));
+});
+await new Promise<void>((ok, fail) => {
+  gatewayStandIn.once("error", fail);
+  gatewayStandIn.listen(0, "127.0.0.1", ok);
+});
+gatewayStandIn.unref();
+const GATEWAY_URL = \`http://127.0.0.1:\${(gatewayStandIn.address() as AddressInfo).port}\`;
 
 // A disposable server that the kit stops and starts again on the same state directory (the lifecycle restart)
 // keeps its address: the first boot records the port it chose, and a later boot of that directory reuses it.
@@ -1075,6 +1104,8 @@ db.close();
 
 const config = ServerConfigSchema.parse({
   tunnel: { enabled: false },
+  // The loopback gateway stand-in above, never the default live gateway.
+  gateway: { url: GATEWAY_URL },
   // The origin this server publishes in its own metadata document. Without it
   // the schema default (http://localhost:8080) stands, and every endpoint URL
   // in /pdpp/v1/.well-known/oauth-authorization-server points at a port
@@ -1342,6 +1373,8 @@ write_target_env() {
       printf 'unset PDPP_VANA_OWNER_ADDRESS_DERIVED\n'
     fi
     printf 'export PDPP_VANA_TARGET_VERSION=%q\n' "$target_version"
+    # Where the gateway stand-in logs each request the servers of this run send to their gateway (run.sh copies it).
+    printf 'export PDPP_VANA_GATEWAY_LOG=%q\n' "$GATEWAY_LOG"
     # Static declarations rely on the actual built tree, not a label or short ref. The commit names the build; the
     # packages tree is what the declarations cite, so a commit that changes only the kit keeps them and a change
     # under packages/ drops them.
@@ -1453,7 +1486,7 @@ cmd_up() {
     return
   fi
 
-  rm -f -- "$LAUNCH_FILE" "$ENV_FILE"
+  rm -f -- "$LAUNCH_FILE" "$ENV_FILE" "$GATEWAY_LOG"
   cmd_compose
   cmd_build
   write_boot_file
