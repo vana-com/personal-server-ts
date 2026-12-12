@@ -13,6 +13,7 @@
 
 import type { LifecycleFixture, PdppResponse } from "@pdpp/conformance-suite";
 import { decidingRun, ProductAnswer } from "@pdpp/conformance-suite";
+import { vanaOwnerNoticeReview } from "./vana-owner-notice-review.ts";
 
 type ErasureEvidence = NonNullable<LifecycleFixture["erasureEvidence"]>;
 type Instruction = NonNullable<Awaited<ReturnType<ErasureEvidence["instruction"]>>>;
@@ -78,6 +79,8 @@ export function vanaErasureEvidence(ownerGet: (path: string) => Promise<PdppResp
         ? null
         : { absent: true, ownerSurfacesRead: surfaces };
     },
+    // An independent reader's recorded review of the exact delete words, for the words the case's own check leaves unmatched.
+    ...vanaOwnerNoticeReview,
     // The owner's delete review for one grant (GET /pdpp/v1/owner/grants/affected, built by `affectedEntry` in
     // packages/core/src/pdpp/lifecycle.ts). Its `options.delete.statements` are prose; they are returned as served.
     ownerDeleteProse: async (grantId) => {

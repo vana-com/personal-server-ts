@@ -1,0 +1,24 @@
+{
+  "feature": "separated-topology",
+  "whatItIs": "The authorization server and the data server run as separate services that check tokens with each other.",
+  "answer": "Vana's Personal Server does not offer separated-topology on this deployment",
+  "evidence": "`packages/server/src/pdpp/records-bootstrap.ts:690-697,798-810` fixes the measured issuer to the same deployment and resolves authorization locally. The separate Account broker is not a separated AS/RS.",
+  "core": "1953-1961: separated introspection rules apply only to that arrangement.",
+  "tests": [
+    "legacy:AS-51/separated-context-keeps-floor-after-declaration-change",
+    "legacy:AS-9/separated-owner-context-is-grantless-and-unique",
+    "legacy:RS-11/separated-grant-major-is-independent-of-request-contract",
+    "legacy:RS-30/separated-malformed-required-fields-fail-closed",
+    "legacy:RS-4/separated-kind-fault-does-not-authorize-read",
+    "family:7-1391-5/unknown-extension-does-not-change-core-read",
+    "family:7-1469-1/separated-grant-declaration-and-http-versions-are-independent",
+    "family:8.1-4/rs-enforces-activity-and-kind-from-the-answer",
+    "family:8.3-17a/separated-reads-need-introspected-bindings",
+    "family:8.L1958a/separated-introspection-selects-token-kind",
+    "family:8.L2018c/separated-jwt-read-honors-introspection-revocation",
+    "family:S10-token-security-5/separated-delayed-answers-expire-before-use",
+    "legacy:RS-3/ordinary-uncached-read-uses-only-authenticated-introspection"
+  ],
+  "evidenceMethod": "declaration",
+  "status": "ready"
+}

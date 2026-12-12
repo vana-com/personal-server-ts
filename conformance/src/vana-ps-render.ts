@@ -12,7 +12,7 @@
 // review the page itself fetched, matched to the page's text; a value the page did not render is never reported.
 
 import { createHash, randomBytes } from "node:crypto";
-import type { SelectionFixture, TargetAdapter } from "@pdpp/conformance-suite";
+import type { AuthorizationReview, SelectionFixture, TargetAdapter } from "@pdpp/conformance-suite";
 import { SELECTION_FIXTURE } from "@pdpp/conformance-suite";
 import type { LogoHostRecorder } from "./vana-creg3-logo.ts";
 import type { PageReview } from "./vana-ps-page.ts";
@@ -207,6 +207,72 @@ export function renderedDisplayValues(review: { readonly envelope: Json; readonl
   });
 }
 
+type Displayed = { member: string; text: string; language?: string };
+
+function displayValuesOf(envelope: Json): Displayed[] {
+  return chosenDisplayValues(envelope).map(({ id, language, value }) => ({
+    member: suiteMember(id),
+    text: value,
+    ...(language ? { language } : {}),
+  }));
+}
+
+function ofMember(values: readonly Displayed[], member: string): Displayed[] {
+  return values.filter((value) => value.member === member);
+}
+
+/**
+ * Whether the approval is bound to the review the display values were read from. Each session's digest also covers its
+ * own grant expiry (set when the session opens, to the millisecond), so digests of two sessions for one request never
+ * match and the digest cannot be compared across sessions to see that it follows the display. What one session shows
+ * is that its approval takes the review's own revision and refuses another one: the server then holds the owner's
+ * approval to exactly the review whose display values were read. Wrong-revision refusal is read first, on the same
+ * session, before the right one decides.
+ */
+async function approvalBoundToReview(opened: OpenedReview): Promise<boolean> {
+  if (opened.decider === null) {
+    return false;
+  }
+  const wrong = `${opened.decider.revision.slice(0, -1)}${opened.decider.revision.endsWith("0") ? "1" : "0"}`;
+  const refused = await opened.decider.finish("approve", wrong).catch(() => undefined);
+  const refusedLocation = refused?.headers.get("location") ?? "";
+  return refused !== undefined && !(refused.status === 302 && new URL(refusedLocation, "http://x.invalid").searchParams.has("code"));
+}
+
+/**
+ * The owner approves this review on the page, and the display values the approval's retained consent evidence holds are
+ * read through the owner's route for the grant it issued. Null when the approval or either read does not complete.
+ */
+async function approveAndReadRetained(deps: RenderDeps, opened: OpenedReview, parameters: Json, member: string): Promise<Displayed[] | null> {
+  const verifier = verifiers.get(parameters);
+  if (!(opened.decider && verifier)) {
+    return null;
+  }
+  const approved = await opened.decider.finish("approve", opened.decider.revision).catch(() => undefined);
+  const location = approved?.status === 302 ? approved.headers.get("location") : null;
+  const code = location ? new URL(location).searchParams.get("code") : null;
+  if (!code) {
+    return null;
+  }
+  const token = await deps.http(`${deps.baseUrl}/pdpp/v1/token`, {
+    method: "POST",
+    headers: { "content-type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({ grant_type: "authorization_code", code, client_id: deps.clientId, redirect_uri: deps.redirectUri, code_verifier: verifier }).toString(),
+  });
+  const granted = (await token.json().catch(() => undefined)) as { authorization_details?: { grant?: { grant_id?: unknown } }[] } | undefined;
+  const grantId = granted?.authorization_details?.[0]?.grant?.grant_id;
+  if (token.status !== 200 || typeof grantId !== "string") {
+    return null;
+  }
+  const retained = await deps.retainedDisplay(grantId);
+  return retained
+    ? ofMember(
+        retained.map(({ language, member: id, text }) => ({ member: suiteMember(id), text, ...(language ? { language } : {}) })),
+        member
+      )
+    : null;
+}
+
 /** What the run needs from the families to open a session and read the page for it. */
 export interface RenderDeps {
   /** The run's listener on the logo host a client's logo_uri names; absent: no request to it is recorded. */
@@ -222,28 +288,45 @@ export interface RenderDeps {
   readonly page: { reviewFor: (parameters: Json) => PageReview | undefined };
   readonly purposeCode: string;
   readonly redirectUri: string;
-  /** Opens the owner's review for a session location (the page when it can show the request). */
-  readonly review: (location: string) => Promise<unknown>;
+  /** Opens the owner's review for a session location (the page when it can show the request), with its deciding step. */
+  readonly review: (location: string) => Promise<Pick<AuthorizationReview, "finish" | "revision"> | null>;
+  /** The display values a grant's retained consent evidence holds, read through the owner's route for it. */
+  readonly retainedDisplay: (grantId: string) => Promise<readonly { readonly language: string | null; readonly member: string; readonly text: string }[] | null>;
   readonly reviewLocation: (sessionId: string) => string;
   readonly sessions: ReadonlyMap<string, { readonly parameters: Json }>;
 }
 
 const REVIEW_STATE = "synthetic-render-state";
 
-async function rendered(deps: RenderDeps, parameters: Json): Promise<PageReview | undefined> {
+/** One opened review: the page as read, the session that opened it and the owner's deciding step on it. */
+interface OpenedReview {
+  readonly decider: Pick<AuthorizationReview, "finish" | "revision"> | null;
+  readonly page: PageReview;
+  readonly sessionId: string;
+}
+
+async function renderedOpen(deps: RenderDeps, parameters: Json): Promise<OpenedReview | undefined> {
   const opened = await deps.open(parameters);
   const body = (await opened.clone().json().catch(() => undefined)) as { session_id?: unknown } | undefined;
   if (opened.status !== 201 || typeof body?.session_id !== "string") {
     return undefined;
   }
-  await deps.review(deps.reviewLocation(body.session_id));
+  const decider = await deps.review(deps.reviewLocation(body.session_id));
   const sent = deps.sessions.get(body.session_id)?.parameters;
-  return sent === undefined ? undefined : deps.page.reviewFor(sent);
+  const page = sent === undefined ? undefined : deps.page.reviewFor(sent);
+  return page === undefined ? undefined : { decider, page, sessionId: body.session_id };
 }
+
+async function rendered(deps: RenderDeps, parameters: Json): Promise<PageReview | undefined> {
+  return (await renderedOpen(deps, parameters))?.page;
+}
+
+/** The PKCE verifier of each request this module built, so the owner's approval of it can be redeemed. */
+const verifiers = new WeakMap<Json, string>();
 
 function request(deps: RenderDeps, detailChanges: Json, more: Json = {}): Json {
   const verifier = randomBytes(32).toString("base64url");
-  return {
+  const built: Json = {
     client_id: deps.clientId,
     redirect_uri: deps.redirectUri,
     response_type: "code",
@@ -262,6 +345,8 @@ function request(deps: RenderDeps, detailChanges: Json, more: Json = {}): Json {
     ],
     ...more,
   };
+  verifiers.set(built, verifier);
+  return built;
 }
 
 const LOGO_ORIGIN = "https://logo-recorder.invalid";
@@ -299,6 +384,9 @@ function declarationPublisher(deps: RenderDeps) {
   };
 }
 
+/** What the fixture source's declaration says about its stream, for the page that shows the data description. */
+const FIXTURE_STREAM_DESCRIPTION = "Notebook entries: a title and a date for each.";
+
 /** The members this lane supplies, over the page the run drives. */
 export function vanaRenderHooks(deps: RenderDeps): {
   readonly consentDisplayEvidence: (session: string) => readonly DisplayValue[] | null;
@@ -330,7 +418,23 @@ export function vanaRenderHooks(deps: RenderDeps): {
         if (field === "purpose-description") {
           return await rendered(deps, request(deps, { purpose_description: value }));
         }
-        return await rendered(deps, request(deps, { client_claims: { commitments: [value] } }));
+        // The claims page is also the one a person reads for Core 1069's four categories, so the fixture stream carries a
+        // description the source's declaration wrote (its label is the stream's name, so a description equal to it is not
+        // shown). If the revision cannot be published the page is still captured without it.
+        const described = await declarations.publish((boot) => ({
+          ...boot,
+          streams: (Array.isArray(boot.streams) ? boot.streams : []).map((row) => {
+            const stream = row as Json;
+            return stream.name === SELECTION_FIXTURE.stream ? { ...stream, description: FIXTURE_STREAM_DESCRIPTION } : row;
+          }),
+        }));
+        try {
+          return await rendered(deps, request(deps, { client_claims: { commitments: [value] } }));
+        } finally {
+          if (described) {
+            await declarations.restore();
+          }
+        }
       })();
       if (review) {
         entries.push(...renderedFieldsOf(field, value, review.render));
@@ -427,16 +531,29 @@ export function vanaRenderHooks(deps: RenderDeps): {
       return null;
     }
     try {
-      const review = await rendered(deps, request(deps, {}, input.uiLocales === undefined ? {} : { ui_locales: input.uiLocales }));
-      if (!review) {
+      const parameters = request(deps, {}, input.uiLocales === undefined ? {} : { ui_locales: input.uiLocales });
+      const opened = await renderedOpen(deps, parameters);
+      if (!opened) {
         return null;
       }
+      const { page: review } = opened;
       const shown = renderedDisplayValues(review).filter(({ member }) => member === input.label.member);
       // The review's digest covers the display values it chose; the page fetched this very review.
-      const chosen = chosenDisplayValues(review.envelope)
-        .filter(({ id }) => suiteMember(id) === input.label.member)
-        .map(({ id, language, value }) => ({ member: suiteMember(id), text: value, ...(language ? { language } : {}) }));
-      return { rendered: shown, ...(chosen.length > 0 ? { revisionDisplay: chosen } : {}) };
+      const chosen = ofMember(displayValuesOf(review.envelope), input.label.member);
+      if (chosen.length === 0) {
+        return { rendered: shown };
+      }
+      // The approval artifact is the review the owner approves; its display values are listed in it.
+      // The revision is the review's digest. It is read as bound to the display values only when the digest is seen to
+      // follow them: the same request gives the same digest again, and a request that chooses another language gives
+      // another one. Those sessions are opened while the revised declaration is published.
+      const bound = await approvalBoundToReview(opened);
+      return {
+        rendered: shown,
+        boundDisplay: chosen,
+        ...(bound ? { revisionDisplay: chosen } : {}),
+        approveAndReadRetainedDisplay: () => approveAndReadRetained(deps, opened, parameters, input.label.member),
+      };
     } finally {
       await declarations.restore();
     }

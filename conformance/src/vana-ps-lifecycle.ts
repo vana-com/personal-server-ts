@@ -14,7 +14,7 @@
 // `/owner/decommission`, `/owner/lifecycle/*`) answer in the product's own wire shape; the suite's
 // `ownerHistory` is a different JSON projection and the contract forbids rebuilding it from another reply.
 
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import type {
   CapturedRequest,
   DeploymentLifetimes,
@@ -23,21 +23,30 @@ import type {
   OwnerLifecycleFixture,
   PdppResponse,
 } from "@pdpp/conformance-suite";
-import { pdppRequest, ProductAnswer, requestCore, stop } from "@pdpp/conformance-suite";
+import { decidingRun, pdppRequest, ProductAnswer, requestCore, stop } from "@pdpp/conformance-suite";
 import { VanaPsAdapter, type VanaPsConfig } from "./vana-ps-adapter.ts";
 import { vanaOwnerHistory as vanaProgrammaticEndingHistory } from "./vana-ps-owner-history-ending.ts";
-import { launchVanaClockProcess, type VanaClockProcess } from "./vana-ps-clock-process.ts";
+import { existsSync } from "node:fs";
+import { rm } from "node:fs/promises";
+import { FAKETIME_LIBRARY, launchVanaClockProcess, type VanaClockProcess } from "./vana-ps-clock-process.ts";
 import { classifyLifecycleRequest } from "./vana-ps-lifecycle-hold.ts";
 import { recoveryProse } from "./vana-ps-recovery-prose.ts";
 import { LIFECYCLE_EXPIRY_CLIENT_ID, vanaClientRoster, vanaLifecycleReads } from "./vana-ps-lifecycle-reads.ts";
+import { persistedReaderMember } from "./vana-ps-persisted-reader.ts";
+import { upgradeFamiliesMembers } from "./vana-ps-upgrade-families.ts";
 import { vanaLifecycleSeed, vanaOwnerNarrowing } from "./vana-w4-build-a.ts";
-import { stageSingleUseCode, storeSnapshotMembers } from "./vana-ps-store-restore-hook.ts";
+import { stageAuthorizationCode, stageSingleUseCode, storeSnapshotMembers } from "./vana-ps-store-restore-hook.ts";
+import { isOtherOwnersCredential } from "./vana-ps-second-owner.ts";
 import { vanaDatabaseOnlyRestore } from "./vana-ltr20.ts";
 import { crashAfterRevocationMembers, evidenceWriteFaultMember, historyLossMembers } from "./vana-ps-deployment-events.ts";
+import { pendingActionWriteFaultMember } from "./vana-ps-pending-write-fault.ts";
+import { childWriteFault } from "./vana-ps-child-write-fault.ts";
 import { vanaDeclaredControls } from "./vana-ctlchan.ts";
 import { vanaErasureEvidence } from "./vana-w3-tail2.ts";
 import { vanaOwnerHistory } from "./vana-w5-hist.ts";
 import { loadProseReadings } from "./vana-ps-readings.ts";
+import { wholeStoreBackup, wholeStoreCopies } from "./vana-ps-whole-store.ts";
+import { inspectStoredCredentials, type StoredCredentialInspection } from "./vana-ps-token-storage.ts";
 
 const MISSING_BOOT = "A separate, launcher-built Personal Server with its own state and IPC. This launch did not supply the disposable boot.";
 const REAL_CLOCK = "The disposable Personal Server runs on the product's real clock; the kit does not move it.";
@@ -53,48 +62,63 @@ const REAL_CLOCK = "The disposable Personal Server runs on the product's real cl
  *                                                          grant: the one code of a grant is redeemed when it is issued
  *   securityRevoke                                         no owner route ends a grant for security
  *   freezeLifecycleReplica, compactLifecycleHistory        the product has neither (LIFECYCLE_ABSENT in vana-ps-deployment-events.ts)
- *   failNextChildWrite                                     no filesystem fault reaches one child's write inside one request
  *   issuePackage                                           a multi-grant package credential (not offered)
  * Supplied (deployment events, vana-ps-deployment-events.ts): crashAfterRetainingRevocation and
  *   restartAfterRevocationCrash (SIGKILL after the product answered, then a plain start), loseHistory (the whole history
  *   store removed while stopped) with restoreAuthoritativeHistory (the product's own reestablish route), and
  *   failNextTerminalEvidenceWrite (the anchor file mounted read-only until the next terminal-event write is answered).
+ * Supplied (vana-ps-child-write-fault.ts): failNextChildWrite, observeChildWriteInterruption and servingInstance. The
+ *   operator attaches strace to the throwaway server just before the owner's ending request and has the kernel fail
+ *   the history-anchor rename of the chosen grant (EIO), and those after it. The witness is the tracer's log plus a
+ *   read-only look at the order of the store's disposition rows.
  * Supplied: restartFromDurableHistory, the launcher's stop and start of the disposable server on its state directory.
  * Supplied: holdLifecycleRequest, the recording proxy in front of the disposable server pauses the named request after
  *   it arrives and before the server sees it (vana-ps-lifecycle-hold.ts).
  * Supplied (operator controls): captureMain and restoreMain (the launcher stops the server, copies or puts back its
  * authorization database and sidecars, and starts it) and stageSingleUseCode (an ordinary authorize and owner approval). The credential
- * storage evidence (capturedLifecycleDuties) is not supplied: a separate throwaway server's store cannot be tied to the
- * assessed build and configuration, so 7-1718-0 stays not run.
+ * storage evidence (capturedLifecycleDuties, Core 1718) is a measurement on a throwaway server of the same boot script:
+ * ordinary requests issue credentials, the server is stopped, and its data directory is searched from outside for the
+ * issued values and their digests (vana-ps-token-storage.ts, inspectCredentialStorage below).
  * Vana action (a product route the server lacks): owner history readback (no route returns the stored instruction
  * or report ledger in the suite's projection), security ending, request-time grant and token lifetimes, a
  * confidential client, and a second owner in one deployment. A read names no grant or client; the members in
  * vana-ps-lifecycle-reads.ts take both from the server's own introspection of the token.
  */
 
+/** The restore paths the product states its mechanism detects (see the deployment's declaration below). */
+const DETECTED_RESTORE_PATHS = ["history-loss", "database-only"] as const;
+
+/** The case whose fault the operator makes from outside the server (vana-ps-child-write-fault.ts). */
+export const PARTIAL_MULTI_GRANT_CASE = "AS-44/P1a-partial-multi-grant-action-records-each-grant";
+export const PARTIAL_MULTI_GRANT_FAULT =
+  "one failed write of the history anchor, made by the operator from outside the throwaway Personal Server (isolated control)";
+
 /** The disposable real-clock fixture is never borrowed from the main server. */
 export function vanaLifecycleDeployment(open?: LifecycleDeployment["open"]): LifecycleDeployment {
   const readings = loadProseReadings(process.env.PDPP_CONFORMANCE_READINGS);
+  const operationSurfaces = [
+    "POST /pdpp/v1/grant-lifecycle",
+    "POST /pdpp/v1/token/revoke",
+    "POST /pdpp/v1/revoke",
+    "POST /pdpp/v1/owner/grants/end",
+    "POST /pdpp/v1/owner/grants/erasure",
+    "POST /pdpp/v1/owner/lifecycle/disable-tokens",
+    "POST /pdpp/v1/owner/lifecycle/reestablish",
+  ];
+  const storageSurfaces = ["authorization history store (pdpp-auth.db)"];
+  const failureDomains = ["Personal Server process", "authorization history store (pdpp-auth.db)"];
   return {
     adapterId: "vana-personal-server",
-    operationSurfaces: [
-      "POST /pdpp/v1/grant-lifecycle",
-      "POST /pdpp/v1/token/revoke",
-      "POST /pdpp/v1/revoke",
-      "POST /pdpp/v1/owner/grants/end",
-      "POST /pdpp/v1/owner/grants/erasure",
-      "POST /pdpp/v1/owner/lifecycle/disable-tokens",
-      "POST /pdpp/v1/owner/lifecycle/reestablish",
-    ],
+    operationSurfaces,
     // The one store the authorization server keeps its grants, tokens and lifecycle history in.
-    storageSurfaces: ["authorization history store (pdpp-auth.db)"],
+    storageSurfaces,
     // The restore paths the product itself states its mechanism detects (Core 1814): docs/pdpp-durability-statement.md,
     // "Paths the mechanism detects" (restoring pdpp-auth.db alone from an older copy while the anchor stays current, a log
     // suffix lost with the anchor intact, a lost or unreadable anchor) and packages/core/src/pdpp/history.ts:379-421
     // (check(): history_behind_anchor, anchor_missing, anchor_unreadable). `database-only` is what captureMain/restoreMain
     // do below. A whole `<storageRoot>` restore (database and anchor together) is listed under "NOT detect" and the kit
     // never performs it, so `backup` and `stale-replica` stay out.
-    detectedRestorePaths: ["history-loss", "database-only"],
+    detectedRestorePaths: DETECTED_RESTORE_PATHS,
     // A reader's verdicts on the product's published prose (recovery review, durability statement), from the JSON file
     // named by PDPP_CONFORMANCE_READINGS. Each reading names its reader and the sha256 of the words it read.
     ...(readings && { proseReadings: readings }),
@@ -122,6 +146,12 @@ export function vanaLifecycleDeployment(open?: LifecycleDeployment["open"]): Lif
         supported: false,
         source: "conformance/vana-personal-server.target.json: PICS item signed-blob-redirect answered false (explicit)",
       },
+      // The authorization history is one database with one anchor file on one disk; nothing copies it, and there is no
+      // failover. The opt-in replica read path keeps no copy of it: it asks the issuer to introspect on every read.
+      "lifecycle-replica": {
+        supported: false,
+        source: "docs/pdpp-durability-statement.md 'Other limits' and packages/core/src/pdpp/history.ts:379-421: the authorization history is one database plus one anchor file; packages/server/src/pdpp/replica-authorization.ts:175-190: the replica read path keeps no positive cache and no copy of the history, it asks the issuer",
+      },
       // The extended access profile (grant packages, Core 1987) is optional, and this server issues one grant per
       // authorization (Core 1333 without a package credential).
       packages: {
@@ -129,7 +159,13 @@ export function vanaLifecycleDeployment(open?: LifecycleDeployment["open"]): Lif
         source: "packages/core/src/pdpp-http/pdpp-auth.ts:1098: v0.1 issues one grant per authorization, a package of several details is refused; docs/pdpp-durability-statement.md 'Other limits': this AS has no package fan-out",
       },
     },
-    failureDomains: ["Personal Server process", "authorization history store (pdpp-auth.db)"],
+    failureDomains,
+    // The one case whose fault the operator makes from outside the server says so in its own record.
+    observationFor: (caseId) => ({
+      operationSurfaces,
+      storageSurfaces,
+      failureDomains: caseId === PARTIAL_MULTI_GRANT_CASE ? [PARTIAL_MULTI_GRANT_FAULT, ...failureDomains] : failureDomains,
+    }),
     open: open ?? (() => {
       throw stop.control("lifecycleDeployment.open", MISSING_BOOT);
     }),
@@ -163,6 +199,19 @@ const DATA_ACCESS_TYPE = "https://pdpp.dev/data-access";
 /** The recovery detail's type (Core, grant lifecycle recovery; packages/core/src/pdpp/lifecycle.ts). */
 const LIFECYCLE_RECOVERY_TYPE = "https://pdpp.dev/grant-lifecycle";
 const DEFAULT_PURPOSE = "https://pdpp.dev/purpose/personal_analytics";
+
+/**
+ * The request a reply answered, as the suite records an exchange: the method, the URL on this server and the header
+ * names. The reply's own evidence carries the URL already masked for the report, which the suite cannot read back as
+ * a request, so a verdict citing it would show no exchange.
+ */
+function sentRequest(baseUrl: string, path: string, reply: PdppResponse) {
+  return {
+    method: reply.evidence.request.method,
+    url: new URL(path, baseUrl).href,
+    headerNames: Object.keys(reply.evidence.request.headers),
+  };
+}
 
 /** The owner's own reply when the server does not serve a review route; the suite decides what that means. */
 function answered(member: string, response: PdppResponse): PdppResponse {
@@ -202,10 +251,45 @@ const ERASURE_STAGES = {
 /** Per-case cap on wall-clock waiting in advanceTo; a real-time case keeps its total wait under two minutes. */
 const MAX_REAL_WAIT_MS = 100_000;
 
+/**
+ * The confidential client the launcher registers on a server started with a secret (scripts/vana-target.sh, through
+ * the server's own client registry: `pdpp.clients[].clientSecret`).
+ */
+export const CONFIDENTIAL_CLIENT_ID = "confidential_probe";
+
+/**
+ * Set the disposable server's wall clock back by restarting its process on the same state directory with the shim
+ * loaded, and read the time it serves from the `Date` header of its own answer. The elapsed clock is the kit's own
+ * monotonic clock, which no shim touches. Offsets add up across calls.
+ */
+function wallClockControl(process: VanaClockProcess): NonNullable<OwnerLifecycleFixture["rsClock"]> {
+  let offsetSeconds = 0;
+  return {
+    rewindWallBy: async (milliseconds) => {
+      offsetSeconds -= Math.round(milliseconds / 1000);
+      await process.restart(undefined, { wallClockOffsetSeconds: offsetSeconds });
+    },
+    sample: async () => {
+      const answer = await fetch(`${process.baseUrl}/.well-known/oauth-authorization-server/pdpp/v1`);
+      await answer.arrayBuffer();
+      const wallTimeMs = Date.parse(answer.headers.get("date") ?? "");
+      return Number.isFinite(wallTimeMs) ? { wallTimeMs, elapsedMs: performance.now() } : null;
+    },
+  };
+}
+
 function fixtureFor(
   process: VanaClockProcess,
   config: VanaPsConfig & { readonly otherClientId?: string },
   lifetimes?: DeploymentLifetimes,
+  /** The secret this server was launched with for its confidential client; absent when it holds none. */
+  confidentialSecret?: string,
+  /**
+   * A second, separately provisioned Personal Server with its own owner. A Personal Server serves exactly one owner
+   * (packages/server/src/pdpp/bootstrap.ts:301-325), so a grant of a different owner can only be issued on another
+   * server. Absent on the second server itself, which has no further owner to offer.
+   */
+  otherOwner?: () => Promise<OwnerLifecycleFixture>,
 ): OwnerLifecycleFixture {
   // A server started with a short access-token lifetime is waited on for that lifetime and the minute the case keeps
   // past it, plus two minutes of slack for the reads on either side; every other fixture keeps the ordinary cap.
@@ -216,9 +300,21 @@ function fixtureFor(
   if (!stream) throw stop.fixture("disposable-lifecycle-source", "A declared synthetic stream for the separate Personal Server");
   const openedAt = Date.now();
   let waitedMs = 0;
+  /** The state directory the whole-directory copies sit beside; known once the server has been restarted for a copy. */
+  let copiedState: string | undefined;
+  const fixtureReadings = loadProseReadings(globalThis.process.env.PDPP_CONFORMANCE_READINGS);
+  /** client_secret_basic for the confidential client (RFC 6749 2.3.1: both parts form-urlencoded). */
+  const basicFor = (clientId: string, secret: string) =>
+    `Basic ${Buffer.from(`${encodeURIComponent(clientId)}:${encodeURIComponent(secret)}`).toString("base64")}`;
+  /** The Authorization header a request for this client carries, or none for a public client. */
+  const authorizationFor = (clientId: string): Record<string, string> =>
+    clientId === CONFIDENTIAL_CLIENT_ID && confidentialSecret !== undefined
+      ? { authorization: basicFor(clientId, confidentialSecret) }
+      : {};
   const adapterFor = (clientId: string) => new VanaPsAdapter({
     baseUrl: process.baseUrl,
     clientId,
+    ...(clientId === CONFIDENTIAL_CLIENT_ID && confidentialSecret !== undefined && { clientSecret: confidentialSecret }),
     // Read at each use: a restart gives the server a new boot credential.
     get ownerBootstrapToken() { return process.ownerBootstrapToken; },
     redirectUri: process.redirectUri,
@@ -232,11 +328,14 @@ function fixtureFor(
     ...(config.purposeCode && { purposeCode: config.purposeCode }),
   });
   const adapter = adapterFor(process.clientId);
+  const childWrites = childWriteFault(process);
+  // While a child-write fault is attached, minting a token would fail with it: the token minted before is used.
+  const ownerBearer = async () => childWrites.heldOwnerToken() ?? (await adapter.ownerToken());
   // The second ordinary client the launcher registers on this server, if the target names one.
   const roster = vanaClientRoster(process.clientId, config.otherClientId, LIFECYCLE_EXPIRY_CLIENT_ID);
 
   const ownerPost = async (path: string, body: Readonly<Record<string, unknown>>) => {
-    const owner = await adapter.ownerToken();
+    const owner = await ownerBearer();
     if (!owner) throw stop.fixture("disposable-lifecycle-owner", "An owner token for the synthetic source of the separate server");
     return await pdppRequest(process.baseUrl, path, {
       method: "POST",
@@ -247,7 +346,7 @@ function fixtureFor(
   };
 
   const ownerGet = async (path: string) => {
-    const owner = await adapter.ownerToken();
+    const owner = await ownerBearer();
     if (!owner) throw stop.fixture("disposable-lifecycle-owner", "An owner token for the synthetic source of the separate server");
     return await pdppRequest(process.baseUrl, path, { token: owner });
   };
@@ -290,7 +389,7 @@ function fixtureFor(
     details: readonly Readonly<Record<string, unknown>>[],
     clientId: string = process.clientId
   ): Promise<PdppResponse> => {
-    const owner = await adapter.ownerToken();
+    const owner = await ownerBearer();
     if (!owner) throw stop.fixture("disposable-lifecycle-owner", "An owner token for the synthetic source of the separate server");
     const opened = await pdppRequest(process.baseUrl, "/pdpp/v1/authorize", {
       method: "POST",
@@ -353,10 +452,16 @@ function fixtureFor(
   ): Promise<LifecycleOwnerView["grants"]> => {
     const query = new URLSearchParams({ action: action === "narrow" ? "narrowing" : "revoke" });
     for (const id of grantIds) query.append("grant_id", id);
-    const [listing, affected] = [
-      answered("ownerReview", await ownerGet("/pdpp/v1/grants")),
-      answered("ownerReview", await ownerGet(`/pdpp/v1/owner/grants/affected?${query.toString()}`)),
-    ];
+    const listing = answered("ownerReview", await ownerGet("/pdpp/v1/grants"));
+    const affectedReply = await ownerGet(`/pdpp/v1/owner/grants/affected?${query.toString()}`);
+    // While the history is not current the product refuses to list the affected set (503 temporarily_unavailable,
+    // "name each grant and its disposition instead": packages/core/src/pdpp-http/pdpp-auth.ts, GET /owner/grants/affected).
+    // The affected set only supplies the choices of a row. The listing alone carries the pending stage, so a 503 here
+    // leaves the row without choices and is not an error of the review.
+    const affected =
+      affectedReply.status === 503 && object(affectedReply.json).error === "temporarily_unavailable"
+        ? affectedReply
+        : answered("ownerReview", affectedReply);
     const history = object(object(listing.json).history);
     const pending = new Set(
       list(history.pending_actions).flatMap((entry) => list(entry.grants).map((grant) => grant.grant_id))
@@ -364,7 +469,9 @@ function fixtureFor(
     const options = new Map(list(object(affected.json).grants).map((grant) => [grant.grant_id, grant]));
     return grantIds.flatMap((grantId) => {
       const grant = list(object(listing.json).grants).find((row) => row.grant_id === grantId);
-      if (!grant) return [];
+      // While the history is lost the listing has no grant rows; the owner's accepted action is shown under
+      // history.pending_actions, which is where the pending stage of the grant comes from.
+      if (!grant) return pending.has(grantId) ? [{ grantId, choices: [], stage: "pending" as const }] : [];
       const lifecycle = object(grant.lifecycle);
       const erasure = object(lifecycle.erasure);
       const stages = object(erasure.stages);
@@ -396,9 +503,12 @@ function fixtureFor(
             }];
       });
       const latestRetained = retained.at(-1);
+      // The affected set says per grant whether the action ends it or records a disposition for it (`effect`).
+      const effect = entry?.effect === "end" || entry?.effect === "record" ? entry.effect : undefined;
       return [{
         grantId,
         choices,
+        ...(effect && { effect }),
         ...((disposition === "keep" || disposition === "delete") && { selected: disposition }),
         ...(stage && { stage }),
         ...(receipt !== undefined && { receipt }),
@@ -440,10 +550,48 @@ function fixtureFor(
     });
     return { status: reply.status, body: reply.json, request: reply.evidence.request };
   };
+  // The owner's ordinary approval, stopping before the code exchange (vana-ps-store-restore-hook.ts).
+  const staging = {
+    baseUrl: process.baseUrl,
+    clientId: process.clientId,
+    redirectUri: process.redirectUri,
+    // Read at each use: the adapter mints from the current boot credential, so a restart cannot leave a stale one.
+    ownerToken: () => adapter.ownerToken(),
+    detail,
+    pkce: { verifier: PKCE_VERIFIER, challenge: PKCE_CHALLENGE },
+    // D1a: a second redemption after the database-only restore is judged after the owner's
+    // declared recovery, the same reestablishHistory the sibling restore cases use.
+    reestablish: reestablishHistory,
+  };
   // Requested boot inputs are not evidence. Share only a value witnessed on an actual
   // issuance in this fixture and remove it if a subsequent issuance does not corroborate it.
   const observedLifetimes: { accessTokenSeconds?: number } = {};
   const expectedAccessLifetime = lifetimes?.accessTokenSeconds;
+  /**
+   * A grant of a different owner: the owner's ordinary grant flow on the second server. The kit observes, before it
+   * returns the grant, that the second server's own owner reads it active, that this server does not know it, and
+   * that the two owners are different subjects. Each of those reads is the product's own introspection answer.
+   */
+  const issueForOtherOwner = async (
+    options: Parameters<OwnerLifecycleFixture["issue"]>[0]
+  ): Promise<Awaited<ReturnType<OwnerLifecycleFixture["issue"]>>> => {
+    const other = await otherOwner!();
+    const { ownerId: _label, client: _client, ...rest } = options;
+    const grant = await other.issue(rest);
+    if (!grant) return null;
+    const theirs = object(await other.introspect?.(grant.accessToken));
+    const here = object((await adapter.coLocatedIntrospect(grant.accessToken))?.json);
+    const ownerHere = await adapter.ownerToken();
+    const ownerSubjectHere = ownerHere ? object((await adapter.coLocatedIntrospect(ownerHere))?.json).subject_id : undefined;
+    if (!isOtherOwnersCredential({ theirs, here, ownerSubjectHere, grantId: grant.grantId })) {
+      throw stop.fixture(
+        "recovery-independent-owner-client-contrasts",
+        "A grant the second server's own owner reads as active, that this server's owner reads as unknown, held by a different subject"
+      );
+    }
+    return grant;
+  };
+
   const fixture: OwnerLifecycleFixture = {
     ...(expectedAccessLifetime !== undefined && { lifetimes: observedLifetimes }),
     metadataUrl: `${process.baseUrl}/.well-known/oauth-authorization-server/pdpp/v1`,
@@ -461,9 +609,38 @@ function fixtureFor(
       waitedMs += wait;
       await new Promise((resolve) => setTimeout(resolve, wait));
     },
-    close: process.close,
+    // The copies a whole-directory restore takes sit beside the state directory and are removed with the server.
+    close: async () => {
+      try {
+        await process.close();
+      } finally {
+        if (copiedState) await rm(wholeStoreCopies(copiedState), { recursive: true, force: true });
+      }
+    },
+    // The operator's copy and restore of the whole data directory, database and anchor together (Core 1814: a path the
+    // deployment does not declare detected), made on this disposable server only.
+    wholeStore: wholeStoreBackup({
+      restart: (whileStopped) =>
+        process.restart(async (stateDir) => {
+          copiedState = stateDir;
+          await whileStopped?.(stateDir);
+        }),
+    }),
+    detectedRestorePaths: DETECTED_RESTORE_PATHS,
+    ...(fixtureReadings && { proseReadings: fixtureReadings }),
     // The launcher's own stop and start of the disposable server on its state directory (vana-ps-clock-process.ts).
-    restartFromDurableHistory: process.restart,
+    restartFromDurableHistory: async () => {
+      // The fault is for the interrupted request only: the tracer is gone before the server stops and starts again.
+      await childWrites.detach();
+      await process.restart();
+    },
+    ...childWrites.members,
+    // The server's wall clock is set back from outside, on this throwaway process only (libfaketime loaded into it by
+    // the launcher), so the case sees a real clock discontinuity in the product's own time. The offer exists only
+    // where the shim is installed.
+    ...(existsSync(FAKETIME_LIBRARY) && { rsClock: wallClockControl(process) }),
+    // One stored grant given a record this build does not support while the server is stopped (vana-ps-persisted-reader.ts).
+    openPersistedAuthorization: persistedReaderMember(process),
     // The case's own lifecycle request goes through the proxy the server's published origin names; the proxy
     // pauses it after it arrives and before the server sees it, then forwards it unchanged.
     holdLifecycleRequest: async (operation) => {
@@ -472,11 +649,16 @@ function fixtureFor(
     },
     issue: async (options) => {
       delete observedLifetimes.accessTokenSeconds;
-      if (options.clientAuthentication === "confidential")
+      if (options.clientAuthentication === "confidential" && confidentialSecret === undefined)
         throw stop.control("lifecycleDeployment.issue.identity", "A separately provisioned confidential client in this fixture");
-      const issuingClient = roster.clientFor(options.client);
+      const issuingClient = options.clientAuthentication === "confidential"
+        ? CONFIDENTIAL_CLIENT_ID
+        : roster.clientFor(options.client);
       if (issuingClient === undefined)
         throw stop.control("lifecycleDeployment.issue.identity", "A second separately provisioned client in this fixture");
+      if (otherOwner !== undefined && options.ownerId !== undefined && labels.owner.size > 0 && !labels.owner.has(options.ownerId)) {
+        return await issueForOtherOwner(options);
+      }
       bindLabel("owner", options.ownerId);
       if (options.refresh === false && options.accessMode !== "single_use")
         throw stop.control("lifecycleDeployment.issue.refresh", "A continuous client configuration that does not issue refresh tokens");
@@ -558,6 +740,10 @@ function fixtureFor(
         clientId: issuingClient,
         expiresAt,
         grantId: issued.grantId,
+        // A confidential client's lifecycle query authenticates the client as the token endpoint does.
+        ...(issuingClient === CONFIDENTIAL_CLIENT_ID && {
+          lifecycleAuthentication: async () => ({ headers: authorizationFor(CONFIDENTIAL_CLIENT_ID) }),
+        }),
         issuedGrant: approval,
         tokenExpiresAt: inspection.exp * 1000,
         tokenResponseBody: issued.tokenResponseBody,
@@ -572,7 +758,7 @@ function fixtureFor(
     exchangeRefresh: async (token) => {
       const reply = await pdppRequest(process.baseUrl, "/pdpp/v1/token", {
         method: "POST",
-        headers: FORM,
+        headers: { ...FORM, ...authorizationFor(roster.clientOf(token)) },
         body: new URLSearchParams({ grant_type: "refresh_token", refresh_token: token, client_id: roster.clientOf(token) }).toString(),
       });
       const body = object(reply.json);
@@ -625,12 +811,14 @@ function fixtureFor(
             authorization_details: details,
           }),
         });
-        const base = { status: opened.status, body: opened.json, request: opened.evidence.request };
+        const base = { status: opened.status, body: opened.json, request: sentRequest(process.baseUrl, "/pdpp/v1/authorize", opened) };
         const sessionId = object(opened.json).session_id;
         if (opened.status !== 201 || typeof sessionId !== "string" || !owner) return base;
         const session = encodeURIComponent(sessionId);
-        const reviewed = await pdppRequest(process.baseUrl, `/pdpp/v1/authorize/${session}/review`, { token: owner });
-        if (reviewed.status !== 200) return { status: reviewed.status, body: reviewed.json, request: reviewed.evidence.request };
+        const reviewPath = `/pdpp/v1/authorize/${session}/review`;
+        // The owner's review screen is what the recovery cases read their verdict from, so its read is the exchange they rest on.
+        const reviewed = await decidingRun(() => pdppRequest(process.baseUrl, reviewPath, { token: owner }));
+        if (reviewed.status !== 200) return { status: reviewed.status, body: reviewed.json, request: sentRequest(process.baseUrl, reviewPath, reviewed) };
         const recovery = object(object(reviewed.json).recovery);
         const rows = list(recovery.grants).flatMap((grant) => {
           const client = object(grant.client).client_id;
@@ -649,15 +837,21 @@ function fixtureFor(
           ...base,
           // The review screen states its operations in prose only, so no structured operations are reported. The
           // statement is returned as served (packages/core/src/pdpp/lifecycle.ts, `recovery.statement`) for a reader.
-          review: { grants: rows, ...recoveryProse(recovery.statement) },
+          // The owner's read of the review page, so a verdict about what the page shows cites that read.
+          review: {
+            grants: rows,
+            exchange: { request: reviewed.evidence.request, status: reviewed.status, body: reviewed.json },
+            ...recoveryProse(recovery.statement),
+          },
           approve: async () => {
-            const approved = await pdppRequest(process.baseUrl, `/pdpp/v1/authorize/${session}/approve`, {
+            const approvePath = `/pdpp/v1/authorize/${session}/approve`;
+            const approved = await pdppRequest(process.baseUrl, approvePath, {
               method: "POST",
               token: owner,
               headers: JSON_BODY,
               body: JSON.stringify(typeof recovery.review_digest === "string" ? { review_digest: recovery.review_digest } : {}),
             });
-            return { status: approved.status, body: approved.json, request: approved.evidence.request };
+            return { status: approved.status, body: approved.json, request: sentRequest(process.baseUrl, approvePath, approved) };
           },
         };
       },
@@ -675,6 +869,8 @@ function fixtureFor(
       return { status: reply.status, body: reply.json, request: reply.evidence.request };
     },
     ownerEnd: async (grants, dispositions) => {
+      // An armed child-write fault is attached to the server's process just before this one request is sent.
+      await childWrites.beforeOwnerEnd(grants, () => adapter.ownerToken());
       const result = await ownerPost("/pdpp/v1/owner/grants/end", {
         action: "revoke", grant_ids: grants, dispositions,
       });
@@ -698,16 +894,18 @@ function fixtureFor(
         }),
       };
     },
-    // RFC 7009 on the server's ordinary client route. The throwaway server's one client is public.
+    // RFC 7009 on the server's ordinary client route. A token issued to the confidential client is revoked with that
+    // client's authentication; every other token is revoked by its public client.
     revokeToken: async (token, hint, options) => {
-      if (options?.clientAuthentication === "confidential")
+      const revoking = roster.clientOf(token);
+      if (options?.clientAuthentication === "confidential" && !(revoking === CONFIDENTIAL_CLIENT_ID && confidentialSecret !== undefined))
         throw stop.control("lifecycleDeployment.revokeToken.clientAuthentication", "A separately provisioned confidential client in this fixture");
       const form = new URLSearchParams({ token, token_type_hint: hint, client_id: roster.clientOf(token) });
       if (options?.disposition !== undefined) form.set("pdpp_disposition", options.disposition);
       if (options?.reportedAt !== undefined) form.set("reported_at", new Date(options.reportedAt).toISOString());
       try {
         return (await pdppRequest(process.baseUrl, "/pdpp/v1/token/revoke", {
-          method: "POST", headers: FORM, body: form.toString(),
+          method: "POST", headers: { ...FORM, ...authorizationFor(revoking) }, body: form.toString(),
         })).status;
       } catch {
         return null; // no response arrived
@@ -715,17 +913,18 @@ function fixtureFor(
     },
     revocationUrl: `${process.baseUrl}/pdpp/v1/token/revoke`,
     // The ordinary records read. The server keeps no positive introspection cache, so there is no `cached` lifetime to
-    // observe, and `rsClock` does not exist (the RS and AS share one clock).
+    // observe (the RS and AS share one clock; the clock control is the fixture's `rsClock`).
     // departure pending: holdNextPositive needs a hold on the resource-to-authorization path, which the server does not have.
     introspectionProbe: {
       read: async (token, surface) => {
         if (surface !== "records")
           throw stop.control("lifecycleDeployment.introspectionProbe.read.signed-blob", "The server serves no signed-blob redirect");
-        const reply = await requestCore(process.baseUrl, `/v1/streams/${encodeURIComponent(stream.name)}/records`, {
+        const readPath = `/v1/streams/${encodeURIComponent(stream.name)}/records`;
+        const reply = await requestCore(process.baseUrl, readPath, {
           token,
           query: { limit: "1" },
         });
-        return { status: reply.status, request: reply.evidence.request, authorized: reply.status === 200 };
+        return { status: reply.status, request: sentRequest(process.baseUrl, `${readPath}?limit=1`, reply), authorized: reply.status === 200 };
       },
     },
     // The ordinary resource-server read, pinned to Core 0.1; a success must confirm that version.
@@ -768,18 +967,9 @@ function fixtureFor(
     ...crashAfterRevocationMembers(process),
     ...historyLossMembers(process, reestablishHistory),
     ...evidenceWriteFaultMember(process),
-    stageSingleUseCode: stageSingleUseCode({
-      baseUrl: process.baseUrl,
-      clientId: process.clientId,
-      redirectUri: process.redirectUri,
-      // Read at each use: the adapter mints from the current boot credential, so a restart cannot leave a stale one.
-      ownerToken: () => adapter.ownerToken(),
-      detail,
-      pkce: { verifier: PKCE_VERIFIER, challenge: PKCE_CHALLENGE },
-      // D1a: a second redemption after the database-only restore is judged after the owner's
-      // declared recovery, the same reestablishHistory the sibling restore cases use.
-      reestablish: reestablishHistory,
-    }),
+    ...pendingActionWriteFaultMember(process),
+    stageSingleUseCode: stageSingleUseCode(staging),
+    stageAuthorizationCode: stageAuthorizationCode(staging),
   };
   // The owner-history readback (vana-w5-hist.ts) and the owner's programmatic ending route (vana-ps-owner-history-ending.ts).
   // Each field keeps the module that computed it: the ending surfaces are listed together (programmatic, then the
@@ -812,6 +1002,7 @@ function fixtureFor(
     ownerHistory,
     ...vanaOwnerNarrowing({ fields: stream.fields, ownerPost, issue: (o) => fixture.issue(o) }),
     ...vanaDeclaredControls(process, fixture),
+    ...upgradeFamiliesMembers(process, (o) => fixture.issue(o)),
   };
 }
 
@@ -826,16 +1017,43 @@ export function vanaClockFixtures(
   const open = async (_time?: number, lifetimes?: DeploymentLifetimes): Promise<OwnerLifecycleFixture> => {
     if (closed) throw new Error("The Vana lifecycle fixture launcher is closed");
     const accessTokenSeconds = lifetimes?.accessTokenSeconds;
-    const starting = launch(bootPath, undefined, accessTokenSeconds === undefined ? {} : { accessTokenSeconds });
+    // A fresh secret for this server's confidential client, known to this run and its server alone.
+    const confidentialSecret = randomBytes(24).toString("hex");
+    const starting = launch(bootPath, undefined, {
+      confidentialClientSecret: confidentialSecret,
+      ...(accessTokenSeconds !== undefined && { accessTokenSeconds }),
+    });
     active.add(starting);
+    // The second owner's server, started the first time a case asks for a different owner and stopped with this one.
+    let second: Promise<OwnerLifecycleFixture> | undefined;
+    const otherOwner = (): Promise<OwnerLifecycleFixture> => {
+      second ??= (async () => {
+        const secret = randomBytes(24).toString("hex");
+        const launching = launch(bootPath, undefined, { confidentialClientSecret: secret });
+        active.add(launching);
+        const proc = await launching;
+        return {
+          ...fixtureFor(proc, config, undefined, secret),
+          close: async () => {
+            await proc.close();
+            active.delete(launching);
+          },
+        };
+      })();
+      return second;
+    };
     try {
       const process = await starting;
-      const fixture = fixtureFor(process, config, accessTokenSeconds === undefined ? undefined : { accessTokenSeconds });
+      const fixture = fixtureFor(process, config, accessTokenSeconds === undefined ? undefined : { accessTokenSeconds }, confidentialSecret, otherOwner);
       return {
         ...fixture,
         close: async () => {
-          await process.close();
-          active.delete(starting);
+          try {
+            await (await second?.catch(() => undefined))?.close();
+          } finally {
+            await process.close();
+            active.delete(starting);
+          }
         },
       };
     } catch (error) {
@@ -848,8 +1066,52 @@ export function vanaClockFixtures(
       throw error;
     }
   };
+  /**
+   * How a throwaway server of this build keeps the credentials it issued (Core 1718), read once per run. Ordinary
+   * requests issue the credentials (a public grant and a confidential grant, each with a refresh exchange), the server
+   * is stopped, and its data directory is searched from outside for the issued values and their digests
+   * (vana-ps-token-storage.ts). The server is the one the lifecycle cases already use: the same boot script, so the same
+   * build and configuration as the other throwaway servers of this run.
+   */
+  let storage: Promise<StoredCredentialInspection | undefined> | undefined;
+  const inspectCredentialStorage = (): Promise<StoredCredentialInspection | undefined> => {
+    storage ??= (async () => {
+      if (closed) return undefined;
+      const secret = randomBytes(24).toString("hex");
+      const starting = launch(bootPath, undefined, { confidentialClientSecret: secret });
+      active.add(starting);
+      try {
+        const process = await starting;
+        const fixture = fixtureFor(process, config, undefined, secret);
+        const credentials: string[] = [];
+        for (const clientAuthentication of ["public", "confidential"] as const) {
+          const grant = await fixture.issue({ clientAuthentication, refresh: true });
+          if (!grant?.refreshToken) return undefined;
+          credentials.push(grant.accessToken, grant.refreshToken);
+          const rotated = await fixture.exchangeRefresh?.(grant.refreshToken);
+          if (rotated?.status !== 200 || !rotated.accessToken || !rotated.refreshToken) return undefined;
+          credentials.push(rotated.accessToken, rotated.refreshToken);
+        }
+        let inspection: StoredCredentialInspection | undefined;
+        await process.restart(async (stateDir) => {
+          inspection = await inspectStoredCredentials(stateDir, credentials);
+        });
+        return inspection;
+      } catch {
+        return undefined;
+      } finally {
+        try {
+          await (await starting.catch(() => undefined))?.close();
+        } finally {
+          active.delete(starting);
+        }
+      }
+    })();
+    return storage;
+  };
   return {
     open,
+    inspectCredentialStorage,
     openOwner: (options?: { readonly lifetimes?: DeploymentLifetimes }) => open(undefined, options?.lifetimes),
     close: async () => {
       closed = true;

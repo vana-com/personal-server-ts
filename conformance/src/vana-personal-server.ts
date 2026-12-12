@@ -16,6 +16,7 @@ import { startLogoHostRecorder } from "./vana-creg3-logo.ts";
 import type { VanaPsConfig } from "./vana-ps-adapter.ts";
 import { VanaPsAdapter } from "./vana-ps-adapter.ts";
 import { vanaResourceObservation } from "./vana-ps-resource-observation.ts";
+import { VANA_SECURITY_ENDING } from "./vana-ps-security-ending.ts";
 import { vanaB3Authorization, withB3Authorization } from "./vana-ps-b3.ts";
 import { vanaFamiliesWithSetup } from "./vana-ps-families.ts";
 import { vanaFanInGrant } from "./vana-fan-f25.ts";
@@ -31,16 +32,25 @@ import { vanaFanF04 } from "./vana-fan-f04.ts";
 import { vanaHostedClientIdentity } from "./vana-ps-hosted-identity.ts";
 import { vanaF35IssueGrant, vanaF35PrivacyFixture, vanaF35StageApproval } from "./vana-fan-f35.ts";
 import { vanaAuthorizationPrivacyFixture, vanaRedirectValidation, vanaResultDelivery } from "./vana-ps-privacy.ts";
+import { withPrivacyArchive } from "./vana-ps-privacy-archive.ts";
 import { namedOwnerLifecycleLaunch } from "./vana-fan-f05.ts";
 import { vanaClockFixtures, vanaLifecycleDeployment } from "./vana-ps-lifecycle.ts";
 import { vanaRecordOperatorFixture } from "./vana-ps-operator.ts";
+import { withOperatorWholeStore, withReferenceWholeStore } from "./vana-ps-whole-store.ts";
 import { OwnerPage, vanaEnvelopeConsentFixture } from "./vana-ps-page.ts";
 import { vanaPassiveOperatorEvidence } from "./vana-ps-passive.ts";
-import { vanaResourceReferenceFixture, vanaRetainedGrantFixture } from "./vana-ps-records-fixtures.ts";
+import {
+  vanaResourceReferenceFixture,
+  vanaRetainedGrantFixture,
+  withOwnerListSort,
+} from "./vana-ps-records-fixtures.ts";
 import { withClientReferenceLegs } from "./vana-fan-f07.ts";
 import { VANA_SEED_SOURCE_ID, vanaSeedFixtures, vanaSeedKit } from "./vana-ps-seed-fixtures.ts";
 import { vanaProjectionMeaningFixture, withMinimumRefusal } from "./vana-ps-selection-s4.ts";
+import { createRetrievalCanary, withRetrievalCanary } from "./vana-ps-retrieval-canary.ts";
 import { vanaDisposableTarget } from "./vana-ps-disposable.ts";
+import { attachOtherOwnerServer } from "./vana-ps-colocated-owner.ts";
+import { vanaSecondOwnerServer } from "./vana-ps-second-owner.ts";
 import { vanaViewHooks } from "./vana-ps-views.ts";
 import { vanaW5IntroFixture } from "./vana-w5-intro.ts";
 import type { VanaIdentityClients } from "./vana-registry-identity.ts";
@@ -159,6 +169,10 @@ export function createVanaTarget(configPath: string, env: NodeJS.ProcessEnv = pr
           ...(env.PDPP_VANA_DISPOSABLE_INSTANCE ? { personalServerOrigin: config.baseUrl } : {}),
         }
       : undefined;
+  // The three hosted client identities a disposable server was opened for (vana-ps-disposable.ts), as the launcher names them.
+  const hostedClients = env.PDPP_VANA_HOSTED_CLIENTS
+    ? (JSON.parse(env.PDPP_VANA_HOSTED_CLIENTS) as { valid: string; invalid: string; policyDenied: string })
+    : undefined;
   const { families, prepare, renderMembers, selectionFixture } = vanaFamiliesWithSetup({
     baseUrl: config.baseUrl,
     clientId: config.clientId,
@@ -180,6 +194,7 @@ export function createVanaTarget(configPath: string, env: NodeJS.ProcessEnv = pr
           },
         }
       : {}),
+    ...(hostedClients ? { hostedClients } : {}),
     ...(readSelectionDeclaration ? { readSelectionDeclaration } : {}),
     ...(typeof otherClientId === "string" && otherClientId ? { otherClientId } : {}),
     ...(typeof otherRedirectUri === "string" && otherRedirectUri ? { otherRedirectUri } : {}),
@@ -191,7 +206,10 @@ export function createVanaTarget(configPath: string, env: NodeJS.ProcessEnv = pr
   });
   const setup = adapter.setup.bind(adapter);
   // The resources family seeds its fixture through the server's routes once, before any case runs.
-  const applicability = vanaTopology(env.PDPP_VANA_ROLE_MANIFEST);
+  const applicability: ApplicabilityDeclarations = {
+    ...vanaTopology(env.PDPP_VANA_ROLE_MANIFEST),
+    securityEnding: VANA_SECURITY_ENDING,
+  };
   const teardown = adapter.teardown.bind(adapter);
   const clockBoot = env.PDPP_VANA_CLOCK_BOOT;
   const roleManifest = env.PDPP_VANA_ROLE_MANIFEST;
@@ -202,6 +220,19 @@ export function createVanaTarget(configPath: string, env: NodeJS.ProcessEnv = pr
           ...(typeof otherClientId === "string" && otherClientId ? { otherClientId } : {}),
         })
       : undefined;
+  // A throwaway server run for a case that needs a different owner's credential (vana-ps-disposable.ts names them):
+  // the Personal Server has one owner, so that owner is a second server (vana-ps-second-owner.ts).
+  const secondOwnerBoot = env.PDPP_VANA_SECOND_OWNER_BOOT;
+  const secondOwner = secondOwnerBoot
+    ? vanaSecondOwnerServer({ bootPath: secondOwnerBoot, ...(config.operatorToken ? { operatorToken: config.operatorToken } : {}) })
+    : undefined;
+  if (secondOwner) {
+    attachOtherOwnerServer(families.resources, {
+      open: secondOwner.open,
+      introspectHere: async (bearer) => (await adapter.coLocatedIntrospect(bearer))?.json,
+      ownerHere: () => adapter.ownerToken(),
+    });
+  }
   const b3Families = withB3Authorization(
     families,
     vanaB3Authorization({
@@ -210,7 +241,18 @@ export function createVanaTarget(configPath: string, env: NodeJS.ProcessEnv = pr
     })
   );
   const clockedFamilies = clocks && b3Families.tokens
-    ? { ...b3Families, tokens: { ...b3Families.tokens, openOwnerLifecycle: namedOwnerLifecycleLaunch(clocks.openOwner) } }
+    ? {
+        ...b3Families,
+        tokens: {
+          ...b3Families.tokens,
+          openOwnerLifecycle: namedOwnerLifecycleLaunch(clocks.openOwner),
+          // Core 1718: how a throwaway server of this build stored the credentials it issued, read from outside it.
+          capturedLifecycleDuties: async () => {
+            const storage = await clocks.inspectCredentialStorage();
+            return storage ? { storage } : null;
+          },
+        },
+      }
     : b3Families;
   // Record fixtures the legacy cases ask for, written through the server's normal routes.
   const seedConfig = {
@@ -222,6 +264,14 @@ export function createVanaTarget(configPath: string, env: NodeJS.ProcessEnv = pr
   };
   const seed = vanaSeedFixtures(seedConfig);
   const seedKit = vanaSeedKit(seedConfig);
+  const httpFixture = vanaOperatorHttpFixture({
+    baseUrl: config.baseUrl,
+    browserOrigin: accountOrigin,
+    retainedGrant: vanaRetainedGrantFixture(seedKit, {
+      baseUrl: config.baseUrl,
+      operatorToken: config.operatorToken,
+    }),
+  });
   const purposeCode = config.purposeCode ?? "https://pdpp.dev/purpose/personalization";
   // Records of ordinary requests made once in setup; the suite reads them and sends nothing.
   const recordOperator = vanaRecordOperatorFixture({
@@ -300,10 +350,15 @@ export function createVanaTarget(configPath: string, env: NodeJS.ProcessEnv = pr
     ...f35,
     ...vanaFanF04(declarationPath),
     projectionMeaningFixture: vanaProjectionMeaningFixture({ baseUrl: config.baseUrl, clientId: config.clientId, ownerBootstrapToken: config.ownerBootstrapToken, redirectUri: config.redirectUri, sourceId: VANA_SEED_SOURCE_ID }),
-    resourceReferenceFixture: withClientReferenceLegs(seedKit, vanaResourceReferenceFixture(seedKit)),
+    resourceReferenceFixture: withReferenceWholeStore(config.baseUrl, withClientReferenceLegs(seedKit, vanaResourceReferenceFixture(seedKit))),
     ...envelope,
     ...renderMembers,
-    authorizationPrivacyFixture: vanaF35PrivacyFixture(privacy, vanaAuthorizationPrivacyFixture(privacy)),
+    authorizationPrivacyFixture: withPrivacyArchive(
+      vanaF35PrivacyFixture(privacy, vanaAuthorizationPrivacyFixture(privacy)),
+      privacy,
+      // Object.assign below puts `families` on this same object; the family's eligibility is read at call time.
+      () => (adapter as TargetAdapter).families?.authorization?.controls?.setEligibility
+    ),
     blobFixture: withExcludedBlobs(configuredBlobFixture),
     fieldRefusalFixture: vanaFieldRefusalFixture(blobhttp),
     controls: vanaDeclareControl({
@@ -326,7 +381,7 @@ export function createVanaTarget(configPath: string, env: NodeJS.ProcessEnv = pr
       },
       seedKit
     ),
-    ...(applicability ? { applicability } : {}),
+    applicability,
     declarations: {
       inapplicable: [
         ...vanaInapplicableFor(env.PDPP_VANA_TARGET_PACKAGES_TREE),
@@ -334,8 +389,15 @@ export function createVanaTarget(configPath: string, env: NodeJS.ProcessEnv = pr
         ...vanaP3Inapplicable,
       ],
     },
+    ...(secondOwner
+      ? {
+          foreignSubjectOwnerToken: async () => (await secondOwner.open())?.token ?? null,
+          foreignSubjectRecordIds: async (streamName: string) => (await (await secondOwner.open())?.recordIds(streamName)) ?? null,
+        }
+      : {}),
     teardown: async () => {
       try {
+        await secondOwner?.close();
         await clocks?.close();
       } finally {
         try {
@@ -368,19 +430,18 @@ export function createVanaTarget(configPath: string, env: NodeJS.ProcessEnv = pr
         }
       : {}),
     operatorHttpFixture: withProjectionCaptures(
-      vanaOperatorHttpFixture({
-        baseUrl: config.baseUrl,
-        browserOrigin: accountOrigin,
-        retainedGrant: vanaRetainedGrantFixture(seedKit, {
-          baseUrl: config.baseUrl,
-          operatorToken: config.operatorToken,
-        }),
-      }),
+      // The owner-sort case publishes two revisions, so only the disposable server (which restarts after each) carries it.
+      env.PDPP_VANA_DISPOSABLE_SERVER === "1"
+        ? withOwnerListSort(httpFixture, seedKit, { baseUrl: config.baseUrl, operatorToken: config.operatorToken })
+        : httpFixture,
       blobhttp
     ),
     passiveOperatorEvidence: passive.read,
-    recordOperatorFixture: withTimeBoundGrant(recordOperator, blobhttp),
-    selectionFixture: withBoundsSentenceWording(withMinimumRefusal(selectionWithTraces, { sourceId: config.sourceId })),
+    recordOperatorFixture: withOperatorWholeStore(config.baseUrl, withTimeBoundGrant(recordOperator, blobhttp)),
+    selectionFixture: withRetrievalCanary(
+      withBoundsSentenceWording(withMinimumRefusal(selectionWithTraces, { sourceId: config.sourceId })),
+      createRetrievalCanary({ baseUrl: config.baseUrl })
+    ),
     // The preset the launcher declares on the deployment's source (scripts/vana-target.sh, spotify.json).
     selectionPresetForControl: "basic",
     setup: async () => {

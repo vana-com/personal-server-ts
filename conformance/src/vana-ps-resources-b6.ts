@@ -32,10 +32,20 @@
 //    away (or none), so that only the 60-second bound can decide;
 //  - "exp-soon" is made by waiting, in real time, until the bearer's own exp is about 12 s away.
 // Neither changes what the server answers.
+//
+// Stored-state answers (throwaway server only, isolated control). Core 1957, 2006 and 2010 let a co-located RS resolve the
+// context through a local equivalent, and this server's local equivalent reads its own stored authorization state. The
+// server's own AS never writes a context that breaks a Core rule, so for `kind-unknown`, `kind-case`, `floor-not-granted`
+// and `grant-major` the operator stops the throwaway server, changes the stored record of the grant the bearer was issued
+// with (a token kind or a grant document of a writer this build does not know), reads the file back, and starts the
+// server again. The grant and its bearer come from the ordinary routes; the kit never creates a grant, never edits a
+// response and never judges the read that follows. Every other change still stops with a typed reason.
 
 import type { PdppResponse, ResourceGrant, ResourceIntrospectionFacet, ResourceProtectedRequest } from "@pdpp/conformance-suite";
 import { pdppRequest, stop } from "@pdpp/conformance-suite";
 import type { DisposableHandle } from "./vana-ps-operator-log.ts";
+import { editStoredGrant, readStoredGrantDocument, withVersion, type GrantDocumentEdit } from "./vana-ps-stored-grant.ts";
+import { setStoredTokenKind } from "./vana-ps-stored-token.ts";
 
 const FORM = { "content-type": "application/x-www-form-urlencoded" } as const;
 
@@ -66,7 +76,7 @@ export function vanaResourceIntrospection(
   /** An owner bearer for the introspection route, or undefined when the server gave none. */
   ownerBearer: () => Promise<string | undefined>,
   /** Set only on a throwaway server: the recording proxy in front of it. */
-  observe?: Pick<DisposableHandle, "proxy">
+  observe?: Pick<DisposableHandle, "proxy" | "restart">
 ): ResourceIntrospectionFacet {
   const introspect = (token: string, owner: string): Promise<PdppResponse> =>
     pdppRequest(base, "/pdpp/v1/introspect", {
@@ -162,7 +172,69 @@ export function vanaResourceIntrospection(
     );
   };
 
+  /** The grant a bearer was issued with, as the server's own introspection names it. */
+  const grantIdOf = async (token: string, change: string): Promise<string> => {
+    const owner = await ownerBearer();
+    const reply = owner === undefined ? undefined : await introspect(token, owner);
+    const body = reply?.status === 200 && typeof reply.json === "object" && reply.json !== null ? (reply.json as Record<string, unknown>) : {};
+    if (body.active !== true || body.pdpp_token_kind !== "client" || typeof body.grant_id !== "string") {
+      throw stop.control(
+        `resources.introspection.answer.${change}`,
+        "A client bearer the server's own introspection reports active, with the grant it was issued under"
+      );
+    }
+    return body.grant_id;
+  };
+  /** Change the stored record of the bearer's grant while the throwaway server is stopped; the file is read back. */
+  const changeStored = async (token: string, change: string, whileStopped: (stateDir: string, grantId: string) => void): Promise<void> => {
+    if (!observe) {
+      throw stop.control(
+        `resources.introspection.answer.${change}`,
+        "A throwaway server whose stored authorization state the operator may change from outside while it is stopped"
+      );
+    }
+    const grantId = await grantIdOf(token, change);
+    await observe.restart(async (stateDir) => whileStopped(stateDir, grantId));
+  };
+  const grantEdit = (change: string, edit: GrantDocumentEdit, readsBack: (grant: Record<string, unknown>) => boolean) =>
+    (token: string) =>
+      changeStored(token, change, (stateDir, grantId) => {
+        editStoredGrant(stateDir, grantId, edit, "sealed");
+        const document = readStoredGrantDocument(stateDir, grantId);
+        if (!readsBack(document)) throw new Error("The stored grant did not read back as written");
+      });
+  const tokenKind = (change: string, kind: string) => (token: string) =>
+    changeStored(token, change, (stateDir, grantId) => {
+      const stored = setStoredTokenKind(stateDir, grantId, kind);
+      if (stored.kinds.some((value) => value !== kind)) throw new Error("The stored token kind did not read back as written");
+    });
+  const UNGRANTED_FIELD = "fixture_field_the_grant_does_not_list";
+  const storedAnswers: Readonly<Record<string, (token: string, selector?: string) => Promise<void>>> = {
+    "kind-unknown": tokenKind("kind-unknown", "https://fixture.invalid/unrecognized-kind"),
+    "kind-case": tokenKind("kind-case", "Client"),
+    "floor-not-granted": grantEdit(
+      "floor-not-granted",
+      (document) => ({
+        ...document,
+        streams: (document.streams as Record<string, unknown>[]).map((stream) => ({
+          ...stream,
+          required_fields: [...(Array.isArray(stream.required_fields) ? (stream.required_fields as unknown[]) : []), UNGRANTED_FIELD],
+        })),
+      }),
+      (document) =>
+        (document.streams as Record<string, unknown>[]).every(
+          (stream) => Array.isArray(stream.required_fields) && stream.required_fields.includes(UNGRANTED_FIELD) && !(stream.fields as unknown[]).includes(UNGRANTED_FIELD)
+        )
+    ),
+  };
+  const grantMajor = (token: string, selector?: string) => {
+    const version = selector ?? "9000.1.0";
+    return grantEdit("grant-major", withVersion(version), (document) => document.version === version)(token);
+  };
+
   return {
+    // A throwaway server's answers are its own stored state, resolved in its process: there is no RS-to-AS call to capture.
+    ...(observe ? { localEquivalent: true as const } : {}),
     // The kit never moves the product's clock. It lets the time pass instead: a short advance waits that many
     // seconds of real time, so the resource server's own clock has moved at least that far when it returns.
     advance: async (seconds) => {
@@ -174,7 +246,7 @@ export function vanaResourceIntrospection(
       }
       await new Promise((resolve) => setTimeout(resolve, Math.ceil(seconds * 1000)));
     },
-    answer: async (token, change) => {
+    answer: async (token, change, selector) => {
       if (change === "exp-absent" || change === "exp-soon") {
         if (!observe) {
           throw stop.control(
@@ -217,6 +289,11 @@ export function vanaResourceIntrospection(
             "A bearer the server's own introspection still reports active with an exp a few seconds away"
           );
         }
+        return;
+      }
+      const stored = change === "grant-major" ? grantMajor : storedAnswers[change];
+      if (stored) {
+        await stored(token, selector);
         return;
       }
       if (change !== "inactive") {

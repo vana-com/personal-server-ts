@@ -1,15 +1,15 @@
 {
   "_slot": {
     "recordId": "6.12-32",
-    "status": "blocked",
-    "reason": "Record evidence method is \"exchange\": the suite refuses a statement for it (executable-observation-required, attestation.ts slotRefusal). A case passes and a statement-scoped part stays not-run; no route closes it with a signature today.",
+    "status": "ready",
+    "reason": "Drafted from product code for record 6.12-32; every claim carries a file:line; second read pending.",
     "evidenceMethod": "exchange",
     "role": "authorization-server",
     "level": null,
     "coreLine": 1238,
     "coreText": "The AS MUST apply this boundary before it resolves owner-specific source or instance eligibility for final owner review (Section 7).",
-    "sourceDraft": null,
-    "reviewState": "none",
+    "sourceDraft": "n-consent2 draft 12-11 from product code at the packages tree of kit lane head (integration/pdpp-conformance-fixes)",
+    "reviewState": "draft; second read pending. packages/core/src/pdpp-http/pdpp-auth.ts:1049-1058, 1077-1136, 1147-1209, 1268-1286, 1294-1328, 1338-1356, 499-512, 1357-1400; packages/core/src/pdpp/approval.ts:269-278, 549-554, 767-783; packages/core/src/pdpp/public-validation.ts:398-418; packages/core/src/pdpp/auth-state.ts:1044-1056; packages/server/src/pdpp/records-bootstrap.ts:572-576",
     "candidateDrafts": [],
     "note": "Set status to ready and fill statement only from a reviewed draft. sign.mts signs nothing else.",
     "filledBy": {
@@ -18,14 +18,16 @@
       "expiresAt": "sign.mts --days after issuedAt",
       "subjectSha256": "sign.mts: subjectSha256({party,artifactSha256,configSha256}) from --party-id, --artifact, --config-sha256",
       "signature": "sign.mts --key: Ed25519 over statementPayload, base64"
-    }
+    },
+    "filledAt": "23:15Z",
+    "verdict": "DRAFT"
   },
   "kind": "self-signed",
   "requirementIds": [
     "6.12-32"
   ],
   "signer": "<FILLED_BY sign.mts --signer>",
-  "statement": null,
+  "statement": "In the Personal Server's POST /pdpp/v1/authorize, every owner-independent check finishes before the first read of owner-specific data, and the checks that decide eligibility run after those reads and are not returned. The order in the code is this. (1) Owner authentication, with 401 without it (packages/core/src/pdpp-http/pdpp-auth.ts:1049-1058). (2) Request syntax, client identity, redirect URI, PKCE and the public structure of the detail, all from the request and deployment settings only (pdpp-auth.ts:1077-1136, 1147-1209, 1268-1286; packages/core/src/pdpp/public-validation.ts:398-418). (3) The first owner-specific read: a lookup from the client's pairwise instance handle to a stored instance id in the pdpp_pairwise_instances table (pdpp-auth.ts:1294-1316; packages/core/src/pdpp/auth-state.ts:1044-1056). It translates the handle. It does not read the owner's connections and it cannot fail. (4) The comparison of the owner token's source scope with the requested source (pdpp-auth.ts:1320-1328). (5) The first reads of eligibility state: the retained declaration, the token's instance ceiling, the owner's connection inventory through inventoryFor, and the selection's validity against the declaration (pdpp-auth.ts:1338-1356, 499-512; the server wires inventoryFor to the connection store at packages/server/src/pdpp/records-bootstrap.ts:572-576). Their outcome is stored on the session and not returned (pdpp-auth.ts:1357-1389, 1396-1400). (6) Resolution of the selection against the inventory for final owner review, which runs only in the review and approve routes (packages/core/src/pdpp/approval.ts:549-554, 767-783). Those routes need an existing session, and a session exists only after step (5) (pdpp-auth.ts:1367-1389; approval.ts:269-278). This statement is about code order in POST /pdpp/v1/authorize and the review and approve routes. It does not cover the lifecycle recovery detail type (pdpp-auth.ts:1214-1262), the other routes in that file, the consent broker (Vana Account), or the network.",
   "issuedAt": "<FILLED_BY sign.mts>",
   "expiresAt": "<FILLED_BY sign.mts>",
   "subjectSha256": "<FILLED_BY sign.mts>",

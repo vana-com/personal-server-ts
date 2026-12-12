@@ -156,6 +156,11 @@ export interface VanaPsConfig {
   };
   readonly introspectionCredentials?: { readonly clientId: string; readonly clientSecret: string };
   /**
+   * The secret of a confidential client this adapter acts as. The code exchange then presents it as
+   * client_secret_basic. Absent for a public client, which presents only its client_id.
+   */
+  readonly clientSecret?: string;
+  /**
    * Operator credential for `POST /pdpp/declarations`, the declaration
    * acceptance surface (`submitDeclaration`).
    *
@@ -1333,20 +1338,18 @@ export class VanaPsAdapter implements TargetAdapter {
       redirect_uri: client.redirectUri,
       code_verifier: PKCE_VERIFIER,
     }).toString();
+    const headers: Record<string, string> = {
+      "content-type": "application/x-www-form-urlencoded",
+      ...(this.config.clientSecret !== undefined && {
+        authorization: `Basic ${Buffer.from(`${encodeURIComponent(client.clientId)}:${encodeURIComponent(this.config.clientSecret)}`).toString("base64")}`,
+      }),
+    };
     const captured = this.config.captureTokenExchanges
-      ? await request(this.config.baseUrl, "/pdpp/v1/token", {
-          method: "POST",
-          headers: { "content-type": "application/x-www-form-urlencoded" },
-          body: form,
-        })
+      ? await request(this.config.baseUrl, "/pdpp/v1/token", { method: "POST", headers, body: form })
       : undefined;
     const response = captured
       ? { ok: captured.status >= 200 && captured.status < 300, status: captured.status, headers: captured.headers }
-      : await fetch(`${this.config.baseUrl}/pdpp/v1/token`, {
-          method: "POST",
-          headers: { "content-type": "application/x-www-form-urlencoded" },
-          body: form,
-        });
+      : await fetch(`${this.config.baseUrl}/pdpp/v1/token`, { method: "POST", headers, body: form });
     if (!response.ok) {
       return null;
     }
@@ -1725,17 +1728,14 @@ export class VanaPsAdapter implements TargetAdapter {
   // finding against the target, and none can be closed from the adapter
   // without manufacturing an artifact the server never issued.
   //
-  // `tokenWithIntrospectedKind` (RS-4, clause 8.2-3). This server defines
-  // exactly the two kinds Core does. `pdpp_token_kind` is written by
-  // `PdppTokenService.issueAccessToken` as `owner` or `client` and read back
-  // by `introspect` from the token row, and no route, parameter or
-  // configuration reaches that column. A co-located target's local
-  // introspection equivalent is what the hook's contract points at, and here
-  // it is an in-process call on the same service -- there is no seam between
-  // issuance and resolution to inject a third kind at. Writing the column
-  // directly in the server's SQLite file would not be the AS issuing such a
-  // token, and a suite-minted string is a token of NO kind, which this server
-  // rejects at authentication for an entirely different reason.
+  // `tokenWithIntrospectedKind` (RS-4, clause 8.2-3) is not supplied on the measured server: this server defines
+  // exactly the two kinds Core does, `pdpp_token_kind` is written by `PdppTokenService.issueAccessToken` as `owner` or
+  // `client`, and no route, parameter or configuration reaches that column. The case runs on a throwaway server instead
+  // (vana-ps-disposable.ts, `withUnrecognizedTokenKind`) as an isolated control: a genuine grant's token is issued through
+  // the ordinary routes, the stopped server's store gets that token's kind rewritten to one this build does not define
+  // (vana-ps-stored-token.ts: the state a store written by a build that defines more kinds would hold), and the server is
+  // started again. A suite-minted string is a token of NO kind, which this server rejects at authentication for an
+  // entirely different reason, so none is used.
   //
   // `expireSyncCursor` (RS-7, clause 4.3-2). This deployment never retires a
   // cursor it issued. `CursorExpiredError` is thrown from exactly one place in

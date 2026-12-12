@@ -14,21 +14,47 @@
 // document once so the restart appears among the case's exchanges. The owner's boot credential is new after each
 // start, so a request that carries the previous one carries the current one instead; nothing else in a request changes.
 
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { appendFile, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { DECLARATION_SELECTION_FIXTURE as SEEDS, SELECTION_FIXTURE as FIXTURE } from "@pdpp/conformance-suite";
+import { DECLARATION_SELECTION_FIXTURE as SEEDS, requestCore, SELECTION_FIXTURE as FIXTURE, stop } from "@pdpp/conformance-suite";
 import type { DisposableTarget, SeededStream, TargetAdapter } from "@pdpp/conformance-suite";
+import { badStoreLoader, missingBindingLoader } from "./vana-ps-bad-store.ts";
 import { launchVanaClockProcess, type VanaClockProcess } from "./vana-ps-clock-process.ts";
+import { crashAfterRevocationMembers } from "./vana-ps-deployment-events.ts";
+import { CONFIDENTIAL_CLIENT_ID } from "./vana-ps-lifecycle.ts";
+import { runGrantIntegrityTrial } from "./vana-ps-grant-integrity.ts";
+import { setStoredTokenKind } from "./vana-ps-stored-token.ts";
+import { hostOf, openDocumentHost, publishHostedClients, type DocumentHost } from "./vana-ps-hosted-identity.ts";
+import { editStoredGrant, withVersion } from "./vana-ps-stored-grant.ts";
 import { registerDisposable, unregisterDisposable } from "./vana-ps-operator-log.ts";
 import { VANA_RESOURCES_SOURCE_ID } from "./vana-ps-resources.ts";
 import { requireOwnerToken } from "./vana-ps-owner.ts";
 import { WRVA_EQUIVALENT_VIEW } from "./vana-wrva.ts";
 import { chronologicalViewName } from "./vana-ps-selection.ts";
+import { wholeStoreCopies } from "./vana-ps-whole-store.ts";
 
 type Fetch = typeof fetch;
+
+/** The case that damages the stopped server's stored authorization state and starts it again. */
+export const BAD_STATE_CASE = "AS-21a/authorization-family-invalid-persisted-state-fails-closed";
+
+/** The case that needs a token bound to a stored grant of a version this build does not support. */
+export const UNSUPPORTED_GRANT_VERSION_CASE = "RS-11/unsupported-grant-schema-version-rejected";
+
+/** The case that needs a genuine token whose stored kind is one this build does not define (Core Section 8, token kind extensibility). */
+export const UNRECOGNIZED_TOKEN_KIND_CASE = "RS-4/unrecognized-token-kind-is-unauthorized";
+
+/** The case that gives an issued bearer's stored grant a record of an unsupported shape and reads with the bearer. */
+export const UNSUPPORTED_PERSISTED_STATE_CASE = "8.L2419a/unsupported-persisted-state-resource-refusal";
+
+/** The cases that corrupt one stored grant of the throwaway server and read what the server decides (Core 10.3-1). */
+export const GRANT_INTEGRITY_CASES: ReadonlySet<string> = new Set([
+  "AS-3/corrupted-grant-record-not-accepted-wider-than-original",
+  "RS-2/corrupted-grant-record-discloses-nothing-beyond-original",
+]);
 
 /**
  * AS-22a, AS-22b and 5.R798-2 publish an accepted control and several refused or invalid declarations, so nothing they
@@ -89,16 +115,83 @@ export const DISPOSABLE_DECLARATION_CASES: ReadonlySet<string> = new Set([
  * and its recording proxy times each request.
  */
 export const DISPOSABLE_OBSERVATION_CASES: ReadonlySet<string> = new Set([
+  // Damaged or unsupported stored authorization state, made in the stopped server's own store file (vana-ps-bad-store.ts).
+  BAD_STATE_CASE,
+  // A grant stored by a writer of another version, made in the stopped server's own store (vana-ps-stored-grant.ts).
+  UNSUPPORTED_GRANT_VERSION_CASE,
+  // A genuine client token whose stored kind is not owner or client, made in the stopped server's own store (vana-ps-stored-token.ts).
+  UNRECOGNIZED_TOKEN_KIND_CASE,
+  // An issued bearer's stored grant of a shape this build does not support, read with that bearer (vana-ps-failure-probes.ts).
+  UNSUPPORTED_PERSISTED_STATE_CASE,
+  // One stored grant widened in the stopped server's own store, then read through the ordinary routes (vana-ps-grant-integrity.ts).
+  ...GRANT_INTEGRITY_CASES,
+  // The stopped server's record store damaged from outside, then read with the same bearer (vana-ps-record-store-fault.ts).
+  "8.L2432a/instrumented-internal-read-fault",
   // A stored value the product reports to the operator when a time-bounded read leaves its record out (Core 1512).
   "7.10-3/invalid-stored-time-operator-diagnostic",
   // The resource server re-resolves a bearer on each request. A token that expires in 100 s lets one real wait
   // cover the 60-second bound and another the bearer's own exp (the server's smallest access-token lifetime is 60 s).
   "8.L1957b/rs-cached-introspection-ages-out",
+  // The co-located resource server resolves a bearer through its local equivalent (Core 1957, 2006), so the context a case
+  // would have a cooperating AS change is changed in the stopped throwaway server's stored state instead: a token kind, a
+  // grant document of another writer (vana-ps-resources-b6.ts, `answer`). The lifetime case waits out a bearer's own exp.
+  "S10-token-security-5/separated-delayed-answers-expire-before-use",
+  "8.L2006b/rs-enforces-the-grant-context-from-the-answer",
+  "8.1-4/rs-enforces-activity-and-kind-from-the-answer",
+  "RS-11/separated-grant-major-is-independent-of-request-contract",
+]);
+
+/**
+ * Cases that present a different owner's credential at this server. A Personal Server has one owner, so that owner is a
+ * second throwaway server the nested target starts (vana-ps-second-owner.ts). The measured target never gets the
+ * credential: the cases that already treat the single owner as "no second subject" keep doing so.
+ */
+export const DISPOSABLE_SECOND_OWNER_CASES: ReadonlySet<string> = new Set([
+  "RS-12/foreign-subject-cannot-read",
+  // The co-located single-subject owner isolation tests: this server's owner and the second server's owner each read
+  // their own server and are refused at the other (resource-family-colocated-owner.ts in the suite).
+  "8.4-4a/owner-read-follows-the-introspected-subject",
+  "8.4-4b/owner-refuses-a-known-foreign-subject-record",
+  "RS-12a/authenticated-subject-isolates-owner-sync",
+]);
+
+/**
+ * Cases that lose history by the operator's whole-store restore of a throwaway server (vana-ps-whole-store.ts): a copy of
+ * the data directory taken before the checkpoint is put back after it, and the case presents the checkpoint (Core 315,
+ * 601, 2599). A throwaway server is the only place a restore may be made; the measured server is never stopped.
+ */
+export const DISPOSABLE_HISTORY_LOSS_CASES: ReadonlySet<string> = new Set([
+  "RS-20b/unexpired-sync-horizons-and-controlled-history-loss",
+  "RS-23/missing-reference-history-expires-the-original-checkpoint",
+  "4.4-7/unavailable-history-refuses-the-original-checkpoint",
+  "RS-7/expired-sync-cursor-reported-as-gone",
+  "8.L2430a/expired-checkpoint-error-envelope",
+]);
+
+/**
+ * Cases that judge URL-hosted client identities together with the server's local admission policy. The server is started
+ * with an admission policy that lists the public host of the run's document tunnel (the server's own `urlHostedClientHosts`
+ * setting), so a client on any other host is denied by policy; the valid and the mismatched identity are documents on that
+ * host. They run only when the launch names a document tunnel (PDPP_VANA_CLIENT_DOCUMENT_TUNNEL); otherwise the family
+ * offers no hosted clients and the case reads Not run naming that control.
+ */
+export const DISPOSABLE_HOSTED_IDENTITY_CASES: ReadonlySet<string> = new Set([
+  "AS-50a/authorization-family-hosted-identity-and-policy",
+  // The owner review of the valid hosted client names the domain the server verified (Core 1033). The page is Account's,
+  // so this case also has Account in front of its server (DISPOSABLE_HOSTED_ACCOUNT_CASES). Without a document tunnel it
+  // stays on the measured server, where the family offers no hosted client and the two domain records read Not run.
+  "6.R1032-1/authorization-family-trust-signal-and-logo-rendering",
+]);
+
+/** The hosted-identity cases whose owner step is the page: they run behind Account like ACCOUNT_FRONTED_CASES. */
+export const DISPOSABLE_HOSTED_ACCOUNT_CASES: ReadonlySet<string> = new Set([
+  "6.R1032-1/authorization-family-trust-signal-and-logo-rendering",
 ]);
 
 /** The access-token lifetime, in seconds, a case's throwaway server is started with (the server's own configuration). */
 export const DISPOSABLE_ACCESS_TOKEN_SECONDS: ReadonlyMap<string, number> = new Map([
   ["8.L1957b/rs-cached-introspection-ages-out", 100],
+  ["S10-token-security-5/separated-delayed-answers-expire-before-use", 100],
 ]);
 
 const urlOf = (input: Parameters<Fetch>[0]): string =>
@@ -305,8 +398,173 @@ async function publishNoteView(
 
 /** Take `origin` out of the Gateway fake's origins file; the other lines stay. */
 async function unlistOrigin(file: string, origin: string): Promise<void> {
-  const lines = (await readFile(file, "utf8").catch(() => "")).split("\n").filter((line) => line && line !== origin);
+  const lines = (await readFile(file, "utf8").catch(() => ""))
+    .split("\n")
+    .filter((line) => line && line !== origin && line !== `only ${origin}`);
   await writeFile(file, lines.length ? `${lines.join("\n")}\n` : "");
+}
+
+/**
+ * The adapter with its authorization family's state loader replaced by the one that damages this server's own store.
+ * The adapter is a class instance whose ordinary members (`ownerToken`, `issueGrant`, `revokeGrant`) live on its prototype,
+ * so the family is replaced on the instance itself: a spread copy would leave the suite without those controls.
+ */
+export function withBadStoreLoader<A extends TargetAdapter>(adapter: A, proc: Parameters<typeof badStoreLoader>[0]): A {
+  const authorization = adapter.families?.authorization;
+  if (!authorization) return adapter;
+  return Object.assign(adapter, {
+    families: {
+      ...adapter.families,
+      authorization: { ...authorization, controls: {
+          ...authorization.controls,
+          loadAuthorizationState: badStoreLoader(proc),
+          loadStateMissingBindingFact: missingBindingLoader(proc),
+        },
+      },
+    },
+  });
+}
+
+/**
+ * `grantWithSchemaVersion` for the throwaway server. The two versions this build writes come from its ordinary routes (the
+ * adapter's own member). Any other version is a stored grant of a writer this build does not know: the grant is issued
+ * through the ordinary routes first, then the stopped server's stored document of it is given that version, with its integrity
+ * value rewritten to match as that writer would have left it, and the server is started again. The token the grant was
+ * issued with is the token returned; only the stored version differs from the control's.
+ */
+export function withUnsupportedGrantVersions<A extends TargetAdapter>(adapter: A, proc: Pick<VanaClockProcess, "restart">): A {
+  const own = adapter.grantWithSchemaVersion?.bind(adapter);
+  if (!own) return adapter;
+  const supported = new Set(["0.1.0", "0.2.0"]);
+  return Object.assign(adapter, {
+    grantWithSchemaVersion: async (version: string, request: Parameters<NonNullable<TargetAdapter["grantWithSchemaVersion"]>>[1]) => {
+      if (supported.has(version)) return own(version, request);
+      const issued = await own("0.1.0", request);
+      if (!issued) return null;
+      await proc.restart(async (stateDir) => {
+        editStoredGrant(stateDir, issued.grantId, withVersion(version), "sealed");
+      });
+      return issued;
+    },
+  });
+}
+
+/**
+ * `tokenWithIntrospectedKind` for the throwaway server (isolated control). The grant and its token come from the adapter's
+ * ordinary issuance. The server is then stopped, the token's stored kind is rewritten in its own store file to `kind`,
+ * and the server is started again on that file: the state a store written by a build that defines `kind` would leave. The
+ * token returned is the one the grant was issued with; the ordinary control grant of the case is not touched.
+ */
+export function withUnrecognizedTokenKind<A extends TargetAdapter>(adapter: A, proc: Pick<VanaClockProcess, "restart">): A {
+  const issuing = adapter as unknown as {
+    issueGrant: (request: unknown) => Promise<{ accessToken: string; grantId: string } | null>;
+  };
+  return Object.assign(adapter, {
+    tokenWithIntrospectedKind: async (kind: string, request: unknown) => {
+      const issued = await issuing.issueGrant(request);
+      if (!issued) return null;
+      await proc.restart(async (stateDir) => {
+        const stored = setStoredTokenKind(stateDir, issued.grantId, kind);
+        if (stored.kinds.some((value) => value !== kind)) throw new Error("The stored token kind did not read back as written");
+      });
+      return {
+        accessToken: issued.accessToken,
+        isolatedControl: "the operator stopped the throwaway server, changed the stored token kind of this grant's access token to the unrecognized kind in its own store, and started it again",
+      };
+    },
+  });
+}
+
+/**
+ * `passiveOperatorEvidence` for the grant-integrity section on the throwaway server: the trial is run when the case asks,
+ * on this server. Any other section is the adapter's own.
+ */
+export function withGrantIntegrityTrial<A extends TargetAdapter>(
+  adapter: A,
+  proc: Pick<VanaClockProcess, "restart" | "baseUrl">,
+  streams: readonly SeededStream[]
+): A {
+  const own = adapter.passiveOperatorEvidence?.bind(adapter);
+  const stream = streams.find(({ fields }) => fields.length >= 2);
+  const grantAdapter = adapter as unknown as {
+    issueGrant: (request: unknown) => Promise<{ accessToken: string; grantId: string } | null>;
+    coLocatedIntrospect: (token: string) => Promise<{ status: number; json: unknown } | null>;
+  };
+  return Object.assign(adapter, {
+    passiveOperatorEvidence: async (section?: Parameters<NonNullable<TargetAdapter["passiveOperatorEvidence"]>>[0], variant?: string) => {
+      if (section !== "grantIntegrity") return own ? await own(section, variant) : null;
+      if (!stream) return null;
+      const grantIntegrity = await runGrantIntegrityTrial({
+        process: proc,
+        stream: { name: stream.name, fields: stream.fields },
+        issue: (fields) => grantAdapter.issueGrant({ streams: [{ name: stream.name, fields: [...fields] }] }),
+        introspect: (token) => grantAdapter.coLocatedIntrospect(token),
+        read: async (token) => {
+          const reply = await requestCore(proc.baseUrl, `/v1/streams/${encodeURIComponent(stream.name)}/records`, { token, query: { limit: "100" } });
+          return { status: reply.status, json: reply.json };
+        },
+      });
+      return grantIntegrity ? { grantIntegrity } : null;
+    },
+  });
+}
+
+/**
+ * The case that needs a confidential client on a server the kit can interrupt and restart, and whose own time it waits
+ * out: the token family's retired-refresh disposition after an interrupted revocation (AS-25, P4-2, P4-6, P4-8, P4-9,
+ * S10-revocation-12a/12b). The measured server registers no confidential client, offers no interruption and is never
+ * restarted, so the case runs on a throwaway server started with a secret for the confidential client the launcher
+ * registers through the product's own client registry (`pdpp.clients[].clientSecret`).
+ */
+export const CONFIDENTIAL_DISPOSITION_CASE = "AS-25/token-family-retired-refresh-disposition-after-interruption";
+
+/** Per-case cap on waiting out the case's own two minutes in real time: the case's instants are one and two minutes on. */
+const CONFIDENTIAL_WAIT_LIMIT_MS = 150_000;
+
+/**
+ * The token family of the adapter with its client the confidential one and with the three controls the case reads: the
+ * interruption of the next acknowledged revocation (the recording proxy drops the answer and the server process is killed
+ * after the product has answered it), the plain restart on the same state, and `advanceTo`, which waits in real time. The
+ * product's clock is never moved. The adapter is a class instance, so the family is replaced on the instance itself.
+ */
+export function withConfidentialTokenFamily<A extends TargetAdapter>(
+  adapter: A,
+  proc: Pick<VanaClockProcess, "proxy" | "crash" | "restart" | "stateDir" | "onClose" | "redirectUri">,
+  secret: string
+): A {
+  const tokens = adapter.families?.tokens;
+  if (!tokens) return adapter;
+  const basic = `Basic ${Buffer.from(`${encodeURIComponent(CONFIDENTIAL_CLIENT_ID)}:${encodeURIComponent(secret)}`).toString("base64")}`;
+  const events = crashAfterRevocationMembers(proc);
+  let waitedMs = 0;
+  return Object.assign(adapter, {
+    families: {
+      ...adapter.families,
+      tokens: {
+        ...tokens,
+        client: {
+          id: CONFIDENTIAL_CLIENT_ID,
+          redirectUri: proc.redirectUri,
+          authentication: "confidential" as const,
+          headers: { authorization: basic },
+        },
+        controls: {
+          ...tokens.controls,
+          crashAfterNextRevocation: () => events.crashAfterRetainingRevocation?.() ?? Promise.resolve(),
+          restart: () => events.restartAfterRevocationCrash?.() ?? proc.restart(),
+          advanceTo: async (at: number) => {
+            const wait = at - Date.now();
+            if (wait <= 0) return;
+            if (waitedMs + wait > CONFIDENTIAL_WAIT_LIMIT_MS) {
+              throw stop.control("tokens.controls.advanceTo", "The product runs on its real clock and the kit does not move it; this wait is longer than the kit waits.");
+            }
+            waitedMs += wait;
+            await new Promise((resolve) => setTimeout(resolve, wait));
+          },
+        },
+      },
+    },
+  });
 }
 
 export interface DisposableTargetOptions {
@@ -339,20 +597,44 @@ function nestedEnv(env: NodeJS.ProcessEnv, accountFronted: boolean): NodeJS.Proc
 }
 
 export function vanaDisposableTarget(options: DisposableTargetOptions): DisposableTarget {
-  const cases = options.cases ?? new Set([...DISPOSABLE_DECLARATION_CASES, ...DISPOSABLE_OBSERVATION_CASES]);
+  const tunnelCommand = options.env.PDPP_VANA_CLIENT_DOCUMENT_TUNNEL;
+  const cases =
+    options.cases ??
+    new Set([
+      ...DISPOSABLE_DECLARATION_CASES,
+      CONFIDENTIAL_DISPOSITION_CASE,
+      ...DISPOSABLE_OBSERVATION_CASES,
+      ...DISPOSABLE_SECOND_OWNER_CASES,
+      ...DISPOSABLE_HISTORY_LOSS_CASES,
+      ...(tunnelCommand ? DISPOSABLE_HOSTED_IDENTITY_CASES : []),
+    ]);
   const launch = options.launch ?? launchVanaClockProcess;
   return {
     matches: (caseId) => cases.has(caseId),
     open: async (caseId) => {
-      const fronted = ACCOUNT_FRONTED_CASES.has(caseId);
+      const fronted = ACCOUNT_FRONTED_CASES.has(caseId) || DISPOSABLE_HOSTED_ACCOUNT_CASES.has(caseId);
       const ownerKey = fronted ? options.env.PDPP_VANA_OWNER_KEY : undefined;
       const accessTokenSeconds = DISPOSABLE_ACCESS_TOKEN_SECONDS.get(caseId);
-      const proc = await launch(options.bootPath, undefined, {
-        operatorToken: options.operatorToken,
-        ...(ownerKey ? { ownerKey } : {}),
-        ...(accessTokenSeconds === undefined ? {} : { accessTokenSeconds }),
-      });
-      registerDisposable(proc.baseUrl, { operatorLog: proc.operatorLog, proxy: proc.proxy });
+      // A secret made for this server alone: it goes to the server's environment and the adapter, never to a report or log.
+      const confidentialSecret = caseId === CONFIDENTIAL_DISPOSITION_CASE ? randomBytes(24).toString("hex") : undefined;
+      // The public host of the documents comes first: the server's admission policy names it when it starts.
+      const documents: DocumentHost | undefined =
+        tunnelCommand && DISPOSABLE_HOSTED_IDENTITY_CASES.has(caseId) ? await openDocumentHost(tunnelCommand) : undefined;
+      let proc: VanaClockProcess;
+      try {
+        proc = await launch(options.bootPath, undefined, {
+          operatorToken: options.operatorToken,
+          ...(ownerKey ? { ownerKey } : {}),
+          ...(accessTokenSeconds === undefined ? {} : { accessTokenSeconds }),
+          ...(confidentialSecret === undefined ? {} : { confidentialClientSecret: confidentialSecret }),
+          ...(documents ? { urlHostedClientHosts: [hostOf(documents.publicOrigin)] } : {}),
+        });
+      } catch (error) {
+        await documents?.close();
+        throw error;
+      }
+      const hostedClients = documents ? publishHostedClients(documents, proc.redirectUri) : undefined;
+      registerDisposable(proc.baseUrl, { operatorLog: proc.operatorLog, proxy: proc.proxy, restart: (whileStopped) => proc.restart(whileStopped) });
       const origins = fronted ? options.env.PDPP_VANA_GATEWAY_ORIGINS_FILE : undefined;
       const dir = await mkdtemp(join(tmpdir(), "pdpp-vana-disposable-"));
       const outerFetch = globalThis.fetch;
@@ -369,6 +651,8 @@ export function vanaDisposableTarget(options: DisposableTargetOptions): Disposab
           try {
             await proc.close();
           } finally {
+            await rm(wholeStoreCopies(proc.stateDir), { recursive: true, force: true });
+            await documents?.close();
             await rm(dir, { recursive: true, force: true });
           }
         }
@@ -380,7 +664,8 @@ export function vanaDisposableTarget(options: DisposableTargetOptions): Disposab
           globalThis.fetch = restartAfterPublish(outerFetch, proc);
         }
         // Account takes a server origin only if the Gateway lists it for the owner: list this one while the case runs.
-        if (origins) await appendFile(origins, `${proc.baseUrl}\n`);
+        // A case whose page must show this server's review lists it alone (scripts/vana-gateway-fake.mjs).
+        if (origins) await appendFile(origins, `${DISPOSABLE_HOSTED_ACCOUNT_CASES.has(caseId) ? "only " : ""}${proc.baseUrl}\n`);
         const instance = await seedSpotifyRecords(globalThis.fetch, proc);
         const raw = JSON.parse(readFileSync(options.configPath, "utf8")) as Record<
           string,
@@ -414,7 +699,18 @@ export function vanaDisposableTarget(options: DisposableTargetOptions): Disposab
           ...nestedEnv(options.env, fronted),
           PDPP_VANA_DISPOSABLE_INSTANCE: instance,
           PDPP_VANA_DISPOSABLE_SERVER: "1",
+          // The measured server's page recorder rewrites pages/index.json when the run ends, so a hosted-identity case that
+          // reads the owner's page keeps its captures and its record of which path each review used in a folder of its own.
+          ...(DISPOSABLE_HOSTED_ACCOUNT_CASES.has(caseId) && options.env.PDPP_VANA_PAGE_DIR
+            ? { PDPP_VANA_PAGE_DIR: join(options.env.PDPP_VANA_PAGE_DIR, caseId.replace(/[^A-Za-z0-9.]+/gu, "-")) }
+            : {}),
+          ...(hostedClients ? { PDPP_VANA_HOSTED_CLIENTS: JSON.stringify(hostedClients) } : {}),
+          ...(DISPOSABLE_SECOND_OWNER_CASES.has(caseId) ? { PDPP_VANA_SECOND_OWNER_BOOT: options.bootPath } : {}),
         });
+        if (caseId === BAD_STATE_CASE) adapter = withBadStoreLoader(adapter, proc);
+        if (caseId === UNSUPPORTED_GRANT_VERSION_CASE) adapter = withUnsupportedGrantVersions(adapter, proc);
+        if (confidentialSecret !== undefined) adapter = withConfidentialTokenFamily(adapter, proc, confidentialSecret);
+        if (caseId === UNRECOGNIZED_TOKEN_KIND_CASE) adapter = withUnrecognizedTokenKind(adapter, proc);
         const { streams } = (await adapter.setup()) as { streams: readonly SeededStream[] };
         const arrange =
           arrangement === "publish-note-view"
@@ -439,6 +735,7 @@ export function vanaDisposableTarget(options: DisposableTargetOptions): Disposab
                       return streams;
                     }
                   : undefined;
+        if (GRANT_INTEGRITY_CASES.has(caseId)) adapter = withGrantIntegrityTrial(adapter, proc, streams);
         return { adapter, streams, close, ...(arrange ? { arrange } : {}) };
       } catch (error) {
         await close();

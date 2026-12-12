@@ -183,6 +183,11 @@
       "methods": ["GET"]
     },
     {
+      "path": "/pdpp/v1/owner/grants/consent",
+      "hosts": ["server"],
+      "methods": ["GET"]
+    },
+    {
       "path": "/pdpp/v1/owner/grants/end",
       "hosts": ["server"],
       "methods": ["POST"]

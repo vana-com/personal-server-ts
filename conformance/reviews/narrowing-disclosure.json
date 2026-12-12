@@ -1,4 +1,32 @@
 {
   "note": "Reviews of the exact owner-visible words shown before an owner confirms narrowing a grant (keep or delete). Each entry is keyed by textSha256 = sha256(option + LF + renderedText), no normalisation. Written by an independent reviewer, never by the kit; a text with no entry here is Not run.",
-  "entries": []
+  "entries": [
+    {
+      "option": "keep",
+      "textSha256": "a5d93bdc25aed58ccd961bb53e3bce9e066a070694ef226e92ca765bac155817",
+      "verdict": true,
+      "reviewer": "independent review agent, separate session from the kit author, given only the Core text and the captured words",
+      "reviewedAt": "2026-12-11T18:40:00Z",
+      "effectsQuoted": [
+        "the app's existing copy stays usable under the old grant's terms after it ends",
+        "including data that the new grant does not cover",
+        "keep using it only for the approved purpose. It may not give it to an independent recipient.",
+        "The app states no retention limit, so it may keep the data until it receives a deletion request."
+      ],
+      "reasoning": "Ties continued use to the old grant's terms and to data the new grant does not cover, and states the surviving-use terms in the next sentences. Nothing contradicts delete."
+    },
+    {
+      "option": "delete",
+      "textSha256": "48c17b263e5627f2d2f5b6727a848f7984afa22adf4872752cb9b2c7ef62e0e9",
+      "verdict": true,
+      "reviewer": "independent review agent, separate session from the kit author, given only the Core text and the captured words",
+      "reviewedAt": "2026-12-11T18:40:00Z",
+      "effectsQuoted": [
+        "the app must delete its copy from the old grant, subject to the stated exclusions",
+        "Only what the new grant covers can come back, by being read again under the new grant.",
+        "Learned model parameters, data made non-identifiable before the request, copies acquired independently under another grant, and legally required copies may remain."
+      ],
+      "reasoning": "States deletion, names the Erasure exclusions and the read-again return path. Reviewer noted the exclusions omit some Erasure limits and one sentence is awkward; neither contradicts keep."
+    }
+  ]
 }

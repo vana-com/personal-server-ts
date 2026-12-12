@@ -1,7 +1,7 @@
 // Copyright The PDP-Connect Contributors
 // SPDX-License-Identifier: Apache-2.0
 
-import type { ResourceTimeRevision } from "@pdpp/conformance-suite";
+import type { ResourceStreamSelection, ResourceTimeRevision } from "@pdpp/conformance-suite";
 import { DEFAULT_NAMES, stop } from "@pdpp/conformance-suite";
 
 type Json = Record<string, unknown>;
@@ -69,6 +69,29 @@ export function vanaTimeRevision(config: TimeRevisionConfig, boot: () => Json) {
       }
       revised = true;
     },
+    publishPreset: async (name: string, streams: readonly ResourceStreamSelection[]): Promise<void> => {
+      const original = boot();
+      const version = `${String(original.declaration_version)}-preset-${++counter}`;
+      const selection = streams.map(({ name, fields, instanceIds, resources, timeRange }) => ({
+        name,
+        fields: [...fields],
+        instance_ids: [...instanceIds],
+        ...(resources ? { resources: [...resources] } : {}),
+        ...(timeRange ? { time_range: { ...timeRange } } : {}),
+      }));
+      const declaration = {
+        ...original,
+        declaration_version: version,
+        selection_presets: [{ id: name, label: name, streams: selection }],
+      };
+      if (!(await post(declaration, version))) {
+        throw stop.control(
+          "resources.publishPreset",
+          "An operator declaration publish acknowledged with the new version and a digest"
+        );
+      }
+      revised = true;
+    },
     restore: async (): Promise<void> => {
       if (!revised) return;
       const version = `${String(boot().declaration_version)}-restored-${++counter}`;
@@ -79,6 +102,70 @@ export function vanaTimeRevision(config: TimeRevisionConfig, boot: () => Json) {
         );
       }
       revised = false;
+    },
+  };
+}
+
+/**
+ * The declaration without one stream. The product refuses a source-level view that names a field no stream declares
+ * (packages/core/src/pdpp/declaration.ts, source views check), so each view keeps only the fields the remaining streams
+ * declare and a view left with none is dropped. The other streams are untouched.
+ */
+export function withoutStream(document: Json, stream: string): Json {
+  const streams = (Array.isArray(document.streams) ? document.streams : []).filter((row) => object(row)?.name !== stream);
+  const declared = new Set(
+    streams.flatMap((row) => Object.keys(object(object(object(row)?.schema)?.properties) ?? {}))
+  );
+  const views = (Array.isArray(document.views) ? document.views : []).flatMap((row) => {
+    const view = object(row);
+    const fields = Array.isArray(view?.fields) ? view.fields.filter((f): f is string => typeof f === "string" && declared.has(f)) : [];
+    return view && fields.length > 0 ? [{ ...view, fields }] : [];
+  });
+  return { ...document, streams, ...(Array.isArray(document.views) ? { views } : {}) };
+}
+
+/**
+ * Republish the resources family's source without one stream, through the operator's own admission route
+ * (POST /pdpp/declarations), and read back the stream names the route says the product now retains. The stored records
+ * and the issued grants are untouched. `restore` publishes the boot declaration again under a fresh version; the family
+ * calls it before each case, as it does for the time revision.
+ */
+export function vanaStreamWithdrawal(config: TimeRevisionConfig, boot: () => Json) {
+  let withdrawn = false;
+  let counter = 0;
+
+  const publish = async (document: Json, version: string): Promise<readonly string[] | null> => {
+    const response = await config.http(`${config.baseUrl}/pdpp/declarations`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${config.operatorToken}`, "content-type": "application/json" },
+      body: JSON.stringify({ ...document, declaration_version: version }),
+      redirect: "error",
+    });
+    if (response.status !== 200) return null;
+    const body = object(await response.json().catch(() => undefined));
+    return body?.version === version && Array.isArray(body.streams)
+      ? body.streams.filter((name): name is string => typeof name === "string")
+      : null;
+  };
+
+  const next = (kind: string) => `${String(boot().declaration_version)}-${kind}-${++counter}`;
+
+  return {
+    withdraw: async (stream: string, gone: boolean): Promise<readonly string[] | null> => {
+      const document = boot();
+      const retained = await publish(gone ? withoutStream(document, stream) : document, next(gone ? "withdrawn" : "restored"));
+      withdrawn = gone && retained !== null;
+      return retained;
+    },
+    restore: async (): Promise<void> => {
+      if (!withdrawn) return;
+      if (!(await publish(boot(), next("restored")))) {
+        throw stop.control(
+          "resources.openFailureProbe",
+          "An operator-token POST /pdpp/declarations that restores the boot declaration after a stream withdrawal"
+        );
+      }
+      withdrawn = false;
     },
   };
 }

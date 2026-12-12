@@ -1,0 +1,14 @@
+{
+  "feature": "live-passthrough",
+  "whatItIs": "The server fetches data live from the original provider for each app request, instead of serving its stored copy.",
+  "answer": "Vana's Personal Server does not offer live-passthrough on this deployment",
+  "evidence": "`packages/server/src/pdpp/records-bootstrap.ts:648-652` reads the canonical local or replicated store. Neither data path in that binding obtains upstream records live to fulfill the downstream read.",
+  "core": "231: upstream grant bound applies to live passthrough, not reads from a held copy.",
+  "tests": [
+    "legacy:AS-3/corrupted-grant-record-not-accepted-wider-than-original",
+    "legacy:RS-2/corrupted-grant-record-discloses-nothing-beyond-original",
+    "legacy:RS-21/owner-view-field-change-invalidates-checkpoint"
+  ],
+  "evidenceMethod": "declaration",
+  "status": "ready"
+}

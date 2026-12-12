@@ -30,6 +30,7 @@ import {
   PDPP_DATA_ACCESS_TYPE_CANDIDATE,
   PDPP_GRANT_VERSION_CANDIDATE,
   hasUnsupportedGrantMajor,
+  isRequiredFieldsFault,
   isSupportedPersistedGrant,
   PDPP_DATA_ACCESS_TYPE,
   PDPP_DATA_ACCESS_TYPE_V02,
@@ -115,7 +116,11 @@ function grantInactiveReason(
   if (hasUnsupportedGrantMajor(stored.grant?.version))
     return "unsupported_version";
   if (!isSupportedPersistedGrant(stored.grant))
-    return "unsupported_legacy_shape";
+    // Core 2010: a grant whose required_fields fail the floor checks is an
+    // invalid grant (403), not a pre-lock one needing fresh consent.
+    return isRequiredFieldsFault(stored.grant)
+      ? "grant_invalid"
+      : "unsupported_legacy_shape";
   // Consent evidence and pairwise bindings are part of the persisted state a
   // reader must be able to interpret (spec-core §7 Version layering).
   if (!store.persistedBindingsReadable(stored))
@@ -129,6 +134,8 @@ function grantInactiveReason(
 function inactiveGrantMessage(reason: InactiveReason): string {
   if (reason === "grant_revoked") return "grant is revoked";
   if (reason === "unsupported_version") return "grant version is not supported";
+  if (reason === "grant_invalid")
+    return "grant required_fields are not a unique list within its fields";
   if (reason === "unsupported_legacy_shape")
     return "grant predates PDPP Core v0.1.0; fresh consent is required";
   return "grant is expired";
@@ -462,6 +469,14 @@ export class PdppTokenService {
     if (!record) {
       return { active: false, inactiveReason: "unknown" };
     }
+    // §8 "Token kind extensibility": a kind this reader does not define is
+    // neither an owner nor a client token and is unauthorized for every
+    // operation. The store only writes `owner` and `client`; a stored value
+    // outside them comes from a store written by a build that defines more
+    // kinds, and falling through to the client branch would serve it.
+    if (record.tokenKind !== "owner" && record.tokenKind !== "client") {
+      return { active: false, inactiveReason: "unknown" };
+    }
     // AS item 44 / L1825: while the history is not current, no client token
     // resolves active — not at the RS, not in introspection. "unknown" keeps
     // the RS answer a plain 401 rather than a claim about the grant. Owner
@@ -698,6 +713,12 @@ export class PdppTokenService {
     reportedAt?: string;
     /** A bearer the request carried as extra current client authentication. */
     bearer?: string;
+    /**
+     * The route verified the client's secret (confidential client). That is
+     * current client authentication whatever state the target token is in,
+     * so a superseded refresh token still carries a disposition (L2541).
+     */
+    clientAuthenticated?: boolean;
     now?: Date;
   }):
     | { ok: true; endedGrants: string[]; dispositionRecorded: boolean }
@@ -782,6 +803,7 @@ export class PdppTokenService {
       // RFC 7009 §2.2: an invalid token is not an error.
       return { ok: true, endedGrants: [], dispositionRecorded: false };
 
+    if (input.clientAuthenticated === true) current = true;
     if (!current && input.bearer !== undefined) {
       const bearer = this.resolveToken(input.bearer, now);
       current =

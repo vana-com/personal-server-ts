@@ -17,6 +17,7 @@
 import { randomHex } from "./crypto.js";
 import {
   buildConsentReview,
+  chooseDisplayValues,
   computeReviewDigest,
   normalizeClientClaims,
   type DisplayValueShown,
@@ -42,6 +43,7 @@ import {
   type OwnerConditions,
   type RecipientTerms,
   type SelectionRequest,
+  type StreamGrant,
 } from "./types.js";
 
 export type IssuanceFailureCode =
@@ -80,6 +82,22 @@ export interface ConsentEvidence {
   approved_at: string;
   /** The exact snapshot identity consent was given against. */
   declaration: { source_id: string; version: string; digest: string };
+  /**
+   * What final review showed per stream, as bound by review_digest: AS item
+   * 51's schema floor and AS item 28's time window. The window keeps the
+   * `since`/`until` strings exactly as the owner reviewed them, with no
+   * rounding or zone change. A stream with neither member has no entry, and
+   * an entry carries only the members its stream had.
+   */
+  streams?: {
+    name: string;
+    required_fields?: string[];
+    time_window?: {
+      type?: "date" | "date-time";
+      since?: string;
+      until?: string;
+    };
+  }[];
   client_claims?: { attributed_to: string; commitments: string[] };
   /** Recorded only for purpose codes that require it. */
   explicit_ai_training_consent?: boolean;
@@ -101,7 +119,9 @@ export interface ConsentEvidence {
   /**
    * AS items 15 and 34: what final review showed, as bound into the digest —
    * the requester identity and each declaration display value with its exact
-   * string and chosen language tag. Locked-rule grants only.
+   * string and chosen language tag. Locked-rule grants only. Also records the
+   * display values of streams the owner saw on the review and then declined,
+   * which final review no longer shows (Core 7.2-13).
    */
   displayed?: {
     client: RequesterIdentity;
@@ -141,6 +161,8 @@ export interface IssueGrantInput {
   requester: RequesterIdentity;
   /** The digest the owner actually approved. */
   approvedReviewDigest: string;
+  /** Exact earlier stream text returned to the owner by this authorization session. */
+  previousReviewDisplayValues?: readonly DisplayValueShown[];
   /**
    * Explicit affirmative consent for `purpose/ai_training`. Required only for
    * that code (§6 AI training consent); ignored otherwise.
@@ -152,6 +174,34 @@ export interface IssueGrantInput {
   /** The review's language priority list (AS item 34); see `BuildReviewInput`. */
   languagePriority?: string[];
   now?: Date;
+}
+
+/**
+ * The display values of streams the owner saw on the review before choosing and
+ * then declined. The review that was approved lists those streams by name only,
+ * so text the owner relied on when declining them would otherwise be lost
+ * (Core 7.2-13: record it in retained evidence, or show it again on final review).
+ * The review before the owner's choices is the resolution without them.
+ */
+function declinedStreamDisplayValues(
+  input: IssueGrantInput,
+  approvedStreams: StreamGrant[],
+): DisplayValueShown[] {
+  if (!input.ownerChoices) return [];
+  const earlier = resolveSelection(
+    input.request,
+    input.snapshot,
+    input.inventory,
+  );
+  if (!earlier.ok) return [];
+  const approved = new Set(approvedStreams.map((stream) => stream.name));
+  return chooseDisplayValues(
+    input.snapshot,
+    earlier.streams.filter((stream) => !approved.has(stream.name)),
+    input.languagePriority ?? [],
+    input.streamDescriptions,
+    false,
+  );
 }
 
 function newGrantId(): string {
@@ -317,9 +367,32 @@ export function issueGrant(input: IssueGrantInput): IssuanceResult {
   };
 
   const normalizedClaims = normalizeClientClaims(input.request.client_claims);
+  const reviewedStreams = review.data.streams.flatMap(
+    ({ name, required_fields, time_constraint }) => {
+      const { type, since, until } = time_constraint ?? {};
+      const hasWindow = since !== undefined || until !== undefined;
+      if (required_fields === undefined && !hasWindow) return [];
+      return [
+        {
+          name,
+          ...(required_fields !== undefined && {
+            required_fields: [...required_fields],
+          }),
+          ...(hasWindow && {
+            time_window: {
+              ...(type !== undefined && { type }),
+              ...(since !== undefined && { since }),
+              ...(until !== undefined && { until }),
+            },
+          }),
+        },
+      ];
+    },
+  );
   const consentEvidence: ConsentEvidence = {
     review_digest: review.review_digest,
     approved_at: now.toISOString(),
+    ...(reviewedStreams.length > 0 && { streams: reviewedStreams }),
     declaration: {
       source_id: input.snapshot.source_id,
       version: input.snapshot.version,
@@ -338,7 +411,15 @@ export function issueGrant(input: IssueGrantInput): IssuanceResult {
     ...(review.display_values && {
       displayed: {
         client: presentedRequester,
-        display_values: review.display_values,
+        display_values: [
+          ...review.display_values,
+          ...(input.previousReviewDisplayValues === undefined
+            ? declinedStreamDisplayValues(input, resolution.streams)
+            : input.previousReviewDisplayValues.filter(
+                (value) =>
+                  !review.display_values?.some(({ id }) => id === value.id),
+              )),
+        ],
       },
     }),
   };

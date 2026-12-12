@@ -5,6 +5,8 @@
  */
 import { expect, it } from "vitest";
 import { resolveSelection } from "./resolve.js";
+import { issueGrant } from "./issuance.js";
+import { buildConsentReview } from "./review.js";
 import {
   PDPP_DATA_ACCESS_TYPE_CANDIDATE,
   PDPP_DATA_ACCESS_TYPE_V02,
@@ -149,3 +151,93 @@ it("shows each review stream's required fields, as resolution freezes them", asy
   } as never);
   expect(review.data.streams[0]?.required_fields).toEqual(["id"]);
 });
+
+it.each([false, true])(
+  "retains the exact per-stream floor from final review, including an empty set (multiple: %s)",
+  (multiple) => {
+    const streams = [
+      ...snapshot.streams,
+      ...(multiple
+        ? [
+            {
+              name: "albums",
+              fields: ["id", "title"],
+              required_fields: ["title"],
+              primary_key: ["id"],
+            },
+            {
+              name: "artists",
+              fields: ["id", "name"],
+              required_fields: [],
+              primary_key: ["id"],
+            },
+          ]
+        : []),
+    ];
+    const declared = { ...snapshot, streams };
+    const selected: SelectionRequest = {
+      ...request(PDPP_DATA_ACCESS_TYPE_CANDIDATE),
+      streams: streams.map(({ name, fields }) => ({
+        name,
+        necessity: "required",
+        fields,
+      })),
+    };
+    const requester = {
+      client_id: "c",
+      display_name: "C",
+      app_approved: false,
+    };
+    const inventory = { eligibleFor: () => ["i"] };
+    const resolve = resolveSelection(selected, declared, inventory);
+    if (!resolve.ok) throw Error("the ordinary selection did not resolve");
+    const review = buildConsentReview({
+      subjectId: "sub",
+      request: selected,
+      snapshot: declared,
+      resolvedStreams: resolve.streams,
+      requester,
+    });
+    const expected = [
+      { name: "contacts", required_fields: ["id"] },
+      ...(multiple
+        ? [
+            { name: "albums", required_fields: ["title"] },
+            { name: "artists", required_fields: [] },
+          ]
+        : []),
+    ];
+    const floors = (
+      rows: readonly { name: string; required_fields?: string[] }[],
+    ) => rows.map(({ name, required_fields }) => ({ name, required_fields }));
+    expect(floors(review.data.streams)).toEqual(expected);
+    const issue = {
+      subjectId: "sub",
+      request: selected,
+      snapshot: declared,
+      inventory,
+      requester,
+      approvedReviewDigest: review.review_digest,
+    };
+    const issued = issueGrant(issue);
+    if (!issued.ok) throw Error("the reviewed selection was not issued");
+    expect(floors(issued.grant.streams)).toEqual(expected);
+    expect(issued.consentEvidence.streams).toEqual(expected);
+    expect(issued.consentEvidence.review_digest).toBe(review.review_digest);
+
+    // Change just the resolved floor, keeping names, selected field set, and
+    // the synthetic declaration ID fixed. The approval cannot be reused.
+    const shifted = {
+      ...declared,
+      streams: declared.streams.map((stream) =>
+        stream.name === "contacts"
+          ? { ...stream, required_fields: ["id", "name"] }
+          : stream,
+      ),
+    };
+    expect(issueGrant({ ...issue, snapshot: shifted })).toMatchObject({
+      ok: false,
+      failure: { code: "stale_approval" },
+    });
+  },
+);

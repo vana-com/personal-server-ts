@@ -4,6 +4,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { presentationFromPage } from "../src/vana-ps-page-read.ts";
+import { observedApprovalRequester } from "../src/vana-ps-families.ts";
 
 // The sections and test ids are the ones Vana's final review renders (read from a recorded review page).
 const PAGE = `
@@ -11,6 +12,24 @@ const PAGE = `
 <section data-category="data" data-testid="pdpp-category-data"><span data-testid="pdpp-source-name">Selection fixture</span><ul data-testid="pdpp-fields-items"></ul></section>
 <section data-category="policy" data-testid="pdpp-category-policy"><p data-testid="pdpp-purpose-code">code</p><p data-testid="pdpp-purpose">Personalization</p></section>
 <section data-category="client-claims" data-testid="pdpp-category-client-claims" data-unverified="true"><h3 data-testid="pdpp-claims-attribution">Fixture Reader says:</h3><ul data-testid="pdpp-claims-list"><li data-source="client">A client promise &amp; café.</li><li data-source="client">Another.</li></ul><p data-testid="pdpp-claims-disclaimer">Not verified.</p></section>`;
+
+test("requester evidence preserves independent sources and requires the same approval", () => {
+  const envelope = { review: {
+    review_digest: "approved-digest",
+    requester: { client_id: "fixture-client", display: { name: "Name carried by review" } },
+  } };
+  const issued = { authorization_details: [{
+    type: "https://pdpp.dev/data-access",
+    grant: { grant_id: "fixture-grant", client: { client_id: "fixture-client", client_display: { name: "Name in issuance" } } },
+  }] };
+  const actual = observedApprovalRequester(envelope, PAGE, "approved-digest", issued, "fixture-client");
+  assert.equal(actual?.clientDisplay.name, "Fixture Reader");
+  assert.equal(actual?.artifact.clientDisplay?.name, "Name carried by review");
+  assert.equal(observedApprovalRequester(envelope, PAGE, "earlier-review", issued, "fixture-client"), undefined);
+  assert.equal(observedApprovalRequester(envelope, undefined, "approved-digest", issued, "fixture-client"), undefined);
+  assert.equal(observedApprovalRequester(envelope, PAGE, "approved-digest", {}, "fixture-client"), undefined);
+  assert.equal(observedApprovalRequester(envelope, PAGE, "approved-digest", issued, "other-client"), undefined);
+});
 
 test("the page's claims, their attribution and the containers the page keeps apart are read", () => {
   const read = presentationFromPage(PAGE);
@@ -61,4 +80,23 @@ test("a <bdi> around the requester name and the attributed name does not change 
 test("a name that holds nested markup of the same tag is read whole", () => {
   const nested = PAGE.replace(">Fixture Reader</strong>", "><strong>Fixture</strong> Reader</strong>");
   assert.deepEqual(presentationFromPage(nested).clientDisplay, { name: "Fixture Reader" });
+});
+
+// The legal links as Vana's final review renders them (read from a recorded review page): links, or inert text for a non-web value.
+const LEGAL_LINKS = `<p data-testid="pdpp-client-links"><a data-testid="pdpp-client-policy" href="https://client.conformance.invalid/privacy?a=1&amp;b=2" rel="noopener noreferrer" target="_blank">Privacy policy</a><a data-testid="pdpp-client-terms" href="https://client.conformance.invalid/terms" rel="noopener noreferrer" target="_blank">Terms</a></p>`;
+
+test("the policy and terms targets the page draws as links are read as presented", () => {
+  assert.deepEqual(presentationFromPage(LEGAL_LINKS + PAGE).clientDisplay, {
+    name: "Fixture Reader",
+    policy_uri: "https://client.conformance.invalid/privacy?a=1&b=2",
+    tos_uri: "https://client.conformance.invalid/terms",
+  });
+});
+
+test("a value the page draws as inert text is read as presented, and a target the page omits is absent", () => {
+  const inert = `<p data-testid="pdpp-client-policy-unlinked">Privacy policy (not a web link): <code><bdi>javascript:alert(1)</bdi></code></p>`;
+  assert.deepEqual(presentationFromPage(inert + PAGE).clientDisplay, {
+    name: "Fixture Reader",
+    policy_uri: "javascript:alert(1)",
+  });
 });

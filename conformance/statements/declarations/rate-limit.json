@@ -1,0 +1,13 @@
+{
+  "feature": "rate-limit",
+  "whatItIs": "The server refuses requests over a usage limit with a standard \"too many requests\" answer.",
+  "answer": "Vana's Personal Server does not offer rate-limit on this deployment",
+  "evidence": "`packages/server/src/app.ts:594-665` mounts the Core read router without an application rate limiter; the built-in `packages/core/src/pdpp-http/pdpp-records.ts:1214-1225,1485-1542` routes authenticate, validate and read with no 429 limiter on the measured direct surface. External proxy limits are not declared here.",
+  "core": "2431 specifies 429 `rate_limit_exceeded` and `Retry-After` when rate-limiting replies are emitted; it does not require a limiter.",
+  "tests": [
+    "family:8.L2431a/rate-limit-exhaustion-refusal",
+    "family:8.L2431b/rate-limit-refusal-retry-after"
+  ],
+  "evidenceMethod": "declaration",
+  "status": "ready"
+}

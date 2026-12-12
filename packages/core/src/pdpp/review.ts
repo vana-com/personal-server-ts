@@ -28,6 +28,7 @@ import { sha256Hex } from "./crypto.js";
 import { resolveCommitments, type ResolvedCommitments } from "./commitments.js";
 import { chooseLanguageVersion, type LocalizableValue } from "./language.js";
 import { APPENDIX_A_PURPOSE_CODES } from "./public-validation.js";
+import { timeFieldAllowsNull } from "./time.js";
 import {
   AI_TRAINING_PURPOSE,
   usesLockedRules,
@@ -101,6 +102,12 @@ export interface ReviewStream {
    * from outside the bounds.
    */
   consent_time_content_may_exceed?: boolean;
+  /**
+   * §5 (Core 885): `true` when the schema of the time field allows null, so
+   * the surface can say records without a value are not included. Sent only
+   * when true, on time-bounded streams of a locked-rule review.
+   */
+  consent_time_nullable?: boolean;
   resources?: string[];
   /**
    * Candidate reviews: the stream's frozen schema-required floor, the exact
@@ -426,11 +433,13 @@ export interface BuildReviewInput {
  * chose (spec-core L1077-L1083). A value the declaration did not author is
  * absent rather than an empty string.
  */
-function chooseDisplayValues(
+export function chooseDisplayValues(
   snapshot: DeclarationSnapshot,
   streams: StreamGrant[],
   priority: string[],
   streamDescriptions: Record<string, string> | undefined,
+  /** False for streams the final review no longer shows: the source name belongs to the review, not to a stream. */
+  withSourceName = true,
 ): DisplayValueShown[] {
   const defaultLanguage = snapshot.display?.default_language;
   const shown: DisplayValueShown[] = [];
@@ -440,7 +449,8 @@ function chooseDisplayValues(
     if (!chosen || chosen.value.length === 0) return;
     shown.push({ id, ...chosen });
   };
-  add("display.name", snapshot.display?.name_map ?? snapshot.display?.name);
+  if (withSourceName)
+    add("display.name", snapshot.display?.name_map ?? snapshot.display?.name);
   for (const stream of streams) {
     const name = stream.name;
     const declared = snapshot.streams.find((d) => d.name === name);
@@ -596,6 +606,9 @@ export function buildConsentReview(
             s.time_constraint && {
               consent_time_content_may_exceed:
                 declared?.consent_time_content_may_exceed === true,
+              ...(declared && timeFieldAllowsNull(declared) && {
+                consent_time_nullable: true,
+              }),
             }),
           ...(s.resources && { resources: s.resources }),
           ...(asked && {

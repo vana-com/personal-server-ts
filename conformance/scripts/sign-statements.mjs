@@ -4,9 +4,9 @@
 // Sign the operator's statements for one run, with a key that stays on this machine, and check them with the suite's own
 // screening. Run it through conformance/sign-statements.sh. Needs Node 22.18 or later: it imports the suite's TypeScript.
 //
-//   conformance/sign-statements.sh --run RUNDIR [--run RUNDIR ...] [--dry-run]
+//   conformance/sign-statements.sh --run RUNDIR [--run RUNDIR ...] [--dry-run] [--accept-all]
 //       [--suite DIR] [--slots DIR] [--out DIR] [--config-dir DIR] [--key FILE] [--days N]
-//       [--party-id ID --signer-name NAME --signer-title TITLE --signer-org ORG]
+//       [--report FILE] [--party-id NAME --signer-name NAME --signer-title TITLE --signer-org ORG]
 //
 // A run writes RUNDIR/subject-pins.json (scripts/subject-pins.mjs): the SHA-256 of the Personal Server build, the Account
 // build and the configuration it executed. This command signs for exactly those pins; nobody types a digest.
@@ -16,12 +16,31 @@
 // ("Name, Title, Organisation") and maps that name to the organisation through its `principals` table, which is how the
 // suite binds a signer to the assessed party. The signer is never the party itself.
 //
+// The subject's identity. The suite binds a statement to the assessed subject by one value: the report's subject.id (a SHA-256
+// of the target label the run measured, the same in every shard and every run of this target). The signed subject.json must carry
+// it as party.id, and the trust root must map the signer to it (`principals`), or the suite's admissions check covers no slot
+// (admissions.ts screenedSlots). So the party id signed is read from the run's report (--report FILE, the joined report of the run:
+// <run>.page.json.private.json, found beside the shard dirs when it exists; otherwise the shards' assessment.json) and never typed.
+// The organisation's name ("Vana Foundation") is what you confirm and what is printed; it is not the signed id.
+//
+// Screening. The signed statements are screened with the suite against that joined report, so a slot whose real evidence is an
+// observed pass plus a statement residue is accepted as the report will say. Without a report, the screening is the older plan of
+// the named records, which refuses such slots.
+//
 // Key. An Ed25519 key is created on first use in the config directory (default ~/.config/pdpp-conformance), mode 0600, and
 // reused after. The private half is never printed, logged, copied or written anywhere else, and the command refuses a key
 // path inside a git work tree.
 //
 // Review. Each `ready` statement is shown one at a time: its Core sentence, its text and its evidence pointer. a accepts,
 // s skips, q quits and signs nothing. After the last one you confirm once more. Only the accepted ones are signed.
+//
+// --accept-all skips the per-item prompts (and the "re-sign all / review each" prompt) for statements and declaration items: use it
+// after reading the document that lists them. The signer details and the one final [y]/[n] stay. Running the same command again with
+// --accept-all is the re-sign (for new pins, or to renew), and signs the same full set again.
+//
+// --run takes a run dir (RUNDIR/subject-pins.json), RUNDIR/run, or a top-level pair run dir PAIR (for example
+// ~/.tmp/vana-lead-1209/pairwf-12111811): then it reads the shard runs PAIR-s0/run, PAIR-s1/run, ... (siblings of PAIR, not children),
+// refuses if their subject pins disagree, and signs for the common pins.
 //
 // Outputs (DIR = --out, default <config-dir>/signed): statements.json, subject.json, trust-root.json, subject-pins.json,
 // assessment.screened.json (the run's report screened with these statements). Pass DIR to `run.sh --statements-dir`.
@@ -31,10 +50,24 @@
 // build, the Account or the configuration changed, and offers the same review again. The old statements are kept as
 // statements.void-<digest>.json.
 //
+// Declaration items. A "not offered" PICS answer is signed the same way, in the same review, from the slots in
+// statements/declarations/ (made by declaration-slots.mjs from the declaration table; --declarations DIR to change). A signed
+// item says "Vana's Personal Server does not offer <feature> on this deployment" and lists the tests it closes as
+// does-not-apply. Items go to DIR/declarations.json, next to statements.json, with their own payload: statement signing and
+// verification are unchanged. A changed build, Account or configuration voids them like statements.
+//
+// A declaration item closes only tests the pinned suite ties to its feature (scripts/declaration-ties.mjs) and none the run recorded
+// a pass or fail for. One test that fails either check refuses the whole signing step: it lists each such test and signs nothing.
+//
+//   node conformance/scripts/sign-statements.mjs --verify-declarations SIGNEDDIR --run RUNDIR [--suite DIR]
+//
+// prints {"<test id>": "<feature>", ...} for every test closed by a validly signed item for that run's pins, and {} when
+// nothing is (unsigned, void, expired, tampered). The reason for each refused item goes to stderr.
+//
 // --dry-run signs with a throwaway key that is deleted before the command ends, accepts every ready statement without
 // asking, writes into RUNDIR/signing-dry-run, and touches no real key or identity. It shows what the run's report will say.
 
-import { createPrivateKey, createPublicKey, generateKeyPairSync, sign as edSign } from "node:crypto";
+import { createHash, createPrivateKey, createPublicKey, generateKeyPairSync, sign as edSign, verify as edVerify } from "node:crypto";
 import {
   existsSync,
   mkdirSync,
@@ -47,9 +80,10 @@ import {
   writeFileSync,
 } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
+import { loadTestRecords, tieRefusals } from "./declaration-ties.mjs";
 
 const DEFAULT_PARTY = "Vana Foundation";
 const DRY_RUN_SIGNER = "DRY RUN throwaway key, not a signature";
@@ -64,6 +98,238 @@ const writeJson = (file, value, mode = 0o644) => {
 };
 const readJson = (file) => JSON.parse(readFileSync(file, "utf8"));
 const oneLine = (text) => text.replace(/\s+/gu, " ").trim();
+
+// ---------------------------------------------------------------- declaration items
+
+/** Canonical JSON: object keys sorted at every level. The same form the suite signs statements in. */
+const canonical = (value) =>
+  JSON.stringify(value, (_key, v) =>
+    v && typeof v === "object" && !Array.isArray(v) ? Object.fromEntries(Object.entries(v).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) : v,
+  );
+const sha256 = (text) => createHash("sha256").update(text).digest("hex");
+/** Same digest as the suite's subjectSha256. A test holds the two equal. */
+export const subjectDigest = ({ party, artifactSha256, configSha256 }) =>
+  sha256(canonical({ party, artifactSha256: [...artifactSha256].sort(), configSha256 }));
+
+const DECLARATION_FIELDS = ["kind", "feature", "answer", "evidence", "core", "testIds", "signer", "issuedAt", "expiresAt", "subjectSha256"];
+
+/** The exact bytes signed for one declaration item. Signing and verifying both derive them from the fields. */
+export function declarationPayload(item) {
+  return canonical(Object.fromEntries(DECLARATION_FIELDS.map((key) => [key, key === "testIds" ? [...item.testIds].sort() : item[key]])));
+}
+
+// ---------------------------------------------------------------- re-signing what did not change
+
+const REVIEWED_FILE = "reviewed.json";
+
+/** What the signer was shown for a statement or a declaration item. Two items with the same shown content are the same item. */
+const shownStatement = (slot) => ({ requirementIds: [...slot.requirementIds].sort(), statement: slot.statement, evidence: slot.evidence, coreLines: slot.coreLines });
+const shownDeclaration = (item) => ({ feature: item.feature, whatItIs: item.whatItIs, answer: item.answer, evidence: item.evidence, core: item.core, testIds: [...item.testIds].sort() });
+const statementKey = (slot) => [...slot.requirementIds].sort().join(",");
+const sameShown = (a, b) => a !== undefined && b !== undefined && canonical(a) === canonical(b);
+
+/**
+ * What was shown for each item signed earlier in `outDir`, kept only where it still matches the signed record: the signed
+ * statement text, or the signed declaration fields, must equal what reviewed.json says was shown. A missing or stale record
+ * makes an item "new", which is shown again: the safe direction.
+ */
+function earlierShown(outDir, previousStatements, previousDeclarations) {
+  const statements = new Map();
+  const declarations = new Map();
+  const file = join(outDir, REVIEWED_FILE);
+  if (!existsSync(file)) return { statements, declarations };
+  let record;
+  try {
+    record = readJson(file);
+  } catch {
+    return { statements, declarations };
+  }
+  for (const signed of previousStatements) {
+    const shown = record.statements?.[[...signed.requirementIds].sort().join(",")];
+    if (shown && shown.statement === signed.statement) statements.set([...signed.requirementIds].sort().join(","), shown);
+  }
+  for (const signed of previousDeclarations) {
+    const shown = record.declarations?.[signed.feature];
+    if (shown && shown.answer === signed.answer && shown.evidence === signed.evidence && shown.core === signed.core &&
+      canonical([...(shown.testIds ?? [])].sort()) === canonical([...signed.testIds].sort())) declarations.set(signed.feature, shown);
+  }
+  return { statements, declarations };
+}
+
+/** The `ready` declaration slots. Anything else is counted as not ready. */
+function readyDeclarations(declarationsDir) {
+  const items = [];
+  const notReady = {};
+  if (!existsSync(declarationsDir)) return { items, notReady };
+  for (const file of readdirSync(declarationsDir).filter((name) => name.endsWith(".json")).sort()) {
+    const slot = readJson(join(declarationsDir, file));
+    const usable =
+      slot.status === "ready" && slot.evidenceMethod === "declaration" && typeof slot.feature === "string" && slot.feature !== "" &&
+      typeof slot.answer === "string" && Array.isArray(slot.tests) && slot.tests.length > 0 && slot.tests.every((id) => typeof id === "string");
+    if (!usable) {
+      const status = slot.status ?? "no status";
+      notReady[status === "ready" ? "malformed" : status] = (notReady[status === "ready" ? "malformed" : status] ?? 0) + 1;
+      continue;
+    }
+    items.push({ feature: slot.feature, whatItIs: slot.whatItIs ?? "", answer: slot.answer, evidence: slot.evidence ?? "", core: slot.core ?? "", testIds: slot.tests });
+  }
+  return { items, notReady };
+}
+
+/**
+ * Check a signed declarations.json against the pins of a run. Returns { closed: {test id: feature}, refused: [{feature, reason}] }.
+ * An item closes its tests only when it is a declaration, its subject digest is the run's pins, the trust root lists its signer
+ * for the party of record, its signature holds over every field, and it has not expired.
+ */
+/** Case ids a run recorded a pass or fail for, as `legacy:<id>` and `family:<id>` (the test ids a declaration lists). */
+export function observedDeclarationCaseIds(report, assessment) {
+  const seen = new Set();
+  const decided = (row) => row?.outcome === "pass" || row?.outcome === "fail";
+  const decision = (row) => decided(row) || Object.values(row?.byRecord ?? {}).some(decided);
+  const add = (kind, id) => {
+    if (typeof id === "string" && id.length > 0) seen.add(`${kind}:${id}`);
+  };
+  for (const row of [...(report?.clauseCases ?? []), ...(report?.requirements ?? []).flatMap((requirement) => requirement.cases ?? [])]) {
+    if (decision(row)) add("legacy", row.caseId);
+  }
+  for (const row of [...(assessment?.required ?? []), ...(assessment?.should ?? []), ...(assessment?.may ?? [])]) {
+    if (!decision(row)) continue;
+    if (row.legacy?.caseId !== undefined) {
+      add("legacy", row.legacy.caseId);
+      continue;
+    }
+    // A family assertion over several records is `<case id>@<record id>`; the test id is the case id.
+    const suffix = typeof row.requirement?.id === "string" ? `@${row.requirement.id}` : null;
+    add("family", typeof row.caseId === "string" && suffix && row.caseId.endsWith(suffix) ? row.caseId.slice(0, -suffix.length) : row.caseId);
+  }
+  return seen;
+}
+
+/** The case ids any of these runs (shards) recorded a pass or fail for. */
+function runObservedCases(runDirs) {
+  const observed = new Set();
+  for (const dir of runDirs) {
+    const report = join(dir, "report.json");
+    const assessment = join(dir, "assessment.json");
+    const ids = observedDeclarationCaseIds(existsSync(report) ? readJson(report) : null, existsSync(assessment) ? readJson(assessment) : null);
+    for (const id of ids) observed.add(id);
+  }
+  return observed;
+}
+
+/**
+ * Why a declaration may not close some of its tests, as [{ test, reason }]. A signed row never replaces what a run recorded
+ * (a pass or a fail stays), and closes only a test the pinned suite ties to the row's feature (declaration-ties.mjs).
+ * `testRecords` is `loadTestRecords`' Map; without it nothing can be tied, so every test is refused.
+ */
+export function declarationRefusals(item, { observedCaseIds = new Set(), testRecords }) {
+  const tests = [...new Set(item.testIds)].sort();
+  const refusals = new Map();
+  for (const test of tests) if (observedCaseIds.has(test)) refusals.set(test, `the run recorded a pass or fail for it; a declaration never replaces that`);
+  const tied = testRecords
+    ? tieRefusals({ feature: item.feature, testIds: tests }, testRecords)
+    : tests.map((test) => ({ test, reason: "the suite was not loaded, so the test cannot be tied to the feature" }));
+  for (const { test, reason } of tied) if (!refusals.has(test)) refusals.set(test, reason);
+  return [...refusals].map(([test, reason]) => ({ test, reason }));
+}
+
+const refusalText = (refusals) => refusals.map(({ test, reason }) => `${test} (${reason})`).join("; ");
+
+export function checkDeclarations({ items, subject, trustRoot, pins, now, observedCaseIds = new Set(), testRecords }) {
+  const closed = {};
+  const refused = [];
+  const refuse = (feature, reason) => refused.push({ feature: String(feature), reason });
+  const expected = subjectDigest({ party: subject?.party, artifactSha256: pins.artifactSha256, configSha256: pins.configSha256 });
+  if (!subject?.party?.id || subjectDigest(subject) !== expected) {
+    for (const item of items) refuse(item?.feature, "void: signed for another build, Account or configuration");
+    return { closed, refused };
+  }
+  for (const item of items) {
+    const feature = item?.feature;
+    const fields = DECLARATION_FIELDS.every((key) => item?.[key] !== undefined) && Array.isArray(item.testIds) && item.testIds.length > 0;
+    if (!fields || item.kind !== "declaration" || typeof item.signature !== "string") {
+      refuse(feature, "malformed item");
+      continue;
+    }
+    if (item.subjectSha256 !== expected) {
+      refuse(feature, "void: signed for another build, Account or configuration");
+      continue;
+    }
+    const issued = Date.parse(item.issuedAt);
+    const expires = Date.parse(item.expiresAt);
+    if (!(issued <= expires)) {
+      refuse(feature, "malformed dates");
+      continue;
+    }
+    if (expires <= now.getTime()) {
+      refuse(feature, "expired");
+      continue;
+    }
+    const pem = Object.hasOwn(trustRoot?.signers ?? {}, item.signer) ? trustRoot.signers[item.signer] : undefined;
+    const principal = Object.hasOwn(trustRoot?.principals ?? {}, item.signer) ? trustRoot.principals[item.signer] : undefined;
+    if (pem === undefined || principal !== subject.party.id || item.signer === subject.party.id) {
+      refuse(feature, "signer is not trusted for the party of record");
+      continue;
+    }
+    let valid = false;
+    try {
+      valid = edVerify(null, Buffer.from(declarationPayload(item)), createPublicKey(pem), Buffer.from(item.signature, "base64"));
+    } catch {
+      valid = false;
+    }
+    if (!valid) {
+      refuse(feature, "bad signature (text, evidence, Core line or test list changed after signing)");
+      continue;
+    }
+    const refusals = declarationRefusals(item, { observedCaseIds, testRecords });
+    if (refusals.length > 0) {
+      refuse(feature, `the row is refused because ${refusals.length} of its ${item.testIds.length} test(s) cannot be closed by it: ${refusalText(refusals)}`);
+      continue;
+    }
+    for (const id of item.testIds) closed[id] ??= feature;
+  }
+  return { closed, refused };
+}
+
+/** The --verify-declarations command: JSON on stdout, reasons on stderr. Exit 0 always, so a tally reads only the JSON. */
+async function verifyDeclarationsCommand({ options, env, out, err }) {
+  const signedDir = resolve(options["verify-declarations"]);
+  const runDirs = expandRunDirs((options.run ?? []).map((dir) => resolve(dir)));
+  if (runDirs.length === 0) throw new UsageError("--verify-declarations needs --run RUNDIR.");
+  const { pins } = readPins(runDirs);
+  const file = join(signedDir, "declarations.json");
+  // The suite that ties each test to its feature: --suite, PDPP_SUITE_DIR, or the one the run recorded. Without it nothing is tied.
+  let testRecords;
+  try {
+    testRecords = await loadTestRecords(loadSuite(resolveSuite(options, env, runDirs)));
+  } catch (error) {
+    err.write(`tests cannot be tied to features, so no declaration closes anything: ${error.message}\n`);
+  }
+  let result = { closed: {}, refused: [] };
+  if (existsSync(file) && existsSync(join(signedDir, "subject.json")) && existsSync(join(signedDir, "trust-root.json"))) {
+    try {
+      const items = readJson(file);
+      if (!Array.isArray(items)) throw new Error("not a list");
+      result = checkDeclarations({
+        items,
+        subject: readJson(join(signedDir, "subject.json")),
+        trustRoot: readJson(join(signedDir, "trust-root.json")),
+        pins,
+        now: options.now ? new Date(options.now) : new Date(),
+        observedCaseIds: runObservedCases(runDirs),
+        testRecords,
+      });
+    } catch (error) {
+      err.write(`declarations in ${signedDir} are unreadable: ${error.message}\n`);
+    }
+  } else {
+    err.write(`no signed declarations in ${signedDir}\n`);
+  }
+  for (const { feature, reason } of result.refused) err.write(`declaration ${feature} closes nothing: ${reason}\n`);
+  const sorted = Object.fromEntries(Object.entries(result.closed).sort(([a], [b]) => (a < b ? -1 : 1)));
+  out.write(`${JSON.stringify(sorted, null, 2)}\n`);
+  return 0;
+}
 
 // ---------------------------------------------------------------- input: keys and lines
 
@@ -267,6 +533,78 @@ function readySlots(slotsDir) {
   return { slots: [...merged.values()], notReady };
 }
 
+/**
+ * One --run value as the run dirs it means. A run dir (has subject-pins.json) is itself; DIR/run is that run's dir; and a top-level
+ * pair run dir DIR (for example .../pairwf-12111811) means its shard runs, the sibling dirs DIR-s0/run, DIR-s1/run, ... A shard dir
+ * is a sibling of DIR, not a child. Anything else is returned unchanged, so readPins names the missing file.
+ */
+function expandRunDir(dir) {
+  if (existsSync(join(dir, "subject-pins.json"))) return [dir];
+  if (existsSync(join(dir, "run", "subject-pins.json"))) return [join(dir, "run")];
+  const parent = dirname(dir);
+  const prefix = `${basename(dir)}-s`;
+  const shards = existsSync(parent)
+    ? readdirSync(parent)
+        .filter((name) => name.startsWith(prefix) && /^\d+$/u.test(name.slice(prefix.length)) && existsSync(join(parent, name, "run")))
+        .sort((a, b) => Number(a.slice(prefix.length)) - Number(b.slice(prefix.length)))
+    : [];
+  return shards.length === 0 ? [dir] : shards.map((name) => join(parent, name, "run"));
+}
+
+const expandRunDirs = (dirs) => dirs.flatMap(expandRunDir);
+
+/** The pins every run wrote; several runs (shards) must agree. */
+function readPins(runDirs) {
+  const allPins = runDirs.map((dir) => {
+    const file = join(dir, "subject-pins.json");
+    if (!existsSync(file)) {
+      throw new UsageError(`${dir} has no subject-pins.json. Only a run made by this kit's run.sh writes one.`);
+    }
+    return { dir, pins: readJson(file) };
+  });
+  const [{ pins }] = allPins;
+  for (const entry of allPins) {
+    const digests = [...entry.pins.artifactSha256, entry.pins.configSha256];
+    if (!digests.every((digest) => SHA256.test(digest))) throw new UsageError(`${entry.dir}/subject-pins.json is malformed.`);
+    if (JSON.stringify([...entry.pins.artifactSha256].sort()) !== JSON.stringify([...pins.artifactSha256].sort()) ||
+      entry.pins.configSha256 !== pins.configSha256) {
+      throw new UsageError(`${entry.dir} ran a different build or configuration than ${runDirs[0]}. Sign for one build at a time.`);
+    }
+  }
+  return { pins };
+}
+
+/**
+ * The joined report of the run and the subject id it records. `--report FILE`, else RUNS/NAME.page.json.private.json beside shard dirs
+ * `NAME-s<N>/run` when that file exists. The subject id is the report's; without a report, the shards' assessment.json (all agree).
+ */
+function readRunSubject(runDirs, options) {
+  let reportFile = options.report === undefined ? undefined : resolve(options.report);
+  if (reportFile === undefined) {
+    const names = new Set(runDirs.map((dir) => /^(.*)-s\d+$/u.exec(basename(dirname(dir)))?.[1] ?? null));
+    const [name] = [...names];
+    if (names.size === 1 && name !== null) {
+      const candidate = join(dirname(dirname(runDirs[0])), `${name}.page.json.private.json`);
+      if (existsSync(candidate)) reportFile = candidate;
+    }
+  } else if (!existsSync(reportFile)) {
+    throw new UsageError(`No report at ${reportFile}.`);
+  }
+  const report = reportFile === undefined ? undefined : readJson(reportFile);
+  const ids = new Set();
+  for (const dir of runDirs) {
+    const file = join(dir, "assessment.json");
+    const id = existsSync(file) ? readJson(file).subject?.id : undefined;
+    if (typeof id === "string" && id.length > 0) ids.add(id);
+  }
+  if (ids.size > 1) throw new UsageError(`The runs record different subject ids (${[...ids].join(", ")}). Sign for one subject at a time.`);
+  const subjectId = report?.subject?.id ?? [...ids][0];
+  if (report && ids.size === 1 && report.subject?.id !== [...ids][0]) {
+    throw new UsageError(`The report ${reportFile} names subject ${report.subject?.id}, the run's assessment.json names ${[...ids][0]}.`);
+  }
+  return { reportFile, report, subjectId: typeof subjectId === "string" && subjectId.length > 0 ? subjectId : undefined };
+}
+
 function describeChange(oldPins, newPins) {
   if (!oldPins) return "the pins it was signed for are not on file";
   const names = { personalServer: "the Personal Server build", account: "the Account build", config: "the configuration" };
@@ -288,12 +626,16 @@ export async function main(argv, io = {}) {
       run: { type: "string", multiple: true },
       suite: { type: "string" },
       slots: { type: "string" },
+      declarations: { type: "string" },
+      "verify-declarations": { type: "string" },
       out: { type: "string" },
       "config-dir": { type: "string" },
       key: { type: "string" },
       days: { type: "string" },
       now: { type: "string" },
       "dry-run": { type: "boolean" },
+      "accept-all": { type: "boolean" },
+      report: { type: "string" },
       "party-id": { type: "string" },
       "signer-name": { type: "string" },
       "signer-title": { type: "string" },
@@ -301,28 +643,17 @@ export async function main(argv, io = {}) {
     },
   });
   const dryRun = options["dry-run"] === true;
-  const runDirs = (options.run ?? []).map((dir) => resolve(dir));
+  const acceptAll = options["accept-all"] === true;
+  const runDirs = expandRunDirs((options.run ?? []).map((dir) => resolve(dir)));
   if (runDirs.length === 0) throw new UsageError("Need --run RUNDIR (a run written by conformance/run.sh).");
   const days = Number(options.days ?? "90");
   if (!(days > 0 && days <= 365)) throw new UsageError("--days must be above 0 and at most 365.");
 
+  if (options["verify-declarations"] !== undefined) return await verifyDeclarationsCommand({ options, env, out, err });
+
   // 1. The pins the run wrote. Several runs (shards) must agree.
-  const allPins = runDirs.map((dir) => {
-    const file = join(dir, "subject-pins.json");
-    if (!existsSync(file)) {
-      throw new UsageError(`${dir} has no subject-pins.json. Only a run made by this kit's run.sh writes one.`);
-    }
-    return { dir, pins: readJson(file) };
-  });
-  const [{ pins }] = allPins;
-  for (const entry of allPins) {
-    const digests = [...entry.pins.artifactSha256, entry.pins.configSha256];
-    if (!digests.every((digest) => SHA256.test(digest))) throw new UsageError(`${entry.dir}/subject-pins.json is malformed.`);
-    if (JSON.stringify([...entry.pins.artifactSha256].sort()) !== JSON.stringify([...pins.artifactSha256].sort()) ||
-      entry.pins.configSha256 !== pins.configSha256) {
-      throw new UsageError(`${entry.dir} ran a different build or configuration than ${runDirs[0]}. Sign for one build at a time.`);
-    }
-  }
+  const { pins } = readPins(runDirs);
+  const runSubject = readRunSubject(runDirs, options);
 
   const suiteDir = resolveSuite(options, env, runDirs);
   const load = loadSuite(suiteDir);
@@ -335,36 +666,60 @@ export async function main(argv, io = {}) {
   if (!existsSync(slotsDir)) throw new UsageError(`No statement slots at ${slotsDir}. Pass --slots DIR.`);
 
   const { slots, notReady } = readySlots(slotsDir);
+  const declarationsDir = resolve(options.declarations ?? join(dirname(new URL(import.meta.url).pathname), "..", "statements", "declarations"));
+  const { items: declarations, notReady: declarationsNotReady } = readyDeclarations(declarationsDir);
+  const notReadyText = (counts) => Object.entries(counts).map(([status, count]) => `${count} ${status}`).join(", ") || "none";
+  // A declaration is signed only if every test it lists is one the pinned suite ties to its feature and no run recorded a pass
+  // or fail for it. One refused test refuses the signing step: nothing is shown, signed or written.
+  const observedCaseIds = runObservedCases(runDirs);
+  const testRecords = await loadTestRecords(load);
+  const refusedDeclarations = declarations.map((item) => ({ item, refusals: declarationRefusals(item, { observedCaseIds, testRecords }) })).filter(({ refusals }) => refusals.length > 0);
+  if (refusedDeclarations.length > 0) {
+    out.write(`Not signing: ${refusedDeclarations.length} of ${declarations.length} declaration item(s) list a test they may not close.\n`);
+    for (const { item, refusals } of refusedDeclarations) {
+      out.write(`NOT SIGNED declaration ${item.feature}: ${refusals.length} of ${item.testIds.length} test(s) refused\n${refusals.map(({ test, reason }) => `  ${test}: ${reason}\n`).join("")}`);
+    }
+    out.write("Fix the declaration rows (or the suite pin), then run this again. Nothing was signed and nothing was written.\n");
+    return 1;
+  }
   out.write(
     `Run ${runDirs.join(", ")}\nPins: Personal Server ${pins.artifactSha256[0].slice(0, 12)}, Account ${pins.artifactSha256[1].slice(0, 12)}, configuration ${pins.configSha256.slice(0, 12)}\n` +
-      `${slots.length} statement(s) ready to review. Not ready: ${
-        Object.entries(notReady).map(([status, count]) => `${count} ${status}`).join(", ") || "none"
-      }.\n${dryRun ? "DRY RUN: a throwaway key, every ready statement accepted, nothing real signed.\n" : ""}`,
+      `${slots.length} statement(s) ready to review. Not ready: ${notReadyText(notReady)}.\n` +
+      `${declarations.length} declaration item(s) ready to review (closing ${new Set(declarations.flatMap(({ testIds }) => testIds)).size} tests as does-not-apply). Not ready: ${notReadyText(declarationsNotReady)}.\n` +
+      `${dryRun ? "DRY RUN: a throwaway key, every ready item accepted, nothing real signed.\n" : ""}`,
   );
 
   // 2. Signatures made for other pins are void.
   let signedBefore = new Set();
+  let declaredBefore = new Set();
+  let voided; // set when earlier signatures are void because the pins changed; renamed aside only when new ones are written
+  let earlier = { statements: new Map(), declarations: new Map() };
   const previousSubject = join(outDir, "subject.json");
-  if (existsSync(previousSubject) && existsSync(join(outDir, "statements.json"))) {
+  const previousFiles = { statements: join(outDir, "statements.json"), declarations: join(outDir, "declarations.json") };
+  if (existsSync(previousSubject) && (existsSync(previousFiles.statements) || existsSync(previousFiles.declarations))) {
     const previous = readJson(previousSubject);
-    const previousStatements = readJson(join(outDir, "statements.json"));
+    const previousStatements = existsSync(previousFiles.statements) ? readJson(previousFiles.statements) : [];
+    const previousDeclarations = existsSync(previousFiles.declarations) ? readJson(previousFiles.declarations) : [];
     const oldSubjectSha = attestation.subjectSha256(previous);
     const newSubjectSha = attestation.subjectSha256({ ...previous, artifactSha256: pins.artifactSha256, configSha256: pins.configSha256 });
     if (oldSubjectSha !== newSubjectSha) {
       const oldPins = existsSync(join(outDir, "subject-pins.json")) ? readJson(join(outDir, "subject-pins.json")) : undefined;
       out.write(
-        `\nVOID: ${previousStatements.length} signature(s) in ${outDir} were made for another build or configuration (${describeChange(oldPins, pins)}).\n` +
-          `Void statements: ${previousStatements.flatMap(({ requirementIds }) => requirementIds).join(", ")}\n` +
+        `\nVOID: ${previousStatements.length} statement signature(s) and ${previousDeclarations.length} declaration signature(s) in ${outDir} were made for another build or configuration (${describeChange(oldPins, pins)}).\n` +
+          `Void statements: ${previousStatements.flatMap(({ requirementIds }) => requirementIds).join(", ") || "none"}\n` +
+          `Void declarations: ${previousDeclarations.map(({ feature }) => feature).join(", ") || "none"}\n` +
           "The same review follows. Accept again what still holds.\n",
       );
-      renameSync(join(outDir, "statements.json"), join(outDir, `statements.void-${oldSubjectSha.slice(0, 12)}.json`));
+      voided = { oldSubjectSha, partyId: previous.party?.id };
+      earlier = earlierShown(outDir, previousStatements, previousDeclarations);
     } else {
       signedBefore = new Set(previousStatements.flatMap(({ requirementIds }) => requirementIds));
+      declaredBefore = new Set(previousDeclarations.map(({ feature }) => feature));
     }
   }
 
-  if (slots.length === 0) {
-    out.write("Nothing to sign: no slot is ready with a statement.\n");
+  if (slots.length === 0 && declarations.length === 0) {
+    out.write("Nothing to sign: no statement slot and no declaration item is ready.\n");
     return 0;
   }
 
@@ -373,13 +728,58 @@ export async function main(argv, io = {}) {
     // 3. Who signs.
     const identity = await resolveIdentity({ options, configDir, keyboard, out, dryRun });
 
-    // 4. Review.
+    // 4. Review. Items signed before for other pins whose shown text and evidence are byte-identical are offered for one
+    // confirmation; everything else (changed or new) is shown one at a time.
+    const subjectPartyId = runSubject.subjectId ?? identity.partyId;
+    const carry = voided?.partyId === subjectPartyId;
+    const unchanged = carry ? slots.filter((slot) => sameShown(earlier.statements.get(statementKey(slot)), shownStatement(slot))) : [];
+    const unchangedDeclarations = carry ? declarations.filter((item) => sameShown(earlier.declarations.get(item.feature), shownDeclaration(item))) : [];
     const accepted = [];
-    if (dryRun) {
+    const acceptedDeclarations = [];
+    let resigned = 0;
+    if (unchanged.length + unchangedDeclarations.length > 0) {
+      out.write(
+        `\n${unchanged.length + unchangedDeclarations.length} item(s) were signed before for other pins and their text and evidence are byte-identical to what was signed:\n` +
+          `${unchanged.map((slot) => `  statement ${slot.requirementIds.join(", ")}\n`).join("")}${unchangedDeclarations.map((item) => `  declaration ${item.feature}\n`).join("")}`,
+      );
+    }
+    let toReview = slots;
+    let declarationsToReview = declarations;
+    if (dryRun || acceptAll) {
       accepted.push(...slots);
+      acceptedDeclarations.push(...declarations);
+      resigned = unchanged.length + unchangedDeclarations.length;
+      if (!dryRun) {
+        out.write(
+          `\n--accept-all: ${slots.length} statement(s) and ${declarations.length} declaration item(s) are accepted without a per-item prompt.\n` +
+            `${accepted.length} statement(s) accepted: ${accepted.flatMap(({ requirementIds }) => requirementIds).join(", ") || "none"}\n` +
+            `${acceptedDeclarations.length} declaration item(s) accepted: ${acceptedDeclarations.map(({ feature }) => feature).join(", ") || "none"}\n` +
+            `${resigned > 0 ? `${resigned} of them are unchanged items re-signed for the new pins.\n` : ""}` +
+            `You sign as ${identity.signer} for ${identity.partyId} (subject ${subjectPartyId}), for these pins, ${days} days.\n`,
+        );
+        if ((await keyboard.key("Sign them? [y] yes  [n] no: ", ["y", "n"])) !== "y") {
+          out.write("Nothing was signed.\n");
+          return 0;
+        }
+      }
     } else {
-      for (const [index, slot] of slots.entries()) {
-        out.write(`\n[${index + 1}/${slots.length}] ${slot.requirementIds.join(", ")}${slot.requirementIds.some((id) => signedBefore.has(id)) ? "  (already signed for this build)" : ""}\n`);
+      if (unchanged.length + unchangedDeclarations.length > 0) {
+        const choice = await keyboard.key("  [a] re-sign all of these  [r] review each one  [q] quit and sign nothing: ", ["a", "r", "q"]);
+        if (choice === "q") {
+          out.write("Quit. Nothing was signed and nothing was written.\n");
+          return 0;
+        }
+        if (choice === "a") {
+          accepted.push(...unchanged);
+          acceptedDeclarations.push(...unchangedDeclarations);
+          resigned = unchanged.length + unchangedDeclarations.length;
+          toReview = slots.filter((slot) => !unchanged.includes(slot));
+          declarationsToReview = declarations.filter((item) => !unchangedDeclarations.includes(item));
+          out.write("The rest are changed or new and follow one at a time.\n");
+        }
+      }
+      for (const [index, slot] of toReview.entries()) {
+        out.write(`\n[${index + 1}/${toReview.length}] ${slot.requirementIds.join(", ")}${slot.requirementIds.some((id) => signedBefore.has(id)) ? "  (already signed for this build)" : ""}\n`);
         for (const { id, line, text } of slot.coreLines) out.write(`  Core ${line}${slot.coreLines.length > 1 ? ` (${id})` : ""}: ${oneLine(text)}\n`);
         out.write(`  Statement: ${oneLine(slot.statement)}\n  Evidence: ${slot.evidence || "none recorded"}\n`);
         const answer = await keyboard.key("  [a] accept  [s] skip  [q] quit and sign nothing: ", ["a", "s", "q"]);
@@ -389,12 +789,27 @@ export async function main(argv, io = {}) {
         }
         if (answer === "a") accepted.push(slot);
       }
-      if (accepted.length === 0) {
+      for (const [index, item] of declarationsToReview.entries()) {
+        out.write(`\n[declaration ${index + 1}/${declarationsToReview.length}] ${item.feature}${declaredBefore.has(item.feature) ? "  (already signed for this build)" : ""}\n`);
+        if (item.whatItIs) out.write(`  What it is: ${oneLine(item.whatItIs)}\n`);
+        out.write(`  Answer: ${oneLine(item.answer)}\n`);
+        out.write(`  Closes ${item.testIds.length} test(s) as does-not-apply:\n${item.testIds.map((id) => `    ${id}\n`).join("")}`);
+        out.write(`  Evidence: ${oneLine(item.evidence) || "none recorded"}\n  Core: ${oneLine(item.core) || "none recorded"}\n`);
+        const answer = await keyboard.key("  [a] accept  [s] skip  [q] quit and sign nothing: ", ["a", "s", "q"]);
+        if (answer === "q") {
+          out.write("Quit. Nothing was signed and nothing was written.\n");
+          return 0;
+        }
+        if (answer === "a") acceptedDeclarations.push(item);
+      }
+      if (accepted.length === 0 && acceptedDeclarations.length === 0) {
         out.write("\nNothing accepted. Nothing was signed.\n");
         return 0;
       }
-      out.write(`\n${accepted.length} accepted: ${accepted.flatMap(({ requirementIds }) => requirementIds).join(", ")}\n`);
-      out.write(`You sign as ${identity.signer} for ${identity.partyId}, for these pins, ${days} days.\n`);
+      out.write(`\n${accepted.length} statement(s) accepted: ${accepted.flatMap(({ requirementIds }) => requirementIds).join(", ") || "none"}\n`);
+      out.write(`${acceptedDeclarations.length} declaration item(s) accepted: ${acceptedDeclarations.map(({ feature }) => feature).join(", ") || "none"}\n`);
+      if (resigned > 0) out.write(`${resigned} of them are unchanged items re-signed for the new pins.\n`);
+      out.write(`You sign as ${identity.signer} for ${identity.partyId} (subject ${subjectPartyId}), for these pins, ${days} days.\n`);
       if ((await keyboard.key("Sign them? [y] yes  [n] no: ", ["y", "n"])) !== "y") {
         out.write("Nothing was signed.\n");
         return 0;
@@ -421,7 +836,7 @@ export async function main(argv, io = {}) {
         out.write(created ? `Created a new signing key at ${keyPath} (mode 0600). Back it up; it is the only copy.\n` : `Using the signing key at ${keyPath}.\n`);
       }
 
-      const subject = { party: { id: identity.partyId }, artifactSha256: pins.artifactSha256, configSha256: pins.configSha256 };
+      const subject = { party: { id: subjectPartyId }, artifactSha256: pins.artifactSha256, configSha256: pins.configSha256 };
       const subjectSha = attestation.subjectSha256(subject);
       const issued = options.now ? new Date(options.now) : new Date();
       issued.setUTCMilliseconds(0);
@@ -439,13 +854,40 @@ export async function main(argv, io = {}) {
         const signature = edSign(null, Buffer.from(attestation.statementPayload(fields)), privateKey).toString("base64");
         return { ...fields, signature };
       });
+      const declared = acceptedDeclarations.map((item) => {
+        const fields = {
+          kind: "declaration",
+          feature: item.feature,
+          answer: item.answer,
+          evidence: item.evidence,
+          core: item.core,
+          testIds: [...item.testIds].sort(),
+          signer: identity.signer,
+          issuedAt: stamp(issued),
+          expiresAt: stamp(new Date(issued.getTime() + days * 86_400_000)),
+          subjectSha256: subjectSha,
+        };
+        return { ...fields, signature: edSign(null, Buffer.from(declarationPayload(fields)), privateKey).toString("base64") };
+      });
       const trustRoot = {
         signers: { [identity.signer]: createPublicKey(privateKey).export({ type: "spki", format: "pem" }).toString() },
-        principals: { [identity.signer]: identity.partyId },
+        principals: { [identity.signer]: subjectPartyId },
       };
 
       mkdirSync(outDir, { recursive: true });
+      if (voided) {
+        for (const [name, file] of Object.entries(previousFiles)) {
+          if (existsSync(file)) renameSync(file, join(outDir, `${name}.void-${voided.oldSubjectSha.slice(0, 12)}.json`));
+        }
+      }
+      writeJson(join(outDir, REVIEWED_FILE), {
+        version: 1,
+        subjectSha256: subjectSha,
+        statements: Object.fromEntries(accepted.map((slot) => [statementKey(slot), shownStatement(slot)])),
+        declarations: Object.fromEntries(acceptedDeclarations.map((item) => [item.feature, shownDeclaration(item)])),
+      });
       writeJson(join(outDir, "statements.json"), statements);
+      writeJson(join(outDir, "declarations.json"), declared);
       writeJson(join(outDir, "subject.json"), subject);
       writeJson(join(outDir, "trust-root.json"), trustRoot);
       writeJson(join(outDir, "subject-pins.json"), pins);
@@ -455,7 +897,7 @@ export async function main(argv, io = {}) {
       }
 
       // 6. The suite's own screening, on the run's report when there is one.
-      return await verify({ out, suiteLoad: load, publish, attestation, runDirs, outDir, statements, subject, trustRoot, now: options.now ? new Date(options.now) : new Date(), dryRun });
+      return await verify({ out, report: runSubject.report, reportFile: runSubject.reportFile, suiteLoad: load, publish, attestation, runDirs, outDir, statements, declared, pins, subject, trustRoot, now: options.now ? new Date(options.now) : new Date(), dryRun, testRecords });
     } finally {
       if (throwawayDir) rmSync(throwawayDir, { recursive: true, force: true });
     }
@@ -464,27 +906,44 @@ export async function main(argv, io = {}) {
   }
 }
 
-async function verify({ out, suiteLoad, publish, attestation, runDirs, outDir, statements, subject, trustRoot, now, dryRun }) {
+async function verify({ out, report: realReport, reportFile, suiteLoad, publish, attestation, runDirs, outDir, statements, declared, pins, subject, trustRoot, now, dryRun, testRecords }) {
   const context = publish.buildAttestationContext({ now, subject, trustRoot });
   const parsed = publish.readStatements(statements);
   const ids = [...new Set(parsed.flatMap(({ requirementIds }) => requirementIds))];
   const assessmentFile = join(runDirs[0], "assessment.json");
   let report;
   let source;
-  if (existsSync(assessmentFile)) {
-    report = readJson(assessmentFile);
+  // The suite screens a statement only against a report that records the pins of its run. A run made without
+  // --statements-dir records none, so it is screened as a plan; `run.sh --statements-dir` screens the real report afterwards.
+  const recorded = existsSync(assessmentFile) ? readJson(assessmentFile) : undefined;
+  if (realReport) {
+    // The run's joined report. Its subject id is the signed party id (checked below); the pins it records are the shards' and
+    // the shards' pins are the ones just signed for (readPins), so a joined report without a pin digest takes the signed one.
+    if (realReport.subject?.id !== subject.party.id) {
+      out.write(`WARNING: the report names subject ${realReport.subject?.id} but the signed party is ${subject.party.id}; admissions would cover no slot.\n`);
+    }
+    report = { ...realReport, subjectPinDigest: realReport.subjectPinDigest ?? attestation.subjectSha256(subject) };
+    source = `the run's joined report ${reportFile}`;
+  } else if (recorded?.subjectPinDigest) {
+    report = recorded;
     source = "the run's assessment.json";
   } else {
     const { buildAssessmentReport } = await suiteLoad("src/report/result.ts");
     const { reason } = await suiteLoad("src/report/verdict.ts");
     const { CORE_RECORDS } = await suiteLoad("src/requirements/records/index.ts");
     const plan = ids.map((id) => ({ caseId: `statement-slot/${id}`, requirement: CORE_RECORDS.find((record) => record.id === id) }));
-    report = buildAssessmentReport({
-      subject: { id: subject.party.id, version: "1", limits: [] },
-      plan,
-      results: plan.map(({ caseId }) => ({ caseId, outcome: "not-run", reason: reason.fixture("signed-statement", "Signed statement") })),
-    });
-    source = "a plan of the named records (the run left no assessment.json)";
+    // The suite screens statements only against a report that records its run's pins, so a plan records the pins signed for.
+    report = {
+      ...buildAssessmentReport({
+        subject: { id: subject.party.id, version: "1", limits: [] },
+        plan,
+        results: plan.map(({ caseId }) => ({ caseId, outcome: "not-run", reason: reason.fixture("signed-statement", "Signed statement") })),
+      }),
+      subjectPinDigest: attestation.subjectSha256(subject),
+    };
+    source = recorded
+      ? "a plan of the named records (the run's assessment.json records no subject pins: it was made without --statements-dir)"
+      : "a plan of the named records (the run left no assessment.json)";
   }
   const screened = publish.screenAssessment(report, parsed, context);
   const closed = new Set((screened.slots ?? []).map(({ requirementId }) => requirementId));
@@ -492,7 +951,7 @@ async function verify({ out, suiteLoad, publish, attestation, runDirs, outDir, s
   for (const { statement, refusals } of refused) {
     out.write(`NOT CLOSED ${statement.requirementIds.join(",")}: ${refusals.map(({ reason }) => reason).join(", ")}\n`);
   }
-  if (existsSync(assessmentFile)) writeJson(join(outDir, "assessment.screened.json"), screened);
+  if (recorded?.subjectPinDigest) writeJson(join(outDir, "assessment.screened.json"), screened);
   const labels = [...new Set((screened.slots ?? []).map(({ label }) => label))].join(", ");
   out.write(
     `\nVerified with the suite's own screening against ${source}:\n  ${closed.size} of ${ids.length} slot(s) closed${labels ? ` as "${labels}"` : ""}. A statement is attested, never a pass, and changes no measured result.\n` +
@@ -503,7 +962,12 @@ async function verify({ out, suiteLoad, publish, attestation, runDirs, outDir, s
   );
   const open = ids.filter((id) => !closed.has(id));
   if (open.length > 0) out.write(`Not closed: ${open.join(", ")}\n`);
-  return open.length > 0 || refused.length > 0 ? 1 : 0;
+  const declarationCheck = checkDeclarations({ items: declared, subject, trustRoot, pins, now, observedCaseIds: runObservedCases(runDirs), testRecords });
+  out.write(
+    `\nDeclaration items checked the way the tally checks them: ${declared.length - declarationCheck.refused.length} of ${declared.length} valid, closing ${Object.keys(declarationCheck.closed).length} test(s) as does-not-apply. A declaration is never a pass and changes no measured result.\n`,
+  );
+  for (const { feature, reason } of declarationCheck.refused) out.write(`NOT CLOSED declaration ${feature}: ${reason}\n`);
+  return open.length > 0 || refused.length > 0 || declarationCheck.refused.length > 0 ? 1 : 0;
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {

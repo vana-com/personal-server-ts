@@ -1,0 +1,17 @@
+{
+  "feature": "expansions",
+  "whatItIs": "An app can ask for related records to be included in the same response.",
+  "answer": "Vana's Personal Server does not offer expansions on this deployment",
+  "evidence": "`packages/core/src/api/pdpp-record-query.ts:32-64` refuses undeclared expansion; the mounted owner parser opens no such query option by default.",
+  "core": "2224-2225,2239: owner expansions are declaration-defined; client Core requests must reject them.",
+  "tests": [
+    "family:8.L2243a/owner-relationship-capabilities",
+    "family:8.L2243b/owner-expansion-cardinality",
+    "family:8.L2243c/owner-same-instance-join",
+    "family:8.L2259b/owner-expansion-declaration",
+    "family:8.L2259c/owner-current-expansion-scope",
+    "legacy:8.13-7a/recorded-owner-detail-expansion"
+  ],
+  "evidenceMethod": "declaration",
+  "status": "ready"
+}

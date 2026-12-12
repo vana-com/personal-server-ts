@@ -149,7 +149,7 @@ export const RECOVERY_STATEMENT =
 
 /** L1827: the owner surface for an action recorded while history is unavailable. */
 export const PENDING_HISTORY_STATEMENT =
-  "Your server cannot yet confirm that its authorization history is complete. Your request is recorded and pending: it will be applied before your server answers anything about the affected grants. Meanwhile your server issues no tokens and returns no positive answers for them. Read access ends within 60 seconds; a resource server may still use an answer it received earlier only until that answer's original cache lifetime ends.";
+  "Your server cannot yet confirm that its authorization history is complete. Your request is recorded and pending: it will be applied before your server answers anything about the affected grants. Meanwhile your server issues no tokens or processing authority and returns no positive assessments or answers for them. Read access ends within 60 seconds; a resource server may still use an answer it received earlier only within that answer's original cache lifetime and the read deadline that applies to it.";
 
 /**
  * L1810-L1829, AS item 44: the durability this server actually provides,
@@ -162,7 +162,7 @@ export const DURABILITY_STATEMENT: string[] = [
   "When your server starts, it compares the database with the anchor. If the database was restored alone from an older copy, replaced, or the anchor is missing or unreadable, your server detects it, fails closed (it issues no tokens and returns no positive answers), and waits for you to re-establish the history; re-establishing restores recorded deletion instructions and ends every grant that is still active, so each app must obtain a new grant.",
   "The database, the anchor and the pending-action journal live on one disk by default. Your server does not claim that any record survives loss of that disk, or loss of the host unless a copy is kept elsewhere.",
   "A rollback that restores the anchor together with the database is not detected: reverting a virtual-machine, container-volume, filesystem or disk snapshot, restoring the whole storage directory from a backup, or copying an older storage directory onto a new host leaves them consistent with each other.",
-  "Such an undetected snapshot revert can revive revoked grants (with their access tokens and refresh-token families), revive consumed single_use grants, revive redeemed authorization codes while their expiry has not passed, and revive superseded refresh tokens without reuse detection; it can also lose recorded dispositions, erasure instructions and erasure reports.",
+  "After such a revert, your server can act on an authorization history that is missing an event it had already acknowledged. Such an undetected snapshot revert can revive revoked grants (with their access tokens and refresh-token families), revive consumed single_use grants, revive redeemed authorization codes while their expiry has not passed, and revive superseded refresh tokens without reuse detection; it can also lose recorded dispositions, erasure instructions and erasure reports.",
 ];
 
 /** L1662: "sent on 2 November; no receipt reported". */

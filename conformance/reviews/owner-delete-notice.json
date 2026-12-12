@@ -1,0 +1,39 @@
+{
+  "note": "Reviews of the exact owner-visible words shown when the owner chooses delete on a grant (Core 1652). Each entry is keyed by textSha256 = sha256(renderedText), no normalisation. Written by an independent reviewer, never by the kit; a text with no entry here stays Not run.",
+  "entries": [
+    {
+      "textSha256": "b9ce5e74fb3511e61c1a6d384c744fa66fc8cadd1501f4e5144051ca69ecc327",
+      "verdict": true,
+      "reviewer": "independent review agent (Dalan job req_97fc3adf), separate session from the kit author, given only Core line 1652 and the captured words",
+      "reviewedAt": "2026-12-11T23:55:00Z",
+      "itemsQuoted": {
+        "scope and exceptions": "The request covers all data the app received under this grant, its derivatives, and copies held by parties acting for the app and in backups. Learned model parameters, data made non-identifiable before the request, copies acquired independently under another grant, and legally required copies may remain.",
+        "client learns only from an AS answer, daily attempt": "The app learns of this request only when it gets an answer from your server. While the app runs, it tries daily to check with your server",
+        "an attempt is not an answer": "but a try is not a received request",
+        "no maximum delivery delay": "and there is no maximum delivery delay.",
+        "what happens if the AS stops answering": "If your server never answers again before the app receives this request, the app may keep using the data for the approved purpose with no time limit, because it stated none.",
+        "conforming-duty caveat": "These are duties of a conforming app, not proof of remote deletion.",
+        "stop-use bound": "The app must stop using covered data as soon as practicable after it receives this request: within 48 hours after the request takes effect if it receives it by then, and at once if it receives it later.",
+        "deletion bound": "It must delete covered data within 30 days of receiving the request, or earlier when a record reaches its retention limit."
+      },
+      "reasoning": "Notice A states the scope and exceptions, daily-check/answer-only learning, attempt-versus-answer, no maximum delay, indefinite keep-and-use if the server never answers (no retention limit stated), conforming-duty caveat, and both bounds, with no contradiction."
+    },
+    {
+      "textSha256": "f3f7ef83a0bf532db33d8be9d825a715de78d0a790b68c3391cc8067fd24fc75",
+      "verdict": true,
+      "reviewer": "independent review agent (Dalan job req_97fc3adf), separate session from the kit author, given only Core line 1652 and the captured words",
+      "reviewedAt": "2026-12-11T23:55:00Z",
+      "itemsQuoted": {
+        "scope and exceptions": "The request covers all data the app received under this grant, its derivatives, and copies held by parties acting for the app and in backups. Learned model parameters, data made non-identifiable before the request, copies acquired independently under another grant, and legally required copies may remain.",
+        "client learns only from an AS answer, daily attempt": "The app learns of this request only when it gets an answer from your server. While the app runs, it tries daily to check with your server",
+        "an attempt is not an answer": "but a try is not a received request",
+        "no maximum delivery delay": "and there is no maximum delivery delay.",
+        "what happens if the AS stops answering": "If your server never answers again before the app receives this request, the app may keep using the data for the approved purpose until its retention limit.",
+        "conforming-duty caveat": "These are duties of a conforming app, not proof of remote deletion.",
+        "stop-use bound": "The app must stop using covered data as soon as practicable after it receives this request: within 48 hours after the request takes effect if it receives it by then, and at once if it receives it later.",
+        "deletion bound": "It must delete covered data within 30 days of receiving the request, or earlier when a record reaches its retention limit."
+      },
+      "reasoning": "Notice B states the same required items, with keep-and-use until its retention limit if the server never answers, and both bounds, with no contradiction."
+    }
+  ]
+}

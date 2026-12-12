@@ -1,0 +1,77 @@
+// Copyright The PDP-Connect Contributors
+// SPDX-License-Identifier: Apache-2.0
+
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { retainedTermsOf, servedApprovedTerms } from "../src/vana-ps-families.ts";
+
+const review = {
+  review_digest: "digest-1",
+  requester: { client_id: "app" },
+  policy: { purpose_code: "https://pdpp.dev/purpose/personalization", purpose_description: "why", retention: { days: 30 } },
+  data: {
+    streams: [
+      { name: "notes", fields: ["id", "title"], instance_ids: ["i1"], required_fields: ["id"] },
+      { name: "moments", fields: ["id", "at"], instance_ids: ["i1"], required_fields: ["id"], time_constraint: { field: "at", type: "date", since: "2030-01-02" } },
+    ],
+  },
+};
+
+test("the served approved review is read only for the digest the approval carried", () => {
+  assert.equal(servedApprovedTerms(review, "digest-2"), undefined);
+  const terms = servedApprovedTerms(review, "digest-1");
+  assert.equal(terms?.clientId, "app");
+  assert.equal(terms?.purposeDescription, "why");
+});
+
+test("retained terms take the floor and window from the stored record and are admitted only for the approved digest", () => {
+  const approved = servedApprovedTerms(review, "digest-1");
+  assert.ok(approved);
+  const stored = {
+    review_digest: "digest-1",
+    streams: [
+      { name: "notes", required_fields: ["id", "stored-floor"] },
+      { name: "moments", required_fields: ["id"], time_window: { type: "date", since: "2031-05-06" } },
+    ],
+  };
+  const kept = retainedTermsOf(stored, "digest-1", approved) as { streams: Record<string, unknown>[]; clientId?: string };
+  assert.deepEqual(kept.streams[0]?.required_fields, ["id", "stored-floor"]);
+  assert.deepEqual(kept.streams[1]?.time_constraint, { field: "at", type: "date", since: "2031-05-06" });
+  assert.equal(kept.clientId, "app");
+  const other = retainedTermsOf({ ...stored, review_digest: "digest-9" }, "digest-1", approved) as { streams: unknown[]; clientId?: string };
+  assert.deepEqual(other.streams, []);
+  assert.equal(other.clientId, undefined);
+});
+
+test("retained terms carry the claims, requester display and display labels the record itself keeps, and never the review's copy", () => {
+  const withClaims = {
+    ...review,
+    client_claims: { attributed_to: "Review Name", commitments: ["from the review"] },
+    requester: { client_id: "app", display_name: "Review Name", display: { name: "Review Name" } },
+  };
+  const approved = servedApprovedTerms(withClaims, "digest-1");
+  assert.ok(approved);
+  const record = {
+    review_digest: "digest-1",
+    client_claims: { attributed_to: "Stored Name", commitments: ["stored promise"] },
+    recipient_terms: { id: "urn:terms", version: "v1" },
+    displayed: {
+      client: { client_id: "app", display_name: "Stored Name", display: { name: "Stored Name", policy_uri: "https://a.example/p" } },
+      display_values: [
+        { id: "display.name", value: "Bibliotheque", language: "FR" },
+        { id: "streams[notes].display.label", value: "Notes" },
+      ],
+    },
+  };
+  const kept = retainedTermsOf(record, "digest-1", approved) as Record<string, unknown>;
+  assert.deepEqual(kept.clientClaims, ["stored promise"]);
+  assert.equal(kept.claimAttribution, "Stored Name");
+  assert.deepEqual(kept.clientDisplay, { name: "Stored Name", policy_uri: "https://a.example/p" });
+  assert.deepEqual(kept.declarationLabel, { member: "display.name", language: "FR", text: "Bibliotheque" });
+  assert.deepEqual(kept.recipientTerms, { id: "urn:terms", version: "v1" });
+  // A record that keeps no claims and no display leaves them unobserved instead of reusing the review's.
+  const bare = retainedTermsOf({ review_digest: "digest-1" }, "digest-1", approved) as Record<string, unknown>;
+  assert.equal(bare.clientClaims, undefined);
+  assert.equal(bare.clientDisplay, undefined);
+  assert.equal(bare.declarationLabel, undefined);
+});

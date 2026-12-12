@@ -103,6 +103,22 @@ the command offers the same review again. Pass the output directory to `run.sh -
 listed as attested, never as a pass, and changes no measured result. `--dry-run` signs with a throwaway key it deletes. The
 statement texts are in `statements/slots/`.
 
+The same review covers the "not offered" PICS answers as declaration items (`statements/declarations/`, made from the
+declaration table by `scripts/declaration-slots.mjs --table FILE`). A signed item says "Vana's Personal Server does not offer
+<feature> on this deployment" and lists the tests it closes as does-not-apply; it goes to `DIR/declarations.json`, apart
+from `statements.json`. `node scripts/sign-statements.mjs --verify-declarations DIR --run RUNDIR` prints `{test id: feature}`
+for every test closed by a validly signed item for that run's pins, and `{}` for anything unsigned, void, expired or edited.
+When earlier signatures are void only because the pins changed, items whose shown text and evidence are byte-identical are
+re-signed after one confirmation; changed and new items are shown one at a time.
+
+A declaration item may close only a test the pinned suite ties to its feature, and never a test the run recorded a pass or a
+fail for. The signing command refuses the whole step, and signs and writes nothing, when an item lists a test that is not tied
+or that has a recorded pass or fail; it prints each refused test with its feature and the reason. The suite ties a test to a
+feature through the Core record it cites: the record's trigger must be one that `scripts/declaration-ties.mjs` lists for the
+feature (its table maps this kit's feature names to the suite's trigger names; a feature with no entry is refused, and a
+feature is never read from a test id). `--verify-declarations` applies the same check, so it needs the suite: pass `--suite DIR`
+(or set `PDPP_SUITE_DIR`), or it closes nothing.
+
 ## Moving the Personal Server pin to this checkout
 
 `PERSONAL_SERVER_COMMIT` pins `31958b7054` (v1.52.1), the commit the suite's earlier in-repository target assessed,

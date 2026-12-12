@@ -340,6 +340,115 @@ describe("AS item 39 — the lifecycle endpoint on the wire", () => {
   });
 });
 
+describe("AS item 25 — a confidential client revokes with current client authentication", () => {
+  const SECRET = "s3cret-value";
+  const basic = (secret = SECRET) =>
+    `Basic ${Buffer.from(`${CLIENT}:${secret}`).toString("base64")}`;
+
+  /** Rotate once so the issued refresh token is superseded. */
+  async function supersededGrant() {
+    const g = await issueGrant();
+    const rotated = await postForm("/pdpp/v1/token", {
+      grant_type: "refresh_token",
+      refresh_token: g.refresh_token,
+      client_id: CLIENT,
+      client_secret: SECRET,
+    });
+    expect(rotated.status).toBe(200);
+    return g;
+  }
+
+  async function state(grantId: string) {
+    const params = new URLSearchParams();
+    params.append("grant_id", grantId);
+    const res = await postForm("/pdpp/v1/grant-lifecycle", params, {
+      authorization: basic(),
+    });
+    expect(res.status).toBe(200);
+    return ((await res.json()) as { grants: Array<Record<string, unknown>> })
+      .grants[0];
+  }
+
+  it("records delete for a superseded refresh token when the client authenticates with HTTP Basic", async () => {
+    clientSecret = SECRET;
+    const g = await supersededGrant();
+    const revoked = await postForm(
+      "/pdpp/v1/token/revoke",
+      {
+        token: g.refresh_token,
+        token_type_hint: "refresh_token",
+        client_id: CLIENT,
+        pdpp_disposition: "delete",
+      },
+      { authorization: basic() },
+    );
+    expect(revoked.status).toBe(200);
+    expect(await state(g.grantId)).toMatchObject({
+      read_state: "revoked",
+      held_data: "erase",
+    });
+  });
+
+  it("records delete when the secret is sent in the form body", async () => {
+    clientSecret = SECRET;
+    const g = await supersededGrant();
+    const revoked = await postForm("/pdpp/v1/token/revoke", {
+      token: g.refresh_token,
+      client_id: CLIENT,
+      client_secret: SECRET,
+      pdpp_disposition: "delete",
+    });
+    expect(revoked.status).toBe(200);
+    expect(await state(g.grantId)).toMatchObject({ held_data: "erase" });
+  });
+
+  it("accepts HTTP Basic alone as the client's identification", async () => {
+    clientSecret = SECRET;
+    const g = await supersededGrant();
+    const revoked = await postForm(
+      "/pdpp/v1/token/revoke",
+      { token: g.refresh_token, pdpp_disposition: "delete" },
+      { authorization: basic() },
+    );
+    expect(revoked.status).toBe(200);
+    expect(await state(g.grantId)).toMatchObject({ held_data: "erase" });
+  });
+
+  it("a wrong secret is invalid_client and ends nothing", async () => {
+    clientSecret = SECRET;
+    const g = await supersededGrant();
+    const refused = await postForm(
+      "/pdpp/v1/token/revoke",
+      {
+        token: g.refresh_token,
+        client_id: CLIENT,
+        pdpp_disposition: "delete",
+      },
+      { authorization: basic("nope") },
+    );
+    expect(refused.status).toBe(401);
+    expect(((await refused.json()) as { error: string }).error).toBe(
+      "invalid_client",
+    );
+    expect(await state(g.grantId)).toMatchObject({
+      read_state: "active",
+      held_data: "permitted",
+    });
+  });
+
+  it("requires configured client authentication before processing revocation", async () => {
+    clientSecret = SECRET;
+    const answer = await postForm("/pdpp/v1/token/revoke", {
+      token: "unissued-placeholder",
+      client_id: CLIENT,
+    });
+    expect(answer.status).toBe(401);
+    expect(((await answer.json()) as { error: string }).error).toBe(
+      "invalid_client",
+    );
+  });
+});
+
 describe("confidential client — several grants in one lifecycle query", () => {
   it("accepts client_secret_post with no token and answers in request order", async () => {
     clientSecret = "s3cret-value";

@@ -22,6 +22,7 @@ import type { AuthorizationOwnerChoice, EnvelopeConsentFixture } from "@pdpp/con
 import { bindExchangeRecorder, CaseStop, type KeptExchange, recordProductExchange, stop } from "@pdpp/conformance-suite";
 import { isProductRoute, KeptByRequest, recordedOwnerDecision } from "./vana-ps-page-exchanges.ts";
 import type { PageObservation } from "./vana-ps-page-read.ts";
+import { completedApprovalGrant } from "./vana-ps-approved-grant.ts";
 import { type PageRender, renderInPage } from "./vana-ps-render.ts";
 
 type Json = Record<string, unknown>;
@@ -164,14 +165,15 @@ export function readOwnerScopeResult(
     if (declined !== null && declined !== "false") return { fault: `${name} has an unreadable declined mark (${declined})` };
     const container = descendants.find((element) => element.getAttribute("data-testid") === `pdpp-fields-${name}`);
     if (!container) {
-      // The page offers no field controls for a stream whose review carries no field narrowing: the kept fields are the
-      // page's own resolved line ("Fields: a, b"), which the owner reads at the click.
+      // A review the owner reads without the narrowing controls states each kept stream's fields as text: "Fields: a, b".
+      // The line is the page's own resolved list, so it must be visible: the owner reads it at the click.
       const resolved = descendants.find((element) => element.getAttribute("data-testid") === `pdpp-stream-fields-${name}`);
-      if (!resolved || !resolved.getClientRects().length) return { fault: `${name} is kept and the page shows no field list for it` };
-      const listed = (resolved.textContent ?? "").replace(/\s+/gu, " ").trim();
-      if (!listed.startsWith("Fields:")) return { fault: `the resolved fields line of ${name} is not readable` };
-      const fields = listed.slice("Fields:".length).split(",").map((field: string) => field.trim()).filter(Boolean);
-      streams.push({ name, fields });
+      if (!resolved || resolved.getClientRects?.().length === 0) return { fault: `${name} is kept and the page shows no field list for it` };
+      const stated = /^Fields:\s*(?<list>.+)$/u.exec((resolved.textContent ?? "").replace(/\s+/gu, " ").trim())?.groups?.list;
+      if (stated === undefined) return { fault: `${name} is kept and the page shows no field list for it` };
+      const listed = stated.split(",").map((field) => field.trim());
+      if (listed.some((field) => !field) || new Set(listed).size !== listed.length) return { fault: `the stated fields of ${name} are unnamed or repeated` };
+      streams.push({ name, fields: listed });
       continue;
     }
     if (!container.getClientRects().length) return { fault: `the field list of ${name} is not visible` };
@@ -229,15 +231,43 @@ function reviewDigestOf(value: unknown): string | undefined {
   return typeof digest === "string" && digest.length > 0 ? digest : undefined;
 }
 
+/** The browser's own record of the assets one review loaded. */
+export interface ReviewAssets {
+  /** Every URL the browser requested for the page, in order, including requests the kit refused. */
+  readonly requestedUrls: readonly string[];
+  /** The first http(s) image shown inside the review (a data: or inline monogram is not a remote logo); null when none. */
+  readonly visibleIconUrl: string | null;
+  /** True when no request was still in flight when the capture was taken. */
+  readonly complete: boolean;
+}
+
+/** The http(s) images the review shows, read in the page: those with a rendered box inside the review element. */
+export function remoteImagesInPage(): readonly string[] {
+  const root = document.querySelector('[data-testid="pdpp-consent-review"]') ?? document.body;
+  return [...root.querySelectorAll("img")]
+    .filter((image) => image.getClientRects().length > 0 && window.getComputedStyle(image).visibility !== "hidden")
+    .map((image) => image.currentSrc || image.src)
+    .filter((source) => /^https?:/iu.test(source));
+}
+
 export interface PageReview {
   readonly approvalPage?: ApprovalPageCapture | undefined;
   /** The review the page approved, when the page fetched it at the owner's click and its digest matches the deciding request. */
   readonly approvedEnvelope?: Json | undefined;
+  /** Grant named by this run’s own approval response, only if it matches the callback. */
+  readonly completedGrantId?: string | undefined;
+  /** Rendered immediately before the deciding click, for that same bound review. */
+  readonly approvedHtml?: string | undefined;
   readonly decide: (decision: "approve" | "decline") => Promise<PageDecision>;
   /** The review the page fetched from the server for its own session, as the page received it. */
   readonly envelope: Json;
   /** The rendered page the owner sees, as HTML (scripts and styles removed). */
   readonly html: string;
+  /**
+   * What the browser asked for while it loaded this review, and the remote image the owner could see on it. Read from
+   * the browser's own request events (a request the kit then refused still shows), not from the page's HTML.
+   */
+  readonly assets?: ReviewAssets | undefined;
   readonly observed: PageObservation;
   /**
    * What the page showed of each stream's wording, and the review the page held, before the owner made any choice on it:
@@ -417,6 +447,7 @@ interface Page {
   locator(selector: string): Locator;
   on(event: "request", handler: (request: PwRequest) => void): void;
   on(event: "response", handler: (response: PwResponse) => void): void;
+  on(event: "requestfinished" | "requestfailed", handler: (request: PwRequest) => void): void;
   screenshot(options: { fullPage: boolean; path: string }): Promise<unknown>;
   url(): string;
   waitForSelector(selector: string, options?: { state?: string; timeout?: number }): Promise<unknown>;
@@ -497,6 +528,14 @@ function observeInPage(): PageObservation {
   const firstView = [...(review?.querySelectorAll("p") ?? [])]
     .map((paragraph) => text(paragraph))
     .find((line) => line?.startsWith("The app may keep copies"));
+  const streamNecessity: Record<string, string> = {};
+  for (const element of document.querySelectorAll('[data-testid^="pdpp-stream-necessity-"]')) {
+    const id = element.getAttribute("data-testid") ?? "";
+    const label = text(element);
+    if (label) {
+      streamNecessity[id.slice("pdpp-stream-necessity-".length)] = label;
+    }
+  }
   const timeExplanations: Record<string, string> = {};
   for (const element of document.querySelectorAll('[data-testid^="pdpp-stream-time-"]')) {
     const id = element.getAttribute("data-testid") ?? "";
@@ -549,6 +588,7 @@ function observeInPage(): PageObservation {
         ? { direction: name.getAttribute("dir"), language: name.getAttribute("lang"), text: text(name) as string }
         : null;
     })(),
+    streamNecessity,
     timeExplanations,
     trust: { state: trust?.getAttribute("data-trust") ?? null, text: text(trust) },
   };
@@ -832,6 +872,8 @@ export class OwnerPage {
     let session: string | undefined;
     let authorizeRefusal: string | undefined;
     let decisionAnswer: { body: string; request: AnsweredRequest; status: number } | undefined;
+    const approvalAnswers: unknown[] = [];
+    let completedGrantId: string | undefined;
     /** What the Account route answered to the page's last approve or deny, whatever the status. */
     // Reviews the page has fetched and the ones whose body is read: an owner's choice makes the page fetch the review
     // the server resolves for it, and that review is the one the owner decides on.
@@ -846,6 +888,19 @@ export class OwnerPage {
     /** Every request to the product the page made after the owner clicked, with its answer: kept beside the review. */
     const afterClick: { answer?: { body: string; status: number }; request: AnsweredRequest }[] = [];
     const sentAfterClick = new Map<unknown, AnsweredRequest>();
+    // The browser's own list of what it asked for, whether or not the kit let the request out. The count of requests still
+    // in flight says when the list covers the whole review.
+    const requestedUrls: string[] = [];
+    let inFlight = 0;
+    page.on("request", (sent) => {
+      requestedUrls.push(sent.url());
+      inFlight += 1;
+    });
+    const settled = () => {
+      inFlight = Math.max(0, inFlight - 1);
+    };
+    page.on("requestfinished", settled);
+    page.on("requestfailed", settled);
     page.on("request", (sent) => {
       if (decisionClicked && (sent.method() !== "GET" || /^\/(?:api|pdpp)\//u.test(new URL(sent.url()).pathname))) {
         const body = redactedBody(sent.postData?.());
@@ -879,6 +934,18 @@ export class OwnerPage {
             () => undefined
           )
         );
+      }
+      if (
+        decisionClicked &&
+        response.request().method() === "POST" &&
+        response.status() === 200 &&
+        ((url.origin === psOrigin && /^\/pdpp\/v1\/authorize\/[^/]+\/approve$/u.test(url.pathname)) ||
+          ([accountOrigin, pageOrigin].includes(url.origin) && /^\/api\/pdpp-consent\/[^/]+\/approve$/u.test(url.pathname)))
+      ) {
+        keeping.push(response.json().then(
+          (body) => approvalAnswers.push(body),
+          () => undefined
+        ));
       }
       // Only the routes the owner's decision goes through, not the page's scripts and styles.
       // The page itself is opened by the name Account's dev server uses for itself, which is not the name in the config.
@@ -1031,6 +1098,17 @@ export class OwnerPage {
     const observed = await page.evaluate(observeInPage, undefined);
     const render = await page.evaluate(renderInPage, undefined);
     const html = await page.evaluate(visibleHtmlInPage, undefined);
+    // Let the page's own requests finish so the list covers the whole review; a request still open after the wait stays open.
+    for (let wait = 0; wait < 12 && inFlight > 0; wait += 1) {
+      // biome-ignore lint/performance/noAwaitInLoops: waiting for the page's own requests to settle
+      await page.waitForTimeout(250);
+    }
+    const remoteImages = await page.evaluate(remoteImagesInPage, undefined).catch(() => [] as readonly string[]);
+    const assets: ReviewAssets = {
+      requestedUrls: [...requestedUrls],
+      visibleIconUrl: remoteImages[0] ?? null,
+      complete: inFlight === 0,
+    };
     const alert = await page.evaluate(
       () => document.querySelector('[role="alert"]')?.textContent?.replace(/\s+/gu, " ").trim() ?? null,
       undefined
@@ -1057,7 +1135,9 @@ export class OwnerPage {
       return { kind: "unreachable", reason: "the page rendered a review but its own review fetch was not seen" };
     }
     let approvalPage: ApprovalPageCapture | undefined;
+    let approvalHtml: string | undefined;
     const captureApprovalPage = async () => {
+      approvalHtml = await page.evaluate(visibleHtmlInPage, undefined).catch(() => undefined);
       const reviewDigest = reviewDigestOf(envelope?.review ?? envelope?.recovery);
       const scope = await page.evaluate(readOwnerScopeResult, undefined).catch((error: unknown) => ({ fault: `the page could not be read: ${String(error).slice(0, 200)}` }));
       approvalPage = {
@@ -1163,6 +1243,9 @@ export class OwnerPage {
         };
       }
       await Promise.race([Promise.allSettled(keeping), page.waitForTimeout(2000)]).catch(() => undefined);
+      if (decision === "approve" && ended.kind === "redirect") {
+        completedGrantId = completedApprovalGrant(approvalAnswers, ended.location);
+      }
       // The answers the ended decision rests on: the page's own approve or deny request, and a refused review fetch.
       keptFor.decides(decisionPage);
       landedExchange?.decides();
@@ -1201,6 +1284,11 @@ export class OwnerPage {
       review: {
         decide,
         get approvalPage() { return approvalPage; },
+        get completedGrantId() { return completedGrantId; },
+        get approvedHtml() {
+          const digest = approvalPage?.decisionDigest;
+          return digest !== undefined && digest === approvalPage?.reviewDigest ? approvalHtml : undefined;
+        },
         /** The review the page fetched and approved at the owner's click, matched by the digest in its deciding request. */
         get approvedEnvelope() {
           const digest = approvalPage?.decisionDigest;
@@ -1208,6 +1296,7 @@ export class OwnerPage {
         },
         envelope,
         html,
+        assets,
         observed,
         ...(previewStreams && previewReview ? { preview: { review: previewReview, streams: previewStreams } } : {}),
         render,

@@ -511,6 +511,26 @@ function scopedOwnerCoversSnapshot(
   );
 }
 
+/**
+ * The display values a grant's consent evidence retained, read defensively:
+ * evidence is stored JSON, so only entries with a string id and value come back.
+ * Empty when the grant retained none.
+ */
+function retainedDisplayValues(
+  evidence: Record<string, unknown> | null,
+): { id: string; value: string; language?: string }[] {
+  const values = (
+    evidence?.displayed as { display_values?: unknown } | undefined
+  )?.display_values;
+  if (!Array.isArray(values)) return [];
+  return values.flatMap((entry) => {
+    const { id, value, language } = (entry ?? {}) as Record<string, unknown>;
+    return typeof id === "string" && typeof value === "string"
+      ? [{ id, value, ...(typeof language === "string" && { language }) }]
+      : [];
+  });
+}
+
 function grantContainedByOwnerScope(
   subjectId: string,
   stored: StoredGrant,
@@ -2118,7 +2138,10 @@ export function pdppAuthRoutes(deps: PdppAuthRouteDeps): Hono {
     }
     const body = await c.req.parseBody();
     const token = asString(body.token);
-    const clientId = asString(body.client_id);
+    // RFC 7009 §2.1 / RFC 6749 §2.3.1: a confidential client may identify
+    // itself with HTTP Basic alone, so the id comes from either place.
+    const presentedAuth = presentedClientAuth(c, body);
+    const clientId = presentedAuth.clientId;
     if (!token || !clientId) {
       return errorResponse(
         c,
@@ -2127,6 +2150,12 @@ export function pdppAuthRoutes(deps: PdppAuthRouteDeps): Hono {
         "token and client_id are required",
       );
     }
+    // RFC 7009 requires the configured client authentication before token
+    // lookup or revocation. Public clients still need only their identifier.
+    const authFailure = authenticateTokenClient(deps, c, body, clientId);
+    if (authFailure) return authFailure;
+    // A verified secret, not a public client identifier, is current client authentication.
+    const clientAuthenticated = presentedAuth.secret !== undefined;
     const rawDisposition = body.pdpp_disposition;
     if (
       rawDisposition !== undefined &&
@@ -2179,6 +2208,7 @@ export function pdppAuthRoutes(deps: PdppAuthRouteDeps): Hono {
         }),
         ...(typeof reportedAt === "string" && { reportedAt }),
         ...(bearer(c) !== undefined && { bearer: bearer(c) }),
+        ...(clientAuthenticated && { clientAuthenticated }),
       });
     } catch (err) {
       // spec-core L2787: 200 only once every ending and disposition is
@@ -2377,6 +2407,51 @@ export function pdppAuthRoutes(deps: PdppAuthRouteDeps): Hono {
       actionId: asString(body.action_id) ?? `act_${crypto.randomUUID()}`,
       legacyGrantId: grantId,
     });
+  });
+
+  /**
+   * What an owner was shown and approved for one of their grants, as the
+   * consent evidence retained it: `display_values` (Core 7.2-13: each value's
+   * id, exact string and chosen language tag) and `evidence`, the retained
+   * record itself (review digest, the required floor and time window per
+   * stream, client claims, recipient terms, what review displayed), exactly
+   * as stored and never rebuilt from the current declaration. `evidence` is
+   * null when the grant retained none. The record holds no token material.
+   *
+   *   ?grant_id=<id>
+   *
+   * Scoped like the owner's other grant reads: a grant of another subject, or
+   * outside the owner token's source or instances, answers as not found.
+   */
+  app.get("/owner/grants/consent", (c) => {
+    const caller = resolveOwner(c);
+    if (!caller.ok) return caller.response;
+    const grantId = new URL(c.req.url).searchParams.get("grant_id");
+    if (!grantId) {
+      return errorResponse(c, 400, "invalid_request", "grant_id is required");
+    }
+    const stored = deps.store.getGrant(grantId);
+    if (
+      !stored ||
+      !grantContainedByOwnerScope(
+        caller.subjectId,
+        stored,
+        caller.sourceId,
+        caller.instanceIds,
+      )
+    ) {
+      return errorResponse(c, 404, "not_found", "grant not found");
+    }
+    const evidence = deps.store.getConsentEvidence(grantId);
+    return c.json(
+      {
+        grant_id: grantId,
+        display_values: retainedDisplayValues(evidence),
+        evidence,
+      },
+      200,
+      NO_STORE,
+    );
   });
 
   /**

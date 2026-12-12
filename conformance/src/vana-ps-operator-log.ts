@@ -46,6 +46,8 @@ export function createOperatorLog(now: () => number = Date.now): OperatorLog {
 /** The throwaway servers the launcher has open, by the origin a family reaches them at. */
 export interface DisposableHandle {
   readonly operatorLog: OperatorLog;
+  /** Stop the server, let `whileStopped` change its data directory, start it (the launcher's own restart). */
+  readonly restart: (whileStopped?: (stateDir: string) => Promise<void>) => Promise<void>;
   /** The server's own recording proxy: what each request was and what the server answered. */
   readonly proxy: {
     readonly exchanges: () => readonly {
@@ -114,6 +116,39 @@ export function invalidTimeReports(text: string): InvalidTimeReport[] {
     const id = member(block, "recordKey");
     const field = member(block, "field");
     if (stream !== undefined && id !== undefined && field !== undefined) reports.push({ field, id, stream });
+    from = next;
+  }
+  return reports;
+}
+
+/** The message the Personal Server's resource routes log when a read ends in a server fault (pdpp-records.ts `logApiError`). */
+export const API_ERROR_MESSAGE = "PDPP resource server error";
+
+export interface ApiErrorReport {
+  readonly requestId: string;
+  readonly errorCode: string;
+  /** The fault's own message, as the server wrote it ("database disk image is malformed"). */
+  readonly message: string;
+}
+
+/**
+ * The server-fault entries in `text`: the request the entry names, its error code and the fault's own message. The
+ * server writes route, request id, code and the error's name, message and stack, never a header, token or record.
+ */
+export function apiErrorReports(text: string): ApiErrorReport[] {
+  const reports: ApiErrorReport[] = [];
+  let from = text.indexOf(API_ERROR_MESSAGE);
+  while (from !== -1) {
+    const next = text.indexOf(API_ERROR_MESSAGE, from + API_ERROR_MESSAGE.length);
+    const lineStart = text.lastIndexOf("\n", from) + 1;
+    const end = next === -1 ? text.length : text.lastIndexOf("\n", next) + 1;
+    const block = text.slice(lineStart, Math.max(end, lineStart));
+    const requestId = member(block, "requestId");
+    const errorCode = member(block, "errorCode");
+    const message = member(block, "message");
+    if (requestId !== undefined && errorCode !== undefined && message !== undefined) {
+      reports.push({ requestId, errorCode, message });
+    }
     from = next;
   }
   return reports;

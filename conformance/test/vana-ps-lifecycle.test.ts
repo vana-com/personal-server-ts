@@ -7,7 +7,13 @@ import assert from "node:assert/strict";
 import { test, type TestContext } from "node:test";
 import { VanaPsAdapter } from "../src/vana-ps-adapter.ts";
 import type { ClockBootConfig } from "../src/vana-ps-clock-process.ts";
-import { openVanaOwnerLifecycle, vanaClockFixtures, vanaLifecycleDeployment } from "../src/vana-ps-lifecycle.ts";
+import {
+  openVanaOwnerLifecycle,
+  PARTIAL_MULTI_GRANT_CASE,
+  vanaClockFixtures,
+  vanaLifecycleDeployment,
+} from "../src/vana-ps-lifecycle.ts";
+import { capturedExchanges } from "@pdpp/conformance-suite";
 import { stoppedWith } from "./stops.ts";
 
 test("the lifecycle deployment declares its surfaces and refuses to open without a disposable boot", () => {
@@ -15,6 +21,19 @@ test("the lifecycle deployment declares its surfaces and refuses to open without
   assert.ok(deployment.operationSurfaces.length > 0);
   assert.ok(deployment.failureDomains.length > 0);
   assert.throws(() => deployment.open(0), stoppedWith("control:lifecycleDeployment.open"));
+});
+
+test("only the partial-action case, whose fault the operator makes from outside, says \"isolated control\" in its record", () => {
+  const deployment = vanaLifecycleDeployment();
+  const observationFor = deployment.observationFor;
+  assert.ok(observationFor);
+  const partial = observationFor(PARTIAL_MULTI_GRANT_CASE);
+  assert.ok(partial.failureDomains.some((domain) => domain.includes("(isolated control)")), partial.failureDomains.join("; "));
+  // The declared domains and surfaces stay in the record beside it.
+  for (const domain of deployment.failureDomains) assert.ok(partial.failureDomains.includes(domain));
+  assert.deepEqual(partial.operationSurfaces, deployment.operationSurfaces);
+  const other = observationFor("AS-44/P1a-partial-package-delete-preserves-recorded-clocks");
+  assert.deepEqual(other.failureDomains, deployment.failureDomains);
 });
 
 test("the owner lifecycle fixture names the owner history the server does not serve", () => {
@@ -188,7 +207,13 @@ test("a fixture opened with a short access-token lifetime starts its own server 
   try {
     const plain = await fixtures.openOwner();
     const short = await fixtures.openOwner({ lifetimes: { accessTokenSeconds: 120 } });
-    assert.deepEqual(launches, [{}, { accessTokenSeconds: 120 }]);
+    // Each launch carries a fresh secret for its own confidential client, and only the short one asks for a lifetime.
+    const [first, second] = launches as { confidentialClientSecret?: string; accessTokenSeconds?: number }[];
+    assert.match(first?.confidentialClientSecret ?? "", /^[0-9a-f]{48}$/u);
+    assert.match(second?.confidentialClientSecret ?? "", /^[0-9a-f]{48}$/u);
+    assert.notEqual(first?.confidentialClientSecret, second?.confidentialClientSecret);
+    assert.equal(first?.accessTokenSeconds, undefined);
+    assert.equal(second?.accessTokenSeconds, 120);
     assert.equal(plain.lifetimes, undefined);
     // Requested, not yet observed: nothing is reported until an issued token confirms it.
     assert.deepEqual(short.lifetimes, {});
@@ -212,4 +237,17 @@ test("reports a boot TTL only after a matching observed issuance", async (t) => 
   setInspectedLifetime(20);
   assert.ok(await fixture.issue({}));
   assert.equal(fixture.lifetimes?.accessTokenSeconds, undefined);
+});
+
+test("the records read the introspection probe makes is a recorded request a verdict can cite", async (t) => {
+  const { fixture } = await fakeLifetimeFixture(t);
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = (async () => new Response("{}", { status: 200, headers: { "content-type": "application/json", "PDPP-Version": "0.1" } })) as typeof fetch;
+  t.after(() => {
+    globalThis.fetch = realFetch;
+  });
+  const read = await fixture.introspectionProbe?.read("token", "records");
+  assert.equal(read?.request?.method, "GET");
+  assert.equal(read?.request?.url, "http://127.0.0.1:1/v1/streams/s/records?limit=1");
+  assert.equal(capturedExchanges(read).length, 1);
 });

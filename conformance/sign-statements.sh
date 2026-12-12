@@ -4,7 +4,8 @@
 #
 # Sign the operator's statements for a finished run and check them with the suite's own screening.
 #
-#   conformance/sign-statements.sh --run RUNDIR [--dry-run] [--suite DIR] [--out DIR] [...]
+#   conformance/sign-statements.sh --run RUNDIR [--dry-run] [--accept-all] [--suite DIR] [--out DIR] [...]
+#   (--run also takes a top-level pair run dir: it reads its shard runs; --accept-all skips the per-item prompts.)
 #
 # See scripts/sign-statements.mjs for every option. The signing key is created on first use under
 # ~/.config/pdpp-conformance (mode 0600) and never leaves this machine.

@@ -126,6 +126,46 @@ describe("resolveReadScope", () => {
     expect(scope.fields).toEqual(expect.arrayContaining(["id", "content"]));
   });
 
+  it("refuses mixed fields with the same permission answer before reading either declaration", () => {
+    const context: PdppTokenContext = {
+      active: true,
+      tokenKind: "client",
+      subjectId: "sub_1",
+      grant: clientGrant({ fields: ["id"] }),
+    };
+    const askedFor = ["id", "outside"];
+    let declarationReads = 0;
+    for (const declaration of [messagesDecl, undefined]) {
+      const lookup = () => {
+        declarationReads++;
+        return declaration;
+      };
+      try {
+        resolveReadScope(context, "messages", lookup, askedFor);
+        expect.unreachable("mixed fields unexpectedly authorized");
+      } catch (error) {
+        expect(error).toMatchObject({
+          status: 403,
+          code: "field_not_granted",
+          message: "Fields not granted for stream 'messages': outside",
+        });
+      }
+    }
+    expect(declarationReads).toBe(0);
+  });
+
+  it("maps the inactive legacy-shape result to the stable authorization refusal", () => {
+    expect(
+      mapInactiveToError({
+        active: false,
+        inactiveReason: "unsupported_legacy_shape",
+      }),
+    ).toMatchObject({
+      status: 401,
+      code: "authorization_state.unsupported_legacy_shape",
+    });
+  });
+
   it("never adds schema-required fields absent from the frozen grant", () => {
     const context: PdppTokenContext = {
       active: true,

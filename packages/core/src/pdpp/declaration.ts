@@ -859,6 +859,38 @@ export function parseDeclaration(
     };
   }
 
+  // Source-level views are a legacy fallback for any stream without a
+  // matching local view. Retain both supported aliases as lookup does.
+  const sourceViews: DeclaredView[] = Array.isArray(doc.views)
+    ? doc.views.flatMap((raw: unknown) => {
+        if (typeof raw !== "object" || raw === null) return [];
+        const {
+          id: rawId,
+          name: rawName,
+          fields,
+          ...metadata
+        } = raw as Record<string, unknown>;
+        const id =
+          typeof rawId === "string" && rawId.length > 0 ? rawId : undefined;
+        const name =
+          typeof rawName === "string" && rawName.length > 0 ? rawName : id;
+        if (
+          !name ||
+          !Array.isArray(fields) ||
+          !fields.every((field) => typeof field === "string")
+        ) {
+          return [];
+        }
+        return [
+          {
+            ...metadata,
+            name,
+            ...(id === undefined ? {} : { id }),
+            fields: fields as string[],
+          },
+        ];
+      })
+    : [];
   const streams = [];
   const seenStreams = new Set<string>();
   for (const raw of doc.streams) {
@@ -1068,6 +1100,32 @@ export function parseDeclaration(
       }
     }
 
+    // A view is a named field set composed from fields declared in the
+    // stream schema. Refuse a view naming an absent field rather than
+    // dropping it silently: admission would build consent and grants around
+    // a field that does not exist and hide the publisher's mistake. Checked
+    // against `fields` for the same reason as primary_key/cursor_field
+    // above — it is the schema-properties projection for a normative
+    // document and the flat shape's field list, so one check covers both.
+    // Only views readDeclaredViews would keep (usable id/name and a string
+    // field list) are checked; unusable entries stay dropped as before.
+    // Source-level views are checked once, against the whole source, after
+    // this loop: each applies to a stream through the fields that stream
+    // declares (expandedRequestFields, stream-declarations.ts).
+    const declaredViews = readDeclaredViews(s.views)?.views ?? [];
+    for (const view of declaredViews) {
+      const undeclared = view.fields.filter((f) => !fields.includes(f));
+      if (undeclared.length > 0) {
+        return {
+          ok: false,
+          failure: {
+            code: "invalid_document",
+            message: `stream '${s.name}' view '${view.name}' names fields its schema does not declare: ${undeclared.join(", ")}`,
+          },
+        };
+      }
+    }
+
     // §5: meta-validate the embedded schema before accepting the declaration.
     // Only when one is present — the internal flat shape carries a field list
     // and no schema, and §5's obligation is about the schema a normative
@@ -1089,6 +1147,29 @@ export function parseDeclaration(
     // every consumer uses to decide how to interpret fetched bytes, so one no
     // registry defines means each client guesses differently — and the guess
     // is frozen into the document the owner's consent is written against.
+    if (s.schema !== null && typeof s.schema === "object") {
+      const properties = (s.schema as { properties?: unknown }).properties;
+      if (
+        properties !== null &&
+        typeof properties === "object" &&
+        !Array.isArray(properties)
+      ) {
+        const names = new Set(Object.keys(properties));
+        if (
+          fields.length !== names.size ||
+          new Set(fields).size !== names.size ||
+          fields.some((name) => !names.has(name))
+        ) {
+          return {
+            ok: false,
+            failure: {
+              code: "invalid_document",
+              message: `stream '${s.name}' fields do not match schema.properties`,
+            },
+          };
+        }
+      }
+    }
     const mediaTypeProblem = findInvalidBlobMediaType(s);
     if (mediaTypeProblem) {
       return {
@@ -1181,6 +1262,27 @@ export function parseDeclaration(
     });
   }
 
+  // A source-level view is a legacy fallback that applies to each stream
+  // through the fields that stream declares: consent expands it per stream
+  // (selection.ts expandedRequestFields) and owner metadata filters it per
+  // stream (stream-declarations.ts). A stream lacking some of its fields is
+  // therefore not an error, but a view naming a field that no stream of the
+  // source declares can never be received, so the declaration is refused
+  // rather than letting consent be built around a field that does not exist.
+  const sourceFields = new Set(streams.flatMap((stream) => stream.fields));
+  for (const view of sourceViews) {
+    const undeclared = view.fields.filter((f) => !sourceFields.has(f));
+    if (undeclared.length > 0) {
+      return {
+        ok: false,
+        failure: {
+          code: "invalid_document",
+          message: `view '${view.name}' names fields no stream declares: ${undeclared.join(", ")}`,
+        },
+      };
+    }
+  }
+
   // §6: a preset naming the same stream twice makes the declaration invalid.
   // That is a declaration-acceptance failure, not deferred to issuance.
   const presets = Array.isArray(doc.selection_presets)
@@ -1232,9 +1334,7 @@ export function parseDeclaration(
       // string: a blank name would outrank the source id in the renderer's
       // fallback chain and put an empty heading on the consent surface.
       ...(Object.keys(sourceDisplay).length > 0 && { display: sourceDisplay }),
-      ...(Array.isArray(doc.views) && {
-        views: doc.views as DeclarationSnapshot["views"],
-      }),
+      ...(Array.isArray(doc.views) && { views: sourceViews }),
       ...(presets && {
         selection_presets: presets as DeclarationSnapshot["selection_presets"],
       }),

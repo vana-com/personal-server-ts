@@ -1,0 +1,13 @@
+{
+  "feature": "sync-checkpoint-retention",
+  "whatItIs": "The server retires old sync checkpoints after a time, so an app must start over.",
+  "answer": "Vana's Personal Server does not offer sync-checkpoint-retention on this deployment",
+  "evidence": "No retention window: an issued sync checkpoint is never retired by age or on request. The only refusals are a checkpoint that overflowed its redacted-reference bound (`packages/core/src/storage/pdpp-records/sync-selection.ts:118-171`, refused at its first resume), a source reset by canonical source deletion (`packages/server/src/storage/pdpp-records-sqlite-store.ts:1888-1905`), and a replaced store (`:1912-1927`); none retires a working checkpoint after a retention period.",
+  "core": "RS item 7 / Core 321: resource servers MAY expire historical change data after a retention period; the 410 `cursor_expired` duty applies when they do.",
+  "tests": [
+    "family:8.L2430a/expired-checkpoint-error-envelope",
+    "legacy:RS-7/expired-sync-cursor-reported-as-gone"
+  ],
+  "evidenceMethod": "declaration",
+  "status": "ready"
+}

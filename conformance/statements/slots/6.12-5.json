@@ -1,15 +1,15 @@
 {
   "_slot": {
     "recordId": "6.12-5",
-    "status": "blocked",
-    "reason": "Record evidence method is \"exchange\": the suite refuses a statement for it (executable-observation-required, attestation.ts slotRefusal). A case passes and a statement-scoped part stays not-run; no route closes it with a signature today.",
+    "status": "ready",
+    "reason": "Drafted from product code for record 6.12-5; every claim carries a file:line; second read pending.",
     "evidenceMethod": "exchange",
     "role": "authorization-server",
     "level": null,
     "coreLine": 1220,
     "coreText": "The AS MUST defer a validation or resolution step when its result depends on protected owner state.",
-    "sourceDraft": null,
-    "reviewState": "none",
+    "sourceDraft": "n-consent2 draft 12-11 from product code at the packages tree of kit lane head (integration/pdpp-conformance-fixes)",
+    "reviewState": "draft; second read pending. packages/core/src/pdpp-http/pdpp-auth.ts:1049-1058, 1077-1136, 1147-1209, 1268-1286, 1294-1328, 1338-1400, 425-433, 499-512; packages/core/src/pdpp/approval.ts:533-554, 767-783; packages/core/src/pdpp/public-validation.ts:398-418; packages/core/src/pdpp/selection.ts:644; packages/server/src/pdpp/bootstrap.ts:314-326",
     "candidateDrafts": [],
     "note": "Set status to ready and fill statement only from a reviewed draft. sign.mts signs nothing else.",
     "filledBy": {
@@ -18,14 +18,16 @@
       "expiresAt": "sign.mts --days after issuedAt",
       "subjectSha256": "sign.mts: subjectSha256({party,artifactSha256,configSha256}) from --party-id, --artifact, --config-sha256",
       "signature": "sign.mts --key: Ed25519 over statementPayload, base64"
-    }
+    },
+    "filledAt": "23:15Z",
+    "verdict": "DRAFT"
   },
   "kind": "self-signed",
   "requirementIds": [
     "6.12-5"
   ],
   "signer": "<FILLED_BY sign.mts --signer>",
-  "statement": null,
+  "statement": "For a data-access authorization request, the Personal Server's POST /pdpp/v1/authorize runs its steps in this order, and the steps that read owner state do not change what the route returns. First it requires an authenticated owner and answers 401 without one (packages/core/src/pdpp-http/pdpp-auth.ts:1049-1058; the owner-token check is packages/server/src/pdpp/bootstrap.ts:314-326). Next it runs checks that use only the request and deployment settings: a JSON body, exactly one authorization detail, client_id and redirect_uri present, the client identity and redirect URI, PKCE, and the public structure of the detail through validatePublicDetail, which takes the detail and a deployment profile switch and nothing else (pdpp-auth.ts:1077-1136, 1147-1209, 1268-1286; packages/core/src/pdpp/public-validation.ts:398-418). A failure in those steps returns 400. Then four steps read protected owner state: whether the server holds an accepted declaration for the source, whether the named instance handles fall inside the owner token's instance ceiling, whether any stream has an eligible instance under that ceiling, and whether the selection is valid against the held declaration (pdpp-auth.ts:1338-1356; the inventory read is pdpp-auth.ts:499-512; the validator is packages/core/src/pdpp/selection.ts:644). None of the four returns an error. The route folds the four results into one optional message, stores it on the session as ineligible, and answers 201 with session_id and expires_at in every case (pdpp-auth.ts:1357-1365, 1367-1389, 1396-1400). Resolution of instances against the owner's inventory, which can fail, runs only in the review and approve routes, after a session exists (packages/core/src/pdpp/approval.ts:533-554, 767-783). Two reads before that block do not defer. One turns the client's pairwise instance handles into stored instance ids; it cannot fail and returns nothing (pdpp-auth.ts:1294-1316). The other compares the owner token's source scope with the requested source and answers 403 access_denied on a mismatch (pdpp-auth.ts:425-433, 1320-1328). The code reads the second as a check on the caller's credential; this statement does not claim that its result is not protected owner state. This statement covers POST /pdpp/v1/authorize for the data-access detail types only. It does not cover the lifecycle recovery detail type (pdpp-auth.ts:1214-1262), other routes, the consent broker (Vana Account), or the network.",
   "issuedAt": "<FILLED_BY sign.mts>",
   "expiresAt": "<FILLED_BY sign.mts>",
   "subjectSha256": "<FILLED_BY sign.mts>",

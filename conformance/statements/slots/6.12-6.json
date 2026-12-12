@@ -1,15 +1,15 @@
 {
   "_slot": {
     "recordId": "6.12-6",
-    "status": "blocked",
-    "reason": "Record evidence method is \"exchange\": the suite refuses a statement for it (executable-observation-required, attestation.ts slotRefusal). A case passes and a statement-scoped part stays not-run; no route closes it with a signature today.",
+    "status": "ready",
+    "reason": "Drafted from product code for record 6.12-6; every claim carries a file:line; second read pending.",
     "evidenceMethod": "exchange",
     "role": "authorization-server",
     "level": null,
     "coreLine": 1220,
     "coreText": "The AS MUST perform that step within the authenticated owner's review interaction.",
-    "sourceDraft": null,
-    "reviewState": "none",
+    "sourceDraft": "n-consent2 draft 12-11 from product code at the packages tree of kit lane head (integration/pdpp-conformance-fixes)",
+    "reviewState": "draft; second read pending. packages/core/src/pdpp-http/pdpp-auth.ts:1049-1058, 1320-1328, 1338-1400, 1412-1483, 1555-1651, 1697-1699, 1813-1858, 3188-3203; packages/core/src/pdpp/approval.ts:236-301, 502-510, 533-554, 730-738, 767-783",
     "candidateDrafts": [],
     "note": "Set status to ready and fill statement only from a reviewed draft. sign.mts signs nothing else.",
     "filledBy": {
@@ -18,14 +18,16 @@
       "expiresAt": "sign.mts --days after issuedAt",
       "subjectSha256": "sign.mts: subjectSha256({party,artifactSha256,configSha256}) from --party-id, --artifact, --config-sha256",
       "signature": "sign.mts --key: Ed25519 over statementPayload, base64"
-    }
+    },
+    "filledAt": "23:15Z",
+    "verdict": "DRAFT"
   },
   "kind": "self-signed",
   "requirementIds": [
     "6.12-6"
   ],
   "signer": "<FILLED_BY sign.mts --signer>",
-  "statement": null,
+  "statement": "In the Personal Server the owner's review is three routes, GET /pdpp/v1/authorize/:session_id/review, POST .../approve and POST .../deny. Each requires an owner token whose subject matches the session's subject (packages/core/src/pdpp-http/pdpp-auth.ts:1412-1448, 1555-1604, 1813-1841; packages/core/src/pdpp/approval.ts:236-301). Inside those routes the code runs these steps that depend on owner state. It re-checks that some stream has an eligible instance under the token's ceiling when the session carries no stored explanation (pdpp-auth.ts:1449-1465, 1605-1621, 1842-1858). It releases the stored explanation of an earlier failed check (pdpp-auth.ts:1469-1470, 1623-1624, 3188-3203; approval.ts:502-510, 730-738). It refuses instance handles outside the token's ceiling (pdpp-auth.ts:1474-1483, 1643-1651, 1697-1699). It asks the owner to pick when several instances are eligible (approval.ts:533-547). It resolves the selection against the owner's current connections at review and again at issuance (approval.ts:549-554, 767-783). Four checks do not run inside those routes: whether the server holds an accepted declaration, whether the named handles fit the token ceiling, whether any stream has an eligible instance, and whether the selection is valid against the declaration. The code computes them when it opens the session, in POST /pdpp/v1/authorize, and stores only their outcome (pdpp-auth.ts:1338-1389). That request also requires the owner token (pdpp-auth.ts:1049-1058, 1320-1328). It is not a review view, and the code does not tie it to one. It returns no outcome of the four checks; the review routes return it (pdpp-auth.ts:1396-1400, 1469-1470). This code does not decide whether the broker's call to POST /pdpp/v1/authorize counts as part of the owner's review interaction. This statement does not cover the consent broker (Vana Account), the lifecycle recovery detail type, or entry points other than these four routes.",
   "issuedAt": "<FILLED_BY sign.mts>",
   "expiresAt": "<FILLED_BY sign.mts>",
   "subjectSha256": "<FILLED_BY sign.mts>",

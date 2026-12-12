@@ -256,6 +256,18 @@ test("the run's owner key reaches the fixture's boot, and without one the boot g
   await Promise.all([keyed.close(), plain.close()]);
 });
 
+test("a launch's confidential client secret reaches every boot of that server, and no other launch gets one", async () => {
+  const envs: NodeJS.ProcessEnv[] = [];
+  const { host } = inertHost();
+  const launch = host.launch;
+  const watching: ClockHost = { ...host, launch: (boot, dir, origin, env) => (envs.push(env), launch(boot, dir, origin, env)) };
+  const confidential = await launchVanaClockProcess("/synthetic/boot.mts", watching, { confidentialClientSecret: "inert-secret" });
+  await confidential.restart();
+  const plain = await launchVanaClockProcess("/synthetic/boot.mts", watching);
+  assert.deepEqual(envs.map((env) => env.PDPP_VANA_CONFIDENTIAL_CLIENT_SECRET), ["inert-secret", "inert-secret", undefined]);
+  await Promise.all([confidential.close(), plain.close()]);
+});
+
 test("a launch that asks for a short access-token lifetime hands it to every boot, and no other launch gets one", async () => {
   const envs: NodeJS.ProcessEnv[] = [];
   const { host } = inertHost();
@@ -266,4 +278,42 @@ test("a launch that asks for a short access-token lifetime hands it to every boo
   const plain = await launchVanaClockProcess("/synthetic/boot.mts", watching);
   assert.deepEqual(envs.map((env) => env.PDPP_CLOCK_ACCESS_TOKEN_SECONDS), ["120", "120", undefined]);
   await Promise.all([short.close(), plain.close()]);
+});
+
+test("a launch that names admitted client hosts hands them to every boot, and no other launch gets any", async () => {
+  const envs: NodeJS.ProcessEnv[] = [];
+  const { host } = inertHost();
+  const launch = host.launch;
+  const watching: ClockHost = { ...host, launch: (boot, dir, origin, env) => (envs.push(env), launch(boot, dir, origin, env)) };
+  const admitting = await launchVanaClockProcess("/synthetic/boot.mts", watching, { urlHostedClientHosts: ["documents.example", "other.example"] });
+  await admitting.restart();
+  const plain = await launchVanaClockProcess("/synthetic/boot.mts", watching);
+  assert.deepEqual(envs.map((env) => env.PDPP_CLOCK_URL_HOSTED_CLIENT_HOSTS), ["documents.example,other.example", "documents.example,other.example", undefined]);
+  await Promise.all([admitting.close(), plain.close()]);
+});
+
+test("a restart can load the clock shim into the server process for one boot, and nothing else carries it", async () => {
+  const inert = inertHost();
+  const envs: Array<Pick<NodeJS.ProcessEnv, "LD_PRELOAD" | "FAKETIME" | "FAKETIME_DONT_FAKE_MONOTONIC">> = [];
+  const host: ClockHost = {
+    ...inert.host,
+    launch: (boot, dir, origin, env) => {
+      envs.push({ LD_PRELOAD: env.LD_PRELOAD, FAKETIME: env.FAKETIME, FAKETIME_DONT_FAKE_MONOTONIC: env.FAKETIME_DONT_FAKE_MONOTONIC });
+      return inert.host.launch(boot, dir, origin, env);
+    },
+  };
+  const proc = await launchVanaClockProcess("/synthetic/boot.mts", host);
+  try {
+    await proc.restart(undefined, { wallClockOffsetSeconds: -3600 });
+    await proc.restart();
+    assert.equal(envs[0]?.LD_PRELOAD, undefined);
+    assert.deepEqual(envs[1], {
+      LD_PRELOAD: "/usr/lib/x86_64-linux-gnu/faketime/libfaketime.so.1",
+      FAKETIME: "-3600s",
+      FAKETIME_DONT_FAKE_MONOTONIC: "1",
+    });
+    assert.deepEqual(envs[2], { LD_PRELOAD: undefined, FAKETIME: undefined, FAKETIME_DONT_FAKE_MONOTONIC: undefined });
+  } finally {
+    await proc.close();
+  }
 });

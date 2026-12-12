@@ -73,7 +73,14 @@ export function accountEntry(env: NodeJS.ProcessEnv = process.env, file: URL = E
 /** The pushed request for one stream of the fixture source, as the privacy fixture's client sends it. */
 export function pushedRequestBody(
   config: VanaPrivacyConfig,
-  input: { readonly challenge: string; readonly state: string; readonly stream: string; readonly redirectUri: string }
+  input: {
+    readonly challenge: string;
+    readonly state: string;
+    readonly stream: string;
+    readonly redirectUri: string;
+    /** The stream's whole entry, when the request names more than its fields. */
+    readonly entry?: Json;
+  }
 ): Json {
   return {
     client_id: config.clientId,
@@ -90,7 +97,7 @@ export function pushedRequestBody(
             source: { id: SELECTION_FIXTURE.source },
             purpose_code: config.purposeCode,
             access_mode: "continuous",
-            streams: [{ name: input.stream, fields: [SELECTION_FIXTURE.floor] }],
+            streams: [input.entry ?? { name: input.stream, fields: [SELECTION_FIXTURE.floor] }],
           },
         ],
       },
@@ -124,13 +131,22 @@ export class AccountFlow {
   ) {}
 
   /** The client's pushed request alone, answered as Account answers it (Account limits pushes; a limit is waited out). */
-  async push(stream: string, redirectUri: string = this.config.redirectUri): Promise<{ response: Response; body: Json }> {
-    const body = pushedRequestBody(this.config, {
-      challenge: createChallenge(this.ps.verifier),
-      state: this.options.state,
-      stream,
-      redirectUri,
-    });
+  async push(
+    stream: string,
+    redirectUri: string = this.config.redirectUri,
+    extra: Json = {},
+    entry?: Json
+  ): Promise<{ response: Response; body: Json }> {
+    const body = {
+      ...extra,
+      ...pushedRequestBody(this.config, {
+        challenge: createChallenge(this.ps.verifier),
+        state: this.options.state,
+        stream,
+        redirectUri,
+        ...(entry ? { entry } : {}),
+      }),
+    };
     let response: Response | undefined;
     for (let attempt = 0; attempt < 4; attempt += 1) {
       // biome-ignore lint/performance/noAwaitInLoops: Account limits pushes per minute; a limited push is waited out
@@ -161,6 +177,15 @@ export class AccountFlow {
     return origin.origin;
   }
 
+  /**
+   * The front-channel page a pushed request names, requested with no owner session and no cookie. `extra` is added to the
+   * query. The answer is returned as Account gave it, a redirect left unfollowed.
+   */
+  async authorizePage(requestUri: string, extra: Record<string, string> = {}): Promise<Response> {
+    const query = new URLSearchParams({ client_id: this.config.clientId, request_uri: requestUri, ...extra });
+    return await this.http(`${this.pageOrigin}/pdpp/authorize?${query.toString()}`, { redirect: "manual" });
+  }
+
   private ownerHeaders(url: string, owner: string): Record<string, string> {
     return ownerHeadersFor(new URL(url), this.account, owner);
   }
@@ -169,8 +194,8 @@ export class AccountFlow {
    * The client's request: pushed to Account. When Account takes it, the owner's page claims it and opens the server
    * session for it. `response` is Account's answer to the push; a server refusal of the session is `ownerSide`.
    */
-  async open(stream: string, redirectUri: string = this.config.redirectUri): Promise<Opened> {
-    const pushed = await this.push(stream, redirectUri);
+  async open(stream: string, redirectUri: string = this.config.redirectUri, extra: Json = {}, entry?: Json): Promise<Opened> {
+    const pushed = await this.push(stream, redirectUri, extra, entry);
     const requestUri = text(pushed.body.request_uri);
     if (pushed.response.status !== 201 || !requestUri) {
       return pushed;
@@ -179,7 +204,7 @@ export class AccountFlow {
       `${this.pageOrigin}/pdpp/authorize?client_id=${encodeURIComponent(this.config.clientId)}&request_uri=${encodeURIComponent(requestUri)}`,
       { headers: { cookie: `vana_account_session=${this.account.sessionCookie}` }, redirect: "manual" }
     );
-    const session = await this.ps.open(stream, redirectUri);
+    const session = await this.ps.open(stream, redirectUri, {}, entry);
     if (!session.sessionId) {
       return { ...pushed, ownerSide: { response: session.response, body: session.body } };
     }

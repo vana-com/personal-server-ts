@@ -11,7 +11,7 @@
 //   source   every file of the committed tree (path, mode, SHA-256 of the content), read from git's object store, so
 //            a file the run rewrote on disk cannot move it, and the commit's own id, time and parents are left out:
 //            two merge commits of the same content give one digest;
-//   changes  `git diff --binary HEAD` of tracked files, empty when the tree is clean, so an edit made to a tracked file
+//   changes  `git diff --binary --full-index HEAD` of tracked files, empty when the tree is clean, so an edit made to a tracked file
 //            after checkout still shows;
 //   built    the build output the Personal Server runs from (packages/core/dist: path and SHA-256 of each file). Account
 //            runs from source under `next dev`, so it has no build output.
@@ -111,7 +111,9 @@ export async function workloadDigest(dir, { builtDir } = {}) {
     .map(({ mode, type, oid, path }) => `${mode} ${path}\0${type === "blob" ? digests.get(oid) : `${type}:${oid}`}`)
     .sort();
   const sourceSha256 = sha256(lines.join("\n"));
-  const changes = git(dir, ["diff", "--binary", "HEAD"]);
+  // --full-index: without it each "index" line of the diff carries an object id abbreviated to a length that grows with
+  // the size of this machine's object store, so one edit on two machines gave two digests.
+  const changes = git(dir, ["diff", "--binary", "--full-index", "HEAD"]);
   const changesSha256 = sha256(changes);
   let builtOutputSha256 = null;
   if (builtDir !== undefined) {

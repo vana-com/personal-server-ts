@@ -44,7 +44,9 @@ import {
   stop,
 } from "@pdpp/conformance-suite";
 import { mintOwnerToken, requireOwnerToken } from "./vana-ps-owner.ts";
-import type { LockedField, OwnerPage, OwnerScope, PageReview } from "./vana-ps-page.ts";
+import { listedConnectionIds } from "./vana-ps-owner-inventory.ts";
+import type { LockedField, OwnerPage, OwnerScope, PageReview, ReviewAssets } from "./vana-ps-page.ts";
+import { semanticReviewOf } from "./vana-page-readings.ts";
 import { accessModeOf, earlierDeclarationLabels, otherDisclosureWording, presentationFromPage, termsFromPage, VANA_DISCLOSURE_TEMPLATE } from "./vana-ps-page-read.ts";
 import { type OwnerChoices, ownerChoiceBody, ownerChoiceQuery } from "./vana-ps-adapter.ts";
 import { type VanaIdentityClients, vanaIdentityClientFor } from "./vana-registry-identity.ts";
@@ -67,6 +69,7 @@ import { vanaDeclarationReader, vanaTwoStreamFloorReader } from "./vana-s-decl.t
 import { vanaSelectionDeclarationHooks } from "./vana-ps-selection-declarations.ts";
 import type { LogoHostRecorder } from "./vana-creg3-logo.ts";
 import { vanaRenderHooks } from "./vana-ps-render.ts";
+import { associatedRecipientText, recordedRecipientReading } from "./vana-recipient-review.ts";
 
 export interface VanaFamilyConfig {
   /**
@@ -81,6 +84,12 @@ export interface VanaFamilyConfig {
   readonly baseUrl: string;
   /** Pre-registered client and its exactly matching redirect URI. */
   readonly clientId: string;
+  /**
+   * Client IDs of three URL-hosted identities, set only on the disposable server a case opened with a public document
+   * host and an admission policy that lists that host (vana-ps-disposable.ts): a valid one, one whose document names
+   * another client, and one on a host the policy does not admit.
+   */
+  readonly hostedClients?: { readonly valid: string; readonly invalid: string; readonly policyDenied: string };
   /** Read the synthetic declaration file this launcher provisioned, never an arbitrary product declaration. */
   readonly readSelectionDeclaration?: () => unknown;
   /** Operator credential for POST /pdpp/declarations. */
@@ -354,11 +363,20 @@ type RevisionTerms = NonNullable<Extract<OwnerSelectionResult, { readonly review
  * bound from the declaration fixture, the request or a default.
  */
 export function servedSelectionRevision(review: Json, digest: string): RevisionTerms | undefined {
+  if (!rows(object(review.data).streams).some((stream) => Object.hasOwn(object(stream), "time_constraint"))) return undefined;
+  return servedApprovedTerms(review, digest);
+}
+
+/**
+ * The terms of the review the owner approved, as that review served them, for the digest the approval carried. The product
+ * keeps one object for the final approval artifact and the review revision: the review whose `review_digest` the approval
+ * names. So the artifact and the revision are both this read, bound to the approved digest and to nothing else.
+ */
+export function servedApprovedTerms(review: Json, digest: string): RevisionTerms | undefined {
   if (!digest || review.review_digest !== digest) return undefined;
   const data = object(review.data);
   const expiresAt = text(data.expires_at);
   const streams = rows(data.streams).map(object);
-  if (!streams.some((stream) => Object.hasOwn(stream, "time_constraint"))) return undefined;
   const received = [];
   for (const stream of streams) {
     const name = text(stream.name);
@@ -407,6 +425,145 @@ export function servedSelectionRevision(review: Json, digest: string): RevisionT
 function servedStrings(row: Json, member: string): Json {
   const value = row[member];
   return Array.isArray(value) && value.every((entry) => typeof entry === "string") ? { [member]: value } : {};
+}
+
+/** The declaration version each review the owner was shown resolved against, by review digest. */
+const reviewedVersions = new Map<string, string>();
+function noteReviewedVersion(review: Json): void {
+  const digest = text(review.review_digest);
+  const version = text(object(review.data).source_declaration_version) ?? text(review.source_declaration_version);
+  if (digest !== undefined && version !== undefined) reviewedVersions.set(digest, version);
+}
+
+/** The review a result's owner approves, as the product served it (the JSON that carries its `review_digest`). */
+const servedReviews = new WeakMap<AuthorizationReview, Json>();
+
+/**
+ * What the retained consent record kept for one approval: the owner's read of that record for the grant this run's token
+ * exchange issued (GET /pdpp/v1/owner/grants/consent). Null when the owner's routes answer no record for the grant.
+ */
+async function readRetainedEvidence(
+  config: VanaFamilyConfig,
+  http: Fetch,
+  target: { readonly grantId: string; readonly sourceId: string }
+): Promise<Json | null> {
+  const headers = { authorization: `Bearer ${await ownerBearer(config, http, target.sourceId)}` };
+  const read = await http(`${config.baseUrl}/pdpp/v1/owner/grants/consent?grant_id=${encodeURIComponent(target.grantId)}`, { headers });
+  if (!read.ok) return null;
+  const evidence = object(await read.json().catch(() => undefined)).evidence;
+  return typeof evidence === "object" && evidence !== null && !Array.isArray(evidence) ? (evidence as Json) : null;
+}
+
+/** Grants a review has already been matched to, so two approvals of one client never read the same record. */
+const claimedGrants = new Set<string>();
+
+/**
+ * The consent record one approval wrote, found through the owner's own routes. The product writes the grant and its consent
+ * evidence at the owner's approval, before the client redeems the code, so the grant the owner's listing shows after the
+ * decision and not before is this approval's. The record counts only when its review digest is one this approval carried.
+ * Nothing here reads a token or the client's copy of the grant.
+ */
+function consentRecordOf(config: VanaFamilyConfig, http: Fetch, target: { readonly clientId: string; readonly sourceId: string }) {
+  let before: readonly Json[] | null = null;
+  let after: readonly Json[] | null = null;
+  let found: Json | null | undefined;
+  return {
+    /** Runs the owner's decision, listing the client's grants on both sides of it. */
+    async around<T>(decide: () => Promise<T>): Promise<T> {
+      before = await ownerGrantRows(config, http, target.clientId, target.sourceId).catch(() => null);
+      const decided = await decide();
+      after = await ownerGrantRows(config, http, target.clientId, target.sourceId).catch(() => null);
+      found = undefined;
+      return decided;
+    },
+    /** The record whose digest is one of these, or null when no new grant of the client carries one. */
+    async evidence(digests: readonly string[]): Promise<Json | null> {
+      if (found !== undefined) return found;
+      if (before === null || after === null) return null;
+      const known = new Set(before.map((row) => text(row.grant_id)));
+      for (const row of after) {
+        const grantId = text(row.grant_id);
+        if (grantId === undefined || known.has(grantId) || claimedGrants.has(grantId)) continue;
+        // biome-ignore lint/performance/noAwaitInLoops: each candidate is read until one carries this approval's digest
+        const record = await readRetainedEvidence(config, http, { grantId, sourceId: target.sourceId });
+        if (record && typeof record.review_digest === "string" && digests.includes(record.review_digest)) {
+          claimedGrants.add(grantId);
+          found = record;
+          return record;
+        }
+      }
+      return null;
+    },
+  };
+}
+
+/**
+ * The persisted consent evidence as terms, for the approval whose digest is `approvedDigest`. The record keeps the digest the
+ * approval bound (a hash over the decision fields: streams with their fields and instances, purpose, retention, expiry,
+ * client) and, per stream, the required floor and the time window; it keeps no copy of the other members. So its terms are
+ * the approved review's own, admitted only when the record's digest is that approval's digest, with the floor and time window
+ * taken from the record's stored members. A record bound to another digest returns terms that carry nothing of the approval,
+ * so the suite reads them as changed.
+ */
+export function retainedTermsOf(evidence: Json, approvedDigest: string, approved: RevisionTerms): RevisionTerms {
+  if (evidence.review_digest !== approvedDigest) return { streams: [] };
+  const own = membersTheRecordKeeps(evidence);
+  const { clientClaims: _claims, clientDisplay: _display, declarationLabel: _label, ...digestBound } = approved as Partial<AuthorizationReviewTerms> & RevisionTerms;
+  const stored = rows(evidence.streams).map(object);
+  const streams = rows(approved.streams).map(object).map((row) => {
+    const kept = stored.find((entry) => entry.name === row.name);
+    const window = object(kept?.time_window);
+    const { time_constraint, ...rest } = row;
+    const reviewed = object(time_constraint);
+    return {
+      ...rest,
+      required_fields: rows(kept?.required_fields).map(String),
+      ...(Object.keys(reviewed).length > 0 && (window.since !== undefined || window.until !== undefined)
+        ? {
+            time_constraint: {
+              field: reviewed.field,
+              type: text(window.type) ?? reviewed.type,
+              ...(text(window.since) ? { since: String(window.since) } : {}),
+              ...(text(window.until) ? { until: String(window.until) } : {}),
+            },
+          }
+        : {}),
+    };
+  });
+  return { ...digestBound, ...own, streams };
+}
+
+/**
+ * The members the persisted consent record itself keeps, read from the record and not from the review it was approved
+ * from: the client claims with their attribution, the requester metadata and the declaration display values the review
+ * showed, and the recipient terms identity. A member the record does not keep is left out, so a surface that does not
+ * carry it is unobserved and never inherits the review's copy.
+ */
+function membersTheRecordKeeps(evidence: Json): Partial<AuthorizationReviewTerms> {
+  const claims = object(evidence.client_claims);
+  const displayed = object(evidence.displayed);
+  const client = object(displayed.client);
+  const labels = rows(displayed.display_values)
+    .map(object)
+    .flatMap((entry) =>
+      text(entry.id) && text(entry.value)
+        ? [{ member: String(entry.id), language: text(entry.language) ?? null, text: String(entry.value) }]
+        : []
+    );
+  const name = labels.find((label) => label.member === "display.name");
+  const terms = object(evidence.recipient_terms);
+  return {
+    ...(Array.isArray(claims.commitments)
+      ? {
+          clientClaims: rows(claims.commitments).map(String),
+          ...(typeof claims.attributed_to === "string" ? { claimAttribution: claims.attributed_to } : {}),
+        }
+      : {}),
+    ...(Object.keys(object(client.display)).length > 0 ? { clientDisplay: object(client.display) } : {}),
+    ...(text(client.display_name) ? { requesterLabel: String(client.display_name) } : {}),
+    ...(name ? { declarationLabel: name } : {}),
+    ...(text(terms.id) && text(terms.version) ? { recipientTerms: { id: String(terms.id), version: String(terms.version) } } : {}),
+  };
 }
 
 // null denotes a timed response without usable revision evidence. Keep it
@@ -474,11 +631,42 @@ export function vanaReviewTerms(review: Json): AuthorizationReviewTerms {
     ...(text(policy.purpose_code) ? { purposeCode: String(policy.purpose_code) } : {}),
     ...(text(policy.purpose_description) ? { purposeDescription: String(policy.purpose_description) } : {}),
     ...(policy.retention === undefined ? {} : { retention: policy.retention }),
+    // The review model's `policy` is the purpose and retention the grant will carry, the Core terms a condition can become.
+    // Every string it carries is a condition the review represents as Core-enforced.
+    coreEnforcedConditions: stringLeaves(policy),
     ...(typeof expiresAt === "string" ? { expiresAt } : {}),
   };
 }
 
+function stringLeaves(value: unknown): string[] {
+  if (typeof value === "string") return [value];
+  if (Array.isArray(value)) return value.flatMap(stringLeaves);
+  if (typeof value === "object" && value !== null) return Object.values(value).flatMap(stringLeaves);
+  return [];
+}
+
 /** The server answers an owner decision with `{ redirect_uri }`; a browser follows it. Express that as the redirect. */
+/** Independent rendered and review observations; the returned grant only identifies the issuance. */
+export function observedApprovalRequester(
+  envelope: unknown,
+  html: string | undefined,
+  decisionDigest: string | undefined,
+  issued: unknown,
+  clientId: string,
+) {
+  const review = object(object(envelope).review);
+  if (html === undefined || !decisionDigest || review.review_digest !== decisionDigest) return undefined;
+  const grants = rows(object(issued).authorization_details)
+    .map(object)
+    .filter((item) => item.type === "https://pdpp.dev/data-access")
+    .map((item) => object(item.grant));
+  if (grants.length !== 1 || !text(grants[0]?.grant_id) || object(grants[0]?.client).client_id !== clientId) return undefined;
+  const artifact = vanaReviewTerms(review);
+  const shown = presentationFromPage(html);
+  if (!shown.clientDisplay || !artifact.clientDisplay || artifact.clientId !== clientId) return undefined;
+  return { artifact, clientDisplay: shown.clientDisplay };
+}
+
 async function asRedirect(response: Response): Promise<Response> {
   if (!response.ok) {
     return response;
@@ -542,6 +730,8 @@ function jsonOwnerReview(config: VanaFamilyConfig, http: Fetch, sessions: Sessio
     choiceOnApprovalOnly = false
   ): Promise<AuthorizationReview | null> => {
     const narrowing = choice?.streams === undefined ? undefined : ownerChoicesOf(choice.streams);
+    const proposedRetention = retentionOf(choice);
+    const proposedCondition = conditionOf(choice);
     if (choice?.expiresAt !== undefined) {
       throw stop.control("owner-review.expiry", "An owner review control that sets the grant expiry");
     }
@@ -568,6 +758,15 @@ function jsonOwnerReview(config: VanaFamilyConfig, http: Fetch, sessions: Sessio
         for (const [key, value] of new URLSearchParams(ownerChoiceQuery(choiceOnApprovalOnly ? undefined : narrowing).slice(1))) {
           choiceUrl.searchParams.append(key, value);
         }
+        // The owner's proposed retention is a condition on the review (owner conditions: retention_max_duration and
+        // retention_on_expiry), carried by the server's own owner route; Account's page has no control for it.
+        if (proposedRetention) {
+          choiceUrl.searchParams.append("retention_max_duration", proposedRetention.max_duration);
+          choiceUrl.searchParams.append("retention_on_expiry", proposedRetention.on_expiry);
+        }
+        // An owner condition outside the two the owner route defines (retention, purpose) is sent as its own member, the
+        // way an owner's client of the route could send one; the route has nothing to attach it to.
+        if (proposedCondition !== undefined) choiceUrl.searchParams.append("condition_other", proposedCondition);
         const answered = await http(choiceUrl, { headers, redirect: "manual" });
         if (!answered.ok) refusedBody = await answered.clone().json().catch(() => undefined);
         if (!answered.ok && process.env.VANA_TRACE) {
@@ -592,6 +791,15 @@ function jsonOwnerReview(config: VanaFamilyConfig, http: Fetch, sessions: Sessio
     }
     const shown = vanaReviewTerms(review);
     const choicesBody = ownerChoiceBody(narrowing);
+    const conditionsBody =
+      proposedRetention || proposedCondition !== undefined
+        ? {
+            owner_conditions: {
+              ...(proposedRetention ? { retention: proposedRetention } : {}),
+              ...(proposedCondition !== undefined ? { other: proposedCondition } : {}),
+            },
+          }
+        : {};
     // The decision carries an owner token minted for the reviewed source when the owner decides: a token minted at
     // review time stops being scoped to the source once the owner removes the reviewed connection, and the server
     // then refuses the approval for the token, not for the change the owner made.
@@ -605,19 +813,44 @@ function jsonOwnerReview(config: VanaFamilyConfig, http: Fetch, sessions: Sessio
         redirect: "manual",
         body: JSON.stringify(body),
       }).then(asRedirect);
+    const askedClient = text(sessions.get(sessionOf(reviewUrl))?.parameters.client_id);
+    const record = askedClient === undefined ? undefined : consentRecordOf(config, http, { clientId: askedClient, sourceId: reviewedSource });
     const result: AuthorizationReview = {
       artifact: shown,
       shown,
       revision: digest,
-      retained: () => Promise.resolve(null),
+      retained: async () => {
+        const evidence = await record?.evidence([digest]);
+        const approved = servedApprovedTerms(review, digest);
+        return evidence && approved ? { accessMode: shown.accessMode, earlierDeclarationLabels: [], ...retainedTermsOf(evidence, digest, approved) } as AuthorizationReviewTerms : null;
+      },
       finish: (decision, revision) =>
         decision === "approve"
-          ? decide("approve", { review_digest: revision, ...(choicesBody ? { owner_choices: choicesBody } : {}) })
+          ? (() => {
+              const approve = () => decide("approve", { review_digest: revision, ...(choicesBody ? { owner_choices: choicesBody } : {}), ...conditionsBody });
+              return record ? record.around(approve) : approve();
+            })()
           : decide("deny", {}),
     };
+    noteReviewedVersion(review);
     rememberSelectionRevision(result, review);
+    servedReviews.set(result, review);
     return result;
   };
+}
+
+/**
+ * The browser's trace of one review's assets, with the logo policy the product's own review states for the requester. The
+ * product shows a client-supplied logo only for an approved app or a client whose domain it verified, so a requester that
+ * is neither (`app_approved` false, no `verified_domain`) is under the denied branch; the other two are named from the
+ * same two fields. The trace itself is the browser's: nothing here reads the page's HTML.
+ */
+export function assetTraceOf(review: Json, assets: ReviewAssets | undefined): Pick<AuthorizationReview, "assetTrace"> {
+  if (assets === undefined) return {};
+  const requester = object(review.requester);
+  const logoPolicy =
+    typeof requester.verified_domain === "string" ? "verified" : requester.app_approved === true ? "approved-proxied" : "denied";
+  return { assetTrace: { complete: assets.complete, logoPolicy, requestedUrls: assets.requestedUrls, visibleIconUrl: assets.visibleIconUrl } };
 }
 
 /** The members of the server's review model that the page must show the same way; the model is what the page is read against. */
@@ -645,6 +878,19 @@ const lockedReviews = new WeakMap<object, readonly LockedField[]>();
 const ownerPageReviews = new WeakMap<AuthorizationReview, PageReview>();
 
 /**
+ * The labels the owner's page showed on its choice step before any choice, read from the page's stream rows. Undefined when
+ * the review did not come from the page, or the page shows no label; the suite then reads the case as not run.
+ */
+function preChoiceLabels(review: AuthorizationReview): NonNullable<SelectionSubmission["streamChoices"]> | undefined {
+  const page = ownerPageReviews.get(review)?.observed;
+  if (!page?.streamNecessity || !page.language) return undefined;
+  return {
+    language: page.language,
+    labels: Object.entries(page.streamNecessity).map(([stream, text]) => ({ stream, text })),
+  };
+}
+
+/**
  * What the owner's page approved, when that is a different review from the one the kit read before the owner's choice.
  * The page fetches the review for the owner's narrowed choice when the owner decides, and sends that review's digest in its
  * approval (ApprovalPageCapture.decisionDigest). Terms and revision read from the review the page fetched for that digest are
@@ -654,6 +900,9 @@ interface ApprovedPageReview {
   readonly shown: AuthorizationReviewTerms;
   /** Undefined when the approved review carries no time bound; null when it is timed but its revision is not usable evidence. */
   readonly revisionTerms: RevisionTerms | null | undefined;
+  /** The review the page fetched and approved at the owner's click, and the digest that approval carried. */
+  readonly served: Json;
+  readonly digest: string;
 }
 const approvedPageReviews = new WeakMap<AuthorizationReview, () => ApprovedPageReview | undefined>();
 
@@ -699,9 +948,35 @@ function ownerReviewOrReturn(
   ): Promise<AuthorizationReview | Response | null> => {
     const entrySession = sessionOf(new URL(location));
     const opened = sessions.get(entrySession);
+    /**
+     * A client's browser that the server's refusal stopped on Account's review step has one way on: the page's own "Return
+     * to the app" sends /deny for the session, and the deny's redirect is the client's callback. This makes that same
+     * call on Account's route, for a caller that follows the refusal; any other answer is the caller's to see.
+     */
+    const denyRefused = async (error: unknown): Promise<Response> => {
+      if (!(error instanceof ProductAnswer && error.member === "authorization.review" && error.status >= 400 && error.status < 500)) {
+        throw error;
+      }
+      const reviewUrl = new URL(location);
+      const reviewedSource = sessions.get(entrySession)?.source ?? config.sourceId;
+      return await http(`${reviewUrl.href.replace(REVIEW_SUFFIX, "")}/deny`, {
+        method: "POST",
+        headers: {
+          ...ownerHeadersFor(reviewUrl, config.account, await ownerBearer(config, http, reviewedSource)),
+          "content-type": "application/json",
+        },
+        redirect: "manual",
+        body: JSON.stringify({}),
+      }).then(asRedirect);
+    };
     const page = config.page;
-    if (!(page && opened)) {
-      return json(location, choice);
+    // The page has no control for a retention the owner proposes: that choice is made on the server's owner route.
+    if (!(page && opened) || retentionOf(choice) !== undefined || conditionOf(choice) !== undefined) {
+      if (!followRefusal) {
+        return json(location, choice);
+      }
+      // No page to click on: the same deny the page's "Return to the app" sends, made without the page.
+      return json(location, choice).catch(denyRefused);
     }
     const outcome = await page.open(opened.parameters, choice, followRefusal, lockedIsOutcome, routeWhenNotOffered);
     if (outcome.kind === "unreachable") {
@@ -710,7 +985,12 @@ function ownerReviewOrReturn(
         return new Response(null, { status: 302, headers: { location: outcome.returned } });
       }
       page.note({ path: "json-fallback", entrySession, reason: outcome.reason });
-      const viaRoute = await json(location, choice);
+      // The page could not show the request (a disposable server is not the one Account lists for the owner), so the
+      // refusal is read and the session ended on Account's own routes, the ones the page would call.
+      const viaRoute = followRefusal ? await json(location, choice).catch(denyRefused) : await json(location, choice);
+      if (viaRoute instanceof Response) {
+        return viaRoute;
+      }
       // Account's refusal of the pushed request is kept beside the JSON route's review, so each entry is judged apart.
       return viaRoute && outcome.pushRefusal
         ? { ...viaRoute, entryRefusals: [{ entry: ACCOUNT_PUSH_ENTRY, ...outcome.pushRefusal }] }
@@ -757,14 +1037,29 @@ function ownerReviewOrReturn(
           }
         : {};
     const lockedHere = shownByPage.locked ?? [];
+    const pageClient = text(opened.parameters.client_id);
+    const pageRecord = pageClient === undefined ? undefined : consentRecordOf(config, http, { clientId: pageClient, sourceId: opened.source });
+    const recipientReading = recordedRecipientReading(associatedRecipientText(terms.disclosureStatements));
     const pageReviewResult: AuthorizationReview = {
       artifact: { ...terms, ...bound },
       shown: { ...terms, ...fromPage },
       revision: digest,
       renderedHtml: shownByPage.html,
+      // AS-56c: an independent reading of the exact restriction text, looked up in the record (vana-recipient-review.ts); no
+      // reading recorded for this text means no semanticReview, and the case stays Not run.
+      ...(recipientReading ? { semanticReview: { independentRecipient: recipientReading } } : {}),
+      ...assetTraceOf(pageReview, shownByPage.assets),
+      // Readings of the captured page made by a separate reader, found by the exact section text (vana-page-readings.ts).
+      ...((reading) => (reading ? { semanticReview: reading } : {}))(semanticReviewOf(shownByPage.html, terms.requesterLabel)),
       // The mode is the page's own words; the page's prose is not tagged with a language beyond the document's.
       displayedAccessMode: { language: null, mode: accessModeOf(shownByPage.observed.accessMode) },
-      retained: () => Promise.resolve(null),
+      retained: async () => {
+        const evidence = await pageRecord?.evidence([digest, ...(approvedPageReviews.get(pageReviewResult)?.()?.digest ? [approvedPageReviews.get(pageReviewResult)?.()?.digest as string] : [])]);
+        if (!evidence || typeof evidence.review_digest !== "string") return null;
+        const served = approvedPageReviews.get(pageReviewResult)?.()?.digest === evidence.review_digest ? approvedPageReviews.get(pageReviewResult)?.()?.served : pageReview;
+        const approved = servedApprovedTerms(served ?? {}, evidence.review_digest);
+        return approved ? { accessMode: terms.accessMode, earlierDeclarationLabels: [], ...retainedTermsOf(evidence, evidence.review_digest, approved) } as AuthorizationReviewTerms : null;
+      },
       // The earlier step is the page as it stood before the owner's choice; its wording counts when the page's text is a
       // display value the server's review bound. The record is read back through the owner's own route.
       ...(shownByPage.preview
@@ -772,7 +1067,16 @@ function ownerReviewOrReturn(
             earlierSteps: earlierDeclarationLabels(shownByPage.preview.streams, object(shownByPage.preview.review.review ?? shownByPage.preview.review.recovery)).map(
               (label) => ({ label, affectedChoice: choice !== undefined })
             ),
-            retainedDisplay: () => readRetainedDisplay(config, http, { clientId: String(opened.parameters.client_id), sourceId: opened.source }),
+            retainedDisplay: async () => {
+              const grantId = shownByPage.completedGrantId;
+              if (grantId !== undefined) return readRetainedDisplay(config, http, { grantId, sourceId: opened.source });
+              // The approval's callback named no grant: the record is the one the owner's grant listing gained at the approval.
+              const evidence = await pageRecord?.evidence([digest, ...(approvedPageReviews.get(pageReviewResult)?.()?.digest ? [approvedPageReviews.get(pageReviewResult)?.()?.digest as string] : [])]);
+              if (!evidence) {
+                throw stop.fixture("owner-approval.retained-display", "A grant ID from this run’s completed approval, bound to its callback");
+              }
+              return displayValuesOf(evidence);
+            },
           }
         : {}),
       finish: async (decision, revision) => {
@@ -783,7 +1087,7 @@ function ownerReviewOrReturn(
           }
           return viaJson.finish(decision, revision);
         }
-        const decided = await shownByPage.decide(decision);
+        const decided = await (decision === "approve" && pageRecord ? pageRecord.around(() => shownByPage.decide(decision)) : shownByPage.decide(decision));
         if (decided.kind === "redirect") {
           return new Response(null, { status: 302, headers: { location: decided.location } });
         }
@@ -839,7 +1143,9 @@ function ownerReviewOrReturn(
     if (observedPage.heldDataSectionHasControls === false && observedPage.otherDisclosureWording.length === 0) {
       reviewsWithoutExplanation.add(pageReviewResult);
     }
+    noteReviewedVersion(pageReview);
     rememberSelectionRevision(pageReviewResult, pageReview);
+    servedReviews.set(pageReviewResult, pageReview);
     ownerPageReviews.set(pageReviewResult, shownByPage);
     approvedPageReviews.set(pageReviewResult, () => {
       const envelope = shownByPage.approvedEnvelope;
@@ -851,6 +1157,8 @@ function ownerReviewOrReturn(
       return {
         shown: { ...approvedTerms, ...fromPage },
         revisionTerms: timedApproved ? (servedSelectionRevision(approved, approvedDigest) ?? null) : undefined,
+        served: approved,
+        digest: approvedDigest,
       };
     });
     return pageReviewResult;
@@ -872,31 +1180,71 @@ const DATA_ACCESS_TYPE = "https://pdpp.dev/data-access";
 /** 4xx answers that concern the caller, the route or the load, not the document submitted. */
 /** The owner bearer the server mints from its boot credential, scoped to one source (default: the deployment's). */
 /**
- * The declaration display values the approval's retained consent evidence recorded, read through the owner's route for it
- * (GET /pdpp/v1/owner/grants/consent). The grant is named, or is the owner's newest active grant of the client, which is
- * the approval just made. Null when the owner's routes name no such grant or answer no record.
+ * Read retained declaration display only for the grant identified by this run's approval.
  */
 async function readRetainedDisplay(
   config: VanaFamilyConfig,
   http: Fetch,
-  target: { readonly clientId?: string; readonly grantId?: string; readonly sourceId: string }
+  target: { readonly grantId: string; readonly sourceId: string }
 ): Promise<readonly NonNullable<AuthorizationReviewTerms["declarationLabel"]>[] | null> {
   const headers = { authorization: `Bearer ${await ownerBearer(config, http, target.sourceId)}` };
-  let grantId = target.grantId;
-  if (grantId === undefined && target.clientId !== undefined) {
-    const listed = await http(`${config.baseUrl}/pdpp/v1/grants?client_id=${encodeURIComponent(target.clientId)}`, { headers });
-    const grants = rows(object(await listed.json().catch(() => undefined)).grants).map(object);
-    grantId = text(grants.find((grant) => grant.status === "active")?.grant_id);
-  }
-  if (grantId === undefined) return null;
-  const read = await http(`${config.baseUrl}/pdpp/v1/owner/grants/consent?grant_id=${encodeURIComponent(grantId)}`, { headers });
+  const read = await http(`${config.baseUrl}/pdpp/v1/owner/grants/consent?grant_id=${encodeURIComponent(target.grantId)}`, { headers });
   if (!read.ok) return null;
   const values = object(await read.json().catch(() => undefined)).display_values;
   if (!Array.isArray(values)) return null;
+  return displayLabels(values);
+}
+
+function displayLabels(values: readonly unknown[]): readonly NonNullable<AuthorizationReviewTerms["declarationLabel"]>[] {
   return values.flatMap((entry) => {
     const { id, value, language } = object(entry);
     return typeof id === "string" && typeof value === "string" ? [{ member: id, language: typeof language === "string" ? language : null, text: value }] : [];
   });
+}
+
+/** The declaration display values a consent record kept, as the owner's consent route lists them. */
+function displayValuesOf(evidence: Json): readonly NonNullable<AuthorizationReviewTerms["declarationLabel"]>[] {
+  return displayLabels(rows(object(evidence.displayed).display_values));
+}
+
+/**
+ * Every grant the owner's own grant listing (GET /pdpp/v1/grants) shows for one client, whatever its status, as
+ * `{grant_id, streams}` rows. Null when the owner's route does not answer a listing.
+ */
+async function ownerGrantRows(
+  config: VanaFamilyConfig,
+  http: Fetch,
+  clientId: string,
+  sourceId: string
+): Promise<readonly Json[] | null> {
+  const headers = { authorization: `Bearer ${await ownerBearer(config, http, sourceId)}` };
+  const listed = await http(`${config.baseUrl}/pdpp/v1/grants?client_id=${encodeURIComponent(clientId)}`, { headers });
+  if (!listed.ok) return null;
+  const grants = object(await listed.json().catch(() => undefined)).grants;
+  return Array.isArray(grants) ? grants.map(object) : null;
+}
+
+/**
+ * The grants one transaction issued, as the owner's own grant listing shows them: each grant of the client that the
+ * listing did not hold when the session opened. The product writes a grant and its authorization code in one step at
+ * the owner's approval, so a grant that appears and is not the one the token answer returned was issued some other
+ * time in the transaction and is reported as a temporary one. Null when the listing was not read both times.
+ */
+function observedIssuance(
+  before: readonly Json[] | null,
+  after: readonly Json[] | null,
+  finalGrant: unknown
+): SelectionDecision["issuance"] | null {
+  const finalId = text(object(finalGrant).grant_id);
+  if (before === null || after === null || finalId === undefined) return null;
+  const known = new Set(before.map((row) => text(row.grant_id)));
+  const added = after.filter((row) => !known.has(text(row.grant_id)));
+  if (!added.some((row) => text(row.grant_id) === finalId)) return null;
+  return added.map((row) =>
+    text(row.grant_id) === finalId
+      ? { phase: "approved" as const, grant: finalGrant }
+      : { phase: "choices-unresolved" as const, grant: { grant_id: row.grant_id, streams: row.streams } }
+  );
 }
 
 async function ownerBearer(config: VanaFamilyConfig, http: Fetch, sourceId: string = config.sourceId): Promise<string> {
@@ -1021,6 +1369,13 @@ function tokenFamily(config: VanaFamilyConfig, http: Fetch, sessions: SessionSou
     expiryClient: { id: LIFECYCLE_EXPIRY_CLIENT_ID, redirectUri: config.redirectUri, authentication: "public" },
     introspect: introspector(config, http, sessions),
     introspectAsClient: clientIntrospector(config, http),
+    // An owner token of the deployment's source, and the owner's own connection list for that source (GET
+    // /pdpp/connections), which the suite compares with the bindings the token's introspection carries.
+    ownerIntrospectionScope: async () => {
+      const token = await ownerBearer(config, http);
+      const listed = await listedConnectionIds(config.baseUrl, token, config.sourceId, http);
+      return listed === null ? null : { token, sourceId: config.sourceId, connectionIds: [...listed] };
+    },
     legacyGrantIdForSetup: ({ grant_id }) => (typeof grant_id === "string" && grant_id ? grant_id : undefined),
     metadataUrl: `${config.baseUrl}${METADATA_PATH}`,
     ordinaryDetail: {
@@ -1178,13 +1533,6 @@ function authorizationFamily(
     document !== null &&
     "source_id" in document &&
     snapshot.source_id !== document.source_id;
-  const notRead = async (): Promise<never> => {
-    await Promise.resolve();
-    throw stop.control(
-      "declarations.read",
-      "Exact retained declaration read-back (the server retains a snapshot but publishes no route that returns the accepted document)"
-    );
-  };
   // The declaration as a test input only: the launcher's own copy of the fixture source's document, which names its
   // presets and views. It is not something the product served back and never stands in for `declarations.read`.
   // Spread so the kit still typechecks against a suite that predates the `input` member.
@@ -1228,6 +1576,15 @@ function authorizationFamily(
     authorizationEntry: "direct",
     ...vanaW4Deployment(config.baseUrl),
     client: { id: config.clientId, redirectUri: config.redirectUri },
+    ...(config.hostedClients
+      ? {
+          hostedClients: {
+            valid: { id: config.hostedClients.valid, redirectUri: config.redirectUri },
+            invalid: { id: config.hostedClients.invalid, redirectUri: config.redirectUri },
+            policyDenied: { id: config.hostedClients.policyDenied, redirectUri: config.redirectUri },
+          },
+        }
+      : {}),
     declarationAcceptance: VANA_DECLARATION_ACCEPTANCE,
     // Vana's AS keeps no owner language preference and the page has no picker: the priority list is ui_locales alone
     // (vana-ps-page.ts language choice note; Core "Display language").
@@ -1243,6 +1600,27 @@ function authorizationFamily(
     // it is not.
     publicDeclaration: (stream) =>
       http(`${config.baseUrl}/v1/streams/${encodeURIComponent(stream)}`, { method: "GET", redirect: "error" }),
+    // The declaration snapshot behind one approval, read through the owner's retained consent evidence for the grant
+    // (GET /pdpp/v1/owner/grants/consent). The review's own version is the one the owner was shown for that digest.
+    declarationSnapshots: async (grantId, reviewDigest) => {
+      const read = await http(`${config.baseUrl}/pdpp/v1/owner/grants/consent?grant_id=${encodeURIComponent(grantId)}`, {
+        headers: { authorization: `Bearer ${await ownerBearer(config, http, FIXTURE.source)}` },
+      });
+      if (!read.ok) return null;
+      const evidence = object(object(await read.json().catch(() => undefined)).evidence);
+      const declaration = object(evidence.declaration);
+      const [sourceId, version, digest, retainedReview] = [
+        text(declaration.source_id),
+        text(declaration.version),
+        text(declaration.digest),
+        text(evidence.review_digest),
+      ];
+      if (sourceId === undefined || version === undefined || digest === undefined || retainedReview === undefined) return null;
+      return {
+        grant: { sourceId, version, digest, reviewDigest: retainedReview },
+        resolution: { reviewDigest, version: reviewedVersions.get(reviewDigest) ?? null },
+      };
+    },
     // A client's token reads the stream's records; the owner's token for the fixture source reads the same stream.
     instanceRecords: {
       client: (token, stream) =>
@@ -1361,7 +1739,6 @@ function authorizationFamily(
               });
             }),
             read: vanaDeclarationReader({ ...config, http }),
-            fetch: notRead,
             ...declarationInput,
           },
         }
@@ -1423,6 +1800,21 @@ function choiceIsReview(choice: OwnerSelection, shown: AuthorizationReviewTerms,
   });
 }
 
+/** The owner's choice with the retention the owner proposes, which only the server's owner route carries. */
+type KitOwnerChoice = AuthorizationOwnerChoice & {
+  readonly retention?: { readonly max_duration: string; readonly on_expiry: "delete" };
+  readonly condition?: string;
+};
+
+/** The owner condition the choice proposes outside the two the owner route defines, as text. */
+function conditionOf(choice: AuthorizationOwnerChoice | undefined): string | undefined {
+  return (choice as KitOwnerChoice | undefined)?.condition;
+}
+
+function retentionOf(choice: AuthorizationOwnerChoice | undefined): KitOwnerChoice["retention"] {
+  return (choice as KitOwnerChoice | undefined)?.retention;
+}
+
 /**
  * The owner's narrowing the selection fixture asks for, as the owner's page carries it: each stream the review shows
  * that the selection leaves out is declined, and each stream it keeps names the fields and time bounds it wants. A
@@ -1432,14 +1824,13 @@ export function ownerChoiceFor(
   choice: OwnerSelection,
   shown: AuthorizationReviewTerms,
   keepsRequired = false
-): AuthorizationOwnerChoice | null {
-  if (choice.proposedCondition !== undefined || choice.proposedRetention !== undefined) {
-    return null;
-  }
+): KitOwnerChoice | null {
   if (!choice.streams.every(({ name }) => shown.streams.some((row) => row.name === name))) {
     return null;
   }
   return {
+    ...(choice.proposedRetention === undefined ? {} : { retention: choice.proposedRetention }),
+    ...(choice.proposedCondition === undefined ? {} : { condition: choice.proposedCondition }),
     streams: Object.fromEntries(
       shown.streams.map((row) => {
         const wanted = choice.streams.find(({ name }) => name === row.name);
@@ -1562,6 +1953,9 @@ export function vanaSelectionFixture(
     };
     return {
       clientId: config.clientId,
+      // The kit's synthetic client is a redirect target the run listens on: it has no screen of its own, so it offers
+      // no deletion inside the client. The Personal Server has no client field or route that says otherwise.
+      clientOffersDeletion: false,
       declarationAcceptance: VANA_DECLARATION_ACCEPTANCE,
       identityClient: async (state) => vanaIdentityClientFor(config, state),
       disclosureTemplate: VANA_DISCLOSURE_TEMPLATE,
@@ -1604,6 +1998,8 @@ export function vanaSelectionFixture(
         if (opened.status !== 201 || typeof sessionId !== "string") {
           return { outcome };
         }
+        // The owner's grant listing as the session opened: a grant added after this was issued in this transaction.
+        const grantsBefore = await ownerGrantRows(config, http, askedClientId, FIXTURE.source).catch(() => null);
         // `choose` stops the case when the owner's choice would have to untick a control the page locks; `chooseOrLocked`
         // answers with those controls instead, for a case that decides what a locked control means. `chooseRouted` sends a
         // choice the page cannot offer (its own min/max bounds or lock) to the server's JSON owner route, so the server's
@@ -1671,7 +2067,9 @@ export function vanaSelectionFixture(
                 // For timed reviews the page/model projection is not an
                 // independent approval artifact or retained consent read.
                 ...(timed ? { revision: timed } : {}),
-                ...(timed === undefined && !removedStreamOnPage && review.artifact ? { artifact: review.artifact } : {}),
+                ...(timed === undefined && !removedStreamOnPage && options?.clientDisplay === undefined && review.artifact
+                  ? { artifact: review.artifact }
+                  : {}),
                 approve: async (): Promise<SelectionDecision | null> => {
                   const approved = await review.finish("approve", review.revision).catch((error: unknown) => {
                     const refusal = typeof error === "object" && error !== null ? ownerPageRefusals.get(error) : undefined;
@@ -1737,6 +2135,31 @@ export function vanaSelectionFixture(
                     }
                     shown = scoped((approvedByPage?.shown ?? shown) as AuthorizationReviewTerms, finalScope);
                   }
+                  if (options?.clientDisplay !== undefined && tokenOutcome.status === 200) {
+                    const page = ownerPageReviews.get(review);
+                    const requester = observedApprovalRequester(
+                      page?.approvedEnvelope, page?.approvedHtml, page?.approvalPage?.decisionDigest, tokenBody, askedClientId
+                    );
+                    if (requester && shown) {
+                      shown = { ...shown, clientDisplay: requester.clientDisplay };
+                      Object.assign(out, { artifact: requester.artifact });
+                    }
+                  }
+                  // The approved review, read back by the digest the approval carried, is both the final approval artifact and the
+                  // review revision (the product keeps one object for the two). The persisted consent evidence is read through the
+                  // owner's route for THIS approval's grant. Nothing here reads another approval of the client.
+                  const issuedGrantId = (tokenBody as { authorization_details?: { grant?: { grant_id?: unknown } }[] } | undefined)?.authorization_details?.[0]?.grant?.grant_id;
+                  const approvedDigest = approvedByPage?.digest ?? review.revision;
+                  const approvedTerms = tokenOutcome.status === 200 ? servedApprovedTerms(approvedByPage?.served ?? servedReviews.get(review) ?? {}, approvedDigest) : undefined;
+                  if (approvedTerms) {
+                    if (!("artifact" in out)) Object.assign(out, { artifact: approvedTerms });
+                    if (!("revision" in out)) Object.assign(out, { revision: approvedTerms });
+                  }
+                  const retainedEvidence =
+                    approvedTerms && typeof issuedGrantId === "string"
+                      ? await readRetainedEvidence(config, http, { grantId: issuedGrantId, sourceId: FIXTURE.source })
+                      : null;
+                  const retained = approvedTerms && retainedEvidence ? retainedTermsOf(retainedEvidence, approvedDigest, approvedTerms) : undefined;
                   const instanceBindings = await introspectedBindings(askedClientId, tokenBody);
                   // The retained display text, for a review that had an earlier step to compare it with.
                   const approvedGrant = (tokenBody as { authorization_details?: { grant?: { grant_id?: unknown } }[] } | undefined)?.authorization_details?.[0]?.grant?.grant_id;
@@ -1765,9 +2188,18 @@ export function vanaSelectionFixture(
                           });
                         }
                       : undefined;
+                  const issuance = tokenOutcome.status === 200
+                    ? observedIssuance(
+                        grantsBefore,
+                        await ownerGrantRows(config, http, askedClientId, FIXTURE.source).catch(() => null),
+                        (tokenBody as { authorization_details?: { grant?: unknown }[] } | undefined)?.authorization_details?.[0]?.grant
+                      )
+                    : null;
                   return {
                     outcome: tokenOutcome,
+                    ...(retained ? { retained } : {}),
                     ...(retainedDisplay ? { retainedDisplay } : {}),
+                    ...(issuance ? { issuance } : {}),
                     ...(instanceBindings.length > 0 ? { instanceBindings } : {}),
                     ...(refresh ? { refresh } : {}),
                   };
@@ -1775,11 +2207,15 @@ export function vanaSelectionFixture(
             };
             return { review: out };
           };
+        // The choice step before the owner chooses, as the page shows it: the labels a case reads for the optional stream.
+        const preChoice = await ownerReview(config, http, sessions)(reviewLocation(config, sessionId)).catch(() => null);
+        const streamChoices = preChoice ? preChoiceLabels(preChoice) : undefined;
         return {
           outcome,
+          ...(streamChoices ? { streamChoices } : {}),
           choose: chooseWith(false) as NonNullable<SelectionSubmission["choose"]>,
           chooseOrLocked: chooseWith(true),
-          chooseRouted: chooseWith(false, true),
+          chooseRouted: chooseWith(false, true) as NonNullable<SelectionSubmission["chooseRouted"]>,
         };
       },
     };
@@ -1884,6 +2320,7 @@ export function vanaFamiliesWithSetup(
         ...(config.artifactDir ? { artifactDir: config.artifactDir } : {}),
         purposeCode: config.purposeCode,
         redirectUri: config.redirectUri,
+        retainedDisplay: (grantId) => readRetainedDisplay(config, http, { grantId, sourceId: FIXTURE.source }),
         review: ownerReview(config, http, sessions),
         reviewLocation: (sessionId) => reviewLocation(config, sessionId),
         sessions,

@@ -1,3 +1,4 @@
+import { parseResourceKey } from "./resource-key.js";
 import {
   compareTime,
   compareLegacyTimeBounds,
@@ -78,28 +79,18 @@ function fail(
  * list is rejected at issuance rather than silently matching nothing at the RS.
  */
 function validateResourceKey(raw: string, primaryKey: string[]): string | null {
+  const key = parseResourceKey(raw);
+  if (key.kind === "invalid") return `resource key ${key.reason}`;
   if (primaryKey.length <= 1) {
-    // A simple key is a plain string. A JSON array here is an arity error.
-    if (raw.startsWith("[")) {
+    // A simple key is a plain string. A compound key here is an arity error.
+    if (key.kind === "compound")
       return "expected a simple key string, got a compound key array";
-    }
     return raw.length > 0 ? null : "resource key must not be empty";
   }
-
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(raw);
-  } catch {
+  if (key.kind === "simple")
     return "compound resource key must be a minified JSON array";
-  }
-  if (!Array.isArray(parsed)) {
-    return "compound resource key must be a JSON array";
-  }
-  if (parsed.length !== primaryKey.length) {
-    return `compound resource key has ${parsed.length} parts, declaration primary_key has ${primaryKey.length}`;
-  }
-  if (!parsed.every((part) => typeof part === "string")) {
-    return "compound resource key parts must be strings";
+  if (key.parts.length !== primaryKey.length) {
+    return `compound resource key has ${key.parts.length} parts, declaration primary_key has ${primaryKey.length}`;
   }
   return null;
 }
@@ -486,12 +477,37 @@ function validateStreamRequest(
     }
     // §9 AS item 12: a view naming a field absent from the retained schema is
     // not resolvable, and we reject rather than silently dropping the field.
-    const absent = view.fields.filter((f) => !declared.fields.includes(f));
-    if (absent.length > 0) {
-      return fail(
-        "unknown_field",
-        `view '${stream.view}' names fields absent from stream '${stream.name}': ${absent.join(", ")}`,
-      );
+    if (declared.views?.includes(view)) {
+      // A stream-local view is this stream's own: every field must be here.
+      const absent = view.fields.filter((f) => !declared.fields.includes(f));
+      if (absent.length > 0) {
+        return fail(
+          "unknown_field",
+          `view '${stream.view}' names fields absent from stream '${stream.name}': ${absent.join(", ")}`,
+        );
+      }
+    } else {
+      // A source-level view applies to each stream through the fields that
+      // stream declares (expandedRequestFields), as issuance and owner
+      // metadata already do. A field that NO stream declares is still
+      // unresolvable, so a snapshot retained before admission refused such a
+      // view keeps failing here.
+      const anywhere = new Set(snapshot.streams.flatMap((s) => s.fields));
+      const nowhere = view.fields.filter((f) => !anywhere.has(f));
+      if (nowhere.length > 0) {
+        return fail(
+          "unknown_field",
+          `view '${stream.view}' names fields absent from the source: ${nowhere.join(", ")}`,
+        );
+      }
+      // None of its fields is on this stream: owner metadata lists no such
+      // view for the stream (stream-declarations.ts), so it is unknown here.
+      if (!view.fields.some((f) => declared.fields.includes(f))) {
+        return fail(
+          "unknown_view",
+          `view '${stream.view}' names no field of stream '${stream.name}'`,
+        );
+      }
     }
   }
 

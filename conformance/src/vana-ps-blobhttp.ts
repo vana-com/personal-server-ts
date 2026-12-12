@@ -66,7 +66,11 @@ export const VANA_FIELD_REFUSAL_STREAM = "field_refusal";
 const GRANTED_FIELD = "pdpp_fixture_granted_field";
 export const DENIED_FIELDS = ["pdpp_fixture_denied_alpha", "pdpp_fixture_denied_beta"] as const;
 
-export function refusalDeclaration(version: string, withFirstDenied: boolean): Json {
+/** The stream the withdrawn declaration declares in place of the fixture stream. */
+const WITHDRAWN_PLACEHOLDER_STREAM = "pdpp_fixture_other_stream";
+
+/** `withdrawn`: the declaration no longer declares the fixture stream (it declares a placeholder stream instead). */
+export function refusalDeclaration(version: string, withFirstDenied: boolean, withdrawn = false): Json {
   const fields = [GRANTED_FIELD, ...(withFirstDenied ? [DENIED_FIELDS[0]] : []), DENIED_FIELDS[1]];
   return {
     protocol_version: "0.1.0",
@@ -76,9 +80,9 @@ export function refusalDeclaration(version: string, withFirstDenied: boolean): J
     display: { name: "Conformance field-refusal fixture" },
     streams: [
       {
-        name: VANA_FIELD_REFUSAL_STREAM,
+        name: withdrawn ? WITHDRAWN_PLACEHOLDER_STREAM : VANA_FIELD_REFUSAL_STREAM,
         description: "One record with a granted field and two ungranted fixture fields.",
-        display: { label: VANA_FIELD_REFUSAL_STREAM },
+        display: { label: withdrawn ? WITHDRAWN_PLACEHOLDER_STREAM : VANA_FIELD_REFUSAL_STREAM },
         semantics: "mutable_state",
         schema: {
           $schema: SCHEMA_DIALECT,
@@ -395,6 +399,24 @@ export function vanaFieldRefusalFixture(config: VanaBlobHttpConfig, http: Fetch 
       const stream = review.streams.map(object).find(({ name }) => name === VANA_FIELD_REFUSAL_STREAM);
       return stream && Array.isArray(stream.fields) ? strings(stream.fields) : null;
     };
+    /**
+     * Publish the declaration without the fixture stream (or the full one again) through the operator route, and read
+     * back the stream names the product says it now retains for the source (the route's own answer).
+     */
+    const withdrawStream = async (withdrawn: boolean): Promise<readonly string[] | null> => {
+      if (!config.operatorToken) {
+        return null;
+      }
+      version += 1;
+      const label = `blobhttp-${withdrawn ? "withdraw" : "restore"}-${crypto.randomUUID()}-${version}`;
+      const published = await http(`${base}/pdpp/declarations`, {
+        method: "POST",
+        headers: { authorization: `Bearer ${config.operatorToken}`, "content-type": "application/json" },
+        body: JSON.stringify(refusalDeclaration(label, true, withdrawn)),
+      });
+      const body = object(await published.json().catch(() => undefined));
+      return published.status === 200 && body.version === label && Array.isArray(body.streams) ? strings(body.streams) : null;
+    };
     return {
       deniedFields: [DENIED_FIELDS[0], DENIED_FIELDS[1]],
       frozenFields: strings(grantedStream.fields),
@@ -405,6 +427,7 @@ export function vanaFieldRefusalFixture(config: VanaBlobHttpConfig, http: Fetch 
       recordId,
       stageSchema,
       stream: VANA_FIELD_REFUSAL_STREAM,
+      withdrawStream,
     };
   };
 }
@@ -531,6 +554,60 @@ async function projectionFixture(config: VanaBlobHttpConfig, http: Fetch): Promi
   return { explicit, implicit, rows };
 }
 
+/** An identifier no Core 0.1 deployment is required to serve; the Personal Server serves exactly `0.1`. */
+const UNSERVED_VERSION = "0.2";
+
+/**
+ * `oneContract`: two seeded rows under one client grant, read as pages of one (the first page's cursor continued under
+ * explicit 0.1 and under the unserved identifier) and as the whole list under 0.1 and under the unserved identifier.
+ */
+async function oneContractFixture(config: VanaBlobHttpConfig, http: Fetch): Promise<OperatorHttpFixture["oneContract"] | undefined> {
+  const base = config.baseUrl.replace(/\/$/u, "");
+  const connection = await openConnection(config, VANA_SEED_SOURCE_ID, "One-contract fixture", http);
+  const seeded = ["contract-1", "contract-2"].map((id) => ({ id, data: { id, note: `${id}-note` } as Json }));
+  if (!(connection && (await ingestRows(config, connection, VANA_SEED_SOURCE_ID, VANA_SEED_STREAM, seeded, http)))) {
+    return undefined;
+  }
+  const granted = await issueGrant(
+    config,
+    connection.sourceOwner,
+    { fields: ["id", "note"], instanceIds: [connection.id], source: VANA_SEED_SOURCE_ID, stream: VANA_SEED_STREAM },
+    http
+  );
+  const handle = granted?.handleOf.get(connection.id);
+  if (!(granted && handle)) {
+    return undefined;
+  }
+  const read = (query: Readonly<Record<string, string>>, version: string) =>
+    captureList(base, VANA_SEED_STREAM, granted.accessToken, granted.grantId, query, version);
+  const first = await read({ limit: "1" }, CORE_VERSION);
+  const body = first?.response.body as { next_cursor?: unknown } | null | undefined;
+  const cursor = typeof body?.next_cursor === "string" ? body.next_cursor : undefined;
+  if (!(first && cursor)) {
+    return undefined;
+  }
+  const next = { limit: "1", cursor };
+  const [original, unserved, list, unservedList] = await Promise.all([
+    read(next, CORE_VERSION),
+    read(next, UNSERVED_VERSION),
+    read({ limit: "10" }, CORE_VERSION),
+    read({ limit: "10" }, UNSERVED_VERSION),
+  ]);
+  if (!(original && unserved && list && unservedList)) {
+    return undefined;
+  }
+  // The expected rows are what the seed wrote, narrowed to the approved fields, in the client's own handle, in the
+  // default descending key order of a client list (Core 2220, 2245).
+  const rows = [...seeded].reverse().map(({ id, data }) => ({
+    object: "record",
+    id,
+    instance_id: handle,
+    stream: VANA_SEED_STREAM,
+    data: { id, note: (data as { note: string }).note },
+  }));
+  return { first, list, original, rows, unserved, unservedList };
+}
+
 async function timeWindowFixture(config: VanaBlobHttpConfig, http: Fetch): Promise<OperatorHttpFixture["recordListTimeWindow"] | undefined> {
   const base = config.baseUrl.replace(/\/$/u, "");
   const connection = await openConnection(config, VANA_SEED_SOURCE_ID, "Time-window fixture", http);
@@ -578,13 +655,15 @@ export function withProjectionCaptures(
   config: VanaBlobHttpConfig,
   http: Fetch = fetch
 ): () => Promise<OperatorHttpFixture | null> {
-  let extras: Promise<Pick<OperatorHttpFixture, "projection" | "recordListTimeWindow">> | undefined;
+  let extras: Promise<Pick<OperatorHttpFixture, "oneContract" | "projection" | "recordListTimeWindow">> | undefined;
   const capture = async () => {
-    const [projection, recordListTimeWindow] = await Promise.all([
+    const [projection, recordListTimeWindow, oneContract] = await Promise.all([
       projectionFixture(config, http).catch(() => undefined),
       timeWindowFixture(config, http).catch(() => undefined),
+      oneContractFixture(config, http).catch(() => undefined),
     ]);
     return {
+      ...(oneContract ? { oneContract } : {}),
       ...(projection ? { projection } : {}),
       ...(recordListTimeWindow ? { recordListTimeWindow } : {}),
     };
