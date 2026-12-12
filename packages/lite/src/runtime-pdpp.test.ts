@@ -745,10 +745,12 @@ describe("PDPP Core on PS Lite", () => {
         "/.well-known/oauth-protected-resource",
         "/.well-known/oauth-authorization-server",
         `/.well-known/oauth-authorization-server${AS}`,
+        `${AS}/.well-known/oauth-authorization-server`,
       ]) {
-        expect((await call(path)).headers.get("Request-Id"), path).toMatch(
-          /^req_/,
-        );
+        const res = await call(path);
+        expect(
+          `${path} ${res.headers.get("Request-Id") ?? `none (HTTP ${res.status})`}`,
+        ).toMatch(/ req_/);
       }
       const unauthorized = await call(RECORDS);
       expect(unauthorized.status).toBe(401);

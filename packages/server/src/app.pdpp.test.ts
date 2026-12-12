@@ -179,9 +179,8 @@ describe("createApp: PDPP routes are reachable through the real app", () => {
     ]) {
       const res = await app.request(path);
       expect(
-        res.headers.get("Request-Id"),
-        `${path} (HTTP ${res.status})`,
-      ).toMatch(/^req_/);
+        `${path} ${res.headers.get("Request-Id") ?? `none (HTTP ${res.status})`}`,
+      ).toMatch(/ req_/);
     }
   });
 

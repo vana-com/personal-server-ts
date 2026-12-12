@@ -458,6 +458,19 @@ describe("PDPP integrated journey (real AS + real RS in one app)", () => {
     return { grantId: approval.grant_id, accessToken: token.access_token };
   }
 
+  it("every discovery document carries Request-Id with the real AS mounted (PDPP Core: every response includes a Request-Id header)", async () => {
+    for (const path of [
+      "/.well-known/oauth-protected-resource",
+      "/.well-known/oauth-authorization-server/pdpp/v1",
+      "/pdpp/v1/.well-known/oauth-authorization-server",
+    ]) {
+      const res = await harness.app.request(path);
+      expect(
+        `${path} ${res.status} ${res.headers.get("Request-Id") ?? "none"}`,
+      ).toMatch(/ req_/);
+    }
+  });
+
   it("issues a grant-bound token whose grant the RS resolves from the real AS", async () => {
     const { grantId, accessToken } = await runAuthorizationJourney();
 

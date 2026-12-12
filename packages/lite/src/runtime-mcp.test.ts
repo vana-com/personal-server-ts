@@ -409,6 +409,25 @@ describe("createPsLiteRuntime + /mcp/:token route", () => {
     ).toMatchObject({ approvalRequired: false, missingScopes: [] });
   });
 
+  it("every MCP /.well-known response carries Request-Id (PDPP Core: every response includes a Request-Id header)", async () => {
+    for (const approvalUrl of [
+      "https://app-dev.vana.org/mcp/connect/claude",
+      undefined,
+    ]) {
+      const { runtime } = buildRuntime({ approvalUrl });
+      for (const path of [
+        "/.well-known/oauth-protected-resource/mcp",
+        "/.well-known/oauth-authorization-server",
+        "/.well-known/no-such-document",
+      ]) {
+        const res = await runtime.fetch(new Request(`${SERVER_ORIGIN}${path}`));
+        expect(
+          `${path} ${res.headers.get("Request-Id") ?? `none (HTTP ${res.status}, approval ${String(approvalUrl)})`}`,
+        ).toMatch(/ req_/);
+      }
+    }
+  });
+
   it("returns OAuth discovery challenge on stable /mcp without bearer token", async () => {
     const { runtime } = buildRuntime({
       approvalUrl: "https://app-dev.vana.org/mcp/connect/claude",

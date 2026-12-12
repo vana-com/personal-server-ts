@@ -189,8 +189,10 @@ export function createLitePdpp(options: LitePdppOptions, host: HostOptions) {
       maxAge: 86400,
     }),
   );
-  // PDPP Core: every response carries Request-Id, the discovery documents included.
+  // PDPP Core: every response carries Request-Id, the discovery documents
+  // included, at the root and at the path-first AS address served below.
   app.use("/.well-known/*", requestIdHeader);
+  app.use(`${AS_BASE}/.well-known/*`, requestIdHeader);
   const metadata = pdppAsMetadataHandler(origin, "current", true);
   for (const path of [
     AS_METADATA,

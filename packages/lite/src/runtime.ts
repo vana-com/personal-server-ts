@@ -11,6 +11,7 @@ import type {
   LocalHistory,
 } from "@opendatalabs/personal-server-ts-core/localdb";
 import { liveStreamCounts } from "@opendatalabs/personal-server-ts-core/stream-sync-read";
+import { withRequestId } from "@opendatalabs/personal-server-ts-core/pdpp-http";
 import { RunIntakeError } from "@opendatalabs/personal-server-ts-core/stream-sync";
 import { importOuraBrowserRecords } from "./oura-import.js";
 import type { DurableAdditionsService } from "@opendatalabs/personal-server-ts-core/additions";
@@ -1388,7 +1389,7 @@ export function createPsLiteRuntime(
         }
       : {}),
     async fetch(request: Request) {
-      return withProtocolErrors(async () => {
+      const response = await withProtocolErrors(async () => {
         const url = new URL(request.url);
         if (pdpp && isLitePdppPath(url.pathname)) {
           if (!active && request.method !== "OPTIONS")
@@ -2045,6 +2046,12 @@ export function createPsLiteRuntime(
 
         return errorResponse(404, "NOT_FOUND", "Not found");
       });
+      // PDPP Core: every response carries Request-Id. The MCP discovery
+      // documents are built outside the PDPP Hono app, so the rule is applied
+      // to every /.well-known reply here, in one place.
+      return new URL(request.url).pathname.startsWith("/.well-known/")
+        ? withRequestId(response)
+        : response;
     },
   };
   return runtime;
