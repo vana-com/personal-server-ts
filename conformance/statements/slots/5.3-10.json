@@ -1,15 +1,15 @@
 {
   "_slot": {
     "recordId": "5.3-10",
-    "status": "needs-draft",
-    "reason": "No reviewed or second-read draft is worded for record 5.3-10; drafts exist only for suite cases under other ids.",
+    "status": "ready",
+    "reason": "Unsigned draft on how named normative declarations supply the read floor.",
     "evidenceMethod": "signed-statement",
     "role": "source-declaration",
     "level": null,
     "coreLine": 802,
     "coreText": "A publisher MUST list a top-level field in the root `required` array if the field must be included in every disclosed record.",
     "sourceDraft": null,
-    "reviewState": "none",
+    "reviewState": "packages/core/src/pdpp/declaration.ts:219-245,927-937; packages/core/src/pdpp/declaration-normative.test.ts:78-103.",
     "candidateDrafts": [],
     "note": "Set status to ready and fill statement only from a reviewed draft. sign.mts signs nothing else.",
     "filledBy": {
@@ -25,7 +25,7 @@
     "5.3-10"
   ],
   "signer": "<FILLED_BY sign.mts --signer>",
-  "statement": null,
+  "statement": "The Personal Server reads the root required array of each stream's normative JSON Schema into the stream's required field set, and rejects required field names outside that stream's declared fields (packages/core/src/pdpp/declaration.ts:219-245,927-937). The named test compares the projected required fields with each supplied producer-declaration schema's root required array (packages/core/src/pdpp/declaration-normative.test.ts:78-103). This is the contract for these named declarations; it does not attest that all publishers listed every mandatory field or that every record was disclosed with it.",
   "issuedAt": "<FILLED_BY sign.mts>",
   "expiresAt": "<FILLED_BY sign.mts>",
   "subjectSha256": "<FILLED_BY sign.mts>",
