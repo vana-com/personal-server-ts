@@ -27,9 +27,11 @@
     "6.12-30"
   ],
   "signer": "<FILLED_BY sign.mts --signer>",
-  "statement": "For requests that differ only in protected owner state, the Personal Server's authorization route does the same owner-dependent work whichever state holds: it computes every owner-dependent check (declaration held, instance ceiling, token coverage, selection validity) on every request, before it opens the session, and records the outcome as a flag inside the session (packages/core/src/pdpp-http/pdpp-auth.ts:1330-1388). Its own test timed five protected-state variants in process, round-robin, 150 samples each after 30 warm-up rounds, for POST /pdpp/v1/authorize with and without owner authentication and for authorize followed by deny, and requires every variant's median within max(0.02 ms, 15% of the baseline median, 3 pooled median absolute deviations) of the baseline; a run too noisy to resolve that bound is reported UNVERIFIED, not passed (packages/server/src/routes/pdpp-auth-privacy.test.ts:326-433; method and limits packages/server/src/routes/pdpp-auth-privacy.md:41-86). This statement covers the Personal Server process only. It does not cover the consent broker (Vana Account), the network, TLS, or database-cache effects, and a difference below the bound (tens of microseconds) is not claimed to be zero.",
+  "statement": "A bounded, fixture-local timing comparison exists for the Personal Server's authorization route. packages/server/src/routes/pdpp-auth-privacy.test.ts:119-143 mounts the product route in process with a fixture store, a fixture declaration and inventory, an injected owner-subject callback and an owner token issued directly by the fixture; the comparison runs on that setup. It is not the real owner login, a client's real entry, or the conformance kit's play. The route computes its named owner-dependent checks before it opens the session (packages/core/src/pdpp-http/pdpp-auth.ts:1338-1389). That shows the order of the calls, not equal work under every protected owner state. This statement makes no general timing claim and reports no new measurement: it says nothing about processing time in production, in the consent broker (Vana Account), on the network or in the database store.",
   "issuedAt": "<FILLED_BY sign.mts>",
   "expiresAt": "<FILLED_BY sign.mts>",
   "subjectSha256": "<FILLED_BY sign.mts>",
-  "signature": "<FILLED_BY sign.mts>"
+  "signature": "<FILLED_BY sign.mts>",
+  "reviewState": "rewritten per Dot read conf-signprep-612-2230-dot: only a bounded fixture-local comparison (pdpp-auth-privacy.test.ts:119-143), no general timing claim; needs one more read | earlier: ",
+  "status": "pending"
 }
