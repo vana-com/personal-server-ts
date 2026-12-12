@@ -1,7 +1,7 @@
 {
   "_slot": {
     "recordId": "5.4-2",
-    "status": "ready",
+    "status": "pending",
     "reason": "Unsigned review-model draft with a pinned unit test and display boundary.",
     "evidenceMethod": "signed-statement",
     "role": "authorization-server",
@@ -9,7 +9,7 @@
     "coreLine": 815,
     "coreText": "If absent, the AS SHOULD display `streams[].description` or fall back to the stream name.",
     "sourceDraft": "dalan conf-stmt-draft-1210a (dot) at kit 0cb1c44de",
-    "reviewState": "Pinned code: packages/core/src/pdpp/review.ts:454-470,566-588. Override test: packages/core/src/pdpp/review-consent-display.test.ts:172-180.",
+    "reviewState": "Pinned code: packages/core/src/pdpp/review.ts:454-470,566-588. Override test: packages/core/src/pdpp/review-consent-display.test.ts:172-180. | 2026-12-12 n-stmtcheck: rewritten to cite the owner's consent page (Account 683e4de5), not only the review model; page-reading arm in build",
     "candidateDrafts": [],
     "note": "Set status to ready and fill statement only from a reviewed draft. sign.mts signs nothing else.",
     "filledBy": {
@@ -27,7 +27,7 @@
     "5.4-2"
   ],
   "signer": "<FILLED_BY sign.mts --signer>",
-  "statement": "For a retained stream, the review model supplies its name and includes a label and description where available. A deployment-supplied description takes precedence where present (packages/core/src/pdpp/review.ts:454-470,566-588; override unit test packages/core/src/pdpp/review-consent-display.test.ts:172-180). This describes fields supplied to the review model, not what a browser actually displays.",
+  "statement": "When a stream declares no display.label, the owner's consent page heads the stream with its description, or with its name when it has no description. The page is Vana Account at unity-surfaces 683e4de5. Its streamDisplay sets the heading to display_label, else description, else the stream name (apps/account/src/lib/pdpp-consent/review-model.ts:682-691). Each stream row shows that heading (apps/account/src/app/data-access-requests/[id]/pdpp-consent-review.tsx:1298, 1320). The requested-source summary shows the label or the readable stream name (pdpp-consent-review.tsx:940). The Personal Server gives the page each requested stream's name, and its description and display.label when declared (packages/core/src/pdpp/review.ts:573-590).",
   "issuedAt": "<FILLED_BY sign.mts>",
   "expiresAt": "<FILLED_BY sign.mts>",
   "subjectSha256": "<FILLED_BY sign.mts>",

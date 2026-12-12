@@ -1,7 +1,7 @@
 {
   "_slot": {
     "recordId": "5.4-3",
-    "status": "ready",
+    "status": "pending",
     "reason": "Unsigned review-model draft with a pinned no-authored-detail test.",
     "evidenceMethod": "signed-statement",
     "role": "authorization-server",
@@ -9,7 +9,7 @@
     "coreLine": 816,
     "coreText": "If absent, the AS MAY generate a description from the stream schema, or display no detail.",
     "sourceDraft": "dalan conf-stmt-draft-1210a (dot) at kit 0cb1c44de",
-    "reviewState": "Pinned code: packages/core/src/pdpp/review.ts:566-588. Missing detail test: packages/core/src/pdpp/review-consent-display.test.ts:151-169.",
+    "reviewState": "Pinned code: packages/core/src/pdpp/review.ts:566-588. Missing detail test: packages/core/src/pdpp/review-consent-display.test.ts:151-169. | 2026-12-12 n-stmtcheck: rewritten to cite the owner's consent page (Account 683e4de5), not only the review model; page-reading arm in build",
     "candidateDrafts": [],
     "note": "Set status to ready and fill statement only from a reviewed draft. sign.mts signs nothing else.",
     "filledBy": {
@@ -27,7 +27,7 @@
     "5.4-3"
   ],
   "signer": "<FILLED_BY sign.mts --signer>",
-  "statement": "The review model does not invent stream display text from the schema. It omits label and description when the corresponding display inputs are absent (packages/core/src/pdpp/review.ts:566-588; omission unit test packages/core/src/pdpp/review-consent-display.test.ts:151-169). This is limited to those returned review-model fields, not client-rendered output.",
+  "statement": "When a stream declares no display.detail, the owner's consent page shows no detail for it and generates none from the schema. The page is Vana Account at unity-surfaces 683e4de5. It shows display_detail only when present; otherwise it shows the stream's description, and only when that is not already the stream's heading (apps/account/src/app/data-access-requests/[id]/pdpp-consent-review.tsx:1360-1377). The Personal Server adds no generated text: it passes display_detail only when declared (packages/core/src/pdpp/review.ts:579-581, 588; unit test packages/core/src/pdpp/review-consent-display.test.ts:151-169).",
   "issuedAt": "<FILLED_BY sign.mts>",
   "expiresAt": "<FILLED_BY sign.mts>",
   "subjectSha256": "<FILLED_BY sign.mts>",
