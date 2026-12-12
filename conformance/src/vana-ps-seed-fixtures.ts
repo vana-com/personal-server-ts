@@ -97,7 +97,8 @@ export function vanaSeedDeclaration(): Json {
         primary_key: ["id"],
         cursor_field: "event_at",
         consent_time_field: "event_at",
-        selection: { fields: true, resources: false },
+        // A grant may limit the target stream to record keys, so the reference case can measure the `resources` axis.
+        selection: { fields: true, resources: true },
       },
     ],
     extensions: {},
@@ -256,6 +257,10 @@ function createSeed(config: VanaSeedConfig, http: Fetch) {
       readonly fields: readonly string[];
       /** A consent time window on this stream only, as the grant journey takes it. */
       readonly timeRange?: { readonly since?: string; readonly until?: string };
+      /** The connections this stream is asked for, when they differ from the main stream's. */
+      readonly instances?: readonly Instance[];
+      /** Record keys this stream is limited to (Core `resources`), on a stream whose declaration allows it. */
+      readonly resources?: readonly string[];
     }[] = [],
     /** Grant only these streams instead of the seed stream: the first entry stands in for it. */
     main: { readonly name: string; readonly timeRange?: { readonly since?: string; readonly until?: string } } = {
@@ -291,8 +296,9 @@ function createSeed(config: VanaSeedConfig, http: Fetch) {
                   ...also.map((extra) => ({
                     name: extra.name,
                     fields: [...extra.fields],
-                    instance_ids: instances.map(({ id }) => id),
+                    instance_ids: (extra.instances ?? instances).map(({ id }) => id),
                     ...(extra.timeRange ? { time_range: { ...extra.timeRange } } : {}),
+                    ...(extra.resources ? { resources: [...extra.resources] } : {}),
                   })),
                 ],
               },
