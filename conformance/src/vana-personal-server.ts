@@ -171,6 +171,8 @@ export function createVanaTarget(configPath: string, env: NodeJS.ProcessEnv = pr
           ...(env.PDPP_VANA_DISPOSABLE_INSTANCE ? { personalServerOrigin: config.baseUrl } : {}),
         }
       : undefined;
+  // The Personal Server build this run pinned (run.sh subject-pins.json), or none.
+  const declaredBuild = declaredBuildFrom(env.PDPP_VANA_SUBJECT_PINS);
   // The three hosted client identities a disposable server was opened for (vana-ps-disposable.ts), as the launcher names them.
   const hostedClients = env.PDPP_VANA_HOSTED_CLIENTS
     ? (JSON.parse(env.PDPP_VANA_HOSTED_CLIENTS) as { valid: string; invalid: string; policyDenied: string })
@@ -426,7 +428,9 @@ export function createVanaTarget(configPath: string, env: NodeJS.ProcessEnv = pr
       }
     },
     families: withPublishedDeclaration(clockedFamilies, env),
-    lifecycleDeployment: vanaLifecycleDeployment(clocks?.open, declaredBuildFrom(env.PDPP_VANA_SUBJECT_PINS)),
+    // The suite reads this server's health build once per run and compares it to the run's pinned build.
+    answeringBuild: { ...(declaredBuild && { declared: declaredBuild }), healthUrl: `${config.baseUrl}/health` },
+    lifecycleDeployment: vanaLifecycleDeployment(clocks?.open, declaredBuild),
     // Cases that publish a declaration run on a separate disposable server, restarted after the publish.
     ...(clocks && clockBoot && config.operatorToken
       ? {
