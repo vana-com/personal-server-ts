@@ -2012,7 +2012,7 @@ export function vanaSelectionFixture(
   instance: () => string | undefined,
   sessions: SessionSources = new Map(),
   declarationFacts?: ReturnType<typeof vanaDeclarationBindings>["selectionFacts"],
-  declarationHooks: Pick<SelectionFixture, "publishNextDeclaration" | "declaredSourceKind" | "logoRender" | "renderInert" | "publicEntry"> = {}
+  declarationHooks: Pick<SelectionFixture, "publishNextDeclaration" | "declaredSourceKind" | "declarationRevision" | "logoRender" | "renderInert" | "publicEntry"> = {}
 ): () => Promise<SelectionFixture | null> {
   return async () => {
     const instanceId = instance();
@@ -2494,13 +2494,20 @@ export function vanaFamiliesWithSetup(
       await resources.prepare();
     },
     // A fresh fixture starts from an eligible owner: a case that ended on another state does not carry it forward.
+    // It also puts back the selection source's declaration a privacy capture or a control left revised: not every
+    // case that reads this fixture runs the authorization family's beforeCase first.
     selectionFixture: async () => {
+      if (publishing) await published.restore();
       if (selection.failure === undefined) {
         await eligibility.restore();
       }
+      // The product cannot re-point the source to the boot revision, so a case after a restore names the revision that
+      // holds the boot content now.
+      const declarationRevision = publishing ? published.restoredRevision() : undefined;
       return await vanaSelectionFixture(config, http, () => selection.instance, sessions, declarations.selectionFacts,
         {
           ...(publishing ? published.hooks : {}),
+          ...(declarationRevision ? { declarationRevision } : {}),
           ...render?.selection,
           ...(config.account
             ? {
