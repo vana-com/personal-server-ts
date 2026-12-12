@@ -51,7 +51,7 @@ export async function verifyTunnelUrl(
   const timeoutMs = options?.timeoutMs ?? 5000;
   const fetchFn = options?.fetchFn ?? fetch;
 
-  const healthUrl = `${publicUrl}/health`;
+  const healthUrl = `${publicUrl.replace(/\/+$/, "")}/health`;
   let lastError: string | undefined;
 
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {

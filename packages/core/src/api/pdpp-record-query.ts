@@ -126,8 +126,9 @@ export function requestedCountGrade(
   prefer: string | null | undefined,
 ): "none" | "estimated" | "exact" {
   for (const token of (prefer ?? "").split(",")) {
-    const [name, value] = token.split("=").map((part) => part.trim());
+    const [name, value, extra] = token.split("=").map((part) => part.trim());
     if (
+      extra === undefined &&
       name?.toLowerCase() === "count" &&
       (value === "estimated" || value === "exact")
     )
