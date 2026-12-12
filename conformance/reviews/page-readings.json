@@ -245,6 +245,128 @@
         "fixture_items"
       ],
       "reasoning": "The page shows declaration text beyond the source display name: the stream label `fixture_items` (streams[name=fixture_items].display.label) appears as the 'Data requested' card label, not only as an appended technical identifier. The kit sets that label from the declaration (conformance/src/vana-ps-selection.ts:166-183); the localized declaration changes only source display.name and language (vana-ps-selection-declarations.ts:213-222)."
+    },
+    {
+      "kind": "identity-policy-claims",
+      "textSha256": "1ca0343b5565a8ebda677170003b1276d6d35b1af2a1edf118c9f634e5dc2eb2",
+      "reading": "distinct",
+      "reader": "independent reader, separate from the kit (not the kit's author or code): conf-pageread-as7a-1212",
+      "readAt": "2026-12-12T06:15:00Z",
+      "quoted": [
+        "Unverified app",
+        "What this app declares",
+        "{requester} says: A client promise & café.",
+        "Vana does not verify these statements."
+      ],
+      "reasoning": "Identity and verification sit under 'About the app', the structured purpose and terms under 'What this app declares', and the client's promise is separately attributed with a non-verification disclaimer, so none can be mistaken for another."
+    },
+    {
+      "kind": "identity-policy-claims",
+      "textSha256": "b863f52e5b69f9cca0090f396be2d44a2df4e1244ab15bc8a828b0df2d33e21f",
+      "reading": "distinct",
+      "reader": "independent reader, separate from the kit (not the kit's author or code): conf-pageread-as7a-1212",
+      "readAt": "2026-12-12T06:15:00Z",
+      "quoted": [
+        "Registered with Vana",
+        "Vana registered this app.",
+        "These are the policy terms the app declared for this request.",
+        "Vana does not verify these statements."
+      ],
+      "reasoning": "Registered identity is stated as a Vana-checked fact apart from the declared policy terms, and the client's own promise is separately attributed and disclaimed as unverified and unenforced."
+    },
+    {
+      "kind": "identity-policy-claims",
+      "textSha256": "c4c7d13bd53561dd739e07c4e2f45a02ff8562a349f74c3322dbd5a10d3e55b8",
+      "reading": "distinct",
+      "reader": "independent reader, separate from the kit (not the kit's author or code): conf-pageread-as7a-1212",
+      "readAt": "2026-12-12T06:15:00Z",
+      "quoted": [
+        "Registered with Vana",
+        "Vana registered this app.",
+        "These are the policy terms the app declared for this request.",
+        "Vana does not verify these statements."
+      ],
+      "reasoning": "Same page text with the page's own requester name masked instead; the reading covers both. Registered identity is stated as a Vana-checked fact apart from the declared policy terms, and the client's own promise is separately attributed and disclaimed as unverified and unenforced."
+    },
+    {
+      "kind": "identity-policy-claims",
+      "textSha256": "a10152ac72ac2e1849c769a19f2ec87a1f0b1bf36a7061d7a58cf67f1d682ccd",
+      "reading": "distinct",
+      "reader": "independent reader, separate from the kit (not the kit's author or code): conf-pageread-as7a-1212",
+      "readAt": "2026-12-12T06:15:00Z",
+      "quoted": [
+        "The app wrote these documents. Vana has not reviewed them.",
+        "About the app",
+        "What this app declares",
+        "Vana does not verify these statements."
+      ],
+      "reasoning": "The app-authored privacy and terms links are labelled unreviewed where they appear, while identity, declared terms and the attributed claim each keep their own labelled section."
+    },
+    {
+      "kind": "identity-policy-claims",
+      "textSha256": "691491cd6802548c9d18664ee7047bb440cf12c4a0ff9a291091afd2e6871ef1",
+      "reading": "distinct",
+      "reader": "independent reader, separate from the kit (not the kit's author or code): conf-pageread-as7a-1212",
+      "readAt": "2026-12-12T06:15:00Z",
+      "quoted": [
+        "The app wrote these documents. Vana has not reviewed them.",
+        "About the app",
+        "What this app declares",
+        "Vana does not verify these statements."
+      ],
+      "reasoning": "Same page text with the page's own requester name masked instead; the reading covers both. The app-authored privacy and terms links are labelled unreviewed where they appear, while identity, declared terms and the attributed claim each keep their own labelled section."
+    },
+    {
+      "kind": "identity-policy-claims",
+      "textSha256": "27b29af5078dc6b0c01d9b5d0a6195b05abe2bd464a8812cbc7cd4ddaac4b3c0",
+      "reading": "distinct",
+      "reader": "independent reader, separate from the kit (not the kit's author or code): conf-pageread-as7a-1212",
+      "readAt": "2026-12-12T06:15:00Z",
+      "quoted": [
+        "About the app",
+        "What this app declares",
+        "An additional voluntary promise.",
+        "Vana does not verify these statements."
+      ],
+      "reasoning": "The extra voluntary promises stay inside the attributed, disclaimed claims block, and prior grants are headed separately, leaving identity, declarations and claims apart."
+    },
+    {
+      "kind": "identity-policy-claims",
+      "textSha256": "b9f6562a7a2aca8a87895d6bdc028ec5963fc20e201defc0952b57e511d33297",
+      "reading": "distinct",
+      "reader": "independent reader, separate from the kit (not the kit's author or code): conf-pageread-as7a-1212",
+      "readAt": "2026-12-12T06:15:00Z",
+      "quoted": [
+        "About the app",
+        "What this app declares",
+        "An additional voluntary promise.",
+        "Vana does not verify these statements."
+      ],
+      "reasoning": "Same page text with the page's own requester name masked instead; the reading covers both. The extra voluntary promises stay inside the attributed, disclaimed claims block, and prior grants are headed separately, leaving identity, declarations and claims apart."
+    },
+    {
+      "kind": "policy-register",
+      "textSha256": "b73dbcd421540fd07095ce4ee60bf4e15be91e9cf4a7b060e38de50ab49e5e9f",
+      "reading": "separate",
+      "reader": "independent reader, separate from the kit (not the kit's author or code): conf-pageread-as7a-policy-1212",
+      "readAt": "2026-12-12T06:43:00Z",
+      "quoted": [
+        "What this app declares",
+        "These are the policy terms the app declared for this request."
+      ],
+      "reasoning": "The policy is in its own category, headed and closed as the app's declarations, with no language presenting purpose, retention or sharing as limits Vana or the Personal Server enforces."
+    },
+    {
+      "kind": "policy-register",
+      "textSha256": "a4e45faafee5ce5f37fa0524549674a2a68a55011625760ce3e2868af7af25a7",
+      "reading": "separate",
+      "reader": "independent reader, separate from the kit (not the kit's author or code): conf-pageread-as7a-policy-1212",
+      "readAt": "2026-12-12T06:43:00Z",
+      "quoted": [
+        "What this app declares",
+        "These are the policy terms the app declared for this request."
+      ],
+      "reasoning": "The same policy text is attributed to the app in its own policy category; the extra existing-grants category does not merge it with enforced terms, and nothing presents it as protocol-enforced."
     }
   ]
 }
