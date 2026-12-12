@@ -330,11 +330,20 @@ async function approvedFlow(config: VanaPrivacyConfig, http: Fetch) {
 
 /**
  * The client's pushed request for an eligible and for an ineligible selection, before any owner has authenticated. Only
- * Account takes a pushed request (the server publishes no such route), so these captures exist in Account entry only.
+ * Account takes a pushed request (the server publishes no such route). In Personal Server entry the run's Account is
+ * still a supported entry point, so its pushed-request route is captured the way the prompt probes reach it: the
+ * client's own push, with no owner session. A run with no Account has no pushed captures.
  */
 async function pushedPair(config: VanaPrivacyConfig, http: Fetch): Promise<PrivacyFixture["pushed"] | undefined> {
-  const flow = newFlow(config, http);
-  if (!(flow instanceof AccountFlow)) {
+  const entered = newFlow(config, http);
+  const origin = process.env.PDPP_VANA_ACCOUNT_URL;
+  const flow =
+    entered instanceof AccountFlow
+      ? entered
+      : origin
+        ? new AccountFlow(entered, config, http, { origin, sessionCookie: "" }, { state: PRIVACY_STATE })
+        : undefined;
+  if (!flow) {
     return;
   }
   // The receipts are what the owner-independence verdict rests on: kept as exchanges the verdict rests on.
