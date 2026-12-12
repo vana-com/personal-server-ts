@@ -2,7 +2,7 @@
   "feature": "introspection-cache",
   "whatItIs": "The data server keeps a cache of token-check answers.",
   "answer": "Vana's Personal Server does not offer introspection-cache on this deployment",
-  "evidence": "packages/core/src/pdpp-http/pdpp-records.ts:995 resolves each bearer token in the same process on every request (`deps.auth.resolveToken`), and packages/server/src/pdpp/replica-authorization.ts:178 states the one place a read authority could be remote keeps no positive cache. No route holds an introspection answer for reuse, so there is no cache lifetime to restart. Builder reading of the code, 12-11; the measured RS-3 cache cases cannot be run here because there is nothing to hold or age.",
+  "evidence": "packages/core/src/pdpp-http/pdpp-records.ts:995 resolves each bearer token in the same process on every request (`deps.auth.resolveToken`), and packages/server/src/pdpp/replica-authorization.ts:179-186,238-259 states the one place a read authority could be remote keeps no positive cache. No route holds an introspection answer for reuse, so there is no cache lifetime to restart. Builder reading of the code, 12-11; the measured RS-3 cache cases cannot be run here because there is nothing to hold or age.",
   "core": "1819: a resource server MAY authorize a read using an introspection result cached under Section 8; the lifetime and no-restart rules bind an RS that does.",
   "tests": [
     "legacy:RS-3/D1a-clock-rollback-keeps-original-cache-lifetime",
