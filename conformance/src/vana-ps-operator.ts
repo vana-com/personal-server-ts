@@ -239,10 +239,19 @@ export function vanaAppendOnlyConflict(
     const original = envelope("original", "2026-01-01T00:00:00Z");
     const first = await ingest(opened, original, http);
     const firstBody = (await first.clone().json().catch(() => undefined)) as { results?: Json[] } | undefined;
-    if (!first.ok || decisionOf(firstBody?.results?.[0]) !== "accepted") {
-      return null;
-    }
     const firstWrite = await exchangeEvidence("POST", url, first, JSON.stringify([original]));
+    const fixtureOf = (differing: string) => ({
+      instanceId: opened.instance,
+      stream: opened.stream,
+      key,
+      first: data("original"),
+      differing: data(differing),
+    });
+    if (!first.ok || decisionOf(firstBody?.results?.[0]) !== "accepted") {
+      // No stored original means no duplicate to send: hand over the captured first answer, so the suite reports the
+      // case Not run on that answer instead of on the kit's word.
+      return { exchanges: { first: firstWrite }, fixture: fixtureOf("not-sent") };
+    }
     const ownerReads = async () => {
       const read = async (target: string, token: string) =>
         exchangeEvidence("GET", target, await http(target, { headers: { authorization: `Bearer ${token}` } }));
@@ -261,13 +270,7 @@ export function vanaAppendOnlyConflict(
     const after = await ownerReads();
     return {
       exchanges: { first: firstWrite, producer, ownerReadsBefore: before, ownerReadsAfter: after },
-      fixture: {
-        instanceId: opened.instance,
-        stream: opened.stream,
-        key,
-        first: data("original"),
-        differing: data(differing),
-      },
+      fixture: fixtureOf(differing),
     };
   };
 }
