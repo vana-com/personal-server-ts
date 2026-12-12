@@ -9,7 +9,7 @@
     "coreLine": 1411,
     "coreText": "Retained consent evidence MUST preserve these bindings.",
     "sourceDraft": "n-statements (claude builder, 12-11 22:4xZ) from product code at kit d78f91e62 / integration e1f97721a (packages tree d27da581b95c)",
-    "reviewState": "draft; second read pending. packages/core/src/pdpp/auth-state.ts:144,1214-1240,1318-1330; packages/core/src/pdpp/issuance.ts:80-134,392-427; packages/core/src/pdpp/review.ts:310-373,519-545. Observed parts: AS-51, AS-34 (control part waits on lane conf-c-consent-1211), AS-28.",
+    "reviewState": "draft; second read pending; narrowed after second read conf-disp-readA-1211. packages/core/src/pdpp/auth-state.ts:144,1214-1240,1318-1330; packages/core/src/pdpp/issuance.ts:374-427.",
     "candidateDrafts": [],
     "note": "Set status to ready and fill statement only from a reviewed draft. sign.mts signs nothing else.",
     "filledBy": {
@@ -26,7 +26,7 @@
     "7.2-14"
   ],
   "signer": "<FILLED_BY sign.mts --signer>",
-  "statement": "The Personal Server stores the consent evidence with the grant, in one row (pdpp_grants.consent_evidence_json: packages/core/src/pdpp/auth-state.ts:144,1214-1240,1318-1330), built from the same review that produced the approved artifact (packages/core/src/pdpp/issuance.ts:392-427). It keeps the review digest, a SHA-256 over the authorization decision fields: subject, client, source and declaration version and digest, purpose code and description, access mode, resolved streams, omitted streams, retention, grant expiry, client claims and, for locked-rule grants, the client display shown and each declaration display value with its exact string and chosen language tag (packages/core/src/pdpp/review.ts:310-373, 519-545). It also keeps the declaration identity, per stream the required fields and the time window with since and until exactly as reviewed, the client claims with attribution, the recipient terms identity and version, and the displayed client identity and display values, including those of streams the owner declined (issuance.ts:80-134, 392-427). Instance handles, resources, purpose and retention are in the stored grant that the same row holds. The cases AS-51, AS-34 and AS-28 read the floor, the localized label and the narrowed disclosure through ordinary routes; this statement covers the retained record as a whole.",
+  "statement": "The Personal Server stores the consent-evidence JSON with the grant (packages/core/src/pdpp/auth-state.ts:144,1214-1240,1318-1330). Issuance includes the review digest, approval time, source declaration identity and recipient terms. It includes reviewed stream evidence only when the reviewed-stream list is nonempty; for those entries the code retains the approved field floor and any present exact time bounds. It includes attributed client claims only when normalized claims exist, and it retains the shown requester and declaration display values only when the review supplies display_values (packages/core/src/pdpp/issuance.ts:374-427). These conditions describe the retained record, not a claim that every grant has all optional evidence.",
   "issuedAt": "<FILLED_BY sign.mts>",
   "expiresAt": "<FILLED_BY sign.mts>",
   "subjectSha256": "<FILLED_BY sign.mts>",
