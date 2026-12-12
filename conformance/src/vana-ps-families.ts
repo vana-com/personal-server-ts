@@ -69,6 +69,7 @@ import { vanaDeclarationReader, vanaTwoStreamFloorReader } from "./vana-s-decl.t
 import { vanaSelectionDeclarationHooks } from "./vana-ps-selection-declarations.ts";
 import type { LogoHostRecorder } from "./vana-creg3-logo.ts";
 import { vanaRenderHooks } from "./vana-ps-render.ts";
+import { associatedRecipientText, recordedRecipientReading } from "./vana-recipient-review.ts";
 
 export interface VanaFamilyConfig {
   /**
@@ -1038,11 +1039,15 @@ function ownerReviewOrReturn(
     const lockedHere = shownByPage.locked ?? [];
     const pageClient = text(opened.parameters.client_id);
     const pageRecord = pageClient === undefined ? undefined : consentRecordOf(config, http, { clientId: pageClient, sourceId: opened.source });
+    const recipientReading = recordedRecipientReading(associatedRecipientText(terms.disclosureStatements));
     const pageReviewResult: AuthorizationReview = {
       artifact: { ...terms, ...bound },
       shown: { ...terms, ...fromPage },
       revision: digest,
       renderedHtml: shownByPage.html,
+      // AS-56c: an independent reading of the exact restriction text, looked up in the record (vana-recipient-review.ts); no
+      // reading recorded for this text means no semanticReview, and the case stays Not run.
+      ...(recipientReading ? { semanticReview: { independentRecipient: recipientReading } } : {}),
       ...assetTraceOf(pageReview, shownByPage.assets),
       // Readings of the captured page made by a separate reader, found by the exact section text (vana-page-readings.ts).
       ...((reading) => (reading ? { semanticReview: reading } : {}))(semanticReviewOf(shownByPage.html, terms.requesterLabel)),

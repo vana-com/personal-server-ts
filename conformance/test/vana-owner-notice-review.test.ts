@@ -40,3 +40,14 @@ test("the shipped record holds no unattributed verdict, and the kit target answe
   for (const review of readOwnerNoticeReviews()) assert.notEqual(review.reviewer, "");
   assert.equal(await vanaOwnerNoticeReview.reviewOwnerDeleteNotice("grant_x", "words nobody reviewed"), null);
 });
+
+test("the shipped record holds a passing review for each delete wording the Vana run showed, keyed by the exact text's digest", () => {
+  const digests = readOwnerNoticeReviews().map((review) => review.textSha256);
+  for (const prefix of ["b9ce5e74fb35", "f3f7ef83a0bf"]) {
+    assert.ok(digests.some((digest) => digest.startsWith(prefix)), prefix);
+  }
+  for (const review of readOwnerNoticeReviews()) {
+    assert.equal(review.verdict, true);
+    assert.ok(Object.keys(review.itemsQuoted).length >= 6);
+  }
+});
