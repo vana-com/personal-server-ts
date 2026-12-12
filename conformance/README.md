@@ -1,0 +1,80 @@
+# PDPP conformance for the Vana Personal Server
+
+This directory assesses the Personal Server as a PDPP authorization server and resource server with the public PDPP
+conformance suite ([PDP-Connect/pdpp](https://github.com/PDP-Connect/pdpp), `packages/conformance-suite`). The
+Personal Server runs its own AS (`/pdpp/v1/*`) and RS (`/v1/*`) on one origin. Vana Account
+(`apps/account` in [vana-com/unity-surfaces](https://github.com/vana-com/unity-surfaces)) is the owner's consent
+screen in front of the AS, so the run boots both.
+
+PDPP has no reference implementation. The Personal Server is a product under assessment, and a Fail here is a
+result about the product, not about PDPP.
+
+## What each side owns
+
+This directory holds what the Personal Server owns: the target module that drives it over HTTP, the launchers that
+boot it and Account, its plan (`docs/`), and the reports. The suite owns the cases, the stand-in peers, the target
+interface and the report format. Its `docs/targets/README.md` describes that split.
+
+## Run it
+
+From a clean checkout of this repository:
+
+```sh
+conformance/run.sh --out /absolute/path/to/empty/out
+```
+
+It writes `assessment.json` and `assessment.md` (the per-record assessment), `report.json` and `report.md` (the
+per-case report), `provenance.json` (the suite, Personal Server and Account commits) and the suite's console output
+into the out directory. Exit codes: 0 complete pass, 1 a failure, 2 incomplete evidence, 64 usage, 70 setup.
+
+It needs git, Node with pnpm (corepack) and npm, docker, flock, curl, python3, and the Doppler CLI signed in with
+read access to the `vana-account` dev config: Account starts with its own development settings. No secret value is
+printed or written to the out directory.
+
+Run this directory's own tests, or typecheck it, against the same suite:
+
+```sh
+conformance/test.sh            # all of test/*.test.ts
+conformance/test.sh --tsc
+```
+
+## How it fits together
+
+- `suite.env` pins three commits: the suite (`PDPP_SUITE_COMMIT`), the Personal Server under test
+  (`PERSONAL_SERVER_COMMIT`) and Account (`ACCOUNT_COMMIT`). To change one, edit it, run the assessment again and
+  commit the report difference in `reports/` in the same commit. `scripts/move-pin.sh <40-hex commit>` sets
+  `PDPP_SUITE_COMMIT` and changes no other line.
+- `scripts/suite.sh` fetches the suite once (`git fetch --depth 1`) into `~/.cache/pdpp-conformance/<commit>`
+  (override with `PDPP_SUITE_CACHE`), installs its dependencies with pnpm, and links
+  `node_modules/@pdpp/conformance-suite` here to its `packages/conformance-suite`. Git ignores the link. `src/` and
+  `test/` import the suite only by that package name, its public entry point. Pass `--suite DIR` to use a PDPP
+  checkout you already have (add `--allow-unpinned` to `run.sh` if it is at another commit).
+- `run.sh` fetches Account once into the same cache and installs it (or takes `--account DIR`), then runs
+  `scripts/vana-target.sh up`, `scripts/vana-account.sh up`, the suite's CLI with
+  `--target conformance/src/vana-personal-server.ts`, and stops both launchers on exit.
+- `scripts/vana-target.sh` builds `PERSONAL_SERVER_COMMIT` from this clone's objects in a private detached worktree
+  under its state directory (it never writes to this checkout), generates the boot file, boots the server on
+  `127.0.0.1:8420`, seeds every stream and blob over HTTP, and on `stop` ends only the PID it recorded.
+- `scripts/vana-account.sh` starts a disposable Postgres container, runs Account's migrations, starts `next dev`
+  under Doppler's `vana-account` dev config, and opens one Account session row for a synthetic owner. Account's
+  sign-in (Privy) is the one step it replaces.
+- `vana-personal-server.target.json` is the target configuration. Per-boot credentials are `${NAME}` placeholders
+  that the launchers export at run time.
+- `src/vana-personal-server.ts` is the target module. `src/vana-ps-adapter.ts` drives the server's routes for the
+  legacy cases; `src/vana-ps-families.ts`, `src/vana-ps-resources.ts`, `src/vana-ps-selection.ts` and
+  `src/vana-ps-owner.ts` supply the case families.
+- `docs/vana-personal-server.md` is the assessment plan: what each family can observe and the inputs the server
+  lacks. `docs/account.md` records why Account is the consent screen in front of the AS rather than a target alone.
+- `reports/` holds the run at the pins in `suite.env`: `assessment.json`, `assessment.md`, `report.json`,
+  `report.md`, `provenance.json`, and `notes.md`, which explains the outcomes. Regenerate them with
+  `conformance/run.sh --out DIR` and copy those files from `DIR`.
+
+## Moving the Personal Server pin to this checkout
+
+`PERSONAL_SERVER_COMMIT` pins `31958b7054` (v1.52.1), the commit the suite's earlier in-repository target assessed,
+so this report is comparable with that one. To assess the code beside this directory instead, set
+`PERSONAL_SERVER_COMMIT=self` in `suite.env`: `run.sh` then builds this checkout's `HEAD`, so commit first.
+Uncommitted changes are not under test. Read each moved outcome before committing the new report: a new Fail is a
+product finding, and a new Not verified names an input the launcher or target no longer supplies.
+
+This code came from the PDPP repository, where it was Apache-2.0 licensed. Each file keeps its notice.

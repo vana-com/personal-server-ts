@@ -1,0 +1,6 @@
+{
+  "name": "data-connect-conformance",
+  "private": true,
+  "description": "Data Connect's PDPP conformance target: target module, launcher, introspection recorder and reports. Runs a pinned revision of the PDPP conformance suite (suite.env).",
+  "type": "module"
+}

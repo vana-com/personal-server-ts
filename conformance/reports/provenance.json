@@ -1,0 +1,18 @@
+{
+  "suite": {
+    "repository": "https://github.com/PDP-Connect/pdpp.git",
+    "commit": "3fe23437519666be62f6d5fdee0cf8c992261e48",
+    "path": "packages/conformance-suite"
+  },
+  "personalServer": {
+    "repository": "https://github.com/vana-com/personal-server-ts",
+    "commit": "31958b7054fc6f023ce714453452943aa7e005d7"
+  },
+  "account": {
+    "repository": "https://github.com/vana-com/unity-surfaces.git",
+    "commit": "dd18fd5b78b1b394005833744cfca925c367bf91",
+    "path": "apps/account"
+  },
+  "node": "v26.14.0",
+  "exitCode": 1
+}
