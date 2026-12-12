@@ -1,0 +1,26 @@
+# Declared deployment facts: readable notes
+
+The signed file is [declared-facts.json](declared-facts.json), in the suite's declared-deployment
+format v1. It states facts only. It names no record and closes none. The suite derives the affected records from its
+own catalogue, only when the signature verifies. Nothing here is signed. Fields marked `FILLED_AT_SIGNING` are set when the file
+is signed. `statement` is generated from the structured fields (canonical JSON), never written by hand.
+
+## as-rs-one-process (Core 90), value `true`
+
+The authorization server and the resource server run co-located in one process: Vana's Personal Server at product commit 0c65c4bfc, booted as one process by scripts/vana-target.sh, serves both /pdpp/v1 (authorization server) and /v1 (resource server), and the resource server checks each bearer token by calling the authorization server's token resolver in that same process, with no introspection call over a network (packages/server/src/pdpp/records-bootstrap.ts:654,804-833; packages/core/src/pdpp-http/pdpp-records.ts:1047).
+
+Unsigned. Product code: packages/server/src/pdpp/records-bootstrap.ts:654 wires coLocatedAuthorizationService as the records router's auth, and :804-833 resolves each bearer token through the authorization server in the same process; :690-697 names the same-origin issuer; packages/core/src/pdpp-http/pdpp-records.ts:1047 awaits that resolver on every read. Corroboration: host trace and role manifest in run relC-12120714 (see corroboration). The separate Account broker is a consent service, not a separated resource server. Core 90: roles may be co-located in a single deployment or separated; the spec defines the interfaces between roles, not the deployment topology.
+
+Corroboration, run relC-12120714:
+
+- `*/boot-role-manifest`: SHA-256 of the boot file captured in that shard. scripts/vana-target.sh boot file: one Personal Server process serves /pdpp/v1 (AS) and /v1 (RS).
+- `*/launcher-trace-assessment.json`: SHA-256 of that shard's run/assessment.json, which carries the host trace.
+  Method: strace -f -e trace=connect on the resource server process, started by the launcher outside the process. Observation: While the server served an unrevoked client grant and refused a revoked one, its process opened no outbound connection (DNS excepted), so it asked no introspection endpoint.
+
+## claimed-roles (Core Section 9, line 2506)
+
+The team's line, verbatim:
+
+> Claimed roles for this assessment: authorization-server, resource-server; not claimed: client, collection-runtime, conformance-report-publisher, data-holder, declaration-publisher, profile-publisher, registry-maintainer, source-declaration, specification-publisher.
+
+Core Section 9 (2506: conformance claims reference this section; role sections at 2510 authorization server, 2575 resource server, 2616 client). FORMAT.md v1 fixes line 2506 as the Core line for this fact. The target claims config.roles (personal-server-ts conformance/src/vana-ps-adapter.ts:546). On pairwf-12120613 the selected records are authorization-server 650 and resource-server 330; 380 records are not applicable on a role: basis (client 278, profile-publisher 38, source-declaration 29, conformance-report-publisher 17, collection-runtime 9, specification-publisher 4, registry-maintainer 3, declaration-publisher 1, data-holder 1). Readers: C2-2, C2-3, C8-4, C8-5 and the scope rows. Line supplied verbatim by n-signprep (~/.tmp/endgame/n-signprep-roles-fact-1212.txt), which dropped its draft slot at 2495ad2a4.
