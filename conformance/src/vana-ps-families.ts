@@ -1659,8 +1659,6 @@ function authorizationFamily(
   const followedReview = ownerReviewOrReturn(config, http, sessions);
   // The responses of the step this family plays, with the exchange really sent for each.
   const played = new WeakMap<Response, string>();
-  // The advertised endpoint's own answer to the client's request, by the response of the step played in its place.
-  const clientAnswers = new WeakMap<Response, Response>();
   const playEntry = async (request: Request): Promise<Response> => {
     // The client's own request goes to the advertised endpoint first; the step is played only when it serves none.
     const direct = await http(new Request(request.url, { redirect: "manual" }));
@@ -1668,7 +1666,6 @@ function authorizationFamily(
       return direct;
     }
     const response = await openOwnerSession(config, http, sessions, request);
-    clientAnswers.set(response, direct);
     played.set(
       response,
       `Owner-session authorize route (POST /pdpp/v1/authorize with the owner's token), played in place of Context Gateway: the advertised authorization_endpoint answered the client's GET with HTTP ${direct.status}`
@@ -1760,8 +1757,6 @@ function authorizationFamily(
     playedEntry: {
       exchangeOf: (response) => played.get(response),
       sentParameters: (response) => sentFor.get(response),
-      // Spread so the kit still typechecks against a suite that predates the `clientAnswer` member.
-      ...{ clientAnswer: (response: Response) => clientAnswers.get(response) },
       missing:
         "A client-reachable authorization entry in the assessed deployment: the advertised authorization_endpoint serves no client GET, and Vana's production entry, Context Gateway, is outside this deployment",
     },
