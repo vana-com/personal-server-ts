@@ -95,7 +95,10 @@ export const PARTIAL_MULTI_GRANT_FAULT =
   "one failed write of the history anchor, made by the operator from outside the throwaway Personal Server (isolated control)";
 
 /** The disposable real-clock fixture is never borrowed from the main server. */
-export function vanaLifecycleDeployment(open?: LifecycleDeployment["open"]): LifecycleDeployment {
+export function vanaLifecycleDeployment(
+  open?: LifecycleDeployment["open"],
+  declaredBuild?: LifecycleDeployment["declaredBuild"],
+): LifecycleDeployment {
   const readings = loadProseReadings(process.env.PDPP_CONFORMANCE_READINGS);
   const operationSurfaces = [
     "POST /pdpp/v1/grant-lifecycle",
@@ -161,6 +164,8 @@ export function vanaLifecycleDeployment(open?: LifecycleDeployment["open"]): Lif
       },
     },
     failureDomains,
+    // The run's pinned Personal Server build, compared by the suite to the build the answering server reports.
+    ...(declaredBuild ? { declaredBuild } : {}),
     // The one case whose fault the operator makes from outside the server says so in its own record.
     observationFor: (caseId) => ({
       operationSurfaces,
@@ -919,6 +924,8 @@ function fixtureFor(
       }
     },
     revocationUrl: `${process.baseUrl}/pdpp/v1/token/revoke`,
+    // The server's own health route (packages/server/src/routes/health.ts), where it reports the build it runs.
+    healthUrl: `${process.baseUrl}/health`,
     // The ordinary records read. The server keeps no positive introspection cache, so there is no `cached` lifetime to
     // observe (the RS and AS share one clock; the clock control is the fixture's `rsClock`).
     // departure pending: holdNextPositive needs a hold on the resource-to-authorization path, which the server does not have.
