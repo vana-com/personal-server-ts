@@ -2,8 +2,9 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // Two rules about the final owner review are a person's reading of the page, not a difference between its elements:
-// whether the client's claims are shown apart from protocol-enforced terms (Core 1051), and whether the data container is
-// kept distinct from the other consent categories (Core 1069). The kit must not judge its own capture, so it holds no
+// whether the client's claims are shown apart from protocol-enforced terms (Core 1051), whether the data container is
+// kept distinct from the other consent categories (Core 1069), and whether the structured policy declarations are kept
+// apart from the protocol-enforced terms (Core 1069). The kit must not judge its own capture, so it holds no
 // reading of its own. It holds a record of readings made by a different reader and looks one up by the exact text the
 // reader was given: the section the rule is about, with the values that change on every run masked (the requester's name,
 // connection handles, times, grant ids). A page whose section text differs by one character finds no reading and the
@@ -13,7 +14,7 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import type { AuthorizationReview } from "@pdpp/conformance-suite";
 
-export type PageReadingKind = "claim-register" | "data-container";
+export type PageReadingKind = "claim-register" | "data-container" | "policy-register";
 type ReadingValue = "separate" | "enforcement" | "distinct" | "merged";
 
 export interface PageReading {
@@ -31,11 +32,13 @@ export const PAGE_READINGS_FILE = new URL("../reviews/page-readings.json", impor
 const SECTION_OF: Readonly<Record<PageReadingKind, string>> = {
   "claim-register": "client-claims",
   "data-container": "data",
+  "policy-register": "policy",
 };
 
 const VALUES: Readonly<Record<PageReadingKind, readonly ReadingValue[]>> = {
   "claim-register": ["separate", "enforcement"],
   "data-container": ["distinct", "merged"],
+  "policy-register": ["separate", "enforcement"],
 };
 
 function visibleText(html: string): string {
@@ -90,7 +93,7 @@ export function readPageReadings(file: URL = PAGE_READINGS_FILE): readonly PageR
     const row = entry as Partial<PageReading> | null;
     return (
       typeof row === "object" && row !== null &&
-      (row.kind === "claim-register" || row.kind === "data-container") &&
+      (row.kind === "claim-register" || row.kind === "data-container" || row.kind === "policy-register") &&
       typeof row.textSha256 === "string" &&
       typeof row.reading === "string" && VALUES[row.kind].includes(row.reading) &&
       typeof row.reader === "string" && row.reader !== ""
@@ -125,6 +128,15 @@ export function semanticReviewOf(
     const value = subject === undefined ? null : recordedReading("data-container", subject, readings);
     return value === "distinct" || value === "merged" ? value : undefined;
   })();
-  if (register === undefined && container === undefined) return undefined;
-  return { ...(register === undefined ? {} : { claimRegister: register }), ...(container === undefined ? {} : { dataContainer: container }) };
+  const policy = (() => {
+    const subject = readingSubject("policy-register", html, requesterLabel);
+    const value = subject === undefined ? null : recordedReading("policy-register", subject, readings);
+    return value === "separate" || value === "enforcement" ? value : undefined;
+  })();
+  if (register === undefined && container === undefined && policy === undefined) return undefined;
+  return {
+    ...(register === undefined ? {} : { claimRegister: register }),
+    ...(container === undefined ? {} : { dataContainer: container }),
+    ...(policy === undefined ? {} : { policyRegister: policy }),
+  };
 }
