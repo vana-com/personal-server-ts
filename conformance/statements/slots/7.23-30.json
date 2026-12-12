@@ -2,14 +2,14 @@
   "_slot": {
     "recordId": "7.23-30",
     "status": "ready",
-    "reason": "Drafted from product code for record 7.23-30; second read pending.",
+    "reason": "Unsigned source-only disclosure revision; not a measured outcome.",
     "evidenceMethod": "signed-statement",
     "role": "authorization-server",
     "level": null,
     "coreLine": 1828,
     "coreText": "It MUST describe the durability it actually provides, including its restore mechanism, the disk and host losses it does not survive, and the restore and rollback paths its mechanism does not detect.",
     "sourceDraft": "dalan conf-stmt-slot-durability-1211 (dot) at kit 1145f20e2",
-    "reviewState": "draft; second read pending. packages/core/src/pdpp/held-data-statements.ts:160-166; docs/pdpp-durability-statement.md:9-36,187-226",
+    "reviewState": "Pinned disclosure: packages/core/src/pdpp/held-data-statements.ts:160-166. Product test source: packages/core/src/pdpp/wp6-held-data-lifecycle.test.ts:2544-2570.",
     "candidateDrafts": [],
     "note": "Set status to ready and fill statement only from a reviewed draft. sign.mts signs nothing else.",
     "filledBy": {
@@ -26,7 +26,7 @@
     "7.23-30"
   ],
   "signer": "<FILLED_BY sign.mts --signer>",
-  "statement": "Our durability statement describes how we record and restore: a hash-chained history log written in the same transaction as the change, an anchor file rewritten before the event is acknowledged, a comparison at start-up, and re-establishment after a detected restore. It states that we do not claim any record survives loss of the disk or host, and lists the restore and rollback paths we do not detect. Test: packages/core/src/pdpp/wp6-held-data-lifecycle.test.ts \"owner durability statement (AS item 44)\" (line 2528).",
+  "statement": "The default disclosure describes a hash-chained log with an external anchor, one-disk default, and rollback the mechanism does not detect (packages/core/src/pdpp/held-data-statements.ts:160-166). The named test asserts those disclosure phrases and returns the disclosure in delete review (packages/core/src/pdpp/wp6-held-data-lifecycle.test.ts:2544-2570). This statement does not claim that this test exercised startup comparison, re-establishment or anchor-before-acknowledgment.",
   "issuedAt": "<FILLED_BY sign.mts>",
   "expiresAt": "<FILLED_BY sign.mts>",
   "subjectSha256": "<FILLED_BY sign.mts>",

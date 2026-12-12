@@ -2,14 +2,14 @@
   "_slot": {
     "recordId": "7.23-31",
     "status": "ready",
-    "reason": "Drafted from product code for record 7.23-31; second read pending.",
+    "reason": "Unsigned source-only disclosure revision; not a measured outcome.",
     "evidenceMethod": "signed-statement",
     "role": "authorization-server",
     "level": null,
     "coreLine": 1828,
     "coreText": "It MUST state that a rollback it does not detect, such as a revert of a virtual-machine snapshot, can revive revoked grants and lose recorded deletions, unless the deployment declares a mechanism that detects it.",
     "sourceDraft": "dalan conf-stmt-slot-durability-1211 (dot) at kit 1145f20e2",
-    "reviewState": "draft; second read pending. packages/core/src/pdpp/held-data-statements.ts:164-165; docs/pdpp-durability-statement.md:203-226",
+    "reviewState": "Pinned disclosure: packages/core/src/pdpp/held-data-statements.ts:164-165. Product test source: packages/core/src/pdpp/wp6-held-data-lifecycle.test.ts:2544-2570.",
     "candidateDrafts": [],
     "note": "Set status to ready and fill statement only from a reviewed draft. sign.mts signs nothing else.",
     "filledBy": {
@@ -26,7 +26,7 @@
     "7.23-31"
   ],
   "signer": "<FILLED_BY sign.mts --signer>",
-  "statement": "Our durability statement says that a rollback we do not detect, such as reverting a virtual-machine snapshot, can revive revoked grants and lose recorded deletions. We declare no mechanism that detects it. Tests: packages/core/src/pdpp/wp6-held-data-lifecycle.test.ts \"owner durability statement (AS item 44)\" (line 2528) and \"variant 4\" (line 1920).",
+  "statement": "The durability disclosure says that a joint rollback can go undetected, revive revoked grants and lose recorded dispositions, erasure instructions or erasure reports (packages/core/src/pdpp/held-data-statements.ts:164-165). The named test checks the disclosure and the delete-review payload (packages/core/src/pdpp/wp6-held-data-lifecycle.test.ts:2544-2570), not revival of physical data or a measured failure domain.",
   "issuedAt": "<FILLED_BY sign.mts>",
   "expiresAt": "<FILLED_BY sign.mts>",
   "subjectSha256": "<FILLED_BY sign.mts>",

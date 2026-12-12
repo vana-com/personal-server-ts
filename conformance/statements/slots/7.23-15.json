@@ -2,14 +2,14 @@
   "_slot": {
     "recordId": "7.23-15",
     "status": "ready",
-    "reason": "Drafted from product code for record 7.23-15; every claim carries a file:line; second read pending.",
+    "reason": "Unsigned source-only note for the outer anchored transaction; exact acknowledgment test evidence not established here.",
     "evidenceMethod": "signed-statement",
     "role": "authorization-server",
     "level": null,
     "coreLine": 1823,
     "coreText": "Before acknowledging a terminal event, the AS MUST durably advance whatever evidence its mechanism uses.",
     "sourceDraft": "n-statements (claude builder, 12-11 22:4xZ) from product code at kit d78f91e62 / integration e1f97721a (packages tree d27da581b95c)",
-    "reviewState": "draft; second read pending. packages/core/src/pdpp/auth-state.ts:741-801,807-824; packages/core/src/pdpp/history.ts:1-32,139-146,318-345; packages/core/src/pdpp/lifecycle.ts:811-825; docs/pdpp-durability-statement.md:14-40. Observed part: legacy AS-44/terminal-currency-evidence-failure-prevents-acknowledgement (7.18-1, 7.23-3 pass).",
+    "reviewState": "packages/core/src/pdpp/auth-state.ts:807-824; packages/core/src/pdpp/history.ts:7-22,318-345. packages/core/src/pdpp/wp6-held-data-lifecycle.test.ts:1695-1732 checks sampled failure responses, not every event acknowledgment.",
     "candidateDrafts": [],
     "note": "Set status to ready and fill statement only from a reviewed draft. sign.mts signs nothing else.",
     "filledBy": {
@@ -26,7 +26,7 @@
     "7.23-15"
   ],
   "signer": "<FILLED_BY sign.mts --signer>",
-  "statement": "The Personal Server's declared restore-detection mechanism is a hash-chained history log in the same transaction as each event, plus an anchor file outside the database. Every recorded event, including each terminal event (revocation, disposition, erasure instruction), is committed in one transaction by PdppAuthStore.commit, which then advances the anchor before it returns, so no caller can acknowledge first (packages/core/src/pdpp/auth-state.ts:807-824). The anchor write is temporary file, fsync, rename, directory fsync; a failed write throws HistoryEvidenceError, keeps the evidence owed, and the route answers 503 instead of acknowledging (packages/core/src/pdpp/history.ts:1-32, 139-146, 318-345; packages/core/src/pdpp/lifecycle.ts:811-825). The evidence is derived from the database at every advance, so a failed advance never drops an instruction (history.ts:334-338; auth-state.ts:741-801). The durability statement lists each terminal-event route and records that each is recorded before the response (docs/pdpp-durability-statement.md:14-40). The case AS-44 injects one failure at the anchor write and observes no acknowledgement and a later retry that succeeds; this statement covers the other terminal events and routes, which that case does not inject.",
+  "statement": "On an anchored Personal Server store, an outer auth-state commit commits the database operation, then calls the history advance before returning. A nested call joins the outer transaction. Advance returns early when no anchor is configured or no advance is owed, and the write failure is raised instead of treating the anchor as current (packages/core/src/pdpp/auth-state.ts:807-824; packages/core/src/pdpp/history.ts:7-22,318-345). This is source ordering, not a claim that every endpoint was observed to withhold acknowledgment; the failure-response case at packages/core/src/pdpp/wp6-held-data-lifecycle.test.ts:1695-1732 does not settle that broader duty.",
   "issuedAt": "<FILLED_BY sign.mts>",
   "expiresAt": "<FILLED_BY sign.mts>",
   "subjectSha256": "<FILLED_BY sign.mts>",
