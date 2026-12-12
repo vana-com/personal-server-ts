@@ -11,7 +11,13 @@
 // optional `metadata` object of strings and numbers.
 
 import { adapterStep, ProductAnswer } from "@pdpp/conformance-suite";
-import type { FixtureRecordWrite, FixtureSemantics, RecordOperatorFixture } from "@pdpp/conformance-suite";
+import type {
+  Evidence,
+  FixtureRecordWrite,
+  FixtureSemantics,
+  RecordOperatorFixture,
+  ResourcesFamily,
+} from "@pdpp/conformance-suite";
 import { connectorOf, mintOwnerToken } from "./vana-ps-owner.ts";
 
 type Fetch = typeof fetch;
@@ -86,10 +92,60 @@ function decisionOf(result: Json | undefined): "accepted" | "duplicate" | "confl
   }
 }
 
+/** A fresh disposable instance of one operator stream, with the producer's and the owner's tokens for it. */
+interface OperatorInstance {
+  readonly base: string;
+  readonly instance: string;
+  readonly stream: string;
+  readonly sourceOwner: string;
+  readonly ownerToken: string;
+}
+
+/** The owner ingest route URL for one operator stream: the product's ordinary producer path. */
+const ingestUrl = (base: string, stream: string) =>
+  `${base}/v1/streams/${encodeURIComponent(stream)}/records/ingest?${new URLSearchParams({
+    method: VANA_OPERATOR_CONNECTOR,
+    binding_generation: "1",
+  })}`;
+
+/** Send one RECORD envelope through the owner ingest route of the instance. */
+const ingest = (opened: OperatorInstance, envelope: Json, http: Fetch) =>
+  http(ingestUrl(opened.base, opened.stream), {
+    method: "POST",
+    headers: { authorization: `Bearer ${opened.sourceOwner}`, "content-type": "application/json" },
+    body: JSON.stringify([envelope]),
+  });
+
 /** Open a fresh disposable instance of the stream the semantics name. */
 export function vanaRecordOperatorFixture(config: VanaOperatorConfig, http: Fetch = fetch) {
-  const base = config.baseUrl.replace(/\/$/u, "");
+  const open = openOperatorInstance(config, http);
   return async (semantics: FixtureSemantics): Promise<RecordOperatorFixture | null> => {
+    const opened = await open(semantics);
+    if (!opened) {
+      return null;
+    }
+    const { instance, ownerToken, stream } = opened;
+    const write = async (record: FixtureRecordWrite): Promise<"accepted" | "duplicate" | "conflict" | "rejected"> => {
+      const envelope: Json = {
+        instance,
+        key: record.key,
+        emitted_at: record.emitted_at,
+        // A delete carries its key fields in `data`, as Core's RECORD envelope requires; the producer sends what the suite gives.
+        ...(record.op === "delete" ? { op: "delete" } : {}),
+        data: record.data,
+      };
+      const response = await ingest({ ...opened, stream: record.stream }, envelope, http);
+      const body = (await response.json().catch(() => undefined)) as { results?: Json[] } | undefined;
+      return response.ok ? decisionOf(body?.results?.[0]) : "rejected";
+    };
+    return { instanceId: instance, ownerToken, stream, write };
+  };
+}
+
+/** Register a fresh instance of the operator source through the owner connection route and scope an owner token to it. */
+function openOperatorInstance(config: VanaOperatorConfig, http: Fetch) {
+  const base = config.baseUrl.replace(/\/$/u, "");
+  return async (semantics: FixtureSemantics): Promise<OperatorInstance | null> => {
     const stream = VANA_OPERATOR_STREAMS[semantics];
     const sourceOwner = await mintOwnerToken(base, config.ownerBootstrapToken, VANA_OPERATOR_SOURCE_ID, http);
     if (!sourceOwner) {
@@ -130,29 +186,59 @@ export function vanaRecordOperatorFixture(config: VanaOperatorConfig, http: Fetc
     if (typeof ownerToken !== "string") {
       return null;
     }
-    const write = async (record: FixtureRecordWrite): Promise<"accepted" | "duplicate" | "conflict" | "rejected"> => {
-      const envelope: Json = {
-        instance,
-        key: record.key,
-        emitted_at: record.emitted_at,
-        // A delete carries its key fields in `data`, as Core's RECORD envelope requires; the producer sends what the suite gives.
-        ...(record.op === "delete" ? { op: "delete" } : {}),
-        data: record.data,
-      };
-      const response = await http(
-        `${base}/v1/streams/${encodeURIComponent(record.stream)}/records/ingest?${new URLSearchParams({
-          method: VANA_OPERATOR_CONNECTOR,
-          binding_generation: "1",
-        })}`,
-        {
-          method: "POST",
-          headers: { authorization: `Bearer ${sourceOwner}`, "content-type": "application/json" },
-          body: JSON.stringify([envelope]),
-        }
-      );
-      const body = (await response.json().catch(() => undefined)) as { results?: Json[] } | undefined;
-      return response.ok ? decisionOf(body?.results?.[0]) : "rejected";
+    return { base, instance, stream, sourceOwner, ownerToken };
+  };
+}
+
+/** The exchange as evidence: the producer's credential is never kept, and the body is cut at 4 KiB. */
+async function exchangeEvidence(method: string, url: string, response: Response): Promise<Evidence> {
+  const body = await response.clone().text().catch(() => "");
+  return {
+    request: { method, url, headers: { authorization: "Bearer [redacted]", "content-type": "application/json" } },
+    response: {
+      status: response.status,
+      headers: Object.fromEntries(response.headers),
+      body: body.slice(0, 4096),
+    },
+  };
+}
+
+/**
+ * Core 274 at the product's ordinary producer path (the owner ingest route): a fresh append-only instance takes one
+ * record, then a valid same-key record with different data. The producer's own answer to the second write is the
+ * 4.2-2a evidence: a conflict is reported only when that answer marks the entry `append_only_conflict`. No owner
+ * surface for a recorded conflict is read here, so the owner fields stay null and 4.2-2b stays Not run.
+ */
+export function vanaAppendOnlyConflict(
+  config: VanaOperatorConfig,
+  http: Fetch = fetch
+): NonNullable<ResourcesFamily["observeAppendOnlyConflict"]> {
+  const open = openOperatorInstance(config, http);
+  return async () => {
+    const opened = await open("append_only");
+    if (!opened) {
+      return null;
+    }
+    const key = `conflict-${crypto.randomUUID()}`;
+    const envelope = (label: string, emittedAt: string): Json => ({
+      instance: opened.instance,
+      key,
+      emitted_at: emittedAt,
+      data: { id: key, label, event_at: "2026-01-01T00:00:00Z" },
+    });
+    const first = await ingest(opened, envelope("original", "2026-01-01T00:00:00Z"), http);
+    const firstBody = (await first.clone().json().catch(() => undefined)) as { results?: Json[] } | undefined;
+    if (!first.ok || decisionOf(firstBody?.results?.[0]) !== "accepted") {
+      return null;
+    }
+    const second = await ingest(opened, envelope("different", "2026-01-02T00:00:00Z"), http);
+    const secondBody = (await second.clone().json().catch(() => undefined)) as { results?: Json[] } | undefined;
+    const producer = await exchangeEvidence("POST", ingestUrl(opened.base, opened.stream), second);
+    return {
+      producerReportedConflict: second.ok && decisionOf(secondBody?.results?.[0]) === "conflict",
+      ownerBefore: null,
+      ownerAfter: null,
+      exchanges: { producer },
     };
-    return { instanceId: instance, ownerToken, stream, write };
   };
 }

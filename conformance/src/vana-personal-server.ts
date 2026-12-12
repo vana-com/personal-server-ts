@@ -38,7 +38,7 @@ import { vanaAuthorizationPrivacyFixture, vanaRedirectValidation, vanaResultDeli
 import { withPrivacyArchive } from "./vana-ps-privacy-archive.ts";
 import { namedOwnerLifecycleLaunch } from "./vana-fan-f05.ts";
 import { vanaClockFixtures, vanaLifecycleDeployment } from "./vana-ps-lifecycle.ts";
-import { vanaRecordOperatorFixture } from "./vana-ps-operator.ts";
+import { vanaAppendOnlyConflict, vanaRecordOperatorFixture } from "./vana-ps-operator.ts";
 import { withOperatorWholeStore, withReferenceWholeStore } from "./vana-ps-whole-store.ts";
 import { OwnerPage, vanaEnvelopeConsentFixture } from "./vana-ps-page.ts";
 import { vanaAbsenceProbes } from "./vana-absence-probes.ts";
@@ -239,6 +239,19 @@ export function createVanaTarget(configPath: string, env: NodeJS.ProcessEnv = pr
       open: secondOwner.open,
       introspectHere: async (bearer) => (await adapter.coLocatedIntrospect(bearer))?.json,
       ownerHere: () => adapter.ownerToken(),
+    });
+  }
+  // Core 274's conflict duty binds the profile's ingest or write interface: the owner ingest route is this server's one.
+  if (families.resources) {
+    Object.assign(families.resources, {
+      observeAppendOnlyConflict: vanaAppendOnlyConflict({
+        baseUrl: config.baseUrl,
+        ownerBootstrapToken: config.ownerBootstrapToken,
+      }),
+      profileWriteInterfaces: {
+        names: ["POST /v1/streams/{stream}/records/ingest"],
+        source: "packages/core/src/pdpp-http/pdpp-records.ts, the owner ingest route",
+      },
     });
   }
   const b3Families = withB3Authorization(
