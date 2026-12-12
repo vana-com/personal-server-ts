@@ -585,7 +585,8 @@ write_boot_file() {
   # Account entry (PDPP_VANA_ENTRY=account, else the "entry" of conformance/vana-entry.json; see src/vana-ltrp1.ts):
   # clients are served by Account, so the server is given Account's origin and its metadata names Account's authorize
   # page and pushed-request endpoint (packages/core/src/pdpp-http/pdpp-auth.ts). Account runs on the loopback port
-  # vana-account.sh uses (PDPP_VANA_ACCOUNT_PORT, default 3184). Otherwise null, and the metadata is unchanged.
+  # vana-account.sh uses (PDPP_VANA_ACCOUNT_PORT, default 3184), named `localhost` as Account names itself, so the
+  # endpoints the metadata names are the origin that answers the client. Otherwise null, and the metadata is unchanged.
   local ACCOUNT_ENTRY_JSON
   ACCOUNT_ENTRY_JSON="$(node -e '
     const fs = require("node:fs");
@@ -594,7 +595,7 @@ write_boot_file() {
       try { entry = JSON.parse(fs.readFileSync(process.argv[1], "utf8")).entry; } catch { entry = undefined; }
     }
     const port = process.env.PDPP_VANA_ACCOUNT_PORT || "3184";
-    process.stdout.write(JSON.stringify(entry === "account" ? "http://127.0.0.1:" + port : null));
+    process.stdout.write(JSON.stringify(entry === "account" ? "http://localhost:" + port : null));
   ' -- "$CONFORMANCE_DIR/vana-entry.json")" || die "could not read the entry mode"
 
   write_private "$RUN_DIR/$BOOT_FILE_NAME" <<BOOT || die "could not write the generated boot file."
