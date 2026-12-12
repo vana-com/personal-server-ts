@@ -444,6 +444,30 @@ describe("legacy:AS-21/upgrade-requires-fresh-consent-for-unlinked-family", () =
     expect(store.peekRefreshToken(refreshToken)?.linked).toBe(false);
   });
 
+  it("refuses every bearer and refresh token of an unlinked family, and only a new authorization yields tokens", () => {
+    const first = issue();
+    const rotated = tokens.refresh({ refreshToken: first.refreshToken });
+    if (!rotated.ok) throw new Error("setup: refresh failed");
+    const bearers = [first.accessToken, rotated.issued.access_token];
+    const refreshTokens = [first.refreshToken, rotated.issued.refresh_token as string];
+    // As an older writer left the family: no access token names it.
+    directWrite("UPDATE pdpp_access_tokens SET family_id = NULL");
+    for (const bearer of bearers) {
+      expect(tokens.resolveToken(bearer).active).toBe(false);
+      expect(tokens.introspect(bearer)).toEqual({ active: false });
+    }
+    for (const refreshToken of refreshTokens) {
+      const refused = tokens.refresh({ refreshToken });
+      expect(refused.ok).toBe(false);
+      if (!refused.ok) expect(refused.failure.code).toBe("invalid_grant");
+    }
+    // A new authorization (fresh consent and code redemption) is the only path to a usable token.
+    const fresh = issue();
+    expect(tokens.resolveToken(fresh.accessToken).active).toBe(true);
+    expect(tokens.introspect(fresh.accessToken)).toMatchObject({ active: true });
+    expect(tokens.refresh({ refreshToken: fresh.refreshToken }).ok).toBe(true);
+  });
+
   it("refuses a token whose family record does not exist", () => {
     const { accessToken } = issue();
     directWrite("UPDATE pdpp_access_tokens SET family_id = 'rfam_missing'");
