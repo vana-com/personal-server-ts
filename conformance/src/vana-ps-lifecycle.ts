@@ -279,6 +279,8 @@ export const CONFIDENTIAL_CLIENT_ID = "confidential_probe";
 function wallClockControl(process: VanaClockProcess): NonNullable<OwnerLifecycleFixture["rsClock"]> {
   let offsetSeconds = 0;
   return {
+    // Named on the clock-rollback result: the shim moves the clock inside this throwaway server's process.
+    control: "libfaketime preload",
     rewindWallBy: async (milliseconds) => {
       offsetSeconds -= Math.round(milliseconds / 1000);
       await process.restart(undefined, { wallClockOffsetSeconds: offsetSeconds });
