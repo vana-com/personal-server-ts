@@ -338,14 +338,14 @@ export function createVanaTarget(configPath: string, env: NodeJS.ProcessEnv = pr
     http: fetch,
     ...(config.operatorToken ? { operatorToken: config.operatorToken } : {}),
   });
-  // Documents for URL-hosted client identities are served through a public HTTPS tunnel when the launch names one.
+  // Documents for URL-hosted client identities come from the test machine's shared document host when the launch asks.
   const hosted = vanaHostedClientIdentity({
     baseUrl: config.baseUrl,
     ownerToken: () => adapter.ownerToken(),
     purposeCode,
     sourceId: config.sourceId,
     stream: { name: stream.name, fields: stream.fields },
-    tunnelCommand: env.PDPP_VANA_CLIENT_DOCUMENT_TUNNEL,
+    documentHost: env.PDPP_VANA_CLIENT_DOCUMENT_TUNNEL ? env.PDPP_VANA_CLIENT_DOCUMENT_HOST : undefined,
   });
   // Slice f35: the consent review's format and client id, the grant from the token response, and the client's handle.
   const f35 = {

@@ -27,7 +27,8 @@ import { crashAfterRevocationMembers } from "./vana-ps-deployment-events.ts";
 import { CONFIDENTIAL_CLIENT_ID } from "./vana-ps-lifecycle.ts";
 import { runGrantIntegrityTrial } from "./vana-ps-grant-integrity.ts";
 import { setStoredTokenKind } from "./vana-ps-stored-token.ts";
-import { hostOf, openDocumentHostOrNone, publishHostedClients, type DocumentHost } from "./vana-ps-hosted-identity.ts";
+import { openSharedDocumentHost } from "./vana-ps-doc-host.ts";
+import { hostOf, publishHostedClients, type DocumentHost } from "./vana-ps-hosted-identity.ts";
 import { editStoredGrant, withVersion } from "./vana-ps-stored-grant.ts";
 import { registerDisposable, unregisterDisposable } from "./vana-ps-operator-log.ts";
 import { VANA_RESOURCES_SOURCE_ID } from "./vana-ps-resources.ts";
@@ -200,10 +201,11 @@ export const DISPOSABLE_HISTORY_LOSS_CASES: ReadonlySet<string> = new Set([
 
 /**
  * Cases that judge URL-hosted client identities together with the server's local admission policy. The server is started
- * with an admission policy that lists the public host of the run's document tunnel (the server's own `urlHostedClientHosts`
- * setting), so a client on any other host is denied by policy; the valid and the mismatched identity are documents on that
- * host. They run only when the launch names a document tunnel (PDPP_VANA_CLIENT_DOCUMENT_TUNNEL); otherwise the family
- * offers no hosted clients and the case reads Not run naming that control.
+ * with an admission policy that lists the public host of the test machine's shared document host (vana-ps-doc-host.ts;
+ * the server's own `urlHostedClientHosts` setting), so a client on any other host is denied by policy; the valid and the
+ * mismatched identity are documents on that host. They run only when the launch asks for hosted identities
+ * (PDPP_VANA_CLIENT_DOCUMENT_TUNNEL); otherwise the family offers no hosted clients and the case reads Not run naming
+ * that control. A run never opens a tunnel of its own.
  */
 export const DISPOSABLE_HOSTED_IDENTITY_CASES: ReadonlySet<string> = new Set([
   "AS-50a/authorization-family-hosted-identity-and-policy",
@@ -631,13 +633,15 @@ function nestedEnv(env: NodeJS.ProcessEnv, accountFronted: boolean): NodeJS.Proc
   for (const name of [
     "PDPP_VANA_CLOCK_BOOT",
     "PDPP_VANA_CLIENT_DOCUMENT_TUNNEL",
+    "PDPP_VANA_CLIENT_DOCUMENT_HOST",
     ...(accountFronted ? [] : ["PDPP_VANA_ACCOUNT_URL", "PDPP_VANA_ACCOUNT_SESSION", "PDPP_VANA_ACCOUNT_CHECKOUT", "PDPP_VANA_OWNER_KEY"]),
   ]) delete next[name];
   return next;
 }
 
 export function vanaDisposableTarget(options: DisposableTargetOptions): DisposableTarget {
-  const tunnelCommand = options.env.PDPP_VANA_CLIENT_DOCUMENT_TUNNEL;
+  // Hosted identities are on when the launch asks for them; the documents come from the machine's shared host.
+  const documentHost = options.env.PDPP_VANA_CLIENT_DOCUMENT_TUNNEL ? options.env.PDPP_VANA_CLIENT_DOCUMENT_HOST : undefined;
   const cases =
     options.cases ??
     new Set([
@@ -646,7 +650,7 @@ export function vanaDisposableTarget(options: DisposableTargetOptions): Disposab
       ...DISPOSABLE_OBSERVATION_CASES,
       ...DISPOSABLE_SECOND_OWNER_CASES,
       ...DISPOSABLE_HISTORY_LOSS_CASES,
-      ...(tunnelCommand ? DISPOSABLE_HOSTED_IDENTITY_CASES : []),
+      ...(options.env.PDPP_VANA_CLIENT_DOCUMENT_TUNNEL ? DISPOSABLE_HOSTED_IDENTITY_CASES : []),
     ]);
   const launch = options.launch ?? launchVanaClockProcess;
   return {
@@ -659,7 +663,7 @@ export function vanaDisposableTarget(options: DisposableTargetOptions): Disposab
       const confidentialSecret = CONFIDENTIAL_CLIENT_CASES.has(caseId) ? randomBytes(24).toString("hex") : undefined;
       // The public host of the documents comes first: the server's admission policy names it when it starts.
       const documents: DocumentHost | undefined =
-        tunnelCommand && DISPOSABLE_HOSTED_IDENTITY_CASES.has(caseId) ? await openDocumentHostOrNone(tunnelCommand) : undefined;
+        documentHost && DISPOSABLE_HOSTED_IDENTITY_CASES.has(caseId) ? await openSharedDocumentHost(documentHost) : undefined;
       let proc: VanaClockProcess;
       try {
         proc = await launch(options.bootPath, undefined, {
