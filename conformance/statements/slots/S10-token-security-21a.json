@@ -9,7 +9,7 @@
     "coreLine": 2743,
     "coreText": "Any live refresh family without persisted bearer linkage MUST be revoked together with its grant- or package-bound bearer tokens and MUST require fresh authorization.",
     "sourceDraft": "n-lifekit (draft from product code at kit f5c6c1526 / lane conf-kitbatch-1211)",
-    "reviewState": "second read n-token 12-12 02:30Z: every file:line checked at Personal Server b25f2ba3e (integration/pdpp-conformance-fixes; tokens.ts and auth-state.ts are unchanged from 67b989a95); a7049181d is merged there, so the third test is at the assessed commit. packages/core/src/pdpp/auth-state.ts:1132-1181; packages/core/src/pdpp/tokens.ts:292-308,499-505",
+    "reviewState": "second read n-token 12-12 02:14Z: every file:line checked at Personal Server b25f2ba3e (integration/pdpp-conformance-fixes; tokens.ts and auth-state.ts are unchanged from 67b989a95); a7049181d is merged there, so the third test is at the assessed commit. packages/core/src/pdpp/auth-state.ts:1132-1181; packages/core/src/pdpp/tokens.ts:292-308,499-505",
     "candidateDrafts": [],
     "note": "Set status to ready and fill statement only from a reviewed draft. sign.mts signs nothing else.",
     "filledBy": {
