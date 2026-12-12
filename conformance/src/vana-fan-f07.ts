@@ -47,7 +47,19 @@ function restrictedLeg(
   constraint: "instance" | "resources"
 ): ResourceReferenceFixture["restricted"] {
   const handle = client?.handleOf.get(connection);
-  return client && handle ? [{ grant: kit.issued(client), referringInstanceId: handle, constraint }] : [];
+  return client && handle ? [{ grant: cited(kit, client), referringInstanceId: handle, constraint }] : [];
+}
+
+/**
+ * The issued grant with the token exchange that returned it, so the case can read each leg's restriction from the
+ * product's own answer and cite that answer. The kit's label for the leg is not what the case counts.
+ */
+function cited(kit: VanaSeedKit, client: NonNullable<IssuedClient>) {
+  const exchange = client.tokenExchange;
+  return {
+    ...kit.issued(client),
+    ...(exchange ? { tokenRequest: exchange.request, tokenResponseStatus: exchange.status } : {}),
+  };
 }
 
 export function withClientReferenceLegs(
@@ -99,9 +111,9 @@ export function withClientReferenceLegs(
       ...fixture,
       allowed: { grant: kit.issued(both), referringInstanceId: bothHandle },
       restricted: [
-        { grant: kit.issued(referringOnly), referringInstanceId: onlyHandle, constraint: "stream" },
+        { grant: cited(kit, referringOnly), referringInstanceId: onlyHandle, constraint: "stream" },
         ...(excluded && excludedHandle
-          ? [{ grant: kit.issued(excluded), referringInstanceId: excludedHandle, constraint: "time" as const }]
+          ? [{ grant: cited(kit, excluded), referringInstanceId: excludedHandle, constraint: "time" as const }]
           : []),
         ...restrictedLeg(kit, otherInstance, instance.id, "instance"),
         ...restrictedLeg(kit, otherResource, instance.id, "resources"),

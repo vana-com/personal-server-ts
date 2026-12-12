@@ -160,6 +160,8 @@ interface Client {
   /** The client handles the grant lists, in the order the grant gave them. */
   readonly handles: readonly string[];
   readonly tokenResponse: Json;
+  /** The token request that returned `tokenResponse`, and the status the token endpoint answered. */
+  readonly tokenExchange?: { readonly request: { readonly method: string; readonly url: string }; readonly status: number };
 }
 
 /**
@@ -401,6 +403,7 @@ function createSeed(config: VanaSeedConfig, http: Fetch) {
       handleOf,
       handles,
       tokenResponse: response,
+      tokenExchange: { request: tokenRequest, status: exchanged.status },
     };
   };
 
