@@ -1668,6 +1668,36 @@ function authorizationFamily(
     );
     return response;
   };
+  // Account entry (scripts/vana-target.sh gives the server Account's origin, and its metadata names Account's authorize
+  // page and pushed-request endpoint). The client pushes its request to Account and sends the owner to Account's page
+  // with the request_uri; Account answers the client's push and claims the request for a signed-out owner by sending
+  // them to sign in. The owner's page then opens the server session for that same request (openPersonalServerSession),
+  // which this plays with the owner's token. The client's request was taken by an entry of the deployment, so nothing
+  // here is marked played. Any other answer of Account's page is Account's answer to the client, returned unchanged.
+  const accountAuthorize = config.account ? `${config.account.origin}/pdpp/authorize` : undefined;
+  const accountPush = config.account ? `${config.account.origin}/api/pdpp/par` : undefined;
+  const pushedRequests = new Map<string, URLSearchParams>();
+  const pushToAccount = async (request: Request): Promise<Response> => {
+    const sent = new URLSearchParams(await request.clone().text());
+    const response = await http(request);
+    const requestUri = text(object(await response.clone().json().catch(() => undefined)).request_uri);
+    if (response.status === 201 && requestUri) {
+      pushedRequests.set(requestUri, sent);
+    }
+    return response;
+  };
+  const accountEntry = async (request: Request): Promise<Response> => {
+    const direct = await http(new Request(request.url, { redirect: "manual" }));
+    const query = new URL(request.url).searchParams;
+    const pushed = pushedRequests.get(query.get("request_uri") ?? "");
+    const location = direct.headers.get("location");
+    const toSignIn =
+      direct.status >= 300 && direct.status < 400 && location !== null && new URL(location, request.url).pathname === "/login";
+    if (!(toSignIn && pushed && pushed.get("client_id") === query.get("client_id"))) {
+      return direct;
+    }
+    return await openOwnerSession(config, http, sessions, new Request(`${authorizationEndpoint}?${pushed.toString()}`));
+  };
   return {
     kind: "authorization",
     // Read when the report is written: the counts are known only after the cases have run.
@@ -1679,7 +1709,8 @@ function authorizationFamily(
         ...(config.page ? pageLimits(config.page) : config.account ? VANA_ACCOUNT_LIMITS : []),
       ];
     },
-    authorizationEntry: "direct",
+    // Not "direct": with Account entry the metadata names Account's pushed-request endpoint, and the selection probes
+    // push there as a client would. Without it the metadata names no pushed-request endpoint and nothing is pushed.
     ...vanaW4Deployment(config.baseUrl),
     client: { id: config.clientId, redirectUri: config.redirectUri },
     ...(config.hostedClients
@@ -1746,9 +1777,14 @@ function authorizationFamily(
         throw selection.failure;
       }
       const url = new URL(request.url);
-      return request.method === "GET" && `${url.origin}${url.pathname}` === authorizationEndpoint
-        ? playEntry(request)
-        : http(request);
+      const route = `${url.origin}${url.pathname}`;
+      if (request.method === "GET" && route === authorizationEndpoint) {
+        return playEntry(request);
+      }
+      if (request.method === "GET" && route === accountAuthorize) {
+        return accountEntry(request);
+      }
+      return request.method === "POST" && route === accountPush ? pushToAccount(request) : http(request);
     },
     playedEntry: {
       exchangeOf: (response) => played.get(response),
