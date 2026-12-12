@@ -1,0 +1,80 @@
+{
+  "_slot": {
+    "recordId": "separated-topology-deployment",
+    "status": "ready",
+    "reason": "Declared deployment fact. No reply from either interface shows whether the resource server checks tokens in the authorization server's process or over a network call, so the records Core conditions on a separated AS/RS deployment rest on this one declaration by the product team. The launcher's host trace and the boot role manifest are attached as corroboration, not as the basis.",
+    "evidenceMethod": "signed-statement",
+    "source": "declared",
+    "role": "resource-server",
+    "level": null,
+    "coreLine": 1991,
+    "coreText": "Core conditions these records on a separated AS/RS deployment: 1991 and 2006 (8.3-1, 8.L2006b, 8.L2006c, 8.3-10, 8.L2002d, 8.3-7), 2014 (8.3-17a, 8.3-17b), 2534 (AS-18a), 2581 (RS-3a), 2603 (RS-24a, RS-24b), 2686 (D1a-7: a pre-revocation answer that reaches the RS late, which only a network introspection call can produce), 2730 (S10-token-security-1, S10-token-security-2). 90: the spec defines the interfaces between roles, not the deployment topology. 2732: a co-located local equivalent is measured under its own rule.",
+    "deployment": {
+      "name": "Vana Personal Server, one process booted by scripts/vana-target.sh",
+      "productCommit": "0c65c4bfc462804a1923d29dcae243aa5ee0d0ae",
+      "kitCommit": "f279ca3f544842dc4d99b5daf20fd80cba2fcf38",
+      "personalServerArtifactSha256": "38d4bf355a270476f7ec55ec8a8e074816638ee82da0e5ca46210ad82c9f648a"
+    },
+    "corroboration": {
+      "run": "relC-12120714",
+      "hostTrace": {
+        "method": "strace -f -e trace=connect on the resource server process, started by the launcher outside the process",
+        "observation": "While the server served an unrevoked client grant and refused a revoked one, its process opened no outbound connection (DNS excepted), so it asked no introspection endpoint.",
+        "shards": {
+          "relC-12120714-s2": "6d16377eb0bff428bc93bd4ac9c03a2ca9cfd6675ae9d59a946a9b490975b09f",
+          "relC-12120714-s3": "99caf5aba788338a2dbf1f7e2f632b73e948aeb62e4c3e5c6bd538cd94324572",
+          "relC-12120714-s7": "87a4aeb7ed0b1e680597cb7597d4f362018e74ba900911a67145566e17c76fdd",
+          "relC-12120714-s10": "16c4ab9383aae4240a1bade020e9b415ce820c91e0181e7e068904f5c728dbc0",
+          "relC-12120714-s14": "7e0033a9cb66f882d7b3e3d6967c0d9268e077ef4abac68d4f5d14ceab0622a6"
+        }
+      },
+      "roleManifest": {
+        "source": "scripts/vana-target.sh boot file: one Personal Server process serves /pdpp/v1 (AS) and /v1 (RS)",
+        "evidenceSha256": {
+          "relC-12120714-s28": "9fe5552b16d68227de34f6df156927573eb9e6f72302784bf1a6b17b4c4d37b8",
+          "relC-12120714-s15": "79f63e1994c7f181db6da7512cdded6a875118cb83ac88a84803d4ab6abe4f65",
+          "relC-12120714-s12": "0dac845615976b66eff73e386a4ac45396a7109914c585340efc8efa96f8417e",
+          "relC-12120714-s9": "ec54e041ce43e2723be54ba498c98f755724e4d8b6e5282e8c74ec168b096061"
+        }
+      },
+      "shardFile": "run/assessment.json; the hostTrace shard values are that file's sha256"
+    },
+    "sourceDraft": "n-lifekit 12-12 on the driver's topology ruling (observed, declared, unsigned kit value refused)",
+    "reviewState": "Unsigned. Product code: packages/server/src/pdpp/records-bootstrap.ts:654 wires coLocatedAuthorizationService as the records router's auth, and :804-833 resolves each bearer token through the authorization server in the same process; :690-697 names the same-origin issuer; packages/core/src/pdpp-http/pdpp-records.ts:1047 awaits that resolver on every read. Corroboration: host trace and role manifest in run relC-12120714 (see corroboration). The separate Account broker is a consent service, not a separated resource server.",
+    "candidateDrafts": [],
+    "note": "One declaration for every record whose Core trigger is a separated AS/RS deployment. Until signed, these records count as statement pending. The co-located records 8.L2006d, 8.3-11 and RS-3b are measured, not declared. D1a-6 is measured.",
+    "filledBy": {
+      "signer": "sign.mts --signer (Tim's chosen signer name; never preset)",
+      "issuedAt": "sign.mts at signing time",
+      "expiresAt": "sign.mts --days after issuedAt",
+      "subjectSha256": "sign.mts: subjectSha256({party,artifactSha256,configSha256}) from --party-id, --artifact, --config-sha256",
+      "signature": "sign.mts --key: Ed25519 over statementPayload, base64"
+    },
+    "verdict": "DRAFT",
+    "filledAt": "12-12"
+  },
+  "kind": "self-signed",
+  "requirementIds": [
+    "8.3-1",
+    "8.L2006b",
+    "8.L2006c",
+    "8.3-10",
+    "8.L2002d",
+    "8.3-7",
+    "8.3-17a",
+    "8.3-17b",
+    "AS-18a",
+    "RS-3a",
+    "RS-24a",
+    "RS-24b",
+    "D1a-7",
+    "S10-token-security-1",
+    "S10-token-security-2"
+  ],
+  "signer": "<FILLED_BY sign.mts --signer>",
+  "statement": "In this deployment the authorization server and the resource server run co-located in one process. The deployment is Vana's Personal Server at product commit 0c65c4bfc, booted as one process by scripts/vana-target.sh; that process serves both /pdpp/v1 (authorization server) and /v1 (resource server). The resource server checks each bearer token by calling the authorization server's token resolver in that same process (packages/server/src/pdpp/records-bootstrap.ts:654,804-833; packages/core/src/pdpp-http/pdpp-records.ts:1047). It makes no introspection call over a network and keeps no introspection answer for later use. This deployment therefore has no separated authorization server and resource server, and the listed records, which PDPP Core applies only to a separated deployment, do not apply to it. The launcher's host trace and the boot role manifest in run relC-12120714 corroborate this; they are not its basis. This statement covers only the build it is signed for.",
+  "issuedAt": "<FILLED_BY sign.mts>",
+  "expiresAt": "<FILLED_BY sign.mts>",
+  "subjectSha256": "<FILLED_BY sign.mts>",
+  "signature": "<FILLED_BY sign.mts>"
+}
