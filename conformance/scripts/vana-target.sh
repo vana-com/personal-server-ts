@@ -1361,7 +1361,7 @@ write_target_env() {
     # product change elsewhere does not switch them off until a person re-pins.
     local static_holding=""
     if [ -n "$built_packages_tree" ]; then
-      static_holding="$(cd / && node "$CONFORMANCE_DIR/scripts/repin-static-rows.mjs" --repo "$RUN_DIR" --tree "$built_packages_tree" --holding 2>/dev/null | sed -n 's/^HOLDING //p' | tail -n 1)"
+      static_holding="$(cd / && node "$CONFORMANCE_DIR/scripts/repin-static-rows.mjs" --repo "$RUN_DIR" --tree "$built_packages_tree" --holding | sed -n 's/^HOLDING //p' | tail -n 1)"
     fi
     if [ -n "$static_holding" ]; then
       printf 'export PDPP_VANA_STATIC_ROWS_HOLD=%q\n' "$static_holding"
