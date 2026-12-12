@@ -1,0 +1,90 @@
+{
+  "_slot": {
+    "recordId": "declared-facts",
+    "status": "ready",
+    "reason": "Declared facts of the tested deployment (driver ruling 12-12 08:0xZ): a closed list of facts no interface can show, each with its Core line. The file states facts only; it names no record and closes none. The suite derives the affected records from each record's trigger, only when the signature verifies, and labels them 'Not applicable, by declared deployment', source Declared. A copy with no valid signature is a kit value and is refused.",
+    "evidenceMethod": "signed-statement",
+    "source": "declared",
+    "deployment": {
+      "name": "Vana Personal Server, one process booted by scripts/vana-target.sh",
+      "productCommit": "0c65c4bfc462804a1923d29dcae243aa5ee0d0ae",
+      "kitCommit": "f279ca3f544842dc4d99b5daf20fd80cba2fcf38",
+      "personalServerArtifactSha256": "38d4bf355a270476f7ec55ec8a8e074816638ee82da0e5ca46210ad82c9f648a"
+    },
+    "notInThisFile": "No replica fact (driver ruling). No record list. D1a-6 is measured on the product, not declared.",
+    "sourceDraft": "n-lifekit 12-12, reshaped from the 15-record slot at ef8bc7e78",
+    "filledBy": {
+      "signer": "sign.mts --signer (Tim's chosen signer name; never preset)",
+      "issuedAt": "sign.mts at signing time",
+      "expiresAt": "sign.mts --days after issuedAt",
+      "subjectSha256": "sign.mts: subjectSha256({party,artifactSha256,configSha256}) from --party-id, --artifact, --config-sha256",
+      "signature": "sign.mts --key: Ed25519 over statementPayload, base64"
+    },
+    "verdict": "DRAFT",
+    "formatNote": "A list of facts; each entry carries id, coreLine, text (the sentence signed), evidence and corroboration. Adding a fact is adding one entry; the signed statement is the entries' texts in list order. Exact field names and the fact ids await the after-Vana lead's format."
+  },
+  "kind": "self-signed",
+  "requirementIds": [],
+  "facts": [
+    {
+      "id": "as-rs-one-process",
+      "coreLine": 90,
+      "text": "The authorization server and the resource server run co-located in one process: Vana's Personal Server at product commit 0c65c4bfc, booted as one process by scripts/vana-target.sh, serves both /pdpp/v1 (authorization server) and /v1 (resource server), and the resource server checks each bearer token by calling the authorization server's token resolver in that same process, with no introspection call over a network (packages/server/src/pdpp/records-bootstrap.ts:654,804-833; packages/core/src/pdpp-http/pdpp-records.ts:1047).",
+      "evidence": "Unsigned. Product code: packages/server/src/pdpp/records-bootstrap.ts:654 wires coLocatedAuthorizationService as the records router's auth, and :804-833 resolves each bearer token through the authorization server in the same process; :690-697 names the same-origin issuer; packages/core/src/pdpp-http/pdpp-records.ts:1047 awaits that resolver on every read. Corroboration: host trace and role manifest in run relC-12120714 (see corroboration). The separate Account broker is a consent service, not a separated resource server. Core 90: roles may be co-located in a single deployment or separated; the spec defines the interfaces between roles, not the deployment topology.",
+      "corroboration": {
+        "run": "relC-12120714",
+        "hostTrace": {
+          "method": "strace -f -e trace=connect on the resource server process, started by the launcher outside the process",
+          "observation": "While the server served an unrevoked client grant and refused a revoked one, its process opened no outbound connection (DNS excepted), so it asked no introspection endpoint.",
+          "shards": {
+            "relC-12120714-s2": "6d16377eb0bff428bc93bd4ac9c03a2ca9cfd6675ae9d59a946a9b490975b09f",
+            "relC-12120714-s3": "99caf5aba788338a2dbf1f7e2f632b73e948aeb62e4c3e5c6bd538cd94324572",
+            "relC-12120714-s7": "87a4aeb7ed0b1e680597cb7597d4f362018e74ba900911a67145566e17c76fdd",
+            "relC-12120714-s10": "16c4ab9383aae4240a1bade020e9b415ce820c91e0181e7e068904f5c728dbc0",
+            "relC-12120714-s14": "7e0033a9cb66f882d7b3e3d6967c0d9268e077ef4abac68d4f5d14ceab0622a6"
+          }
+        },
+        "roleManifest": {
+          "source": "scripts/vana-target.sh boot file: one Personal Server process serves /pdpp/v1 (AS) and /v1 (RS)",
+          "evidenceSha256": {
+            "relC-12120714-s28": "9fe5552b16d68227de34f6df156927573eb9e6f72302784bf1a6b17b4c4d37b8",
+            "relC-12120714-s15": "79f63e1994c7f181db6da7512cdded6a875118cb83ac88a84803d4ab6abe4f65",
+            "relC-12120714-s12": "0dac845615976b66eff73e386a4ac45396a7109914c585340efc8efa96f8417e",
+            "relC-12120714-s9": "ec54e041ce43e2723be54ba498c98f755724e4d8b6e5282e8c74ec168b096061"
+          }
+        },
+        "shardFile": "run/assessment.json; the hostTrace shard values are that file's sha256"
+      },
+      "idStatus": "provisional until the suite defines its fact ids (after-Vana lead sets the format)"
+    },
+    {
+      "id": "claimed-roles",
+      "coreLine": null,
+      "text": "Claimed roles for this assessment: authorization-server, resource-server; not claimed: client, collection-runtime, conformance-report-publisher, data-holder, declaration-publisher, profile-publisher, registry-maintainer, source-declaration, specification-publisher.",
+      "claimed": [
+        "authorization-server",
+        "resource-server"
+      ],
+      "notClaimed": [
+        "client",
+        "collection-runtime",
+        "conformance-report-publisher",
+        "data-holder",
+        "declaration-publisher",
+        "profile-publisher",
+        "registry-maintainer",
+        "source-declaration",
+        "specification-publisher"
+      ],
+      "evidence": "Core Section 9 roles: authorization-server, resource-server, client (pdpp packages/conformance-suite/src/requirements/catalog.ts:18). The target claims config.roles (personal-server-ts conformance/src/vana-ps-adapter.ts:546). On pairwf-12120613 the selected records are authorization-server 650 and resource-server 330; 380 records are not applicable on a role: basis (client 278, profile-publisher 38, source-declaration 29, conformance-report-publisher 17, collection-runtime 9, specification-publisher 4, registry-maintainer 3, declaration-publisher 1, data-holder 1). Readers: C2-2, C2-3, C8-4, C8-5 and the scope rows. Line supplied verbatim by n-signprep (~/.tmp/endgame/n-signprep-roles-fact-1212.txt), which drops its draft slot assessment-claimed-roles.json once this file carries it.",
+      "corroboration": null,
+      "idStatus": "provisional until the suite defines its fact ids (after-Vana lead sets the format)"
+    }
+  ],
+  "signer": "<FILLED_BY sign.mts --signer>",
+  "statement": "The authorization server and the resource server run co-located in one process: Vana's Personal Server at product commit 0c65c4bfc, booted as one process by scripts/vana-target.sh, serves both /pdpp/v1 (authorization server) and /v1 (resource server), and the resource server checks each bearer token by calling the authorization server's token resolver in that same process, with no introspection call over a network (packages/server/src/pdpp/records-bootstrap.ts:654,804-833; packages/core/src/pdpp-http/pdpp-records.ts:1047). Claimed roles for this assessment: authorization-server, resource-server; not claimed: client, collection-runtime, conformance-report-publisher, data-holder, declaration-publisher, profile-publisher, registry-maintainer, source-declaration, specification-publisher. These are facts of the build this statement is signed for; they are not a conformance result.",
+  "issuedAt": "<FILLED_BY sign.mts>",
+  "expiresAt": "<FILLED_BY sign.mts>",
+  "subjectSha256": "<FILLED_BY sign.mts>",
+  "signature": "<FILLED_BY sign.mts>"
+}
