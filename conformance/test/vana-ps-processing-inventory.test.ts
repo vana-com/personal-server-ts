@@ -18,9 +18,12 @@ const PROCESSING = "The deployment supports a registered processing profile.";
 const C7 = ["C7.each-supported-profile", "C7.owner-stop-time"] as const;
 const AS = "authorization-server";
 
-// Every non-test JavaScript or TypeScript source file under packages/*/src. Skipped: node_modules, dist and dot
-// entries at any depth; files outside a src/ folder; packages without one; extensions in upper case; files named
-// *.test.<ext>. The checks below match plain text, so an identifier spelled with unicode escapes is not seen.
+// The JavaScript and TypeScript files under <entry>/src for every entry of packages/ (dot, node_modules and dist
+// entries of packages/ included). Inside each src/, entries named node_modules or dist, or starting with ".", are
+// skipped at any depth, as are files named *.test.<ext> for a lower-case js/ts extension. Other test files
+// (*.spec.ts, __tests__/, test-utils.ts) are walked too. Not walked: files outside a src/ folder, entries of packages/
+// without one, and extensions in upper case. The checks below match plain text, so an identifier spelled with
+// unicode escapes is not seen.
 function sourceFiles(dir: string): string[] {
   return readdirSync(dir).flatMap((name) => {
     const path = join(dir, name);
@@ -54,8 +57,9 @@ test("the declared inventory is what the product's own source says: no processin
     "core/src/pdpp/types.ts",
   ]);
   // The owner-statement input for processing permissions stays empty: in the same walk, the only lines that name it are
-  // its own declaration and the reads of it, in held-data-statements.ts. A caller that passed it as a property,
-  // shorthand, assignment or spread of a named value would name it too and fail this check.
+  // its own declaration and the reads of it, in held-data-statements.ts. This catches a caller that spells the name:
+  // as a property, shorthand or assignment. It does not catch an input built elsewhere and spread in, parsed from
+  // text, or given a computed key.
   const mentions = productSources()
     .flatMap((path) =>
       readFileSync(path, "utf8")
