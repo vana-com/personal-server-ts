@@ -7,6 +7,7 @@
 // conformance/run.sh boots the server and Account and runs the suite with it.
 
 import { declaredBuildFrom } from "./vana-ps-declared-build.ts";
+import { subjectFrom } from "./vana-ps-subject.ts";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
@@ -173,6 +174,8 @@ export function createVanaTarget(configPath: string, env: NodeJS.ProcessEnv = pr
       : undefined;
   // The Personal Server build this run pinned (run.sh subject-pins.json), or none.
   const declaredBuild = declaredBuildFrom(env.PDPP_VANA_SUBJECT_PINS);
+  // The signed subject run.sh matched to this run's pins (run.sh, --statements-dir), or none.
+  const subject = subjectFrom(env.PDPP_VANA_SUBJECT);
   // The three hosted client identities a disposable server was opened for (vana-ps-disposable.ts), as the launcher names them.
   const hostedClients = env.PDPP_VANA_HOSTED_CLIENTS
     ? (JSON.parse(env.PDPP_VANA_HOSTED_CLIENTS) as { valid: string; invalid: string; policyDenied: string })
@@ -428,6 +431,7 @@ export function createVanaTarget(configPath: string, env: NodeJS.ProcessEnv = pr
       }
     },
     families: withPublishedDeclaration(clockedFamilies, env),
+    ...(subject && { subject }),
     // The suite reads this server's health build once per run and compares it to the run's pinned build.
     answeringBuild: { ...(declaredBuild && { declared: declaredBuild }), healthUrl: `${config.baseUrl}/health` },
     lifecycleDeployment: vanaLifecycleDeployment(clocks?.open, declaredBuild),
