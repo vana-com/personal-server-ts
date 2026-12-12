@@ -18,15 +18,9 @@ const PROCESSING = "The deployment supports a registered processing profile.";
 const C7 = ["C7.each-supported-profile", "C7.owner-stop-time"] as const;
 const AS = "authorization-server";
 
-function productFiles(dir: string): string[] {
-  return readdirSync(dir).flatMap((name) => {
-    const path = join(dir, name);
-    if (name === "node_modules" || name === "dist" || name.startsWith(".")) return [];
-    if (statSync(path).isDirectory()) return productFiles(path);
-    return /\.ts$/u.test(name) && !/\.test(-helper)?\.ts$|test-utils|test-support/u.test(path) ? [path] : [];
-  });
-}
-
+// Every non-test JavaScript or TypeScript source file under packages/*/src. Skipped: node_modules, dist and dot
+// entries at any depth; files outside a src/ folder; packages without one; extensions in upper case; files named
+// *.test.<ext>. The checks below match plain text, so an identifier spelled with unicode escapes is not seen.
 function sourceFiles(dir: string): string[] {
   return readdirSync(dir).flatMap((name) => {
     const path = join(dir, name);
@@ -36,16 +30,21 @@ function sourceFiles(dir: string): string[] {
   });
 }
 
+const productSources = () =>
+  readdirSync(packages)
+    .map((name) => join(packages, name, "src"))
+    .filter((dir) => statSync(dir, { throwIfNoEntry: false })?.isDirectory())
+    .flatMap((dir) => sourceFiles(dir));
+
 test("the declared inventory is what the product's own source says: no processing permission", () => {
   assert.deepEqual(VANA_PROCESSING_SUPPORT.profiles, []);
   const validation = readFileSync(join(packages, "core/src/pdpp/public-validation.ts"), "utf8");
   assert.match(validation, /export const SUPPORTED_PROCESSING_PERMISSIONS: readonly string\[\] = \[\];/u);
   const auth = readFileSync(join(packages, "core/src/pdpp-http/pdpp-auth.ts"), "utf8");
   assert.match(auth, /pdpp_processing_permissions_supported: \[\s*\.\.\.SUPPORTED_PROCESSING_PERMISSIONS,\s*\]/u);
-  // Any other product file that names processing_permissions could issue processing authority: the inventory must be
-  // re-read when one appears.
-  const naming = ["core/src", "server/src"]
-    .flatMap((dir) => productFiles(join(packages, dir)))
+  // Any other source file that names processing_permissions could issue processing authority: the inventory must be
+  // re-read when one appears. The walk is sourceFiles above, with its skips.
+  const naming = productSources()
     .filter((path) => readFileSync(path, "utf8").includes("processing_permissions"))
     .map((path) => path.slice(packages.length + 1))
     .sort();
@@ -54,13 +53,10 @@ test("the declared inventory is what the product's own source says: no processin
     "core/src/pdpp/public-validation.ts",
     "core/src/pdpp/types.ts",
   ]);
-  // The owner-statement input for processing permissions stays empty: across every package's source, the only code
-  // that names it is its own declaration and the reads of it, in held-data-statements.ts. Any caller that passed it,
-  // in any spelling (property, shorthand, assignment, spread of a named value), would name it too.
-  const mentions = readdirSync(packages)
-    .map((name) => join(packages, name, "src"))
-    .filter((dir) => statSync(dir, { throwIfNoEntry: false })?.isDirectory())
-    .flatMap((dir) => sourceFiles(dir))
+  // The owner-statement input for processing permissions stays empty: in the same walk, the only lines that name it are
+  // its own declaration and the reads of it, in held-data-statements.ts. A caller that passed it as a property,
+  // shorthand, assignment or spread of a named value would name it too and fail this check.
+  const mentions = productSources()
     .flatMap((path) =>
       readFileSync(path, "utf8")
         .split("\n")

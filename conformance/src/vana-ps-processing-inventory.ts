@@ -5,8 +5,11 @@
 // its authorization server can put in a grant, and so the processing authority it can issue. It is empty. The suite
 // does not compare this inventory with the server's live metadata: it records the source text and its SHA-256 as the
 // claim, and reports the C7 processing procedures Not applicable on it only with a reviewed finding
-// (section9-scenarios.ts procedureOutcome). The test beside this file fails when the cited product source stops saying
-// what the source text says; the reviewer's finding carries the run's observed pdpp_processing_permissions_supported.
+// (section9-scenarios.ts procedureOutcome). The test beside this file checks a part of the source text: that the supported
+// list is still declared empty and advertised as is, and that, in its walk of packages/*/src, only public-validation.ts,
+// pdpp-auth.ts and types.ts name processing_permissions and only held-data-statements.ts names the owner-statement
+// input. It does not check the line numbers or the admission refusal. The reviewer's finding carries the run's
+// observed pdpp_processing_permissions_supported.
 //
 // Where the product settles it, in packages/ at the commit named in the source:
 // - The supported set is the empty list (packages/core/src/pdpp/public-validation.ts:61-69).
