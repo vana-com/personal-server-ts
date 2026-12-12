@@ -269,6 +269,38 @@ describe("Core 2010: a stored grant's required_fields floor", () => {
       ]);
     }
   });
+
+  it("does not read an absent required_fields as an empty floor", () => {
+    // Core 2012: "The RS MUST NOT interpret an absent `required_fields`
+    // member as an empty set." Two streams, one with an empty floor: the
+    // control resolves, and the same grant with the second member absent
+    // instead of empty is refused 403 grant_invalid.
+    const withEmptyFloors = (g: Record<string, unknown>) => {
+      (g.streams as any[])[0].required_fields = [];
+      (g.streams as any[]).push({
+        name: "top_tracks",
+        instance_ids: ["spotify-account-a"],
+        fields: ["id", "title"],
+        required_fields: [],
+      });
+    };
+    const control = issue();
+    rewriteGrantJson(control.grant.grant_id, withEmptyFloors);
+    expect(tokens.resolveToken(control.accessToken).active).toBe(true);
+
+    const absent = issue();
+    rewriteGrantJson(absent.grant.grant_id, (g) => {
+      withEmptyFloors(g);
+      delete (g.streams as any[])[1].required_fields;
+    });
+    const context = expectRefusedEverywhere(
+      absent.accessToken,
+      absent.refreshToken,
+    );
+    expect(context.inactiveReason).toBe("grant_invalid");
+    const error = mapInactiveToError(context);
+    expect([error.status, error.code]).toEqual([403, "grant_invalid"]);
+  });
 });
 
 describe("legacy:AS-21/persisted-reader-rejects-unsupported-shape", () => {
@@ -442,6 +474,30 @@ describe("legacy:AS-21/upgrade-requires-fresh-consent-for-unlinked-family", () =
     expect(again.ok).toBe(false);
     if (!again.ok) expect(again.failure.message).toMatch(/fresh consent/);
     expect(store.peekRefreshToken(refreshToken)?.linked).toBe(false);
+  });
+
+  it("refuses every bearer and refresh token of an unlinked family, and only a new authorization yields tokens", () => {
+    const first = issue();
+    const rotated = tokens.refresh({ refreshToken: first.refreshToken });
+    if (!rotated.ok) throw new Error("setup: refresh failed");
+    const bearers = [first.accessToken, rotated.issued.access_token];
+    const refreshTokens = [first.refreshToken, rotated.issued.refresh_token as string];
+    // As an older writer left the family: no access token names it.
+    directWrite("UPDATE pdpp_access_tokens SET family_id = NULL");
+    for (const bearer of bearers) {
+      expect(tokens.resolveToken(bearer).active).toBe(false);
+      expect(tokens.introspect(bearer)).toEqual({ active: false });
+    }
+    for (const refreshToken of refreshTokens) {
+      const refused = tokens.refresh({ refreshToken });
+      expect(refused.ok).toBe(false);
+      if (!refused.ok) expect(refused.failure.code).toBe("invalid_grant");
+    }
+    // A new authorization (fresh consent and code redemption) is the only path to a usable token.
+    const fresh = issue();
+    expect(tokens.resolveToken(fresh.accessToken).active).toBe(true);
+    expect(tokens.introspect(fresh.accessToken)).toMatchObject({ active: true });
+    expect(tokens.refresh({ refreshToken: fresh.refreshToken }).ok).toBe(true);
   });
 
   it("refuses a token whose family record does not exist", () => {

@@ -56,6 +56,7 @@ import {
   writeFile,
 } from "node:fs/promises";
 import { createRequire } from "node:module";
+import { readBuildIdentity } from "./build-identity.js";
 import { createHash, randomUUID } from "node:crypto";
 import { dirname, join } from "node:path";
 import { DataFileEnvelopeSchema } from "@opendatalabs/vana-sdk/browser";
@@ -509,6 +510,8 @@ async function bootstrapServer(
 ): Promise<ServerContext> {
   const logger = createLogger(config.logging);
   const startedAt = new Date();
+  // Which build this is, read once at start-up: embedded, else git, else none.
+  const buildIdentity = readBuildIdentity();
   const isEnclave = options?.profile === "enclave";
   // The host's own pool, closed at cleanup. An injected fetch belongs to its
   // caller.
@@ -2186,6 +2189,7 @@ async function bootstrapServer(
         : undefined,
     logger,
     version: pkg.version,
+    ...(buildIdentity ? { build: buildIdentity } : {}),
     startedAt,
     indexManager,
     hierarchyOptions,
