@@ -128,7 +128,17 @@ export function createVanaTarget(configPath: string, env: NodeJS.ProcessEnv = pr
   if (!stream) {
     throw new Error("The target configuration declares no stream.");
   }
-  const adapter = new VanaPsAdapter(config);
+  // A disposable server is not the one Account is configured for, so the JSON consent routes are told which server
+  // the owner means (the header the owner's browser sends); the measured server sends no such header.
+  const account =
+    env.PDPP_VANA_ACCOUNT_URL && env.PDPP_VANA_ACCOUNT_SESSION
+      ? {
+          origin: env.PDPP_VANA_ACCOUNT_URL,
+          sessionCookie: env.PDPP_VANA_ACCOUNT_SESSION,
+          ...(env.PDPP_VANA_DISPOSABLE_INSTANCE ? { personalServerOrigin: config.baseUrl } : {}),
+        }
+      : undefined;
+  const adapter = new VanaPsAdapter({ ...config, ...(account ? { account } : {}) });
   const resourceObservation = vanaResourceObservation(config.baseUrl);
   const { otherClientId, otherRedirectUri, identityClients } = raw as {
     otherClientId?: unknown;
@@ -163,16 +173,6 @@ export function createVanaTarget(configPath: string, env: NodeJS.ProcessEnv = pr
   const readSelectionDeclaration = declarationPath && basename(declarationPath) === "spotify.json"
     ? () => JSON.parse(readFileSync(join(dirname(declarationPath), "conformance-selection.json"), "utf8")) as unknown
     : undefined;
-  // A disposable server is not the one Account is configured for, so the JSON consent routes are told which server
-  // the owner means (the header the owner's browser sends); the measured server sends no such header.
-  const account =
-    accountOrigin && accountSession
-      ? {
-          origin: accountOrigin,
-          sessionCookie: accountSession,
-          ...(env.PDPP_VANA_DISPOSABLE_INSTANCE ? { personalServerOrigin: config.baseUrl } : {}),
-        }
-      : undefined;
   // The Personal Server build this run pinned (run.sh subject-pins.json), or none.
   const declaredBuild = declaredBuildFrom(env.PDPP_VANA_SUBJECT_PINS);
   // The signed subject run.sh matched to this run's pins (run.sh, --statements-dir), or none.

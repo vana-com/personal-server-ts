@@ -80,6 +80,13 @@ export interface VanaPsConfig {
   /** Single base URL: this deployment co-locates the AS and RS. */
   readonly baseUrl: string;
   /**
+   * Account in front of THIS server, when it has one: the measured server, or a disposable server Account fronts (then
+   * with the server's origin, sent as x-personal-server-origin). Under Account entry the owner's review and approval go
+   * to Account only for a server it fronts; a server with no Account in front (the lifecycle fixture's separate
+   * server) keeps its own consent routes, as a deployment without Account would.
+   */
+  readonly account?: { readonly origin: string; readonly sessionCookie: string; readonly personalServerOrigin?: string };
+  /**
    * Redeem authorization codes through the suite's own recording request, and keep each token response by its access
    * token (`tokenExchangeOf`), so the owner-lifecycle fixture can hand the suite the real exchange. Off for the main
    * server, whose exchanges stay as they are.
@@ -704,7 +711,7 @@ export class VanaPsAdapter implements TargetAdapter {
 
     // Account entry: the owner's review and approval go through Account's consent routes, which carry the review
     // digest the server checks and answer the server's refusal; else they go to the server's own routes.
-    const account = accountEntry();
+    const account = accountEntry() ? this.config.account : undefined;
     const decisionBase = account
       ? `${account.origin}/api/pdpp-consent/${encodeURIComponent(sessionId)}`
       : `${this.config.baseUrl}/pdpp/v1/authorize/${encodeURIComponent(sessionId)}`;
