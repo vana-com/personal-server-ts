@@ -177,6 +177,8 @@ describe("createApp: PDPP routes are reachable through the real app", () => {
       "/.well-known/oauth-authorization-server",
       "/.well-known/no-such-document",
       "/pdpp/v1/.well-known/oauth-authorization-server",
+      "/.well-known",
+      "/pdpp/v1/.well-known",
     ]) {
       for (const init of [
         undefined,

@@ -463,6 +463,8 @@ describe("PDPP integrated journey (real AS + real RS in one app)", () => {
       "/.well-known/oauth-protected-resource",
       "/.well-known/oauth-authorization-server/pdpp/v1",
       "/pdpp/v1/.well-known/oauth-authorization-server",
+      "/.well-known",
+      "/pdpp/v1/.well-known",
     ]) {
       for (const init of [
         undefined,

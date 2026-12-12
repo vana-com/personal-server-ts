@@ -479,6 +479,8 @@ function decisionResponse(decision: ModeDecision): Response {
 // The mode routes take small bodies, as on the Node server: at most 16 KiB
 // (413 above it, sized or chunked), a flat object of at most 8 plain values,
 // and an owner of at most 100 characters (400 otherwise).
+/** The discovery addresses, with or without a trailing segment: /.well-known and the path-first /pdpp/v1/.well-known. */
+const DISCOVERY_PATH = /^(?:\/pdpp\/v1)?\/\.well-known(?:\/|$)/;
 const MODE_BODY_MAX_BYTES = 16 * 1024;
 const MODE_BODY_MAX_KEYS = 8;
 const MODE_OWNER_MAX_LENGTH = 100;
@@ -2052,10 +2054,7 @@ export function createPsLiteRuntime(
       // applied to every discovery reply here, in one place: /.well-known and
       // the authorization server's path-first /pdpp/v1/.well-known.
       const { pathname } = new URL(request.url);
-      return pathname.startsWith("/.well-known/") ||
-        pathname.startsWith("/pdpp/v1/.well-known/")
-        ? withRequestId(response)
-        : response;
+      return DISCOVERY_PATH.test(pathname) ? withRequestId(response) : response;
     },
   };
   return runtime;

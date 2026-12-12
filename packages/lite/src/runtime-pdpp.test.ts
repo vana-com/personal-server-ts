@@ -729,6 +729,8 @@ describe("PDPP Core on PS Lite", () => {
         "/.well-known/oauth-authorization-server",
         `/.well-known/oauth-authorization-server${AS}`,
         `${AS}/.well-known/oauth-authorization-server`,
+        "/.well-known",
+        `${AS}/.well-known`,
       ]) {
         for (const init of [undefined, preflight]) {
           const res = await call(path, init);
