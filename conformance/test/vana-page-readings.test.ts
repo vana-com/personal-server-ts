@@ -39,3 +39,13 @@ test("a recorded reading is found only for the exact section text, and a self-di
   assert.deepEqual(semanticReviewOf(html, "Fixture Reader", readings), { claimRegister: "separate" });
   assert.equal(semanticReviewOf(html.replace("A promise.", "Another."), "Fixture Reader", readings), undefined);
 });
+
+test("a policy-register reading is looked up on the policy section alone (Core 1069)", () => {
+  const html = `${page("Fixture Reader", "selection:0xabcdef0123456789", "A promise.")}<section data-category="policy"><h2>Policy</h2><p>Purpose: personalization</p></section>`;
+  const subject = readingSubject("policy-register", html, "Fixture Reader") as string;
+  assert.match(subject, /\npolicy: Policy Purpose: personalization$/u);
+  const readings = [entry("policy-register", subject, "separate")];
+  assert.deepEqual(semanticReviewOf(html, "Fixture Reader", readings), { policyRegister: "separate" });
+  assert.equal(semanticReviewOf(html.replace("personalization", "analytics"), "Fixture Reader", readings), undefined);
+  assert.equal(readingSubject("policy-register", page("Fixture Reader", "0x1", "A promise.")), undefined);
+});
