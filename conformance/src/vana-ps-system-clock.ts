@@ -15,6 +15,9 @@ const run = promisify(execFile);
  */
 export const SYSTEM_CLOCK_CONTROL_MARKER = "/etc/pdpp-conformance/system-clock-control";
 
+/** Longer than the one second Node keeps a cached Date header string. */
+const DATE_HEADER_REFRESH_MS = 1_500;
+
 /** How far the system clock is behind real time now, summed over every set-back the kit made. */
 let behindMs = 0;
 
@@ -35,6 +38,9 @@ export function systemClockControl(baseUrl: string): NonNullable<OwnerLifecycleF
       await run("sudo", ["-n", "timedatectl", "set-ntp", "false"]);
       await setSystemClock(Date.now() - milliseconds);
       behindMs += milliseconds;
+      // Node's HTTP server reuses its Date header string for up to a second (a monotonic timer refreshes it), so the
+      // first answer after the step still shows the old time. Wait past that refresh before anything is sampled.
+      await new Promise((resolve) => setTimeout(resolve, DATE_HEADER_REFRESH_MS));
     },
     sample: async () => {
       const answer = await fetch(`${baseUrl}/.well-known/oauth-authorization-server/pdpp/v1`);
