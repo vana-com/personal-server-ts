@@ -343,6 +343,30 @@
         "Vana does not verify these statements."
       ],
       "reasoning": "Same page text with the page's own requester name masked instead; the reading covers both. The extra voluntary promises stay inside the attributed, disclaimed claims block, and prior grants are headed separately, leaving identity, declarations and claims apart."
+    },
+    {
+      "kind": "policy-register",
+      "textSha256": "b73dbcd421540fd07095ce4ee60bf4e15be91e9cf4a7b060e38de50ab49e5e9f",
+      "reading": "separate",
+      "reader": "independent reader, separate from the kit (not the kit's author or code): conf-pageread-as7a-policy-1212",
+      "readAt": "2026-12-12T06:43:00Z",
+      "quoted": [
+        "What this app declares",
+        "These are the policy terms the app declared for this request."
+      ],
+      "reasoning": "The policy is in its own category, headed and closed as the app's declarations, with no language presenting purpose, retention or sharing as limits Vana or the Personal Server enforces."
+    },
+    {
+      "kind": "policy-register",
+      "textSha256": "a4e45faafee5ce5f37fa0524549674a2a68a55011625760ce3e2868af7af25a7",
+      "reading": "separate",
+      "reader": "independent reader, separate from the kit (not the kit's author or code): conf-pageread-as7a-policy-1212",
+      "readAt": "2026-12-12T06:43:00Z",
+      "quoted": [
+        "What this app declares",
+        "These are the policy terms the app declared for this request."
+      ],
+      "reasoning": "The same policy text is attributed to the app in its own policy category; the extra existing-grants category does not merge it with enforced terms, and nothing presents it as protocol-enforced."
     }
   ]
 }
