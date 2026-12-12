@@ -146,6 +146,7 @@ rc=0
   # statement against the --subject file it is given and cannot see the build, so a statement signed for another build is
   # dropped here, before the suite sees it, and the run says so.
   use_statements=$statements
+  unset PDPP_VANA_SUBJECT
   if node "$conformance/scripts/subject-pins.mjs" --personal-server "$(dirname "$PDPP_VANA_ROLE_MANIFEST")" \
     --account "$account" --kit "$conformance" --pics "$out/pics.yaml" --out "$out/subject-pins.json" >&2; then
     # The suite compares the Personal Server build pinned here to the build the answering server reports.
@@ -154,6 +155,9 @@ rc=0
       printf 'WARNING: the statements in %s were signed for another build or configuration; this run does not screen them. Run sign-statements.sh again.\n' "$statements" | tee "$out/statements-void.txt" >&2
       use_statements=
     fi
+    # The suite records the digest of the subject the adapter states and screens statements only against it, so the
+    # adapter states the signed subject, now checked equal to this run's pins (src/vana-ps-subject.ts).
+    [[ -z "$use_statements" ]] || export PDPP_VANA_SUBJECT=$statements/subject.json
   else
     printf 'WARNING: no subject-pins.json for this run: statements cannot be signed for it, and none is screened.\n' >&2
     use_statements=
