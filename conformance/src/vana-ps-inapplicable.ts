@@ -25,7 +25,7 @@ type Evidence = DeclaredInapplicability["evidence"];
  * applies them only to a build with this exact tree, so a change under `packages/` turns them off and a commit that
  * changes only the conformance kit does not.
  */
-export const INAPPLICABILITY_EVIDENCE_PACKAGES_TREE = "3ab8345ff959e17ea3ec331ae48177c493a1bcdf";
+export const INAPPLICABILITY_EVIDENCE_PACKAGES_TREE = "4e020c514c900128d07229f8fff1f39f73b4bf22";
 
 const PS = `personal-server-ts packages tree ${INAPPLICABILITY_EVIDENCE_PACKAGES_TREE.slice(0, 12)}`;
 
@@ -227,7 +227,7 @@ export const STATIC_ROW_ABSENCES: readonly StaticRowAbsence[] = [
  * moves the pin: the rows that still hold keep their force on the new tree, and these stay out of the run until a person
  * re-reads the changed file, fixes the row and removes its id here. One stale row must not switch off the others.
  */
-export const HELD_BACK_ROW_IDS: readonly string[] = [];
+export const HELD_BACK_ROW_IDS: readonly string[] = ["RS-18c","RS-18d"];
 
 /** The rows apply only to a build whose `packages/` tree is the one they cite; see `PDPP_VANA_TARGET_PACKAGES_TREE`. */
 export function vanaInapplicableFor(builtPackagesTree: string | undefined): readonly DeclaredInapplicability[] {
