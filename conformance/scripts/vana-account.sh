@@ -260,15 +260,65 @@ cmd_env() {
   printf 'export PDPP_VANA_GATEWAY_ORIGINS_FILE=%q\n' "$STATE_DIR/gateway-origins"
 }
 
+stop_group() {
+  python3 -I - "$1" <<'PYTHON'
+import os
+from pathlib import Path
+import signal
+import sys
+import time
+
+group = int(sys.argv[1])
+if group <= 1:
+    sys.exit(1)
+
+def alive():
+    for path in Path("/proc").glob("[0-9]*/stat"):
+        try:
+            fields = path.read_text().rsplit(")", 1)[1].split()
+        except (FileNotFoundError, ProcessLookupError, PermissionError):
+            continue
+        state, _, pgrp = fields[:3]
+        if int(pgrp) == group and state not in ("Z", "X"):
+            return True
+    return False
+
+for sig, seconds in ((signal.SIGTERM, 4), (signal.SIGKILL, 2)):
+    if not alive():
+        sys.exit(0)
+    try:
+        os.killpg(group, sig)
+    except ProcessLookupError:
+        sys.exit(0)
+    end = time.monotonic() + seconds
+    while alive() and time.monotonic() < end:
+        time.sleep(0.05)
+sys.exit(1 if alive() else 0)
+PYTHON
+}
+
 cmd_stop() {
   # Each leads its own process group (setsid); only groups this script started are touched.
-  local name
+  local name pid container rc=0
   for name in next gateway; do
     if [ -s "$STATE_DIR/$name.pid" ]; then
-      kill -- "-$(cat "$STATE_DIR/$name.pid")" 2>/dev/null || true
-      rm -f "$STATE_DIR/$name.pid"
+      pid="$(cat "$STATE_DIR/$name.pid")"
+      if [[ "$pid" =~ ^[1-9][0-9]*$ ]] && stop_group "$pid"; then
+        unlink "$STATE_DIR/$name.pid"
+      else
+        log "could not confirm that the $name process group stopped"
+        rc=1
+      fi
     fi
   done
+  if ! container="$(docker container ls --all --filter "name=^/${CONTAINER}$" --format '{{.ID}}')"; then
+    log "could not check whether the Account database container exists"
+    rc=1
+  elif [ -n "$container" ] && ! docker rm -f "$CONTAINER" >/dev/null; then
+    log "could not remove the Account database container"
+    rc=1
+  fi
+  (( rc == 0 )) || return "$rc"
   # The slot's directory holds copies, one link (node_modules) and its own .next; rm -rf removes a link, not its target.
   if [ -n "$SLOT" ] && [ -n "${PDPP_VANA_ACCOUNT_CHECKOUT:-}" ] && [ -d "$PDPP_VANA_ACCOUNT_CHECKOUT/apps/account-slot-$SLOT" ]; then
     rm -rf "$PDPP_VANA_ACCOUNT_CHECKOUT/apps/account-slot-$SLOT"
@@ -276,7 +326,6 @@ cmd_stop() {
   if [ -n "$SLOT" ] && [ -n "${PDPP_VANA_ACCOUNT_NEXT_DIR:-}" ]; then
     rm -rf "${PDPP_VANA_ACCOUNT_NEXT_DIR:?}/pdpp-account-next-$SLOT"
   fi
-  docker rm -f "$CONTAINER" >/dev/null 2>&1 || true
   rm -f "$STATE_DIR/session-token" "$STATE_DIR/gateway-origins"
   log "stopped"
 }

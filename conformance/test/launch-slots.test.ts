@@ -196,3 +196,33 @@ test("parallel slots keep different launch records and prepare a cold Account ca
     f.cleanup();
   }
 });
+
+test("Account stop reports an inaccessible or unremovable database and can retry", () => {
+  const scratch = mkdtempSync(join(tmpdir(), "account-stop-test-"));
+  try {
+    const state = join(scratch, "account-state");
+    mkdirSync(state);
+    const docker = join(scratch, "docker");
+    writeFileSync(docker, `#!/bin/bash
+case "$1 $2" in
+  "container ls")
+    [[ "$FAIL_DOCKER" != list ]] || exit 3
+    [[ "$FAIL_DOCKER" == absent ]] || printf 'owned-fixture\\n'
+    ;;
+  *)
+    [[ "$FAIL_DOCKER" != remove ]] || exit 4
+    ;;
+esac
+`, { mode: 0o755 });
+    const launcher = join(conformance, "scripts", "vana-account.sh");
+    const stop = (failure: string) => spawnSync("bash", [launcher, "stop"], {
+      encoding: "utf8",
+      env: { ...cleanEnv(scratch), PATH: `${scratch}:${process.env.PATH}`, PDPP_VANA_ACCOUNT_STATE_DIR: state, FAIL_DOCKER: failure },
+    });
+    assert.notEqual(stop("list").status, 0);
+    assert.notEqual(stop("remove").status, 0);
+    assert.equal(stop("absent").status, 0);
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
+  }
+});
