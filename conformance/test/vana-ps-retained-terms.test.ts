@@ -75,3 +75,12 @@ test("retained terms carry the claims, requester display and display labels the 
   assert.equal(bare.clientDisplay, undefined);
   assert.equal(bare.declarationLabel, undefined);
 });
+
+test("a stream the stored record keeps no floor for states none, never an empty one", () => {
+  const approved = servedApprovedTerms(review, "digest-1");
+  assert.ok(approved);
+  const stored = { review_digest: "digest-1", streams: [{ name: "notes" }, { name: "moments", required_fields: [] }] };
+  const kept = retainedTermsOf(stored, "digest-1", approved) as { streams: Record<string, unknown>[] };
+  assert.equal(Object.hasOwn(kept.streams[0] ?? {}, "required_fields"), false);
+  assert.deepEqual(kept.streams[1]?.required_fields, []);
+});

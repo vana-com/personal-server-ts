@@ -383,3 +383,20 @@ it("reads a kept stream's fields from the review's statement when the page shows
   const repeated = row("pdpp-stream-row-items", [{ id: "pdpp-stream-fields-items", text: "Fields: id, id" }]);
   assert.equal(readOwnerScope({ querySelectorAll: () => [repeated] }), null);
 });
+
+it("the shown declaration label and floor come from the page alone, never from the review model's copy", () => {
+  const withModel = model({
+    declarationLabel: { member: "display.name", language: "FR", text: "Bibliothèque de test" },
+    streams: [{ name: "notes", fields: ["id", "title"], instance_ids: [], required_fields: ["id"] }] as AuthorizationReviewTerms["streams"],
+  });
+  // The page shows the same text without a lang: the model's language is not borrowed for it.
+  const bare = termsFromPage(withModel, observed({ sourceName: { direction: "auto", language: null, text: "Bibliothèque de test" } }));
+  assert.equal(bare.terms.declarationLabel?.language, null);
+  // The page renders no field list: the shown stream states no floor, where the model's list would have been copied.
+  assert.equal(Object.hasOwn(bare.terms.streams[0] ?? {}, "required_fields"), false);
+  // The page ticks and locks `id` in its field list: that, and only that, is the shown floor.
+  const locked = termsFromPage(withModel, observed({ requiredFields: { notes: ["id", "title"] } }));
+  assert.deepEqual(locked.terms.streams[0]?.required_fields, ["id", "title"]);
+  // A rendered list with no locked field is an observed empty floor.
+  assert.deepEqual(termsFromPage(withModel, observed({ requiredFields: { notes: [] } })).terms.streams[0]?.required_fields, []);
+});

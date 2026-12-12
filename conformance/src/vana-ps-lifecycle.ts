@@ -598,6 +598,12 @@ function fixtureFor(
     metadataUrl: `${process.baseUrl}/.well-known/oauth-authorization-server/pdpp/v1`,
     registeredRedirectUri: process.redirectUri,
     ordinaryDetail: detail,
+    // The product's own answer to a request for a package: one authorization naming two grant details, made through the
+    // same authorize route as an ordinary grant. The decoded reply is what the suite reads; nothing is declared here.
+    packageRequestReply: async () => {
+      const reply = await authorizeResponse([detail, detail]);
+      return { url: `${process.baseUrl}/pdpp/v1/authorize`, status: reply.status, body: reply.json };
+    },
     now: Date.now,
     // The product runs on its real clock and is never moved. A case whose instants start after this fixture opened
     // (a real-time case, T0 = its own start) waits in wall-clock time until the instant, capped per case. Any other

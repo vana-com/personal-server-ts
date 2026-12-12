@@ -54,6 +54,8 @@ export interface PageObservation {
   readonly timeExplanations: Readonly<Record<string, string>>;
   /** The label the page shows on each stream row of the choice step ("Optional" or "Required"), by stream. Absent when shown on no row. */
   readonly streamNecessity?: Readonly<Record<string, string>>;
+  /** The fields the page ticks and locks in each stream's field list (the floor), by stream. A stream whose list the page does not render is absent. */
+  readonly requiredFields?: Readonly<Record<string, readonly string[]>>;
   /** The trust badge: its state and its text. */
   readonly trust: { readonly state: string | null; readonly text: string | null };
 }
@@ -199,12 +201,21 @@ export function termsFromPage(
   if (modelPurposeCode !== undefined && observed.purpose.code !== modelPurposeCode) {
     differences.push("purpose code on the page differs from the review model");
   }
+  if (modelLabel !== undefined && observed.sourceName && observed.sourceName.text !== modelLabel.text) {
+    differences.push(`declaration name: page "${observed.sourceName.text}", review model "${modelLabel.text}"`);
+  }
   const statements = disclosureStatements(observed);
   const timeTexts = Object.values(observed.timeExplanations);
   return {
     differences,
     terms: {
       ...review,
+      // The floor is what the page ticks and locks in a stream's field list; a stream whose list the page does not
+      // render states none (the model's own list is the artifact's, not what the owner was shown).
+      streams: review.streams.map(({ required_fields: _model, ...row }) => {
+        const locked = observed.requiredFields?.[row.name];
+        return (locked === undefined ? row : { ...row, required_fields: [...locked] }) as (typeof review.streams)[number];
+      }),
       accessMode: mode ?? review.accessMode,
       requesterLabel,
       ...(observed.requesterMonogram === undefined ? {} : { requesterMonogram: observed.requesterMonogram }),
@@ -217,10 +228,8 @@ export function termsFromPage(
         ? {
             declarationLabel: {
               member: "display.name",
-              language:
-                observed.sourceName.language ||
-                (modelLabel?.text === observed.sourceName.text ? modelLabel.language : null) ||
-                null,
+              // Only the page's own `lang` counts: a language the review model attributed to the same text is the model's, not the page's.
+              language: observed.sourceName.language || null,
               text: observed.sourceName.text,
             },
           }

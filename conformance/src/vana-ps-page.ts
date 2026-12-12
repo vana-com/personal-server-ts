@@ -272,7 +272,7 @@ export interface PageReview {
    * What the page showed of each stream's wording, and the review the page held, before the owner made any choice on it:
    * the earlier step of a choice. Absent when the page could not be read before the choice.
    */
-  readonly preview?: { readonly review: Json; readonly streams: readonly StreamWording[] } | undefined;
+  readonly preview?: { readonly review: Json; readonly streams: readonly StreamWording[]; readonly html?: string } | undefined;
   /** Every place the page shows authored text, read in the page (src/vana-ps-render.ts). */
   readonly render: PageRender;
   readonly record: PageReviewRecord;
@@ -559,6 +559,16 @@ function observeInPage(): PageObservation {
       timeExplanations[stream] = `${held} ${sentence}`;
     }
   }
+  // The fields the page ticks and locks (disabled and checked) in each stream's field list: the floor the owner cannot
+  // remove. A stream whose field list the page does not render is left out, never read as an empty floor.
+  const requiredFields: Record<string, string[]> = {};
+  for (const container of document.querySelectorAll('[data-testid^="pdpp-fields-"]')) {
+    const stream = (container.getAttribute("data-testid") ?? "").slice("pdpp-fields-".length);
+    const prefix = `pdpp-field-${stream}-`;
+    requiredFields[stream] = [...container.querySelectorAll(`input[data-testid^="${prefix}"]`)]
+      .filter((input) => input.disabled && input.checked)
+      .map((input) => (input.getAttribute("data-testid") ?? "").slice(prefix.length));
+  }
   const envelopeByStream: Record<string, string> = {};
   for (const element of document.querySelectorAll('[data-testid^="pdpp-stream-envelope-"]')) {
     const id = element.getAttribute("data-testid") ?? "";
@@ -588,6 +598,7 @@ function observeInPage(): PageObservation {
         : null;
     })(),
     streamNecessity,
+    requiredFields,
     timeExplanations,
     trust: { state: trust?.getAttribute("data-trust") ?? null, text: text(trust) },
   };
@@ -1067,6 +1078,8 @@ export class OwnerPage {
     }
     // The earlier step of the owner's choice: the stream wording on screen, and the review behind it, before any choice is made.
     const previewStreams = await page.evaluate(readStreamWording, undefined).catch(() => null);
+    // The same step as the owner's page rendered it, captured whole before any choice is applied.
+    const previewHtml = await page.evaluate(visibleHtmlInPage, undefined).catch(() => undefined);
     const previewReview = envelope;
     const fetchedBefore = reviewFetches;
     const locked: Omit<LockedField, "page">[] = [];
@@ -1297,7 +1310,7 @@ export class OwnerPage {
         html,
         assets,
         observed,
-        ...(previewStreams && previewReview ? { preview: { review: previewReview, streams: previewStreams } } : {}),
+        ...(previewStreams && previewReview ? { preview: { review: previewReview, streams: previewStreams, ...(previewHtml ? { html: previewHtml } : {}) } } : {}),
         render,
         record: { alert, controls, path: "page", seq, session },
         session,

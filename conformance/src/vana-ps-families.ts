@@ -513,11 +513,12 @@ export function retainedTermsOf(evidence: Json, approvedDigest: string, approved
   const streams = rows(approved.streams).map(object).map((row) => {
     const kept = stored.find((entry) => entry.name === row.name);
     const window = object(kept?.time_window);
-    const { time_constraint, ...rest } = row;
+    const { time_constraint, required_fields: _approvedFloor, ...rest } = row;
     const reviewed = object(time_constraint);
     return {
       ...rest,
-      required_fields: rows(kept?.required_fields).map(String),
+      // The floor the record itself stored; one it did not store is absent, never an empty list.
+      ...(Array.isArray(kept?.required_fields) ? { required_fields: rows(kept?.required_fields).map(String) } : {}),
       ...(Object.keys(reviewed).length > 0 && (window.since !== undefined || window.until !== undefined)
         ? {
             time_constraint: {
@@ -604,7 +605,8 @@ export function vanaReviewTerms(review: Json): AuthorizationReviewTerms {
         name,
         fields: rows(stream.fields).map(String),
         instance_ids: rows(stream.instance_ids).map(String),
-        required_fields: rows(stream.required_fields).map(String),
+        // A floor the served review does not state is absent, never an empty list.
+        ...(Array.isArray(stream.required_fields) ? { required_fields: rows(stream.required_fields).map(String) } : {}),
         ...(Array.isArray(stream.resources) ? { resources: stream.resources.map(String) } : {}),
         ...(text(stream.sort_field) ? { sort_field: String(stream.sort_field) } : {}),
         ...(field && type
@@ -618,7 +620,7 @@ export function vanaReviewTerms(review: Json): AuthorizationReviewTerms {
             }
           : {}),
       };
-    }),
+    }) as unknown as AuthorizationReviewTerms["streams"],
     ...chosenDeclarationLabel(review),
     ...(text(requester.client_id) ? { clientId: String(requester.client_id) } : {}),
     // The requester metadata the AS resolved and the claims it bound, as the review model carries them.
@@ -858,7 +860,7 @@ function modelFacts(terms: AuthorizationReviewTerms): Json {
       name,
       fields: [...fields].sort(),
       instance_ids: [...instance_ids].sort(),
-      required_fields: [...required_fields].sort(),
+      required_fields: required_fields === undefined ? undefined : [...required_fields].sort(),
     })),
   };
 }
@@ -1055,7 +1057,7 @@ function ownerReviewOrReturn(
       ...(shownByPage.preview
         ? {
             earlierSteps: earlierDeclarationLabels(shownByPage.preview.streams, object(shownByPage.preview.review.review ?? shownByPage.preview.review.recovery)).map(
-              (label) => ({ label, affectedChoice: choice !== undefined })
+              (label) => ({ label, affectedChoice: choice !== undefined, ...(shownByPage.preview?.html ? { page: shownByPage.preview.html } : {}) })
             ),
             retainedDisplay: async () => {
               const grantId = shownByPage.completedGrantId;
@@ -1770,8 +1772,8 @@ const sameFields = (wanted: readonly string[], shown: readonly string[]) =>
  * the locked ones ticked: the owner cannot remove them and the case did not ask for them. `keepsRequired` is false for a
  * case that decides what a locked control means (`chooseOrLocked`), which must still be told about the lock.
  */
-function wantedWithFloor(wanted: readonly string[], required: readonly string[], keepsRequired: boolean): readonly string[] {
-  return keepsRequired ? [...new Set([...wanted, ...required])] : wanted;
+function wantedWithFloor(wanted: readonly string[], required: readonly string[] | undefined, keepsRequired: boolean): readonly string[] {
+  return keepsRequired ? [...new Set([...wanted, ...(required ?? [])])] : wanted;
 }
 
 function choiceIsReview(choice: OwnerSelection, shown: AuthorizationReviewTerms, keepsRequired = false): boolean {
@@ -2153,6 +2155,25 @@ export function vanaSelectionFixture(
                   const issuedGrantId = (tokenBody as { authorization_details?: { grant?: { grant_id?: unknown } }[] } | undefined)?.authorization_details?.[0]?.grant?.grant_id;
                   const approvedDigest = approvedByPage?.digest ?? review.revision;
                   const approvedTerms = tokenOutcome.status === 200 ? servedApprovedTerms(approvedByPage?.served ?? servedReviews.get(review) ?? {}, approvedDigest) : undefined;
+                  // On a page review the artifact members the page also shows (the declaration name's label and each stream's
+                  // floor) are taken from the review the server served for the approved digest, not from what the page
+                  // showed, so the shown and bound surfaces stay two independent reads.
+                  const servedApproved = approvedTerms ? (approvedByPage?.served ?? servedReviews.get(review)) : undefined;
+                  const boundArtifact = (out as { artifact?: AuthorizationReviewTerms }).artifact;
+                  if (servedApproved && boundArtifact) {
+                    const bound = vanaReviewTerms(servedApproved);
+                    const { declarationLabel: _page, ...withoutLabel } = boundArtifact;
+                    Object.assign(out, {
+                      artifact: {
+                        ...withoutLabel,
+                        ...(bound.declarationLabel ? { declarationLabel: bound.declarationLabel } : {}),
+                        streams: boundArtifact.streams.map(({ required_fields: _own, ...row }) => {
+                          const floor = bound.streams.find((entry) => entry.name === row.name)?.required_fields;
+                          return (floor === undefined ? row : { ...row, required_fields: floor }) as AuthorizationReviewTerms["streams"][number];
+                        }),
+                      },
+                    });
+                  }
                   if (approvedTerms) {
                     if (!("artifact" in out)) Object.assign(out, { artifact: approvedTerms });
                     if (!("revision" in out)) Object.assign(out, { revision: approvedTerms });
