@@ -793,9 +793,14 @@ export class PdppTokenService {
         return { ok: true, endedGrants: [], dispositionRecorded: false };
       grantId = refresh.grantId;
       credential = "refresh_token";
+      // A family without persisted bearer linkage is refused at refresh and
+      // needs fresh consent (spec-core L1477, AS item 21); its token is not
+      // current client authentication either, so it ends the grant but
+      // records no disposition.
       current =
         !refresh.superseded &&
         !refresh.familyRevoked &&
+        this.store.peekRefreshToken(input.token)?.linked === true &&
         grantInactiveReason(this.store, stored, now) === null;
       break;
     }
