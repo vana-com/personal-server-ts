@@ -140,6 +140,32 @@ test("floor-not-granted adds a required field the stream does not grant, sealed 
   assert.equal(read("SELECT integrity FROM pdpp_grant_integrity").length, 1);
 });
 
+test("the four malformed or absent floors are sealed in the stored grant of the named stream and read back", async () => {
+  const cases = [
+    ["floor-not-array", undefined, "id"],
+    ["floor-absent", undefined, undefined],
+    ["floor-non-string", "notes", ["id", 1]],
+    ["floor-duplicate", "notes", ["id", "id"]],
+  ] as const;
+  for (const [change, selector, floor] of cases) {
+    const { observe, log, read } = await throwaway();
+    await vanaResourceIntrospection("http://ps.test", "client", server([activeClient]).http, owner, observe).answer("t", change, selector);
+    assert.deepEqual(log, ["stop", "start"], change);
+    const stream = JSON.parse(read<{ grant_json: string }>("SELECT grant_json FROM pdpp_grants")[0]?.grant_json ?? "{}").streams[0];
+    assert.deepEqual(stream.required_fields, floor, change);
+    assert.equal("required_fields" in stream, floor !== undefined, change);
+    assert.deepEqual(stream.fields, ["id", "title"], change);
+    assert.equal(read("SELECT integrity FROM pdpp_grant_integrity").length, 1, change);
+  }
+  // A named stream the grant does not hold is not read back as changed, so the case is not run.
+  const { observe } = await throwaway();
+  await assert.rejects(
+    async () =>
+      await vanaResourceIntrospection("http://ps.test", "client", server([activeClient]).http, owner, observe).answer("t", "floor-duplicate", "other"),
+    /did not read back/
+  );
+});
+
 test("grant-major gives the stored grant the named major, or 9000.1.0 when none is named", async () => {
   for (const [selector, version] of [[undefined, "9000.1.0"], ["7.0.0", "7.0.0"]] as const) {
     const { observe, read } = await throwaway();
@@ -164,7 +190,7 @@ test("a stored change stops with the member named when the server is not a throw
 
 test("a change this server cannot make in its stored state still stops with the member named", async () => {
   const { observe, log } = await throwaway();
-  for (const change of ["floor-absent", "floor-not-array", "binding-missing", "grant-absent"] as const) {
+  for (const change of ["binding-missing", "binding-conflict", "grant-absent"] as const) {
     await assert.rejects(
       async () => await vanaResourceIntrospection("http://ps.test", "client", server([activeClient]).http, owner, observe).answer("t", change),
       stoppedWith(`control:resources.introspection.answer.${change}`)
