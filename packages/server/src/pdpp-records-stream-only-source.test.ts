@@ -6,6 +6,7 @@ import { testStampClock } from "../../core/src/test-utils/stamp-clock.js";
  * `GET /v1/streams/:stream/records?source=`. The stream-sync database is the
  * only store, so what it holds is readable whichever device collected it.
  */
+import Database from "better-sqlite3";
 import { createHash } from "node:crypto";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -22,6 +23,7 @@ import {
   registerTestConnection,
 } from "./pdpp/test-connections.js";
 import { createServer, type ServerContext } from "./bootstrap.js";
+import { createSqliteRecordStore } from "./storage/pdpp-records-sqlite-store.js";
 
 const ABC = (connector: string) => ({ [connector]: ["a", "b", "c"] });
 const CONFIGURED = "https://example.test/fixture-source";
@@ -633,7 +635,105 @@ describe("a registered connection outranks held data for the same source", () =>
     const { body } = await introspect(context, access_token, access_token);
     expect(body.active).toBe(true);
     expect(body.pdpp_instance_bindings).toEqual([]);
+  })
+  // What the owner deleted stays deleted when this device no longer
+  // configures the method: the held connector then resolves to its canonical
+  // source, not the one the deleted connections named.
+  it("does not resurrect deleted held data after a restart without the method", async () => {
+    const first = await boot(ABC("youtube-browser"), {
+      methods: ["youtube-browser"],
+      sourceOf: { "youtube-browser": "youtube" },
+    });
+    const owner = await registerTestConnection(
+      first.app,
+      first.devToken,
+      first.serverOwner!,
+      YOUTUBE,
+      "youtube-browser",
+    );
+    const connection = "conn_123e4567-e89b-42d3-a456-426614174000";
+    const registered = await first.app.request(
+      `/pdpp/connections/${connection}`,
+      {
+        method: "PUT",
+        headers: {
+          authorization: `Bearer ${owner}`,
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({
+          source_id: YOUTUBE,
+          method_id: "youtube-browser",
+          label: "Personal",
+        }),
+      },
+    );
+    expect(registered.status, await registered.clone().text()).toBe(200);
+    for (const instance of [
+      legacyTestConnectionId(first.serverOwner!, YOUTUBE),
+      connection,
+    ]) {
+      const deleted = await first.app.request(
+        `/pdpp/connections/${encodeURIComponent(instance)}`,
+        { method: "DELETE", headers: { authorization: `Bearer ${owner}` } },
+      );
+      expect(deleted.status, await deleted.clone().text()).toBe(200);
+    }
+    contexts.splice(contexts.indexOf(first), 1);
+    await first.cleanup();
+    const context = await boot({}, { session: first.session });
+    // The held connector now resolves to its canonical source. Its data was
+    // deleted, so no held instance serves it: the mint is refused as for a
+    // source no device has synced, and no token reads or binds it.
+    const again = await mint(context, "youtube-browser");
+    expect(again.status, await again.clone().text()).toBe(404);
   });
+
+  // Boot registers the legacy handle for a source with one method and no live
+  // connection. A connection the owner deleted that read that method's data
+  // is not brought back that way. The deleted connection is seeded through
+  // the store, as an earlier configuration with two methods for the source
+  // (where boot registers no legacy handle) or a replica leaves it; the
+  // connections route itself registers only under one active method.
+  it("does not register the legacy handle over a connection the owner deleted", async () => {
+    const first = await boot(ABC("youtube-browser"));
+    contexts.splice(contexts.indexOf(first), 1);
+    await first.cleanup();
+    const db = new Database(join(first.session.root, "index.db"));
+    try {
+      const store = createSqliteRecordStore(db);
+      const connection = "conn_123e4567-e89b-42d3-a456-426614174000";
+      store.registerConnection({
+        instance: connection,
+        sourceId: YOUTUBE,
+        method: "youtube-browser",
+        label: "Personal",
+      });
+      store.deleteConnection(connection);
+    } finally {
+      db.close();
+    }
+    const context = await boot(
+      {},
+      {
+        session: first.session,
+        methods: ["youtube-browser"],
+        sourceOf: { "youtube-browser": "youtube" },
+      },
+    );
+    const again = await mint(context, YOUTUBE);
+    expect(again.status, await again.clone().text()).toBe(200);
+    const { access_token } = (await again.json()) as { access_token: string };
+    const response = await read(
+      context,
+      access_token,
+      `?source=${encodeURIComponent(YOUTUBE)}`,
+    );
+    expect(response.status, await response.clone().text()).toBe(404);
+    const { body } = await introspect(context, access_token, access_token);
+    expect(body.active).toBe(true);
+    expect(body.pdpp_instance_bindings).toEqual([]);
+  });
+;
 ;
 ;
 });

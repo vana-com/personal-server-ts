@@ -270,6 +270,9 @@ export function registerLegacyDataConnections(options: {
     }
     const [method] = methods;
     if (!method || store.listConnections(sourceId).length > 0) continue;
+    // As in the account-one registration: never re-create what the owner
+    // deleted a connection over.
+    if (store.hasDeletedConnection(method)) continue;
 
     const instance = `${connector}:${subjectId}`;
     const binding = store.getInstanceBinding(instance);
@@ -386,6 +389,9 @@ export function createPdppRecordsDeps(
     const method = methods[0];
     if (!method) continue;
     if (store.listConnections(source.sourceId).length > 0) continue;
+    // A connection the owner deleted that read this method is not brought
+    // back by registering the legacy handle over the same data.
+    if (store.hasDeletedConnection(method)) continue;
     const binding = store.getInstanceBinding(instance);
     if (
       binding.deletedAt !== null ||
@@ -447,16 +453,19 @@ export function createPdppRecordsDeps(
   // only while that handle is unregistered, so a registered or deleted
   // connection is never read around. A registered connection reads the held
   // data of the connector its method names (see `connectionLink`), so once
-  // the owner deletes such a connection that data is not served again as held.
+  // the owner deletes such a connection, of whichever source and under
+  // whichever method configuration, that data is not served again as held.
   const heldSources = options.heldSources;
   const heldHandle = (connector: string) => `${connector}:${subjectId}`;
   const heldConnectorOf = (instance: string) =>
     heldSources?.connectors().find((c) => heldHandle(c) === instance);
   const heldServes = (connector: string) => {
     const binding = store.getInstanceBinding(heldHandle(connector));
-    if (binding.sourceId !== null || binding.deletedAt !== null) return false;
-    const sourceId = heldSourceIdOf(connector);
-    return !sourceId || !store.hasDeletedConnection(sourceId, connector);
+    return (
+      binding.sourceId === null &&
+      binding.deletedAt === null &&
+      !store.hasDeletedConnection(connector)
+    );
   };
 
   // The boot snapshots name the sources this RS serves, but they are not

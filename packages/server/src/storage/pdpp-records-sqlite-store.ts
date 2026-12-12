@@ -698,8 +698,8 @@ export function createSqliteRecordStore(
     label: string;
   }): PdppInstanceBinding;
   deleteConnection(instance: string): PdppInstanceBinding;
-  /** Whether the owner deleted a connection of `sourceId` that read `method`. */
-  hasDeletedConnection(sourceId: string, method: string): boolean;
+  /** Whether the owner deleted a connection, of any source, that read `method`. */
+  hasDeletedConnection(method: string): boolean;
   resetConnection(instance: string): PdppInstanceBinding;
   listHeldStreams(instance: string): string[];
   hasHeldSourceData(instance: string): boolean;
@@ -1511,13 +1511,13 @@ export function createSqliteRecordStore(
     );
   }
 
-  function hasDeletedConnection(sourceId: string, method: string): boolean {
+  function hasDeletedConnection(method: string): boolean {
     return (
       db
         .prepare(
-          "SELECT 1 FROM pdpp_instance_binding WHERE source_id = ? AND method = ? AND deleted_at IS NOT NULL LIMIT 1",
+          "SELECT 1 FROM pdpp_instance_binding WHERE method = ? AND deleted_at IS NOT NULL LIMIT 1",
         )
-        .get(sourceId, method) !== undefined
+        .get(method) !== undefined
     );
   }
 
