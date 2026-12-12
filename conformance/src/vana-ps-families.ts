@@ -351,15 +351,17 @@ const text = (value: unknown): string | undefined =>
  * The declaration name the server chose from a language map, with the language tag it chose: the review's own list of
  * chosen display values (`display_values`), which its digest covers. A flat name carries no tag and is left to the page.
  */
-function chosenDeclarationLabel(review: Json): Pick<AuthorizationReviewTerms, "declarationLabel"> {
+function chosenDeclarationLabel(review: Json): Pick<AuthorizationReviewTerms, "declarationLabel" | "declarationDisplayValues"> {
+  // Every display value the review states it chose, as its digest covers them (AS item 34).
+  const all = Array.isArray(review.display_values) ? { declarationDisplayValues: displayLabels(review.display_values) } : {};
   const row = rows(review.display_values)
     .map(object)
     .find((entry) => entry.id === "display.name");
   // Core 1411 binds a language tag only for a value chosen from a language map; a plain-string value is bound as which
   // value it is and the exact string, with no language (Core 858: the AS must not assume one).
   return row && text(row.value)
-    ? { declarationLabel: { member: "display.name", language: text(row.language) ? String(row.language) : null, text: String(row.value) } }
-    : {};
+    ? { ...all, declarationLabel: { member: "display.name", language: text(row.language) ? String(row.language) : null, text: String(row.value) } }
+    : all;
 }
 
 type RevisionTerms = NonNullable<Extract<OwnerSelectionResult, { readonly review: unknown }>["review"]["revision"]>;
@@ -515,7 +517,7 @@ function consentRecordOf(config: VanaFamilyConfig, http: Fetch, target: { readon
 export function retainedTermsOf(evidence: Json, approvedDigest: string, approved: RevisionTerms): RevisionTerms {
   if (evidence.review_digest !== approvedDigest) return { streams: [] };
   const own = membersTheRecordKeeps(evidence);
-  const { clientClaims: _claims, clientDisplay: _display, declarationLabel: _label, ...digestBound } = approved as Partial<AuthorizationReviewTerms> & RevisionTerms;
+  const { clientClaims: _claims, clientDisplay: _display, declarationLabel: _label, declarationDisplayValues: _values, ...digestBound } = approved as Partial<AuthorizationReviewTerms> & RevisionTerms;
   const stored = rows(evidence.streams).map(object);
   const streams = rows(approved.streams).map(object).map((row) => {
     const kept = stored.find((entry) => entry.name === row.name);
@@ -590,6 +592,7 @@ function membersTheRecordKeeps(evidence: Json): Partial<AuthorizationReviewTerms
     ...(Object.keys(object(client.display)).length > 0 ? { clientDisplay: object(client.display) } : {}),
     ...(text(client.display_name) ? { requesterLabel: String(client.display_name) } : {}),
     ...(name ? { declarationLabel: name } : {}),
+    ...(Array.isArray(displayed.display_values) ? { declarationDisplayValues: labels } : {}),
     ...(text(terms.id) && text(terms.version) ? { recipientTerms: { id: String(terms.id), version: String(terms.version) } } : {}),
   };
 }
@@ -902,10 +905,11 @@ export function assetTraceOf(review: Json, assets: ReviewAssets | undefined): Pi
  * filled from the page.
  */
 export function withServedMembers(artifact: AuthorizationReviewTerms, served: AuthorizationReviewTerms): AuthorizationReviewTerms {
-  const { declarationLabel: _page, ...withoutLabel } = artifact;
+  const { declarationLabel: _page, declarationDisplayValues: _pageValues, ...withoutLabel } = artifact;
   return {
     ...withoutLabel,
     ...(served.declarationLabel ? { declarationLabel: served.declarationLabel } : {}),
+    ...(served.declarationDisplayValues ? { declarationDisplayValues: served.declarationDisplayValues } : {}),
     streams: artifact.streams.map(({ required_fields: _own, ...row }) => {
       const floor = served.streams.find((entry) => entry.name === row.name)?.required_fields;
       return (floor === undefined ? row : { ...row, required_fields: floor }) as AuthorizationReviewTerms["streams"][number];

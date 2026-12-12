@@ -22,6 +22,8 @@ import type { AuthorizationReview } from "@pdpp/conformance-suite";
 //                                tokens, processing authority or positive assessments are issued for the affected grants meanwhile.
 //   declaration-text-beyond-name Core 2550 (AS-34c): the final review shows declaration-authored text other than the
 //                                source's display name (stream, field, preset or view labels and meanings).
+//   declaration-text-beyond-name-and-stream-label  Core 2550 (AS-34c): the final review shows declaration-authored text
+//                                other than the source's display name and the requested stream's display label.
 //   identity-policy-claims       Core 2520 (AS-7a): the final review keeps requester identity metadata, the client's
 //                                structured policy declarations and its claims apart from each other.
 export type PageReadingKind =
@@ -32,6 +34,7 @@ export type PageReadingKind =
   | "relative-time-label"
   | "history-unavailable-notice"
   | "declaration-text-beyond-name"
+  | "declaration-text-beyond-name-and-stream-label"
   | "identity-policy-claims";
 
 const VALUES = {
@@ -42,6 +45,7 @@ const VALUES = {
   "relative-time-label": ["verified-only", "unverified"],
   "history-unavailable-notice": ["complete", "incomplete"],
   "declaration-text-beyond-name": ["name-only", "more-shown"],
+  "declaration-text-beyond-name-and-stream-label": ["none", "more-shown"],
   "identity-policy-claims": ["distinct", "merged"],
 } as const satisfies Readonly<Record<PageReadingKind, readonly string[]>>;
 export type ReadingValue = (typeof VALUES)[PageReadingKind][number];
@@ -67,6 +71,7 @@ const SECTION_OF: Readonly<Record<PageReadingKind, string | null>> = {
   "relative-time-label": null,
   "history-unavailable-notice": null,
   "declaration-text-beyond-name": null,
+  "declaration-text-beyond-name-and-stream-label": null,
   "identity-policy-claims": null,
 };
 
@@ -170,13 +175,21 @@ export function semanticReviewOf(
     return value === "separate" || value === "enforcement" ? value : undefined;
   })();
   const declarationText = pageReadingOf("declaration-text-beyond-name", html, requesterLabel, readings) ?? undefined;
+  const declarationTextBeyondNameAndStreamLabel =
+    pageReadingOf("declaration-text-beyond-name-and-stream-label", html, requesterLabel, readings) ?? undefined;
   const identityPolicyClaims = pageReadingOf("identity-policy-claims", html, requesterLabel, readings) ?? undefined;
-  if ([register, container, policy, declarationText, identityPolicyClaims].every((value) => value === undefined)) return undefined;
+  if (
+    [register, container, policy, declarationText, declarationTextBeyondNameAndStreamLabel, identityPolicyClaims].every(
+      (value) => value === undefined
+    )
+  )
+    return undefined;
   return {
     ...(register === undefined ? {} : { claimRegister: register }),
     ...(container === undefined ? {} : { dataContainer: container }),
     ...(policy === undefined ? {} : { policyRegister: policy }),
     ...(declarationText === undefined ? {} : { declarationText }),
+    ...(declarationTextBeyondNameAndStreamLabel === undefined ? {} : { declarationTextBeyondNameAndStreamLabel }),
     ...(identityPolicyClaims === undefined ? {} : { identityPolicyClaims }),
   };
 }

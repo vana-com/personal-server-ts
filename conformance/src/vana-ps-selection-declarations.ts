@@ -31,7 +31,7 @@ const PRIVATE_VARIANT_DECLARATIONS: Readonly<Record<DeclarationState, string>> =
 };
 
 type Hooks = Pick<SelectionFixture, "publishNextDeclaration" | "declaredSourceKind">;
-type Controls = Required<Pick<AuthorizationControls, "publishNextDeclaration" | "setDeclarationLabel" | "setLocalizedDeclarationName">>;
+type Controls = Required<Pick<AuthorizationControls, "publishNextDeclaration" | "setDeclarationLabel" | "setLocalizedDeclarationName" | "setLocalizedStreamLabel">>;
 
 const NEXT_FIELD = "next_revision_field";
 
@@ -220,6 +220,23 @@ export function vanaSelectionDeclarationHooks(config: SelectionDeclarationConfig
           );
         }
         changed = true;
+      },
+      setLocalizedStreamLabel: async (labels, defaultLanguage, name) => {
+        const version = nextVersion("selection-stream-label");
+        // A plain name: within this revision only the stream label's chosen version differs between languages.
+        const display = { ...(object(current.display) ?? {}), name, default_language: defaultLanguage };
+        const next = mainStream({ ...current, declaration_version: version, display }, (stream) => ({
+          ...stream,
+          display: { ...(object(stream.display) ?? {}), label: { ...labels } },
+        }));
+        if (!(await publish(next))) {
+          throw stop.control(
+            "controls.setLocalizedStreamLabel",
+            "An operator-token POST /pdpp/declarations that the product answers 200 for a revision whose requested stream's display.label is a language map"
+          );
+        }
+        changed = true;
+        return { stream: FIXTURE.stream };
       },
       setDeclarationLabel: async (text) => {
         const version = nextVersion("selection-label");

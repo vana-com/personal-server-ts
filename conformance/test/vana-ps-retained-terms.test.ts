@@ -69,11 +69,17 @@ test("retained terms carry the claims, requester display and display labels the 
   assert.deepEqual(kept.clientDisplay, { name: "Stored Name", policy_uri: "https://a.example/p" });
   assert.deepEqual(kept.declarationLabel, { member: "display.name", language: "FR", text: "Bibliotheque" });
   assert.deepEqual(kept.recipientTerms, { id: "urn:terms", version: "v1" });
+  // AS item 34: every display value the record kept, read from the record, not the review.
+  assert.deepEqual(kept.declarationDisplayValues, [
+    { member: "display.name", language: "FR", text: "Bibliotheque" },
+    { member: "streams[notes].display.label", language: null, text: "Notes" },
+  ]);
   // A record that keeps no claims and no display leaves them unobserved instead of reusing the review's.
   const bare = retainedTermsOf({ review_digest: "digest-1" }, "digest-1", approved) as Record<string, unknown>;
   assert.equal(bare.clientClaims, undefined);
   assert.equal(bare.clientDisplay, undefined);
   assert.equal(bare.declarationLabel, undefined);
+  assert.equal(bare.declarationDisplayValues, undefined);
 });
 
 test("a stream the stored record keeps no floor for states none, never an empty one", () => {
@@ -100,10 +106,30 @@ test("an artifact takes the label and floor the served review states, and leaves
   } as never;
   const artifact = withServedMembers(fromPage, served) as unknown as { declarationLabel?: { language: string | null }; streams: { required_fields?: string[] }[] };
   assert.equal(artifact.declarationLabel?.language, "fr");
+  const values = withServedMembers(
+    { ...(fromPage as object), declarationDisplayValues: [{ member: "display.name", language: null, text: "page text" }] } as never,
+    { ...(served as object), declarationDisplayValues: [{ member: "streams[notes].display.label", language: "fr", text: "Notes servies" }] } as never
+  ) as unknown as { declarationDisplayValues?: unknown };
+  assert.deepEqual(values.declarationDisplayValues, [{ member: "streams[notes].display.label", language: "fr", text: "Notes servies" }]);
+  assert.equal((withServedMembers({ ...(fromPage as object), declarationDisplayValues: [] } as never, served) as unknown as { declarationDisplayValues?: unknown }).declarationDisplayValues, undefined);
   assert.deepEqual(artifact.streams[0]?.required_fields, ["served-floor"]);
   const bare = withServedMembers(fromPage, { ...(served as object), declarationLabel: undefined, streams: [{ name: "notes", fields: ["id"], instance_ids: [] }] } as never) as unknown as typeof artifact;
   assert.equal(bare.declarationLabel, undefined);
   assert.equal(Object.hasOwn(bare.streams[0] ?? {}, "required_fields"), false);
+});
+
+test("the review's terms carry every display value it chose, with its language (AS item 34)", () => {
+  const terms = vanaReviewTerms({
+    ...review,
+    display_values: [
+      { id: "display.name", value: "Biblioteca", language: "es" },
+      { id: "streams[notes].display.label", value: "Notas", language: "es" },
+    ],
+  }) as unknown as { declarationDisplayValues?: unknown };
+  assert.deepEqual(terms.declarationDisplayValues, [
+    { member: "display.name", language: "es", text: "Biblioteca" },
+    { member: "streams[notes].display.label", language: "es", text: "Notas" },
+  ]);
 });
 
 test("a served plain-string display name binds which value and the exact string, with no language (Core 858, 1411)", () => {
