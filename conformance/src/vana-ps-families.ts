@@ -57,6 +57,7 @@ import { vanaResources } from "./vana-ps-resources.ts";
 import { vanaOtherSourceInstance } from "./vana-elig3.ts";
 import { vanaSeedKit } from "./vana-ps-seed-fixtures.ts";
 import { vanaCountRecords } from "./vana-s-disp.ts";
+import { vanaRecordStreamComplete } from "./vana-s-completion.ts";
 import { seedVanaSelectionFixture, vanaSelectionDeclaration, vanaSelectionTimeType } from "./vana-ps-selection.ts";
 import { vanaDeclarationBindings } from "./vana-ps-declare.ts";
 import { vanaNarrowingReview } from "./vana-narrowing-review.ts";
@@ -1975,6 +1976,14 @@ export function vanaSelectionFixture(
       ...declarationHooks,
       readTwoStreamFloorDeclaration: vanaTwoStreamFloorReader({ ...config, http }),
       countRecords: vanaCountRecords({ ...config, sourceId: FIXTURE.source, http }),
+      // The owner's completion receipt for an empty fixture stream, through the server's own completion route.
+      recordStreamComplete: vanaRecordStreamComplete({
+        ...config,
+        sourceId: FIXTURE.source,
+        instance: instanceId,
+        countRecords: vanaCountRecords({ ...config, sourceId: FIXTURE.source, http }),
+        http,
+      }),
       instanceId,
       // A connection of its own that the owner ends through the owner route, so the request names an ineligible instance.
       otherSourceInstanceId: async () =>
