@@ -6,6 +6,7 @@
 // legacy-hook adapter and attaches the case families the server can supply.
 // conformance/run.sh boots the server and Account and runs the suite with it.
 
+import { declaredBuildFrom } from "./vana-ps-declared-build.ts";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
@@ -425,7 +426,7 @@ export function createVanaTarget(configPath: string, env: NodeJS.ProcessEnv = pr
       }
     },
     families: withPublishedDeclaration(clockedFamilies, env),
-    lifecycleDeployment: vanaLifecycleDeployment(clocks?.open),
+    lifecycleDeployment: vanaLifecycleDeployment(clocks?.open, declaredBuildFrom(env.PDPP_VANA_SUBJECT_PINS)),
     // Cases that publish a declaration run on a separate disposable server, restarted after the publish.
     ...(clocks && clockBoot && config.operatorToken
       ? {
