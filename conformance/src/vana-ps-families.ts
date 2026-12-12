@@ -1256,19 +1256,41 @@ function displayValuesOf(evidence: Json): readonly NonNullable<AuthorizationRevi
 
 /**
  * Every grant the owner's own grant listing (GET /pdpp/v1/grants) shows for one client, whatever its status, as
- * `{grant_id, streams}` rows. Null when the owner's route does not answer a listing.
+ * `{grant_id, streams}` rows, with the URL read and the whole body received (the suite matches the read to the exchange it
+ * recorded). Null when the owner's route does not answer a listing.
  */
+interface GrantListing {
+  readonly read: { readonly url: string; readonly body: string };
+  readonly rows: readonly Json[];
+}
+
+async function ownerGrantListing(
+  config: VanaFamilyConfig,
+  http: Fetch,
+  clientId: string,
+  sourceId: string
+): Promise<GrantListing | null> {
+  const headers = { authorization: `Bearer ${await ownerBearer(config, http, sourceId)}` };
+  const url = `${config.baseUrl}/pdpp/v1/grants?client_id=${encodeURIComponent(clientId)}`;
+  const listed = await http(url, { headers });
+  if (!listed.ok) return null;
+  const body = await listed.text();
+  let grants: unknown;
+  try {
+    grants = object(JSON.parse(body)).grants;
+  } catch {
+    return null;
+  }
+  return Array.isArray(grants) ? { read: { url, body }, rows: grants.map(object) } : null;
+}
+
 async function ownerGrantRows(
   config: VanaFamilyConfig,
   http: Fetch,
   clientId: string,
   sourceId: string
 ): Promise<readonly Json[] | null> {
-  const headers = { authorization: `Bearer ${await ownerBearer(config, http, sourceId)}` };
-  const listed = await http(`${config.baseUrl}/pdpp/v1/grants?client_id=${encodeURIComponent(clientId)}`, { headers });
-  if (!listed.ok) return null;
-  const grants = object(await listed.json().catch(() => undefined)).grants;
-  return Array.isArray(grants) ? grants.map(object) : null;
+  return (await ownerGrantListing(config, http, clientId, sourceId))?.rows ?? null;
 }
 
 /**
@@ -2059,6 +2081,9 @@ export function vanaSelectionFixture(
         const verifier = randomBytes(32).toString("base64url");
         // A case may ask as another registered client (identityClient); every step below is that client's.
         const askedClientId = options?.clientId ?? config.clientId;
+        // The owner's grant listing before the client's request is sent: a grant the listing gains after this was issued in
+        // this transaction, including one written when the session opens.
+        const listedBefore = await ownerGrantListing(config, http, askedClientId, FIXTURE.source).catch(() => null);
         const opened = await openSession(config, http, sessions, {
           client_id: askedClientId,
           redirect_uri: config.redirectUri,
@@ -2078,16 +2103,22 @@ export function vanaSelectionFixture(
         if (opened.status !== 201 || typeof sessionId !== "string") {
           return { outcome };
         }
-        // The owner's grant listing as the session opened: a grant added after this was issued in this transaction.
-        const grantsBefore = await ownerGrantRows(config, http, askedClientId, FIXTURE.source).catch(() => null);
+        const grantsBefore = listedBefore?.rows ?? null;
+        // The listing read again after the outcome. Both reads go to the suite as made (URL and whole body); the suite finds
+        // them among the exchanges it recorded and reads the grant ids itself.
+        const listingAfter = async (): Promise<{ readonly rows: readonly Json[] | null } & Pick<SelectionDecision, "issuanceReads">> => {
+          const after = await ownerGrantListing(config, http, askedClientId, FIXTURE.source).catch(() => null);
+          return {
+            rows: after?.rows ?? null,
+            ...(listedBefore && after ? { issuanceReads: { before: listedBefore.read, after: after.read } } : {}),
+          };
+        };
         // A refusal carries the transaction's issuance history, read again after it, so the suite sees what was issued
         // before the refusal and not only the final answer (Core 1226, 1301).
-        const refusalHistory = async (): Promise<Pick<SelectionDecision, "issuance">> => {
-          const issuance = refusedIssuance(
-            grantsBefore,
-            await ownerGrantRows(config, http, askedClientId, FIXTURE.source).catch(() => null)
-          );
-          return issuance ? { issuance } : {};
+        const refusalHistory = async (): Promise<Pick<SelectionDecision, "issuance" | "issuanceReads">> => {
+          const { rows, issuanceReads } = await listingAfter();
+          const issuance = refusedIssuance(grantsBefore, rows);
+          return { ...(issuance ? { issuance } : {}), ...(issuanceReads ? { issuanceReads } : {}) };
         };
         // `choose` stops the case when the owner's choice would have to untick a control the page locks; `chooseOrLocked`
         // answers with those controls instead, for a case that decides what a locked control means. `chooseRouted` sends a
@@ -2288,15 +2319,19 @@ export function vanaSelectionFixture(
                           });
                         }
                       : undefined;
-                  const issuance = tokenOutcome.status === 200
+                  const history = tokenOutcome.status === 200 ? await listingAfter() : undefined;
+                  const refused = tokenOutcome.status === 200 ? undefined : await refusalHistory();
+                  const issuance = history
                     ? observedIssuance(
                         grantsBefore,
-                        await ownerGrantRows(config, http, askedClientId, FIXTURE.source).catch(() => null),
+                        history.rows,
                         (tokenBody as { authorization_details?: { grant?: unknown }[] } | undefined)?.authorization_details?.[0]?.grant
                       )
-                    : ((await refusalHistory()).issuance ?? null);
+                    : (refused?.issuance ?? null);
+                  const issuanceReads = history?.issuanceReads ?? refused?.issuanceReads;
                   return {
                     outcome: tokenOutcome,
+                    ...(issuanceReads ? { issuanceReads } : {}),
                     ...(retained ? { retained } : {}),
                     ...(retainedDisplay ? { retainedDisplay } : {}),
                     ...(issuance ? { issuance } : {}),
