@@ -153,6 +153,9 @@ export const DISPOSABLE_OBSERVATION_CASES: ReadonlySet<string> = new Set([
   // The duties that apply only when a separate authorization server answers introspection are judged not applicable only
   // after the outbound connections of this very server were measured (MEASURED_COLOCATION_CASES).
   "8.3-17a/separated-reads-need-introspected-bindings",
+  // An ordinary grant without `extensions` shows no unknown extension value only where the server consults no other
+  // issuer: the same connect trace (suite tests/unknown-extension-absence.ts).
+  "7-1391-5/unknown-extension-does-not-change-core-read",
 ]);
 
 /**
@@ -163,6 +166,9 @@ export const DISPOSABLE_OBSERVATION_CASES: ReadonlySet<string> = new Set([
 export const MEASURED_COLOCATION_CASES: ReadonlySet<string> = new Set([
   "8.L2006b/rs-enforces-the-grant-context-from-the-answer",
   "8.3-17a/separated-reads-need-introspected-bindings",
+  // RS-24a and RS-24b (separated-only) are closed in this case by the same measurement (suite resource-family-separated.ts).
+  "RS-24a/separated-resources-route-and-enforce-instance-bindings",
+  "7-1391-5/unknown-extension-does-not-change-core-read",
 ]);
 
 /**
