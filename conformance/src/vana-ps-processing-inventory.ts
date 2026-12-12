@@ -12,8 +12,10 @@
 //   (packages/core/src/pdpp-http/pdpp-auth.ts:646-650).
 // - Admission refuses any processing_permissions value outside that list (public-validation.ts:415-436), so no detail
 //   that requests a permission reaches approval.
-// - No product code outside that validator and the grant type (packages/core/src/pdpp/types.ts:200) names
-//   processing_permissions, so no grant, token or other credential carries processing authority.
+// - No grant, token or route carries processing permissions. Outside that validator and the grant type
+//   (packages/core/src/pdpp/types.ts:200), the only other mentions are the advertisement and its re-export
+//   (pdpp-auth.ts:90, 648-649; packages/core/src/pdpp/index.ts:61) and an owner-statement input that is always
+//   empty because no caller passes it (packages/core/src/pdpp/held-data-statements.ts:29-30, read at 51, 88, 112).
 
 import type { ProcessingSupportEvidence } from "@pdpp/conformance-suite";
 
@@ -23,5 +25,7 @@ export const VANA_PROCESSING_SUPPORT: ProcessingSupportEvidence = {
     "Vana Personal Server packages at 0c65c4bfc: SUPPORTED_PROCESSING_PERMISSIONS = [] " +
     "(packages/core/src/pdpp/public-validation.ts:61-69), advertised as pdpp_processing_permissions_supported " +
     "(packages/core/src/pdpp-http/pdpp-auth.ts:646-650), every other value refused at admission " +
-    "(public-validation.ts:415-436); no other product code names processing_permissions (types.ts:200 is the type).",
+    "(public-validation.ts:415-436); no grant, token or route carries it: the only other mentions are the grant type " +
+    "(types.ts:200), the advertisement and its re-export (pdpp-auth.ts:90, 648-649; pdpp/index.ts:61) and an " +
+    "always-empty owner-statement input that no caller passes (held-data-statements.ts:29-30, read at 51, 88, 112).",
 };

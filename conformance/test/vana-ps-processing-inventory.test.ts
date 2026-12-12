@@ -45,6 +45,12 @@ test("the declared inventory is what the product's own source says: no processin
     "core/src/pdpp/public-validation.ts",
     "core/src/pdpp/types.ts",
   ]);
+  // The owner-statement input for processing permissions stays empty: no product code passes it.
+  const passing = ["core/src", "server/src"]
+    .flatMap((dir) => productFiles(join(packages, dir)))
+    .filter((path) => /processingPermissions\s*:/u.test(readFileSync(path, "utf8")))
+    .map((path) => path.slice(packages.length + 1));
+  assert.deepEqual(passing, []);
 });
 
 test("the adapter hands the suite that inventory", () => {
