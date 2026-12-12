@@ -443,8 +443,9 @@ cmd_compose() {
   # The composed branch NAME is deliberately gone from the supported path; the
   # ref under test is identified by its sha, which is what the report records.
   log "checking out $VANA_REF into a private worktree"
-  "${git[@]}" worktree add --detach "$RUN_DIR" "$RESOLVED_REF_SHA" >/dev/null 2>&1 ||
-    die "could not create a worktree for $VANA_REF under $RUN_DIR"
+  local add_out
+  add_out=$("${git[@]}" worktree add --detach "$RUN_DIR" "$RESOLVED_REF_SHA" 2>&1) ||
+    die "could not create a worktree for $VANA_REF under $RUN_DIR: git: ${add_out//$'\n'/ | }"
   stat -c '%d:%i' -- "$RUN_DIR" | write_private "$TREE_IDENTITY" ||
     die "could not record ownership of the worktree $RUN_DIR."
 
@@ -1860,10 +1861,17 @@ owns_dir() {
   [ "$identity" = "$(cat -- "$2")" ]
 }
 
+# On failure, logs WHY (which check refused, or git's own error), so a void names its cause.
 remove_run_worktree() {
-  [ -e "$RUN_DIR" ] || { [ ! -L "$RUN_DIR" ]; return; }
-  [ -n "${PDPP_VANA_PS:-}" ] && owns_dir "$RUN_DIR" "$TREE_IDENTITY" || return 1
-  git -C "$PDPP_VANA_PS" worktree remove --force "$RUN_DIR" >/dev/null 2>&1 || return 1
+  local out
+  [ -e "$RUN_DIR" ] || { [ ! -L "$RUN_DIR" ] || log "$RUN_DIR is a dangling symlink"; [ ! -L "$RUN_DIR" ]; return; }
+  [ -n "${PDPP_VANA_PS:-}" ] || { log "PDPP_VANA_PS is not set; cannot remove $RUN_DIR"; return 1; }
+  if ! owns_dir "$RUN_DIR" "$TREE_IDENTITY"; then
+    log "not ours: $RUN_DIR is $(stat -c '%d:%i' -- "$RUN_DIR" 2>&1), owner marker $TREE_IDENTITY holds $(cat -- "$TREE_IDENTITY" 2>&1)"
+    return 1
+  fi
+  out=$(git -C "$PDPP_VANA_PS" worktree remove --force "$RUN_DIR" 2>&1) ||
+    { log "git worktree remove $RUN_DIR failed: ${out//$'\n'/ | }"; return 1; }
   rm -f -- "$TREE_IDENTITY"
 }
 
