@@ -1180,8 +1180,10 @@ export function pdppRecordsRoutes(deps: PdppRecordsRouteDeps): Hono {
         return binding.sourceId === null || binding.deletedAt !== null;
       })
     ) {
+      // Core 2014: a client handle that names no stored instance is 403
+      // grant_invalid. Owner reads never reach this check.
       throw new PdppError(
-        "instance_unavailable",
+        "grant_invalid",
         "The connection for this grant is unavailable",
       );
     }
