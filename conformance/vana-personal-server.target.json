@@ -168,6 +168,20 @@
     "approved": { "clientId": "identity_approved", "registration": "Registered Requester" }
   },
   "redirectUri": "https://app.example.com/callback",
+  "resourceReadRoutes": {
+    "ownerSources": {
+      "path": "/pdpp/v1/owner/sources",
+      "listMember": "sources",
+      "idMember": "source_id",
+      "sourceParameter": "source"
+    },
+    "ownerGrants": {
+      "path": "/pdpp/v1/grants",
+      "listMember": "grants",
+      "idMember": "grant_id"
+    },
+    "queryBasePath": "/v1"
+  },
   "expiryFixture": {
     "clientId": "lifecycle_expiry",
     "redirectUri": "https://app.example.com/callback",

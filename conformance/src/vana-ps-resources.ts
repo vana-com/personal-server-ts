@@ -29,11 +29,15 @@ import {
   capturedExchanges,
   DEFAULT_NAMES,
   ObservedConformanceFailure,
+  ownerGrantList,
   pdppRequest,
   ProductAnswer,
   resourceData,
+  resourceReadEndpoints,
+  servedSourceProbes,
   stop,
 } from "@pdpp/conformance-suite";
+import kitTargetConfig from "../vana-personal-server.target.json" with { type: "json" };
 import { submitDeclarationDocumentTo } from "./vana-s-held6.ts";
 import { vanaStreamWithdrawal, vanaTimeRevision } from "./vana-ps-decl-ops.ts";
 import { type DisposableResources, mintNarrowOwner, WRVA_EQUIVALENT_VIEW } from "./vana-wrva.ts";
@@ -1093,31 +1097,13 @@ export function vanaResources(config: VanaResourcesConfig, http: Fetch = fetch):
     ),
     openRecordReads,
     openSyncHistory,
-    // The sources the server serves, from the owner's source list (GET /pdpp/v1/owner/sources, read with the server's
-    // boot credential as the owner route accepts it): each source with a tokenless protected read that names it.
-    servedSourceProbes: async () => {
-      const listed = await http(`${base}/pdpp/v1/owner/sources`, {
-        headers: { authorization: `Bearer ${config.ownerBootstrapToken}` },
-      });
-      const rows = listed.ok ? object(await listed.json().catch(() => undefined)).sources : undefined;
-      const stream = encodeURIComponent(need(data, "The seeded fixture").cast.streams.primary);
-      return (Array.isArray(rows) ? rows.map(object) : []).flatMap(({ source_id: sourceId }) =>
-        typeof sourceId === "string"
-          ? [{ sourceId, path: `/streams/${stream}/records`, query: { source: sourceId } }]
-          : []
-      );
-    },
-    // The owner's list of client grants (GET /pdpp/v1/grants, packages/core/src/pdpp-http/pdpp-auth.ts:2074), read with the
-    // owner bearer: { grants: [{ grant_id, ... }], history }.
-    ownerGrantList: {
-      url: `${base}/pdpp/v1/grants`,
-      idsOf: (body) => {
-        const grants = (body as { grants?: unknown } | null | undefined)?.grants;
-        return Array.isArray(grants) && grants.every((row) => typeof (row as { grant_id?: unknown })?.grant_id === "string")
-          ? grants.map((row) => (row as { grant_id: string }).grant_id)
-          : undefined;
-      },
-    },
+    servedSourceProbes: servedSourceProbes({
+      baseUrl: base,
+      route: kitTargetConfig.resourceReadRoutes.ownerSources,
+      ownerCredential: config.ownerBootstrapToken,
+      stream: () => need(data, "The seeded fixture").cast.streams.primary,
+    }),
+    ownerGrantList: ownerGrantList(base, kitTargetConfig.resourceReadRoutes.ownerGrants),
     subjectIdForGrant: vanaSubjectIdForGrant(base, http, async () => {
       await freshOwner();
       return owner;
@@ -1161,10 +1147,10 @@ export function vanaResources(config: VanaResourcesConfig, http: Fetch = fetch):
     authorizationServerInventory: vanaAuthorizationServerInventory(base),
     grant,
     profileTokenKindProbes: VANA_PROFILE_TOKEN_KIND_PROBES,
-    protectedUrl: `${base}/v1/streams`,
-    queryBase: `${base}/v1`,
-    requireCoreVersion: true,
-    resource: base,
+    ...resourceReadEndpoints({
+      resource: base,
+      queryBase: new URL(kitTargetConfig.resourceReadRoutes.queryBasePath, base).href,
+    }),
   };
   family.openExtensionDeployment = vanaOpenExtensionDeployment(() => family);
   // Only a throwaway server has an operator log the launcher reads; the measured server offers no probe.
