@@ -1,7 +1,7 @@
 {
   "_slot": {
     "recordId": "RS-27b",
-    "status": "pending",
+    "status": "ready",
     "reason": "Statement part only. On this deployment the suite case observes the action half on the PDPP record routes: delete, edit (PATCH, PUT) and post under a data grant alone are refused and change nothing. The other two halves, a broad read scope widening a grant and existing data in an action response, have no exchange here; the statement covers them for the PDPP records and blob routes only and names every other mount as outside its claim. Suite: lane/conf-c-nhosted-suite-1212.",
     "evidenceMethod": "exchange",
     "role": "resource-server",
