@@ -21,6 +21,8 @@ import type { AuthorizationReview } from "@pdpp/conformance-suite";
 //   pending-revocation           Core 2689 (D4-4): the owner's revocation is shown as pending while the history is unavailable.
 //   history-unavailable-notice   Core 1826 (7.23-24): the owner is shown that the action is recorded and pending, and that no
 //                                tokens, processing authority or positive assessments are issued for the affected grants meanwhile.
+//   declaration-text-beyond-name Core 2550 (AS-34c): the final review shows declaration-authored text other than the
+//                                source's display name (stream, field, preset or view labels and meanings).
 export type PageReadingKind =
   | "claim-register"
   | "data-container"
@@ -28,7 +30,8 @@ export type PageReadingKind =
   | "decommission-delete-warning"
   | "relative-time-label"
   | "pending-revocation"
-  | "history-unavailable-notice";
+  | "history-unavailable-notice"
+  | "declaration-text-beyond-name";
 
 const VALUES = {
   "claim-register": ["separate", "enforcement"],
@@ -38,6 +41,7 @@ const VALUES = {
   "relative-time-label": ["verified-only", "unverified"],
   "pending-revocation": ["shown", "missing"],
   "history-unavailable-notice": ["complete", "incomplete"],
+  "declaration-text-beyond-name": ["name-only", "more-shown"],
 } as const satisfies Readonly<Record<PageReadingKind, readonly string[]>>;
 export type ReadingValue = (typeof VALUES)[PageReadingKind][number];
 
@@ -62,6 +66,7 @@ const SECTION_OF: Readonly<Record<PageReadingKind, string | null>> = {
   "relative-time-label": null,
   "pending-revocation": null,
   "history-unavailable-notice": null,
+  "declaration-text-beyond-name": null,
 };
 
 const isKind = (value: unknown): value is PageReadingKind => typeof value === "string" && Object.hasOwn(VALUES, value);

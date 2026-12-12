@@ -62,6 +62,8 @@ test("a whole-page kind reads the page's masked visible text, and a changed page
   assert.equal(pageReadingOf("decommission-delete-warning", page, null, readings), "warned");
   assert.equal(pageReadingOf("decommission-delete-warning", html("grt_0a1b", "2026-12-11T05:00:00.000Z", ""), null, readings), null);
   assert.equal(pageReadingOf("pending-revocation", page, null, readings), null);
+  const named = [entry("declaration-text-beyond-name", readingSubject("declaration-text-beyond-name", page) as string, "name-only")];
+  assert.equal(pageReadingOf("declaration-text-beyond-name", page, null, named), "name-only");
   assert.equal(pageReadingOf("history-unavailable-notice", "<main> </main>", null, readings), null);
   assert.equal(semanticReviewOf(page, null, readings), undefined);
 });
