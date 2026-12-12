@@ -122,6 +122,21 @@ export async function openDocumentHost(tunnelCommand: string): Promise<DocumentH
   }
 }
 
+/**
+ * A document host for one case, or none when two tunnel opens in a row fail. With none, the case runs without a hosted
+ * client and the records that need one read Not run naming that input, instead of the whole case ending in an error.
+ */
+export async function openDocumentHostOrNone(tunnelCommand: string): Promise<DocumentHost | undefined> {
+  for (let attempt = 1; attempt <= 2; attempt += 1) {
+    try {
+      return await openDocumentHost(tunnelCommand);
+    } catch {
+      // A Quick Tunnel that did not open or become reachable this time; the next attempt opens a new one.
+    }
+  }
+  return undefined;
+}
+
 function errorCodeOf(body: unknown): string | undefined {
   const error = typeof body === "object" && body !== null ? (body as { error?: unknown }).error : undefined;
   if (typeof error === "string") return error;
@@ -147,8 +162,17 @@ export function vanaHostedClientIdentity(options: HostedIdentityOptions): {
   const { tunnelCommand } = options;
   if (!tunnelCommand) return { members: {}, close: async () => {} };
 
+  // A Quick Tunnel can fail to open or become reachable for a moment (many runs open one at once). A failed open is
+  // not kept: the next case that needs the document host opens a new tunnel, so one failure does not leave every later
+  // hosted-identity case in the run without a document.
   let opening: Promise<DocumentHost> | undefined;
-  const host = () => (opening ??= openDocumentHost(tunnelCommand));
+  const host = () => {
+    const started = (opening ??= openDocumentHost(tunnelCommand));
+    started.catch(() => {
+      if (opening === started) opening = undefined;
+    });
+    return started;
+  };
 
   const offer = async (request: Offer): Promise<Outcome | null> => {
     const owner = await options.ownerToken();
