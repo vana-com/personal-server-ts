@@ -35,8 +35,8 @@
 //
 // Stored-state answers (throwaway server only, isolated control). Core 1957, 2006 and 2010 let a co-located RS resolve the
 // context through a local equivalent, and this server's local equivalent reads its own stored authorization state. The
-// server's own AS never writes a context that breaks a Core rule, so for `kind-unknown`, `kind-case`, `floor-not-granted`
-// and `grant-major` the operator stops the throwaway server, changes the stored record of the grant the bearer was issued
+// server's own AS never writes a context that breaks a Core rule, so for `kind-unknown`, `kind-case`, `floor-not-granted`,
+// `floor-emptied`, `declaration-revision` and `grant-major` the operator stops the throwaway server, changes the stored record of the grant the bearer was issued
 // with (a token kind or a grant document of a writer this build does not know), reads the file back, and starts the
 // server again. The grant and its bearer come from the ordinary routes; the kit never creates a grant, never edits a
 // response and never judges the read that follows. Every other change still stops with a typed reason.
@@ -212,6 +212,19 @@ export function vanaResourceIntrospection(
   const storedAnswers: Readonly<Record<string, (token: string, selector?: string) => Promise<void>>> = {
     "kind-unknown": tokenKind("kind-unknown", "https://fixture.invalid/unrecognized-kind"),
     "kind-case": tokenKind("kind-case", "Client"),
+    // A grant whose frozen floor is an empty list (Core AS item 51: "an empty list for an empty floor") is a valid document. The
+    // current declaration still names a floor, so only a resource server that takes the floor from the grant serves less than it.
+    "floor-emptied": grantEdit(
+      "floor-emptied",
+      (document) => ({
+        ...document,
+        streams: (document.streams as Record<string, unknown>[]).map((stream) => ({ ...stream, required_fields: [] })),
+      }),
+      (document) =>
+        (document.streams as Record<string, unknown>[]).every(
+          (stream) => Array.isArray(stream.required_fields) && stream.required_fields.length === 0
+        )
+    ),
     "floor-not-granted": grantEdit(
       "floor-not-granted",
       (document) => ({
@@ -226,6 +239,15 @@ export function vanaResourceIntrospection(
           (stream) => Array.isArray(stream.required_fields) && stream.required_fields.includes(UNGRANTED_FIELD) && !(stream.fields as unknown[]).includes(UNGRANTED_FIELD)
         )
     ),
+  };
+  // The declaration revision the grant froze is opaque to the resource server (Core 1469): only the stored value changes.
+  const declarationRevision = (token: string, selector?: string) => {
+    const version = selector ?? "9000.1.0";
+    return grantEdit(
+      "declaration-revision",
+      (document) => ({ ...document, source_declaration: { ...(document.source_declaration as Record<string, unknown>), version } }),
+      (document) => (document.source_declaration as Record<string, unknown> | undefined)?.version === version
+    )(token);
   };
   const grantMajor = (token: string, selector?: string) => {
     const version = selector ?? "9000.1.0";
@@ -291,7 +313,8 @@ export function vanaResourceIntrospection(
         }
         return;
       }
-      const stored = change === "grant-major" ? grantMajor : storedAnswers[change];
+      const stored =
+        change === "grant-major" ? grantMajor : change === "declaration-revision" ? declarationRevision : storedAnswers[change];
       if (stored) {
         await stored(token, selector);
         return;

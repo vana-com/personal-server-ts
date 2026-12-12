@@ -139,6 +139,14 @@ export const DISPOSABLE_OBSERVATION_CASES: ReadonlySet<string> = new Set([
   "8.L2006b/rs-enforces-the-grant-context-from-the-answer",
   "8.1-4/rs-enforces-activity-and-kind-from-the-answer",
   "RS-11/separated-grant-major-is-independent-of-request-contract",
+  // The same local-equivalent routes for the token-kind, version, binding and sparse-floor duties (suite
+  // tests/separated-local-sepb.ts): a stored kind, grant major, declaration revision or emptied floor, and the owner's own
+  // removal of one connection, each read back through the ordinary routes.
+  "8.L1958a/separated-introspection-selects-token-kind",
+  "7-1469-1/separated-grant-declaration-and-http-versions-are-independent",
+  "RS-3a/separated-reads-use-the-authenticated-answer-once",
+  "RS-24a/separated-resources-route-and-enforce-instance-bindings",
+  "RS-30/separated-sparse-read-follows-frozen-introspected-floor",
 ]);
 
 /**
