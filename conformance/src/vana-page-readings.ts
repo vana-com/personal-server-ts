@@ -22,6 +22,10 @@ import type { AuthorizationReview } from "@pdpp/conformance-suite";
 //                                tokens, processing authority or positive assessments are issued for the affected grants meanwhile.
 //   declaration-text-beyond-name Core 2550 (AS-34c): the final review shows declaration-authored text other than the
 //                                source's display name (stream, field, preset or view labels and meanings).
+//   undisplayed-stream-heading   Core 815 (5.4-2): each requested stream that declares no display.label is headed by its
+//                                description, or by its name when it has no description.
+//   undisplayed-stream-detail    Core 816 (5.4-3): for those streams the page shows no detail beyond the description
+//                                ("none-generated"), or a description it generated from the schema ("generated").
 export type PageReadingKind =
   | "claim-register"
   | "data-container"
@@ -29,7 +33,9 @@ export type PageReadingKind =
   | "decommission-delete-warning"
   | "relative-time-label"
   | "history-unavailable-notice"
-  | "declaration-text-beyond-name";
+  | "declaration-text-beyond-name"
+  | "undisplayed-stream-heading"
+  | "undisplayed-stream-detail";
 
 const VALUES = {
   "claim-register": ["separate", "enforcement"],
@@ -39,6 +45,8 @@ const VALUES = {
   "relative-time-label": ["verified-only", "unverified"],
   "history-unavailable-notice": ["complete", "incomplete"],
   "declaration-text-beyond-name": ["name-only", "more-shown"],
+  "undisplayed-stream-heading": ["description-or-name", "other"],
+  "undisplayed-stream-detail": ["none-generated", "generated"],
 } as const satisfies Readonly<Record<PageReadingKind, readonly string[]>>;
 export type ReadingValue = (typeof VALUES)[PageReadingKind][number];
 
@@ -63,6 +71,8 @@ const SECTION_OF: Readonly<Record<PageReadingKind, string | null>> = {
   "relative-time-label": null,
   "history-unavailable-notice": null,
   "declaration-text-beyond-name": null,
+  "undisplayed-stream-heading": null,
+  "undisplayed-stream-detail": null,
 };
 
 const isKind = (value: unknown): value is PageReadingKind => typeof value === "string" && Object.hasOwn(VALUES, value);
@@ -165,12 +175,17 @@ export function semanticReviewOf(
     return value === "separate" || value === "enforcement" ? value : undefined;
   })();
   const declarationText = pageReadingOf("declaration-text-beyond-name", html, requesterLabel, readings) ?? undefined;
-  if (register === undefined && container === undefined && policy === undefined && declarationText === undefined) return undefined;
+  const undisplayedStreamHeading = pageReadingOf("undisplayed-stream-heading", html, requesterLabel, readings) ?? undefined;
+  const undisplayedStreamDetail = pageReadingOf("undisplayed-stream-detail", html, requesterLabel, readings) ?? undefined;
+  const all = [register, container, policy, declarationText, undisplayedStreamHeading, undisplayedStreamDetail];
+  if (all.every((value) => value === undefined)) return undefined;
   return {
     ...(register === undefined ? {} : { claimRegister: register }),
     ...(container === undefined ? {} : { dataContainer: container }),
     ...(policy === undefined ? {} : { policyRegister: policy }),
     ...(declarationText === undefined ? {} : { declarationText }),
+    ...(undisplayedStreamHeading === undefined ? {} : { undisplayedStreamHeading }),
+    ...(undisplayedStreamDetail === undefined ? {} : { undisplayedStreamDetail }),
   };
 }
 

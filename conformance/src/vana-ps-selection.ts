@@ -149,6 +149,36 @@ export const VANA_SELECTION_STREAMS: readonly FixtureStream[] = [
   },
 ];
 
+/**
+ * Two streams that declare no `display` object (Core 815-816), for the owner page's fallbacks: `described` has a
+ * description and `bare` has none. No other case selects them, and a review shows only the streams it requests.
+ */
+export const VANA_UNDISPLAYED_STREAMS = {
+  described: {
+    name: "fixture_undisplayed_described",
+    fields: ["id", "title"],
+    description: "Items the fixture declares with a description and no display labels.",
+  },
+  bare: { name: "fixture_undisplayed_bare", fields: ["id", "title"] },
+} as const;
+
+function undisplayedStream(stream: { readonly name: string; readonly fields: readonly string[]; readonly description?: string }): Json {
+  return {
+    name: stream.name,
+    ...(stream.description === undefined ? {} : { description: stream.description }),
+    semantics: "mutable_state",
+    schema: {
+      $schema: SCHEMA_DIALECT,
+      type: "object",
+      properties: Object.fromEntries(stream.fields.map((field) => [field, { type: "string" }])),
+      required: ["id"],
+      additionalProperties: false,
+    },
+    primary_key: ["id"],
+    selection: { fields: true, resources: false },
+  };
+}
+
 /** The connector name the server derives from a source id: its last path segment. */
 export const VANA_SELECTION_CONNECTOR = FIXTURE.source.split("/").filter(Boolean).pop() ?? "selection";
 
@@ -171,7 +201,8 @@ export function vanaSelectionDeclaration(): Json {
     publisher: { id: "https://pdpp.dev/conformance-suite" },
     display: { name: "Conformance selection fixture" },
     selection_presets: [{ id: "basic", label: "basic", streams: [{ name: FIXTURE.stream, view: "summary" }] }],
-    streams: VANA_SELECTION_STREAMS.map((stream) => ({
+    streams: [
+      ...VANA_SELECTION_STREAMS.map((stream) => ({
       name: stream.name,
       description: stream.name,
       display: {
@@ -198,13 +229,18 @@ export function vanaSelectionDeclaration(): Json {
         ? { views: Object.entries(stream.views).map(([id, fields]) => ({ id, label: id, fields: [...fields] })) }
         : {}),
     })),
+      undisplayedStream(VANA_UNDISPLAYED_STREAMS.described),
+      undisplayedStream(VANA_UNDISPLAYED_STREAMS.bare),
+    ],
     extensions: {},
   };
 }
 
 /** The scope rows the server needs to serve the fixture: one per stream, `<connector>.<stream>`. */
 export function vanaSelectionScopes(): string[] {
-  return VANA_SELECTION_STREAMS.map((stream) => `${VANA_SELECTION_CONNECTOR}.${stream.name}`);
+  return [...VANA_SELECTION_STREAMS, ...Object.values(VANA_UNDISPLAYED_STREAMS)].map(
+    (stream) => `${VANA_SELECTION_CONNECTOR}.${stream.name}`
+  );
 }
 
 /** The declared consent-time format of a fixture stream's field, read from the declaration this module wrote. */

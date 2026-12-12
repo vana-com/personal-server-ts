@@ -58,7 +58,12 @@ import { vanaOtherSourceInstance } from "./vana-elig3.ts";
 import { vanaSeedKit } from "./vana-ps-seed-fixtures.ts";
 import { vanaCountRecords } from "./vana-s-disp.ts";
 import { vanaRecordStreamComplete } from "./vana-s-completion.ts";
-import { seedVanaSelectionFixture, vanaSelectionDeclaration, vanaSelectionTimeType } from "./vana-ps-selection.ts";
+import {
+  seedVanaSelectionFixture,
+  VANA_UNDISPLAYED_STREAMS,
+  vanaSelectionDeclaration,
+  vanaSelectionTimeType,
+} from "./vana-ps-selection.ts";
 import { vanaDeclarationBindings } from "./vana-ps-declare.ts";
 import { vanaNarrowingReview } from "./vana-narrowing-review.ts";
 import { vanaEligibility } from "./vana-ps-eligibility.ts";
@@ -1747,6 +1752,8 @@ function authorizationFamily(
     },
     metadataUrl: `${config.baseUrl}${METADATA_PATH}`,
     narrowing: vanaNarrowing(ownerEndingRoutes(config, http, sessions)),
+    // Two selection-fixture streams that declare no display object (vana-ps-selection.ts VANA_UNDISPLAYED_STREAMS).
+    undisplayedStreams: { source: FIXTURE.source, ...VANA_UNDISPLAYED_STREAMS },
     request: (request) => {
       if (selection.failure !== undefined) {
         // The seeding step's own stop or product answer, as it was: the cases that need the fixture name it.

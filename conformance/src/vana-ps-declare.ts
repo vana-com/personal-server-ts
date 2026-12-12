@@ -88,7 +88,9 @@ function hasOnlyFlatLabels(declaration: Json): boolean {
   return isFlatDisplay(declaration.display) && flatRows(presets) && Array.isArray(streams) &&
     streams.every((row) => {
       const stream = object(row);
-      return stream !== undefined && isFlatDisplay(stream.display, true) && flatRows(stream.views);
+      // A stream with no display object has no display text to tag (the fixture's undisplayed streams, Core 815-816).
+      return stream !== undefined && (stream.display === undefined || isFlatDisplay(stream.display, true)) &&
+        flatRows(stream.views);
     });
 }
 
