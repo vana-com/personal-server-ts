@@ -38,6 +38,7 @@ import { vanaClockFixtures, vanaLifecycleDeployment } from "./vana-ps-lifecycle.
 import { vanaRecordOperatorFixture } from "./vana-ps-operator.ts";
 import { withOperatorWholeStore, withReferenceWholeStore } from "./vana-ps-whole-store.ts";
 import { OwnerPage, vanaEnvelopeConsentFixture } from "./vana-ps-page.ts";
+import { vanaAbsenceProbes } from "./vana-absence-probes.ts";
 import { vanaPassiveOperatorEvidence } from "./vana-ps-passive.ts";
 import {
   vanaResourceReferenceFixture,
@@ -283,6 +284,13 @@ export function createVanaTarget(configPath: string, env: NodeJS.ProcessEnv = pr
     seed,
     recordOperator
   );
+  // Absence probes: one ordinary request per optional feature the declaration says is not offered; the suite judges the answers.
+  const absence = vanaAbsenceProbes({
+    baseUrl: config.baseUrl,
+    blobFixture: () => adapter.blobFixture(),
+    issueGrant: (request) => adapter.issueGrant(request),
+    seed,
+  });
   // Privacy captures and the callback and result-delivery traces: the server's own answers to ordinary authorizations.
   const privacy = {
     baseUrl: config.baseUrl,
@@ -381,6 +389,7 @@ export function createVanaTarget(configPath: string, env: NodeJS.ProcessEnv = pr
       },
       seedKit
     ),
+    absenceProbes: absence.rows,
     applicability,
     declarations: {
       inapplicable: [
@@ -449,6 +458,7 @@ export function createVanaTarget(configPath: string, env: NodeJS.ProcessEnv = pr
       await prepare();
       const seeded = await setup();
       await passive.capture();
+      await absence.capture();
       await resourceObservation.capture();
       return seeded;
     },
