@@ -121,6 +121,9 @@ trap stop_all EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM HUP
 
+# Account is served over https with a throwaway authority made now, before either server starts, so the server, Account
+# and the suite all trust it (NODE_EXTRA_CA_CERTS) and the server's metadata names https endpoints (scripts/vana-account.sh).
+eval "$(bash "$account_launcher" tls)"
 bash "$target" up
 # Account writes the owner's wallet row for the wallet the server booted with.
 eval "$(bash "$target" env)"

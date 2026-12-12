@@ -486,7 +486,7 @@ interface Browser {
   newContext(options: { viewport: { height: number; width: number } }): Promise<Context>;
 }
 interface Playwright {
-  chromium: { launch(options: { executablePath?: string; headless: true }): Promise<Browser> };
+  chromium: { launch(options: { args?: string[]; executablePath?: string; headless: true }): Promise<Browser> };
 }
 
 /** An installed headless Chromium Playwright can drive, newest first, when its own revision is not installed. */
@@ -675,9 +675,14 @@ export class OwnerPage {
       privateKeyToAccount: (key: string) => { address: string; signMessage: (m: { message: string }) => Promise<string> };
     };
     const account = privateKeyToAccount(this.#config.ownerKey);
+    // Account is served over https with a throwaway authority (scripts/vana-account.sh tls). Node trusts it through
+    // NODE_EXTRA_CA_CERTS; Chromium has its own trust store, so it is given the server certificate's key pin instead, which
+    // accepts that one certificate and no other.
+    const spki = process.env.PDPP_VANA_ACCOUNT_TLS_SPKI;
+    const launch = { headless: true as const, ...(spki ? { args: [`--ignore-certificate-errors-spki-list=${spki}`] } : {}) };
     let browser: Browser;
     try {
-      browser = await chromium.launch({ headless: true });
+      browser = await chromium.launch(launch);
     } catch (error) {
       if (!String(error).includes("Executable doesn't exist")) {
         throw error;
@@ -686,12 +691,12 @@ export class OwnerPage {
       // protocol; with none, install Playwright's.
       const found = installedHeadlessShell();
       if (found) {
-        browser = await chromium.launch({ headless: true, executablePath: found });
+        browser = await chromium.launch({ ...launch, executablePath: found });
       } else {
         execFileSync(process.execPath, [require.resolve("playwright-core/cli.js"), "install", "chromium-headless-shell"], {
           stdio: "ignore",
         });
-        browser = await chromium.launch({ headless: true });
+        browser = await chromium.launch(launch);
       }
     }
     return { browser, account };

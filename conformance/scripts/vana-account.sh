@@ -64,7 +64,14 @@
 #                                   writes about 1.6 GB per slot there (measured on the offload VMs); on a network disk that
 #                                   is the largest writer of a full run. Unset: `.next` stays on the checkout's disk.
 #
-# Subcommands: up, env, stop, node-dir (prints the directory of a Node 24 binary, for run.sh's install step).
+# TLS: Account is served over https, as a deployment serves it, so the endpoints the server's metadata names are
+# absolute https URLs (RFC 8414). `tls` makes a throwaway certificate authority and a certificate for localhost and
+# 127.0.0.1 under the state directory, and prints NODE_EXTRA_CA_CERTS (so the Personal Server, Account and the suite
+# trust that authority, and nothing else changes) and PDPP_VANA_ACCOUNT_TLS_SPKI (the certificate's key pin, which the
+# headless browser is given in place of a trust store). run.sh runs it before either server starts; `up` makes the
+# material itself when `tls` did not run. The authority signs for loopback names only and lives one day.
+#
+# Subcommands: up, env, stop, tls, node-dir (prints the directory of a Node 24 binary, for run.sh's install step).
 
 set -euo pipefail
 umask 077
@@ -78,6 +85,7 @@ OWNER_ADDRESS="${PDPP_VANA_ACCOUNT_OWNER_ADDRESS:-${PDPP_VANA_OWNER_ADDRESS:-0x1
 STATE_DIR="${PDPP_VANA_ACCOUNT_STATE_DIR:-$HOME/.cache/pdpp-vana-account}"
 SLOT="${PDPP_VANA_ACCOUNT_SLOT:-}"
 CONTAINER="pdpp-vana-account-db-$DB_PORT"
+TLS_DIR="$STATE_DIR/tls"
 OWNER_ID="conformance-owner"
 CLIENT_ID="http://127.0.0.1:9999/client"
 
@@ -85,6 +93,33 @@ log() { printf '[vana-account] %s\n' "$*" >&2; }
 die() {
   log "ERROR: $*"
   exit 1
+}
+
+# A fresh authority and a loopback server certificate signed by it (the previous pair, if any, is overwritten).
+make_tls() {
+  command -v openssl >/dev/null || die "openssl is required."
+  mkdir -p "$TLS_DIR"
+  openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 1 -subj "/CN=PDPP conformance throwaway CA" \
+    -addext "basicConstraints=critical,CA:TRUE" -addext "keyUsage=critical,keyCertSign" \
+    -keyout "$TLS_DIR/ca.key" -out "$TLS_DIR/ca.pem" 2>/dev/null || die "could not make the throwaway certificate authority."
+  openssl req -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -subj "/CN=localhost" \
+    -keyout "$TLS_DIR/server.key" -out "$TLS_DIR/server.csr" 2>/dev/null || die "could not make the server key."
+  printf 'subjectAltName=DNS:localhost,IP:127.0.0.1\nbasicConstraints=CA:FALSE\nkeyUsage=digitalSignature\nextendedKeyUsage=serverAuth\n' \
+    >"$TLS_DIR/server.ext"
+  openssl x509 -req -in "$TLS_DIR/server.csr" -CA "$TLS_DIR/ca.pem" -CAkey "$TLS_DIR/ca.key" -CAcreateserial -days 1 \
+    -extfile "$TLS_DIR/server.ext" -out "$TLS_DIR/server.pem" 2>/dev/null || die "could not sign the server certificate."
+}
+
+# The SHA-256 of the server certificate's SubjectPublicKeyInfo, base64: Chromium's --ignore-certificate-errors-spki-list pin.
+tls_spki() {
+  openssl x509 -in "$TLS_DIR/server.pem" -pubkey -noout | openssl pkey -pubin -outform der | openssl dgst -sha256 -binary |
+    openssl base64 -A
+}
+
+cmd_tls() {
+  make_tls
+  printf 'export NODE_EXTRA_CA_CERTS=%q\n' "$TLS_DIR/ca.pem"
+  printf 'export PDPP_VANA_ACCOUNT_TLS_SPKI=%q\n' "$(tls_spki)"
 }
 
 db_url() { printf 'postgres://postgres:%s@127.0.0.1:%s/account' "$(cat "$STATE_DIR/db-password")" "$DB_PORT"; }
@@ -126,13 +161,13 @@ authorize_probe() {
   local token="$1" verifier challenge par request_uri
   verifier="$(openssl rand -hex 32)"
   challenge="$(printf '%s' "$verifier" | openssl dgst -sha256 -binary | openssl base64 -A | tr '+/' '-_' | tr -d '=')"
-  par="$(curl -s --max-time 120 -X POST "http://127.0.0.1:$ACCOUNT_PORT/api/pdpp/par" -H 'content-type: application/json' -d \
+  par="$(curl -s --max-time 120 --cacert "$TLS_DIR/ca.pem" -X POST "https://127.0.0.1:$ACCOUNT_PORT/api/pdpp/par" -H 'content-type: application/json' -d \
     "{\"client_id\":\"$CLIENT_ID\",\"redirect_uri\":\"http://127.0.0.1:9999/cb\",\"state\":\"s1\",\"requests\":[{\"source_id\":\"src1\",\"code_challenge\":\"$challenge\",\"code_challenge_method\":\"S256\",\"authorization_details\":[{\"type\":\"https://pdpp.dev/data-access\",\"source\":{\"id\":\"src1\"},\"purpose_code\":\"https://pdpp.dev/purpose/personalization\",\"access_mode\":\"single_use\",\"streams\":[{\"name\":\"posts\",\"fields\":[\"*\"]}]}]}]}")"
   request_uri="$(printf '%s' "$par" | node -e 'let s="";process.stdin.on("data",c=>s+=c).on("end",()=>{try{process.stdout.write(String(JSON.parse(s).request_uri??""))}catch{}})')"
   [ -n "$request_uri" ] || die "Account refused a pushed authorization request: ${par:0:200}"
-  curl -s --max-time 120 -o "$STATE_DIR/authorize.html" -w '%{http_code} %{redirect_url}' \
+  curl -s --max-time 120 --cacert "$TLS_DIR/ca.pem" -o "$STATE_DIR/authorize.html" -w '%{http_code} %{redirect_url}' \
     -H "cookie: vana_account_session=$token" \
-    -G "http://127.0.0.1:$ACCOUNT_PORT/pdpp/authorize" \
+    -G "https://127.0.0.1:$ACCOUNT_PORT/pdpp/authorize" \
     --data-urlencode "client_id=$CLIENT_ID" --data-urlencode "request_uri=$request_uri"
 }
 
@@ -178,6 +213,7 @@ cmd_up() {
   command -v openssl >/dev/null || die "openssl is required."
   node_dir="$(node24_dir)" || die "Node 24 is required for Account (unity-surfaces engines); none found on PATH or in mise."
   mkdir -p "$STATE_DIR"
+  [ -s "$TLS_DIR/server.pem" ] && [ -s "$TLS_DIR/ca.pem" ] || make_tls
   [ -s "$STATE_DIR/db-password" ] || openssl rand -hex 16 >"$STATE_DIR/db-password"
 
   if ! docker inspect "$CONTAINER" >/dev/null 2>&1; then
@@ -208,7 +244,7 @@ cmd_up() {
     log "Account already running (pid $(cat "$STATE_DIR/next.pid"))"
   else
     app_dir="$(account_app_dir "$checkout")"
-    log "starting Account on 127.0.0.1:$ACCOUNT_PORT (next dev, Node $("$node_dir/node" --version), no Doppler)"
+    log "starting Account on https://127.0.0.1:$ACCOUNT_PORT (next dev, Node $("$node_dir/node" --version), no Doppler)"
     (
       cd "$app_dir"
       PATH="$node_dir:$PATH" DATABASE_URL="$(db_url)" ACCOUNT_DB_DRIVER=postgres \
@@ -216,13 +252,16 @@ cmd_up() {
         ACCOUNT_PDPP_PERSONAL_SERVER_URL="http://127.0.0.1:$PS_PORT" \
         DP_RPC_URL="http://127.0.0.1:$GATEWAY_PORT" ACCOUNT_OWNER_REQUEST_GATEWAY_URLS="http://127.0.0.1:$GATEWAY_PORT" \
         NEXT_TELEMETRY_DISABLED=1 \
-        setsid ./node_modules/.bin/next dev -H 127.0.0.1 -p "$ACCOUNT_PORT" >"$STATE_DIR/account.log" 2>&1 </dev/null &
+        NODE_EXTRA_CA_CERTS="$TLS_DIR/ca.pem" \
+        setsid ./node_modules/.bin/next dev -H 127.0.0.1 -p "$ACCOUNT_PORT" \
+        --experimental-https --experimental-https-key "$TLS_DIR/server.key" --experimental-https-cert "$TLS_DIR/server.pem" \
+        --experimental-https-ca "$TLS_DIR/ca.pem" >"$STATE_DIR/account.log" 2>&1 </dev/null &
       echo $! >"$STATE_DIR/next.pid"
     )
   fi
   tries=0
   # Account answers 401 on its consent route for a caller with no Account session once it is serving.
-  until [ "$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$ACCOUNT_PORT/api/pdpp-consent/none/review")" = 401 ]; do
+  until [ "$(curl -s --cacert "$TLS_DIR/ca.pem" -o /dev/null -w '%{http_code}' "https://127.0.0.1:$ACCOUNT_PORT/api/pdpp-consent/none/review")" = 401 ]; do
     tries=$((tries + 1))
     [ "$tries" -lt 120 ] || die "Account did not serve its consent routes; see $STATE_DIR/account.log"
     sleep 1
@@ -250,14 +289,14 @@ cmd_up() {
   30[1278]\ *) die "/pdpp/authorize answered ${probe%% *} and redirected the owner to ${probe#* }: Account does not recognise the session row (a redirect to /login means the session was not accepted)." ;;
   *) die "/pdpp/authorize answered ${probe%% *}; see $STATE_DIR/account.log" ;;
   esac
-  log "ready: http://127.0.0.1:$ACCOUNT_PORT"
+  log "ready: https://127.0.0.1:$ACCOUNT_PORT"
 }
 
 cmd_env() {
   [ -s "$STATE_DIR/session-token" ] || die "no Account session; run \`scripts/vana-account.sh up\` first."
   # Account's origin by the name Account gives itself: a dev server started with `-H 127.0.0.1` names itself
   # `localhost` (src/vana-ps-page.ts), so the server's metadata, the client and the owner's page all use that one origin.
-  printf 'export PDPP_VANA_ACCOUNT_URL=%q\n' "http://localhost:$ACCOUNT_PORT"
+  printf 'export PDPP_VANA_ACCOUNT_URL=%q\n' "https://localhost:$ACCOUNT_PORT"
   printf 'export PDPP_VANA_ACCOUNT_SESSION=%q\n' "$(cat "$STATE_DIR/session-token")"
   printf 'export PDPP_VANA_GATEWAY_ORIGINS_FILE=%q\n' "$STATE_DIR/gateway-origins"
 }
@@ -286,7 +325,8 @@ cmd_stop() {
 case "${1:-}" in
 up) cmd_up ;;
 env) cmd_env ;;
+tls) cmd_tls ;;
 stop) cmd_stop ;;
 node-dir) node24_dir || die "Node 24 is required for Account (unity-surfaces engines); none found on PATH or in mise." ;;
-*) die "usage: scripts/vana-account.sh up|env|stop|node-dir" ;;
+*) die "usage: scripts/vana-account.sh up|env|stop|tls|node-dir" ;;
 esac
