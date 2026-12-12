@@ -542,6 +542,16 @@ export function withGrantIntegrityTrial<A extends TargetAdapter>(
  */
 export const CONFIDENTIAL_DISPOSITION_CASE = "AS-25/token-family-retired-refresh-disposition-after-interruption";
 
+/**
+ * The lifecycle answer case asks about two grants in one query, which Core 1698 lets only a confidential client do, so the
+ * request-order duty (7-1720-1) is observable only with one. It needs none of the interruption controls; it runs on the
+ * same kind of throwaway server for the confidential client the launcher registers.
+ */
+export const CONFIDENTIAL_LIFECYCLE_ANSWER_CASE = "7-1720-0/token-family-lifecycle-answer-shape-and-first-ending";
+
+/** Cases whose token family is the confidential client's (withConfidentialTokenFamily). */
+export const CONFIDENTIAL_CLIENT_CASES: ReadonlySet<string> = new Set([CONFIDENTIAL_DISPOSITION_CASE, CONFIDENTIAL_LIFECYCLE_ANSWER_CASE]);
+
 /** Per-case cap on waiting out the case's own two minutes in real time: the case's instants are one and two minutes on. */
 const CONFIDENTIAL_WAIT_LIMIT_MS = 150_000;
 
@@ -626,7 +636,7 @@ export function vanaDisposableTarget(options: DisposableTargetOptions): Disposab
     options.cases ??
     new Set([
       ...DISPOSABLE_DECLARATION_CASES,
-      CONFIDENTIAL_DISPOSITION_CASE,
+      ...CONFIDENTIAL_CLIENT_CASES,
       ...DISPOSABLE_OBSERVATION_CASES,
       ...DISPOSABLE_SECOND_OWNER_CASES,
       ...DISPOSABLE_HISTORY_LOSS_CASES,
@@ -640,7 +650,7 @@ export function vanaDisposableTarget(options: DisposableTargetOptions): Disposab
       const ownerKey = fronted ? options.env.PDPP_VANA_OWNER_KEY : undefined;
       const accessTokenSeconds = DISPOSABLE_ACCESS_TOKEN_SECONDS.get(caseId);
       // A secret made for this server alone: it goes to the server's environment and the adapter, never to a report or log.
-      const confidentialSecret = caseId === CONFIDENTIAL_DISPOSITION_CASE ? randomBytes(24).toString("hex") : undefined;
+      const confidentialSecret = CONFIDENTIAL_CLIENT_CASES.has(caseId) ? randomBytes(24).toString("hex") : undefined;
       // The public host of the documents comes first: the server's admission policy names it when it starts.
       const documents: DocumentHost | undefined =
         tunnelCommand && DISPOSABLE_HOSTED_IDENTITY_CASES.has(caseId) ? await openDocumentHost(tunnelCommand) : undefined;
