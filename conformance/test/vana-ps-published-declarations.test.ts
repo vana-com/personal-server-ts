@@ -3,7 +3,7 @@
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { publishedDeclaration } from "../src/vana-ps-published-declarations.ts";
+import { forgetServer, publishedDeclaration } from "../src/vana-ps-published-declarations.ts";
 import { vanaSelectionDeclarationHooks } from "../src/vana-ps-selection-declarations.ts";
 import { declarationPublisher } from "../src/vana-ps-render.ts";
 import { vanaSelectionDeclaration } from "../src/vana-ps-selection.ts";
@@ -22,11 +22,11 @@ test("a revision the product acknowledged is kept as the operator's copy; a refu
   const publisher = declarationPublisher({ baseUrl: "http://x", http: recording, operatorToken: "t" });
   const boot = vanaSelectionDeclaration() as { source: { id: string }; declaration_version: string };
   assert.equal(await publisher.restore(), true);
-  const restored = publishedDeclaration(boot.source.id, sent[0] as string);
+  const restored = publishedDeclaration("http://x", boot.source.id, sent[0] as string);
   assert.deepEqual({ ...restored, declaration_version: boot.declaration_version }, boot);
   accept = false;
   assert.equal(await publisher.restore(), false);
-  assert.equal(publishedDeclaration(boot.source.id, sent[1] as string), undefined);
+  assert.equal(publishedDeclaration("http://x", boot.source.id, sent[1] as string), undefined);
 });
 
 /** A server that accepts every declaration, makes a version current only the first time it sees it, and logs what it got. */
@@ -82,4 +82,31 @@ test("submitting the held boot version again does not change the reported revisi
   await selection.hooks.declaredSourceKind?.();
   assert.equal(sent.at(-1), (vanaSelectionDeclaration() as { declaration_version: string }).declaration_version);
   assert.equal(selection.restoredRevision(), restored);
+});
+
+test("a later server at the same address starts from its boot state once the earlier one is forgotten", async () => {
+  const { http, sent } = acceptingServer();
+  const baseUrl = "http://reused-port.invalid";
+  const first = vanaSelectionDeclarationHooks({ baseUrl, http, operatorToken: "t" });
+  assert.equal(await declarationPublisher({ baseUrl, http, operatorToken: "t" }).restore(), true);
+  assert.equal(first.restoredRevision(), sent.at(-1));
+  forgetServer(baseUrl);
+  // A fresh server holds only its boot declaration, so nothing is restored and the boot revision is the one to expect.
+  const second = vanaSelectionDeclarationHooks({ baseUrl, http, operatorToken: "t" });
+  assert.equal(second.restoredRevision(), undefined);
+  assert.equal(publishedDeclaration(baseUrl, (vanaSelectionDeclaration() as { source: { id: string } }).source.id, sent.at(-1) as string), undefined);
+});
+
+test("the same version published on two servers keeps each server's own document", async () => {
+  const { http } = acceptingServer();
+  const source = (vanaSelectionDeclaration() as { source: { id: string } }).source.id;
+  const labelled = vanaSelectionDeclarationHooks({ baseUrl: "http://server-a.invalid", http, operatorToken: "t" });
+  const plain = vanaSelectionDeclarationHooks({ baseUrl: "http://server-b.invalid", http, operatorToken: "t" });
+  await labelled.controls.setDeclarationLabel("Label A");
+  await labelled.hooks.publishNextDeclaration?.();
+  await plain.hooks.publishNextDeclaration?.();
+  const a = publishedDeclaration("http://server-a.invalid", source, "selection-v2") as { display?: { name?: unknown } };
+  const b = publishedDeclaration("http://server-b.invalid", source, "selection-v2") as { display?: { name?: unknown } };
+  assert.deepEqual(a.display?.name, { en: "Label A" });
+  assert.notDeepEqual(b.display?.name, { en: "Label A" });
 });

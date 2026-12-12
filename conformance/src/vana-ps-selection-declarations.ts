@@ -68,7 +68,7 @@ export function vanaSelectionDeclarationHooks(config: SelectionDeclarationConfig
   // page render hooks publish and restore it too), never kept here: a copy kept here missed their publishes.
   const latest = (): Json | undefined => {
     const version = currentRevision(config.baseUrl, FIXTURE.source);
-    return version === undefined ? undefined : publishedDeclaration(FIXTURE.source, version);
+    return version === undefined ? undefined : publishedDeclaration(config.baseUrl, FIXTURE.source, version);
   };
   const isBootContent = (document: Json): boolean =>
     isDeepStrictEqual({ ...document, declaration_version: null }, { ...vanaSelectionDeclaration(), declaration_version: null });

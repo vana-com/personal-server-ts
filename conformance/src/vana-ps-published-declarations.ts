@@ -4,7 +4,7 @@
 type Json = Record<string, unknown>;
 
 /**
- * Every declaration document the kit published and the product acknowledged, by source and version: the operator's
+ * Every declaration document the kit published and the product acknowledged, by server, source and version: the operator's
  * own copy. The product serves no declaration back (POST /pdpp/declarations has no read), so this is the only source
  * of a published revision's display text; the suite labels it operator input, never a product answer.
  *
@@ -14,9 +14,12 @@ type Json = Record<string, unknown>;
  * did not report. Every publisher records here, and every reader asks here.
  */
 const published = new Map<string, Json>();
-const key = (source: unknown, version: unknown) => `${String(source)}\n${String(version)}`;
+const key = (...parts: readonly string[]) => parts.join("\n");
 
-/** Per server and source: the versions the product holds, and the one it made current last. */
+/**
+ * Per server and source: the versions the product holds, and the one it made current last. A server's record ends with
+ * its life (`forgetServer`): a later disposable server can be given the same loopback port, and with it a fresh store.
+ */
 const lives = new Map<string, { readonly held: Set<string>; current?: string }>();
 const life = (baseUrl: string, source: string) => {
   const id = key(baseUrl, source);
@@ -44,7 +47,8 @@ export function rememberPublished(baseUrl: string, document: Json): void {
   if (named === undefined) {
     return;
   }
-  published.set(key(named.source, named.version), structuredClone(document));
+  // One version can hold different content on two servers in one process (selection-v2), so the copy is per server.
+  published.set(key(baseUrl, named.source, named.version), structuredClone(document));
   const server = life(baseUrl, named.source);
   if (!server.held.has(named.version)) {
     server.held.add(named.version);
@@ -68,8 +72,20 @@ export function currentRevision(baseUrl: string, source: string): string | undef
   return lives.get(key(baseUrl, source))?.current;
 }
 
-/** The document published for this source and version, or undefined. */
-export function publishedDeclaration(source: string, version: string): Json | undefined {
-  const document = published.get(key(source, version));
+/** The document published on this server for this source and version, or undefined. */
+export function publishedDeclaration(baseUrl: string, source: string, version: string): Json | undefined {
+  const document = published.get(key(baseUrl, source, version));
   return document === undefined ? undefined : structuredClone(document);
+}
+
+/** End a server's record when the server is gone, so a later server at the same address starts from its boot state. */
+export function forgetServer(baseUrl: string): void {
+  const prefix = key(baseUrl, "");
+  for (const map of [published, lives] as const) {
+    for (const id of [...map.keys()]) {
+      if (id.startsWith(prefix)) {
+        map.delete(id);
+      }
+    }
+  }
 }
