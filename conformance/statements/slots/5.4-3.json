@@ -27,7 +27,7 @@
     "5.4-3"
   ],
   "signer": "<FILLED_BY sign.mts --signer>",
-  "statement": "When a stream declares no display.detail, the owner's consent page shows no detail for it and generates none from the schema. The page is Vana Account at unity-surfaces 683e4de5. It shows display_detail only when present; otherwise it shows the stream's description, and only when that is not already the stream's heading (apps/account/src/app/data-access-requests/[id]/pdpp-consent-review.tsx:1360-1377). The Personal Server adds no generated text: it passes display_detail only when declared (packages/core/src/pdpp/review.ts:579-581, 588; unit test packages/core/src/pdpp/review-consent-display.test.ts:151-169).",
+  "statement": "When a stream declares no display.detail, the owner's consent page generates no detail from the stream schema. The page is Vana Account at unity-surfaces 683e4de5. For a stream row it shows display_detail when present; otherwise it shows the stream's description as the detail text, but only when the description is not already the row heading; otherwise it shows no detail (apps/account/src/app/data-access-requests/[id]/pdpp-consent-review.tsx:1360-1377). So a stream with a display.label and a description shows the description as detail, and a stream with neither display.label nor display.detail shows no detail line, because its description is the heading. The Personal Server adds no generated text: it passes display.detail only when declared (packages/core/src/pdpp/review.ts:579-581, 586-588).",
   "issuedAt": "<FILLED_BY sign.mts>",
   "expiresAt": "<FILLED_BY sign.mts>",
   "subjectSha256": "<FILLED_BY sign.mts>",
