@@ -10,6 +10,7 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { ALL_CASES, SPEC_SOURCE, SUITE } from "@pdpp/conformance-suite";
 import { buildReport } from "@pdpp/conformance-suite/report";
+import { SUPPORTED_PROCESSING_PERMISSIONS } from "../../packages/core/src/pdpp/public-validation.ts";
 import { VanaPsAdapter } from "../src/vana-ps-adapter.ts";
 import { VANA_PROCESSING_SUPPORT } from "../src/vana-ps-processing-inventory.ts";
 
@@ -57,9 +58,10 @@ test("the declared inventory is what the product's own source says: no processin
     "core/src/pdpp/types.ts",
   ]);
   // The owner-statement input for processing permissions stays empty: in the same walk, the only lines that name it are
-  // its own declaration and the reads of it, in held-data-statements.ts. This catches a caller that spells the name:
-  // as a property, shorthand or assignment. It does not catch an input built elsewhere and spread in, parsed from
-  // text, or given a computed key.
+  // its own declaration and the reads of it, in held-data-statements.ts. Any walked line that contains the name fails
+  // the check: a property, shorthand, assignment, computed key, quoted key in parsed text, or a spread of a named object
+  // built with it. It misses an input whose name is not spelled in the walked text, such as one built or parsed outside
+  // the walk.
   const mentions = productSources()
     .flatMap((path) =>
       readFileSync(path, "utf8")
@@ -80,7 +82,7 @@ test("the adapter hands the suite that inventory", () => {
   assert.equal(adapter.processingSupport, VANA_PROCESSING_SUPPORT);
 });
 
-test("C7 rows read the empty inventory: pending without a review, Not applicable on a reviewed finding", (t) => {
+test("C7 rows read the empty inventory: pending without a review, Not applicable on a reviewed finding and the served advertisement", (t) => {
   const directory = mkdtempSync(join(tmpdir(), "vana-c7-"));
   t.after(() => rmSync(directory, { recursive: true, force: true }));
   const artifact = "inventory-review.txt";
@@ -95,7 +97,10 @@ test("C7 rows read the empty inventory: pending without a review, Not applicable
       adapterFixtureSha256: createHash("sha256").update("adapter").digest("hex"),
     },
   };
-  const build = (packets: readonly unknown[]) =>
+  // The advertisement the metadata route serves: pdpp-auth.ts spreads SUPPORTED_PROCESSING_PERMISSIONS into
+  // pdpp_processing_permissions_supported (asserted in the first test), so the report sees the product's own list.
+  const served = { observed: true, permissions: [...SUPPORTED_PROCESSING_PERMISSIONS] } as const;
+  const build = (packets: readonly unknown[], advertisement: typeof served | null = served) =>
     buildReport({
       suite: { ...SUITE, revision: "a".repeat(40), dirty: false },
       target,
@@ -103,6 +108,7 @@ test("C7 rows read the empty inventory: pending without a review, Not applicable
       cases: [],
       registeredCases: ALL_CASES,
       processingSupport: VANA_PROCESSING_SUPPORT,
+      ...(advertisement && { processingAdvertisement: advertisement }),
       reviewEvidence: { directory, packets },
     });
   const row = (report: ReturnType<typeof build>, id: string) => {
@@ -122,7 +128,8 @@ test("C7 rows read the empty inventory: pending without a review, Not applicable
     assert.deepEqual(row(unreviewed, id).sourcedAbsence, { source: VANA_PROCESSING_SUPPORT.source }, id);
   }
 
-  // The suite's design: an empty inventory resolves a procedure only with a reviewer's Not applicable finding.
+  // The suite's design: an empty inventory resolves a procedure only with a reviewer's Not applicable finding and the
+  // observed advertisement agreeing that no processing permission is offered.
   const finding = {
     target,
     specSha256: SPEC_SOURCE.sha256,
@@ -140,5 +147,13 @@ test("C7 rows read the empty inventory: pending without a review, Not applicable
   for (const id of C7) {
     assert.equal(row(reviewed, id).verdict, "not-applicable", id);
     assert.deepEqual(row(reviewed, id).evidenceByRole, [{ role: AS, outcome: "not-applicable" }], id);
+  }
+  // Without the observed advertisement the inventory is a declaration alone, and the finding cannot waive C7.
+  const unobserved = build(
+    C7.map((procedureId) => ({ ...finding, procedureId, role: AS })),
+    null,
+  );
+  for (const id of C7) {
+    assert.deepEqual(row(unobserved, id).evidenceByRole, [{ role: AS, outcome: "pending" }], id);
   }
 });
