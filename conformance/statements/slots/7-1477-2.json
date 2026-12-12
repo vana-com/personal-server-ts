@@ -2,14 +2,14 @@
   "_slot": {
     "recordId": "7-1477-2",
     "status": "ready",
-    "reason": "Drafted from product code for record 7-1477-2; second read pending.",
+    "reason": "Unsigned revision limited to a persisted link guard and its refusal wording.",
     "evidenceMethod": "signed-statement",
     "role": "authorization-server",
     "level": null,
     "coreLine": 1477,
     "coreText": "A deployment that cannot support or explicitly migrate such state MUST require fresh consent.",
     "sourceDraft": "dalan conf-stmt-slot-persist-1211 (dot) at kit 1145f20e2",
-    "reviewState": "draft; second read pending. packages/core/src/pdpp/tokens.ts:117-134 (message \"fresh consent is required\"); packages/core/src/pdpp-http/pdpp-auth.ts:3145 (requires_fresh_consent shown to owner); packages/core/src/pdpp/auth-state.ts:582-606 (only legacy version 1 migrates)",
+    "reviewState": "packages/core/src/pdpp/tokens.ts:117-140,294-308; packages/core/src/pdpp/persisted-reader-fail-closed.test.ts:421-445.",
     "candidateDrafts": [],
     "note": "Set status to ready and fill statement only from a reviewed draft. sign.mts signs nothing else.",
     "filledBy": {
@@ -26,7 +26,7 @@
     "7-1477-2"
   ],
   "signer": "<FILLED_BY sign.mts --signer>",
-  "statement": "In the tested upgrade, the unlinked family stays unusable and the refresh response requires fresh consent rather than rebuilding missing facts (packages/core/src/pdpp/persisted-reader-fail-closed.test.ts:340–393; auth-state.ts:300–327). The case does not establish the number of migrations, all endpoint wording, or the owner display.",
+  "statement": "In the cited Personal Server persisted-family fixture, the token with no valid family link is unusable and refresh reports that fresh consent is required without rotating anything (packages/core/src/pdpp/tokens.ts:117-140,294-308; packages/core/src/pdpp/persisted-reader-fail-closed.test.ts:421-445). This is not evidence of an end-to-end migration, every endpoint's wording, or the owner display.",
   "issuedAt": "<FILLED_BY sign.mts>",
   "expiresAt": "<FILLED_BY sign.mts>",
   "subjectSha256": "<FILLED_BY sign.mts>",

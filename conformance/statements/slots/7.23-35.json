@@ -2,14 +2,14 @@
   "_slot": {
     "recordId": "7.23-35",
     "status": "ready",
-    "reason": "Drafted from product code for record 7.23-35; every claim carries a file:line; second read pending.",
+    "reason": "Unsigned source-only revision; sampled unit case is not a deployment observation.",
     "evidenceMethod": "signed-statement",
     "role": "authorization-server",
     "level": null,
     "coreLine": 1829,
     "coreText": "The AS MUST retain effective erasure instructions, reported exceptions, and the bindings needed for queries and reports until those duties are resolved.",
     "sourceDraft": "n-statements (claude builder, 12-11 22:4xZ) from product code at kit d78f91e62 / integration e1f97721a (packages tree d27da581b95c)",
-    "reviewState": "draft; second read pending. packages/core/src/pdpp/auth-state.ts:128-190; packages/core/src/pdpp/lifecycle-store.ts:29-60,75; docs/pdpp-durability-statement.md:248-249. Search: no DELETE FROM or DROP against pdpp_* authorization tables under packages/ (only pdpp_transport_* replication tables in packages/core/src/replication/engine.ts). Driver ruling 12-11 22:4xZ (a): attested statement, no clock move.",
+    "reviewState": "packages/core/src/pdpp/lifecycle-store.ts:29-60. No full resolved-duty retention test established.",
     "candidateDrafts": [],
     "note": "Set status to ready and fill statement only from a reviewed draft. sign.mts signs nothing else.",
     "filledBy": {
@@ -30,7 +30,7 @@
     "7.23-35"
   ],
   "signer": "<FILLED_BY sign.mts --signer>",
-  "statement": "The Personal Server keeps every grant's lifecycle and authentication bindings, and every effective erasure instruction and reported exception, for as long as the server's authorization store exists; it has no retention period, no compaction and no purge. The bindings are rows of pdpp_grants, pdpp_grant_endings, pdpp_access_tokens and pdpp_refresh_families (packages/core/src/pdpp/auth-state.ts:128-190; lifecycle-store.ts:75), the instructions and exceptions are rows of pdpp_erasure_instructions and pdpp_retained_reports (lifecycle-store.ts:29-60), and no source under packages/ issues a DELETE against any of those tables or drops them. There is no configured retention value. The durability statement says so: the AS keeps every grant's lifecycle and authentication bindings indefinitely and does not compact resolved history (docs/pdpp-durability-statement.md:248-249). No clock was moved to show this; the case AS-44i reads the ended grant's bindings and erasure instruction again after a further action of the same client.",
+  "statement": "The Personal Server stores effective erasure instructions and reported retention exceptions in separate lifecycle tables (packages/core/src/pdpp/lifecycle-store.ts:29-60). The table layout alone does not show that these rows and all associated bindings remain until every duty is resolved. Duration evidence is missing.",
   "issuedAt": "<FILLED_BY sign.mts>",
   "expiresAt": "<FILLED_BY sign.mts>",
   "subjectSha256": "<FILLED_BY sign.mts>",

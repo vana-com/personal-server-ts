@@ -92,6 +92,25 @@ export function vanaTimeRevision(config: TimeRevisionConfig, boot: () => Json) {
       }
       revised = true;
     },
+    /**
+     * Republish the source so its primary stream declares one structural relationship to the related stream and lists it
+     * under `query.expand` (Core 5 relationships and query capabilities). A test fixture only: the relation joins the
+     * related stream's `id` to the primary key, since the cast holds no foreign key. Null when the product refuses it.
+     */
+    declareExpansion: async (): Promise<{ readonly relation: string } | null> => {
+      const relation = DEFAULT_NAMES.streams.related;
+      const version = `${String(boot().declaration_version)}-expansion-${++counter}`;
+      const declaration = withPrimary({ ...boot(), declaration_version: version }, (stream) => ({
+        ...stream,
+        query: { expand: [{ name: relation, default_limit: 10, max_limit: 50 }] },
+        relationships: [{ name: relation, stream: relation, foreign_key: "id", cardinality: "has_many" }],
+      }));
+      if (!(await post(declaration, version))) {
+        return null;
+      }
+      revised = true;
+      return { relation };
+    },
     restore: async (): Promise<void> => {
       if (!revised) return;
       const version = `${String(boot().declaration_version)}-restored-${++counter}`;

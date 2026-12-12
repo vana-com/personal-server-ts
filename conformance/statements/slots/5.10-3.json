@@ -2,14 +2,14 @@
   "_slot": {
     "recordId": "5.10-3",
     "status": "ready",
-    "reason": "No reviewed or second-read draft is worded for record 5.10-3; drafts exist only for suite cases under other ids.",
+    "reason": "Unsigned second-read revision, limited to the two admission paths.",
     "evidenceMethod": "signed-statement",
     "role": "authorization-server",
     "level": null,
     "coreLine": 938,
     "coreText": "Without such a binding, the authorization server MUST NOT rely on `publisher.id` for source acceptance, attribution, redirect policy, or any other trust decision.",
     "sourceDraft": "dalan conf-stmt-draft-1210a (dot) at kit 0cb1c44de",
-    "reviewState": "second read conf-stmt-second-read-1210a (muse): AGREE; Operator-token gate on submission and connector gate on submitted (not seeded/configured) declarations support the scoped statement; cited pdpp-auth.ts:1311-1337 does not support it and should be dropped. packages/server/src/routes/pdpp-declarations.ts:64-76; packages/server/src/pdpp/declaration-registry.ts:144-153; packages/server/src/pdpp/bootstrap.ts:177-191",
+    "reviewState": "Unsigned source-only draft. packages/server/src/pdpp/bootstrap.ts:175-191; packages/server/src/routes/pdpp-declarations.ts:64-76; packages/server/src/pdpp/declaration-registry.ts:117-153; operator-credential unit tests packages/server/src/routes/pdpp-declarations.test.ts:237-251.",
     "candidateDrafts": [],
     "note": "Set status to ready and fill statement only from a reviewed draft. sign.mts signs nothing else.",
     "filledBy": {
@@ -27,7 +27,7 @@
     "5.10-3"
   ],
   "signer": "<FILLED_BY sign.mts --signer>",
-  "statement": "We admit Source Declarations through operator configuration or an authenticated operator submission. The submission must also name a connector served by this deployment. An unbound publisher.id is not accepted as authentication on these paths.",
+  "statement": "This Personal Server admits a Source Declaration through operator configuration or an operator-authenticated submission. Only the submitted path requires a connector this deployment serves (packages/server/src/pdpp/bootstrap.ts:175-191; packages/server/src/routes/pdpp-declarations.ts:64-76; packages/server/src/pdpp/declaration-registry.ts:117-153). The submission route checks the operator credential, not publisher.id; the tests at packages/server/src/routes/pdpp-declarations.test.ts:237-251 check that credential gate only. This statement does not cover later attribution, redirect policy or trust decisions.",
   "issuedAt": "<FILLED_BY sign.mts>",
   "expiresAt": "<FILLED_BY sign.mts>",
   "subjectSha256": "<FILLED_BY sign.mts>",

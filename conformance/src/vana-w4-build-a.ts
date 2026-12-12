@@ -1,7 +1,7 @@
 // Copyright The PDP-Connect Contributors
 // SPDX-License-Identifier: Apache-2.0
 
-import { stop } from "@pdpp/conformance-suite";
+import { requestCore, stop } from "@pdpp/conformance-suite";
 import { connectorOf, mintOwnerToken, writeQuery } from "./vana-ps-owner.ts";
 
 type Json = Record<string, unknown>;
@@ -125,6 +125,53 @@ export function vanaOwnerNarrowing<Grant>(deps: NarrowDeps<Grant>) {
       if (ended.status !== 200 || object(object(ended.json)?.result)?.complete !== true) return null;
       return await deps.issue({ fields });
     },
+  };
+}
+
+/**
+ * A distinctive source value for the erasure checks: one more record, ingested through the owner's ordinary ingest route
+ * into the connection the server already holds for the owner (the same route and connection as `vanaLifecycleSeed`), and
+ * read back through the grant's own ordinary records read. `read` returns the record's `name` as the grant disclosed it,
+ * or null when the product refused the ingest or the grant cannot read it. Nothing here is written behind the product.
+ */
+export function vanaSourceSentinel(config: LifecycleSeedConfig): (accessToken: string) => Promise<string | null> {
+  const sentinel = `Lifecycle sentinel ${crypto.randomUUID()}`;
+  let ingested: Promise<boolean> | undefined;
+  const ingest = async (): Promise<boolean> => {
+    const base = config.baseUrl().replace(/\/$/u, "");
+    const owner = await mintOwnerToken(base, config.ownerBootstrapToken(), config.sourceId, config.http);
+    if (!owner) return false;
+    const listed = await config.http(`${base}/pdpp/connections?source_id=${encodeURIComponent(config.sourceId)}`, {
+      headers: { authorization: `Bearer ${owner}` },
+    });
+    const rows = listed.ok ? object(await listed.json().catch(() => undefined))?.connections : undefined;
+    const instance = (Array.isArray(rows) ? rows : [])
+      .map((row) => object(row)?.connection_id)
+      .find((id): id is string => typeof id === "string");
+    if (instance === undefined) return false;
+    const written = await config.http(`${base}/v1/streams/${encodeURIComponent(config.stream)}/records/ingest?${writeQuery(config.sourceId)}`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${owner}`, "content-type": "application/json" },
+      body: JSON.stringify([
+        {
+          instance,
+          key: "art_sentinel",
+          emitted_at: new Date().toISOString(),
+          data: { id: "art_sentinel", name: sentinel, genres: ["indie"], source_updated_at: "2026-01-01T00:00:00Z" },
+        },
+      ]),
+    });
+    return written.ok;
+  };
+  return async (accessToken) => {
+    ingested ??= ingest().catch(() => false);
+    if (!(await ingested)) return null;
+    const read = await requestCore(config.baseUrl().replace(/\/$/u, ""), `/v1/streams/${encodeURIComponent(config.stream)}/records`, {
+      token: accessToken,
+      query: { limit: "100" },
+    });
+    // The record carries the value as the grant's own read disclosed it; the read is the only place it is taken from.
+    return read.status === 200 && JSON.stringify(read.json).includes(sentinel) ? sentinel : null;
   };
 }
 

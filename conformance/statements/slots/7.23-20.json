@@ -2,14 +2,14 @@
   "_slot": {
     "recordId": "7.23-20",
     "status": "ready",
-    "reason": "No reviewed or second-read draft is worded for this record; written from product code and tests at the kit head.",
+    "reason": "Unsigned source-only revision; sampled unit case is not a deployment observation.",
     "evidenceMethod": "signed-statement",
     "role": "authorization-server",
     "level": null,
     "coreLine": 1825,
     "coreText": "While the AS cannot establish a grant's history, it MUST fail closed for that grant: it issues and re-delivers no token, issues no processing authority, reports no active introspection result, and returns no positive assessment.",
     "sourceDraft": "eg-slotsB (sonnet) at kit lane/conf-kitbatch-1211 40d1d3c55",
-    "reviewState": "draft; second read pending. tokens.ts:192-195,282-285,469-471; history.ts:266-272; pdpp-auth.ts:2293-2307. Core 1825 isolated-control; statement residue only.",
+    "reviewState": "packages/core/src/pdpp/tokens.ts:480-486; packages/core/src/pdpp/wp6-held-data-lifecycle.test.ts:1695-1735,1767-1805.",
     "candidateDrafts": [],
     "note": "Set status to ready and fill statement only from a reviewed draft. sign.mts signs nothing else.",
     "filledBy": {
@@ -26,7 +26,7 @@
     "7.23-20"
   ],
   "signer": "<FILLED_BY sign.mts --signer>",
-  "statement": "While history is detected as not current, the sampled client token and introspection paths give no positive response. The tested lifecycle path can return an already-anchored instruction or a retryable refusal (packages/core/src/pdpp/tokens.ts:451–472; wp6-held-data-lifecycle.test.ts:1695–1727,1767–1805). The cases do not establish how every grant-row read or failed code exchange is handled.",
+  "statement": "When the service detects that authorization history is not current, the client token is inactive on the cited path (packages/core/src/pdpp/tokens.ts:480-486). The sampled product tests check inactive client/introspection answers, refusal in the named code exchanges, and a lifecycle reply that is already-anchored or retryable (packages/core/src/pdpp/wp6-held-data-lifecycle.test.ts:1695-1735,1767-1805). This does not claim coverage of every grant read or every code exchange.",
   "issuedAt": "<FILLED_BY sign.mts>",
   "expiresAt": "<FILLED_BY sign.mts>",
   "subjectSha256": "<FILLED_BY sign.mts>",

@@ -13,6 +13,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { mapInactiveToError } from "../storage/pdpp-records/enforcement.js";
 import { sha256Hex } from "./crypto.js";
 import { AUTHORIZATION_CODE_TTL_SECONDS, PdppTokenService } from "./tokens.js";
 import { openPdppAuthStore, type PdppAuthStore } from "./store.js";
@@ -162,6 +163,146 @@ afterEach(() => {
   rmSync(dir, { recursive: true, force: true });
 });
 
+describe("Core 2010: a stored grant's required_fields floor", () => {
+  const twoStreams = (g: Record<string, unknown>) => (
+    (g.streams as any[]).push({
+      name: "top_tracks",
+      instance_ids: ["spotify-account-a"],
+      fields: ["id", "title"],
+      required_fields: ["id"],
+    }),
+    undefined
+  );
+  // Each is a locked-shape grant whose floor breaks one of Core 2010's checks.
+  const brokenFloors: Array<[string, (g: Record<string, unknown>) => void]> = [
+    ["not an array", (g) => ((g.streams as any[])[0].required_fields = "id")],
+    [
+      "a non-string entry",
+      (g) => ((g.streams as any[])[0].required_fields = [1]),
+    ],
+    [
+      "a duplicate entry",
+      (g) => ((g.streams as any[])[0].required_fields = ["id", "id"]),
+    ],
+    [
+      "an entry outside fields",
+      (g) => ((g.streams as any[])[0].required_fields = ["secret"]),
+    ],
+    [
+      "the member absent from one stream beside a stream that has it",
+      (g) => {
+        twoStreams(g);
+        delete (g.streams as any[])[1].required_fields;
+      },
+    ],
+  ];
+  for (const [name, mutate] of brokenFloors) {
+    it(`answers 403 grant_invalid for a floor with ${name}`, () => {
+      const { grant, accessToken, refreshToken } = issue();
+      rewriteGrantJson(grant.grant_id, mutate);
+      const context = expectRefusedEverywhere(accessToken, refreshToken);
+      expect(context.inactiveReason).toBe("grant_invalid");
+      const error = mapInactiveToError(context);
+      expect([error.status, error.code]).toEqual([403, "grant_invalid"]);
+    });
+  }
+
+  it("answers 403 grant_invalid for a candidate or 0.2.0 grant whose floor is absent", () => {
+    const { grant, accessToken, refreshToken } = issue({
+      version: "0.1.0-candidate",
+    });
+    rewriteGrantJson(
+      grant.grant_id,
+      (g) => delete (g.streams as any[])[0].required_fields,
+    );
+    const context = expectRefusedEverywhere(accessToken, refreshToken);
+    expect(mapInactiveToError(context).status).toBe(403);
+    expect(context.inactiveReason).toBe("grant_invalid");
+  });
+
+  it("still serves a 0.2.0 grant whose streams carry no floor", () => {
+    const { grant, accessToken } = issue({
+      version: PDPP_GRANT_VERSION_V02,
+      requested: {
+        streams: [
+          {
+            name: "top_artists",
+            necessity: "required",
+            fields: ["id", "name"],
+          },
+        ],
+      },
+    });
+    rewriteGrantJson(
+      grant.grant_id,
+      (g) => delete (g.streams as any[])[0].required_fields,
+    );
+    expect(tokens.resolveToken(accessToken).active).toBe(true);
+  });
+
+  it("keeps every other refusal 401 unsupported_legacy_shape", () => {
+    // A pre-lock grant (no stream has the member) is a legacy grant, not a locked one with a missing floor.
+    const prelock = issue();
+    rewriteGrantJson(prelock.grant.grant_id, (g) => {
+      for (const s of g.streams as any[]) delete s.required_fields;
+    });
+    // A broken floor on a grant that is also malformed elsewhere is not only a floor fault.
+    const alsoBroken = issue();
+    rewriteGrantJson(alsoBroken.grant.grant_id, (g) => {
+      (g.streams as any[])[0].required_fields = [1];
+      delete g.subject;
+    });
+    // A grant with no floor problem at all.
+    const unrelated = issue();
+    rewriteGrantJson(unrelated.grant.grant_id, (g) => delete g.subject);
+    for (const { accessToken, refreshToken } of [
+      prelock,
+      alsoBroken,
+      unrelated,
+    ]) {
+      const context = expectRefusedEverywhere(accessToken, refreshToken);
+      expect(context.inactiveReason).toBe("unsupported_legacy_shape");
+      const error = mapInactiveToError(context);
+      expect([error.status, error.code]).toEqual([
+        401,
+        "authorization_state.unsupported_legacy_shape",
+      ]);
+    }
+  });
+
+  it("does not read an absent required_fields as an empty floor", () => {
+    // Core 2012: "The RS MUST NOT interpret an absent `required_fields`
+    // member as an empty set." Two streams, one with an empty floor: the
+    // control resolves, and the same grant with the second member absent
+    // instead of empty is refused 403 grant_invalid.
+    const withEmptyFloors = (g: Record<string, unknown>) => {
+      (g.streams as any[])[0].required_fields = [];
+      (g.streams as any[]).push({
+        name: "top_tracks",
+        instance_ids: ["spotify-account-a"],
+        fields: ["id", "title"],
+        required_fields: [],
+      });
+    };
+    const control = issue();
+    rewriteGrantJson(control.grant.grant_id, withEmptyFloors);
+    expect(tokens.resolveToken(control.accessToken).active).toBe(true);
+
+    const absent = issue();
+    rewriteGrantJson(absent.grant.grant_id, (g) => {
+      withEmptyFloors(g);
+      delete (g.streams as any[])[1].required_fields;
+    });
+    const context = expectRefusedEverywhere(
+      absent.accessToken,
+      absent.refreshToken,
+    );
+    expect(context.inactiveReason).toBe("grant_invalid");
+    const error = mapInactiveToError(context);
+    expect([error.status, error.code]).toEqual([403, "grant_invalid"]);
+  });
+});
+
 describe("legacy:AS-21/persisted-reader-rejects-unsupported-shape", () => {
   it("control: an untouched grant resolves", () => {
     const { accessToken } = issue();
@@ -252,7 +393,7 @@ describe("legacy:AS-21/persisted-reader-rejects-unsupported-shape", () => {
   });
 });
 
-describe("legacy:RS-4/unrecognized-token-kind-is-unauthorized (spec-core §8 \"Token kind extensibility\")", () => {
+describe('legacy:RS-4/unrecognized-token-kind-is-unauthorized (spec-core §8 "Token kind extensibility")', () => {
   it("refuses a stored token whose kind this reader does not define, and still serves an ordinary client token", () => {
     const ordinary = issue();
     const foreign = issue();
@@ -333,6 +474,30 @@ describe("legacy:AS-21/upgrade-requires-fresh-consent-for-unlinked-family", () =
     expect(again.ok).toBe(false);
     if (!again.ok) expect(again.failure.message).toMatch(/fresh consent/);
     expect(store.peekRefreshToken(refreshToken)?.linked).toBe(false);
+  });
+
+  it("refuses every bearer and refresh token of an unlinked family, and only a new authorization yields tokens", () => {
+    const first = issue();
+    const rotated = tokens.refresh({ refreshToken: first.refreshToken });
+    if (!rotated.ok) throw new Error("setup: refresh failed");
+    const bearers = [first.accessToken, rotated.issued.access_token];
+    const refreshTokens = [first.refreshToken, rotated.issued.refresh_token as string];
+    // As an older writer left the family: no access token names it.
+    directWrite("UPDATE pdpp_access_tokens SET family_id = NULL");
+    for (const bearer of bearers) {
+      expect(tokens.resolveToken(bearer).active).toBe(false);
+      expect(tokens.introspect(bearer)).toEqual({ active: false });
+    }
+    for (const refreshToken of refreshTokens) {
+      const refused = tokens.refresh({ refreshToken });
+      expect(refused.ok).toBe(false);
+      if (!refused.ok) expect(refused.failure.code).toBe("invalid_grant");
+    }
+    // A new authorization (fresh consent and code redemption) is the only path to a usable token.
+    const fresh = issue();
+    expect(tokens.resolveToken(fresh.accessToken).active).toBe(true);
+    expect(tokens.introspect(fresh.accessToken)).toMatchObject({ active: true });
+    expect(tokens.refresh({ refreshToken: fresh.refreshToken }).ok).toBe(true);
   });
 
   it("refuses a token whose family record does not exist", () => {

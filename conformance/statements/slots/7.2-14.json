@@ -2,14 +2,14 @@
   "_slot": {
     "recordId": "7.2-14",
     "status": "ready",
-    "reason": "Drafted from product code for record 7.2-14; every claim carries a file:line; second read pending.",
+    "reason": "Unsigned stored-evidence draft; a seeded readback test is not issuance evidence.",
     "evidenceMethod": "signed-statement",
     "role": "authorization-server",
     "level": null,
     "coreLine": 1411,
     "coreText": "Retained consent evidence MUST preserve these bindings.",
     "sourceDraft": "n-statements (claude builder, 12-11 22:4xZ) from product code at kit d78f91e62 / integration e1f97721a (packages tree d27da581b95c)",
-    "reviewState": "draft; second read pending; narrowed after second read conf-disp-readA-1211. packages/core/src/pdpp/auth-state.ts:144,1214-1240,1318-1330; packages/core/src/pdpp/issuance.ts:374-427.",
+    "reviewState": "packages/core/src/pdpp/review.ts:526-549; packages/core/src/pdpp/issuance.ts:392-427; packages/core/src/pdpp/auth-state.ts:1214-1240,1318-1333; readback test packages/server/src/routes/pdpp-auth-consent-record.test.ts:162-184.",
     "candidateDrafts": [],
     "note": "Set status to ready and fill statement only from a reviewed draft. sign.mts signs nothing else.",
     "filledBy": {
@@ -26,7 +26,7 @@
     "7.2-14"
   ],
   "signer": "<FILLED_BY sign.mts --signer>",
-  "statement": "The Personal Server stores the consent-evidence JSON with the grant (packages/core/src/pdpp/auth-state.ts:144,1214-1240,1318-1330). Issuance includes the review digest, approval time, source declaration identity and recipient terms. It includes reviewed stream evidence only when the reviewed-stream list is nonempty; for those entries the code retains the approved field floor and any present exact time bounds. It includes attributed client claims only when normalized claims exist, and it retains the shown requester and declaration display values only when the review supplies display_values (packages/core/src/pdpp/issuance.ts:374-427). These conditions describe the retained record, not a claim that every grant has all optional evidence.",
+  "statement": "The Personal Server constructs a review digest from the review inputs and separately constructs the consent-evidence object from the reviewed values (packages/core/src/pdpp/review.ts:526-549; packages/core/src/pdpp/issuance.ts:392-427). It saves the evidence JSON beside the grant and reads that JSON back from the row (packages/core/src/pdpp/auth-state.ts:1214-1240,1318-1333). The readback test verifies a previously seeded evidence row (packages/server/src/routes/pdpp-auth-consent-record.test.ts:162-184), not issuance through the approval route. Digest inputs and fields kept only in the grant are not presented as separately stored evidence members; ordinary response observations stand on their own.",
   "issuedAt": "<FILLED_BY sign.mts>",
   "expiresAt": "<FILLED_BY sign.mts>",
   "subjectSha256": "<FILLED_BY sign.mts>",

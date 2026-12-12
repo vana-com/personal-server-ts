@@ -2,14 +2,14 @@
   "_slot": {
     "recordId": "7.23-5",
     "status": "ready",
-    "reason": "No reviewed or second-read draft is worded for this record; written from product code and tests at the kit head.",
+    "reason": "Unsigned source-only revision; sampled unit case is not a deployment observation.",
     "evidenceMethod": "signed-statement",
     "role": "authorization-server",
     "level": null,
     "coreLine": 1817,
     "coreText": "A backup restore or a failover through a path that the AS declares its mechanism detects MUST NOT make any enforcement point act on a history that omits an acknowledged terminal event.",
     "sourceDraft": "eg-slotsB (sonnet) at kit lane/conf-kitbatch-1211 40d1d3c55",
-    "reviewState": "draft; second read pending. packages/core/src/pdpp/history.ts:7-24,386-433; tokens.ts:192,282,469,713; pdpp-http/pdpp-auth.ts:1682,2409,2596,2615,2692; lifecycle.ts:501-683. Core 1817 is isolated-control: closes only as statement residue (suite src/report/attestation.ts:406 slotRefusal).",
+    "reviewState": "packages/core/src/pdpp/history.ts:314-350,379-434; packages/core/src/pdpp/wp6-held-data-lifecycle.test.ts:1695-1727,1904-1920.",
     "candidateDrafts": [],
     "note": "Set status to ready and fill statement only from a reviewed draft. sign.mts signs nothing else.",
     "filledBy": {
@@ -26,7 +26,7 @@
     "7.23-5"
   ],
   "signer": "<FILLED_BY sign.mts --signer>",
-  "statement": "A separate anchor protects acknowledged history. The cited cases distinguish client authorization refusals, owner actions left pending, and already-anchored lifecycle answers rather than confirming a refusal at every entry point (packages/core/src/pdpp/history.ts:283–315,379–421; lifecycle.ts:1806–1873; wp6-held-data-lifecycle.test.ts:1695–1727,1904–1920).",
+  "statement": "The Personal Server's separate anchor supports detection of stale authorization history where the retained anchor can be compared with the stored history (packages/core/src/pdpp/history.ts:314-350,379-434). The cited product tests distinguish the sampled refusals and already-anchored answers and cover the named single-store case (packages/core/src/pdpp/wp6-held-data-lifecycle.test.ts:1695-1727,1904-1920). This does not claim detection of every rollback or a refusal at all enforcement points; measured responses are separate.",
   "issuedAt": "<FILLED_BY sign.mts>",
   "expiresAt": "<FILLED_BY sign.mts>",
   "subjectSha256": "<FILLED_BY sign.mts>",

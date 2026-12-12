@@ -2,14 +2,14 @@
   "_slot": {
     "recordId": "AS-54a",
     "status": "ready",
-    "reason": "Drafted from product code for record AS-54a; every claim carries a file:line; second read pending.",
+    "reason": "Unsigned test-scope note; actual pre-authentication and timing measurements are separate.",
     "evidenceMethod": "signed-statement",
     "role": "authorization-server",
     "level": null,
     "coreLine": 2570,
     "coreText": "Demonstrates equivalent pre-authentication observables when only protected owner state varies.",
     "sourceDraft": "n-statements (claude builder, 12-11 22:4xZ) from product code at kit d78f91e62 / integration e1f97721a (packages tree d27da581b95c)",
-    "reviewState": "draft; second read pending (earlier second read conf-stmt-second-read-1210a: AGREE, broker unobserved). packages/server/src/routes/pdpp-auth-privacy.test.ts:203-301; packages/server/src/routes/pdpp-auth-privacy.md:8-39,71-79.",
+    "reviewState": "packages/server/src/routes/pdpp-auth-privacy.test.ts:158-182,203-232,236-257.",
     "candidateDrafts": [],
     "note": "Set status to ready and fill statement only from a reviewed draft. sign.mts signs nothing else.",
     "filledBy": {
@@ -27,7 +27,7 @@
     "AS-54a"
   ],
   "signer": "<FILLED_BY sign.mts --signer>",
-  "statement": "The Personal Server's authorization privacy record (packages/server/src/routes/pdpp-auth-privacy.md and the tests it names) demonstrates equivalent pre-authentication observables when only protected owner state varies. It sends one fixed request under five owner states (a matched owner refusal, no accepted declaration, no consent-time field, a view not defined, no eligible instance) to POST /pdpp/v1/authorize without an owner token and with a client token, and requires identical status, sorted header list, response shape and byte length (packages/server/src/routes/pdpp-auth-privacy.test.ts:203-232). With the owner's token it requires the same status, headers, shape and size, allowing only the session id and expiry values to differ (:235-258). It also requires the client-visible access_denied callback after deny to be byte-identical across the five states (:260-301; record entry-point table privacy.md:8-21). The record states that the consent broker (Vana Account) is not observed by it (privacy.md:71-79); this statement does not cover the broker.",
+  "statement": "The pre-authentication fixtures compare the recorded replies for requests lacking owner authority (packages/server/src/routes/pdpp-auth-privacy.test.ts:203-232). The separate authenticated session-opening fixture compares response status, sorted headers, JSON shape and string length while explicitly excluding raw response text (packages/server/src/routes/pdpp-auth-privacy.test.ts:158-182,236-257). This describes those assertions, not measured privacy equivalence, timing, or behavior for untested owner states.",
   "issuedAt": "<FILLED_BY sign.mts>",
   "expiresAt": "<FILLED_BY sign.mts>",
   "subjectSha256": "<FILLED_BY sign.mts>",

@@ -6,6 +6,7 @@
 // legacy-hook adapter and attaches the case families the server can supply.
 // conformance/run.sh boots the server and Account and runs the suite with it.
 
+import { declaredBuildFrom } from "./vana-ps-declared-build.ts";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
@@ -38,6 +39,7 @@ import { vanaClockFixtures, vanaLifecycleDeployment } from "./vana-ps-lifecycle.
 import { vanaRecordOperatorFixture } from "./vana-ps-operator.ts";
 import { withOperatorWholeStore, withReferenceWholeStore } from "./vana-ps-whole-store.ts";
 import { OwnerPage, vanaEnvelopeConsentFixture } from "./vana-ps-page.ts";
+import { vanaAbsenceProbes } from "./vana-absence-probes.ts";
 import { vanaPassiveOperatorEvidence } from "./vana-ps-passive.ts";
 import {
   vanaResourceReferenceFixture,
@@ -169,6 +171,8 @@ export function createVanaTarget(configPath: string, env: NodeJS.ProcessEnv = pr
           ...(env.PDPP_VANA_DISPOSABLE_INSTANCE ? { personalServerOrigin: config.baseUrl } : {}),
         }
       : undefined;
+  // The Personal Server build this run pinned (run.sh subject-pins.json), or none.
+  const declaredBuild = declaredBuildFrom(env.PDPP_VANA_SUBJECT_PINS);
   // The three hosted client identities a disposable server was opened for (vana-ps-disposable.ts), as the launcher names them.
   const hostedClients = env.PDPP_VANA_HOSTED_CLIENTS
     ? (JSON.parse(env.PDPP_VANA_HOSTED_CLIENTS) as { valid: string; invalid: string; policyDenied: string })
@@ -283,6 +287,13 @@ export function createVanaTarget(configPath: string, env: NodeJS.ProcessEnv = pr
     seed,
     recordOperator
   );
+  // Absence probes: one ordinary request per optional feature the declaration says is not offered; the suite judges the answers.
+  const absence = vanaAbsenceProbes({
+    baseUrl: config.baseUrl,
+    blobFixture: () => adapter.blobFixture(),
+    issueGrant: (request) => adapter.issueGrant(request),
+    seed,
+  });
   // Privacy captures and the callback and result-delivery traces: the server's own answers to ordinary authorizations.
   const privacy = {
     baseUrl: config.baseUrl,
@@ -327,14 +338,14 @@ export function createVanaTarget(configPath: string, env: NodeJS.ProcessEnv = pr
     http: fetch,
     ...(config.operatorToken ? { operatorToken: config.operatorToken } : {}),
   });
-  // Documents for URL-hosted client identities are served through a public HTTPS tunnel when the launch names one.
+  // Documents for URL-hosted client identities come from the test machine's shared document host when the launch asks.
   const hosted = vanaHostedClientIdentity({
     baseUrl: config.baseUrl,
     ownerToken: () => adapter.ownerToken(),
     purposeCode,
     sourceId: config.sourceId,
     stream: { name: stream.name, fields: stream.fields },
-    tunnelCommand: env.PDPP_VANA_CLIENT_DOCUMENT_TUNNEL,
+    documentHost: env.PDPP_VANA_CLIENT_DOCUMENT_TUNNEL ? env.PDPP_VANA_CLIENT_DOCUMENT_HOST : undefined,
   });
   // Slice f35: the consent review's format and client id, the grant from the token response, and the client's handle.
   const f35 = {
@@ -381,10 +392,11 @@ export function createVanaTarget(configPath: string, env: NodeJS.ProcessEnv = pr
       },
       seedKit
     ),
+    absenceProbes: absence.rows,
     applicability,
     declarations: {
       inapplicable: [
-        ...vanaInapplicableFor(env.PDPP_VANA_TARGET_PACKAGES_TREE),
+        ...vanaInapplicableFor(env.PDPP_VANA_TARGET_PACKAGES_TREE, env.PDPP_VANA_STATIC_ROWS_HOLD),
         ...vanaF32Inapplicable,
         ...vanaP3Inapplicable,
       ],
@@ -416,7 +428,9 @@ export function createVanaTarget(configPath: string, env: NodeJS.ProcessEnv = pr
       }
     },
     families: withPublishedDeclaration(clockedFamilies, env),
-    lifecycleDeployment: vanaLifecycleDeployment(clocks?.open),
+    // The suite reads this server's health build once per run and compares it to the run's pinned build.
+    answeringBuild: { ...(declaredBuild && { declared: declaredBuild }), healthUrl: `${config.baseUrl}/health` },
+    lifecycleDeployment: vanaLifecycleDeployment(clocks?.open, declaredBuild),
     // Cases that publish a declaration run on a separate disposable server, restarted after the publish.
     ...(clocks && clockBoot && config.operatorToken
       ? {
@@ -449,6 +463,7 @@ export function createVanaTarget(configPath: string, env: NodeJS.ProcessEnv = pr
       await prepare();
       const seeded = await setup();
       await passive.capture();
+      await absence.capture();
       await resourceObservation.capture();
       return seeded;
     },
