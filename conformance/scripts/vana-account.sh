@@ -127,7 +127,7 @@ authorize_probe() {
   verifier="$(openssl rand -hex 32)"
   challenge="$(printf '%s' "$verifier" | openssl dgst -sha256 -binary | openssl base64 -A | tr '+/' '-_' | tr -d '=')"
   par="$(curl -s --max-time 120 -X POST "http://127.0.0.1:$ACCOUNT_PORT/api/pdpp/par" -H 'content-type: application/json' -d \
-    "{\"client_id\":\"$CLIENT_ID\",\"redirect_uri\":\"http://127.0.0.1:9999/cb\",\"state\":\"s1\",\"requests\":[{\"source_id\":\"src1\",\"code_challenge\":\"$challenge\",\"code_challenge_method\":\"S256\",\"authorization_details\":[{\"type\":\"https://pdpp.dev/data-access\",\"source\":{\"id\":\"src1\"},\"purpose_code\":\"https://pdpp.dev/purpose/personalization\",\"access_mode\":\"single_use\",\"streams\":[{\"name\":\"posts\"}]}]}]}")"
+    "{\"client_id\":\"$CLIENT_ID\",\"redirect_uri\":\"http://127.0.0.1:9999/cb\",\"state\":\"s1\",\"requests\":[{\"source_id\":\"src1\",\"code_challenge\":\"$challenge\",\"code_challenge_method\":\"S256\",\"authorization_details\":[{\"type\":\"https://pdpp.dev/data-access\",\"source\":{\"id\":\"src1\"},\"purpose_code\":\"https://pdpp.dev/purpose/personalization\",\"access_mode\":\"single_use\",\"streams\":[{\"name\":\"posts\",\"fields\":[\"*\"]}]}]}]}")"
   request_uri="$(printf '%s' "$par" | node -e 'let s="";process.stdin.on("data",c=>s+=c).on("end",()=>{try{process.stdout.write(String(JSON.parse(s).request_uri??""))}catch{}})')"
   [ -n "$request_uri" ] || die "Account refused a pushed authorization request: ${par:0:200}"
   curl -s --max-time 120 -o "$STATE_DIR/authorize.html" -w '%{http_code} %{redirect_url}' \
