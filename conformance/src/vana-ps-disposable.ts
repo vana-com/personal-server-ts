@@ -27,7 +27,8 @@ import { crashAfterRevocationMembers } from "./vana-ps-deployment-events.ts";
 import { CONFIDENTIAL_CLIENT_ID } from "./vana-ps-lifecycle.ts";
 import { runGrantIntegrityTrial } from "./vana-ps-grant-integrity.ts";
 import { setStoredTokenKind } from "./vana-ps-stored-token.ts";
-import { hostOf, openDocumentHost, publishHostedClients, type DocumentHost } from "./vana-ps-hosted-identity.ts";
+import { openSharedDocumentHost } from "./vana-ps-doc-host.ts";
+import { hostOf, publishHostedClients, type DocumentHost } from "./vana-ps-hosted-identity.ts";
 import { editStoredGrant, withVersion } from "./vana-ps-stored-grant.ts";
 import { registerDisposable, unregisterDisposable } from "./vana-ps-operator-log.ts";
 import { VANA_RESOURCES_SOURCE_ID } from "./vana-ps-resources.ts";
@@ -137,6 +138,9 @@ export const DISPOSABLE_OBSERVATION_CASES: ReadonlySet<string> = new Set([
   // grant document of another writer (vana-ps-resources-b6.ts, `answer`). The lifetime case waits out a bearer's own exp.
   "S10-token-security-5/separated-delayed-answers-expire-before-use",
   "8.L2006b/rs-enforces-the-grant-context-from-the-answer",
+  // A stored 0.1.0 grant with no required_fields on any stream, the pre-lock shape: the persisted-state reader's refusal
+  // (Core 1477), made in the stopped throwaway server's store (vana-ps-resources-b6.ts, `floor-absent`).
+  "8.L2419a/co-located-reader-refuses-a-pre-lock-grant",
   "8.1-4/rs-enforces-activity-and-kind-from-the-answer",
   "RS-11/separated-grant-major-is-independent-of-request-contract",
   // The same local-equivalent routes for the token-kind, version, binding and sparse-floor duties (suite
@@ -147,6 +151,28 @@ export const DISPOSABLE_OBSERVATION_CASES: ReadonlySet<string> = new Set([
   "RS-3a/separated-reads-use-the-authenticated-answer-once",
   "RS-24a/separated-resources-route-and-enforce-instance-bindings",
   "RS-30/separated-sparse-read-follows-frozen-introspected-floor",
+  // The duties that apply only when a separate authorization server answers introspection are judged not applicable only
+  // after the outbound connections of this very server were measured (MEASURED_COLOCATION_CASES).
+  "8.3-17a/separated-reads-need-introspected-bindings",
+  // An ordinary grant without `extensions` shows no unknown extension value only where the server consults no other
+  // issuer: the same connect trace (suite tests/unknown-extension-absence.ts).
+  "7-1391-5/unknown-extension-does-not-change-core-read",
+  // D1a-6: a server that makes no introspection call holds no cached result whose limits a restore could restart.
+  "D1a-6/restore-keeps-cached-introspection-limits",
+]);
+
+/**
+ * Cases whose server runs under `strace -f -e trace=connect`, started by the launcher so the trace is taken from outside
+ * the server process. The suite reads the trace through the introspection facet's `outbound` and selects not-applicable for
+ * a separated-deployment duty only when no request left the server while client reads were decided.
+ */
+export const MEASURED_COLOCATION_CASES: ReadonlySet<string> = new Set([
+  "8.L2006b/rs-enforces-the-grant-context-from-the-answer",
+  "8.3-17a/separated-reads-need-introspected-bindings",
+  // RS-24a and RS-24b (separated-only) are closed in this case by the same measurement (suite resource-family-separated.ts).
+  "RS-24a/separated-resources-route-and-enforce-instance-bindings",
+  "7-1391-5/unknown-extension-does-not-change-core-read",
+  "D1a-6/restore-keeps-cached-introspection-limits",
 ]);
 
 /**
@@ -178,10 +204,11 @@ export const DISPOSABLE_HISTORY_LOSS_CASES: ReadonlySet<string> = new Set([
 
 /**
  * Cases that judge URL-hosted client identities together with the server's local admission policy. The server is started
- * with an admission policy that lists the public host of the run's document tunnel (the server's own `urlHostedClientHosts`
- * setting), so a client on any other host is denied by policy; the valid and the mismatched identity are documents on that
- * host. They run only when the launch names a document tunnel (PDPP_VANA_CLIENT_DOCUMENT_TUNNEL); otherwise the family
- * offers no hosted clients and the case reads Not run naming that control.
+ * with an admission policy that lists the public host of the test machine's shared document host (vana-ps-doc-host.ts;
+ * the server's own `urlHostedClientHosts` setting), so a client on any other host is denied by policy; the valid and the
+ * mismatched identity are documents on that host. They run only when the launch asks for hosted identities
+ * (PDPP_VANA_CLIENT_DOCUMENT_TUNNEL); otherwise the family offers no hosted clients and the case reads Not run naming
+ * that control. A run never opens a tunnel of its own.
  */
 export const DISPOSABLE_HOSTED_IDENTITY_CASES: ReadonlySet<string> = new Set([
   "AS-50a/authorization-family-hosted-identity-and-policy",
@@ -526,6 +553,16 @@ export function withGrantIntegrityTrial<A extends TargetAdapter>(
  */
 export const CONFIDENTIAL_DISPOSITION_CASE = "AS-25/token-family-retired-refresh-disposition-after-interruption";
 
+/**
+ * The lifecycle answer case asks about two grants in one query, which Core 1698 lets only a confidential client do, so the
+ * request-order duty (7-1720-1) is observable only with one. It needs none of the interruption controls; it runs on the
+ * same kind of throwaway server for the confidential client the launcher registers.
+ */
+export const CONFIDENTIAL_LIFECYCLE_ANSWER_CASE = "7-1720-0/token-family-lifecycle-answer-shape-and-first-ending";
+
+/** Cases whose token family is the confidential client's (withConfidentialTokenFamily). */
+export const CONFIDENTIAL_CLIENT_CASES: ReadonlySet<string> = new Set([CONFIDENTIAL_DISPOSITION_CASE, CONFIDENTIAL_LIFECYCLE_ANSWER_CASE]);
+
 /** Per-case cap on waiting out the case's own two minutes in real time: the case's instants are one and two minutes on. */
 const CONFIDENTIAL_WAIT_LIMIT_MS = 150_000;
 
@@ -599,22 +636,24 @@ function nestedEnv(env: NodeJS.ProcessEnv, accountFronted: boolean): NodeJS.Proc
   for (const name of [
     "PDPP_VANA_CLOCK_BOOT",
     "PDPP_VANA_CLIENT_DOCUMENT_TUNNEL",
+    "PDPP_VANA_CLIENT_DOCUMENT_HOST",
     ...(accountFronted ? [] : ["PDPP_VANA_ACCOUNT_URL", "PDPP_VANA_ACCOUNT_SESSION", "PDPP_VANA_ACCOUNT_CHECKOUT", "PDPP_VANA_OWNER_KEY"]),
   ]) delete next[name];
   return next;
 }
 
 export function vanaDisposableTarget(options: DisposableTargetOptions): DisposableTarget {
-  const tunnelCommand = options.env.PDPP_VANA_CLIENT_DOCUMENT_TUNNEL;
+  // Hosted identities are on when the launch asks for them; the documents come from the machine's shared host.
+  const documentHost = options.env.PDPP_VANA_CLIENT_DOCUMENT_TUNNEL ? options.env.PDPP_VANA_CLIENT_DOCUMENT_HOST : undefined;
   const cases =
     options.cases ??
     new Set([
       ...DISPOSABLE_DECLARATION_CASES,
-      CONFIDENTIAL_DISPOSITION_CASE,
+      ...CONFIDENTIAL_CLIENT_CASES,
       ...DISPOSABLE_OBSERVATION_CASES,
       ...DISPOSABLE_SECOND_OWNER_CASES,
       ...DISPOSABLE_HISTORY_LOSS_CASES,
-      ...(tunnelCommand ? DISPOSABLE_HOSTED_IDENTITY_CASES : []),
+      ...(options.env.PDPP_VANA_CLIENT_DOCUMENT_TUNNEL ? DISPOSABLE_HOSTED_IDENTITY_CASES : []),
     ]);
   const launch = options.launch ?? launchVanaClockProcess;
   return {
@@ -624,10 +663,10 @@ export function vanaDisposableTarget(options: DisposableTargetOptions): Disposab
       const ownerKey = fronted ? options.env.PDPP_VANA_OWNER_KEY : undefined;
       const accessTokenSeconds = DISPOSABLE_ACCESS_TOKEN_SECONDS.get(caseId);
       // A secret made for this server alone: it goes to the server's environment and the adapter, never to a report or log.
-      const confidentialSecret = caseId === CONFIDENTIAL_DISPOSITION_CASE ? randomBytes(24).toString("hex") : undefined;
+      const confidentialSecret = CONFIDENTIAL_CLIENT_CASES.has(caseId) ? randomBytes(24).toString("hex") : undefined;
       // The public host of the documents comes first: the server's admission policy names it when it starts.
       const documents: DocumentHost | undefined =
-        tunnelCommand && DISPOSABLE_HOSTED_IDENTITY_CASES.has(caseId) ? await openDocumentHost(tunnelCommand) : undefined;
+        documentHost && DISPOSABLE_HOSTED_IDENTITY_CASES.has(caseId) ? await openSharedDocumentHost(documentHost) : undefined;
       let proc: VanaClockProcess;
       try {
         proc = await launch(options.bootPath, undefined, {
@@ -635,6 +674,7 @@ export function vanaDisposableTarget(options: DisposableTargetOptions): Disposab
           ...(ownerKey ? { ownerKey } : {}),
           ...(accessTokenSeconds === undefined ? {} : { accessTokenSeconds }),
           ...(confidentialSecret === undefined ? {} : { confidentialClientSecret: confidentialSecret }),
+          ...(MEASURED_COLOCATION_CASES.has(caseId) ? { traceConnects: true } : {}),
           ...(documents ? { urlHostedClientHosts: [hostOf(documents.publicOrigin)] } : {}),
         });
       } catch (error) {
@@ -642,7 +682,12 @@ export function vanaDisposableTarget(options: DisposableTargetOptions): Disposab
         throw error;
       }
       const hostedClients = documents ? publishHostedClients(documents, proc.redirectUri) : undefined;
-      registerDisposable(proc.baseUrl, { operatorLog: proc.operatorLog, proxy: proc.proxy, restart: (whileStopped) => proc.restart(whileStopped) });
+      registerDisposable(proc.baseUrl, {
+        operatorLog: proc.operatorLog,
+        proxy: proc.proxy,
+        ...(proc.outbound ? { outbound: proc.outbound } : {}),
+        restart: (whileStopped) => proc.restart(whileStopped),
+      });
       const origins = fronted ? options.env.PDPP_VANA_GATEWAY_ORIGINS_FILE : undefined;
       const dir = await mkdtemp(join(tmpdir(), "pdpp-vana-disposable-"));
       const outerFetch = globalThis.fetch;

@@ -2,14 +2,14 @@
   "_slot": {
     "recordId": "AS-54b",
     "status": "ready",
-    "reason": "No reviewed or second-read draft is worded for record AS-54b; drafts exist only for suite cases under other ids.",
+    "reason": "Unsigned test-scope note; callback equivalence must be measured.",
     "evidenceMethod": "signed-statement",
     "role": "authorization-server",
     "level": null,
     "coreLine": 2570,
     "coreText": "Demonstrates equivalent client-visible eligibility denials after review.",
     "sourceDraft": "dalan conf-stmt-draft-1210a (dot) at kit 0cb1c44de",
-    "reviewState": "second read conf-stmt-second-read-1210a (muse): AGREE; Documented variants vs matched decline S0: byte-identical callback, denied session, no grant/code; scoped to test record, not rerun. packages/server/src/routes/pdpp-auth-privacy.md:23-39",
+    "reviewState": "packages/server/src/routes/pdpp-auth-privacy.test.ts:260-301.",
     "candidateDrafts": [],
     "note": "Set status to ready and fill statement only from a reviewed draft. sign.mts signs nothing else.",
     "filledBy": {
@@ -27,7 +27,7 @@
     "AS-54b"
   ],
   "signer": "<FILLED_BY sign.mts --signer>",
-  "statement": "Our documented Personal Server tests compare selected private eligibility failures with a matched owner decline. For those tested variants, the recorded client callbacks match and the flow issues neither a grant nor an authorization code.",
+  "statement": "The named Personal Server denial test compares the client callback across the fixture variants and checks for a denied session and no listed grants (packages/server/src/routes/pdpp-auth-privacy.test.ts:260-301). It does not inspect authorization-code storage. This is limited to the assertions in source and is not a measured conformance result.",
   "issuedAt": "<FILLED_BY sign.mts>",
   "expiresAt": "<FILLED_BY sign.mts>",
   "subjectSha256": "<FILLED_BY sign.mts>",

@@ -331,6 +331,10 @@ it("reads only kept streams and their checked fields at approval", () => {
   const optional = node("pdpp-stream-row-extra", [leaf("pdpp-stream-keep-extra", false)], "true");
   assert.deepEqual(readOwnerScope({ querySelectorAll: () => [base, optional] }), [{ name: "base", fields: ["id", "title"] }]);
   assert.equal(readOwnerScope({ querySelectorAll: () => [node("pdpp-stream-row-base"), optional] }), null);
+  // A kept stream the page offers no field controls for reads its resolved "Fields:" line as what the owner shares.
+  const resolvedLine = { ...node("pdpp-stream-fields-only", []), textContent: "Fields:  id,  title " };
+  const fieldless = node("pdpp-stream-row-only", [resolvedLine]);
+  assert.deepEqual(readOwnerScope({ querySelectorAll: () => [fieldless] }), [{ name: "only", fields: ["id", "title"] }]);
 });
 
 it("reads each stream row's label, detail and description as the page shows them, and null for what it does not show", () => {
@@ -382,4 +386,12 @@ it("reads a kept stream's fields from the review's statement when the page shows
   assert.equal(readOwnerScope({ querySelectorAll: () => [none] }), null);
   const repeated = row("pdpp-stream-row-items", [{ id: "pdpp-stream-fields-items", text: "Fields: id, id" }]);
   assert.equal(readOwnerScope({ querySelectorAll: () => [repeated] }), null);
+});
+
+it("the shown declaration label's language is the page's own lang, never the review model's", () => {
+  const withModel = model({ declarationLabel: { member: "display.name", language: "FR", text: "Bibliothèque de test" } });
+  const bare = termsFromPage(withModel, observed({ sourceName: { direction: "auto", language: null, text: "Bibliothèque de test" } }));
+  assert.equal(bare.terms.declarationLabel?.language, null);
+  const tagged = termsFromPage(withModel, observed({ sourceName: { direction: "auto", language: "fr", text: "Bibliothèque de test" } }));
+  assert.equal(tagged.terms.declarationLabel?.language, "fr");
 });

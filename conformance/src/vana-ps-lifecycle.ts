@@ -34,17 +34,18 @@ import { recoveryProse } from "./vana-ps-recovery-prose.ts";
 import { LIFECYCLE_EXPIRY_CLIENT_ID, vanaClientRoster, vanaLifecycleReads } from "./vana-ps-lifecycle-reads.ts";
 import { persistedReaderMember } from "./vana-ps-persisted-reader.ts";
 import { upgradeFamiliesMembers } from "./vana-ps-upgrade-families.ts";
-import { vanaLifecycleSeed, vanaOwnerNarrowing } from "./vana-w4-build-a.ts";
+import { vanaLifecycleSeed, vanaOwnerNarrowing, vanaSourceSentinel } from "./vana-w4-build-a.ts";
 import { stageAuthorizationCode, stageSingleUseCode, storeSnapshotMembers } from "./vana-ps-store-restore-hook.ts";
 import { isOtherOwnersCredential } from "./vana-ps-second-owner.ts";
 import { vanaDatabaseOnlyRestore } from "./vana-ltr20.ts";
-import { crashAfterRevocationMembers, evidenceWriteFaultMember, historyLossMembers } from "./vana-ps-deployment-events.ts";
+import { crashAfterRevocationMembers, crashRestartMember, evidenceWriteFaultMember, historyLossMembers } from "./vana-ps-deployment-events.ts";
 import { pendingActionWriteFaultMember } from "./vana-ps-pending-write-fault.ts";
 import { childWriteFault } from "./vana-ps-child-write-fault.ts";
 import { vanaDeclaredControls } from "./vana-ctlchan.ts";
+import { historyStorageMember } from "./vana-ps-history-devices.ts";
 import { vanaErasureEvidence } from "./vana-w3-tail2.ts";
 import { vanaOwnerHistory } from "./vana-w5-hist.ts";
-import { loadProseReadings } from "./vana-ps-readings.ts";
+import { runProseReadings } from "./vana-ps-readings.ts";
 import { wholeStoreBackup, wholeStoreCopies } from "./vana-ps-whole-store.ts";
 import { inspectStoredCredentials, type StoredCredentialInspection } from "./vana-ps-token-storage.ts";
 
@@ -94,8 +95,11 @@ export const PARTIAL_MULTI_GRANT_FAULT =
   "one failed write of the history anchor, made by the operator from outside the throwaway Personal Server (isolated control)";
 
 /** The disposable real-clock fixture is never borrowed from the main server. */
-export function vanaLifecycleDeployment(open?: LifecycleDeployment["open"]): LifecycleDeployment {
-  const readings = loadProseReadings(process.env.PDPP_CONFORMANCE_READINGS);
+export function vanaLifecycleDeployment(
+  open?: LifecycleDeployment["open"],
+  declaredBuild?: LifecycleDeployment["declaredBuild"],
+): LifecycleDeployment {
+  const readings = runProseReadings();
   const operationSurfaces = [
     "POST /pdpp/v1/grant-lifecycle",
     "POST /pdpp/v1/token/revoke",
@@ -120,7 +124,8 @@ export function vanaLifecycleDeployment(open?: LifecycleDeployment["open"]): Lif
     // never performs it, so `backup` and `stale-replica` stay out.
     detectedRestorePaths: DETECTED_RESTORE_PATHS,
     // A reader's verdicts on the product's published prose (recovery review, durability statement), from the JSON file
-    // named by PDPP_CONFORMANCE_READINGS. Each reading names its reader and the sha256 of the words it read.
+    // named by PDPP_CONFORMANCE_READINGS, else the kit's recorded conformance/reviews/prose-readings-lifesuite.json. Each
+    // reading names its reader and the sha256 of the words it read.
     ...(readings && { proseReadings: readings }),
     capabilities: {
       // The token endpoint serves the authorization-code and refresh grants only (grant_types_supported, and any other
@@ -160,6 +165,8 @@ export function vanaLifecycleDeployment(open?: LifecycleDeployment["open"]): Lif
       },
     },
     failureDomains,
+    // The run's pinned Personal Server build, compared by the suite to the build the answering server reports.
+    ...(declaredBuild ? { declaredBuild } : {}),
     // The one case whose fault the operator makes from outside the server says so in its own record.
     observationFor: (caseId) => ({
       operationSurfaces,
@@ -205,6 +212,12 @@ const DEFAULT_PURPOSE = "https://pdpp.dev/purpose/personal_analytics";
  * names. The reply's own evidence carries the URL already masked for the report, which the suite cannot read back as
  * a request, so a verdict citing it would show no exchange.
  */
+/** The authorization code in an approval's redirect URI, if the approval returned one. */
+function codeOf(body: unknown): string | null {
+  const redirect = object(body).redirect_uri;
+  return typeof redirect === "string" ? new URL(redirect).searchParams.get("code") : null;
+}
+
 function sentRequest(baseUrl: string, path: string, reply: PdppResponse) {
   return {
     method: reply.evidence.request.method,
@@ -302,7 +315,7 @@ function fixtureFor(
   let waitedMs = 0;
   /** The state directory the whole-directory copies sit beside; known once the server has been restarted for a copy. */
   let copiedState: string | undefined;
-  const fixtureReadings = loadProseReadings(globalThis.process.env.PDPP_CONFORMANCE_READINGS);
+  const fixtureReadings = runProseReadings(globalThis.process.env);
   /** client_secret_basic for the confidential client (RFC 6749 2.3.1: both parts form-urlencoded). */
   const basicFor = (clientId: string, secret: string) =>
     `Basic ${Buffer.from(`${encodeURIComponent(clientId)}:${encodeURIComponent(secret)}`).toString("base64")}`;
@@ -385,10 +398,10 @@ function fixtureFor(
    * The owner's ordinary authorization request, carried as far as the server takes it: authorize, review,
    * approve, exchange the code. A refusal at any step is the answer returned, unchanged.
    */
-  const authorizeResponse = async (
+  const approvedCode = async (
     details: readonly Readonly<Record<string, unknown>>[],
     clientId: string = process.clientId
-  ): Promise<PdppResponse> => {
+  ): Promise<{ readonly code: string } | { readonly refused: PdppResponse }> => {
     const owner = await ownerBearer();
     if (!owner) throw stop.fixture("disposable-lifecycle-owner", "An owner token for the synthetic source of the separate server");
     const opened = await pdppRequest(process.baseUrl, "/pdpp/v1/authorize", {
@@ -405,11 +418,11 @@ function fixtureFor(
       }),
     });
     const sessionId = object(opened.json).session_id;
-    if (opened.status !== 201 || typeof sessionId !== "string") return opened;
+    if (opened.status !== 201 || typeof sessionId !== "string") return { refused: opened };
     const session = encodeURIComponent(sessionId);
 
     const reviewed = await pdppRequest(process.baseUrl, `/pdpp/v1/authorize/${session}/review`, { token: owner });
-    if (reviewed.status !== 200) return reviewed;
+    if (reviewed.status !== 200) return { refused: reviewed };
     const review = object(reviewed.json);
     const digest = object(review.review ?? review.recovery).review_digest;
 
@@ -419,11 +432,13 @@ function fixtureFor(
       headers: JSON_BODY,
       body: JSON.stringify(typeof digest === "string" ? { review_digest: digest } : {}),
     });
-    const redirect = object(approved.json).redirect_uri;
-    const code = typeof redirect === "string" ? new URL(redirect).searchParams.get("code") : null;
-    if (approved.status !== 200 || !code) return approved;
+    const code = codeOf(approved.json);
+    return approved.status === 200 && code ? { code } : { refused: approved };
+  };
 
-    return await pdppRequest(process.baseUrl, "/pdpp/v1/token", {
+  /** The code exchange at the token endpoint, as the named public client, with the request's redirect URI and verifier. */
+  const redeemCode = async (code: string, clientId: string) =>
+    await pdppRequest(process.baseUrl, "/pdpp/v1/token", {
       method: "POST",
       headers: FORM,
       body: new URLSearchParams({
@@ -434,6 +449,13 @@ function fixtureFor(
         code_verifier: PKCE_VERIFIER,
       }).toString(),
     });
+
+  const authorizeResponse = async (
+    details: readonly Readonly<Record<string, unknown>>[],
+    clientId: string = process.clientId
+  ): Promise<PdppResponse> => {
+    const approved = await approvedCode(details, clientId);
+    return "code" in approved ? await redeemCode(approved.code, clientId) : approved.refused;
   };
 
   const authorize = async (details: readonly Readonly<Record<string, unknown>>[], clientId?: string): Promise<{
@@ -597,6 +619,12 @@ function fixtureFor(
     metadataUrl: `${process.baseUrl}/.well-known/oauth-authorization-server/pdpp/v1`,
     registeredRedirectUri: process.redirectUri,
     ordinaryDetail: detail,
+    // The product's own answer to a request for a package: one authorization naming two grant details, made through the
+    // same authorize route as an ordinary grant. The decoded reply is what the suite reads; nothing is declared here.
+    packageRequestReply: async () => {
+      const reply = await authorizeResponse([detail, detail]);
+      return { url: `${process.baseUrl}/pdpp/v1/authorize`, status: reply.status, body: reply.json };
+    },
     now: Date.now,
     // The product runs on its real clock and is never moved. A case whose instants start after this fixture opened
     // (a real-time case, T0 = its own start) waits in wall-clock time until the instant, capped per case. Any other
@@ -851,7 +879,41 @@ function fixtureFor(
               headers: JSON_BODY,
               body: JSON.stringify(typeof recovery.review_digest === "string" ? { review_digest: recovery.review_digest } : {}),
             });
-            return { status: approved.status, body: approved.json, request: sentRequest(process.baseUrl, approvePath, approved) };
+            const answer = { status: approved.status, body: approved.json, request: sentRequest(process.baseUrl, approvePath, approved) };
+            const code = codeOf(approved.json);
+            if (approved.status !== 200 || !code) return answer;
+            // The server keeps one stored row as both the approval artifact and the retained consent evidence: the
+            // approval inserts it (packages/core/src/pdpp/lifecycle.ts, approveRecovery) and its only reader is the code
+            // redemption (packages/core/src/pdpp/lifecycle-store.ts, consumeRecoveryCode). So that row is observed from
+            // outside through the token route, and there is no second, independent retained capture.
+            // (a) The approving client redeems the code; the token response names the stored grant set.
+            const redeemed = await redeemCode(code, process.clientId);
+            const element = list(object(redeemed.json).authorization_details).find(
+              (entry) => entry.type === LIFECYCLE_RECOVERY_TYPE
+            );
+            const grantIds = Array.isArray(element?.grant_ids) && element.grant_ids.every((id) => typeof id === "string")
+              ? (element.grant_ids as string[])
+              : undefined;
+            // (b) A fresh code from a second approval of the same request, redeemed as another registered public client
+            // with the same redirect URI and verifier. A fresh code because a redemption with the wrong client also
+            // uses the code up (consumeRecoveryCode marks it redeemed before it compares the client), so a refusal of
+            // the code the approving client already redeemed would show single use, not the client binding.
+            const second = await approvedCode(details, process.clientId);
+            const foreign = "code" in second ? await redeemCode(second.code, LIFECYCLE_EXPIRY_CLIENT_ID) : undefined;
+            return {
+              ...answer,
+              oneStoredRow: true as const,
+              redemption: { status: redeemed.status, body: redeemed.json, request: sentRequest(process.baseUrl, "/pdpp/v1/token", redeemed) },
+              ...(redeemed.status === 200 && grantIds && { approved: { clientId: process.clientId, grantIds } }),
+              ...(foreign && {
+                foreignRedemption: {
+                  clientId: LIFECYCLE_EXPIRY_CLIENT_ID,
+                  status: foreign.status,
+                  body: foreign.json,
+                  request: sentRequest(process.baseUrl, "/pdpp/v1/token", foreign),
+                },
+              }),
+            };
           },
         };
       },
@@ -912,6 +974,8 @@ function fixtureFor(
       }
     },
     revocationUrl: `${process.baseUrl}/pdpp/v1/token/revoke`,
+    // The server's own health route (packages/server/src/routes/health.ts), where it reports the build it runs.
+    healthUrl: `${process.baseUrl}/health`,
     // The ordinary records read. The server keeps no positive introspection cache, so there is no `cached` lifetime to
     // observe (the RS and AS share one clock; the clock control is the fixture's `rsClock`).
     // departure pending: holdNextPositive needs a hold on the resource-to-authorization path, which the server does not have.
@@ -935,7 +999,10 @@ function fixtureFor(
         query: { limit: "1" },
       })).status;
     },
-    erasureEvidence: vanaErasureEvidence(ownerGet),
+    erasureEvidence: vanaErasureEvidence(
+      ownerGet,
+      vanaSourceSentinel({ baseUrl: () => process.baseUrl, ownerBootstrapToken: () => process.ownerBootstrapToken, http: fetch, sourceId: process.sourceId, stream: stream.name }),
+    ),
     // The records read as a recipient and as an observation of the server's decision (see vana-ps-lifecycle-reads.ts).
     ...vanaLifecycleReads({
       baseUrl: process.baseUrl,
@@ -965,9 +1032,11 @@ function fixtureFor(
     // Operator controls: stop, put back the database copy taken while stopped, start (vana-ps-store-restore-hook.ts).
     ...storeSnapshotMembers(process),
     ...crashAfterRevocationMembers(process),
+    ...crashRestartMember(process),
     ...historyLossMembers(process, reestablishHistory),
     ...evidenceWriteFaultMember(process),
     ...pendingActionWriteFaultMember(process),
+    ...historyStorageMember(process),
     stageSingleUseCode: stageSingleUseCode(staging),
     stageAuthorizationCode: stageAuthorizationCode(staging),
   };

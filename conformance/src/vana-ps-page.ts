@@ -166,9 +166,10 @@ export function readOwnerScopeResult(
     const container = descendants.find((element) => element.getAttribute("data-testid") === `pdpp-fields-${name}`);
     if (!container) {
       // A review the owner reads without the narrowing controls states each kept stream's fields as text: "Fields: a, b".
-      const stated = /^Fields:\s*(?<list>.+)$/u.exec(
-        (descendants.find((element) => element.getAttribute("data-testid") === `pdpp-stream-fields-${name}`)?.textContent ?? "").trim()
-      )?.groups?.list;
+      // The line is the page's own resolved list, so it must be visible: the owner reads it at the click.
+      const resolved = descendants.find((element) => element.getAttribute("data-testid") === `pdpp-stream-fields-${name}`);
+      if (!resolved || resolved.getClientRects?.().length === 0) return { fault: `${name} is kept and the page shows no field list for it` };
+      const stated = /^Fields:\s*(?<list>.+)$/u.exec((resolved.textContent ?? "").replace(/\s+/gu, " ").trim())?.groups?.list;
       if (stated === undefined) return { fault: `${name} is kept and the page shows no field list for it` };
       const listed = stated.split(",").map((field) => field.trim());
       if (listed.some((field) => !field) || new Set(listed).size !== listed.length) return { fault: `the stated fields of ${name} are unnamed or repeated` };
@@ -272,7 +273,7 @@ export interface PageReview {
    * What the page showed of each stream's wording, and the review the page held, before the owner made any choice on it:
    * the earlier step of a choice. Absent when the page could not be read before the choice.
    */
-  readonly preview?: { readonly review: Json; readonly streams: readonly StreamWording[] } | undefined;
+  readonly preview?: { readonly review: Json; readonly streams: readonly StreamWording[]; readonly html?: string } | undefined;
   /** Every place the page shows authored text, read in the page (src/vana-ps-render.ts). */
   readonly render: PageRender;
   readonly record: PageReviewRecord;
@@ -1067,6 +1068,8 @@ export class OwnerPage {
     }
     // The earlier step of the owner's choice: the stream wording on screen, and the review behind it, before any choice is made.
     const previewStreams = await page.evaluate(readStreamWording, undefined).catch(() => null);
+    // The same step as the owner's page rendered it, captured whole before any choice is applied.
+    const previewHtml = await page.evaluate(visibleHtmlInPage, undefined).catch(() => undefined);
     const previewReview = envelope;
     const fetchedBefore = reviewFetches;
     const locked: Omit<LockedField, "page">[] = [];
@@ -1297,7 +1300,7 @@ export class OwnerPage {
         html,
         assets,
         observed,
-        ...(previewStreams && previewReview ? { preview: { review: previewReview, streams: previewStreams } } : {}),
+        ...(previewStreams && previewReview ? { preview: { review: previewReview, streams: previewStreams, ...(previewHtml ? { html: previewHtml } : {}) } } : {}),
         render,
         record: { alert, controls, path: "page", seq, session },
         session,

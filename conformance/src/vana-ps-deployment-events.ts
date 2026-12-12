@@ -88,6 +88,20 @@ export function crashAfterRevocationMembers(
 }
 
 /**
+ * `restartAfterCrash`: the operator's recovery from a real crash. The server process is killed with SIGKILL (no chance to
+ * finish a write, flush or answer), then started again on the same state directory. A case calls it right after the
+ * product answered, so whatever the answer disclosed must already be in the store the new process opens.
+ */
+export function crashRestartMember(process: Pick<EventProcess, "crash" | "restart">): Pick<LifecycleFixture, "restartAfterCrash"> {
+  return {
+    restartAfterCrash: async () => {
+      await process.crash();
+      await process.restart();
+    },
+  };
+}
+
+/**
  * `loseHistory` and `restoreAuthoritativeHistory` (D4). The product declares this path detected
  * (held-data-statements.ts DURABILITY_STATEMENT: a database "replaced, or the anchor is missing or unreadable" is
  * detected and the server "fails closed"). Loss is the operator's: stop the server, remove the whole history store (the

@@ -635,16 +635,6 @@
     "comment": "Target exposes no openFailureProbe expired-checkpoint control with an independently retired checkpoint and a correlated expiry trace."
   },
   {
-    "test": "family:8.L2431a/rate-limit-exhaustion-refusal",
-    "expected-result": "not-run",
-    "comment": "Target exposes no openFailureProbe rate-limit control: a disposable operator quota and a trace correlated to the protected read are needed."
-  },
-  {
-    "test": "family:8.L2431b/rate-limit-refusal-retry-after",
-    "expected-result": "not-run",
-    "comment": "Target exposes no openFailureProbe rate-limit control: a disposable operator quota and a trace correlated to the protected read are needed."
-  },
-  {
     "test": "family:8.L2432a/instrumented-internal-read-fault",
     "expected-result": "not-run",
     "comment": "Target exposes no openFailureProbe internal-fault control with a disposable storage fault and a correlated record-store trace."

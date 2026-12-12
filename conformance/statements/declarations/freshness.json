@@ -2,7 +2,7 @@
   "feature": "freshness",
   "whatItIs": "Data responses tell the app how up to date the data is.",
   "answer": "Vana's Personal Server does not offer freshness on this deployment",
-  "evidence": "`packages/core/src/pdpp-http/pdpp-well-known.ts:15-26` returns the complete metadata object without a freshness granularity member, and `packages/core/src/api/pdpp-records-list.ts:640-663` builds the list response without the Core freshness member. Ingest completion at :1974-1987 is not client freshness.",
+  "evidence": "`packages/core/src/pdpp-http/pdpp-well-known.ts:19-30` returns the complete metadata object without a freshness granularity member, and `packages/core/src/api/pdpp-records-list.ts:640-665` builds the list response without the Core freshness member. Ingest completion at `packages/core/src/pdpp-http/pdpp-records.ts:1974-1987` is not client freshness.",
   "core": "2175 permits the member; 2195 requires a published granularity when the RS attaches client freshness.",
   "tests": [
     "family:RS-25e/freshness-reports-observations-without-a-staleness-verdict",

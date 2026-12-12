@@ -2,14 +2,14 @@
   "_slot": {
     "recordId": "7.22-7",
     "status": "ready",
-    "reason": "Drafted from product code for record 7.22-7; second read pending.",
+    "reason": "Unsigned draft limited to the owner disclosure text.",
     "evidenceMethod": "signed-statement",
     "role": "authorization-server",
     "level": null,
     "coreLine": 1806,
     "coreText": "It MUST state that recovery permits lifecycle queries, erasure reports, and client-conveyed erasure requests for those grants, but gives no read or processing authority.",
     "sourceDraft": "dalan conf-stmt-slot-recovery-1211 (dot) at kit 1145f20e2",
-    "reviewState": "draft; second read pending. packages/core/src/pdpp/held-data-statements.ts:147; packages/core/src/pdpp/lifecycle.ts:2325-2380",
+    "reviewState": "packages/core/src/pdpp/held-data-statements.ts:147-148; named disclosure assertion packages/core/src/pdpp/wp6-held-data-lifecycle.test.ts:1263-1273.",
     "candidateDrafts": [],
     "note": "Set status to ready and fill statement only from a reviewed draft. sign.mts signs nothing else.",
     "filledBy": {
@@ -26,7 +26,7 @@
     "7.22-7"
   ],
   "signer": "<FILLED_BY sign.mts --signer>",
-  "statement": "The recovery review we show the owner states that approving lets the app check whether it may keep the data of the listed grants, report that it received and completed deletion requests, and pass on deletion requests the owner made inside the app, and that it gives the app no access to read data and no processing authority. The recovery token we issue is inactive for introspection and the resource server, carries no refresh token, and answers only for the approved grants. Test: packages/core/src/pdpp/wp6-held-data-lifecycle.test.ts \"D3 / AS item 47 — recovery after lifecycle compromise\" (line 1236, \"disabled tokens get invalid_token; the recovery token authenticates queries and writes for approved grants only\").",
+  "statement": "The Personal Server recovery review tells the owner that approving allows the app to check whether it may keep data under the listed grants, report received and completed deletions, and convey deletion requests made inside the app. It says approval gives no authority to read data or process it (packages/core/src/pdpp/held-data-statements.ts:147-148; disclosure assertion packages/core/src/pdpp/wp6-held-data-lifecycle.test.ts:1263-1273). This describes the disclosure only, not authorization enforcement or product response evidence.",
   "issuedAt": "<FILLED_BY sign.mts>",
   "expiresAt": "<FILLED_BY sign.mts>",
   "subjectSha256": "<FILLED_BY sign.mts>",

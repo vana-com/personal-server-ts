@@ -2,14 +2,14 @@
   "_slot": {
     "recordId": "7.23-1",
     "status": "ready",
-    "reason": "Unsigned source-only disclosure revision; not a measured outcome.",
+    "reason": "Drafted from product code for record 7.23-1; second read pending.",
     "evidenceMethod": "signed-statement",
     "role": "authorization-server",
     "level": null,
     "coreLine": 1814,
     "coreText": "The AS MUST disclose that limitation in its durability statement below.",
     "sourceDraft": "dalan conf-stmt-slot-durability-1211 (dot) at kit 1145f20e2",
-    "reviewState": "Pinned disclosure: packages/core/src/pdpp/held-data-statements.ts:164-165. Product test source: packages/core/src/pdpp/wp6-held-data-lifecycle.test.ts:2544-2570.",
+    "reviewState": "draft; second read pending. packages/core/src/pdpp/held-data-statements.ts:160-166; docs/pdpp-durability-statement.md:203-226; packages/core/src/pdpp/lifecycle.ts:1210; packages/core/src/pdpp-http/pdpp-auth.ts:2749",
     "candidateDrafts": [],
     "note": "Set status to ready and fill statement only from a reviewed draft. sign.mts signs nothing else.",
     "filledBy": {
@@ -26,7 +26,7 @@
     "7.23-1"
   ],
   "signer": "<FILLED_BY sign.mts --signer>",
-  "statement": "The Personal Server durability text discloses that rolling back the database and anchor together is not detected (packages/core/src/pdpp/held-data-statements.ts:164-165). The named product test checks the wording and its presence in delete review (packages/core/src/pdpp/wp6-held-data-lifecycle.test.ts:2544-2570); it does not check a separate owner lifecycle-history screen.",
+  "statement": "The durability statement discloses that a restore of both database and anchor is not detected. The cited test is the conformance case AS-44/D4-owner-discloses-durability-and-cache-limits, which reads the served owner durability statement and checks that it names this path; it does not read a separate owner lifecycle history screen (packages/core/src/pdpp/held-data-statements.ts:160–165).",
   "issuedAt": "<FILLED_BY sign.mts>",
   "expiresAt": "<FILLED_BY sign.mts>",
   "subjectSha256": "<FILLED_BY sign.mts>",

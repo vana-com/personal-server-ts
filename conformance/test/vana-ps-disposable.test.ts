@@ -242,6 +242,13 @@ test("the retired-refresh disposition case runs on a throwaway server with a con
   assert.equal(target.matches(CONFIDENTIAL_DISPOSITION_CASE), true);
 });
 
+test("the lifecycle answer case runs with the confidential client, the only kind that may ask about two grants at once", async () => {
+  const { CONFIDENTIAL_CLIENT_CASES, CONFIDENTIAL_LIFECYCLE_ANSWER_CASE, vanaDisposableTarget } = await import("../src/vana-ps-disposable.ts");
+  assert.equal(CONFIDENTIAL_CLIENT_CASES.has(CONFIDENTIAL_LIFECYCLE_ANSWER_CASE), true);
+  const target = vanaDisposableTarget({ bootPath: "x", configPath: "y", env: {}, operatorToken: "t", create: () => ({}) as never });
+  assert.equal(target.matches(CONFIDENTIAL_LIFECYCLE_ANSWER_CASE), true);
+});
+
 test("the trust-signal case runs on a throwaway server behind Account only when the run has a document tunnel", async () => {
   const { vanaDisposableTarget, DISPOSABLE_HOSTED_ACCOUNT_CASES } = await import("../src/vana-ps-disposable.ts");
   const caseId = "6.R1032-1/authorization-family-trust-signal-and-logo-rendering";

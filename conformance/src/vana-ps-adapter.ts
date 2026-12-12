@@ -41,7 +41,7 @@ import type {
   TargetAdapter,
   TargetCapabilities,
 } from "@pdpp/conformance-suite";
-import { isNonDecision, pdppRequest as request } from "@pdpp/conformance-suite";
+import { isNonDecision, pdppRequest as request, SELECTION_FIXTURE } from "@pdpp/conformance-suite";
 import { mintOwnerToken, writeQuery } from "./vana-ps-owner.ts";
 import { vanaBeginningSyncInventory } from "./vana-ps-seed-fixtures.ts";
 
@@ -569,6 +569,25 @@ export class VanaPsAdapter implements TargetAdapter {
     return `${this.config.baseUrl}/pdpp/v1`;
   }
 
+  /**
+   * The suite's selection fixture stream (vana-ps-selection.ts), which vana-target.sh installs through the ordinary
+   * declaration route with `selection.resources` enabled; the configured source's streams opt out of resources. Its
+   * primary key is the single `id` field, so a plain string is a canonical key: `r1` is the seeded record's id.
+   * stageApproval sends a request naming only this stream to the fixture source.
+   */
+  readonly resourceSelection = {
+    stream: SELECTION_FIXTURE.stream,
+    fields: [SELECTION_FIXTURE.floor],
+    resource: "r1",
+  } as const;
+
+  /** The source a staged request is for: the selection fixture source when it names only that stream. */
+  private sourceFor(wanted: GrantRequest): string {
+    return wanted.streams.length > 0 && wanted.streams.every(({ name }) => name === this.resourceSelection.stream)
+      ? SELECTION_FIXTURE.source
+      : this.config.sourceId;
+  }
+
   /** The issuers the resource server is configured to name: the one authorization server mounted beside it. */
   get expectedAuthorizationServers(): readonly string[] {
     return [this.authorizationServerUrl];
@@ -648,7 +667,7 @@ export class VanaPsAdapter implements TargetAdapter {
       redirectUri: this.config.redirectUri,
     }
   ): Promise<StagedApproval | null> {
-    const owner = await this.ownerToken();
+    const owner = await this.ownerToken(this.sourceFor(wanted));
     if (!owner) {
       return null;
     }
@@ -1265,7 +1284,7 @@ export class VanaPsAdapter implements TargetAdapter {
       authorization_details: [
         {
           type: detailType((wanted as LegacyGrantRequest).specVersion),
-          source: { id: this.config.sourceId },
+          source: { id: this.sourceFor(wanted) },
           purpose_code: wanted.purposeCode ?? this.config.purposeCode ?? "https://pdpp.dev/purpose/personal_analytics",
           access_mode: wanted.accessMode ?? "continuous",
           // Sent only when the case asked for retention terms, so no existing
@@ -1304,6 +1323,8 @@ export class VanaPsAdapter implements TargetAdapter {
               // would turn that case into a test of the adapter's own filtering.
               ...(s.necessity ? { necessity: s.necessity } : {}),
               ...(s.minimum ? { minimum: minimumBody(s.minimum) } : {}),
+              // Sent only when the case named resources (clause 7.2-7), so no other request shape changes.
+              ...(s.resources ? { resources: [...s.resources] } : {}),
               ...(wanted.timeConstraint
                 ? {
                     time_range: {

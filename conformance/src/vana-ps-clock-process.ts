@@ -1,8 +1,8 @@
 // Copyright The PDP-Connect Contributors
 // SPDX-License-Identifier: Apache-2.0
 
-import { fork, type ChildProcess } from "node:child_process";
-import { mkdtemp, rm } from "node:fs/promises";
+import { fork, spawn, type ChildProcess } from "node:child_process";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { createOperatorLog, type OperatorLog } from "./vana-ps-operator-log.ts";
@@ -61,6 +61,12 @@ export interface ClockLaunchConfig {
    * throwaway server, passed to the server's environment only, and never written to a report or log.
    */
   readonly confidentialClientSecret?: string;
+  /**
+   * Run the server under `strace -f -e trace=connect`, from outside the process, so every outbound connection it
+   * opens is recorded. The trace is read through `outbound`; it is the evidence that a deployment resolves tokens
+   * in its own process instead of asking an authorization server.
+   */
+  readonly traceConnects?: boolean;
 }
 
 export interface VanaClockProcess extends Ready {
@@ -68,6 +74,8 @@ export interface VanaClockProcess extends Ready {
   readonly proxy: RecordingProxy;
   /** Operator lifetime for the current boot, or undefined when it uses the launcher default. */
   readonly grantLifetimeSeconds?: number | undefined;
+  /** Present when launched with `traceConnects`: the outbound connections the server process opened, seen from outside it. */
+  readonly outbound?: OutboundTrace;
   /** What the server process has written to its standard output and error since the launch, across restarts. */
   readonly operatorLog: OperatorLog;
   now(): number;
@@ -112,7 +120,7 @@ export interface VanaClockProcess extends Ready {
 interface ClockProcessIo {
   readonly temp: (prefix: string) => Promise<string>;
   readonly remove: (path: string) => Promise<void>;
-  readonly launch: (bootPath: string, stateDir: string, origin: string, env: NodeJS.ProcessEnv) => ChildProcess;
+  readonly launch: (bootPath: string, stateDir: string, origin: string, env: NodeJS.ProcessEnv, traceFile?: string) => ChildProcess;
   readonly startProxy: (upstream: () => string) => Promise<RecordingProxy>;
 }
 
@@ -120,14 +128,22 @@ const io: ClockProcessIo = {
   temp: mkdtemp,
   remove: (path) => rm(path, { recursive: true, force: true }),
   startProxy: (upstream) => startRecordingProxy(upstream),
-  launch: (bootPath, stateDir, origin, env) =>
-    fork(bootPath, [stateDir, origin], {
-      cwd: dirname(bootPath),
-      env,
-      execArgv: ["--import", "tsx"],
-      // The server's own output is its operator log. The launcher reads it and keeps it in memory.
-      stdio: ["ignore", "pipe", "pipe", "ipc"],
-    }),
+  launch: (bootPath, stateDir, origin, env, traceFile) =>
+    traceFile
+      ? // strace is the parent, so the kernel allows it to trace the server (ptrace_scope 1). The IPC channel is
+        // an inherited descriptor, so the readiness receipt still arrives. `--kill-on-exit` ends the server with strace.
+        spawn(
+          "strace",
+          ["-f", "-qq", "--kill-on-exit", "-e", "trace=connect", "-o", traceFile, process.execPath, "--import", "tsx", bootPath, stateDir, origin],
+          { cwd: dirname(bootPath), env, stdio: ["ignore", "pipe", "pipe", "ipc"] }
+        )
+      : fork(bootPath, [stateDir, origin], {
+          cwd: dirname(bootPath),
+          env,
+          execArgv: ["--import", "tsx"],
+          // The server's own output is its operator log. The launcher reads it and keeps it in memory.
+          stdio: ["ignore", "pipe", "pipe", "ipc"],
+        }),
 };
 
 /** The server process ended before it was ready: it refused to start on what it found. */
@@ -159,6 +175,39 @@ function within<T>(result: Promise<T>, ms: number): Promise<T | undefined> {
   });
 }
 
+/** One outbound connection the traced server opened, as the kernel received it. */
+export interface OutboundConnect {
+  readonly family: "inet" | "inet6";
+  readonly address: string;
+  readonly port: number;
+}
+
+export interface OutboundTrace {
+  /** A position in the trace; `since` returns what came after it. */
+  mark(): Promise<number>;
+  since(mark: number): Promise<readonly OutboundConnect[]>;
+}
+
+const CONNECT_LINE = /connect\(\d+, \{sa_family=AF_(INET6?), sin6?_port=htons\((\d+)\)[^}]*?(?:inet_addr\("([^"]+)"\)|inet_pton\(AF_INET6, "([^"]+)")/u;
+
+/** Parse an `strace -e trace=connect` file into the internet connections it names; local-socket connects are not outbound. */
+export function parseConnects(text: string): readonly OutboundConnect[] {
+  const found: OutboundConnect[] = [];
+  for (const line of text.split("\n")) {
+    const hit = CONNECT_LINE.exec(line);
+    if (hit) found.push({ family: hit[1] === "INET6" ? "inet6" : "inet", port: Number(hit[2]), address: hit[3] ?? hit[4] ?? "" });
+  }
+  return found;
+}
+
+function outboundOf(file: string): OutboundTrace {
+  const read = async (): Promise<string> => readFile(file, "utf8").catch(() => "");
+  return {
+    mark: async () => (await read()).split("\n").length - 1,
+    since: async (mark) => parseConnects((await read()).split("\n").slice(mark).join("\n")),
+  };
+}
+
 /** Own a fresh real-clock fixture process. The boot path comes only from the launcher, never the target URL. */
 export async function launchVanaClockProcess(
   bootPath: string,
@@ -178,6 +227,7 @@ export async function launchVanaClockProcess(
   let bootedGrantLifetimeSeconds: number | undefined;
   const cleanups: (() => Promise<void>)[] = [];
   const operatorLog = createOperatorLog();
+  const traceFile = launchConfig.traceConnects ? join(state, "outbound-connects.trace") : undefined;
 
   const stopChild = async (message: string, grace: number): Promise<void> => {
     if (!(child && childClosed)) return;
@@ -222,7 +272,7 @@ export async function launchVanaClockProcess(
       env.FAKETIME = `${config.wallClockOffsetSeconds}s`;
       env.FAKETIME_DONT_FAKE_MONOTONIC = "1";
     }
-    const proc = host.launch(bootPath, state, proxy!.url, env);
+    const proc = host.launch(bootPath, state, proxy!.url, env, traceFile);
     // Drain both streams for the life of the process: an unread pipe would stop the server once it filled.
     for (const stream of [proc.stdout, proc.stderr]) {
       stream?.setEncoding?.("utf8");
@@ -313,6 +363,7 @@ export async function launchVanaClockProcess(
       get sourceId() { return ready!.sourceId; },
       get grantLifetimeSeconds() { return bootedGrantLifetimeSeconds; },
       operatorLog,
+      ...(traceFile ? { outbound: outboundOf(traceFile) } : {}),
       now: Date.now,
       get pid() { return child?.pid; },
       stateDir: state,
