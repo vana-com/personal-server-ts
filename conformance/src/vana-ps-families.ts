@@ -68,6 +68,7 @@ import { ownerHeadersFor, serverReviewLocation } from "./vana-w4-acc-b.ts";
 import { vanaDeclarationReader, vanaTwoStreamFloorReader } from "./vana-s-decl.ts";
 import { vanaSelectionDeclarationHooks } from "./vana-ps-selection-declarations.ts";
 import type { LogoHostRecorder } from "./vana-creg3-logo.ts";
+import { createDeclarationPointerProbe } from "./vana-ps-declaration-pointer-probe.ts";
 import { vanaRenderHooks } from "./vana-ps-render.ts";
 import { associatedRecipientText, recordedRecipientReading } from "./vana-recipient-review.ts";
 
@@ -1656,6 +1657,18 @@ function authorizationFamily(
       ? {
           declarations: {
             submit: (document) => submitDeclarationDocumentTo(config, document),
+            // This server retrieves no declaration from a pointer (vana-ps-inapplicable.ts). The retrieval duties are Not
+            // applicable only beside this measurement: requests that name a declaration by URL at an address the run
+            // listens on are refused or ignored, and the listener hears nothing from the product.
+            pointerProbe: () =>
+              decidingRun(
+                createDeclarationPointerProbe({
+                  baseUrl: config.baseUrl,
+                  http,
+                  operatorToken: config.operatorToken as string,
+                  ownerBearer: () => ownerBearer(config, http),
+                })
+              ),
             // The resource identifier the server publishes for itself (RFC 9728 metadata), as the product states it.
             servedResource: async () => {
               const metadata = await http(`${config.baseUrl}/.well-known/oauth-protected-resource`);

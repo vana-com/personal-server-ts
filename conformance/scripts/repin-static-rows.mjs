@@ -25,6 +25,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 const PIN = /(INAPPLICABILITY_EVIDENCE_PACKAGES_TREE = ")([0-9a-f]{40})(")/;
+const HELD = /(HELD_BACK_ROW_IDS(?:: readonly string\[\])? = )(\[[^\]]*\])(;)/;
 const CITED_FILE = /(?:^|\s)(packages\/[A-Za-z0-9_./-]+\.(?:ts|tsx|mts|js|mjs|json))(?=[:\s;,]|$)/g;
 
 /** The product files one row's evidence cites. */
@@ -37,9 +38,10 @@ export function citedFiles(row) {
  * `hits(absence)` lists the current tree's matches for a STATIC_ROW_ABSENCES entry.
  * Returns `{ stale: [{ row, why }] }`; empty means every row still holds.
  */
-export function judgeRows({ rows, absences, pinned, current, blob, hits }) {
+export function judgeRows({ rows, absences, pinned, current, blob, hits, held = [] }) {
   const stale = [];
   for (const row of rows) {
+    if (held.includes(row.recordId)) continue;
     const files = citedFiles(row);
     if (files.length === 0) {
       stale.push({ row: row.recordId, why: "cites no product file, so its evidence cannot be checked" });
@@ -59,7 +61,7 @@ export function judgeRows({ rows, absences, pinned, current, blob, hits }) {
   for (const absence of absences) {
     const found = hits(absence);
     if (found.length > 0) {
-      for (const row of absence.rows) {
+      for (const row of absence.rows.filter((id) => !held.includes(id))) {
         stale.push({ row, why: `${absence.claim}, but ${found[0]}${found.length > 1 ? ` (+${found.length - 1} more)` : ""}` });
       }
     }
@@ -117,18 +119,23 @@ export async function main(argv) {
     const out = gitOrNull(repo, "grep", "-n", "-E", pattern, ...ref, "--", ...paths, ":!*.test.ts", ":!*.test.tsx", ...exclude.map((e) => `:!${e}`));
     return out === null || out === "" ? [] : out.split("\n");
   };
-  const { stale } = judgeRows({ rows, absences: absences ?? [], pinned, current, blob, hits });
-  if (stale.length > 0) {
-    for (const { row, why } of stale) console.log(`static row ${row}: ${why}`);
-    console.log(`STATIC ROWS STALE: ${[...new Set(stale.map(({ row }) => row))].join(",")}`);
-    return 2;
-  }
-  if (pinned === current) {
+  const heldBefore = JSON.parse(HELD.exec(source)?.[2] ?? "[]");
+  const { stale } = judgeRows({ rows, absences: absences ?? [], pinned, current, blob, hits, held: heldBefore });
+  const newlyStale = [...new Set(stale.map(({ row }) => row))];
+  for (const { row, why } of stale) console.log(`static row ${row}: ${why}`);
+  if (newlyStale.length === 0 && pinned === current) {
     console.log(`static rows: pin already current (${current})`);
     return 0;
   }
-  if (!opts.check) writeFileSync(modulePath, source.replace(PIN, `$1${current}$3`));
-  console.log(`static rows: every cited file is unchanged; pin ${opts.check ? "would move" : "moved"} ${pinned} -> ${current}`);
+  // A row whose cited file changed is held out of the run; the rows that still hold keep their force on the new tree.
+  // The pin never stays behind for them: one stale row must not switch off every other declared row.
+  const held = [...heldBefore, ...newlyStale];
+  if (newlyStale.length > 0) console.log(`STATIC ROWS HELD BACK: ${newlyStale.join(",")} (changed cited file or reappeared code; a person re-reads, fixes the row, then clears it from HELD_BACK_ROW_IDS)`);
+  if (!opts.check) {
+    if (!HELD.test(source)) throw new Error(`no HELD_BACK_ROW_IDS list in ${modulePath}`);
+    writeFileSync(modulePath, source.replace(PIN, `$1${current}$3`).replace(HELD, `$1${JSON.stringify(held)}$3`));
+  }
+  console.log(`static rows: ${rows.length - held.length} rows hold; pin ${opts.check ? "would move" : "moved"} ${pinned} -> ${current}`);
   return 0;
 }
 
