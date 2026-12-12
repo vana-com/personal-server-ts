@@ -42,7 +42,7 @@
 // server again. The grant and its bearer come from the ordinary routes; the kit never creates a grant, never edits a
 // response and never judges the read that follows. Every other change still stops with a typed reason.
 
-import type { PdppResponse, ResourceGrant, ResourceIntrospectionFacet, ResourceProtectedRequest } from "@pdpp/conformance-suite";
+import type { PdppResponse, ResourceGrant, ResourceIntrospectionFacet, ResourceProtectedRequest, StoredChange } from "@pdpp/conformance-suite";
 import { pdppRequest, stop } from "@pdpp/conformance-suite";
 import type { DisposableHandle } from "./vana-ps-operator-log.ts";
 import { editStoredGrant, readStoredGrantDocument, withVersion, type GrantDocumentEdit } from "./vana-ps-stored-grant.ts";
@@ -197,13 +197,20 @@ export function vanaResourceIntrospection(
     const grantId = await grantIdOf(token, change);
     await observe.restart(async (stateDir) => whileStopped(stateDir, grantId));
   };
+  /** Returns the stored StreamGrants before and after the change, each read from the file. */
   const grantEdit = (change: string, edit: GrantDocumentEdit, readsBack: (grant: Record<string, unknown>) => boolean) =>
-    (token: string) =>
-      changeStored(token, change, (stateDir, grantId) => {
+    async (token: string): Promise<StoredChange> => {
+      let stored: StoredChange | undefined;
+      await changeStored(token, change, (stateDir, grantId) => {
+        const before = readStoredGrantDocument(stateDir, grantId).streams;
         editStoredGrant(stateDir, grantId, edit, "sealed");
         const document = readStoredGrantDocument(stateDir, grantId);
         if (!readsBack(document)) throw new Error("The stored grant did not read back as written");
+        stored = { before, after: document.streams };
       });
+      if (!stored) throw new Error("The stopped server's store was not changed");
+      return stored;
+    };
   const tokenKind = (change: string, kind: string) => (token: string) =>
     changeStored(token, change, (stateDir, grantId) => {
       const stored = setStoredTokenKind(stateDir, grantId, kind);
@@ -237,7 +244,7 @@ export function vanaResourceIntrospection(
         }
       )(token);
     };
-  const storedAnswers: Readonly<Record<string, (token: string, selector?: string) => Promise<void>>> = {
+  const storedAnswers: Readonly<Record<string, (token: string, selector?: string) => Promise<void | StoredChange>>> = {
     "kind-unknown": tokenKind("kind-unknown", "https://fixture.invalid/unrecognized-kind"),
     "kind-case": tokenKind("kind-case", "Client"),
     // A grant whose frozen floor is an empty list (Core AS item 51: "an empty list for an empty floor") is a valid document. The
@@ -270,7 +277,10 @@ export function vanaResourceIntrospection(
     // Core 2010-2012: a StreamGrant whose `required_fields` is not an array of unique strings, or is absent, is refused 403
     // `grant_invalid`. The product's own AS never writes one, so the stored grant is sealed as another writer would leave it.
     "floor-not-array": floorEdit("floor-not-array", undefined, (floor) => (floor[0] ?? "id"), (value) => typeof value === "string"),
-    "floor-absent": floorEdit("floor-absent", undefined, () => undefined, (value) => value === undefined),
+    // With a named stream only that StreamGrant loses the member and the others keep theirs: a current-shape grant missing
+    // required_fields (Core 2010-2012). With none, every StreamGrant loses it: the pre-lock shape (Core 1477, 8.L2419a).
+    "floor-absent": (token, selector) =>
+      floorEdit("floor-absent", selector, () => undefined, (value) => value === undefined)(token),
     "floor-non-string": (token, selector) =>
       floorEdit("floor-non-string", selector, (floor) => [...floor, 1], (value) => Array.isArray(value) && value.includes(1))(token),
     "floor-duplicate": (token, selector) =>
@@ -333,7 +343,7 @@ export function vanaResourceIntrospection(
               `A bearer with no exp, or one more than ${EXP_ABSENT_MIN_SECONDS} s away, so that only the 60-second bound decides`
             );
           }
-          return;
+          return undefined;
         }
         if (now.expiresIn === undefined) {
           throw stop.control("resources.introspection.answer.exp-soon", "A bearer whose introspection names an exp to wait for");
@@ -353,14 +363,11 @@ export function vanaResourceIntrospection(
             "A bearer the server's own introspection still reports active with an exp a few seconds away"
           );
         }
-        return;
+        return undefined;
       }
       const stored =
         change === "grant-major" ? grantMajor : change === "declaration-revision" ? declarationRevision : storedAnswers[change];
-      if (stored) {
-        await stored(token, selector);
-        return;
-      }
+      if (stored) return (await stored(token, selector)) ?? undefined;
       if (change !== "inactive") {
         throw stop.control(
           `resources.introspection.answer.${change}`,
@@ -368,6 +375,7 @@ export function vanaResourceIntrospection(
         );
       }
       await revokeToken(token);
+      return undefined;
     },
     // The ordinary RFC 7009 revocation, checked against the server's own introspection (see `answer`).
     revoke: (grant: ResourceGrant) => revokeToken(grant.token),

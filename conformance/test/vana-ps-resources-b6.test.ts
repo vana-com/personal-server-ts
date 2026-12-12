@@ -166,6 +166,20 @@ test("the four malformed or absent floors are sealed in the stored grant of the 
   );
 });
 
+test("floor-absent on a named stream removes that StreamGrant's floor only and returns the stored values on both sides", async () => {
+  const { observe, read } = await throwaway();
+  const changed = await vanaResourceIntrospection("http://ps.test", "client", server([activeClient]).http, owner, observe).answer(
+    "t",
+    "floor-absent",
+    "notes"
+  );
+  const stream = JSON.parse(read<{ grant_json: string }>("SELECT grant_json FROM pdpp_grants")[0]?.grant_json ?? "{}").streams[0];
+  assert.equal("required_fields" in stream, false);
+  assert.ok(changed);
+  assert.deepEqual((changed.before as { required_fields?: unknown }[])[0]?.required_fields, ["id"]);
+  assert.deepEqual(changed.after, [stream]);
+});
+
 test("grant-major gives the stored grant the named major, or 9000.1.0 when none is named", async () => {
   for (const [selector, version] of [[undefined, "9000.1.0"], ["7.0.0", "7.0.0"]] as const) {
     const { observe, read } = await throwaway();
