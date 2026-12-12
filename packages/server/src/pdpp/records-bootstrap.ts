@@ -576,21 +576,30 @@ export function createPdppRecordsDeps(
       : { eligibleFor: () => [] };
   // An owner token's introspection lists each connection in its scope.
   // Mirrors the RS owner read scope: only this server's owner, and a token
-  // with neither source nor instance scope reads nothing.
+  // with neither source nor instance scope reads nothing. A source-scoped
+  // token reads that source's readable instances, held ones included
+  // (`readableInstancesForSource` below), so each of those gets a binding;
+  // an instance the read serves without one would be outside the owner
+  // scope (spec-core §8, L2014). A token scoped only by instance ids reads
+  // registered connections (`instancesForSubject`), and lists the same.
   pdppAuth.tokens.ownerInstanceScope = (scope) => {
     const { sourceId, instanceIds } = scope;
     if (scope.subjectId.toLowerCase() !== subjectId) return [];
     if (!sourceId && !instanceIds) return [];
     const inScope = sourceId
-      ? [sourceId]
-      : sources.map((source) => source.sourceId);
-    return inScope.flatMap((source) =>
-      store
-        .listConnections(source)
-        .map((connection) => connection.instance)
-        .filter((instance) => !instanceIds || instanceIds.includes(instance))
-        .map((instance) => ({ source_id: source, instance })),
-    );
+      ? readableInstancesOf(sourceId).map((instance) => ({
+          source: sourceId,
+          instance,
+        }))
+      : sources.flatMap((source) =>
+          registeredInstancesOf(source.sourceId).map((instance) => ({
+            source: source.sourceId,
+            instance,
+          })),
+        );
+    return inScope
+      .filter(({ instance }) => !instanceIds || instanceIds.includes(instance))
+      .map(({ source, instance }) => ({ source_id: source, instance }));
   };
   pdppAuth.connectionState = (instance) => {
     const binding = store.getInstanceBinding(instance);

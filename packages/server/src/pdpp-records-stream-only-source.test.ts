@@ -15,6 +15,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { ServerConfigSchema } from "@opendatalabs/personal-server-ts-core/schemas";
 import { createMemoryModeRecordStore } from "@opendatalabs/personal-server-ts-core/sync/account-mode";
 import { createStreamSyncKeyPorts } from "../../core/src/stream-sync/crypto.js";
+import { computeS256Challenge } from "@opendatalabs/personal-server-ts-core/pdpp";
 import { remoteFixture } from "./localdb/apply-fixture.test-utils.js";
 import {
   legacyTestConnectionId,
@@ -133,6 +134,7 @@ async function boot(
     session?: Session;
     switched?: boolean;
     media?: Media;
+    clients?: { clientId: string; redirectUris: string[] }[];
   } = {},
 ) {
   const root =
@@ -205,7 +207,12 @@ async function boot(
       tunnel: { enabled: false },
       sync: { enabled: false },
       logging: { level: "fatal", pretty: false },
-      pdpp: { enabled: true, declarationPaths, methods },
+      pdpp: {
+        enabled: true,
+        declarationPaths,
+        methods,
+        ...(options.clients && { clients: options.clients }),
+      },
     }),
     {
       rootPath: root,
@@ -245,6 +252,31 @@ function read(context: ServerContext, token: string, query: string) {
   });
 }
 
+/** The product's own introspection of `token`, asked with an owner bearer as the co-located RS. */
+async function introspect(context: ServerContext, caller: string, token: string) {
+  const response = await context.app.request("/pdpp/v1/introspect", {
+    method: "POST",
+    headers: {
+      authorization: `Bearer ${caller}`,
+      "content-type": "application/x-www-form-urlencoded",
+    },
+    body: new URLSearchParams({ token }).toString(),
+  });
+  return {
+    status: response.status,
+    body: (await response.json()) as {
+      active?: boolean;
+      pdpp_token_kind?: string;
+      source_id?: string;
+      pdpp_instance_bindings?: {
+        source_id: string;
+        instance_id: string;
+        rs_instance: string;
+      }[];
+    },
+  };
+}
+
 async function readIds(context: ServerContext, source: string) {
   const minted = await mint(context, source);
   expect(minted.status, await minted.clone().text()).toBe(200);
@@ -262,6 +294,33 @@ describe("a switched owner reads a source no connector method here covers", () =
   it("reads a source with no declaration, as the source page does", async () => {
     const context = await boot(ABC("amazon"));
     expect((await readIds(context, "amazon")).ids).toEqual(["a", "b", "c"]);
+  });
+
+  // spec-core §8 (L2014): for an owner token, an instance with no binding is
+  // outside the owner scope. The held instance the read serves is bound, and
+  // every binding names an instance the read serves.
+  it("binds in introspection the held instance an owner token reads", async () => {
+    const context = await boot(ABC("amazon"));
+    const { token, ids } = await readIds(context, "amazon");
+    expect(ids).toEqual(["a", "b", "c"]);
+    const served = (await (
+      await read(context, token, "?source=amazon")
+    ).json()) as { data: { instance_id: string }[] };
+    const source = "https://registry.pdpp.dev/sources/amazon";
+    const instance = `amazon:${context.serverOwner!.toLowerCase()}`;
+    const { status, body } = await introspect(context, token, token);
+    expect(status).toBe(200);
+    expect(body).toMatchObject({
+      active: true,
+      pdpp_token_kind: "owner",
+      source_id: source,
+      pdpp_instance_bindings: [
+        { source_id: source, instance_id: instance, rs_instance: instance },
+      ],
+    });
+    expect(new Set(served.data.map((row) => row.instance_id))).toEqual(
+      new Set([instance]),
+    );
   });
 
   it("reads a source whose retained declaration has no method", async () => {
@@ -316,6 +375,150 @@ describe("a switched owner reads a source no connector method here covers", () =
   });
 });
 
+// spec-core §8 (L2014): a held instance never reaches a client, and the AS
+// returns pdpp_instance_bindings to the RS only. The "403 grant_invalid for a
+// handle with no binding" arm cannot arise for a held instance: consent offers
+// only registered connections (`inventoryFor`, records-bootstrap.ts) and the
+// review refuses a source with none (`scopedOwnerCoversSnapshot`,
+// pdpp-auth.ts), so no client grant can name a held handle. The read refuses
+// before any grant lookup instead: 400 on a list scoped to it, 404 on a record.
+describe("a client never reaches a held instance", () => {
+  const REDIRECT = "https://app.example.com/callback";
+  const VERIFIER = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
+  const YOUTUBE = "https://registry.pdpp.dev/sources/youtube";
+  const AMAZON = "https://registry.pdpp.dev/sources/amazon";
+  const CLIENTS = [{ clientId: "held_probe", redirectUris: [REDIRECT] }];
+
+  function authorize(context: ServerContext, owner: string, source: string) {
+    return context.app.request("/pdpp/v1/authorize", {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        authorization: `Bearer ${owner}`,
+      },
+      body: JSON.stringify({
+        client_id: "held_probe",
+        redirect_uri: REDIRECT,
+        state: "s",
+        code_challenge: computeS256Challenge(VERIFIER),
+        code_challenge_method: "S256",
+        client_display: { name: "Held probe" },
+        authorization_details: [
+          {
+            type: "https://pdpp.dev/data-access",
+            source: { id: source },
+            purpose_code: "https://pdpp.dev/purpose/personalization",
+            access_mode: "continuous",
+            streams: [{ name: "items", fields: ["*"] }],
+          },
+        ],
+      }),
+    });
+  }
+
+  function review(context: ServerContext, owner: string, session: string) {
+    return context.app.request(`/pdpp/v1/authorize/${session}/review`, {
+      headers: { authorization: `Bearer ${owner}` },
+    });
+  }
+
+  it("offers a client no consent to a held-only source", async () => {
+    const context = await boot(ABC("amazon"), {
+      declared: ["amazon"],
+      clients: CLIENTS,
+    });
+    const { token } = await readIds(context, AMAZON);
+    const authorized = await authorize(context, token, AMAZON);
+    expect(authorized.status).toBe(201);
+    const { session_id } = (await authorized.json()) as { session_id: string };
+    const reviewed = await review(context, token, session_id);
+    expect(reviewed.status).toBe(403);
+    expect(await reviewed.json()).toMatchObject({ error: "access_denied" });
+  });
+
+  it("binds a client grant beside held data to its registered instance only, and only for the RS", async () => {
+    const context = await boot(
+      { ...ABC("youtube"), ...ABC("amazon") },
+      { methods: ["youtube"], clients: CLIENTS },
+    );
+    await registerTestConnection(
+      context.app,
+      context.devToken,
+      context.serverOwner!,
+      YOUTUBE,
+      "youtube",
+    );
+    const { token } = await readIds(context, YOUTUBE);
+    const authorized = await authorize(context, token, YOUTUBE);
+    expect(authorized.status).toBe(201);
+    const { session_id } = (await authorized.json()) as { session_id: string };
+    const reviewed = await review(context, token, session_id);
+    expect(reviewed.status).toBe(200);
+    const { review: shown } = (await reviewed.json()) as {
+      review: { review_digest: string };
+    };
+    const approved = await context.app.request(
+      `/pdpp/v1/authorize/${session_id}/approve`,
+      {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({ review_digest: shown.review_digest }),
+      },
+    );
+    expect(approved.status).toBe(200);
+    const { redirect_uri } = (await approved.json()) as { redirect_uri: string };
+    const issued = await context.app.request("/pdpp/v1/token", {
+      method: "POST",
+      headers: { "content-type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({
+        grant_type: "authorization_code",
+        code: new URL(redirect_uri).searchParams.get("code")!,
+        client_id: "held_probe",
+        redirect_uri: REDIRECT,
+        code_verifier: VERIFIER,
+      }).toString(),
+    });
+    expect(issued.status).toBe(200);
+    const tokenBody = (await issued.json()) as Record<string, unknown>;
+    // The client is never given the bindings (spec-core §8, L2014).
+    expect(tokenBody).not.toHaveProperty("pdpp_instance_bindings");
+    const client = tokenBody.access_token as string;
+    expect((await introspect(context, client, client)).status).toBe(401);
+
+    const held = `amazon:${context.serverOwner!.toLowerCase()}`;
+    const { body } = await introspect(context, token, client);
+    expect(body.pdpp_token_kind).toBe("client");
+    const bound = body.pdpp_instance_bindings ?? [];
+    expect(bound.length).toBeGreaterThan(0);
+    for (const binding of bound) {
+      expect(binding.source_id).toBe(YOUTUBE);
+      expect(binding.rs_instance).not.toBe(held);
+    }
+
+    const listed = await read(context, client, "");
+    expect(listed.status).toBe(200);
+    const rows = ((await listed.json()) as { data: { instance_id: string }[] })
+      .data;
+    expect(rows.length).toBe(3);
+    const handles = new Set(bound.map((binding) => binding.instance_id));
+    for (const row of rows) expect(handles.has(row.instance_id)).toBe(true);
+    for (const query of [
+      `?instance_id=${encodeURIComponent(held)}`,
+      `?source=${encodeURIComponent(AMAZON)}`,
+    ]) {
+      expect((await read(context, client, query)).status).toBe(400);
+    }
+    const single = await context.app.request(
+      `/v1/streams/items/records/a?instance_id=${encodeURIComponent(held)}`,
+      { headers: { authorization: `Bearer ${client}` } },
+    );
+    expect(single.status).toBe(404);
+  });
+});
+
 describe("a registered connection outranks held data for the same source", () => {
   const YOUTUBE = "https://registry.pdpp.dev/sources/youtube";
 
@@ -363,6 +566,10 @@ describe("a registered connection outranks held data for the same source", () =>
     const { access_token } = (await minted.json()) as { access_token: string };
     const response = await read(context, access_token, "?source=youtube");
     expect(response.status).toBe(404);
+    // No binding names the instance the owner deleted (spec-core §8, L2014).
+    const { body } = await introspect(context, access_token, access_token);
+    expect(body.active).toBe(true);
+    expect(body.pdpp_instance_bindings).toEqual([]);
   });
 });
 
