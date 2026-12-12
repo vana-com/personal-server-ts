@@ -57,10 +57,33 @@ const pathOf = (target: string): string => URL.parse(target, "http://proxy.inval
  */
 export function crashAfterRevocationMembers(
   process: EventProcess,
-): Pick<LifecycleFixture, "crashAfterRetainingRevocation" | "restartAfterRevocationCrash"> {
+): Pick<LifecycleFixture, "crashAfterRetainingRevocation" | "restartAfterRevocationCrash"> & {
+  readonly crashDuringRevocation: (afterMs: number) => Promise<void>;
+} {
   let armed: ReturnType<EventProcess["proxy"]["afterNextAnswer"]> | undefined;
   let crashed = false;
+  // The in-request kill: settles once the process was killed, or at once when no revocation arrived.
+  let during: Promise<void> | undefined;
   return {
+    /**
+     * `crashDuringRevocation` (S10-revocation-16 and -17): the next client revocation is held at the proxy, forwarded
+     * unchanged, and `afterMs` later the server process is killed with SIGKILL, whether or not it has answered by then.
+     * An answer that came first reaches the caller; one that did not is never sent. The kill is the only act: the
+     * request and any answer are the product's own.
+     */
+    crashDuringRevocation: async (afterMs: number) => {
+      armed?.disarm();
+      armed = undefined;
+      crashed = false;
+      const hold = process.proxy.hold((request) => request.method === "POST" && pathOf(request.path) === REVOKE_PATH);
+      during = (async () => {
+        if (!(await hold.started)) return;
+        await hold.release();
+        await new Promise((resume) => setTimeout(resume, afterMs));
+        await process.crash();
+        crashed = true;
+      })();
+    },
     crashAfterRetainingRevocation: async () => {
       armed?.disarm();
       crashed = false;
@@ -76,6 +99,8 @@ export function crashAfterRevocationMembers(
       );
     },
     restartAfterRevocationCrash: async () => {
+      await during;
+      during = undefined;
       if (!crashed) {
         armed?.disarm();
         throw new Error("The revocation crash did not happen: no revocation was acknowledged after it was armed");

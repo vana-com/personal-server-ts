@@ -168,6 +168,39 @@ test("a refused revocation is no acknowledged revocation: nothing crashes and th
   }
 });
 
+test("the in-request crash forwards the revocation unchanged and kills the process the chosen time after it", async () => {
+  const f = await front();
+  try {
+    const { process, events } = crashingProcess(f.proxy);
+    const members = crashAfterRevocationMembers(process);
+    await members.crashDuringRevocation(20);
+    // Other routes pass through unheld.
+    assert.equal((await post(f.proxy, "/pdpp/v1/authorize")).status, 200);
+    // This product answers at once, before the kill, so its own answer reaches the caller.
+    assert.equal((await post(f.proxy, "/pdpp/v1/token/revoke")).status, 200);
+    assert.equal(f.seen.at(-1), "POST /pdpp/v1/token/revoke");
+    // The restart waits for the kill, then starts the process again.
+    await members.restartAfterRevocationCrash!();
+    assert.deepEqual(events, ["crash", "restart"]);
+  } finally {
+    await f.close();
+  }
+});
+
+test("an in-request crash with no revocation kills nothing and the restart is refused", async () => {
+  const f = await front();
+  try {
+    const { process, events } = crashingProcess(f.proxy);
+    const members = crashAfterRevocationMembers(process);
+    await members.crashDuringRevocation(0);
+    await f.proxy.close();
+    await assert.rejects(members.restartAfterRevocationCrash!(), /did not happen/u);
+    assert.deepEqual(events, []);
+  } finally {
+    await f.close();
+  }
+});
+
 test("history loss removes the database and its sidecars while the server is stopped, and nothing else", async () => {
   const dir = await mkdtemp(join(tmpdir(), "pdpp-events-test-"));
   try {
