@@ -166,9 +166,10 @@ export function readOwnerScopeResult(
     const container = descendants.find((element) => element.getAttribute("data-testid") === `pdpp-fields-${name}`);
     if (!container) {
       // A review the owner reads without the narrowing controls states each kept stream's fields as text: "Fields: a, b".
-      const stated = /^Fields:\s*(?<list>.+)$/u.exec(
-        (descendants.find((element) => element.getAttribute("data-testid") === `pdpp-stream-fields-${name}`)?.textContent ?? "").trim()
-      )?.groups?.list;
+      // The line is the page's own resolved list, so it must be visible: the owner reads it at the click.
+      const resolved = descendants.find((element) => element.getAttribute("data-testid") === `pdpp-stream-fields-${name}`);
+      if (!resolved || resolved.getClientRects?.().length === 0) return { fault: `${name} is kept and the page shows no field list for it` };
+      const stated = /^Fields:\s*(?<list>.+)$/u.exec((resolved.textContent ?? "").replace(/\s+/gu, " ").trim())?.groups?.list;
       if (stated === undefined) return { fault: `${name} is kept and the page shows no field list for it` };
       const listed = stated.split(",").map((field) => field.trim());
       if (listed.some((field) => !field) || new Set(listed).size !== listed.length) return { fault: `the stated fields of ${name} are unnamed or repeated` };
