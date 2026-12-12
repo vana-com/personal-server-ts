@@ -2,7 +2,7 @@
   "feature": "standing-recipient-terms",
   "whatItIs": "An app's data-use terms can be stored once and reused across requests.",
   "answer": "Vana's Personal Server does not offer standing-recipient-terms on this deployment",
-  "evidence": "`packages/core/src/pdpp-http/pdpp-auth.ts:1498-1502,1658-1662` consumes standing terms only from an optional dependency, not the requester. The Personal Server dependency assembly at `packages/server/src/pdpp/bootstrap.ts:274-389` does not supply that callback. `packages/core/src/pdpp/commitments.ts:86-92,161-165` preserves request-specific evidence instead.",
+  "evidence": "`packages/core/src/pdpp-http/pdpp-auth.ts:1519-1520,1679-1680` consumes standing terms only from an optional dependency, not the requester. The Personal Server dependency assembly at `packages/server/src/pdpp/bootstrap.ts:274-389` does not supply that callback. `packages/core/src/pdpp/commitments.ts:86-92,161-165` preserves request-specific evidence instead.",
   "core": "1274 requires the accepted terms and version, from the current request or applicable recipient-authorized standing terms. A reusable store is not mandatory.",
   "tests": [
     "legacy:AS-45/retained-versioned-recipient-terms"
