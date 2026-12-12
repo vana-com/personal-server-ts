@@ -49,6 +49,7 @@ import { semanticReviewOf, withRecipientReading } from "./vana-page-readings.ts"
 import { accessModeOf, earlierDeclarationLabels, otherDisclosureWording, presentationFromPage, termsFromPage, VANA_DISCLOSURE_TEMPLATE } from "./vana-ps-page-read.ts";
 import { type OwnerChoices, ownerChoiceBody, ownerChoiceQuery } from "./vana-ps-adapter.ts";
 import { type VanaIdentityClients, vanaIdentityClientFor } from "./vana-registry-identity.ts";
+import { accountGrant } from "./vana-account-grant.ts";
 import { openVanaOwnerLifecycle } from "./vana-ps-lifecycle.ts";
 import { LIFECYCLE_EXPIRY_CLIENT_ID } from "./vana-ps-lifecycle-reads.ts";
 import { vanaErasureConfirmation, vanaNarrowing, vanaOwnerReceiptView, type OwnerEndingRoutes } from "./vana-ps-owner-ending.ts";
@@ -1495,15 +1496,75 @@ async function approveTokenRequest(
   return approved.status === 302 ? approved.headers.get("location") : null;
 }
 
+/**
+ * The owner's step for a token case with Account entry, as the deployed product takes it: the suite pushed the client's
+ * request to Account's PAR endpoint (the metadata names it) and sends the owner to Account's authorize page with the
+ * request_uri. The owner approves on Account's own page and Account builds the callback (accountGrant). The suite
+ * redeems the code itself. Nothing here posts the owner-session route at the server.
+ */
+async function approveTokenRequestAtAccount(config: VanaFamilyConfig, http: Fetch, url: string, choice?: TokenOwnerChoice) {
+  if (choice?.expiresAt !== undefined) {
+    throw stop.control("owner-review.expiry", "An owner review control that sets the grant expiry");
+  }
+  const authorization = new URL(url);
+  const requestUri = authorization.searchParams.get("request_uri");
+  const clientId = authorization.searchParams.get("client_id");
+  if (authorization.pathname !== "/pdpp/authorize" || !requestUri || !clientId) {
+    throw stop.input("authorization-endpoint", "Vana Account's authorize page with the request_uri of a pushed request");
+  }
+  if (!config.page) {
+    throw stop.input("account-owner-page", "Vana Account's owner page (a browser with the owner's Account session)");
+  }
+  const outcome = await accountGrant(
+    { page: config.page, http, tokenEndpoint: `${config.baseUrl}/pdpp/v1/token` },
+    {
+      server: config.baseUrl,
+      parameters: { client_id: clientId, redirect_uri: config.redirectUri },
+      requestUri,
+      // The suite holds the PKCE verifier and redeems the code itself.
+      verifier: "",
+      redeem: false,
+    }
+  );
+  switch (outcome.kind) {
+    case "granted":
+    case "declined":
+      return outcome.callback;
+    case "answered": {
+      const { decision } = outcome;
+      if (decision.kind === "answered") {
+        // The server's answer to the owner's decision through Account's consent route, passed through unchanged.
+        throw new ProductAnswer("authorization.approve", {
+          status: decision.status,
+          body: (() => {
+            try {
+              return JSON.parse(decision.body) as unknown;
+            } catch {
+              return undefined;
+            }
+          })(),
+          ...(decision.request ? { request: { method: decision.request.method, url: decision.request.url } } : {}),
+        });
+      }
+      throw stop.control("owner-decision.page", `An owner decision on Account's page that reached the app (${"reason" in decision ? decision.reason : decision.kind})`);
+    }
+    case "unreachable":
+      throw stop.input("account-entry", `Vana Account for this pushed request: ${outcome.reason}`);
+  }
+}
+
 function tokenFamily(config: VanaFamilyConfig, http: Fetch, sessions: SessionSources): TokenLifecycleFamily {
   return {
     kind: "tokens",
     limits: VANA_SERVER_LIMITS,
-    authorizationEntry: "direct",
-    // Vana's client entry is the owner-session route (POST /pdpp/v1/authorize, JSON); it publishes no PAR endpoint, and its
-    // answer to the client's request, a refusal included, goes back as the product gave it.
+    // With Account entry the metadata names Account's pushed-request endpoint and authorize page, and the suite pushes
+    // there and sends the owner to Account with the request_uri, as a deployed client does. Without it, Vana's client
+    // entry is the owner-session route (POST /pdpp/v1/authorize, JSON); it publishes no PAR endpoint, and its answer to
+    // the client's request, a refusal included, goes back as the product gave it.
+    ...(config.account ? {} : { authorizationEntry: "direct" as const }),
     request: (request) => openOwnerSession(config, http, sessions, request),
-    approve: (url, choice) => approveTokenRequest(config, http, sessions, url, choice),
+    approve: (url, choice) =>
+      config.account ? approveTokenRequestAtAccount(config, http, url, choice) : approveTokenRequest(config, http, sessions, url, choice),
     client: { id: config.clientId, redirectUri: config.redirectUri, authentication: "public" },
     // The launcher registers this client with a 20 s grant lifetime (scripts/vana-target.sh), on the same server.
     expiryClient: { id: LIFECYCLE_EXPIRY_CLIENT_ID, redirectUri: config.redirectUri, authentication: "public" },
