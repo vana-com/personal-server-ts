@@ -208,7 +208,7 @@ export interface StaticRowAbsence {
 
 export const STATIC_ROW_ABSENCES: readonly StaticRowAbsence[] = [
   {
-    rows: ["6.12-2", "7.5-1a", "AS-23a"],
+    rows: ["6.12-2", "7.5-1a", "AS-23a", "7-1390-9"],
     claim: "no product source mentions `grantors`",
     pattern: "grantors",
     paths: ["packages/core/src", "packages/server/src"],
