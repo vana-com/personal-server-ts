@@ -32,7 +32,7 @@ import { FAKETIME_LIBRARY, launchVanaClockProcess, type VanaClockProcess } from 
 import { restoreSystemClock, systemClockControl } from "./vana-ps-system-clock.ts";
 import { classifyLifecycleRequest } from "./vana-ps-lifecycle-hold.ts";
 import { recoveryProse } from "./vana-ps-recovery-prose.ts";
-import { LIFECYCLE_EXPIRY_CLIENT_ID, vanaClientRoster, vanaLifecycleReads } from "./vana-ps-lifecycle-reads.ts";
+import { fixtureClientRoster as vanaClientRoster, recordReadMembers as vanaLifecycleReads } from "@pdpp/conformance-suite";
 import { persistedReaderMember } from "./vana-ps-persisted-reader.ts";
 import { upgradeFamiliesMembers } from "./vana-ps-upgrade-families.ts";
 import { vanaLifecycleSeed, vanaOwnerNarrowing, vanaSourceSentinel } from "./vana-w4-build-a.ts";
@@ -49,6 +49,8 @@ import { vanaOwnerHistory } from "./vana-w5-hist.ts";
 import { runProseReadings } from "./vana-ps-readings.ts";
 import { wholeStoreBackup, wholeStoreCopies } from "./vana-ps-whole-store.ts";
 import { inspectStoredCredentials, type StoredCredentialInspection } from "./vana-ps-token-storage.ts";
+import kitTargetConfig from "../vana-personal-server.target.json" with { type: "json" };
+const LIFECYCLE_EXPIRY_CLIENT_ID = kitTargetConfig.expiryFixture.clientId;
 
 const MISSING_BOOT = "A separate, launcher-built Personal Server with its own state and IPC. This launch did not supply the disposable boot.";
 const REAL_CLOCK = "The disposable Personal Server runs on the product's real clock; the kit does not move it.";

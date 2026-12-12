@@ -16,7 +16,6 @@ import { SELECTION_FIXTURE } from "@pdpp/conformance-suite";
 import { startLogoHostRecorder } from "./vana-creg3-logo.ts";
 import type { VanaPsConfig } from "./vana-ps-adapter.ts";
 import { VanaPsAdapter } from "./vana-ps-adapter.ts";
-import { vanaResourceObservation } from "./vana-ps-resource-observation.ts";
 import { VANA_SECURITY_ENDING } from "./vana-ps-security-ending.ts";
 import { vanaB3Authorization, withB3Authorization } from "./vana-ps-b3.ts";
 import { vanaFamiliesWithSetup } from "./vana-ps-families.ts";
@@ -127,7 +126,6 @@ export function createVanaTarget(configPath: string, env: NodeJS.ProcessEnv = pr
     throw new Error("The target configuration declares no stream.");
   }
   const adapter = new VanaPsAdapter(config);
-  const resourceObservation = vanaResourceObservation(config.baseUrl);
   const { otherClientId, otherRedirectUri, identityClients } = raw as {
     otherClientId?: unknown;
     otherRedirectUri?: unknown;
@@ -459,16 +457,14 @@ export function createVanaTarget(configPath: string, env: NodeJS.ProcessEnv = pr
     // The preset the launcher declares on the deployment's source (scripts/vana-target.sh, spotify.json).
     selectionPresetForControl: "basic",
     setup: async () => {
-      resourceObservation.clear();
       await prepare();
       const seeded = await setup();
       await passive.capture();
       await absence.capture();
-      await resourceObservation.capture();
       return seeded;
     },
   });
-  return resourceObservation.attach(target);
+  return target;
 }
 
 /** The committed target configuration, beside this directory's src/. */

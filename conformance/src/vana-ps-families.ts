@@ -50,13 +50,12 @@ import { accessModeOf, earlierDeclarationLabels, otherDisclosureWording, present
 import { type OwnerChoices, ownerChoiceBody, ownerChoiceQuery } from "./vana-ps-adapter.ts";
 import { type VanaIdentityClients, vanaIdentityClientFor } from "./vana-registry-identity.ts";
 import { openVanaOwnerLifecycle } from "./vana-ps-lifecycle.ts";
-import { LIFECYCLE_EXPIRY_CLIENT_ID } from "./vana-ps-lifecycle-reads.ts";
 import { vanaErasureConfirmation, vanaNarrowing, vanaOwnerReceiptView, type OwnerEndingRoutes } from "./vana-ps-owner-ending.ts";
 import type { DisposableResources } from "./vana-wrva.ts";
 import { vanaResources } from "./vana-ps-resources.ts";
 import { vanaOtherSourceInstance } from "./vana-elig3.ts";
 import { vanaSeedKit } from "./vana-ps-seed-fixtures.ts";
-import { vanaCountRecords } from "./vana-s-disp.ts";
+import { ownerRecordCount as vanaCountRecords } from "@pdpp/conformance-suite";
 import { vanaRecordStreamComplete } from "./vana-s-completion.ts";
 import { seedVanaSelectionFixture, vanaSelectionDeclaration, vanaSelectionTimeType } from "./vana-ps-selection.ts";
 import { vanaDeclarationBindings } from "./vana-ps-declare.ts";
@@ -74,6 +73,8 @@ import { vanaRenderHooks } from "./vana-ps-render.ts";
 import { associatedRecipientText, recordedRecipientReading } from "./vana-recipient-review.ts";
 
 import { vanaStoreCompleteness } from "./vana-ps-store-completeness.ts";
+import kitTargetConfig from "../vana-personal-server.target.json" with { type: "json" };
+const LIFECYCLE_EXPIRY_CLIENT_ID = kitTargetConfig.expiryFixture.clientId;
 
 export interface VanaFamilyConfig {
   /**
@@ -2086,13 +2087,13 @@ export function vanaSelectionFixture(
       ...(declarationFacts === undefined ? {} : await declarationFacts()),
       ...declarationHooks,
       readTwoStreamFloorDeclaration: vanaTwoStreamFloorReader({ ...config, http }),
-      countRecords: vanaCountRecords({ ...config, sourceId: FIXTURE.source, http }),
+      countRecords: vanaCountRecords({ baseUrl: config.baseUrl, http, ownerBearer: () => requireOwnerToken(config.baseUrl, config.ownerBootstrapToken, FIXTURE.source, http) }),
       // The owner's completion receipt for an empty fixture stream, through the server's own completion route.
       recordStreamComplete: vanaRecordStreamComplete({
         ...config,
         sourceId: FIXTURE.source,
         instance: instanceId,
-        countRecords: vanaCountRecords({ ...config, sourceId: FIXTURE.source, http }),
+        countRecords: vanaCountRecords({ baseUrl: config.baseUrl, http, ownerBearer: () => requireOwnerToken(config.baseUrl, config.ownerBootstrapToken, FIXTURE.source, http) }),
         http,
       }),
       // Isolated control (vana-ps-store-completeness.ts): the stream's completeness, read-only from the run's own store.
