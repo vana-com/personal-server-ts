@@ -67,9 +67,19 @@ export async function openVanaMovableClockOwnerLifecycle(
   await writeFile(offsetFile, "+0s\n");
   const pids: number[] = [];
   const io = movableIo(offsetFile, pids);
+  // The clock launcher needs the whole target configuration (its streams and second client), as createVanaTarget gives
+  // it; the families' configuration is a narrower view. Read the same file the same way.
+  void config;
+  const { resolvePlaceholders, VANA_TARGET_CONFIG } = await import("./vana-personal-server.ts");
+  const { readFile } = await import("node:fs/promises");
+  const raw = JSON.parse(await readFile(resolve(process.env.PDPP_VANA_CONFIG ?? VANA_TARGET_CONFIG), "utf8")) as Record<
+    string,
+    unknown
+  >;
+  const { _comment: _ignored, pics: _worksheet, ...rest } = raw;
   const fixtures = vanaClockFixtures(
     bootPath,
-    config as VanaPsConfig & { readonly otherClientId?: string },
+    resolvePlaceholders(rest) as VanaPsConfig & { readonly otherClientId?: string },
     (boot, _host, launchConfig) => launchVanaClockProcess(boot, io, launchConfig),
   );
   let fixture: OwnerLifecycleFixture;
