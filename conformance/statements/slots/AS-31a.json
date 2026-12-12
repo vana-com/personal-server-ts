@@ -1,0 +1,33 @@
+{
+  "_slot": {
+    "recordId": "AS-31a",
+    "status": "ready",
+    "reason": "Statement part only. The suite's AS-31a case (request-commitments-and-retention-shape) measures that the retained consent evidence names a terms id and version and binds the requested purpose and retention, and keeps that as an observed pass. Which terms the id names is shown by no route before consent, so that arm is the implementer's to state. Suite: lane/conf-c-n-separated-suite-1212 7ca2fd17a3.",
+    "evidenceMethod": "exchange",
+    "role": "authorization-server",
+    "level": "must",
+    "coreLine": 2547,
+    "coreText": "Resolves purpose and retention only from the current request or recipient-authorized standing terms, and retains the evidence identifying those terms with the consent evidence.",
+    "sourceDraft": "n-separated (claude) at kit lane/conf-kitbatch-1211 76dbb278c",
+    "reviewState": "draft from product code at the kit lane head; every claim carries a file:line in the statement; second read pending.",
+    "candidateDrafts": [],
+    "note": "Set status to ready and fill statement only from a reviewed draft. sign.mts signs nothing else.",
+    "filledBy": {
+      "signer": "sign.mts --signer (Tim's chosen signer name; never preset)",
+      "issuedAt": "sign.mts at signing time",
+      "expiresAt": "sign.mts --days after issuedAt",
+      "subjectSha256": "sign.mts: subjectSha256({party,artifactSha256,configSha256}) from --party-id, --artifact, --config-sha256",
+      "signature": "sign.mts --key: Ed25519 over statementPayload, base64"
+    }
+  },
+  "kind": "self-signed",
+  "requirementIds": [
+    "AS-31a"
+  ],
+  "signer": "<FILLED_BY sign.mts --signer>",
+  "statement": "Purpose and retention are resolved in one function, resolveCommitments (packages/core/src/pdpp/commitments.ts:83-158), called once per approval before the review is built (packages/core/src/pdpp/approval.ts:586-591). It starts from the current request's purpose_code and retention (commitments.ts:94-95) with the evidence {id: REQUEST_TERMS_ID, version: the request's declaration snapshot version} (commitments.ts:42, :90-93; approval.ts:590). An owner condition that changes purpose or retention is accepted only when it equals the request's own term or is listed in the recipient's standing terms, and is otherwise refused with recipient_terms_unsupported (commitments.ts:101-140); when such a change rests on standing terms, the evidence becomes that standing terms' id and version (commitments.ts:120, :138, :160-166). No other source sets purpose, retention or the evidence. The issued grant's retained consent record carries that evidence as recipient_terms (packages/core/src/pdpp/issuance.ts:410). This server keeps no standing terms: the standingTermsFor hook (packages/core/src/pdpp-http/pdpp-auth.ts:222, read at :1520 and :1680) is wired by no server code in packages/server/src outside tests, so every retained recipient_terms names the current request's own terms (id urn:pdpp:recipient-terms:selection-request) at the declaration version that request was reviewed under. The suite case measured that the retained evidence names an id and version and binds the requested purpose and retention; this statement covers only which terms that id names.",
+  "issuedAt": "<FILLED_BY sign.mts>",
+  "expiresAt": "<FILLED_BY sign.mts>",
+  "subjectSha256": "<FILLED_BY sign.mts>",
+  "signature": "<FILLED_BY sign.mts>"
+}
