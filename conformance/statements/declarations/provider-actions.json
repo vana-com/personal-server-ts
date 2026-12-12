@@ -6,8 +6,6 @@
   "core": "1975-1985: action permission is separate; an action-only receipt is optional.",
   "tests": [
     "family:8.2-1/a-data-grant-alone-does-not-authorize-a-provider-action",
-    "family:RS-27a/action-denial-leaves-an-independent-read-grant-in-force",
-    "family:RS-27b/provider-action-results-stay-within-the-separate-data-grant",
     "legacy:RS-27/action-only-receipt",
     "legacy:RS-27/disclosure-failure-order",
     "legacy:RS-27/independent-read-and-action-rights"

@@ -30,6 +30,7 @@ import {
   PDPP_DATA_ACCESS_TYPE_CANDIDATE,
   PDPP_GRANT_VERSION_CANDIDATE,
   hasUnsupportedGrantMajor,
+  isRequiredFieldsFault,
   isSupportedPersistedGrant,
   PDPP_DATA_ACCESS_TYPE,
   PDPP_DATA_ACCESS_TYPE_V02,
@@ -115,7 +116,11 @@ function grantInactiveReason(
   if (hasUnsupportedGrantMajor(stored.grant?.version))
     return "unsupported_version";
   if (!isSupportedPersistedGrant(stored.grant))
-    return "unsupported_legacy_shape";
+    // Core 2010: a grant whose required_fields fail the floor checks is an
+    // invalid grant (403), not a pre-lock one needing fresh consent.
+    return isRequiredFieldsFault(stored.grant)
+      ? "grant_invalid"
+      : "unsupported_legacy_shape";
   // Consent evidence and pairwise bindings are part of the persisted state a
   // reader must be able to interpret (spec-core §7 Version layering).
   if (!store.persistedBindingsReadable(stored))
@@ -129,6 +134,8 @@ function grantInactiveReason(
 function inactiveGrantMessage(reason: InactiveReason): string {
   if (reason === "grant_revoked") return "grant is revoked";
   if (reason === "unsupported_version") return "grant version is not supported";
+  if (reason === "grant_invalid")
+    return "grant required_fields are not a unique list within its fields";
   if (reason === "unsupported_legacy_shape")
     return "grant predates PDPP Core v0.1.0; fresh consent is required";
   return "grant is expired";

@@ -1,0 +1,17 @@
+{
+  "note": "Independent readings of the exact owner-visible words the final review carries for the independent-recipient restriction (AS-56c, Core 2572). Each entry is keyed by textSha256 = sha256('independent-recipient-restriction' + LF + text), where text is the nonempty restriction-facet rows joined by one space, no normalisation. Written by a reader that is not the kit author; a text with no entry here is Not run. The reader was given the sentence and, as context only, the two sentences that follow it in the same paragraph.",
+  "entries": [
+    {
+      "textSha256": "da3999b34c62237839ca27a3d56b81a51b409c1e7248742407c56fc990e2732c",
+      "restrictionShown": true,
+      "preventionPromised": false,
+      "reviewer": "Dalan read job muse-review-as56c-recipient-20261211 (read-only, execution none, worker duet-default); not the author of the words, the case or the kit; given only the requirement and the words",
+      "reviewedAt": "2026-12-11T23:50:10Z",
+      "effectsQuoted": [
+        "This access does not allow the app to give your data to an independent recipient, such as a lender, adviser or another company that would use it for itself.",
+        "This is a duty of the app; your server cannot technically prevent onward disclosure of a copy the app already holds."
+      ],
+      "reasoning": "The sentence states in permission terms ('does not allow') that the access does not let the app give the owner's data to an independent recipient, so the restriction is shown. Nothing in it claims enforcement, and the paragraph that holds it says outright that this is a duty of the app and the server cannot technically prevent onward disclosure, so no technical prevention is promised or implied."
+    }
+  ]
+}

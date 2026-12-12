@@ -2,14 +2,14 @@
   "_slot": {
     "recordId": "4.4-6",
     "status": "ready",
-    "reason": "No reviewed or second-read draft is worded for this record; written from product code and tests at the kit head.",
+    "reason": "Unsigned source-only revision; HTTP status remains an ordinary observation.",
     "evidenceMethod": "signed-statement",
     "role": "resource-server",
     "level": null,
     "coreLine": 315,
     "coreText": "The resource server MUST retain the state needed to determine visibility at every unexpired horizon.",
     "sourceDraft": "eg-slotsB (sonnet) at kit lane/conf-kitbatch-1211 40d1d3c55",
-    "reviewState": "draft from product code at kit lane head; every claim carries a file:line in the statement; second read pending. Core 315 isolated-control; statement residue only.",
+    "reviewState": "Pinned SQLite source: packages/core/src/localdb/schema.ts:200-204; packages/core/src/localdb/query.ts:474-475,526-532,553-580,587-605,621-642; packages/core/src/pdpp-http/pdpp-records.ts:481-483. Product compaction test: packages/server/src/localdb/replace-public.test.ts:156-170.",
     "candidateDrafts": [],
     "note": "Set status to ready and fill statement only from a reviewed draft. sign.mts signs nothing else.",
     "filledBy": {
@@ -26,7 +26,7 @@
     "4.4-6"
   ],
   "signer": "<FILLED_BY sign.mts --signer>",
-  "statement": "The Personal Server keeps an ordered change log (record_changes) for each stream and a compaction floor: db_meta.change_floor, raised by a trigger to the sequence number of any log row that is deleted (packages/core/src/localdb/schema.ts:198-205), combined with the oldest retained log row minus one (packages/core/src/localdb/query.ts:526-532). A changes session carries the horizon it was issued at in its cursor token (query.ts:538-572). On every page it re-reads the floor and fails the session with CursorExpiredError, which the records route answers 410 cursor_expired (packages/core/src/pdpp-http/pdpp-records.ts:474-477), when the pinned horizon or the since-horizon is below the floor (query.ts:553-556, 573-580), when the log rows that proved visibility at an earlier horizon were compacted and a later change exists (query.ts:587-605), or when a later overwrite or removal has destroyed a record body that a horizon needs (query.ts:621-642). A session therefore answers only where the retained log and bodies decide visibility at its horizons, and otherwise refuses; it does not guess. The suite cases RS-20/append_only-delta-compares-horizons-in-key-order and RS-20/mutable_state-delta-compares-horizons-in-key-order observe retained visibility across bounded fixture writes, and 4.4-7/unavailable-history-refuses-the-original-checkpoint observes one controlled history-loss transition. This statement does not claim retention at horizons or in failure domains those cases did not exercise, such as storage corruption or a restored backup other than the one the suite used.",
+  "statement": "The Personal Server's SQLite store has a database-wide compaction floor, not a separate floor for each stream. The floor combines the deletion floor maintained by the trigger with the retained log boundary (packages/core/src/localdb/schema.ts:200-204; packages/core/src/localdb/query.ts:526-532). The query expires the cursor when its horizon falls below the floor, or when it lacks a body needed to prove visibility; it does not keep an older body for that query (query.ts:474-475,553-580,587-605,621-642). The records route maps that error at packages/core/src/pdpp-http/pdpp-records.ts:481-483. The compaction test (packages/server/src/localdb/replace-public.test.ts:156-170) asserts a gone cursor in one SQLite fixture, not retention across all stores, recovery domains, or live HTTP responses.",
   "issuedAt": "<FILLED_BY sign.mts>",
   "expiresAt": "<FILLED_BY sign.mts>",
   "subjectSha256": "<FILLED_BY sign.mts>",

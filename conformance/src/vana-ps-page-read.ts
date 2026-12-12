@@ -199,6 +199,9 @@ export function termsFromPage(
   if (modelPurposeCode !== undefined && observed.purpose.code !== modelPurposeCode) {
     differences.push("purpose code on the page differs from the review model");
   }
+  if (modelLabel !== undefined && observed.sourceName && observed.sourceName.text !== modelLabel.text) {
+    differences.push(`declaration name: page "${observed.sourceName.text}", review model "${modelLabel.text}"`);
+  }
   const statements = disclosureStatements(observed);
   const timeTexts = Object.values(observed.timeExplanations);
   return {
@@ -217,10 +220,8 @@ export function termsFromPage(
         ? {
             declarationLabel: {
               member: "display.name",
-              language:
-                observed.sourceName.language ||
-                (modelLabel?.text === observed.sourceName.text ? modelLabel.language : null) ||
-                null,
+              // Only the page's own `lang` counts: a language the review model attributed to the same text is the model's, not the page's.
+              language: observed.sourceName.language || null,
               text: observed.sourceName.text,
             },
           }
