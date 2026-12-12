@@ -1466,7 +1466,10 @@ async function approveTokenRequest(
  * Read the expired grant's entry on Account's /apps; the server's own lifecycle for it is the answer the page rendered.
  * Null when the page shows no entry for the grant or the answer it rendered was not seen.
  */
-function ownerEndedGrant(page: OwnerPage, sourceId: string): NonNullable<TokenLifecycleFamily["observeOwnerEndedGrant"]> {
+export function ownerEndedGrant(
+  page: Pick<OwnerPage, "readAppsGrant">,
+  sourceId: string
+): NonNullable<TokenLifecycleFamily["observeOwnerEndedGrant"]> {
   return async (grantId) => {
     const entry = await page.readAppsGrant(sourceId, grantId);
     // Without the answer the page rendered, the entry cannot be judged against the server: no view.
