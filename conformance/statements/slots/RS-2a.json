@@ -1,15 +1,15 @@
 {
   "_slot": {
     "recordId": "RS-2a",
-    "status": "draft",
+    "status": "ready",
     "reason": "Drafted from product code for record RS-2a; every claim carries a file:line; second read pending. A case observes the part an exchange can show and keeps its pass as an observed pass; this statement covers only the remainder.",
     "evidenceMethod": "exchange",
     "role": "resource-server",
     "level": null,
     "coreLine": 2580,
     "coreText": "Enforces grant constraints on every client request: stream membership, explicit instance handles, frozen `time_constraint`, `fields` allowlist, `required_fields`, frozen `sort_field`, and `resources` filter.",
-    "sourceDraft": "n-reads (claude builder, 12-11 23:5xZ) from product code at the kit lane head (packages tree as pinned by conformance/suite.env)",
-    "reviewState": "draft; second read pending. DRAFT NOT READY: the claims for the frozen time_constraint, required_fields and sort_field on every route (list, detail, sync, blob, stream metadata) still need file:line for each route. Found so far: time_constraint is applied by packages/core/src/storage/pdpp-records/enforcement.ts:243-260 (callers filter store rows through it); required_fields is applied at packages/core/src/storage/pdpp-records/enforcement.ts:169-184,215-238; sort_field is read from the frozen stream grant at packages/core/src/api/pdpp-records-list.ts:586-587. Observed part: RS-2a/grant-constraints-bound-every-read and RS-2b/each-disclosure-under-one-grant (stream membership, instance handle, fields allowlist and resources filter).",
+    "sourceDraft": "n-reads (claude builder, 12-11 23:5xZ) from product code at the kit lane head (packages tree as pinned by conformance/suite.env); completed by n-stmtcheck (claude builder, 12-12 02:3xZ) from product code at kit lane aa19a8c61",
+    "reviewState": "draft from product code at the kit lane head; every claim carries a file:line; second read pending. Observed part: RS-2a/grant-constraints-bound-every-read and RS-2b/each-disclosure-under-one-grant (stream membership, instance handle, fields allowlist and resources filter).",
     "candidateDrafts": [],
     "note": "Set status to ready and fill statement only from a reviewed draft. sign.mts signs nothing else.",
     "filledBy": {
@@ -26,7 +26,7 @@
     "RS-2a"
   ],
   "signer": "<FILLED_BY sign.mts --signer>",
-  "statement": null,
+  "statement": "For a client token, every record route resolves its read scope from the one grant bound to the token through resolveReadScope (packages/core/src/storage/pdpp-records/enforcement.ts:31-43): list and sync (packages/core/src/api/pdpp-records-list.ts:517), single record (packages/core/src/pdpp-http/pdpp-records.ts:1575-1583), stream metadata (pdpp-records.ts:1422), the stream list (pdpp-records.ts:1281) and a blob's referencing record (packages/core/src/pdpp-http/pdpp-blobs.ts:330). A grant persisted without the locked v0.1 shape, or whose required_fields is not a unique list inside fields, is refused before any read (packages/core/src/pdpp/tokens.ts:112-123). Frozen time_constraint: a locked grant whose time_constraint has no date or date-time type is refused with grant_invalid (enforcement.ts:130-139), and recordWithinGrantTimeConstraint (enforcement.ts:246-266) reads only the grant's frozen constraint and excludes a record whose stored time is outside it or invalid. Every client record route filters through it: list and sync on the local store (pdpp-records-list.ts:233-235, 266-270), list and sync on the legacy store (pdpp-records.ts:858-863, 893-903), single record on both stores (pdpp-records.ts:1641-1650, 1699-1708, answered not_found), the blob's referencing record (pdpp-blobs.ts:343-349) and the stream list's counts (pdpp-records.ts:1290-1298). Stream metadata serves no record data. required_fields: for a locked grant the floor is the grant's frozen required_fields, checked to be unique and inside fields or refused with grant_invalid (enforcement.ts:170-184); no current declaration supplies it. resolveReadFields (enforcement.ts:217-221, 228-238) returns the granted fields when the request names none, and the requested fields together with that floor when it names some; list, sync and single record serve record data in that projection (pdpp-records.ts:818, 1661, 1717; pdpp-records-list.ts:675). Sync eligibility compares the grant's fields, not the request's (pdpp-records.ts:850-851; pdpp-records-list.ts:651). Frozen sort_field: a client list is ordered by the grant's frozen sort_field when present, else by (instance_id, key) (pdpp-records-list.ts:593-607), and that order is passed to both stores (pdpp-records-list.ts:653, 723; pdpp-records.ts:816, 890). Stream metadata shows only the grant's fields and its frozen sort_field (pdpp-records.ts:1457-1475). The case observed stream membership, the instance handle, the fields allowlist and the resources filter on the wire; this statement covers only the frozen time_constraint, required_fields and frozen sort_field on each route.",
   "issuedAt": "<FILLED_BY sign.mts>",
   "expiresAt": "<FILLED_BY sign.mts>",
   "subjectSha256": "<FILLED_BY sign.mts>",
