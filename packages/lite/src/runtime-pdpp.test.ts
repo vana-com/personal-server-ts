@@ -695,6 +695,52 @@ describe("PDPP Core on PS Lite", () => {
     }
   });
 
+  it("Request-Id on every discovery reply, before activation, on preflight and with no PDPP app (PDPP Core: every response includes a Request-Id header)", async () => {
+    const make = (pdpp: boolean) => {
+      const log = createMemoryPsLiteAccessLogStore();
+      return createPsLiteRuntime({
+        accessLogReader: log,
+        accessLogWriter: log,
+        tokenStore: createMemoryPsLiteTokenStore(),
+        saveConfig: async () => {},
+        active: false,
+        serverOrigin: LOCAL,
+        storage: createMemoryPsLiteStorage(),
+        auth: createBearerTokenPsLiteAuth({ ownerToken: "existing-owner" }),
+        serverOwner: OWNER.address,
+        ...(pdpp && { pdpp: { sources: SOURCES } }),
+      });
+    };
+    const preflight = {
+      method: "OPTIONS",
+      headers: {
+        Origin: "https://client.example",
+        "Access-Control-Request-Method": "GET",
+      },
+    };
+    const seen: string[] = [];
+    for (const [label, runtime] of [
+      ["inactive", make(true)],
+      ["no PDPP app", make(false)],
+    ] as const) {
+      const call = direct(runtime);
+      for (const path of [
+        "/.well-known/oauth-protected-resource",
+        "/.well-known/oauth-authorization-server",
+        `/.well-known/oauth-authorization-server${AS}`,
+        `${AS}/.well-known/oauth-authorization-server`,
+      ]) {
+        for (const init of [undefined, preflight]) {
+          const res = await call(path, init);
+          seen.push(
+            `${label} ${init?.method ?? "GET"} ${path} ${res.headers.get("Request-Id") ?? `none (HTTP ${res.status})`}`,
+          );
+        }
+      }
+    }
+    expect(seen.filter((line) => !/ req_/.test(line))).toEqual([]);
+  });
+
   it("completes consent, incremental reads and erasure over real HTTP and the relay", async () => {
     const cimdFetcher = vi.fn(async () =>
       Response.json({

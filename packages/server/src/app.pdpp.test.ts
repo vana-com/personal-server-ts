@@ -176,11 +176,23 @@ describe("createApp: PDPP routes are reachable through the real app", () => {
       "/.well-known/oauth-protected-resource/mcp",
       "/.well-known/oauth-authorization-server",
       "/.well-known/no-such-document",
+      "/pdpp/v1/.well-known/oauth-authorization-server",
     ]) {
-      const res = await app.request(path);
-      expect(
-        `${path} ${res.headers.get("Request-Id") ?? `none (HTTP ${res.status})`}`,
-      ).toMatch(/ req_/);
+      for (const init of [
+        undefined,
+        {
+          method: "OPTIONS",
+          headers: {
+            Origin: "https://client.example",
+            "Access-Control-Request-Method": "GET",
+          },
+        },
+      ]) {
+        const res = await app.request(path, init);
+        expect(
+          `${init?.method ?? "GET"} ${path} ${res.headers.get("Request-Id") ?? `none (HTTP ${res.status})`}`,
+        ).toMatch(/ req_/);
+      }
     }
   });
 

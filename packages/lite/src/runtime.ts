@@ -2047,9 +2047,13 @@ export function createPsLiteRuntime(
         return errorResponse(404, "NOT_FOUND", "Not found");
       });
       // PDPP Core: every response carries Request-Id. The MCP discovery
-      // documents are built outside the PDPP Hono app, so the rule is applied
-      // to every /.well-known reply here, in one place.
-      return new URL(request.url).pathname.startsWith("/.well-known/")
+      // documents are built outside the PDPP Hono app, and a preflight or a
+      // reply before activation never reaches its middleware, so the rule is
+      // applied to every discovery reply here, in one place: /.well-known and
+      // the authorization server's path-first /pdpp/v1/.well-known.
+      const { pathname } = new URL(request.url);
+      return pathname.startsWith("/.well-known/") ||
+        pathname.startsWith("/pdpp/v1/.well-known/")
         ? withRequestId(response)
         : response;
     },

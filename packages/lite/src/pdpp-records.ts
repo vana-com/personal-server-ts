@@ -6,6 +6,7 @@ import {
   type PdppRecordListPorts,
 } from "@opendatalabs/personal-server-ts-core/api";
 import { PdppError } from "@opendatalabs/personal-server-ts-core/errors/pdpp";
+import { newRequestId } from "@opendatalabs/personal-server-ts-core/pdpp-http";
 import type { LocalSync } from "@opendatalabs/personal-server-ts-core/localdb";
 import type { PdppTokenContext } from "@opendatalabs/personal-server-ts-core/ports/pdpp-auth";
 import type { StreamDeclaration } from "@opendatalabs/personal-server-ts-core/storage/pdpp-records";
@@ -30,7 +31,7 @@ export async function handleLitePdppRecordList(
   stream: string,
   deps: LitePdppRecordsDeps,
 ): Promise<Response> {
-  const requestId = `req_${globalThis.crypto.randomUUID()}`;
+  const requestId = newRequestId();
   const headers: Record<string, string> = {
     "Request-Id": requestId,
     "Cache-Control": "private, no-store",

@@ -464,10 +464,21 @@ describe("PDPP integrated journey (real AS + real RS in one app)", () => {
       "/.well-known/oauth-authorization-server/pdpp/v1",
       "/pdpp/v1/.well-known/oauth-authorization-server",
     ]) {
-      const res = await harness.app.request(path);
-      expect(
-        `${path} ${res.status} ${res.headers.get("Request-Id") ?? "none"}`,
-      ).toMatch(/ req_/);
+      for (const init of [
+        undefined,
+        {
+          method: "OPTIONS",
+          headers: {
+            Origin: "https://client.example",
+            "Access-Control-Request-Method": "GET",
+          },
+        },
+      ]) {
+        const res = await harness.app.request(path, init);
+        expect(
+          `${init?.method ?? "GET"} ${path} ${res.status} ${res.headers.get("Request-Id") ?? "none"}`,
+        ).toMatch(/ req_/);
+      }
     }
   });
 

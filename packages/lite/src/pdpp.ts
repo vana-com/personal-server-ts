@@ -25,6 +25,7 @@ import {
 import {
   PdppBindingError,
   pdppAsMetadataHandler,
+  newRequestId,
   requestIdHeader,
   pdppAuthRoutes,
   pdppBlobsRoutes,
@@ -135,7 +136,7 @@ function notDurable(isResource: boolean): Response {
   if (isResource) {
     return Response.json(
       new PdppError("api_error", "PDPP state is unavailable").toJSON(
-        `req_${crypto.randomUUID()}`,
+        newRequestId(),
       ),
       {
         status: 500,

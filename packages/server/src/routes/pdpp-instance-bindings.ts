@@ -1,5 +1,5 @@
 import { Hono } from "hono";
-import { randomUUID } from "node:crypto";
+import { newRequestId } from "@opendatalabs/personal-server-ts-core/pdpp-http";
 import type { PdppAuthorizationService } from "@opendatalabs/personal-server-ts-core/ports/pdpp-auth";
 import type { PdppInstanceBinding } from "../storage/pdpp-records-sqlite-store.js";
 
@@ -22,7 +22,7 @@ function errorResponse(
   status: 400 | 401 | 404 | 409 | 503,
 ) {
   return Response.json(
-    { error: { code, message }, request_id: `req_${randomUUID()}` },
+    { error: { code, message }, request_id: newRequestId() },
     { status },
   );
 }

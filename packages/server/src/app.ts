@@ -524,8 +524,10 @@ export function createApp(deps: AppDeps): Hono {
   const isLoopbackMcp = (c: Context) =>
     isMcpPath(c.req.path) && arrivedOnLoopbackListener(c, listeners);
   // PDPP Core: every response carries Request-Id. The resource routes set it per reply; the discovery documents under
-  // /.well-known (protected resource, authorization server and MCP metadata) are plain handlers, so it is set here.
+  // /.well-known and the authorization server's path-first /pdpp/v1/.well-known are plain handlers, so it is set here,
+  // before CORS answers a preflight and whether or not the authorization server is mounted.
   app.use("/.well-known/*", requestIdHeader);
+  app.use("/pdpp/v1/.well-known/*", requestIdHeader);
   app.use("*", async (c, next) => {
     if (isLoopbackMcp(c) && !isSameOriginLoopbackRequest(c)) {
       return c.notFound();

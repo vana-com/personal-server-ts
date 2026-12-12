@@ -61,7 +61,6 @@
 
 import { Hono, type Context, type MiddlewareHandler } from "hono";
 import { readNamedQueryValues } from "./pdpp-auth-query-keys.js";
-import { requestIdHeader } from "./request-id.js";
 import type {
   ClientIdentityResult,
   ClientIdMetadataDocument,
@@ -797,8 +796,6 @@ function validateClientDisplay(value: unknown): string | null {
 
 export function pdppAuthRoutes(deps: PdppAuthRouteDeps): Hono {
   const app = new Hono();
-  // PDPP Core: every response carries Request-Id, the path-first metadata document under this router included.
-  app.use("/.well-known/*", requestIdHeader);
   // Design 2: a grant that ended on any path (owner end, client revocation,
   // erasure, narrowing) has its chain entry removed after the response. The
   // write is async and retried by the next reconcile; the grant itself is
