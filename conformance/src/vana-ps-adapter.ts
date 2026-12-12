@@ -667,9 +667,15 @@ export class VanaPsAdapter implements TargetAdapter {
       redirectUri: this.config.redirectUri,
     }
   ): Promise<StagedApproval | null> {
+    // Each refusal returns null (the case reports skip) and names its step on stderr, so a fixture that never
+    // issues says where the product's routes answered no. The step is the product's answer, never a verdict.
+    const refused = (step: string, detail: string): null => {
+      process.stderr.write(`[vana-ps-adapter] stageApproval stopped at ${step}: ${detail}\n`);
+      return null;
+    };
     const owner = await this.ownerToken(this.sourceFor(wanted));
     if (!owner) {
-      return null;
+      return refused("owner-token", "no owner token for the requested source");
     }
     const ownerAuth = { authorization: `Bearer ${owner}` };
 
@@ -679,11 +685,11 @@ export class VanaPsAdapter implements TargetAdapter {
       body: JSON.stringify(await this.authorizeBody(wanted, client)),
     });
     if (authorized.status !== 201) {
-      return null;
+      return refused("authorize", `${authorized.status} ${(await authorized.text().catch(() => "")).slice(0, 300)}`);
     }
     const { session_id: sessionId } = (await authorized.json()) as { session_id?: string };
     if (!sessionId) {
-      return null;
+      return refused("authorize", "201 without session_id");
     }
 
     // The owner's narrowing must be attached to the review AND to the approval,
@@ -710,7 +716,9 @@ export class VanaPsAdapter implements TargetAdapter {
     // the final approval artifact clauses 7.2-2 and 6.3-2 are about, and
     // reshaping it here would mean the cases inspect this adapter's summary
     // rather than what the Personal Server actually publishes.
-    const review = reviewed.ok ? ((await reviewed.json()) as { review?: Record<string, unknown> }) : undefined;
+    const review = reviewed.ok
+      ? ((await reviewed.json()) as { review?: Record<string, unknown> })
+      : (refused("review", `${reviewed.status} ${(await reviewed.text().catch(() => "")).slice(0, 300)}`) ?? undefined);
     this.reviewExchanges.set(sessionId, {
       request: {
         method: "GET",
@@ -744,8 +752,15 @@ export class VanaPsAdapter implements TargetAdapter {
       });
       if (!response.ok) {
         // The approval endpoint's own decoded refusal (`{ error }`), kept for approveWithTokenResponse.
-        const refused: unknown = await response.json().catch(() => undefined);
-        const code = (refused as { error?: unknown } | undefined)?.error;
+        const answer = await response.text().catch(() => "");
+        const decoded: unknown = (() => {
+          try {
+            return JSON.parse(answer);
+          } catch {
+            return undefined;
+          }
+        })();
+        const code = (decoded as { error?: unknown } | undefined)?.error;
         if (seen && typeof code === "string") {
           seen.refusal = {
             code,
@@ -757,7 +772,7 @@ export class VanaPsAdapter implements TargetAdapter {
             },
           };
         }
-        return null;
+        return refused("approve", `${response.status} ${answer.slice(0, 300)}`);
       }
       const approval = (await response.json()) as {
         redirect_uri?: string;
@@ -765,12 +780,12 @@ export class VanaPsAdapter implements TargetAdapter {
         grant?: { streams?: { name?: string; fields?: string[] }[] };
       };
       if (!(approval.redirect_uri && approval.grant_id)) {
-        return null;
+        return refused("approve", "2xx without redirect_uri and grant_id");
       }
       lastRedeemedCode = new URL(approval.redirect_uri).searchParams.get("code");
       const token = await this.exchangeCode(approval.redirect_uri, client);
       if (!token) {
-        return null;
+        return refused("token-exchange", `the code exchange issued no access token (last status ${this.lastTokenResponseStatus ?? "unknown"})`);
       }
       const resolved = approval.grant?.streams ?? [];
       // What the AS FROZE, taken from the token response's granted
