@@ -265,8 +265,9 @@ async function openSession(
   if (requested === undefined && isRecoveryRequest(parameters) && opened.status === 400) {
     // A lifecycle recovery request names grants, not a source. The server verifies each grant against the owner's
     // token, which is scoped to one source, so the owner's surface tries the source of each grant this run opened a
-    // session for, as the owner's own ending does (endGrant). The first source whose token the server accepts decides.
-    for (const sourceId of new Set([...[...sessions.values()].map(({ source }) => source)])) {
+    // session for or pushed a request for through Account entry (runSources), as the owner's own ending does (endGrant).
+    // The first source whose token the server accepts decides.
+    for (const sourceId of runSources(config, sessions).filter((source) => source !== config.sourceId)) {
       // biome-ignore lint/performance/noAwaitInLoops: the next source is tried only when this one's token is refused
       const token = await mintOwnerToken(config.baseUrl, config.ownerBootstrapToken, sourceId, http);
       if (token === null) {
@@ -1404,6 +1405,16 @@ interface SessionRecord {
 type SessionSources = Map<string, SessionRecord>;
 
 /**
+ * Every source this run asked the owner about, in the order the owner's token is tried: the deployment's source, then
+ * each source the run opened an owner session for, then each source a client pushed a request for through Account entry
+ * (Account's page, not this run, opens that session). An owner token is scoped to one source, so a grant is found with
+ * the token of its own source.
+ */
+function runSources(config: VanaFamilyConfig, sessions: SessionSources): readonly string[] {
+  return [...new Set([config.sourceId, ...[...sessions.values(), ...accountEntries.values()].map(({ source }) => source)])];
+}
+
+/**
  * RFC 7662 observation through the server's co-located introspection route. The owner's token is scoped to one source
  * and the server answers a token of another source "inactive", so the token under test is asked about with the owner's
  * token of its own source: the deployment's source first, then each source this run opened a session for or pushed a
@@ -1431,9 +1442,7 @@ function introspector(config: VanaFamilyConfig, http: Fetch, sessions: SessionSo
     if (object(first).active === true) {
       return first;
     }
-    const others = new Set([...[...sessions.values()], ...accountEntries.values()].map(({ source }) => source));
-    others.delete(config.sourceId);
-    for (const sourceId of others) {
+    for (const sourceId of runSources(config, sessions).filter((source) => source !== config.sourceId)) {
       // biome-ignore lint/performance/noAwaitInLoops: the next source is asked only when this one's token finds the token inactive
       const answer = await ask(token, sourceId);
       if (object(answer).active === true) {
@@ -1612,7 +1621,7 @@ function ownerEndingRoutes(config: VanaFamilyConfig, http: Fetch, sessions: Sess
     end: (grantId, disposition, servedBy) => endGrant(config, http, sessions, grantId, disposition, servedBy),
     http,
     ownerFor: (sourceId) => ownerBearer(config, http, sourceId),
-    sources: () => [...new Set([config.sourceId, ...[...sessions.values()].map(({ source }) => source)])],
+    sources: () => runSources(config, sessions),
   };
 }
 
@@ -1662,7 +1671,7 @@ async function endGrants(
   grantIds: readonly string[],
   disposition: "keep" | "delete"
 ): Promise<{ readonly status: number; readonly body: unknown }> {
-  const known = [...new Set([config.sourceId, ...[...sessions.values()].map(({ source }) => source)])];
+  const known = runSources(config, sessions);
   const first = grantIds[0];
   const serving =
     first === undefined
@@ -1687,7 +1696,7 @@ async function endGrant(
 ) {
   let answered = 0;
   let answeredBody: unknown;
-  const known = [...new Set([config.sourceId, ...[...sessions.values()].map(({ source }) => source)])];
+  const known = runSources(config, sessions);
   // A review the owner route already served for this grant names the source; otherwise the product answers a grant
   // outside a token's source 404, so the source is found with a read first (vana-fan-f34.ts).
   const serving = servedBy ?? (await ownerSourceServing(config.baseUrl, http, grantId, known, (id) => ownerBearer(config, http, id)));

@@ -3,7 +3,7 @@
 //
 // An owner token is scoped to one source, and the server answers a token of another source "inactive". With Account
 // entry, Account's page opens the server session, so the source a client pushed for is known only from its push. The
-// token of a grant for that source is asked about with an owner token of that source, and the server's answer stands.
+// grant for that source is introspected and ended with an owner token of that source, and the server's answer stands.
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
@@ -27,6 +27,7 @@ const config: VanaFamilyConfig = {
 /** A server whose owner token names its source, and whose introspection finds grant-token only with its source's token. */
 function deployment() {
   const introspectedWith: string[] = [];
+  const revokedWith: string[] = [];
   const http = (async (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
     const request = new Request(input, init);
     const body = await request.text();
@@ -46,15 +47,24 @@ function deployment() {
       const found = bearer === `Bearer owner:${PUSHED_SOURCE}` && new URLSearchParams(body).get("token") === "grant-token";
       return Response.json(found ? { active: true, grant_id: "grt_1", source_id: PUSHED_SOURCE } : { active: false });
     }
+    const ofPushedSource = request.headers.get("authorization") === `Bearer owner:${PUSHED_SOURCE}`;
+    if (request.method === "GET" && request.url.startsWith("http://ps.test/pdpp/v1/owner/grants/affected?")) {
+      return ofPushedSource ? Response.json({ grants: [] }) : Response.json({ error: "not_found" }, { status: 404 });
+    }
+    if (route === "POST http://ps.test/pdpp/v1/revoke") {
+      revokedWith.push(request.headers.get("authorization") ?? "");
+      return ofPushedSource
+        ? Response.json({ grant_id: "grt_1", status: "revoked" })
+        : Response.json({ error: "not_found" }, { status: 404 });
+    }
     return Response.json({ error: "not_found" }, { status: 404 });
   }) as typeof fetch;
-  return { http, introspectedWith };
+  return { http, introspectedWith, revokedWith };
 }
 
-test("a grant from an Account-entry request is introspected with an owner token of the source the client pushed for", async () => {
-  const { http, introspectedWith } = deployment();
-  const authorization = vanaFamilies(config, http).authorization;
-  assert.ok(authorization?.request && authorization.introspect);
+/** The client pushes its request for PUSHED_SOURCE to Account and sends the owner to Account's page, which asks them to sign in. */
+async function enterThroughAccount(authorization: NonNullable<ReturnType<typeof vanaFamilies>["authorization"]>) {
+  assert.ok(authorization.request);
   const pushed = await authorization.request(
     new Request("http://account.test/api/pdpp/par", {
       method: "POST",
@@ -73,6 +83,13 @@ test("a grant from an Account-entry request is introspected with an owner token 
     new Request(`http://account.test/pdpp/authorize?${new URLSearchParams({ client_id: config.clientId, request_uri: REQUEST_URI })}`)
   );
   assert.equal(entry.status, 307);
+}
+
+test("a grant from an Account-entry request is introspected with an owner token of the source the client pushed for", async () => {
+  const { http, introspectedWith } = deployment();
+  const authorization = vanaFamilies(config, http).authorization;
+  assert.ok(authorization?.request && authorization.introspect);
+  await enterThroughAccount(authorization);
 
   const answer = await authorization.introspect("grant-token");
 
@@ -86,4 +103,15 @@ test("when no source's owner token finds the token active, the server's inactive
   const answer = await vanaFamilies(config, http).authorization?.introspect?.("unknown-token");
   assert.deepEqual(answer, { active: false });
   assert.ok(introspectedWith.length >= 1);
+});
+
+test("a grant from an Account-entry request is ended with an owner token of the source the client pushed for", async () => {
+  const { http, revokedWith } = deployment();
+  const families = vanaFamilies(config, http);
+  assert.ok(families.authorization && families.tokens?.controls?.endGrant);
+  await enterThroughAccount(families.authorization);
+
+  await families.tokens.controls.endGrant("grt_1", "keep");
+
+  assert.deepEqual(revokedWith, [`Bearer owner:${PUSHED_SOURCE}`]);
 });
