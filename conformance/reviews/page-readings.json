@@ -248,27 +248,27 @@
     },
     {
       "kind": "undisplayed-stream-heading",
-      "textSha256": "79a8812f8017c47c8830fc488538a1909ce6471601109a6d4ec7fe9fbf39ff8c",
+      "textSha256": "41f13a89609e6d06b03a747d489624158aa00e33b6d43bcec79d3e0655c88052",
       "reading": "description-or-name",
-      "reader": "independent reader, separate from the kit (not the kit's author or code): Muse job conf-c54-pagereading-1212",
-      "readAt": "2026-12-12T08:40:00Z",
+      "reader": "independent reader, separate from the kit (not the kit's author or code): Muse job conf-c54-pagereading2-1212",
+      "readAt": "2026-12-12T09:10:00Z",
       "quoted": [
         "Data requested Items the fixture declares with a description and no display labels. Optional Include ID Required Title Always included: id Technical details Stream key: fixture_undisplayed_described",
         "fixture_undisplayed_bare Optional Include ID Required Title Always included: id Technical details You are sharing: id, title"
       ],
-      "reasoning": "The described stream's section is headed by its exact description, with the raw stream key only later under Technical details. The bare stream, which has no description, is headed by its raw stream name fixture_undisplayed_bare. The earlier summary line lists both streams in a humanized form, but the per-stream headings in the Data requested section are as quoted."
+      "reasoning": "The first stream in the Data requested section is headed by its exact description, with its stream key only later under Technical details. The second stream, which has no description, is headed by its exact stream name fixture_undisplayed_bare. The summary line's humanized forms would read as the stream names, but the verdict rests on the section headings."
     },
     {
       "kind": "undisplayed-stream-detail",
-      "textSha256": "40327b89049679f05224483808473a99f0c7b3d86bff2c0118f0f3b22be976f7",
+      "textSha256": "df99b45f1bc6935bc0b03cb2b43ad9d8f85a0acd2ce1bd371877fb4d1fb95d04",
       "reading": "none-generated",
-      "reader": "independent reader, separate from the kit (not the kit's author or code): Muse job conf-c54-pagereading-1212",
-      "readAt": "2026-12-12T08:40:00Z",
+      "reader": "independent reader, separate from the kit (not the kit's author or code): Muse job conf-c54-pagereading2-1212",
+      "readAt": "2026-12-12T09:10:00Z",
       "quoted": [
         "Items the fixture declares with a description and no display labels. Optional Include ID Required Title Always included: id Technical details Stream key: fixture_undisplayed_described You are sharing: id, title Accounts: selection:{handle} Always sent with each record: record key id, stream name, account handle",
         "fixture_undisplayed_bare Optional Include ID Required Title Always included: id Technical details You are sharing: id, title Accounts: selection:{handle} Always sent with each record: record key id, stream name, account handle"
       ],
-      "reasoning": "Beyond the described stream's own description heading, neither stream section contains descriptive prose about the stream; what follows each heading is field-selection controls and technical-details lines. Field lists such as 'You are sharing: id, title' name fields and are not a description, so no schema-generated detail is shown for either stream."
+      "reasoning": "Beyond the first stream's own description, neither stream section contains a descriptive sentence about its contents; the bare stream has no descriptive text between its heading and its field controls. Field-selection lists and technical-details lines are not a description, so nothing schema-generated is shown."
     }
   ]
 }
